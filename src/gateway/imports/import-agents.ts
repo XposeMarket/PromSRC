@@ -132,10 +132,12 @@ export interface ResolvedAgentSelection {
 
 interface AgentContext {
   agentId: string;
-  source: DiscoveredImportSource;
+  source: Pick<DiscoveredImportSource, 'provider' | 'label'>;
   root: string;
   adapter: ImportAdapterId;
 }
+
+const NO_AGENT_CHATS = 'That agent has no chats to list. Scan again.';
 
 export function agentIdForProvider(provider: string): string {
   const clean = String(provider || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
@@ -190,14 +192,26 @@ export function listImportAgents(options: ImportDiscoveryOptions = {}): { scanne
   return { scannedAt: discovery.scannedAt, agents: list };
 }
 
+/**
+ * Resolves only the requested agent's own transcript root (the same root discovery
+ * uses for it). This used to run full-machine discovery (every agent's history and
+ * setup folders, Cursor stores, Downloads) on each call: ~3 s of synchronous
+ * filesystem work even when the grouping cache was warm, inside HTTP handlers.
+ */
 function agentContext(agentId: string, options: ImportDiscoveryOptions): AgentContext {
   const wanted = agentIdForProvider(agentId);
-  const discovery = discoverImportSources(options);
-  const source = discovery.sources.find((item) => item.kind === 'conversation'
-    && agentIdForProvider(item.provider) === wanted
-    && BROWSABLE_ADAPTERS.has(item.adapter));
-  if (!source) throw new Error('That agent has no chats to list. Scan again.');
-  return { agentId: wanted, source, root: path.resolve(source.sourcePath), adapter: source.adapter };
+  let resolved: { root: string; adapter: ImportAdapterId };
+  try { resolved = agentConversationRoot(wanted, options); } catch { throw new Error(NO_AGENT_CHATS); }
+  if (!BROWSABLE_ADAPTERS.has(resolved.adapter)) throw new Error(NO_AGENT_CHATS);
+  const root = path.resolve(resolved.root);
+  // Same guard discovery applies: a real directory, never a link.
+  let isDirectory = false;
+  try {
+    const stat = fs.lstatSync(root);
+    isDirectory = stat.isDirectory() && !stat.isSymbolicLink();
+  } catch { /* absent */ }
+  if (!isDirectory) throw new Error(NO_AGENT_CHATS);
+  return { agentId: wanted, source: { provider: wanted, label: KNOWN_AGENTS[wanted]?.name || wanted }, root, adapter: resolved.adapter };
 }
 
 function isSafeTranscriptName(relativePath: string): boolean {

@@ -99,6 +99,31 @@ async function main(): Promise<void> {
   assert.equal(claudeGroups.groups[0].kind, 'project');
   assert.ok(!claudeGroups.groups[0].label.startsWith('Folder:'));
 
+  // --- 4b. Opening one agent never walks another agent's folders. ----------
+  // The opened-row listing used to run full-machine discovery first (~3 s of
+  // synchronous lstat/readdir on a real PC, inside HTTP handlers).
+  const touched: string[] = [];
+  const realLstatSync = fs.lstatSync;
+  const realReaddirSync = fs.readdirSync;
+  const realStatSync = fs.statSync;
+  (fs as any).lstatSync = (file: any, ...rest: any[]) => { touched.push(String(file)); return (realLstatSync as any)(file, ...rest); };
+  (fs as any).readdirSync = (file: any, ...rest: any[]) => { touched.push(String(file)); return (realReaddirSync as any)(file, ...rest); };
+  (fs as any).statSync = (file: any, ...rest: any[]) => { touched.push(String(file)); return (realStatSync as any)(file, ...rest); };
+  try {
+    const codexOnly = agents.listAgentGroups('codex', opts);
+    assert.equal(codexOnly.totalChats, 7);
+    const codexRoot = path.resolve(home, '.codex', 'sessions');
+    const outside = touched.map((file) => path.resolve(file)).filter((file) => file.startsWith(path.resolve(root)) && !file.startsWith(codexRoot) && !codexRoot.startsWith(file));
+    assert.deepEqual(outside, [], `codex listing walked unrelated folders: ${outside.join(', ')}`);
+  } finally {
+    (fs as any).lstatSync = realLstatSync;
+    (fs as any).readdirSync = realReaddirSync;
+    (fs as any).statSync = realStatSync;
+  }
+  assert.throws(() => agents.listAgentGroups('cursor', opts), /no chats to list/, 'non-browsable agents are refused');
+  assert.throws(() => agents.listAgentGroups('not-an-agent', opts), /no chats to list/);
+  assert.throws(() => agents.listAgentGroups('hermes', opts), /no chats to list/, 'an agent whose folder is absent is refused');
+
   // --- 5. Selection to request mapping: whole, partial, loose. -------------
   const all = agents.listAgentChats('codex', { ...opts, limit: 100 }).chats;
   const alphaChats = all.filter((chat) => chat.groupKey === alphaGroup.key);
