@@ -14,24 +14,20 @@ import {
 } from './external-agent-ui.js';
 
 import { mountMinimalAgentComposer } from './external-agent-composer.js';
+import { minimalComposerDecision, rememberedMinimalComposer } from './composer-first-paint.js';
 import { setDesktopAgentModel, agentModelForSend, agentEffortForSend } from './external-agent-desktop-models.js';
 import { agentLogoHtml } from './external-agent-logos.js';
 import { initHarnessSidebar } from './external-agent-sidebar.js';
 
 const ui = { host: null, menuOpen: false, lastSession: '', lastEmpty: null, agentsLoaded: false };
 
-// The minimal composer depends on the agent list, which arrives from the gateway a few seconds
-// after first paint. Remembering the last decision lets the page paint the right composer at
-// once instead of the legacy one followed by a visible swap.
-const MINIMAL_COMPOSER_KEY = 'prometheus_ea_minimal_composer_v1';
-function rememberedMinimalComposer() {
-  try { return localStorage.getItem(MINIMAL_COMPOSER_KEY) === '1'; } catch { return false; }
-}
+// Paint the remembered composer at once; trust the live answer only after the list loads.
 function minimalComposerWanted() {
-  if (!ui.agentsLoaded) return rememberedMinimalComposer();
-  const wanted = selectableAgents().length > 0 || !!cachedSessionBinding(activeSession());
-  try { localStorage.setItem(MINIMAL_COMPOSER_KEY, wanted ? '1' : '0'); } catch { /* private mode */ }
-  return wanted;
+  return minimalComposerDecision({
+    agentsLoaded: ui.agentsLoaded,
+    selectableCount: ui.agentsLoaded ? selectableAgents().length : 0,
+    bound: ui.agentsLoaded && !!cachedSessionBinding(activeSession()),
+  });
 }
 
 function chatView() { return document.getElementById('chat-view'); }
