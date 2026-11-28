@@ -9,6 +9,14 @@
   },
   "regressions": [
     {
+      "name": "Verify rich-card search fallback and product/news card previews",
+      "run": [
+        "npx tsx src/tools/card-search-fallback.regression.ts",
+        "npx tsx src/tools/product-news-previews.regression.ts"
+      ],
+      "seconds": 6
+    },
+    {
       "name": "Verify public eval graders and local tool-loop recovery",
       "run": "npm run -s test:eval-graders && npm run -s test:local-tool-loop",
       "seconds": 2

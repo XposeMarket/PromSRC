@@ -1,6 +1,7 @@
 // src/tools/ui-cards.ts
 // Gateway builders for the live-data show_ui_card types. Every source is
-// keyless or already configured (Brave for images/news/videos), every fetch is
+// keyless or already configured (Brave first for images/news/videos, then the
+// user's other search providers; see runSearchChain), every fetch is
 // bounded, and identical lookups inside a short TTL are served from memory so
 // re-asking or voice + chat both rendering the same card stays instant.
 
@@ -100,19 +101,179 @@ export async function buildClockCard(args: any): Promise<CardResult> {
   return ok(`${text}. Live clock card shown.`, { id: id('clock'), type: 'clock', title: str(args?.title), zones: resolved });
 }
 
-// ── Brave media (images / news / videos) ───────────────────────────────────
-type BraveKind = 'images' | 'news' | 'videos';
-async function braveSearch(kind: BraveKind, query: string, count: number): Promise<any[]> {
+// ── media search (images / news / videos) ──────────────────────────────────
+// Brave has dedicated image/news/video endpoints, so it goes first. When it is
+// missing, out of credits, rate limited or returns nothing, the card falls back
+// to the other search providers the user configured (Tavily's news topic and
+// image results, then the regular web_search provider chain) instead of failing.
+type MediaKind = 'images' | 'news' | 'videos';
+type GalleryItem = { url: string; thumbnail: string; title: string; pageUrl: string; source?: string };
+type VideoItem = { url: string; title: string; thumbnail: string; creator: string; duration: string; age?: string };
+type WebRow = { title?: string; url?: string; snippet?: string; imageUrl?: string; publisher?: string; publishedAt?: string };
+
+export type CardSearchDeps = {
+  /** Raw Brave rows for one media endpoint, or null when Brave has no key. */
+  brave?: (kind: MediaKind, query: string, count: number) => Promise<any[] | null>;
+  /** Raw Tavily /search response, or null when Tavily has no key. */
+  tavily?: (body: Record<string, unknown>) => Promise<any | null>;
+  /** Normalized rows from the regular web_search provider chain. */
+  web?: (query: string, count: number) => Promise<WebRow[]>;
+};
+
+let searchOverrides: CardSearchDeps | null = null;
+/** Test hook: replace the network-backed search steps. Pass null to restore. */
+export function __setCardSearchDepsForTest(deps: CardSearchDeps | null): void { searchOverrides = deps; }
+
+function searchKey(name: 'brave_api_key' | 'tavily_api_key'): string {
   const { getConfig } = require('../config/config') as typeof import('../config/config');
   const cfg = getConfig();
-  const key = cfg.resolveSecret((cfg.getConfig() as any)?.search?.brave_api_key);
-  if (!key) throw new Error('Brave Search API key is not configured (Settings > Search).');
+  return str(cfg.resolveSecret((cfg.getConfig() as any)?.search?.[name]));
+}
+
+async function defaultBrave(kind: MediaKind, query: string, count: number): Promise<any[] | null> {
+  const key = searchKey('brave_api_key');
+  if (!key) return null;
   const extra = kind === 'images' ? '&safesearch=strict' : '';
   const data = await cached(`brave:${kind}:${count}:${query.toLowerCase()}`, 10 * 60_000, () => getJson(
     `https://api.search.brave.com/res/v1/${kind}/search?q=${encodeURIComponent(query)}&count=${count}${extra}`,
     { headers: { 'X-Subscription-Token': key } as any },
   ));
   return Array.isArray(data?.results) ? data.results : [];
+}
+
+async function defaultTavily(body: Record<string, unknown>): Promise<any | null> {
+  const key = searchKey('tavily_api_key');
+  if (!key) return null;
+  return cached(`tavily:${JSON.stringify(body).toLowerCase()}`, 10 * 60_000, () => getJson('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' } as any,
+    body: JSON.stringify({ api_key: key, search_depth: 'basic', ...body }),
+  }, 8000));
+}
+
+async function defaultWeb(query: string, count: number): Promise<WebRow[]> {
+  const { executeWebSearch } = require('./web') as typeof import('./web');
+  const res: any = await executeWebSearch({ query, max_results: count });
+  if (!res?.success) throw new Error(str(res?.error) || 'web search failed');
+  return Array.isArray(res?.data?.results) ? res.data.results : [];
+}
+
+function searchDeps(): Required<CardSearchDeps> {
+  return {
+    brave: searchOverrides?.brave || defaultBrave,
+    tavily: searchOverrides?.tavily || defaultTavily,
+    web: searchOverrides?.web || defaultWeb,
+  };
+}
+
+/** Plain-language reason for a provider failure, so the card error says what to fix. */
+export function explainSearchFailure(provider: string, error: unknown): string {
+  const message = str((error as any)?.message || error);
+  const status = Number(message.match(/HTTP (\d{3})/)?.[1]);
+  const why = status === 402 ? 'out of credits or over its plan limit'
+    : status === 401 || status === 403 ? 'API key was rejected'
+      : status === 429 ? 'rate limited'
+        : /timeout|aborted/i.test(message) ? 'timed out'
+          : message || 'failed';
+  // Raw messages already carry "HTTP nnn"; explained ones get it appended.
+  return [401, 402, 403, 429].includes(status) ? `${provider}: ${why} (HTTP ${status})` : `${provider}: ${why}`;
+}
+
+type ChainStep<T> = { provider: string; run: () => Promise<T[] | null> };
+
+/** Try each provider in order; the first one that returns items wins. */
+export async function runSearchChain<T>(label: string, steps: ChainStep<T>[]): Promise<{ items: T[]; provider: string }> {
+  const problems: string[] = [];
+  let anyRan = false;
+  for (const step of steps) {
+    try {
+      const items = await step.run();
+      if (items === null) continue; // provider not configured
+      anyRan = true;
+      if (items.length) return { items, provider: step.provider };
+      problems.push(`${step.provider}: no results`);
+    } catch (error) {
+      anyRan = true;
+      problems.push(explainSearchFailure(step.provider, error));
+    }
+  }
+  if (!anyRan) throw new Error(`${label} needs a search provider: add a Brave or Tavily key in Settings > Search.`);
+  throw new Error(problems.join('; '));
+}
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+/** "2026-11-28T09:00:00Z" -> "3 hours ago"; leaves unparseable values as they are. */
+export function relativeAge(value: unknown, now = Date.now()): string {
+  const raw = str(value);
+  const at = Date.parse(raw);
+  if (!raw || Number.isNaN(at)) return raw;
+  const mins = Math.max(0, Math.round((now - at) / 60_000));
+  if (mins < 60) return `${Math.max(1, mins)} minute${mins === 1 ? '' : 's'} ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
+function youTubeVideoId(url: string): string {
+  const m = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{11})/i);
+  return m ? m[1] : '';
+}
+
+export async function searchNewsItems(query: string, count: number): Promise<{ items: NewsItem[]; provider: string }> {
+  const deps = searchDeps();
+  return runSearchChain<NewsItem>('News', [
+    { provider: 'Brave', run: async () => {
+      const rows = await deps.brave('news', query, count);
+      return rows && rows.map((r: any) => ({ url: str(r.url), title: str(r.title), snippet: str(r.description).replace(/<[^>]+>/g, ''), imageUrl: str(r.thumbnail?.src), publisher: str(r.meta_url?.hostname).replace(/^www\./, ''), age: str(r.age) }));
+    } },
+    { provider: 'Tavily', run: async () => {
+      const data = await deps.tavily({ query, topic: 'news', days: 7, max_results: count });
+      return data && (Array.isArray(data.results) ? data.results : []).map((r: any) => ({ url: str(r.url), title: str(r.title), snippet: str(r.content).slice(0, 300), imageUrl: '', publisher: hostOf(str(r.url)), age: relativeAge(r.published_date) }));
+    } },
+    { provider: 'Web search', run: async () => (await deps.web(`${query} latest news`, count)).map((r) => ({ url: str(r.url), title: str(r.title), snippet: str(r.snippet).slice(0, 300), imageUrl: str(r.imageUrl), publisher: str(r.publisher) || hostOf(str(r.url)), age: relativeAge(r.publishedAt) })) },
+  ].map((step) => ({ ...step, run: async () => { const rows = await step.run(); return rows && rows.filter((n: NewsItem) => /^https?:\/\//.test(n.url)); } })));
+}
+
+export async function searchImageItems(query: string, count: number): Promise<{ items: GalleryItem[]; provider: string }> {
+  const deps = searchDeps();
+  return runSearchChain<GalleryItem>('Image search', [
+    { provider: 'Brave', run: async () => {
+      const rows = await deps.brave('images', query, count);
+      return rows && rows.map((r: any) => ({ url: str(r.properties?.url || r.thumbnail?.src), thumbnail: str(r.thumbnail?.src), title: str(r.title), pageUrl: str(r.url), source: str(r.source || r.meta_url?.hostname) }))
+        .filter((g) => /^https?:\/\//.test(g.thumbnail || g.url));
+    } },
+    { provider: 'Tavily', run: async () => {
+      const data = await deps.tavily({ query, max_results: 5, include_images: true, include_image_descriptions: true });
+      if (!data) return null;
+      return (Array.isArray(data.images) ? data.images : []).slice(0, count)
+        .map((img: any) => { const url = str(typeof img === 'string' ? img : img?.url); return { url, thumbnail: url, title: str(img?.description).slice(0, 120), pageUrl: '', source: hostOf(url) }; })
+        .filter((g: GalleryItem) => /^https?:\/\//.test(g.url));
+    } },
+  ]);
+}
+
+export async function searchVideoItems(query: string, count: number): Promise<{ items: VideoItem[]; provider: string }> {
+  const deps = searchDeps();
+  return runSearchChain<VideoItem>('Video search', [
+    { provider: 'Brave', run: async () => {
+      const rows = await deps.brave('videos', query, count);
+      return rows && rows.map((r: any) => ({ url: str(r.url), title: str(r.title), thumbnail: str(r.thumbnail?.src), creator: str(r.video?.creator || r.meta_url?.hostname), duration: str(r.video?.duration), age: str(r.age) }))
+        .filter((v) => /^https?:\/\//.test(v.url));
+    } },
+    { provider: 'Web search', run: async () => {
+      const seen = new Set<string>();
+      return (await deps.web(`${query} site:youtube.com`, Math.max(count, 6))).flatMap((r) => {
+        const url = str(r.url); const vid = youTubeVideoId(url);
+        if (!vid || seen.has(vid)) return [];
+        seen.add(vid);
+        return [{ url: `https://www.youtube.com/watch?v=${vid}`, title: str(r.title).replace(/\s*-\s*YouTube\s*$/i, ''), thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`, creator: str(r.publisher) || 'YouTube', duration: '', age: relativeAge(r.publishedAt) }];
+      }).slice(0, count);
+    } },
+  ]);
 }
 
 function itemsFromArgs(args: any): any[] | null {
@@ -125,8 +286,7 @@ export async function buildGalleryCard(args: any): Promise<CardResult> {
   try {
     if (!items) {
       if (!query) return fail('gallery needs query or items[].');
-      const rows = await braveSearch('images', query, Math.min(20, Number(args?.limit) || 12));
-      items = rows.map((r: any) => ({ url: str(r.properties?.url || r.thumbnail?.src), thumbnail: str(r.thumbnail?.src), title: str(r.title), pageUrl: str(r.url), source: str(r.source || r.meta_url?.hostname) }));
+      items = (await searchImageItems(query, Math.min(20, Number(args?.limit) || 12))).items;
     }
     items = items.filter((g) => /^https?:\/\//.test(g.thumbnail || g.url));
     if (!items.length) return fail(`No images found for "${query}".`);
@@ -186,8 +346,7 @@ export async function buildNewsCard(args: any, lookup?: PreviewLookup): Promise<
   try {
     if (!items) {
       if (!query) return fail('news needs query or items[].');
-      const rows = await braveSearch('news', query, Math.min(12, Number(args?.limit) || 8));
-      items = rows.map((r: any) => ({ url: str(r.url), title: str(r.title), snippet: str(r.description).replace(/<[^>]+>/g, ''), imageUrl: str(r.thumbnail?.src), publisher: str(r.meta_url?.hostname).replace(/^www\./, ''), age: str(r.age) }));
+      items = (await searchNewsItems(query, Math.min(12, Number(args?.limit) || 8))).items;
     }
     items = items.filter((n) => /^https?:\/\//.test(n.url));
     if (!items.length) return fail(`No news found for "${query}".`);
@@ -205,8 +364,7 @@ export async function buildVideoCard(args: any): Promise<CardResult> {
   try {
     if (!items) {
       if (!query) return fail('video needs query, url, or items[].');
-      const rows = await braveSearch('videos', query, Math.min(8, Number(args?.limit) || 5));
-      items = rows.map((r: any) => ({ url: str(r.url), title: str(r.title), thumbnail: str(r.thumbnail?.src), creator: str(r.video?.creator || r.meta_url?.hostname), duration: str(r.video?.duration), age: str(r.age) }));
+      items = (await searchVideoItems(query, Math.min(8, Number(args?.limit) || 5))).items;
     }
     items = items.filter((v) => /^https?:\/\//.test(v.url));
     if (!items.length) return fail(`No videos found for "${query}".`);
