@@ -121,3 +121,51 @@ export function buildNewChatGlance(input: { name?: string; tasks: any[]; needsYo
     recentProject: buildGlanceRecentProject(input.projects || []),
   };
 }
+
+/** How long fetched plan usage is shown on the landing before a background refresh starts. */
+export const GLANCE_USAGE_FRESH_MS = 60_000;
+/** The very first read (nothing cached yet) waits at most this long for usage, then answers without it. */
+export const GLANCE_USAGE_FIRST_WAIT_MS = 1_500;
+
+let glanceUsageCache: { at: number; rows: any[] } | null = null;
+let glanceUsageInFlight: Promise<any[]> | null = null;
+
+/**
+ * Plan usage rows for the new-chat landing. The landing used to await the live
+ * usage fetch (provider APIs plus a 35-day usage-ledger scan) for up to 3 s on
+ * every call once the 2 min live cache expired. Now: fresh for 60 s, then
+ * stale-while-revalidate (answer at once, one shared background refresh). A
+ * failed refresh keeps the last rows. Only the first read ever waits, briefly.
+ */
+export async function readGlanceUsage(load: () => Promise<any[]>, options: { now?: number; firstWaitMs?: number } = {}): Promise<any[]> {
+  const now = options.now ?? Date.now();
+  const refresh = (): Promise<any[]> => {
+    if (!glanceUsageInFlight) {
+      glanceUsageInFlight = Promise.resolve()
+        .then(load)
+        .then((rows) => {
+          glanceUsageCache = { at: Date.now(), rows: Array.isArray(rows) ? rows : [] };
+          return glanceUsageCache.rows;
+        })
+        .catch(() => glanceUsageCache?.rows || [])
+        .finally(() => { glanceUsageInFlight = null; });
+    }
+    return glanceUsageInFlight;
+  };
+  if (glanceUsageCache) {
+    if (now - glanceUsageCache.at >= GLANCE_USAGE_FRESH_MS) void refresh();
+    return glanceUsageCache.rows;
+  }
+  const firstWaitMs = Math.max(0, options.firstWaitMs ?? GLANCE_USAGE_FIRST_WAIT_MS);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<any[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), firstWaitMs);
+  });
+  try { return await Promise.race([refresh(), timeout]); }
+  finally { if (timer) clearTimeout(timer); }
+}
+
+export function resetGlanceUsageCacheForTests(): void {
+  glanceUsageCache = null;
+  glanceUsageInFlight = null;
+}

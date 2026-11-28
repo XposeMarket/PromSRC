@@ -14,7 +14,7 @@ import {
   rollbackImportJob,
 } from '../imports/import-service';
 import { discoverImportSources } from '../imports/import-discovery';
-import { listAgentChats, listAgentGroups, listImportAgents, preflightAgentSelection, warmAgentIndex, type AgentSelection } from '../imports/import-agents';
+import { listAgentChats, listAgentGroups, listImportAgentsCached, preflightAgentSelection, warmAgentIndex, type AgentSelection } from '../imports/import-agents';
 import {
   cancelSearchIndex,
   deleteAgentSearchIndex,
@@ -88,9 +88,11 @@ router.get('/api/imports/discover', (_req, res) => {
  * opens a row; they read bounded titles/previews and return them without
  * storing them anywhere.
  */
-router.get('/api/imports/agents', (_req, res) => {
+router.get('/api/imports/agents', (req, res) => {
   try {
-    res.json({ success: true, ...listImportAgents() });
+    // Reused for 5 min (discovery blocks the gateway ~1.5 s); ?refresh=1 is "Scan again".
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.json({ success: true, ...listImportAgentsCached({ refresh }) });
   } catch (error) {
     res.status(500).json({ success: false, error: errorMessage(error) });
   }

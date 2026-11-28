@@ -192,6 +192,31 @@ export function listImportAgents(options: ImportDiscoveryOptions = {}): { scanne
   return { scannedAt: discovery.scannedAt, agents: list };
 }
 
+/** How long the Agents & imports list is reused before the page's next open rescans. */
+export const IMPORT_AGENT_LIST_FRESH_MS = 5 * 60_000;
+let importAgentListCache: { key: string; at: number; value: ReturnType<typeof listImportAgents> } | null = null;
+
+/**
+ * `listImportAgents` with a short reuse window. Discovery is a synchronous
+ * walk of every known agent's folders (1.5-1.75 s of blocked gateway per call
+ * on a real machine), and the settings page ran it on every open and re-entry.
+ * `refresh: true` (the page's "Scan again") always rescans.
+ */
+export function listImportAgentsCached(
+  options: { refresh?: boolean; now?: number } = {},
+  discoveryOptions: ImportDiscoveryOptions = {},
+): ReturnType<typeof listImportAgents> & { cached: boolean } {
+  const now = options.now ?? Date.now();
+  const key = JSON.stringify([discoveryOptions.homeDir || '', discoveryOptions.localAppData || '', discoveryOptions.appData || '']);
+  const hit = importAgentListCache;
+  if (!options.refresh && hit && hit.key === key && now - hit.at < IMPORT_AGENT_LIST_FRESH_MS) {
+    return { ...hit.value, cached: true };
+  }
+  const value = listImportAgents(discoveryOptions);
+  importAgentListCache = { key, at: now, value };
+  return { ...value, cached: false };
+}
+
 /**
  * Resolves only the requested agent's own transcript root (the same root discovery
  * uses for it). This used to run full-machine discovery (every agent's history and

@@ -452,20 +452,20 @@ router.get('/api/bg-tasks', (req, res) => {
 // New-chat landing (F2): running work, needs-you count and plan usage in one small payload.
 router.get('/api/new-chat/glance', async (_req, res) => {
   try {
-    const { buildNewChatGlance, readGlanceName } = require('../new-chat-glance');
+    const { buildNewChatGlance, readGlanceName, readGlanceUsage } = require('../new-chat-glance');
     const needsYou = collectNeedsYouItems();
     const modelDeps = taskModelRefDeps();
     const tasks = [...listTaskSummaries({ status: ['running'] }), ...listPlannedChatRuns(needsYou)]
       .map((task: any) => withModelRef(task, modelDeps));
     let usage: any[] = [];
     try {
-      const { listCredentialedModelProviderIds } = require('../../providers/usage-awareness');
-      const { getProviderUsageLimits } = require('../../providers/provider-usage-limits');
-      const data: any = await Promise.race([
-        getProviderUsageLimits(listCredentialedModelProviderIds()),
-        new Promise((resolve) => setTimeout(() => resolve(null), 3_000)),
-      ]);
-      usage = Array.isArray(data?.providers) ? data.providers : [];
+      // Cached rows answer at once; a stale entry refreshes in the background (see readGlanceUsage).
+      usage = await readGlanceUsage(async () => {
+        const { listCredentialedModelProviderIds } = require('../../providers/usage-awareness');
+        const { getProviderUsageLimits } = require('../../providers/provider-usage-limits');
+        const data: any = await getProviderUsageLimits(listCredentialedModelProviderIds());
+        return Array.isArray(data?.providers) ? data.providers : [];
+      });
     } catch { /* usage is optional on the landing */ }
     let projects: any[] = [];
     try { projects = require('../projects/project-store').listProjects(); } catch { /* projects are optional on the landing */ }

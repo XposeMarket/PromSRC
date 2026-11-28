@@ -28,7 +28,7 @@ import {
 } from '../coding/workspace-context';
 import { findProjectBySessionId } from '../projects/project-store';
 import { getConfig } from '../../config/config.js';
-import { getSession, getWorkspace, sessionExists, getSessionStorageDirectory } from '../session';
+import { getSession, getSessionSummaryById, getWorkspace, sessionExists, getSessionStorageDirectory } from '../session';
 import { getConnector, isConnectorConnected } from '../../integrations/connector-registry';
 
 export const router = express.Router();
@@ -131,11 +131,12 @@ router.get('/api/coding/session-metadata', async (req, res) => {
       rawSessionIds
         .split(/[|,]/)
         .map((value) => value.trim())
-        .filter((value) => value && sessionExists(value)),
+        // Index first: one existsSync per id only for chats the session index does not know.
+        .filter((value) => value && (getSessionSummaryById(value) !== null || sessionExists(value))),
     )).slice(0, 80);
     const configuredRoot = resolveCodingRoot(getConfig().getWorkspacePath());
     const codingByRoot = new Map<string, Promise<Awaited<ReturnType<typeof getCodingWorkspaceSessionAsync>>>>();
-    const sessions = await Promise.all(sessionIds.map(async (sessionId) => {
+    const metadataFor = async (sessionId: string) => {
       const session = getSession(sessionId);
       const project = findProjectBySessionId(sessionId);
       const projectRoot = String(project?.workspacePath || '').trim();
@@ -168,8 +169,21 @@ router.get('/api/coding/session-metadata', async (req, res) => {
         projectName: String(project?.name || session.canvasProjectLabel || '').trim() || undefined,
         repositoryName: String(session.canvasProjectLink?.github?.repoFullName || coding.name || '').trim() || undefined,
       };
-    }));
-    res.json({ sessions });
+    };
+    // getSession() parses a cold transcript synchronously (460 KB on average, tens of MB for
+    // long chats). Mapping all ids in one Promise.all ran every load back to back before the
+    // first await, freezing the gateway ~345 ms per sidebar batch. Yield before each chat so
+    // only one parse runs per tick; the Git reads per root still run concurrently.
+    const pendingRows: ReturnType<typeof metadataFor>[] = [];
+    for (const sessionId of sessionIds) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const row = metadataFor(sessionId);
+      // Observed now so a failure is not an unhandled rejection while later chats load;
+      // Promise.all below still rejects with it.
+      row.catch(() => undefined);
+      pendingRows.push(row);
+    }
+    res.json({ sessions: await Promise.all(pendingRows) });
   } catch (err: any) {
     res.status(400).json({ error: String(err?.message || err) });
   }
