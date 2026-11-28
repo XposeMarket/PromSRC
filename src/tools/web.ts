@@ -3618,7 +3618,11 @@ export async function executeShoppingSearchProducts(args: {
     .map((item, index) => normalizeProductCandidate(item, index, query, args?.merchant))
     .filter((item): item is ShoppingProductResult => {
       if (!item) return false;
-      const key = `${item.productUrl.replace(/[?#].*$/, '')}|${item.title.toLowerCase()}`;
+      // Same Amazon product under amazon.com / www.amazon.com / a slug path
+      // shares one ASIN; everything else dedupes on host-normalized URL + title.
+      const key = item.asin
+        ? `asin:${item.asin.toUpperCase()}`
+        : `${item.productUrl.replace(/[?#].*$/, '').replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '')}|${item.title.toLowerCase()}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
