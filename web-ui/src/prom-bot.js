@@ -33,7 +33,9 @@ const boardHomes = new Map();
 let displacedMainChatChildren = [];
 let sidebarCaptureBound = false;
 
-const ROBOT_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="5" width="8" height="7" rx="2"/><circle cx="6" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="10" cy="8" r="1" fill="currentColor" stroke="none"/><line x1="8" y1="2" x2="8" y2="5"/><circle cx="8" cy="1.5" r="1" fill="currentColor" stroke="none"/></svg>`;
+// Drawn to fill its 16-unit box like the other rail icons, so it renders at the same 16px
+// (the old glyph only filled half its box and was upscaled to 20px to compensate).
+const ROBOT_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8.5" rx="2.5"/><circle cx="6" cy="9.25" r="1" fill="currentColor" stroke="none"/><circle cx="10" cy="9.25" r="1" fill="currentColor" stroke="none"/><line x1="8" y1="2.8" x2="8" y2="5"/><circle cx="8" cy="1.9" r="1" fill="currentColor" stroke="none"/></svg>`;
 
 function setPromChatTitleOverride(title, subtitle = '', source = 'prom-bot') {
   const sessionId = String(window.activeChatSessionId || window.state?.activeChatSessionId || window.agentSessionId || '').trim();
@@ -82,7 +84,7 @@ function installPromBotStyles() {
       background: var(--sidebar-active-bg, rgba(214,183,94,.14));
       border-color: color-mix(in srgb, var(--pm-gold, var(--brand)) 48%, transparent);
     }
-    #${PROM_BOT_BUTTON_ID} svg { width: 20px; height: 20px; }
+    #${PROM_BOT_BUTTON_ID} svg { width: 16px; height: 16px; }
     #${PROM_BOT_SECTION_ID}[hidden] { display: none !important; }
     #${PROM_BOT_LIST_ID} { display: flex; flex-direction: column; gap: 2px; }
     #${PROM_BOT_LIST_ID}[hidden] { display: none !important; }

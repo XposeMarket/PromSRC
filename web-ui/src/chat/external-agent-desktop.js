@@ -18,7 +18,21 @@ import { setDesktopAgentModel, agentModelForSend, agentEffortForSend } from './e
 import { agentLogoHtml } from './external-agent-logos.js';
 import { initHarnessSidebar } from './external-agent-sidebar.js';
 
-const ui = { host: null, menuOpen: false, lastSession: '', lastEmpty: null };
+const ui = { host: null, menuOpen: false, lastSession: '', lastEmpty: null, agentsLoaded: false };
+
+// The minimal composer depends on the agent list, which arrives from the gateway a few seconds
+// after first paint. Remembering the last decision lets the page paint the right composer at
+// once instead of the legacy one followed by a visible swap.
+const MINIMAL_COMPOSER_KEY = 'prometheus_ea_minimal_composer_v1';
+function rememberedMinimalComposer() {
+  try { return localStorage.getItem(MINIMAL_COMPOSER_KEY) === '1'; } catch { return false; }
+}
+function minimalComposerWanted() {
+  if (!ui.agentsLoaded) return rememberedMinimalComposer();
+  const wanted = selectableAgents().length > 0 || !!cachedSessionBinding(activeSession());
+  try { localStorage.setItem(MINIMAL_COMPOSER_KEY, wanted ? '1' : '0'); } catch { /* private mode */ }
+  return wanted;
+}
 
 function chatView() { return document.getElementById('chat-view'); }
 function isEmptyChat() { return !!chatView()?.classList.contains('chat-empty'); }
@@ -58,7 +72,7 @@ function setHarnessModel(agentId) {
 }
 
 function render() {
-  mountMinimalAgentComposer(selectableAgents().length > 0 || !!cachedSessionBinding(activeSession()));
+  mountMinimalAgentComposer(minimalComposerWanted());
   const host = ensureHost();
   if (!host) return;
   const sid = activeSession();
@@ -157,6 +171,7 @@ initHarnessSidebar({
 document.addEventListener('click', (event) => {
   if (ui.menuOpen && ui.host && !ui.host.contains(event.target)) { ui.menuOpen = false; render(); }
 });
-loadExternalAgents().then(() => { ui.lastSession = null; tick(); }).catch(() => {});
+mountMinimalAgentComposer(rememberedMinimalComposer());
+loadExternalAgents().then(() => { ui.agentsLoaded = true; ui.lastSession = null; tick(); }).catch(() => {});
 setInterval(() => { void tick(); }, 700);
 window.addEventListener('focus', () => { void loadExternalAgents(true); });

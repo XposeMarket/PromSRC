@@ -5381,10 +5381,11 @@ body:not(.pm-mobile-active) :is(
     box-shadow: none !important;
   }
 
+  /* 16px everywhere in the rail and sidebar: same size as the header buttons above them. */
   body:not(.pm-mobile-active) .sidebar :is(.nav-item, .more-popover-item, .new-chat) .nav-icon svg,
   body:not(.pm-mobile-active) .sidebar :is(.session-icon, .project-icon, .skill-icon-v2, .project-card-icon, .prom-bot-agent-avatar) svg {
-    width: 15px !important;
-    height: 15px !important;
+    width: 16px !important;
+    height: 16px !important;
   }
 
   body:not(.pm-mobile-active) .sidebar .new-chat .nav-icon svg {
