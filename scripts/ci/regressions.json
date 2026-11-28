@@ -239,9 +239,11 @@
         "npx tsx src/gateway/external-agents/models.regression.ts",
         "npx tsx src/gateway/external-agents/scratch-folders.regression.ts",
         "npx tsx src/gateway/external-agents/native-tool-map.regression.ts",
+        "npx tsx src/gateway/external-agents/agent-folder-groups.regression.ts",
+        "npx tsx src/gateway/imports/import-agents.regression.ts",
         "npx tsx src/gateway/dots/dots.regression.ts"
       ],
-      "seconds": 7
+      "seconds": 10
     },
     {
       "name": "Verify new-chat glance (running, needs you, usage, greeting name)",

@@ -5,7 +5,7 @@
  */
 import { Router } from 'express';
 
-import { listAgentGroups } from '../imports/import-agents';
+import { getAgentFolderGroups } from '../external-agents/agent-folder-groups';
 import { isPickableAgentFolder } from '../external-agents/scratch-folders';
 import { findProjectBySessionId, listProjects } from '../projects/project-store';
 import { getConfig } from '../../config/config';
@@ -240,29 +240,21 @@ router.get('/api/external-agents/:id', async (req, res) => {
   res.json({ success: true, agent: await getExternalAgentSnapshot(id) });
 });
 
-// A cold scan blocks ~2s per harness on a big history, so rescans stay rare.
-const FOLDER_SCAN_TTL_MS = 5 * 60_000;
-const folderScanCache = new Map<string, { at: number; groups: ReturnType<typeof listAgentGroups>['groups'] }>();
-
 /** Recent folders for the cwd picker, from the agent's own chat groups (import discovery). */
-router.get('/api/external-agents/:id/folders', (req, res) => {
+router.get('/api/external-agents/:id/folders', async (req, res) => {
   const id = requireAgentId(req, res);
   if (!id) return;
   try {
     let workspacePath = '';
     try { workspacePath = getConfig().getWorkspacePath(); } catch { /* picker still filters OS temp */ }
     const norm = (p: string) => String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
-    // Scanning a harness's history is synchronous and slow for big histories (Codex: 1000+
-    // chats). Pickers and sidebars poll this, so reuse the scan for a minute; project links
-    // below are computed fresh every time (cheap).
-    const scanKey = id === 'claude-code' ? 'claude' : id;
-    let cached = folderScanCache.get(scanKey);
-    if (!cached || Date.now() - cached.at > FOLDER_SCAN_TTL_MS) {
-      cached = { at: Date.now(), groups: listAgentGroups(scanKey).groups };
-      folderScanCache.set(scanKey, cached);
-    }
+    // The harness's history is scanned without blocking the event loop, shared between
+    // concurrent callers and served stale-while-revalidate (agent-folder-groups.ts). It
+    // used to be a synchronous full-machine scan that froze the gateway for 3-12 s.
+    // Project links below are computed fresh every time (cheap).
+    const harnessGroups = await getAgentFolderGroups(id);
     const folders: Array<{ path: string; label: string; chatCount?: number; updatedAt?: number; projectId?: string; projectName?: string }> =
-      cached.groups
+      harnessGroups
         .filter((group) => group.path && isPickableAgentFolder(group.path, { workspacePath }))
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 20)
