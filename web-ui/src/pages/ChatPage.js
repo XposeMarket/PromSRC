@@ -1199,12 +1199,10 @@ const chatContextWindowState = {
   pressureData: null,
   pressureSessionId: '',
   cacheSessionId: '',
-  planFetchAt: 0,
-  planData: null,
-  planProviderId: '',
-  planAccountId: '',
 };
 const chatContextWindowStatesBySession = new Map();
+// /api/usage/limits returns all providers; scope at paint time, not request time.
+const planLimits = { data: null, at: 0, pending: null, warmed: false };
 
 function getChatContextWindowElements(target = null) {
   const source = target instanceof Element ? target : null;
@@ -1269,10 +1267,6 @@ function getChatContextWindowStateForSession(sessionId = '') {
       pressureData: null,
       pressureSessionId: '',
       cacheSessionId: '',
-      planFetchAt: 0,
-      planData: null,
-      planProviderId: '',
-      planAccountId: '',
     };
     chatContextWindowStatesBySession.set(sid, state);
   }
@@ -1453,13 +1447,12 @@ function getChatContextWindowDisplayLimit(data, currentState = {}) {
   ));
 }
 
-function getChatContextWindowUsage(current, capacity, suppliedUsage) {
-  const usedTokens = Math.max(0, Number(suppliedUsage?.usedTokens ?? current) || 0);
-  const capacityTokens = Math.max(0, Number(suppliedUsage?.capacityTokens ?? capacity) || 0);
-  const rawPercent = capacityTokens > 0 ? (usedTokens / capacityTokens) * 100 : 0;
-  const percent = Number.isFinite(Number(suppliedUsage?.percent)) ? Math.max(0, Number(suppliedUsage.percent)) : rawPercent;
-  const overflowTokens = Math.max(0, Number(suppliedUsage?.overflowTokens ?? (usedTokens - capacityTokens)) || 0);
-  const status = suppliedUsage?.status || (capacityTokens <= 0 ? 'unavailable' : overflowTokens > 0 ? 'over_capacity' : usedTokens === capacityTokens ? 'full' : 'normal');
+function getChatContextWindowUsage(current, capacity) {
+  const usedTokens = Math.max(0, Number(current) || 0);
+  const capacityTokens = Math.max(0, Number(capacity) || 0);
+  const percent = capacityTokens > 0 ? (usedTokens / capacityTokens) * 100 : 0;
+  const overflowTokens = Math.max(0, usedTokens - capacityTokens);
+  const status = capacityTokens <= 0 ? 'unavailable' : overflowTokens > 0 ? 'over_capacity' : usedTokens === capacityTokens ? 'full' : 'normal';
   return {
     usedTokens,
     capacityTokens,
@@ -1533,16 +1526,8 @@ function renderChatContextWindow(data, target = null) {
     pressureTokens: hasActivePressure ? pressure.pressureTokens : undefined,
     fallbackTokens: data?.currentInputTokens,
   });
-  const windowTokens = hasCurrentState
-    ? getChatContextWindowDisplayLimit(data, currentState)
-    : hasActivePressure
-      ? Math.max(0, Number(pressure.contextWindowTokens))
-      : getChatContextWindowDisplayLimit(data, currentState);
-  const usage = getChatContextWindowUsage(
-    current,
-    windowTokens,
-    hasCurrentState ? data.contextUsage || currentState.contextUsage : pressure?.usage || data.contextUsage || currentState.contextUsage,
-  );
+  const windowTokens = hasActivePressure ? Number(pressure.contextWindowTokens) : getChatContextWindowDisplayLimit(data, currentState);
+  const usage = getChatContextWindowUsage(current, windowTokens);
   const usageLabel = formatChatContextWindowUsage(usage);
   // Only write what changed: this renders on a timer and every write
   // invalidates style for the composer.
@@ -1590,23 +1575,30 @@ async function refreshChatContextWindow(options = {}) {
   hydrateChatContextWindowState(state, sid);
   const force = options.force === true;
   const now = Date.now();
-  if (state.loading) return state.data;
+  if (state.loading && state.lastSessionId === sid) return state.data;
   if (!force && state.lastSessionId === sid && now - state.lastFetchAt < 3500) {
     return state.data;
   }
 
-  state.loading = true;
+  const request = Symbol();
+  state.loading = request;
   state.lastSessionId = sid;
+  if (!planLimits.warmed) {
+    planLimits.warmed = true;
+    void refreshChatContextPlanUsage(false, target);
+  }
   if (state.pressureSessionId !== sid) {
     state.pressureData = null;
     state.pressureSessionId = sid;
   }
-  if (!state.data) setChatContextWindowLoading('Loading...', target);
+  if (state.data || state.pressureData) renderChatContextWindow(state.data, target);
+  else setChatContextWindowLoading('Loading...', target);
   try {
     const [data, pressure] = await Promise.all([
       fetchJsonWithTimeout(`/api/sessions/${encodeURIComponent(sid)}/context-window`, 5000),
       fetchJsonWithTimeout(`/api/sessions/${encodeURIComponent(sid)}/context-pressure`, 5000),
     ]);
+    if (state.loading !== request || getChatContextWindowSessionId(target) !== sid) return null;
     state.lastFetchAt = Date.now();
     const hasData = !!(data && data.success !== false);
     const hasPressure = !!(pressure && pressure.success !== false && state.pressureSessionId === sid);
@@ -1621,7 +1613,7 @@ async function refreshChatContextWindow(options = {}) {
     renderChatContextWindow(state.data, target);
     return state.data;
   } finally {
-    state.loading = false;
+    if (state.loading === request) state.loading = false;
   }
 }
 
@@ -1739,8 +1731,7 @@ function renderChatContextPlanUsage(target = null) {
   const wrap = elements.plan;
   const body = elements.planBody;
   if (!wrap || !body) return;
-  const state = getChatContextWindowStateForSession(getChatContextWindowSessionId(target));
-  const result = state.planData;
+  const result = planLimits.data;
   const providerId = getChatContextPlanProviderId(target);
   const accountId = getChatContextPlanAccountId(target);
   const providers = (result && Array.isArray(result.providers)) ? result.providers : [];
@@ -1754,7 +1745,11 @@ function renderChatContextPlanUsage(target = null) {
     || matches[0]
     || null;
 
-  if (!prov) { wrap.hidden = true; body.innerHTML = ''; return; }
+  if (!prov) {
+    body.textContent = planLimits.pending ? 'Loading plan usage…' : 'Plan usage unavailable';
+    wrap.hidden = false;
+    return;
+  }
 
   const windows = Array.isArray(prov.windows) ? prov.windows : [];
   let html = '';
@@ -1788,26 +1783,19 @@ function renderChatContextPlanUsage(target = null) {
 }
 
 async function refreshChatContextPlanUsage(force = false, target = null) {
-  const state = getChatContextWindowStateForSession(getChatContextWindowSessionId(target));
-  const now = Date.now();
-  const providerId = getChatContextPlanProviderId(target);
-  const accountId = getChatContextPlanAccountId(target);
-  const providerChanged = providerId && providerId !== String(state.planProviderId || '');
-  const accountChanged = accountId && accountId !== String(state.planAccountId || '');
-  if (!force && !providerChanged && !accountChanged && state.planData && now - state.planFetchAt < 60000) {
-    renderChatContextPlanUsage(target);
-    return;
+  if (force || !planLimits.data || Date.now() - planLimits.at >= 60000) {
+    planLimits.pending ??= fetchJsonWithTimeout('/api/usage/limits', 6000).then(data => {
+      if (Array.isArray(data?.providers) && data.success !== false) {
+        planLimits.data = data;
+        planLimits.at = Date.now();
+      }
+    }).catch(() => {}).finally(() => { planLimits.pending = null; });
   }
-  try {
-    const data = await fetchJsonWithTimeout('/api/usage/limits', 6000);
-    if (data && data.success !== false) {
-      state.planData = data;
-      state.planFetchAt = Date.now();
-      state.planProviderId = providerId;
-      state.planAccountId = accountId;
-    }
-  } catch { /* leave previous planData */ }
   renderChatContextPlanUsage(target);
+  if (planLimits.pending) {
+    await planLimits.pending;
+    renderChatContextPlanUsage(target);
+  }
 }
 
 function toggleVoiceSettingsPopover(event) {

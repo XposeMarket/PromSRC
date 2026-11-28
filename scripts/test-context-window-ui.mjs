@@ -140,12 +140,10 @@ try {
   else globalThis.window = originalWindow;
 }
 
-// performance.js is shared by desktop and mobile. The browser-level
-// performance-foundation test exercises both effects: mobile never requests
-// this owner, while desktop Chat activation does. Keep only the feature-owner
-// boundary here instead of locking the dynamic import to one source location.
+// Desktop and mobile must leave the visible meter to their snapshot owner.
+// The performance-foundation browser regression also checks actual module requests.
 assert.match(performance, /const shouldBootMobile = window\.__PROM_SHOULD_BOOT_MOBILE\?\.\(\) === true;/, 'the shared entry must resolve the mobile predicate before feature loading');
-assert.match(performance, /startDesktopFeature\('Context Window', \(\) => import\('\.\/context-window-live-tracking\.js'\)\)/, 'desktop Chat activation must lazily request the shared context meter');
+assert.doesNotMatch(performance, /import\('\.\/context-window-live-tracking\.js'\)/, 'desktop must not boot a second timer that overwrites the session meter');
 assert.doesNotMatch(performance, /^import ['"]\.\/context-window-live-tracking\.js['"];?$/m, 'mobile-safe shared boot must not statically import the context meter');
 assert.match(performance, /new CustomEvent\('prometheus:client-performance-mark', \{ detail: entry \}\)/, 'only scrubbed telemetry may be published to the live estimator');
 assert.equal(performance, generatedPerformance, 'performance source/generated mirrors must stay byte-identical');
