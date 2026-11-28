@@ -144,6 +144,7 @@ assert.ok(videoDescription.length <= 1_600, `video_project description must stay
 assert.match(videoDescription, /action "help"/, 'video_project description points to the help guide');
 assert.match(videoDescription, /approved:true only after the user confirms/, 'cost approval rule stays in the schema');
 assert.match(videoDescription, /```video-project/, 'chat card fence stays in the schema');
+assert.match(videoDescription, /notify:true on generate\/storyboard\/hooks/, 'notify is explicit for generate/storyboard/hooks (only run/quickstart default to it)');
 for (const section of ['Providers:', 'TREND:', 'SUPERCOMPUTER MODE:', 'Studio actions:', 'PARITY:']) {
   assert.ok(VIDEO_PROJECT_GUIDE.some((line) => line.startsWith(section)), `help guide keeps the ${section} section`);
 }

@@ -55,7 +55,7 @@ export function getVideoProjectToolDef(): any {
         'Flow: create -> apply_ops plan.setShots (+character.upsert) -> generate_anchor (optional) -> estimate -> generate (approved:true only after the user confirms the quoted cost) -> wait -> apply_ops timeline.assemble / take.select -> render.',
         'One-shot: quickstart {brief, templateId?, productPath?} returns a whole-run cost; get ONE yes, then run {projectId, approved:true} (resumable).',
         'CHAT CARD: put ```video-project\n{"projectId":"vp_..."}\n``` in your reply once per project; it is the live in-chat card (approve, takes, render) on desktop and phone.',
-        'ASYNC: generate/storyboard/run/hooks wake this chat when jobs settle (notify), so end your turn after starting them. Never present a take whose vision QA says FAIL as good.',
+        'ASYNC: pass notify:true on generate/storyboard/hooks (run/quickstart notify by default); Prometheus then wakes this chat when the jobs settle, so end your turn after starting them. Without notify, use wait. Never present a take whose vision QA says FAIL as good.',
         'Call action "help" first for the full guide: providers, trend (breakdown/trend_transfer), studio (storyboard, voiceover, captions, music, hooks, cast/brand), parity (recast, lipsync, talking_photo, draw_to_video, upscale, foley, faceless, batch_variants) and op examples.',
       ].join(' '),
       parameters: {
