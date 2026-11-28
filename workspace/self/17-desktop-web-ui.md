@@ -58,6 +58,8 @@ Shared browser modules cover API calls, websocket subscription, state, formattin
 ### Chat and tool activity
 `ChatPage.js` receives gateway stream events, reconciles the active session, and renders messages plus process/tool activity. `tool-activity.js` converts activity records into a compact summary and expandable detail. It supports stateful disclosure, per-tool icons/status, readable tool details, and file-diff presentation. Do not collapse distinct running/completed/error/approval states into one generic spinner, or discard activity when switching between an active chat and persisted history. Recent desktop fixes make stream traces survive returning to a running chat and focus changes; consult the generated changelog before changing reconnect logic.
 
+On a cold reopen, desktop catch-up and focus replay reconcile the active runtime’s ordered public checkpoint with its retained stream frames (`checkpoint-timeline.js` → `restoreCheckpointTimeline`). The checkpoint supplies earlier tool phases and narration boundaries, while matching live rows keep their full details. A locally owned SSE turn stays authoritative.
+
 ### Desktop sidebar Priority Mode
 The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. From the collapsed rail, the bell expands the sidebar to show this view instead of opening a flyout. Search and the other rail flyouts retain their own behavior.
 
