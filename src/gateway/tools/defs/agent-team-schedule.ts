@@ -1320,24 +1320,27 @@ export function getAgentTeamScheduleTools(): any[] {
       type: 'function',
       function: {
         name: 'prometheus_thread_ops',
+        // Trimmed 2026-11-28 (tool audit item 5): aliases (create_and_*, open, unsettle, mode,
+        // follow) stay accepted by thread-ops.ts for stored runs and older prompts, but are no
+        // longer advertised in this schema.
         description:
-          'Find, inspect, create, rename, pin, reopen, message, steer, interrupt, and supervise other Prometheus chat sessions. PROJECTS: list_projects shows projects and their chats; create_project makes an empty project; move_to_project puts an existing chat into a project (it leaves its previous project); remove_from_project takes a chat out of its project. These are reversible and never delete a chat or a project. CONTEXT ISOLATION: target threads do not inherit this conversation. For every work handoff, provide a self-contained assignment with the user request, agreed plan and decisions, verified findings versus hypotheses, evidence paths or exact errors, relevant files/workspace, constraints and approvals, and explicit completion checks. Never refer to an unseen plan as "the above" or "the cleanup". Do not include credentials or unrelated private history. Settled chats remain discoverable in list/find/search and are marked with settled state; use state="active" or state="settled" to narrow results. Use action="reopen" (open/unsettle are aliases) to manually return a settled chat to the active view without changing its history. A created chat inherits its origin chat channel and the current Main Chat route unless provider_id, model, reasoning_effort, or account_id is supplied; any supplied route field creates a sticky route for that chat only. ' +
-          'Use exactly one of the three creation routes: launch_mode="ping" (create and notify this owner when the detached turn completes), launch_mode="forget" (create and do not notify this owner), or launch_mode="supervise" (create a Goal target and keep a durable hidden supervisor loop running while it works). The action aliases create_and_ping, create_and_forget, and create_and_supervise select those routes directly. Creation only accepts and queues the target turn: it is not a target reply, completion, or verification. ' +
-          'Use create_many to split a request into separate first-class Prometheus threads. A real target result exists only after a later read/status, a ping completion update, or a terminal supervision update. ' +
-          'For active supervision, the hidden manager loop reviews the target evidence, reasoning summary, tool/process findings, runtime checkpoint, changed files, and artifacts; it blocks internally on supervision_wait between idle target events and never turns each checkpoint into a normal owner-chat response. ' +
-          'revise_supervision, pause_supervision, and resume_supervision preserve the same owner/target workflow; they never silently replace the target thread. This controls Prometheus sessions, not subagents, background task records, or Codex threads.',
+          'Find, inspect, create, rename, pin, reopen, message, steer, interrupt and supervise other Prometheus chats (not subagents, background tasks or Codex threads). ' +
+          'CONTEXT ISOLATION: a target chat never sees this conversation. Every handoff prompt must be self-contained: the request, agreed plan and decisions, verified findings vs hypotheses, evidence paths or exact errors, files/workspace, constraints and approvals, and completion checks. Never say "the above"; never include credentials or unrelated private history. ' +
+          'CREATE: use exactly one launch_mode: ping (notify this chat when the target turn finishes), forget (no notification), or supervise (a hidden supervisor loop reviews the target until verified complete or blocked). Creation only queues the target turn; a real result exists only after read/status, a ping update or a terminal supervision update. create_many launches several independent chats. A new chat follows the Main Chat route unless provider_id/model/reasoning_effort/account_id is given (then that chat gets its own sticky route). ' +
+          'SETTLED chats stay listed by default (filter with state); reopen returns one to the active view without changing history. Use steer instead of send while the target is running. ' +
+          'PROJECTS: list_projects, create_project, move_to_project (leaves its previous project), remove_from_project. All reversible; they never delete a chat or project. ' +
+          'revise_/pause_/resume_supervision keep the same owner and target. supervision_wait is internal to the hidden supervisor.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
             action: {
               type: 'string',
-              enum: ['list', 'find', 'search', 'read', 'status', 'create', 'create_and_ping', 'create_and_forget', 'create_and_supervise', 'create_many', 'send', 'steer', 'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'open', 'unsettle', 'follow', 'unfollow', 'supervisions', 'review_decision', 'supervision_wait', 'revise_supervision', 'pause_supervision', 'resume_supervision', 'list_projects', 'create_project', 'move_to_project', 'remove_from_project'],
-              description: 'Peer-session operation. list/find/search include active and settled chats by default; pass state to narrow them. Use reopen to clear settled visibility state before sending or steering when needed. Use steer instead of send while the target is actively running. supervision_wait is an internal blocking action used only by the hidden supervisor runtime.',
+              enum: ['list', 'find', 'search', 'read', 'status', 'create', 'create_many', 'send', 'steer', 'interrupt', 'rename', 'pin', 'unpin', 'reopen', 'follow', 'unfollow', 'supervisions', 'review_decision', 'supervision_wait', 'revise_supervision', 'pause_supervision', 'resume_supervision', 'list_projects', 'create_project', 'move_to_project', 'remove_from_project'],
             },
-            session_id: { type: 'string', description: 'Target Prometheus session id. Required for move_to_project and remove_from_project; the chat must already exist.' },
-            project_id: { type: 'string', description: 'For move_to_project: exact project id. Give exactly one of project_id or project_name. Use list_projects to find ids.' },
-            project_name: { type: 'string', description: 'For move_to_project: project name, matched case-insensitively and exactly. Fails if no project or more than one project has that name; then retry with project_id.' },
+            session_id: { type: 'string', description: 'Target chat id (must exist for move_to_project/remove_from_project).' },
+            project_id: { type: 'string', description: 'move_to_project: exact project id (from list_projects). Give project_id or project_name, not both.' },
+            project_name: { type: 'string', description: 'move_to_project: exact name, case-insensitive; fails if missing or ambiguous (then use project_id).' },
             supervision_id: { type: 'string', description: 'Supervision id for review decisions, supervised send/steer, unfollow, revise, pause, or resume.' },
             review_event_id: { type: 'string', description: 'Exact pending event id for an active-supervision review decision.' },
             decision: { type: 'string', enum: ['wait', 'continue', 'verified_complete', 'needs_user', 'failed'], description: 'Authoritative active-supervision review outcome. Only verified_complete may finalize success.' },
@@ -1345,34 +1348,32 @@ export function getAgentTeamScheduleTools(): any[] {
             evidence: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 500 }, description: 'Bounded implementation or verification evidence supporting a review decision.' },
             query: { type: 'string', description: 'Full-history search text for find.' },
             title: { type: 'string', description: 'Thread title for create or rename. For create_project: the new project name.' },
-            prompt: { type: 'string', description: 'Full self-contained assignment for create, or message text for send/steer. Include plan, evidence, paths, constraints, and checks; objective is only a summary and does not replace this prompt.' },
-            message: { type: 'string', description: 'Message for send or steer. Include all newly relevant context and evidence; the target cannot see the sender conversation.' },
+            prompt: { type: 'string', description: 'create: the full self-contained assignment (objective is only a summary). send/steer: message text.' },
+            message: { type: 'string', description: 'send/steer: message with all newly relevant context; the target cannot see this chat.' },
             objective: { type: 'string', description: 'Autonomous completion objective for create/follow. Defaults to prompt.' },
             acceptance_criteria: { type: 'string', description: 'Explicit completion checks for create/follow/revise_supervision. Defaults to objective.' },
-            launch_mode: { type: 'string', enum: ['ping', 'forget', 'supervise'], description: 'For create/create_many: exactly one launch route. ping notifies on detached completion; forget does not notify; supervise starts a hidden persistent review loop and reports only terminal verified/blocker results.' },
-            mode: { type: 'string', enum: ['ping', 'forget', 'supervise'], description: 'Alias for launch_mode.' },
-            after_event_id: { type: 'string', description: 'For supervision_wait: the last event already reviewed; the call blocks until a newer idle target event or terminal state exists.' },
-            timeout_ms: { type: 'number', description: 'For supervision_wait: optional bounded wait timeout.' },
-            workspace: { type: 'string', description: 'Optional target workspace for thread create; defaults to the owner thread workspace. For create_project: an optional existing folder to link to the project. It must be inside the configured workspace or allowed paths and does NOT default to the owner thread workspace (omit for no linked folder).' },
-            provider_id: { type: 'string', description: 'For create/create_many: stable configured provider id for this new chat (for example openai or xai). Supplying any route field makes this chat use its own sticky route instead of following Main Chat.' },
-            model: { type: 'string', description: 'For create/create_many: exact model id for this new chat. Pair with provider_id when selecting a different provider.' },
-            reasoning_effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], description: 'For create/create_many: optional reasoning effort for this new chat. If supplied, the chat gets a sticky route.' },
-            account_id: { type: 'string', description: 'For create/create_many: optional configured account id for the selected provider. If omitted, that provider\'s saved default account is used.' },
-            follow: { type: 'boolean', description: 'Legacy compatibility for create/create_many. false maps to launch_mode="ping"; true or omitted maps to launch_mode="supervise". Prefer launch_mode.' },
+            launch_mode: { type: 'string', enum: ['ping', 'forget', 'supervise'], description: 'create/create_many: ping, forget or supervise (see description).' },
+            after_event_id: { type: 'string', description: 'supervision_wait: last reviewed event; blocks until a newer idle event or terminal state.' },
+            timeout_ms: { type: 'number', description: 'supervision_wait: optional wait timeout.' },
+            workspace: { type: 'string', description: 'create: target workspace (default: this chat\'s). create_project: optional existing folder to link, inside the workspace or allowed paths (no default).' },
+            provider_id: { type: 'string', description: 'create: configured provider id (e.g. openai, xai). Any route field gives the new chat its own sticky route.' },
+            model: { type: 'string', description: 'create: exact model id (pair with provider_id for another provider).' },
+            reasoning_effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], description: 'create: optional reasoning effort (sticky route).' },
+            account_id: { type: 'string', description: 'create: optional account id for the provider (default: its saved default).' },
             max_reviews: { type: 'number', description: 'Optional active-supervision review budget. Default 12.' },
             max_follow_ups: { type: 'number', description: 'Optional supervised send/steer budget. Default 6.' },
             max_elapsed_ms: { type: 'number', description: 'Optional elapsed-time budget. Default 24 hours.' },
             min_review_interval_ms: { type: 'number', description: 'Minimum interval between model reviews. Default 15000ms.' },
             max_consecutive_no_progress: { type: 'number', description: 'Hard stop after this many no-progress reviews. Default 3.' },
             wait: { type: 'boolean', description: 'For send: wait for the full target reply. Default false (detached).' },
-            notify_origin: { type: 'boolean', description: 'For detached send: when the target thread\'s turn finishes, automatically wake this session with a "[thread reply]" message containing the reply, so you can end your turn instead of waiting. Default true.' },
+            notify_origin: { type: 'boolean', description: 'Detached send: wake this chat with a "[thread reply]" message when the target finishes, so you can end your turn. Default true.' },
             requires_response: { type: 'boolean', description: 'For steer: whether the live worker should respond. Default true.' },
             history_limit: { type: 'number', description: 'For read: maximum recent messages, default 60, max 200.' },
             include_history: { type: 'boolean', description: 'For status: include recent messages.' },
             include_terminal: { type: 'boolean', description: 'For supervisions: include completed/blocked/failed/cancelled records. Default true.' },
             include_automated: { type: 'boolean', description: 'For list: include scheduled automation sessions.' },
-            include_settled: { type: 'boolean', description: 'Legacy/convenience filter for list/find/search. false means active only; settled chats are included by default.' },
-            state: { type: 'string', enum: ['active', 'settled', 'all'], description: 'For list/find/search: session visibility state. Defaults to all so settled chats remain discoverable.' },
+            include_settled: { type: 'boolean', description: 'list/find/search: false = active only (prefer state).' },
+            state: { type: 'string', enum: ['active', 'settled', 'all'], description: 'list/find/search visibility filter. Default all.' },
             all_owners: { type: 'boolean', description: 'For supervisions/unfollow: operate across owner sessions. Use only when the user asks.' },
             reason: { type: 'string', description: 'Reason for interrupting/pausing a target.' },
             status: { type: 'string', enum: ['active', 'paused', 'complete', 'blocked', 'failed', 'cancelled'], description: 'Filter supervision status.' },
@@ -1382,7 +1383,7 @@ export function getAgentTeamScheduleTools(): any[] {
             threads: {
               type: 'array',
               maxItems: 24,
-              description: 'For create_many: one specification per new Prometheus thread. Threads launch independently and concurrently.',
+              description: 'create_many: one spec per new chat; they launch independently.',
               items: {
                 type: 'object',
                 required: ['title', 'prompt'],
@@ -1390,15 +1391,13 @@ export function getAgentTeamScheduleTools(): any[] {
                   title: { type: 'string' },
                   prompt: { type: 'string' },
                   objective: { type: 'string' },
-                  acceptance_criteria: { type: 'string', description: 'Explicit completion checks delivered to this worker and its supervisor.' },
+                  acceptance_criteria: { type: 'string', description: 'Completion checks for this worker and its supervisor.' },
                   workspace: { type: 'string' },
                   provider_id: { type: 'string' },
                   model: { type: 'string' },
                   reasoning_effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
                   account_id: { type: 'string' },
                   launch_mode: { type: 'string', enum: ['ping', 'forget', 'supervise'] },
-                  mode: { type: 'string', enum: ['ping', 'forget', 'supervise'] },
-                  follow: { type: 'boolean' },
                   session_id: { type: 'string' },
                 },
               },

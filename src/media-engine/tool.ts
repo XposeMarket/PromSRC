@@ -47,19 +47,16 @@ export function getVideoProjectToolDef(): any {
     type: 'function',
     function: {
       name: 'video_project',
+      // Kept short on purpose: this schema is sent on every model call while media_generation is
+      // loaded. The full guide (providers, trend, studio, parity actions) is VIDEO_PROJECT_GUIDE,
+      // returned by action "help".
       description: [
-        'Generative video projects (Higgsfield/CapCut-style): brief -> characters/styles -> shot list -> generated takes -> layered timeline -> MP4.',
-        'Server-owned project; works without the editor open. All edits are ops (one undo step per apply_ops call, shared with the user).',
-        'Providers: xAI Grok Imagine (video 1.5, image 2.0), OpenAI images, fal (Kling/Seedance/Veo/Wan/FLUX), Higgsfield (Soul, Kling, Hailuo). Models are catalog manifests; import more with import_models.',
-        'Flow: create -> apply_ops plan.setShots (+character.upsert) -> generate_anchor (optional identity still) -> estimate -> generate (needs approved:true above the auto-approve limit; confirm cost with the user first) -> wait -> apply_ops timeline.assemble / take.select / clip.trim -> render.',
-        'Anchors from generate_anchor arrive as character candidates; the user approves one (character.approveAnchor) before it drives identity. Shot anchorMode "start" uses the anchor as the first frame, "reference" as reference images.',
-        'CHAT CARD: put the project\'s chatCard fence (```video-project\n{"projectId":"vp_..."}\n```) in your reply once per project. It renders a live card in chat (desktop + phone) with anchor approve/reroll, shot list, cost + Approve & generate, takes, redo, and Render/final video, so the user never has to leave chat.',
-        'TREND: breakdown {sourcePath, modelId?} (free) shows model-safe parts + per-part action/garment changes/risks before any spend; trend_transfer runs it automatically (short parts are slowed and sped back up by trend_assemble; garment changes go into the start frames). Every finished take gets a dense vision QA (frame every ~0.25s) in the wake message: never present a FAIL take as good.',
-        'SUPERCOMPUTER MODE: quickstart {brief, templateId?, productPath? (a chat upload like uploads/can.png), productName?, capUsd?} creates the project, imports the product photo, applies a template (ugc-testimonial, product-demo, cinematic-trailer, explainer, before-after, local-business-promo) and runs the autopilot: anchors -> storyboard stills -> voiceover -> video -> vision QA (+rerolls) -> assemble -> captions -> music -> render. It returns needsApproval with a whole-run cost breakdown first; show it, get ONE yes, then call run {projectId, approved:true}. run is resumable and skips finished steps.',
-        'Studio actions: import_asset (product/character photo), apply_template, storyboard (cheap stills per shot, count 1-4; editFrom+instruction re-cuts a frame; approve with shot.approveStoryboard), shot.approve {id} / shot.unapprove {id} (keep a shot after its take is good), project.update {mode:"step"|"auto"}, voiceover (shot.line -> TTS VO track; voice.set op picks openai/xai voice), captions {style: pop|bold|minimal|karaoke}, music {builtin: pulse|chill|hype}, qa (vision score per take), hooks (A/B hook takes) + render_variants, render {aspects:["9:16","1:1","16:9"]}, upgrade (re-generate picked shots at 720p/1080p), route (smart model per shot), cast_*/brand_* (persistent cast + brand kits across projects).',
-        'ASYNC: long generations do not need you to wait. generate/storyboard/run/hooks accept notify:true (default for run): Prometheus wakes this chat with a [video_project wake] message when the jobs settle, so end your turn after kicking them off.',
-        'PARITY: presets {group?} lists camera/vfx/look presets (set shot.presetId via shot.update). recast {sourcePath|shotId, prompt, mode: edit(xAI, no fal key)|motion|swap, characterId?} restyles footage (import_asset role footage first). lipsync {shotId|sourcePath, audioPath|line} and talking_photo {imagePath|characterId, line|audioPath} need fal. draw_to_video {sketchPath|dataBase64, prompt}: sketch -> clean frame -> video. upscale {shotIds?, factor?} and foley {shotIds?, prompt?} add a new selected take. faceless {topic, minutes, style, videoEvery?, script?:[{line,visual}]} plans a 16:9 narrated long-form (Ken Burns stills + video beats) then run. batch_variants {projectId, count, vary:[hook,creator,setting,cta], approved?} clones N projects; show each chatCard.',
-        'Call action "help" for the op reference.',
+        'Generative video projects: brief -> characters -> shot list -> generated takes -> timeline -> MP4. Server-owned; works without the editor. Edits are ops (one undo step per apply_ops call).',
+        'Flow: create -> apply_ops plan.setShots (+character.upsert) -> generate_anchor (optional) -> estimate -> generate (approved:true only after the user confirms the quoted cost) -> wait -> apply_ops timeline.assemble / take.select -> render.',
+        'One-shot: quickstart {brief, templateId?, productPath?} returns a whole-run cost; get ONE yes, then run {projectId, approved:true} (resumable).',
+        'CHAT CARD: put ```video-project\n{"projectId":"vp_..."}\n``` in your reply once per project; it is the live in-chat card (approve, takes, render) on desktop and phone.',
+        'ASYNC: generate/storyboard/run/hooks wake this chat when jobs settle (notify), so end your turn after starting them. Never present a take whose vision QA says FAIL as good.',
+        'Call action "help" first for the full guide: providers, trend (breakdown/trend_transfer), studio (storyboard, voiceover, captions, music, hooks, cast/brand), parity (recast, lipsync, talking_photo, draw_to_video, upscale, foley, faceless, batch_variants) and op examples.',
       ].join(' '),
       parameters: {
         type: 'object',
@@ -154,7 +151,20 @@ export function getVideoProjectToolDef(): any {
   };
 }
 
+/** Full usage guide, moved out of the tool description (sent every call) into action "help". */
+export const VIDEO_PROJECT_GUIDE: string[] = [
+  'Providers: xAI Grok Imagine (video 1.5, image 2.0), OpenAI images, fal (Kling/Seedance/Veo/Wan/FLUX), Higgsfield (Soul, Kling, Hailuo). Models are catalog manifests; import more with import_models.',
+  'Anchors from generate_anchor arrive as character candidates; the user approves one (character.approveAnchor) before it drives identity. Shot anchorMode "start" uses the anchor as the first frame, "reference" as reference images.',
+  'CHAT CARD: the video-project fence renders a live card in chat (desktop + phone) with anchor approve/reroll, shot list, cost + Approve & generate, takes, redo, and Render/final video, so the user never has to leave chat.',
+  'TREND: breakdown {sourcePath, modelId?} (free) shows model-safe parts + per-part action/garment changes/risks before any spend; trend_transfer runs it automatically (short parts are slowed and sped back up by trend_assemble; garment changes go into the start frames). Every finished take gets a dense vision QA (frame every ~0.25s) in the wake message: never present a FAIL take as good.',
+  'SUPERCOMPUTER MODE: quickstart {brief, templateId?, productPath? (a chat upload like uploads/can.png), productName?, capUsd?} creates the project, imports the product photo, applies a template (ugc-testimonial, product-demo, cinematic-trailer, explainer, before-after, local-business-promo) and runs the autopilot: anchors -> storyboard stills -> voiceover -> video -> vision QA (+rerolls) -> assemble -> captions -> music -> render. It returns needsApproval with a whole-run cost breakdown first; show it, get ONE yes, then call run {projectId, approved:true}. run is resumable and skips finished steps.',
+  'Studio actions: import_asset (product/character photo), apply_template, storyboard (cheap stills per shot, count 1-4; editFrom+instruction re-cuts a frame; approve with shot.approveStoryboard), shot.approve {id} / shot.unapprove {id} (keep a shot after its take is good), project.update {mode:"step"|"auto"}, voiceover (shot.line -> TTS VO track; voice.set op picks openai/xai voice), captions {style: pop|bold|minimal|karaoke}, music {builtin: pulse|chill|hype}, qa (vision score per take), hooks (A/B hook takes) + render_variants, render {aspects:["9:16","1:1","16:9"]}, upgrade (re-generate picked shots at 720p/1080p), route (smart model per shot), cast_*/brand_* (persistent cast + brand kits across projects).',
+  'ASYNC: long generations do not need you to wait. generate/storyboard/run/hooks accept notify:true (default for run): Prometheus wakes this chat with a [video_project wake] message when the jobs settle, so end your turn after kicking them off.',
+  'PARITY: presets {group?} lists camera/vfx/look presets (set shot.presetId via shot.update). recast {sourcePath|shotId, prompt, mode: edit(xAI, no fal key)|motion|swap, characterId?} restyles footage (import_asset role footage first). lipsync {shotId|sourcePath, audioPath|line} and talking_photo {imagePath|characterId, line|audioPath} need fal. draw_to_video {sketchPath|dataBase64, prompt}: sketch -> clean frame -> video. upscale {shotIds?, factor?} and foley {shotIds?, prompt?} add a new selected take. faceless {topic, minutes, style, videoEvery?, script?:[{line,visual}]} plans a 16:9 narrated long-form (Ken Burns stills + video beats) then run. batch_variants {projectId, count, vary:[hook,creator,setting,cta], approved?} clones N projects; show each chatCard.',
+];
+
 const HELP = {
+  guide: VIDEO_PROJECT_GUIDE,
   ops: OP_NAMES,
   examples: [
     { op: 'plan.setShots', shots: [{ title: 'Open', prompt: 'Barista pours latte art, warm morning light', camera: 'slow push-in', durationSec: 6, characterIds: ['char_x'] }] },

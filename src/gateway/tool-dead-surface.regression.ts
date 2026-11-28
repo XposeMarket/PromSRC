@@ -12,6 +12,7 @@ import { buildToolsContext } from './prompt-context';
 import { getRuntimeToolCategoryIds } from '../runtime/tool-category-manifest';
 import { normalizeAgentTeamWrapperTool, normalizeWorkspaceWrapperTool } from './agents-runtime/wrapper-normalizers';
 import { normalizeDesktopWrapperTool } from './desktop-wrappers';
+import { VIDEO_PROJECT_GUIDE } from '../media-engine/tool';
 
 const REMOVED_TOOLS = [
   'memory_browse', 'memory_search_project', 'memory_search_timeline', 'memory_get_related',
@@ -28,6 +29,8 @@ const REMOVED_ACTIONS: Record<string, string[]> = {
   workspace_safety: ['operation_plan', 'preview_patch'],
   agent_chat_ops: ['talk', 'message', 'send', 'turn_request', 'reply_wait', 'thread_watch'],
   team_ops_wrapper: ['delete', 'dispatch_team_agent'],
+  // Aliases still accepted by thread-ops.ts (stored runs, older prompts), no longer advertised.
+  prometheus_thread_ops: ['create_and_ping', 'create_and_forget', 'create_and_supervise', 'open', 'unsettle'],
 };
 
 const KEPT_TOOLS = [
@@ -60,6 +63,7 @@ const KEPT_ACTIONS: Record<string, string[]> = {
   workspace_git: ['open_pr'],
   agent_chat_ops: ['chat', 'delegate', 'steer', 'send_mailbox'],
   team_ops_wrapper: ['manage', 'dispatch', 'update_goal', 'manage_goal'],
+  prometheus_thread_ops: ['create', 'create_many', 'reopen', 'supervision_wait', 'review_decision', 'list_projects', 'move_to_project'],
 };
 
 const wordPattern = (name: string) => new RegExp(`(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|$)`);
@@ -133,5 +137,23 @@ assert.equal(dispatch?.args.task_prompt, 'x');
 assert.equal(normalizeAgentTeamWrapperTool('agent_chat_ops', { action: 'turn_request', agent_id: 'a1', message: 'hi' })?.name, 'agent_turn_request');
 assert.equal(normalizeDesktopWrapperTool('desktop_macro', { action: 'list' }), null, 'desktop_macro is no longer a wrapper');
 
-console.log(JSON.stringify({ tools: surface.length, schemaChars: schemaText.length, removedTools: REMOVED_TOOLS.length, removedActions: Object.values(REMOVED_ACTIONS).flat().length }));
+// 7. Giant schemas stay slim (tool audit item 5): long guides live behind video_project help.
+const toolChars = (name: string): number => JSON.stringify(byName.get(name) || {}).length;
+const videoDescription = String(byName.get('video_project')?.function?.description || '');
+assert.ok(videoDescription.length <= 1_600, `video_project description must stay short (got ${videoDescription.length})`);
+assert.match(videoDescription, /action "help"/, 'video_project description points to the help guide');
+assert.match(videoDescription, /approved:true only after the user confirms/, 'cost approval rule stays in the schema');
+assert.match(videoDescription, /```video-project/, 'chat card fence stays in the schema');
+for (const section of ['Providers:', 'TREND:', 'SUPERCOMPUTER MODE:', 'Studio actions:', 'PARITY:']) {
+  assert.ok(VIDEO_PROJECT_GUIDE.some((line) => line.startsWith(section)), `help guide keeps the ${section} section`);
+}
+assert.ok(toolChars('video_project') <= 9_500, `video_project schema budget (got ${toolChars('video_project')})`);
+assert.ok(toolChars('prometheus_thread_ops') <= 8_500, `prometheus_thread_ops schema budget (got ${toolChars('prometheus_thread_ops')})`);
+assert.ok(toolChars('workspace_read') <= 4_200, `workspace_read schema budget (got ${toolChars('workspace_read')})`);
+assert.ok(toolChars('search_files') <= 2_500, `search_files schema budget (got ${toolChars('search_files')})`);
+for (const stale of ['create_and_ping', 'open/unsettle aliases']) {
+  assert.equal(promptText.includes(stale), false, `category text must not advertise ${stale}`);
+}
+
+console.log(JSON.stringify({ tools: surface.length, schemaChars: schemaText.length, removedTools: REMOVED_TOOLS.length, removedActions: Object.values(REMOVED_ACTIONS).flat().length, videoProject: toolChars('video_project'), threadOps: toolChars('prometheus_thread_ops'), workspaceRead: toolChars('workspace_read'), searchFiles: toolChars('search_files') }));
 console.log('tool dead surface regression: PASS');
