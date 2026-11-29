@@ -29,7 +29,7 @@ import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
 import { getConfig } from '../../config/config.js';
-import { deleteSession, getSession, listSessionSummaries, sessionExists } from '../session.js';
+import { deleteSession, getSession, getSessionSummaryById, listSessionSummaries, sessionExists } from '../session.js';
 import {
   assertSafeStorageId,
   isSafeStorageId,
@@ -478,6 +478,7 @@ function saveProject(project: Project): void {
   writeTextAtomic(getProjectFile(project.id), JSON.stringify(project, null, 2));
   indexProjectSessions(project.id, project.sessions.map((sess) => sess.id));
   projectMembershipFiles?.files.delete(project.id);
+  projectListFiles?.files.delete(project.id);
 }
 
 // Chat -> project membership for list views. The session list attaches it on every sidebar,
@@ -557,17 +558,42 @@ function loadProjectFromDisk(id: string): Project | null {
 
 // ─── CRUD ────────────────────────────────────────────────────────────────────
 
+// Parsed project files for listProjects(), re-read only when a file's size, mtime or file id
+// changes (same stamp rule as listSessionProjectMembership). The plain loop paid two full
+// path-confinement checks (mkdir/exists/lstat/realpath walk) per project on every call:
+// ~170 ms of blocked event loop per GET /api/projects with 13 projects. Callers get their
+// own copies because some mutate the listed projects.
+let projectListFiles: { dir: string; files: Map<string, { stamp: string; project: Project }> } | null = null;
+
 export function listProjects(): Project[] {
   const dir = getProjectsDir();
-  if (!fs.existsSync(dir)) return [];
+  if (!projectListFiles || projectListFiles.dir !== dir) projectListFiles = { dir, files: new Map() };
+  const cache = projectListFiles.files;
+  let entries: fs.Dirent[] = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { cache.clear(); return []; }
+  const present = new Set<string>();
   const projects: Project[] = [];
-  for (const file of fs.readdirSync(dir)) {
-    if (!file.endsWith('.json')) continue;
-    const id = file.slice(0, -5);
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const id = entry.name.slice(0, -5);
     if (!isSafeStorageId(id)) continue;
-    const p = loadProjectFromDisk(id);
-    if (p) projects.push(ensureProjectContextV2(p));
+    let stamp: string;
+    try {
+      const st = fs.statSync(path.join(dir, entry.name), { bigint: true });
+      stamp = `${st.size}:${st.mtimeNs}:${st.ino}`;
+    } catch { continue; }
+    present.add(id);
+    let cached = cache.get(id);
+    if (!cached || cached.stamp !== stamp) {
+      // Stat before read: a write racing this read leaves a newer stamp, so the next call re-reads.
+      const loaded = loadProjectFromDisk(id);
+      if (!loaded) { cache.delete(id); continue; }
+      cached = { stamp, project: ensureProjectContextV2(loaded) };
+      cache.set(id, cached);
+    }
+    projects.push(structuredClone(cached.project));
   }
+  for (const id of [...cache.keys()]) if (!present.has(id)) cache.delete(id);
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -626,7 +652,9 @@ const UNSTARTED_CHAT_GRACE_MS = 2 * 60_000;
  */
 export function pruneUnstartedProjectChats<T extends { id: string; sessions?: ProjectSession[] }>(project: T, now = Date.now()): T {
   const sessions = Array.isArray(project?.sessions) ? project.sessions : [];
-  const kept = sessions.filter((s) => sessionExists(s.id) || now - Number(s.createdAt || 0) < UNSTARTED_CHAT_GRACE_MS);
+  // The in-memory session index answers for every chat with messages; only rows it does not
+  // know fall back to a filesystem check (one existsSync per project chat on every list call).
+  const kept = sessions.filter((s) => getSessionSummaryById(s.id) !== null || sessionExists(s.id) || now - Number(s.createdAt || 0) < UNSTARTED_CHAT_GRACE_MS);
   if (kept.length === sessions.length) return project;
   const stored = loadProjectFromDisk(project.id);
   if (stored) {

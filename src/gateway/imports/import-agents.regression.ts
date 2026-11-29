@@ -67,6 +67,19 @@ async function main(): Promise<void> {
     assert.ok(listed.agents.find((agent) => agent.id === 'claude'), 'claude row present');
     assert.ok(!JSON.stringify(listed).includes(SECRET_TEXT));
 
+    // --- 1b. The page's list is reused for 5 min; "Scan again" rescans. ---
+    const first = agents.listImportAgentsCached({ now: 1_000 }, opts);
+    assert.equal(first.cached, false, 'first page open scans');
+    const reused = agents.listImportAgentsCached({ now: 1_000 + 60_000 }, opts);
+    assert.equal(reused.cached, true, 'reopen within 5 min reuses the scan');
+    assert.deepEqual(reused.agents.map((a) => a.id), first.agents.map((a) => a.id), 'reused list is unchanged');
+    const otherHome = agents.listImportAgentsCached({ now: 1_000 + 60_000 }, { ...opts, homeDir: path.join(root, 'home-other') });
+    assert.equal(otherHome.cached, false, 'different discovery roots never share a cached list');
+    const forced = agents.listImportAgentsCached({ now: 1_000 + 61_000, refresh: true }, opts);
+    assert.equal(forced.cached, false, 'Scan again always rescans');
+    const expired = agents.listImportAgentsCached({ now: 1_000 + 61_000 + agents.IMPORT_AGENT_LIST_FRESH_MS }, opts);
+    assert.equal(expired.cached, false, 'an expired list rescans');
+
     // --- 2. Opening a row: titles without preview do not read the tail. ----
     opened.length = 0;
     const page = agents.listAgentChats('codex', { ...opts, limit: 50 });

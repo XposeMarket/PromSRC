@@ -1104,7 +1104,7 @@ function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGo
     .slice(-200);
 }
 
-function getSessionPath(id: string): string {
+export function getSessionPath(id: string): string {
   return storageFilePath(SESSION_DIR, id, '.json', 'session id');
 }
 
@@ -2037,6 +2037,11 @@ export function sessionExists(id: string): boolean {
   return isSafeStorageId(sessionId) && fs.existsSync(getSessionPath(sessionId));
 }
 
+/** A chat that is already in memory, or undefined. Never reads disk or fills the cache. */
+export function getLoadedSession(id: string): Session | undefined {
+  return sessions.get(String(id || '').trim());
+}
+
 export function touchSession(id: string, options: { channel?: Session['channel']; title?: string; voiceRoom?: VoiceRoomMetadata | null } = {}): Session {
   const session = getSession(id);
   if (options.channel) session.channel = options.channel;
@@ -2673,7 +2678,7 @@ function compactHistoryWithSummary(sessionId: string, session: Session, summaryT
   return true;
 }
 
-function normalizeCanvasProjectLink(input: any): CanvasProjectLink | null {
+export function normalizeCanvasProjectLink(input: any): CanvasProjectLink | null {
   if (!input || typeof input !== 'object') return null;
   const rootPath = typeof input.rootPath === 'string' && input.rootPath.trim()
     ? input.rootPath.trim()

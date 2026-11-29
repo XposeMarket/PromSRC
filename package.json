@@ -162,6 +162,8 @@
     "test:desktop-stream-snapshot": "node scripts/test-desktop-stream-snapshot.mjs",
     "test:perf-budgets": "tsx scripts/test-perf-budgets.mjs && node scripts/test-stream-persistence-budget.mjs && tsx src/gateway/routes/perf-projections.regression.ts",
     "test:process-store-order": "tsx src/gateway/process/store-order.regression.ts",
+    "test:process-store-resident": "tsx src/gateway/process/store-resident.regression.ts",
+    "test:session-identity-peek": "tsx src/gateway/session-identity-peek.regression.ts",
     "test:handoff-restart-forward": "tsx src/gateway/runtime/handoff-restart-forward.regression.ts",
     "test:gateway-handoff-safe-abort": "tsx src/gateway/runtime/gateway-handoff-safe-abort.regression.ts",
     "test:handoff-replacement-bind": "tsx src/gateway/runtime/handoff-replacement-bind.regression.ts",

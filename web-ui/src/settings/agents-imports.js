@@ -103,12 +103,13 @@ export function mountAgentsImports(container, options = {}) {
     return (st.groups.get(agentId)?.groups || []).find((group) => group.key === key) || null;
   }
 
-  async function scan() {
+  // Opening the page reuses the gateway's recent scan; "Scan again" forces a fresh one.
+  async function scan(force = false) {
     st.loading = true;
     st.error = '';
     render();
     try {
-      const data = await call('/api/imports/agents', { timeoutMs: 60000 });
+      const data = await call(force ? '/api/imports/agents?refresh=1' : '/api/imports/agents', { timeoutMs: 60000 });
       st.agents = Array.isArray(data?.agents) ? data.agents : [];
     } catch (error) {
       st.agents = [];
@@ -1212,7 +1213,7 @@ export function mountAgentsImports(container, options = {}) {
     const group = el.getAttribute('data-group') || '';
     if (el.tagName === 'INPUT' && el.type === 'radio') return;
     switch (act) {
-      case 'scan': scan(); break;
+      case 'scan': scan(true); break;
       case 'file-open': st.fileForm.open = true; render(); container.querySelector('[data-field="file-path"]')?.focus(); break;
       case 'file-close': st.fileForm = { ...st.fileForm, open: false, job: null, error: '', picked: new Set() }; render(); break;
       case 'file-preview': filePreview(); break;
