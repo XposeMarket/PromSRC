@@ -70,6 +70,21 @@ function statePath(): string {
 let pendingState: { file: string; state: DotsState } | null = null;
 let flushing: Promise<void> | null = null;
 let exitFlushInstalled = false;
+let lastWriteError: unknown = null;
+let retryDelayMs = 1_000;
+let retryTimer: NodeJS.Timeout | null = null;
+
+function startFlush(): void {
+  if (!flushing) flushing = flushStateWrites().finally(() => { flushing = null; });
+}
+
+/** A failed write is retried with backoff (1 s doubling to 30 s) while unsaved state remains. */
+function scheduleRetry(): void {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => { retryTimer = null; if (pendingState) startFlush(); }, retryDelayMs);
+  retryTimer.unref?.();
+  retryDelayMs = Math.min(30_000, retryDelayMs * 2);
+}
 
 function installExitFlush(): void {
   if (exitFlushInstalled) return;
@@ -97,18 +112,35 @@ async function flushStateWrites(): Promise<void> {
       await fs.promises.rename(tmp, file);
     } catch (error: any) {
       await fs.promises.unlink(tmp).catch(() => undefined);
-      // Readers keep seeing the pending state; the next write (or exit) retries.
+      // Readers keep seeing the pending state; a backoff retry, the next write or exit saves it.
+      lastWriteError = error;
       console.warn('[dots] state write failed:', String(error?.message || error).slice(0, 200));
+      scheduleRetry();
       return;
     }
+    lastWriteError = null;
+    retryDelayMs = 1_000;
     // Callers mutate the state object in place, so compare content, not just identity.
     if (pendingState?.file === file && pendingState.state === state && JSON.stringify(state, null, 2) === body) pendingState = null;
   }
 }
 
-/** Resolves once every queued Dots state write has reached disk (tests, shutdown paths). */
+/**
+ * Resolves once the current Dots state is on disk; rejects if it still cannot be saved after a
+ * few immediate attempts. Send paths await this before posting (the idempotency token must be
+ * durable first); tests await it before reading state.json.
+ */
 export async function flushDotsState(): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    while (flushing) await flushing;
+    if (!pendingState) return;
+    startFlush();
+  }
   while (flushing) await flushing;
+  if (pendingState) {
+    const reason = String((lastWriteError as any)?.message || lastWriteError || 'unknown error');
+    throw new Error(`Dots state could not be saved: ${reason}`);
+  }
 }
 
 function readState(): DotsState {
@@ -123,7 +155,7 @@ function readState(): DotsState {
 function writeState(state: DotsState): void {
   pendingState = { file: statePath(), state };
   installExitFlush();
-  if (!flushing) flushing = flushStateWrites().finally(() => { flushing = null; });
+  startFlush();
 }
 
 export function dotSessionId(roomId: string): string {

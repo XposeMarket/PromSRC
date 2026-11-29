@@ -8,7 +8,7 @@
  */
 import crypto from 'crypto';
 import { DotsApiError, hasOpenAISignIn, isDotsAuthError, listRoomMessages, sendRoomMessage, type DotMessage } from '../../dots/dots-api';
-import { addUncertainSend, cancelDotsSync, clearUncertainSend, getDots, getSeenIds, getUncertainSends, markUncertainLanded, rememberSeen, rememberSent, setDotRoomBusy } from '../../dots/dots-sync';
+import { addUncertainSend, cancelDotsSync, clearUncertainSend, flushDotsState, getDots, getSeenIds, getUncertainSends, markUncertainLanded, rememberSeen, rememberSent, setDotRoomBusy } from '../../dots/dots-sync';
 import type { ExternalAgentAdapter, ExternalAgentVerifyResult, ExternalTurnInput, ExternalTurnResult } from '../types';
 
 const POLL_MS = 2_500;
@@ -132,6 +132,9 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
         // Saved before the request goes out, so the token survives a timeout or a restart.
         rememberSent(roomId, token);
         addUncertainSend(roomId, { token, textHash, at: Date.now() });
+        // State writes are asynchronous: the send intent must be on disk before the post, or a crash
+        // in between would lose the token and allow a second post. A failed save means no send.
+        await flushDotsState();
         const { message } = await sendRoomMessage(roomId, input.text, input.signal, token);
         if (message?.id) seenIds.push(message.id);
       }

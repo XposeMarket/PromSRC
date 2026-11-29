@@ -84,7 +84,16 @@ async function main(): Promise<void> {
       agents.listImportAgentsCached({ now: 1_000 + 62_000, refresh: true }, opts),
       agents.listImportAgentsCached({ now: 1_000 + 62_000, refresh: true }, opts),
     ]);
-    assert.deepEqual(one.agents, two.agents, 'concurrent opens get the same scan');
+    assert.equal(one.agents, two.agents, 'concurrent opens get the same scan (same result object)');
+    // Interleaved roots A/B/A: the second A joins the first A scan instead of starting another.
+    const optsB = { ...opts, homeDir: path.join(root, 'home-other') };
+    const [a1, b1, a2] = await Promise.all([
+      agents.listImportAgentsCached({ now: 1_000 + 63_000, refresh: true }, opts),
+      agents.listImportAgentsCached({ now: 1_000 + 63_000, refresh: true }, optsB),
+      agents.listImportAgentsCached({ now: 1_000 + 63_000, refresh: true }, opts),
+    ]);
+    assert.equal(a1.agents, a2.agents, 'A/B/A shares the A scan');
+    assert.notEqual(a1.agents, b1.agents, 'different roots scan separately');
 
     // --- 2. Opening a row: titles without preview do not read the tail. ----
     opened.length = 0;

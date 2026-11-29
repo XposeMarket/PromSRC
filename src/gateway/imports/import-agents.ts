@@ -196,7 +196,8 @@ export async function listImportAgents(options: ImportDiscoveryOptions = {}): Pr
 export const IMPORT_AGENT_LIST_FRESH_MS = 5 * 60_000;
 type ImportAgentList = Awaited<ReturnType<typeof listImportAgents>>;
 let importAgentListCache: { key: string; at: number; value: ImportAgentList } | null = null;
-let importAgentListInFlight: { key: string; promise: Promise<ImportAgentList> } | null = null;
+// One shared scan per discovery-roots key, so interleaved A/B/A callers never start a second A scan.
+const importAgentListInFlight = new Map<string, Promise<ImportAgentList>>();
 
 /**
  * `listImportAgents` with a short reuse window. Discovery walks every known agent's
@@ -215,15 +216,15 @@ export async function listImportAgentsCached(
     return { ...hit.value, cached: true };
   }
   // A scan already running for the same roots is fresh enough for "Scan again" too.
-  const running = importAgentListInFlight?.key === key ? importAgentListInFlight.promise : null;
+  const running = importAgentListInFlight.get(key);
   const promise = running || listImportAgents(discoveryOptions);
-  if (!running) importAgentListInFlight = { key, promise };
+  if (!running) importAgentListInFlight.set(key, promise);
   try {
     const value = await promise;
     importAgentListCache = { key, at: now, value };
     return { ...value, cached: false };
   } finally {
-    if (importAgentListInFlight?.promise === promise) importAgentListInFlight = null;
+    if (importAgentListInFlight.get(key) === promise) importAgentListInFlight.delete(key);
   }
 }
 

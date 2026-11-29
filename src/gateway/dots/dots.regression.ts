@@ -298,6 +298,20 @@ room.push(msg('user-raul', 'thanks'));
     assert.deepEqual(sync.getUncertainSends(ROOM).map((entry) => entry.token), ['legacy-token']);
     sync.clearUncertainSend(ROOM, 'legacy-token');
     assert.equal(sync.getUncertainSends(ROOM).length, 0);
+
+    // A save that keeps failing rejects flushDotsState (a send then fails closed instead of posting
+    // with an unsaved token); readers still see the unsaved state, and it lands once the disk recovers.
+    const realRename = fs.promises.rename;
+    (fs.promises as any).rename = async () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); };
+    try {
+      sync.rememberSeen('room-save-fails', ['m-unsaved']);
+      await assert.rejects(sync.flushDotsState(), /could not be saved: EBUSY/);
+      assert.ok(sync.getSeenIds('room-save-fails').has('m-unsaved'), 'unsaved state stays visible');
+    } finally {
+      (fs.promises as any).rename = realRename;
+    }
+    await sync.flushDotsState();
+    assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).rooms['room-save-fails'].seen.includes('m-unsaved'), 'saved after recovery');
   }
 
   // A whole page of new messages means older ones may be missing: the chat says so.
