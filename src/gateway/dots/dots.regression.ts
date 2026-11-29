@@ -291,6 +291,7 @@ room.push(msg('user-raul', 'thanks'));
   {
     const { getConfig } = require('../../config/config') as typeof import('../../config/config');
     const stateFile = path.join(getConfig().getConfigDir(), 'dots', 'state.json');
+    await sync.flushDotsState(); // state writes are async now: wait until they reach disk
     const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     saved.rooms[ROOM].uncertain = { token: 'legacy-token', textHash: 'x', at: Date.now() };
     fs.writeFileSync(stateFile, JSON.stringify(saved));

@@ -61,7 +61,58 @@ function statePath(): string {
   return path.join(getConfig().getConfigDir(), 'dots', 'state.json');
 }
 
+/*
+ * Writes are serialized and asynchronous (tmp file + rename on libuv's thread pool). A synchronous
+ * write of this small file once froze the whole gateway for 10.9 s (Nov 28 2026: writeFileSync
+ * stuck behind disk/antivirus contention inside rememberSeen). Until a write lands, readers get the
+ * pending state, so every caller still reads its own writes; process exit flushes synchronously.
+ */
+let pendingState: { file: string; state: DotsState } | null = null;
+let flushing: Promise<void> | null = null;
+let exitFlushInstalled = false;
+
+function installExitFlush(): void {
+  if (exitFlushInstalled) return;
+  exitFlushInstalled = true;
+  process.once('exit', () => {
+    const pending = pendingState;
+    if (!pending) return;
+    try {
+      fs.mkdirSync(path.dirname(pending.file), { recursive: true });
+      const tmp = `${pending.file}.${process.pid}.exit.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(pending.state, null, 2));
+      fs.renameSync(tmp, pending.file);
+    } catch { /* best effort at exit */ }
+  });
+}
+
+async function flushStateWrites(): Promise<void> {
+  while (pendingState) {
+    const { file, state } = pendingState;
+    const body = JSON.stringify(state, null, 2);
+    const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    try {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(tmp, body);
+      await fs.promises.rename(tmp, file);
+    } catch (error: any) {
+      await fs.promises.unlink(tmp).catch(() => undefined);
+      // Readers keep seeing the pending state; the next write (or exit) retries.
+      console.warn('[dots] state write failed:', String(error?.message || error).slice(0, 200));
+      return;
+    }
+    // Callers mutate the state object in place, so compare content, not just identity.
+    if (pendingState?.file === file && pendingState.state === state && JSON.stringify(state, null, 2) === body) pendingState = null;
+  }
+}
+
+/** Resolves once every queued Dots state write has reached disk (tests, shutdown paths). */
+export async function flushDotsState(): Promise<void> {
+  while (flushing) await flushing;
+}
+
 function readState(): DotsState {
+  if (pendingState && pendingState.file === statePath()) return pendingState.state;
   try {
     const raw = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
     if (raw && typeof raw === 'object' && raw.rooms && typeof raw.rooms === 'object') return { version: 1, rooms: raw.rooms };
@@ -70,11 +121,9 @@ function readState(): DotsState {
 }
 
 function writeState(state: DotsState): void {
-  const file = statePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, file);
+  pendingState = { file: statePath(), state };
+  installExitFlush();
+  if (!flushing) flushing = flushStateWrites().finally(() => { flushing = null; });
 }
 
 export function dotSessionId(roomId: string): string {
