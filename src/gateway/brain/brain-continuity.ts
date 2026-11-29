@@ -123,31 +123,99 @@ export function parseBrainThoughtCapsules(raw: string): BrainThoughtCapsule[] {
   }
 }
 
-function walkJsonFiles(root: string, maxDepth = 3): string[] {
-  if (!fs.existsSync(root)) return [];
-  const out: string[] = [];
+/**
+ * Parsed capsule sidecars, reused until something changes. The context-window
+ * breakdown and every interactive prompt build used to read and parse all of
+ * them (174 files in 68 folders: 60-180 ms of blocking reads per call, about 8 s
+ * of every 70 s while a chat ran). Every call still sees the current files: it
+ * stats the folders (an add, remove or rename changes a folder's mtime; then the
+ * tree is walked again) and every known file (an in-place rewrite changes its
+ * mtime/size/inode). A stat is ~5x cheaper than a read+parse on Windows; only
+ * changed files are read again. A read error is never cached, and a tree larger
+ * than CAPSULE_CACHE_MAX_BYTES is not retained at all (old behavior).
+ */
+const CAPSULE_MAX_DEPTH = 3;
+const CAPSULE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+interface CapsuleFile { mtimeMs: number; size: number; ino: number; rows: BrainThoughtCapsule[] }
+interface CapsuleScan { dirs: Map<string, number>; files: Map<string, CapsuleFile>; rows: BrainThoughtCapsule[] }
+const capsuleScans = new Map<string, CapsuleScan>();
+
+function capsuleFoldersUnchanged(scan: CapsuleScan): boolean {
+  for (const [dir, mtimeMs] of scan.dirs) {
+    try { if (fs.statSync(dir).mtimeMs !== mtimeMs) return false; } catch { return false; }
+  }
+  return true;
+}
+
+/** The cached entry when its stamp still matches, else a fresh read. Throws on a stat/read error. */
+function readCapsuleFile(full: string, cached: CapsuleFile | undefined): CapsuleFile {
+  const st = fs.statSync(full);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.ino === st.ino) return cached;
+  return { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, rows: parseBrainThoughtCapsules(fs.readFileSync(full, 'utf-8')) };
+}
+
+function rememberCapsuleScan(root: string, scan: CapsuleScan, complete: boolean): BrainThoughtCapsule[] {
+  let bytes = 0;
+  for (const file of scan.files.values()) bytes += file.size;
+  // An incomplete scan (a file failed to stat/read) is retried in full next call, never cached.
+  if (!complete || bytes > CAPSULE_CACHE_MAX_BYTES) capsuleScans.delete(root);
+  else {
+    capsuleScans.delete(root);
+    capsuleScans.set(root, scan);
+    if (capsuleScans.size > 8) capsuleScans.delete(capsuleScans.keys().next().value as string);
+  }
+  return scan.rows;
+}
+
+function readCapsuleRows(root: string): BrainThoughtCapsule[] {
+  const prior = capsuleScans.get(root);
+  if (prior && capsuleFoldersUnchanged(prior)) {
+    // Same folder entries, so only an in-place rewrite can have changed anything.
+    let changed = false;
+    let complete = true;
+    const files = new Map<string, CapsuleFile>();
+    for (const [full, cached] of prior.files) {
+      try {
+        const next = readCapsuleFile(full, cached);
+        if (next !== cached) changed = true;
+        files.set(full, next);
+      } catch { changed = true; complete = false; }
+    }
+    if (!changed) return prior.rows;
+    const rows = Array.from(files.values()).flatMap((file) => file.rows);
+    return rememberCapsuleScan(root, { dirs: prior.dirs, files, rows }, complete);
+  }
+  if (!fs.existsSync(root)) { capsuleScans.delete(root); return []; }
+  const dirs = new Map<string, number>();
+  const files = new Map<string, CapsuleFile>();
+  const rows: BrainThoughtCapsule[] = [];
+  let complete = true;
   const visit = (dir: string, depth: number) => {
-    if (depth > maxDepth) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (depth > CAPSULE_MAX_DEPTH) return;
+    let entries: fs.Dirent[];
+    try { dirs.set(dir, fs.statSync(dir).mtimeMs); entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { complete = false; return; }
+    for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) visit(full, depth + 1);
-      else if (entry.isFile() && entry.name.endsWith('.json')) out.push(full);
+      if (entry.isDirectory()) { visit(full, depth + 1); continue; }
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      try {
+        const file = readCapsuleFile(full, prior?.files.get(full));
+        files.set(full, file);
+        rows.push(...file.rows);
+      } catch {
+        // A malformed or concurrently replaced sidecar is ignored; the Thought markdown remains the evidence source.
+        complete = false;
+      }
     }
   };
   visit(root, 0);
-  return out;
+  return rememberCapsuleScan(root, { dirs, files, rows }, complete);
 }
 
 export function loadActiveBrainThoughtCapsules(workspacePath: string, now = new Date()): BrainThoughtCapsule[] {
   const nowMs = now.getTime();
-  const rows: BrainThoughtCapsule[] = [];
-  for (const file of walkJsonFiles(path.join(workspacePath, CAPSULE_DIR))) {
-    try {
-      rows.push(...parseBrainThoughtCapsules(fs.readFileSync(file, 'utf-8')));
-    } catch {
-      // A malformed or concurrently replaced sidecar is ignored; the Thought markdown remains the evidence source.
-    }
-  }
+  // Shared, read-only parsed rows: filtering below builds new arrays and never mutates a capsule.
+  const rows = readCapsuleRows(path.join(workspacePath, CAPSULE_DIR));
 
   const supersededIds = new Set(rows.flatMap((row) => row.supersedes || []));
   const newestByThread = new Map<string, BrainThoughtCapsule>();

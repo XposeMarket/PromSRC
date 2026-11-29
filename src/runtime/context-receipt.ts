@@ -182,14 +182,59 @@ export function reviewContextReceipt(id: string, review: { relevance: 'useful' |
   const saved = updateReceipt(id, { review: { state: 'reviewed', relevance: review.relevance, reason: reason.slice(0, 1000), truncated: reason.length > 1000, timestamp: new Date().toISOString(), basis: 'reviewer_judgment_not_measured_efficacy', provenance: 'authenticated_workspace_reviewer' } }, root);
   return { saved, reason: saved ? undefined : 'receipt_missing_or_update_failed', receipt: saved ? readContextReceipt(id, root) : null };
 }
+/**
+ * Identity of each retained receipt (session, gateway turn, timestamp, validity), keyed by
+ * file name and revalidated by lstat. That identity never changes after capture (joins and
+ * reviews only patch outcome/review), so the turn-end join re-reads only files it has not
+ * seen at this mtime/size/inode. It used to read and parse every retained receipt (256
+ * files, ~20 MB: ~350-580 ms blocking at the end of every chat turn).
+ */
+type ReceiptIdentity = { mtimeMs: number; size: number; ino: number; valid: boolean; timestampMs: number; sessionId: unknown; gatewayTurnId: unknown };
+const receiptIdentities = new Map<string, Map<string, ReceiptIdentity>>();
+
+function receiptIdsForTurn(root: string, sessionId: string, gatewayTurnId: string, retentionDays: number): string[] {
+  const dir = receiptDir(root);
+  // Same window as readContextReceiptRecords' default query: min(7 days, retention).
+  const since = Date.now() - Math.min(7, retentionDays) * 86400000;
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => ID.test(n.replace(/\.json$/, ''))).sort().reverse().slice(0, MAX_FILES) : [];
+  const prior = receiptIdentities.get(dir);
+  const next = new Map<string, ReceiptIdentity>();
+  const ids: string[] = [];
+  for (const name of names) {
+    try {
+      const file = path.join(dir, name); const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE) continue;
+      let known = prior?.get(name);
+      if (!known || known.mtimeMs !== stat.mtimeMs || known.size !== stat.size || known.ino !== stat.ino) {
+        // A read error (busy/locked file) throws to the outer catch and is retried next time;
+        // only a complete file that is not a valid receipt is remembered as invalid.
+        const raw = fs.readFileSync(file, 'utf8');
+        let r: any = null;
+        try { r = JSON.parse(raw); } catch { r = null; }
+        const valid = !!r && r.version === 1 && ID.test(r.manifestId) && `${r.manifestId}.json` === name && Array.isArray(r.sections) && Number.isFinite(Date.parse(r.timestamp));
+        known = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, valid, timestampMs: valid ? Date.parse(r.timestamp) : 0, sessionId: valid ? r.sessionId : undefined, gatewayTurnId: valid ? r.gatewayTurnId : undefined };
+      }
+      next.set(name, known);
+      if (!known.valid || known.timestampMs < since || (sessionId && known.sessionId !== sessionId) || known.gatewayTurnId !== gatewayTurnId) continue;
+      ids.push(name.replace(/\.json$/, ''));
+    } catch { /* unreadable entry: skipped, as the full reader does */ }
+  }
+  receiptIdentities.set(dir, next);
+  if (receiptIdentities.size > 8) receiptIdentities.delete(receiptIdentities.keys().next().value as string);
+  return ids;
+}
+
 export function recordContextReceiptOutcome(outcome: { sessionId: string; gatewayTurnId: string; status: 'completed' | 'cancelled' | 'failed'; response?: string; reason?: string }, root = workspaceRoot()) {
   try {
-    if (!contextReceiptSettings(root).enabled || !outcome.gatewayTurnId) return { joined: 0 };
-    const records = readContextReceiptRecords({ detail: true, sessionId: outcome.sessionId, gatewayTurnId: outcome.gatewayTurnId, limit: MAX_FILES }, root, MAX_FILES).records;
+    const settings = contextReceiptSettings(root);
+    if (!settings.enabled || !outcome.gatewayTurnId) return { joined: 0 };
+    const ids = receiptIdsForTurn(root, outcome.sessionId, outcome.gatewayTurnId, settings.retentionDays);
     let joined = 0; let failed = 0;
-    for (const r of records) if (r.gatewayTurnId === outcome.gatewayTurnId) {
-      const response = scrubContextText(outcome.response || '');
-      if (updateReceipt(r.manifestId, { responseOutcome: outcome.status, outcome: { state: 'available', status: outcome.status, timestamp: new Date().toISOString(), response: response.slice(0, 4000), responseHash: hash(response), truncated: response.length > 4000, reason: scrubContextText(outcome.reason || '').slice(0, 1000), efficacy: 'unknown_without_review_or_measurement' } }, root)) joined++; else failed++;
+    if (!ids.length) return { joined, failed, reason: undefined };
+    const response = scrubContextText(outcome.response || '');
+    const reason = scrubContextText(outcome.reason || '').slice(0, 1000);
+    for (const id of ids) {
+      if (updateReceipt(id, { responseOutcome: outcome.status, outcome: { state: 'available', status: outcome.status, timestamp: new Date().toISOString(), response: response.slice(0, 4000), responseHash: hash(response), truncated: response.length > 4000, reason, efficacy: 'unknown_without_review_or_measurement' } }, root)) joined++; else failed++;
     }
     return { joined, failed, reason: failed ? 'receipt_update_failed' : undefined };
   } catch { return { joined: 0, reason: 'outcome_capture_failed' }; }

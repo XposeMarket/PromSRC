@@ -88,6 +88,58 @@ export function buildDurableCommentaryContext(
   maxChars = DURABLE_COMMENTARY_CONTEXT_MAX_CHARS,
 ): string {
   const limit = Math.max(400, Math.min(DURABLE_COMMENTARY_CONTEXT_MAX_CHARS, Math.floor(Number(maxChars) || DURABLE_COMMENTARY_CONTEXT_MAX_CHARS)));
+  if (!message || typeof message !== 'object') return buildDurableCommentaryContextUncached(message, limit);
+  const signature = commentarySignature(message);
+  const memo = commentaryMemo.get(message);
+  if (memo && signature && sameCommentarySignature(memo.signature, signature)) {
+    const hit = memo.byLimit.get(limit);
+    if (hit !== undefined) return hit;
+    const text = buildDurableCommentaryContextUncached(message, limit);
+    memo.byLimit.set(limit, text);
+    return text;
+  }
+  const text = buildDurableCommentaryContextUncached(message, limit);
+  if (signature) commentaryMemo.set(message, { signature, byLimit: new Map([[limit, text]]) });
+  return text;
+}
+
+/**
+ * The model-history builder and the context-window estimate rebuild this block for every
+ * stored assistant message on every model round and every context-window refresh (~60-100 ms
+ * per pass on a long chat). Stored history messages do not change, so the result is reused
+ * per message object while every input it reads is unchanged: the same commentary/summary
+ * strings, the same trace arrays with the same length, and the same last entry with the same
+ * serialized size (the only entry an in-flight turn mutates).
+ */
+type CommentarySignature = [unknown, unknown, unknown, number, unknown, number, unknown, number, unknown, number];
+const commentaryMemo = new WeakMap<object, { signature: CommentarySignature; byLimit: Map<number, string> }>();
+
+function lastEntrySize(entries: unknown): number {
+  if (!Array.isArray(entries) || !entries.length) return 0;
+  return JSON.stringify(entries[entries.length - 1] ?? null)?.length ?? 0;
+}
+
+function commentarySignature(message: any): CommentarySignature | null {
+  try {
+    const live = message.liveTraceEntries;
+    const processEntries = message.processEntries;
+    return [
+      message.commentaryContext,
+      message.visibleReasoningSummary,
+      live, Array.isArray(live) ? live.length : -1, Array.isArray(live) ? live[live.length - 1] : undefined, lastEntrySize(live),
+      processEntries, Array.isArray(processEntries) ? processEntries.length : -1, Array.isArray(processEntries) ? processEntries[processEntries.length - 1] : undefined, lastEntrySize(processEntries),
+    ];
+  } catch {
+    return null; // unserializable trace entry: do not memoize
+  }
+}
+
+function sameCommentarySignature(a: CommentarySignature, b: CommentarySignature): boolean {
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function buildDurableCommentaryContextUncached(message: any, limit: number): string {
   const stored = compactText(message?.commentaryContext, limit);
   const liveTrace = normalizeTraceEntries(message?.liveTraceEntries);
   const recoveredTrace = normalizeTraceEntries(processTraceEntries(message));

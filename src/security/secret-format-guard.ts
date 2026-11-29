@@ -9,8 +9,11 @@ const SOURCES = [
   '\\bxox[abprs]-[A-Za-z0-9-]{10,}',
   '\\bvercel_pat_[A-Za-z0-9_]{20,}',
 ];
+// One precompiled alternation (no flags, so test() is stateless) gives the same answer as testing
+// each source; building 8 RegExps per string cost up to ~100 ms on a large chat-history save.
+const RECOGNIZABLE_SECRET = new RegExp(SOURCES.map(source => `(?:${source})`).join('|'));
 export function containsRecognizableSecret(text: unknown): boolean {
-  return typeof text === 'string' && SOURCES.some(source => new RegExp(source).test(text));
+  return typeof text === 'string' && RECOGNIZABLE_SECRET.test(text);
 }
 // Keep media classification/traversal aligned with the browser guard (test enforced).
 function isRasterBytes(key: string, value: unknown, parent: Record<string, unknown>): boolean {

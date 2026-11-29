@@ -18,8 +18,21 @@ export interface UsageLifetimeTotal {
   totalCostMicros: number;
 }
 const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'totalCostMicros'] as const;
+/**
+ * Recent token sums are kept per 15-minute slot of each row's own timestamp. Every
+ * real UTC offset is a multiple of 15 minutes, so any local midnight (the usage
+ * month start) is a slot boundary and a window sum is exact without re-reading rows.
+ */
+export const USAGE_SLOT_MS = 15 * 60_000;
+/** Slots older than this are dropped; an older window falls back to a ledger scan. */
+export const USAGE_SLOT_RETENTION_MS = 62 * 86_400_000;
+interface SlotTotal { provider: string; accountId: string; totalTokens: number; calls: number; newestMs: number; newest: string }
+export interface IndexedWindowTotal { provider: string; accountId: string; totalTokens: number; calls: number; timestamp: string }
+const slotFloorFor = (now: number) => Math.floor((now - USAGE_SLOT_RETENTION_MS) / USAGE_SLOT_MS) * USAGE_SLOT_MS;
 interface Index {
   totals: Map<string, UsageLifetimeTotal>;
+  slots: Map<number, Map<string, SlotTotal>>;
+  slotFloor: number;
   identity: string;
   head: string;
   headLength: number;
@@ -51,7 +64,7 @@ async function updateIndex(file: string): Promise<Index> {
     const headNow = index ? await headHash(handle, index.headLength) : '';
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
       || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime)) {
-      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), count: 0 };
+      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0 };
       indexes.set(file, index);
     }
     let position = index.offset;
@@ -83,6 +96,17 @@ async function updateIndex(file: string): Promise<Index> {
           }
           total.calls++;
           for (const counter of counters) total[counter] += Number(event[counter]) || 0;
+          const at = Date.parse(event.timestamp);
+          if (at >= index.slotFloor) {
+            const slotStart = at - (((at % USAGE_SLOT_MS) + USAGE_SLOT_MS) % USAGE_SLOT_MS);
+            let slot = index.slots.get(slotStart);
+            if (!slot) { slot = new Map(); index.slots.set(slotStart, slot); }
+            let sum = slot.get(key);
+            if (!sum) { sum = { provider, accountId, totalTokens: 0, calls: 0, newestMs: at, newest: event.timestamp }; slot.set(key, sum); }
+            sum.totalTokens += Number(event.totalTokens) || 0;
+            sum.calls++;
+            if (at > sum.newestMs) { sum.newestMs = at; sum.newest = event.timestamp; }
+          }
           index.count++;
         } catch { /* Malformed telemetry is skipped, but its byte offset is consumed. */ }
         rowStart = end + 1;
@@ -108,6 +132,34 @@ export async function ensureSessionUsageIndex(file: string): Promise<Index> {
   try { return await operation; }
   catch (error) { indexes.delete(file); throw error; }
   finally { pending.delete(file); }
+}
+
+/**
+ * Token totals per provider/account for rows timestamped at or after `cutoff`, from the
+ * incremental index (only bytes appended since the last read are parsed). Returns null when
+ * the index cannot answer exactly: an unaligned cutoff or one older than the slot retention.
+ */
+export async function readIndexedUsageTotalsSince(file: string, cutoff: number, now = Date.now()): Promise<IndexedWindowTotal[] | null> {
+  if (!Number.isFinite(cutoff) || cutoff % USAGE_SLOT_MS !== 0) return null;
+  const index = await ensureSessionUsageIndex(file);
+  const floor = slotFloorFor(now);
+  if (floor > index.slotFloor) {
+    for (const start of index.slots.keys()) if (start < floor) index.slots.delete(start);
+    index.slotFloor = floor;
+  }
+  if (cutoff < index.slotFloor) return null;
+  const totals = new Map<string, SlotTotal>();
+  for (const [start, slot] of index.slots) {
+    if (start < cutoff) continue;
+    for (const [key, sum] of slot) {
+      const total = totals.get(key);
+      if (!total) { totals.set(key, { ...sum }); continue; }
+      total.totalTokens += sum.totalTokens;
+      total.calls += sum.calls;
+      if (sum.newestMs > total.newestMs) { total.newestMs = sum.newestMs; total.newest = sum.newest; }
+    }
+  }
+  return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, calls: t.calls, timestamp: t.newest }));
 }
 
 export async function readIndexedSessionUsage(file: string, session: string, attempt = 0): Promise<ModelUsageEvent[]> {
