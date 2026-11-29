@@ -224,6 +224,21 @@ export function verifyScheduledExpectedResult(job: CronJob, resultText: string):
   };
 }
 
+// A bare acknowledgement ("Done.") tells the user nothing, so when the job's
+// expected outputs verified it is replaced with a line naming those files.
+// Any other reply is the job's real output, often the deliverable itself (a
+// brief the user reads on their phone), and is kept verbatim. An earlier rule
+// also replaced every reply over 1,200 characters, which threw away long
+// deliverables and could relabel an ERROR-prefixed result as completed.
+const BARE_SCHEDULED_ACK = /^(done\.?|complete\.?|finished\.?|task complete\.?)$/i;
+export function summarizeVerifiedScheduledResult(
+  resultText: string,
+  verification: { allPassed: boolean; paths: string[] },
+): string {
+  if (!verification.allPassed || !BARE_SCHEDULED_ACK.test(String(resultText || '').trim())) return resultText;
+  return `Scheduled job completed. Verified expected output${verification.paths.length === 1 ? '' : 's'}: ${verification.paths.join(', ')}`;
+}
+
 function buildLastRunContext(job: CronJob, mem: ScheduleAgentMemory | null): string {
   if (!job.lastRun) return '';
   let when = job.lastRun;
@@ -2351,12 +2366,7 @@ export class CronScheduler {
     if (expectedResultVerification.configured && !expectedResultVerification.allPassed) {
       resultText = `ERROR: Scheduled result contract failed.${expectedResultVerification.requiredText ? ` Missing required text: ${expectedResultVerification.requiredText}.` : ''}${expectedResultVerification.absentText ? ` Forbidden text present: ${expectedResultVerification.absentText}.` : ''}\n\n${resultText}`;
     }
-    if (
-      expectedOutputVerification.allPassed
-      && (resultText.length > 1200 || /^(done\.?|complete\.?|finished\.?|task complete\.?)$/i.test(resultText.trim()))
-    ) {
-      resultText = `Scheduled job completed. Verified expected output${expectedOutputVerification.paths.length === 1 ? '' : 's'}: ${expectedOutputVerification.paths.join(', ')}`;
-    }
+    resultText = summarizeVerifiedScheduledResult(resultText, expectedOutputVerification);
 
     // Determine if this is a silent OK or real output
     const isOk = /^\s*HEARTBEAT_OK\s*$/i.test(resultText);
