@@ -15,7 +15,7 @@ import { backgroundSpawnLaneSummary, backgroundSpawnStatusLabel, mergeBackground
 import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js';
 import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { renderSourcePills } from '../cards/index.js';
-import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, canAdoptVisualRow } from '../utils.js';
+import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, visualRowAdoption } from '../utils.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
 import { formatModelDisplayName, formatModelWithReasoning } from '../model-display.js';
 import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
@@ -14817,10 +14817,6 @@ function renderSessionThinkingBodyHtml(sessionId) {
             ${inlinePlanHtml}`;
 }
 
-function isLiveTimelineRow(node) {
-  return String(node?.getAttribute?.('data-chat-row-key') || '').startsWith('live:');
-}
-
 function renderSessionThinkingHtml(sessionId) {
   if (!isSessionThinking(sessionId)) return '';
   // Pending Prometheus questions are rendered by the composer popover. Keep
@@ -15372,7 +15368,7 @@ function renderChatMessages() {
       ${sideActive ? renderSideChatPaneHtml(paneBudgets.side) : renderBackgroundAgentSidePaneHtml(backgroundAgentRecord, paneBudgets.side)}
     `;
     container.classList.add('side-chat-split-shell');
-    const panesReconciled = reconcileKeyedTimelinePanes(container, splitHtml, { setContents: setInnerHTMLPreservingVisuals, adoptRow: canAdoptVisualRow, isTransientRow: isLiveTimelineRow });
+    const panesReconciled = reconcileKeyedTimelinePanes(container, splitHtml, { setContents: setInnerHTMLPreservingVisuals, ...visualRowAdoption });
     if (!panesReconciled) setInnerHTMLPreservingVisuals(container, splitHtml);
     const mainPane = container.querySelector('.side-chat-main-messages');
     const sidePane = container.querySelector('#side-chat-messages, #background-agent-side-messages');
@@ -15404,10 +15400,7 @@ function renderChatMessages() {
     scrollState: _timelineScroll,
     followBottom: !window.chatMessagesUserScrolledUp,
     setContents: setInnerHTMLPreservingVisuals,
-    // The live streaming row becomes the committed message row; adopting it
-    // keeps interactive visuals mounted instead of reloading them at turn end.
-    adoptRow: canAdoptVisualRow,
-    isTransientRow: isLiveTimelineRow,
+    ...visualRowAdoption,
   });
   restoreProcessPanelScroll(_panelScroll);
   syncDesktopQuestionComposerPopover(window.activeChatSessionId);
@@ -15619,22 +15612,14 @@ function patchLiveTraceEntries(currentTrace, nextTrace) {
     const currentNode = existing.get(key);
     if (currentNode && currentNode.tagName === nextNode.tagName && currentNode.className === nextNode.className) {
       const markup = nextNode.outerHTML;
-      if ((liveTraceRenderedMarkup.get(currentNode) || currentNode.outerHTML) !== markup
-        && currentNode.querySelector('iframe[data-prom-visual="true"]')) {
-        // Morph entries that host an interactive visual; replacing the node
-        // would restart the visual's sandbox.
+      if ((liveTraceRenderedMarkup.get(currentNode) || currentNode.outerHTML) !== markup) {
         const disclosures = captureLiveTraceDisclosureState(currentNode);
-        syncLiveTraceNodeAttributes(currentNode, nextNode);
-        setInnerHTMLPreservingVisuals(currentNode, nextNode.innerHTML);
-        restoreLiveTraceDisclosureState(currentNode, disclosures);
-        liveTraceRenderedMarkup.set(currentNode, markup);
-        ordered.push(currentNode);
-      } else if ((liveTraceRenderedMarkup.get(currentNode) || currentNode.outerHTML) !== markup) {
-        const disclosures = captureLiveTraceDisclosureState(currentNode);
-        const replacement = nextNode.cloneNode(true);
+        const keep = !!currentNode.querySelector('iframe[data-prom-visual]');
+        if (keep) { syncLiveTraceNodeAttributes(currentNode, nextNode); setInnerHTMLPreservingVisuals(currentNode, nextNode.innerHTML); }
+        const replacement = keep ? currentNode : nextNode.cloneNode(true);
         liveTraceRenderedMarkup.set(replacement, markup);
         restoreLiveTraceDisclosureState(replacement, disclosures);
-        currentNode.replaceWith(replacement);
+        if (!keep) currentNode.replaceWith(replacement);
         ordered.push(replacement);
       } else {
         ordered.push(currentNode);
@@ -15695,8 +15680,6 @@ function patchLiveTraceTimelineNode(currentNode, nextNode) {
   syncLiveTraceNodeAttributes(currentNode, nextNode);
   if (currentNode.innerHTML !== nextNode.innerHTML) {
     const disclosures = captureLiveTraceDisclosureState(currentNode);
-    // Trace prose can contain an interactive visual (pre-tool answer text);
-    // a plain innerHTML write would reload it on every trace update.
     setInnerHTMLPreservingVisuals(currentNode, nextNode.innerHTML);
     restoreLiveTraceDisclosureState(currentNode, disclosures);
   }
@@ -19213,8 +19196,7 @@ function renderBackgroundAgentDetail() {
       scrollState: captureKeyedScrollState(list, list),
       followBottom: list.scrollHeight - list.scrollTop - list.clientHeight <= 60,
       setContents: setInnerHTMLPreservingVisuals,
-      adoptRow: canAdoptVisualRow,
-      isTransientRow: isLiveTimelineRow,
+      ...visualRowAdoption,
     });
     const header = pane.querySelector('.side-chat-kicker');
     const nextHeader = template.querySelector('.side-chat-kicker');

@@ -993,6 +993,13 @@ export function canAdoptVisualRow(current, next) {
     && currentKeys.every((key, index) => !!key && key === nextKeys[index]);
 }
 
+// Desktop timeline reconcile options: the live streaming row is transient and
+// its committed successor adopts it, so visuals stay mounted at turn end.
+export const visualRowAdoption = Object.freeze({
+  adoptRow: canAdoptVisualRow,
+  isTransientRow: (node) => String(node?.getAttribute?.('data-chat-row-key') || '').startsWith('live:'),
+});
+
 // Live-only wrappers (marked data-visual-transparent) that sit between a row
 // and its answer. When the committed row no longer has them, they cannot be
 // removed without detaching (and reloading) the iframe inside, so they become
