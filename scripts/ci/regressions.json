@@ -246,7 +246,8 @@
         "npx tsx src/gateway/external-agents/native-tool-map.regression.ts",
         "npx tsx src/gateway/external-agents/agent-folder-groups.regression.ts",
         "npx tsx src/gateway/imports/import-agents.regression.ts",
-        "npx tsx src/gateway/dots/dots.regression.ts"
+        "npx tsx src/gateway/dots/dots.regression.ts",
+        "npx tsx src/gateway/imports/import-discovery.regression.ts"
       ],
       "seconds": 10
     },
