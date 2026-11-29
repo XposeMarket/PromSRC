@@ -43,7 +43,8 @@ async function main(): Promise<void> {
     assert.ok(ids(store.listRecordsForSession('old', 100)).includes('rPast'), 'out-of-order insert listed');
 
     // Timing guard: repeated list calls must not re-sort.
-    for (let i = 0; i < 25_000; i += 1) (store as any).recordCache.set(`bulk${i}`, rec(`bulk${i}`, base - i * 1000, 'bulk'));
+    // Order comes from the index (every run), not only the resident full records.
+    for (let i = 0; i < 25_000; i += 1) (store as any).index.set(`bulk${i}`, { at: base - i * 1000, sessionId: 'bulk', codingSessionId: '' });
     (store as any).sortedIds = null;
     store.listRecords(100); // one rebuild
     const t = performance.now();

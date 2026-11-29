@@ -302,9 +302,15 @@
       "name": "Verify git read cache and process store ordering",
       "run": [
         "npm run test:git-read-cache",
-        "npm run test:process-store-order"
+        "npm run test:process-store-order",
+        "npm run test:process-store-resident"
       ],
-      "seconds": 2
+      "seconds": 4
+    },
+    {
+      "name": "Verify sidebar chat metadata stays out of the transcript cache",
+      "run": "npm run test:session-identity-peek",
+      "seconds": 1
     },
     {
       "name": "Verify context window contract",

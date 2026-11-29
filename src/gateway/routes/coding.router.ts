@@ -28,7 +28,7 @@ import {
 } from '../coding/workspace-context';
 import { findProjectBySessionId } from '../projects/project-store';
 import { getConfig } from '../../config/config.js';
-import { getSession, getSessionSummaryById, getWorkspace, sessionExists, getSessionStorageDirectory } from '../session';
+import { getSession, getSessionSummaryById, getWorkspace, peekSessionWorkspaceIdentity, sessionExists, getSessionStorageDirectory } from '../session';
 import { getConnector, isConnectorConnected } from '../../integrations/connector-registry';
 
 export const router = express.Router();
@@ -137,11 +137,14 @@ router.get('/api/coding/session-metadata', async (req, res) => {
     const configuredRoot = resolveCodingRoot(getConfig().getWorkspacePath());
     const codingByRoot = new Map<string, Promise<Awaited<ReturnType<typeof getCodingWorkspaceSessionAsync>>>>();
     const metadataFor = async (sessionId: string) => {
-      const session = getSession(sessionId);
+      // Four fields, not the transcript: getSession() would pull every cold chat in the
+      // batch into the session cache (~290 MB retained after one desktop reconnect).
+      const identity = peekSessionWorkspaceIdentity(sessionId);
+      if (!identity) return { sessionId, connected: false };
       const project = findProjectBySessionId(sessionId);
       const projectRoot = String(project?.workspacePath || '').trim();
-      const canvasRoot = String(session.canvasProjectRoot || '').trim();
-      const sessionRoot = String(session.workspace || '').trim();
+      const canvasRoot = String(identity.canvasProjectRoot || '').trim();
+      const sessionRoot = String(identity.workspace || '').trim();
       const rawRoot = projectRoot || canvasRoot || sessionRoot;
       const root = resolveCodingRoot(rawRoot);
       const scoped = Boolean(
@@ -166,12 +169,12 @@ router.get('/api/coding/session-metadata', async (req, res) => {
         connected: true,
         root,
         branch,
-        projectName: String(project?.name || session.canvasProjectLabel || '').trim() || undefined,
-        repositoryName: String(session.canvasProjectLink?.github?.repoFullName || coding.name || '').trim() || undefined,
+        projectName: String(project?.name || identity.canvasProjectLabel || '').trim() || undefined,
+        repositoryName: String(identity.canvasProjectLink?.github?.repoFullName || coding.name || '').trim() || undefined,
       };
     };
-    // getSession() parses a cold transcript synchronously (460 KB on average, tens of MB for
-    // long chats). Mapping all ids in one Promise.all ran every load back to back before the
+    // A cold chat is still parsed once per file version (460 KB on average, tens of MB for
+    // long chats). Mapping all ids in one Promise.all ran every parse back to back before the
     // first await, freezing the gateway ~345 ms per sidebar batch. Yield before each chat so
     // only one parse runs per tick; the Git reads per root still run concurrently.
     const pendingRows: ReturnType<typeof metadataFor>[] = [];
