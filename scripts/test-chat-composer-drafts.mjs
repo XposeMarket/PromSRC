@@ -6,13 +6,19 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
-const source = read('web-ui/src/features/chat/composer-drafts.js').replace(/\bexport\s+/g, '');
+// The draft store imports the secret guard; stub it so this stays a pure
+// storage test (scripts/test-secret-draft-guard.mjs covers the guard itself).
+const source = read('web-ui/src/features/chat/composer-drafts.js')
+  .replace(/^\s*import\s.+$/gm, '')
+  .replace(/\bexport\s+/g, '');
 const values = new Map();
 const context = {
   localStorage: {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
   },
+  containsRecognizableSecret: () => false,
+  removeRecognizableSecrets: (text) => text,
   Date,
 };
 vm.runInNewContext(`${source}\nthis.drafts = { composerDraftKey, readComposerDraft, saveComposerDraft, moveComposerDraft };`, context);
