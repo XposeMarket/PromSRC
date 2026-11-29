@@ -782,8 +782,10 @@ assert.match(
   'the restart endpoint must report the effective durable target session',
 );
 
-assert.match(ws, /pm_reload_pending_until/, 'explicit reload must coordinate with service-worker takeover');
-assert.match(index, /pendingUntil > Date\.now\(\)/, 'controllerchange must suppress a duplicate pending reload');
+const reloadCoordinator = read('web-ui/src/features/chat/app-reload-coordinator.js');
+assert.match(ws, /from '\.\/features\/chat\/app-reload-coordinator\.js'/, 'explicit reload must go through the shared reload coordinator');
+assert.match(reloadCoordinator, /GUARD_KEY = 'pm_reload_pending_until'/, 'explicit reload must coordinate with service-worker takeover');
+assert.match(index, /if \(window\.pmIsReloadGuardActive\(\)\) return;[\s\S]{0,400}if \(parsed > Date\.now\(\)\) return;/, 'controllerchange must suppress a duplicate pending reload (coordinator guard, with a legacy-format fallback)');
 assert.match(gatewayServer, /type: 'gateway_heartbeat'/, 'gateway must send application-level WebSocket heartbeats');
 assert.match(ws, /_WS_STALE_AFTER_MS/, 'client must track an inbound-silence threshold');
 assert.match(ws, /type: 'ws:stale'/, 'client must report and replace an OPEN-but-silent WebSocket');
