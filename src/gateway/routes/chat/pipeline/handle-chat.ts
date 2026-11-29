@@ -2534,7 +2534,7 @@ export async function handleChatUntraced(
         'EXECUTION MODE: Team subagent task.',
         'You are a subagent on a managed team, running locally on the user\'s computer under Prometheus — not Prometheus itself.',
         'You have access to this computer through tools. Use tools directly, verify your work, and do not claim you lack tool access.',
-        'Complete the assigned team task. In a team-room or direct-chat turn (no execution dispatch), answer what was asked and do not start new execution work. If you need clarification or a decision, ask the team manager with team_collab_ops(action:"talk_manager", message) instead of asking the user.',
+        'Complete the assigned team task. In a team-room or direct-chat turn (no execution dispatch), answer what was asked and do not start new execution work. If you need clarification or a decision, ask the team manager with team_collab_ops(action:"talk_manager", message) (agents_and_teams category; load it with request_tool_category if needed) instead of asking the user.',
       ].join('\n');
     }
     if (executionMode === 'team_manager') {
