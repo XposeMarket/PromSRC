@@ -40,6 +40,24 @@ export function isExternalSideEffect(toolName: string, args: any = {}): boolean 
   return name === 'vercel_create_deployment' || name.startsWith('vercel_delete_') || (name === 'vercel_api_request' && writeRequest);
 }
 
+/**
+ * True when a dispatch error is the remote service's own 4xx answer (other than 408 Request
+ * Timeout): the service received the request and refused it, so the write did not happen and
+ * a corrected retry is safe. Connectors report these as `<Service> API error <status>: <body>`
+ * (thrown as-is, so the executor's `Error: ` / `Tool execution failed: ` prefix may precede it).
+ * The match is anchored to the start so a status quoted inside some other error's text never
+ * counts. Timeouts, resets, 5xx and anything unrecognised stay uncertain.
+ *
+ * Nov 28 2026: GitHub's `405 Required status check "verify" is failing` on a PR merge was
+ * recorded as uncertain, so the retry after CI passed was refused until forced.
+ */
+const DEFINITE_REFUSAL = /^(?:(?:Tool execution failed|Error|ERROR):\s*)*[A-Za-z][\w.-]{0,24}(?: [A-Za-z][\w.-]{0,24}){0,2} API error (4\d\d):/;
+export function isDefiniteRemoteRefusal(errorText: unknown): boolean {
+  const match = DEFINITE_REFUSAL.exec(String(errorText ?? '').trimStart());
+  return !!match && match[1] !== '408';
+}
+const blocksRetry = (r: OperationRecord) => r.status === 'intent' || (r.status === 'uncertain' && !isDefiniteRemoteRefusal(r.error));
+
 /** Single gateway writer; synchronous append + fsync puts intent before dispatch and commit before returning. */
 export class OperationLedger {
   private records = new Map<string, OperationRecord>();
@@ -137,7 +155,8 @@ export class OperationLedger {
   }
   commitOperation(opId: string, resultSummary: string): void { this.finish(opId, 'committed', { resultSummary: resultSummary.slice(0, 2000) }); }
   failOperation(opId: string, error: string): void { this.finish(opId, 'failed', { error: error.slice(0, 2000) }); }
-  findOpenOperations(): OperationRecord[] { return [...this.records.values()].filter(r => r.status === 'intent' || r.status === 'uncertain'); }
+  // A record left `uncertain` by a definite 4xx refusal (written before refusals became `failed`) is not open.
+  findOpenOperations(): OperationRecord[] { return [...this.records.values()].filter(blocksRetry); }
   markInterruptedOperations(bootTime: number): OperationRecord[] {
     for (const r of this.findOpenOperations()) if (r.status === 'intent' && Date.parse(r.at) < bootTime) this.finish(r.opId, 'uncertain');
     return this.findOpenOperations().filter(r => r.status === 'uncertain');
@@ -145,7 +164,7 @@ export class OperationLedger {
   refusal(input: OperationInput): string | undefined {
     const key = input.idempotencyKey || operationIdempotencyKey(input.sessionId, input.toolName, input.args);
     const matching = [...this.records.values()].filter(r => r.idempotencyKey === key).reverse();
-    const open = matching.find(r => r.status === 'intent' || r.status === 'uncertain');
+    const open = matching.find(blocksRetry);
     if (open) {
       const why = open.status === 'uncertain' && open.error
         ? `previous attempt returned an error (${open.error.slice(0, 160)})`
@@ -161,8 +180,11 @@ export class OperationLedger {
     const opId = this.beginOperation(input); // No await between check and intent: concurrent dispatch cannot race.
     const result = await run();
     // A transport error may follow a successful remote write: leave intent open, never make it retryable.
+    // A definite 4xx refusal from the service did not write anything: record it failed (retryable).
+    const errorText = String(result.result ?? 'error');
     if (!result.error) this.commitOperation(opId, String(result.result ?? ''));
-    else this.finish(opId, 'uncertain', { error: String(result.result ?? 'error').slice(0, 2000) });
+    else if (isDefiniteRemoteRefusal(errorText)) this.failOperation(opId, errorText);
+    else this.finish(opId, 'uncertain', { error: errorText.slice(0, 2000) });
     return result;
   }
 }

@@ -2,7 +2,7 @@ import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { OperationLedger, operationIdempotencyKey, isExternalSideEffect } from './operation-ledger';
+import { OperationLedger, operationIdempotencyKey, isExternalSideEffect, isDefiniteRemoteRefusal } from './operation-ledger';
 
 async function main(): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'operation-ledger-'));
@@ -42,6 +42,33 @@ async function main(): Promise<void> {
     const errorInput = { ...input, args: { body: 'timeout' } };
     await restarted.execute(errorInput, async () => ({ result: 'timeout', error: true }));
     check(() => assert.match(restarted.refusal(errorInput)!, /Outcome uncertain/));
+    // A definite 4xx answer from the service (the Nov 28 merge refused by a failing required check)
+    // is recorded failed, so the identical call is allowed once the cause is fixed.
+    const mergeInput = { sessionId: 'session-a', toolName: 'connector_github_merge_pr', args: { owner: 'o', repo: 'r', pr_number: 980 } };
+    let merges = 0;
+    const refused = await restarted.execute(mergeInput, async () => { merges++; return { result: 'Error: GitHub API error 405: {"message":"Required status check \\"verify\\" is failing."}', error: true }; });
+    check(() => assert.equal(refused.error, true));
+    check(() => assert.equal(restarted.refusal(mergeInput), undefined, 'a 405 refusal does not block the retry'));
+    check(() => assert.equal(restarted.findOpenOperations().some(r => r.toolName === 'connector_github_merge_pr'), false, 'a refusal is not an open operation'));
+    await restarted.execute(mergeInput, async () => { merges++; return { result: 'merged', error: false }; });
+    check(() => assert.equal(merges, 2));
+    check(() => assert.match(restarted.refusal(mergeInput)!, /Already executed/, 'the successful merge still dedupes'));
+    for (const text of ['Tool execution failed: GitHub API error 422: Validation Failed', 'X API error 403: forbidden', 'Error: Vercel API error 409: conflict', 'Notion API error 429: rate limited', 'Error: Google Drive API error 404: not found', 'openai_codex API error 400: bad request']) {
+      check(() => assert.equal(isDefiniteRemoteRefusal(text), true, text));
+    }
+    for (const text of ['GitHub API error 408: timeout', 'GitHub API error 500: server', 'GitHub API error 502: bad gateway', 'Error: fetch failed', 'timeout', 'Error: socket hang up after GitHub API error 404 earlier', 'Error: socket hang up after GitHub API error 404: earlier', 'GitHub API error 4040: x', '', undefined]) {
+      check(() => assert.equal(isDefiniteRemoteRefusal(text), false, String(text)));
+    }
+    const serverErrorInput = { ...mergeInput, args: { ...mergeInput.args, pr_number: 981 } };
+    await restarted.execute(serverErrorInput, async () => ({ result: 'Error: GitHub API error 502: Bad Gateway', error: true }));
+    check(() => assert.match(restarted.refusal(serverErrorInput)!, /Outcome uncertain/, 'a 5xx may follow a write: still held'));
+    // A record written uncertain by an older build for a definite refusal no longer blocks.
+    const legacyFile = path.join(dir, 'legacy.jsonl');
+    const legacyKey = operationIdempotencyKey('session-a', 'connector_github_merge_pr', { pr: 1 });
+    fs.writeFileSync(legacyFile, JSON.stringify({ opId: 'legacy', sessionId: 'session-a', toolName: 'connector_github_merge_pr', idempotencyKey: legacyKey, status: 'uncertain', at: new Date(now).toISOString(), error: 'Error: GitHub API error 405: not mergeable' }) + '\n');
+    const legacy = new OperationLedger(legacyFile, () => now);
+    check(() => assert.equal(legacy.refusal({ sessionId: 'session-a', toolName: 'connector_github_merge_pr', args: { pr: 1 } }), undefined));
+    check(() => assert.equal(legacy.findOpenOperations().length, 0));
     check(() => assert.equal(operationIdempotencyKey('s', 't', { b: 2, a: 1 }), operationIdempotencyKey('s', 't', { a: 1, b: 2, force_reexecute: true, final_action_approval_id: 'new' })));
     check(() => assert.notEqual(operationIdempotencyKey('s', 't', { body: 'a' }), operationIdempotencyKey('s', 't', { body: 'b' })));
     // Parallel calls share a synchronous check/intent boundary.
