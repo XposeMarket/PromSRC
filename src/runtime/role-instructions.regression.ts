@@ -46,6 +46,26 @@ function toolTokens(paragraph: string): string[] {
   return out;
 }
 
+/** Parameter names documented in a call mention: team_ops_wrapper(action:"x", team_id="t", agent_id, message, background?). */
+function callParamNames(inner: string): string[] {
+  const pieces: string[] = [];
+  let depth = 0;
+  let quote = '';
+  let current = '';
+  for (const ch of inner) {
+    if (quote) { if (ch === quote) quote = ''; current += ch; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
+    if (ch === '{' || ch === '[') depth += 1;
+    if (ch === '}' || ch === ']') depth -= 1;
+    if (ch === ',' && depth === 0) { pieces.push(current); current = ''; continue; }
+    current += ch;
+  }
+  pieces.push(current);
+  return pieces
+    .map((piece) => piece.trim().match(/^([a-z_][a-z0-9_]*)\??\s*(?:[:=]|$)/)?.[1] || '')
+    .filter(Boolean);
+}
+
 function paragraphs(text: string): string[] {
   return text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
 }
@@ -69,7 +89,14 @@ async function main() {
   const names = (tools: any[]) => new Set<string>(tools.map((t: any) => String(t?.function?.name || '')));
   const core = names(buildTools(deps, new Set()));
   const surface = (categories: string[]) => names(buildTools(deps, new Set(categories)));
-  const visible = names(buildTools(deps, undefined));
+  const visibleDefs = buildTools(deps, undefined) as any[];
+  const visible = names(visibleDefs);
+  // Schema properties the model actually sees, for documented-parameter checks.
+  const schemaProps = new Map<string, Set<string>>(visibleDefs.map((def: any) => [
+    String(def?.function?.name || ''),
+    new Set(Object.keys(def?.function?.parameters?.properties || {})),
+  ]));
+  const PARAM_LINTED_TOOLS = /\b(team_ops_wrapper|team_collab_ops|background_ops)\(([^()]*)\)/g;
   const isKnown = (name: string) => visible.has(name) || isSchemaHiddenCompatToolName(name);
   const minus = (set: Set<string>, drop: readonly string[]) => new Set([...set].filter((n) => !drop.includes(n)));
 
@@ -188,6 +215,13 @@ async function main() {
       for (const match of paragraph.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\(/g)) {
         if (!isKnown(match[1])) found.push(`${fixture.role} / ${label}: calls unknown tool ${match[1]}(...)`);
       }
+      for (const call of paragraph.matchAll(PARAM_LINTED_TOOLS)) {
+        const props = schemaProps.get(call[1]);
+        if (!props || props.size === 0) continue;
+        for (const param of callParamNames(call[2])) {
+          if (!props.has(param)) found.push(`${fixture.role} / ${label}: ${call[1]}(...) documents parameter "${param}", which its schema does not have`);
+        }
+      }
       const mentioned = new Set(toolTokens(paragraph).filter(isKnown));
       const where = `${fixture.role} / ${label} [${paragraph.slice(0, 48).replace(/\s+/g, ' ')}...]`;
       for (const tool of mentioned) {
@@ -218,6 +252,8 @@ async function main() {
   assert.ok(lintText(workerFixture, 'control', 'Switch with set_current_model when the task is light.').some((f) => f.includes('names set_current_model')), 'catches withheld tools');
   assert.ok(lintText(memberFixture, 'control', 'Dispatch work with team_ops_wrapper(action:"dispatch").').some((f) => f.includes('names team_ops_wrapper')), 'catches tools a member never gets');
   assert.ok(lintText(workerFixture, 'control', `${dup}\n${dup}`).some((f) => f.includes('repeats')), 'catches repeated sentences');
+  const managerFixture = fixtures.find((f) => f.role === 'team_manager')!;
+  assert.ok(lintText(managerFixture, 'control', 'Ask with team_ops_wrapper(action:"request_member_turn", team_id, agent_id, prompt).').some((f) => f.includes('parameter "prompt"')), 'catches documented parameters the schema lacks');
 
   const failures: string[] = [];
   for (const fixture of fixtures) {

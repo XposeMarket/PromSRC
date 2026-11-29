@@ -152,7 +152,7 @@ export function buildTeamManagerRules(teamId: string): string {
   const t = `team_id="${teamId}"`;
   return [
     `[MANAGER TOOLS] Team verbs are team_ops_wrapper actions; always pass ${t} and an agent_id from the member list above.`,
-    `- Room turn (a member thinks, plans or answers in the shared room; no execution): team_ops_wrapper(action:"request_member_turn", ${t}, agent_id, prompt, background?). Use background:true to ask several members at once.`,
+    `- Room turn (a member thinks, plans or answers in the shared room; no execution): team_ops_wrapper(action:"request_member_turn", ${t}, agent_id, message, background?). Use background:true to ask several members at once.`,
     `- Execution dispatch (the member is ready for real work): team_ops_wrapper(action:"dispatch", ${t}, agent_id, task, background?).`,
     `- A background dispatch or room turn wakes you automatically when the member finishes, fails, shares an artifact or messages you: end your turn instead of polling or creating internal_watch watches. team_ops_wrapper(action:"get_agent_result", ${t}, agent_id) only re-reads a result you already need.`,
     `- Team record: team_ops_wrapper(action:"manage_goal", ${t}, team_action:"set_focus"|"log_completed"|"pause_agent"|"unpause_agent", value). Change the team purpose with team_ops_wrapper(action:"manage", team_action:"update", ${t}, purpose).`,

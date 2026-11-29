@@ -168,13 +168,15 @@ async function main() {
     assert.equal(explicit.text, COMPACT_BUSY, 'explicit user input is refused while compacting');
     const ordinaryBefore = fake.ordinary;
     let scheduledText;
-    // Exact six-argument call the real timer-runner.ts:111 makes: (message, sessionId, sendSSE, pinned, abortSignal, callerContext).
-    // No flags and no turn origin: the trusted signal is the "[Timer fired]" message prefix, as in timer-runner.ts:84.
+    // The call the timer runner makes through the server-v2 wiring: no turn origin, and the
+    // timer identity is flags.syntheticTimer (since 2026-11-29 the "[Timer fired]" text alone is
+    // ordinary user input).
     const timerAbort = { aborted: false, signal: new AbortController().signal };
     const scheduled = runInteractiveTurn(
       '[Timer fired]\nUser asked earlier: wake\nTimer label: r3\nScheduled for: now\nProceed now as if the user just sent this request.',
       id, () => {}, undefined, timerAbort,
       '[Timer r3-timer] This is a delayed main-chat user turn. Treat it like the user just sent it in this same chat session.',
+      undefined, undefined, undefined, undefined, { syntheticTimer: true },
     ).then((r) => { scheduledText = r?.text; });
     await tick(200);
     assert.equal(scheduledText, undefined, 'scheduled turn is queued, not answered with busy text');
