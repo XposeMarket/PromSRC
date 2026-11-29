@@ -55,7 +55,8 @@ const REACH_BACK_MS = 10 * 60_000;
  * sent = idempotency tokens of messages sent from Prometheus (never mirrored back as ChatGPT messages).
  */
 interface RoomState { sessionId: string; seen: string[]; syncedAt?: number; lastAt?: number; floorAt?: number; sent?: string[]; uncertain?: UncertainSend | UncertainSend[] }
-interface DotsState { version: 1; rooms: Record<string, RoomState> }
+/** savedAt is a per-process monotonic save time; it decides between state.json and an exit recovery snapshot. */
+interface DotsState { version: 1; rooms: Record<string, RoomState>; savedAt?: number }
 
 function statePath(): string {
   return path.join(getConfig().getConfigDir(), 'dots', 'state.json');
@@ -87,29 +88,57 @@ function scheduleRetry(): void {
   retryDelayMs = Math.min(30_000, retryDelayMs * 2);
 }
 
+let lastSavedAt = 0;
+function nextSavedAt(): number {
+  lastSavedAt = Math.max(Date.now(), lastSavedAt + 1);
+  return lastSavedAt;
+}
+
+function exitSnapshotPath(file: string): string {
+  return `${file}.exit.json`;
+}
+
+/*
+ * Exit-time save. An async write may still be queued on the thread pool with an older snapshot.
+ * Removing its tmp file first makes that rename fail instead of landing after this one; ENOENT means
+ * it already landed (the rename below replaces it) or never got its file (its rename can no longer be
+ * submitted once the process is exiting). If the tmp cannot be removed (EBUSY/EPERM), the older
+ * rename may still win the race for state.json, so the snapshot is also written to a recovery file
+ * with a newer savedAt; the next start adopts whichever of the two is newer.
+ */
+function writeExitSnapshot(): void {
+  const pending = pendingState;
+  if (!pending) return;
+  try {
+    let cancelled = true;
+    if (inflightTmp) {
+      try { fs.unlinkSync(inflightTmp); } catch (error: any) { if (error?.code !== 'ENOENT') cancelled = false; }
+    }
+    fs.mkdirSync(path.dirname(pending.file), { recursive: true });
+    const body = JSON.stringify({ ...pending.state, savedAt: nextSavedAt() }, null, 2);
+    if (!cancelled) {
+      const recovery = exitSnapshotPath(pending.file);
+      const recoveryTmp = `${recovery}.${process.pid}.tmp`;
+      fs.writeFileSync(recoveryTmp, body);
+      fs.renameSync(recoveryTmp, recovery);
+    }
+    const tmp = `${pending.file}.${process.pid}.exit.tmp`;
+    fs.writeFileSync(tmp, body);
+    fs.renameSync(tmp, pending.file);
+  } catch { /* best effort at exit */ }
+}
+
 function installExitFlush(): void {
   if (exitFlushInstalled) return;
   exitFlushInstalled = true;
-  process.once('exit', () => {
-    const pending = pendingState;
-    if (!pending) return;
-    try {
-      // An async write may still be queued on the thread pool with an older snapshot. Removing its
-      // tmp file first makes that rename fail (ENOENT) instead of landing after this one; if it
-      // already landed, the rename below replaces it. The filesystem serializes the two.
-      if (inflightTmp) { try { fs.unlinkSync(inflightTmp); } catch { /* already renamed or gone */ } }
-      fs.mkdirSync(path.dirname(pending.file), { recursive: true });
-      const tmp = `${pending.file}.${process.pid}.exit.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(pending.state, null, 2));
-      fs.renameSync(tmp, pending.file);
-    } catch { /* best effort at exit */ }
-  });
+  process.once('exit', writeExitSnapshot);
 }
 
 async function flushStateWrites(): Promise<void> {
   while (pendingState) {
     const { file, state } = pendingState;
-    const body = JSON.stringify(state, null, 2);
+    const snapshot = JSON.stringify(state, null, 2);
+    const body = JSON.stringify({ ...state, savedAt: nextSavedAt() }, null, 2);
     const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     inflightTmp = tmp;
     try {
@@ -129,7 +158,7 @@ async function flushStateWrites(): Promise<void> {
     lastWriteError = null;
     retryDelayMs = 1_000;
     // Callers mutate the state object in place, so compare content, not just identity.
-    if (pendingState?.file === file && pendingState.state === state && JSON.stringify(state, null, 2) === body) pendingState = null;
+    if (pendingState?.file === file && pendingState.state === state && JSON.stringify(state, null, 2) === snapshot) pendingState = null;
   }
 }
 
@@ -151,13 +180,47 @@ export async function flushDotsState(): Promise<void> {
   }
 }
 
+const exitSnapshotChecked = new Set<string>();
+
 function readState(): DotsState {
-  if (pendingState && pendingState.file === statePath()) return pendingState.state;
-  try {
-    const raw = JSON.parse(fs.readFileSync(statePath(), 'utf8'));
-    if (raw && typeof raw === 'object' && raw.rooms && typeof raw.rooms === 'object') return { version: 1, rooms: raw.rooms };
-  } catch { /* first run */ }
+  const file = statePath();
+  if (pendingState && pendingState.file === file) return pendingState.state;
+  let main: any = null;
+  try { main = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first run */ }
+  if (!exitSnapshotChecked.has(file)) {
+    exitSnapshotChecked.add(file);
+    const adopted = adoptExitSnapshot(file, main);
+    if (adopted) return adopted;
+  }
+  if (main && typeof main === 'object' && main.rooms && typeof main.rooms === 'object') return { version: 1, rooms: main.rooms };
   return { version: 1, rooms: {} };
+}
+
+/** Once per state file: a recovery snapshot from an exit that could not cancel a queued write wins if newer. */
+function adoptExitSnapshot(file: string, main: any): DotsState | null {
+  const recovery = exitSnapshotPath(file);
+  let saved: any = null;
+  try { saved = JSON.parse(fs.readFileSync(recovery, 'utf8')); } catch { return null; }
+  const valid = saved && typeof saved === 'object' && saved.rooms && typeof saved.rooms === 'object';
+  if (!valid || !(Number(saved.savedAt || 0) > Number(main?.savedAt || 0))) {
+    void fs.promises.unlink(recovery).catch(() => undefined);
+    return null;
+  }
+  const state: DotsState = { version: 1, rooms: saved.rooms };
+  writeState(state);
+  // The recovery file is removed only once its content is in state.json.
+  void flushDotsState().then(() => fs.promises.unlink(recovery)).catch(() => undefined);
+  return state;
+}
+
+/** Test hooks: run the exit-time save; drop in-memory write state as a dying process would; recheck recovery files. */
+export function __writeDotsExitSnapshotForTests(): void { writeExitSnapshot(); }
+export function __simulateDotsProcessDeathForTests(): void {
+  pendingState = null;
+  flushing = null;
+  inflightTmp = null;
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  exitSnapshotChecked.clear();
 }
 
 function writeState(state: DotsState): void {

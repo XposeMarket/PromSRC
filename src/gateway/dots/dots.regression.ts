@@ -133,6 +133,10 @@ room.push(msg('user-raul', 'thanks'));
   assert.equal(refused.ok, false);
   assert.equal((refused as any).code, 'agent_unavailable');
 
+  // After a turn the room stays busy until its seen/landed bookkeeping is on disk; wait for that
+  // before syncing so the no-duplicate checks below test the bookkeeping, not a busy skip.
+  const acked = async () => { await sync.flushDotsState(); await new Promise((r) => setImmediate(r)); };
+
   // A turn: sends once as the user, collects BOTH reply messages, no duplicates on the next sync.
   const sse: Array<[string, any]> = [];
   const out = await runner.runExternalAgentTurn({ sessionId: sid, message: 'rebase 899 pls', sendSSE: (e, d) => { sse.push([e, d]); } }, session.getSessionExternalAgent(sid)!);
@@ -144,6 +148,7 @@ room.push(msg('user-raul', 'thanks'));
   s = session.getSession(sid);
   assert.equal(s.history.length, 5);
   assert.equal(s.history[3].content, 'rebase 899 pls');
+  await acked();
   assert.equal((await sync.syncAllDots(true)).added, 0);
   assert.equal(session.getSession(sid).history.length, 5);
 
@@ -159,6 +164,7 @@ room.push(msg('user-raul', 'thanks'));
   registry.setExternalAgentAdapterForTests(adapter, 'openai-dots');
   room.push(msg(DOT_AUTHOR, 'FYI: build finished.', { message_metadata: { turn_trigger: 'parent_notification' } }));
   await runner.runExternalAgentTurn({ sessionId: sid, message: 'ok thanks', sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
+  await acked();
   assert.equal((await sync.syncAllDots(true)).added, 1, 'the earlier dot post is not skipped');
   assert.ok(session.getSession(sid).history.some((m: any) => m.content === 'FYI: build finished.'));
 
@@ -312,6 +318,51 @@ room.push(msg('user-raul', 'thanks'));
     }
     await sync.flushDotsState();
     assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).rooms['room-save-fails'].seen.includes('m-unsaved'), 'saved after recovery');
+
+    // Exit while an older async write is stuck and its tmp file cannot be removed (EBUSY): that older
+    // rename may still land after the exit save, so the exit save also leaves a newer recovery snapshot
+    // and the next start adopts it instead of the stale state.json.
+    const recoveryFile = `${stateFile}.exit.json`;
+    const realUnlinkSync = fs.unlinkSync;
+    let releaseRename: (() => void) | null = null;
+    (fs.promises as any).rename = () => new Promise<void>((resolve) => { releaseRename = resolve; });
+    try {
+      sync.rememberSeen('room-exit', ['m-old']);
+      for (let i = 0; i < 50 && !releaseRename; i += 1) await new Promise((r) => setTimeout(r, 5));
+      assert.ok(releaseRename, 'the older write is stuck in rename');
+      sync.rememberSeen('room-exit', ['m-new']);
+      (fs as any).unlinkSync = () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); };
+      sync.__writeDotsExitSnapshotForTests();
+    } finally {
+      (fs as any).unlinkSync = realUnlinkSync;
+      (fs.promises as any).rename = realRename;
+    }
+    const recovery = JSON.parse(fs.readFileSync(recoveryFile, 'utf8'));
+    assert.deepEqual(recovery.rooms['room-exit'].seen.slice(-2), ['m-old', 'm-new'], 'recovery snapshot holds the newest state');
+    // The stuck older rename lands after the exit save and the process dies.
+    const stale = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    stale.rooms['room-exit'] = { ...recovery.rooms['room-exit'], seen: ['m-old'] };
+    stale.savedAt = Number(recovery.savedAt) - 5;
+    fs.writeFileSync(stateFile, JSON.stringify(stale));
+    sync.__simulateDotsProcessDeathForTests();
+    assert.ok(sync.getSeenIds('room-exit').has('m-new'), 'the newer recovery snapshot wins over the stale state.json');
+    await sync.flushDotsState();
+    for (let i = 0; i < 50 && fs.existsSync(recoveryFile); i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).rooms['room-exit'].seen.includes('m-new'), 'adopted state is saved to state.json');
+    assert.equal(fs.existsSync(recoveryFile), false, 'recovery file removed once saved');
+    // An exit with nothing stuck writes state.json only, no recovery file.
+    sync.rememberSeen('room-exit', ['m-clean']);
+    sync.__writeDotsExitSnapshotForTests();
+    assert.equal(fs.existsSync(recoveryFile), false, 'no recovery file when the queued write could be cancelled');
+    assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).rooms['room-exit'].seen.includes('m-clean'));
+    await sync.flushDotsState();
+    // An older recovery snapshot left behind is ignored and removed.
+    fs.writeFileSync(recoveryFile, JSON.stringify({ version: 1, rooms: { 'room-exit': { sessionId: 'x', seen: ['m-ancient'] } }, savedAt: 1 }));
+    sync.__simulateDotsProcessDeathForTests();
+    assert.equal(sync.getSeenIds('room-exit').has('m-ancient'), false, 'an older recovery snapshot does not win');
+    for (let i = 0; i < 50 && fs.existsSync(recoveryFile); i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(fs.existsSync(recoveryFile), false, 'stale recovery file removed');
+    void releaseRename;
   }
 
   // A whole page of new messages means older ones may be missing: the chat says so.
