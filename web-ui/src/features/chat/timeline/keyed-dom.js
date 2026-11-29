@@ -255,7 +255,8 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
   const currentChildren = Array.from(root.children || []);
   const currentOccurrences = new Map();
   const nextOccurrences = new Map();
-  const existing = new Map(currentChildren.map((node, index) => [directKey(node, index, currentOccurrences), node]));
+  const currentKeys = currentChildren.map((node, index) => directKey(node, index, currentOccurrences));
+  const existing = new Map(currentChildren.map((node, index) => [currentKeys[index], node]));
   const retained = new Set();
   const ordered = [];
   let created = 0;
@@ -264,11 +265,41 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
   const setContents = typeof options.setContents === 'function'
     ? options.setContents
     : ((node, markup) => { node.innerHTML = markup; });
+  const nextKeys = nextChildren.map((nextNode, index) => directKey(nextNode, index, nextOccurrences));
+  const nextByKey = new Map(nextChildren.map((nextNode, index) => [nextKeys[index], nextNode]));
+  // A row that is about to lose its live content may be adopted by a new row
+  // that carries the same content (options.adoptRow decides), so interactive
+  // visuals keep their browsing context instead of reloading. Candidates are
+  // rows whose key vanishes, rows whose same-key successor no longer carries
+  // that content, and options.isTransientRow rows (the live bubble). The last
+  // case exists because the desktop commit briefly renders the committed row
+  // AND the still-populated live row, then drops the live row one render
+  // later; the live row's stand-in for that one render is a throwaway clone.
+  const isTransientRow = typeof options.isTransientRow === 'function' ? options.isTransientRow : () => false;
+  const adoptable = typeof options.adoptRow === 'function'
+    ? currentChildren.filter((node, index) => {
+      const sameKeyNext = nextByKey.get(currentKeys[index]);
+      return !sameKeyNext || isTransientRow(node) || !options.adoptRow(node, sameKeyNext);
+    })
+    : [];
+  const claimed = new Set();
+  let adopted = 0;
 
   nextChildren.forEach((nextNode, index) => {
-    const key = directKey(nextNode, index, nextOccurrences);
-    const current = existing.get(key);
-    if (current && current.tagName === nextNode.tagName) {
+    const key = nextKeys[index];
+    let current = existing.get(key);
+    if (current && claimed.has(current)) current = null;
+    if (!current && adoptable.length) {
+      const adoptIndex = adoptable.findIndex((candidate) => !retained.has(candidate)
+        && candidate.tagName === nextNode.tagName
+        && options.adoptRow(candidate, nextNode));
+      if (adoptIndex >= 0) {
+        current = adoptable.splice(adoptIndex, 1)[0];
+        claimed.add(current);
+        adopted += 1;
+      }
+    }
+    if (current && !retained.has(current) && current.tagName === nextNode.tagName) {
       retained.add(current);
       if (sameRenderSignature(current, nextNode)) {
         reused += 1;
@@ -304,7 +335,7 @@ export function reconcileKeyedTimelineRows(root, html, options = {}) {
     if (root.__promTimelineRestoreRevision !== restoreRevision) return;
     restoreScroll(root, scroller, options.scrollState, options.followBottom === true);
   });
-  const stats = Object.freeze({ created, updated, removed, reused, total: ordered.length, durationMs: Number((now() - startedAt).toFixed(3)) });
+  const stats = Object.freeze({ created, updated, removed, reused, adopted, total: ordered.length, durationMs: Number((now() - startedAt).toFixed(3)) });
   const diagnostics = globalThis.__PROM_CHAT_TIMELINE_DIAGNOSTICS || (globalThis.__PROM_CHAT_TIMELINE_DIAGNOSTICS = { commits: 0, created: 0, updated: 0, removed: 0, reused: 0, last: null });
   diagnostics.commits += 1;
   diagnostics.created += created;
@@ -344,6 +375,8 @@ export function reconcileKeyedTimelinePanes(root, html, options = {}) {
       scrollState,
       followBottom: scrollState.nearBottom,
       setContents: options.setContents,
+      adoptRow: options.adoptRow,
+      isTransientRow: options.isTransientRow,
     });
     const currentHeader = currentPane.querySelector('.side-chat-pane-header, .side-chat-header');
     const nextHeader = nextPane.querySelector('.side-chat-pane-header, .side-chat-header');

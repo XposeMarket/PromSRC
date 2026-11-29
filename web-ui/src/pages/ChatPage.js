@@ -15,7 +15,7 @@ import { backgroundSpawnLaneSummary, backgroundSpawnStatusLabel, mergeBackground
 import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js';
 import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { renderSourcePills } from '../cards/index.js';
-import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals } from '../utils.js';
+import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, canAdoptVisualRow } from '../utils.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
 import { formatModelDisplayName, formatModelWithReasoning } from '../model-display.js';
 import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
@@ -14810,11 +14810,15 @@ function renderSessionThinkingBodyHtml(sessionId) {
             ${showLiveTrace ? liveTraceHtml : ''}
             ${pendingImageHtml}
             ${showAnswerText
-              ? `<div id="streaming-text-content">${renderAssistantContent(st.streamingAIText)}</div>`
+              ? `<div id="streaming-text-content" data-visual-transparent>${renderAssistantContent(st.streamingAIText)}</div>`
               : (showLiveTrace || pendingImageHtml || liveApprovalsHtml || hasPlan ? '' : (window.PROM_THEME_ENGINE?.thinkingDotsHtml(String(st.turnStartedAt || '')) || '<div class="thinking" role="status" aria-label="Thinking"><div class="thinking-dot"></div><div class="thinking-dot"></div><div class="thinking-dot"></div></div>'))
             }
             ${liveApprovalsHtml}
             ${inlinePlanHtml}`;
+}
+
+function isLiveTimelineRow(node) {
+  return String(node?.getAttribute?.('data-chat-row-key') || '').startsWith('live:');
 }
 
 function renderSessionThinkingHtml(sessionId) {
@@ -14836,7 +14840,7 @@ function renderSessionThinkingHtml(sessionId) {
       <div class="msg ai${thinkingOnly ? ' thinking-only' : ''}" id="${sessionId === window.activeChatSessionId ? 'thinking-msg' : `thinking-msg-${escHtml(sessionId)}`}">
         <div class="msg-bubble-stack">
           <div class="msg-body" data-live-stream-body="${escHtml(sessionId)}">
-            <div data-live-stream-content>${renderSessionThinkingBodyHtml(sessionId)}</div>
+            <div data-live-stream-content data-visual-transparent>${renderSessionThinkingBodyHtml(sessionId)}</div>
           </div>
         </div>
       </div>
@@ -15368,7 +15372,7 @@ function renderChatMessages() {
       ${sideActive ? renderSideChatPaneHtml(paneBudgets.side) : renderBackgroundAgentSidePaneHtml(backgroundAgentRecord, paneBudgets.side)}
     `;
     container.classList.add('side-chat-split-shell');
-    const panesReconciled = reconcileKeyedTimelinePanes(container, splitHtml, { setContents: setInnerHTMLPreservingVisuals });
+    const panesReconciled = reconcileKeyedTimelinePanes(container, splitHtml, { setContents: setInnerHTMLPreservingVisuals, adoptRow: canAdoptVisualRow, isTransientRow: isLiveTimelineRow });
     if (!panesReconciled) setInnerHTMLPreservingVisuals(container, splitHtml);
     const mainPane = container.querySelector('.side-chat-main-messages');
     const sidePane = container.querySelector('#side-chat-messages, #background-agent-side-messages');
@@ -15400,6 +15404,10 @@ function renderChatMessages() {
     scrollState: _timelineScroll,
     followBottom: !window.chatMessagesUserScrolledUp,
     setContents: setInnerHTMLPreservingVisuals,
+    // The live streaming row becomes the committed message row; adopting it
+    // keeps interactive visuals mounted instead of reloading them at turn end.
+    adoptRow: canAdoptVisualRow,
+    isTransientRow: isLiveTimelineRow,
   });
   restoreProcessPanelScroll(_panelScroll);
   syncDesktopQuestionComposerPopover(window.activeChatSessionId);
@@ -15611,7 +15619,17 @@ function patchLiveTraceEntries(currentTrace, nextTrace) {
     const currentNode = existing.get(key);
     if (currentNode && currentNode.tagName === nextNode.tagName && currentNode.className === nextNode.className) {
       const markup = nextNode.outerHTML;
-      if ((liveTraceRenderedMarkup.get(currentNode) || currentNode.outerHTML) !== markup) {
+      if ((liveTraceRenderedMarkup.get(currentNode) || currentNode.outerHTML) !== markup
+        && currentNode.querySelector('iframe[data-prom-visual="true"]')) {
+        // Morph entries that host an interactive visual; replacing the node
+        // would restart the visual's sandbox.
+        const disclosures = captureLiveTraceDisclosureState(currentNode);
+        syncLiveTraceNodeAttributes(currentNode, nextNode);
+        setInnerHTMLPreservingVisuals(currentNode, nextNode.innerHTML);
+        restoreLiveTraceDisclosureState(currentNode, disclosures);
+        liveTraceRenderedMarkup.set(currentNode, markup);
+        ordered.push(currentNode);
+      } else if ((liveTraceRenderedMarkup.get(currentNode) || currentNode.outerHTML) !== markup) {
         const disclosures = captureLiveTraceDisclosureState(currentNode);
         const replacement = nextNode.cloneNode(true);
         liveTraceRenderedMarkup.set(replacement, markup);
@@ -15656,7 +15674,7 @@ function patchLiveTraceGroup(currentGroup, nextGroup) {
     patchLiveTraceEntries(currentTrace, nextTrace);
   } else if (currentBody && nextBody && currentBody.innerHTML !== nextBody.innerHTML) {
     const disclosures = captureLiveTraceDisclosureState(currentBody);
-    currentBody.innerHTML = nextBody.innerHTML;
+    setInnerHTMLPreservingVisuals(currentBody, nextBody.innerHTML);
     restoreLiveTraceDisclosureState(currentBody, disclosures);
   }
   currentGroup.open = wasOpen;
@@ -15677,7 +15695,9 @@ function patchLiveTraceTimelineNode(currentNode, nextNode) {
   syncLiveTraceNodeAttributes(currentNode, nextNode);
   if (currentNode.innerHTML !== nextNode.innerHTML) {
     const disclosures = captureLiveTraceDisclosureState(currentNode);
-    currentNode.innerHTML = nextNode.innerHTML;
+    // Trace prose can contain an interactive visual (pre-tool answer text);
+    // a plain innerHTML write would reload it on every trace update.
+    setInnerHTMLPreservingVisuals(currentNode, nextNode.innerHTML);
     restoreLiveTraceDisclosureState(currentNode, disclosures);
   }
   if (currentNode.matches('details')) currentNode.open = wasOpen;
@@ -19193,6 +19213,8 @@ function renderBackgroundAgentDetail() {
       scrollState: captureKeyedScrollState(list, list),
       followBottom: list.scrollHeight - list.scrollTop - list.clientHeight <= 60,
       setContents: setInnerHTMLPreservingVisuals,
+      adoptRow: canAdoptVisualRow,
+      isTransientRow: isLiveTimelineRow,
     });
     const header = pane.querySelector('.side-chat-kicker');
     const nextHeader = template.querySelector('.side-chat-kicker');

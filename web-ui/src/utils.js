@@ -781,7 +781,9 @@ function installVisualMessageBridge() {
   const broadcastTheme = () => {
     const theme = readVisualTheme();
     document.querySelectorAll('iframe[data-prom-visual="true"]').forEach((frame) => {
-      const visualId = String(frame.getAttribute('data-visual-id') || '');
+      // The document inside the iframe only answers to the id baked into its
+      // srcdoc. A reused frame can carry a newer canonical data-visual-id.
+      const visualId = visualBridgeId(frame);
       if (!visualId || !frame.contentWindow) return;
       try {
         frame.contentWindow.postMessage({ type: 'prometheus:visual-theme', visualId, theme }, '*');
@@ -821,8 +823,12 @@ function installVisualMessageBridge() {
     const frame = Array.from(document.querySelectorAll('iframe[data-prom-visual="true"]'))
       .find((candidate) => candidate.contentWindow === event.source);
     if (!frame) return;
+    // Accept the id baked into the frame's document (bridge id) and report the
+    // frame's canonical id, so a streamed frame kept alive after the turn is
+    // committed keeps resizing and saves state to the persisted artifact.
     const visualId = String(frame.getAttribute('data-visual-id') || '');
-    if (String(data.visualId || '') !== visualId) return;
+    const incomingId = String(data.visualId || '');
+    if (incomingId !== visualId && incomingId !== visualBridgeId(frame)) return;
     if (data.type === 'prometheus:visual-resize') {
       const height = Number(data.height);
       if (!Number.isFinite(height)) return;
@@ -849,6 +855,7 @@ function installVisualMessageBridge() {
       const message = String(data.message || 'Script error').slice(0, 240);
       const pill = document.createElement('div');
       pill.className = 'pc-visual-error';
+      pill.setAttribute('data-visual-adornment', 'error');
       const label = document.createElement('span');
       label.textContent = `This visual hit an error: ${message}`;
       const btn = document.createElement('button');
@@ -927,17 +934,95 @@ function downloadVisualExport(name, dataUrl, mime) {
   viaAnchor();
 }
 
+function visualBridgeId(frame) {
+  return String(frame?.getAttribute?.('data-visual-bridge-id') || frame?.getAttribute?.('data-visual-id') || '');
+}
+
+// A visual iframe is "the same visual" when its renderer + source match. The
+// id is deliberately not part of the key: a streamed visual is built with a
+// local fallback id and the committed message carries the server artifact id
+// for the exact same source. Keying on the id remounted every visual at the
+// end of every turn (blank flash, collapse to min-height, Viz Kit replay).
+// The hash lives on the iframe itself so a wrapper whose attributes were
+// already synced cannot make a changed source look unchanged.
 function visualIframeReuseKey(frame) {
   if (!frame?.getAttribute) return '';
+  const hash = String(frame.getAttribute('data-visual-hash') || '').trim();
+  if (hash) return `frame:${hash}`;
   const wrapper = frame.closest?.('.visual-block');
   const visualId = String(frame.getAttribute('data-visual-id') || '').trim();
   if (!visualId) return '';
-  return [
+  return 'frame:' + [
     visualId,
     String(frame.getAttribute('data-visual-version') || '1'),
     String(wrapper?.getAttribute('data-vis-lang') || ''),
     String(wrapper?.getAttribute('data-vis-code') || ''),
   ].join('\u0000');
+}
+
+// Keep the live browsing context but adopt the next render's identity
+// (canonical artifact id/version, element id). The bridge id stays: it is the
+// id the running document posts with.
+function syncReusedVisualFrame(current, next) {
+  if (!current.hasAttribute('data-visual-bridge-id')) {
+    current.setAttribute('data-visual-bridge-id', String(current.getAttribute('data-visual-id') || ''));
+  }
+  for (const name of ['id', 'data-visual-id', 'data-visual-version', 'data-visual-hash']) {
+    const value = next.getAttribute(name);
+    if (value == null) continue;
+    if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+  }
+}
+
+export function visualContentSignature(node) {
+  if (!node?.querySelectorAll) return [];
+  const frames = node.matches?.('iframe[data-prom-visual="true"]')
+    ? [node]
+    : Array.from(node.querySelectorAll('iframe[data-prom-visual="true"]'));
+  return frames.map(visualIframeReuseKey);
+}
+
+// Row-level adoption: when a timeline row disappears and a differently keyed
+// row with the same interactive visuals appears (the live streaming bubble
+// becoming the committed message), morph the old row instead of replacing it.
+export function canAdoptVisualRow(current, next) {
+  const currentKeys = visualContentSignature(current);
+  if (!currentKeys.length) return false;
+  const nextKeys = visualContentSignature(next);
+  return currentKeys.length === nextKeys.length
+    && currentKeys.every((key, index) => !!key && key === nextKeys[index]);
+}
+
+// Live-only wrappers (marked data-visual-transparent) that sit between a row
+// and its answer. When the committed row no longer has them, they cannot be
+// removed without detaching (and reloading) the iframe inside, so they become
+// layout-neutral carriers instead.
+function isVisualCarrier(node) {
+  return node?.nodeType === 1
+    && (node.hasAttribute('data-visual-transparent') || node.hasAttribute('data-visual-carrier'));
+}
+
+function neutralizeVisualCarrier(node) {
+  if (node.hasAttribute('data-visual-carrier') && node.attributes.length === 2) return;
+  Array.from(node.attributes).forEach((attribute) => node.removeAttribute(attribute.name));
+  node.setAttribute('data-visual-carrier', '1');
+  node.setAttribute('style', 'display:contents');
+}
+
+// Host-inserted siblings of a visual (error pill, mobile save row). They are
+// not part of the rendered markup, so a patch must not delete them while
+// their visual is still mounted.
+function isVisualAdornment(node) {
+  return node?.nodeType === 1 && node.hasAttribute('data-visual-adornment');
+}
+
+function pruneOrphanVisualAdornments(parent) {
+  Array.from(parent?.children || []).forEach((node) => {
+    if (!isVisualAdornment(node)) return;
+    let previous = node.previousElementSibling;
+    while (previous && isVisualAdornment(previous)) previous = previous.previousElementSibling;
+    if (!previous?.classList?.contains('visual-block')) node.remove();
+  });
 }
 
 const liveCardSelector = '.chat-question-card[data-question-id], .chat-approval-card[data-approval-id]';
@@ -948,6 +1033,7 @@ function liveCardKey(node) {
 
 function visualKeyForNode(node) {
   if (!node?.querySelector && !node?.matches) return '';
+  if (isVisualAdornment(node)) return '';
   const frame = node.matches?.('iframe[data-prom-visual="true"]')
     ? node
     : node.querySelector?.('iframe[data-prom-visual="true"]');
@@ -980,7 +1066,7 @@ function syncMorphAttributes(current, next) {
 }
 
 function patchLinearDomNodes(parent, currentNodes, nextNodes, insertBefore = null) {
-  const currentList = Array.from(currentNodes || []);
+  const currentList = Array.from(currentNodes || []).filter((node) => !isVisualAdornment(node));
   const nextList = Array.from(nextNodes || []);
   const shared = Math.min(currentList.length, nextList.length);
   let reused = 0;
@@ -1010,8 +1096,40 @@ function sameVisualKeySequence(currentKeys, nextKeys) {
 }
 
 function patchMorphChildren(parent, nextParent) {
-  const currentChildren = Array.from(parent.childNodes || []);
-  const nextChildren = Array.from(nextParent.childNodes || []);
+  const reused = patchMorphNodeLists(parent, Array.from(parent.childNodes || []), Array.from(nextParent.childNodes || []));
+  pruneOrphanVisualAdornments(parent);
+  return reused;
+}
+
+function patchAnchoredNodeLists(parent, currentChildren, nextChildren, keyOf, keys) {
+  let currentStart = 0;
+  let nextStart = 0;
+  let reused = 0;
+  for (const key of keys) {
+    const currentAnchorIndex = currentChildren.findIndex((node, index) => index >= currentStart && keyOf(node) === key);
+    const nextAnchorIndex = nextChildren.findIndex((node, index) => index >= nextStart && keyOf(node) === key);
+    if (currentAnchorIndex < 0 || nextAnchorIndex < 0) return null;
+    reused += patchLinearDomNodes(
+      parent,
+      currentChildren.slice(currentStart, currentAnchorIndex),
+      nextChildren.slice(nextStart, nextAnchorIndex),
+      currentChildren[currentAnchorIndex],
+    );
+    const anchorResult = morphVisualAnchor(currentChildren[currentAnchorIndex], nextChildren[nextAnchorIndex]);
+    if (!anchorResult) return null;
+    reused += anchorResult.reused;
+    currentStart = currentAnchorIndex + 1;
+    nextStart = nextAnchorIndex + 1;
+  }
+  reused += patchLinearDomNodes(
+    parent,
+    currentChildren.slice(currentStart),
+    nextChildren.slice(nextStart),
+  );
+  return reused;
+}
+
+function patchMorphNodeLists(parent, currentChildren, nextChildren) {
   const currentKeys = currentChildren.map(visualKeyForNode).filter(Boolean);
   const nextKeys = nextChildren.map(visualKeyForNode).filter(Boolean);
 
@@ -1019,34 +1137,36 @@ function patchMorphChildren(parent, nextParent) {
   // segment around those anchors, so a streaming text update can add/remove
   // siblings without ever moving or removing the live iframe node.
   if (currentKeys.length && sameVisualKeySequence(currentKeys, nextKeys)) {
-    let currentStart = 0;
-    let nextStart = 0;
-    let reused = 0;
-    for (const key of nextKeys) {
-      const currentAnchorIndex = currentChildren.findIndex((node, index) => index >= currentStart && visualKeyForNode(node) === key);
-      const nextAnchorIndex = nextChildren.findIndex((node, index) => index >= nextStart && visualKeyForNode(node) === key);
-      if (currentAnchorIndex < 0 || nextAnchorIndex < 0) return patchLinearDomNodes(parent, currentChildren, nextChildren);
-      reused += patchLinearDomNodes(
-        parent,
-        currentChildren.slice(currentStart, currentAnchorIndex),
-        nextChildren.slice(nextStart, nextAnchorIndex),
-        currentChildren[currentAnchorIndex],
-      );
-      const anchorResult = morphVisualDomNode(currentChildren[currentAnchorIndex], nextChildren[nextAnchorIndex]);
-      if (!anchorResult) return patchLinearDomNodes(parent, currentChildren, nextChildren);
-      reused += anchorResult.reused;
-      currentStart = currentAnchorIndex + 1;
-      nextStart = nextAnchorIndex + 1;
-    }
-    reused += patchLinearDomNodes(
-      parent,
-      currentChildren.slice(currentStart),
-      nextChildren.slice(nextStart),
-    );
-    return reused;
+    const reused = patchAnchoredNodeLists(parent, currentChildren, nextChildren, visualKeyForNode, nextKeys);
+    if (reused != null) return reused;
+    return patchLinearDomNodes(parent, currentChildren, nextChildren);
+  }
+
+  // Images or cards can come and go around a visual (the live trace and the
+  // completed trace drawer show different previews). Interactive visuals are
+  // the expensive thing to lose, so anchor on them alone when only they agree.
+  const frameKeyOf = (node) => {
+    const key = visualKeyForNode(node);
+    return key.startsWith('frame:') ? key : '';
+  };
+  const currentFrameKeys = currentChildren.map(frameKeyOf).filter(Boolean);
+  const nextFrameKeys = nextChildren.map(frameKeyOf).filter(Boolean);
+  if (currentFrameKeys.length && sameVisualKeySequence(currentFrameKeys, nextFrameKeys)) {
+    const reused = patchAnchoredNodeLists(parent, currentChildren, nextChildren, frameKeyOf, nextFrameKeys);
+    if (reused != null) return reused;
   }
 
   return patchLinearDomNodes(parent, currentChildren, nextChildren);
+}
+
+function morphVisualAnchor(current, next) {
+  if (isVisualCarrier(current) && !isVisualCarrier(next)) {
+    neutralizeVisualCarrier(current);
+    const reused = patchMorphNodeLists(current, Array.from(current.childNodes || []), [next]);
+    pruneOrphanVisualAdornments(current);
+    return { reused };
+  }
+  return morphVisualDomNode(current, next);
 }
 
 function morphVisualDomNode(current, next) {
@@ -1056,9 +1176,9 @@ function morphVisualDomNode(current, next) {
     return { reused: 0 };
   }
   if (current.matches?.('iframe[data-prom-visual="true"]')) {
-    return visualIframeReuseKey(current) === visualIframeReuseKey(next)
-      ? { reused: 1 }
-      : null;
+    if (visualIframeReuseKey(current) !== visualIframeReuseKey(next)) return null;
+    syncReusedVisualFrame(current, next);
+    return { reused: 1 };
   }
   const card = liveCardKey(current);
   if (card !== liveCardKey(next)) return null;
@@ -1103,14 +1223,22 @@ export function setInnerHTMLPreservingVisuals(root, html) {
   return preserveVisualIframes(root, template.content);
 }
 
-function fallbackVisualId(lang, code, ordinal = 0) {
-  const input = `${lang}\0${ordinal}\0${code}`;
+function fnv1aHash(input) {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return `visual_local_${(hash >>> 0).toString(36)}`;
+  return (hash >>> 0).toString(36);
+}
+
+function fallbackVisualId(lang, code, ordinal = 0) {
+  return `visual_local_${fnv1aHash(`${lang}\0${ordinal}\0${code}`)}`;
+}
+
+function visualSourceHash(lang, code) {
+  const source = `${lang}\0${code}`;
+  return `${fnv1aHash(source)}${source.length.toString(36)}`;
 }
 
 export function buildVisualIframe(lang, code, options = {}) {
@@ -1130,6 +1258,8 @@ export function buildVisualIframe(lang, code, options = {}) {
     id="${id}"
     data-prom-visual="true"
     data-visual-id="${escapeAttr(visualId)}"
+    data-visual-bridge-id="${escapeAttr(visualId)}"
+    data-visual-hash="${escapeAttr(visualSourceHash(lang, code))}"
     data-visual-version="${escapeAttr(artifact?.version || 1)}"
     srcdoc="${encoded}"
     sandbox="allow-scripts allow-downloads"
@@ -1481,4 +1611,5 @@ window.buildVisualSrcdoc = buildVisualSrcdoc;
 window.buildVisualIframe = buildVisualIframe;
 window.preserveVisualIframes = preserveVisualIframes;
 window.setInnerHTMLPreservingVisuals = setInnerHTMLPreservingVisuals;
+window.canAdoptVisualRow = canAdoptVisualRow;
 window.renderMd = renderMd;

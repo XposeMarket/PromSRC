@@ -93,7 +93,7 @@ import {
   setPendingGatewayPair,
 } from './mobile-gateway-catalog.js';
 import { getAccount } from '../auth/account.js';
-import { renderMd, setInnerHTMLPreservingVisuals, withoutInlineCards } from '../utils.js';
+import { renderMd, setInnerHTMLPreservingVisuals, canAdoptVisualRow, withoutInlineCards } from '../utils.js';
 import { renderSourcePills } from '../cards/index.js';
 import { presentChatError, presentGoalAction } from '../chat-error-presentation.js';
 import { wsEventBus, wsSend } from '../ws.js';
@@ -9614,6 +9614,7 @@ const mobileChatRendererContext = Object.freeze(Object.defineProperties({}, {
   "pmToast": { enumerable: true, get: () => pmToast },
   "reconcileKeyedTimelineRows": { enumerable: true, get: () => reconcileKeyedTimelineRows },
   "setInnerHTMLPreservingVisuals": { enumerable: true, get: () => setInnerHTMLPreservingVisuals },
+  "canAdoptVisualRow": { enumerable: true, get: () => canAdoptVisualRow },
   "uploadMobileBinaryFile": { enumerable: true, get: () => uploadMobileBinaryFile },
   "uploadMobileTextFile": { enumerable: true, get: () => uploadMobileTextFile },
   "wsEventBus": { enumerable: true, get: () => wsEventBus },
@@ -10677,10 +10678,17 @@ async function _saveMobileHtmlVisual(block, button = null) {
 
 function _wireMobileVisualSaveButtons(root = document) {
   root?.querySelectorAll?.('.pm-bubble .visual-block[data-vis-lang="html"][data-vis-code]').forEach((block) => {
-    if (block.dataset.pmVisualSaveWired === '1') return;
+    // Streaming patches morph the block (dropping this dataset flag) but keep
+    // the save row as a visual adornment, so check for the row itself too.
+    let sibling = block.nextElementSibling;
+    while (sibling?.hasAttribute?.('data-visual-adornment')) {
+      if (sibling.classList.contains('pm-visual-save-row')) return;
+      sibling = sibling.nextElementSibling;
+    }
     block.dataset.pmVisualSaveWired = '1';
     const row = document.createElement('div');
     row.className = 'pm-visual-save-row';
+    row.setAttribute('data-visual-adornment', 'save');
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'pm-visual-save-btn';
