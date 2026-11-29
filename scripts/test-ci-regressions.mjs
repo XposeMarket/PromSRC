@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot } from './ci/run-regressions.mjs';
+import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, relatedRegressions, testFilesOf } from './ci/run-regressions.mjs';
 
 const require = createRequire(import.meta.url);
 const yaml = require('js-yaml');
@@ -157,5 +157,43 @@ assert.equal(rebalance.regressions[1].seconds, 13);
 assert.deepEqual(changes.map((change) => change.name), ['setup: backend', 'a', 'b']);
 validateManifest(rebalance);
 ok('ci:rebalance merges measured timings into setups and regressions');
+
+// 6. --related (pr-finish CI parity): picks the regressions whose tests reference a changed file.
+{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-related-'));
+  try {
+    const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+    // Fixture names are built at runtime so this file never contains them literally: otherwise
+    // `--related` would select this very test whenever a real PR touched a matching file.
+    const mod = ['fixture', 'widget', 'store'].join('-');
+    const page = ['web-ui/fixture', 'page.html'].join('-');
+    put('src/gateway/ledger.regression.ts', `import { Widget } from './${mod}';\n`);
+    put('scripts/test-bot.mjs', `const html = fs.readFileSync('${page}', 'utf8'); // reads package.json too\n`);
+    put('scripts/other.mjs', "console.log('unrelated');\n");
+    const scripts = { 'test:bot': 'node scripts/test-bot.mjs', 'test:chain': 'npm run -s test:bot' };
+    const fake = { setups: {}, regressions: [
+      { name: 'ledger', run: 'npx tsx src/gateway/ledger.regression.ts' },
+      { name: 'bot', run: 'npm run test:chain' },
+      { name: 'other', run: ['node scripts/other.mjs'] },
+    ] };
+    const pick = (files) => relatedRegressions(fake, files, { root, scripts }).map((entry) => entry.name);
+    assert.deepEqual(testFilesOf(fake.regressions[1], scripts), ['scripts/test-bot.mjs'], 'npm run scripts are followed transitively');
+    assert.deepEqual(pick([`src/gateway/${mod}.ts`]), ['ledger'], 'import stem match');
+    assert.deepEqual(pick([page]), ['bot'], 'repo path / file name match through npm run');
+    assert.deepEqual(pick(['src\\gateway\\ledger.regression.ts']), ['ledger'], 'a changed test selects itself (Windows separators)');
+    assert.deepEqual(pick(['package.json', 'scripts/ci/regressions.json', 'workspace/self/x.md']), [], 'suite-wide files and docs select nothing');
+    assert.deepEqual(pick(['src/gateway/index.ts']), [], 'generic stems do not match imports');
+    const listFile = path.join(root, 'changed.txt');
+    fs.writeFileSync(listFile, `\uFEFFsrc/${['no', 'match', process.pid, Date.now().toString(36)].join('-')}.ts\r\n`);
+    const log = []; const realLog = console.log; console.log = (line) => log.push(String(line));
+    let code;
+    try { code = await main(['--related', `@${listFile}`]); } finally { console.log = realLog; }
+    assert.equal(code, 0);
+    assert.match(log.join('\n'), /no CI regression references these files/, '@file list is read (BOM and CRLF tolerated)');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  ok('--related selects regressions by changed test, repo path, file name and import stem');
+}
 
 console.log(`PASS: ${checks} CI regression runner checks`);
