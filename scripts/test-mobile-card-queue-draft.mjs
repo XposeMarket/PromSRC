@@ -36,7 +36,9 @@ try {
     const stillInChat = () => active; const _pmGetComposerValue = () => input.value;
     const getPendingAttachments = () => filesOnDraft; const composerAttachments = [...filesOnDraft];
     const { shouldAutoSteerBusyTurn } = await import('/features/chat/runtime/busy-composer-mode.js');
-    const locallyBusy = true, pinMobileGatewayFetch = () => async () => ({ session: { busyComposerMode: window.testMode } });
+    window.prefReads = 0;
+    const { shouldSteerBusySend } = await import('/mobile/mobile-send-hold-menu.js');
+    const locallyBusy = true, pinMobileGatewayFetch = () => async () => { window.prefReads += 1; return { session: { busyComposerMode: window.testMode } }; };
     const pmToast = msg => {document.querySelector('output').textContent = msg};
     window.__pmMobileSendMessage = async (msg, options = {}) => {
       const files = options.attachments || filesOnDraft;
@@ -54,11 +56,20 @@ try {
   assert.deepEqual(await page.evaluate(() => steers), [await page.evaluate(() => posts[1].id)]);
   assert.deepEqual(await page.evaluate(() => posts.map(p => [p.message,p.attachments])), [['First prompt',[]],['Second prompt',[]]]);
   assert.equal(await page.locator('textarea').inputValue(),'My unrelated draft');
+  // Hold-Send override: one message goes the other way and skips the settings read.
+  const reads = await page.evaluate(() => window.prefReads);
+  await page.evaluate(() => window.__pmMobileSendMessage('Forced queue', { busyAction: 'queue', fromCard: true, attachments: [] }));
+  assert.equal(await page.evaluate(() => steers.length), 1, 'queue override in steer mode must not steer');
+  await page.evaluate(() => { window.testMode = 'queue' });
+  await page.evaluate(() => window.__pmMobileSendMessage('Forced steer', { busyAction: 'steer', fromCard: true, attachments: [] }));
+  assert.deepEqual(await page.evaluate(() => steers.slice(1)), [await page.evaluate(() => posts[3].id)], 'steer override in queue mode steers that receipt');
+  assert.equal(await page.evaluate(() => window.prefReads), reads, 'override sends do not read the busy setting');
+  assert.equal(await page.locator('textarea').inputValue(),'My unrelated draft');
   if (process.env.CARD_QUEUE_SCREENSHOT) await page.screenshot({path:process.env.CARD_QUEUE_SCREENSHOT});
   await page.evaluate(() => {window.leave=true});
   await page.getByText('Leave chat',{exact:true}).tap();
   await page.waitForFunction(() => document.querySelector('output').textContent.includes('Nothing new was queued'));
   assert.equal(await page.locator('button.sent').count(),2);
-  assert.equal(await page.evaluate(() => posts.length),2);
-  console.log('PASS: two acknowledged busy-chat card sends, draft and files preserved, stale navigation rejected without sent state.');
+  assert.equal(await page.evaluate(() => posts.length),4);
+  console.log('PASS: two acknowledged busy-chat card sends, hold-Send queue/steer overrides, draft and files preserved, stale navigation rejected without sent state.');
 } finally { await browser.close(); }

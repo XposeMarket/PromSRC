@@ -8,7 +8,68 @@ import {
   setCachedBusyComposerMode,
   getCachedBusyComposerMode,
   loadBusyComposerModeFromServer,
+  normalizeBusySendOverride,
+  oppositeBusyComposerMode,
+  isBusySendAlternateKey,
+  busySendShortcutLabel,
+  busyComposerHint,
+  busySendOptionsForKey,
+  applyBusyComposerHint,
+  shouldSteerBusySend,
 } from './busy-composer-mode.js';
+
+// Desktop keydown options.
+assert.deepEqual(busySendOptionsForKey({ key: 'Enter', ctrlKey: true }, 'steer'), { busyAction: 'queue' });
+assert.deepEqual(busySendOptionsForKey({ key: 'Enter', metaKey: true }, 'queue'), { busyAction: 'steer' });
+assert.deepEqual(busySendOptionsForKey({ key: 'Enter' }, 'steer'), {});
+// Desktop busy/idle copy.
+const btn = {}; const box = {};
+applyBusyComposerHint({ sendBtn: btn, input: box, busy: true, count: 2, mode: 'steer' });
+assert.match(btn.title, /^Steer into the current run .*, 2 queued$/);
+assert.match(box.placeholder, /Enter steers it in/);
+applyBusyComposerHint({ sendBtn: btn, input: box, busy: false, mode: 'steer' });
+assert.equal(btn.title, 'Send');
+assert.equal(box.placeholder, 'Send Prometheus a message');
+// Mobile steer decision: override wins with no read; otherwise live setting; failures queue.
+let reads = 0;
+const read = (mode) => async () => { reads += 1; return { session: { busyComposerMode: mode } }; };
+assert.equal(await shouldSteerBusySend('queue', true, read('steer')), false);
+assert.equal(await shouldSteerBusySend('steer', true, read('queue')), true);
+assert.equal(reads, 0, 'override skips the settings read');
+assert.equal(await shouldSteerBusySend(undefined, true, read('steer')), true);
+assert.equal(await shouldSteerBusySend('', true, read('queue')), false);
+assert.equal(await shouldSteerBusySend(undefined, true, async () => { throw new Error('offline'); }), false);
+assert.equal(await shouldSteerBusySend('steer', false, read('steer')), false, 'idle never steers');
+assert.equal(reads, 2);
+
+// One-message override: only exact 'queue'/'steer' count; anything else = use the setting.
+assert.equal(normalizeBusySendOverride('queue'), 'queue');
+assert.equal(normalizeBusySendOverride('steer'), 'steer');
+assert.equal(normalizeBusySendOverride('STEER'), '');
+assert.equal(normalizeBusySendOverride(undefined), '');
+assert.equal(normalizeBusySendOverride(true), '');
+// The override is always the other action; unknown settings read as queue.
+assert.equal(oppositeBusyComposerMode('steer'), 'queue');
+assert.equal(oppositeBusyComposerMode('queue'), 'steer');
+assert.equal(oppositeBusyComposerMode(undefined), 'steer');
+// An override beats the saved mode in the auto-steer rule.
+assert.equal(shouldAutoSteerBusyTurn({ mode: normalizeBusySendOverride('queue') || 'steer', sessionBusy: true }), false);
+assert.equal(shouldAutoSteerBusyTurn({ mode: normalizeBusySendOverride('steer') || 'queue', sessionBusy: true }), true);
+// Desktop shortcut: Ctrl+Enter or Cmd+Enter only.
+assert.equal(isBusySendAlternateKey({ key: 'Enter', ctrlKey: true }), true);
+assert.equal(isBusySendAlternateKey({ key: 'Enter', metaKey: true }), true);
+assert.equal(isBusySendAlternateKey({ key: 'Enter' }), false);
+assert.equal(isBusySendAlternateKey({ key: 'Enter', ctrlKey: true, shiftKey: true }), false);
+assert.equal(isBusySendAlternateKey({ key: 'Enter', ctrlKey: true, altKey: true }), false);
+assert.equal(isBusySendAlternateKey({ key: 'Enter', ctrlKey: true, isComposing: true }), false);
+assert.equal(isBusySendAlternateKey({ key: 'a', ctrlKey: true }), false);
+assert.equal(isBusySendAlternateKey(null), false);
+assert.equal(busySendShortcutLabel({ platform: 'MacIntel' }), '\u2318+Enter');
+assert.equal(busySendShortcutLabel({ platform: 'Win32' }), 'Ctrl+Enter');
+assert.equal(busySendShortcutLabel(null), 'Ctrl+Enter');
+assert.match(busyComposerHint('steer', 'Ctrl+Enter').placeholder, /Enter steers.*Ctrl\+Enter queues/);
+assert.match(busyComposerHint('queue', 'Ctrl+Enter').placeholder, /Enter queues.*Ctrl\+Enter steers/);
+assert.ok(!/\u2014/.test(JSON.stringify([busyComposerHint('steer'), busyComposerHint('queue')])), 'no em dashes in composer copy');
 
 // normalize: only exact 'steer' is steer; everything else is queue.
 assert.equal(normalizeBusyComposerMode('steer'), 'steer');
