@@ -1,5 +1,6 @@
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
+import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
 import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle } from '../mobile/mobile-reasoning-summary-fold.js';
@@ -6777,15 +6778,7 @@ function updateQueuedPromptUI() {
     badge.style.display = 'none';
     badge.textContent = '';
   }
-  if (sendBtn) {
-    sendBtn.disabled = false;
-    sendBtn.title = window.isThinking ? `Queue next prompt${count ? ` (${count} queued)` : ''}` : 'Send';
-  }
-  if (input) {
-    input.placeholder = window.isThinking
-      ? 'Assistant is responding. Press Enter/Send to queue next prompt.'
-      : 'Send Prometheus a message';
-  }
+  applyBusyComposerHint({ sendBtn, input, busy: window.isThinking, count });
   renderQueuedPromptsPanel();
   updateBackgroundSpawnDockOffset();
 }
@@ -19487,7 +19480,7 @@ document.getElementById('chat-input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     stopComposerTranscription({ refocus: false });
-    sendChat();
+    sendChat(null, busySendOptionsForKey(e));
   }
 });
 

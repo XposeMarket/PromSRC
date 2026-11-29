@@ -373,7 +373,7 @@ async function renderModels(content, page) {
       ${field('Busy composer', `<select id="pm-session-busy-mode">
         <option value="queue"${(session.busyComposerMode === 'steer') ? '' : ' selected'}>Queue (run after current)</option>
         <option value="steer"${(session.busyComposerMode === 'steer') ? ' selected' : ''}>Steer (send into current run)</option>
-      </select>`, 'When you send a message while Prometheus is busy: queue it for the next turn, or steer it into the active run.')}
+      </select>`, 'When you send a message while Prometheus is busy: queue it for the next turn, or steer it into the active run. Hold Send to pick the other one for a single message.')}
       ${toggleRow('pm-session-compact-auto', 'Use selected context window', session.compactionThreshold === 'auto' || session.compactionThreshold == null, 'Automatic sizing reserves output, reasoning and one estimation margin. Turn off to use a manual earlier threshold.')}
       ${field('Manual compaction threshold', input('pm-session-compact', typeof session.compactionThreshold === 'number' ? session.compactionThreshold : 0.7, 'type="number" min="0.4" max="0.95" step="0.01"'))}
       ${field('Memory flush threshold', input('pm-session-memory', session.memoryFlushThreshold || 0.9, 'type="number" min="0.5" max="0.98" step="0.01"'))}

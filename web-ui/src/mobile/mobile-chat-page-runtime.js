@@ -31,7 +31,7 @@ import { harnessFolderPickerOptions, pickHarnessFolderOption, onHarnessSidebarCh
 import { attachNativePicker } from './mobile-native-picker.js';
 import { mountSecureAccessDock, createSecureAccessContinuation } from '../features/secure-access/secure-access-core.js';
 import { installComposerSecretGuard } from '../features/secure-access/protected-plugin-entry.js';
-import { shouldAutoSteerBusyTurn } from '../features/chat/runtime/busy-composer-mode.js';
+import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-hold-menu.js';
 
 
 
@@ -7652,10 +7652,10 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
           _pmClearActiveSlashCommand(page, input, { focus: false });
         }
         __pmChat.lastMobileSendAttempt = null;
-        // Settings can be changed from another surface. Read the sending gateway, never a different gateway's cached choice.
-        const prefs = sessionBusy && stillInChat() ? await Promise.resolve().then(() => pinMobileGatewayFetch(sendGatewayId)('/api/settings/session')).catch(() => null) : null;
+        // Gateway setting, unless a hold-Send pick overrides it.
+        const steer = await shouldSteerBusySend(options.busyAction, sessionBusy && stillInChat(), () => pinMobileGatewayFetch(sendGatewayId)('/api/settings/session'));
         if (!stillInChat()) return true; // already acknowledged in the original chat
-        if (shouldAutoSteerBusyTurn({ mode: prefs?.session?.busyComposerMode, sessionBusy })) {
+        if (steer) {
           if (await durableQueue.act('steer', receipt.id)) pmToast('Sent into the current turn.', 'success');
         } else {
           pmToast('Queued on the gateway. You can close the app.', 'success');
@@ -8883,7 +8883,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const selectedSkillRefs = _pmNormalizeSelectedComposerSkillRefs(pmSelectedComposerSkills);
     _pmClearActiveSlashCommand(page, input, { focus: false });
     updateComposerSubmitState();
-    sendMessage(text, { selectedSkillIds, selectedSkillRefs }).catch((err) => {
+    sendMessage(text, { selectedSkillIds, selectedSkillRefs, busyAction: form.dataset.busyAction }).catch((err) => {
       const key = draftKeyFor();
       if (!readComposerDraft(key)) saveComposerDraft(key, text);
       if (input && !input.value.trim()) input.value = text;
@@ -8897,7 +8897,10 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   // button. The send button routes through the form's submit handler (which
   // decides send vs voice-start vs abort), so we forward via requestSubmit().
   try {
-    if (sendBtn) attachMobileButtonHaptic(sendBtn, () => form.requestSubmit());
+    if (sendBtn) {
+      attachMobileButtonHaptic(sendBtn, () => form.requestSubmit());
+      installMobileSendHoldMenu({ sendBtn, gatewayFetch: () => pinMobileGatewayFetch(currentChatGateway()?.gatewayId) });
+    }
   } catch (err) { console.warn('[mobile chat] haptic wiring failed:', err); }
 
   threadEl?.addEventListener('click', (event) => {
