@@ -94,6 +94,9 @@ export class PlannedChatRunStore {
   // also bump `generation`. ROWS_CACHE_MAX_AGE_MS bounds staleness on filesystems with coarse
   // directory timestamps. Reading all ~240 files cost ~140 ms per Tasks poll before this.
   private rowsCache: { generation: number; dirMtimeMs: number; at: number; rows: PlannedChatRun[] } | undefined;
+  // When the cache does expire, files whose mtime/size/inode did not move keep their parsed row:
+  // a stat is ~10x cheaper than a read+parse on Windows (357 records: ~29 ms vs ~270 ms).
+  private fileRows = new Map<string, { mtimeMs: number; size: number; ino: number; row: PlannedChatRun | null }>();
   private generation = 0;
   private invalidateRows() { this.generation += 1; }
   private rows(): PlannedChatRun[] {
@@ -107,12 +110,23 @@ export class PlannedChatRunStore {
     const generation = this.generation;
     let rows: PlannedChatRun[];
     try {
+      const next = new Map<string, { mtimeMs: number; size: number; ino: number; row: PlannedChatRun | null }>();
       rows = fs.readdirSync(this.directory).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).flatMap(name => {
         try {
-          const row = JSON.parse(fs.readFileSync(path.join(this.directory, name), 'utf8'));
-          return row?.sourceKind === 'planned_chat' && row.runtimeId && row.sessionId && Array.isArray(row.runtimeProgress?.items) ? [row] : [];
+          const file = path.join(this.directory, name);
+          const st = fs.statSync(file);
+          const known = this.fileRows.get(name);
+          if (known && known.mtimeMs === st.mtimeMs && known.size === st.size && known.ino === st.ino) {
+            next.set(name, known);
+            return known.row ? [known.row] : [];
+          }
+          const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const row = parsed?.sourceKind === 'planned_chat' && parsed.runtimeId && parsed.sessionId && Array.isArray(parsed.runtimeProgress?.items) ? parsed as PlannedChatRun : null;
+          next.set(name, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, row });
+          return row ? [row] : [];
         } catch { return []; }
       });
+      this.fileRows = next;
     } catch (error: any) { if (error?.code === 'ENOENT') return []; throw error; }
     this.rowsCache = { generation, dirMtimeMs, at: Date.now(), rows };
     return rows.slice();

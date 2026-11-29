@@ -27,10 +27,14 @@
       "seconds": 2
     },
     {
-      "name": "Verify bg-tasks finished window and planned-run list cache",
+      "name": "Verify bg-tasks window, planned-run cache and idle-CPU file caches (capsules, receipts, usage, commentary)",
       "run": [
         "npx tsx src/gateway/tasks/bg-task-list-window.regression.ts",
         "npx tsx src/gateway/tasks/planned-chat-runs.regression.ts",
+        "npx tsx src/gateway/idle-cpu-caches.regression.ts",
+        "npx tsx src/gateway/brain/brain-continuity.regression.ts",
+        "npx tsx src/runtime/context-receipt-latency.regression.ts",
+        "npx tsx src/gateway/context/commentary-context.regression.ts",
         "npx tsx src/gateway/tasks/planned-chat-live-cards.regression.ts"
       ],
       "seconds": 6
