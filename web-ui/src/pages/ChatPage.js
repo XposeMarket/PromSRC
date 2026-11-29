@@ -54,6 +54,7 @@ import {
 } from '../features/chat/questions/question-model.js';
 import { createQuestionController } from '../features/chat/questions/question-controller.js';
 import { createDesktopQuestionTransport } from '../features/chat/questions/desktop-question-transport.js';
+import { restoreCheckpointTimeline } from '../features/chat/runtime/checkpoint-timeline.js';
 import { normalizeRecoveredTraceEntries, normalizeRecoveredTraceEntry } from '../features/chat/runtime/recovered-trace.js';
 import { appendChatSteerWorkflowSplit as appendChatSteerWorkflowSplitRuntime, appendRemoteChatSteer, steerAttachmentsToPreviews } from '../features/chat/runtime/chat-steer-events.js';
 import { createQueuedPromptTools } from '../features/chat/runtime/queued-prompt.js';
@@ -46785,7 +46786,11 @@ async function catchUpMainChatStream(sessionId, options = {}) {
     // Hydration is one transaction. Replaying each frame through renderProgressPanel
     // used to repeatedly rebuild the same active turn before its first paint.
     events.forEach((frame) => applyMainChatStreamFrame(sid, frame, { recovery: options.recovery === true, suppressRender: true }));
-    if (events.length && sid === window.activeChatSessionId) {
+    const recoveredState = data.active && options.recovery && !desktopSessionHasLocalSseTurn(sid)
+      && (!streamId || window._mainChatStreamActiveIdBySession?.[sid] === streamId) ? getSessionStreamState(sid) : null;
+    const previousTrace = recoveredState?.liveTraceEntries;
+    if (previousTrace) recoveredState.liveTraceEntries = restoreCheckpointTimeline(previousTrace, data.run, sid);
+    if ((events.length || recoveredState?.liveTraceEntries !== previousTrace) && sid === window.activeChatSessionId) {
       applyStreamStateToWindow(sid);
       syncActiveSessionRunState();
       renderProgressPanel();
@@ -47455,6 +47460,7 @@ async function rebuildDesktopStreamFromReplay(sid, streamId) {
     (window._mainChatStreamActiveIdBySession || (window._mainChatStreamActiveIdBySession = {}))[sid] = streamId;
     try {
       events.forEach((frame) => applyMainChatStreamFrame(sid, frame, { recovery: true, suppressRender: true }));
+      fresh.liveTraceEntries = restoreCheckpointTimeline(fresh.liveTraceEntries, data.run, sid);
     } finally {
       if (sess.processLog.length > logLength) sess.processLog.length = logLength;
       if (sess.history.length > historyLength) sess.history.length = historyLength;
