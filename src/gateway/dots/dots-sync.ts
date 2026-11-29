@@ -73,6 +73,7 @@ let exitFlushInstalled = false;
 let lastWriteError: unknown = null;
 let retryDelayMs = 1_000;
 let retryTimer: NodeJS.Timeout | null = null;
+let inflightTmp: string | null = null;
 
 function startFlush(): void {
   if (!flushing) flushing = flushStateWrites().finally(() => { flushing = null; });
@@ -93,6 +94,10 @@ function installExitFlush(): void {
     const pending = pendingState;
     if (!pending) return;
     try {
+      // An async write may still be queued on the thread pool with an older snapshot. Removing its
+      // tmp file first makes that rename fail (ENOENT) instead of landing after this one; if it
+      // already landed, the rename below replaces it. The filesystem serializes the two.
+      if (inflightTmp) { try { fs.unlinkSync(inflightTmp); } catch { /* already renamed or gone */ } }
       fs.mkdirSync(path.dirname(pending.file), { recursive: true });
       const tmp = `${pending.file}.${process.pid}.exit.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(pending.state, null, 2));
@@ -106,11 +111,14 @@ async function flushStateWrites(): Promise<void> {
     const { file, state } = pendingState;
     const body = JSON.stringify(state, null, 2);
     const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    inflightTmp = tmp;
     try {
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
       await fs.promises.writeFile(tmp, body);
       await fs.promises.rename(tmp, file);
+      inflightTmp = null;
     } catch (error: any) {
+      inflightTmp = null;
       await fs.promises.unlink(tmp).catch(() => undefined);
       // Readers keep seeing the pending state; a backoff retry, the next write or exit saves it.
       lastWriteError = error;
@@ -384,6 +392,9 @@ export async function syncDotRoom(dot: DotInfo, signal?: AbortSignal): Promise<{
       markUncertainNoted(dot.roomId, said);
       for (const token of said) notedUnsaved.delete(token);
     }
+    // The seen/noted bookkeeping above reaches disk before the sync reports it, as the old
+    // synchronous write did; a save that keeps failing throws, as it did before.
+    await flushDotsState();
     if (fresh.length || landed.length) {
       if (first) markSessionReadForMobile(sessionId);
       broadcastWS({ type: 'session_history_changed', sessionId, timestamp: Date.now(), source: 'openai_dots' });
