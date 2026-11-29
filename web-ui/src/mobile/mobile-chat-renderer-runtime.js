@@ -264,6 +264,7 @@ export function createMobileChatRendererRuntime(context = {}) {
   pmToast,
   reconcileKeyedTimelineRows,
   setInnerHTMLPreservingVisuals,
+  canAdoptVisualRow,
   uploadMobileBinaryFile,
   uploadMobileTextFile,
   wsEventBus,
@@ -1966,6 +1967,7 @@ export function createMobileChatRendererRuntime(context = {}) {
       scrollState: timelineScroll,
       followBottom: timelineScroll.nearBottom,
       setContents: setInnerHTMLPreservingVisuals,
+      adoptRow: canAdoptVisualRow,
     });
     _syncMobileQuestionComposerPopover(sid, questionDrafts);
     try {
