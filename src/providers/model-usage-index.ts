@@ -241,13 +241,17 @@ export async function readRecentUsage(file: string, cutoff: number): Promise<Mod
 
 export function resetSessionUsageIndexes(): void { indexes.clear(); }
 
-export async function readUsageRange(file: string, start: number, end: number, session = ''): Promise<ModelUsageEvent[]> {
+/**
+ * Visit every complete row in [start, end), oldest first, without keeping any: one chunk is parsed
+ * per event-loop turn. Hub aggregates stream through this (materializing the ~220k-row ledger cost
+ * ~250 MB and seconds of GC per visit).
+ */
+export async function scanUsageRange(file: string, start: number, end: number, visit: (event: ModelUsageEvent) => void): Promise<void> {
   const handle = await fs.promises.open(file, 'r');
   try {
     let position = start;
     let remainder = '';
     const decoder = new TextDecoder();
-    const events: ModelUsageEvent[] = [];
     while (position < end) {
       const buffer = Buffer.allocUnsafe(Math.min(CHUNK, end - position));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
@@ -255,14 +259,20 @@ export async function readUsageRange(file: string, start: number, end: number, s
       const lines = (remainder + decoder.decode(buffer.subarray(0, bytesRead), { stream: true })).split('\n');
       remainder = lines.pop() || '';
       for (const line of lines) {
-        try {
-          const event = JSON.parse(line) as ModelUsageEvent;
-          if (!session || String(event.sessionId || '').trim() === session) events.push(event);
-        } catch {}
+        let event: ModelUsageEvent;
+        try { event = JSON.parse(line) as ModelUsageEvent; } catch { continue; }
+        visit(event);
       }
       position += bytesRead;
       await yieldLoop();
     }
-    return events;
   } finally { await handle.close(); }
+}
+
+export async function readUsageRange(file: string, start: number, end: number, session = ''): Promise<ModelUsageEvent[]> {
+  const events: ModelUsageEvent[] = [];
+  await scanUsageRange(file, start, end, (event) => {
+    if (!session || String(event.sessionId || '').trim() === session) events.push(event);
+  });
+  return events;
 }

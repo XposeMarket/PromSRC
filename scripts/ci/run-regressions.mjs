@@ -6,6 +6,8 @@
 //   node scripts/ci/run-regressions.mjs --list          list every regression with its estimate
 //   node scripts/ci/run-regressions.mjs --only <regex>  run regressions whose name matches
 //   node scripts/ci/run-regressions.mjs --all           run the whole suite in this process
+//   node scripts/ci/run-regressions.mjs --related a.ts,b.js  run every regression whose test files
+//                                                       reference a changed file (pr-finish gate)
 //
 // Every regression runs even after an earlier one fails, so one CI round reports every failure.
 // Shards are balanced from each entry's `seconds` estimate; the plan is deterministic, so every
@@ -233,8 +235,51 @@ export function summarize(run) {
   return { verdict, text, markdown, timings };
 }
 
+const TEST_FILE = /(?:^|[\s"'=])((?:\.\/)?(?:src|scripts|web-ui|electron|tests?)\/[\w./-]+\.(?:ts|tsx|mjs|cjs|js))\b/g;
+const NPM_RUN = /\bnpm(?:\.cmd)? run(?: -s| --silent)? ([\w:.-]+)/g;
+// Files every test mentions; changing them would select the whole suite without saying anything useful.
+const IGNORED_NEEDLES = /^(?:package(?:-lock)?\.json$|scripts\/ci\/regressions\.json$|\.github\/|tsconfig[\w.-]*\.json$)/;
+
+/** Repo files (tests and helpers) that an entry's commands execute, following `npm run` scripts. */
+export function testFilesOf(entry, scripts = {}) {
+  const files = new Set();
+  const visit = (command, depth) => {
+    for (const match of command.matchAll(TEST_FILE)) files.add(match[1].replace(/^\.\//, ''));
+    if (depth >= 4) return;
+    for (const match of command.matchAll(NPM_RUN)) if (typeof scripts[match[1]] === 'string') visit(scripts[match[1]], depth + 1);
+  };
+  for (const command of commandsOf(entry)) visit(command, 0);
+  return [...files];
+}
+
+/**
+ * Regressions that exercise any of `changedFiles`: a test file itself changed, or its source
+ * mentions a changed file by repo path, by file name, or (for code) by import stem
+ * (`./operation-ledger'`). It is a superset heuristic, not a dependency graph: CI still runs the
+ * whole suite, this only catches before push what CI would catch after.
+ */
+export function relatedRegressions(manifest, changedFiles, { root = repoRoot, scripts } = {}) {
+  const pkgScripts = scripts || (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts || {}; } catch { return {}; } })();
+  const changed = [...new Set(changedFiles.map((file) => String(file).replace(/\\/g, '/').replace(/^\.\//, '').trim()).filter(Boolean))];
+  const needles = changed.filter((file) => !IGNORED_NEEDLES.test(file)).flatMap((file) => {
+    const name = path.posix.basename(file);
+    const stem = name.replace(/\.(?:ts|tsx|js|mjs|cjs)$/, '');
+    const out = [file, name];
+    if (stem !== name && stem.length >= 4 && stem !== 'index') out.push(`/${stem}'`, `/${stem}"`, `/${stem}.js`, `/${stem}\``);
+    return out;
+  });
+  const sources = new Map();
+  const read = (file) => {
+    if (!sources.has(file)) { try { sources.set(file, fs.readFileSync(path.join(root, file), 'utf8')); } catch { sources.set(file, ''); } }
+    return sources.get(file);
+  };
+  return manifest.regressions.filter((entry) => testFilesOf(entry, pkgScripts).some((testFile) => (
+    changed.includes(testFile) || needles.some((needle) => read(testFile).includes(needle))
+  )));
+}
+
 function usage() {
-  return 'usage: run-regressions.mjs --shard <i>/<n> [--print-setups] | --plan <n> | --list | --only <regex> | --all';
+  return 'usage: run-regressions.mjs --shard <i>/<n> [--print-setups] | --plan <n> | --list | --only <regex> | --related <file,file,...> | --all';
 }
 
 export async function main(argv) {
@@ -242,7 +287,7 @@ export async function main(argv) {
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--list' || flag === '--all' || flag === '--print-setups') args[flag.slice(2)] = true;
-    else if (flag === '--shard' || flag === '--plan' || flag === '--only') args[flag.slice(2)] = argv[++i];
+    else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related') args[flag.slice(2)] = argv[++i];
     else throw new Error(`unknown argument "${flag}"\n${usage()}`);
   }
   const manifest = loadManifest();
@@ -276,6 +321,18 @@ export async function main(argv) {
     entries = manifest.regressions.filter((entry) => pattern.test(entry.name));
     if (!entries.length) throw new Error(`no regression name matches /${args.only}/i`);
     label = `--only ${args.only}`;
+  } else if (args.related != null) {
+    // `--related @file` reads the list (one path per line) so a large diff never hits the Windows
+    // command-line limit; otherwise a comma-separated list.
+    const raw = String(args.related);
+    const changed = (raw.startsWith('@') ? fs.readFileSync(raw.slice(1).replace(/^"|"$/g, ''), 'utf8').replace(/^\uFEFF/, '') : raw).split(/[,;\r\n]+/);
+    entries = relatedRegressions(manifest, changed);
+    label = `related to ${changed.filter(Boolean).length} changed file(s)`;
+    if (!entries.length) {
+      console.log(`Regression ${label}: no CI regression references these files.`);
+      return 0;
+    }
+    console.log(`Regression ${label}: ${entries.length} regressions\n${entries.map((entry) => `  - ${entry.name}`).join('\n')}`);
   } else if (args.all) {
     entries = manifest.regressions;
     label = 'full suite';

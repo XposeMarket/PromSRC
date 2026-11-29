@@ -12,6 +12,8 @@
  *   connectWS();
  */
 
+import { isReloadGuardActive, markReloadGuard, requestAppReload } from './features/chat/app-reload-coordinator.js';
+
 // ─── Event Bus ─────────────────────────────────────────────────
 
 const _handlers = new Map();
@@ -298,29 +300,13 @@ async function prepareMobileReload() {
   } catch {}
 }
 
-const PM_RELOAD_GUARD_KEY = 'pm_reload_pending_until';
-
 function reloadScopeId(msg = {}) {
   return String(msg?.batchId || msg?.notificationId || msg?.timestamp || msg?.reason || 'restart').trim();
 }
 
-function markReloadPending(scopeId, windowMs = 15000) {
-  try {
-    sessionStorage.setItem(PM_RELOAD_GUARD_KEY, JSON.stringify({
-      scopeId: String(scopeId || '').trim(),
-      until: Date.now() + Math.max(1000, Number(windowMs) || 15000),
-    }));
-  } catch {}
-}
-
-function isReloadPending(scopeId) {
-  try {
-    const guard = JSON.parse(sessionStorage.getItem(PM_RELOAD_GUARD_KEY) || '{}');
-    return String(guard?.scopeId || '') === String(scopeId || '') && Number(guard?.until || 0) > Date.now();
-  } catch {
-    return false;
-  }
-}
+// The guard format is owned by app-reload-coordinator.js so mobile-pwa.js and
+// index.html read the same shape (a mismatch caused a double reload).
+const isReloadPending = (scopeId) => isReloadGuardActive(scopeId);
 
 wsEventBus.on('dev_reload_requested', (msg) => {
   const target = String(msg?.target || 'all').toLowerCase();
@@ -355,13 +341,10 @@ wsEventBus.on('dev_reload_requested', (msg) => {
   const delayMs = Number.isFinite(Number(msg?.delayMs)) ? Math.max(250, Number(msg.delayMs)) : 900;
   // A service-worker update can emit controllerchange while this explicit
   // reload is being prepared. Share a cross-module guard so both paths do not
-  // reload the PWA one after the other.
-  markReloadPending(scopeId, delayMs + 15000);
-  setTimeout(() => {
-    prepareMobileReload().finally(() => {
-      try { location.reload(); } catch {}
-    });
-  }, delayMs);
+  // reload the PWA one after the other. The coordinator also waits while the
+  // user is dictating or typing, so a restart cannot cut off a message.
+  markReloadGuard(scopeId, delayMs + 15000);
+  requestAppReload({ scopeId, reason: String(msg?.reason || ''), delayMs, prepare: prepareMobileReload });
 });
 
 export function wsSend(msg) {

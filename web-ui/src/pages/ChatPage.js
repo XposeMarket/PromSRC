@@ -38,7 +38,8 @@ import { appendFinalResponseDelta, beginFinalResponse, reconcileFinalResponse } 
 import { createDesktopChatRuntimeAdapter } from '../features/chat/runtime/desktop-chat-adapter.js';
 import { createSessionPersistenceScheduler, attachSessionPersistenceLifecycle } from '../features/chat/core/session-persistence-scheduler.js';
 import { createDesktopSendChatRuntime } from '../features/chat/runtime/desktop-send-chat-runtime.js';
-import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
+import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComposerDraft } from '../features/chat/composer-drafts.js';
+import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
@@ -21739,6 +21740,9 @@ let xaiStreamingDictationConnection = null;
 let xaiStreamingDictationFinalText = '';
 let xaiStreamingDictationInterimText = '';
 const DESKTOP_VOICE_TOAST_KEY = 'desktop-voice-status';
+// Update reloads wait while dictation/recording/live voice runs.
+registerReloadBlocker(() => composerTranscriptionEnabled || voiceDictationEnabled || !!backendVoiceRecorder
+  || !!xaiStreamingDictationConnection || realtimeVoiceStarting || realtimeVoiceRepliesEnabled);
 
 // Voice startup has several transport handoffs (realtime → streaming STT →
 // batch STT). Treat them as one changing status, not a separate toast per hop.
@@ -22908,6 +22912,7 @@ function writeComposerTranscription(interimText = '') {
     .map((part) => String(part || '').trim())
     .filter(Boolean);
   input.value = pieces.join(pieces.length > 1 ? ' ' : '');
+  saveDesktopComposerDraft(input);
   resizeChatInput(input);
 }
 
@@ -23038,6 +23043,7 @@ function writeDictationTranscript(interimText = '') {
     .map((part) => String(part || '').trim())
     .filter(Boolean);
   input.value = pieces.join(pieces.length > 1 ? ' ' : '');
+  saveDesktopComposerDraft(input);
   resizeChatInput(input);
 }
 
@@ -23050,6 +23056,7 @@ function appendDictationText(text) {
   if (!input || !transcript) return;
   const current = String(input.value || '').trim();
   input.value = current ? `${current} ${transcript}` : transcript;
+  saveDesktopComposerDraft(input);
   resizeChatInput(input);
   input.focus();
   submitVoiceCommandIfPresent();

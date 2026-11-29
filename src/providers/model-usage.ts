@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { createHash } from 'crypto';
-import { ensureSessionUsageIndex, readIndexedSessionUsage, readIndexedUsageTotalsSince, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage } from './model-usage-index';
+import { ensureSessionUsageIndex, readIndexedSessionUsage, readIndexedUsageTotalsSince, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage, scanUsageRange } from './model-usage-index';
 import path from 'path';
 import type { UsageLifetimeTotal } from './model-usage-index';
 import { getConfig } from '../config/config';
@@ -554,6 +554,20 @@ async function readUsageOrEmpty<T>(read: () => Promise<T>, empty: T): Promise<T>
     console.warn('[usage] Cannot read usage ledger:', error);
     throw error;
   }
+}
+
+/**
+ * Visit every ledger row, oldest first, keeping none (prefer this over readModelUsageEvents for
+ * aggregates). A missing ledger visits nothing; read failures reject, as readModelUsageEvents does.
+ */
+export async function scanModelUsageEvents(visit: (event: ModelUsageEvent) => void): Promise<void> {
+  const file = usageLogPath();
+  await readUsageOrEmpty(async () => {
+    const stat = await fs.promises.stat(file);
+    if (!stat.isFile()) throw new Error('Usage ledger is not a regular file');
+    await scanUsageRange(file, 0, stat.size, visit);
+    return true;
+  }, false);
 }
 
 export async function readModelUsageEvents(): Promise<ModelUsageEvent[]> {
