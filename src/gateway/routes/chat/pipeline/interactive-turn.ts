@@ -764,6 +764,9 @@ export async function runInteractiveTurn(
   // The resumed runtime inherits `fileTouches` from every earlier runtime of
   // this turn (see restart recovery), so this covers N restarts, not just one.
   let preRestartToolResults: any[] = [];
+  // Files committed during the turn keep their diff only when the collector
+  // knows when the turn (or, across restarts, its first runtime) started.
+  let fileChangesSinceMs = Number(turnTiming.startedAt) || 0;
   if (flags?.syntheticRestartRecovery && flags?.runtimeId) {
     try {
       const resumedRuntime: any = getLiveRuntime(String(flags.runtimeId));
@@ -771,16 +774,20 @@ export async function runInteractiveTurn(
         ? resumedRuntime.recoveryData.inheritedFileTouches
         : [];
       if (inherited.length) preRestartToolResults = inherited.map((touch: any) => ({ ...touch, result: '', error: false }));
+      const rootStartedAt = Number(resumedRuntime?.recoveryData?.rootStartedAt || 0);
+      if (rootStartedAt > 0 && (!fileChangesSinceMs || rootStartedAt < fileChangesSinceMs)) fileChangesSinceMs = rootStartedAt;
     } catch {}
   }
   const resultFileChanges = preRestartToolResults.length
     ? await collectTurnFileChanges(
       [...preRestartToolResults, ...((result.toolResults as any[] | undefined) || [])],
       getWorkspace(sessionId) || process.cwd(),
+      { sinceMs: fileChangesSinceMs },
     ) || result.fileChanges
     : result.fileChanges || await collectTurnFileChanges(
       (result.toolResults as any[] | undefined) || [],
       getWorkspace(sessionId) || process.cwd(),
+      { sinceMs: fileChangesSinceMs },
     );
   turnTiming.mark('file_changes_collected', {
     durationMs: Date.now() - fileChangesStartedAt,

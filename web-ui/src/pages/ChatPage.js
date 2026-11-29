@@ -20441,7 +20441,7 @@ function sourcePanelWorkspaceFileRowMarkup(item) {
   const status = String(item.status || 'modified').toLowerCase();
   const statusLabel = status === 'added' ? 'A' : status === 'deleted' ? 'D' : status === 'renamed' ? 'R' : 'M';
   const counts = `${item.insertions ? `<span class="source-count-add">+${item.insertions}</span>` : ''}${item.deletions ? `${item.insertions ? '<span class="source-count-muted"> • </span>' : ''}<span class="source-count-del">-${item.deletions}</span>` : ''}`;
-  const baseline = item.baselineKind === 'none' ? 'no baseline' : item.baselineKind === 'git-index' ? 'staged' : item.baselineKind === 'turn-snapshot' || item.baselineKind === 'session-snapshot' ? 'snapshot' : 'working tree';
+  const baseline = item.baselineKind === 'none' ? 'no baseline' : item.baselineKind === 'git-index' ? 'staged' : item.baselineKind === 'git-commit' ? 'committed' : item.baselineKind === 'turn-snapshot' || item.baselineKind === 'session-snapshot' ? 'snapshot' : 'working tree';
   const meta = [statusLabel, counts, baseline].filter(Boolean).join('<span class="source-count-muted"> • </span>');
   return `<button type="button" class="source-panel-row source-panel-row--workspace-file source-panel-row--status-${escHtml(status)}" onclick="openSourcePanelItem(${encodeInlineJsString(item.key)})" title="Open diff for ${escHtml(item.displayPath)}" data-source-item="${escHtml(item.key)}">
     ${sourcePanelIconMarkup('edit', statusLabel)}

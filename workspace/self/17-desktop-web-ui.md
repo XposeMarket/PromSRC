@@ -216,6 +216,19 @@ Desktop SSE and replay use source reasoning_summary, visibility summary, exact d
 
 Desktop Sources floats over chat; selecting a changed file opens its diff in the docked File Canvas. Overview, file rows, lineage, and timeline markup live in `web-ui/src/components/desktop-sources-renderers.js`; ChatPage owns session state and navigation.
 
+### Sources repo linking and Timeline layout (fix/sources-git-linking, Nov 28)
+- **Where the repo comes from.** Branch, Git tab and PR rows come from `/api/coding/context` (`src/gateway/coding/workspace-context.ts`), which discovers repositories from the paths in each assistant message's `fileChanges`. Those are written at the end of a turn by `collectTurnFileChanges`. There are two implementations:
+  - the async one in `src/gateway/routes/chat.router.ts`, which runs live chat turns (injected into handle-chat/interactive-turn);
+  - the sync one in `src/gateway/file-change-summary.ts`, which runs runtime recovery.
+  Both share the commit-baseline helpers in `file-change-summary.ts` (`measureTurnCommitChangeAsync`, `snapshotLineDelta`). Tests: `src/gateway/routes/chat-turn-file-changes.regression.ts` and `src/gateway/file-change-summary.regression.ts`.
+- **Non-git edits with a turn snapshot** (e.g. workspace `self/` docs) count lines against the snapshot (`snapshotLineDelta`). Before this, the live collector read them as +0/-0 and dropped them.
+- **Committed work counts.** The collector takes `{ sinceMs }` (turn start, passed by handle-chat, interactive-turn and runtime recovery). For a file committed during the turn, it diffs the parent of the turn's first commit to that file against the working tree (`baselineKind: 'git-commit'`, `baselineId` = that revision). Staged-only edits use `git-index`. Gitignored files the turn wrote (`.pr/`) count as added. Before this, a PR turn that committed and pushed recorded nothing, so the panel said "Not linked".
+- **Inner tool names.** `workspace_edit` runs as inner tools. `apply_workspace_patchset` (patchset), `append_file`, `copy_directory` and `move_directory` are mutation tools.
+- **Older threads.** Thread-scope coding context also discovers repos from each assistant message's saved `processEntries` (`threadRepoPathsFromProcessEntries`, cached per history length). This covers threads recorded before the fix. It is used for repository discovery only and never adds file rows.
+- **Turn diffs.** The `turn` diff view for a `git-commit` file always shows the frozen end-of-turn `diffPreview` (capped at 12k). It never rebuilds against the current working tree, which would attribute later edits to the turn.
+- **Snapshot deltas** are order-sensitive (shared head/tail trimmed, then an LCS of the middle, falling back to a multiset count above 2M cells) and size-checked (1 MB) before reading. A byte change with no line delta (e.g. final newline only) still records the file.
+- **Timeline.** Run details render as Assignment/Outcome blocks (`runDetail`, light markdown, `white-space:pre-line`, Outcome clamped to 16 lines). The summary's 2-line assignment clamp keeps `overflow:hidden` and hides while expanded; it used to spill over the details. The floating panel's max height is `min(880px, 100% - 70px)` and the minimized card's is `min(760px, 100dvh - 80px)`. Test: `node scripts/test-desktop-sources-timeline.mjs`.
+
 ### Tasks header indicators
 Task categories show no numeric totals. A nonempty In Progress category shows a green dot in parentheses; Needs You and Paused show red. All other categories and empty categories have plain labels. Counts used inside cards or for paging are unchanged.
 

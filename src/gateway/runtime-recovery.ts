@@ -429,7 +429,9 @@ function addCheckpointMessageToSession(runtime: LiveRuntimeSnapshot, reason: str
     visibleReasoningSummary: runtime.checkpoint?.narrationTail,
   });
   const workspacePath = getWorkspace(runtime.sessionId) || process.cwd();
-  const fileChanges = collectTurnFileChangesFromProcessEntries(processEntries, workspacePath);
+  const fileChanges = collectTurnFileChangesFromProcessEntries(processEntries, workspacePath, {
+    sinceMs: Number(runtime.recoveryData?.rootStartedAt || runtime.startedAt || 0) || undefined,
+  });
   // A self-triggered mid-turn restart is a suspension of the SAME turn, so the
   // checkpoint exists for durable recovery evidence only. Tagging it lets every
   // client fold it into the turn it belongs to instead of rendering a bubble.
