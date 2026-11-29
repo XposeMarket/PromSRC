@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { lockFreeGitReadOptions } from '../runtime/git-read';
@@ -14,8 +14,15 @@ export type TurnFileChange = {
   oldPath?: string;
   diffPreview?: string;
   binary?: boolean;
-  baselineKind?: 'git-head' | 'turn-snapshot' | 'git-index' | 'none';
+  // git-commit: the change was committed during the turn; baselineId is the
+  // revision the turn started from (parent of its first commit to the file).
+  baselineKind?: 'git-head' | 'turn-snapshot' | 'git-index' | 'git-commit' | 'none';
   baselineId?: string;
+};
+
+export type CollectTurnFileChangesOptions = {
+  /** When the turn started (ms). Lets files committed during the turn keep their diff. */
+  sinceMs?: number;
 };
 
 export type TurnFileChanges = {
@@ -31,6 +38,7 @@ export type TurnFileChanges = {
 const FILE_MUTATION_TOOL_NAMES = new Set([
   'create_file',
   'write_file',
+  'append_file',
   'replace_lines',
   'insert_after',
   'delete_lines',
@@ -39,7 +47,11 @@ const FILE_MUTATION_TOOL_NAMES = new Set([
   'delete_file',
   'copy_file',
   'move_file',
+  'copy_directory',
+  'move_directory',
   'apply_patch',
+  // workspace_edit action:"patchset" runs under this name.
+  'apply_workspace_patchset',
   'write_source',
   'find_replace_source',
   'replace_lines_source',
@@ -375,23 +387,157 @@ function countTextFileLines(filePath: string): number {
     if (!stat.isFile() || stat.size > 1_000_000) return 0;
     const content = fs.readFileSync(filePath, 'utf8');
     if (content.includes('\0')) return 0;
-    return content.length ? content.split(/\r?\n/).length : 0;
+    if (!content.length) return 0;
+    // A trailing newline ends the last line; it does not start another one.
+    const lines = content.split(/\r?\n/).length;
+    return /\r?\n$/.test(content) ? lines - 1 : lines;
   } catch {
     return 0;
   }
 }
 
-function inferGitStatus(root: string, relPath: string, absPath: string): TurnFileChangeStatus {
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+// The revision a turn started from for one file: the parent of the oldest
+// commit to that file made since the turn began. Empty when the turn made no
+// commit to it. A PR turn edits, commits and pushes, so by the end the working
+// tree is clean and only this baseline still shows what the turn changed.
+function turnBaseRevision(gitRoot: string, relPath: string, sinceMs?: number): string {
+  if (!(Number(sinceMs) > 0)) return '';
   try {
-    const status = runGitText(root, ['status', '--porcelain', '--', relPath]).trim();
+    const since = Math.floor(Number(sinceMs) / 1000) - 5;
+    const hashes = runGitText(gitRoot, ['log', `--since=@${since}`, '--format=%H', '--', relPath]).trim().split(/\r?\n/).filter(Boolean);
+    const oldest = hashes[hashes.length - 1];
+    if (!oldest) return '';
+    try {
+      return runGitText(gitRoot, ['rev-parse', '--verify', '--quiet', `${oldest}^`]).trim() || EMPTY_TREE;
+    } catch {
+      return EMPTY_TREE; // the turn made the repository's first commit
+    }
+  } catch {
+    return '';
+  }
+}
+
+function parseNumstat(output: string): { insertions: number; deletions: number; binary: boolean } {
+  const parts = (output.trim().split(/\r?\n/).filter(Boolean)[0] || '').split(/\s+/);
+  if (parts[0] === '-' || parts[1] === '-') return { insertions: 0, deletions: 0, binary: true };
+  return { insertions: Math.max(0, Number(parts[0]) || 0), deletions: Math.max(0, Number(parts[1]) || 0), binary: false };
+}
+
+function runGitTextAsync(cwd: string, args: string[], maxBuffer = 2 * 1024 * 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const invocation = lockFreeGitReadOptions(args);
+    execFile('git', invocation.args, {
+      cwd, env: invocation.env, encoding: 'utf8', windowsHide: true, maxBuffer, timeout: 15_000,
+    }, (err, stdout) => (err ? reject(err) : resolve(String(stdout || ''))));
+  });
+}
+
+async function turnBaseRevisionAsync(gitRoot: string, relPath: string, sinceMs?: number): Promise<string> {
+  if (!(Number(sinceMs) > 0)) return '';
+  try {
+    const since = Math.floor(Number(sinceMs) / 1000) - 5;
+    const hashes = (await runGitTextAsync(gitRoot, ['log', `--since=@${since}`, '--format=%H', '--', relPath])).trim().split(/\r?\n/).filter(Boolean);
+    const oldest = hashes[hashes.length - 1];
+    if (!oldest) return '';
+    try {
+      return (await runGitTextAsync(gitRoot, ['rev-parse', '--verify', '--quiet', `${oldest}^`])).trim() || EMPTY_TREE;
+    } catch {
+      return EMPTY_TREE;
+    }
+  } catch {
+    return '';
+  }
+}
+
+export type TurnCommitChange = Pick<TurnFileChange, 'status' | 'insertions' | 'deletions' | 'diffPreview' | 'binary' | 'baselineKind' | 'baselineId'>;
+
+/**
+ * Non-blocking measurement of a file the turn committed (the live chat path).
+ * Returns null when the turn made no commit to the file; callers then fall back
+ * to their working-tree/index diff.
+ */
+export async function measureTurnCommitChangeAsync(gitRoot: string, relPath: string, absPath: string, sinceMs?: number): Promise<TurnCommitChange | null> {
+  const base = await turnBaseRevisionAsync(gitRoot, relPath, sinceMs);
+  if (!base) return null;
+  let stats = { insertions: 0, deletions: 0, binary: false };
+  let diffPreview = '';
+  try { stats = parseNumstat(await runGitTextAsync(gitRoot, ['diff-index', '--numstat', base, '--', relPath])); } catch {}
+  try { diffPreview = (await runGitTextAsync(gitRoot, ['diff-index', '-p', '--unified=2', base, '--', relPath], 512 * 1024)).slice(0, 12000); } catch {}
+  let existedAtBase = false;
+  if (base !== EMPTY_TREE) {
+    try { await runGitTextAsync(gitRoot, ['cat-file', '-e', `${base}:${relPath}`]); existedAtBase = true; } catch {}
+  }
+  const exists = fs.existsSync(absPath);
+  const status: TurnFileChangeStatus = !exists ? 'deleted' : existedAtBase ? 'modified' : 'added';
+  if (status === 'added' && !stats.insertions && !stats.binary) stats.insertions = countTextFileLines(absPath);
+  return {
+    status,
+    insertions: stats.insertions,
+    deletions: stats.deletions,
+    ...(stats.binary ? { binary: true } : {}),
+    ...(diffPreview ? { diffPreview } : {}),
+    baselineKind: 'git-commit',
+    ...(base !== EMPTY_TREE ? { baselineId: base } : {}),
+  };
+}
+
+/**
+ * Line delta between a non-git file and its turn snapshot (taken before the
+ * edit). A cheap multiset comparison, no process spawn: counts for the Sources
+ * panel, while the File Canvas still renders the real diff from the snapshot.
+ */
+export function snapshotLineDelta(workspacePath: string, absPath: string, snapshotId: string): { insertions: number; deletions: number } | null {
+  try {
+    const manifestPath = path.join(workspacePath, '.prometheus', 'history', 'snapshots', String(snapshotId || ''), 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (manifest?.kind !== 'file' || manifest.capped || !manifest.contentPath) return null;
+    if (path.resolve(String(manifest.targetPath || '')).toLowerCase() !== path.resolve(absPath).toLowerCase()) return null;
+    const before = fs.readFileSync(manifest.contentPath, 'utf8');
+    const after = fs.readFileSync(absPath, 'utf8');
+    if (before.includes('\0') || after.includes('\0') || before.length > 1_000_000 || after.length > 1_000_000) return null;
+    const lines = (text: string) => (text ? text.replace(/\r?\n$/, '').split(/\r?\n/) : []);
+    const counts = new Map<string, number>();
+    for (const line of lines(before)) counts.set(line, (counts.get(line) || 0) + 1);
+    let insertions = 0;
+    for (const line of lines(after)) {
+      const left = counts.get(line) || 0;
+      if (left > 0) counts.set(line, left - 1);
+      else insertions += 1;
+    }
+    let deletions = 0;
+    for (const left of counts.values()) deletions += left;
+    return { insertions, deletions };
+  } catch {
+    return null;
+  }
+}
+
+export async function inferGitStatusAsync(root: string, relPath: string): Promise<TurnFileChangeStatus> {
+  try {
+    const status = (await runGitTextAsync(root, ['status', '--porcelain', '--ignored', '--', relPath])).trim();
     if (/^R/.test(status)) return 'renamed';
-    if (/^\?\?/.test(status) || /^A/.test(status)) return 'added';
+    if (/^\?\?/.test(status) || /^!!/.test(status) || /^A/.test(status)) return 'added';
     if (/^D|^.D/.test(status)) return 'deleted';
   } catch {}
   return 'modified';
 }
 
-export function collectTurnFileChanges(toolResults: any[] | undefined, workspacePath: string): TurnFileChanges | undefined {
+export { countTextFileLines };
+
+function inferGitStatus(root: string, relPath: string, absPath: string): TurnFileChangeStatus {
+  try {
+    const status = runGitText(root, ['status', '--porcelain', '--ignored', '--', relPath]).trim();
+    if (/^R/.test(status)) return 'renamed';
+    // Ignored files (e.g. .pr/ scratch) have no git baseline: count them like new files.
+    if (/^\?\?/.test(status) || /^!!/.test(status) || /^A/.test(status)) return 'added';
+    if (/^D|^.D/.test(status)) return 'deleted';
+  } catch {}
+  return 'modified';
+}
+
+export function collectTurnFileChanges(toolResults: any[] | undefined, workspacePath: string, options: CollectTurnFileChangesOptions = {}): TurnFileChanges | undefined {
   const explicit = Array.from(new Map(
     (Array.isArray(toolResults) ? toolResults : [])
       .flatMap((result) => extractExplicitTerminalChangesFromToolResult(result, workspacePath))
@@ -411,27 +557,41 @@ export function collectTurnFileChanges(toolResults: any[] | undefined, workspace
     let status: TurnFileChangeStatus = fs.existsSync(absPath) ? 'modified' : 'deleted';
     let diffPreview = '';
     let binary = false;
+    let baselineKind: TurnFileChange['baselineKind'];
+    let baselineId = '';
 
     if (gitRoot) {
       const relPath = path.relative(gitRoot, absPath).replace(/\\/g, '/');
-      status = inferGitStatus(gitRoot, relPath, absPath);
-      try {
-        // Plumbing (diff-files/diff-index) never writes .git/index; porcelain diff does.
-        const numstat = runGitText(gitRoot, ['diff-files', '--numstat', '--', relPath]).trim().split(/\r?\n/).filter(Boolean)[0] || '';
-        const parts = numstat.split(/\s+/);
-        if (parts[0] === '-' || parts[1] === '-') {
-          binary = true;
-        } else {
-          insertions = Math.max(0, Number(parts[0]) || 0);
-          deletions = Math.max(0, Number(parts[1]) || 0);
+      const base = turnBaseRevision(gitRoot, relPath, options.sinceMs);
+      if (base) {
+        // Committed during this turn: base tree vs working tree covers the
+        // commits plus anything staged or unstaged on top of them.
+        // Plumbing (diff-index) never writes .git/index; porcelain diff does.
+        try { ({ insertions, deletions, binary } = parseNumstat(runGitText(gitRoot, ['diff-index', '--numstat', base, '--', relPath]))); } catch {}
+        try { diffPreview = runGitText(gitRoot, ['diff-index', '-p', '--unified=2', base, '--', relPath], 512 * 1024).slice(0, 12000); } catch {}
+        let existedAtBase = false;
+        if (base !== EMPTY_TREE) {
+          try { runGitText(gitRoot, ['cat-file', '-e', `${base}:${relPath}`]); existedAtBase = true; } catch {}
         }
-      } catch {}
+        status = !fs.existsSync(absPath) ? 'deleted' : existedAtBase ? 'modified' : 'added';
+        baselineKind = 'git-commit';
+        baselineId = base === EMPTY_TREE ? '' : base;
+      } else {
+        status = inferGitStatus(gitRoot, relPath, absPath);
+        try { ({ insertions, deletions, binary } = parseNumstat(runGitText(gitRoot, ['diff-files', '--numstat', '--', relPath]))); } catch {}
+        try {
+          diffPreview = runGitText(gitRoot, ['diff-files', '-p', '--unified=2', '--', relPath], 512 * 1024).slice(0, 12000);
+        } catch {}
+        if (!insertions && !deletions && !binary && !diffPreview && status !== 'added') {
+          // Staged but not committed: the working tree matches the index.
+          try { ({ insertions, deletions, binary } = parseNumstat(runGitText(gitRoot, ['diff-index', '--cached', '--numstat', 'HEAD', '--', relPath]))); } catch {}
+          try { diffPreview = runGitText(gitRoot, ['diff-index', '--cached', '-p', '--unified=2', 'HEAD', '--', relPath], 512 * 1024).slice(0, 12000); } catch {}
+          if (insertions || deletions || binary || diffPreview) baselineKind = 'git-index';
+        }
+      }
       if (status === 'added' && insertions === 0 && deletions === 0 && fs.existsSync(absPath)) {
         insertions = countTextFileLines(absPath);
       }
-      try {
-        diffPreview = runGitText(gitRoot, ['diff-files', '-p', '--unified=2', '--', relPath], 512 * 1024).slice(0, 12000);
-      } catch {}
     } else if (fs.existsSync(absPath)) {
       insertions = countTextFileLines(absPath);
       status = 'added';
@@ -448,6 +608,8 @@ export function collectTurnFileChanges(toolResults: any[] | undefined, workspace
       deletions,
       diffPreview: diffPreview || undefined,
       binary: binary || undefined,
+      ...(baselineKind ? { baselineKind } : {}),
+      ...(baselineId ? { baselineId } : {}),
     });
   }
 
@@ -469,7 +631,21 @@ export function collectTurnFileChanges(toolResults: any[] | undefined, workspace
   };
 }
 
-export function collectTurnFileChangesFromProcessEntries(entries: any[] | undefined, workspacePath: string): TurnFileChanges | undefined {
+export function collectTurnFileChangesFromProcessEntries(entries: any[] | undefined, workspacePath: string, options: CollectTurnFileChangesOptions = {}): TurnFileChanges | undefined {
   const toolResults = synthesizeToolResultsFromProcessEntries(Array.isArray(entries) ? entries : []);
-  return collectTurnFileChanges(toolResults, workspacePath);
+  return collectTurnFileChanges(toolResults, workspacePath, options);
+}
+
+/**
+ * Absolute paths a finished turn's file tools touched, from its saved process
+ * entries. No git work: used only to discover which repository an older turn
+ * (recorded before its commits were diffable) worked in.
+ */
+export function touchedPathsFromProcessEntries(entries: any[] | undefined, workspacePath: string): string[] {
+  const out = new Set<string>();
+  for (const result of synthesizeToolResultsFromProcessEntries(Array.isArray(entries) ? entries : [])) {
+    for (const filePath of extractTouchedFilesFromToolResult(result, workspacePath)) out.add(filePath);
+    if (out.size >= 200) break;
+  }
+  return Array.from(out);
 }

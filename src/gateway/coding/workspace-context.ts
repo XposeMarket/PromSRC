@@ -13,9 +13,10 @@ import { listTaskSummaries } from '../tasks/task-store';
 import { getProcessSupervisor } from '../process/supervisor';
 import { readBackgroundSpawnReceipts } from '../tasks/background-spawn-continuity';
 import { getCodingRepositorySnapshot, resolveCodingRoot } from './workspace-session';
+import { touchedPathsFromProcessEntries } from '../file-change-summary';
 
 export type CodingScope = 'thread' | 'project';
-export type CodingBaselineKind = 'git-head' | 'git-index' | 'turn-snapshot' | 'session-snapshot' | 'none';
+export type CodingBaselineKind = 'git-head' | 'git-index' | 'git-commit' | 'turn-snapshot' | 'session-snapshot' | 'none';
 export type CodingFileStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'observed';
 
 export interface CodingWorkspaceFile {
@@ -615,6 +616,35 @@ function rootForSession(sessionId: string | undefined, scope: CodingScope, rawRo
   return { root: safeRoot(String(session?.workspace || getConfig().getWorkspacePath() || '')) };
 }
 
+// Turns recorded before committed work was diffable saved no fileChanges for
+// the repos they edited, so PR threads looked unlinked. Their saved process
+// entries still name every file the turn wrote; one path per repository is
+// enough to link it. Repository discovery only: these paths never become rows.
+const threadRepoPathCache = new Map<string, { key: string; paths: string[] }>();
+function threadRepoPathsFromProcessEntries(sessionId: string): string[] {
+  const sid = String(sessionId || '').trim();
+  if (!sid || !sessionExists(sid)) return [];
+  const session = getSession(sid);
+  const history = Array.isArray(session.history) ? session.history : [];
+  const key = `${history.length}:${Number(history[history.length - 1]?.timestamp || 0)}`;
+  const cached = threadRepoPathCache.get(sid);
+  if (cached?.key === key) return cached.paths;
+  const workspace = String(session.workspace || getConfig().getWorkspacePath() || '');
+  const byRepo = new Map<string, string>();
+  for (const message of history.slice(-200)) {
+    if (byRepo.size >= 6) break;
+    if (message?.role !== 'assistant' || !Array.isArray((message as any)?.processEntries)) continue;
+    for (const filePath of touchedPathsFromProcessEntries((message as any).processEntries, workspace)) {
+      const repo = findCodingGitRoot(filePath);
+      if (repo && !byRepo.has(comparePath(repo))) byRepo.set(comparePath(repo), filePath);
+    }
+  }
+  const paths = Array.from(byRepo.values());
+  if (threadRepoPathCache.size > 200) threadRepoPathCache.clear();
+  threadRepoPathCache.set(sid, { key, paths });
+  return paths;
+}
+
 function collectRoots(baseRoot: string, historyFiles: ReturnType<typeof readSessionFileChanges>, scope: CodingScope, explicitPaths: string[]): Array<{ root: string; source: 'project' | 'thread' | 'file' }> {
   const paths = Array.from(new Set([
     ...historyFiles.map((file) => file.path),
@@ -636,7 +666,8 @@ export async function getCodingWorkspaceContextAsync(input: { sessionId?: string
   const resolved = rootForSession(input.sessionId, scope, input.root);
   const historyFiles = input.sessionId ? readSessionFileChanges(input.sessionId, resolved.root) : [];
   const explicitPaths = (input.paths || []).map((value) => path.resolve(path.isAbsolute(value) ? value : path.join(resolved.root, value)));
-  const roots = collectRoots(resolved.root, historyFiles, scope, explicitPaths).slice(0, 12);
+  const threadRepoPaths = scope === 'thread' && input.sessionId ? threadRepoPathsFromProcessEntries(input.sessionId) : [];
+  const roots = collectRoots(resolved.root, historyFiles, scope, [...explicitPaths, ...threadRepoPaths]).slice(0, 12);
   await Promise.all(roots.map(async ({ root }) => {
     const gitRoot = findCodingGitRoot(root) || root;
     await primeGitReads(gitRoot, [{ args: ['rev-parse', '--show-toplevel'] }]);
@@ -676,7 +707,8 @@ export function getCodingWorkspaceContext(input: { sessionId?: string; scope?: C
     || String(session?.canvasProjectRoot || '').trim()
     || (sessionWorkspace && comparePath(sessionWorkspace) !== comparePath(configuredRoot)),
   );
-  if (scope === 'thread' && !hasScopedRoot && !historyFiles.length && !explicitPaths.length) {
+  const threadRepoPaths = scope === 'thread' && input.sessionId ? threadRepoPathsFromProcessEntries(input.sessionId) : [];
+  if (scope === 'thread' && !hasScopedRoot && !historyFiles.length && !explicitPaths.length && !threadRepoPaths.length) {
     return {
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(resolved.projectId ? { projectId: resolved.projectId } : {}),
@@ -691,7 +723,7 @@ export function getCodingWorkspaceContext(input: { sessionId?: string; scope?: C
       generatedAt: Date.now(),
     };
   }
-  const roots = collectRoots(resolved.root, historyFiles, scope, explicitPaths);
+  const roots = collectRoots(resolved.root, historyFiles, scope, [...explicitPaths, ...threadRepoPaths]);
   const contextRoots: CodingWorkspaceRoot[] = [];
   for (const item of roots.slice(0, 12)) {
     const root = path.resolve(item.root);
@@ -773,10 +805,20 @@ export function getCodingWorkspaceDiff(input: { root?: string; file: string; ses
       baselineKind = sessionFile.baselineKind || (sessionFile.baselineId ? 'turn-snapshot' : 'git-head');
       baselineId = sessionFile.baselineId;
       status = sessionFile.status || status;
-      const manifest = sessionFile.baselineId ? findLatestSnapshot(root, filePath, sessionFile.baselineId) : null;
-      const before = snapshotBeforeContent(manifest);
-      if (manifest) diff = makeNoIndexDiff(relative, before, current);
-      else if (sessionFile.diffPreview) diff = sessionFile.diffPreview;
+      if (sessionFile.baselineKind === 'git-commit') {
+        // Committed during the turn: the saved end-of-turn diff is exact; only
+        // rebuild from the turn's base revision when that preview was capped.
+        const base = String(sessionFile.baselineId || '').trim();
+        diff = sessionFile.diffPreview || '';
+        if ((!diff || diff.length >= 12_000) && /^[0-9a-f]{7,40}$/i.test(base)) {
+          diff = runGit(repoRoot, ['diff-index', '-p', '--no-color', '--no-ext-diff', '--unified=3', base, '--', relative]) || diff;
+        }
+      } else {
+        const manifest = sessionFile.baselineId ? findLatestSnapshot(root, filePath, sessionFile.baselineId) : null;
+        const before = snapshotBeforeContent(manifest);
+        if (manifest) diff = makeNoIndexDiff(relative, before, current);
+        else if (sessionFile.diffPreview) diff = sessionFile.diffPreview;
+      }
     } else if (view === 'turn') {
       baselineKind = 'none';
       diff = '';

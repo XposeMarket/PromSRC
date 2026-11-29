@@ -4992,7 +4992,10 @@ Do not produce prose. Use the canonical thread tool now.` });
         }
         finalRichArtifacts.push(...visualArtifacts);
       }
-      const rawFileChanges = await collectTurnFileChanges(allToolResults as any[], workspacePath);
+      // The turn start lets files committed during the turn (PR work) keep their diff.
+      const rawFileChanges = await collectTurnFileChanges(allToolResults as any[], workspacePath, {
+        sinceMs: Number((turnTiming as any)?.startedAt) || latencyStartAt,
+      });
       const finalFileChanges = attachWorkspaceCheckpoint(
         rawFileChanges,
         rawFileChanges

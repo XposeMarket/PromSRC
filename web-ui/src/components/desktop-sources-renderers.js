@@ -18,6 +18,15 @@ const colors = { You: 'c-you', Prom: 'c-agent', Agents: 'c-agent', Changes: 'c-c
 const sec = (name, body, count) =>
   `<section class="sec"><div class="sh"><h3>${name}</h3>${count == null ? '' : `<span class="cnt">${count}</span>`}</div>${body}</section>`;
 const empty = (text) => `<div class="empty">${E(text)}</div>`;
+// Agent assignments and outcomes are markdown-ish prose. Escape first, then
+// keep bold, inline code and bullets readable; line breaks survive via CSS.
+const rich = (text) =>
+  E(String(text || '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim())
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/^[ \t]*[-*][ \t]+/gm, '• ');
+const runDetail = (heading, text, cls = '') =>
+  `<div class="run-detail"><h4>${heading}</h4><p class="rich${cls ? ` ${cls}` : ''}">${rich(text)}</p></div>`;
 const clock = (at) => (at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
 const tab = (k) => `openFullSourcePanel();setSourcePanelTab('${k}')`;
 const more = (text, k) => `<button type="button" class="more" onclick="${tab(k)}">${E(text)}</button>`;
@@ -316,7 +325,7 @@ export function createDesktopSourcesRenderers({
     const cl = `ev ${colors[e.group] || 'c-base'}`;
     if (!detail)
       return `<button type="button" class="${cl}" ${i.type === 'work' ? `onclick="openSourcePanelWork(${J(i.workType)},${J(i.workId)})"` : attr(i)}>${body}</button>`;
-    return `<details class="dock-agent" data-run="${E(isRun ? i.workId : i.key)}"><summary class="${cl}">${body}</summary><div class="x">${isRun ? `<p class="summary"><b>Assignment${i.taskTitle ? ` · ${E(i.taskTitle)}` : ''}</b><br>${E(i.assignment || 'Not recorded')}</p>${i.preview ? `<p class="summary"><b>Outcome</b><br>${E(i.preview)}</p>` : ''}<button class="btn" type="button" onclick="openSourcePanelWork('background',${J(i.workId)})">Open child run</button>` : `<p class="summary">${E(e.loc)}</p><p class="hint">Attached, not confirmed read.</p><button class="btn" type="button" ${attr(i)}>Open</button>`}</div></details>`;
+    return `<details class="dock-agent" data-run="${E(isRun ? i.workId : i.key)}"><summary class="${cl}">${body}</summary><div class="x">${isRun ? `${runDetail(`Assignment${i.taskTitle ? ` · ${E(i.taskTitle)}` : ''}`, i.assignment || 'Not recorded')}${i.preview ? runDetail('Outcome', i.preview, 'clamp') : ''}<button class="btn" type="button" onclick="openSourcePanelWork('background',${J(i.workId)})">Open child run</button>` : `<p class="summary">${E(e.loc)}</p><p class="hint">Attached, not confirmed read.</p><button class="btn" type="button" ${attr(i)}>Open</button>`}</div></details>`;
   }
   function renderSourcePanelTimeline(d) {
     let f = state.timelineFilter || 'All';

@@ -137,7 +137,10 @@ import { bindExternalAgentForRequest } from '../external-agents/turn-runner';
 import { isExternalAgentId } from '../external-agents/types';
 import { mergeHistoryWithExistingMessageMetadata } from '../history-reconciliation';
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../durable-chat-trace';
-import { extractTurnFileTouches, mergeTurnFileTouches, type TurnFileTouch } from '../file-change-summary';
+import {
+  extractTurnFileTouches, mergeTurnFileTouches, type TurnFileTouch,
+  countTextFileLines, inferGitStatusAsync, measureTurnCommitChangeAsync, snapshotLineDelta,
+} from '../file-change-summary';
 import {
   appendDurableCommentaryContext,
   buildDurableCommentaryContext,
@@ -497,7 +500,7 @@ type TurnFileChange = {
   oldPath?: string;
   diffPreview?: string;
   binary?: boolean;
-  baselineKind?: 'git-head' | 'git-index' | 'turn-snapshot' | 'none';
+  baselineKind?: 'git-head' | 'git-index' | 'git-commit' | 'turn-snapshot' | 'none';
   baselineId?: string;
 };
 
@@ -680,7 +683,15 @@ function extractTouchedFilesFromToolResult(result: any, workspacePath: string): 
       return s && !/^src[\\/]/i.test(s) ? path.join('src', s) : s;
     }));
   }
-  if (toolName === 'apply_patch' && typeof args.patch === 'string') {
+  // Patchsets (workspace_edit action:"patchset" runs as apply_workspace_patchset)
+  // name their files per edit, not at the top level.
+  if (Array.isArray(args.edits)) {
+    for (const edit of args.edits) {
+      if (!edit || typeof edit !== 'object') continue;
+      for (const key of ['path', 'file', 'filename']) if (edit[key] != null) candidates.push(edit[key]);
+    }
+  }
+  if ((toolName === 'apply_patch' || toolName === 'workspace_edit') && typeof args.patch === 'string') {
     candidates.push(...extractPatchTargetPaths(args.patch));
   }
   return Array.from(new Set(
@@ -766,29 +777,13 @@ async function findGitRootForPath(filePath: string, workspacePath: string): Prom
   }
 }
 
-function countTextFileLines(filePath: string): number {
-  try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size > 1_000_000) return 0;
-    const content = fs.readFileSync(filePath, 'utf8');
-    if (content.includes('\0')) return 0;
-    return content.length ? content.split(/\r?\n/).length : 0;
-  } catch {
-    return 0;
-  }
-}
-
-async function inferGitStatus(root: string, relPath: string, absPath: string): Promise<TurnFileChangeStatus> {
-  try {
-    const status = (await runGitText(root, ['status', '--porcelain', '--', relPath])).trim();
-    if (/^R/.test(status)) return 'renamed';
-    if (/^\?\?/.test(status) || /^A/.test(status)) return 'added';
-    if (/^D|^.D/.test(status)) return 'deleted';
-  } catch {}
-  return 'modified';
-}
-
-export async function collectTurnFileChanges(toolResults: any[] | undefined, workspacePath: string): Promise<TurnFileChanges | undefined> {
+/**
+ * End-of-turn file changes for the live chat path (non-blocking git).
+ * `sinceMs` is when the turn started: files the turn committed (PR work)
+ * are diffed from the revision the turn started at, so they are not lost
+ * once the working tree is clean again.
+ */
+export async function collectTurnFileChanges(toolResults: any[] | undefined, workspacePath: string, options: { sinceMs?: number } = {}): Promise<TurnFileChanges | undefined> {
   const terminalChanges = Array.from(new Map(
     (Array.isArray(toolResults) ? toolResults : [])
       .flatMap((result) => extractTerminalWorkspaceChangesFromToolResult(result, workspacePath))
@@ -819,7 +814,16 @@ export async function collectTurnFileChanges(toolResults: any[] | undefined, wor
 
     if (gitRoot) {
       const relPath = path.relative(gitRoot, absPath).replace(/\\/g, '/');
-      status = await inferGitStatus(gitRoot, relPath, absPath);
+      const committed = await measureTurnCommitChangeAsync(gitRoot, relPath, absPath, options.sinceMs);
+      if (committed) {
+        if (!committed.insertions && !committed.deletions && !committed.binary && !committed.diffPreview && committed.status !== 'added') return undefined;
+        return {
+          path: absPath,
+          displayPath: normalizeDisplayPath(absPath, workspacePath),
+          ...committed,
+        } as TurnFileChange;
+      }
+      status = await inferGitStatusAsync(gitRoot, relPath);
       try {
         // Plumbing diff-index/diff-files never write .git/index (porcelain diff
         // does, even with GIT_OPTIONAL_LOCKS=0, and leaves index.lock on a kill).
@@ -845,9 +849,22 @@ export async function collectTurnFileChanges(toolResults: any[] | undefined, wor
       } catch {}
       baselineKind = status === 'modified' && !diffPreview ? 'git-index' : 'git-head';
     } else if (fs.existsSync(absPath)) {
-      insertions = snapshot ? 0 : countTextFileLines(absPath);
       status = snapshot?.existed ? 'modified' : 'added';
       baselineKind = snapshot ? 'turn-snapshot' : 'none';
+      if (snapshot?.existed) {
+        // An edited non-git file (e.g. a workspace self/ doc) used to read +0/-0
+        // here and get dropped below; count its change against the snapshot.
+        const delta = snapshotLineDelta(workspacePath, absPath, snapshot.id);
+        insertions = delta?.insertions || 0;
+        deletions = delta?.deletions || 0;
+        // Unreadable snapshot (capped/binary): still a change; the diff view reads the snapshot.
+        if (!delta) return {
+          path: absPath, displayPath: normalizeDisplayPath(absPath, workspacePath), status,
+          insertions: 0, deletions: 0, baselineKind, baselineId: snapshot.id,
+        };
+      } else {
+        insertions = countTextFileLines(absPath);
+      }
     }
 
     if (!fs.existsSync(absPath) && status !== 'deleted') return undefined;
