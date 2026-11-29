@@ -403,7 +403,8 @@ export function ensureAgentWorkspace(agent: AgentDefinition): string {
       '## What to do when woken by the scheduler',
       '- Edit this file to define autonomous tasks for this agent.',
       '- Persist durable outputs to the appropriate workspace.',
-      '- If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else.',
+      '- If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else. This is the silence token and must not notify the user.',
+      '- When creating or editing any HEARTBEAT.md for yourself or another agent, always keep this HEARTBEAT_OK silence rule in that file.',
       '',
     ].join('\n'), 'utf-8');
   }

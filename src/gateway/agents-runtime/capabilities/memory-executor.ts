@@ -371,7 +371,7 @@ async function runUnifiedRecall(ctx: CapabilityExecutionContext, recallOnly: boo
         const { formatStructuredMemoryHits } = require('../../tools/core-tool-normalizers');
         sections.push(args?.debug === true
           ? `STRUCTURED MEMORY INDEX (raw):\n${compactMemorySearchResult(outcome.value)}`
-          : `STRUCTURED MEMORY INDEX (decisions/tasks/proposals; use memory_read_record with id for detail):\n${formatStructuredMemoryHits(outcome.value)}`);
+          : `STRUCTURED MEMORY INDEX (decisions/tasks/proposals; for detail activate advanced_memory and call memory_read_record with the id):\n${formatStructuredMemoryHits(outcome.value)}`);
       } catch (err: any) {
         sections.push(`STRUCTURED MEMORY INDEX: ${String(err?.message || err)}`);
       }

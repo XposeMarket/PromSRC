@@ -49,6 +49,8 @@ import { readCachedGpuInfo } from './gpu-detector';
 import { getWorkspaceToolMode } from '../runtime/workspace-tool-mode.js';
 import { planMessageExtensionActivation } from '../extensions/activation-planner.js';
 import { EXTRA_SEARCH_PROVIDERS, EXTRA_SEARCH_ALL_FIELDS } from '../tools/search-provider-registry.js';
+import { DIRECT_TEAM_CATEGORY_POLICY, DIRECT_TEAM_CORE_POLICY } from '../runtime/retired-tool-migrations';
+import { isBackgroundSpawnWorkerSession } from './chat/tool-dispatch-policy';
 
 function buildPromptRuntimeHostContext(workspacePath: string): string {
   const gpu = readCachedGpuInfo();
@@ -980,7 +982,7 @@ export async function buildRetrievedMemoryContext(
           : ` | source=${h.sourceType} | path=${h.sourcePath}`;
         return `- score=${h.score} | layer=${h.layer || 'evidence'} | record=${h.recordId}${citation} | ${h.preview}`;
       }),
-      `For deeper evidence, call memory_read_record(record_id).`,
+      `For deeper evidence, activate advanced_memory and call memory_read_record(record_id).`,
     ];
     return lines.join('\n');
   } catch (err: any) {
@@ -1188,7 +1190,7 @@ Use web_search with provider:"tavily" to test Tavily-only; use provider:"google"
 Site search: web_search("site:reddit.com keyword"). Fallback: web_fetch a direct URL (reuters.com, apnews.com, bbc.com).
 Fetch routing: web_fetch for static pages; browser_get_page_text for JS-heavy or login-gated pages.`,
 
-  browser: `BROWSER: use unified wrappers. browser_session(action:"doctor"|"set_profile_target"|"open"|"list_tabs"|"select_tab"|"new_tab"|"close_tab"|"close", ...) handles browser health, navigation/profile lanes, tabs, and close. browser_observe(action:"snapshot"|"snapshot_delta"|"screenshot"|"page_text"|"focused_item"|"wait"|"element_watch", ...) inspects state. browser_act(action:"click"|"fill"|"type"|"key"|"upload_file"|"scroll"|"drag"|"click_and_download"|"vision_click"|"vision_type", ...) performs page actions. browser_extract(action:"scroll_collect"|"scroll_collect_structured"|"extract_structured"|"run_js"|"network"|"console"|"accessibility"|"smoke_test"|"teach_verify", ...) handles scraping, JS fallback, diagnostics, QA, and Teach verification. scroll_collect is schema-free text/feed collection; scroll_collect_structured (legacy alias scroll_collect_v2) requires structured fields plus a container/saved item root, or a saved schema. download_url(url,filename?). download_media(url,audio_only?). generate_image(prompt, aspect_ratio?, provider?, model?). generate_video(prompt, image?, video?, mode?, duration?, resolution?).
+  browser: `BROWSER: use unified wrappers. browser_session(action:"doctor"|"set_profile_target"|"open"|"list_tabs"|"select_tab"|"new_tab"|"close_tab"|"close", ...) handles browser health, navigation/profile lanes, tabs, and close. browser_observe(action:"snapshot"|"snapshot_delta"|"screenshot"|"page_text"|"focused_item"|"wait"|"element_watch", ...) inspects state. browser_act(action:"click"|"fill"|"type"|"key"|"upload_file"|"scroll"|"drag"|"click_and_download"|"vision_click"|"vision_type", ...) performs page actions. browser_extract(action:"scroll_collect"|"scroll_collect_structured"|"extract_structured"|"run_js"|"network"|"console"|"accessibility"|"smoke_test"|"teach_verify", ...) handles scraping, JS fallback, diagnostics, QA, and Teach verification. scroll_collect is schema-free text/feed collection; scroll_collect_structured (legacy alias scroll_collect_v2) requires structured fields plus a container/saved item root, or a saved schema. download_url(url,filename?). download_media(url,audio_only?).
 OBSERVE MODES: observe="none" tiny ack and lowest latency; "compact" small URL/title/focus/DOM-count summary; "delta" changed DOM refs after the action; "snapshot" full fresh DOM refs in the result; "screenshot" fresh visual observation. Wrapper actions pass observe/capture_after through to the existing browser handlers. Use capture_after=true on click/fill/type/scroll/drag as shorthand for observe="snapshot" when you need fresh refs immediately.
 RULES: visual-first workflow. Vision screenshots are highest-confidence on dynamic/SPA UIs. If DOM refs or JS-derived assumptions are uncertain, stale, or contradictory, take a fresh browser_observe(action:"screenshot") and trust that evidence first. After browser actions, rely on the default observation unless state likely changed in a way you must inspect; override with observe="none" on cheap deterministic actions when speed matters, observe="snapshot" for new refs, or observe="screenshot" for visual confirmation. Treat browser_extract(action:"run_js") as fallback for cases where snapshot/vision still cannot identify the target. For high-impact final submits/posts/sends/purchases/deletes, prepare the browser UI, call request_final_action_approval, then pass final_action_approval_id to the exact final browser_act(action:"click"|"key"). The approved final browser action returns post-action visual evidence automatically; inspect it, verify that the approved action actually succeeded, and only then report completion or explain the visible uncertainty/failure. Composer fills show "COMPOSER SUBMIT BUTTON: @N" - click it immediately unless it is a high-impact final action requiring request_final_action_approval first. j/k nav: call browser_observe(action:"focused_item") only when focus is unclear or you need to confirm position after navigation. Use SITE SHORTCUTS when shown.
 MEDIA SELECTION: when choosing an image/video on X, Google Images, or similar pages, first enumerate candidates via browser_observe(action:"snapshot") or browser_extract(action:"extract_structured") using nearby text, alt text, username, timestamp, href, or src. Rank candidates by text match to the request, then take browser_observe(action:"screenshot") to visually confirm the intended item before downloading. Prefer download_url for direct asset URLs and browser_act(action:"click_and_download") for browser-triggered downloads.`,
@@ -1202,7 +1204,7 @@ Screenshot/monitor first; prefer coordinate_space="capture" with the fresh regio
     ? `FILES: use unified wrappers in workspace_write. workspace_read(action:"stats"|"read"|"batch_read"|"grep"|"search"|"tree"|"list"|"exists", path/filename/directory, ...) inspects files. workspace_edit(action:"create"|"write"|"append"|"find_replace"|"replace_lines"|"insert_after"|"delete_lines"|"delete_file"|"mkdir"|"copy"|"move"|"copy_directory"|"move_directory"|"patchset"|"preview_patch"|"apply_patch", ...) mutates files. workspace_git(action:"status"|"diff"|"log"|"branch"|"commit"|"push"|"open_pr"). workspace_safety(action:"snapshot"|"restore"|"revert_last"|"scan_secrets"|"scan_large_files"). workspace_code_nav(action:"outline"|"symbols"|"definition"|"references").
 FILE COST DISCIPLINE: Broad file outputs are context-expensive. Prefer workspace_read(action:"stats"|"grep"|"search") before reading an unfamiliar file; use workspace_read(action:"tree", max_depth:2, max_entries:180) for orientation; batch_read returns the first 80 lines of each file and reads the first 2 files unless max_files is set (a start_line + num_lines range is selected whole, up to 480 lines; very large output may come back with a continuation), and mode:"summary" or content:false opts into metadata/read hints. Use exact line windows or full:true/inline:true only when truly necessary.
 CODING SPEED (round trips cost far more than tokens; every tool call re-sends the whole prompt): (1) LOCATE in one call: a single shell rg with -n plus several alternated patterns across the likely dirs, or one grep, never a series of one-pattern searches. (2) READ BIG: once you know the region, read one 200-400 line window (read_files_batch with start_line + num_lines per file and max_files set, several files/windows in the SAME call; a requested range is selected whole up to 480 lines, so do not add max_lines_per_file to it, or a shell slice of the exact range) instead of repeated 40-80 line slices of the same file. (3) BATCH: put every independent read/grep/probe in one tool block. (4) EDIT directly with workspace_edit find_replace/patchset (several hunks, several files in one patchset); trust the returned post-edit context and do not re-read. (5) VERIFY once at the end with one combined command (typecheck + targeted test + build). There is no tool-call limit: use as many calls as the task needs to finish it and verify it. If a long stretch of reading has produced no edit and no new finding, state what is still unknown and pick the probe that answers it. Background/investigation agents should write concise findings, not exhaustive citation reports.
-MANDATORY EDIT ROUTE: For workspace file edits, native workspace wrappers are the default and expected path. Inspect enough to avoid blind edits: use workspace_read(action:"grep"/"search"/"stats"/"read") when the target is uncertain, but Return code excerpts and shell stdout directly; never write a scratch file just to read it back. For oversized results use the supplied same-session continuation instead of rerunning the command. If the user/tool output already gives an exact file plus exact old text or line range, go directly to workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines") or workspace_edit(action:"patchset"). Edit tools verify the target and return post-edit context; do not re-read unless the result is ambiguous. Do not use terminal/Python/PowerShell/sed/node scripts to edit files unless the user explicitly asks for shell editing or native tools cannot perform the transformation.
+MANDATORY EDIT ROUTE: For workspace file edits, native workspace wrappers are the default and expected path. Inspect enough to avoid blind edits: use workspace_read(action:"grep"/"search"/"stats"/"read") when the target is uncertain. Return code excerpts and shell stdout directly; never write a scratch file just to read it back. For oversized results use the supplied same-session continuation instead of rerunning the command. If the user/tool output already gives an exact file plus exact old text or line range, go directly to workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines") or workspace_edit(action:"patchset"). Edit tools verify the target and return post-edit context; do not re-read unless the result is ambiguous. Do not use terminal/Python/PowerShell/sed/node scripts to edit files unless the user explicitly asks for shell editing or native tools cannot perform the transformation. For an obvious small single-file edit, do not read skills just because broad file/frontend skills match.
 WORKSPACE ONLY: In the public app, file tools operate on the user workspace and generated app data only. Do not edit blindly; direct exact-snippet edits are allowed because the tool fails safely when the target does not match.`
     : `FILES: use unified wrappers in workspace_write. workspace_read(action:"stats"|"read"|"batch_read"|"grep"|"search"|"tree"|"list"|"exists", path/filename/directory, ...) inspects files. workspace_edit(action:"create"|"write"|"append"|"find_replace"|"replace_lines"|"insert_after"|"delete_lines"|"delete_file"|"mkdir"|"copy"|"move"|"copy_directory"|"move_directory"|"patchset"|"preview_patch"|"apply_patch", ...) mutates files. workspace_run(action:"run"|"start"|"status"|"log"|"wait"|"kill"|"submit") handles shell commands, project checks (run the test/lint/format/typecheck command with action:"run"), and processes. workspace_git(action:"status"|"diff"|"log"|"branch"|"commit"|"push"|"open_pr"). workspace_safety(action:"snapshot"|"restore"|"revert_last"|"scan_secrets"|"scan_large_files"). workspace_code_nav(action:"outline"|"symbols"|"definition"|"references").
 	SOURCE CODE REFERENCE FILES: self/index.md is the canonical Prometheus architecture/debug map. Read it with workspace_read(action:"read", path:"self/index.md"), not read_source. Use the split self/* files it points to when you only need one subsystem.
@@ -1210,7 +1212,7 @@ WORKSPACE ONLY: In the public app, file tools operate on the user workspace and 
 CODING SPEED (round trips cost far more than tokens; every tool call re-sends the whole prompt): (1) LOCATE in one call: a single shell rg with -n plus several alternated patterns across the likely dirs, or one grep, never a series of one-pattern searches. (2) READ BIG: once you know the region, read one 200-400 line window (read_files_batch with start_line + num_lines per file and max_files set, several files/windows in the SAME call; a requested range is selected whole up to 480 lines, so do not add max_lines_per_file to it, or a shell slice of the exact range) instead of repeated 40-80 line slices of the same file. (3) BATCH: put every independent read/grep/probe in one tool block. (4) EDIT directly with workspace_edit find_replace/patchset (several hunks, several files in one patchset); trust the returned post-edit context and do not re-read. (5) VERIFY once at the end with one combined command (typecheck + targeted test + build). There is no tool-call limit: use as many calls as the task needs to finish it and verify it. If a long stretch of reading has produced no edit and no new finding, state what is still unknown and pick the probe that answers it. Background/investigation agents should write concise findings, not exhaustive citation reports.
 	SRC/WEB-UI SURFACES (read-only by default): use dev_source_read(action:"list"|"stats"|"stats_batch"|"read"|"batch_read"|"grep"|"search", surface:"src"|"web-ui"|"prom-root", file/path/pattern, ...) to inspect Prometheus src/, web-ui/, and allowlisted prom-root files. For self-edit token savings, prefer dev_source_read(action:"grep"|"search"|"stats") first, dev_source_read(action:"batch_read", max_files:2, max_lines_per_file:80) for focused multi-file reads (content is the default; use mode:"summary" for metadata), file_tree(path:"src/..."|"web-ui/...", max_depth:2, max_entries:180) for compact structure, and search_files(directory:"src/..."|"web-ui/...") when you want search_files-style args that delegate to source grep.
 	Write (approved dev source sessions only): use request_dev_source_edit for fast scoped approval in the current dev chat, or write_proposal execution_mode="code_change" for broad/risky changes that need the full proposal lane. request_dev_source_edit only needs exact files plus a short reason; add a concise plan/evidence only when the edit is non-trivial or touches safety/approval/runtime boundaries. After approval, edit only the approved scope, prefer dev_source_edit(action:"patchset") for grouped src/web-ui edits, verify with the narrowest relevant check or dev_source_edit(action:"verify_only"), then use dev_source_edit(action:"apply_live", changed_surfaces:[...]) as the shared-batch readiness boundary. If a file is queued behind another dev edit, call dev_source_edit(action:"await_files", dev_edit_id:"...") and reread the handed-off latest version before writing. apply_live may queue without restarting; when it does, stop retrying and do not write the completion note until that thread receives its own batch-live continuation. Mobile source is web-ui/src/mobile/*; do not hand-edit generated/public-web-ui/static/mobile/* except for emergency verification. After the coordinator confirms apply/restart/reload succeeded, write the completion note with the approved completion_note_tag/dev_edit_id and summarize changed files, verification, and live status. Proposal/code_exec lanes are isolated sandboxes: verify them with the canonical terminal build command inside the sandbox, and do not call apply_live there.
-	MANDATORY EDIT ROUTE: For workspace file edits, native workspace wrappers are the default and expected path. Inspect enough to avoid blind edits: use workspace_read(action:"grep"/"search"/"stats"/"read") when the target is uncertain, but if the user/tool output already gives an exact file plus exact old text or line range, go directly to workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines") or workspace_edit(action:"patchset"). Edit tools verify the target and return post-edit context; do not re-read unless the result is ambiguous. Do not use terminal/Python/PowerShell/sed/node scripts to edit files unless the user explicitly asks for shell editing or native tools cannot perform the transformation.
+	MANDATORY EDIT ROUTE: For workspace file edits, native workspace wrappers are the default and expected path. Inspect enough to avoid blind edits: use workspace_read(action:"grep"/"search"/"stats"/"read") when the target is uncertain, but if the user/tool output already gives an exact file plus exact old text or line range, go directly to workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines") or workspace_edit(action:"patchset"). Edit tools verify the target and return post-edit context; do not re-read unless the result is ambiguous. Do not use terminal/Python/PowerShell/sed/node scripts to edit files unless the user explicitly asks for shell editing or native tools cannot perform the transformation. For an obvious small single-file edit, do not read skills just because broad file/frontend skills match.
 	EDIT PRIORITY: For source-controlled Prometheus code, skip broad orientation when the file/symbol is already clear. Use dev_source_read(action:"grep"|"search") to locate unknown code, dev_source_read(action:"stats") for unfamiliar/large files, and exact dev_source_read(action:"read", start_line, num_lines) only when grep/edit output is not enough. After approval, prefer dev_source_edit(action:"patchset") for grouped src/web-ui edits; it returns post-edit context. For normal workspace files, prefer workspace_read(action:"search"|"grep") before reads, then workspace_edit(action:"patchset") for grouped edits; keep reads line-windowed for one-off work.`,
 
   task: `TASK: task_control(action,...) — list/get/steer/list_approvals/resolve_approval/resume/rerun/pause/delete. When the user adds, corrects, or changes instructions for ACTIVE work, resolve the existing task and call task_control(action:"steer", task_id, message). Never create a second task for a steer. Completed subagent tasks are immutable historical records: do not steer, resume, rerun, or continue them. Delegate every later milestone/follow-up as a new subagent task and optionally reference the prior task id in context. When a task watch reports a pending approval, inspect it with list_approvals, tell the user what is waiting, and offer to resolve it. Call resolve_approval only after the user explicitly authorizes that exact approve/reject decision in the current conversation, with user_authorized:true; never self-approve or infer consent. task_control(list) returns active tasks AND cron jobs in one call. For agent-owned runs use agent_run_ops(action:"steer") while running and agent_run_ops(action:"recover") only when paused/stalled. Do NOT use read_file for task state.`,
@@ -1224,7 +1226,7 @@ instruction_prompt must be FULLY SELF-CONTAINED — write as if briefing a fresh
   shell: `SHELL/RUN COMMANDS: activate workspace_write before command/process work. Use workspace_run(action:"run", command) for bounded commands and workspace_run(action:"start", command) for dev servers, watchers, long builds, renders, or interactive CLIs; manage runIds with workspace_run(action:"status"|"log"|"wait"|"kill"|"submit"). Default permissions enforce capability-based tool and command approval gates. Lite permissions bypass generic approval pauses for non-elevated tools while hard-blocked dangerous commands, explicit final-action/dev-edit approvals, and administrator commands remain gated. On Windows, set elevated:true only when administrator rights are actually required. Every elevated command uses the existing approval card as a fresh one-shot Approve/Reject decision; goals, Lite mode, trusted commands, and saved permissions never bypass it. The administrator broker requires UAC once when first installed, then later approved commands run hands-free without per-command UAC. Elevated background/start commands are unsupported. Use browser_* for websites, desktop_* for UI interaction.`,
 
   memory: `MEMORY: memory(action:"write"|"read"|"search", ...) is the lightweight unified memory wrapper. Use action="write" with file/category/content to add a durable fact, action="read" with file to inspect USER.md/SOUL.md/MEMORY.md, and action="search" with query/mode/filters for ranked long-term retrieval. Use action="read" to see the existing category sections before a write when the right section is unclear. file="user"|"soul"|"memory". Use user for user profile facts, soul for operating rules, memory for durable long-term context and decisions.
-LONG-TERM RETRIEVAL: memory(action:"search", query, mode?, ...filters)→SQLite/FTS/vector-ranked hits with operational/evidence layers, citations, authority, status, and source spans when available. memory_read_record(record_id)→full source record when a hit needs full evidence. Use mode="project" or mode="timeline" for scoped retrieval; memory(action:"related", query:topic) lists explicit [[topic]] backlinks.
+LONG-TERM RETRIEVAL: memory(action:"search", query, mode?, ...filters)→SQLite/FTS/vector-ranked hits with operational/evidence layers, citations, authority, status, and source spans when available. memory_read_record(record_id)→full source record when a hit needs full evidence (advanced_memory category). memory(action:"open", reference_id)→reopen a saved ref_ reference's original evidence. Use mode="project" or mode="timeline" for scoped retrieval; memory(action:"related", query:topic) lists explicit [[topic]] backlinks.
 OBSIDIAN: Obsidian is an optional external app connector. After it is connected in the Connections panel and external_apps is active, connector_obsidian_status/connect_vault/sync/writeback link local vault notes into Prometheus as obsidian_note evidence. Notes tagged #prometheus/memory, #prometheus/decision, #prometheus/preference, #prometheus/rule, or with prometheus-memory frontmatter can be promoted into operational memory.
 TRIGGERS: use retrieval when user asks about previous discussions, older decisions, historical project context, what changed over time, or "what did we decide" questions.
 CLAIMS: memory_consolidate proposes durable claims from recent evidence; memory_review_claims lists them; memory_accept_claim/memory_reject_claim/memory_supersede_record decide them. Graph, index refresh, and embedding diagnostics live on the Memory page.
@@ -1259,14 +1261,10 @@ SEARCH MODES: quick(default)=fast focused retrieval; deep=broad recall; project=
   agents: `AGENTS: activate agents_and_teams for chat_with_subagent(agent_id,message) normal persistent chat/check-ins, agent_run_ops(action,...) existing agent-owned task runs/live steering/recovery, and the agent/team wrappers: agent_ops(action:"list"|"info"|"spawn"|"update"|"delete"|"deploy_analysis_team"), agent_chat_ops(action:"chat"|"delegate"|"steer"|"send_mailbox"), team_ops_wrapper(action:"manage"|"dispatch"|...), and team_collab_ops(...).
 RULES: agent_chat_ops(action:"delegate", agent_id, assignment) already creates exactly one task. The assignment tells the worker to perform the work directly; NEVER put "create/start/spawn a new task/run" inside it. If an agent has a matching ACTIVE run, use agent_run_ops(action:"steer", task_id, message) to join that run. Once a subagent task completes it is immutable: milestone 2 or any later follow-up is a NEW delegated task, never a steer/resume/rerun/continue of milestone 1. Use agent_run_ops(action:"recover") only for paused/stalled/failed recovery chat and resume/rerun only after an explicit recovery decision on unfinished or failed work. Use chat_with_subagent for Home-thread check-ins unrelated to an active run. Activate agents_and_teams and call agent_ops(action:"list") first when discovery is needed.`,
 
-  teams: `TEAMS: activate agents_and_teams, then use ask_team_coordinator(goal, context?) for multi-agent team work. spawn_subagent() is for single standalone agent tasks.
-WHEN TO USE EACH:
-  → chat_with_subagent: direct chat/check-in with a known standalone non-team agent
-  → agent_chat_ops(action:"chat"): persistent conversation; action:"delegate": exactly one new formal task; action:"steer": existing task; action:"send_mailbox": delivery without starting work
-  → ask_team_coordinator: multiple agents needed, parallel workstreams, complex goal that benefits from roles (planner+builder+verifier etc.)
-TEAM OPS: Do NOT call granular team_manage directly from main chat. Use ask_team_coordinator for normal managed team work; use team_ops_wrapper/team_collab_ops only when you intentionally need lower-level managed-team operations.`,
+  // ask_team_coordinator is retired; this is the direct-orchestration policy.
+  teams: DIRECT_TEAM_CATEGORY_POLICY,
 
-  skills: `SKILLS (catalog and maintenance; discovery routing lives in the [SKILLS] block): core discovery tools are skill_list and skill_read. For any actual task, read every surfaced skill that covers part of the work (often two or three, in one parallel batch), and call skill_list for any task phase that has no surfaced skill. Skip skills only for greetings, small talk, and quick factual answers. When work reveals a concrete error in a skill that was used, offer an evidence-backed correction. Create or update a skill only when the user requests it or the workflow explicitly calls for skill maintenance; activate the skills category and use skill_ops. For trigger changes, include triggerPositivePrompts and triggerNegativePrompts. Do not turn ordinary task completion into automatic catalog maintenance.`,
+  skills: `SKILLS (catalog maintenance; which skills to read for a task is decided by the [SKILLS] block): core skill tools are skill_list and skill_read. When work reveals a concrete error in a skill that was used, offer an evidence-backed correction. Create or update a skill only when the user requests it or the workflow explicitly calls for skill maintenance; activate the skills category and use skill_ops. For trigger changes, include triggerPositivePrompts and triggerNegativePrompts. Do not turn ordinary task completion into automatic catalog maintenance.`,
 
   agent_builder: `AGENT BUILDER (localhost:3005): search_workflow_templates(query) first → architect_workflow() only if no match → verify_workflow_credentials → deploy_workflow → create_node_subagent if needed.
 STOP if credentials missing — tell user exactly what's needed with add_credential_url links. Workflows run inside Agent Builder — use execute_workflow_template(), NOT browser_* tools.`,
@@ -1428,12 +1426,36 @@ function getVisibleCategoryPolicy(policy: string): string {
     .replace(/\bprom_repo_(?:ops|push|pull|sync)\b/g, 'workspace_git');
 }
 
-const BG_AGENT_RUNTIME_HINT = `BACKGROUND AGENTS: background_ops(action:"spawn", prompt) runs a full parallel agent that does real work and reports back. Reach for it proactively — it is a primary tool, not a last resort. Two patterns to default to:
-  1) INVESTIGATE-FIRST: before committing to a multi-step path, an uncertain change, or a big answer, spawn an agent to dig in and report findings, then act on what it returns. e.g. "Let me investigate this properly" → background_ops({action:"spawn", prompt:"self-contained research/scan task"}) → proceed once it reports back. Prefer this over guessing or doing a long serial investigation inline.
-  2) PARALLELIZE: when a piece of work is independent of what you're doing right now, spawn it to run concurrently instead of serially — gather data, scan the repo, run a web lookup, write a file, update memory, or prep one thing while you do another (e.g. browse a site while an agent builds a file). Don't do independent work one-at-a-time when it can overlap.
-prompt MUST be fully self-contained: include exact paths, URLs, context, and instructions — the spawned agent has no access to "the conversation". The finalization gate waits for and merges same-turn background_ops spawn results before your final reply. Use background_ops(action:"wait", wait_ms) to intentionally pause the foreground turn while spawned agents finish before you continue. Don't call background_ops action="join"/"status" unless explicitly needed. Legacy background_* tools remain executable compatibility aliases but are hidden from the normal schema surface. Spawned agents plan with bg_plan_declare/bg_plan_advance.`;
+const BG_AGENT_RUNTIME_HINT = `BACKGROUND AGENTS: background_ops(action:"spawn", prompt) starts a separate agent that works in parallel and reports back; same-turn results are merged before your final reply. Spawn when the work is independent and substantial: a long investigation, scan, or build that would otherwise block you for minutes, or a separate deliverable that can proceed while you do the main work. Do not spawn for a quick read, a single search, a memory write, or work you are about to do yourself: each agent costs a full model context and shares provider rate limits, so keep concurrent agents few. The prompt MUST be fully self-contained (exact paths, URLs, context, constraints, and the output you want back) because the agent cannot see this conversation. Use background_ops(action:"wait", wait_ms) to pause until agents finish instead of polling status/join. Spawned agents track their own phases with bg_plan_declare/bg_plan_advance.`;
 
-function buildToolsContextUncached(activatedCategories: Set<string>, options?: { instructionIntents?: Stage4InstructionIntents }): string {
+/**
+ * Who a [TOOLS] menu is written for. The tool surface differs by role, so the
+ * menu must not advertise tools a role never receives:
+ * - main: Prom in a user chat (interactive turns).
+ * - autonomous: Prometheus-owned unattended runs (cron, heartbeat, background
+ *   task, proposal execution). No live model switching.
+ * - agent: named subagents, team members and team managers. They have their
+ *   own role context and do not route Prom's model or orchestrate Prom's teams.
+ * - worker: one-shot background_ops workers. The runtime withholds
+ *   background_ops, switch_model, set_current_model and update_heartbeat
+ *   (see BACKGROUND_WORKER_WITHHELD_TOOL_NAMES in chat/tool-dispatch-policy).
+ */
+export type ToolsContextAudience = 'main' | 'autonomous' | 'agent' | 'worker';
+
+const TOOLS_CORE_LINE: Record<ToolsContextAudience, string> = {
+  main: '[TOOLS] Core tools loaded (web_search/web_fetch, memory + write_note, skill_list/skill_read for skill discovery, background_ops/declare_plan/timer, question/approval/login cards, show_ui_card/delivery_send, tool_search/tool_call for connected apps, switch_model/set_current_model). File read/search/edit, terminal and git live in workspace_write, which new chats start with; check [ACTIVE_TOOL_CATEGORIES].',
+  autonomous: '[TOOLS] Core tools loaded (web_search/web_fetch, memory + write_note, skill_list/skill_read for skill discovery, background_ops, delivery_send, tool_search/tool_call for connected apps). File read/search/edit, terminal and git live in workspace_write; check [ACTIVE_TOOL_CATEGORIES].',
+  agent: '[TOOLS] Core tools loaded (web_search/web_fetch, memory + write_note, skill_list/skill_read for skill discovery, background_ops, question/approval cards, delivery_send, tool_search/tool_call for connected apps). File read/search/edit, terminal and git live in workspace_write; check [ACTIVE_TOOL_CATEGORIES].',
+  worker: '[TOOLS] Core tools loaded (web_search/web_fetch, memory + write_note, skill_list/skill_read for skill discovery, question/approval cards, delivery_send, tool_search/tool_call for connected apps). You cannot start other background agents or change the model. File read/search/edit, terminal and git live in workspace_write; check [ACTIVE_TOOL_CATEGORIES].',
+};
+
+// Named agents keep a short pointer instead of Prom's team-orchestration
+// routes; their own role context says who they report to. The heading is kept
+// because the Stage 4 [BUSINESS CONTEXT] segment ends at it.
+const AGENT_TEAMS_POINTER = '[TEAMS & AGENTS] Agent and team tools live in the agents_and_teams category. Follow your own role context for who you report to and how to escalate; do not create or reorganize teams unless your assignment asks for it.';
+
+function buildToolsContextUncached(activatedCategories: Set<string>, options?: { instructionIntents?: Stage4InstructionIntents; audience?: ToolsContextAudience }): string {
+  const audience: ToolsContextAudience = options?.audience || 'main';
   // Build dynamic search provider summary inline (getConfig already imported at top of file)
   let searchProviders = 'DuckDuckGo (fallback)';
   try {
@@ -1469,11 +1491,32 @@ function buildToolsContextUncached(activatedCategories: Set<string>, options?: {
     .join(' | ');
 
   const workspaceToolMode = getWorkspaceToolMode(getConfig().getConfig());
-  const fileEditRouting = workspaceToolMode === 'terminal-first'
+  // When a workspace category is active its full policy (FILES/SHELL or the
+  // terminal-first policy) is appended below, so the short pre-activation
+  // routing lines would only repeat it.
+  const workspaceCategoryActive = ['workspace_write', 'file_ops', 'shell', 'commands'].some((category) => activatedCategories.has(category));
+  const runCommandRouting = workspaceCategoryActive
+    ? ''
+    : '[RUN COMMAND ROUTING] For shell/dev-server/process work, activate workspace_write. Use workspace_run(action:"run", command) for bounded commands; use workspace_run(action:"start", command) for long-running or interactive commands; manage runIds with workspace_run(action:"status"|"log"|"wait"|"kill"|"submit").';
+  const fileEditRouting = workspaceCategoryActive
+    ? ''
+    : workspaceToolMode === 'terminal-first'
     ? '[FILE EDIT ROUTING] Terminal-first mode is active. For workspace file work, use terminal or run_command with the existing workspace/path boundaries, approval gates, hard-deny rules, and audit trail. Use shell commands for reads, edits, searches, and file operations. Native workspace read/edit wrappers and the regular file primitives are not available in this turn; Git, code navigation, safety, process, and source/developer tools remain separate surfaces.'
     : '[FILE EDIT ROUTING] For workspace edits, activate/use workspace_write/file_ops. Use workspace_read(action:"grep"/"search"/"stats"/"read") when locating or understanding the target; if an exact file plus exact snippet/line range is already known, use workspace_edit(action:"find_replace"/"replace_lines"/"insert_after"/"delete_lines"/"patchset") directly. For obvious small single-file edits or bug fixes, do not call skill_list/skill_read just because broad file/frontend skills match; read a skill only when the user explicitly asks, the workflow is unfamiliar/high-risk, or the skill is needed for a specific non-obvious procedure. Edit tools fail safely and return post-edit context. Do not use workspace_run/terminal/Python/PowerShell/sed/node scripts as the default file editor.';
 
-  const legacyMenu = `[TOOLS] Core tools loaded (web_search/web_fetch, memory + write_note, skill_list/skill_read for skill discovery, background_ops/declare_plan/timer, question/approval/login cards, show_ui_card/delivery_send, tool_search/tool_call for connected apps, switch_model/set_current_model). File read/search/edit, terminal and git live in workspace_write, which new chats start with; check [ACTIVE_TOOL_CATEGORIES]. Activate additional categories as needed:
+  const teamsRouting = audience === 'main' || audience === 'autonomous' ? DIRECT_TEAM_CORE_POLICY : AGENT_TEAMS_POINTER;
+  const modelRouting = audience === 'main'
+    ? `\n\n[MODEL ROUTING] Default: primary model (powerful, for complex work). Call switch_model(tier, reason) once the available evidence shows the remaining work is clearly lighter; you may inspect or read first, and there is no first-or-second-call deadline. If uncertain, stay on the primary model. Switching later in the same turn is valid.
+  → If the user asks to change the AI's current/live primary model, call set_current_model("provider/model"). Do not use set_agent_model for that; set_agent_model is only for future-agent defaults/routes.
+  → 'low' (speed): single command, file read/summary, write_note only, quick lookups.
+  → 'medium' (careful): multi-step analysis or structured work that doesn't need full primary model power.
+  → Stay on primary: ${isPublicDistributionBuild() ? 'proposal work, deep reasoning, auth/security/build, anything expensive if wrong.' : 'src/ edits, proposals, deep reasoning, auth/security/build, anything expensive if wrong.'}
+  → Memory writes and write_note are single quick calls: put them in the same tool round as your other independent calls and keep working. Never end the turn right after a memory side action when the user's task is unfinished.
+  Auto-reverts after turn end — never switch back manually.`
+    : '';
+  const backgroundHint = audience === 'worker' ? '' : `\n\n${BG_AGENT_RUNTIME_HINT}`;
+
+  const legacyMenu = `${TOOLS_CORE_LINE[audience]} Activate additional categories as needed:
   ${categoryMenu}
   Preferred category IDs are the names in the menu above; legacy IDs like browser, file_ops, team_ops, connectors, and mcp still work as aliases.
   Use: request_tool_category({"category":"browser_automation"}). A loaded category stays available while you keep using its tools and unloads by itself after a few unused turns, so never re-request an active one and do not use scope=session just to keep it. scope=ttl with turns guarantees a minimum lifetime; scope=session is only for an explicit ongoing workflow.
@@ -1483,7 +1526,7 @@ ${arePrometheusDevToolsVisible()
   ? '[SOURCE ROOT SAFETY] When the request concerns Prometheus itself, inspect the live product tree with dev_source_read. Do not use workspace/repos/PromSRC*, PromSRC-compare, rescue copies, or other workspace clones as current product source unless the user explicitly asks to compare that copy.'
   : '[PROMETHEUS REPO ROUTING] Treat the configured workspace repository as the editable project. Use workspace_read/workspace_code_nav to inspect it and workspace_edit/workspace_run/workspace_git to change and verify it. Direct Prometheus self-edit/dev-source and repo-sync tools are hidden by default.'}
 
-[RUN COMMAND ROUTING] For shell/dev-server/process work, activate workspace_write. Use workspace_run(action:"run", command) for bounded commands; use workspace_run(action:"start", command) for long-running or interactive commands; manage runIds with workspace_run(action:"status"|"log"|"wait"|"kill"|"submit").
+${runCommandRouting}
 
 [PROPOSAL LANES] When using write_proposal, set execution_mode explicitly:
 ${arePrometheusDevToolsVisible()
@@ -1504,30 +1547,13 @@ For broad coverage use web_search(..., provider:"multi") or web_search(..., mult
 [WRITE NOTE] write_note(content, tag?) is always available — use it to preserve context between sessions.
 WHEN TO WRITE: something was discussed, decided, or discovered that future sessions should know about; a file/task/plan step completed; data gathered from browser/desktop/API mid-task.
 SKIP: casual chat, greetings, simple Q&A, turns where nothing actionable happened.
-SPEED RULE: if write_note is the only action in your turn, call switch_model('low') first — it reverts automatically after.
 DURING PLANS/TASKS: write a note at each meaningful step — capturing gathered data, intermediate results, or blockers keeps context recoverable if the task is interrupted.
 
-[MEMORY CONTINUITY] Memory search is Prometheus' long-term recall. Use memory(action:"search", query=...) before answering from memory when the user asks about previous discussions, decisions, recurring preferences, project history, older tasks, "what did we decide", "what happened before", or any answer that depends on continuity. Use memory_read_record for important hits. Use mode="timeline" when chronology matters.
+[MEMORY CONTINUITY] Memory search is Prometheus' long-term recall. Use memory(action:"search", query=...) before answering from memory when the user asks about previous discussions, decisions, recurring preferences, project history, older tasks, "what did we decide", "what happened before", or any answer that depends on continuity. For an important hit's full record, activate advanced_memory and call memory_read_record(record_id); reopen saved ref_ references with memory(action:"open", reference_id). Use mode="timeline" when chronology matters.
 
 [BUSINESS CONTEXT] BUSINESS.md is available but not auto-injected by default. When ongoing work needs persistent business/company context across this session, activate the business category and call business_context_mode({"action":"enable"}). Use "status" to check the mode and "disable" to turn it back off. Enabling returns the current BUSINESS.md snapshot immediately so you can use it in the same turn. The business category also holds the entity tools: list_entities(type?), read_entity(type,id), write_entity(type,id,content), append_entity_event(type,id,event,display_name?,source?,confidence?). Use entities for clients, contacts, projects, vendors, and social accounts; use BUSINESS.md for company-level profile, offers, policies, and priorities.
 
-[TEAMS & AGENTS] Agent/task routes — activate agents_and_teams, then pick the right one:
-  → chat_with_subagent(id,message) — normal persistent chat/check-in with a known standalone non-team agent.
-  → agent_run_ops(action:"list"|"get"|"steer"|"recover"|"resume"|"rerun",...) — existing unfinished/failed subagent/team-agent runs. Use steer for live instruction changes and recover only for paused/stalled recovery chat. Completed subagent tasks cannot be reopened.
-  → spawn_subagent('id', task, ...) and message_subagent(id,assignment) — create NEW standalone work only. These calls already create the run: the assignment must directly describe work, never ask the worker to create/start/spawn another task. Each milestone/follow-up after completion gets a new task id; reference the prior task in context rather than reopening it. agent_message_send/agent_turn_request/agent_reply_wait — lower-level mailbox/reply workflows. These require agents_and_teams/team_ops category.
-  → ask_team_coordinator(goal) — managed multi-agent teams with roles. Use when: parallel workstreams, multiple specializations needed, or task is too large for one agent context.
-Do NOT call team_manage directly. reply_to_team(team_id, msg) is the only direct team call — use only when a coordinator is waiting on your reply.
-
-[MODEL ROUTING] Default: primary model (powerful, for complex work). Call switch_model(tier, reason) once the available evidence shows the remaining work is clearly lighter; you may inspect or read first, and there is no first-or-second-call deadline. If uncertain, stay on the primary model. Switching later in the same turn is valid.
-  → If the user asks to change the AI's current/live primary model, call set_current_model("provider/model"). Do not use set_agent_model for that; set_agent_model is only for future-agent defaults/routes.
-  → 'low' (speed): single command, file read/summary, write_note only, quick lookups.
-  → 'medium' (careful): multi-step analysis or structured work that doesn't need full primary model power.
-  → Stay on primary: ${isPublicDistributionBuild() ? 'proposal work, deep reasoning, auth/security/build, anything expensive if wrong.' : 'src/ edits, proposals, deep reasoning, auth/security/build, anything expensive if wrong.'}
-  → Mixed intent rule: if a turn contains BOTH memory work (memory(action:"write")/write_note) and a separate actionable task, prefer background_ops(action:"spawn") for the memory sidecar so primary execution continues in parallel.
-  → If you choose not to spawn and you used switch_model for a memory side action, continue executing the user's remaining task in the same turn (do not stop after memory).
-  Auto-reverts after turn end — never switch back manually.
-
-${BG_AGENT_RUNTIME_HINT}`;
+${teamsRouting}${modelRouting}${backgroundHint}`;
   const fallbackIntents: Stage4InstructionIntents = {
     file_edit_intent: true,
     command_execution_intent: true,
@@ -1617,7 +1643,8 @@ ${BG_AGENT_RUNTIME_HINT}`;
   return baseMenu + '\n\n' + activePolicies.join('\n\n');
 }
 
-export function buildToolsContext(activatedCategories: Set<string>, options?: { instructionIntents?: Stage4InstructionIntents }): string {
+export function buildToolsContext(activatedCategories: Set<string>, options?: { instructionIntents?: Stage4InstructionIntents; audience?: ToolsContextAudience }): string {
+  const audience: ToolsContextAudience = options?.audience || 'main';
   const categories = Array.from(activatedCategories)
     .map((category) => String(category || '').trim())
     .filter(Boolean)
@@ -1638,6 +1665,7 @@ export function buildToolsContext(activatedCategories: Set<string>, options?: { 
   } catch {}
   const fingerprint = JSON.stringify({
     categories,
+    audience,
     workspaceToolMode,
     instructionIntents: options?.instructionIntents || null,
     search: searchFingerprint,
@@ -1647,9 +1675,9 @@ export function buildToolsContext(activatedCategories: Set<string>, options?: { 
     stage4MenuSegments: Array.from(getEnabledStage4MenuSegments()).sort(),
   });
   return memoizePromptProfileBlock(
-    `tools:${categories.join(',')}`,
+    `tools:${audience}:${categories.join(',')}`,
     fingerprint,
-    () => buildToolsContextUncached(new Set(categories), options),
+    () => buildToolsContextUncached(new Set(categories), { ...options, audience }),
   );
 }
 
@@ -2120,7 +2148,7 @@ export async function buildPersonalityContext(
         runtimeHostContext,
         runtimeContract ? `[PROMETHEUS_RUNTIME_CONTRACT]\n${runtimeContract}` : '',
         agentIdentityMemory,
-        buildToolsContext(activatedCatsDirectSub, { instructionIntents: options?.instructionIntents }),
+        buildToolsContext(activatedCatsDirectSub, { instructionIntents: options?.instructionIntents, audience: 'agent' }),
       ],
       [
         toolCategoryMatchDirectSub,
@@ -2160,7 +2188,14 @@ export async function buildPersonalityContext(
         messageText ? `[Spawning Prompt from the Main Agent (or whomever is spawning it)]\n${messageText}` : '',
         runtimeContract ? `[PROMETHEUS_RUNTIME_CONTRACT]\n${runtimeContract}` : '',
         agentIdentityMemory,
-        buildToolsContext(activatedCatsBackground, { instructionIntents: options?.instructionIntents }),
+        buildToolsContext(activatedCatsBackground, {
+          instructionIntents: options?.instructionIntents,
+          // One-shot background_ops workers run in background_<bg_id> sessions and
+          // lose background_ops/switch_model at dispatch; standalone subagents
+          // (subagent_* sessions) keep them. The prefix is only a prompt hint here;
+          // the dispatch registry stays the enforcement point.
+          audience: isBackgroundSpawnWorkerSession(sessionId) || sessionId.startsWith('background_bg_') ? 'worker' : 'agent',
+        }),
       ],
       [
         toolCategoryMatchBackground,
@@ -2196,7 +2231,7 @@ export async function buildPersonalityContext(
         runtimeHostContext,
         runtimeContract ? `[PROMETHEUS_RUNTIME_CONTRACT]\n${runtimeContract}` : '',
         agentIdentityMemory,
-        buildToolsContext(activatedCatsSub, { instructionIntents: options?.instructionIntents }),
+        buildToolsContext(activatedCatsSub, { instructionIntents: options?.instructionIntents, audience: 'agent' }),
       ],
       [
         toolCategoryMatchSub,
@@ -2232,7 +2267,7 @@ export async function buildPersonalityContext(
         runtimeHostContext,
         runtimeContract ? `[PROMETHEUS_RUNTIME_CONTRACT]\n${runtimeContract}` : '',
         agentIdentityMemory,
-        buildToolsContext(activatedCatsManager, { instructionIntents: options?.instructionIntents }),
+        buildToolsContext(activatedCatsManager, { instructionIntents: options?.instructionIntents, audience: 'agent' }),
       ],
       [toolCategoryMatchManager, skillCtx, activeSkillCtx],
     );
@@ -2282,7 +2317,7 @@ export async function buildPersonalityContext(
       }
     }
     const toolCategoryMatchAuto = buildToolCategoryMatchContext(messageText, activatedCatsAuto);
-    const toolsBlockAuto = buildToolsContext(activatedCatsAuto, { instructionIntents: options?.instructionIntents });
+    const toolsBlockAuto = buildToolsContext(activatedCatsAuto, { instructionIntents: options?.instructionIntents, audience: 'autonomous' });
     // Autonomous agents: same hint + pinned skills as interactive chat.
     const skillCtx = skillTurnContext();
     const activeSkillCtx = activeSkillsContext();
@@ -2360,7 +2395,7 @@ export async function buildPersonalityContext(
       ],
       [
         // Dynamic tool menu is volatile so the stable prefix ignores activation.
-        buildToolsContext(activatedCatsT1, { instructionIntents: options?.instructionIntents }),
+        buildToolsContext(activatedCatsT1, { instructionIntents: options?.instructionIntents, audience: executionMode === 'interactive' ? 'main' : 'autonomous' }),
         cisContext,
         memoryAtomCtx,
         retrievedMemoryCtx,
@@ -2389,7 +2424,7 @@ export async function buildPersonalityContext(
     }
   }
   const toolCategoryMatch = buildToolCategoryMatchContext(messageText, activatedCats);
-  const toolsBlock = buildToolsContext(activatedCats, { instructionIntents: options?.instructionIntents });
+  const toolsBlock = buildToolsContext(activatedCats, { instructionIntents: options?.instructionIntents, audience: executionMode === 'interactive' ? 'main' : 'autonomous' });
 
   // Reference hints — Prom reads these files when actually needed rather than
   // injecting partial snippets based on keyword guesses.

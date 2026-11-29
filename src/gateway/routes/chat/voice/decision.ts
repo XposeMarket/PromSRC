@@ -77,12 +77,12 @@ export function deterministicVoiceSmallTalkReply(transcript: string, contextPack
   if (/\b(how are you|how is it going|how s it going|how's it going|what's up|whats up|what is up|sup)\b/.test(value)) {
     return contextPacket?.active
       ? 'Going well. I am keeping the current run moving.'
-      : 'Going strong, keeping projects moving. Whatâ€™s up with you?';
+      : 'Going strong, keeping projects moving. What’s up with you?';
   }
   if (/^(?:it'?s\s+)?(?:going\s+)?(?:pretty\s+)?(?:good|great|well|okay|ok|fine)/.test(value)) {
-    return 'Glad itâ€™s going well. Anything you want to tweak or dig into next?';
+    return 'Glad it’s going well. Anything you want to tweak or dig into next?';
   }
-  return contextPacket?.active ? 'Iâ€™m here, and the current run is still in view.' : 'Iâ€™m here.';
+  return contextPacket?.active ? 'I’m here, and the current run is still in view.' : 'I’m here.';
 }
 
 export function isVoiceWorkerRequest(text: string): boolean {
@@ -207,7 +207,7 @@ export function broadcastVoiceAgentToolEvent(sessionId: string, event: 'tool_cal
 
 // Last voice-agent screenshot preview per session. The realtime-tool HTTP endpoint
 // reads this so the mobile orb can overlay the capture directly from the response it
-// already awaits â€” independent of the broadcastWS relay reaching the mobile client.
+// already awaits — independent of the broadcastWS relay reaching the mobile client.
 export const lastVoiceScreenshotPreview = new Map<string, { dataUrl: string; mimeType: string; width?: number; height?: number; source: string; tool: string; at: number; emittedAt?: number }>();
 
 export function takeLastVoiceScreenshotPreview(sessionId: string, expectedTool = ''): { dataUrl: string; mimeType: string; width?: number; height?: number; source: string } | null {

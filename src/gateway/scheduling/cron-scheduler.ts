@@ -1635,6 +1635,8 @@ export class CronScheduler {
             '',
           );
         }
+        // Identify the run so the model can reference/inspect its own schedule.
+        promptParts.push(`[SCHEDULED RUN] Job "${job.name}" (id ${job.id}), started ${new Date().toISOString()}.`, '');
         if (lastRunCtx) promptParts.push(lastRunCtx, '');
         promptParts.push(completionScope);
         if (attachmentsContext) promptParts.push('', attachmentsContext);

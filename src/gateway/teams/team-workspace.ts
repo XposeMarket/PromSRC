@@ -382,7 +382,7 @@ export function buildTeamInfoContent(team: ManagedTeam): string {
     `## What This Team Should Not Do`,
     `- Do not start work without an explicit run/start instruction or scheduled trigger.`,
     `- Do not launch every subagent by default.`,
-    `- Do not write outputs outside the team workspace unless a higher-level Prometheus flow explicitly approves it.`,
+    `- Do not write outputs outside the team workspace and the team's allowed work paths unless a higher-level Prometheus flow explicitly approves it.`,
     `- Do not treat subagent results as accepted until the manager verifies them.`,
     ``,
     `## Subagent Roster and Role Rationale`,

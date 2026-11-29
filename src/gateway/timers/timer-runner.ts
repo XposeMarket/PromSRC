@@ -310,7 +310,9 @@ export class MainChatTimerRunner {
       '[Timer fired]',
       `User asked earlier: ${timer.instruction}`,
       `Timer label: ${timer.label}`,
+      `Timer id: ${timer.id}`,
       `Scheduled for: ${timer.dueAt}`,
+      `Fired at: ${firedAt}`,
       'Proceed now as if the user just sent this request.',
       'When finished, reply directly with the actual outcome or acknowledgement. Do not show or quote this timer payload.',
     ].join('\n');

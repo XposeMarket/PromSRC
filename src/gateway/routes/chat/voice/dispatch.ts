@@ -443,8 +443,8 @@ router.post('/api/voice-agent/dispatch-workers', async (req, res) => {
     const dispatchAcknowledgement = primaryWorker
       ? `I'm keeping the primary worker in this chat and sending out ${createdTasks.length} more worker${createdTasks.length === 1 ? '' : 's'}.`
       : createdTasks.length === 1
-        ? `All right â€” I'm sending out a worker for this.`
-        : `All right â€” I'm sending out ${createdTasks.length} workers for this.`;
+        ? `All right — I'm sending out a worker for this.`
+        : `All right — I'm sending out ${createdTasks.length} workers for this.`;
     addMessage(sessionId, {
       role: 'assistant',
       content: dispatchAcknowledgement,

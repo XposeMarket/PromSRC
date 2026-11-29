@@ -393,8 +393,6 @@ export async function executeGoalDecompose(
     ``,
     `Reply <b>/approve_goal ${goal.id}</b> to create all scheduled jobs and start pursuing this goal.`,
     `Reply <b>/reject_goal ${goal.id}</b> to discard it.`,
-    ``,
-    `Or approve individual sub-tasks: <b>/approve_goal ${goal.id} subtask_0 subtask_1</b>`,
   ];
 
   const approvalMessage = approvalLines.join('\n');

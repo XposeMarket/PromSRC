@@ -180,7 +180,7 @@ export function buildDeterministicHandoffAck(transcript: string): string {
   return 'On it.';
 }
 
-// Plain-text streaming sentence flusher â€” feed raw token chunks, get sentence
+// Plain-text streaming sentence flusher — feed raw token chunks, get sentence
 // callbacks. Used for synthesis passes that return plain text (not JSON-wrapped).
 export function createPlainTextSentenceStreamer(onSentence: (text: string) => void) {
   let pending = '';
@@ -320,7 +320,7 @@ export function createSpokenReplyStreamer(onSentence: (text: string) => void) {
             continue;
           }
           if (/\s/.test(ch)) { i++; continue; }
-          // unexpected â€” bail
+          // unexpected — bail
           state = 'done';
           flushSentences(true);
           return;
@@ -342,7 +342,7 @@ export function createSpokenReplyStreamer(onSentence: (text: string) => void) {
         }
         if (state === 'in_value_escape') {
           if (ch === 'u') {
-            // unicode escape \uXXXX â€” consume 4 hex chars
+            // unicode escape \uXXXX — consume 4 hex chars
             const hex = chunk.slice(i + 1, i + 5);
             if (hex.length === 4) {
               try {
@@ -351,7 +351,7 @@ export function createSpokenReplyStreamer(onSentence: (text: string) => void) {
               } catch {}
               i += 5;
             } else {
-              // need more data â€” break and wait for next feed
+              // need more data — break and wait for next feed
               return;
             }
             state = 'in_value';

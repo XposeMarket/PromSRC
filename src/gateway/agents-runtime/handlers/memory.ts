@@ -95,13 +95,13 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
         const mwSectionHeader = `## ${mwCategory}`;
         const mwSectionIdx = mwFileContent.indexOf(`\n${mwSectionHeader}`);
         if (mwSectionIdx !== -1) {
-          // Section exists â€” find end of section, insert before next ## or EOF
+          // Section exists — find end of section, insert before next ## or EOF
           const afterHeader = mwSectionIdx + mwSectionHeader.length + 1;
           const nextSection = mwFileContent.indexOf('\n## ', afterHeader);
           const insertAt = nextSection !== -1 ? nextSection : mwFileContent.length;
           mwFileContent = mwFileContent.slice(0, insertAt) + '\n' + mwEntry + mwFileContent.slice(insertAt);
         } else {
-          // New category â€” append before closing --- or at end
+          // New category — append before closing --- or at end
           const closingComment = mwFileContent.lastIndexOf('\n---');
           const insertAt = closingComment !== -1 ? closingComment : mwFileContent.length;
           mwFileContent = mwFileContent.slice(0, insertAt) + '\n\n' + mwSectionHeader + '\n' + mwEntry + mwFileContent.slice(insertAt);

@@ -52,13 +52,13 @@ export { __voiceToolEntryForTesting } from './chat/voice/core-tools';
 import { parseVoiceToolResult, voiceRuntimeContextText } from './chat/voice/fallback';
 import { hasRecentVoiceWorkflowUserMessage } from './chat/voice/spoken-reply';
 /**
- * routes/chat.router.ts â€” B6 Refactor
+ * routes/chat.router.ts — B6 Refactor
  *
  * The chat pipeline: handleChat + /api/chat SSE endpoint + /api/status.
- * Extracted verbatim from server-v2.ts â€” zero logic changes.
+ * Extracted verbatim from server-v2.ts — zero logic changes.
  *
  * Module-scope singletons (cronScheduler, telegramChannel, skillsManager)
- * are injected via initChatRouter() â€” same pattern as all other routers.
+ * are injected via initChatRouter() — same pattern as all other routers.
  */
 
 
@@ -294,7 +294,7 @@ import {
   getDesktopAdvisorPacket,
 } from '../desktop-tools';
 import { desktopBackgroundReleaseSession } from '../desktop-background';
-// import { runDesktopTask } from '../tasks/desktop-task-runner'; // removed â€” module deleted
+// import { runDesktopTask } from '../tasks/desktop-task-runner'; // removed — module deleted
 import { CronScheduler } from '../scheduling/cron-scheduler';
 import { automationDashboardTool } from '../scheduling/schedule-admin-tools';
 import { cancelThreadSupervision, listThreadSupervisions } from '../threads/thread-supervision';
@@ -1923,7 +1923,7 @@ import { getRuntimeToolCategoryIds } from '../../runtime/tool-category-manifest'
 import { PROM_VIZ_REFERENCE } from '../prom-viz-reference';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../providers/chatgpt-web/chatgpt-bridge-sessions';
 
-// â”€â”€â”€ Injected singletons (set by initChatRouter in server-v2.ts) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Injected singletons (set by initChatRouter in server-v2.ts) ──────────────
 export let _cronScheduler: CronScheduler;
 export let _telegramChannel: TelegramChannel;
 export let _skillsManager: SkillsManager;
@@ -2548,7 +2548,7 @@ async function runAdmittedMainChatTurn({
   }, 5000);
   let stopMainChatHeartbeat = () => clearInterval(heartbeat);
 
-  // â”€â”€ Model busy guard â€” block cron scheduler while user chat is running â”€â”€
+  // ── Model busy guard — block cron scheduler while user chat is running ──
   setModelBusy(true);
 
   const abortController = new AbortController();
@@ -2643,7 +2643,7 @@ async function runAdmittedMainChatTurn({
     rawSendSSE(event, data);
     if (event === 'progress_state') recordPlannedChatProgress(runtimeId, resolvedSessionId, data, String(message || 'Planned chat'), undefined, String(message || ''));
     else if (event === 'tool_call' || event === 'tool_result') recordPlannedChatActivity(runtimeId, event, data);
-    // Skip per-token checkpointing â€” token/thinking_delta are high-frequency streaming
+    // Skip per-token checkpointing — token/thinking_delta are high-frequency streaming
     // events that don't need durable persistence. 3 sync fs ops per token was killing
     // streaming throughput by blocking the Node.js event loop on every chunk.
     if (event === 'thinking_delta') {
@@ -2746,7 +2746,7 @@ async function runAdmittedMainChatTurn({
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 220);
-        return `${toolName || 'runtime step'}: ${entry?.type === 'error' ? 'error' : 'recorded'}${content ? ` â€” ${content}` : ''}`;
+        return `${toolName || 'runtime step'}: ${entry?.type === 'error' ? 'error' : 'recorded'}${content ? ` — ${content}` : ''}`;
       });
     const activeTool = String(checkpoint.toolName || '').trim();
     const visibleCommentary = String(runtimeNarrationTail || checkpoint.narrationTail || '')
@@ -2787,10 +2787,10 @@ async function runAdmittedMainChatTurn({
   res?.on('close', () => {
     if (!requestCompleted && !abortSignal.aborted) {
       if (isMobileChatRequest) {
-        console.log(`[v2] Mobile client disconnected â€” keeping task alive for session ${resolvedSessionId}`);
+        console.log(`[v2] Mobile client disconnected — keeping task alive for session ${resolvedSessionId}`);
         return;
       }
-      console.log(`[v2] Desktop client disconnected â€” keeping task alive for session ${resolvedSessionId}`);
+      console.log(`[v2] Desktop client disconnected — keeping task alive for session ${resolvedSessionId}`);
     }
   });
 
@@ -2932,7 +2932,7 @@ async function runAdmittedMainChatTurn({
         }
       }
     }
-    setModelBusy(false); // release busy guard â€” cron scheduler may now run
+    setModelBusy(false); // release busy guard — cron scheduler may now run
     const goalAfterUserTurn = snapshotMainChatGoal(resolvedSessionId);
     if (goalAfterUserTurn?.status === 'active') {
       const resumeTimer = setTimeout(() => startMainChatGoalRunner(resolvedSessionId, 'post_user_turn'), 450);
@@ -2955,14 +2955,14 @@ function isTerminalProviderCapacityFailure(error: unknown): boolean {
  * out of the ordinary Chats sidebar. */
 
 
-// â”€â”€ List sessions endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── List sessions endpoint ────────────────────────────────────────────────────
 registerSessionsRoutes(router, { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus });
 
 
 registerRoomsVoiceRoutes(router, requireSafeSessionParam);
 
 
-// â”€â”€ Get single session by ID â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Get single session by ID ──────────────────────────────────────────────────
 registerSessionsDetailRoutes(router, { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus });
 
 
