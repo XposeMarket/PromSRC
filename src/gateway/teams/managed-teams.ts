@@ -1492,7 +1492,7 @@ export function evaluateTeamGoalCompletionGate(
     return Number.isFinite(at) ? at >= since : since === 0;
   });
   if (!loggedThisGoal) {
-    missing.push('Log the outcome: manage_team_goal(action="log_completed", value="<outcome + key file paths>").');
+    missing.push('Log the outcome: team_ops_wrapper(action:"manage_goal", team_id, team_action:"log_completed", value:"<outcome + key file paths>").');
   }
 
   if (GOAL_ASKS_FOR_PROPOSAL.test(goal)) {
@@ -1814,7 +1814,7 @@ export function ensureManagedTeamManagerAgent(team: ManagedTeam): { agentId: str
       'Durable personal memory for this manager agent.',
       '',
       'Keep management lessons, verification preferences, recurring coordination decisions, and manager-owned open threads here.',
-      'Shared accepted team truth lives in the team record: record finished work with manage_team_goal(action="log_completed").',
+      'Shared accepted team truth lives in the team record: record finished work with team_ops_wrapper(action:"manage_goal", team_action:"log_completed").',
       ...legacyNotes,
     ].join('\n'), 'utf-8');
   }

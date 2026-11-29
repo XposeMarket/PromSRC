@@ -89,7 +89,7 @@ export async function runInteractiveTurn(
 	  attachments?: Array<{ base64: string; mimeType: string; name: string }>,
     attachmentPreviews?: any[],
     modelOverride?: string,
-    flags?: { syntheticGoalContinuation?: boolean; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
+    flags?: { syntheticTimer?: boolean; syntheticGoalContinuation?: boolean; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
     turnOriginInput?: TurnOrigin,
     requestMeta?: { clientRequestId?: string },
     /** Optional token-stream sink forwarded to handleChat (see callerOnToken there). */
@@ -105,8 +105,9 @@ export async function runInteractiveTurn(
   }
   // Explicit user input is refused while compaction owns the chat. Scheduled timers, wakes and
   // agent completions are not user input: they fall through to the normal lease wait below and run after it.
+  // A timer turn is marked by flags.syntheticTimer (set only by the timer runner); a user
+  // message that merely starts with "[Timer fired]" stays ordinary user input.
   const scheduledOrigin = turnOriginInput?.channel === 'system' || !!flags?.directSubagentChat || !!flags?.supervisionLoop
-    || /^\s*\[Timer fired\]/i.test(String(message || ''))
     || Object.entries(flags || {}).some(([key, value]) => key.startsWith('synthetic') && value);
   if (manualCompactions.has(sessionId) && !scheduledOrigin) return { type: 'chat', text: COMPACT_BUSY };
   // Install the watch policy around the entire synthetic turn, including
@@ -164,7 +165,7 @@ export async function runInteractiveTurn(
       || flags?.syntheticInternalWatch === true
       || flags?.syntheticRestartRecovery === true
       || flags?.directSubagentChat === true
-      || /^\s*\[Timer fired\]/i.test(String(message || ''))
+      || flags?.syntheticTimer === true
       || isMainChatGoalContinuation(message)
       || turnOriginInput?.channel === 'system';
     if (automaticNativeTurn) {
@@ -232,7 +233,7 @@ export async function runInteractiveTurn(
     goalIterationNumber,
     goalTurnId,
   } : {};
-  const isTimerTurn = /^\s*\[Timer fired\]/i.test(String(message || ''));
+  const isTimerTurn = flags?.syntheticTimer === true;
   const turnOrigin = normalizeTurnOrigin(turnOriginInput, sessionId, isTimerTurn || isGoalContinuationTurn ? { channel: 'system', surface: 'automation', device: 'server' } : undefined);
   const threadSupervisionMessageIdentity = isSyntheticThreadSupervisionReview ? {
     messageKind: 'thread_supervision_review',

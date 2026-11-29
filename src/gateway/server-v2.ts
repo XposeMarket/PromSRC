@@ -793,8 +793,8 @@ if (!isTaskRouterInitialized()) {
 startupMark('chat router init deferred');
 
 const mainChatTimerRunner = new MainChatTimerRunner({
-  runInteractiveTurn: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, modelOverride) =>
-    runInteractiveTurn(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, undefined, modelOverride),
+  runInteractiveTurn: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, modelOverride, flags) =>
+    runInteractiveTurn(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, reasoningOptions, attachments, undefined, modelOverride, flags),
   telegramChannel,
   // A timer that fires while its chat has a turn running joins that turn as a
   // live steer instead of costing a second turn.

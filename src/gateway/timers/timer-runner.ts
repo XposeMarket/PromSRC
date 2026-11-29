@@ -31,6 +31,8 @@ type RunInteractiveTurn = (
   reasoningOptions?: any,
   attachments?: any,
   modelOverride?: string,
+  /** syntheticTimer marks a real timer turn; routing never trusts the "[Timer fired]" text itself. */
+  flags?: { syntheticTimer?: boolean },
 ) => Promise<{ type: string; text: string; thinking?: string; toolResults?: any[]; artifacts?: any[] }>;
 
 export interface TimerSteerRequest {
@@ -344,6 +346,10 @@ export class MainChatTimerRunner {
         undefined,
         abortSignal,
         `[Timer ${timer.id}] This is a delayed main-chat user turn. Treat it like the user just sent it in this same chat session.`,
+        undefined,
+        undefined,
+        undefined,
+        { syntheticTimer: true },
       );
       const text = String(result?.text || '').trim();
       if (abortSignal.aborted) {

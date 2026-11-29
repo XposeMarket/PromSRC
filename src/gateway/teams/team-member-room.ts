@@ -32,6 +32,7 @@ import { buildDurableCommentaryContext } from '../context/commentary-context.js'
 import { TeamExecutionQueueError, teamExecutionQueue } from './team-execution-queue';
 import { RuntimeAdmissionError } from '../runtime-admission';
 import { createTeamRunReceipt, type TeamRunReceiptWriter } from './team-run-receipts';
+import { TEAM_MEMBER_DIRECT_ROOM_POST_RULE, TEAM_MEMBER_ROOM_RULES } from '../../runtime/role-instructions';
 
 type HandleChatFn = (
   message: string,
@@ -647,15 +648,7 @@ function buildTeamMemberCallerContext(teamId: string, agentId: string, prompt: s
     pendingMessages.length > 0
       ? `\n[MESSAGES FOR YOU]\n${pendingMessages.map((message, index) => `${index + 1}. ${message}`).join('\n')}`
       : '',
-    `[ROOM COLLABORATION RULES]`,
-    `- Use talk_to_teammate to coordinate with other members or the manager.`,
-    `- Use request_context or request_manager_help when you need manager input, a decision, or another teammate assigned.`,
-    `- Your final reply is automatically posted to the team room. Do not also call post_to_team_chat for the same message.`,
-    `- Use update_my_status only when your state materially changed or you are blocked/waiting for context; do not call it just to say hello or repeat that you are ready.`,
-    `- Use update_team_goal if you want to propose or refine plan items.`,
-    `- Use share_artifact when you create or discover something the whole team should be able to reuse.`,
-    `- If you are ready for execution, say exactly what you're ready to do. Update your status only if it was previously blocked, waiting, or stale.`,
-    `- If you need something from the manager, ask plainly and update your status to waiting_for_context or blocked.`,
+    TEAM_MEMBER_ROOM_RULES,
   ].filter(Boolean).join('\n');
 }
 
@@ -709,7 +702,7 @@ function buildTeamMemberDirectCallerContext(teamId: string, agentId: string, thr
     `You are speaking directly with the team owner in a side conversation inside the team chat.`,
     `Reply naturally and conversationally. Continue the existing conversation instead of treating each message like a brand-new wake-up task.`,
     `Do not narrate your internal tool use. Do not post separate status messages unless the user explicitly asks for a status update.`,
-    `Only use post_to_team_chat if the user explicitly wants you to tell the whole room something.`,
+    TEAM_MEMBER_DIRECT_ROOM_POST_RULE,
     '',
     workspacePath
       ? [

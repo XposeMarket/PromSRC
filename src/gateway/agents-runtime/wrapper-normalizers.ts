@@ -916,6 +916,10 @@ export function normalizeAgentTeamWrapperTool(name: string, rawArgs: any): { nam
       talk_teammate: 'talk_to_teammate',
       share_artifact: 'share_artifact',
       update_status: 'update_my_status',
+      // Member-only plan proposals (update_team_goal refuses non-member sessions)
+      // and whole-room posts, so team_collab_ops is a member's complete team surface.
+      update_goal: 'update_team_goal',
+      post_chat: 'post_to_team_chat',
     },
   };
   const map = actionMaps[name];
@@ -1061,6 +1065,11 @@ export function normalizeAgentTeamWrapperTool(name: string, rawArgs: any): { nam
     if (target === 'update_my_status') {
       if (args.phase == null && args.status != null) args.phase = args.status;
       if (args.current_task == null && args.message != null) args.current_task = args.message;
+    }
+    // update_goal documents description/reason; accept message as the description.
+    if (target === 'update_team_goal') {
+      if (args.description == null && args.message != null) args.description = args.message;
+      if (args.reason == null && args.context != null) args.reason = args.context;
     }
   }
   return { name: target, args };

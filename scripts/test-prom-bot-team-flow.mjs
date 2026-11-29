@@ -45,7 +45,11 @@ assert.match(teamsRouter, /deliverTeamBroadcastToMembers/);
 
 // Bot-to-Bot collaboration remains server-side Team room behavior, including
 // teammate messaging and auto-wake; no client fanout executor is introduced.
-assert.match(memberRoom, /Use talk_to_teammate to coordinate with other members or the manager/);
+// Room rules moved to the role instruction registry (2026-11-29); members
+// coordinate through team_collab_ops talk_teammate/talk_manager.
+const roleInstructions = read('src/runtime/role-instructions.ts');
+assert.match(memberRoom, /TEAM_MEMBER_ROOM_RULES/);
+assert.match(roleInstructions, /action:"talk_teammate" \(teammate_id, message\) for another member, action:"talk_manager"/);
 assert.match(memberRoom, /scheduleTeamMemberAutoWake/);
 assert.match(memberRoom, /MESSAGES FOR YOU/);
 assert.doesNotMatch(flow, /Promise\.all\([^)]*subagent|mapLimit\([^)]*team/, 'Team flow must not fan Team members out in the browser');

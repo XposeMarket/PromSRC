@@ -26,6 +26,7 @@ import { buildTaskContinuitySnapshot, serializeTaskSessionMessage } from '../tas
 import { TeamExecutionQueueError, teamExecutionQueue } from './team-execution-queue';
 import { RuntimeAdmissionError } from '../runtime-admission';
 import { createTeamRunReceipt, type TeamRunReceiptWriter } from './team-run-receipts';
+import { buildTeamMemberCollaborationRules, buildTeamMemberFinishRules, buildTeamMemberParallelRules } from '../../runtime/role-instructions';
 
 async function withAdmissionRetry<T>(work: () => Promise<T>): Promise<T> {
   let attempt = 0;
@@ -188,18 +189,10 @@ export function buildTeamSubagentCallerContext(teamId: string, agentId: string, 
     pendingMessages.length > 0
       ? `\n[MESSAGES FOR YOU]\n${pendingMessages.map((m, i) => `${i + 1}. ${m}`).join('\n')}\nAcknowledge and act on these as part of your task.`
       : '',
-    `\n[TEAM COLLABORATION TOOLS]`,
-    `Team tools are team_collab_ops (agents_and_teams category). If it is not in your tool list, call request_tool_category({"category":"agents_and_teams"}) first. Use it when appropriate:`,
-    `- action:"update_status", status: mark yourself running, blocked, waiting_for_context, ready, or done.`,
-    `- action:"talk_teammate", teammate_id, message: message another member (teammate_id "all" for everyone); action:"talk_manager", message: message the manager.`,
-    `- action:"request_context" or action:"request_manager_help", message: ask the manager for missing context or escalation.`,
-    `- action:"share_artifact", artifact:{name, path?, description?, content?}: publish reusable outputs/files/findings into shared team state.`,
-    `- team_ops_wrapper(action:"update_goal", team_id, ...): propose or update plan items when your work reveals a better next step.`,
-    `- Do not call write_proposal from a team member turn. If your work is proposal-ready, send the manager a complete proposal-ready handoff with execution_mode (code_change/action/review), title, summary, affected files/resources, execution_steps, executor_prompt, evidence paths, risks, and acceptance tests.`,
+    // Member rules live in the role instruction registry (src/runtime/role-instructions.ts).
+    `\n${buildTeamMemberCollaborationRules()}`,
     ``,
-    `[ESCALATION]`,
-    `Report blockers or errors with team_collab_ops(action:"talk_manager" or "request_manager_help", message) so the manager can act on them.`,
-    `[FINISH] Your final reply is returned to the manager as this task's result: state the outcome, the files/artifacts produced, and how you verified it.`,
+    buildTeamMemberFinishRules(),
     task ? `\n[ASSIGNED TASK]\n${String(task).slice(0, 2000)}` : '',
   ].filter(Boolean).join('\n');
 
@@ -561,24 +554,13 @@ async function runTeamAgentViaChatInternal(
     pendingMessages.length > 0
       ? `\n[MESSAGES FOR YOU]\n${pendingMessages.map((m, i) => `${i + 1}. ${m}`).join('\n')}\nAcknowledge and act on these as part of your task.`
       : '',
-    `\n[TEAM COLLABORATION TOOLS]`,
-    `Team tools are team_collab_ops (agents_and_teams category). If it is not in your tool list, call request_tool_category({"category":"agents_and_teams"}) first. Use it when appropriate:`,
-    `- action:"update_status", status: mark yourself running, blocked, waiting_for_context, ready, or done.`,
-    `- action:"talk_teammate", teammate_id, message: message another member (teammate_id "all" for everyone); action:"talk_manager", message: message the manager.`,
-    `- action:"request_context" or action:"request_manager_help", message: ask the manager for missing context or escalation.`,
-    `- action:"share_artifact", artifact:{name, path?, description?, content?}: publish reusable outputs/files/findings into shared team state.`,
-    `- team_ops_wrapper(action:"update_goal", team_id, ...): propose or update plan items when your work reveals a better next step.`,
-    `\n[PARALLEL EXECUTION]`,
-    `For an independent, substantial subtask, background_ops(action:"spawn", prompt) runs a separate agent in parallel while you continue; its result is merged at turn end. Skip it for quick lookups.`,
-    `  The prompt MUST be fully self-contained: all file paths, context, and exact instructions. The agent has no session history. Have it write outputs to the team workspace: ${teamWorkspacePath ?? '<workspace>'}`,
+    // Member rules live in the role instruction registry (src/runtime/role-instructions.ts).
+    `\n${buildTeamMemberCollaborationRules()}`,
+    `\n${buildTeamMemberParallelRules(teamWorkspacePath ? String(teamWorkspacePath) : undefined)}`,
     mcpServerSummary ? `\n${mcpServerSummary}` : '',
     planRequirementBlock,
     ``,
-    `[ESCALATION]`,
-    `Report blockers or errors with team_collab_ops(action:"talk_manager" or "request_manager_help", message) so the manager can act on them.`,
-    ``,
-    `[FINISH]`,
-    `Your final reply is returned to the manager as this task's result: state the outcome, the files/artifacts produced, and how you verified it. When the work is complete, mark yourself done with team_collab_ops(action:"update_status", status:"done").`,
+    buildTeamMemberFinishRules(),
   ].filter(Boolean).join('\n');
 
   if (pendingMessages.length > 0) {
