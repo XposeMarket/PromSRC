@@ -28,7 +28,8 @@ import {
 } from '../coding/workspace-context';
 import { findProjectBySessionId } from '../projects/project-store';
 import { getConfig } from '../../config/config.js';
-import { getSession, getSessionSummaryById, getWorkspace, peekSessionWorkspaceIdentity, sessionExists, getSessionStorageDirectory } from '../session';
+import { getSession, getSessionSummaryById, getWorkspace, sessionExists, getSessionStorageDirectory } from '../session';
+import { peekSessionWorkspaceIdentity } from '../session-identity-peek';
 import { getConnector, isConnectorConnected } from '../../integrations/connector-registry';
 
 export const router = express.Router();

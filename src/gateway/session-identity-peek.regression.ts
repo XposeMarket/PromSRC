@@ -11,7 +11,7 @@ async function main(): Promise<void> {
   process.env.PROMETHEUS_DATA_DIR = root;
   process.env.PROMETHEUS_WORKSPACE_DIR = root;
   try {
-    const s = await import('./session');
+    const s = { ...(await import('./session')), ...(await import('./session-identity-peek')) };
     const coldId = 'peek_cold_chat';
     const cold = s.getSession(coldId);
     cold.workspace = path.join(root, 'repo-a');
