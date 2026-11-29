@@ -16,7 +16,7 @@ async function declarations(file, names) {
   return ast.statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name?.text)).map(n => n.getText(ast)).join('\n');
 }
 const desktop = await declarations('src/pages/ChatPage.js', ['pcRenderCarousel','pcCleanText','pcCleanTitle','pcCleanDescription','pcMerchantLabel','renderSourcesArtifact']);
-const mobile = await declarations('src/mobile/mobile-pages.js', ['_renderMobileSources','_renderMobileProductCarousel','_productCarouselImageUrl']);
+const mobile = await declarations('src/mobile/mobile-pages.js', ['_renderMobileSources','_renderMobileProductCarousel','_mobileCardImg']);
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -47,6 +47,10 @@ try {
       const esc = s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
       window.escHtml=window.escapeHtml=esc;
       window.pcUpdateProductCarouselArrows=()=>{};
+      // mobile card images: real helper module + stubbed authenticated URL builders
+      Object.assign(window, await import('/src/mobile/mobile-card-images.js'));
+      window.buildInlineMediaUrl=p=>'/api/canvas/inline?path='+encodeURIComponent(p)+'&pt=test';
+      window.buildMobileVisionPreviewUrl=u=>/^data:image\//i.test(u)?u:'';
       const render = new Function(desktop+'\n'+mobile+'\nreturn {sources:typeof renderSourcesArtifact!=="undefined"?renderSourcesArtifact:null,mobileSources:_renderMobileSources,products:pcRenderCarousel,mobileProducts:typeof _renderMobileProductCarousel!=="undefined"?_renderMobileProductCarousel:null};')();
       const sources = {title:'Reference reading',items:['CommonMark guide','CSS layout reference','Accessible interactions'].map((title,i)=>({title,url:'https://example.com/'+i,publisher:'Reference '+(i+1),snippet:'A useful reference for building readable interfaces.'}))};
       const svg = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#bc9964"/><circle cx="300" cy="190" r="90" fill="#38332b"/></svg>');

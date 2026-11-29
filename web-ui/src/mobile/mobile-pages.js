@@ -10,6 +10,7 @@ import {
   ICONS, icon, escapeHtml, el, renderMobileHeader, wireHeaderActions, openDrawer, invalidateMobileDrawerSessions, refreshMobileDrawerSessions, isMobileChatPinned, toggleMobileChatPin,
 } from './mobile-shell.js';
 import { pmToast } from './mobile-feedback.js';
+import { mobileCardImageSources, mobileCardImageOnError } from './mobile-card-images.js';
 import { mobileApprovalCardCopy, mobileApprovalExpiryText, mobileApprovalRiskText, mobileApprovalSlideOutcome } from './mobile-approval-copy.js';
 import {
   formatMobileChatTime as _formatChatTime,
@@ -8092,10 +8093,12 @@ function _renderMobileFileChanges(fileChanges) {
   return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
 }
 
-function _productCarouselImageUrl(item) {
-  const imagePath = String(item?.imagePath || '').trim();
-  if (imagePath) return `/api/canvas/download?path=${encodeURIComponent(imagePath)}`;
-  return String(item?.imageUrl || '').trim();
+// Local copy via the authenticated gateway URL (origin + pairing token), with
+// the original remote image as fallback. See mobile-card-images.js.
+function _mobileCardImg(item, cls, onFinalError) {
+  const { src, fallback } = mobileCardImageSources(item, { inline: buildInlineMediaUrl, preview: buildMobileVisionPreviewUrl });
+  if (!src) return '';
+  return `<img class="${cls}" src="${escapeHtml(src)}"${fallback ? ` data-fallback="${escapeHtml(fallback)}"` : ''} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="${escapeHtml(mobileCardImageOnError(onFinalError))}">`;
 }
 
 function _renderMobileProductCarousel(message) {
@@ -8105,7 +8108,7 @@ function _renderMobileProductCarousel(message) {
   const title = String(carousel?.title || '').trim();
   const cards = items.map((item) => {
     const productUrl = String(item?.productUrl || '').trim();
-    const imgSrc = _productCarouselImageUrl(item);
+    const imgHtml = _mobileCardImg(item, 'pm-product-img', "var p=document.createElement('div');p.className='pm-product-img pm-product-img-placeholder';this.replaceWith(p);");
     const tag = String(item?.tag || item?.badge || '').trim();
     const price = String(item?.price || '').trim();
     const desc = String(item?.description || '').trim();
@@ -8118,7 +8121,7 @@ function _renderMobileProductCarousel(message) {
       : '';
     const body = `
       <div class="pm-product-img-wrap">
-        ${imgSrc ? `<img class="pm-product-img" src="${escapeHtml(imgSrc)}" alt="" loading="lazy">` : '<div class="pm-product-img pm-product-img-placeholder"></div>'}
+        ${imgHtml || '<div class="pm-product-img pm-product-img-placeholder"></div>'}
         ${tag ? `<span class="pm-product-tag">${escapeHtml(tag)}</span>` : ''}
       </div>
       <strong class="pm-product-title">${escapeHtml(String(item?.title || 'Product'))}</strong>
@@ -8485,14 +8488,12 @@ function _renderMobileSources(a) {
   const title = String(a?.title || '').trim();
   const cards = items.map((it) => {
     const url = String(it.url || '').trim();
-    const img = it.imagePath
-      ? `/api/canvas/download?path=${encodeURIComponent(String(it.imagePath))}`
-      : String(it.imageUrl || '').trim();
+    const imgHtml = _mobileCardImg(it, 'pm-src-img', "this.closest('.pm-src-img-wrap')?.classList.add('pm-src-img-missing');this.remove();");
     const publisher = String(it.publisher || '').trim();
     const headline = String(it.title || url || 'Source').trim();
     const date = String(it.publishedAt || '').trim();
     const inner = `
-      <div class="pm-src-img-wrap${img ? '' : ' pm-src-img-missing'}">${img ? `<img class="pm-src-img" src="${escapeHtml(img)}" alt="" loading="lazy" onerror="this.closest('.pm-src-img-wrap')?.classList.add('pm-src-img-missing');this.remove()">` : ''}<div class="pm-src-img-placeholder"><span>${escapeHtml(publisher || headline)}</span></div></div>
+      <div class="pm-src-img-wrap${imgHtml ? '' : ' pm-src-img-missing'}">${imgHtml}<div class="pm-src-img-placeholder"><span>${escapeHtml(publisher || headline)}</span></div></div>
       <div class="pm-src-body">
         ${publisher ? `<div class="pm-src-publisher">${escapeHtml(publisher)}</div>` : ''}
         <strong class="pm-src-title">${escapeHtml(headline)}</strong>
