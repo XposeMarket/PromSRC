@@ -145,8 +145,8 @@ export function agentIdForProvider(provider: string): string {
 }
 
 /** Metadata-only regrouping of discovery: one row per agent, MCP config folded in. */
-export function listImportAgents(options: ImportDiscoveryOptions = {}): { scannedAt: string; agents: ImportAgent[] } {
-  const discovery = discoverImportSources(options);
+export async function listImportAgents(options: ImportDiscoveryOptions = {}): Promise<{ scannedAt: string; agents: ImportAgent[] }> {
+  const discovery = await discoverImportSources(options);
   const agents = new Map<string, ImportAgent>();
   for (const source of discovery.sources) {
     const id = agentIdForProvider(source.provider);
@@ -194,27 +194,38 @@ export function listImportAgents(options: ImportDiscoveryOptions = {}): { scanne
 
 /** How long the Agents & imports list is reused before the page's next open rescans. */
 export const IMPORT_AGENT_LIST_FRESH_MS = 5 * 60_000;
-let importAgentListCache: { key: string; at: number; value: ReturnType<typeof listImportAgents> } | null = null;
+type ImportAgentList = Awaited<ReturnType<typeof listImportAgents>>;
+let importAgentListCache: { key: string; at: number; value: ImportAgentList } | null = null;
+// One shared scan per discovery-roots key, so interleaved A/B/A callers never start a second A scan.
+const importAgentListInFlight = new Map<string, Promise<ImportAgentList>>();
 
 /**
- * `listImportAgents` with a short reuse window. Discovery is a synchronous
- * walk of every known agent's folders (1.5-1.75 s of blocked gateway per call
- * on a real machine), and the settings page ran it on every open and re-entry.
- * `refresh: true` (the page's "Scan again") always rescans.
+ * `listImportAgents` with a short reuse window. Discovery walks every known agent's
+ * folders (now without blocking the gateway, but still 1.5-3 s of disk work on a real
+ * machine), and the settings page ran it on every open and re-entry. Overlapping
+ * opens share one scan. `refresh: true` (the page's "Scan again") always rescans.
  */
-export function listImportAgentsCached(
+export async function listImportAgentsCached(
   options: { refresh?: boolean; now?: number } = {},
   discoveryOptions: ImportDiscoveryOptions = {},
-): ReturnType<typeof listImportAgents> & { cached: boolean } {
+): Promise<ImportAgentList & { cached: boolean }> {
   const now = options.now ?? Date.now();
   const key = JSON.stringify([discoveryOptions.homeDir || '', discoveryOptions.localAppData || '', discoveryOptions.appData || '']);
   const hit = importAgentListCache;
   if (!options.refresh && hit && hit.key === key && now - hit.at < IMPORT_AGENT_LIST_FRESH_MS) {
     return { ...hit.value, cached: true };
   }
-  const value = listImportAgents(discoveryOptions);
-  importAgentListCache = { key, at: now, value };
-  return { ...value, cached: false };
+  // A scan already running for the same roots is fresh enough for "Scan again" too.
+  const running = importAgentListInFlight.get(key);
+  const promise = running || listImportAgents(discoveryOptions);
+  if (!running) importAgentListInFlight.set(key, promise);
+  try {
+    const value = await promise;
+    importAgentListCache = { key, at: now, value };
+    return { ...value, cached: false };
+  } finally {
+    if (importAgentListInFlight.get(key) === promise) importAgentListInFlight.delete(key);
+  }
 }
 
 /**

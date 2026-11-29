@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   (fs as any).readFileSync = (file: any, ...rest: any[]) => { opened.push(String(file)); return (realReadFile as any)(file, ...rest); };
   const underRoot = () => opened.filter((file) => path.resolve(file).startsWith(path.resolve(home)));
   try {
-    const listed = agents.listImportAgents(opts);
+    const listed = await agents.listImportAgents(opts);
     assert.equal(underRoot().length, 0, `discovery opened files: ${underRoot().join(', ')}`);
     const codexRow = listed.agents.find((agent) => agent.id === 'codex');
     assert.ok(codexRow, 'codex row present');
@@ -68,17 +68,32 @@ async function main(): Promise<void> {
     assert.ok(!JSON.stringify(listed).includes(SECRET_TEXT));
 
     // --- 1b. The page's list is reused for 5 min; "Scan again" rescans. ---
-    const first = agents.listImportAgentsCached({ now: 1_000 }, opts);
+    const first = await agents.listImportAgentsCached({ now: 1_000 }, opts);
     assert.equal(first.cached, false, 'first page open scans');
-    const reused = agents.listImportAgentsCached({ now: 1_000 + 60_000 }, opts);
+    const reused = await agents.listImportAgentsCached({ now: 1_000 + 60_000 }, opts);
     assert.equal(reused.cached, true, 'reopen within 5 min reuses the scan');
     assert.deepEqual(reused.agents.map((a) => a.id), first.agents.map((a) => a.id), 'reused list is unchanged');
-    const otherHome = agents.listImportAgentsCached({ now: 1_000 + 60_000 }, { ...opts, homeDir: path.join(root, 'home-other') });
+    const otherHome = await agents.listImportAgentsCached({ now: 1_000 + 60_000 }, { ...opts, homeDir: path.join(root, 'home-other') });
     assert.equal(otherHome.cached, false, 'different discovery roots never share a cached list');
-    const forced = agents.listImportAgentsCached({ now: 1_000 + 61_000, refresh: true }, opts);
+    const forced = await agents.listImportAgentsCached({ now: 1_000 + 61_000, refresh: true }, opts);
     assert.equal(forced.cached, false, 'Scan again always rescans');
-    const expired = agents.listImportAgentsCached({ now: 1_000 + 61_000 + agents.IMPORT_AGENT_LIST_FRESH_MS }, opts);
+    const expired = await agents.listImportAgentsCached({ now: 1_000 + 61_000 + agents.IMPORT_AGENT_LIST_FRESH_MS }, opts);
     assert.equal(expired.cached, false, 'an expired list rescans');
+    // Overlapping opens share one scan (no second walk while the first is running).
+    const [one, two] = await Promise.all([
+      agents.listImportAgentsCached({ now: 1_000 + 62_000, refresh: true }, opts),
+      agents.listImportAgentsCached({ now: 1_000 + 62_000, refresh: true }, opts),
+    ]);
+    assert.equal(one.agents, two.agents, 'concurrent opens get the same scan (same result object)');
+    // Interleaved roots A/B/A: the second A joins the first A scan instead of starting another.
+    const optsB = { ...opts, homeDir: path.join(root, 'home-other') };
+    const [a1, b1, a2] = await Promise.all([
+      agents.listImportAgentsCached({ now: 1_000 + 63_000, refresh: true }, opts),
+      agents.listImportAgentsCached({ now: 1_000 + 63_000, refresh: true }, optsB),
+      agents.listImportAgentsCached({ now: 1_000 + 63_000, refresh: true }, opts),
+    ]);
+    assert.equal(a1.agents, a2.agents, 'A/B/A shares the A scan');
+    assert.notEqual(a1.agents, b1.agents, 'different roots scan separately');
 
     // --- 2. Opening a row: titles without preview do not read the tail. ----
     opened.length = 0;
@@ -234,7 +249,7 @@ async function main(): Promise<void> {
   // --- 7. Empty state: a fresh install with no agents. ---------------------
   const bare = path.join(root, 'bare');
   fs.mkdirSync(bare, { recursive: true });
-  assert.deepEqual(agents.listImportAgents({ homeDir: bare, localAppData: path.join(bare, 'l'), appData: path.join(bare, 'r') }).agents, []);
+  assert.deepEqual((await agents.listImportAgents({ homeDir: bare, localAppData: path.join(bare, 'l'), appData: path.join(bare, 'r') })).agents, []);
 
   fs.rmSync(root, { recursive: true, force: true });
   // --- 6. Large agent: cold warm-up yields; warm cache does not; sync path still right.
