@@ -1,5 +1,8 @@
 // Teams route owner. Loaded only when its route or a shared dependent feature is requested.
 import { latestRosterRun, wireRosterSearch } from './mobile-roster.js';
+import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
+import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
+import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
 import { renderAgentPet, renderAgentPetStack } from '../components/agent-pets.js';
 import {
   ICONS,
@@ -743,6 +746,14 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
   let dictationSpeechRecognition = null;
   let dictationRestartTimer = null;
   let dictationGeneration = 0;
+  // Agent/team composer text also survives a reload (restart, new build).
+  const persistedDraftKey = draftId ? composerDraftKey('mobile-agent', draftId) : '';
+  const persistDraft = (text) => {
+    if (draft) draft.text = text;
+    if (persistedDraftKey) saveComposerDraft(persistedDraftKey, text);
+  };
+  if (draft && !draft.text && persistedDraftKey) draft.text = readComposerDraft(persistedDraftKey);
+  const unregisterDictationReloadBlocker = registerReloadBlocker(() => dictationEnabled || !!dictationRecognition);
   if (input && draft?.text) input.value = draft.text;
   const keyboardManaged = id === 'pm-team-chat' || id === 'pm-sa-chat';
   const keyboardApp = document.querySelector('.pm-app') || document.body;
@@ -1091,7 +1102,7 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
     const files = pending.splice(0, pending.length);
     if (input) {
       input.value = '';
-      if (draft) draft.text = '';
+      persistDraft('');
       resize();
     }
     // Sending is the end of a dictation turn. Do not restart recognition after
@@ -1143,7 +1154,7 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
     try {
       const recognition = new SpeechRecognition();
       const generation = dictationGeneration;
-      const cycleStartValue = String(input.value || '').trimEnd();
+      const cycleTranscript = createDictationAccumulator(input.value);
       dictationRecognition = recognition;
       recognition.lang = navigator.language || 'en-US';
       recognition.interimResults = true;
@@ -1153,16 +1164,8 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
       };
       recognition.onresult = (event) => {
         if (generation !== dictationGeneration) return;
-        let finalTranscript = '';
-        let interimTranscript = '';
-        for (let index = 0; index < event.results.length; index += 1) {
-          const transcript = String(event.results[index]?.[0]?.transcript || '');
-          if (event.results[index].isFinal) finalTranscript += transcript;
-          else interimTranscript += transcript;
-        }
-        const spoken = `${finalTranscript}${interimTranscript}`.trim();
-        input.value = `${cycleStartValue}${cycleStartValue && spoken ? ' ' : ''}${spoken}`;
-        if (draft) draft.text = input.value || '';
+        input.value = cycleTranscript.update(event.results);
+        persistDraft(input.value || '');
         resize();
         update();
       };
@@ -1197,7 +1200,7 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
   };
 
   input?.addEventListener('input', () => {
-    if (draft) draft.text = input.value || '';
+    persistDraft(input.value || '');
     resize();
     update();
   });
@@ -1298,6 +1301,7 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
 
   const previousCleanup = slot._pmCleanup;
   slot._pmCleanup = () => {
+    unregisterDictationReloadBlocker();
     if (keyboardRaf) cancelAnimationFrame(keyboardRaf);
     keyboardViewport?.removeEventListener('resize', scheduleKeyboardPlacement);
     keyboardViewport?.removeEventListener('scroll', scheduleKeyboardPlacement);

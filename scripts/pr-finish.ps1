@@ -244,6 +244,28 @@ if (-not $testCmd -or $testCmd -match '^none') {
   if ($r.Code -eq 0) { Gate 'test' 'PASS' "$testCmd" } else { Gate 'test' 'FAIL' ("exit $($r.Code): " + $r.Tail) }
 }
 
+# ---------- 9b. CI parity: what the required GitHub check would catch after the push ----------
+# CI runs every entry in scripts/ci/regressions.json. Locally: the source file-size budgets always, plus
+# every regression whose test files reference a changed file, so a budget breach or a sibling test
+# failure shows up here instead of as a red required 'verify' check (Nov 28 2026: #980 went over the
+# session.ts budget and #983 broke the Prom Bot icon test; both passed this script and failed in CI).
+$ciSw = [Diagnostics.Stopwatch]::StartNew()
+$budget = Run 'check:file-budgets' 'npm run -s check:file-budgets' (Join-Path $prDir 'file-budgets.log')
+if ($budget.Code -eq 0) { Gate 'file-budgets' 'PASS' 'check:file-budgets clean' }
+else { Gate 'file-budgets' 'FAIL' ("source file-size budgets (see .pr\file-budgets.log): " + $budget.Tail) }
+$codeChanged = @($src | ? { $_ -notlike 'workspace/*' -and $_ -notmatch '\.md$' })
+if (-not $codeChanged.Count) { Gate 'ci-related' 'PASS' 'docs-only diff: no CI regression references it' }
+elseif (-not (Select-String -Path 'scripts/ci/run-regressions.mjs' -Pattern '--related' -SimpleMatch -Quiet)) { Gate 'ci-related' 'WARN' 'scripts/ci/run-regressions.mjs has no --related on this base (merge origin/main)' }
+else {
+  $listFile = Join-Path $prDir 'changed-files.txt'
+  $codeChanged | Set-Content -Path $listFile -Encoding UTF8
+  $r = Run 'ci-related' "node scripts/ci/run-regressions.mjs --related @`"$listFile`"" (Join-Path $prDir 'ci-related.log')
+  $picked = (Get-Content (Join-Path $prDir 'ci-related.log') -ErrorAction SilentlyContinue | Select-String -Pattern '^Regression related' | Select-Object -First 1).Line
+  if ($r.Code -eq 0) { Gate 'ci-related' 'PASS' $(if ($picked) { $picked } else { 'related CI regressions pass' }) }
+  else { Gate 'ci-related' 'FAIL' ("CI regressions that reference this diff fail (see .pr\ci-related.log): " + $r.Tail) }
+}
+Mark 'ci parity' $ciSw
+
 # ---------- 10. typecheck (started in the background above) ----------
 if ($SkipTsc) { Gate 'tsc' 'WARN' 'SKIPPED by -SkipTsc (only valid with the repository owner''s explicit waiver)' }
 elseif ($tscProc) {

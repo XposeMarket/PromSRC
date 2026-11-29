@@ -163,11 +163,8 @@ function createEmptyToolObservationSnapshot(): CachedToolObservationSnapshot {
   };
 }
 
-function forEachJsonlLineSync(filePath: string, onLine: (line: string) => void, maxBytes = Number.POSITIVE_INFINITY): number {
-  const fd = fs.openSync(filePath, 'r');
-  const buffer = Buffer.allocUnsafe(64 * 1024);
-  let position = 0;
-  let bytesRead = 0;
+/** Splits streamed UTF-8 text into JSONL lines; an over-long line is reported once as a truncated sample. */
+function createJsonlLineSplitter(onLine: (line: string) => void): { push(text: string): void; end(): void } {
   let pending = '';
   let discardingOversizedLine = false;
   let oversizedSample = '';
@@ -175,14 +172,9 @@ function forEachJsonlLineSync(filePath: string, onLine: (line: string) => void, 
     const value = line.endsWith('\r') ? line.slice(0, -1) : line;
     if (value) onLine(value);
   };
-  try {
-    while (bytesRead < maxBytes) {
-      const length = Math.min(buffer.length, maxBytes - bytesRead);
-      const count = fs.readSync(fd, buffer, 0, length, position);
-      if (!count) break;
-      position += count;
-      bytesRead += count;
-      let remaining = buffer.toString('utf8', 0, count);
+  return {
+    push(text: string): void {
+      let remaining = text;
       while (remaining.length || pending.length || discardingOversizedLine) {
         if (discardingOversizedLine) {
           const newline = remaining.indexOf('\n');
@@ -209,10 +201,54 @@ function forEachJsonlLineSync(filePath: string, onLine: (line: string) => void, 
         }
         break;
       }
+    },
+    end(): void {
+      if (!discardingOversizedLine && pending) emit(pending);
+    },
+  };
+}
+
+function forEachJsonlLineSync(filePath: string, onLine: (line: string) => void, maxBytes = Number.POSITIVE_INFINITY): number {
+  const fd = fs.openSync(filePath, 'r');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const splitter = createJsonlLineSplitter(onLine);
+  let position = 0;
+  let bytesRead = 0;
+  try {
+    while (bytesRead < maxBytes) {
+      const length = Math.min(buffer.length, maxBytes - bytesRead);
+      const count = fs.readSync(fd, buffer, 0, length, position);
+      if (!count) break;
+      position += count;
+      bytesRead += count;
+      splitter.push(buffer.toString('utf8', 0, count));
     }
-    if (!discardingOversizedLine && pending) emit(pending);
+    splitter.end();
   } finally {
     fs.closeSync(fd);
+  }
+  return bytesRead;
+}
+
+/** forEachJsonlLineSync on fs.promises: same lines and byte accounting, one 64 KB chunk per event-loop turn. */
+async function forEachJsonlLineAsync(filePath: string, onLine: (line: string) => void, maxBytes = Number.POSITIVE_INFINITY): Promise<number> {
+  const handle = await fs.promises.open(filePath, 'r');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const splitter = createJsonlLineSplitter(onLine);
+  let position = 0;
+  let bytesRead = 0;
+  try {
+    while (bytesRead < maxBytes) {
+      const length = Math.min(buffer.length, maxBytes - bytesRead);
+      const { bytesRead: count } = await handle.read(buffer, 0, length, position);
+      if (!count) break;
+      position += count;
+      bytesRead += count;
+      splitter.push(buffer.toString('utf8', 0, count));
+    }
+    splitter.end();
+  } finally {
+    await handle.close();
   }
   return bytesRead;
 }
@@ -847,20 +883,37 @@ export function buildToolBenchmarkAggregate(sessionId: string, maxObservations =
   };
 }
 
+/** Shared cache key/limit/slice logic for the sync and async all-observation readers. */
+function cachedAllObservations(root: string, limit: number): ToolObservation[] | null {
+  if (
+    allObservationsCache
+    && allObservationsCache.root === root
+    && allObservationsCache.limit >= limit
+    && Date.now() - allObservationsCache.loadedAt < ALL_OBSERVATIONS_CACHE_TTL_MS
+  ) {
+    const cached = allObservationsCache.observations;
+    return cached.length > limit ? cached.slice(cached.length - limit) : cached.slice();
+  }
+  return null;
+}
+
+function storeAllObservations(root: string, limit: number, out: ToolObservation[]): ToolObservation[] {
+  out.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+  const bounded = out.length > limit ? out.slice(out.length - limit) : out;
+  allObservationsCache = { root, limit, loadedAt: Date.now(), observations: bounded };
+  allObservationsCacheTimer = setTimeout(clearAllObservationsCache, ALL_OBSERVATIONS_CACHE_TTL_MS);
+  allObservationsCacheTimer.unref?.();
+  return bounded;
+}
+
+const allObservationsLimit = (maxObservations: number) => Math.max(1, Math.min(250_000, Math.floor(Number(maxObservations || 50_000))));
+
 export function readAllToolObservations(maxObservations = 50_000): ToolObservation[] {
   try {
     const root = observationRoot();
-    const limit = Math.max(1, Math.min(250_000, Math.floor(Number(maxObservations || 50_000))));
-    const now = Date.now();
-    if (
-      allObservationsCache
-      && allObservationsCache.root === root
-      && allObservationsCache.limit >= limit
-      && now - allObservationsCache.loadedAt < ALL_OBSERVATIONS_CACHE_TTL_MS
-    ) {
-      const cached = allObservationsCache.observations;
-      return cached.length > limit ? cached.slice(cached.length - limit) : cached.slice();
-    }
+    const limit = allObservationsLimit(maxObservations);
+    const cached = cachedAllObservations(root, limit);
+    if (cached) return cached;
     if (!fs.existsSync(root)) return [];
     const files = fs.readdirSync(root, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
@@ -873,12 +926,49 @@ export function readAllToolObservations(maxObservations = 50_000): ToolObservati
         try { out.push(JSON.parse(line) as ToolObservation); } catch {}
       }, TOOL_OBSERVATION_ALL_MAX_BYTES - bytesRead);
     }
-    out.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
-    const bounded = out.length > limit ? out.slice(out.length - limit) : out;
-    allObservationsCache = { root, limit, loadedAt: Date.now(), observations: bounded };
-    allObservationsCacheTimer = setTimeout(clearAllObservationsCache, ALL_OBSERVATIONS_CACHE_TTL_MS);
-    allObservationsCacheTimer.unref?.();
-    return bounded.slice();
+    return storeAllObservations(root, limit, out).slice();
+  } catch {
+    return [];
+  }
+}
+
+let allObservationsLoad: { root: string; limit: number; promise: Promise<ToolObservation[]> } | null = null;
+
+/**
+ * readAllToolObservations without blocking the event loop: the same files, byte cap, order, cache and
+ * failure behavior (any unreadable file yields []), read with fs.promises one 64 KB chunk per turn.
+ * The sync reader blocked the gateway ~1.2 s per Hub load (64 MB over ~2,350 files, Nov 28 2026).
+ * Overlapping callers share one load.
+ */
+export async function readAllToolObservationsAsync(maxObservations = 50_000): Promise<ToolObservation[]> {
+  try {
+    const root = observationRoot();
+    const limit = allObservationsLimit(maxObservations);
+    const cached = cachedAllObservations(root, limit);
+    if (cached) return cached;
+    const running = allObservationsLoad && allObservationsLoad.root === root && allObservationsLoad.limit >= limit ? allObservationsLoad.promise : null;
+    const promise = running || (async () => {
+      let entries: fs.Dirent[];
+      try { entries = await fs.promises.readdir(root, { withFileTypes: true }); }
+      catch (error: any) { if (error?.code === 'ENOENT') return []; throw error; }
+      const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl')).map((entry) => path.join(root, entry.name));
+      const out: ToolObservation[] = [];
+      let bytesRead = 0;
+      for (const filePath of files) {
+        if (bytesRead >= TOOL_OBSERVATION_ALL_MAX_BYTES) break;
+        bytesRead += await forEachJsonlLineAsync(filePath, (line) => {
+          try { out.push(JSON.parse(line) as ToolObservation); } catch {}
+        }, TOOL_OBSERVATION_ALL_MAX_BYTES - bytesRead);
+      }
+      return storeAllObservations(root, limit, out);
+    })();
+    if (!running) allObservationsLoad = { root, limit, promise };
+    try {
+      const loaded = await promise;
+      return loaded.length > limit ? loaded.slice(loaded.length - limit) : loaded.slice();
+    } finally {
+      if (allObservationsLoad?.promise === promise) allObservationsLoad = null;
+    }
   } catch {
     return [];
   }

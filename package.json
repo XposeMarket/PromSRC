@@ -317,7 +317,7 @@
     "test:background-agent-steering": "tsx src/gateway/tasks/background-agent-stream.regression.ts && node scripts/test-background-agent-side-chat-contract.mjs && node scripts/test-background-agent-presentation.mjs",
     "test:mobile-gateway": "node scripts/test-mobile-gateway-contract.mjs",
     "test:mobile-file-viewer-auth": "node scripts/test-mobile-file-viewer-auth.mjs",
-    "test:chat-composer-drafts": "node scripts/test-chat-composer-drafts.mjs",
+    "test:chat-composer-drafts": "node scripts/test-chat-composer-drafts.mjs && node scripts/test-app-reload-coordinator.mjs",
     "test:manual-compact-ui": "node scripts/test-manual-compact-ui.mjs",
     "test:funnel-routing": "tsx src/gateway/routes/funnel-routing.regression.ts",
     "test:gateway-instance-mode": "tsx src/cli/gateway-instance-mode.regression.ts",
