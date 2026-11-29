@@ -25,7 +25,10 @@ assert.match(performanceSource, /import\('\.\/prom-bot\.js'\)/, 'Prom Bot must b
 assert.match(source, /getElementById\('sidebarSearchToggle'\)/);
 assert.match(source, /getElementById\('sidebarPriorityToggle'\)/);
 assert.match(source, /insertBefore\(button, priorityButton\)/, 'Prom Bot toggle must sit immediately before Priority');
-assert.match(source, /<rect x="4" y="5" width="8" height="7" rx="2"\/>/, 'Prom Bot must reuse the Subagents robot icon');
+const robotBody = '<rect x="2.5" y="5" width="11" height="8.5" rx="2.5"/>';
+assert.ok(source.includes(robotBody), 'Prom Bot must reuse the Subagents robot icon');
+const subagentsNav = index.slice(index.indexOf('id="nav-subagents"'), index.indexOf('<span>Subagents</span>', index.indexOf('id="nav-subagents"')));
+assert.ok(subagentsNav.includes(robotBody), 'Subagents nav must draw the same robot as the Prom Bot toggle');
 assert.ok(index.indexOf('id="sidebarSearchToggle"') < index.indexOf('id="sidebarPriorityToggle"'), 'existing Search/Priority order changed unexpectedly');
 
 // Mode adds a fourth top-level content section without replacing the existing

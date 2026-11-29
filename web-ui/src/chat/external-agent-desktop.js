@@ -14,11 +14,21 @@ import {
 } from './external-agent-ui.js';
 
 import { mountMinimalAgentComposer } from './external-agent-composer.js';
+import { minimalComposerDecision, rememberedMinimalComposer } from './composer-first-paint.js';
 import { setDesktopAgentModel, agentModelForSend, agentEffortForSend } from './external-agent-desktop-models.js';
 import { agentLogoHtml } from './external-agent-logos.js';
 import { initHarnessSidebar } from './external-agent-sidebar.js';
 
-const ui = { host: null, menuOpen: false, lastSession: '', lastEmpty: null };
+const ui = { host: null, menuOpen: false, lastSession: '', lastEmpty: null, agentsLoaded: false };
+
+// Paint the remembered composer at once; trust the live answer only after the list loads.
+function minimalComposerWanted() {
+  return minimalComposerDecision({
+    agentsLoaded: ui.agentsLoaded,
+    selectableCount: ui.agentsLoaded ? selectableAgents().length : 0,
+    bound: ui.agentsLoaded && !!cachedSessionBinding(activeSession()),
+  });
+}
 
 function chatView() { return document.getElementById('chat-view'); }
 function isEmptyChat() { return !!chatView()?.classList.contains('chat-empty'); }
@@ -58,7 +68,7 @@ function setHarnessModel(agentId) {
 }
 
 function render() {
-  mountMinimalAgentComposer(selectableAgents().length > 0 || !!cachedSessionBinding(activeSession()));
+  mountMinimalAgentComposer(minimalComposerWanted());
   const host = ensureHost();
   if (!host) return;
   const sid = activeSession();
@@ -157,6 +167,7 @@ initHarnessSidebar({
 document.addEventListener('click', (event) => {
   if (ui.menuOpen && ui.host && !ui.host.contains(event.target)) { ui.menuOpen = false; render(); }
 });
-loadExternalAgents().then(() => { ui.lastSession = null; tick(); }).catch(() => {});
+mountMinimalAgentComposer(rememberedMinimalComposer());
+loadExternalAgents().then(() => { ui.agentsLoaded = true; ui.lastSession = null; tick(); }).catch(() => {});
 setInterval(() => { void tick(); }, 700);
 window.addEventListener('focus', () => { void loadExternalAgents(true); });
