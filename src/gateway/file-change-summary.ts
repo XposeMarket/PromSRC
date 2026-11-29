@@ -485,30 +485,64 @@ export async function measureTurnCommitChangeAsync(gitRoot: string, relPath: str
 
 /**
  * Line delta between a non-git file and its turn snapshot (taken before the
- * edit). A cheap multiset comparison, no process spawn: counts for the Sources
- * panel, while the File Canvas still renders the real diff from the snapshot.
+ * edit). Order-sensitive (shared head/tail trimmed, LCS of the middle), no
+ * process spawn, size-checked before reading. `changed` is true whenever the
+ * bytes differ, even when no line count moved (e.g. final newline only).
  */
-export function snapshotLineDelta(workspacePath: string, absPath: string, snapshotId: string): { insertions: number; deletions: number } | null {
+const SNAPSHOT_DELTA_MAX_BYTES = 1_000_000;
+const SNAPSHOT_DELTA_MAX_LCS_CELLS = 2_000_000;
+
+// Lines in `b` that also appear in `a` in the same order (LCS length), with a
+// rolling row so memory stays O(|b|). Callers bound |a|*|b|.
+function commonSubsequenceLength(a: string[], b: string[]): number {
+  let prev = new Uint32Array(b.length + 1);
+  let cur = new Uint32Array(b.length + 1);
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]);
+    }
+    [prev, cur] = [cur, prev];
+  }
+  return prev[b.length];
+}
+
+function multisetCommonLength(a: string[], b: string[]): number {
+  const counts = new Map<string, number>();
+  for (const line of a) counts.set(line, (counts.get(line) || 0) + 1);
+  let common = 0;
+  for (const line of b) {
+    const left = counts.get(line) || 0;
+    if (left > 0) { counts.set(line, left - 1); common += 1; }
+  }
+  return common;
+}
+
+export function snapshotLineDelta(workspacePath: string, absPath: string, snapshotId: string): { insertions: number; deletions: number; changed: boolean } | null {
   try {
     const manifestPath = path.join(workspacePath, '.prometheus', 'history', 'snapshots', String(snapshotId || ''), 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     if (manifest?.kind !== 'file' || manifest.capped || !manifest.contentPath) return null;
     if (path.resolve(String(manifest.targetPath || '')).toLowerCase() !== path.resolve(absPath).toLowerCase()) return null;
+    // Size check before reading: a file that grew large must not be read on the live path.
+    if (fs.statSync(manifest.contentPath).size > SNAPSHOT_DELTA_MAX_BYTES || fs.statSync(absPath).size > SNAPSHOT_DELTA_MAX_BYTES) return null;
     const before = fs.readFileSync(manifest.contentPath, 'utf8');
     const after = fs.readFileSync(absPath, 'utf8');
-    if (before.includes('\0') || after.includes('\0') || before.length > 1_000_000 || after.length > 1_000_000) return null;
+    if (before.includes('\0') || after.includes('\0')) return null;
+    const changed = before !== after;
     const lines = (text: string) => (text ? text.replace(/\r?\n$/, '').split(/\r?\n/) : []);
-    const counts = new Map<string, number>();
-    for (const line of lines(before)) counts.set(line, (counts.get(line) || 0) + 1);
-    let insertions = 0;
-    for (const line of lines(after)) {
-      const left = counts.get(line) || 0;
-      if (left > 0) counts.set(line, left - 1);
-      else insertions += 1;
-    }
-    let deletions = 0;
-    for (const left of counts.values()) deletions += left;
-    return { insertions, deletions };
+    const a = lines(before);
+    const b = lines(after);
+    // Order-sensitive: trim the shared head/tail, then LCS the changed middle.
+    let head = 0;
+    while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
+    let tail = 0;
+    while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1;
+    const midA = a.slice(head, a.length - tail);
+    const midB = b.slice(head, b.length - tail);
+    const common = midA.length * midB.length <= SNAPSHOT_DELTA_MAX_LCS_CELLS
+      ? commonSubsequenceLength(midA, midB)
+      : multisetCommonLength(midA, midB); // very large rewrites: approximate
+    return { insertions: midB.length - common, deletions: midA.length - common, changed };
   } catch {
     return null;
   }

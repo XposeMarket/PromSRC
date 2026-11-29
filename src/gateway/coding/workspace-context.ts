@@ -806,13 +806,10 @@ export function getCodingWorkspaceDiff(input: { root?: string; file: string; ses
       baselineId = sessionFile.baselineId;
       status = sessionFile.status || status;
       if (sessionFile.baselineKind === 'git-commit') {
-        // Committed during the turn: the saved end-of-turn diff is exact; only
-        // rebuild from the turn's base revision when that preview was capped.
-        const base = String(sessionFile.baselineId || '').trim();
+        // Committed during the turn: the saved end-of-turn diff is the frozen
+        // record. Never rebuild it against today's working tree, which would
+        // attribute later edits to this turn (a capped preview stays capped).
         diff = sessionFile.diffPreview || '';
-        if ((!diff || diff.length >= 12_000) && /^[0-9a-f]{7,40}$/i.test(base)) {
-          diff = runGit(repoRoot, ['diff-index', '-p', '--no-color', '--no-ext-diff', '--unified=3', base, '--', relative]) || diff;
-        }
       } else {
         const manifest = sessionFile.baselineId ? findLatestSnapshot(root, filePath, sessionFile.baselineId) : null;
         const before = snapshotBeforeContent(manifest);

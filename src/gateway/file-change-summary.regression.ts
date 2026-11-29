@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { collectTurnFileChanges, touchedPathsFromProcessEntries } from './file-change-summary';
+import { collectTurnFileChanges, snapshotLineDelta, touchedPathsFromProcessEntries } from './file-change-summary';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-fcs-'));
 const repo = path.join(tmp, 'worktree');
@@ -107,6 +107,25 @@ const processEntries = [
 ];
 const touched = touchedPathsFromProcessEntries(processEntries, workspace).map((p) => path.basename(p)).sort();
 assert.deepEqual(touched, ['broker.ts', 'options.ts']);
+
+// Snapshot line delta for non-git edits: order-sensitive, byte-change aware, size-checked.
+const snapWs = path.join(tmp, 'snapws');
+const snapFile = path.join(snapWs, 'doc.md');
+let snapN = 0;
+const delta = (before: string, after: string) => {
+  const id = `snap_${++snapN}`;
+  const dir = path.join(snapWs, '.prometheus', 'history', 'snapshots', id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'content'), before);
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id, kind: 'file', targetPath: snapFile, contentPath: path.join(dir, 'content') }));
+  fs.writeFileSync(snapFile, after);
+  return snapshotLineDelta(snapWs, snapFile, id);
+};
+assert.deepEqual(delta('alpha\nbeta\n', 'beta\nalpha\n'), { insertions: 1, deletions: 1, changed: true }, 'reordering lines is a real change');
+assert.deepEqual(delta('a\nb\n', 'a\nb'), { insertions: 0, deletions: 0, changed: true }, 'final-newline-only edit is flagged changed');
+assert.deepEqual(delta('a\nkeep\nold\n', 'a\nkeep\nnew\nmore\n'), { insertions: 2, deletions: 1, changed: true });
+assert.deepEqual(delta('same\n', 'same\n'), { insertions: 0, deletions: 0, changed: false });
+assert.equal(delta('small\n', 'x'.repeat(1_100_000)), null, 'oversized current file is rejected before reading');
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('file-change-summary regression: ok');

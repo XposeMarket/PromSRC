@@ -857,8 +857,10 @@ export async function collectTurnFileChanges(toolResults: any[] | undefined, wor
         const delta = snapshotLineDelta(workspacePath, absPath, snapshot.id);
         insertions = delta?.insertions || 0;
         deletions = delta?.deletions || 0;
-        // Unreadable snapshot (capped/binary): still a change; the diff view reads the snapshot.
-        if (!delta) return {
+        // Unreadable snapshot (capped/binary/large), or bytes changed with no
+        // line delta (e.g. final newline only): still a change; the File Canvas
+        // renders the real diff from the snapshot.
+        if (!delta || (delta.changed && !delta.insertions && !delta.deletions)) return {
           path: absPath, displayPath: normalizeDisplayPath(absPath, workspacePath), status,
           insertions: 0, deletions: 0, baselineKind, baselineId: snapshot.id,
         };
