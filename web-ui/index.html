@@ -5605,13 +5605,23 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (_swReloadGuard || (_swSettingsHandoff && !_swHadController)) return;
       _swReloadGuard = true;
+      // ws.js / app-reload-coordinator.js may already own the reload. The
+      // coordinator writes JSON {scopeId, until}; older builds wrote a number.
       try {
-        const pendingUntil = Number(sessionStorage.getItem('pm_reload_pending_until') || 0);
-        // ws.js already owns the pending explicit reload. Let that single path
-        // finish instead of issuing a second navigation from controllerchange.
-        if (pendingUntil > Date.now()) return;
-        sessionStorage.setItem('pm_reload_pending_until', String(Date.now() + 15000));
+        if (typeof window.pmIsReloadGuardActive === 'function') {
+          if (window.pmIsReloadGuardActive()) return;
+        } else {
+          const raw = String(sessionStorage.getItem('pm_reload_pending_until') || '');
+          const parsed = /^\d+$/.test(raw) ? Number(raw) : Number((raw && JSON.parse(raw)?.until) || 0);
+          if (parsed > Date.now()) return;
+        }
       } catch {}
+      // Defer while dictating/typing when the coordinator module is loaded.
+      if (typeof window.pmRequestAppReload === 'function') {
+        window.pmRequestAppReload({ scopeId: 'service-worker', reason: 'service worker update' });
+        return;
+      }
+      try { sessionStorage.setItem('pm_reload_pending_until', JSON.stringify({ scopeId: 'service-worker', until: Date.now() + 15000 })); } catch {}
       try { window.location.reload(); } catch {}
     });
 

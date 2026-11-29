@@ -16,6 +16,8 @@ import { formatModelWithReasoning } from '../model-display.js';
 import { pinRuntimeChrome as pinChrome, restorableBackgroundStatuses as restorableBg, agentTitleHtml, alignBottomAbove as alignAbove } from './mobile-runtime-chrome.js';
 import { splitBackgroundAgentTimeline } from '../features/chat/core/background-agent-timeline.js';
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
+import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
+import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
 import { createReconnectStatusController as mkReconnect, createRestartContinuityHandler as mkRestart, isRestartSuspendedRun as isRestartSuspended, resolveRestartRecoveryMerge as resolveRestartMerge, shouldHoldStreamingTurn as holdStreamingTurn, revivableTurn as revivable, reviveIfFrozen as reviveFz, findLiveSteerContinuation as liveSteer, dropOrphanLiveRows as dropOrphans, reuseEmptyLiveRow as reuseEmptyLive, collapseEmptyLiveRows as collapseEmpty, mobileReplayFrameAfterSteer, noteRowStreamSeq, liveRowMissingStreamHead as missingHead } from './mobile-restart-continuity.js';
 import { isMobileQuestionOnlyRow as isQuestionOnly } from './mobile-question-rows.js';
 import { isMobileDeliveryRow } from './mobile-thread-order.js';
@@ -9399,6 +9401,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   let chatSpeechRestartTimer = null;
   let chatSpeechRecognition = null;
   let chatSpeechCycleGeneration = 0;
+  // Update reloads (restart / new build) wait until dictation is switched off.
+  const unregisterChatDictationReloadBlocker = registerReloadBlocker(() => chatSpeechEnabled || !!chatSpeech);
   const scheduleChatDictationCycle = (delay = 140) => {
     if (chatSpeechRestartTimer) clearTimeout(chatSpeechRestartTimer);
     chatSpeechRestartTimer = null;
@@ -9446,21 +9450,14 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       recognition.lang = navigator.language || 'en-US';
       recognition.interimResults = true;
       recognition.continuous = true;
-      const cycleStartValue = String(input.value || '').trimEnd();
+      // Keeps earlier words if iOS restarts the result list mid-session.
+      const cycleTranscript = createDictationAccumulator(input.value);
       recognition.onstart = () => {
         if (cycleGeneration === chatSpeechCycleGeneration) micBtn?.classList.add('listening');
       };
       recognition.onresult = (event) => {
         if (cycleGeneration !== chatSpeechCycleGeneration) return;
-        let finalTranscript = '';
-        let interim = '';
-        for (let i = 0; i < event.results.length; i++) {
-          const transcript = String(event.results[i][0]?.transcript || '');
-          if (event.results[i].isFinal) finalTranscript += transcript;
-          else interim += transcript;
-        }
-        const spoken = `${finalTranscript}${interim}`.trim();
-        const nextValue = `${cycleStartValue}${cycleStartValue && spoken ? ' ' : ''}${spoken}`;
+        const nextValue = cycleTranscript.update(event.results);
         if (!messageComposerEdit && input.value !== nextValue) {
           durableQueue.invalidateDraft();
           saveComposerDraft(draftKeyFor(), nextValue);
@@ -9539,6 +9536,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       try { recognition?.stop?.(); } catch {}
     }
     resetChatDictationComposerState = () => {};
+    unregisterChatDictationReloadBlocker();
     cleanupChatPageBeforeDictation?.();
   };
 
