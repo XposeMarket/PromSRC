@@ -41,22 +41,42 @@ export function isExternalSideEffect(toolName: string, args: any = {}): boolean 
 }
 
 /**
- * True when a dispatch error is the remote service's own 4xx answer (other than 408 Request
- * Timeout): the service received the request and refused it, so the write did not happen and
- * a corrected retry is safe. Connectors report these as `<Service> API error <status>: <body>`
- * (thrown as-is, so the executor's `Error: ` / `Tool execution failed: ` prefix may precede it).
- * The match is anchored to the start so a status quoted inside some other error's text never
- * counts. Timeouts, resets, 5xx and anything unrecognised stay uncertain.
+ * Tools whose one call is exactly one remote write request, so a 4xx answer from that request
+ * proves the call wrote nothing. Each entry was verified against its implementation: the
+ * bundled GitHub runtime (`src/extensions/bundled/connectors/github/runtime.ts`) calls a single
+ * client method that issues a single `ghWrite`/`ghPost` (`src/integrations/connectors/github.ts`).
+ * Deliberately absent: `connector_github_update_pr` and `connector_github_close_pr` (their
+ * optional comment is posted before the PATCH, so a refused PATCH can follow a real write),
+ * composite tools (several steps), and every tool nobody has verified. Add a tool only after
+ * reading its implementation; for anything else an error stays `uncertain`.
+ */
+export const SINGLE_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'connector_github_merge_pr',
+  'connector_github_create_pr',
+  'connector_github_create_issue',
+  'connector_github_create_repo',
+  'connector_github_comment',
+  'connector_github_update_issue',
+]);
+
+/**
+ * True when `toolName` is a verified single-write tool and its dispatch error is the remote
+ * service's own 4xx answer (other than 408 Request Timeout): the service refused the only write,
+ * so nothing happened and a corrected retry is safe. Connectors report these as
+ * `<Service> API error <status>: <body>`, possibly behind the executor's `Error: ` /
+ * `Tool execution failed: ` prefix. The match is anchored to the start, so a status quoted inside
+ * some other error never counts. Timeouts, resets, 5xx and anything unrecognised stay uncertain.
  *
  * Nov 28 2026: GitHub's `405 Required status check "verify" is failing` on a PR merge was
  * recorded as uncertain, so the retry after CI passed was refused until forced.
  */
 const DEFINITE_REFUSAL = /^(?:(?:Tool execution failed|Error|ERROR):\s*)*[A-Za-z][\w.-]{0,24}(?: [A-Za-z][\w.-]{0,24}){0,2} API error (4\d\d):/;
-export function isDefiniteRemoteRefusal(errorText: unknown): boolean {
+export function isDefiniteRemoteRefusal(toolName: unknown, errorText: unknown): boolean {
+  if (!SINGLE_WRITE_TOOLS.has(String(toolName ?? ''))) return false;
   const match = DEFINITE_REFUSAL.exec(String(errorText ?? '').trimStart());
   return !!match && match[1] !== '408';
 }
-const blocksRetry = (r: OperationRecord) => r.status === 'intent' || (r.status === 'uncertain' && !isDefiniteRemoteRefusal(r.error));
+const blocksRetry = (r: OperationRecord) => r.status === 'intent' || (r.status === 'uncertain' && !isDefiniteRemoteRefusal(r.toolName, r.error));
 
 /** Single gateway writer; synchronous append + fsync puts intent before dispatch and commit before returning. */
 export class OperationLedger {
@@ -183,7 +203,7 @@ export class OperationLedger {
     // A definite 4xx refusal from the service did not write anything: record it failed (retryable).
     const errorText = String(result.result ?? 'error');
     if (!result.error) this.commitOperation(opId, String(result.result ?? ''));
-    else if (isDefiniteRemoteRefusal(errorText)) this.failOperation(opId, errorText);
+    else if (isDefiniteRemoteRefusal(input.toolName, errorText)) this.failOperation(opId, errorText);
     else this.finish(opId, 'uncertain', { error: errorText.slice(0, 2000) });
     return result;
   }
