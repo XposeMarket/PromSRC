@@ -67,13 +67,16 @@ async function brainCapsules() {
   fs.writeFileSync(path.join(dir, '02-capsules.json'), JSON.stringify([capsule('beta', 'beta summary')]));
   assert.deepEqual(brain.loadActiveBrainThoughtCapsules(ws, now).map((c) => c.id).sort(), ['alpha', 'beta'], 'a new file shows up at once (folder mtime)');
   assert.equal(readsUnder(dir), 1, 'only the new file is read');
-  // In-place rewrite (same folder entries): picked up at the next revalidation.
+  // In-place rewrite (same folder entries, no folder mtime change): seen on the very next call.
   fs.writeFileSync(first, JSON.stringify([capsule('alpha', 'alpha rewritten, longer')]));
-  Date.now = () => realNow() + 11_000;
-  try {
-    const rows = brain.loadActiveBrainThoughtCapsules(ws, now);
-    assert.equal(rows.find((c) => c.id === 'alpha')?.summary, 'alpha rewritten, longer');
-  } finally { Date.now = realNow; }
+  reads = [];
+  assert.equal(brain.loadActiveBrainThoughtCapsules(ws, now).find((c) => c.id === 'alpha')?.summary, 'alpha rewritten, longer', 'an in-place rewrite is never stale');
+  assert.equal(readsUnder(dir), 1, 'only the rewritten file is read');
+  // Same-size rewrite is still noticed (mtime moves).
+  const sameSize = JSON.stringify([capsule('alpha', 'alpha rewritten, LONGER')]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  fs.writeFileSync(first, sameSize);
+  assert.equal(brain.loadActiveBrainThoughtCapsules(ws, now).find((c) => c.id === 'alpha')?.summary, 'alpha rewritten, LONGER');
   fs.rmSync(path.join(dir, '02-capsules.json'));
   assert.deepEqual(brain.loadActiveBrainThoughtCapsules(ws, now).map((c) => c.id), ['alpha'], 'a removed file disappears at once');
   console.log('PASS brain capsules: cached, new/removed files immediate, rewrites revalidated');
