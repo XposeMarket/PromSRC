@@ -139,9 +139,15 @@ router.get('/api/coding/session-metadata', async (req, res) => {
     const metadataFor = async (sessionId: string) => {
       // Four fields, not the transcript: getSession() would pull every cold chat in the
       // batch into the session cache (~290 MB retained after one desktop reconnect).
-      const identity = peekSessionWorkspaceIdentity(sessionId);
-      if (!identity) return { sessionId, connected: false };
+      // A chat known only to the index (transcript missing/unreadable) keeps its project
+      // badge: fall back to the configured workspace, as getSession()'s default did.
       const project = findProjectBySessionId(sessionId);
+      const identity = peekSessionWorkspaceIdentity(sessionId) || {
+        workspace: getConfig().getWorkspacePath(),
+        canvasProjectRoot: null,
+        canvasProjectLabel: null,
+        canvasProjectLink: null,
+      };
       const projectRoot = String(project?.workspacePath || '').trim();
       const canvasRoot = String(identity.canvasProjectRoot || '').trim();
       const sessionRoot = String(identity.workspace || '').trim();

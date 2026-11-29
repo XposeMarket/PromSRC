@@ -31,9 +31,10 @@ async function main(): Promise<void> {
     const store = new ProcessRunStore(dir);
     await store.prime();
     const stats = store.residentStats();
+    const bound = 2 * (PROCESS_STORE_RESIDENT_NEWEST + PROCESS_STORE_RESIDENT_RECENT) + 3; // + the 3 unfinished
     assert.equal(stats.indexed, total, 'every run is indexed');
     assert.ok(stats.resident >= PROCESS_STORE_RESIDENT_NEWEST, 'newest runs resident');
-    assert.ok(stats.resident <= 2 * (PROCESS_STORE_RESIDENT_NEWEST + PROCESS_STORE_RESIDENT_RECENT), `resident ${stats.resident} bounded`);
+    assert.ok(stats.resident <= bound, `resident ${stats.resident} bounded`);
     const cache: Map<string, any> = (store as any).recordCache;
     for (const id of ['r10', 'r11', 'r12']) assert.ok(cache.has(id), `unfinished ${id} stays resident`);
 
@@ -67,9 +68,25 @@ async function main(): Promise<void> {
     // Opening many old runs keeps memory bounded; the newest stay resident.
     for (let i = 0; i < 2000; i += 1) store.loadRecord(`r${i}`);
     const after = store.residentStats();
-    assert.ok(after.resident <= 2 * (PROCESS_STORE_RESIDENT_NEWEST + PROCESS_STORE_RESIDENT_RECENT), `resident ${after.resident} bounded after opens`);
+    assert.ok(after.resident <= bound, `resident ${after.resident} bounded after opens`);
     assert.ok(cache.has(`r${total - 1}`), 'newest run still resident');
     assert.deepEqual(ids(store.listRecords(2)), [`r${total - 1}`, `r${total - 2}`], 'order unchanged');
+
+    // Many unfinished runs (never evicted) must not make every write re-trim: the limit grows
+    // with them, so trims stay amortized (one per ~700 additions) instead of one per write.
+    const busyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-proc-busy-'));
+    try {
+      const busySeed = new ProcessRunStore(busyDir);
+      for (let i = 0; i < 2500; i += 1) busySeed.writeRecord(rec(`b${i}`, base + i * 1000, 'busy', 'running'));
+      const busy = new ProcessRunStore(busyDir);
+      await busy.prime();
+      const b = busy.residentStats();
+      assert.equal(b.resident, 2500, 'unfinished runs all stay resident');
+      assert.ok(b.trims <= 10, `trims stay amortized with 2500 unfinished runs (got ${b.trims})`);
+      assert.ok(busySeed.residentStats().trims <= 10, `writes stay amortized too (got ${busySeed.residentStats().trims})`);
+    } finally {
+      fs.rmSync(busyDir, { recursive: true, force: true });
+    }
 
     // A new run is newest and resident; an older run moving chats is found under the new chat.
     store.writeRecord(rec('rNew', base + 10_000_000, 'fresh', 'running'));

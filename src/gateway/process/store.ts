@@ -66,6 +66,10 @@ export class ProcessRunStore {
   // Resident ids by last open/write, least recent first.
   private readonly touched = new Map<string, true>();
   private readonly chatIdPool = new Map<string, string>();
+  // Resident count that triggers a trim. Grows with unfinished runs (never evicted) so a
+  // store full of them trims every ~700 additions, not on every write.
+  private residentLimit = RESIDENT_TRIM_AT;
+  private trimCount = 0;
   private primePromise: Promise<void> | null = null;
   // Newest-first order of the index, rebuilt lazily. Sorting
   // ~25k records with Date.parse inside the comparator blocked the gateway
@@ -107,16 +111,23 @@ export class ProcessRunStore {
         else this.sortedIds = null;
       }
     }
-    if (this.recordCache.size > RESIDENT_TRIM_AT) this.trimResident();
+    if (this.recordCache.size > this.residentLimit) this.trimResident();
   }
 
   /** Drops full records that are not newest, unfinished or recently opened. The index stays. */
   private trimResident(): void {
+    this.trimCount += 1;
     const keep = new Set<string>();
     const byNewest = Array.from(this.recordCache.keys())
       .sort((a, b) => (this.index.get(b)?.at || 0) - (this.index.get(a)?.at || 0));
     for (let i = 0; i < byNewest.length && i < PROCESS_STORE_RESIDENT_NEWEST; i += 1) keep.add(byNewest[i]);
-    for (const [id, record] of this.recordCache) if (isUnfinished(record)) keep.add(id);
+    let pinned = 0;
+    for (const [id, record] of this.recordCache) {
+      if (!isUnfinished(record) || keep.has(id)) continue;
+      keep.add(id);
+      pinned += 1;
+    }
+    this.residentLimit = RESIDENT_TRIM_AT + pinned;
     const touchedIds = Array.from(this.touched.keys());
     for (let i = touchedIds.length - 1, recent = 0; i >= 0 && recent < PROCESS_STORE_RESIDENT_RECENT; i -= 1) {
       const id = touchedIds[i];
@@ -158,9 +169,9 @@ export class ProcessRunStore {
     return record;
   }
 
-  /** Diagnostics: runs known to the store vs full records held in memory. */
-  residentStats(): { indexed: number; resident: number } {
-    return { indexed: this.index.size, resident: this.recordCache.size };
+  /** Diagnostics: runs known to the store, full records held in memory, trim limit and count. */
+  residentStats(): { indexed: number; resident: number; limit: number; trims: number } {
+    return { indexed: this.index.size, resident: this.recordCache.size, limit: this.residentLimit, trims: this.trimCount };
   }
 
   constructor(rootDir: string) {
