@@ -707,7 +707,7 @@ export function buildSystemPromptChildren(totalTokens: number, sessionId: string
     } else {
       const atomEstimate = buildContextWindowMemoryAtomEstimate(workspacePath, lastUserText, projectContext, profile);
       const atomLabel = atomEstimate.selectedCount > 0
-        ? `Atomic memories (${atomEstimate.directCount} direct Â· ${atomEstimate.relatedCount} related)`
+        ? `Atomic memories (${atomEstimate.directCount} direct · ${atomEstimate.relatedCount} related)`
         : 'Atomic memories (none)';
       const atomChildren = atomEstimate.selectedCount > 0
         ? [
@@ -760,7 +760,7 @@ export function buildSystemPromptChildren(totalTokens: number, sessionId: string
     addText('today_notes', '[TODAY_NOTES]', intraday);
     const thoughtEstimate = buildContextWindowThoughtPacketEstimate(workspacePath, lastUserText, profile);
     const thoughtLabel = thoughtEstimate.selectedCount > 0
-      ? `Thought context packets (${thoughtEstimate.relatedCount} related${thoughtEstimate.fallbackCount ? ` Â· ${thoughtEstimate.fallbackCount} fallback` : ''})`
+      ? `Thought context packets (${thoughtEstimate.relatedCount} related${thoughtEstimate.fallbackCount ? ` · ${thoughtEstimate.fallbackCount} fallback` : ''})`
       : 'Thought context packets (none)';
     rows.push({
       id: 'system_prompt.thought_context_packets',
@@ -837,7 +837,7 @@ export function buildToolUsageGroup(toolUsage: any): ContextWindowRow | null {
   ].filter((row) => row.active);
   return {
     id: 'tool_usage_thread_total',
-    label: 'Tool I/O Â· thread total',
+    label: 'Tool I/O · thread total',
     tokens: totalTokens,
     active: true,
     includedInContext: false,
@@ -938,7 +938,7 @@ export function buildContextWindowCurrentState(input: {
     : inContextRowTotal;
   const contextUsage = deriveContextWindowUsage(currentStateTokens, contextLimitTokens);
   const freeSpaceTokens = Math.max(0, contextLimitTokens - currentStateTokens);
-  const providerUsageRow = buildProviderUsageGroup('provider_session_total', 'Model usage Â· thread total', input.modelUsage, 'total');
+  const providerUsageRow = buildProviderUsageGroup('provider_session_total', 'Model usage · thread total', input.modelUsage, 'total');
   const toolUsageRow = buildToolUsageGroup(input.toolUsage);
   return {
     currentStateTokens,

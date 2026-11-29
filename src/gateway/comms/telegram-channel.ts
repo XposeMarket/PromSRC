@@ -1594,7 +1594,7 @@ export class TelegramChannel {
     })();
 
 	    try {
-	      const telegramContext = 'CONTEXT: You are responding via Telegram via a direct interactive session (not a subagent). You have FULL ACCESS to all tools including complete workspace file access (read_file, list_files, list_directory, grep, semantic_search) and can see all files in the workspace. You are running on the user\'s local Windows PC. All computer tools (run_command, browser_session, browser_observe, browser_act, browser_extract, desktop_screen, desktop_apps, desktop_window, desktop_input) are fully available and operational. Use them confidently when the user asks you to open, browse, or interact with anything on their computer.';
+	      const telegramContext = 'CONTEXT: You are responding via Telegram in a direct interactive session (not a subagent), running on the user\'s own computer with the same tools as the desktop chat. Workspace files and commands use workspace_read/workspace_edit/workspace_run (workspace_write category); browser and desktop control (browser_session/observe/act/extract, desktop_screen/apps/window/input) load with request_tool_category("browser_automation" or "desktop_automation"). Use them confidently when the user asks you to open, browse, or interact with anything on their computer.';
       const isDesktopStatusCheck =
 	        /\b(vs code|vscode|codex)\b/i.test(text)
 	        && /\b(done|finished|complete|completed|responded)\b/i.test(text);
