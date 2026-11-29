@@ -23,12 +23,13 @@ import { presentProviderCallFailure, usageCutoffNotice } from '../../../chat/pro
 import { attemptModelDigest, buildDeterministicTurnDigest, describeTurnCutoffCause } from '../../../chat/degraded-turn-finish';
 import { fitToolDefinitionsToBudget } from '../../../tools/schema-compaction';
 import { currentTrace, recordSpan, runInTrace, withSpan } from '../../../observability/turn-trace';
-import { BACKGROUND_WORKER_WITHHELD_TOOL_NAMES, backgroundWorkerToolRefusal, evaluateToolDispatch, isBackgroundSpawnWorkerSession, resolveIdleRoundLimit, resolveToolSurfaceEnforcementMode, toolNameSetOf, type ToolDispatchDecision } from '../../../chat/tool-dispatch-policy';
+import { BACKGROUND_WORKER_WITHHELD_TOOL_NAMES, NON_MAIN_AGENT_WITHHELD_TOOL_NAMES, backgroundWorkerToolRefusal, evaluateToolDispatch, isBackgroundSpawnWorkerSession, isNonMainAgentRun, nonMainAgentToolRefusal, resolveIdleRoundLimit, resolveToolSurfaceEnforcementMode, toolNameSetOf, type ToolDispatchDecision } from '../../../chat/tool-dispatch-policy';
 import { ToolPerformanceTracker } from '../../../chat/tool-performance-telemetry';
 import { formatToolCategoryProvisioningFailure, preserveActivatedToolCategoriesForTurnOverride, verifyToolCategorySurface } from '../../../tool-category-provisioning';
 import { normalizeManifestToolCategory } from '../../../../runtime/tool-category-manifest';
 import { getWorkspaceToolMode } from '../../../../runtime/workspace-tool-mode';
 import { buildOperatingInstructions } from '../../../../runtime/operating-instructions';
+import { buildExecutionModeRules, buildResponseStyleRule } from '../../../../runtime/role-instructions';
 import { digestCanonicalToolArgs, digestPollResult, isPollingToolCall, POLL_LOOP_CRITICAL_THRESHOLD, POLL_LOOP_WARNING_THRESHOLD, previewCanonicalToolArgs } from '../../../chat/tool-loop-identity';
 import { assembleCacheAwareSystemPrompt } from '../../../prompt-cache';
 import { runWithContextBuildPermit } from '../../../chat/context-build-limiter';
@@ -671,12 +672,21 @@ export async function handleChatUntraced(
   // (background_ops spawn) also lose tools that act on the user's live chat or
   // start more workers; dispatch refuses them too (evaluateTurnToolDispatch).
   const isBackgroundWorkerRun = isBackgroundSpawnWorkerSession(sessionId);
+  // Named agents (subagents, team members, managers, direct subagent chats) never
+  // change the main chat model or the heartbeat; dispatch and executeTool refuse them too.
+  const isNonMainAgent = isNonMainAgentRun(executionMode, sessionId);
   const alwaysStrip = new Set<string>([
     ...(isBackgroundOrSubagentMode ? ['start_task'] : []),
     ...(isBackgroundWorkerRun ? BACKGROUND_WORKER_WITHHELD_TOOL_NAMES : []),
+    ...(isNonMainAgent ? NON_MAIN_AGENT_WITHHELD_TOOL_NAMES : []),
   ]);
+  // Team members always get team_collab_ops (manager/teammate messages, status,
+  // artifacts, plan proposals, room posts). It is added on its own rather than by
+  // loading agents_and_teams, which would also hand members team creation and dispatch.
+  const teamMemberCollabToolActive = executionMode === 'team_subagent';
   const guaranteedAutonomousCoreTools = new Set<string>([
     ...(isBackgroundOrSubagentMode ? ['write_note'] : []),
+    ...(teamMemberCollabToolActive ? ['team_collab_ops'] : []),
   ]);
   // write_note is a core runtime tool and must stay available in interactive chat.
   // Prompt context and tool docs already instruct the model when to skip it.
@@ -825,6 +835,7 @@ export async function handleChatUntraced(
   };
   const maybeAddPlanScopedTools = (toolDefs: any[]): any[] => {
     let next = toolDefs;
+    if (teamMemberCollabToolActive && !isBootStartupTurn) next = addToolDefIfMissing(next, 'team_collab_ops');
     if (backgroundPlanToolsActive) {
       next = addToolDefIfMissing(next, 'bg_plan_advance');
       next = addToolDefIfMissing(next, 'bg_plan_declare');
@@ -1090,7 +1101,7 @@ export async function handleChatUntraced(
       isCategoryActive: (category) => getActivatedToolCategories(sessionId).has(category),
       // Same check executeTool enforces for every execution; here it only
       // refuses a direct call before dispatch.
-      withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId),
+      withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId) || nonMainAgentToolRefusal(name, executionMode, sessionId),
     });
   };
   let midWorkflowCompactionsThisTurn = 0;
@@ -2490,66 +2501,10 @@ export async function handleChatUntraced(
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-  const executionModeSystemBlock = (() => {
-    if (executionMode === 'background_task') {
-      return [
-        'EXECUTION MODE: Autonomous background task.',
-        'You are running without user oversight. Do not ask clarifying questions.',
-        'Make decisions based on available context. Use tools precisely.',
-        'If truly blocked: return a concise blocked reason and the best next action.',
-      ].join('\n');
-    }
-    if (executionMode === 'proposal_execution') {
-      return [
-        'EXECUTION MODE: Approved proposal execution.',
-        'Execute the approved proposal scope directly and finish the assigned steps.',
-        'Do not ask clarifying questions. Do not create a new proposal in this mode.',
-        'If truly blocked: return a concise blocked reason and the best next action.',
-      ].join('\n');
-    }
-    if (executionMode === 'background_agent') {
-      return [
-        'EXECUTION MODE: Background agent (parallel worker).',
-        'You are running in parallel with the main chat — a standalone subagent or a one-shot spawned helper. Work autonomously and decisively.',
-        'Do not ask clarifying questions. Use tools directly and finish the assigned task.',
-      ].join('\n');
-    }
-    if (executionMode === 'heartbeat') {
-      return [
-        'EXECUTION MODE: Heartbeat check.',
-        'Run concise, decisive checks and report only actionable issues.',
-        'If no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else. HEARTBEAT_OK is a silence token and must not be sent to the user/chat/channel as a normal message.',
-        'When creating or editing any HEARTBEAT.md for yourself or another agent, always preserve that HEARTBEAT_OK silence rule in the file.',
-      ].join('\n');
-    }
-    if (executionMode === 'cron') {
-      return [
-        'EXECUTION MODE: Scheduled cron task.',
-        'Act autonomously and complete the prompt without asking follow-up questions.',
-        'Follow the scheduled job prompt and any steps it lists. Do not create proposals, tasks, or external side effects unless the schedule prompt explicitly instructs you to do so.',
-      ].join('\n');
-    }
-    if (executionMode === 'team_subagent') {
-      return [
-        'EXECUTION MODE: Team subagent task.',
-        'You are a subagent on a managed team, running locally on the user\'s computer under Prometheus — not Prometheus itself.',
-        'You have access to this computer through tools. Use tools directly, verify your work, and do not claim you lack tool access.',
-        'Complete the assigned team task. In a team-room or direct-chat turn (no execution dispatch), answer what was asked and do not start new execution work. If you need clarification or a decision, ask the team manager with team_collab_ops(action:"talk_manager", message) (agents_and_teams category; load it with request_tool_category if needed) instead of asking the user.',
-      ].join('\n');
-    }
-    if (executionMode === 'team_manager') {
-      return [
-        'EXECUTION MODE: Team manager.',
-        'You are running a managed team, not the main user chat.',
-        'Use the manager context exactly: dispatch only useful subagents, verify their outputs, update team memory, and ask the main Prometheus agent only when team-level context is required.',
-        'Use [GOAL_COMPLETE], [NEEDS_INPUT], or [WAITING_MAIN_AGENT] only when those states are genuinely true.',
-      ].join('\n');
-    }
-    return '';
-  })();
-  const responseStyleInstruction = executionMode === 'heartbeat'
-    ? 'Report only actionable heartbeat results. For no-op heartbeats, output exactly HEARTBEAT_OK and nothing else.'
-    : 'Match the user\'s tone and pacing. Be natural, warm, and conversational. Use concise replies for quick asks, and expand with context, personality, and guidance when helpful or when the user invites depth.';
+  // Execution-mode and response-style rules live in the role instruction registry
+  // (src/runtime/role-instructions.ts), linted against each role's tool surface.
+  const executionModeSystemBlock = buildExecutionModeRules(executionMode);
+  const responseStyleInstruction = buildResponseStyleRule(executionMode);
   const visualPresentationInstruction = selectPresentationInstruction({ executionMode, routingText: toolCategoryDetectionText, recentAssistantText: String([...history].reverse().find((entry) => entry?.role === 'assistant')?.content || '') });
 const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-chat tool category and editor surface, not a separate assistant runtime. Use media_generate(action:"image"|"video") (media_generation category) for one-shot image or MP4 generation; generate_image/generate_video are compatibility aliases. Use the creative wrapper tools (creative_project, creative_scene, creative_image_ops, creative_video_ops, creative_hyperframes_ops, creative_quality_ops) directly for editable canvas, image, video, timeline, animation, HTML Motion, HyperFrames, Remotion, captioned clip, promo video, motion export, or multi-clip workspace work. switch_creative_mode only selects or clears editor workspace state; it must not change the assistant persona, prompt contract, history, or non-creative tool availability. Normal tools such as desktop_*, browser_*, run_command, scheduling, proposals, memory, connectors, and Codex/source tools remain valid while a Creative workspace is open. Creative work must be visual-first: after meaningful edits, call creative_project(action:"get_state") or creative_video_ops(action:"render_snapshot") before deciding the next edit. These tools render actual canvas screenshots/frames and inject them into vision context like browser/desktop screenshots. For video workspace work, prefer HTML Motion / HyperFrames / Remotion / Pretext sources and use creative_hyperframes_ops with action list_templates, apply_template, create_clip, read_clip, patch_clip, list_blocks or apply_component, and Pretext text-fit tools when they fit. Before presenting or exporting creative work, run direct visual self-review with creative_video_ops(action:"render_snapshot"); for video, use sampleTimesMs or frame batches when playback inspection matters.';
   const hyperframesAgentRoutingInstruction = 'HyperFrames agent policy: when the user asks to create, compose, import, edit, lint, QA, materialize, or export HyperFrames video, prefer real HyperFrames sources over recreated lookalikes. Prefer first-class hyperframes_* and creative_* tools when they can create source-backed catalog clips correctly; public desktop builds bundle the HyperFrames packages but do not rely on a user-installed global Node/npm/npx. If first-class tools fail or lack catalog access, use the packaged Prometheus runtime path surfaced by tool output or settings/runtime diagnostics before falling back to ambient commands, and report exact CLI/runtime errors. Do not substitute hand-authored catalog labels, CSS mockups, or recreated components after the user asked for HyperFrames catalog/registry output. Start with hyperframes_browse_catalog or bundled catalog discovery, customize with HyperFrames/source-backed edits, then run lint/inspect/QA/export only after visual review. Use creative_list_hyperframes_components, creative_sync_hyperframes_catalog, and creative_apply_hyperframes_component only for low-level compatibility or migration work.';

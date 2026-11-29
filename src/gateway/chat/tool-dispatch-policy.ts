@@ -135,6 +135,38 @@ export function backgroundWorkerToolRefusal(name: string, sessionId: unknown): s
   return isBackgroundSpawnWorkerSession(sessionId) ? backgroundWorkerWithheldReason(name) : null;
 }
 
+/**
+ * Tools no agent other than main Prometheus receives: they change the user's
+ * main chat model (set_current_model persists config.llm) or the heartbeat
+ * (update_heartbeat defaults to agent_id "main"). Subagents, team members and
+ * team managers have their own configured model and never get an explicit
+ * owner request to change these. Background workers already lose them through
+ * BACKGROUND_WORKER_WITHHELD_TOOL_NAMES.
+ */
+export const NON_MAIN_AGENT_WITHHELD_TOOL_NAMES: readonly string[] = [
+  'set_current_model',
+  'update_heartbeat',
+];
+
+const NON_MAIN_AGENT_WITHHELD = new Set<string>(NON_MAIN_AGENT_WITHHELD_TOOL_NAMES);
+const NON_MAIN_AGENT_EXECUTION_MODES = new Set<string>(['background_agent', 'team_subagent', 'team_manager']);
+
+/**
+ * A run owned by a named agent rather than main Prometheus: a standalone
+ * subagent task, a team member, a team manager, or a direct chat with a
+ * subagent (subagent_chat_* sessions run in interactive mode).
+ */
+export function isNonMainAgentRun(executionMode: unknown, sessionId?: unknown): boolean {
+  if (NON_MAIN_AGENT_EXECUTION_MODES.has(String(executionMode || '').trim())) return true;
+  return /^subagent_chat_/i.test(String(sessionId || '').trim());
+}
+
+export function nonMainAgentToolRefusal(name: string, executionMode: unknown, sessionId?: unknown): string | null {
+  const tool = String(name || '').trim();
+  if (!NON_MAIN_AGENT_WITHHELD.has(tool) || !isNonMainAgentRun(executionMode, sessionId)) return null;
+  return `Tool not available to agents: ${tool} was not run. Only main Prometheus can change the main chat model or the heartbeat. Finish your work with your other tools and tell whoever you report to if this change is needed.`;
+}
+
 /** Names whose arguments may legitimately arrive as a bare (non-JSON) string. */
 const SHORTHAND_ARGUMENT_TOOLS = new Set(['request_tool_category']);
 

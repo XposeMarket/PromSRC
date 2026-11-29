@@ -177,7 +177,7 @@ import { executeRegisteredCapabilityTool } from './capabilities/registry';
 import '../business/entity-store';
 import '../brain/brain-proposal-policy.js';
 import { normalizeChartSeriesArgs } from '../tools/core-tool-normalizers.js';
-import { backgroundWorkerToolRefusal } from '../chat/tool-dispatch-policy';
+import { backgroundWorkerToolRefusal, nonMainAgentToolRefusal } from '../chat/tool-dispatch-policy';
 
 export const getCreativeMotionRuntime = () => require('../creative/motion-runtime') as typeof import('../creative/motion-runtime');
 export const getCreativeAssets = () => require('../creative/assets') as typeof import('../creative/assets');
@@ -1947,6 +1947,13 @@ async function executeToolUntraced(name: string, args: any, workspacePath: strin
   // a tool by name (direct call, composite step, tool_call) is refused alike.
   const workerRefusal = backgroundWorkerToolRefusal(name, sessionId);
   if (workerRefusal) return { name, args, result: workerRefusal, error: true };
+  // Named agents may not change the main chat model or the heartbeat. The
+  // execution mode comes from the turn trace that handleChat opens for the run.
+  {
+    const { currentTrace } = require('../observability/turn-trace') as typeof import('../observability/turn-trace');
+    const agentRefusal = nonMainAgentToolRefusal(name, currentTrace()?.executionMode, sessionId);
+    if (agentRefusal) return { name, args, result: agentRefusal, error: true };
+  }
   if (toolExecutionOverrideForTesting) {
     const overridden = await toolExecutionOverrideForTesting(name, args, sessionId);
     if (overridden) return overridden;

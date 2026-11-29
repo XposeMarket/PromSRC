@@ -144,12 +144,12 @@ export function getAgentTeamScheduleTools(): any[] {
       type: 'function' as const,
       function: {
         name: 'team_collab_ops',
-        description: 'Unified teammate collaboration wrapper for manager/teammate talk, context/help requests, artifacts, and status updates.',
+        description: 'Team member collaboration (always available inside a team member turn): message the manager or a teammate, ask for context/help, share an artifact, update your status, propose a plan item (update_goal), or post to the whole team room (post_chat).',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['talk_manager', 'request_context', 'request_manager_help', 'talk_teammate', 'share_artifact', 'update_status'] },
+            action: { type: 'string', enum: ['talk_manager', 'request_context', 'request_manager_help', 'talk_teammate', 'share_artifact', 'update_status', 'update_goal', 'post_chat'] },
             team_id: { type: 'string' },
             teammate_id: { type: 'string' },
             agent_id: { type: 'string' },
@@ -157,7 +157,11 @@ export function getAgentTeamScheduleTools(): any[] {
             request: { type: 'string' },
             context: { type: 'string' },
             artifact: { type: 'object' },
-            status: { type: 'string' },
+            status: { type: 'string', description: 'update_status: running, blocked, waiting_for_context, ready, or done. update_goal: active, completed, blocked, or dropped.' },
+            goal_id: { type: 'string', description: 'update_goal: existing plan item id to update; omit to propose a new one.' },
+            description: { type: 'string', description: 'update_goal: plan item description.' },
+            priority: { type: 'string', enum: ['high', 'medium', 'low'] },
+            reason: { type: 'string', description: 'update_goal: why this plan item is proposed or changed.' },
           },
         },
       },

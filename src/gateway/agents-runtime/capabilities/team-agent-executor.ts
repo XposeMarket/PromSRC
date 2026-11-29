@@ -293,7 +293,7 @@ function buildMainAgentMembersRespondedPrompt(
   return [
     `[TEAM BROADCAST MEMBERS RESPONDED]`,
     `The main Prometheus agent addressed ${audience}. The system delivered the message to ${deliveredCount} unpaused member(s), and ${completedCount} member room turn(s) have settled.`,
-    `Review the current team room messages before replying. The addressed members have already had their chance to answer, so do not call request_team_member_turn for this message and do not re-ask members to weigh in.`,
+    `Review the current team room messages before replying. The addressed members have already had their chance to answer, so do not request member room turns for this message and do not re-ask members to weigh in.`,
     `Reply last as the manager with a concise synthesis or acknowledgement if useful.`,
     ``,
     `[MAIN AGENT MESSAGE]`,
@@ -1122,7 +1122,8 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'post_to_team_chat': {
-        const teamId = String(args?.team_id || '').trim();
+        // A team member posting through team_collab_ops may omit team_id; its own team is implied.
+        const teamId = String(args?.team_id || inferTeamNoteContext(sessionId)?.teamId || '').trim();
         const message = String(args?.message || '').trim();
         if (!teamId || !message) return { name, args, result: 'ERROR: post_to_team_chat requires team_id and message', error: true };
         const team = getManagedTeam(teamId);
