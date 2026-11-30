@@ -1,0 +1,77 @@
+/**
+ * Regression: a non-Git workspace takes a whole-root "terminal_baseline"
+ * snapshot before each terminal command, and that snapshot lands in the turn
+ * checkpoint. Restoring a directory snapshot used to rmSync the target first,
+ * so undoing such a turn deleted every excluded path (.prometheus history,
+ * audit, node_modules, .git) and the snapshot content it was about to copy
+ * back. Directory restores must only touch paths the snapshot actually covers.
+ * Fresh installs are exposed because their workspace is small enough for the
+ * root snapshot (bundled skills ~28 MB were also copied on every command).
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createWorkspaceSnapshot, restoreWorkspaceSnapshot } from './workspace-history';
+import { createTerminalWorkspaceTracker } from './gateway/coding/terminal-change-tracker';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-root-restore-'));
+const write = (rel: string, body: string) => {
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, body);
+};
+try {
+  write('project/app.js', 'v1');
+  write('notes.md', 'keep me');
+  write('.prometheus/keep.json', '{"precious":true}');
+  write('audit/log.txt', 'audit');
+  write('node_modules/dep/index.js', 'dep');
+  write('skills/demo/SKILL.md', '# bundled skill');
+
+  const snap = createWorkspaceSnapshot({ workspacePath: root, targetPath: root, displayPath: '.', operation: 'terminal_baseline' });
+  assert.ok(snap && snap.kind === 'directory', 'root snapshot is a directory snapshot');
+
+  // The command edits a covered file and adds a new one.
+  write('project/app.js', 'v2');
+  write('project/new.js', 'created by command');
+
+  const restored = restoreWorkspaceSnapshot(root, snap!.id);
+  assert.equal(restored.ok, true, restored.error);
+  assert.equal(fs.readFileSync(path.join(root, 'project/app.js'), 'utf8'), 'v1', 'covered file is restored');
+  assert.equal(fs.existsSync(path.join(root, 'project/new.js')), false, 'file created after the snapshot is removed');
+  assert.equal(fs.readFileSync(path.join(root, 'notes.md'), 'utf8'), 'keep me');
+  assert.equal(fs.readFileSync(path.join(root, '.prometheus/keep.json'), 'utf8'), '{"precious":true}', '.prometheus survives a root restore');
+  assert.ok(fs.existsSync(path.join(root, 'audit/log.txt')), 'audit survives a root restore');
+  assert.ok(fs.existsSync(path.join(root, 'node_modules/dep/index.js')), 'node_modules survives a root restore');
+  assert.ok(fs.existsSync(path.join(root, 'skills/demo/SKILL.md')), 'workspace-root skills survive a root restore');
+  assert.ok(fs.existsSync(path.join(root, '.prometheus/history/snapshots', snap!.id, 'manifest.json')), 'snapshot itself survives');
+
+  // Bundled workspace-root skills are Prometheus-managed: the terminal baseline
+  // must not copy them on every command.
+  const tracker = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node --check project/app.js' }, { gitRoot: null })!;
+  const capturedSkills = Array.from(tracker.baselineCapture.files.values()).some((f) => f.relativePath.startsWith('skills/'));
+  assert.equal(capturedSkills, false, 'workspace-root skills/ is not part of the terminal baseline');
+  const trackerRoot = Array.from(tracker.baselineCapture.files.values()).map((f) => f.baselineSnapshot).find((s) => s?.kind === 'directory');
+  assert.ok(trackerRoot?.contentPath, 'tracker took a whole-workspace baseline');
+  assert.equal(fs.existsSync(path.join(trackerRoot!.contentPath!, 'skills')), false, 'the terminal baseline snapshot leaves workspace-root skills/ out');
+  assert.deepEqual(trackerRoot!.excludedRoots, ['skills'], 'manifest records the excluded root so restore leaves it alone');
+
+  // A watcher-verified unchanged baseline reuses the previous root snapshot
+  // instead of copying the workspace again for a read-only command.
+  const before = fs.readdirSync(path.join(root, '.prometheus/history/snapshots')).length;
+  const again = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node --test' }, { gitRoot: null, baseline: tracker.baselineCapture })!;
+  const after = fs.readdirSync(path.join(root, '.prometheus/history/snapshots')).length;
+  assert.equal(after, before, 'unchanged workspace: no new root snapshot');
+  const ids = new Set(Array.from(again.baselineCapture.files.values()).map((f) => f.baselineId));
+  const firstIds = new Set(Array.from(tracker.baselineCapture.files.values()).map((f) => f.baselineId));
+  assert.deepEqual([...ids], [...firstIds], 'reused capture keeps the same before-image');
+
+  // A nested project folder that happens to be called "skills" is still user content.
+  write('project/skills/mine.txt', 'user file');
+  const nested = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node -v' }, { gitRoot: null })!;
+  assert.ok(Array.from(nested.baselineCapture.files.values()).some((f) => f.relativePath === 'project/skills/mine.txt'), 'nested skills folders are still tracked');
+  console.log('workspace-history root restore regression passed');
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

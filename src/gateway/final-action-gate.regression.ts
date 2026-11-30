@@ -88,6 +88,42 @@ check('desktop SOM labels are extracted from runtime source notes only', () => {
   assert.equal(buildUiActionIntent([null, ' a ', '', 'b']), 'a | b');
 });
 
+// Harness bench 2026-11-30: a cart's coupon "Apply" button was gated as a
+// purchase, and an approval named for the wrapper the model called
+// (desktop_window) was rejected for the internal action it runs.
+check('coupon/filter Apply and order navigation are not final actions', () => {
+  for (const intent of ['button "Apply"', 'button "Apply filters"', 'link "Order history"', 'link "Track your order"', 'textbox "Postal code"', 'textbox "Confirm email"']) {
+    assert.equal(enforceFinalActionGate({ ...base, args: {}, intent }).ok, true, intent);
+  }
+  for (const intent of ['button "Apply now"', 'button "Submit application"', 'button "Place order"', 'button "Confirm purchase"']) {
+    assert.equal(enforceFinalActionGate({ ...base, args: {}, intent }).ok, false, intent);
+  }
+});
+
+check('a grant named for the wrapper is valid for its internal action, never across surfaces', () => {
+  grantFinalActionApproval('s1', 'fa-family-1', {
+    actionKind: 'submit', targetLabel: 'Submit', summary: 'Submit form',
+    nextToolName: 'desktop_window', expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.deepEqual(enforceFinalActionGate({ ...base, toolName: 'desktop_window_click', surface: 'desktop', args: { final_action_approval_id: 'fa-family-1' }, intent: 'button "Submit"' }), { ok: true, approved: true });
+  grantFinalActionApproval('s1', 'fa-family-2', {
+    actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
+    nextToolName: 'browser_click', nextToolArgs: { action: 'click', ref: 7 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.equal(enforceFinalActionGate({ ...base, toolName: 'desktop_click', surface: 'desktop', args: { final_action_approval_id: 'fa-family-2' }, intent: '' }).ok, false, 'browser grant cannot be spent on the desktop');
+  grantFinalActionApproval('s1', 'fa-family-3', {
+    actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
+    nextToolName: 'browser_click', nextToolArgs: { action: 'click', ref: 7 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.deepEqual(enforceFinalActionGate({ ...base, toolName: 'browser_vision_click', args: { ref: 7, final_action_approval_id: 'fa-family-3' }, intent: '' }), { ok: true, approved: true }, 'wrapper action key is implied');
+  grantFinalActionApproval('s1', 'fa-family-4', {
+    actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
+    nextToolName: 'browser_click', nextToolArgs: { ref: 7 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.equal(enforceFinalActionGate({ ...base, args: { ref: 8, final_action_approval_id: 'fa-family-4' }, intent: '' }).ok, false, 'target binding still holds');
+});
+
+
 check('worker ceiling: unrestricted parent keeps child request', () => {
   assert.equal(intersectToolCeiling(undefined, undefined), undefined);
   assert.deepEqual(intersectToolCeiling(['web_search'], undefined), ['web_search']);

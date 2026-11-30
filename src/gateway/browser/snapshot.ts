@@ -189,6 +189,41 @@ export async function takeSnapshot(page: PwPage, maxElements: number = 100): Pro
           testId: testId || undefined,
         });
       }
+      // Clickable cards/rows built from plain elements (onclick handlers,
+      // tabindex, cursor:pointer) were invisible here, so on JS-heavy sites
+      // agents fell back to blind coordinate clicks (harness bench 2026-11-30:
+      // product cards were divs). Add the outermost such element, capped.
+      const extraCap = Math.min(40, Math.max(0, max - results.length));
+      if (extraCap > 0) {
+        const view = globalThis as any;
+        const skipTags = new Set(['script', 'style', 'svg', 'path', 'html', 'body', 'head', 'noscript', 'template', 'iframe', 'img', 'br', 'hr', 'option', 'canvas', 'video']);
+        const all = Array.from(searchRoot.querySelectorAll('body *')) as any[];
+        let added = 0;
+        for (let i = 0; i < all.length && i < 4000 && added < extraCap; i++) {
+          const el = all[i];
+          if (seen.has(el)) continue;
+          const tag = String(el.tagName || '').toLowerCase();
+          if (skipTags.has(tag)) continue;
+          const tabindex = el.getAttribute('tabindex');
+          const hasHandler = typeof el.onclick === 'function' || el.hasAttribute('onclick') || (tabindex !== null && tabindex !== '-1');
+          if (!hasHandler) {
+            const style = view.getComputedStyle?.(el);
+            if (!style || style.cursor !== 'pointer') continue;
+            const parentStyle = el.parentElement ? view.getComputedStyle?.(el.parentElement) : null;
+            if (parentStyle && parentStyle.cursor === 'pointer') continue; // inherited: keep the outermost
+          }
+          if (el.closest?.('a[href], button, [role="button"], [role="link"], label, select, summary')) continue;
+          const label = String(el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+          if (!label) continue;
+          const rect = el.getBoundingClientRect?.();
+          if (!rect || rect.width === 0 || rect.height === 0) continue;
+          const style = view.getComputedStyle?.(el);
+          if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+          seen.add(el);
+          results.push({ ref: assignRef(el), tag, role: 'clickable', name: label, isInput: false });
+          added += 1;
+        }
+      }
       diagnostics.included = results.length;
       const modalLabel = openModal
         ? (openModal.getAttribute('aria-label') || openModal.getAttribute('aria-labelledby') && (doc.getElementById(openModal.getAttribute('aria-labelledby') || '') as any)?.innerText || openModal.getAttribute('data-testid') || 'dialog')

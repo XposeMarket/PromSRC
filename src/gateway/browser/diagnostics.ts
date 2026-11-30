@@ -91,6 +91,24 @@ export function buildBrowserRunJsEnvelopeSource(code: string): string {
         }
       }
 
+      // Multi-statement code without "return" (el.click(); JSON.stringify(x)) used
+      // to come back undefined, so every check took a second call (harness bench
+      // 2026-11-30: 7 run_js calls where 4 would do). Like the DevTools console,
+      // run it as a script and return the last expression's value. Code that
+      // uses return/await keeps the async function-body path below.
+      if (!/\\breturn\\b|\\bawait\\b/.test(trimmed)) {
+        let scriptCompiles = true;
+        try { new Function(trimmed); } catch (err) { scriptCompiles = false; }
+        if (scriptCompiles) {
+          try {
+            const value = await (0, eval)(trimmed);
+            return { ok: true, mode: 'script', expressionCompileError, ...serialize(value) };
+          } catch (err) {
+            return { ok: false, mode: 'script', expressionCompileError, error: String((err && (err.stack || err.message)) || err || 'JS execution failed') };
+          }
+        }
+      }
+
       try {
         const bodyFn = new AsyncFunction(source);
         const value = await bodyFn();

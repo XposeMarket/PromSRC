@@ -39,6 +39,21 @@ function normalizeToolName(value: unknown): string {
   return String(value || '').trim();
 }
 
+/**
+ * Models see wrapper names (browser_act, desktop_window, desktop_input) and the
+ * schema enum offers browser_click/desktop_click, while the gate checks the
+ * internal action (browser_vision_click, desktop_window_click). An approval
+ * named after either side of that mapping is the same UI surface. Target
+ * binding stays with next_tool_args, the one-shot consume and the TTL; a
+ * browser grant still cannot be spent on a desktop action, or vice versa.
+ */
+function toolFamily(value: unknown): string {
+  const name = normalizeToolName(value).toLowerCase();
+  if (name.startsWith('browser_')) return 'browser';
+  if (name.startsWith('desktop_') || name.startsWith('voice_desktop_')) return 'desktop';
+  return name;
+}
+
 function normalizeComparableValue(value: any): any {
   if (Array.isArray(value)) return value.map(normalizeComparableValue);
   if (value && typeof value === 'object') {
@@ -58,6 +73,8 @@ function expectedArgsMatch(expected: Record<string, any> | undefined, actual: Re
   const actualObj = actual && typeof actual === 'object' ? actual : {};
   for (const [key, expectedValue] of Object.entries(expected)) {
     if (key === 'final_action_approval_id') continue;
+    // Wrapper `action` is consumed by the wrapper and is implied by the tool family.
+    if (key === 'action' && !(key in actualObj)) continue;
     const left = normalizeComparableValue(expectedValue);
     const right = normalizeComparableValue((actualObj as any)[key]);
     if (JSON.stringify(left) !== JSON.stringify(right)) return false;
@@ -129,7 +146,7 @@ export function consumeFinalActionApproval(input: {
     grants.delete(approvalId);
     return { ok: false, message: 'Final-action approval expired. Request approval again.' };
   }
-  if (grant.nextToolName && normalizeToolName(grant.nextToolName) !== normalizeToolName(input.toolName)) {
+  if (grant.nextToolName && toolFamily(grant.nextToolName) !== toolFamily(input.toolName)) {
     return { ok: false, message: `Final-action approval is for ${grant.nextToolName}, not ${input.toolName}.` };
   }
   if (!expectedArgsMatch(grant.nextToolArgs, input.toolArgs)) {

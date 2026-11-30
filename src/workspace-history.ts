@@ -19,6 +19,8 @@ export interface WorkspaceSnapshotRecord {
   capped?: boolean;
   contentPath?: string;
   manifestPath: string;
+  /** Top-level directories (relative to targetPath) deliberately left out of a directory snapshot. Restore leaves them untouched. */
+  excludedRoots?: string[];
 }
 
 export interface WorkspaceSnapshotRef {
@@ -119,7 +121,22 @@ function sha256File(filePath: string): string {
   return hash.digest('hex');
 }
 
-function walkAndCopyDirectory(srcRoot: string, destRoot: string): { fileCount: number; sizeBytes: number; capped: boolean } {
+/**
+ * True for paths a directory snapshot never captures: Prometheus history, the
+ * generated/dependency directories, excluded file names, and any top-level
+ * root the snapshot opted out of. Restore must leave exactly these alone.
+ */
+function isSnapshotExcludedRel(normalizedRel: string, excludedRoots: string[] = []): boolean {
+  if (!normalizedRel) return false;
+  if (normalizedRel === HISTORY_DIR || normalizedRel.startsWith(`${HISTORY_DIR}/`)) return true;
+  const parts = normalizedRel.split('/');
+  if (parts.some((part) => SNAPSHOT_EXCLUDED_DIRECTORIES.has(part.toLowerCase()))) return true;
+  if (SNAPSHOT_EXCLUDED_FILES.has(parts[parts.length - 1].toLowerCase())) return true;
+  const first = parts[0].toLowerCase();
+  return excludedRoots.some((root) => String(root || '').toLowerCase() === first);
+}
+
+function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: string[] = []): { fileCount: number; sizeBytes: number; capped: boolean } {
   let fileCount = 0;
   let sizeBytes = 0;
   let capped = false;
@@ -138,7 +155,7 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string): { fileCount: n
       const src = path.join(dir, entry.name);
       const rel = path.relative(srcRoot, src);
       const normalizedRel = rel.replace(/\\/g, '/');
-      if (!rel || normalizedRel.startsWith(`${HISTORY_DIR}/`) || normalizedRel.split('/').some((part) => SNAPSHOT_EXCLUDED_DIRECTORIES.has(part.toLowerCase())) || SNAPSHOT_EXCLUDED_FILES.has(entry.name.toLowerCase())) continue;
+      if (!rel || isSnapshotExcludedRel(normalizedRel, excludedRoots)) continue;
       const dest = path.join(destRoot, rel);
       if (entry.isDirectory()) {
         walk(src);
@@ -166,11 +183,67 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string): { fileCount: n
   return { fileCount, sizeBytes, capped };
 }
 
+/**
+ * Put a directory back to its snapshot without touching what the snapshot
+ * never captured. The old restore removed the whole target first, so undoing a
+ * whole-workspace terminal baseline deleted .prometheus (including the snapshot
+ * being restored), audit, node_modules and .git.
+ */
+function restoreDirectorySnapshot(contentPath: string, targetPath: string, excludedRoots: string[] = []): void {
+  fs.mkdirSync(targetPath, { recursive: true });
+  const relOf = (abs: string) => path.relative(targetPath, abs).replace(/\\/g, '/');
+  // 1) Remove covered paths that did not exist at snapshot time.
+  const prune = (dir: string): void => {
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      const rel = relOf(abs);
+      if (!rel || isSnapshotExcludedRel(rel, excludedRoots)) continue;
+      // Snapshots never capture links/junctions, so never delete one either.
+      if (entry.isSymbolicLink()) continue;
+      const inSnapshot = path.join(contentPath, rel);
+      let snapshotStat: fs.Stats | null = null;
+      try { snapshotStat = fs.statSync(inSnapshot); } catch { snapshotStat = null; }
+      if (entry.isDirectory()) {
+        prune(abs);
+        if (!snapshotStat || !snapshotStat.isDirectory()) {
+          try { if (!fs.readdirSync(abs).length) fs.rmdirSync(abs); } catch { /* keep non-empty (excluded content) */ }
+        }
+        continue;
+      }
+      if (!snapshotStat || !snapshotStat.isFile()) fs.rmSync(abs, { force: true });
+    }
+  };
+  prune(targetPath);
+  // 2) Copy every snapshotted file back.
+  const copy = (dir: string): void => {
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const src = path.join(dir, entry.name);
+      const rel = path.relative(contentPath, src);
+      const dest = path.join(targetPath, rel);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(dest, { recursive: true });
+        copy(src);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(src, dest);
+    }
+  };
+  copy(contentPath);
+}
+
 export function createWorkspaceSnapshot(input: {
   workspacePath: string;
   targetPath: string;
   operation: string;
   displayPath?: string;
+  /** Top-level directories under targetPath to leave out (e.g. the workspace's Prometheus-managed skills/). */
+  excludeRelativeRoots?: string[];
 }): WorkspaceSnapshotRecord | null {
   try {
     const workspacePath = path.resolve(input.workspacePath);
@@ -219,7 +292,10 @@ export function createWorkspaceSnapshot(input: {
     }
 
     if (stat.isDirectory()) {
-      const result = walkAndCopyDirectory(targetPath, contentPath);
+      const excludedRoots = (input.excludeRelativeRoots || []).map((value) => String(value || '').trim()).filter(Boolean);
+      const result = walkAndCopyDirectory(targetPath, contentPath, excludedRoots);
+      // An empty directory still restores to an empty directory.
+      fs.mkdirSync(contentPath, { recursive: true });
       const next: WorkspaceSnapshotRecord = {
         ...base,
         kind: 'directory',
@@ -227,6 +303,7 @@ export function createWorkspaceSnapshot(input: {
         sizeBytes: result.sizeBytes,
         capped: result.capped,
         contentPath,
+        ...(excludedRoots.length ? { excludedRoots } : {}),
       };
       fs.writeFileSync(next.manifestPath, JSON.stringify(next, null, 2), 'utf-8');
       return next;
@@ -421,8 +498,7 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
 
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     if (manifest.kind === 'directory') {
-      fs.rmSync(targetPath, { recursive: true, force: true });
-      fs.cpSync(manifest.contentPath, targetPath, { recursive: true });
+      restoreDirectorySnapshot(manifest.contentPath, targetPath, Array.isArray(manifest.excludedRoots) ? manifest.excludedRoots : []);
     } else {
       fs.copyFileSync(manifest.contentPath, targetPath);
     }

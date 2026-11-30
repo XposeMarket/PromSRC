@@ -615,11 +615,19 @@ export class OpenAICodexAdapter implements LLMProvider {
         console.log(`[openai_codex] reasoning ${body.reasoning ? `enabled effort=${body.reasoning.effort} summary=${body.reasoning.summary}` : 'disabled'} think=${String(options?.think)} configured=${configuredEffort || '(none)'}`);
       }
       if (Array.isArray(options?.tools) && options!.tools!.length) {
+        // strict:false is explicit on purpose. Without it the Responses API
+        // constrains decoding as if every property were required, so GPT
+        // models filled EVERY optional field with placeholders (program:"node"
+        // next to command, target:"inhouse", shell:"powershell", keys:["x"]),
+        // which cost ~150-300 output tokens per call and caused most of the
+        // harness-bench tool errors (2026-11-30). Prometheus schemas use real
+        // optional fields, which is what Codex CLI also sends for MCP tools.
         body.tools = options!.tools.map((t: any) => ({
           type: 'function',
           name: t.function?.name || t.name,
           description: t.function?.description || t.description || '',
           parameters: t.function?.parameters || t.parameters || {},
+          strict: false,
         }));
       }
 

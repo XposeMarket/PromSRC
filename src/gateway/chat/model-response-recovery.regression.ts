@@ -8,13 +8,27 @@ import { ModelCallWorkerError } from '../process/model-call-worker-pool';
 import { modelCallProviderErrorFields } from '../process/model-call-worker-protocol';
 
 const recovery = new ModelResponseRecovery();
+// Unknown limit: the historical floor stays (16k first, 32k after a cap hit).
 assert.equal(recovery.outputBudget('anthropic', 'claude-fable-5-1'), 16384);
 assert.equal(recovery.outputBudget('openai', 'gpt'), 4096);
+// Known limit (harness bench 2026-11-30): Haiku 5.5 supports 128k, so a whole-file
+// write must not be cut at 16k and redone in chunks.
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }), 64_000);
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-4-5', { maxOutputTokens: 64_000 }), 64_000);
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-3-5-sonnet', { maxOutputTokens: 8_192 }), 16_384, 'never below the old floor');
+assert.equal(new ModelResponseRecovery().outputBudget('xai', 'grok-4.7', { maxOutputTokens: 8_192 }), 8_192);
+assert.equal(new ModelResponseRecovery().outputBudget('openai', 'gpt-6-sol', { maxOutputTokens: 128_000 }), 32_768);
+assert.equal(new ModelResponseRecovery().outputBudget('ollama', 'llama3', { maxOutputTokens: 1_228 }), 4_096, 'local models keep the old minimum');
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-opus-5-5', { maxOutputTokens: 20_000 }), 20_000, 'a configured max_output_tokens override is honored');
+const haiku = new ModelResponseRecovery();
+haiku.inspect({}, 'max_tokens');
+assert.equal(haiku.outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }), 128_000, 'after a cap hit, grow to the model max');
 const limited = recovery.inspect({ content: null }, 'max_tokens');
 assert.equal(limited.action, 'retry');
 if (limited.action === 'retry') {
   assert.match(limited.prompt, /output token limit/);
-  assert.match(limited.prompt, /fewer than 250 lines/);
+  assert.match(limited.prompt, /2-4 large parts/);
+  assert.doesNotMatch(limited.prompt, /fewer than 250 lines/, 'tiny-chunk advice turned one write into 30 appends');
   assert.match(limited.prompt, /NOT executed/);
 }
 assert.equal(recovery.outputBudget('anthropic', 'claude-fable-5-1'), 32768);

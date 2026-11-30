@@ -612,11 +612,14 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    }
     const cappedTools = capProviderTools(this.id, options?.tools);
     if (cappedTools?.length) {
+      // strict:false: see openai-codex-adapter. The Responses API otherwise
+      // decodes as if every optional property were required.
       body.tools = cappedTools.map((t: any) => ({
 	        type: 'function',
 	        name: t.function?.name || t.name,
 	        description: t.function?.description || t.description || '',
 	        parameters: t.function?.parameters || t.parameters || {},
+	        strict: false,
 	      }));
 	      body.tool_choice = chatBody.tool_choice || 'auto';
 	      body.parallel_tool_calls = true;

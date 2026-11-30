@@ -141,7 +141,7 @@ export async function assertPublicUrl(rawUrl: string, opts: OutboundGuardOptions
   if (privateFetchAllowed(opts)) return u;
 
   const blocked = (detail: string) => new OutboundUrlBlockedError(
-    `Blocked fetch to ${u.host}: ${detail}. Fetch tools only reach public internet addresses; use the browser tools for local or private-network pages.`,
+    `Blocked fetch to ${u.host}: ${detail}. Fetch tools only reach public internet addresses; use the browser tools for local or private-network pages, or workspace_run (curl / Invoke-RestMethod) for a local API.`,
   );
   const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
   if (net.isIP(host)) {

@@ -5,6 +5,8 @@
  * locals it used to close over.
  */
 import type { BrowserDesktopHandlerContext } from './browser-desktop-context';
+import { saveScreenshotToWorkspace } from './screenshot-save';
+import { browserCaptureImage } from '../../browser-tools';
 import { browserClick, browserClickAndDownload, browserClose, browserCloseTab, browserDoctor, browserDrag, browserElementWatch, browserExtractStructured, browserFill, browserGetFocusedItem, browserGetPageText, browserInspectConsole, browserInterceptNetwork, browserListTabs, browserNewTab, browserOpen, browserPressKey, browserRunJs, browserRunSmokeSteps, browserScroll, browserScrollCollect, browserScrollCollectV2, browserSelectTab, browserSetProfileTarget, browserSnapshot, browserSnapshotDelta, browserTeachVerify, browserType, browserUploadFile, browserVisionClick, browserVisionScreenshot, browserVisionType, browserWait, resolveBrowserObserveMode } from '../../browser-tools';
 import { buildToolBenchmarkAggregate } from '../../tool-observations';
 import { buildUiActionIntent, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
@@ -21,6 +23,15 @@ export const HANDLEBROWSERDESKTOPTOOL_TOOL_NAMES: ReadonlySet<string> = new Set(
 export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext): Promise<any> {
   const { name, args, workspacePath, deps, sessionId, broadcastBrowserStatus, maybeBroadcastBrowserStatus } = ctx;
   void workspacePath; void deps;
+  // desktop_screen(..., save_path): write the capture the result refers to.
+  const saveDesktopCaptureNote = (result: string): string => {
+    if (!args?.save_path || String(result || '').startsWith('ERROR')) return '';
+    const id = (String(result).match(/Screenshot ID: (ds_[A-Za-z0-9_]+)/) || [])[1];
+    const packet = id ? getDesktopAdvisorPacketById(sessionId, id) : null;
+    if (!packet?.screenshotBase64) return '\nCould not save the screenshot: the capture was not found.';
+    const saved = saveScreenshotToWorkspace(workspacePath, args.save_path, Buffer.from(packet.screenshotBase64, 'base64'), packet.screenshotMime);
+    return saved.ok ? `\nSaved screenshot to ${saved.relPath} (${saved.bytes} bytes).` : `\nCould not save the screenshot: ${saved.error}.`;
+  };
   // PR821 I1 chokepoint (defense in depth behind evaluateHardToolDeny): no desktop
   // screen read or input while the native owner-approval window is open.
   if (/^desktop_/.test(String(name)) && ownerConsentActive()) {
@@ -254,11 +265,21 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
         }
         if (!vshot) return { name, args, result: 'ERROR: No browser session. Use browser_session(action:"open") first.', error: true };
         await broadcastBrowserStatus('browser_vision_screenshot');
+        let saveNote = '';
+        if (args.save_path) {
+          const image = await browserCaptureImage(sessionId, { fullPage: args.full_page === true }).catch(() => null);
+          const saved = image
+            ? saveScreenshotToWorkspace(workspacePath, args.save_path, image.buffer, image.mimeType)
+            : { ok: false as const, error: 'no browser image was available' };
+          saveNote = saved.ok
+            ? ` Saved to ${saved.relPath} (${saved.bytes} bytes${args.full_page === true ? ', full page' : ''}).`
+            : ` Could not save the screenshot: ${saved.error}.`;
+        }
         // Return metadata text; chat.router injects the cached PNG as a user image
         // for vision-capable primaries right after this tool result.
         return {
           name, args,
-          result: `Viewport screenshot captured (${vshot.width}x${vshot.height}). Vision advisor will use this to identify coordinates. Call browser_act(action:"vision_click", x, y) with the coordinates returned by the advisor.`,
+          result: `Viewport screenshot captured (${vshot.width}x${vshot.height}).${saveNote} Vision advisor will use this to identify coordinates. Call browser_act(action:"vision_click", x, y) with the coordinates returned by the advisor.`,
           error: false,
         };
       }
@@ -475,7 +496,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
         const options = parseDesktopScreenshotToolArgs((args && typeof args === 'object') ? args as any : undefined) || {};
         options.signal = deps.abortSignal?.signal;
         const result = await desktopScreenshotWithHistory(sessionId, options);
-        return { name, args, result, error: result.startsWith('ERROR') };
+        return { name, args, result: result + saveDesktopCaptureNote(result), error: result.startsWith('ERROR') };
       }
       case 'desktop_get_monitors': {
         const result = await desktopGetMonitorsSummary();
@@ -501,7 +522,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
           skipOcr: args.skip_ocr === true || args.skipOcr === true,
           signal: deps.abortSignal?.signal,
         });
-        return { name, args, result, error: result.startsWith('ERROR') };
+        return { name, args, result: result + saveDesktopCaptureNote(result), error: result.startsWith('ERROR') };
       }
       case 'desktop_find_window': {
         const result = await desktopFindWindow(String(args.name || args.title || args.app || args.query || ''));
