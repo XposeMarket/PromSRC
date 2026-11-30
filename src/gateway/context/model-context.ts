@@ -18,6 +18,8 @@ export interface ModelContextProfile {
   supportsReasoningTokens: boolean;
   reasoningBudgetTokens: number;
   source: 'config_override' | 'provider_metadata' | 'known_table' | 'ollama_num_ctx' | 'fallback';
+  /** Where maxOutputTokens came from (`source` describes the context window). Explicit limits are hard output ceilings. */
+  maxOutputSource?: 'config_override' | 'provider_metadata' | 'known_table' | 'fallback';
 }
 
 export interface ContextBudget {
@@ -302,6 +304,10 @@ export function resolveModelContextProfile(
     supportsReasoningTokens,
     reasoningBudgetTokens,
     source,
+    maxOutputSource: override.maxOutputTokens ? 'config_override'
+      : Number.isFinite(metadataOutput) && metadataOutput > 0 ? 'provider_metadata'
+        : known.maxOutputTokens ? 'known_table'
+          : 'fallback',
   };
 }
 

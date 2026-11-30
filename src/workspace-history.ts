@@ -189,6 +189,24 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: 
  * whole-workspace terminal baseline deleted .prometheus (including the snapshot
  * being restored), audit, node_modules and .git.
  */
+/**
+ * Refuse a restore that reaches its target through a junction/symlink: the
+ * target itself or ANY ancestor below the workspace root. Lexical and physical
+ * paths must agree, otherwise a write/delete would land somewhere else.
+ */
+function assertNoLinkedPath(workspacePath: string, targetPath: string): void {
+  const root = path.resolve(workspacePath);
+  let probe = path.resolve(targetPath);
+  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  const fold = (value: string) => {
+    const normalized = value.replace(/\\/g, '/');
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  };
+  const lexical = fold(path.relative(root, probe));
+  const physical = fold(path.relative(fs.realpathSync.native(root), fs.realpathSync.native(probe)));
+  if (lexical !== physical) throw new Error(`refusing to restore through a linked folder: ${targetPath}`);
+}
+
 function lstatOrNull(p: string): fs.Stats | null {
   try { return fs.lstatSync(p); } catch { return null; }
 }
@@ -516,9 +534,13 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
 
     const targetPath = path.resolve(manifest.targetPath);
     if (!manifest.existed) {
-      if (fs.existsSync(targetPath)) fs.rmSync(targetPath, { recursive: true, force: true });
+      assertNoLinkedPath(workspacePath, path.dirname(targetPath));
+      const created = lstatOrNull(targetPath);
+      if (created?.isSymbolicLink()) fs.unlinkSync(targetPath); // remove the link, never its target
+      else if (created) fs.rmSync(targetPath, { recursive: true, force: true });
       return { ok: true, restored: [], deleted: [targetPath] };
     }
+    assertNoLinkedPath(workspacePath, lstatOrNull(targetPath) ? targetPath : path.dirname(targetPath));
 
     if (!manifest.contentPath || !fs.existsSync(manifest.contentPath)) {
       return { ok: false, restored: [], deleted: [], error: `snapshot content missing: ${snapshotId}` };

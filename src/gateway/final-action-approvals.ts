@@ -52,13 +52,18 @@ function canonicalOperation(value: unknown, args?: any): string {
   const name = normalizeToolName(value).toLowerCase();
   const verb = (raw: string) => (raw === 'press_key' ? 'key' : raw === 'fill' ? 'type' : raw === 'click_and_download' ? 'click' : raw || 'click');
   const action = String((args && typeof args === 'object' ? args.action : '') || '').trim().toLowerCase();
+  // Target semantics stay distinct: DOM ref vs vision coordinates, and a
+  // window-scoped desktop action vs a global one (which hits whatever window
+  // has focus).
   if (name === 'browser_act') return `browser:${verb(action)}`;
-  if (name === 'desktop_window' || name === 'desktop_input') return `desktop:${verb(action)}`;
-  let match = /^browser_(?:vision_)?(click|press_key|key|type|fill|drag|upload_file|click_and_download)$/.exec(name);
+  if (name === 'desktop_window') return `desktop-window:${verb(action)}`;
+  if (name === 'desktop_input') return `desktop:${verb(action)}`;
+  let match = /^browser_(vision_click|vision_type|click|press_key|key|type|fill|drag|upload_file|click_and_download)$/.exec(name);
   if (match) return `browser:${verb(match[1])}`;
-  match = /^(?:voice_)?desktop_(?:window_)?(click|press_key|key|type|drag|scroll)$/.exec(name);
+  match = /^(?:voice_)?desktop_window_(click|press_key|key|type|drag|scroll)$/.exec(name);
+  if (match) return `desktop-window:${verb(match[1])}`;
+  match = /^(?:voice_)?desktop_(click|press_key|key|type|drag|scroll|click_text)$/.exec(name);
   if (match) return `desktop:${verb(match[1])}`;
-  if (name === 'desktop_click_text') return 'desktop:click';
   return name;
 }
 

@@ -115,7 +115,17 @@ check('a grant named for the wrapper is valid for its internal action, never acr
     actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
     nextToolName: 'browser_click', nextToolArgs: { action: 'click', ref: 7 }, expiresAt: Date.now() + 60_000,
   } as any);
-  assert.deepEqual(enforceFinalActionGate({ ...base, toolName: 'browser_vision_click', args: { ref: 7, final_action_approval_id: 'fa-family-3' }, intent: '' }), { ok: true, approved: true }, 'wrapper action key is implied');
+  assert.deepEqual(enforceFinalActionGate({ ...base, toolName: 'browser_click', args: { ref: 7, final_action_approval_id: 'fa-family-3' }, intent: '' }), { ok: true, approved: true }, 'wrapper action key is implied');
+  grantFinalActionApproval('s1', 'fa-family-6', {
+    actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
+    nextToolName: 'browser_click', nextToolArgs: { ref: 7 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.equal(enforceFinalActionGate({ ...base, toolName: 'browser_vision_click', args: { ref: 7, final_action_approval_id: 'fa-family-6' }, intent: '' }).ok, false, 'a DOM-ref click grant is not a vision click');
+  grantFinalActionApproval('s1', 'fa-family-7', {
+    actionKind: 'submit', targetLabel: 'Send', summary: 'Send',
+    nextToolName: 'desktop_window', nextToolArgs: { action: 'press_key', window_handle: 123, key: 'Enter' }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.equal(enforceFinalActionGate({ ...base, toolName: 'desktop_press_key', surface: 'desktop', args: { window_handle: 123, key: 'Enter', final_action_approval_id: 'fa-family-7' }, intent: '' }).ok, false, 'a window-scoped grant is not a global key press');
   grantFinalActionApproval('s1', 'fa-family-4', {
     actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
     nextToolName: 'browser_click', nextToolArgs: { ref: 7 }, expiresAt: Date.now() + 60_000,

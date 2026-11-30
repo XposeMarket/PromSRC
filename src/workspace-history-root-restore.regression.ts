@@ -60,6 +60,19 @@ try {
     assert.equal(viaLink.ok, false, 'restore refuses to write through a junction');
     assert.deepEqual(fs.readdirSync(outside), ['keep.txt'], 'nothing written or deleted outside the workspace');
     fs.unlinkSync(path.join(root, 'linked'));
+    // A linked ANCESTOR of a nested target: workspace/parent/child where parent
+    // becomes a junction to an outside folder that also contains child.
+    write('parent/child/c.txt', 'c');
+    const nestedSnap = createWorkspaceSnapshot({ workspacePath: root, targetPath: path.join(root, 'parent/child'), displayPath: 'parent/child', operation: 'delete_file' });
+    fs.mkdirSync(path.join(outside, 'child'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'child', 'victim.txt'), 'outside victim');
+    fs.rmSync(path.join(root, 'parent'), { recursive: true, force: true });
+    fs.symlinkSync(outside, path.join(root, 'parent'), 'junction');
+    const viaAncestor = restoreWorkspaceSnapshot(root, nestedSnap!.id);
+    assert.equal(viaAncestor.ok, false, 'restore refuses a linked ancestor');
+    assert.ok(fs.existsSync(path.join(outside, 'child', 'victim.txt')), 'outside file not pruned');
+    assert.equal(fs.existsSync(path.join(outside, 'child', 'c.txt')), false, 'nothing copied outside');
+    fs.unlinkSync(path.join(root, 'parent'));
     // Target directory replaced by a regular file restores cleanly.
     write('swap/x.txt', 'x');
     const snap3 = createWorkspaceSnapshot({ workspacePath: root, targetPath: path.join(root, 'swap'), displayPath: 'swap', operation: 'delete_file' });
@@ -99,6 +112,16 @@ try {
   const changedPaths = finalized.workspaceChanges.map((c) => String(c.displayPath || c.path).replace(/\\/g, '/'));
   assert.ok(changedPaths.some((p) => p.endsWith('project/built.js')), `real change reported: ${JSON.stringify(changedPaths)}`);
   assert.equal(finalized.workspaceChanges.filter((c) => /(^|\/)skills\//.test(c.path.replace(/\\/g, '/'))).length, 0, 'no phantom skills/ additions');
+
+  // Reused baseline that explicitly captured a hinted skill file: a later real
+  // scan must not report it as deleted.
+  const hinted = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'Get-Content skills/demo/SKILL.md' }, { gitRoot: null })!;
+  const hintedHasSkill = Array.from(hinted.baselineCapture.files.values()).some((f) => f.relativePath === 'skills/demo/SKILL.md');
+  const reusedTracker = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node build.js' }, { gitRoot: null, baseline: hinted.baselineCapture })!;
+  write('project/built2.js', 'out2');
+  const reusedResult = reusedTracker.finalize();
+  const skillDeletes = reusedResult.workspaceChanges.filter((c) => /skills\/demo\/SKILL\.md$/.test(String(c.displayPath || c.path).replace(/\\/g, '/')));
+  assert.equal(skillDeletes.length, 0, `hinted skill file not reported as changed (captured=${hintedHasSkill})`);
 
   // A nested project folder that happens to be called "skills" is still user content.
   write('project/skills/mine.txt', 'user file');

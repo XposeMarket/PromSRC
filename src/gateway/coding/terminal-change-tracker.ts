@@ -843,7 +843,13 @@ export class TerminalWorkspaceTracker {
       after = captureGitFiles(this.workspacePath, this.gitRoot, this.baselineHead, new Set<string>(), this.commandPathHints, candidates);
       this.synthesizeHeadBaselines(candidates);
     } else {
-      after = captureDirectoryFiles(this.workspacePath, '', this.commandPathHints, this.managedRoots);
+      // Files under managed roots that the baseline captured explicitly (a
+      // hinted skill file, possibly from a reused earlier baseline) must be
+      // re-captured too, or the comparison reports them as deleted.
+      const managedKnown = this.managedRoots.length
+        ? Array.from(this.baseline.files.values()).filter((file) => isUnderRoots(file.relativePath, this.managedRoots)).map((file) => file.absolutePath)
+        : [];
+      after = captureDirectoryFiles(this.workspacePath, '', [...this.commandPathHints, ...managedKnown], this.managedRoots);
     }
     if (!options.unchanged) this.afterCapture = after;
     const changes: TerminalWorkspaceChange[] = [];

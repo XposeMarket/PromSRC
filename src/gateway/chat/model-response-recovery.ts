@@ -48,7 +48,7 @@ export class ModelResponseRecovery {
   outputBudget(
     provider: string,
     model: string,
-    profile?: { maxOutputTokens?: number; source?: string } | null,
+    profile?: { maxOutputTokens?: number; maxOutputSource?: string } | null,
     contextRoom?: number,
   ): number {
     const anthropic = provider === 'anthropic' || /^claude-/.test(model);
@@ -75,7 +75,7 @@ export class ModelResponseRecovery {
     if (room > 0) budget = Math.min(budget, Math.max(room, legacy));
     // An explicit limit (configured max_output_tokens or the provider's own
     // model metadata) is a hard ceiling on every attempt.
-    if (modelMax > 0 && (profile?.source === 'config_override' || profile?.source === 'provider_metadata')) budget = Math.min(budget, modelMax);
+    if (modelMax > 0 && (profile?.maxOutputSource === 'config_override' || profile?.maxOutputSource === 'provider_metadata')) budget = Math.min(budget, modelMax);
     return Math.max(1, budget);
   }
 
