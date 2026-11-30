@@ -66,6 +66,16 @@ import { saveScreenshotToWorkspace } from './handlers/screenshot-save';
     assert.equal(saveScreenshotToWorkspace(root, path.join(os.tmpdir(), 'abs.png'), png).ok, false);
     assert.equal(saveScreenshotToWorkspace(root, '.prometheus/x.png', png).ok, false, 'never into .prometheus');
     assert.equal(saveScreenshotToWorkspace(root, 'empty.png', Buffer.alloc(0)).ok, false);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-shot-out-'));
+    try {
+      fs.symlinkSync(outside, path.join(root, 'escape'), 'junction');
+      assert.equal(saveScreenshotToWorkspace(root, 'escape/proof.png', png).ok, false, 'a junction cannot redirect the write');
+      assert.equal(saveScreenshotToWorkspace(root, 'escape/deeper/proof.png', png).ok, false);
+      assert.equal(fs.readdirSync(outside).length, 0, 'nothing written outside');
+      fs.unlinkSync(path.join(root, 'escape'));
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

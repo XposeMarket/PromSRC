@@ -45,18 +45,38 @@ export class ModelResponseRecovery {
    * with a first-attempt ceiling, and never below the old floor for models
    * whose limit is unknown.
    */
-  outputBudget(provider: string, model: string, profile?: { maxOutputTokens?: number } | null): number {
+  outputBudget(
+    provider: string,
+    model: string,
+    profile?: { maxOutputTokens?: number; source?: string } | null,
+    contextRoom?: number,
+  ): number {
     const anthropic = provider === 'anthropic' || /^claude-/.test(model);
     const modelMax = Math.floor(Number(profile?.maxOutputTokens) || 0);
     const grow = 2 ** this.tokenLimitHits;
+    // What the fixed budget used to send. It stays the floor where the real
+    // limit is only a table default or heuristic, so nothing gets smaller.
+    const legacy = anthropic ? Math.min(32_768, 16_384 * grow) : 4_096;
+    let budget: number;
     if (anthropic) {
       const ceiling = Math.max(16_384, modelMax);
       const first = Math.min(ceiling, 64_000);
-      return Math.min(Math.max(ceiling, 32_768), first * grow);
+      budget = Math.min(Math.max(ceiling, 32_768), first * grow);
+    } else if (modelMax <= 0) {
+      budget = Math.min(32_768, 4_096 * grow);
+    } else {
+      const ceiling = Math.max(4_096, modelMax);
+      budget = Math.min(ceiling, Math.min(ceiling, 32_768) * grow);
     }
-    if (modelMax <= 0) return Math.min(32_768, 4_096 * grow);
-    const ceiling = Math.max(4_096, modelMax);
-    return Math.min(ceiling, Math.min(ceiling, 32_768) * grow);
+    // Never request more than the context budget keeps free for generation
+    // (window minus the compaction input budget), beyond what the old fixed
+    // budget already requested. Prompt + output cannot outgrow the window.
+    const room = Math.floor(Number(contextRoom) || 0);
+    if (room > 0) budget = Math.min(budget, Math.max(room, legacy));
+    // An explicit limit (configured max_output_tokens or the provider's own
+    // model metadata) is a hard ceiling on every attempt.
+    if (modelMax > 0 && (profile?.source === 'config_override' || profile?.source === 'provider_metadata')) budget = Math.min(budget, modelMax);
+    return Math.max(1, budget);
   }
 
   inspect(response: { content?: unknown; tool_calls?: unknown[] }, stopReason?: string, aborted = false, incompleteCause?: string) {

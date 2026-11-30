@@ -640,6 +640,8 @@ export class TerminalWorkspaceTracker {
   private readonly baselineHead: string;
   private readonly baselineStatus: Set<string>;
   private readonly commandPathHints: string[];
+  /** Workspace-root folders left out of both the before- and after-walk (see managedWorkspaceRootDirs). */
+  private managedRoots: string[] = [];
   private readonly missingBaselines = new Map<string, FileFingerprint>();
   private readonly baseline: FileMapCapture;
   private finalized = false;
@@ -670,7 +672,7 @@ export class TerminalWorkspaceTracker {
       ensurePrometheusHistoryExcluded(this.gitRoot);
       this.baseline = captureGitFiles(this.workspacePath, this.gitRoot, this.baselineHead, baselineStatus, this.commandPathHints);
     } else {
-      const managedRoots = managedWorkspaceRootDirs(this.workspacePath);
+      const managedRoots = this.managedRoots = managedWorkspaceRootDirs(this.workspacePath);
       const reusable = fast.baseline && cachedCaptureCoversHints(fast.baseline, this.workspacePath, this.commandPathHints)
         ? cloneCapture(fast.baseline)
         : null;
@@ -753,9 +755,12 @@ export class TerminalWorkspaceTracker {
     // A command can create a file that did not exist in the baseline. Keep a
     // missing snapshot for each explicit target so Undo can remove it again.
     // A complete root snapshot already contains this information.
-    if (!this.baselineSnapshot) {
+    // The root snapshot leaves managed roots out, so hinted paths there still
+    // need their own missing-file snapshot.
+    if (!this.baselineSnapshot || this.managedRoots.length) {
       for (const hint of this.commandPathHints) {
         if (fs.existsSync(hint) || excludedFilePath(path.relative(this.workspacePath, hint))) continue;
+        if (this.baselineSnapshot && !isUnderRoots(path.relative(this.workspacePath, hint), this.managedRoots)) continue;
         const snapshot = createWorkspaceSnapshot({
           workspacePath: this.workspacePath,
           targetPath: hint,
@@ -838,7 +843,7 @@ export class TerminalWorkspaceTracker {
       after = captureGitFiles(this.workspacePath, this.gitRoot, this.baselineHead, new Set<string>(), this.commandPathHints, candidates);
       this.synthesizeHeadBaselines(candidates);
     } else {
-      after = captureDirectoryFiles(this.workspacePath, '', this.commandPathHints);
+      after = captureDirectoryFiles(this.workspacePath, '', this.commandPathHints, this.managedRoots);
     }
     if (!options.unchanged) this.afterCapture = after;
     const changes: TerminalWorkspaceChange[] = [];

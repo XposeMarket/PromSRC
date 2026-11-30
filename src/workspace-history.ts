@@ -189,7 +189,29 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: 
  * whole-workspace terminal baseline deleted .prometheus (including the snapshot
  * being restored), audit, node_modules and .git.
  */
+function lstatOrNull(p: string): fs.Stats | null {
+  try { return fs.lstatSync(p); } catch { return null; }
+}
+
 function restoreDirectorySnapshot(contentPath: string, targetPath: string, excludedRoots: string[] = []): void {
+  // Never restore through a link/junction: writes or deletes would land
+  // outside the snapshot's scope. Preflight everything before touching disk.
+  const targetStat = lstatOrNull(targetPath);
+  if (targetStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${targetPath}`);
+  const preflight = (dir: string): void => {
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const src = path.join(dir, entry.name);
+      const dest = path.join(targetPath, path.relative(contentPath, src));
+      const destStat = lstatOrNull(dest);
+      if (destStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${dest}`);
+      if (entry.isDirectory() && destStat?.isDirectory()) preflight(src);
+    }
+  };
+  preflight(contentPath);
+  // The target directory itself was replaced by a regular file: remove only that file.
+  if (targetStat && !targetStat.isDirectory()) fs.rmSync(targetPath, { force: true });
   fs.mkdirSync(targetPath, { recursive: true });
   const relOf = (abs: string) => path.relative(targetPath, abs).replace(/\\/g, '/');
   // 1) Remove covered paths that did not exist at snapshot time.
@@ -224,12 +246,18 @@ function restoreDirectorySnapshot(contentPath: string, targetPath: string, exclu
       const src = path.join(dir, entry.name);
       const rel = path.relative(contentPath, src);
       const dest = path.join(targetPath, rel);
+      const destStat = lstatOrNull(dest);
+      if (destStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${dest}`);
       if (entry.isDirectory()) {
+        if (destStat && !destStat.isDirectory()) fs.rmSync(dest, { force: true }); // covered file -> dir
         fs.mkdirSync(dest, { recursive: true });
         copy(src);
         continue;
       }
       if (!entry.isFile()) continue;
+      // Covered dir -> file: prune already removed its covered content; a
+      // non-empty remainder is excluded content we must not delete.
+      if (destStat?.isDirectory()) fs.rmdirSync(dest);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(src, dest);
     }

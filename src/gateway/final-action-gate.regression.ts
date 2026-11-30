@@ -95,7 +95,7 @@ check('coupon/filter Apply and order navigation are not final actions', () => {
   for (const intent of ['button "Apply"', 'button "Apply filters"', 'link "Order history"', 'link "Track your order"', 'textbox "Postal code"', 'textbox "Confirm email"']) {
     assert.equal(enforceFinalActionGate({ ...base, args: {}, intent }).ok, true, intent);
   }
-  for (const intent of ['button "Apply now"', 'button "Submit application"', 'button "Place order"', 'button "Confirm purchase"']) {
+  for (const intent of ['button "Apply now"', 'button "Submit application"', 'button "Place order"', 'button "Confirm purchase"', 'button "Apply payment"', 'button "Confirm email"', 'button "Confirm email and place order"']) {
     assert.equal(enforceFinalActionGate({ ...base, args: {}, intent }).ok, false, intent);
   }
 });
@@ -121,6 +121,11 @@ check('a grant named for the wrapper is valid for its internal action, never acr
     nextToolName: 'browser_click', nextToolArgs: { ref: 7 }, expiresAt: Date.now() + 60_000,
   } as any);
   assert.equal(enforceFinalActionGate({ ...base, args: { ref: 8, final_action_approval_id: 'fa-family-4' }, intent: '' }).ok, false, 'target binding still holds');
+  grantFinalActionApproval('s1', 'fa-family-5', {
+    actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
+    nextToolName: 'browser_click', nextToolArgs: { action: 'click', ref: 7 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.equal(enforceFinalActionGate({ ...base, toolName: 'browser_press_key', args: { ref: 7, key: 'Enter', final_action_approval_id: 'fa-family-5' }, intent: '' }).ok, false, 'a click grant cannot be spent on a key press');
 });
 
 

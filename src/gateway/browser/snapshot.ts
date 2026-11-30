@@ -197,10 +197,13 @@ export async function takeSnapshot(page: PwPage, maxElements: number = 100): Pro
       if (extraCap > 0) {
         const view = globalThis as any;
         const skipTags = new Set(['script', 'style', 'svg', 'path', 'html', 'body', 'head', 'noscript', 'template', 'iframe', 'img', 'br', 'hr', 'option', 'canvas', 'video']);
-        const all = Array.from(searchRoot.querySelectorAll('body *')) as any[];
+        // Bounded walk: stops at 4000 elements instead of materializing the DOM.
+        const walkRoot = (searchRoot === doc ? doc.body : searchRoot) || doc.body;
+        const walker = walkRoot ? doc.createTreeWalker(walkRoot, 1) : null;
         let added = 0;
-        for (let i = 0; i < all.length && i < 4000 && added < extraCap; i++) {
-          const el = all[i];
+        let visited = 0;
+        for (let el = walker?.nextNode() as any; el && visited < 4000 && added < extraCap; el = walker!.nextNode() as any) {
+          visited += 1;
           if (seen.has(el)) continue;
           const tag = String(el.tagName || '').toLowerCase();
           if (skipTags.has(tag)) continue;

@@ -37,6 +37,11 @@ const run = async (code: string): Promise<any> => (0, eval)(buildBrowserRunJsEnv
   assert.equal(thrown.ok, false);
   assert.match(formatBrowserRunJsEnvelope(thrown), /ERROR: JS execution failed \(script\): .*boom/);
 
+  // Script-mode declarations stay local: an existing page global survives.
+  (globalThis as any).applicationState = 1;
+  assert.equal((await run('var applicationState = 42; applicationState')).text, '42');
+  assert.equal((globalThis as any).applicationState, 1, 'script vars do not overwrite page globals');
+
   // Statements with no value stay "returned undefined" (not an error).
   const noValue = await run('let q = 1; q++;');
   assert.equal(noValue.ok, true);

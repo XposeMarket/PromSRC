@@ -101,7 +101,10 @@ export function buildBrowserRunJsEnvelopeSource(code: string): string {
         try { new Function(trimmed); } catch (err) { scriptCompiles = false; }
         if (scriptCompiles) {
           try {
-            const value = await (0, eval)(trimmed);
+            // Direct eval inside a fresh function: completion value like the
+            // console, but var/function declarations stay local and never
+            // overwrite page globals.
+            const value = await (new Function('__promSource', 'return eval(__promSource)'))(trimmed);
             return { ok: true, mode: 'script', expressionCompileError, ...serialize(value) };
           } catch (err) {
             return { ok: false, mode: 'script', expressionCompileError, error: String((err && (err.stack || err.message)) || err || 'JS execution failed') };

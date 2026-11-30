@@ -47,6 +47,31 @@ try {
   assert.ok(fs.existsSync(path.join(root, 'skills/demo/SKILL.md')), 'workspace-root skills survive a root restore');
   assert.ok(fs.existsSync(path.join(root, '.prometheus/history/snapshots', snap!.id, 'manifest.json')), 'snapshot itself survives');
 
+  // A snapshotted folder replaced by a junction to an outside folder: restore
+  // must refuse instead of writing (or pruning) through the link.
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-outside-'));
+  try {
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'outside');
+    write('linked/a.txt', 'a');
+    const snap2 = createWorkspaceSnapshot({ workspacePath: root, targetPath: root, displayPath: '.', operation: 'terminal_baseline' });
+    fs.rmSync(path.join(root, 'linked'), { recursive: true, force: true });
+    fs.symlinkSync(outside, path.join(root, 'linked'), 'junction');
+    const viaLink = restoreWorkspaceSnapshot(root, snap2!.id);
+    assert.equal(viaLink.ok, false, 'restore refuses to write through a junction');
+    assert.deepEqual(fs.readdirSync(outside), ['keep.txt'], 'nothing written or deleted outside the workspace');
+    fs.unlinkSync(path.join(root, 'linked'));
+    // Target directory replaced by a regular file restores cleanly.
+    write('swap/x.txt', 'x');
+    const snap3 = createWorkspaceSnapshot({ workspacePath: root, targetPath: path.join(root, 'swap'), displayPath: 'swap', operation: 'delete_file' });
+    fs.rmSync(path.join(root, 'swap'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(root, 'swap'), 'now a file');
+    const swapped = restoreWorkspaceSnapshot(root, snap3!.id);
+    assert.equal(swapped.ok, true, swapped.error);
+    assert.equal(fs.readFileSync(path.join(root, 'swap/x.txt'), 'utf8'), 'x');
+  } finally {
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+
   // Bundled workspace-root skills are Prometheus-managed: the terminal baseline
   // must not copy them on every command.
   const tracker = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node --check project/app.js' }, { gitRoot: null })!;
@@ -66,6 +91,14 @@ try {
   const ids = new Set(Array.from(again.baselineCapture.files.values()).map((f) => f.baselineId));
   const firstIds = new Set(Array.from(tracker.baselineCapture.files.values()).map((f) => f.baselineId));
   assert.deepEqual([...ids], [...firstIds], 'reused capture keeps the same before-image');
+
+  // The after-walk uses the same exclusion: no phantom skills/ additions.
+  const scanned = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node build.js' }, { gitRoot: null })!;
+  write('project/built.js', 'out');
+  const finalized = scanned.finalize();
+  const changedPaths = finalized.workspaceChanges.map((c) => String(c.displayPath || c.path).replace(/\\/g, '/'));
+  assert.ok(changedPaths.some((p) => p.endsWith('project/built.js')), `real change reported: ${JSON.stringify(changedPaths)}`);
+  assert.equal(finalized.workspaceChanges.filter((c) => /(^|\/)skills\//.test(c.path.replace(/\\/g, '/'))).length, 0, 'no phantom skills/ additions');
 
   // A nested project folder that happens to be called "skills" is still user content.
   write('project/skills/mine.txt', 'user file');
