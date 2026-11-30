@@ -35,6 +35,11 @@ const PUBLIC_WEB_VENDOR_FILES = [
   'vendor/maplibre/maplibre-gl.js',
   'vendor/maplibre/maplibre-gl.css',
   'vendor/mermaid/mermaid.min.js',
+  'vendor/xterm/xterm.mjs',
+  'vendor/xterm/xterm.css',
+  'vendor/xterm/addon-fit.mjs',
+  'vendor/xterm/LICENSE',
+  'vendor/xterm/LICENSE-addon-fit',
   'static/fonts/manrope-400.woff2',
   'static/fonts/manrope-500.woff2',
   'static/fonts/manrope-600.woff2',
@@ -263,6 +268,10 @@ function copyPublicWebVendorAssets() {
   copyVendorFile('node_modules/maplibre-gl/dist/maplibre-gl.js', 'maplibre/maplibre-gl.js');
   copyVendorFile('node_modules/maplibre-gl/dist/maplibre-gl.css', 'maplibre/maplibre-gl.css');
   copyVendorFile('node_modules/mermaid/dist/mermaid.min.js', 'mermaid/mermaid.min.js');
+  // xterm.js 6 + fit addon (MIT), vendored for the right-panel terminal; loaded on first use.
+  for (const file of ['xterm.mjs', 'xterm.css', 'addon-fit.mjs', 'LICENSE', 'LICENSE-addon-fit']) {
+    copyVendorFile(`web-ui/vendor/xterm/${file}`, `xterm/${file}`);
+  }
   writeLocalFontCss();
 }
 

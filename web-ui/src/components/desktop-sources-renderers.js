@@ -188,7 +188,11 @@ export function createDesktopSourcesRenderers({
       const r = p.run;
       const status = r.timedOut || r.noOutputTimedOut ? 'Timed out' : r.terminationReason === 'manual_cancel' ? 'Cancelled' :
         p.status === 'exited' ? (r.exitCode === 0 ? 'Complete' : r.exitCode != null || r.failureSummary ? 'Failed' : 'Exited') : runState(p.status);
-      return row('term', r.title || p.title, status, `openSourcePanelProcess(${J(r.runId || r.id)})`);
+      // Who started it (your terminal vs Prom's process) and whether it is already open in a right-panel tab.
+      const you = r.owner === 'user', name = r.title || p.title, id = r.runId || r.id;
+      const open = window.__promRightPanelTabs?.isProcessOpen?.(id) === true;
+      const tail = open ? '<span class="rp-open-tag">Open ›</span>' : `<span class="val${isLiveProcess(p) ? ' is-running' : ''}">${E(status)}</span>`;
+      return `<button type="button" class="r${open ? ' rp-open' : ''}" onclick="openSourcePanelProcess(${J(id)})" title="${E([name, you ? 'Your terminal' : 'Started by Prom', status].join(' · '))}">${I('term')}<span class="lbl trunc">${E(name)}</span><span class="rp-who${you ? ' is-you' : ''}">${you ? 'You' : 'Prom'}</span>${tail}</button>`;
     };
     return sec('Background processes', (live.map(processRow).join('') || empty('No active processes.')) +
       (done.length ? `<details class="completed-processes"><summary class="r"><span class="lbl">Completed</span><span class="val">${done.length}</span>${I('down','chev')}</summary>${done.map(processRow).join('')}</details>` : ''), live.length);
