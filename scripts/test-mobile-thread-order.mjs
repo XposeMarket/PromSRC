@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   buildMobileDeliveryPaintPlan,
   isMobileDeliveryRow,
+  isMobileLocalDeliveryTarget,
   mobileDeliverySplitMessage,
   orderMobileTurnDeliveries,
   repairMobileLiveRowPlacement,
@@ -103,6 +104,17 @@ test('negative: no deliveries / correct order -> unchanged', () => {
   repairMobileLiveRowPlacement(list);
   assert.deepEqual(ids(list), before);
   assert.deepEqual(paint(list), before);
+});
+
+test('origin delivery labelled web/terminal/all still renders in the phone thread', () => {
+  // Nov 30 2026: a mobile_ session whose latest user rows were queue steers
+  // stamped 'web' got target:'web'; the phone dropped it and only toasted.
+  for (const t of ['mobile', 'web', 'terminal', 'cli', 'all', 'origin', '', undefined, 'WEB']) {
+    assert.equal(isMobileLocalDeliveryTarget(t), true, `local target ${t}`);
+  }
+  for (const t of ['telegram', 'discord', 'whatsapp']) {
+    assert.equal(isMobileLocalDeliveryTarget(t), false, `external target ${t}`);
+  }
 });
 
 console.log(`\n${passed} mobile thread-order tests passed`);

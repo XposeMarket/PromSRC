@@ -16,6 +16,14 @@ assert.match(page, /: steerAttachmentsToPreviews\(msg\.attachments\)/, 'rehydrat
 assert.match(page, /appendRemoteChatSteer\(event, appendChatSteerWorkflowSplit\)/, 'desktop consumes active-session remote steer events');
 console.log('PASS chat steer attachments: durable history, events, and desktop normal-message rendering');
 
+// Phone steers must be stamped 'mobile' so delivery_send target:'origin'
+// resolves to the phone (Nov 30 2026: durable-queue steers were saved 'web').
+const router = fs.readFileSync('src/gateway/routes/chat.router.ts', 'utf8');
+assert.match(steer, /mobileSourceSteer = mobileQueueSteer \|\| \/\^mobile_\/i\.test/, 'mobile_* steer sources must stamp channel mobile');
+assert.match(steer, /internal\.channel \|\| \(mobileSourceSteer \? 'mobile' : 'web'\)/, 'durable steer channel uses the mobile-source check');
+assert.match(router, /steer: \(body\) => applyChatSteer\(body, getMainChatStream, \{ channel: 'mobile' \}\)/, 'mobile durable queue steers are stamped mobile');
+console.log('PASS mobile steer channel stamping');
+
 // Exercise the desktop fallback used by optimistic splits and reloaded history.
 const previews = steerEvents.steerAttachmentsToPreviews([{ name: 'photo.png', mimeType: 'image/png', base64: 'aGVsbG8=' }]);
 assert.equal(previews.length, 1);

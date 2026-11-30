@@ -86,6 +86,9 @@ export function applyChatSteer(
       return { status: 400, body: { ok: false, success: false, error: 'Message or attachment required' } };
     }
     const mobileQueueSteer = String(body.source || '').trim() === 'mobile_queue_button';
+    // Any phone-originated steer (queue button, durable queue, voice live
+    // steer) is a mobile message; stamping it 'web' misroutes origin delivery.
+    const mobileSourceSteer = mobileQueueSteer || /^mobile_/i.test(String(body.source || '').trim());
     const clientSteerId = mobileQueueSteer ? String(body.clientSteerId || '').trim().slice(0, 160) : '';
     // A response can be lost after the gateway accepted the steer. Retrying the
     // same queued item must not inject or display it a second time.
@@ -167,7 +170,7 @@ export function applyChatSteer(
         messageId: `chat-steer:${steer.event.id}`,
         steerEventId: steer.event.id,
         clientSteerId: clientSteerId || undefined,
-        channel: internal.channel || (mobileQueueSteer ? 'mobile' : 'web'), channelLabel: internal.channelLabel || 'steer',
+        channel: internal.channel || (mobileSourceSteer ? 'mobile' : 'web'), channelLabel: internal.channelLabel || 'steer',
         workflowGroupId: groupId,
         workflowPart: 'interruption', workflowLabel: internal.workflowLabel || 'Message sent as steer',
         workflowBoundarySeq: boundarySeq,

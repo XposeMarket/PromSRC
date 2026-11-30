@@ -5,7 +5,7 @@ import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 import { mobileStreamOwner } from './mobile-stream-owner.js';
 import { reconcileMobileStaleRuns } from './mobile-turn-lifecycle.js';
 import { renderAgentPet } from '../components/agent-pets.js';
-import { isMobileDeliveryRow, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
+import { isMobileDeliveryRow, isMobileLocalDeliveryTarget, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
 import {
   ICONS, icon, escapeHtml, el, renderMobileHeader, wireHeaderActions, openDrawer, invalidateMobileDrawerSessions, refreshMobileDrawerSessions, isMobileChatPinned, toggleMobileChatPin,
 } from './mobile-shell.js';
@@ -6952,8 +6952,9 @@ function _appendMobileDeliveryNotification(msg = {}) {
 if (!window.__pmMobileDeliveryBridgeInstalled) {
   window.__pmMobileDeliveryBridgeInstalled = true;
   wsEventBus.on('delivery_notification', (msg = {}) => {
-    const target = String(msg.target || '').toLowerCase();
-    if (target && target !== 'mobile' && target !== 'all') return;
+    // Session-scoped: a 'web'-labelled origin delivery still belongs in this
+    // session's thread on the phone (the toast alone is not the delivery).
+    if (!isMobileLocalDeliveryTarget(msg.target)) return;
     _appendMobileDeliveryNotification(msg);
   });
 }

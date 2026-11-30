@@ -2159,7 +2159,9 @@ registerEmailComposerRoutes(router);
 registerSteerRoutes(router, { getMainChatStream });
 export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
   isBusy: (sid) => reconcileMainChatTurn(sid).active || mainChatTurnCoordinator.isActive(sid),
-  steer: (body) => applyChatSteer(body, getMainChatStream),
+  // Queue items come from the phone: stamp the durable steer row 'mobile' so
+  // origin delivery (delivery_send target:'origin') resolves back to mobile.
+  steer: (body) => applyChatSteer(body, getMainChatStream, { channel: 'mobile' }),
   run: (item, admissionLease) => runAdmittedMainChatTurn({
     body: item.body, resolvedSessionId: item.sessionId, admissionLease,
     clientRequestId: item.id, requestFingerprint: fingerprintMainChatRequest(item.body),
