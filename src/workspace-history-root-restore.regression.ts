@@ -73,6 +73,22 @@ try {
     assert.ok(fs.existsSync(path.join(outside, 'child', 'victim.txt')), 'outside file not pruned');
     assert.equal(fs.existsSync(path.join(outside, 'child', 'c.txt')), false, 'nothing copied outside');
     fs.unlinkSync(path.join(root, 'parent'));
+    // A snapshotted FILE replaced by a dangling symlink to an outside path:
+    // restore must fail without creating the outside file. File symlinks need
+    // Developer Mode/admin on Windows; skip that case when the OS refuses.
+    write('doc.txt', 'doc');
+    const fileSnap = createWorkspaceSnapshot({ workspacePath: root, targetPath: path.join(root, 'doc.txt'), displayPath: 'doc.txt', operation: 'write' });
+    fs.rmSync(path.join(root, 'doc.txt'), { force: true });
+    let linked = false;
+    try { fs.symlinkSync(path.join(outside, 'created-outside.txt'), path.join(root, 'doc.txt'), 'file'); linked = true; } catch (err: any) { if (!/EPERM|EACCES/.test(String(err?.code))) throw err; }
+    if (linked) {
+      const viaDangling = restoreWorkspaceSnapshot(root, fileSnap!.id);
+      assert.equal(viaDangling.ok, false, 'restore refuses a dangling file link');
+      assert.equal(fs.existsSync(path.join(outside, 'created-outside.txt')), false, 'no file created outside');
+      fs.unlinkSync(path.join(root, 'doc.txt'));
+    } else {
+      console.log('  (file symlink case skipped: OS refused symlink creation)');
+    }
     // Target directory replaced by a regular file restores cleanly.
     write('swap/x.txt', 'x');
     const snap3 = createWorkspaceSnapshot({ workspacePath: root, targetPath: path.join(root, 'swap'), displayPath: 'swap', operation: 'delete_file' });

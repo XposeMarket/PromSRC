@@ -197,7 +197,9 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: 
 function assertNoLinkedPath(workspacePath: string, targetPath: string): void {
   const root = path.resolve(workspacePath);
   let probe = path.resolve(targetPath);
-  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  // lstat, not existsSync: a dangling link exists as a path component and must
+  // be judged (realpath then throws -> refused), not skipped.
+  while (!lstatOrNull(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
   const fold = (value: string) => {
     const normalized = value.replace(/\\/g, '/');
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
@@ -550,6 +552,7 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
     if (manifest.kind === 'directory') {
       restoreDirectorySnapshot(manifest.contentPath, targetPath, Array.isArray(manifest.excludedRoots) ? manifest.excludedRoots : []);
     } else {
+      if (lstatOrNull(targetPath)?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${targetPath}`);
       fs.copyFileSync(manifest.contentPath, targetPath);
     }
     return { ok: true, restored: [targetPath], deleted: [] };
