@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildAutoRecallContext, closeRecallIndex, drainRecallIndex, getRecallDb, searchRecall } from './recall-index';
+import { buildAutoRecallContext, closeRecallIndex, drainRecallIndex, getRecallDb, searchRecall, scoreRecallBody } from './recall-index';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-eligibility-'));
 try {
@@ -26,5 +26,10 @@ try {
   assert.match(auto.text, /interactive/);
   assert.doesNotMatch(auto.text, /background_bg_/);
   assert.ok(auto.retrieval?.candidates.some(c => c.selected && c.reason === 'injected'));
+  const traceTerms = new Set<string>();
+  const overlapping = ['paint', 'painting', 'cabinet'];
+  const body = 'paintings on the cabinet';
+  assert.deepEqual(scoreRecallBody(body, overlapping, traceTerms), scoreRecallBody(body, overlapping));
+  assert.deepEqual([...traceTerms], overlapping.filter(t => scoreRecallBody(body, [t]).matched));
   console.log('recall eligibility regression passed');
 } finally { closeRecallIndex(root); fs.rmSync(root, { recursive: true, force: true }); }

@@ -560,13 +560,19 @@ function termStem(term: string): string {
  * occur as words (prefix match on a light stem) and the smallest window of
  * words containing one occurrence of each matched term.
  */
-export function scoreRecallBody(body: string, terms: string[]): { matched: number; span: number } {
+export function scoreRecallBody(body: string, terms: string[], traceTerms?: Set<string>): { matched: number; span: number } {
   const words = String(body || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const stems = terms.map(termStem);
   const hits: Array<{ pos: number; term: number }> = [];
   for (let i = 0; i < words.length; i += 1) {
+    let first = true;
     for (let t = 0; t < stems.length; t += 1) {
-      if (words[i].startsWith(stems[t])) { hits.push({ pos: i, term: t }); break; }
+      if (!words[i].startsWith(stems[t])) continue;
+      // Preserve first-stem ranking while collecting all receipt matches in
+      // this same pass, including overlapping stems. Never re-tokenize per term.
+      if (first) hits.push({ pos: i, term: t });
+      if (!traceTerms) break;
+      traceTerms.add(terms[t]); first = false;
     }
   }
   const present = new Set(hits.map((h) => h.term));
@@ -683,22 +689,22 @@ function searchRecallCore(db: any, params: RecallSearchParams & { terms: string[
   const hiddenReferenceSessions = forgottenReferenceSessions(workspacePath);
   const scored = rows
     .filter((r) => referenceSourceAllowed(workspacePath, { sessionId: r.session_id, path: r.path }, hiddenReferenceSessions))
-
     .map((r) => {
-      const { matched, span } = scoreRecallBody(String(r.body || ''), terms);
+      const traceTerms = new Set<string>();
+      const { matched, span } = scoreRecallBody(String(r.body || ''), terms, traceTerms);
       const { confidence, coverage, tight } = recallConfidence(terms.length, matched, span);
       const ageDays = Math.max(0, (nowMs - Number(r.ts || 0)) / 86_400_000);
       const recency = Number(r.ts) ? Math.max(0, 0.05 - ageDays * 0.0005) : 0;
       const sourceBoost = r.source === 'idea' || r.source === 'memory' ? 0.04 : r.source === 'note' ? 0.02 : 0;
       const proximity = matched >= 2 && Number.isFinite(span) ? Math.min(1, (matched * 2) / span) : (tight ? 1 : 0);
       const score = coverage * 0.55 + proximity * 0.3 + recency + sourceBoost + Math.min(0.05, -Number(r.rank) / 400);
-      return { r: { ...r, phrase: tight && matched >= 2 }, coverage, score, confidence };
+      return { r: { ...r, phrase: tight && matched >= 2 }, coverage, score, confidence, traceTerms };
     })
     .sort((a, b) => b.score - a.score);
 
   for (const [index, entry] of scored.entries()) {
     const d = decisions.get(identity(entry.r))!; d.rank = index + 1; d.score = entry.score;
-    d.matchedTerms = terms.filter(t => scoreRecallBody(String(entry.r.body || ''), [t]).matched > 0);
+    d.matchedTerms = terms.filter(t => entry.traceTerms.has(t));
   }
   for (const { r, coverage, score, confidence } of scored) {
     const decision = decisions.get(identity(r))!;
