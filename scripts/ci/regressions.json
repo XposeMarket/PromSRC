@@ -60,6 +60,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify imported HyperFrames catalog runtime selection",
+      "run": "npx tsx scripts/test-hyperframes-import-runtime.ts",
+      "seconds": 2
+    },
+    {
       "name": "Verify release workflow and updater manifests",
       "run": "node scripts/test-release-pipeline.mjs",
       "seconds": 1
