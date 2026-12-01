@@ -148,15 +148,15 @@ async function main() {
   const adapter = new AnthropicAdapter({ providerId: 'anthropic', apiKey: 'test-not-a-secret' } as unknown as ConstructorParameters<typeof AnthropicAdapter>[0]);
   const tools = [{ type: 'function', function: { name: 'workspace_read', description: 'read', parameters: { type: 'object', properties: {} } } }];
   const options = (extra: Record<string, unknown> = {}) => ({ max_tokens: 256, tools, num_ctx: 1_000_000, ...extra }) as unknown as ChatOptions;
-  const sse = (events: Array<{ type: string }>) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+  const sse = (events: Array<Record<string, unknown>>) => events.map((e) => `event: ${String(e.type)}\ndata: ${JSON.stringify(e)}\n\n`).join('');
   const streamBody = (where: 'top' | 'delta') => sse([
-    { type: 'message_start', message: { usage: { input_tokens: 80, cache_read_input_tokens: 250_000 } } } as { type: string },
-    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } as { type: string },
-    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'done' } } as { type: string },
-    { type: 'content_block_stop', index: 0 } as { type: string },
-    (where === 'top'
+    { type: 'message_start', message: { usage: { input_tokens: 80, cache_read_input_tokens: 250_000 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'done' } },
+    { type: 'content_block_stop', index: 0 },
+    where === 'top'
       ? { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 }, context_management: { applied_edits: [clearedEdit] } }
-      : { type: 'message_delta', delta: { stop_reason: 'end_turn', context_management: { applied_edits: [clearedEdit] } }, usage: { output_tokens: 5 } }) as { type: string },
+      : { type: 'message_delta', delta: { stop_reason: 'end_turn', context_management: { applied_edits: [clearedEdit] } }, usage: { output_tokens: 5 } },
     { type: 'message_stop' },
   ]);
   const originalFetch = globalThis.fetch;
