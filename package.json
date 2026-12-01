@@ -278,6 +278,7 @@
     "test:multi-chat-workspace": "node scripts/test-multi-chat-workspace.mjs",
     "test:multi-chat-main-tab-cap": "node scripts/test-multi-chat-main-tab-cap.mjs",
     "test:work-narrative": "npm run build:backend && node scripts/test-work-narrative-stream.mjs",
+    "test:foreground-steering": "tsx src/gateway/foreground-steer-registry.regression.ts && tsx src/gateway/routes/chat/pipeline/steer-attempt-preemption.regression.ts && tsx src/gateway/chat/tool-steer-admission.regression.ts && tsx src/gateway/process/model-call-worker-attempt-cancel.regression.ts",
     "test:goal-restart": "npm run build:backend && node scripts/test-main-chat-goal-restart-contract.mjs && node scripts/test-main-chat-goal-crash-recovery.mjs && node scripts/test-main-chat-goal-steer-contract.mjs",
     "test:goal-continuity": "tsx src/gateway/main-chat-goal-continuity.regression.ts",
     "test:restart-retrigger": "npm run build:backend && npm run test:restart-retrigger:run",

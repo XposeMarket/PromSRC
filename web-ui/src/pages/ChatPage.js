@@ -6527,7 +6527,8 @@ function appendChatSteerWorkflowSplit(sessionId, steerText, data = {}) {
 async function steerQueuedPrompt(index) {
   const queue = getActiveQueuedPrompts();
   if (!Number.isInteger(index) || index < 0 || index >= queue.length) return;
-  const turn = normalizeQueuedChatTurn(queue[index]);
+  const queued = queue[index];
+  const turn = normalizeQueuedChatTurn(queued);
   const message = String(turn.message || '').trim();
   if (!message) return;
   const sessionId = String(window.activeChatSessionId || '').trim();
@@ -6535,6 +6536,8 @@ async function steerQueuedPrompt(index) {
     showToast('No active run to steer', 'This prompt can still run normally when the chat is idle.', 'info');
     return;
   }
+  const item = queued && typeof queued === 'object' ? queued : (queue[index] = turn);
+  const clientSteerId = item.clientSteerId ||= `desktop-steer-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
   try {
     const queuedFiles = getQueuedTurnFiles(turn);
     let steerMessage = message;
@@ -6552,13 +6555,13 @@ async function steerQueuedPrompt(index) {
         sessionId,
         message: steerMessage,
         attachmentPreviews: attachmentPreviews.length ? attachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage) : undefined,
-        source: 'web_queue_button',
+        source: 'web_queue_button', clientSteerId,
       },
       timeoutMs: 15000,
     });
-    queue.splice(index, 1);
-    window.queuedPrompts = queue;
-    updateQueuedPromptUI();
+    const acceptedIndex = queue.indexOf(item);
+    if (acceptedIndex >= 0) queue.splice(acceptedIndex, 1);
+    if (window.activeChatSessionId === sessionId) { window.queuedPrompts = queue; updateQueuedPromptUI(); }
     appendChatSteerWorkflowSplit(sessionId, steerMessage, { ...data, attachmentPreviews });
     showToast('Steer sent', queuedFiles.length ? 'Files uploaded and folded into the active run.' : 'Prometheus will fold it into the active run.', 'success', 1800);
   } catch (err) {

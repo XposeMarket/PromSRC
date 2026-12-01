@@ -1999,6 +1999,18 @@ async function waitForBackgroundWithTimeout(rec: EphemeralBackgroundRecord, time
   return true;
 }
 
+/**
+ * Passive, non-consuming wait: resolves once the in-memory background run is
+ * terminal (or immediately when unknown/terminal). Unlike backgroundJoin it
+ * never merges, persists, acknowledges or mutates the record, so a waiter
+ * may abandon it (e.g. on a user steer) without orphaning a consuming join.
+ */
+export function waitForBackgroundSettled(backgroundId: string): Promise<void> {
+  const rec = _ephemeralBackgroundRuns.get(String(backgroundId || '').trim());
+  if (!rec || rec.state === 'completed' || rec.state === 'failed') return Promise.resolve();
+  return rec.promise.then(() => undefined, () => undefined);
+}
+
 export async function backgroundJoin(input: {
   backgroundId: string;
   joinPolicy?: BackgroundJoinPolicy;

@@ -18,11 +18,20 @@ export interface ParallelToolExecution<T> {
   index: number;
   result?: T;
   error?: unknown;
+  /** Never started: the shouldStart admission gate refused it at its slot. */
+  skipped?: boolean;
 }
 
 export interface ParallelToolExecutionOptions {
   maxConcurrency?: number;
   signal?: AbortSignal;
+  /**
+   * Admission gate evaluated synchronously at the moment each call would
+   * start, including calls that wait for a concurrency slot released later.
+   * Returning false leaves that call unstarted (`skipped: true`, no result,
+   * no error); calls already started are never interrupted.
+   */
+  shouldStart?: (call: ParallelToolCall, index: number) => boolean;
 }
 
 /**
@@ -406,6 +415,10 @@ export async function executeToolCallsInParallel<T>(
       const call = calls[index];
       if (options.signal?.aborted) {
         results[index] = { call, index, error: options.signal.reason || new Error('Tool batch aborted') };
+        continue;
+      }
+      if (options.shouldStart && !options.shouldStart(call, index)) {
+        results[index] = { call, index, skipped: true };
         continue;
       }
       try {

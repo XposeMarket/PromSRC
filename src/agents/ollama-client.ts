@@ -122,6 +122,9 @@ export class OllamaClient {
       usageContext?: { sessionId?: string };
     },
   ): Promise<any> {
+    // A cancelled attempt (Stop or a superseding steer) must not start a
+    // provider request: adapters may only observe future abort events.
+    if (options?.abortSignal?.aborted) throw Object.assign(new Error('Model call cancelled before dispatch.'), { name: 'AbortError' });
     const sessionId = options?.sessionId || options?.usageContext?.sessionId || currentTrace()?.sessionId;
     const direct = () => activeProvider.chat(messages, model, {
       sessionId,
@@ -175,7 +178,7 @@ export class OllamaClient {
         signal: options?.abortSignal,
       });
     } catch (error: any) {
-      if (error instanceof ModelCallWorkerError && error.safeToFallback) {
+      if (error instanceof ModelCallWorkerError && error.safeToFallback && !options?.abortSignal?.aborted) {
         noteModelCallWorkerFallback(error.message);
         console.warn(`[model-call-workers] Using direct chat path before provider start: ${error.message}`);
         return direct();

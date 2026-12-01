@@ -90,6 +90,7 @@ import { handleTaskControlAction } from '../../../tasks/task-router';
 import { makeBroadcastForTask } from '../.././tasks.router';
 import { sanitizeAgentId, normalizeAgentsForSave } from '../../../agents/agent-normalize';
 import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRuntimeSteersDelivered, type RuntimeSteerEvent } from '../../../live-runtime-registry';
+import { classifySteerPreemptionRoute, isSteerAttemptPreempted, SteerPreemptionTurn, type ProviderAttempt } from './steer-attempt-preemption';
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
 import { getMCPManager } from '../../../mcp-manager';
@@ -212,6 +213,9 @@ export async function handleChat(...args: Parameters<typeof handleChatUntraced>)
 }
 
 import { shouldOmitStoredHistory } from './stored-history-policy';
+import { hasPendingForegroundUserSteer, onForegroundUserSteer } from '../../../live-runtime-registry';
+import { waitForBackgroundSettled } from '../../../tasks/task-runner';
+import { buildSteerNotRunToolMessage, createForegroundSteerSignal, createToolSteerAdmission, discardUnadmittedToolProposals, joinBackgroundUnlessSteered, MAX_STEER_UNDRAINED_DISCARD_ROUNDS, STEER_NOT_RUN_REASON, STEER_UNDRAINED_STOP_TEXT, buildNotRunToolMessage } from '../../../chat/tool-steer-admission';
 
 export async function handleChatUntraced(
   message: string,
@@ -3480,7 +3484,7 @@ Do not produce prose. Use the canonical thread tool now.` });
   // returned. Acknowledged after the next successful model response.
   const undeliveredChatSteers: RuntimeSteerEvent[] = [];
   const injectPendingChatSteers = async (): Promise<number> => {
-    const steers = consumePendingRuntimeSteersForSession(sessionId, 16);
+    const steers = consumePendingRuntimeSteersForSession(sessionId, 16, runtimeOptions?.runtimeId);
     if (!steers.length) return 0;
     undeliveredChatSteers.push(...steers);
     for (const steer of steers) {
@@ -3543,6 +3547,8 @@ Do not produce prose. Use the canonical thread tool now.` });
     return steers.length;
   };
 
+  // Explicit user steers may supersede an in-flight native provider attempt.
+  const steerPreemption = new SteerPreemptionTurn(String(runtimeOptions?.runtimeId || ''), turnTiming.turnId);
   // Stop must never leave the turn parked on an approval card: reject the
   // approvals this turn raised so the executor's wait resolves immediately.
   {
@@ -3557,6 +3563,9 @@ Do not produce prose. Use the canonical thread tool now.` });
     if (turnSignal?.aborted) releaseTurnApprovals();
     else turnSignal?.addEventListener?.('abort', releaseTurnApprovals, { once: true });
   }
+  // Consecutive rounds whose tool proposals were discarded while a steer stayed
+  // undrained. Bounded: the turn stops (fails closed), never runs stale tools.
+  let steerToolDiscardStreak = 0;
   for (let round = 0; ; round++) {
     currentProviderCallIteration = round;
     if (abortSignal?.aborted) {
@@ -3573,12 +3582,24 @@ Do not produce prose. Use the canonical thread tool now.` });
       };
     }
 
+    // Foreground user steers for this runtime make old, unstarted tool calls
+    // stale. Captured before the inbox drain below consumes the steer.
+    const roundSteerSignal = createForegroundSteerSignal(runtimeOptions?.runtimeId, { hasPending: hasPendingForegroundUserSteer, subscribe: onForegroundUserSteer });
+    const foregroundSteerPendingAtRoundStart = roundSteerSignal.hasPending();
     // ── Synthetic tool calls from browser advisor ─────────────────────────────
     // When the advisor queued deterministic tool calls (e.g. PageDown scroll),
     // skip LLM generation entirely for this round and execute them directly.
-    await injectPendingChatSteers();
+    steerPreemption.afterDrain(messages, await injectPendingChatSteers());
+    // A steer pending before the drain and still pending after it never reached the model.
+    const steerUndrainedAfterInject = foregroundSteerPendingAtRoundStart && roundSteerSignal.hasPending();
 
+    if (pendingSyntheticToolCalls.length > 0 && (foregroundSteerPendingAtRoundStart || roundSteerSignal.hasPending())) {
+      // Nothing of the queued batch started: discard it so the steer reaches the model first.
+      console.log(`[v2] SYNTHETIC[${round + 1}]: discarded ${pendingSyntheticToolCalls.length} queued call(s): ${STEER_NOT_RUN_REASON}`);
+      pendingSyntheticToolCalls = [];
+    }
     if (pendingSyntheticToolCalls.length > 0) {
+      const syntheticSteerAdmission = createToolSteerAdmission(roundSteerSignal);
       const syntheticCalls = pendingSyntheticToolCalls.map((call: any, idx: number) => ({
         ...call,
         id: String(call?.id || `synthetic_${Date.now()}_${round + 1}_${idx + 1}`),
@@ -3600,11 +3621,23 @@ Do not produce prose. Use the canonical thread tool now.` });
         const toolCallId = String((call as any)?.id || '').trim();
         const toolName = call.function?.name || 'unknown';
         const toolArgs = normalizeToolArgsForTool(toolName, call.function?.arguments);
+        if (!syntheticSteerAdmission.admit()) {
+          // Pair the remaining synthetic ids with explicit not-run results.
+          syntheticSteerAdmission.recordSkip();
+          messages.push(buildSteerNotRunToolMessage(toolName, toolCallId));
+          continue;
+        }
         console.log(`[v2] SYNTHETIC TOOL: ${toolName}(${JSON.stringify(toolArgs).slice(0, 100)})`);
         markProgressStepStart(toolName);
         sendSSE('tool_call', { action: toolName, args: toolArgs, stepNum: allToolResults.length + 1, synthetic: true });
 
         const preObservationContext = await captureObservationPreContext(toolName, toolArgs);
+        if (!syntheticSteerAdmission.admit()) {
+          syntheticSteerAdmission.recordSkip();
+          sendSSE('tool_result', { action: toolName, result: 'Not run: user steered before it started.', error: true, skipped: true, notRun: true, skipReason: STEER_NOT_RUN_REASON, stepNum: allToolResults.length, synthetic: true });
+          messages.push(buildSteerNotRunToolMessage(toolName, toolCallId));
+          continue;
+        }
         const toolResult = await executeToolWithTelemetry(toolName, toolArgs);
         allToolResults.push(toolResult);
         logToolCall(workspacePath, toolName, toolArgs, toolResult.result, toolResult.error);
@@ -3687,6 +3720,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     let lastPartialText = '';
     // Visible text streamed by the CURRENT provider call only (reset per round).
     let roundVisibleText = '';
+    let roundAttempt: ProviderAttempt | null = null;
     const finishDegradedTurn = async (reason: string, cause?: string, partialText?: string, skipModel = false): Promise<string> => {
       const opts = { reason, cause, partialText, userRequest: message };
       const deterministic = buildDeterministicTurnDigest(allToolResults, opts);
@@ -3762,7 +3796,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         };
 
 	      const emitStreamToken = (chunk: string) => {
-	        if (abortSignal?.aborted) return;
+	        if (abortSignal?.aborted || roundAttempt?.acceptsEvents() === false) return;
 	        const text = String(chunk || '');
 	        if (!text || suppressRunawayStream || openRecoveryStep()) return;
           noteProviderPassEvent('assistant_delta');
@@ -3848,7 +3882,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        }
 	      };
 	      const emitThinkingToken = (chunk: string, source: 'thinking' | 'reasoning_summary' = 'thinking') => {
-	        if (abortSignal?.aborted) return;
+	        if (abortSignal?.aborted || roundAttempt?.acceptsEvents() === false) return;
 	        const text = String(chunk || '');
 	        if (!text) return;
           noteProviderPassEvent(source);
@@ -3875,7 +3909,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       let currentChatGPTBridgeTurnKey = '';
 	      const chatgptToolSteps = new Map<string, number>();
 	      const emitModelStreamEvent = (event: any) => {
-	        if (abortSignal?.aborted || !event || typeof event !== 'object') return;
+	        if (abortSignal?.aborted || roundAttempt?.acceptsEvents() === false || !event || typeof event !== 'object') return;
         const type = String(event.type || '').trim().toLowerCase();
         // ChatGPT (web backend) runs its own tools server-side: web search,
         // python, connectors, and the Prometheus MCP bridge. Render each one
@@ -4065,7 +4099,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           }
         },
         // Reserve startup capacity for a new message, not every tool round of a busy chat.
-        workerPriority: round === 0 && executionMode === 'interactive'
+        workerPriority: (round === 0 || steerPreemption.replacementRound) && executionMode === 'interactive'
           && !/^(?:background_|subagent_|team_|brain_|auto_brain_|cron_)/i.test(String(sessionId || ''))
           ? 'interactive' : 'background',
 	        abortSignal: abortSignal?.signal,
@@ -4163,7 +4197,18 @@ Do not produce prose. Use the canonical thread tool now.` });
           brainRunBudget: { ...snapshot, hit: brainBudgetDecision.hit },
         } as any;
       }
-      const generationPromise = (async () => {
+      const attempt = roundAttempt = steerPreemption.begin({
+        route: classifySteerPreemptionRoute({
+          runtimeId: runtimeOptions?.runtimeId, executionMode, providerId: generationOverride.providerId,
+          providerInstanceId: generationOverride.provider?.id, model: generationOverride.model, routeSource: generationOverride.source,
+          chatGPTWebModel: isChatGPTWebModel(generationOverride.model), chatgptBridgeActive, watchdogActive: !!(preemptCfg.enabled && ollamaProcMgr),
+          budgeted: !!brainRunBudget, supervisionLoop: isSupervisionLoop, directSubagentChat: isDirectSubagentChatTurn,
+        }).route,
+        turnSignal: abortSignal?.signal,
+        onPreempt: (superseded) => turnTiming.mark('provider_attempt_preempted', { attemptId: superseded.id, route: String(superseded.route), beforeDispatch: superseded.beforeDispatch, elapsedMs: Date.now() - superseded.startedAt, usage: 'unknown' }),
+      });
+      generationOptions.abortSignal = attempt.signal;
+      const generationPromise = attempt.race(async () => {
         try {
           return await withSpan(
             'model_call',
@@ -4177,7 +4222,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           }
           // A helper fallback is another provider request. Budgeted Brain runs
           // must never make it implicitly after their reserved request fails.
-          if (brainRunBudget || !helperRoundActive || abortSignal?.aborted || !admittedRouteSnapshot) throw helperErr;
+          if (brainRunBudget || !helperRoundActive || abortSignal?.aborted || attempt.preempted || !admittedRouteSnapshot) throw helperErr;
           const helperLabel = `${generationOverride.providerId}/${generationOverride.model}`;
           const mainLabel = `${admittedRouteSnapshot.providerId}/${admittedRouteSnapshot.model}`;
           console.warn(`[switch_model] helper ${helperLabel} failed (${String(helperErr?.message || helperErr).slice(0, 200)}); falling back to main ${mainLabel}`);
@@ -4197,7 +4242,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         } finally {
           endChatGPTBridgeTurn?.();
         }
-      })();
+      }).finally(() => attempt.dispose());
 
       // ── Preempt watchdog ────────────────────────────────────────────
       if (
@@ -4336,6 +4381,16 @@ Do not produce prose. Use the canonical thread tool now.` });
         response.content = explicitThink.cleaned;
       }
     } catch (err: any) {
+      // A superseded attempt is not a provider failure, a reply or a delivery:
+      // its steers stay undelivered and Stop is handled at the round start.
+      if (isSteerAttemptPreempted(err)) {
+        if (!abortSignal?.aborted) {
+          steerPreemption.notePreempted(roundVisibleText, messages.length);
+          compactionCheckedSinceProviderResult = false;
+          sendSSE('provider_attempt_superseded', { attemptId: err.attemptId, beforeDispatch: err.beforeDispatch, visibleChars: roundVisibleText.length });
+        }
+        continue;
+      }
       const recoverableEmpty = recoverableEmptyCompletionResponse(err, { aborted: abortSignal?.aborted, visiblePartialText: roundVisibleText });
       if (recoverableEmpty) {
         // Fall through to the shared ModelResponseRecovery below (same budget, same nudge).
@@ -4764,15 +4819,32 @@ Do not produce prose. Use the canonical thread tool now.` });
         sendSSE('info', {
           message: `Waiting for ${pendingSpawnedBgRuns.length} background agent${pendingSpawnedBgRuns.length > 1 ? 's' : ''} before final response...`,
         });
-        const joinedResults = await withBackgroundJoinKeepalive(
+        const joinPendingBgRuns = () => Promise.all(
+          pendingSpawnedBgRuns.map((run) => backgroundJoin({ backgroundId: run.id, joinPolicy: 'wait_all', timeoutMs: run.timeoutMs })),
+        );
+        const pendingBgWaitTimeoutMs = Math.max(...pendingSpawnedBgRuns.map((run) => run.timeoutMs || 15 * 60_000));
+        // Passive wait: a foreground user steer yields this wait without
+        // cancelling the agents or starting a consuming join; their results
+        // still arrive through the inbox and this gate joins them later.
+        const passiveBgJoin = await withBackgroundJoinKeepalive(
           sendSSE,
           pendingBgIds,
-          Promise.all(
-            pendingSpawnedBgRuns.map((run) => backgroundJoin({ backgroundId: run.id, joinPolicy: 'wait_all', timeoutMs: run.timeoutMs })),
-          ),
+          joinBackgroundUnlessSteered({ backgroundIds: pendingBgIds, waitSettled: waitForBackgroundSettled, join: joinPendingBgRuns, signal: roundSteerSignal }),
           30_000,
-          Math.max(...pendingSpawnedBgRuns.map((run) => run.timeoutMs || 15 * 60_000)),
+          pendingBgWaitTimeoutMs,
         );
+        if (passiveBgJoin.steered) {
+          const steerDraftMessage = candidateText ? { role: 'assistant' as const, content: candidateText } : null;
+          if (steerDraftMessage) messages.push(steerDraftMessage);
+          if (await injectPendingChatSteers() > 0) {
+            console.log(`[v2] Background wait yielded to a user steer; ${pendingBgIds.length} agent(s) keep running`);
+            continue;
+          }
+          if (steerDraftMessage && messages[messages.length - 1] === steerDraftMessage) messages.pop();
+        }
+        const joinedResults = passiveBgJoin.steered
+          ? await withBackgroundJoinKeepalive(sendSSE, pendingBgIds, joinPendingBgRuns(), 30_000, pendingBgWaitTimeoutMs)
+          : passiveBgJoin.value;
         const resultBlocks = joinedResults
           .map((r, i) => {
             const bgId = pendingBgIds[i];
@@ -5026,6 +5098,23 @@ Do not produce prose. Use the canonical thread tool now.` });
 
     messages.push(response);
 
+    // Stale tool admission: a foreground user steer accepted before a call
+    // starts refuses it (and latches for the round). Nothing admitted yet:
+    // drop the proposals so the steer reaches the model in this same turn.
+    const dispatchSteerAdmission = createToolSteerAdmission(roundSteerSignal);
+    if (toolCalls.length > 0 && !dispatchSteerAdmission.admit() && discardUnadmittedToolProposals(messages, response)) {
+      steerToolDiscardStreak = steerUndrainedAfterInject ? steerToolDiscardStreak + 1 : 0;
+      console.log(`[v2] TOOL[${round + 1}]: discarded ${toolCalls.length} unstarted proposal(s): ${STEER_NOT_RUN_REASON}`);
+      sendSSE('info', { message: `Skipped ${toolCalls.length} proposed tool call${toolCalls.length === 1 ? '' : 's'}: you steered before ${toolCalls.length === 1 ? 'it' : 'they'} started.` });
+      if (steerToolDiscardStreak >= MAX_STEER_UNDRAINED_DISCARD_ROUNDS && roundSteerSignal.hasPending()) {
+        // Fail closed: stop without running stale tools and without consuming the queued steer.
+        console.warn(`[v2] STEER UNDRAINED: ${steerToolDiscardStreak} rounds discarded; stopping turn at round ${round + 1}`);
+        return { type: 'execute', text: STEER_UNDRAINED_STOP_TEXT, reasoningSummary: normalizeReasoningSummary(allReasoningSummary), toolResults: allToolResults.length ? allToolResults : undefined };
+      }
+      continue;
+    }
+    steerToolDiscardStreak = 0;
+
     // Providers can return several tool calls in one assistant message. Only
     // a whole batch admitted by the shared parallel policy starts early:
     // read-only calls or explicitly marked independent shell operations.
@@ -5117,9 +5206,10 @@ Do not produce prose. Use the canonical thread tool now.` });
           const entry = entries.find((candidate) => candidate.parallelCall === parallelCall)!;
           return executeToolWithTelemetry(entry.toolName, entry.toolArgs, entry.toolCallId);
         },
-        { signal: abortSignal?.signal },
+        { signal: abortSignal?.signal, shouldStart: () => dispatchSteerAdmission.admit() },
       );
       for (const outcome of outcomes) {
+        if (outcome.skipped) continue; // unstarted: answered as not-run by the ordered loop
         const entry = entries.find((candidate) => candidate.parallelCall === outcome.call)!;
         parallelToolResults.set(entry.sourceCall, outcome.result || makeInstrumentedToolResult(
           entry.toolName,
@@ -5134,7 +5224,9 @@ Do not produce prose. Use the canonical thread tool now.` });
     // Snapshotting after it made fully parallel rounds look idle.
     const toolDispatchCountAtRoundStart = toolDispatchCount;
     if (canRunParallelBatch) {
-      for (const entry of parallelCallEntries) {
+      // Announced at each call's own start, so a member refused by the steer
+      // gate (e.g. waiting for a released slot) never shows as dispatched.
+      const announceParallelDispatch = (entry: ParallelCallEntry) => {
         preDispatchedCalls.add(entry.sourceCall);
         toolPerformance.start(entry.toolName, entry.toolCallId, round);
         console.log(`[v2] TOOL[${round + 1}] parallel dispatch: ${entry.toolName}(${JSON.stringify(entry.toolArgs).slice(0, 150)})`);
@@ -5148,16 +5240,18 @@ Do not produce prose. Use the canonical thread tool now.` });
           parallel: true,
           ...parallelMetaByCall.get(entry.sourceCall),
         });
-      }
+      };
       const parallelOutcomes = await executeToolCallsInParallel(
         parallelCallEntries.map((entry: ParallelCallEntry) => entry.parallelCall),
         async (parallelCall) => {
           const entry = parallelCallEntries.find((candidate: ParallelCallEntry) => candidate.parallelCall === parallelCall)!;
+          announceParallelDispatch(entry);
           return executeToolWithTelemetry(entry.toolName, entry.toolArgs, entry.toolCallId);
         },
-        { signal: abortSignal?.signal },
+        { signal: abortSignal?.signal, shouldStart: () => dispatchSteerAdmission.admit() },
       );
       for (const outcome of parallelOutcomes) {
+        if (outcome.skipped) continue; // unstarted: answered as not-run by the ordered loop
         const entry = parallelCallEntries.find((candidate: ParallelCallEntry) => candidate.parallelCall === outcome.call)!;
         const result = outcome.result || makeInstrumentedToolResult(
           entry.toolName,
@@ -5177,6 +5271,13 @@ Do not produce prose. Use the canonical thread tool now.` });
       const toolCallId = String((call as any)?.id || '').trim();
       const toolName = call.function?.name || 'unknown';
       const toolArgs = normalizeToolArgsForTool(toolName, call.function?.arguments);
+      // Steer gate before any inline handler or pre-dispatch effect. Calls that
+      // already ran (parallel results) are always recorded, never skipped.
+      if (!parallelToolResults.has(call) && !preDispatchedCalls.has(call) && !dispatchSteerAdmission.admit()) {
+        dispatchSteerAdmission.recordSkip();
+        messages.push(buildSteerNotRunToolMessage(toolName, toolCallId));
+        continue;
+      }
       if (!preDispatchedCalls.has(call)) {
         toolPerformance.start(toolName, toolCallId, round);
       }
@@ -5947,6 +6048,8 @@ Do not produce prose. Use the canonical thread tool now.` });
           content: ackMsg,
         });
         markProgressStepResult(true);
+        // Pair every later proposal so no provider tool id is left orphaned.
+        for (const rest of toolCalls.slice(toolCalls.indexOf(call) + 1)) if (!parallelToolResults.has(rest)) messages.push(buildNotRunToolMessage(rest?.function?.name, rest?.id, 'parent_paused_for_subagent', 'the parent task paused for a spawned sub-agent'));
         // Break out of the tool loop — parent task status is now waiting_subagent,
         // which the BackgroundTaskRunner will detect on its next iteration.
         break;
@@ -5967,6 +6070,14 @@ Do not produce prose. Use the canonical thread tool now.` });
 
 	      const preObservationContext = await captureObservationPreContext(toolName, toolArgs);
 	      if (!parallelToolResults.has(call)) await runLazyParallelGroupFor(call);
+	      // Last safe moment: a lazy-group member without a result was refused by
+	      // the group gate; a serial call is re-checked after the awaits above.
+	      if (!parallelToolResults.has(call) && (lazyParallelGroupByCall.has(call) || !dispatchSteerAdmission.admit())) {
+	        dispatchSteerAdmission.recordSkip();
+	        sendSSE('tool_result', { action: toolName, result: 'Not run: user steered before it started.', error: true, skipped: true, notRun: true, skipReason: STEER_NOT_RUN_REASON, stepNum: allToolResults.length, toolCallId: toolCallId || undefined, tool_call_id: toolCallId || undefined });
+	        messages.push(buildSteerNotRunToolMessage(toolName, toolCallId));
+	        continue;
+	      }
 	      const toolResult = parallelToolResults.get(call) || await executeToolWithTelemetry(toolName, toolArgs, toolCallId);
       notePollResult(toolName, toolArgs, toolResult?.result);
       if (canReplayReadOnlyCall(toolName)) cachedReadOnlyToolResults.set(callKey, toolResult);
@@ -6234,7 +6345,11 @@ Do not produce prose. Use the canonical thread tool now.` });
     // Runaway ceiling: rounds where the runtime dispatched nothing (every call
     // refused, loop-blocked or skipped as a duplicate) do no work. Failing tools
     // still count as work. Enough idle rounds in a row ends the turn.
-    if (toolDispatchCount === toolDispatchCountAtRoundStart) idleToolRounds += 1;
+    // A steered round's not-run calls are neither work nor idle failures.
+    if (dispatchSteerAdmission.skipped > 0) {
+      sendSSE('info', { message: `Skipped ${dispatchSteerAdmission.skipped} proposed tool call${dispatchSteerAdmission.skipped === 1 ? '' : 's'} after your steer; started calls finished.` });
+    }
+    if (toolDispatchCount === toolDispatchCountAtRoundStart && !dispatchSteerAdmission.stopped) idleToolRounds += 1;
     else idleToolRounds = 0;
     if (idleToolRounds >= idleRoundLimit) {
       console.warn(`[v2] IDLE ROUND LIMIT: ${idleToolRounds} consecutive rounds dispatched no tool; ending turn at round ${round + 1}`);

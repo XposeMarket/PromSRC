@@ -539,6 +539,9 @@ export class OpenAICodexAdapter implements LLMProvider {
         }
         throw error;
       }
+      // The abort listener below only sees future aborts; a cancel that landed
+      // while awaiting credentials or before a retry must not start a request.
+      if (options?.abortSignal?.aborted) throw new Error('openai_codex request canceled by client');
       const controller = new AbortController();
       const requestStartedAt = Date.now();
       let abortReason = '';

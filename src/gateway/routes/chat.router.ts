@@ -2159,7 +2159,7 @@ registerEmailComposerRoutes(router);
 registerSteerRoutes(router, { getMainChatStream });
 export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
   isBusy: (sid) => reconcileMainChatTurn(sid).active || mainChatTurnCoordinator.isActive(sid),
-  steer: (body) => applyChatSteer(body, getMainChatStream),
+  steer: (body) => applyChatSteer(body, getMainChatStream, { explicitForegroundUser: true }),
   run: (item, admissionLease) => runAdmittedMainChatTurn({
     body: item.body, resolvedSessionId: item.sessionId, admissionLease,
     clientRequestId: item.id, requestFingerprint: fingerprintMainChatRequest(item.body),

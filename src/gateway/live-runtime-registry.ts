@@ -104,6 +104,8 @@ export interface LiveRuntimeSnapshot {
 }
 
 export interface RuntimeSteerEvent {
+  /** Set by the gateway's foreground user-steer ingress, not by an HTTP field. */
+  foregroundUserSteer?: true;
   id: string;
   sessionId: string;
   message: string;
@@ -1164,6 +1166,7 @@ export function addPendingRuntimeSteer(
     id: String(input.id || crypto.randomUUID()),
     sessionId: String(input.sessionId || record.sessionId || '').trim(),
     message: message || `User sent ${attachments.length + attachmentPreviews.length} attachment(s) as a live steer.`,
+    ...(input.foregroundUserSteer === true && record.kind === 'main_chat' && !input.kind && record.sessionId === input.sessionId ? { foregroundUserSteer: true as const } : {}),
     source: input.source ? String(input.source) : undefined,
     createdAt: Number(input.createdAt || Date.now()),
     clientRequestId: input.clientRequestId ? String(input.clientRequestId) : undefined,
@@ -1207,7 +1210,29 @@ export function addPendingRuntimeSteer(
     updatedAt: Date.now(),
   };
   persistRuntime(toSnapshot(record), 'steer_queued', { steerId: event.id, source: event.source });
+  if (event.foregroundUserSteer) {
+    for (const wake of [...(foregroundSteerListeners.get(record) || [])]) {
+      try { wake(); } catch { /* A listener cannot invalidate acceptance. */ }
+    }
+  }
   return { ok: true, runtime: toSnapshot(record), event };
+}
+
+// Key by the actual local run, not session: coexisting turns and mirrored hosts must never interrupt each other.
+const foregroundSteerListeners = new WeakMap<LiveRuntimeRecord, Set<() => void>>();
+export function hasPendingForegroundUserSteer(runtimeId: string): boolean {
+  return activeRuntimes.get(runtimeId)?.pendingSteers?.some(s => s.foregroundUserSteer === true) === true;
+}
+export function onForegroundUserSteer(runtimeId: string, listener: () => void): () => void {
+  const record = activeRuntimes.get(runtimeId);
+  if (!record || record.kind !== 'main_chat' || isRemoteRecord(record)) return () => {};
+  const listeners = foregroundSteerListeners.get(record) ?? new Set<() => void>();
+  foregroundSteerListeners.set(record, listeners);
+  listeners.add(listener);
+  if (hasPendingForegroundUserSteer(runtimeId)) {
+    try { listener(); } catch { listeners.delete(listener); throw new Error('Foreground steer listener failed.'); }
+  }
+  return () => { listeners.delete(listener); };
 }
 
 type RuntimeSteersDeliveredListener = (events: RuntimeSteerEvent[]) => void;
@@ -1234,11 +1259,13 @@ export function markRuntimeSteersDelivered(events: RuntimeSteerEvent[]): void {
   }
 }
 
-export function consumePendingRuntimeSteersForSession(sessionId: string, limit = 4): RuntimeSteerEvent[] {
+export function consumePendingRuntimeSteersForSession(sessionId: string, limit = 4, runtimeId?: string): RuntimeSteerEvent[] {
   const sid = String(sessionId || '').trim();
   if (!sid) return [];
   const out: RuntimeSteerEvent[] = [];
+  const foregroundOwner = runtimeId && activeRuntimes.get(runtimeId)?.kind === 'main_chat';
   for (const record of activeRuntimes.values()) {
+    if (runtimeId && record.id !== runtimeId && (foregroundOwner || record.kind === 'main_chat')) continue;
     const isChatMatch = (isSteerableChatRuntimeKind(record.kind) || isSteerableBackgroundAgentRuntimeKind(record.kind))
       && String(record.sessionId || '') === sid;
     const isTaskMatch = isSteerableTaskRuntimeKind(record.kind)
@@ -1246,21 +1273,22 @@ export function consumePendingRuntimeSteersForSession(sessionId: string, limit =
       && sid === `task_${record.taskId}`;
     if (!isChatMatch && !isTaskMatch) continue;
     const queue = Array.isArray(record.pendingSteers) ? record.pendingSteers : [];
+    const batchStart = out.length;
     while (queue.length && out.length < limit) {
       const event = queue.shift();
       if (event) out.push(event);
     }
-    if (out.length) {
+    if (out.length > batchStart) {
       record.pendingSteers = queue;
       record.updatedAt = Date.now();
       record.checkpoint = {
         ...(record.checkpoint || {}),
         pendingSteerCount: queue.length,
-        consumedSteerCount: Number(record.checkpoint?.consumedSteerCount || 0) + out.length,
+        consumedSteerCount: Number(record.checkpoint?.consumedSteerCount || 0) + (out.length - batchStart),
         lastConsumedSteerAt: Date.now(),
         updatedAt: Date.now(),
       };
-      persistRuntime(toSnapshot(record), 'steer_consumed', { consumed: out.length });
+      persistRuntime(toSnapshot(record), 'steer_consumed', { consumed: out.length - batchStart, steerIds: out.slice(batchStart).map(s => s.id) });
     }
     if (out.length >= limit) break;
   }

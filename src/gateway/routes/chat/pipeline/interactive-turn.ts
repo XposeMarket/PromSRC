@@ -702,7 +702,7 @@ export async function runInteractiveTurn(
         promptMemoryMode: flags?.promptMemoryMode,
         brainRunBudget: flags?.brainRunBudget,
         predecessorRuntimeId: flags?.predecessorRuntimeId,
-        runtimeId: flags?.runtimeId,
+        runtimeId: flags?.runtimeId || ownedTurnRuntimeId || localMainChatStream?.runtimeId || undefined,
         // Restart-resumed turns keep the root turn id so the cross-turn edit
         // log files pre- and post-restart edits under one turn.
         ...({ turnContextId: (flags as any)?.turnContextId } as any),

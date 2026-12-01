@@ -59,6 +59,7 @@ import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
  * not be able to give its steer another producer's provenance.
  */
 export interface ChatSteerInternalOptions {
+  explicitForegroundUser?: true;
   kind?: RuntimeSteerEvent['kind'];
   contextSummary?: string;
   channel?: 'web' | 'mobile' | 'system';
@@ -87,7 +88,7 @@ export function applyChatSteer(
     }
     const mobileQueueSteer = String(body.source || '').trim() === 'mobile_queue_button';
     const mobileSourceSteer = mobileQueueSteer || body.source === 'mobile_realtime_agent_steer';
-    const clientSteerId = mobileQueueSteer ? String(body.clientSteerId || '').trim().slice(0, 160) : '';
+    const clientSteerId = (mobileQueueSteer || internal.explicitForegroundUser) ? String(body.clientSteerId || '').trim().slice(0, 160) : '';
     // A response can be lost after the gateway accepted the steer. Retrying the
     // same queued item must not inject or display it a second time.
     const priorSteer = clientSteerId
@@ -117,6 +118,7 @@ export function applyChatSteer(
       clientRequestId: String(body.clientRequestId || '').trim() || undefined,
       attachments: steerAttachments,
       attachmentPreviews: steerAttachmentPreviews,
+      ...(internal.explicitForegroundUser ? { foregroundUserSteer: true as const } : {}),
       ...(internal.kind ? { kind: internal.kind } : {}),
       ...(internal.contextSummary ? { contextSummary: internal.contextSummary } : {}),
     });
@@ -259,7 +261,7 @@ router.post('/api/chat/steer', (req, res) => {
     res.status(409).json({ success: false, error: 'Manage this item through its mobile queue.' });
     return;
   }
-  const result = applyChatSteer(req.body || {}, deps.getMainChatStream);
+  const result = applyChatSteer(req.body || {}, deps.getMainChatStream, { explicitForegroundUser: true });
   res.status(result.status).json(result.body);
 });
 
