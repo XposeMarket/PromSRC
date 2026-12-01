@@ -5031,7 +5031,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         try {
           const result = await mobileGatewayFetch('/api/chat/steer', {
             method: 'POST',
-            body: JSON.stringify({ sessionId, message, source: 'realtime_agent_steer' }),
+            body: JSON.stringify({ sessionId, message, source: 'mobile_realtime_agent_steer' }),
           });
           ok = result?.success === true || result?.ok === true;
           error = result?.error || '';

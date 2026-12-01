@@ -6899,8 +6899,9 @@ function _refreshMobileDeliveryThread(sid) {
 }
 
 function _appendMobileDeliveryNotification(msg = {}) {
-  const sid = String(msg.sessionId || __pmChat.activeSessionId || MOBILE_CHAT_SESSION_ID).trim() || MOBILE_CHAT_SESSION_ID;
-  if (!__pmChat.threads[sid]) __pmChat.threads[sid] = [];
+  const sid = String(msg.sessionId || '').trim();
+  // Unknown threads load from durable history; a partial cache suppresses loading and retry.
+  if (!sid || !Object.hasOwn(__pmChat.threads, sid) || !Array.isArray(__pmChat.threads[sid])) return;
   const text = String(msg.text || msg.caption || '').trim();
   const media = _deliveryNotificationToMobileMedia(msg);
   const key = media ? _mobileMediaKey(media) : '';

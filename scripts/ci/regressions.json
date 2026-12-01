@@ -9,6 +9,11 @@
   },
   "regressions": [
     {
+      "name": "Verify mobile thread delivery boundaries and durable voice steer channels",
+      "run": ["node scripts/test-mobile-thread-order.mjs", "node scripts/test-mobile-steer-channel.cjs"],
+      "seconds": 4
+    },
+    {
       "name": "Verify mobile product/source card images use authenticated gateway URLs",
       "run": "node scripts/test-mobile-card-images.mjs",
       "seconds": 1
