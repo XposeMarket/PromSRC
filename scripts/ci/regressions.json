@@ -8,7 +8,6 @@
     }
   },
   "regressions": [
-    { "name": "Verify question card steps, back/forward navigation and the desktop card above the composer", "run": ["node scripts/test-question-card-step-nav.mjs", "node scripts/test-desktop-question-composer-contract.mjs", "node scripts/test-mobile-question-composer-contract.mjs", "node scripts/question-card-keyboard-regression.mjs"], "seconds": 12 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
@@ -699,6 +698,11 @@
       "name": "Verify run_js returns the last expression value for multi-statement scripts",
       "run": "npx tsx src/gateway/browser/run-js-script-value.regression.ts",
       "seconds": 1
+    },
+    {
+      "name": "Verify question card steps, back/forward navigation and the desktop card above the composer",
+      "run": ["node scripts/test-question-card-step-nav.mjs", "node scripts/test-desktop-question-composer-contract.mjs", "node scripts/test-mobile-question-composer-contract.mjs", "node scripts/question-card-keyboard-regression.mjs"],
+      "seconds": 12
     }
   ]
 }
