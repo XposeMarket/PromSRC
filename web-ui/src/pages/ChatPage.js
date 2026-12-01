@@ -15,6 +15,7 @@ import { api } from '../api.js';
 import { installComposerControls, pluginLabel } from '../features/chat/composer-plugin-controls.js';
 import { renderAgentPet } from '../components/agent-pets.js';
 import { backgroundSpawnLaneSummary, backgroundSpawnStatusLabel, mergeBackgroundReasoningSummary } from '../background-stream-summary.js';
+import { installDesktopChatRead } from '../features/chat/desktop-chat-read.js';
 import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js';
 import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { renderSourcePills } from '../cards/index.js';
@@ -8810,7 +8811,6 @@ async function openTerminalSession(id, source = 'terminal') {
 
     window.activeChatSessionId = id;
     setAgentSessionId(id);
-    markSessionRead(id);
     syncActiveChat();
     refreshVisibleChannelsList();
     if (source === 'voice_room') {
@@ -9005,10 +9005,6 @@ async function _openSession(id, generation) {
     refreshVisibleChannelsList();
     return sess;
   }
-  // A session is read when its conversation is actually opened. Clear this
-  // after the server refresh so stale local/server merge state cannot put it
-  // straight back into Unread (or keep it in the Priority attention group).
-  markSessionRead(id);
   // Establish project/non-project chrome before rendering the active chat so
   // the empty composer dock reflects the session's real context immediately.
   syncActiveChat();
@@ -9169,6 +9165,7 @@ function syncChatTopbarTitle() {
   }
 }
 
+installDesktopChatRead(getChatSessionById, markSessionRead);
 function markSessionRead(sessionId) {
   const sess = window.chatSessions.find(s => s.id === sessionId);
   if (!sess || sess.unread !== true) return false;
