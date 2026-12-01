@@ -14962,7 +14962,7 @@ function renderBackgroundAgentSidePaneHtml(record, timelineBudget = null) {
 function scheduleStreamingRenderFor(sessionId, renderFn) {
   const key = String(sessionId || '');
   if (!key || typeof renderFn !== 'function') { try { renderFn?.(); } catch {} return; }
-  desktopStreamRenderScheduler.schedule(`desktop:${key}`, renderFn);
+  if (isSessionVisibleInChatSurface(key)) desktopStreamRenderScheduler.schedule(`desktop:${key}`, renderFn);
 }
 
 function flushStreamingRenderFor(sessionId, renderFn) {
@@ -46105,7 +46105,7 @@ function applyMainChatStreamFrame(sessionId, frame, options = {}) {
 async function catchUpMainChatStream(sessionId, options = {}) {
   const sid = String(sessionId || '').trim();
   if (!sid) return null;
-  if (!_isMainChatStreamCatchupSessionVisible(sid)) return null;
+  if (!_isMainChatStreamCatchupSessionVisible(sid) && !(options.visibleReplayTail && !document.hidden && isSessionVisibleInChatSurface(sid))) return null;
   try {
     if (options.fullRefresh === true) {
       await _loadSessionFromServer(sid, {
@@ -46189,7 +46189,7 @@ async function catchUpMainChatStream(sessionId, options = {}) {
       syncActiveSessionRunState();
       renderProgressPanel();
       renderStreamingChatUpdate(sid);
-    }
+    } else if (events.length && options.visibleReplayTail) renderStreamingChatUpdate(sid);
     const lastSeq = Number(data?.stream?.lastSeq || 0) || 0;
     if (streamId && lastSeq > 0) {
       rememberDesktopActiveChatRun(sid, { streamId, lastSeq });
@@ -46414,7 +46414,8 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
   const isViewing = sid === window.activeChatSessionId;
   const renderIfViewing = () => {
     // Snapshot replays rebuild hundreds of frames in one tick and render once at the end.
-    if (!isViewing || sid !== window.activeChatSessionId || options.suppressRender === true) return;
+    if (options.suppressRender === true || !isSessionVisibleInChatSurface(sid)) return;
+    if (sid !== window.activeChatSessionId) return renderStreamingChatUpdate(sid);
     applyStreamStateToWindow(sid);
     syncActiveSessionRunState();
     renderProgressPanel();
@@ -46818,7 +46819,7 @@ async function rebuildDesktopStreamFromReplay(sid, streamId) {
   _desktopSnapshotReplayInFlight[sid] = true;
   try {
     const data = await fetchJsonWithTimeout(`/api/mobile/chat/stream/${encodeURIComponent(sid)}?after=0`, 6000);
-    if (!data || data.active !== true || sid !== window.activeChatSessionId) return false;
+    if (!data || data.active !== true || !isSessionVisibleInChatSurface(sid)) return false;
     const events = Array.isArray(data.events) ? data.events : [];
     const replayStreamId = String(data?.stream?.streamId || events[0]?.streamId || '').trim();
     if (!events.length || replayStreamId !== streamId) return false;
@@ -46866,12 +46867,12 @@ async function rebuildDesktopStreamFromReplay(sid, streamId) {
       applyStreamStateToWindow(sid);
       syncActiveSessionRunState();
       renderProgressPanel();
-      renderStreamingChatUpdate(sid);
     }
+    renderStreamingChatUpdate(sid);
     // Frames that arrived while the replay request was in flight.
     const replayedTo = getMainChatStreamLastSeq(sid, streamId);
     if (priorCursor > replayedTo || Number(data?.stream?.lastSeq || 0) > replayedTo) {
-      catchUpMainChatStream(sid).catch(() => {});
+      catchUpMainChatStream(sid, { visibleReplayTail: true, streamId, after: replayedTo }).catch(() => {});
     }
     return true;
   } catch (err) {
@@ -46885,7 +46886,7 @@ async function rebuildDesktopStreamFromReplay(sid, streamId) {
 wsEventBus.on('session_stream_snapshot', (snapshot = {}) => {
   const sid = String(snapshot.sessionId || '').trim();
   const streamId = String(snapshot.turnId || snapshot.streamId || '').trim();
-  if (!sid || !streamId || sid !== window.activeChatSessionId) return;
+  if (!sid || !streamId || !isSessionVisibleInChatSurface(sid) || desktopSessionHasLocalSseTurn(sid)) return;
   const seq = Math.max(0, Number(snapshot.seq || 0));
   if (getMainChatStreamLastSeq(sid, streamId) > seq) return;
   const sess = ensureChannelChatSession(sid);
@@ -46927,10 +46928,9 @@ wsEventBus.on('session_stream_snapshot', (snapshot = {}) => {
     cursors[sid] = { ...(cursors[sid] || {}), [streamId]: seq };
     (window._mainChatStreamActiveIdBySession || (window._mainChatStreamActiveIdBySession = {}))[sid] = streamId;
   }
-  applyStreamStateToWindow(sid);
-  syncActiveSessionRunState();
+  if (sid === window.activeChatSessionId) { applyStreamStateToWindow(sid); syncActiveSessionRunState(); }
   renderStreamingChatUpdate(sid);
-  if (!desktopSessionHasLocalSseTurn(sid)) rebuildDesktopStreamFromReplay(sid, streamId);
+  rebuildDesktopStreamFromReplay(sid, streamId);
 });
 wsEventBus.on('session_activity', ({ sessionId, state } = {}) => {
   const sid = String(sessionId || '').trim();
