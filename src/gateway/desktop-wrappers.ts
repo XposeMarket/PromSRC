@@ -221,6 +221,7 @@ export function getDesktopWrapperToolDefinitions(): any[] {
             capture: { type: 'string', enum: ['all', 'primary'] },
             monitor_index: { type: 'integer' },
             region: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: 'For region_screenshot/screenshot: [x1,y1,x2,y2] in virtual-desktop coordinates. The crop is taken before transport normalization, preserving native detail when under the screenshot size budget.' },
+            save_path: { type: 'string', description: 'For screenshot/region_screenshot/window_screenshot: also save the image to this workspace file (e.g. "out/proof.png").' },
             mode: { type: 'string', enum: ['normal', 'som'] },
             som: { type: 'boolean' },
             name: { type: 'string' },

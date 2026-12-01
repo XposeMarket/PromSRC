@@ -323,7 +323,48 @@ function gitStatusPaths(gitRoot: string): Set<string> {
   return result;
 }
 
-function captureDirectoryFiles(root: string, relativeRoot = '', priorityPaths: string[] = []): FileMapCapture {
+/**
+ * Prometheus-managed directories at the workspace root that keep their own
+ * history. The bundled skills folder (~2.7k files, ~28 MB on a fresh install)
+ * is versioned by the skill tools (skills/.history + skill-change-ledger.jsonl),
+ * but the non-Git terminal baseline walked and copied it before EVERY command
+ * (3.7 GB of snapshots across one 130-command benchmark). A user folder that is
+ * merely named "skills" (no SKILL.md bundles) stays tracked.
+ */
+export function managedWorkspaceRootDirs(workspacePath: string): string[] {
+  const skills = path.join(workspacePath, 'skills');
+  try {
+    if (!fs.statSync(skills).isDirectory()) return [];
+    if (fs.existsSync(path.join(skills, '.history')) || fs.existsSync(path.join(skills, 'skill-change-ledger.jsonl'))) return ['skills'];
+    const children = fs.readdirSync(skills, { withFileTypes: true }).filter((entry) => entry.isDirectory()).slice(0, 40);
+    return children.some((entry) => fs.existsSync(path.join(skills, entry.name, 'SKILL.md'))) ? ['skills'] : [];
+  } catch {
+    return [];
+  }
+}
+
+function isUnderRoots(relativePath: string, roots: string[]): boolean {
+  if (!roots.length) return false;
+  const first = normalizeRelative(relativePath).split('/')[0].toLowerCase();
+  return roots.some((root) => root.toLowerCase() === first);
+}
+
+/** The whole-workspace baseline snapshot a watcher-verified unchanged capture already points at, if it still exists. */
+function reusableRootSnapshot(capture: FileMapCapture, workspacePath: string): WorkspaceSnapshotRecord | null {
+  let shared: WorkspaceSnapshotRecord | null = null;
+  for (const file of capture.files.values()) {
+    const snapshot = file.baselineSnapshot;
+    if (!snapshot) return null;
+    if (snapshot.kind !== 'directory') continue;
+    if (shared && shared.id !== snapshot.id) return null;
+    shared = snapshot;
+  }
+  if (!shared || compareKey(shared.targetPath) !== compareKey(workspacePath)) return null;
+  if (!shared.manifestPath || !fs.existsSync(shared.manifestPath)) return null;
+  return shared;
+}
+
+function captureDirectoryFiles(root: string, relativeRoot = '', priorityPaths: string[] = [], excludeRootDirs: string[] = []): FileMapCapture {
   const files = new Map<string, FileFingerprint>();
   let totalBytes = 0;
   let truncated = false;
@@ -357,6 +398,7 @@ function captureDirectoryFiles(root: string, relativeRoot = '', priorityPaths: s
       if (truncated) return;
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory() && EXCLUDED_DIRECTORY_NAMES.has(entry.name.toLowerCase())) continue;
+      if (entry.isDirectory() && !relativeDirectory && isUnderRoots(entry.name, excludeRootDirs)) continue;
       const relative = normalizeRelative(path.join(relativeDirectory, entry.name));
       if (excludedFilePath(relative)) continue;
       const absolute = path.join(root, relative);
@@ -598,6 +640,8 @@ export class TerminalWorkspaceTracker {
   private readonly baselineHead: string;
   private readonly baselineStatus: Set<string>;
   private readonly commandPathHints: string[];
+  /** Workspace-root folders left out of both the before- and after-walk (see managedWorkspaceRootDirs). */
+  private managedRoots: string[] = [];
   private readonly missingBaselines = new Map<string, FileFingerprint>();
   private readonly baseline: FileMapCapture;
   private finalized = false;
@@ -628,21 +672,53 @@ export class TerminalWorkspaceTracker {
       ensurePrometheusHistoryExcluded(this.gitRoot);
       this.baseline = captureGitFiles(this.workspacePath, this.gitRoot, this.baselineHead, baselineStatus, this.commandPathHints);
     } else {
+      const managedRoots = this.managedRoots = managedWorkspaceRootDirs(this.workspacePath);
       const reusable = fast.baseline && cachedCaptureCoversHints(fast.baseline, this.workspacePath, this.commandPathHints)
         ? cloneCapture(fast.baseline)
         : null;
-      const capture = reusable || captureDirectoryFiles(this.workspacePath, '', this.commandPathHints);
+      // Nothing changed since the previous baseline (watcher generation is the
+      // same), so its whole-workspace snapshot is still an exact before-image.
+      // Copying the workspace again for every read-only command (tests, lint,
+      // `node --check`) only grew .prometheus/history.
+      const priorRoot = reusable && fast.baseline ? reusableRootSnapshot(fast.baseline, this.workspacePath) : null;
+      const capture = reusable || captureDirectoryFiles(this.workspacePath, '', this.commandPathHints, managedRoots);
       const capturedBytes = Array.from(capture.files.values()).reduce((sum, file) => sum + file.size, 0);
-      const rootSnapshot = !capture.truncated && capturedBytes <= MAX_TOTAL_BYTES
+      const rootSnapshot = priorRoot || (!capture.truncated && capturedBytes <= MAX_TOTAL_BYTES
         ? createWorkspaceSnapshot({
             workspacePath: this.workspacePath,
             targetPath: this.workspacePath,
             displayPath: '.',
             operation: 'terminal_baseline',
+            excludeRelativeRoots: managedRoots,
           })
-        : null;
+        : null);
       if (rootSnapshot) {
-        for (const file of capture.files.values()) {
+        const priorFiles = priorRoot ? fast.baseline!.files : null;
+        for (const [key, file] of capture.files.entries()) {
+          const prior = priorFiles?.get(key);
+          if (prior?.baselineSnapshot) {
+            file.baselineKind = prior.baselineKind;
+            file.baselineId = prior.baselineId;
+            file.baselineSnapshot = prior.baselineSnapshot;
+            continue;
+          }
+          if (isUnderRoots(file.relativePath, managedRoots)) {
+            // Command-named file inside a managed root: the root snapshot leaves
+            // that folder out, so keep this one file's own before-image.
+            if (file.size > MAX_TOTAL_BYTES) continue;
+            const snapshot = createWorkspaceSnapshot({
+              workspacePath: this.workspacePath,
+              targetPath: file.absolutePath,
+              displayPath: file.relativePath,
+              operation: 'terminal_baseline',
+            });
+            if (snapshot) {
+              file.baselineKind = 'turn-snapshot';
+              file.baselineId = snapshot.id;
+              file.baselineSnapshot = snapshot;
+            }
+            continue;
+          }
           file.baselineKind = 'turn-snapshot';
           file.baselineId = rootSnapshot.id;
           file.baselineSnapshot = rootSnapshot;
@@ -679,9 +755,12 @@ export class TerminalWorkspaceTracker {
     // A command can create a file that did not exist in the baseline. Keep a
     // missing snapshot for each explicit target so Undo can remove it again.
     // A complete root snapshot already contains this information.
-    if (!this.baselineSnapshot) {
+    // The root snapshot leaves managed roots out, so hinted paths there still
+    // need their own missing-file snapshot.
+    if (!this.baselineSnapshot || this.managedRoots.length) {
       for (const hint of this.commandPathHints) {
         if (fs.existsSync(hint) || excludedFilePath(path.relative(this.workspacePath, hint))) continue;
+        if (this.baselineSnapshot && !isUnderRoots(path.relative(this.workspacePath, hint), this.managedRoots)) continue;
         const snapshot = createWorkspaceSnapshot({
           workspacePath: this.workspacePath,
           targetPath: hint,
@@ -764,7 +843,13 @@ export class TerminalWorkspaceTracker {
       after = captureGitFiles(this.workspacePath, this.gitRoot, this.baselineHead, new Set<string>(), this.commandPathHints, candidates);
       this.synthesizeHeadBaselines(candidates);
     } else {
-      after = captureDirectoryFiles(this.workspacePath, '', this.commandPathHints);
+      // Files under managed roots that the baseline captured explicitly (a
+      // hinted skill file, possibly from a reused earlier baseline) must be
+      // re-captured too, or the comparison reports them as deleted.
+      const managedKnown = this.managedRoots.length
+        ? Array.from(this.baseline.files.values()).filter((file) => isUnderRoots(file.relativePath, this.managedRoots)).map((file) => file.absolutePath)
+        : [];
+      after = captureDirectoryFiles(this.workspacePath, '', [...this.commandPathHints, ...managedKnown], this.managedRoots);
     }
     if (!options.unchanged) this.afterCapture = after;
     const changes: TerminalWorkspaceChange[] = [];

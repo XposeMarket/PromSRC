@@ -18,6 +18,9 @@ globalThis.fetch = async (_url, init) => {
 };
 async function main() {
   try {
+    await adapter.chat([{ role: 'user', content: 'test' }], 'claude-haiku-4-5', { think: 'medium', max_tokens: 4000 });
+    assert.equal(request.max_tokens, 4000);
+    assert.ok(request.thinking.budget_tokens >= 1024 && request.thinking.budget_tokens < 4000);
     for (const model of models) {
       assert.ok(ANTHROPIC_MODELS.includes(model));
       assert.equal(supportsFastSpeed('anthropic', model), true);

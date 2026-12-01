@@ -60,6 +60,8 @@ export function getBrowserToolDefinitions(): any[] {
             text: { type: 'string', description: 'Text for text_contains watches.' },
             timeout_ms: { type: 'number' },
             ms: { type: 'number', description: 'Milliseconds for wait.' },
+            save_path: { type: 'string', description: 'For screenshot: also save the image to this workspace file (e.g. "out/proof.png"). The result gives the saved path.' },
+            full_page: { type: 'boolean', description: 'For screenshot with save_path: capture the whole scrollable page.' },
             observe: { type: 'string', enum: OBSERVE_MODE_ENUM },
           },
         },

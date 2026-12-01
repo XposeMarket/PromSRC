@@ -328,7 +328,10 @@ export function appendModelUsageEvent(event: Omit<ModelUsageEvent, 'timestamp'> 
     // call so prompt-cache behavior is observable live. Only logged when the provider
     // actually returns usage (source === 'provider'); estimates are silent to avoid noise.
     if (full.source === 'provider') {
-      const cacheableInput = full.inputTokens + full.cacheReadTokens;
+      // OpenAI-style usage already counts cached tokens inside inputTokens.
+      const cacheableInput = cacheUsageIsSeparateFromInput(full.provider)
+        ? full.inputTokens + full.cacheReadTokens
+        : full.inputTokens;
       const hitRatio = cacheableInput > 0
         ? Math.round((full.cacheReadTokens / cacheableInput) * 100)
         : 0;

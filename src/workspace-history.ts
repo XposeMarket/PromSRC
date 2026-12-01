@@ -19,6 +19,8 @@ export interface WorkspaceSnapshotRecord {
   capped?: boolean;
   contentPath?: string;
   manifestPath: string;
+  /** Top-level directories (relative to targetPath) deliberately left out of a directory snapshot. Restore leaves them untouched. */
+  excludedRoots?: string[];
 }
 
 export interface WorkspaceSnapshotRef {
@@ -119,7 +121,22 @@ function sha256File(filePath: string): string {
   return hash.digest('hex');
 }
 
-function walkAndCopyDirectory(srcRoot: string, destRoot: string): { fileCount: number; sizeBytes: number; capped: boolean } {
+/**
+ * True for paths a directory snapshot never captures: Prometheus history, the
+ * generated/dependency directories, excluded file names, and any top-level
+ * root the snapshot opted out of. Restore must leave exactly these alone.
+ */
+function isSnapshotExcludedRel(normalizedRel: string, excludedRoots: string[] = []): boolean {
+  if (!normalizedRel) return false;
+  if (normalizedRel === HISTORY_DIR || normalizedRel.startsWith(`${HISTORY_DIR}/`)) return true;
+  const parts = normalizedRel.split('/');
+  if (parts.some((part) => SNAPSHOT_EXCLUDED_DIRECTORIES.has(part.toLowerCase()))) return true;
+  if (SNAPSHOT_EXCLUDED_FILES.has(parts[parts.length - 1].toLowerCase())) return true;
+  const first = parts[0].toLowerCase();
+  return excludedRoots.some((root) => String(root || '').toLowerCase() === first);
+}
+
+function walkAndCopyDirectory(srcRoot: string, destRoot: string, excludedRoots: string[] = []): { fileCount: number; sizeBytes: number; capped: boolean } {
   let fileCount = 0;
   let sizeBytes = 0;
   let capped = false;
@@ -138,7 +155,7 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string): { fileCount: n
       const src = path.join(dir, entry.name);
       const rel = path.relative(srcRoot, src);
       const normalizedRel = rel.replace(/\\/g, '/');
-      if (!rel || normalizedRel.startsWith(`${HISTORY_DIR}/`) || normalizedRel.split('/').some((part) => SNAPSHOT_EXCLUDED_DIRECTORIES.has(part.toLowerCase())) || SNAPSHOT_EXCLUDED_FILES.has(entry.name.toLowerCase())) continue;
+      if (!rel || isSnapshotExcludedRel(normalizedRel, excludedRoots)) continue;
       const dest = path.join(destRoot, rel);
       if (entry.isDirectory()) {
         walk(src);
@@ -166,11 +183,126 @@ function walkAndCopyDirectory(srcRoot: string, destRoot: string): { fileCount: n
   return { fileCount, sizeBytes, capped };
 }
 
+/**
+ * Put a directory back to its snapshot without touching what the snapshot
+ * never captured. The old restore removed the whole target first, so undoing a
+ * whole-workspace terminal baseline deleted .prometheus (including the snapshot
+ * being restored), audit, node_modules and .git.
+ */
+/**
+ * Refuse a restore that reaches its target through a junction/symlink: the
+ * target itself or ANY ancestor below the workspace root. Lexical and physical
+ * paths must agree, otherwise a write/delete would land somewhere else.
+ */
+function assertNoLinkedPath(workspacePath: string, targetPath: string): void {
+  const root = path.resolve(workspacePath);
+  let probe = path.resolve(targetPath);
+  // lstat, not existsSync: a dangling link exists as a path component and must
+  // be judged (realpath then throws -> refused), not skipped.
+  while (!lstatOrNull(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  const fold = (value: string) => {
+    const normalized = value.replace(/\\/g, '/');
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  };
+  const lexical = fold(path.relative(root, probe));
+  const physical = fold(path.relative(fs.realpathSync.native(root), fs.realpathSync.native(probe)));
+  if (lexical !== physical) throw new Error(`refusing to restore through a linked folder: ${targetPath}`);
+}
+
+function lstatOrNull(p: string): fs.Stats | null {
+  try { return fs.lstatSync(p); } catch { return null; }
+}
+
+function restoreDirectorySnapshot(contentPath: string, targetPath: string, excludedRoots: string[] = []): void {
+  // Never restore through a link/junction: writes or deletes would land
+  // outside the snapshot's scope. Preflight everything before touching disk.
+  const targetStat = lstatOrNull(targetPath);
+  if (targetStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${targetPath}`);
+  const assertRemovable = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const child = path.join(dir, entry.name);
+      const rel = path.relative(targetPath, child).split(path.sep).join('/');
+      if (entry.isSymbolicLink() || isSnapshotExcludedRel(rel, excludedRoots)) {
+        throw new Error(`cannot replace directory containing retained content: ${child}`);
+      }
+      if (entry.isDirectory()) assertRemovable(child);
+    }
+  };
+  const preflight = (dir: string): void => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const src = path.join(dir, entry.name);
+      const dest = path.join(targetPath, path.relative(contentPath, src));
+      const destStat = lstatOrNull(dest);
+      if (destStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${dest}`);
+      if (entry.isSymbolicLink()) throw new Error('unexpected link in snapshot content');
+      if (entry.isFile() && destStat?.isDirectory()) assertRemovable(dest);
+      if (entry.isDirectory()) preflight(src);
+    }
+  };
+  preflight(contentPath);
+  // The target directory itself was replaced by a regular file: remove only that file.
+  if (targetStat && !targetStat.isDirectory()) fs.rmSync(targetPath, { force: true });
+  fs.mkdirSync(targetPath, { recursive: true });
+  const relOf = (abs: string) => path.relative(targetPath, abs).replace(/\\/g, '/');
+  // 1) Remove covered paths that did not exist at snapshot time.
+  const prune = (dir: string): void => {
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      const rel = relOf(abs);
+      if (!rel || isSnapshotExcludedRel(rel, excludedRoots)) continue;
+      // Snapshots never capture links/junctions, so never delete one either.
+      if (entry.isSymbolicLink()) continue;
+      const inSnapshot = path.join(contentPath, rel);
+      let snapshotStat: fs.Stats | null = null;
+      try { snapshotStat = fs.statSync(inSnapshot); } catch { snapshotStat = null; }
+      if (entry.isDirectory()) {
+        prune(abs);
+        if (!snapshotStat || !snapshotStat.isDirectory()) {
+          try { if (!fs.readdirSync(abs).length) fs.rmdirSync(abs); } catch { /* keep non-empty (excluded content) */ }
+        }
+        continue;
+      }
+      if (!snapshotStat || !snapshotStat.isFile()) fs.rmSync(abs, { force: true });
+    }
+  };
+  prune(targetPath);
+  // 2) Copy every snapshotted file back.
+  const copy = (dir: string): void => {
+    let entries: fs.Dirent[] = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const src = path.join(dir, entry.name);
+      const rel = path.relative(contentPath, src);
+      const dest = path.join(targetPath, rel);
+      const destStat = lstatOrNull(dest);
+      if (destStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${dest}`);
+      if (entry.isDirectory()) {
+        if (destStat && !destStat.isDirectory()) fs.rmSync(dest, { force: true }); // covered file -> dir
+        fs.mkdirSync(dest, { recursive: true });
+        copy(src);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      // Covered dir -> file: prune already removed its covered content; a
+      // non-empty remainder is excluded content we must not delete.
+      if (destStat?.isDirectory()) fs.rmdirSync(dest);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(src, dest);
+    }
+  };
+  copy(contentPath);
+}
+
 export function createWorkspaceSnapshot(input: {
   workspacePath: string;
   targetPath: string;
   operation: string;
   displayPath?: string;
+  /** Top-level directories under targetPath to leave out (e.g. the workspace's Prometheus-managed skills/). */
+  excludeRelativeRoots?: string[];
 }): WorkspaceSnapshotRecord | null {
   try {
     const workspacePath = path.resolve(input.workspacePath);
@@ -219,7 +351,10 @@ export function createWorkspaceSnapshot(input: {
     }
 
     if (stat.isDirectory()) {
-      const result = walkAndCopyDirectory(targetPath, contentPath);
+      const excludedRoots = (input.excludeRelativeRoots || []).map((value) => String(value || '').trim()).filter(Boolean);
+      const result = walkAndCopyDirectory(targetPath, contentPath, excludedRoots);
+      // An empty directory still restores to an empty directory.
+      fs.mkdirSync(contentPath, { recursive: true });
       const next: WorkspaceSnapshotRecord = {
         ...base,
         kind: 'directory',
@@ -227,6 +362,7 @@ export function createWorkspaceSnapshot(input: {
         sizeBytes: result.sizeBytes,
         capped: result.capped,
         contentPath,
+        ...(excludedRoots.length ? { excludedRoots } : {}),
       };
       fs.writeFileSync(next.manifestPath, JSON.stringify(next, null, 2), 'utf-8');
       return next;
@@ -394,9 +530,19 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
   preview?: any;
 } {
   try {
+    if (!/^[a-zA-Z0-9._-]+$/.test(snapshotId) || snapshotId === '.' || snapshotId === '..') throw new Error('invalid snapshot id');
     const manifestPath = findSnapshotManifest(workspacePath, snapshotId);
     if (!manifestPath) return { ok: false, restored: [], deleted: [], error: `snapshot not found: ${snapshotId}` };
+    assertNoLinkedPath(workspacePath, manifestPath);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as WorkspaceSnapshotRecord;
+    const history = historyRoot(workspacePath);
+    if (manifest.id !== snapshotId || normalizeForCompare(manifest.workspacePath) !== normalizeForCompare(workspacePath)
+      || !manifest.targetPath || !isPathInside(workspacePath, manifest.targetPath) || isPathInside(history, manifest.targetPath)
+      || (isPathInside(manifest.targetPath, history) && (!manifest.existed || manifest.kind !== 'directory'))) throw new Error('snapshot does not belong to this workspace or target');
+    if (manifest.contentPath) {
+      if (normalizeForCompare(manifest.contentPath) !== normalizeForCompare(path.join(path.dirname(manifestPath), 'content'))) throw new Error('invalid snapshot content path');
+      assertNoLinkedPath(workspacePath, manifest.contentPath);
+    }
     const preview = {
       id: manifest.id,
       operation: manifest.operation,
@@ -411,9 +557,13 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
 
     const targetPath = path.resolve(manifest.targetPath);
     if (!manifest.existed) {
-      if (fs.existsSync(targetPath)) fs.rmSync(targetPath, { recursive: true, force: true });
+      assertNoLinkedPath(workspacePath, path.dirname(targetPath));
+      const created = lstatOrNull(targetPath);
+      if (created?.isSymbolicLink()) fs.unlinkSync(targetPath); // remove the link, never its target
+      else if (created) fs.rmSync(targetPath, { recursive: true, force: true });
       return { ok: true, restored: [], deleted: [targetPath] };
     }
+    assertNoLinkedPath(workspacePath, lstatOrNull(targetPath) ? targetPath : path.dirname(targetPath));
 
     if (!manifest.contentPath || !fs.existsSync(manifest.contentPath)) {
       return { ok: false, restored: [], deleted: [], error: `snapshot content missing: ${snapshotId}` };
@@ -421,9 +571,9 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
 
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     if (manifest.kind === 'directory') {
-      fs.rmSync(targetPath, { recursive: true, force: true });
-      fs.cpSync(manifest.contentPath, targetPath, { recursive: true });
+      restoreDirectorySnapshot(manifest.contentPath, targetPath, Array.isArray(manifest.excludedRoots) ? manifest.excludedRoots : []);
     } else {
+      if (lstatOrNull(targetPath)?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${targetPath}`);
       fs.copyFileSync(manifest.contentPath, targetPath);
     }
     return { ok: true, restored: [targetPath], deleted: [] };

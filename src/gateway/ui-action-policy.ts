@@ -49,7 +49,16 @@ const reHandoffPassword = /\b(change|reset|update)\b.*\bpassword\b|\bpassword\b.
 const reBypassSafety = /\b(bypass|ignore|skip)\b.*\b(safety|warning|interstitial|paywall|not secure|certificate)\b|\bpaywall\b/i;
 const reCaptcha = /\bcaptcha\b|\brecaptcha\b|\bhcaptcha\b|"i'?m not a robot"/i;
 const reDelete = /\b(delete|remove|erase|trash|cancel)\b.*\b(account|email|post|file|message|appointment|reservation|calendar|meeting|subscription)\b|\bpermanently delete\b/i;
-const reFinalSubmit = /\b(send|post|publish|submit|purchase|buy|pay|order|checkout|confirm|place order|transfer|apply)\b/i;
+// Bare "apply" is not final: "Apply" coupon/filters/settings buttons are
+// everywhere, and the gate blocked a cart's coupon Apply as a purchase
+// (harness bench 2026-11-30). Job/loan applications still gate on
+// "apply now" / "apply for" / "submit application".
+const reFinalSubmit = /\b(send|post|publish|submit|purchase|buy|pay|order|checkout|confirm|place order|transfer|apply (?:now|for|payment|credit|balance|points|gift ?cards?))\b/i;
+// Navigation phrases that merely contain a final verb (any role).
+const reBenignNavPhrase = /\b(order (?:history|status|details|summary|number|tracking)|track (?:your |my )?orders?|view (?:your |my )?orders?|sort order|order by)\b/gi;
+// Field labels, exempt only when the target is an input (a "Confirm email" BUTTON still gates).
+const reBenignFieldPhrase = /\b(post ?code|postal|confirm (?:your )?(?:email|password)(?: address)?)\b/gi;
+const reInputRole = /^\s*(?:textbox|searchbox|combobox|spinbutton|input|field)\b/i;
 const reAccountCreate = /\b(create|sign up|register)\b.*\baccount\b|\bcreate account\b/i;
 const rePermissions = /\b(permission|share|sharing|access|grant access|api key|oauth|token)\b/i;
 const reInstall = /\b(install|add)\b.*\b(extension|add-?on|software|app)\b|\binstall\b/i;
@@ -100,7 +109,9 @@ export function evaluateUiActionRisk(ctx: UiActionContext): UiRiskDecision {
 
   // Final-action verbs on input tools: send/post/submit/purchase/etc.
   const isInputTool = /(_click|_press_key|_type|_fill|_form_input|_drag)/.test(tool);
-  if (isInputTool && reFinalSubmit.test(intent)) {
+  let submitIntent = intent.replace(reBenignNavPhrase, ' ');
+  if (reInputRole.test(intent)) submitIntent = submitIntent.replace(reBenignFieldPhrase, ' ');
+  if (isInputTool && reFinalSubmit.test(submitIntent)) {
     if (ctx.hasFinalActionApproval) {
       return { mode: 'allow', actionKind: 'final_submit', reason: 'Final action carries a valid one-shot approval.' };
     }

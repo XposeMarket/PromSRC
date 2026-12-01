@@ -626,6 +626,21 @@
       "name": "Verify gateway boot speed (build freshness stamps, planned-restart fast path, dist prune ownership)",
       "run": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-prune-dist.mjs && npx tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts",
       "seconds": 3
+    },
+    {
+      "name": "Verify directory snapshot restore keeps excluded paths and terminal baselines skip managed skills",
+      "run": "npx tsx src/workspace-history-root-restore.regression.ts",
+      "seconds": 3
+    },
+    {
+      "name": "Verify strict-schema placeholder args, workspace_run command preference and screenshot save_path",
+      "run": "npx tsx src/gateway/agents-runtime/harness-friction.regression.ts",
+      "seconds": 2
+    },
+    {
+      "name": "Verify run_js returns the last expression value for multi-statement scripts",
+      "run": "npx tsx src/gateway/browser/run-js-script-value.regression.ts",
+      "seconds": 1
     }
   ]
 }

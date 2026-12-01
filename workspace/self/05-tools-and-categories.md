@@ -188,3 +188,10 @@ Explicit file windows are honored before default limits. Return code and command
 
 ## Category-state helper extraction (PR #957 CI follow-up)
 `src/gateway/session-tool-categories.ts` owns session category types, normalization (including legacy warm-list loading), default warm categories, usage refresh, and failed-activation warm-list restoration. `session.ts` retains session lookup, mutation, and persistence and re-exports its existing public category types/default list. This keeps the unchanged `check:file-budgets` limit satisfied without changing retention behavior.
+
+
+## Strict-schema placeholders, workspace_run, terminal snapshots (perf/harness-parity, 2026-11-30)
+- `normalizeWorkspaceWrapperTool` (workspace_run): when `command` is non-empty and program/argv/search are also sent (models often send both, quoted differently), the shell `command` wins instead of an error. A placeholder `shell` on a literal program/argv run is ignored. Explicit pty/elevated/stdin/visible literal requests still error.
+- `stripBrowserPlaceholderArgs` (browser wrappers): blank strings, empty arrays and all-blank objects are "not set" (except `text`/`code`/`value`), and key chords are dropped from non-key actions.
+- Terminal change tracking in a non-Git workspace: the per-command whole-workspace baseline skips the Prometheus-managed `skills/` folder (versioned by the skill tools: `skills/.history`, `skill-change-ledger.jsonl`; a user folder merely named skills stays tracked) and reuses the previous root snapshot when the watcher generation is unchanged. Before this a fresh install copied ~28 MB of bundled skills before every command (3.7 GB across one benchmark).
+- `restoreWorkspaceSnapshot` for directory snapshots no longer `rmSync`s the target. It prunes only paths the snapshot covers and copies the snapshot back, leaving `.prometheus`, `audit`, `node_modules`, `.git` and manifest `excludedRoots` alone (`src/workspace-history-root-restore.regression.ts`). Before this, undoing a turn that ran a terminal command on a small non-Git workspace (every fresh install) deleted the whole workspace, including the snapshot being restored.

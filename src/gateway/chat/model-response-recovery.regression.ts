@@ -2,19 +2,52 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionResponse } from './model-response-recovery';
+import { resolveModelContextProfile } from '../context/model-context';
 import { readChatRouterSource } from '../../testing/chat-router-source';
 import { CodexIncompleteStreamError, type CodexStreamDiagnostics } from '../../providers/openai-codex-adapter';
 import { ModelCallWorkerError } from '../process/model-call-worker-pool';
 import { modelCallProviderErrorFields } from '../process/model-call-worker-protocol';
 
 const recovery = new ModelResponseRecovery();
+// Unknown limit: the historical floor stays (16k first, 32k after a cap hit).
 assert.equal(recovery.outputBudget('anthropic', 'claude-fable-5-1'), 16384);
 assert.equal(recovery.outputBudget('openai', 'gpt'), 4096);
+// Known limit (harness bench 2026-11-30): Haiku 5.5 supports 128k, so a whole-file
+// write must not be cut at 16k and redone in chunks.
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }), 64_000);
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-4-5', { maxOutputTokens: 64_000 }), 64_000);
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-3-5-sonnet', { maxOutputTokens: 8_192 }), 16_384, 'never below the old floor');
+assert.equal(new ModelResponseRecovery().outputBudget('xai', 'grok-4.7', { maxOutputTokens: 8_192 }), 8_192);
+assert.equal(new ModelResponseRecovery().outputBudget('openai', 'gpt-6-sol', { maxOutputTokens: 128_000 }), 32_768);
+assert.equal(new ModelResponseRecovery().outputBudget('ollama', 'llama3', { maxOutputTokens: 1_228 }), 4_096, 'local models keep the old minimum');
+// Real resolver -> budget (output provenance is tracked separately from the context-window source).
+{
+  const configured = resolveModelContextProfile('anthropic', 'claude-opus-5-5', undefined, { llm: { provider: 'anthropic', providers: { anthropic: { max_output_tokens: 20_000 } } }, session: {} });
+  assert.equal(configured.maxOutputSource, 'config_override');
+  const r = new ModelResponseRecovery();
+  assert.equal(r.outputBudget('anthropic', 'claude-opus-5-5', configured), 20_000);
+  r.inspect({}, 'max_tokens');
+  assert.equal(r.outputBudget('anthropic', 'claude-opus-5-5', configured), 20_000, 'configured ceiling holds on retry');
+  const meta = resolveModelContextProfile('openai', 'some-model', { maxOutputTokens: 2_000 } as any, { llm: { provider: 'openai', providers: {} }, session: {} });
+  assert.equal(meta.maxOutputSource, 'provider_metadata');
+  assert.equal(new ModelResponseRecovery().outputBudget('openai', 'some-model', meta), 2_000, 'provider-reported limit is a hard ceiling');
+}
+const override = new ModelResponseRecovery();
+assert.equal(override.outputBudget('anthropic', 'claude-opus-5-5', { maxOutputTokens: 20_000, maxOutputSource: 'config_override' }), 20_000, 'a configured max_output_tokens override is honored');
+override.inspect({}, 'max_tokens');
+assert.equal(override.outputBudget('anthropic', 'claude-opus-5-5', { maxOutputTokens: 20_000, maxOutputSource: 'config_override' }), 20_000, 'and stays a hard ceiling after a cap hit');
+// The context budget's free space bounds the request (never below the old fixed value).
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }, 40_000), 40_000);
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-4-5', { maxOutputTokens: 64_000 }, 9_000), 9_000, 'known context room is a hard limit');
+const haiku = new ModelResponseRecovery();
+haiku.inspect({}, 'max_tokens');
+assert.equal(haiku.outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }), 128_000, 'after a cap hit, grow to the model max');
 const limited = recovery.inspect({ content: null }, 'max_tokens');
 assert.equal(limited.action, 'retry');
 if (limited.action === 'retry') {
   assert.match(limited.prompt, /output token limit/);
-  assert.match(limited.prompt, /fewer than 250 lines/);
+  assert.match(limited.prompt, /2-4 large parts/);
+  assert.doesNotMatch(limited.prompt, /fewer than 250 lines/, 'tiny-chunk advice turned one write into 30 appends');
   assert.match(limited.prompt, /NOT executed/);
 }
 assert.equal(recovery.outputBudget('anthropic', 'claude-fable-5-1'), 32768);

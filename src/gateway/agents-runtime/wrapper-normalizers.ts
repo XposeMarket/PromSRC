@@ -546,6 +546,16 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
       // which passes each argument exactly and still goes through the same deny and approval checks.
       if (commandUsed && args.search == null && typeof args.program === 'string' && Array.isArray(args.argv) && args.argv.length
         && args.argv.every((a: unknown) => typeof a === 'string') && String(args.command).trim() === [args.program, ...args.argv].join(' ')) delete args.command;
+      // Both forms, differing only in quoting/escaping (`node -e "..."` vs argv
+      // ['-e', '...']), describe one command. Rejecting it cost a full model
+      // round trip every time (harness bench 2026-11-30). The shell form is the
+      // primary one, and deny/approval checks run on exactly what executes.
+      if (action === 'run' && commandUsed && args.command && (args.program != null || args.argv != null || args.search != null)) {
+        delete args.program; delete args.argv; delete args.search;
+      }
+      // A literal run never uses a shell: a placeholder shell ("powershell") sent
+      // with program/argv is not a conflicting request.
+      if (!args.command && (args.program != null || args.search != null) && typeof args.shell === 'string' && !args.elevated && !args.pty && !args.stdin && !args.visible) delete args.shell;
     }
 
     if (args.program != null || args.argv != null || args.search != null) {
@@ -609,12 +619,32 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
   return null;
 }
 
+/**
+ * Strict-schema models send every optional field with a placeholder ("", [],
+ * {text:""}, keys:["x"]). Treat blanks as not set so a click does not carry a
+ * fake key chord and an open does not carry an empty profile directory.
+ */
+export function stripBrowserPlaceholderArgs(args: Record<string, any>, action: string): void {
+  const blank = (value: any): boolean => value == null
+    || (typeof value === 'string' && !value.trim())
+    || (Array.isArray(value) && (value.length === 0 || value.every(blank)))
+    || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 && Object.values(value).every((v) => blank(v) || v === false || v === 0));
+  for (const key of Object.keys(args)) {
+    if (key === 'text' || key === 'code' || key === 'value') continue; // an empty string can be real input
+    if (blank(args[key])) delete args[key];
+  }
+  if (!['key', 'press_key'].includes(action)) {
+    delete args.keys; delete args.sequence; delete args.hold_ms;
+  }
+}
+
 export function normalizeBrowserWrapperTool(name: string, rawArgs: any): { name: string; args: any; error?: string } | null {
   if (!['browser_session', 'browser_observe', 'browser_act', 'browser_extract'].includes(name)) return null;
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
   const action = String(args.action || '').trim().toLowerCase();
   if (!action) return { name, args, error: `${name} requires action` };
   delete args.action;
+  stripBrowserPlaceholderArgs(args, action);
 
   if (name === 'browser_session') {
     if (action === 'doctor') return { name: 'browser_doctor', args };
