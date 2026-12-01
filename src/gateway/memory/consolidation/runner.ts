@@ -3,6 +3,7 @@ import { extractMemoryClaims } from './claim-extractor';
 import { applyClaimConflicts } from './conflict-detector';
 import {
   readConsolidationStore,
+  retractAcceptedClaimDocument,
   upsertClaims,
   writeAcceptedClaimDocument,
   writeConsolidationStore,
@@ -68,8 +69,10 @@ export function reviewMemoryClaim(workspacePath: string, claimId: string, action
   if (action === 'accept') {
     claim.status = 'accepted';
     sourcePath = writeAcceptedClaimDocument(workspacePath, claim);
+  } else if (action === 'reject' || action === 'supersede') {
+    retractAcceptedClaimDocument(workspacePath, claim.id);
   }
   writeConsolidationStore(workspacePath, applyClaimConflicts(store));
-  if (action === 'accept') scheduleMemoryIndexRefresh(workspacePath, { force: true, minIntervalMs: 0, maxChangedFiles: 500 });
+  scheduleMemoryIndexRefresh(workspacePath, { force: true, minIntervalMs: 0, maxChangedFiles: 500 });
   return { ok: true, claim, sourcePath };
 }
