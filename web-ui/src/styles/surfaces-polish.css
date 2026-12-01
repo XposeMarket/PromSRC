@@ -247,8 +247,7 @@ body:not(.pm-mobile-active) .sidebar.collapsed {
 }
 body:not(.pm-mobile-active) .sidebar.collapsed :is(.sidebar-fixed, .sidebar-footer) { padding: 10px; overflow: visible; }
 body:not(.pm-mobile-active) .sidebar.collapsed .sidebar-top { flex-direction: column; gap: 8px; }
-body:not(.pm-mobile-active) .sidebar.collapsed .sidebar-top-actions { flex-direction: column; align-items: center; gap: 4px; }
-body:not(.pm-mobile-active) .sidebar.collapsed #sidebarToggle { display: flex !important; }
+body:not(.pm-mobile-active) #sidebar.collapsed :is(.sidebar-top-actions, #nav-proposals, .nav-more-wrap) { display: none !important; }
 body:not(.pm-mobile-active) .sidebar.collapsed .nav-group { display: flex !important; flex-direction: column; gap: 4px; padding: 8px 0; }
 body:not(.pm-mobile-active) .sidebar.collapsed :is(.nav-item, .new-chat, .sidebar-header-btn) {
   width: 40px; height: 36px; min-height: 36px; margin: 0 auto; padding: 0;
@@ -303,7 +302,6 @@ body:not(.pm-mobile-active) .sidebar.collapsed #sidebar-priority-panel { display
 body:not(.pm-mobile-active) .sidebar.collapsed :is(#prom-bot-sidebar-section, #prom-bot-bots-section) { display: none !important; }
 /* Explicit geometry wins over the legacy themed header's fixed-height row. */
 body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-top { height: auto !important; min-height: 0 !important; flex: 0 0 auto; padding: 0 !important; align-items: center; }
-body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-top-actions { position: static !important; height: auto !important; transform: none !important; flex: 0 0 auto; }
 body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-fixed { gap: 8px !important; padding: 10px !important; }
 body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-scroll { display: flex !important; padding: 0 10px; overflow: visible; flex: 1 1 auto; }
 body:not(.pm-mobile-active) #sidebar.collapsed .nav-group { gap: 4px !important; }

@@ -51,20 +51,17 @@ try {
   assert.equal(await panel.isVisible(), false);
   assert.equal(await sessions.isVisible(), true);
 
-  await page.evaluate(() => window.setSidebarCollapsed(true));
-  await bell.click();
-  assert.equal(await page.locator('#sidebar').evaluate((el) => el.classList.contains('collapsed')), false,
-    'the rail bell must expand the sidebar, not open a flyout');
-  assert.equal(await panel.isVisible(), true);
+  await bell.click(); // Leave Priority selected while collapsing.
   await page.evaluate(() => window.setSidebarCollapsed(true));
   assert.equal(await panel.isVisible(), false, 'collapsing the sidebar must never expose a Priority flyout');
-  await bell.click();
-  assert.equal(await panel.isVisible(), true, 'the rail bell restores an already-active Priority list');
+  assert.equal(await bell.isVisible(), false);
+  await page.evaluate(() => window.setSidebarCollapsed(false));
+  assert.equal(await panel.isVisible(), true, 'reopening restores the selected Priority list');
   assert.equal(await bell.getAttribute('aria-expanded'), 'true');
   await bell.click();
   assert.equal(await panel.isVisible(), false);
   assert.equal(await sessions.isVisible(), true);
-  console.log('Desktop Priority Mode is inline in the sidebar and opens from the collapsed rail.');
+  console.log('Desktop Priority Mode is inline in the sidebar and is restored on reopen.');
 } finally {
   await browser.close();
 }
