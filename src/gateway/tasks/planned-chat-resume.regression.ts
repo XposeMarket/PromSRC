@@ -76,7 +76,10 @@ async function main() {
  },undefined,undefined,undefined,undefined,'interactive',undefined,undefined,undefined,undefined,undefined,{runtimeId:id,mainChatUsageNotice:true});
  const tool=(name:string,args:any)=>({message:{role:'assistant',content:'',tool_calls:[{id:name,type:'function',function:{name,arguments:args}}]}});
  let rounds=0; const usageEvents:Array<[string,any]>=[];
- client.chatWithThinking=async()=>{
+ client.chatWithThinking=async(messages:any[])=>{
+   // Every tool round must preserve the user's literal assignment, not a secondary advisor's rewrite.
+   assert.ok(messages.some(m => m.role === 'user' && String(m.content).includes('Build and verify the release')), 'literal user request must reach the model');
+   assert.ok(!messages.some(m => m.role === 'assistant' && String(m.content).includes('execute this objective and preserve literal values')), 'no synthetic advisor acknowledgement');
    if(++rounds===1)return tool('declare_plan',{task_summary:'Release',steps:['Build release','Verify release']});
    if(rounds===2)return tool('complete_plan_step',{note:'Build verified'});
    throw new Error('anthropic API error 429: {"error":{"type":"rate_limit_error","message":"This request would exceed your account limit"}}');

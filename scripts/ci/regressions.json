@@ -41,6 +41,7 @@
       "run": [
         "npx tsx src/gateway/tasks/bg-task-list-window.regression.ts",
         "npx tsx src/gateway/tasks/planned-chat-runs.regression.ts",
+        "npx tsx src/gateway/tasks/planned-chat-resume.regression.ts",
         "npx tsx src/gateway/idle-cpu-caches.regression.ts",
         "npx tsx src/gateway/brain/brain-continuity.regression.ts",
         "npx tsx src/runtime/context-receipt-latency.regression.ts",
