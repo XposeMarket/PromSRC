@@ -87,6 +87,7 @@ import {
   backgroundAgentFollowUpLink,
   backgroundAgentLaneExecutionId,
   backgroundAgentLaneKey,
+  backgroundAgentLaneRecords,
   backgroundAgentLaneRoundState,
   backgroundAgentPreview,
   backgroundAgentRecordToMessage,
@@ -16524,9 +16525,7 @@ function hasStoppedBubbleForRestartPacket(history, packet) {
   return false;
 }
 
-// A user row's stable identity: its turn's clientRequestId, or a steer's chat-steer: messageId.
-// The local copy is stamped after uploads and the gateway copy on receipt, so the timestamp
-// merge key could split one turn in two and append the server copy below later steers.
+// Stable user-row identity (turn clientRequestId / chat-steer: id): timestamps differ between copies.
 function userRowIdentity(msg) {
   if (String(msg?.role || '') !== 'user') return '';
   const messageId = String(msg.messageId || '').trim();
@@ -20508,15 +20507,9 @@ async function loadSourceRuns(sid, force = false) {
 }
 function sourceRecordsForThread(sid) {
   const records = new Map(backgroundAgentWorkForSession(sid).map(r => [r.id, r]));
-  // Live lanes are the freshest copy of a running agent: the stored list is debounced, and
-  // /api/background cannot see agents that run in the runtime worker.
-  for (const lane of ensureBackgroundSpawnDockMap().values()) {
-    if (!lane?.id || (lane.sessionId || window.activeChatSessionId) !== sid) continue;
-    const local = records.get(lane.id);
-    const live = Object.fromEntries(Object.entries({ id: lane.id, sessionId: sid, status: lane.status, task: lane.task, model: lane.model, providerId: lane.providerId,
-      reasoningEffort: lane.reasoningEffort, startedAt: lane.startedAt, updatedAt: lane.updatedAt, completedAt: lane.completedAt, result: lane.result, error: lane.error })
-      .filter(([, value]) => value !== undefined && value !== null && value !== ''));
-    records.set(lane.id, { ...local, ...live, agentName: local?.agentName || resolveBackgroundAgentIdentity(lane.id, {}).name });
+  for (const live of backgroundAgentLaneRecords(ensureBackgroundSpawnDockMap().values(), sid, window.activeChatSessionId)) {
+    const local = records.get(live.id);
+    records.set(live.id, { ...local, ...live, agentName: local?.agentName || resolveBackgroundAgentIdentity(live.id, {}).name });
   }
   for (const r of sourceRunSnapshot.sid === sid ? sourceRunSnapshot.records : []) {
     const local = records.get(r.id);
@@ -20662,7 +20655,7 @@ function renderSourcePanel() {
   const data = panelModel(sourcePanelData());
   document.querySelectorAll('[data-source-tab]').forEach(b => { const k = b.dataset.sourceTab; const n = data.counts[k]; const label = k[0].toUpperCase() + k.slice(1); const next = label + (n == null ? '' : ` <span>${n}</span>`); if (b.innerHTML !== next) b.innerHTML = next; });
   const html = `${tab === 'overview' ? sourcePanelScopeMarkup() : ''}${tab === 'overview' ? renderSourcePanelOverview(data) : tab === 'timeline' ? renderSourcePanelTimeline(data) : tab === 'files' ? renderSourcePanelFiles(data) : renderReferenceGit(data)}`;
-  // Background-agent ticks re-render many times a second; rebuilding identical markup flickered and dropped hover/scroll.
+  // Agent ticks re-render often; identical markup is skipped (flicker, lost hover/scroll).
   if (body.__sourceHtml !== html || !body.childElementCount) {
     const expanded = new Set(Array.from(body.querySelectorAll('details[open]'), d => d.dataset.run || 'environment'));
     body.innerHTML = html;

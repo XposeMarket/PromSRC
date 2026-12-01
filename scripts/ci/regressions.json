@@ -341,6 +341,12 @@
       "seconds": 2
     },
     {
+      "name": "Verify a steered turn's original message is not duplicated by the desktop history merge",
+      "run": "node scripts/test-chat-steer-history-merge.mjs",
+      "seconds": 3
+    },
+
+    {
       "name": "Enforce generated UI and gateway performance budgets",
       "run": "npm run test:perf-budgets",
       "seconds": 2
