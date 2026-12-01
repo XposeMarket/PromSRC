@@ -18,6 +18,20 @@ export function isMobileDeliveryRow(msg) {
     || String(msg.channelLabel || '').trim() === 'delivery';
 }
 
+/**
+ * delivery_notification events are session-scoped: the gateway already saved
+ * the row to that session's history, and web/mobile/terminal all render the
+ * same shared session. Origin routing picks one local surface label from the
+ * session's latest user message (a steer or queue message can be stamped
+ * 'web'), so the phone must not drop an event just because it says 'web'.
+ * Only non-local transports (Telegram, Discord, WhatsApp) are skipped; they
+ * are never broadcast on the websocket anyway.
+ */
+const MOBILE_LOCAL_DELIVERY_TARGETS = new Set(['', 'mobile', 'web', 'terminal', 'cli', 'all', 'origin']);
+export function isMobileLocalDeliveryTarget(target) {
+  return MOBILE_LOCAL_DELIVERY_TARGETS.has(String(target || '').trim().toLowerCase());
+}
+
 function requestIdOf(msg) {
   return String(msg?._clientRequestId || msg?.clientRequestId || '').trim();
 }

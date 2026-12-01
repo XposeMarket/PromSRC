@@ -5,7 +5,7 @@ import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 import { mobileStreamOwner } from './mobile-stream-owner.js';
 import { reconcileMobileStaleRuns } from './mobile-turn-lifecycle.js';
 import { renderAgentPet } from '../components/agent-pets.js';
-import { isMobileDeliveryRow, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
+import { isMobileDeliveryRow, isMobileLocalDeliveryTarget, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
 import {
   ICONS, icon, escapeHtml, el, renderMobileHeader, wireHeaderActions, openDrawer, invalidateMobileDrawerSessions, refreshMobileDrawerSessions, isMobileChatPinned, toggleMobileChatPin,
 } from './mobile-shell.js';
@@ -6899,8 +6899,9 @@ function _refreshMobileDeliveryThread(sid) {
 }
 
 function _appendMobileDeliveryNotification(msg = {}) {
-  const sid = String(msg.sessionId || __pmChat.activeSessionId || MOBILE_CHAT_SESSION_ID).trim() || MOBILE_CHAT_SESSION_ID;
-  if (!__pmChat.threads[sid]) __pmChat.threads[sid] = [];
+  const sid = String(msg.sessionId || '').trim();
+  // Unknown threads load from durable history; a partial cache suppresses loading and retry.
+  if (!sid || !Object.hasOwn(__pmChat.threads, sid) || !Array.isArray(__pmChat.threads[sid])) return;
   const text = String(msg.text || msg.caption || '').trim();
   const media = _deliveryNotificationToMobileMedia(msg);
   const key = media ? _mobileMediaKey(media) : '';
@@ -6952,8 +6953,9 @@ function _appendMobileDeliveryNotification(msg = {}) {
 if (!window.__pmMobileDeliveryBridgeInstalled) {
   window.__pmMobileDeliveryBridgeInstalled = true;
   wsEventBus.on('delivery_notification', (msg = {}) => {
-    const target = String(msg.target || '').toLowerCase();
-    if (target && target !== 'mobile' && target !== 'all') return;
+    // Session-scoped: a 'web'-labelled origin delivery still belongs in this
+    // session's thread on the phone (the toast alone is not the delivery).
+    if (!isMobileLocalDeliveryTarget(msg.target)) return;
     _appendMobileDeliveryNotification(msg);
   });
 }
