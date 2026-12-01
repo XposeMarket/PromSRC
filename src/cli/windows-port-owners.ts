@@ -12,6 +12,7 @@ export function ownersFromWindowsNetstat(output: string, port: number): number[]
     if (Number(endpoint[1]) !== port) continue;
     // A localized state, non-listening connection, or invalid pid is not
     // evidence of a listener. Let Get-NetTCPConnection decide this case.
+    if (/^(ESTABLISHED|TIME_WAIT|CLOSE_WAIT|FIN_WAIT_[12]|SYN_SENT|SYN_RECEIVED|LAST_ACK|CLOSING|CLOSED|DELETE_TCB|BOUND)$/i.test(state)) continue;
     if (state.toUpperCase() !== 'LISTENING' || Number(pid) <= 0) return null;
     owners.add(Number(pid));
   }

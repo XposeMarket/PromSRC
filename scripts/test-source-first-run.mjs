@@ -9,8 +9,11 @@ import { createRequire } from 'node:module';
 const { ensurePublicWorkspaceScaffold, seedBundledSkills } = createRequire(import.meta.url)('../src/config/public-workspace.ts');
 
 const {ownersFromWindowsNetstat} = createRequire(import.meta.url)('../src/cli/windows-port-owners.ts');
-const tcp = 'TCP  127.0.0.1:81234  0.0.0.0:0  LISTENING  300';
-assert.deepEqual(ownersFromWindowsNetstat(tcp, 8123), []);
+const tcp = 'TCP  127.0.0.1:51234  0.0.0.0:0  LISTENING  300';
+assert.deepEqual(ownersFromWindowsNetstat(tcp, 5123), []);
+const listener = 'TCP  [::]:8123  [::]:0  LISTENING  301';
+const client = 'TCP  [::1]:8123  [::1]:51345  ESTABLISHED  301';
+for (const snapshot of [[listener, client], [client, listener]]) assert.deepEqual(ownersFromWindowsNetstat(snapshot.join('\r\n'), 8123), [301]);
 assert.deepEqual(ownersFromWindowsNetstat('TCP  [::]:8123  [::]:0  LISTENING  301',8123), [301]);
 assert.deepEqual(ownersFromWindowsNetstat('TCP  127.0.0.1:1234  127.0.0.1:8123  ESTABLISHED  300',8123), []);
 assert.equal(ownersFromWindowsNetstat('TCP  [::]:8123  [::]:0  LOKALISIERT  301',8123), null);
