@@ -24,7 +24,7 @@ import { CHAT_COMPOSER_SUGGESTION_LIMIT, CHAT_SKILL_TRIGGER, getChatSlashCommand
 import { createDormantSceneDocument, loadCreativeSceneGraph } from '../features/chat/optional/creative-scene-runtime.js';
 import { loadCodingDiffRenderer, loadProcessRunCards, loadSourcePanelEnvironment } from '../features/chat/optional/chat-detail-runtime.js';
 import { createRightPanelTabs } from '../features/right-panel/right-panel-tabs.js';
-import { lazyFolderRow, loadLazyFolder } from '../features/right-panel/canvas-lazy-folders.js';
+import { lazyFolderRow, loadLazyFolder, canvasListPages } from '../features/right-panel/canvas-lazy-folders.js';
 import {
   appendCommandTerminalChunkToDom,
   applyCommandProcessEvent,
@@ -44401,11 +44401,10 @@ async function canvasLoadWorkspaceFiles(rootOverride = null, options = {}) {
     const qs = new URLSearchParams();
     if (sid) qs.set('sessionId', sid);
     if (rootOverride) qs.set('root', normalizeCanvasPath(rootOverride));
-    const r = await fetch(`/api/canvas/files?${qs.toString()}`);
-    const d = await r.json();
+    const d = await canvasListPages(qs);
     if (!d.success) { tree.innerHTML = `<div style="padding:12px;color:var(--err)">${escHtml(d.error)}</div>`; return; }
     const nextRoot = normalizeCanvasPath(d.rootAbsPath || d.rootPath || '');
-    if (canvasWorkspaceRootPath !== nextRoot) canvasFolderExpanded.clear();
+    canvasFolderExpanded.clear();
     canvasWorkspaceRootPath = nextRoot;
     canvasWorkspaceTree = Array.isArray(d.files) ? d.files : [];
     if (d.projectRoot || canvasProjectRoot) {

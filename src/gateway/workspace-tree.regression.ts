@@ -33,6 +33,26 @@ async function main() {
   for (let d = 0; d < 40; d += 1) for (let f = 0; f < 60; f += 1) write(`bulk/d${d}/f${f}.txt`);
   write('bulk/d0/deep/a/b/c/leaf.md');
 
+  const wide = await buildBoundedWorkspaceTree(path.join(root, 'bulk/d1'), 'bulk/d1', { maxEntries: 2 });
+  assert.equal(wide.entries, 2, 'bound even a single wide directory');
+  const seen = [...wide.files.map(n => n.path)];
+  let cursor = wide.nextCursor;
+  while (cursor) {
+    const page = await buildBoundedWorkspaceTree(path.join(root, 'bulk/d1'), 'bulk/d1', { maxEntries: 2, cursor });
+    assert.ok(page.entries <= 2);
+    seen.push(...page.files.map(n => n.path)); cursor = page.nextCursor;
+  }
+  assert.equal(seen.length, 60); assert.equal(new Set(seen).size, 60);
+
+  const { galleryTree } = await import('../../web-ui/src/features/right-panel/canvas-list-pages.js');
+  const gallery = await galleryTree('gallery', async (url: string) => {
+    const qs = new URL(url, 'http://localhost').searchParams;
+    if (qs.get('root') === 'gallery/nested') return { success: true, files: [{ type: 'file', path: 'gallery/nested/a.jpg' }] };
+    if (qs.has('cursor')) return { success: true, files: [{ type: 'file', path: 'gallery/b.jpg' }] };
+    return { success: true, nextCursor: 'next', files: [{ type: 'dir', path: 'gallery/nested', lazy: true }] };
+  });
+  assert.deepEqual(gallery.map((x: any) => x.path).sort(), ['gallery/b.jpg', 'gallery/nested/a.jpg']);
+
   // 1. Small budget: top level complete, deeper folders lazy, node_modules always lazy.
   const small = await buildBoundedWorkspaceTree(root, '', { maxEntries: 60 });
   assert.equal(small.truncated, true, 'budgeted walk reports truncated');

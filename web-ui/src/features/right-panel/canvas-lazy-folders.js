@@ -22,12 +22,14 @@ export function lazyFolderRow(node, isOpen, pad) {
 }
 
 /** Loads a lazy folder's children in place, then re-renders #canvas-project-tree with renderTree(). */
+import { canvasListPages } from './canvas-list-pages.js';
+export { canvasListPages };
 export async function loadLazyFolder(tree, folderPath, renderTree) {
   const node = findFolder(tree, norm(folderPath));
   if (!node?.lazy || node.loading) return;
   node.loading = true;
   try {
-    const data = await (await fetch(`/api/canvas/files?root=${encodeURIComponent(node.path)}`)).json();
+    const data = await canvasListPages({ root: node.path });
     if (data?.success) {
       node.children = Array.isArray(data.files) ? data.files : [];
       node.lazy = false;

@@ -343,7 +343,7 @@ export function createRightPanelTabs(deps) {
     const rows = url ? [{ type: 'url', url, label: `Open ${url}`, sub: 'Browser' }] : [];
     let files = [];
     // A typed URL or a single character skips the workspace search.
-    if (!url && query.length >= 2) {
+    if (!/^https?:\/\//i.test(query) && query.length >= 2) {
       try { files = await searchFiles(query, 7); } catch { /* no file rows */ }
     }
     if (input.value.trim() !== query) return;

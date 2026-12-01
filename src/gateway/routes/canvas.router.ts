@@ -5192,11 +5192,14 @@ router.get('/api/canvas/files', (req: any, res: any, next: any) => _requireGatew
   if ('error' in root) { res.status(root.status).json({ success: false, error: root.error }); return; }
   const { sessionId, rootAbsPath, rootRelPath } = root;
   const shallow = ['1', 'true', 'yes'].includes(String(req.query?.shallow || '').toLowerCase());
-  const tree = shallow ? null : await buildBoundedWorkspaceTree(rootAbsPath, rootRelPath);
+  let tree;
+  try { tree = shallow ? null : await buildBoundedWorkspaceTree(rootAbsPath, rootRelPath, { cursor: String(req.query?.cursor || '') }); }
+  catch { res.status(409).json({ success: false, error: 'Listing unavailable. Refresh the folder.' }); return; }
   res.json({
     success: true,
     files: tree ? tree.files : buildWorkspaceListing(rootAbsPath, rootRelPath),
     truncated: tree?.truncated === true,
+    nextCursor: tree?.nextCursor,
     rootPath: rootRelPath || '',
     rootAbsPath,
     projectRoot: getCanvasProjectRoot(sessionId) || null,

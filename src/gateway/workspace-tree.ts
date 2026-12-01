@@ -10,6 +10,7 @@
  * count and wall time, so a huge workspace costs a short listing, not a freeze.
  */
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { DEFAULT_FILE_TOOL_EXCLUDES, createSearchMatcher, readSimpleGitignore } from '../tools/file-intelligence';
 import { runBoundedWorkspaceSearch } from './workspace-search';
@@ -22,6 +23,7 @@ export type WorkspaceTreeResult = {
   files: WorkspaceTreeNode[];
   /** True when at least one folder came back `lazy` (load it with `?root=<path>`). */
   truncated: boolean;
+  nextCursor?: string;
   entries: number;
   elapsedMs: number;
 };
@@ -40,10 +42,21 @@ const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
  * Lists `rootAbs` breadth-first. Paths are `rootRel`-prefixed (workspace-relative).
  * Folders the budget does not reach come back as `{ children: [], lazy: true }`.
  */
+const cursors = new Map<string, { root: string; dir: fs.Dir; timer: NodeJS.Timeout }>();
+function releaseCursor(key: string) {
+  const saved = cursors.get(key);
+  if (saved) { cursors.delete(key); clearTimeout(saved.timer); void saved.dir.close().catch(() => {}); }
+}
+function park(root: string, dir: fs.Dir) {
+  if (cursors.size >= 32) releaseCursor(cursors.keys().next().value!);
+  const key = randomUUID();
+  cursors.set(key, { root, dir, timer: setTimeout(() => releaseCursor(key), 60_000).unref() });
+  return key;
+}
 export async function buildBoundedWorkspaceTree(
   rootAbs: string,
   rootRel = '',
-  options: { maxEntries?: number; maxDurationMs?: number } = {},
+  options: { maxEntries?: number; maxDurationMs?: number; cursor?: string } = {},
 ): Promise<WorkspaceTreeResult> {
   const startedAt = Date.now();
   const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? WORKSPACE_TREE_MAX_ENTRIES));
@@ -54,22 +67,37 @@ export async function buildBoundedWorkspaceTree(
   let entries = 0;
   let reads = 0;
   let truncated = false;
-  const done = () => ({ files, truncated, entries, elapsedMs: Date.now() - startedAt });
+  let nextCursor: string | undefined;
+  let resumed: fs.Dir | undefined;
+  if (options.cursor) {
+    const held = cursors.get(options.cursor);
+    if (!held || held.root !== rootAbs) throw new Error('Listing expired. Refresh the folder.');
+    cursors.delete(options.cursor); clearTimeout(held.timer); resumed = held.dir;
+  }
+  const done = () => ({ files, truncated, entries, nextCursor, elapsedMs: Date.now() - startedAt });
 
   while (frontier.length) {
     const next: Pending[] = [];
     for (let i = 0; i < frontier.length; i += 1) {
-      if (entries >= maxEntries || Date.now() - startedAt >= maxDurationMs) {
+      if (frontier[i].node && (entries >= maxEntries || Date.now() - startedAt >= maxDurationMs)) {
         // Out of budget: this folder and everything still queued load on demand.
         for (const rest of [...frontier.slice(i), ...next]) if (rest.node) rest.node.lazy = true;
         truncated = true;
         return done();
       }
       const item = frontier[i];
-      let dirents: fs.Dirent[] = [];
-      try { dirents = await fs.promises.readdir(item.abs, { withFileTypes: true }); } catch { /* unreadable: empty */ }
-      if (++reads % 16 === 0) await yieldToLoop();
-      for (const entry of dirents) {
+      let dir: fs.Dir;
+      try { dir = resumed || await fs.promises.opendir(item.abs); resumed = undefined; } catch { continue; }
+      let parked = false;
+      try { for (let scanned = 0; ; scanned++) {
+        if (scanned && (entries >= maxEntries || Date.now() - startedAt >= maxDurationMs)) {
+          if (!item.node) { nextCursor = park(rootAbs, dir); parked = true; }
+          else { item.node.lazy = true; item.out.length = 0; }
+          for (const pending of [...next, ...frontier.slice(i + 1)]) if (pending.node) pending.node.lazy = true;
+          truncated = true; return done();
+        }
+        if (++reads % 64 === 0) await yieldToLoop();
+        const entry = await dir.read(); if (!entry) break;
         if (entry.name.startsWith('.')) continue;
         const rel = item.rel ? `${item.rel}/${entry.name}` : entry.name;
         entries += 1;
@@ -78,7 +106,7 @@ export async function buildBoundedWorkspaceTree(
         item.out.push(node);
         if (ALWAYS_LAZY_DIRS.has(entry.name)) { node.lazy = true; truncated = true; continue; }
         next.push({ abs: path.join(item.abs, entry.name), rel, out: node.children, node });
-      }
+      } } finally { if (!parked) await dir.close(); }
     }
     frontier = next;
   }
