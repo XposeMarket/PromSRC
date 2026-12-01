@@ -530,6 +530,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify desktop send survives detached composer control",
+      "run": "node scripts/test-desktop-send-control.mjs",
+      "seconds": 8
+    },
+    {
       "name": "Verify Electron native browser resource policy",
       "run": "npm run test:electron-browser-resource-policy",
       "seconds": 1
