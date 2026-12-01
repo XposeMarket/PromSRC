@@ -3243,7 +3243,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         // post-action screen and stored it as the session packet. Attach that
         // one instead of capturing a second time (was ~6.5 s per click with OCR).
         const existingCapture = toolResult?.error ? null : extractDesktopCaptureAfter(toolResult?.result);
-        let autoToolArgs: Record<string, any> = {};
+        let autoToolArgs: { capture?: number } = {};
         let autoShot: string;
         if (existingCapture) {
           autoShot = 'Post-action capture from this call (see "Capture after action" above).';

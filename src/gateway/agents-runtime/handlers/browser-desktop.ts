@@ -708,7 +708,9 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
                 },
               );
         if (!result.startsWith('ERROR') && args.capture_after === true) {
-          const after = await desktopScreenshotWithHistory(sessionId, await desktopCaptureAfterTarget());
+          // A coordinate scroll can hit an unfocused window on another monitor,
+          // so the foreground monitor is not proof of it: capture every monitor.
+          const after = await desktopScreenshotWithHistory(sessionId, { capture: 'all' });
           result += `\n\nCapture after action:\n${after}`;
         }
         return { name, args, result, error: result.startsWith('ERROR') };
