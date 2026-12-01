@@ -8,7 +8,6 @@
     }
   },
   "regressions": [
-    { "name": "Verify data-only connection profiles and private read controls", "run": "npx tsx src/connections/rest-profile/profile.regression.ts", "seconds": 2 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
       "name": "Verify mobile microphone PCM conversion",
@@ -247,6 +246,7 @@
       ],
       "seconds": 10
     },
+    { "name": "Verify data-only connection profiles and private read controls", "run": "npx tsx src/connections/rest-profile/profile.regression.ts", "seconds": 2 },
     {
       "name": "Verify connector/plugin tool-surface parity",
       "run": "npx tsx scripts/verify-extensions.ts && npx tsx src/extensions/tool-contracts.regression.ts",
