@@ -1,3 +1,4 @@
+import { captureRoomRuntimeProse } from '../live-runtime-registry';
 /**
  * background-task-runner.ts
  *
@@ -1946,6 +1947,7 @@ export class BackgroundTaskRunner {
 
     const sendSSE = (event: string, data: any) => {
       const visibility = String(data?.visibility || '').toLowerCase();
+      captureRoomRuntimeProse(this.runtimeId, taskId, event, data);
       this._captureContinuityEvent(event, data);
       // Provider summaries are mutable status packets. Persist the actual
       // narration/commentary events, matching main chat and spawned agents.

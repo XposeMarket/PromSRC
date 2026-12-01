@@ -232,8 +232,14 @@ assert.match(desktop, /visibleEntries\.filter\(\(entry\) => !isDesktopMutablePro
 assert.doesNotMatch(desktop, /if \(duplicatesVisibleReasoning\) return 'Reasoning';/);
 assert.doesNotMatch(desktop, /groups = groups\.filter\(\(group\) => !\([\s\S]{0,220}activeProgressSummary/,
   'an old progress summary must not remove a completed thought group when a tool follows it');
-assert.match(teams, /function teamEventSource\(event\)/);
-assert.match(teams, /source: isSummary \? 'agent_progress' : 'agent_thought'/);
-assert.match(teams, /appendTeamVisibleThought\(teamChatStreamingState, thought, event\)/);
+// The shared room reducer now owns mutable summary vs visible narration. Exercise it,
+// rather than pinning the name/implementation of a retired team-only helper.
+const {applyRoomFrame,roomProseMessage} = await import('../web-ui/src/features/chat/agent-room-prose.js');
+const stream = {};
+for (const [type,text] of [['reasoning_summary_delta','Review'],['reasoning_summary_delta',' '],['reasoning_summary_delta','now'],['agent_thought','Checking the change.'],['reasoning_summary','Next step']]) applyRoomFrame(stream,type,{text});
+const shown = roomProseMessage({},stream.roomProse);
+assert.equal(shown.roomSummary,'Next step');
+assert.deepEqual(shown.liveTraceEntries.map(r=>r.text),['Checking the change.']);
+assert.match(teams,/applyRoomFrame\(teamChatStreamingState, eventType, event/);
 
 console.log('desktop reasoning trace segmentation regression passed');

@@ -29,6 +29,8 @@ import { deleteAgentCompletely } from '../agents-runtime/entity-delete';
 import { AGENT_PROMPT_FILENAME, readAgentPromptFile, writeAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { setRuntimeActorContext } from '../runtime-actor.js';
 import { resolveAgentToolFilter } from '../agents-runtime/agent-tool-policy';
+import { captureRoomRuntimeProse } from '../live-runtime-registry';
+import { recordRoomProse, roomProseFor } from '../chat/room-prose';
 import { agentChatLiveTools } from './agent-chat-live-tools';
 import { buildDurableChatTraceFromFrames } from '../durable-chat-trace';
 import { buildDurableCommentaryContext } from '../context/commentary-context.js';
@@ -959,6 +961,8 @@ function appendSubagentChatStreamEvent(agentId: string, streamId: string, type: 
     at: Date.now(),
     data: data && typeof data === 'object' ? { ...data } : {},
   };
+  const prose = roomProseFor(stream, streamId);
+  if (recordRoomProse(prose, type, frame.data, frame.at)) prose.seq = frame.seq;
   stream.events.push(frame);
   if (stream.events.length > SUBAGENT_CHAT_STREAM_MAX_EVENTS) {
     stream.events.splice(0, stream.events.length - SUBAGENT_CHAT_STREAM_MAX_EVENTS);
@@ -1099,6 +1103,7 @@ async function runSubagentChatTurn(
   });
   const emit = (event: string, data: any) => {
     resetInactivityTimeout();
+    captureRoomRuntimeProse(runtimeId, runtimeId || '', event, data);
     baseEmit(event, data);
     persistRuntimeTrace(event, data);
   };

@@ -14568,7 +14568,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
                 ${assistantWorkTimerHtml}
                 ${assistantStatusDividerHtml}
                 ${liveTraceHtml}
-                ${liveProgressHtml}
+                ${options.live && msg.roomSummary ? `<div class="unified-live-progress room-reasoning-summary">${escHtml(msg.roomSummary)}</div>` : liveProgressHtml}
                 ${assistantRoleHtml}
                 ${assistantContentHtml}
                 ${liveThinkingHtml}

@@ -20,7 +20,7 @@ import {
   updateTeamMemberState,
 } from './managed-teams';
 import { ensureTeamWorkspace, ensureTeamAgentIdentity, getTeamWorkspacePath } from './team-workspace';
-import { finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
+import { captureRoomRuntimeProse, finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
 import { _activeAgentSessions, resolveTeamExecutionRoot, resolveTeamAgentAllowedWorkPaths, type RunAgentResult } from './team-dispatch-runtime';
 import { runWithWorkspace } from '../../tools/workspace-context';
 import { setActivatedToolCategories } from '../session';
@@ -490,6 +490,7 @@ function persistTeamMemberRuntimeCheckpoint(
   force = false,
 ): void {
   if (!runtimeId) return;
+  captureRoomRuntimeProse(runtimeId, tracker.streamId, event, data);
   const processEntries = tracker.processEntries.slice(-320);
   const liveTraceEntries = tracker.liveTraceEntries.slice(-320);
   updateLiveRuntimeCheckpoint(runtimeId, {

@@ -34,6 +34,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { appendManagerNote, getTeamMemberAgentIds } from '../teams/managed-teams';
 import { type TaskStatus } from '../tasks/task-store';
+import { recordRoomProse, roomProseFor } from '../chat/room-prose';
 import { agentChatLiveTools } from './agent-chat-live-tools';
 import { abortLiveRuntime, listLiveRuntimes } from '../live-runtime-registry';
 import { deleteTeamCompletely } from '../agents-runtime/entity-delete';
@@ -223,6 +224,8 @@ function appendTeamChatStreamEvent(teamId: string, teamName: string, streamId: s
     at: Date.now(),
     data: data && typeof data === 'object' ? { ...data } : {},
   };
+  const prose = roomProseFor(stream, streamId);
+  if (recordRoomProse(prose, type, frame.data, frame.at)) prose.seq = frame.seq;
   stream.events.push(frame);
   if (stream.events.length > TEAM_CHAT_STREAM_MAX_EVENTS) {
     stream.events.splice(0, stream.events.length - TEAM_CHAT_STREAM_MAX_EVENTS);

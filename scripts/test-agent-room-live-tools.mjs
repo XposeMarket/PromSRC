@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { agentChatLiveTools } from '../src/gateway/routes/agent-chat-live-tools.ts';
+import { roomProseFor, recordRoomProse } from '../src/gateway/chat/room-prose.ts';
 const agent = { id: 'reviewer', name: 'Reviewer', model: 'fixture' };
 const team = { id: 'review', name: 'Review team', subagentIds: [agent.id], status: 'active' };
 const startedAt = Date.now() - 3000;
@@ -21,22 +22,31 @@ assert.equal(agentChatLiveTools({...direct,active:false},[],()=>true).runs.lengt
 const web = path.resolve('web-ui');
 const browser = await chromium.launch();
 try {
-  for (const [collection, owner] of [['agents',agent.id],['teams',team.id]]) {
+  for (const directMode of [false,true]) for (const [collection, owner] of [['agents',agent.id],['teams',team.id]]) {
     runtime.status = 'running'; trace.splice(2);
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     const errors = []; page.on('pageerror', e => errors.push(e.message));
-    let polls = 0;
+    let polls = 0, socket, connections=0, finished=false, offline=false;
+    const retained={active:true,streamId:'run-1',startedAt,events:[{seq:1,type:'tool_call',at:startedAt,data:{action:'workspace_read',toolCallId:'call-workspace_read'}}]};
+    const prose=roomProseFor(retained,'run-1');
+    const record=(event,text,extra={})=>{const d={text,...extra};const seq=recordRoomProse(prose,event,d);return {d,seq};};
+    record('agent_thought','Reading the patch.'); record('reasoning_summary_delta','Checking'); record('token','First');
+    record('thinking_delta','PRIVATE_SENTINEL');record('reasoning_summary_delta','PRIVATE_SENTINEL',{visibility:'internal'});
+    await page.routeWebSocket('**/*',ws=>{socket=ws;connections++;});
+    const send=(event,text,extra={})=>{const {d,seq}=record(event,text,extra);const frame=directMode?{type:collection==='teams'?'team_chat_stream_event':'subagent_chat_stream_event',event,data:d,seq,streamId:'run-1'}: {type:collection==='teams'?'team_member_stream_event':'task_stream_event',eventType:event,data:{...d,roomProseSeq:seq},streamId:'run-1',taskId:'run-1'}; socket.send(JSON.stringify({...frame,agentId:agent.id,teamId:team.id})); return frame;};
     await page.route('**/*', async route => {
       if (new URL(route.request().url()).origin !== 'http://localhost:47282') return route.abort();
       if (route.request().isNavigationRequest() && route.request().frame().parentFrame()) return route.fulfill({contentType:'text/html',body:'<!doctype html>'});
       const {pathname:p,searchParams:q} = new URL(route.request().url());
+      if(p.endsWith('/vendor/dompurify/purify.min.js')) return route.fulfill({path:path.resolve('node_modules/dompurify/dist/purify.min.js')});
       if (p.startsWith('/api/')) {
         let data = { success:true, authenticated:true, accountRequired:false, nextStep:'done', modelConnected:true, tasks:[], sessions:[], projects:[], items:[] };
         if (p === '/api/agents') data.agents = [agent];
         if (p === '/api/teams') data.teams = [team];
-        if (p.includes('/chat/stream') && q.get('view') === 'live-tools') { polls++; data=project(collection,owner); }
+        if (p.includes('/chat/stream') && q.get('view') === 'live-tools') { polls++; if(offline) return route.abort(); data=agentChatLiveTools(directMode?retained:null,directMode?[]:[runtime],()=>true,()=>prose); }
         else if (p.endsWith('/chat')) data.messages = [{id:'prompt',role:'user',senderType:'user',content:'Review the current changes.',ts:startedAt-100,metadata:{source:'main_agent_dispatch',taskId:'run-1'}}];
         else if (p.endsWith('/runs')) data.runs=[];
+        if(finished && p.endsWith('/chat')) data.messages.push({id:'answer',role:'agent',senderType:'agent',from:agent.id,content:'Canonical answer.',ts:Date.now(),metadata:{taskId:'run-1'}});
         return route.fulfill({json:data});
       }
       const file=path.resolve(web,'.'+(p==='/'?'/index.html':p));
@@ -60,14 +70,31 @@ try {
       assert.ok(polls>0);
       await group.locator('summary').first().click();
       await rows.first().waitFor({state:'visible',timeout:4000});
-      trace.push(row('skill_read',3));
-      await host.locator('[data-live-trace-summary-key="reading skill"]').first().waitFor({state:'visible',timeout:8000});
+      await host.getByText('First',{exact:true}).first().waitFor({state:'visible',timeout:3500});
+      await host.getByText('Checking',{exact:true}).first().waitFor({state:'visible',timeout:3500});
+      assert.ok((await host.innerText()).includes('Reading the patch.')); assert.ok(!(await host.innerHTML()).includes('PRIVATE_SENTINEL'));
+      trace.push({...row('skill_read',3),time:Date.now()}); retained.events.push({seq:6,type:'tool_call',at:Date.now(),data:{action:'skill_read',toolCallId:'call-skill_read'}});
+      await page.waitForFunction(sel => {
+        const h=document.querySelector(sel); if(!h) return false;
+        for(const d of h.querySelectorAll('details:has(.live-turn-tool-body)')) if(!d.open) d.querySelector('summary')?.click();
+        return /reading skill|skill_read/i.test(h.innerText);
+      },collection==='teams'?'#team-chat-messages':'#subagent-chat-messages',{timeout:8000});
       if (!(await group.evaluate(g => g.open))) await group.locator('summary').first().click();
       if(process.env.ROOM_SHOTS){fs.mkdirSync(process.env.ROOM_SHOTS,{recursive:true}); await page.screenshot({path:path.join(process.env.ROOM_SHOTS,`${collection}.png`)});}
-      runtime.status='completed'; await group.waitFor({state:'detached',timeout:6500});
-    } catch(e) { console.error({collection,polls,errors,html:(await host.innerHTML().catch(()=>'' )).slice(-3500)}); throw e; }
+      offline=true; // No HTTP catch-up: these updates must come from the socket.
+      send('reasoning_summary_delta',' scope'); send('token',' live');
+      const visible = text=>host.getByText(text,{exact:true}).first().waitFor({state:'visible',timeout:6500});
+      await visible('Checking scope'); await visible('First live');
+      const count=connections; await socket.close({code:4000,reason:'test interruption'});
+      record('token',' missed'); record('reasoning_summary','Reconnected summary'); offline=false;
+      await visible('First live missed'); await visible('Reconnected summary');
+      assert.ok(connections>count,'desktop WS must actually reconnect');
+      offline=true; send('token',' after'); await visible('First live missed after');
+      await socket.close({code:4000,reason:'finish offline'}); runtime.status='completed'; retained.active=false; finished=true; offline=false;
+      await visible('Canonical answer.'); await group.waitFor({state:'detached',timeout:6500}); assert.ok(!(await host.innerText()).includes('First live missed'));
+    } catch(e) { console.error({collection,directMode,polls,connections,errors,text:(await host.innerText().catch(()=>'' )).slice(-1800)}); throw e; }
     assert.deepEqual(errors,[]);
-    console.log(`PASS ${collection}: opened running chat, prior call/result, next tool, finished row removed`);
+    console.log(`PASS ${collection} ${directMode?'direct':'delegated'}: mid-turn tools/narration/summary/reply; exact WS deltas; offline gap; live continuation; canonical finish offline`);
     await page.close();
   }
 } finally { await browser.close(); }

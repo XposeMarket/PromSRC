@@ -57,7 +57,7 @@ assert.match(read('web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js
 assert.match(subagents, /syncSubagentSourcePanelContext\(agentId\)/);
 assert.match(subagents, /activeSubagentId = null;\s+syncSubagentSourcePanelContext\(\)/);
 assert.ok((subagents.match(/case 'resources_changed'/g) || []).length >= 2, 'live and replay stream handlers must refresh Sources');
-assert.match(subagents, /function replaySubagentChatStream/);
+assert.match(subagents, /wsEventBus\.on\('ws:open'[\s\S]{0,240}refreshSubagentSourcePanelFromEvent\(id\)/);
 assert.match(subagents, /refreshSubagentSourcePanelFromEvent\(agentId, event\)/);
 assert.match(mobile, /requestToken: 0/);
 assert.match(mobileRenderer, /case 'resources_changed'/);

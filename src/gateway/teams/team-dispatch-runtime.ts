@@ -1,3 +1,4 @@
+import { captureRoomRuntimeProse } from '../live-runtime-registry';
 import fs from 'fs';
 import path from 'path';
 import { ensureAgentWorkspace, getAgentById, getConfig } from '../../config/config';
@@ -796,6 +797,7 @@ async function runTeamAgentViaChatInternal(
       startedAt,
     };
     if (payload.type === 'task_stream_event') {
+      captureRoomRuntimeProse(runtimeId, cronTask.id, String(payload.eventType || ''), payload.data);
       captureTaskStreamEvent(String(payload.eventType || ''), payload.data);
       persistTaskContinuity();
     }
