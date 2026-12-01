@@ -498,6 +498,7 @@ export async function handleChatUntraced(
   // workers, teams and allowlisted runtimes keep their declared surface
   // (self/08: background spawn is explicit-tool-surface only).
   const strongIntentLoadingEligible = executionMode === 'interactive'
+    && !isNonMainAgentRun(executionMode, sessionId) && !isBackgroundSpawnWorkerSession(sessionId)
     && !(Array.isArray(toolFilter) && toolFilter.length > 0)
     && (() => {
       const actor = getRuntimeActorContext(sessionId);
@@ -1101,9 +1102,9 @@ export async function handleChatUntraced(
       return false;
     }
   };
-  const evaluateTurnToolDispatch = (toolName: string, rawArguments: unknown): ToolDispatchDecision => {
+  const evaluateTurnToolDispatch = (toolName: string, rawArguments: unknown, applyLoad = false): ToolDispatchDecision => {
     const runtimeCategoryIds = new Set<string>(getRuntimeToolCategoryIds().map(String));
-    return evaluateToolDispatch({
+    const decision = evaluateToolDispatch({
       name: toolName,
       rawArguments,
       offered: toolNameSetOf(tools),
@@ -1118,9 +1119,9 @@ export async function handleChatUntraced(
       // Calling a tool whose category is not loaded loads it and runs the call
       // instead of refusing and costing a request_tool_category round.
       // Supervision loops keep their read-only surface: never load or bridge.
-      canAutoActivateCategory: (category) => !isSupervisionLoop && canAutoLoadToolCategory(category),
+      canAutoActivateCategory: (category) => strongIntentLoadingEligible && !isSupervisionLoop && canAutoLoadToolCategory(category),
       isBridgeCatalogTool: (name) => {
-        if (isSupervisionLoop) return false;
+        if (!strongIntentLoadingEligible || isSupervisionLoop) return false;
         try {
           const { buildToolCatalog } = require('../../../tool-search');
           return (buildToolCatalog() as Array<{ name: string; source: string }>).some((entry) => entry?.name === name && entry.source !== 'native');
@@ -1137,17 +1138,16 @@ export async function handleChatUntraced(
           ? `${name} is not available in a supervision check (read-only tools only).`
           : null),
     });
-  };
-  /** Load the category a dispatched call needs (see canAutoActivateCategory) and refresh the surface. */
-  const applyDispatchCategoryActivation = (decision: ToolDispatchDecision, toolName: string): void => {
-    if (!decision.ok || !decision.activateCategory) return;
+    if (!applyLoad || !decision.ok || !decision.activateCategory) return decision;
+    const category = decision.activateCategory;
+    const before = captureToolCategoryActivationState(sessionId, category);
     try {
-      activateToolCategory(sessionId, decision.activateCategory, { scope: 'turn' });
-      tools = buildProviderToolSurface().provider;
-      console.log(`[v2] TOOL CATEGORY AUTO-LOADED on call: ${decision.activateCategory} (${toolName})`);
-    } catch {
-      // Best effort: the call still runs; the next generation rebuilds the surface.
-    }
+      activateToolCategory(sessionId, category, { scope: 'turn' });
+      const next = buildProviderToolSurface().provider;
+      if (toolNameSetOf(next).has(toolName)) { tools = next; return decision; }
+    } catch { /* Refuse below if the provider surface cannot be built. */ }
+    restoreToolCategoryActivationState(sessionId, before);
+    return { ok: false, code: 'not_offered', message: `${toolName} was not offered after loading ${category}; nothing ran. Call request_tool_category(${JSON.stringify({ category })}) and choose a tool from your function list.` };
   };
   let midWorkflowCompactionsThisTurn = 0;
   let compactedToolResultCount = 0;
@@ -4210,14 +4210,13 @@ Do not produce prose. Use the canonical thread tool now.` });
               if (undeliveredChatSteers.length) markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
               // Bridge calls skip the provider tool_calls path, so apply the same
               // dispatch policy here: no un-offered, unknown or allowlist-breaking tool runs.
-              const bridgeDecision = evaluateTurnToolDispatch(toolName, toolArgs);
+              const bridgeDecision = evaluateTurnToolDispatch(toolName, toolArgs, true);
               if (!bridgeDecision.ok) {
                 console.warn(`[v2] DISPATCH REFUSED (${bridgeDecision.code}) via chatgpt_bridge: ${toolName}`);
                 allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, bridgeDecision.message, true));
                 sendSSE('tool_result', { action: toolName, result: bridgeDecision.message, error: true, stepNum: allToolResults.length, toolCallId, origin: 'chatgpt_bridge', dispatchRefused: bridgeDecision.code });
                 return { result: bridgeDecision.message, error: true };
               }
-              applyDispatchCategoryActivation(bridgeDecision, toolName);
               sendSSE('tool_call', { action: toolName, args: toolArgs, stepNum: allToolResults.length + 1, toolCallId, origin: 'chatgpt_bridge' });
               const toolResult = await executeToolWithTelemetry(toolName, toolArgs, toolCallId);
               allToolResults.push(toolResult);
@@ -5252,7 +5251,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       if (!preDispatchedCalls.has(call)) {
-        const dispatchDecision = evaluateTurnToolDispatch(toolName, call.function?.arguments);
+        const dispatchDecision = evaluateTurnToolDispatch(toolName, call.function?.arguments, true);
         if (!dispatchDecision.ok) {
           console.warn(`[v2] DISPATCH REFUSED (${dispatchDecision.code}): ${toolName}`);
           recordSpan({ kind: 'tool_dispatch', name: toolName, startedAt: Date.now(), status: 'refused', attrs: { code: dispatchDecision.code } });
@@ -5278,7 +5277,6 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (dispatchDecision.warning) {
           console.log(`[v2] DISPATCH WARN (${dispatchDecision.warning.code}): ${dispatchDecision.warning.message}`);
         }
-        applyDispatchCategoryActivation(dispatchDecision, toolName);
       }
 
       if (toolName === 'desktop_click') {
