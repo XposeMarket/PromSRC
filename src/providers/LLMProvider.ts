@@ -131,10 +131,18 @@ export interface ModelUsage {
   accountId?: string;
 }
 
+/** Content a provider removed server-side before the model saw the prompt (Claude context editing). */
+export interface ProviderContextEdits {
+  clearedToolUses: number;
+  clearedInputTokens: number;
+}
+
 export interface ChatResult {
   message: ChatMessage;
   thinking?: string;
   usage?: ModelUsage;
+  /** Set only when the provider actually cleared content from this request. */
+  contextEdits?: ProviderContextEdits;
   /** Native provider termination reason; do not infer completion from empty content. */
   stopReason?: string;
   /** Why a streamed response was marked `incomplete_stream`, when the provider knows. */

@@ -18,6 +18,8 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { addAnthropicBeta, checksThinkingPrefix, logInputTransformations, prepareAnthropicContinuation } from './anthropic-tool-continuation';
+import { anthropicToolClearingEdit, anthropicToolClearingTriggerTokens, parseAppliedContextEdits } from './anthropic-context-editing';
+import type { ProviderContextEdits } from './LLMProvider';
 import { classifyToolFromManifest } from '../runtime/tool-category-manifest';
 import { canonicalAnthropicToolValue } from './anthropic-tool-cache';
 
@@ -1054,16 +1056,14 @@ export class AnthropicAdapter implements LLMProvider {
       addAnthropicBeta(headers, 'thinking-binding-controls-2026-08-01');
       body.thinking.block_binding = { prefix_mismatch_behavior: 'drop_block' };
     }
-    if (checksThinkingPrefix(model) && tools?.length && process.env.PROMETHEUS_TOOL_RESULT_ELISION !== '0'
-      && raw.context?.tool_result_elision !== false) {
-      const window = options?.num_ctx || anthropicContextWindowTokens(model);
+    // Backstop only: Prometheus's mid-workflow compaction runs below this
+    // trigger, and any clearing that still happens is reported back below.
+    const clearingTrigger = tools?.length
+      ? anthropicToolClearingTriggerTokens(model, options?.num_ctx || anthropicContextWindowTokens(model), raw)
+      : 0;
+    if (clearingTrigger) {
       addAnthropicBeta(headers, 'context-management-2025-06-27');
-      body.context_management = { edits: [{
-        type: 'clear_tool_uses_20250919',
-        trigger: { type: 'input_tokens', value: Math.max(50_000, Math.floor(window * 0.45)) },
-        keep: { type: 'tool_uses', value: 12 },
-        exclude_tools: ['skill_read', 'skill_resource_read', 'memory_read_record', 'tool_result_read'],
-      }] };
+      body.context_management = { edits: [anthropicToolClearingEdit(clearingTrigger)] };
     }
     const requestedSystem = body.system;
     const checkpoint = binding && prepareAnthropicContinuation(body, headers, messages, model, this.id, this.accountId || '', VOLATILE_TURN_CONTEXT_HEADER);
@@ -1374,6 +1374,7 @@ export class AnthropicAdapter implements LLMProvider {
     let stopReason: unknown;
     let stopDetails: any;
     let messageStopped = false;
+    let contextEdits: ProviderContextEdits | undefined;
     let invalidToolInput = false;
     let invalidToolDetail: { name: string; length: number; head: string; tail: string } | undefined;
     // Track per-block accumulation: blockIndex ? { type, id, name, inputJson }
@@ -1434,7 +1435,10 @@ export class AnthropicAdapter implements LLMProvider {
               throw new Error(`${this.id} stream error: ${String(event.error?.type || 'unknown')}: ${String(event.error?.message || 'Provider stream failed').slice(0, 500)}`);
             }
             if (type === 'message_start') logInputTransformations(event.message?.input_transformations);
-            if (type === 'message_delta') logInputTransformations(event.delta?.input_transformations || event.input_transformations);
+            if (type === 'message_delta') {
+              logInputTransformations(event.delta?.input_transformations || event.input_transformations);
+              contextEdits = parseAppliedContextEdits(event.context_management || event.delta?.context_management) || contextEdits;
+            }
             if (type === 'message_stop') messageStopped = true;
 
             if (type === 'message_start' && event.message?.usage) {
@@ -1587,10 +1591,12 @@ export class AnthropicAdapter implements LLMProvider {
       content:    textContent || refusal || null,
       tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
     };
+    if (contextEdits) console.warn(`[anthropic] ${model}: server cleared ${contextEdits.clearedToolUses} tool result(s), ${contextEdits.clearedInputTokens} input tokens (backstop; compaction should have run first)`);
     return {
       message,
       thinking: thinking || undefined,
       usage: this.mergeStreamingUsage(inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens),
+      ...(contextEdits ? { contextEdits } : {}),
       stopReason: effectiveStopReason,
       incompleteCause: effectiveStopReason === 'incomplete_stream' ? incompleteCause : undefined,
     };
@@ -1676,7 +1682,9 @@ export class AnthropicAdapter implements LLMProvider {
       tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
     };
 
-    return { message, thinking: thinking || undefined, usage: this.parseUsage(data.usage), stopReason: data.stop_reason || undefined };
+    const contextEdits = parseAppliedContextEdits(data.context_management);
+    if (contextEdits) console.warn(`[anthropic] ${model}: server cleared ${contextEdits.clearedToolUses} tool result(s), ${contextEdits.clearedInputTokens} input tokens (backstop; compaction should have run first)`);
+    return { message, thinking: thinking || undefined, usage: this.parseUsage(data.usage), ...(contextEdits ? { contextEdits } : {}), stopReason: data.stop_reason || undefined };
   }
 
   // --- Generate (single prompt) ------------------------------------------------

@@ -48,6 +48,7 @@ import { captureTurnRouteSnapshot, type TurnRouteSnapshot } from '../../../chat/
 import { captureChatTurnRouteSnapshot } from '../../../chat/chat-model-route';
 import { envelopeOversizedToolResult } from '../../../tool-result-envelope';
 import { boundToolMessageContentForModelContext } from '../../../tool-result-model-context';
+import { observeProviderContext, type ObservedProviderContext } from './compaction';
 import { ensurePrometheusThreadOpsForSupervision } from '../../../tools/defs/agent-team-schedule';
 import { findProjectBySessionId } from '../../../projects/project-store.js';
 import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, acknowledgeBackgroundResult } from '../../../tasks/task-runner';
@@ -1151,6 +1152,9 @@ export async function handleChatUntraced(
   };
   let midWorkflowCompactionsThisTurn = 0;
   let compactedToolResultCount = 0;
+  // Provider-reported size of the latest request; compaction anchors on it so
+  // replayed reasoning the text estimate cannot see still counts.
+  let observedProviderContext: ObservedProviderContext | undefined;
   const turnCanvasFiles = new Set<string>();
   let learningTurnCaptured = false;
   captureUnfinishedLearningTurn = () => {
@@ -3990,10 +3994,12 @@ Do not produce prose. Use the canonical thread tool now.` });
           abortSignal,
           reasonHint: 'pre_model_token_budget',
           routeSnapshot: activeGenerationRouteSnapshot,
+          observed: observedProviderContext,
         });
         if (preflightCompact.compacted) {
           midWorkflowCompactionsThisTurn++;
           compactedToolResultCount = allToolResults.length;
+          observedProviderContext = undefined;
           sendSSE('info', { message: 'Context compacted. Continuing the active workflow...' });
         }
         if (abortSignal?.aborted) return { type: 'chat', text: '', reasoningSummary: normalizeReasoningSummary(allReasoningSummary) };
@@ -4265,6 +4271,10 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        response = result.message;
           responseStopReason = result.stopReason;
           responseIncompleteCause = result.incompleteCause;
+          observedProviderContext = observeProviderContext(result, messages.length, activeGenerationRouteSnapshot?.contextProfile);
+          if (result.contextEdits) {
+            sendSSE('info', { message: `Claude cleared ${result.contextEdits.clearedToolUses} older tool result(s) (~${Math.round(result.contextEdits.clearedInputTokens / 1000)}k tokens) server-side to fit its context window.` });
+          }
 	        if (result.thinking) {
 	          console.log(`[v2] THINK (${result.thinking.length} chars): ${result.thinking.slice(0, 150)}...`);
 	          if (!allThinking.includes(result.thinking)) {
@@ -4288,6 +4298,10 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        response = result.message;
           responseStopReason = result.stopReason;
           responseIncompleteCause = result.incompleteCause;
+          observedProviderContext = observeProviderContext(result, messages.length, activeGenerationRouteSnapshot?.contextProfile);
+          if (result.contextEdits) {
+            sendSSE('info', { message: `Claude cleared ${result.contextEdits.clearedToolUses} older tool result(s) (~${Math.round(result.contextEdits.clearedInputTokens / 1000)}k tokens) server-side to fit its context window.` });
+          }
 	        if (result.thinking) {
 	          console.log(`[v2] THINK (${result.thinking.length} chars): ${result.thinking.slice(0, 150)}...`);
 	          if (!allThinking.includes(result.thinking)) {
@@ -6235,10 +6249,12 @@ Do not produce prose. Use the canonical thread tool now.` });
         sendSSE,
         abortSignal,
         routeSnapshot: activeGenerationRouteSnapshot,
+        observed: observedProviderContext,
       }) : { compacted: false };
       if (midCompact.compacted) {
         midWorkflowCompactionsThisTurn++;
         compactedToolResultCount = allToolResults.length;
+        observedProviderContext = undefined;
         sendSSE('info', { message: 'Context compacted. Continuing the active workflow...' });
       }
       if (abortSignal?.aborted) return { type: 'chat', text: '', reasoningSummary: normalizeReasoningSummary(allReasoningSummary) };

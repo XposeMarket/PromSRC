@@ -8,6 +8,7 @@ import { buildContextWindowPressure } from '../context/context-window-pressure';
 import { getSession } from '../session';
 import { getCompactionRequestPressure } from '../context/compaction-pressure';
 import { isSafeStorageId } from '../storage/storage-paths';
+import { midWorkflowTriggerTokens } from './chat/pipeline/compaction';
 
 export const router = express.Router();
 
@@ -57,6 +58,8 @@ router.get('/api/sessions/:id/context-pressure', (req, res) => {
       compactionThresholdMode: 'manual',
     });
 
+    // Inside a tool turn, compaction fires before Claude's backstop clearing would.
+    const midWorkflowTrigger = midWorkflowTriggerTokens(budget.compactionTriggerTokens, profile);
     res.json({
       success: true,
       sessionId,
@@ -71,13 +74,13 @@ router.get('/api/sessions/:id/context-pressure', (req, res) => {
       contextUsageWarning: profile.contextUsageWarning,
       pendingCompaction: session.pendingCompaction === true,
       inputBudgetTokens: budget.inputBudgetTokens,
-      midWorkflowCompactionTriggerTokens: budget.compactionTriggerTokens,
+      midWorkflowCompactionTriggerTokens: midWorkflowTrigger,
       toolContextBudgetTokens: budget.toolContextBudgetTokens,
       // The first pressure gate that can cause a compaction event. The UI can
       // explain why compaction starts before the provider's hard window fills.
       effectiveCompactionTriggerTokens: Math.min(
         pressure.compactionTriggerTokens || Number.MAX_SAFE_INTEGER,
-        budget.compactionTriggerTokens || Number.MAX_SAFE_INTEGER,
+        midWorkflowTrigger || Number.MAX_SAFE_INTEGER,
       ),
     });
   } catch (error: any) {
