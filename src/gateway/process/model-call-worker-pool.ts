@@ -203,8 +203,15 @@ const enabled = String(process.env.PROMETHEUS_MODEL_CALL_WORKERS || '1').trim() 
  * Calls are network-bound and each worker is a ~60-130 MB child that only starts
  * under real concurrent demand and idles out, so size the ceiling from installed RAM:
  * ~8 GB keeps 3, ~16 GB gets 4, 32 GB or more gets 8.
+ * In a container os.totalmem() is the host's RAM, so honor a cgroup limit when one is set.
  */
-export function defaultModelWorkerCount(totalMemBytes: number = os.totalmem()): number {
+export function modelWorkerMemoryBytes(
+  totalMem: number = os.totalmem(),
+  constrained: number = Number((process as { constrainedMemory?: () => number | undefined }).constrainedMemory?.() ?? 0),
+): number {
+  return Number.isFinite(constrained) && constrained > 0 ? Math.min(totalMem, constrained) : totalMem;
+}
+export function defaultModelWorkerCount(totalMemBytes: number = modelWorkerMemoryBytes()): number {
   const gib = Number(totalMemBytes) / 1024 ** 3;
   return Number.isFinite(gib) ? Math.max(3, Math.min(8, Math.round(gib / 4))) : 3;
 }
