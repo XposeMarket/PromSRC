@@ -1127,8 +1127,13 @@ export async function handleChatUntraced(
         }
       },
       // Same check executeTool enforces for every execution; here it only
-      // refuses a direct call before dispatch.
-      withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId) || nonMainAgentToolRefusal(name, executionMode, sessionId),
+      // refuses a direct call before dispatch. Supervision loops are held to
+      // their read-only list (their surface was filtered, but known unoffered
+      // tools used to pass the "known dispatchable" branch).
+      withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId) || nonMainAgentToolRefusal(name, executionMode, sessionId)
+        || (isSupervisionLoop && !SUPERVISION_READ_TOOL_NAMES.has(String(name || '').trim())
+          ? `${name} is not available in a supervision check (read-only tools only).`
+          : null),
     });
   };
   /** Load the category a dispatched call needs (see canAutoActivateCategory) and refresh the surface. */

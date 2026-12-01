@@ -113,6 +113,8 @@ assert.equal(extractDesktopCaptureAfter('Done.\n\nCapture after action:\nstatus:
 // Negated explicit tool names do not load anything.
 assert.deepEqual(detectStrongToolCategoryIntent('Do not call browser_act, just summarize the page text'), []);
 assert.deepEqual(detectStrongToolCategoryIntent('never use desktop_input here'), []);
+assert.deepEqual(detectStrongToolCategoryIntent('Do not call media_generate.'), [], 'negation applies to every matching pass');
+assert.deepEqual(detectStrongToolCategoryIntent('Never use media_generate.'), []);
 
 // ── 4b. Window focus P/Invoke: GetCurrentThreadId must come from kernel32 ──────
 {

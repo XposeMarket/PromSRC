@@ -218,7 +218,7 @@ export function getToolInstructionMetadata(name: string, options: { isSavedCompo
 
 /** Categories other than the tool's own that also expose its schema. */
 export function getAdditionalToolCategories(name: string): ToolCategoryId[] {
-  if (name === 'search_files' || name === 'read_files_batch' || name === 'file_tree') return ['prometheus_source_read'];
+  if (name === 'search_files' || name === 'read_files_batch' || name === 'file_tree' || name === 'validate_file') return ['prometheus_source_read'];
   if (name === 'request_final_action_approval') return ['desktop_automation'];
   return [];
 }

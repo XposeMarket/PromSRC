@@ -148,7 +148,10 @@ const EXPLICIT_NAME = /\b[a-z]+(?:_[a-z0-9]+){1,4}\b/g;
  */
 export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[] {
   const stripped = stripInjectedMessageBlocks(input);
-  const text = normalize(stripped.text);
+  // Negated tool-use clauses ("do not call media_generate", "never use the
+  // browser") are removed before every matching pass.
+  const text = normalize(stripped.text)
+    .replace(/\b(?:don'?t|do not|never|without|avoid|no need to|stop)\s+(?:use|call|run|using|calling|running|open|opening)\s+(?:the\s+|a\s+|any\s+)?[a-z]+(?:_[a-z0-9]+){1,4}\b/g, ' ');
   if (!text) return [];
   if (isExplicitToolSuppression(text)) return [];
   if (MEANING_QUESTION.test(text)) return [];

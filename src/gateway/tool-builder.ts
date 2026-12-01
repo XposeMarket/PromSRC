@@ -414,10 +414,12 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
 export function hideDuplicateWorkspaceSchemas<T>(tools: T[], activeCategories: Iterable<string>, toolFilter?: string[] | null): T[] {
   const active = new Set(Array.from(activeCategories || [], String));
   if (active.has('prometheus_source_read')) return tools;
-  const allowlisted = new Set((toolFilter || []).map(String));
+  // Same pattern semantics as runtime allowlists: exact names or trailing *.
+  const patterns = (toolFilter || []).map(String).filter(Boolean);
+  const allowlisted = (name: string) => patterns.some((pattern) => (pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : pattern === name));
   return tools.filter((tool: any) => {
     const name = String(tool?.function?.name || tool?.name || '');
-    return !WORKSPACE_SCHEMA_DUPLICATE_TOOLS.has(name) || allowlisted.has(name);
+    return !WORKSPACE_SCHEMA_DUPLICATE_TOOLS.has(name) || allowlisted(name);
   });
 }
 

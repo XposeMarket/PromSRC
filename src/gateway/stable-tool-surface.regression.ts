@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { buildTools, hideDuplicateWorkspaceSchemas } from './tool-builder';
 import { autoActivateToolCategories } from './tool-category-auto-activation';
 import { detectStrongToolCategoryIntent } from '../runtime/tool-category-strong-intent';
+import { getAdditionalToolCategories } from '../runtime/tool-category-manifest';
 
 // Broad keyword mentions never load tools; only strong intent does (tool-category-strong-intent.ts).
 for (const message of ['hello', 'slack gmail connector schedule automation']) {
@@ -40,6 +41,13 @@ for (const hidden of ['file_tree', 'search_files', 'validate_file']) {
   assert.ok(!names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write'])).includes(hidden), `${hidden} schema is off the file surface`);
   assert.ok(names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write', 'prometheus_source_read'])).includes(hidden), `${hidden} stays with source-read`);
   assert.ok(names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write'], [hidden])).includes(hidden), `${hidden} stays when allowlisted`);
+  assert.ok(names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write'], ['file_*', 'search_*', 'validate_*'])).includes(hidden), `${hidden} stays under a wildcard allowlist`);
+}
+assert.ok(getAdditionalToolCategories('validate_file').includes('prometheus_source_read'), 'validate_file stays with source-read alone');
+// The wrapper schemas advertise the explicit OCR opt-in.
+for (const wrapper of ['desktop_screen', 'desktop_window']) {
+  const def: any = surface(['desktop_automation']).find((tool: any) => tool.function.name === wrapper);
+  assert.equal(def?.function?.parameters?.properties?.ocr?.type, 'boolean', `${wrapper} exposes ocr`);
 }
 assert.ok(names(workspace).includes('read_files_batch'));
 assert.ok(names(browser).includes('request_final_action_approval') && names(browser).includes('request_browser_login'));
