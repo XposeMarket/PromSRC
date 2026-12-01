@@ -26,6 +26,7 @@ import { hookBus } from '../hooks';
 import { browserPreviewScreenshot } from '../browser-tools';
 import { sessionCanvasFiles, addCanvasFile, removeCanvasFile } from './canvas-state';
 import { getVault } from '../../security/vault';
+import { buildBoundedWorkspaceTree, searchWorkspaceFileNames } from '../workspace-tree';
 import { evaluateGatewayRequest } from '../gateway-auth';
 import {
   CREATIVE_RENDER_AUTH_HEADER,
@@ -1154,31 +1155,6 @@ function inlineStandaloneHtml(entryFilePath: string, projectRoot: string): strin
   });
 
   return html;
-}
-
-function buildWorkspaceTree(dir: string, base = ''): any[] {
-  const results: any[] = [];
-  try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
-      const relPath = base ? `${base}/${entry.name}` : entry.name;
-      const absPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        results.push({
-          type: 'dir',
-          name: entry.name,
-          path: relPath,
-          children: buildWorkspaceTree(absPath, relPath),
-        });
-      } else {
-        results.push({ type: 'file', name: entry.name, path: relPath });
-      }
-    }
-  } catch {
-    return results;
-  }
-  return results;
 }
 
 function buildWorkspaceListing(dir: string, base = ''): any[] {
@@ -5192,46 +5168,53 @@ router.get('/api/canvas/preview-document', (req: any, res: any, next: any) => _r
   }
 });
 
-// GET /api/canvas/files  — lists workspace files for the canvas file browser
-router.get('/api/canvas/files', (req: any, res: any, next: any) => _requireGatewayAuth(req, res, next), async (req: any, res: any) => {
+// ?root= wins, else the chat's Canvas project root, else the workspace.
+function resolveCanvasListingRoot(req: any): { sessionId: string; rootAbsPath: string; rootRelPath: string } | { status: number; error: string } {
   const sessionId = String(req.query?.sessionId || 'default');
   const requestedRoot = String(req.query?.root || '').trim();
-  const shallow = ['1', 'true', 'yes'].includes(String(req.query?.shallow || '').toLowerCase());
-  const workspacePath = getWorkspaceRoot();
-  let rootAbsPath = workspacePath;
+  let rootAbsPath = getWorkspaceRoot();
   let rootRelPath = '';
   if (requestedRoot) {
-    try {
-      const resolved = resolveCanvasPath(requestedRoot);
-      rootAbsPath = resolved.absPath;
-      rootRelPath = resolved.relPath;
-    } catch {
-      res.status(403).json({ success: false, error: 'Path outside workspace' }); return;
-    }
+    try { ({ absPath: rootAbsPath, relPath: rootRelPath } = resolveCanvasPath(requestedRoot)); } catch { return { status: 403, error: 'Path outside workspace' }; }
   } else {
     const sessionRoot = getCanvasProjectRoot(sessionId);
-    if (sessionRoot) {
-      try {
-        const resolved = resolveCanvasPath(sessionRoot);
-        rootAbsPath = resolved.absPath;
-        rootRelPath = resolved.relPath;
-      } catch {
-        rootAbsPath = workspacePath;
-        rootRelPath = '';
-      }
-    }
+    if (sessionRoot) try { ({ absPath: rootAbsPath, relPath: rootRelPath } = resolveCanvasPath(sessionRoot)); } catch { /* use the workspace */ }
   }
-  if (!fs.existsSync(rootAbsPath) || !fs.statSync(rootAbsPath).isDirectory()) {
-    res.status(404).json({ success: false, error: 'Directory not found' }); return;
-  }
+  if (!fs.existsSync(rootAbsPath) || !fs.statSync(rootAbsPath).isDirectory()) return { status: 404, error: 'Directory not found' };
+  return { sessionId, rootAbsPath, rootRelPath };
+}
+
+// GET /api/canvas/files  — lists workspace files for the canvas file browser.
+// Bounded + async (src/gateway/workspace-tree.ts): folders past the budget come back
+// `lazy` and the browser loads them with ?root=<folder> when opened.
+router.get('/api/canvas/files', (req: any, res: any, next: any) => _requireGatewayAuth(req, res, next), async (req: any, res: any) => {
+  const root = resolveCanvasListingRoot(req);
+  if ('error' in root) { res.status(root.status).json({ success: false, error: root.error }); return; }
+  const { sessionId, rootAbsPath, rootRelPath } = root;
+  const shallow = ['1', 'true', 'yes'].includes(String(req.query?.shallow || '').toLowerCase());
+  let tree;
+  try { tree = shallow ? null : await buildBoundedWorkspaceTree(rootAbsPath, rootRelPath, { cursor: String(req.query?.cursor || '') }); }
+  catch { res.status(409).json({ success: false, error: 'Listing unavailable. Refresh the folder.' }); return; }
   res.json({
     success: true,
-    files: shallow ? buildWorkspaceListing(rootAbsPath, rootRelPath) : buildWorkspaceTree(rootAbsPath, rootRelPath),
+    files: tree ? tree.files : buildWorkspaceListing(rootAbsPath, rootRelPath),
+    truncated: tree?.truncated === true,
+    nextCursor: tree?.nextCursor,
     rootPath: rootRelPath || '',
     rootAbsPath,
     projectRoot: getCanvasProjectRoot(sessionId) || null,
     projectLabel: getCanvasProjectLabel(sessionId) || null,
   });
+});
+
+// GET /api/canvas/files/search?q=&sessionId=&root=&limit=  — file-name search for the New tab launcher.
+router.get('/api/canvas/files/search', (req: any, res: any, next: any) => _requireGatewayAuth(req, res, next), async (req: any, res: any) => {
+  const query = String(req.query?.q || '').trim();
+  if (!query) { res.status(400).json({ success: false, error: 'q is required' }); return; }
+  const root = resolveCanvasListingRoot(req);
+  if ('error' in root) { res.status(root.status).json({ success: false, error: root.error }); return; }
+  const result = await searchWorkspaceFileNames(root.rootAbsPath, root.rootRelPath, query, { limit: Number(req.query?.limit) || 8 });
+  if (!res.headersSent && !res.writableEnded) res.json({ success: true, ...result });
 });
 
 // POST /api/canvas/open  body: { sessionId, path }
@@ -6408,8 +6391,9 @@ router.get('/api/canvas/creative-assets', (req: any, res: any, next: any) => _re
     const libraryPayload = buildCreativeLibraryPayload(storage, readCreativeLibraryRegistry(storage));
     const scenesBase = buildCreativeStorageRelativePath(storage.rootAbsPath, storage.scenesDir);
     const exportsBase = buildCreativeStorageRelativePath(storage.rootAbsPath, storage.exportsDir);
-    const scenes = fs.existsSync(storage.scenesDir) ? buildWorkspaceTree(storage.scenesDir, scenesBase) : [];
-    const exports = fs.existsSync(storage.exportsDir) ? buildWorkspaceTree(storage.exportsDir, exportsBase) : [];
+    const listAssets = async (dir: string, base: string) => (fs.existsSync(dir) ? (await buildBoundedWorkspaceTree(dir, base, { maxEntries: 20_000, maxDurationMs: 3000 })).files : []);
+    const scenes = await listAssets(storage.scenesDir, scenesBase);
+    const exports = await listAssets(storage.exportsDir, exportsBase);
     const sceneEntries = fs.existsSync(storage.scenesDir)
       ? collectCreativeAssetEntries(storage.scenesDir, storage.workspacePath, storage.rootAbsPath, 'scene')
       : [];

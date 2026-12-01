@@ -82,9 +82,6 @@ export function createRightPanelTabs(deps) {
   let lastSid = '';
   let lastSurface = 'files';
   let lastSaved = '';
-  let fileIndex = null;
-  let fileIndexSid = '';
-  let fileIndexLoading = null;
   let launcherSuggestions = [];
   let searchRows = [];
   let searchTimer = null;
@@ -175,7 +172,7 @@ export function createRightPanelTabs(deps) {
     install(tabsEl);
     const id = sid();
     const st = state(id);
-    if (id !== lastSid) { fileIndex = null; launcherSuggestions = []; }
+    if (id !== lastSid) launcherSuggestions = [];
     lastSid = id;
     lastSurface = surface;
     if (surface !== 'files') st.activeId = null;
@@ -327,29 +324,14 @@ export function createRightPanelTabs(deps) {
       + (items.length ? `<div class="rp-chg-list">${rows}</div>` : '<div class="rp-empty">Nothing has changed in this chat yet. Files Prom edits show up here as diffs.</div>') + '</div>';
   }
 
-  async function loadFileIndex() {
+  // Bounded server-side name search (src/gateway/workspace-tree.ts). Never pull the
+  // whole workspace tree here: on a big workspace that walk froze the gateway.
+  async function searchFiles(query, limit) {
+    const qs = new URLSearchParams({ q: query, limit: String(limit) });
     const id = sid();
-    if (fileIndex && fileIndexSid === id) return fileIndex;
-    if (!fileIndexLoading) {
-      fileIndexLoading = (async () => {
-        const qs = new URLSearchParams();
-        if (id) qs.set('sessionId', id);
-        const data = await api(`/api/canvas/files?${qs.toString()}`, { timeoutMs: 12000, dedupe: false });
-        const out = [];
-        const walk = (nodes) => {
-          for (const node of Array.isArray(nodes) ? nodes : []) {
-            if (out.length >= 8000) return;
-            if (node?.type === 'dir') walk(node.children);
-            else if (node?.path) out.push({ name: String(node.name || baseName(node.path)), path: String(node.path) });
-          }
-        };
-        walk(data?.files);
-        fileIndex = out;
-        fileIndexSid = id;
-        return out;
-      })().finally(() => { fileIndexLoading = null; });
-    }
-    return fileIndexLoading;
+    if (id) qs.set('sessionId', id);
+    const data = await api(`/api/canvas/files/search?${qs.toString()}`, { timeoutMs: 8000, dedupe: false });
+    return Array.isArray(data?.files) ? data.files : [];
   }
 
   async function renderResults(input) {
@@ -360,15 +342,12 @@ export function createRightPanelTabs(deps) {
     const url = launcherUrl(query);
     const rows = url ? [{ type: 'url', url, label: `Open ${url}`, sub: 'Browser' }] : [];
     let files = [];
-    try { files = await loadFileIndex(); } catch { /* URL row still works */ }
+    // A typed URL or a single character skips the workspace search.
+    if (!/^https?:\/\//i.test(query) && query.length >= 2) {
+      try { files = await searchFiles(query, 7); } catch { /* no file rows */ }
+    }
     if (input.value.trim() !== query) return;
-    const needle = query.toLowerCase();
-    const ranked = files.map((file) => {
-      const name = file.name.toLowerCase();
-      const score = name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : file.path.toLowerCase().includes(needle) ? 3 : 9;
-      return { file, score };
-    }).filter((row) => row.score < 9).sort((a, b) => a.score - b.score || a.file.path.length - b.file.path.length).slice(0, url ? 5 : 7);
-    for (const { file } of ranked) rows.push({ type: 'file', path: file.path, label: file.name, sub: file.path });
+    for (const file of files) rows.push({ type: 'file', path: file.path, label: file.name || baseName(file.path), sub: file.path });
     searchRows = rows;
     box.innerHTML = rows.length
       ? rows.map((row, index) => `<button type="button" class="rp-res${index === 0 ? ' is-first' : ''}" data-rp-res="${index}">${rpIcon(row.type === 'url' ? 'globe' : 'file')}<span class="rp-res-t trunc">${E(row.label)}</span><span class="rp-res-s trunc">${E(row.sub)}</span></button>`).join('')
@@ -673,7 +652,7 @@ export function createRightPanelTabs(deps) {
       const input = event.target.closest?.('[data-rp-search]');
       if (!input) return;
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => renderResults(input), 90);
+      searchTimer = setTimeout(() => renderResults(input), 150);
     });
     document.getElementById('rp-terminal-bar')?.addEventListener('click', onBarClick);
     document.addEventListener('keydown', onKeydown);

@@ -268,3 +268,5 @@ Desktop live tool screenshots match the compact mobile trace thumbnails; complet
 Live desktop frames reconcile stable question/approval IDs and images together. A different card ID must not inherit a draft from the previous one.
 
 Mobile plugin controls load with the composer. The chat and subagent page renderers import the context chip directly; the shared mobile route no longer eagerly imports its detail runtime.
+
+The Creative gallery follows file-list continuation pages and deferred directories below generated/images or generated/videos; a partial Canvas tree is not a complete media index.

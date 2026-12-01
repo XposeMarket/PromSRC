@@ -3719,34 +3719,6 @@ void main() {
     return !!(navigator.mediaDevices?.getUserMedia && context.window.WebSocket && (context.window.AudioContext || context.window.webkitAudioContext));
   }
 
-  function _downsampleFloat32(input, inputRate, outputRate) {
-    if (!input?.length) return new Int16Array(0);
-    if (!inputRate || inputRate === outputRate) {
-      const out = new Int16Array(input.length);
-      for (let i = 0; i < input.length; i += 1) {
-        const sample = Math.max(-1, Math.min(1, input[i] || 0));
-        out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-      }
-      return out;
-    }
-    const ratio = inputRate / outputRate;
-    const length = Math.max(1, Math.round(input.length / ratio));
-    const out = new Int16Array(length);
-    for (let i = 0; i < length; i += 1) {
-      const start = Math.floor(i * ratio);
-      const end = Math.min(input.length, Math.floor((i + 1) * ratio));
-      let sum = 0;
-      let count = 0;
-      for (let j = start; j < end; j += 1) {
-        sum += input[j] || 0;
-        count += 1;
-      }
-      const sample = Math.max(-1, Math.min(1, count ? sum / count : input[start] || 0));
-      out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-    }
-    return out;
-  }
-
   function _appendXaiStreamingTranscript(event) {
     const text = String(event?.text || event?.transcript || event?.channel?.text || '').replace(/\s+/g, ' ').trim();
     if (!text) return;
@@ -3893,7 +3865,7 @@ void main() {
       processor.onaudioprocess = (event) => {
         if (!xaiStreamingStt || xaiStreamingStt.stopping || ws.readyState !== WebSocket.OPEN) return;
         const input = event.inputBuffer.getChannelData(0);
-        const pcm = _downsampleFloat32(input, audioContext.sampleRate || sampleRate, sampleRate);
+        const pcm = runtime._mobileXaiRealtimeDownsampleFloat32(input, audioContext.sampleRate || sampleRate, sampleRate);
         if (pcm.byteLength > 0) {
           try { ws.send(pcm.buffer); } catch {}
         }
