@@ -41,7 +41,9 @@ assert.ok(desktopBackgroundEventListener, 'desktop background-agent event listen
 assert.doesNotMatch(desktopBackgroundEventListener, /_showChannelActivityToast\(/, 'background progress frames must not create desktop toasts');
 // Lanes are keyed by conversation root; steer/replay target the round shown.
 assert.match(mobileChatRuntime, /const steerTarget = backgroundAgentLaneExecutionId\(_mobileBackgroundSpawnLanes\(\)\[backgroundId\]\) \|\| backgroundId;\s*const steerResult = await sendMobileBackgroundSteer\(steerTarget, msg\)/);
-assert.match(mobileChatRuntime, /catch \(persistError\)[\s\S]{0,500}local persistence failed after successful steer/, 'post-success local persistence must not be reported as a failed steer');
+const persistenceCatch = mobileChatRuntime.match(/catch \(persistError\)\s*\{([^}]+)\}/)?.[1] || '';
+assert.match(persistenceCatch, /console\.warn\(/);
+assert.doesNotMatch(persistenceCatch, /\bthrow\b|pmToast\(/, 'post-success local persistence must not be reported as a failed steer');
 assert.match(mobileChatRuntime, /loadMobileBackgroundStreamReplay\(executionId, currentLane\?\.lastSeq \|\| 0\)/);
 assert.match(mobileChatRuntime, /_reconcileMobileBackgroundAgentSideThread\(sideThreadEl/);
 assert.match(mobileChatRuntime, /_mobileChatRendererInvoke\('backgroundDetailRecord'/, 'cold background detail records must use the chat renderer runtime');
@@ -89,7 +91,7 @@ assert.match(mobileStyles, /\.pm-mobile-side-thread\s*\{[\s\S]*?height:\s*0;[\s\
 assert.match(mobileStyles, /\.pm-mobile-side-composer\.pm-composer\s*\{[\s\S]*?display:\s*flex;[\s\S]*?height:\s*54px;/, 'side chat composer must use the centered single-row geometry');
 assert.doesNotMatch(mobileStyles, /\.pm-mobile-side-sheet\.background-agent-detail-mode \.pm-mobile-side-composer\s*\{\s*display:\s*block;/, 'background detail must not override the centered side composer');
 assert.match(mobileChatRenderer, /traceExpanded/);
-assert.match(mobileChatRenderer, /pm-trace-drawer\$\{traceExpanded \? ' open' : ''\}/, 'background trace disclosure must honor its persisted expansion state');
+assert.match(mobileChatRenderer, /return _renderChatMessageHtml\(row, -2,[\s\S]{0,160}expanded: traceExpanded/, 'agent segments delegate to the main chat renderer with their own disclosure state');
 assert.match(mobileChatRenderer, /sameTraceDrawerShell[\s\S]*?currentNode\.className = nextNode\.className/, 'background trace disclosure must update its shell class during reconciliation');
 assert.match(mobileChatRenderer, /data-pm-background-action="copy"/, 'background detail answers must expose copy');
 assert.match(mobileChatRenderer, /data-pm-background-action="fork"/, 'background detail answers must expose fork');
@@ -97,7 +99,7 @@ assert.match(mobileChatRenderer, /data-pm-trace-user-toggle/, 'background trace 
 assert.match(mobileChatRenderer, /timed_out/, 'background timeout lanes must render as terminal failures');
 assert.match(mobileChatRenderer, /message\._pmFinalReceived = true/, 'background terminal events must mark the final frame');
 assert.match(mobileChatRenderer, /_applyMobileAgentStreamEvent\(lane\.message, evt/, 'background lanes must use the canonical mobile agent stream reducer');
-assert.match(mobileChatRenderer, /function _mobileBackgroundEmbeddedPayload[\s\S]{0,1100}function _mobileBackgroundText/, 'live and replay frames must normalize nested event/result envelopes');
+assert.match(mobileChatRenderer, /visit\(msg\?\.data\);\s*visit\(msg\?\.payload\);\s*return merged;/, 'live and replay frames must normalize nested event/result envelopes');
 assert.match(mobileChatRenderer, /type: 'final',[\s\S]{0,180}text: resultFromDone/, 'background completion must reduce canonical text through the shared final-event path');
 assert.match(mobileChatRuntime, /Background task completed with no textual output\./, 'an empty terminal record must never render as a blank assistant bubble');
 assert.match(mobileChatRenderer, /mobileBackgroundPersistTimers/, 'background stream persistence must be cached and coalesced');

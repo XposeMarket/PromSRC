@@ -45,10 +45,10 @@ const checks = [
   ['embedded team list has no pm-chat-thread', !teams.includes('class="pm-team-chat-list pm-chat-thread')],
   ['neither list uses id="pm-chat-thread"', !subagent.includes('id="pm-chat-thread"') && !teams.includes('id="pm-chat-thread"')],
 
-  // C. Skin scope: :is(.pm-chat-body, .pm-agent-chat-page)
-  ['p1 user bubble uses :is() scope', css.includes(':root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg.from-user .pm-bubble {')],
+  // C. Skin scope: :is(.pm-chat-thread, .pm-agent-chat-page)
+  ['p1 user bubble uses :is() scope', css.includes(':root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg.from-user .pm-bubble {')],
   ['bare p1 user-bubble selector is gone', !css.includes('body.pm-mobile-active .pm-chat-body .pm-msg.from-user .pm-bubble {')],
-  ['at least seven p1 skin selectors are scoped', (css.match(/:is\(\.pm-chat-body, \.pm-agent-chat-page\)/g) || []).length >= 7],
+  ['at least seven p1 skin selectors are scoped', (css.match(/:is\(\.pm-chat-thread, \.pm-agent-chat-page\)/g) || []).length >= 7],
 
   // D. Final-authority CSS block for dedicated agent chat threads
   ['final-authority block sets thread gap 17px', css.includes('body.pm-mobile-active .pm-page.pm-agent-chat-page .pm-chat-thread {') && css.includes('gap: 17px;')],

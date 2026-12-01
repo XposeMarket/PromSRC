@@ -872,7 +872,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
             <span id="pm-mobile-side-subtitle">Prometheus · Mobile</span>
           </div>
         </header>
-        <div class="pm-mobile-side-thread" id="pm-mobile-side-thread"></div>
+        <div class="pm-mobile-side-thread pm-chat-thread" id="pm-mobile-side-thread"></div>
         <div class="pm-mobile-side-plan" id="pm-mobile-side-plan" hidden></div>
         <form class="pm-composer pm-mobile-side-composer" id="pm-mobile-side-composer">
           <span class="pm-glass-lens" aria-hidden="true"></span>
@@ -4444,6 +4444,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     const record = _mobileBackgroundAgentDetailRecord(cleanId);
     if (!cleanId || !record) return;
     sideState.backgroundAgentId = cleanId;
+    sideState.backgroundTraceExpandedBySegment = {};
     sideState.backgroundTraceExpanded = null;
     sideState.backgroundPlanOpen = false;
     sideState.link = null;
@@ -4509,7 +4510,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     if (!sideThreadEl) return;
     const openBackgroundId = String(sideState.backgroundAgentId || '').trim();
     if (openBackgroundId && sideState.sideThreadRendered) {
-      const renderedBackgroundMessages = sideThreadEl.querySelectorAll('.pm-agent-chat-msg[data-pm-background-agent-message]');
+      const renderedBackgroundMessages = sideThreadEl.querySelectorAll('[data-pm-background-agent-message]');
       renderedBackgroundMessages.forEach((renderedBackgroundMessage) => {
         if (String(renderedBackgroundMessage.getAttribute('data-pm-background-agent-message') || '').trim() !== openBackgroundId) return;
         const renderedTimer = renderedBackgroundMessage.querySelector('[data-expandable="trace"]');
@@ -4521,7 +4522,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           const expanded = renderedTimer.classList.contains('expanded');
           const segmentKey = String(renderedBackgroundMessage.getAttribute('data-pm-background-segment') || 'main');
           sideState.backgroundTraceExpandedBySegment[segmentKey] = expanded;
-          sideState.backgroundTraceExpanded = expanded;
+          if (segmentKey === 'latest') sideState.backgroundTraceExpanded = expanded;
         }
       });
     }
@@ -4533,8 +4534,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     sideSheet?.classList.toggle('background-agent-detail-mode', !!backgroundRecord);
     if (backgroundRecord) {
       if (sideSubtitleEl && backgroundRecord.model) sideSubtitleEl.textContent = formatModelWithReasoning(backgroundRecord.model, backgroundRecord.providerId, backgroundRecord.reasoningEffort);
-      const status = String(backgroundRecord.status || 'running').toLowerCase();
-      const running = ['queued', 'running', 'in_progress'].includes(status);
       const agentName = String(backgroundRecord.agentName || 'Background agent');
       const message = _mobileBackgroundAgentDetailMessage(backgroundRecord);
       const promptText = _mobileBackgroundAgentDetailPrompt(backgroundRecord);
@@ -4610,9 +4609,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           workEndedAt: Number(round.completedAt || 0) || undefined,
           traceExpanded: sideState.backgroundTraceExpandedBySegment[`round:${round.executionId}`] ?? false,
         }, {
-          sender: agentName,
-          live: false,
-          keepLiveTraceVisible: true,
           backgroundAgentId: backgroundRecord.id,
           backgroundSegmentKey: `round:${round.executionId}`,
           backgroundActions: false,
@@ -4636,9 +4632,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
               traceExpanded: sideState.backgroundTraceExpandedBySegment[segmentKey]
                 ?? (index === timeline.steers.length ? sideState.backgroundTraceExpanded : false),
             }, {
-              sender: agentName,
-              live: running && index === timeline.steers.length,
-              keepLiveTraceVisible: true,
               backgroundAgentId: backgroundRecord.id,
               backgroundSegmentKey: segmentKey,
               backgroundActions: index === timeline.steers.length,
@@ -4657,7 +4650,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         .map((msg, index) => ({ msg, index }))
         .filter(({ msg, index }) => msg && msg.sideChatBoundary !== true && !_isMobileHiddenTranscriptMessage(msg, index));
       setInnerHTMLPreservingVisuals(sideThreadEl, visible.length
-        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index)).join('')
+        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index, '', '', {})).join('')
         : '<div class="pm-mobile-side-empty">Start the side chat from /side.</div>');
     }
     sideState.sideThreadRendered = true;
