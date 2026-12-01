@@ -64,7 +64,16 @@ matrix; the split is deterministic, so every shard computes the same plan.
 npm run test:ci -- --plan 4          # how the suite splits across 4 shards
 npm run test:ci -- --only "mobile"   # run the regressions whose name matches
 npm run test:ci -- --shard 2/4       # reproduce one CI shard
+npm run test:ci -- --related src/gateway/session.ts,web-ui/index.html
+                                     # run every regression whose test files reference
+                                     # those files (by path, file name or import stem);
+                                     # --related @list.txt reads one path per line
 ```
+
+`scripts/pr-finish.ps1` runs `check:file-budgets` and `--related` on the PR's changed
+files before the push (gates `file-budgets` and `ci-related`), so a budget breach or a
+sibling test that the change breaks fails locally instead of as a red required `verify`
+check. It is a superset heuristic, not a dependency graph: CI still runs the whole suite.
 
 Each shard publishes its per-regression timings as a "Regression timings"
 annotation (plus a table in the job summary). When the shards drift out of

@@ -123,7 +123,7 @@ export function isDangerousVoiceLaunchText(value: unknown): boolean {
 }
 
 export function extractVoiceLaunchAppName(text: string): string {
-  const quoted = String(text || '').match(/["'â€œâ€â€˜â€™]([^"'â€œâ€â€˜â€™]{2,80})["'â€œâ€â€˜â€™]/);
+  const quoted = String(text || '').match(/["'“”‘’]([^"'“”‘’]{2,80})["'“”‘’]/);
   if (quoted?.[1]) return compactVoiceText(quoted[1].trim(), 80);
   const match = String(text || '').match(/\b(?:open|launch|start)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application))?(?:\s+(?:right now|now|please))?$/i);
   let candidate = String(match?.[1] || '').trim();
@@ -148,7 +148,7 @@ export function cleanVoiceSearchFallbackQuery(text: string): string {
 export function extractVoiceScreenshotWindowName(transcript: string): string {
   const text = String(transcript || '').trim();
   if (!text || /\b(browser|chrome|tab|page|website|site)\b/i.test(text)) return '';
-  const quoted = text.match(/["'â€œâ€â€˜â€™]([^"'â€œâ€â€˜â€™]{2,80})["'â€œâ€â€˜â€™]/);
+  const quoted = text.match(/["'“”‘’]([^"'“”‘’]{2,80})["'“”‘’]/);
   if (quoted?.[1]) return compactVoiceText(quoted[1].trim(), 80);
   const patterns = [
     /\b(?:send|share|show|deliver)\s+(?:me\s+)?(?:a\s+)?(?:screenshot|screen\s*shot|screen grab|screengrab|capture)\s+(?:of|from)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|window))?(?:\s+(?:right now|now|please))?$/i,
@@ -206,7 +206,7 @@ export function findVoiceToolFallbackRequest(transcript: string): { name: string
     return { name: 'voice_browser_scroll', args: { direction: dir === 'up' ? 'up' : 'down', include_screenshot: true } };
   }
   if (/\b(?:focus|bring up|switch to)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|window))?(?:\s+(?:right now|now|please))?$/i.test(text)) {
-    const quoted = text.match(/["'â€œâ€â€˜â€™]([^"'â€œâ€â€˜â€™]{2,80})["'â€œâ€â€˜â€™]/);
+    const quoted = text.match(/["'“”‘’]([^"'“”‘’]{2,80})["'“”‘’]/);
     const focusMatch = text.match(/\b(?:focus|bring up|switch to)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|window))?(?:\s+(?:right now|now|please))?$/i);
     const target = compactVoiceText(String(quoted?.[1] || focusMatch?.[1] || '').replace(/\b(?:app|application|window|right now|now|please)\b/ig, ' ').replace(/\s+/g, ' ').trim(), 80);
     if (target && target !== '__active__') return { name: 'voice_desktop_focus_window', args: { name: target } };
@@ -254,7 +254,7 @@ export function findVoiceToolFallbackRequest(transcript: string): { name: string
   if (url && /\b(fetch|read|open|summari[sz]e|check)\b/i.test(text)) {
     return { name: 'voice_web_fetch', args: { url, max_chars: 4000 } };
   }
-  // Web search â€” only match explicit imperative search phrases, never bare nouns like
+  // Web search — only match explicit imperative search phrases, never bare nouns like
   // "current", "news", "latest" which appear in everyday conversation.
   const searchVerbMatch = text.match(/\b(?:web\s+)?search\s+(?:the\s+(?:web|internet)\s+)?(?:for\s+)?(.+)$/i)
     || text.match(/\blook\s+up\s+(.+)$/i)
@@ -382,7 +382,7 @@ export function buildVoiceAgentSystemPrompt(contextBlock: string, contextPacket:
     '- no_reply: use only when the transcript is empty, duplicate, or just says continue/resume without needing speech.',
     '',
     'Voice tool rules:',
-    '- voice_thread_ops: the full Prometheus thread control plane. Use list/find/search to discover active and settled threads (settled results are marked; pass state=active or state=settled to narrow), action=reopen (open/unsettle aliases) to return a settled thread to the active view without changing history, and read/create/model-route/message/steer/interrupt/rename/pin/supervise for the remaining lifecycle work. For several genuinely independent work items use create_many; do not create a voice worker group. A thread created without model fields follows the current Main Chat route dynamically. Create returns a queued launch, never a reply; wait for completion evidence before describing its outcome.',
+    '- voice_thread_ops: the full Prometheus thread control plane. Use list/find/search to discover active and settled threads (settled results are marked; pass state=active or state=settled to narrow), action=reopen to return a settled thread to the active view without changing history, and read/create/model-route/message/steer/interrupt/rename/pin/supervise for the remaining lifecycle work. For several genuinely independent work items use create_many; do not create a voice worker group. A thread created without model fields follows the current Main Chat route dynamically. Create returns a queued launch, never a reply; wait for completion evidence before describing its outcome.',
     '- voice_ops: quick operations plus legacy task discovery/control, task watches, and standalone-agent control. It is not the Voice delegation path.',
     '- Quiet-mode intent must be a real instruction. Do not call quiet tools for mentions, examples, debugging, or questions about the words "quiet" or "Prometheus".',
     '- When a quiet tool succeeds, give one natural acknowledgement in spokenReply. The runtime will activate quiet mode after the acknowledgement finishes.',

@@ -1148,7 +1148,9 @@ export async function desktopScreenshot(
   const openWindows = ctx.windows;
   const activeWindow = ctx.activeWindow;
   throwIfDesktopCancelled(options?.signal);
-  const ocr = options?.skipOcr === true ? null : await runOcr(shot.path);
+  // OCR only when someone will read it (text-only model or explicit ocr:true); see ocr-policy.ts.
+  const { shouldSkipDesktopOcr } = require('./ocr-policy') as typeof import('./ocr-policy');
+  const ocr = shouldSkipDesktopOcr(options?.skipOcr) ? null : await runOcr(shot.path);
   if (options?.signal?.aborted) {
     try { fs.unlinkSync(shot.path); } catch { /* best effort */ }
     return desktopFailure('DESKTOP_CANCELLED', 'Desktop screenshot was interrupted during OCR.');
@@ -1365,7 +1367,7 @@ export async function desktopFocusWindowVerified(
       handle: Number(activeWindow?.handle || target.handle),
       focus_first: false,
       padding: 8,
-      skipOcr: options?.skipOcr === true,
+      skipOcr: options?.skipOcr,
     }).catch((e: any) => `ERROR: ${e?.message || e}`);
     const packet = getDesktopAdvisorPacket(sessionId);
     if (packet?.screenshotBase64) {

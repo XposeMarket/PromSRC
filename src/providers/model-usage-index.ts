@@ -18,8 +18,21 @@ export interface UsageLifetimeTotal {
   totalCostMicros: number;
 }
 const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'totalCostMicros'] as const;
+/**
+ * Recent token sums are kept per 15-minute slot of each row's own timestamp. Every
+ * real UTC offset is a multiple of 15 minutes, so any local midnight (the usage
+ * month start) is a slot boundary and a window sum is exact without re-reading rows.
+ */
+export const USAGE_SLOT_MS = 15 * 60_000;
+/** Slots older than this are dropped; an older window falls back to a ledger scan. */
+export const USAGE_SLOT_RETENTION_MS = 62 * 86_400_000;
+interface SlotTotal { provider: string; accountId: string; totalTokens: number; calls: number; newestMs: number; newest: string }
+export interface IndexedWindowTotal { provider: string; accountId: string; totalTokens: number; calls: number; timestamp: string }
+const slotFloorFor = (now: number) => Math.floor((now - USAGE_SLOT_RETENTION_MS) / USAGE_SLOT_MS) * USAGE_SLOT_MS;
 interface Index {
   totals: Map<string, UsageLifetimeTotal>;
+  slots: Map<number, Map<string, SlotTotal>>;
+  slotFloor: number;
   identity: string;
   head: string;
   headLength: number;
@@ -51,7 +64,7 @@ async function updateIndex(file: string): Promise<Index> {
     const headNow = index ? await headHash(handle, index.headLength) : '';
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
       || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime)) {
-      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), count: 0 };
+      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0 };
       indexes.set(file, index);
     }
     let position = index.offset;
@@ -83,6 +96,17 @@ async function updateIndex(file: string): Promise<Index> {
           }
           total.calls++;
           for (const counter of counters) total[counter] += Number(event[counter]) || 0;
+          const at = Date.parse(event.timestamp);
+          if (at >= index.slotFloor) {
+            const slotStart = at - (((at % USAGE_SLOT_MS) + USAGE_SLOT_MS) % USAGE_SLOT_MS);
+            let slot = index.slots.get(slotStart);
+            if (!slot) { slot = new Map(); index.slots.set(slotStart, slot); }
+            let sum = slot.get(key);
+            if (!sum) { sum = { provider, accountId, totalTokens: 0, calls: 0, newestMs: at, newest: event.timestamp }; slot.set(key, sum); }
+            sum.totalTokens += Number(event.totalTokens) || 0;
+            sum.calls++;
+            if (at > sum.newestMs) { sum.newestMs = at; sum.newest = event.timestamp; }
+          }
           index.count++;
         } catch { /* Malformed telemetry is skipped, but its byte offset is consumed. */ }
         rowStart = end + 1;
@@ -108,6 +132,34 @@ export async function ensureSessionUsageIndex(file: string): Promise<Index> {
   try { return await operation; }
   catch (error) { indexes.delete(file); throw error; }
   finally { pending.delete(file); }
+}
+
+/**
+ * Token totals per provider/account for rows timestamped at or after `cutoff`, from the
+ * incremental index (only bytes appended since the last read are parsed). Returns null when
+ * the index cannot answer exactly: an unaligned cutoff or one older than the slot retention.
+ */
+export async function readIndexedUsageTotalsSince(file: string, cutoff: number, now = Date.now()): Promise<IndexedWindowTotal[] | null> {
+  if (!Number.isFinite(cutoff) || cutoff % USAGE_SLOT_MS !== 0) return null;
+  const index = await ensureSessionUsageIndex(file);
+  const floor = slotFloorFor(now);
+  if (floor > index.slotFloor) {
+    for (const start of index.slots.keys()) if (start < floor) index.slots.delete(start);
+    index.slotFloor = floor;
+  }
+  if (cutoff < index.slotFloor) return null;
+  const totals = new Map<string, SlotTotal>();
+  for (const [start, slot] of index.slots) {
+    if (start < cutoff) continue;
+    for (const [key, sum] of slot) {
+      const total = totals.get(key);
+      if (!total) { totals.set(key, { ...sum }); continue; }
+      total.totalTokens += sum.totalTokens;
+      total.calls += sum.calls;
+      if (sum.newestMs > total.newestMs) { total.newestMs = sum.newestMs; total.newest = sum.newest; }
+    }
+  }
+  return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, calls: t.calls, timestamp: t.newest }));
 }
 
 export async function readIndexedSessionUsage(file: string, session: string, attempt = 0): Promise<ModelUsageEvent[]> {
@@ -189,13 +241,17 @@ export async function readRecentUsage(file: string, cutoff: number): Promise<Mod
 
 export function resetSessionUsageIndexes(): void { indexes.clear(); }
 
-export async function readUsageRange(file: string, start: number, end: number, session = ''): Promise<ModelUsageEvent[]> {
+/**
+ * Visit every complete row in [start, end), oldest first, without keeping any: one chunk is parsed
+ * per event-loop turn. Hub aggregates stream through this (materializing the ~220k-row ledger cost
+ * ~250 MB and seconds of GC per visit).
+ */
+export async function scanUsageRange(file: string, start: number, end: number, visit: (event: ModelUsageEvent) => void): Promise<void> {
   const handle = await fs.promises.open(file, 'r');
   try {
     let position = start;
     let remainder = '';
     const decoder = new TextDecoder();
-    const events: ModelUsageEvent[] = [];
     while (position < end) {
       const buffer = Buffer.allocUnsafe(Math.min(CHUNK, end - position));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
@@ -203,14 +259,20 @@ export async function readUsageRange(file: string, start: number, end: number, s
       const lines = (remainder + decoder.decode(buffer.subarray(0, bytesRead), { stream: true })).split('\n');
       remainder = lines.pop() || '';
       for (const line of lines) {
-        try {
-          const event = JSON.parse(line) as ModelUsageEvent;
-          if (!session || String(event.sessionId || '').trim() === session) events.push(event);
-        } catch {}
+        let event: ModelUsageEvent;
+        try { event = JSON.parse(line) as ModelUsageEvent; } catch { continue; }
+        visit(event);
       }
       position += bytesRead;
       await yieldLoop();
     }
-    return events;
   } finally { await handle.close(); }
+}
+
+export async function readUsageRange(file: string, start: number, end: number, session = ''): Promise<ModelUsageEvent[]> {
+  const events: ModelUsageEvent[] = [];
+  await scanUsageRange(file, start, end, (event) => {
+    if (!session || String(event.sessionId || '').trim() === session) events.push(event);
+  });
+  return events;
 }

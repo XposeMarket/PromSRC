@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { buildNewChatGlance, readGlanceName, GLANCE_RUNNING_FRESH_MS } from './new-chat-glance';
+import { buildNewChatGlance, readGlanceName, readGlanceUsage, resetGlanceUsageCacheForTests, GLANCE_RUNNING_FRESH_MS, GLANCE_USAGE_FRESH_MS } from './new-chat-glance';
 
 const now = Date.UTC(2026, 10, 20, 2, 0, 0);
 
@@ -74,4 +74,65 @@ try {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-console.log('new-chat glance regression passed');
+// Usage on the landing: never waits on the loader once anything is cached; stale -> one background refresh.
+async function usageCases(): Promise<void> {
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  resetGlanceUsageCacheForTests();
+  let calls = 0;
+  const rowsA = [{ provider: 'anthropic', windows: [{ used_percent: 10 }] }];
+  const rowsB = [{ provider: 'anthropic', windows: [{ used_percent: 20 }] }];
+  let next: any[] = rowsA;
+  const loader = async () => { calls += 1; return next; };
+  const t0 = Date.now();
+
+  assert.deepEqual(await readGlanceUsage(loader, { now: t0 }), rowsA, 'first read waits for a fast loader');
+  assert.equal(calls, 1);
+  assert.deepEqual(await readGlanceUsage(loader, { now: t0 + 1_000 }), rowsA, 'fresh read is served from cache');
+  assert.equal(calls, 1, 'fresh read never calls the loader');
+
+  next = rowsB;
+  let resolveSlow!: (rows: any[]) => void;
+  const slowLoader = () => { calls += 1; return new Promise<any[]>((resolve) => { resolveSlow = resolve; }); };
+  const staleAt = Date.now() + GLANCE_USAGE_FRESH_MS + 1;
+  const started = Date.now();
+  const [s1, s2] = await Promise.all([readGlanceUsage(slowLoader, { now: staleAt }), readGlanceUsage(slowLoader, { now: staleAt })]);
+  assert.ok(Date.now() - started < 200, 'stale read answers without waiting for the refresh');
+  assert.deepEqual([s1, s2], [rowsA, rowsA], 'stale read returns the cached rows');
+  assert.equal(calls, 2, 'concurrent stale reads start exactly one refresh');
+  resolveSlow(rowsB);
+  await tick(); await tick();
+  assert.deepEqual(await readGlanceUsage(loader, { now: Date.now() }), rowsB, 'the refreshed rows are served next');
+
+  const failing = async () => { calls += 1; throw new Error('provider down'); };
+  await readGlanceUsage(failing, { now: Date.now() + GLANCE_USAGE_FRESH_MS * 3 });
+  await tick(); await tick();
+  assert.deepEqual(await readGlanceUsage(loader, { now: Date.now() }), rowsB, 'a failed refresh keeps the last rows');
+
+  resetGlanceUsageCacheForTests();
+  let lateResolve!: (rows: any[]) => void;
+  const late = () => new Promise<any[]>((resolve) => { lateResolve = resolve; });
+  const firstStarted = Date.now();
+  assert.deepEqual(await readGlanceUsage(late, { firstWaitMs: 30 }), [], 'first-ever read gives up after firstWaitMs');
+  assert.ok(Date.now() - firstStarted < 1_000);
+  lateResolve(rowsA);
+  await tick(); await tick();
+  assert.deepEqual(await readGlanceUsage(loader, { now: Date.now() }), rowsA, 'the late first load still lands for the next read');
+}
+
+// A pending promise with nothing else alive lets Node exit with code 0 before the cases finish;
+// that must never read as a pass.
+let usageCasesFinished = false;
+process.on('exit', () => {
+  if (!usageCasesFinished && !process.exitCode) {
+    console.error('new-chat glance regression exited before the usage cases finished');
+    process.exitCode = 1;
+  }
+});
+usageCases().then(() => {
+  usageCasesFinished = true;
+  console.log('new-chat glance regression passed');
+}).catch((error) => {
+  usageCasesFinished = true;
+  console.error(error);
+  process.exitCode = 1;
+});

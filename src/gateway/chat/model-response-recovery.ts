@@ -35,9 +35,48 @@ export class ModelResponseRecovery {
   private total = 0;
   private tokenLimitHits = 0;
 
-  outputBudget(provider: string, model: string): number {
+  /**
+   * Output-token ceiling for the next main-chat model call. It used to be a
+   * blind 16,384 for every Claude model (4,096 elsewhere) while Haiku/Opus/
+   * Sonnet 5.x support 128k: a whole-file write ran 60-80 s, hit the cap, was
+   * thrown away and redone in 250-line chunks (harness bench 2026-11-30:
+   * 306 s lost across 4 Haiku tasks). Use the model's real limit from its
+   * context profile (which honors a configured max_output_tokens override),
+   * with a first-attempt ceiling, and never below the old floor for models
+   * whose limit is unknown.
+   */
+  outputBudget(
+    provider: string,
+    model: string,
+    profile?: { maxOutputTokens?: number; maxOutputSource?: string } | null,
+    contextRoom?: number,
+  ): number {
     const anthropic = provider === 'anthropic' || /^claude-/.test(model);
-    return anthropic ? Math.min(32768, 16384 * 2 ** this.tokenLimitHits) : 4096;
+    const modelMax = Math.floor(Number(profile?.maxOutputTokens) || 0);
+    const grow = 2 ** this.tokenLimitHits;
+    // What the fixed budget used to send. It stays the floor where the real
+    // limit is only a table default or heuristic, so nothing gets smaller.
+
+    let budget: number;
+    if (anthropic) {
+      const ceiling = Math.max(16_384, modelMax);
+      const first = Math.min(ceiling, 64_000);
+      budget = Math.min(Math.max(ceiling, 32_768), first * grow);
+    } else if (modelMax <= 0) {
+      budget = Math.min(32_768, 4_096 * grow);
+    } else {
+      const ceiling = Math.max(4_096, modelMax);
+      budget = Math.min(ceiling, Math.min(ceiling, 32_768) * grow);
+    }
+    // Never request more than the context budget keeps free for generation
+    // (window minus the compaction input budget), beyond what the old fixed
+    // budget already requested. Prompt + output cannot outgrow the window.
+    const room = Math.floor(Number(contextRoom) || 0);
+    if (room > 0) budget = Math.min(budget, room);
+    // An explicit limit (configured max_output_tokens or the provider's own
+    // model metadata) is a hard ceiling on every attempt.
+    if (modelMax > 0 && (profile?.maxOutputSource === 'config_override' || profile?.maxOutputSource === 'provider_metadata')) budget = Math.min(budget, modelMax);
+    return Math.max(1, budget);
   }
 
   inspect(response: { content?: unknown; tool_calls?: unknown[] }, stopReason?: string, aborted = false, incompleteCause?: string) {
@@ -66,7 +105,7 @@ export class ModelResponseRecovery {
         stopReason === 'incomplete_stream' && (incompleteCause === 'invalid_tool_json' || incompleteCause === 'tool_block_unterminated')
           ? 'Your previous tool call arrived with invalid or truncated JSON arguments, so it was NOT executed. Do not resend the same long inline command. Put long or quote/backslash-heavy commands into a small script file (one short write call), then run that file with a short command. Keep each tool call compact.'
           : stopReason === 'max_tokens'
-          ? 'Your previous response hit the output token limit. If you attempted a large tool call or file write, its arguments may have been cut off and the call was NOT executed. Do not repeat that oversized call. Create a small runnable file first, then add content in separate append/insert/patch calls of fewer than 250 lines each; keep each tool call well below the output limit.'
+          ? 'Your previous response hit the output token limit. If you attempted a large tool call or file write, its arguments may have been cut off and the call was NOT executed. Do not repeat that oversized call in one piece. Stay within the available budget: write the file in 2-4 large parts (create it with the first part, then append the rest), each comfortably under half of what you just attempted. Do not split it into many small edits.'
           : stopReason === 'incomplete_stream'
             ? 'Your previous response stream was interrupted before completion. Any unfinished tool call was NOT executed; use a short next action instead of repeating a large output.'
             : 'The previous model response did not finish the active request. Tools remain available.',

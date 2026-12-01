@@ -197,6 +197,51 @@ async function main(): Promise<void> {
     assert.equal(membership().has('chat_map'), false, 'a deleted project owns nothing');
     sameAsListProjectsScan('after delete');
 
+    // ── listProjects(): per-file stamp cache, private copies, outside edits visible ──
+    seed('chat_list');
+    const listA = storeApi.createProject('List A');
+    storeApi.attachSessionToProject(listA.id, 'chat_list');
+    const findListA = () => storeApi.listProjects().find((p) => p.id === listA.id);
+    assert.deepEqual(findListA()?.sessions.map((s) => s.id), ['chat_list'], 'listed project carries its chats');
+    const mutated = findListA()!;
+    mutated.name = 'poisoned';
+    mutated.sessions.push({ id: 'ghost', title: 'ghost', createdAt: 0, updatedAt: 0 });
+    assert.equal(findListA()?.name, 'List A', 'mutating a listed project never changes the next listing');
+    assert.deepEqual(findListA()?.sessions.map((s) => s.id), ['chat_list'], 'listed chats are a private copy');
+    {
+      const realRead = fs.readFileSync;
+      let reads = 0;
+      (fs as any).readFileSync = function countingRead(this: unknown, file: any, ...rest: any[]) {
+        if (/[\\/]projects[\\/][^\\/]+\.json$/.test(String(file))) reads += 1;
+        return (realRead as any).call(this, file, ...rest);
+      };
+      try {
+        storeApi.listProjects();
+        reads = 0;
+        storeApi.listProjects();
+        assert.equal(reads, 0, 'a warm listProjects() re-reads no project file');
+        storeApi.updateProject(listA.id, { name: 'List A renamed' });
+        reads = 0;
+        assert.equal(findListA()?.name, 'List A renamed', 'a store write is visible on the next listing');
+        assert.equal(reads, 1, 'only the changed project file is re-read');
+      } finally {
+        (fs as any).readFileSync = realRead;
+      }
+    }
+    editOnDisk(listA.id, (sessions) => [...sessions, { id: 'chat_hand', title: 'added by hand', createdAt: Date.now(), updatedAt: Date.now() }]);
+    assert.ok(findListA()?.sessions.some((s) => s.id === 'chat_hand'), 'a hand edit on disk is visible on the next listing');
+    fs.unlinkSync(projectFile(listA.id));
+    assert.equal(findListA(), undefined, 'a project file removed outside the store drops out of the listing');
+
+    // Unstarted-chat pruning: an indexed chat is kept; a vanished row past the grace window is dropped.
+    const pruneTarget = { id: 'not_on_disk', sessions: [
+      { id: 'chat_list', title: 'real', createdAt: 0, updatedAt: 0 },
+      { id: 'never_sent', title: 'gone', createdAt: 0, updatedAt: 0 },
+      { id: 'just_created', title: 'fresh', createdAt: Date.now(), updatedAt: Date.now() },
+    ] };
+    assert.deepEqual(storeApi.pruneUnstartedProjectChats(pruneTarget).sessions!.map((s) => s.id), ['chat_list', 'just_created'], 'prune keeps indexed and in-grace chats, drops the vanished one');
+
+
     // ── Router: strict booleans, 400/404 paths, delete counts (real express app) ──
     const express = (await import('express')).default;
     const { router: projectsRouter } = await import('../routes/projects.router');

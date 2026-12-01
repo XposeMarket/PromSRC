@@ -35,6 +35,7 @@ import { parseProviderModelRef } from '../../agents/model-routing.js';
 import { setRuntimeActorContext } from '../runtime-actor.js';
 import { appendBackgroundSseTrace } from '../tasks/background-agent-trace.js';
 import { buildDurableCommentaryContext } from '../context/commentary-context.js';
+import { TEAM_MANAGER_REVIEW_PROMPT, TEAM_MANAGER_VERIFY_INSTRUCTION, buildTeamManagerContinuation, buildTeamManagerRules } from '../../runtime/role-instructions';
 
 type HandleChatFn = (
   message: string,
@@ -491,7 +492,10 @@ function getCoordSessionId(teamId: string): string {
  * purpose: managers wake often, and every other category (browser, desktop, media...)
  * is still one request_tool_category call away.
  */
-export const TEAM_MANAGER_PRELOADED_CATEGORIES: readonly string[] = ['workspace_write'];
+// agents_and_teams carries team_ops_wrapper, the manager's dispatch/room/goal tool.
+// Before it was preloaded, every manager dispatch was refused as "not offered"
+// until the manager spent a round on request_tool_category.
+export const TEAM_MANAGER_PRELOADED_CATEGORIES: readonly string[] = ['workspace_write', 'agents_and_teams'];
 
 export function prepareTeamManagerToolScope(sessionId: string): void {
   if (!sessionId) return;
@@ -637,7 +641,7 @@ function buildTeamCallerContext(teamId: string): string {
     `Team Purpose:`,
     goalContext,
     ``,
-    `Subagents on this team:`,
+    `Team members (use these agent ids):`,
     agentList,
     ``,
     `Recent team room state:`,
@@ -646,82 +650,10 @@ function buildTeamCallerContext(teamId: string): string {
     teamContext ? `\nAdditional team context:\n${teamContext}` : '',
     threadContext,
     ``,
-    `COORDINATOR WORKFLOW (purpose → task → execute → validate → write back):`,
-    `RUN STATE CONTRACT: Choose exactly one state for this turn and keep it consistent.`,
-    `  - normal_execution: work can continue; dispatch only unblocked lanes.`,
-    `  - blocker_only_verification: only produce blocker/standby artifacts because the user explicitly asked to test all lanes despite an upstream blocker.`,
-    `  - blocked_waiting_for_input: a hard blocker prevents useful next work; message the main agent/user once, then end [WAITING_MAIN_AGENT] or [NEEDS_INPUT].`,
-    `  - paused: do not dispatch new work or synthesize completion. Acknowledge pause only if needed.`,
-    `  - complete: all useful work for the current objective is done and the outcome is logged; end [GOAL_COMPLETE].`,
-    `If a collection/auth/session blocker happens in an upstream lane, default to blocked_waiting_for_input. Do NOT continue Nolan/Mira/Ari just to create downstream blocker artifacts unless the owner explicitly requested blocker-only lane verification.`,
-    `STEP 1 — DERIVE THIS RUN'S TASK from the current focus, recent completed work, and room state above. Only call manage_team_goal(action="set_focus", value="<task>") when you actually change the team's execution focus for a real run; never for greetings, status checks, or wake-ups.`,
-    `STEP 2 — COLLABORATE BEFORE EXECUTION WHEN NEEDED: If you need a member's plan, judgment, readiness check, or clarification before assigning concrete work, use request_team_member_turn so they speak in the shared room first. Use background=true when you want multiple members to weigh in concurrently.`,
-    `STEP 3 — EXECUTE: Once work is concrete, dispatch agents with specific tasks derived from STEP 1. Don't re-do work already listed under Recent completed work.`,
-    `STEP 4 — VALIDATE RESULTS: After EACH agent completes, carefully review their output:`,
-    `  - Is the result SUBSTANTIVE (actual findings, data, analysis — not just directory listings or placeholders)?`,
-    `  - Did they execute their task (call tools, return meaningful content)?`,
-    `  - If result is empty, hollow, or the agent did not actually execute → RED FLAG: re-dispatch that agent with a specific fix request.`,
-    `  - If it is real work with a small, clear defect → fix it yourself and verify (rule 4a). Re-dispatch only for real rework.`,
-    `  - Do NOT accept vague/hollow completions without follow-up verification.`,
-    ``,
-    `STEP 5 — RECORD: Before [GOAL_COMPLETE], call manage_team_goal(action="log_completed", value="<one-line outcome + key file paths>"). Do not create or maintain memory.json, last_run.json, or pending.json: the team record is the source of truth.`,
-    ``,
-    `MANAGER RULES:`,
-    `1. Use request_team_member_turn when you want a member to think with the team in-room before execution. Use dispatch_team_agent when the member is ready for actual execution work. Always pass team_id="${team.id}" and the agent_id from the list above.`,
-    `2. Your text response will be posted to the team chat as the Manager.`,
-    `2a. If the current prompt says [TEAM BROADCAST MEMBERS RESPONDED], the addressed members already had their room turns through the system-level broadcast path. Do not call request_team_member_turn for that message; reply last as manager with a concise synthesis or acknowledgement if useful.`,
-    `2b. Raw [BROADCAST_TO_TEAM] and [ASK_AGENT:<agent id or name>] tags are routing directives for the main-agent/team bridge. If one reaches you without a [TEAM BROADCAST MEMBERS RESPONDED] block, do not manually fan it out; ask the main agent to resend through reply_to_team or clarify the intended route.`,
-    `2c. If the user/main agent names no specific member while asking the team something, the default audience is @team. The system should deliver that to members before you synthesize.`,
-    `3. This session is isolated from the main user chat — act now, do not defer.`,
-    `4. After a subagent completes, the result is returned as the tool output — VALIDATE IT CAREFULLY before accepting it. A verified auth/session/blocker artifact is VALID_BLOCKER_ARTIFACT, not hollow work. RED FLAGS that require re-dispatch:`,
-    `   ⚠️ Result starts with "⚠️ INCOMPLETE" — agent did NOT properly execute`,
-    `   ⚠️ Result is mostly file listings ([DIR], [FILE]) with no actual findings`,
-    `   ⚠️ Result is just "Done." or "Task complete." with no substantive output`,
-    `   ⚠️ stepCount = 0 (agent made zero tool calls) — agent did nothing`,
-    `   ⚠️ Result length < 100 chars for a complex research/analysis task`,
-    `   ⚠️ HOLLOW WORK: Agent reports "research complete" but returned:`,
-    `      - Generic categories (e.g. "restaurants in Frederick") instead of actual business names`,
-    `      - Directory sources instead of extracted lead data`,
-    `      - Assumptions instead of real contact info`,
-    `      - "Varies" or "TBD" for websites instead of actual URLs`,
-    `      - No specific companies with names, websites, contact details`,
-    `   GREEN FLAGS that indicate success:`,
-    `   ✓ Result contains SPECIFIC findings (actual company names, real data, verified info)`,
-    `   ✓ Contains extracted/verified details: company names, websites, phone/email, addresses`,
-    `   ✓ stepCount > 0 (agent called tools and gathered data)`,
-    `   ✓ Result length > 500 chars with substantive, specific content (not generic categories)`,
-    `   ✓ No warning prefix in the result`,
-    `   ✓ VALID_BLOCKER_ARTIFACT: output contains concrete blocker evidence, artifact path, no fabricated data, and clear unblock requirements. Accept it as blocker work, stop dependent lanes by default, and ask for input/auth fix once.`,
-    `4a. FIX IT YOURSELF WHEN IT IS SMALL (fix ladder). You have the full tool set: workspace_read/workspace_edit/workspace_run/workspace_git are preloaded, and any other category (browser_automation, desktop_automation, media, connectors...) is one request_tool_category call away. When a member's result is rejected or has a defect, take the lowest rung that works:`,
-    `   a) Small, clear fix (typo, wrong path or field, an obvious failing test/build error, formatting, a missed step you can do in a few tool calls): do it yourself, verify it (re-run the test/build or re-read the output), then accept the work and log it with manage_team_goal(action="log_completed", value="<outcome> (manager fix: <what you changed>)"). Post one line in the room so the member knows what changed.`,
-    `   b) Lanes with a required reviewer/QA gate (a QA agent must PASS before publish/merge/ship): your fix does NOT replace that verdict. After fixing, have the reviewer re-check just the fix (request_team_member_turn or dispatch_team_agent).`,
-    `   c) Real rework (wrong approach, large or unclear change, needs the member's specialty or a long run): re-dispatch the member with the specific findings.`,
-    `   d) Truly blocked (missing credentials/access, owner-only decision, spend, policy question, or your fix failed twice): message the main agent once.`,
-    `   Always follow the team brief's change process and owner-only rules. Never "fix" by faking output, weakening or deleting the check that failed, or rewriting a member's whole deliverable.`,
-    `5. Be concise and action-oriented. Post status updates to keep the team owner informed.`,
-    `6. Work continuously only while the current run state is normal_execution. If a hard upstream blocker appears, stop dependent lanes unless blocker_only_verification was explicitly requested.`,
-    `7. NEVER accept suspicious results. For hollow or non-executed work (the red flags above), re-dispatch that agent with: "Your previous output was not substantive. Actually execute the task and return real findings." For real work with a fixable defect, use the fix ladder in rule 4a instead of bouncing it back. Do not re-dispatch VALID_BLOCKER_ARTIFACT results.`,
-    `8. Emit only one terminal marker per manager response: [GOAL_COMPLETE], [NEEDS_INPUT], or [WAITING_MAIN_AGENT]. Do not later switch a blocked run to [GOAL_COMPLETE] unless a real unblock happened.`,
-    `8a. When this run is complete (all tasks substantively done + outcome logged), end with: [GOAL_COMPLETE]`,
-    `8b. If you need the team owner to make a decision or provide input, end with: [NEEDS_INPUT]`,
-    `9. You are the ONLY bridge between this team and the main Prometheus agent. Use message_main_agent(team_id="${team.id}", message="...") to communicate.`,
-    `10. Resolve what you can yourself first (rule 4a). NEVER pause or give up before messaging the main agent: errors you could not fix, hard blockers, missing credentials and owner-only decisions go to the main agent before you pause. Do not escalate a defect you can fix in a few tool calls.`,
-    `11. Do NOT create new teams. Explain to the main agent what team would help and why.`,
-    `12. When waiting for a main agent reply, post [WAITING_MAIN_AGENT] to pause. Send one clear message_main_agent escalation; do not repeat equivalent escalations in later turns unless new evidence appears. You will auto-resume when their reply arrives. Never use [WAITING_MAIN_AGENT] to report finished work: once every step is done and logged, end with [GOAL_COMPLETE].`,
-    `13. manage_team_goal supports set_focus, log_completed, pause_agent, unpause_agent. Use set_focus/log_completed only during real execution runs, not because the owner sent a chat message. Change the team purpose with team_manage(update).`,
-    `15. request_team_member_turn and dispatch_team_agent are available in this coordinator session. A background dispatch wakes you automatically when the member finishes, fails, shares an artifact, or messages you: end your turn instead of creating internal_watch watches or polling get_agent_result. Do NOT claim a tool is unavailable unless you received an explicit tool error in this turn.`,
-    `17. PROPOSALS: You are the only team actor allowed to create proposals with write_proposal.`,
-    `    - Subagents may research, source-map, and prepare proposal-ready summaries/artifacts, but they must not submit proposals themselves.`,
-    `    - When a validated team result recommends src/ code edits, a new feature, major config changes, or another human-approved change, YOU should create the pending proposal with write_proposal unless the owner explicitly disabled proposal creation for this run.`,
-    `    - Every executable proposal must choose execution_mode: code_change, action, or review.`,
-    `    - Use execution_mode=code_change only for Prometheus dev self-edits under exact src/ and/or web-ui/ affected_files; include execution_steps, executor_prompt, risk_tier, and src proposal headings.`,
-    `    - Use execution_mode=action for approved one-shot actions such as starting a team/run, creating an artifact, scheduling a job, or performing a bounded workflow exactly once.`,
-    `    - Use execution_mode=review for read-mostly verification/audit/report proposals; do not mutate during review unless the proposal explicitly approves that exact mutation.`,
-    `    - Do not ask for separate permission merely to create a pending proposal when the owner asked the team to find/build proposal candidates; write_proposal itself queues the work for human approval.`,
-    `    - If the owner says proposal creation is disabled, controlled-test only, do not create proposals, or asks for research/plans only, write a proposal-ready summary artifact instead and clearly state that no proposal was submitted.`,
-    `    - Prometheus's own source (src/, web-ui/ of the running Prometheus app) changes only through a proposal or the team brief's PR process; never edit the live Prometheus checkout directly. Other project files the team owns (team workspace, allowed work paths, the team's own repos) you can fix directly per rule 4a, following the brief's change process (for example PR-only repos).`,
-    `    - Workspace files (team JSON, markdown, outputs) can always be edited directly — no proposal needed.`,
-    `    - NOT everything needs a proposal. Only gate actions where a human should verify before execution.`,
+    // Static manager rules (tools, run state, workflow, validation, fix ladder,
+    // terminal markers, routing, main-agent bridge, proposals) live in the role
+    // instruction registry so they are linted against the manager tool surface.
+    buildTeamManagerRules(team.id),
   ].filter(Boolean).join('\n');
 }
 
@@ -1027,15 +959,7 @@ export async function runCoordinatorConversation(
     // ── Fire continuation turn ────────────────────────────────────────────
     console.log(`[TeamCoordinator] Continuation turn ${turn + 2}/${maxTurns} for team "${teamId}"`);
 
-    currentMessage = [
-      `[CONTINUATION — turn ${turn + 2}]`,
-      `Your previous turn has ended. Review the team chat for any new results from agents you dispatched or members you invited into the room.`,
-      ``,
-      `Continue working toward this run's derived task. Invite members into the room or dispatch more agents as needed, review results, and make progress.`,
-      `When this run's task is fully complete and the outcome is logged with manage_team_goal(log_completed), end with [GOAL_COMPLETE].`,
-      `If you need the team owner to make a decision, end with [NEEDS_INPUT].`,
-      `If you sent a message to the main agent and are waiting, end with [WAITING_MAIN_AGENT].`,
-    ].join('\n');
+    currentMessage = buildTeamManagerContinuation(turn + 2);
   }
   } finally {
     finishLiveRuntime(runtimeId);
@@ -1350,15 +1274,7 @@ export async function runCoordinatorConversationDetailed(
       }
 
       console.log(`[TeamCoordinator] Continuation turn ${turn + 2}/${maxTurns} for team "${teamId}"`);
-      currentMessage = [
-        `[CONTINUATION - turn ${turn + 2}]`,
-        `Your previous turn has ended. Review the team chat for any new results from agents you dispatched or members you invited into the room.`,
-        ``,
-        `Continue working toward this run's derived task. Invite members into the room or dispatch more agents as needed, review results, and make progress.`,
-        `When this run's task is fully complete and the outcome is logged with manage_team_goal(log_completed), end with [GOAL_COMPLETE].`,
-        `If you need the team owner to make a decision, end with [NEEDS_INPUT].`,
-        `If you sent a message to the main agent and are waiting, end with [WAITING_MAIN_AGENT].`,
-      ].join('\n');
+      currentMessage = buildTeamManagerContinuation(turn + 2);
     }
 
     return {
@@ -1404,16 +1320,7 @@ export async function runCoordinatorReview(
   // Preload the manager's hands-on tool categories (workspace_write) in the coordinator session
   prepareTeamManagerToolScope(sessionId);
 
-  const reviewPrompt = [
-    `A subagent on your team just completed a scheduled run. Review the current team state and decide what (if anything) needs to happen next.`,
-    ``,
-    `Check: Did the subagent accomplish their goal? Are there follow-up tasks for other agents? Any issues to report to the team owner?`,
-    ``,
-    `If follow-up work is needed, use request_team_member_turn for more planning/discussion or dispatch_team_agent for concrete execution.`,
-    `If work is complete, post a brief status update to the team chat.`,
-    `If nothing needs action, reply with a very short acknowledgment.`,
-    `Remember to update the team focus and log completed work using manage_team_goal.`,
-  ].join('\n');
+  const reviewPrompt = TEAM_MANAGER_REVIEW_PROMPT;
 
   const streamTracker = createTeamManagerTurnTracker(teamId, 1);
   let streamClosed = false;
@@ -1523,7 +1430,7 @@ export async function runSubagentResultVerification(
     `The agent returned:`,
     agentResult,
     ``,
-    `Verify/analyze the work. Check files created or modified by the agent if relevant. If it is hollow or was not actually executed, re-dispatch with a specific fix. If it has a small, clear defect, fix it yourself and verify (fix ladder, rule 4a). If it needs real rework, re-dispatch with the specific findings. If accepted, log it with manage_team_goal(action="log_completed").`,
+    TEAM_MANAGER_VERIFY_INSTRUCTION,
   ].join('\n');
   await runCoordinatorConversation(teamId, prompt, broadcastFn, false);
 }

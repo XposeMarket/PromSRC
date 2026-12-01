@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { createHash } from 'crypto';
-import { ensureSessionUsageIndex, readIndexedSessionUsage, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage } from './model-usage-index';
+import { ensureSessionUsageIndex, readIndexedSessionUsage, readIndexedUsageTotalsSince, readRecentUsage, readUsageRange, resetSessionUsageIndexes, scanRecentUsage, scanUsageRange } from './model-usage-index';
 import path from 'path';
 import type { UsageLifetimeTotal } from './model-usage-index';
 import { getConfig } from '../config/config';
@@ -328,7 +328,10 @@ export function appendModelUsageEvent(event: Omit<ModelUsageEvent, 'timestamp'> 
     // call so prompt-cache behavior is observable live. Only logged when the provider
     // actually returns usage (source === 'provider'); estimates are silent to avoid noise.
     if (full.source === 'provider') {
-      const cacheableInput = full.inputTokens + full.cacheReadTokens;
+      // OpenAI-style usage already counts cached tokens inside inputTokens.
+      const cacheableInput = cacheUsageIsSeparateFromInput(full.provider)
+        ? full.inputTokens + full.cacheReadTokens
+        : full.inputTokens;
       const hitRatio = cacheableInput > 0
         ? Math.round((full.cacheReadTokens / cacheableInput) * 100)
         : 0;
@@ -556,6 +559,20 @@ async function readUsageOrEmpty<T>(read: () => Promise<T>, empty: T): Promise<T>
   }
 }
 
+/**
+ * Visit every ledger row, oldest first, keeping none (prefer this over readModelUsageEvents for
+ * aggregates). A missing ledger visits nothing; read failures reject, as readModelUsageEvents does.
+ */
+export async function scanModelUsageEvents(visit: (event: ModelUsageEvent) => void): Promise<void> {
+  const file = usageLogPath();
+  await readUsageOrEmpty(async () => {
+    const stat = await fs.promises.stat(file);
+    if (!stat.isFile()) throw new Error('Usage ledger is not a regular file');
+    await scanUsageRange(file, 0, stat.size, visit);
+    return true;
+  }, false);
+}
+
 export async function readModelUsageEvents(): Promise<ModelUsageEvent[]> {
   const file = usageLogPath();
   return readUsageOrEmpty(async () => {
@@ -596,6 +613,11 @@ const WINDOW_SCAN_HORIZON_MS = 35 * 86400000;
  * tab or phone polled on its own, so eight overlapping polls put over 1 GB on
  * the gateway heap. This sums while scanning and keeps no row. Overlapping
  * callers share one scan, and the result is reused for 15 seconds.
+ *
+ * Nov 28 2026: even the summing scan parsed ~66k rows (~180 MB of JSON, ~0.7 s
+ * of CPU) on every usage refresh. The lifetime index now also keeps per-15-minute
+ * sums, so an aligned cutoff (the month start always is) costs only the bytes
+ * appended since the last read. Other cutoffs still use the scan below.
  */
 export function readModelUsageTotalsSince(cutoff: number): Promise<UsageWindowTotal[]> {
   const file = usageLogPath();
@@ -604,6 +626,8 @@ export function readModelUsageTotalsSince(cutoff: number): Promise<UsageWindowTo
   // A scan that is still running is always shared; the 15 seconds count from when it finished.
   if (cached && cached.key === key && (!cached.settledAt || Date.now() - cached.settledAt < WINDOW_TOTALS_TTL_MS)) return cached.value;
   const value = readUsageOrEmpty(async () => {
+    const indexed = await readIndexedUsageTotalsSince(file, cutoff);
+    if (indexed) return indexed;
     const totals = new Map<string, UsageWindowTotal>();
     await scanRecentUsage(file, Math.min(cutoff, Date.now() - WINDOW_SCAN_HORIZON_MS), (event) => {
       if (!(Date.parse(event.timestamp) >= cutoff)) return;

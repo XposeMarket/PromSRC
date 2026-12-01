@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const serverSource = fs.readFileSync(path.join(root, 'src/gateway/core/server.ts'), 'utf8');
 const wsSource = fs.readFileSync(path.join(root, 'web-ui/src/ws.js'), 'utf8');
+// The reload guard (format, scope check, persistence) lives in the shared
+// coordinator so ws.js, mobile-pwa.js and index.html read one shape.
+const coordinatorSource = fs.readFileSync(path.join(root, 'web-ui/src/features/chat/app-reload-coordinator.js'), 'utf8');
 
 assert.match(
   serverSource,
@@ -31,7 +34,12 @@ assert.match(
 );
 assert.match(
   wsSource,
-  /function isReloadPending\(scopeId\)[\s\S]{0,360}guard\?\.scopeId[\s\S]{0,180}String\(scopeId \|\| ''\)[\s\S]{0,180}guard\?\.until/,
+  /const isReloadPending = \(scopeId\) => isReloadGuardActive\(scopeId\);/,
+  'ws.js must check the shared coordinator guard for the current restart scope',
+);
+assert.match(
+  coordinatorSource,
+  /export function isReloadGuardActive\(scopeId = ''\)[\s\S]{0,200}guard\.until > Date\.now\(\)[\s\S]{0,200}String\(scopeId \|\| ''\)[\s\S]{0,120}guard\.scopeId === wanted/,
   'the reload guard must suppress only the same restart scope while its guard is active',
 );
 assert.match(
@@ -41,7 +49,7 @@ assert.match(
 );
 assert.match(
   wsSource,
-  /markReloadPending\(scopeId, delayMs \+ 15000\);/,
+  /markReloadGuard\(scopeId, delayMs \+ 15000\);/,
   'the persisted reload guard must be written for the current restart scope',
 );
 assert.doesNotMatch(
@@ -49,6 +57,24 @@ assert.doesNotMatch(
   /if \(isReloadPending\(\)\) return;/,
   'a global time-only reload guard would incorrectly suppress a genuinely separate restart',
 );
+
+// Behavior, not just source shape: run the real coordinator guard.
+{
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  const { markReloadGuard, isReloadGuardActive, readReloadGuard } = await import(
+    new URL('../web-ui/src/features/chat/app-reload-coordinator.js', import.meta.url).href
+  );
+  markReloadGuard('restart-a', 15000);
+  assert.equal(isReloadGuardActive('restart-a'), true, 'the same restart scope is suppressed while the guard is active');
+  assert.equal(isReloadGuardActive('restart-b'), false, 'a genuinely separate restart scope is not suppressed');
+  store.set('pm_reload_pending_until', String(Date.now() + 10000));
+  assert.equal(readReloadGuard()?.until > Date.now(), true, 'a legacy numeric guard is still read');
+}
 
 const scopeFor = (msg = {}) => String(msg?.batchId || msg?.notificationId || msg?.timestamp || msg?.reason || 'restart').trim();
 const sameNotification = { batchId: 'restart-a', notificationId: 'notification-1' };

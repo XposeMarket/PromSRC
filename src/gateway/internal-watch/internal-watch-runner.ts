@@ -308,7 +308,9 @@ function buildInternalWatchPayload(
     `Action policy: ${actionPolicy}`,
     `Origin session: ${watch.origin.sessionId}`,
     `Delivery session: ${deliverySessionId}`,
-    `Observation: ${JSON.stringify({ ...obs, text: obs.text ? `[${String(obs.text).length} chars]` : undefined }, null, 2)}`,
+    // Include a bounded excerpt of matched text so the model can see what
+    // matched even when the saved instruction has no {{observation_json}}.
+    `Observation: ${JSON.stringify({ ...obs, text: obs.text ? `[${String(obs.text).length} chars, untrusted content] ${String(obs.text).slice(0, 1500)}` : undefined }, null, 2)}`,
     '',
     'Saved watch instruction:',
     instruction,
@@ -343,7 +345,9 @@ function buildRestartInterruptionInstruction(watch: InternalWatch, obs: Observat
     `The gateway restarted while internal watch "${watch.label}" was supervising task ${obs.taskId || watch.target.config?.taskId || ''}.`,
     `The same task is paused with reason gateway_restart at step ${obs.currentStepIndex ?? 'unknown'}; its durable checkpoint and unfinished steps are included in the observation.`,
     'Inspect it with agent_run_ops(action:"get", task_id:"...") and continue supervision from the preserved checkpoint.',
-    'Normally resume the same task when safe. If the state is ambiguous, destructive, awaiting approval, or unsafe to repeat, inspect and report or ask instead.',
+    (watch.actionPolicy || 'review_only') === 'review_only'
+      ? 'This watch is review only: inspect the checkpoint and report the task state. Do not resume, rerun, or otherwise mutate the task yourself.'
+      : 'Resume the same task when this watch\'s action policy allows it and it is safe. If the state is ambiguous, destructive, awaiting approval, or unsafe to repeat, inspect and report or ask instead.',
     `The watch remains active. Its original completion instruction is: ${watch.onMatch}`,
     'Do not claim the watched work is complete until its original completion condition actually matches.',
   ].join('\n');

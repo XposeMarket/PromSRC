@@ -17,6 +17,7 @@ import { getCompositeDefs, getCompositeManagementTools, loadComposites } from '.
 import { getToolSearchDefinitions } from './tool-search';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
+import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
 import {
   arePrometheusDevToolsVisible,
   getPublicBuildAllowedCategories,
@@ -30,7 +31,7 @@ import {
   auditToolCategoryParity,
   classifyToolFromManifest,
   getRuntimeToolCategoryIds,
-  isToolAvailableForManifestCategory,
+  isToolAvailableForManifestCategory, getAdditionalToolCategories, WORKSPACE_SCHEMA_DUPLICATE_TOOLS,
   normalizeManifestToolCategory,
   getAutomationWorkflowPackForTool,
 } from '../runtime/tool-category-manifest';
@@ -404,13 +405,35 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'gateway_restart',
 ]);
 
-// Agent fleet model defaults and saved provider accounts — switch_model and
-// set_current_model remain core for everyday model switching. Agent model
-// templates are managed in Settings (/api/settings/agent-model-default-templates).
+/**
+ * Drop the advertised schemas of file_tree/search_files/validate_file, which
+ * duplicate workspace_read(tree|grep|search|validate). Applied to the provider
+ * surface only: buildTools keeps them so dispatch still knows the names, and
+ * they stay advertised with prometheus_source_read (its policy text uses them)
+ * or when a runtime allowlist names them explicitly.
+ */
+export function hideDuplicateWorkspaceSchemas<T>(tools: T[], activeCategories: Iterable<string>, toolFilter?: string[] | null): T[] {
+  const active = new Set(Array.from(activeCategories || [], String));
+  if (active.has('prometheus_source_read')) return tools;
+  // Same pattern semantics as runtime allowlists: exact names or trailing *.
+  const patterns = (toolFilter || []).map(String).filter(Boolean);
+  const allowlisted = (name: string) => patterns.some((pattern) => (pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : pattern === name));
+  return tools.filter((tool: any) => {
+    const name = String(tool?.function?.name || tool?.name || '');
+    return !WORKSPACE_SCHEMA_DUPLICATE_TOOLS.has(name) || allowlisted(name);
+  });
+}
+
+// Live model switch, agent fleet model defaults and saved provider accounts.
+// switch_model (per-turn tier) stays core. Agent model templates are managed
+// in Settings (/api/settings/agent-model-default-templates).
 const MODEL_MANAGEMENT_TOOL_NAMES = new Set([
   'get_agent_models',
   'set_agent_model',
   'provider_accounts',
+  // Moved out of core 2026-11-30 (5 uses / 30 days); loads on model-switch
+  // wording, on a direct call, or through tool_search.
+  'set_current_model',
 ]);
 
 // Business entity lifecycle administration and the BUSINESS.md context switch.
@@ -440,6 +463,7 @@ const EXTERNAL_APP_WRAPPER_TOOL_NAMES = new Set([
   'x_dm',
   'x_admin',
   'vercel_ops',
+  'api_request',
 ]);
 
 const CORE_CREATIVE_CONTROL_TOOL_NAMES = new Set([
@@ -990,6 +1014,7 @@ export function getLegacyToolCategory(name: string): InternalToolCategory | null
   if (name === 'generate_image' || name === 'generate_video') return null;
   if (CORE_CREATIVE_CONTROL_TOOL_NAMES.has(name)) return getCreativeToolCategory(name);
   if (name === 'inspect_console' || name === 'run_accessibility_check' || name === 'browser_smoke_test') return 'browser_automation';
+  if (name === 'request_browser_login' || name === 'request_final_action_approval') return 'browser_automation';
   if (name.startsWith('browser_')) return 'browser_automation';
   if (name.startsWith('desktop_')) return 'desktop_automation';
   if (EXTERNAL_APP_WRAPPER_TOOL_NAMES.has(name)) return 'external_apps';
@@ -1649,6 +1674,8 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       const wrappedConnectors = new Set(
         extensionRegistry.listConnectorWrapperSpecs().map((spec) => spec.connectorId),
       );
+      // One api_request(connector, ...) door to every connected service's raw API.
+      if (listApiRequestConnectors(extensionRegistry).length) dynamicToolDefs.push(GENERIC_API_REQUEST_TOOL_DEF);
       dynamicToolDefs.push(
         ...wrapperDefs,
         ...extensionRegistry.listConnectedConnectorToolDefinitions()
@@ -1727,7 +1754,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     const filteredTools = visibleToolDefs.filter((t: any) => {
       const name = String(t?.function?.name || '');
       const cat = getToolCategory(name);
-      if (normalizedActiveCategories.has('prometheus_source_read') && isToolAvailableForManifestCategory(name, 'prometheus_source_read')) {
+      if (getAdditionalToolCategories(name).some((category) => normalizedActiveCategories.has(category))) {
         return true;
       }
       return cat === null || normalizedActiveCategories.has(cat);

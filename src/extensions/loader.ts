@@ -48,11 +48,17 @@ export function resolveUserPluginsDir(): string {
 export function loadUserExtensionDescriptors(): LoadedExtensionDescriptor[] {
   const userDir = resolveUserPluginsDir();
   const descriptorFiles = walkForDescriptorFiles(userDir);
-  return descriptorFiles.map((sourcePath) => {
-    const raw = JSON.parse(fs.readFileSync(sourcePath, 'utf-8'));
-    const descriptor = parseExtensionDescriptor(raw, sourcePath);
-    return { ...descriptor, sourcePath };
-  });
+  const loaded: LoadedExtensionDescriptor[] = [];
+  // One malformed user plugin must not hide every other installed plugin.
+  for (const sourcePath of descriptorFiles) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(sourcePath, 'utf-8'));
+      loaded.push({ ...parseExtensionDescriptor(raw, sourcePath), sourcePath });
+    } catch (err: any) {
+      console.warn(`[extensions] Skipped user plugin ${sourcePath}: ${String(err?.message || err).slice(0, 400)}`);
+    }
+  }
+  return loaded;
 }
 
 export function resolveBundledExtensionsDir(): string {

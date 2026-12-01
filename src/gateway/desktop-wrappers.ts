@@ -140,11 +140,15 @@ export function normalizeDesktopWrapperTool(
   if ((action === 'locate_text' || action === 'click_text') && (!String(args.screenshot_id || '').trim() || !String(args.query || '').trim())) {
     return { name, args, error: `${name}(action="${action}") requires screenshot_id from a fresh exact-window crop and query.` };
   }
-  // Model-facing vision screenshots stay on the fast path. Structured text
-  // comes from the dedicated text/accessibility actions rather than OCR.
+  // OCR follows desktop/ocr-policy.ts: skipped for vision models (fast path),
+  // kept for text-only models. Only an explicit ocr:true forces it; strict
+  // clients' placeholder skip_ocr values are dropped.
   if (mappedName === 'desktop_screenshot' || mappedName === 'desktop_window_screenshot' || mappedName === 'desktop_focus_window') {
-    args.skip_ocr = true;
+    const wantsOcr = args.ocr === true;
     delete args.ocr;
+    delete args.skip_ocr;
+    delete args.skipOcr;
+    if (wantsOcr) args.skip_ocr = false;
   }
   // Strict-schema clients routinely populate verify:"auto" even when the
   // model did not request verification. Keep ordinary wrapper pointer actions
@@ -221,6 +225,8 @@ export function getDesktopWrapperToolDefinitions(): any[] {
             capture: { type: 'string', enum: ['all', 'primary'] },
             monitor_index: { type: 'integer' },
             region: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: 'For region_screenshot/screenshot: [x1,y1,x2,y2] in virtual-desktop coordinates. The crop is taken before transport normalization, preserving native detail when under the screenshot size budget.' },
+            save_path: { type: 'string', description: 'For screenshot/region_screenshot/window_screenshot: also save the image to this workspace file (e.g. "out/proof.png").' },
+            ocr: { type: 'boolean', description: 'Also run OCR on the capture (~5 s). Off by default when you can see images; set true only when you need the screen text, e.g. before diff_screenshot text comparisons.' },
             mode: { type: 'string', enum: ['normal', 'som'] },
             som: { type: 'boolean' },
             name: { type: 'string' },
@@ -288,6 +294,7 @@ export function getDesktopWrapperToolDefinitions(): any[] {
             active: { type: 'boolean' },
             include_screenshot: { type: 'boolean' },
             include_text: { type: 'boolean' },
+            ocr: { type: 'boolean', description: 'Screenshot/focus only: also run OCR on the capture (~5 s). Off by default when you can see images; prefer action "text" or the accessibility actions for window text.' },
             focus_first: { type: 'boolean' },
             dispatch: { type: 'string', enum: ['background', 'foreground'], description: 'Input dispatch for click/type/key/scroll/drag. background (default) acts on this exact window via UI Automation/window messages without moving the user cursor or stealing focus, and returns BACKGROUND_UNAVAILABLE when the app needs real input. foreground uses the real mouse/keyboard (waits for the user to pause, then restores their window and cursor).' },
             padding: { type: 'number' },

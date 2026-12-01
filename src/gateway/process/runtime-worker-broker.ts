@@ -1,4 +1,5 @@
 import { fork, type ChildProcess } from 'child_process';
+import { backgroundWorkerOptions } from './background-worker-options.js';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -517,6 +518,7 @@ export class RuntimeWorkerBroker {
         ? (getInjectedMasterKey()?.toString('hex') || '')
         : null;
       const child = fork(entry, [], {
+        ...backgroundWorkerOptions,
         cwd: process.cwd(),
         env: {
           ...process.env,

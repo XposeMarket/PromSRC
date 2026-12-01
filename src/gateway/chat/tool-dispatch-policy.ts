@@ -22,10 +22,10 @@
 
 export type ToolSurfaceEnforcementMode = 'enforce' | 'warn' | 'off';
 
-export type ToolDispatchCode = 'unknown_tool' | 'not_offered' | 'malformed_arguments';
+export type ToolDispatchCode = 'unknown_tool' | 'not_offered' | 'malformed_arguments' | 'auto_loaded';
 
 export type ToolDispatchDecision =
-  | { ok: true; warning?: { code: ToolDispatchCode; message: string } }
+  | { ok: true; warning?: { code: ToolDispatchCode; message: string }; activateCategory?: string }
   | { ok: false; code: ToolDispatchCode; message: string };
 
 export interface ToolDispatchRequest {
@@ -43,6 +43,15 @@ export interface ToolDispatchRequest {
   categoryOf(name: string): string | null;
   /** Whether that category is active for this run. */
   isCategoryActive(category: string): boolean;
+  /**
+   * Calling a known tool whose category is not loaded loads the category and
+   * runs the call (one round instead of request_tool_category + retry). Return
+   * false for categories that must stay explicit (source edits, dynamic
+   * connector/MCP surfaces). Never consulted for restricted runs.
+   */
+  canAutoActivateCategory?(category: string): boolean;
+  /** Connected-app/MCP/composite tools reachable through the tool_search bridge run without loading their category, exactly like tool_call. */
+  isBridgeCatalogTool?(name: string): boolean;
   /**
    * Role restriction: returns a refusal message when this run may never call
    * the tool. Checked before the enforcement mode, so warn/off cannot relax it.
@@ -135,6 +144,38 @@ export function backgroundWorkerToolRefusal(name: string, sessionId: unknown): s
   return isBackgroundSpawnWorkerSession(sessionId) ? backgroundWorkerWithheldReason(name) : null;
 }
 
+/**
+ * Tools no agent other than main Prometheus receives: they change the user's
+ * main chat model (set_current_model persists config.llm) or the heartbeat
+ * (update_heartbeat defaults to agent_id "main"). Subagents, team members and
+ * team managers have their own configured model and never get an explicit
+ * owner request to change these. Background workers already lose them through
+ * BACKGROUND_WORKER_WITHHELD_TOOL_NAMES.
+ */
+export const NON_MAIN_AGENT_WITHHELD_TOOL_NAMES: readonly string[] = [
+  'set_current_model',
+  'update_heartbeat',
+];
+
+const NON_MAIN_AGENT_WITHHELD = new Set<string>(NON_MAIN_AGENT_WITHHELD_TOOL_NAMES);
+const NON_MAIN_AGENT_EXECUTION_MODES = new Set<string>(['background_agent', 'team_subagent', 'team_manager']);
+
+/**
+ * A run owned by a named agent rather than main Prometheus: a standalone
+ * subagent task, a team member, a team manager, or a direct chat with a
+ * subagent (subagent_chat_* sessions run in interactive mode).
+ */
+export function isNonMainAgentRun(executionMode: unknown, sessionId?: unknown): boolean {
+  if (NON_MAIN_AGENT_EXECUTION_MODES.has(String(executionMode || '').trim())) return true;
+  return /^subagent_chat_/i.test(String(sessionId || '').trim());
+}
+
+export function nonMainAgentToolRefusal(name: string, executionMode: unknown, sessionId?: unknown): string | null {
+  const tool = String(name || '').trim();
+  if (!NON_MAIN_AGENT_WITHHELD.has(tool) || !isNonMainAgentRun(executionMode, sessionId)) return null;
+  return `Tool not available to agents: ${tool} was not run. Only main Prometheus can change the main chat model or the heartbeat. Finish your work with your other tools and tell whoever you report to if this change is needed.`;
+}
+
 /** Names whose arguments may legitimately arrive as a bare (non-JSON) string. */
 const SHORTHAND_ARGUMENT_TOOLS = new Set(['request_tool_category']);
 
@@ -222,6 +263,7 @@ export function evaluateToolDispatch(request: ToolDispatchRequest): ToolDispatch
 
   let refusal: { code: ToolDispatchCode; message: string } | null = null;
   let warning: { code: ToolDispatchCode; message: string } | undefined;
+  let activateCategory: string | undefined;
 
   if (!name || name === 'unknown') {
     refusal = { code: 'unknown_tool', message: 'Unknown tool: the call had no tool name. Nothing was run. Call one of the tools in your function list.' };
@@ -239,10 +281,17 @@ export function evaluateToolDispatch(request: ToolDispatchRequest): ToolDispatch
           message: `Tool not available this turn: ${name} is not in your function list for this run (this agent's tools are restricted), so it was not run. Use a tool from your function list.`,
         };
       } else if (category && !request.isCategoryActive(category)) {
-        refusal = {
-          code: 'not_offered',
-          message: `Tool not available this turn: ${name} belongs to the "${category}" tool category, which is not active, so it was not run. Call request_tool_category({"category":"${category}"}) and then retry ${name}.`,
-        };
+        if (request.isBridgeCatalogTool?.(name)) {
+          warning = { code: 'auto_loaded', message: `${name} ran through the tool_search bridge without loading the "${category}" schemas.` };
+        } else if (request.canAutoActivateCategory?.(category)) {
+          activateCategory = category;
+          warning = { code: 'auto_loaded', message: `${name}: loaded the "${category}" tool category for this call.` };
+        } else {
+          refusal = {
+            code: 'not_offered',
+            message: `Tool not available this turn: ${name} belongs to the "${category}" tool category, which is not active, so it was not run. Call request_tool_category({"category":"${category}"}) and then retry ${name}.`,
+          };
+        }
       } else {
         warning = { code: 'not_offered', message: `${name} is not on this turn's schema surface but is a known dispatchable tool; allowed.` };
       }
@@ -259,7 +308,13 @@ export function evaluateToolDispatch(request: ToolDispatchRequest): ToolDispatch
     }
   }
 
-  if (!refusal) return warning ? { ok: true, warning } : { ok: true };
+  if (!refusal) {
+    return {
+      ok: true,
+      ...(warning ? { warning } : {}),
+      ...(activateCategory ? { activateCategory } : {}),
+    };
+  }
   if (request.mode === 'warn') return { ok: true, warning: refusal };
   return { ok: false, ...refusal };
 }

@@ -2,7 +2,7 @@ import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { OperationLedger, operationIdempotencyKey, isExternalSideEffect } from './operation-ledger';
+import { OperationLedger, operationIdempotencyKey, isExternalSideEffect, isDefiniteRemoteRefusal } from './operation-ledger';
 
 async function main(): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'operation-ledger-'));
@@ -42,6 +42,48 @@ async function main(): Promise<void> {
     const errorInput = { ...input, args: { body: 'timeout' } };
     await restarted.execute(errorInput, async () => ({ result: 'timeout', error: true }));
     check(() => assert.match(restarted.refusal(errorInput)!, /Outcome uncertain/));
+    // A definite 4xx answer from the service (the Nov 28 merge refused by a failing required check)
+    // is recorded failed, so the identical call is allowed once the cause is fixed.
+    const mergeInput = { sessionId: 'session-a', toolName: 'connector_github_merge_pr', args: { owner: 'o', repo: 'r', pr_number: 980 } };
+    let merges = 0;
+    const refused = await restarted.execute(mergeInput, async () => { merges++; return { result: 'Error: GitHub API error 405: {"message":"Required status check \\"verify\\" is failing."}', error: true }; });
+    check(() => assert.equal(refused.error, true));
+    check(() => assert.equal(restarted.refusal(mergeInput), undefined, 'a 405 refusal does not block the retry'));
+    check(() => assert.equal(restarted.findOpenOperations().some(r => r.toolName === 'connector_github_merge_pr'), false, 'a refusal is not an open operation'));
+    await restarted.execute(mergeInput, async () => { merges++; return { result: 'merged', error: false }; });
+    check(() => assert.equal(merges, 2));
+    check(() => assert.match(restarted.refusal(mergeInput)!, /Already executed/, 'the successful merge still dedupes'));
+    const single = 'connector_github_comment';
+    for (const text of ['Tool execution failed: GitHub API error 422: Validation Failed', 'Error: GitHub API error 403: forbidden', 'GitHub API error 409: conflict', 'Error: GitHub API error 429: rate limited', 'GitHub API error 404: not found']) {
+      check(() => assert.equal(isDefiniteRemoteRefusal(single, text), true, text));
+    }
+    for (const text of ['GitHub API error 408: timeout', 'GitHub API error 500: server', 'GitHub API error 502: bad gateway', 'Error: fetch failed', 'timeout', 'Error: socket hang up after GitHub API error 404 earlier', 'Error: socket hang up after GitHub API error 404: earlier', 'GitHub API error 4040: x', '', undefined]) {
+      check(() => assert.equal(isDefiniteRemoteRefusal(single, text), false, String(text)));
+    }
+    // Only verified single-write tools: a multi-step tool, a composite, an unknown connector or no tool never qualify.
+    for (const tool of ['connector_github_update_pr', 'connector_github_close_pr', 'composite_release_notes', 'x_create_post', 'connector_notion_create_page', '', undefined]) {
+      check(() => assert.equal(isDefiniteRemoteRefusal(tool, 'Error: GitHub API error 422: Validation Failed'), false, String(tool)));
+    }
+    const serverErrorInput = { ...mergeInput, args: { ...mergeInput.args, pr_number: 981 } };
+    await restarted.execute(serverErrorInput, async () => ({ result: 'Error: GitHub API error 502: Bad Gateway', error: true }));
+    check(() => assert.match(restarted.refusal(serverErrorInput)!, /Outcome uncertain/, 'a 5xx may follow a write: still held'));
+    // Partial success (review finding): update_pr posts its comment, then the PATCH is refused.
+    // The comment is real, so the operation stays held and a retry cannot post it twice.
+    let comments = 0;
+    const updateInput = { sessionId: 'session-a', toolName: 'connector_github_update_pr', args: { owner: 'o', repo: 'r', pr_number: 7, base: 'gone', comment: 'Superseded by #8' } };
+    await restarted.execute(updateInput, async () => { comments++; return { result: 'Error: GitHub API error 422: {"message":"Validation Failed","errors":[{"field":"base"}]}', error: true }; });
+    check(() => assert.match(restarted.refusal(updateInput)!, /Outcome uncertain/, 'a refused PATCH after a posted comment stays held'));
+    check(() => assert.equal(restarted.findOpenOperations().some(r => r.toolName === 'connector_github_update_pr'), true));
+    check(() => assert.equal(comments, 1, 'no second comment without force_reexecute'));
+    // Records written uncertain by an older build: a verified single-write refusal is released,
+    // the same error on a multi-step tool stays held.
+    const legacyFile = path.join(dir, 'legacy.jsonl');
+    const legacyRecord = (opId: string, toolName: string, args: Record<string, unknown>) => JSON.stringify({ opId, sessionId: 'session-a', toolName, idempotencyKey: operationIdempotencyKey('session-a', toolName, args), status: 'uncertain', at: new Date(now).toISOString(), error: 'Error: GitHub API error 405: not mergeable' });
+    fs.writeFileSync(legacyFile, legacyRecord('legacy-merge', 'connector_github_merge_pr', { pr: 1 }) + '\n' + legacyRecord('legacy-close', 'connector_github_close_pr', { pr: 2, comment: 'bye' }) + '\n');
+    const legacy = new OperationLedger(legacyFile, () => now);
+    check(() => assert.equal(legacy.refusal({ sessionId: 'session-a', toolName: 'connector_github_merge_pr', args: { pr: 1 } }), undefined));
+    check(() => assert.match(legacy.refusal({ sessionId: 'session-a', toolName: 'connector_github_close_pr', args: { pr: 2, comment: 'bye' } })!, /Outcome uncertain/));
+    check(() => assert.deepEqual(legacy.findOpenOperations().map(r => r.opId), ['legacy-close']));
     check(() => assert.equal(operationIdempotencyKey('s', 't', { b: 2, a: 1 }), operationIdempotencyKey('s', 't', { a: 1, b: 2, force_reexecute: true, final_action_approval_id: 'new' })));
     check(() => assert.notEqual(operationIdempotencyKey('s', 't', { body: 'a' }), operationIdempotencyKey('s', 't', { body: 'b' })));
     // Parallel calls share a synchronous check/intent boundary.

@@ -335,4 +335,15 @@ assert.doesNotMatch(rendererRuntime, /: type === 'error' \? 'Tool error' : 'Tool
   assert.ok(large / small < 40, `unnamed-result reads scale near-linearly (${small} -> ${large})`);
 }
 
-console.log('mobile question thread rows regression passed');
+// Both reports are about what gets painted, including a frozen row restored from history.
+const {buildMobileDeliveryPaintPlan,mobileDeliverySplitMessage}=await imp('web-ui/src/mobile/mobile-thread-order.js');
+ctx._renderMobileFileChanges = changes => changes?.checkpoint?.id==='test-checkpoint' ? '<button>Restore fixture changes</button>' : '';
+const edits={files:[{path:'a.md'}],checkpoint:{id:'test-checkpoint'}};
+const answer=liveRow({streaming:false,_done:true,body:{text:'Final answer.'},fileChanges:edits});
+const receipt={role:'ai',messageKind:'delivery',body:{text:'Test delivery.'},fileChanges:edits};
+const finalHtml=buildMobileDeliveryPaintPlan([answer,receipt].map(msg=>({msg}))).map(({entry,part})=>render(mobileDeliverySplitMessage(entry.msg,part))).join('');
+assert.equal(finalHtml.split('Restore fixture changes').length-1,1);
+assert.ok(finalHtml.indexOf('Test delivery.')<finalHtml.indexOf('Final answer.') && finalHtml.indexOf('Final answer.')<finalHtml.indexOf('Restore fixture changes'));
+for(const m of [liveRow({fileChanges:edits}),{...answer,workflowPart:'before_interruption'},receipt]) assert.doesNotMatch(render(m),/Restore fixture changes/);
+assert.match(render({...answer,workflowPart:'interruption_response'}),/Restore fixture changes/);
+console.log('mobile question and final-only file-change rows regression passed');

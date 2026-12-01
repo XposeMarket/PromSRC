@@ -58,7 +58,7 @@ async function main() {
   }
 
   // 2. Preload: workspace_write is active for the manager session, and a second call is a no-op.
-  assert.deepEqual([...TEAM_MANAGER_PRELOADED_CATEGORIES], ['workspace_write']);
+  assert.deepEqual([...TEAM_MANAGER_PRELOADED_CATEGORIES], ['workspace_write', 'agents_and_teams']);
   const { getActivatedToolCategories, getSession } = await import('../session');
   const sid = 'team_coord_hands_on_test';
   const before = new Set(getActivatedToolCategories(sid));
@@ -73,10 +73,14 @@ async function main() {
 
   // 3. Prompt teaches the fix ladder and drops the "everything goes elsewhere" rules.
   const src = fs.readFileSync(path.join(__dirname, 'team-coordinator.ts'), 'utf8');
-  assert.match(src, /4a\. FIX IT YOURSELF WHEN IT IS SMALL/, 'fix ladder rule present');
-  assert.match(src, /your fix does NOT replace that verdict/, 'QA-gated lanes keep their reviewer verdict');
-  assert.match(src, /manager fix: <what you changed>/, 'manager fixes are logged as such');
-  assert.match(src, /never edit the live Prometheus checkout directly/, 'Prometheus self-source still goes through proposal/PR');
+  // The manager rule text moved to the role instruction registry (2026-11-29).
+  const { buildTeamManagerRules } = await import('../../runtime/role-instructions');
+  const rules = buildTeamManagerRules('team_hands_on');
+  assert.match(src, /buildTeamManagerRules\(team\.id\)/, 'manager prompt uses the registry rules');
+  assert.match(rules, /4a\. FIX IT YOURSELF WHEN IT IS SMALL/, 'fix ladder rule present');
+  assert.match(rules, /your fix does NOT replace that verdict/, 'QA-gated lanes keep their reviewer verdict');
+  assert.match(rules, /manager fix: <what you changed>/, 'manager fixes are logged as such');
+  assert.match(rules, /never edit the live Prometheus checkout directly/, 'Prometheus self-source still goes through proposal/PR');
   assert.doesNotMatch(src, /instead of assuming manager-local source_write access/, 'no longer forbids manager-local edits');
   assert.doesNotMatch(src, /Errors, blockers, missing credentials — all go to the main agent first/, 'no longer sends every error to main first');
   assert.doesNotMatch(src, /toolName === 'dispatch_team_agent' \|\| toolName === 'request_team_member_turn'/, 'both loops use the shared activity helper');

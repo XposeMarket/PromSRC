@@ -1,0 +1,31 @@
+@import './desktop-sources-dock.css';
+@import './source-git-workspace.css';
+
+/* Desktop's design atoms and Git inspector, in a touch-sized top-layer host. */
+body.pm-mobile-active dialog.pm-chat-sources {
+  --text: var(--pm-text, #eee); --muted: var(--pm-muted, #aaa); --line: var(--pm-border, #383838);
+  --panel: var(--pm-surface, #222); --text-2: var(--pm-text-soft, #ccc); --brand: var(--pm-accent, #d6ae6b);
+  position: fixed; inset: max(12px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) auto auto;
+  box-sizing: border-box; width: min(390px, calc(100vw - 20px)); max-width: none; margin: 0;
+  max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - env(safe-area-inset-bottom));
+  padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 18px;
+  box-shadow: 0 16px 50px #0006; overflow: hidden; color: var(--text);
+}
+.pm-chat-sources[open] { display: flex; flex-direction: column; }
+.pm-chat-sources:not([open]), .pm-chat-sources [hidden] { display: none !important; }
+.pm-chat-sources::backdrop { background: rgb(0 0 0 / 42%); }
+.pm-chat-sources > header, .pm-chat-sources > header > div { display: flex; align-items: center; }
+.pm-chat-sources > header { flex: none; justify-content: space-between; padding: 3px 5px 0 15px; font-size: 16px; }
+body.pm-mobile-active dialog#pm-chat-sources.pm-chat-sources[open] > header button.ibtn { width: 44px; height: 44px; }
+body.pm-mobile-active dialog#pm-chat-sources.pm-chat-sources[open] > header button.ibtn svg { width: 17px; height: 17px; }
+dialog.pm-chat-sources #source-panel-tabs { flex: none; }
+body.pm-mobile-active dialog#pm-chat-sources.pm-chat-sources[open] #source-panel-tabs button { flex: 1 1 auto; justify-content: center; align-items: center; min-height: 44px; padding: 4px; font-size: 14px; }
+#pm-chat-sources #source-panel-body .r { box-sizing: border-box; }
+dialog.pm-chat-sources #source-panel-body { min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.pm-chat-sources > input { flex: none; margin: 6px 12px; padding: 8px 10px; font-size: 16px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.pm-chat-sources .pm-source-detail, .pm-chat-sources .coding-diff-workspace { position: absolute; inset: 0; background: var(--panel); overflow: auto; }
+.pm-chat-sources .pm-source-detail { padding: 14px; }
+.pm-chat-sources pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pm-chat-sources .coding-diff-header, .pm-chat-sources .coding-diff-toolbar { flex-wrap: wrap; }
+.pm-chat-sources .coding-diff-layout { grid-template-rows: minmax(75px, 25%) minmax(0, 1fr); }
+.pm-chat-sources:has(.coding-diff-workspace, .pm-source-detail) { height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }

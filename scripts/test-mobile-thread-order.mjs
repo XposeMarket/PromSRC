@@ -2,9 +2,12 @@
 // Mobile thread ordering contract: delivery_send rows vs the streaming turn,
 // and recovered live rows vs older history. Pure helpers, no DOM.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import {
-  buildMobileDeliveryPaintPlan,
+  buildMobileDeliveryPaintPlan, canOwnMobileFileChanges, latestMobileEditOwner,
   isMobileDeliveryRow,
+  isMobileLocalDeliveryTarget,
   mobileDeliverySplitMessage,
   orderMobileTurnDeliveries,
   repairMobileLiveRowPlacement,
@@ -47,7 +50,13 @@ test('(2) after final -> trace, deliveries (send order), final text', () => {
   orderMobileTurnDeliveries(list);
   assert.deepEqual(ids(list), ['u1', 'turn', 'd1', 'd2']);
   assert.deepEqual(paint(list), ['u1', 'turn:trace', 'd1', 'd2', 'turn:answer']);
+  final.fileChanges={checkpoint:{id:'undo-me'},files:[{path:'fix.js'}]};
+  const frozen={...final,workflowPart:'before_interruption',streaming:false};
+  assert.equal(canOwnMobileFileChanges(frozen),false); assert.equal(canOwnMobileFileChanges(delivery('mid',4)),false);
+  assert.equal(latestMobileEditOwner([final,user('steer',3),frozen,delivery('mid',4)]),null);
+  assert.equal(latestMobileEditOwner([frozen,user('steer',3),final,delivery('mid',4)]),final);
   const tracePart = mobileDeliverySplitMessage(final, 'trace');
+  assert.equal(tracePart.fileChanges,undefined); assert.equal(mobileDeliverySplitMessage(final,'answer').fileChanges,final.fileChanges);
   const answerPart = mobileDeliverySplitMessage(final, 'answer');
   assert.equal(tracePart.body.text, '');
   assert.deepEqual(tracePart.processEntries, final.processEntries);
@@ -105,4 +114,34 @@ test('negative: no deliveries / correct order -> unchanged', () => {
   assert.deepEqual(paint(list), before);
 });
 
+test('origin delivery labelled web/terminal/all still renders in the phone thread', () => {
+  // Older or shared sessions can legitimately have a latest user row labeled web.
+  for (const t of ['mobile', 'web', 'terminal', 'cli', 'all', 'origin', '', undefined, 'WEB']) {
+    assert.equal(isMobileLocalDeliveryTarget(t), true, `local target ${t}`);
+  }
+  for (const t of ['telegram', 'discord', 'whatsapp']) {
+    assert.equal(isMobileLocalDeliveryTarget(t), false, `external target ${t}`);
+  }
+});
+
+test('live bridge updates only an existing, explicitly identified local thread', () => {
+  const source = readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function _refreshMobileDeliveryThread(');
+  const end = source.indexOf('\n}', source.indexOf('_appendMobileDeliveryNotification(msg);', start)) + 2;
+  assert.ok(start >= 0 && end > start);
+  let receive; let paints = 0;
+  const chat = { activeSessionId: 'a', threads: { a: [], b: [] } };
+  runInNewContext(source.slice(start, end), { __pmChat: chat, window: {}, wsEventBus: { on: (_, cb) => { receive = cb; } },
+    isMobileLocalDeliveryTarget, document: { getElementById: () => ({}) }, _activeMobileThread() {}, _flushThreadRender() { paints++; },
+    _deliveryNotificationToMobileMedia: () => null, _mobileMessageCopyText: m => m.content, _nowTime: () => '', orderMobileTurnDeliveries });
+  receive({sessionId: 'a', target: 'web', text: 'visible', batchId: 'first'});
+  receive({sessionId: 'a', target: 'mobile', text: 'visible', batchId: 'first'});
+  receive({sessionId: 'b', target: 'terminal', text: 'cached'});
+  const before = paints;
+  for (const event of [{ sessionId:'desktop-unopened', target:'web' }, {target:'web'}, {sessionId:'a', target:'telegram'}]) receive({...event, text:'not for the active chat'});
+  assert.deepEqual(Object.keys(chat.threads), ['a','b']);
+  assert.deepEqual(chat.threads.a.map(m => m.content), ['visible']);
+  assert.deepEqual(chat.threads.b.map(m => m.content), ['cached']);
+  assert.equal(chat.activeSessionId,'a'); assert.equal(paints, before); assert.ok(paints > 0);
+});
 console.log(`\n${passed} mobile thread-order tests passed`);

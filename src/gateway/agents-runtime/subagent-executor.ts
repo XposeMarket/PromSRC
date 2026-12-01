@@ -73,10 +73,10 @@ import { addSocialCutReceipt, applyCreativeSequenceOperations, createCreativeSeq
 import { qaCreativeSequenceExport } from '../creative/sequence-qa';
 import { renderComposition } from '../creative/renderers/composition_renderer';
 import '../scheduled-output-guard';
-import { listManagedTeams, getManagedTeam, appendTeamChat, queueAgentMessage } from '../teams/managed-teams';
+import { listManagedTeams, getManagedTeam, appendTeamChat } from '../teams/managed-teams';
 import './entity-delete';
 import '../teams/team-manager-runner';
-import { parseTeamMemberDirectSessionId, parseTeamMemberRoomSessionId, runTeamMemberRoomTurn } from '../teams/team-member-room';
+import { parseTeamMemberDirectSessionId, parseTeamMemberRoomSessionId } from '../teams/team-member-room';
 import '../teams/team-event-router';
 import '../teams/team-workspace';
 import '../teams/notify-bridge';
@@ -150,6 +150,7 @@ import { finalizeDevEditMutation, prepareDevEditMutation, type PreparedDevEditMu
 import { ensurePrometheusExtensionRuntimeLoaded } from '../../extensions/extension-bootstrap';
 import '../process/command-outcome';
 import { getExtensionRuntimeRegistry, resolveConnectorWrapperCall } from '../../extensions/runtime-registry';
+import { resolveGenericApiRequestCall } from '../../extensions/api-plugin/generic-api-request';
 import { appendJournal, createTask, findTaskBySessionId, getEvidenceBusSnapshot, loadTask, setTaskStepRunning, updateTaskStatus, type TaskRecord, type TaskStatus, type TaskSummary } from '../tasks/task-store';
 import '../scheduling/schedule-agent';
 import { bindTaskRunToSession, getTaskRunBinding } from '../tasks/task-run-mirror';
@@ -177,7 +178,7 @@ import { executeRegisteredCapabilityTool } from './capabilities/registry';
 import '../business/entity-store';
 import '../brain/brain-proposal-policy.js';
 import { normalizeChartSeriesArgs } from '../tools/core-tool-normalizers.js';
-import { backgroundWorkerToolRefusal } from '../chat/tool-dispatch-policy';
+import { backgroundWorkerToolRefusal, nonMainAgentToolRefusal } from '../chat/tool-dispatch-policy';
 
 export const getCreativeMotionRuntime = () => require('../creative/motion-runtime') as typeof import('../creative/motion-runtime');
 export const getCreativeAssets = () => require('../creative/assets') as typeof import('../creative/assets');
@@ -913,188 +914,7 @@ export function inferTeamNoteContext(sessionId: string): {
   return null;
 }
 
-type MainAgentTeamRoute = {
-  route: 'team' | 'member' | 'manager';
-  targetLabel?: string;
-  targetAgentId?: string;
-  text: string;
-};
-
-function normalizeTeamRouteKey(value: any): string {
-  return String(value || '').trim().toLowerCase().replace(/^@+/, '').replace(/[^a-z0-9]+/g, '');
-}
-
-function parseMainAgentTeamRoute(message: string): MainAgentTeamRoute {
-  const raw = String(message || '').trim();
-  const managerMatch = raw.match(/^\s*\[TO_MANAGER\]\s*/i);
-  if (managerMatch) {
-    return { route: 'manager', text: raw.slice(managerMatch[0].length).trim() || raw };
-  }
-
-  const askMatch = raw.match(/^\s*\[ASK_AGENT:([^\]]+)\]\s*/i);
-  if (askMatch) {
-    const targetLabel = String(askMatch[1] || '').trim();
-    return {
-      route: 'member',
-      targetLabel,
-      text: raw.slice(askMatch[0].length).trim() || raw,
-    };
-  }
-
-  const broadcastMatch = raw.match(/^\s*\[BROADCAST_TO_TEAM\]\s*/i);
-  if (broadcastMatch) {
-    return { route: 'team', targetLabel: 'team', text: raw.slice(broadcastMatch[0].length).trim() || raw };
-  }
-
-  return { route: 'team', targetLabel: 'team', text: raw };
-}
-
-function resolveMainAgentTeamMemberId(team: any, label: string): string | null {
-  const wanted = normalizeTeamRouteKey(label);
-  if (!wanted) return null;
-  for (const memberAgentId of Array.isArray(team?.subagentIds) ? team.subagentIds : []) {
-    const agent = getAgentById(memberAgentId) as any;
-    const candidates = [
-      memberAgentId,
-      agent?.id,
-      agent?.name,
-      agent?.teamRole,
-      agent?.role,
-      agent?.description,
-    ];
-    if (candidates.some((candidate) => normalizeTeamRouteKey(candidate) === wanted)) {
-      return memberAgentId;
-    }
-  }
-  return null;
-}
-
-function buildMainAgentTeamBroadcastPrompt(message: string): string {
-  return [
-    `[TEAM BROADCAST FROM MAIN AGENT]`,
-    `The main Prometheus agent addressed @team:`,
-    message,
-    ``,
-    `Reply once in the shared room. Be conversational and useful.`,
-    `Do not start execution work unless the message explicitly asks for work to begin.`,
-  ].join('\n');
-}
-
-function buildMainAgentDirectMemberPrompt(message: string, targetLabel: string): string {
-  return [
-    `[DIRECT TEAM MESSAGE FROM MAIN AGENT]`,
-    `The main Prometheus agent addressed you (${targetLabel || 'this team member'}):`,
-    message,
-    ``,
-    `Reply once in the shared room so the rest of the team can follow the exchange.`,
-  ].join('\n');
-}
-
-async function deliverMainAgentMessageToTeamMembers(
-  teamId: string,
-  team: any,
-  message: string,
-  targetAgentId?: string,
-  targetLabel?: string,
-): Promise<{ deliveredCount: number; completedCount: number }> {
-  const memberAgentIds = targetAgentId
-    ? [targetAgentId]
-    : (Array.isArray(team?.subagentIds) ? team.subagentIds : []).filter((memberAgentId: string) =>
-        memberAgentId && team?.agentPauseStates?.[memberAgentId]?.paused !== true
-      );
-
-  for (const memberAgentId of memberAgentIds) {
-    queueAgentMessage(
-      teamId,
-      memberAgentId,
-      targetAgentId
-        ? `[From Main Agent to ${targetLabel || memberAgentId}] ${message}`
-        : `[From Main Agent to @team] ${message}`,
-    );
-  }
-
-  const results = await Promise.allSettled(
-    memberAgentIds.map((memberAgentId: string) =>
-      runTeamMemberRoomTurn(
-        teamId,
-        memberAgentId,
-        targetAgentId
-          ? buildMainAgentDirectMemberPrompt(message, targetLabel || memberAgentId)
-          : buildMainAgentTeamBroadcastPrompt(message),
-        {
-          autoWakeReason: targetAgentId
-            ? 'The main agent addressed this member in the team room.'
-            : 'The main agent addressed the whole team in the room.',
-          autoWakeSource: 'manager_message',
-        },
-      )
-    ),
-  );
-
-  return {
-    deliveredCount: memberAgentIds.length,
-    completedCount: results.filter((result) => result.status === 'fulfilled').length,
-  };
-}
-
-function buildMainAgentMembersRespondedPrompt(
-  message: string,
-  deliveredCount: number,
-  completedCount: number,
-  targetLabel?: string,
-): string {
-  const audience = targetLabel ? `member "${targetLabel}"` : '@team';
-  return [
-    `[TEAM BROADCAST MEMBERS RESPONDED]`,
-    `The main Prometheus agent addressed ${audience}. The system delivered the message to ${deliveredCount} unpaused member(s), and ${completedCount} member room turn(s) have settled.`,
-    `Review the current team room messages before replying. The addressed members have already had their chance to answer, so do not call request_team_member_turn for this message and do not re-ask members to weigh in.`,
-    `Reply last as the manager with a concise synthesis or acknowledgement if useful.`,
-    ``,
-    `[MAIN AGENT MESSAGE]`,
-    message,
-  ].join('\n');
-}
-
-export function appendAndBroadcastTeamChat(
-  deps: ExecuteToolDeps,
-  team: any,
-  message: {
-    from: 'manager' | 'subagent' | 'user';
-    fromName: string;
-    fromAgentId?: string;
-    content: string;
-    metadata?: Record<string, any>;
-  },
-) {
-  const chatMsg = appendTeamChat(String(team?.id || ''), message);
-  try {
-    deps.broadcastTeamEvent?.({
-      type: 'team_chat_message',
-      teamId: team?.id,
-      teamName: team?.name,
-      chatMessage: chatMsg,
-      text: String(chatMsg?.content || message.content || ''),
-      message: String(chatMsg?.content || message.content || ''),
-    });
-  } catch {}
-  return chatMsg;
-}
-
-export function getTeamChatTargetMetadata(targetAgentId: string) {
-  const target = String(targetAgentId || '').trim();
-  if (target === 'all') {
-    return { targetType: 'team', targetId: 'all', targetLabel: 'team' };
-  }
-  if (target === 'manager') {
-    return { targetType: 'manager', targetId: 'manager', targetLabel: 'manager' };
-  }
-  const targetAgent = getAgentById(target) as any;
-  return {
-    targetType: 'member',
-    targetId: target,
-    targetLabel: String(targetAgent?.name || target).trim(),
-  };
-}
+export { appendAndBroadcastTeamChat, getTeamChatTargetMetadata } from './capabilities/team-agent-helpers';
 
 export function clampAgentChatTimeoutMs(value: any, fallback = 300000): number {
   const n = Number(value);
@@ -1947,6 +1767,13 @@ async function executeToolUntraced(name: string, args: any, workspacePath: strin
   // a tool by name (direct call, composite step, tool_call) is refused alike.
   const workerRefusal = backgroundWorkerToolRefusal(name, sessionId);
   if (workerRefusal) return { name, args, result: workerRefusal, error: true };
+  // Named agents may not change the main chat model or the heartbeat. The
+  // execution mode comes from the turn trace that handleChat opens for the run.
+  {
+    const { currentTrace } = require('../observability/turn-trace') as typeof import('../observability/turn-trace');
+    const agentRefusal = nonMainAgentToolRefusal(name, currentTrace()?.executionMode, sessionId);
+    if (agentRefusal) return { name, args, result: agentRefusal, error: true };
+  }
   if (toolExecutionOverrideForTesting) {
     const overridden = await toolExecutionOverrideForTesting(name, args, sessionId);
     if (overridden) return overridden;
@@ -2149,6 +1976,13 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
     name = externalAppWrapper.name;
     args = externalAppWrapper.args;
   }
+  // api_request(connector:"fal", ...) becomes connector_fal_api_request BEFORE policy/approval.
+  const genericApiRequest = resolveGenericApiRequestCall(name, args);
+  if (genericApiRequest) {
+    if (genericApiRequest.error) return { name, args, result: genericApiRequest.error, error: true };
+    name = genericApiRequest.name;
+    args = genericApiRequest.args;
+  }
   // Generated per-connector wrappers (connector_github, connector_gmail, ...)
   // resolve to the direct connector tool BEFORE policy evaluation, so the
   // existing approval rules for writes (connector_github_create*, sends) apply
@@ -2179,9 +2013,14 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   // policy/approval gates below run for the actual connector/MCP tool.
   if (name === 'tool_search' || name === 'tool_describe' || name === 'tool_call') {
     const { handleToolSearchTool } = await import('../tool-search');
+    const { getSessionToolCeiling } = require('./tool-ceiling') as typeof import('./tool-ceiling');
+    const { activateToolCategory, getActivatedToolCategories } = require('../session') as typeof import('../session');
     const bridged = await handleToolSearchTool(name, args, (innerName, innerArgs) => (
       executeTool(innerName, innerArgs, workspacePath, deps, sessionId)
-    ));
+    ), {
+      toolCeiling: getSessionToolCeiling(sessionId),
+      activateCategory: (category) => { if (sessionId && !getActivatedToolCategories(sessionId).has(category)) activateToolCategory(sessionId, category, { scope: 'turn' }); },
+    });
     if (bridged) return bridged;
   }
   const agentTeamWrapper = normalizeAgentTeamWrapperTool(name, args);

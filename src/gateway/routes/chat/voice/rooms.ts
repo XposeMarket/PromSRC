@@ -45,7 +45,7 @@ router.post('/api/voice-rooms/resolve', (req, res) => {
       createdAt: Number(existing.voiceRoom?.createdAt || existing.createdAt || now),
       updatedAt: now,
     };
-    const title = `Voice Room Â· ${participants.map((participant) => participant.label).join(' + ')}`.slice(0, 80);
+    const title = `Voice Room · ${participants.map((participant) => participant.label).join(' + ')}`.slice(0, 80);
     const session = touchSession(id, { channel: 'voice_room', title, voiceRoom });
     session.autoTitleLocked = true;
     flushSession(id);

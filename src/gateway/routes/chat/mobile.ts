@@ -299,7 +299,7 @@ router.post('/api/mobile/commands/stop-now', (req, res) => {
     }
     const target = candidates[0];
 
-    // Cancel any background_spawn agents launched by this chat session too â€”
+    // Cancel any background_spawn agents launched by this chat session too —
     // the user expects "stop" to kill everything running on their behalf.
     const abortedBackgroundIds = sessionId
       ? listActiveBackgroundIdsForSession(sessionId).filter((id) => backgroundAbort(id).ok)

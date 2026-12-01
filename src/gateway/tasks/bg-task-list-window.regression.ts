@@ -176,9 +176,18 @@ async function plannedRunCacheChecks() {
     reads = 0;
     owner.list(live);
     assert.equal(reads, 0, 'warm again');
+    // Max age revalidates by stat (perf, Nov 28 2026): unchanged records keep their parsed row,
+    // and a record rewritten in place by another writer (no folder change) is re-read on its own.
     Date.now = () => realNow() + 11_000;
     owner.list(live);
-    assert.ok(reads > 0, 'max age forces a re-read');
+    assert.equal(reads, 0, 'max age revalidates by stat: unchanged records are not re-read');
+    const twoFile = path.join(runs, `${require('crypto').createHash('sha256').update('two').digest('hex')}.json`);
+    const twoRow = JSON.parse(originalRead.call(fsModule, twoFile, 'utf8'));
+    fsModule.writeFileSync(twoFile, JSON.stringify({ ...twoRow, title: 'Rewritten in place by another writer' }));
+    reads = 0;
+    Date.now = () => realNow() + 22_000;
+    assert.equal(owner.list(live).find((row: any) => row.runtimeId === 'two')?.title, 'Rewritten in place by another writer', 'max age re-reads a record rewritten in place');
+    assert.equal(reads, 1, 'only the changed record is re-read');
   } finally {
     Date.now = realNow;
     fsModule.readFileSync = originalRead;

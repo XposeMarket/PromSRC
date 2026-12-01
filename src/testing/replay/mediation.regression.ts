@@ -57,6 +57,18 @@ async function main(): Promise<void> {
         assert.match(lastToolResultText(run.provider.requests[1]), /Unknown tool/);
       });
 
+      if (mode !== 'interactive') await check(`${mode}: canonical native tools still need explicit provisioning`, async () => {
+        const run = await h.runTurn({
+          message: 'Do the thing', executionMode: mode,
+          tools: { desktop_screen: () => ({ result: 'captured (stub)' }) },
+          script: [{ toolCalls: [{ name: 'desktop_screen', args: { action: 'screenshot' } }] }, { text: 'Done.' }],
+        });
+        assert.equal(run.error, null);
+        assert.ok(!run.provider.requests[0].toolNames.includes('desktop_screen'));
+        assert.ok(!run.dispatched.includes('desktop_screen'));
+        assert.match(lastToolResultText(run.provider.requests[1]), /request_tool_category/);
+      });
+
       await check(`${mode}: tool from an inactive category is refused`, async () => {
         const run = await h.runTurn({
           message: 'Do the thing',

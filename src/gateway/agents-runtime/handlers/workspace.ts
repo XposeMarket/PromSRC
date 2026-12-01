@@ -1877,7 +1877,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         if (deps.SAFE_COMMANDS[cmd]) {
           execCmd = deps.SAFE_COMMANDS[cmd];
         }
-        // 2. "chrome <url>" or "browser <url>" â†’ open browser with URL
+        // 2. "chrome <url>" or "browser <url>" → open browser with URL
         else if (/^(chrome|browser|firefox|edge)\s+/.test(cmd)) {
           const parts = rawCmd.split(/\s+/);
           const app = parts[0].toLowerCase();
@@ -1887,20 +1887,20 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           if (url && !deps.hasUriScheme(url)) url = 'https://' + url;
           execCmd = deps.buildBrowserLaunchCommand(app, url);
         }
-        // 3. URL/URI â†’ open in default browser
+        // 3. URL/URI → open in default browser
         else if (/^(https?:\/\/|file:\/\/|chrome:\/\/|about:|www\.)/.test(cmd)) {
           const url = cmd.startsWith('www.') ? 'https://' + rawCmd : rawCmd;
           execCmd = deps.buildUrlOpenCommand(url);
         }
-        // 4. Bare domain like "youtube.com" â†’ open in browser
+        // 4. Bare domain like "youtube.com" → open in browser
         else if (/^[a-z0-9-]+\.[a-z]{2,}/.test(cmd) && !cmd.includes(' ')) {
           execCmd = deps.buildUrlOpenCommand(`https://${rawCmd}`);
         }
-        // 5. "code <path>" â†’ VS Code
+        // 5. "code <path>" → VS Code
         else if (cmd.startsWith('code ')) {
           execCmd = rawCmd;
         }
-        // 6. Windows-only: "start <url>" â†’ pass through
+        // 6. Windows-only: "start <url>" → pass through
         else if (deps.isWindows && (cmd.startsWith('start http') || cmd.startsWith('start https'))) {
           execCmd = rawCmd;
         }

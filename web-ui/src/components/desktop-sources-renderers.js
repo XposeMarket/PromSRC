@@ -18,20 +18,27 @@ const colors = { You: 'c-you', Prom: 'c-agent', Agents: 'c-agent', Changes: 'c-c
 const sec = (name, body, count) =>
   `<section class="sec"><div class="sh"><h3>${name}</h3>${count == null ? '' : `<span class="cnt">${count}</span>`}</div>${body}</section>`;
 const empty = (text) => `<div class="empty">${E(text)}</div>`;
+// Agent assignments and outcomes are markdown-ish prose. Escape first, then
+// keep bold, inline code and bullets readable; line breaks survive via CSS.
+const rich = (text) =>
+  E(String(text || '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim())
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/^[ \t]*[-*][ \t]+/gm, '• ');
+const runDetail = (heading, text, cls = '') =>
+  `<div class="run-detail"><h4>${heading}</h4><p class="rich${cls ? ` ${cls}` : ''}">${rich(text)}</p></div>`;
 const clock = (at) => (at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
-const tab = (k) => `openFullSourcePanel();setSourcePanelTab('${k}')`;
-const more = (text, k) => `<button type="button" class="more" onclick="${tab(k)}">${E(text)}</button>`;
 const pathKey = (s) =>
   String(s || '')
     .replace(/\\/g, '/')
     .replace(/\/$/, '');
 const row = (glyph, label, value = '', action = '') => {
   const tag = action ? 'button' : 'div';
-  return `<${tag} class="r${action ? '' : ' static'}" ${action ? `type="button" onclick="${action}"` : ''} title="${E([label, value].filter(Boolean).join(' · '))}">${I(glyph)}<span class="lbl trunc">${E(label)}</span><span class="val trunc">${E(value)}</span></${tag}>`;
+  return `<${tag} class="r${action ? '' : ' static'}" ${action ? `type="button" ${action}` : ''} title="${E([label, value].filter(Boolean).join(' · '))}">${I(glyph)}<span class="lbl trunc">${E(label)}</span><span class="val trunc">${E(value)}</span></${tag}>`;
 };
 const origin = (r) => origins.get(r.origin) || ['Added to thread', 'Other', 'file'];
 const runState = (s) =>
-  ({ completed: 'Done', running: 'Running', failed: 'Failed', queued: 'Queued', cancelled: 'Cancelled' })[s] ||
+  ({ completed: 'Done', running: 'Running', in_progress: 'Running', failed: 'Failed', queued: 'Queued', cancelled: 'Cancelled' })[s] ||
   String(s || 'Unknown');
 function providerMark(p = '') {
   const name = /anthropic|claude/i.test(p) ? 'claude' : /openai|codex/i.test(p) ? 'openai' : /xai|grok/i.test(p) ? 'xai' : '';
@@ -55,7 +62,11 @@ export function createDesktopSourcesRenderers({
   runListState,
   encodeInlineJsString: J,
   sourcePanelRemoteReviewMarkup,
+  actionAttr = (name, ...args) => `onclick="${name}(${args.map(J).join(',')})"`,
+  tabAttr = (k) => `onclick="openFullSourcePanel();setSourcePanelTab('${k}')"`,
+  browserAttr = (sid) => `onclick="followBrowserCanvasSession(${J(sid)});openBrowserCanvasSurface()"`,
 }) {
+  const more = (text, k) => `<button type="button" class="more" ${tabAttr(k)}>${E(text)}</button>`;
   function panelModel(d) {
     const sid = sourcePanelActiveSessionId(),
       sub = state.surface === SOURCE_PANEL_SURFACE.SUBAGENT_CHAT,
@@ -155,7 +166,7 @@ export function createDesktopSourcesRenderers({
       counts: { timeline: events.length, files: d.inputs.length + edits.length + disk.length + d.outputs.length, git },
     };
   }
-  const attr = (i) => `data-source-item="${E(i.key)}" onclick="openSourcePanelItem(${J(i.key)})"`;
+  const attr = (i) => `data-source-item="${E(i.key)}" ${actionAttr('openSourcePanelItem', i.key)}`;
   function fileRow(i, mini = false, thread = false) {
     const st = { added: 'A', untracked: '?', deleted: 'D', renamed: 'R' }[i.status] || 'M',
       p = i.displayPath || i.path || '',
@@ -179,7 +190,11 @@ export function createDesktopSourcesRenderers({
       const r = p.run;
       const status = r.timedOut || r.noOutputTimedOut ? 'Timed out' : r.terminationReason === 'manual_cancel' ? 'Cancelled' :
         p.status === 'exited' ? (r.exitCode === 0 ? 'Complete' : r.exitCode != null || r.failureSummary ? 'Failed' : 'Exited') : runState(p.status);
-      return row('term', r.title || p.title, status, `openSourcePanelProcess(${J(r.runId || r.id)})`);
+      // Who started it (your terminal vs Prom's process) and whether it is already open in a right-panel tab.
+      const you = r.owner === 'user', name = r.title || p.title, id = r.runId || r.id;
+      const open = window.__promRightPanelTabs?.isProcessOpen?.(id) === true;
+      const tail = open ? '<span class="rp-open-tag">Open ›</span>' : `<span class="val${isLiveProcess(p) ? ' is-running' : ''}">${E(status)}</span>`;
+      return `<button type="button" class="r${open ? ' rp-open' : ''}" ${actionAttr('openSourcePanelProcess', id)} title="${E([name, you ? 'Your terminal' : 'Started by Prom', status].join(' · '))}">${I('term')}<span class="lbl trunc">${E(name)}</span><span class="rp-who${you ? ' is-you' : ''}">${you ? 'You' : 'Prom'}</span>${tail}</button>`;
     };
     return sec('Background processes', (live.map(processRow).join('') || empty('No active processes.')) +
       (done.length ? `<details class="completed-processes"><summary class="r"><span class="lbl">Completed</span><span class="val">${done.length}</span>${I('down','chev')}</summary>${done.map(processRow).join('')}</details>` : ''), live.length);
@@ -204,7 +219,7 @@ export function createDesktopSourcesRenderers({
     ];
     return sec(
       'Environment',
-      `<details class="dock-env"><summary class="r" data-envtoggle>${I('branch')}<span class="lbl trunc">${E(branch)}</span><span class="val">${E(summary)}</span>${I('down', 'chev')}</summary><div class="envfold">${rows.map(([g, l, v]) => row(g, l, v, tab('git'))).join('')}${row('term', service ? 'Server · ' + service.title : 'Server', service?.status || 'None reported')}</div></details>`,
+      `<details class="dock-env"><summary class="r" data-envtoggle>${I('branch')}<span class="lbl trunc">${E(branch)}</span><span class="val">${E(summary)}</span>${I('down', 'chev')}</summary><div class="envfold">${rows.map(([g, l, v]) => row(g, l, v, tabAttr('git'))).join('')}${row('term', service ? 'Server · ' + service.title : 'Server', service?.status || 'None reported')}</div></details>`,
     );
   }
   function runLines(i) {
@@ -215,7 +230,7 @@ export function createDesktopSourcesRenderers({
   }
   function lineage(d) {
     if (d.sub) return '';
-    const n = d.runs.filter((i) => i.status === 'running').length;
+    const n = d.runs.filter((i) => i.status === 'running' || i.status === 'in_progress').length;
     return (
       sec(
         `Lineage${n ? ` · <em>${n} running</em>` : ''}`,
@@ -223,7 +238,7 @@ export function createDesktopSourcesRenderers({
           .slice(0, 3)
           .map(
             (i) =>
-              `<button type="button" class="r lineage-row" onclick="openSourceRunInTimeline(${J(i.workId)})" title="${E(i.title)}">${providerMark(i.provider)}${runLines(i)}<span class="val run-${i.status === 'failed' ? 'failed' : 'normal'}">${E(runState(i.status))}</span></button>`,
+              `<button type="button" class="r lineage-row" ${actionAttr('openSourceRunInTimeline', i.workId)} title="${E(i.title)}">${providerMark(i.provider)}${runLines(i)}<span class="val run-${i.status === 'failed' ? 'failed' : 'normal'}">${E(runState(i.status))}</span></button>`,
           )
           .join('') || empty(({ready:'No child runs.', unavailable:'Run history unavailable. Refresh to retry.'})[runListState(d.sid)] || 'Loading child runs…'),
         d.runs.length,
@@ -241,7 +256,7 @@ export function createDesktopSourcesRenderers({
         .join('') +
         (rest > 0 ? more(`+${rest} more in Files`, 'files') : '') +
         (!d.edits.length ? empty('No recorded edits.') : '') +
-        (!mini && d.disk.length ? more(`${d.disk.length} other disk changes → Files`, 'files') : ''),
+        (!mini && d.disk.length ? more(`${d.disk.length} other disk ${d.disk.length === 1 ? 'change' : 'changes'} → Files`, 'files') : ''),
       d.edits.length,
     );
   }
@@ -258,17 +273,17 @@ export function createDesktopSourcesRenderers({
       d.sources.length,
     );
   }
-  const jump = (d, k, label) => `<button type="button" onclick="${tab(k)}"><b>${d.counts[k] ?? I('expand')}</b>${label}</button>`;
+  const jump = (d, k, label) => `<button type="button" ${tabAttr(k)}><b>${d.counts[k] ?? I('expand')}</b>${label}</button>`;
   function renderSourcesPeek(d) {
     return `<div class="sources-minimized-card"><div class="ph2"><strong>Sources</strong><button class="ibtn" type="button" aria-label="Open Sources" onclick="openFullSourcePanel()">${I('expand')}</button><button class="ibtn" type="button" aria-label="Close minimized sources" onclick="hideSourcesMinimizedPanel()">${I('x')}</button></div><div class="scope-line">${I('folder')}<b>This thread</b><span class="trunc">· ${E(d.name)}</span></div><div class="scroll">${env(d)}${lineage(d)}${changes(d, true)}${resources(d, true)}${processList(d)}</div><nav class="jump" aria-label="Open Sources tab">${(d.sub ? ['Overview'] : ['Overview', 'Timeline', 'Files', 'Git']).map((l) => jump(d, l.toLowerCase(), l)).join('')}</nav></div>`;
   }
   function renderSourcePanelOverview(d) {
     if (d.sub) return resources(d, false);
     const stats = [
-      [d.sources.length, 'Sources'],
+      [d.sources.length, d.sources.length === 1 ? 'Source' : 'Sources'],
       [d.edits.length, 'Changed here'],
-      [d.outputs.length, 'Outputs'],
-      [d.runs.length, 'Child runs'],
+      [d.outputs.length, d.outputs.length === 1 ? 'Output' : 'Outputs'],
+      [d.runs.length, d.runs.length === 1 ? 'Child run' : 'Child runs'],
     ];
     const browser = d.browserItems.filter((i) => i.record && i.title !== 'New tab');
     return (
@@ -287,7 +302,7 @@ export function createDesktopSourcesRenderers({
                   'browser',
                   i.title,
                   'this chat',
-                  `followBrowserCanvasSession(${J(i.record.sessionId)});openBrowserCanvasSurface()`,
+                  browserAttr(i.record.sessionId),
                 ),
               )
               .join(''),
@@ -315,8 +330,8 @@ export function createDesktopSourcesRenderers({
     const body = `<span class="t">${clock(e.at)}</span><span class="rail2"><span class="pip"></span></span><span class="body"><span class="verb">${isRun ? providerMark(i.provider) : ''}<span class="trunc">${E(e.verb)}</span>${isRun ? `<em>${E(runState(i.status))}</em>` : ''}</span>${isRun ? runLines(i) : `<span class="ttl trunc">${E(e.title)}</span><span class="loc trunc">${E(e.loc)}</span>`}</span>`;
     const cl = `ev ${colors[e.group] || 'c-base'}`;
     if (!detail)
-      return `<button type="button" class="${cl}" ${i.type === 'work' ? `onclick="openSourcePanelWork(${J(i.workType)},${J(i.workId)})"` : attr(i)}>${body}</button>`;
-    return `<details class="dock-agent" data-run="${E(isRun ? i.workId : i.key)}"><summary class="${cl}">${body}</summary><div class="x">${isRun ? `<p class="summary"><b>Assignment${i.taskTitle ? ` · ${E(i.taskTitle)}` : ''}</b><br>${E(i.assignment || 'Not recorded')}</p>${i.preview ? `<p class="summary"><b>Outcome</b><br>${E(i.preview)}</p>` : ''}<button class="btn" type="button" onclick="openSourcePanelWork('background',${J(i.workId)})">Open child run</button>` : `<p class="summary">${E(e.loc)}</p><p class="hint">Attached, not confirmed read.</p><button class="btn" type="button" ${attr(i)}>Open</button>`}</div></details>`;
+      return `<button type="button" class="${cl}" ${i.type === 'work' ? actionAttr('openSourcePanelWork', i.workType, i.workId) : attr(i)}>${body}</button>`;
+    return `<details class="dock-agent" data-run="${E(isRun ? i.workId : i.key)}"><summary class="${cl}">${body}</summary><div class="x">${isRun ? `${runDetail(`Assignment${i.taskTitle ? ` · ${E(i.taskTitle)}` : ''}`, i.assignment || 'Not recorded')}${i.preview ? runDetail('Outcome', i.preview, 'clamp') : ''}<button class="btn" type="button" ${actionAttr('openSourcePanelWork', 'background', i.workId)}>Open child run</button>` : `<p class="summary">${E(e.loc)}</p><p class="hint">Attached, not confirmed read.</p><button class="btn" type="button" ${attr(i)}>Open</button>`}</div></details>`;
   }
   function renderSourcePanelTimeline(d) {
     let f = state.timelineFilter || 'All';
@@ -327,7 +342,7 @@ export function createDesktopSourcesRenderers({
       .map((k) => {
         const n = k === 'All' ? d.events.length : d.events.filter((e) => matches(e, k)).length;
         return n
-          ? `<button type="button" class="fchip ${colors[k] || ''}" aria-pressed="${k === f}" onclick="setDockTimelineFilter('${k}')">${k === 'All' ? '' : '<i></i>'}${k} <b>${n}</b></button>`
+          ? `<button type="button" class="fchip ${colors[k] || ''}" aria-pressed="${k === f}" ${actionAttr('setDockTimelineFilter', k)}>${k === 'All' ? '' : '<i></i>'}${k} <b>${n}</b></button>`
           : '';
       })
       .join('');
@@ -359,7 +374,7 @@ export function createDesktopSourcesRenderers({
       return sec(
         'Environment unavailable',
         empty(String(state.gitError)) +
-          `<button type="button" class="more" onclick="refreshSourcePanel()">Retry workspace</button>`,
+          `<button type="button" class="more" ${actionAttr('refreshSourcePanel')}>Retry workspace</button>`,
       );
     const roots = (state.codingContext?.roots || []).filter((r) => r.repository?.vcs?.kind === 'git');
     if (!roots.length)
@@ -371,7 +386,7 @@ export function createDesktopSourcesRenderers({
       .map((r) => {
         const repo = r.repository,
           files = r.files || [],
-          manage = `openCodingWorkspace(${J(r.root)})`,
+          manage = actionAttr('openCodingWorkspace', r.root),
           branches = [repo.ahead && `${repo.ahead} ahead`, repo.behind && `${repo.behind} behind`].filter(Boolean).join(' · ');
         return (
           sec(
@@ -408,7 +423,7 @@ export function createDesktopSourcesRenderers({
                   'commit',
                   c.message,
                   c.shortHash || String(c.hash || '').slice(0, 7),
-                  `openSourcePanelItem(${J('git:commit:' + (c.hash || c.shortHash || c.message))})`,
+                  actionAttr('openSourcePanelItem', 'git:commit:' + (c.hash || c.shortHash || c.message)),
                 ),
               )
               .join('') || empty('No commits reported.'),

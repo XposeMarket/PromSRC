@@ -1,5 +1,8 @@
 
 
+## 2026-12-01 — `/api/background` cannot see runtime-worker background agents (open)
+Background agents spawned from main chat run inside the runtime worker (`src/gateway/runtime-worker-broker.ts`). The HTTP route `GET /api/background` (`src/gateway/routes/tasks.router.ts`) lazily requires the main thread's `tasks/task-runner`, whose `_ephemeralBackgroundRuns` map is empty there. On the live gateway it returned `statuses: []` and `/api/background/:id/status` returned 404 while `background_ops` reported the same agent `in_progress`. The desktop Sources lineage now falls back to live stream lanes (fix/right-panel-browser-tabs), but restart recovery and any client that relies on this route still see nothing. Fix: route the list/status through the runtime worker broker (backend, separate PR).
+
 ## 2026-09-21 — PR #380 CI failure + restart continuity investigation
 
 ### Prometheus/tooling issues

@@ -12,7 +12,7 @@ import { waitCountdownHtml } from '../features/chat/tool-wait-countdown.js';
 import { createMobileChatMessageRenderer } from './mobile-chat-message-renderer.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml } from '../chat/new-chat-glance.js';
 import { createVoiceWorkerRecovery } from './mobile-voice-worker-recovery.js';
-import { buildMobileDeliveryPaintPlan, isMobileDeliveryRow, mobileDeliverySplitMessage } from './mobile-thread-order.js';
+import { latestMobileEditOwner, buildMobileDeliveryPaintPlan, isMobileDeliveryRow, mobileDeliverySplitMessage } from './mobile-thread-order.js';
 import { normalizeMobileImage } from './mobile-image-shrink.js';
 import { swapKeyedTimelineSession } from '../features/chat/timeline/keyed-dom.js';
 import { animateThinkingTextSwap, renderThinkingState } from '../utils.js';
@@ -264,6 +264,7 @@ export function createMobileChatRendererRuntime(context = {}) {
   pmToast,
   reconcileKeyedTimelineRows,
   setInnerHTMLPreservingVisuals,
+  canAdoptVisualRow,
   uploadMobileBinaryFile,
   uploadMobileTextFile,
   wsEventBus,
@@ -1966,6 +1967,7 @@ export function createMobileChatRendererRuntime(context = {}) {
       scrollState: timelineScroll,
       followBottom: timelineScroll.nearBottom,
       setContents: setInnerHTMLPreservingVisuals,
+      adoptRow: canAdoptVisualRow,
     });
     _syncMobileQuestionComposerPopover(sid, questionDrafts);
     try {
@@ -2259,7 +2261,9 @@ export function createMobileChatRendererRuntime(context = {}) {
       if (sameTraceDrawerShell && currentNode.className !== nextNode.className) {
         currentNode.className = nextNode.className;
       }
-      if (nextNode.classList?.contains('pm-trace-timeline')) {
+      if (nextNode.classList?.contains('pm-bubble') || sameTraceDrawerShell) {
+        _patchMobileBackgroundAgentBubble(currentNode, nextNode);
+      } else if (nextNode.classList?.contains('pm-trace-timeline')) {
         _patchMobileLiveTraceTimeline(currentNode, nextNode);
         _syncMobileTraceNodeAttributes(currentNode, nextNode);
       } else {
@@ -2270,7 +2274,9 @@ export function createMobileChatRendererRuntime(context = {}) {
     Array.from(currentBubble.children).forEach((node) => {
       if (!ordered.includes(node)) node.remove();
     });
-    ordered.forEach((node) => currentBubble.appendChild(node));
+    ordered.forEach((node, index) => {
+      if (currentBubble.children[index] !== node) currentBubble.insertBefore(node, currentBubble.children[index] || null);
+    });
     return true;
   }
   
@@ -2280,7 +2286,9 @@ export function createMobileChatRendererRuntime(context = {}) {
     const currentBubble = currentMessage.querySelector?.('.pm-bubble');
     const nextBubble = nextMessage.querySelector?.('.pm-bubble');
     if (!currentBubble || !nextBubble) return false;
-    return _patchMobileBackgroundAgentBubble(currentBubble, nextBubble);
+    // Main-chat action rows and swipe timestamps are siblings of the bubble.
+    // Reconcile the outer row too when streaming becomes a finished answer.
+    return _patchMobileBackgroundAgentBubble(currentMessage, nextMessage);
   }
   
   function _reconcileMobileBackgroundAgentSideThread(threadEl, markup) {
@@ -2668,9 +2676,6 @@ export function createMobileChatRendererRuntime(context = {}) {
       timerEl.classList.toggle('expanded', nextExpanded);
       timerEl.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
       drawer.classList.toggle('open', nextExpanded);
-      if (nextExpanded && timerEl.closest('[data-pm-background-agent-message]')) {
-        drawer.querySelectorAll('details.pm-trace-tool-group').forEach(detail => { detail.open = true; });
-      }
       if (isExpanded) {
         drawer.querySelectorAll('details.pm-trace-tool-group, details.pm-trace-thought-group').forEach((detail) => detail.removeAttribute('open'));
         if (drawer.dataset.traceCompleted === '1' && !timerEl.closest('.pm-mobile-side-thread')) {
@@ -3229,6 +3234,22 @@ function _renderMobileAgentChatBubble(message, options = {}) {
     ? message.traceExpanded
     : streaming;
   const turnPresentation = _mobileAgentTurnPresentation(message);
+  const backgroundAgentId = String(options.backgroundAgentId || '').trim();
+  if (backgroundAgentId && !fromUser) {
+    // Normalize the lane's transport fields, then hand off all conversation
+    // typography, tool phases, answer Markdown and chrome to main chat.
+    const segmentKey = String(options.backgroundSegmentKey || 'main');
+    const row = { ...traceMessage, ...turnPresentation, role: 'ai', timestamp: assistantLike.timestamp,
+      content: text, body: traceMessage.body, streaming, time: message?.time || time, workStartedAt: assistantLike.workStartedAt,
+      files: _mobileAgentMessageFiles(turnPresentation), fileChanges: _mobileAgentMessageFileChanges(turnPresentation),
+      liveTraceEntries: _mobileBackgroundDisplayTraceEntries(streaming ? traceMessage.liveTraceEntries : _mobileWorkflowTraceEntriesForMessage(traceMessage)),
+      processEntries: streaming ? traceMessage.processEntries : [],
+    };
+    return _renderChatMessageHtml(row, -2, `background:${backgroundAgentId}:${segmentKey}`, segmentKey, {
+      agentId: backgroundAgentId, segmentKey, expanded: traceExpanded,
+      actionsHtml: terminalFrameReceived && options.backgroundActions !== false ? _renderMobileBackgroundActions(backgroundAgentId) : '',
+    });
+  }
   let inner = '';
   if (fromUser) {
     inner = `${voiceMeta ? `<span class="pm-sender">${escapeHtml(voiceMeta)}</span>` : ''}<div class="markdown-body">${_renderMobileMarkdown(markdownText)}</div>${attachmentHtml}`;
@@ -3245,12 +3266,7 @@ function _renderMobileAgentChatBubble(message, options = {}) {
     inner += _renderMobileWorkTimer(traceMessage, { expanded: traceExpanded });
     const answerStarted = !!String(text || '').trim();
     const isVoiceTraceTurn = _isMobileVoiceTraceTurn(traceMessage);
-    // Background-agent details are a live work surface: keep their tool
-    // timeline visible while an answer starts streaming instead of replacing
-    // the timeline with the first response token.
-    const liveTraceEntries = options.backgroundAgentId
-      ? _mobileBackgroundDisplayTraceEntries(traceMessage.liveTraceEntries)
-      : traceMessage.liveTraceEntries;
+    const liveTraceEntries = traceMessage.liveTraceEntries;
     const liveTraceHtml = streaming && Array.isArray(liveTraceEntries)
       ? _renderMobileGroupedTrace(liveTraceEntries, { streaming: true, openLiveCurrent: isVoiceTraceTurn })
       : '';
@@ -3298,31 +3314,28 @@ function _renderMobileAgentChatBubble(message, options = {}) {
       inner += _renderMobileGeneratedImageLoadingCard();
     }
   }
-  const backgroundDetailAttr = options.backgroundAgentId
-    ? ` data-pm-background-agent-message="${escapeHtml(String(options.backgroundAgentId))}" data-pm-background-segment="${escapeHtml(String(options.backgroundSegmentKey || 'main'))}"`
-    : '';
-  const backgroundAgentId = String(options.backgroundAgentId || '').trim();
+
   const chatActionHtml = chatParity && !fromUser && !streaming && text && !backgroundAgentId
     ? `<div class="pm-msg-actions">
         <button type="button" class="pm-msg-action" data-pm-agent-msg-action="copy" title="Copy" aria-label="Copy">${ICONS.clipboard}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
         <button type="button" class="pm-msg-action" data-pm-agent-msg-action="speak" title="Speak response" aria-label="Speak response">${ICONS.volume || ICONS.play}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
       </div>`
     : '';
-  const backgroundActionHtml = backgroundAgentId && options.backgroundActions !== false && !fromUser && terminalFrameReceived
-    ? `<div class="pm-msg-actions pm-background-agent-actions" data-pm-background-actions="${escapeHtml(backgroundAgentId)}">
-        <button type="button" class="pm-msg-action" data-pm-background-action="copy" data-pm-background-id="${escapeHtml(backgroundAgentId)}" title="Copy" aria-label="Copy">${ICONS.clipboard}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
-        <button type="button" class="pm-msg-action" data-pm-background-action="speak" data-pm-background-id="${escapeHtml(backgroundAgentId)}" title="Speak response" aria-label="Speak response">${ICONS.volume || ICONS.play}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
-        <button type="button" class="pm-msg-action" data-pm-background-action="fork" data-pm-background-id="${escapeHtml(backgroundAgentId)}" title="Fork" aria-label="Fork">${ICONS.fork || ICONS.chev}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
-      </div>`
-    : '';
   return `
-    <div class="pm-msg ${fromUser ? 'from-user' : 'from-ai'} pm-agent-chat-msg"${streaming && !fromUser ? ' data-streaming="1"' : ''}${backgroundDetailAttr}>
+    <div class="pm-msg ${fromUser ? 'from-user' : 'from-ai'} pm-agent-chat-msg"${streaming && !fromUser ? ' data-streaming="1"' : ''}>
       <div class="pm-bubble">
         ${inner}
         ${time && !chatParity ? `<span class="pm-time">${escapeHtml(time)}</span>` : ''}
-        ${backgroundActionHtml}
       </div>${chatActionHtml}${chatParity && time ? `<span class="pm-reveal-time" aria-hidden="true">${escapeHtml(time)}</span>` : ''}
     </div>`;
+}
+
+function _renderMobileBackgroundActions(backgroundAgentId) {
+  return `<div class="pm-msg-actions pm-background-agent-actions" data-pm-background-actions="${escapeHtml(backgroundAgentId)}">
+        <button type="button" class="pm-msg-action" data-pm-background-action="copy" data-pm-background-id="${escapeHtml(backgroundAgentId)}" title="Copy" aria-label="Copy">${ICONS.clipboard}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
+        <button type="button" class="pm-msg-action" data-pm-background-action="speak" data-pm-background-id="${escapeHtml(backgroundAgentId)}" title="Speak response" aria-label="Speak response">${ICONS.volume || ICONS.play}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
+        <button type="button" class="pm-msg-action" data-pm-background-action="fork" data-pm-background-id="${escapeHtml(backgroundAgentId)}" title="Fork" aria-label="Fork">${ICONS.fork || ICONS.chev}<input type="checkbox" switch class="pm-haptic-switch-overlay" aria-hidden="true" tabindex="-1" /></button>
+      </div>`;
 }
 
 function _mobileMainPlanState(sessionId = __pmChat.activeSessionId) {
@@ -4998,7 +5011,7 @@ function _mergeMobileFileChangesWithBackground(mainFileChanges, sessionId = __pm
 
 function _mergeMobileLatestAssistantBackgroundFileChanges(sessionId = __pmChat.activeSessionId) {
   const thread = __pmChat.threads?.[sessionId] || [];
-  const latest = [...thread].reverse().find((turn) => _isMobileAssistantMessage(turn));
+  const latest = latestMobileEditOwner(thread);
   if (!latest) return false;
   const merged = _mergeMobileFileChangesWithBackground(latest.fileChanges || null, sessionId);
   if (!merged || merged === latest.fileChanges) return false;

@@ -1,11 +1,22 @@
 /* Only the file editor participates in workspace layout. Sources floats over chat. */
-body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) { position:relative; }
+body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) { position:relative; --dock-width: clamp(278px, 23vw, 316px); }
+/* Expanded Sources keeps its place on the right and the chat column moves left to make room
+   (the minimized peek still floats). Narrow windows keep the overlay so chat stays readable. */
+body:not(.pm-mobile-active) .workspace > .center-col #chat-view { transition: padding-right .18s ease; }
+@container desktop-workspace (min-width: 900px) {
+  /* #chat-view#chat-view outranks the welcome page's !important padding (themes.css). */
+  body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) > .center-col #chat-view#chat-view { --sources-dock-space: calc(var(--dock-width) + 40px); padding-right: var(--sources-dock-space) !important; }
+  /* The conversation composer is absolutely centered, which padding does not move. */
+  body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) > .center-col #chat-view:not(.chat-empty):not(:has(> #chat-messages > #chat-welcome)) > .chat-input-area {
+    left: calc(50% - var(--sources-dock-space) / 2);
+    width: min(var(--chat-content-max-width, 720px), calc(100% - var(--sources-dock-space) - 40px));
+  }
+}
 body:not(.pm-mobile-active) .workspace > #right-panel.open:not(.canvas-open) {
-  --dock-width: clamp(278px, 23vw, 316px);
   position:absolute; inset:54px 16px auto auto; z-index:90; margin:0;
   box-sizing:border-box; width:min(var(--dock-width), calc(100% - 32px)) !important;
   min-width:0 !important; max-width:calc(100% - 32px) !important;
-  height:fit-content !important; max-height:min(520px,68dvh,calc(100% - 70px)) !important;
+  height:fit-content !important; max-height:min(880px,calc(100% - 70px)) !important;
   border:1px solid color-mix(in srgb,var(--text) 14%,transparent) !important;
   border-radius:18px; overflow:hidden; background:var(--sources-surface,var(--panel));
   box-shadow:0 10px 34px rgb(0 0 0 / 30%),0 2px 6px rgb(0 0 0 / 16%);
@@ -70,7 +81,8 @@ body:not(.pm-mobile-active) .topbar :is(#theme-toggle,#drawerToggle) {
 }
 
 /* Scoped design atoms from the approved Sources reference. Canvas and the chat keep their own styles. */
-body:not(.pm-mobile-active) :is(#sources-minimized-panel, #right-panel:not(.canvas-open)) {
+body:not(.pm-mobile-active) :is(#sources-minimized-panel, #right-panel:not(.canvas-open)),
+dialog.pm-chat-sources {
   --sources-surface: var(--pm-pinned-chat-bg, var(--composer-bg, var(--panel-2)));
   --hover: color-mix(in srgb,var(--text) 5%,transparent); --press: color-mix(in srgb,var(--text) 9%,transparent); --sel: var(--t-accent-soft);
   --text-2: var(--t-text-2); --faint: var(--muted); --border: var(--line); --border-2: var(--t-border-strong);
@@ -228,7 +240,7 @@ body.shot .pulse::before { animation: none; }
   .source-panel-actions #canvas-toggle-btn{display:none}.scope-line{flex:none}
 }
 body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open){background:var(--sources-surface,var(--panel));border-radius:16px}
-body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel));color:var(--text);border:1px solid var(--border);border-radius:14px;display:flex;flex-direction:column;padding:0;gap:0;max-height:min(620px,calc(100dvh - 80px));overflow:hidden;box-shadow:0 14px 36px rgba(0,0,0,.45)}
+body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel));color:var(--text);border:1px solid var(--border);border-radius:14px;display:flex;flex-direction:column;padding:0;gap:0;max-height:min(760px,calc(100dvh - 80px));overflow:hidden;box-shadow:0 14px 36px rgba(0,0,0,.45)}
 #right-panel.canvas-open #right-panel-open-canvas {display:none}
 
 /* The outer shell theme otherwise overrides the reference surface with !important. */
@@ -240,3 +252,22 @@ body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .source-panel-tab[hid
 body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent>summary.ev {display:grid;padding:6px 8px 7px 2px}
 body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent summary span{flex:initial;overflow:visible;white-space:normal}
 body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent summary .trunc{white-space:nowrap;overflow:hidden}
+
+/* Timeline readability. The summary's 2-line assignment clamp must keep
+   overflow hidden (the rule above made it spill over the expanded details),
+   and once expanded the full assignment shows below, so the clamp hides. */
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent summary span.run-assignment{overflow:hidden}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent[open]>summary span.run-assignment{display:none}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent>summary.ev,
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .trail>.ev{padding:9px 8px 10px 2px}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .trail{display:flex;flex-direction:column;gap:3px;padding:0 6px 8px}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .turn{padding:18px 14px 8px}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .ev .body{gap:3px}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .run-lines{gap:4px;line-height:1.38}
+body:not(.pm-mobile-active) #right-panel:not(.canvas-open) .dock-agent>.x{margin:4px 14px 14px 54px;gap:14px}
+.run-detail{min-width:0}
+.run-detail h4{margin:0 0 5px;font:600 10.5px/1.4 'Segoe UI',system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);overflow-wrap:anywhere}
+.run-detail .rich{margin:0;font-size:12px;line-height:1.6;color:var(--text-2);white-space:pre-line;overflow-wrap:anywhere}
+.run-detail .rich b{font-weight:600;color:var(--text)}
+.run-detail .rich code{font:11px/1.5 var(--mono);padding:0 4px;border-radius:4px;background:color-mix(in srgb,var(--text) 8%,transparent)}
+.run-detail .rich.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:16;overflow:hidden}

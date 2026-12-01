@@ -30,7 +30,11 @@ The Tasks-only interaction host lives in features/tasks/mobile-interactions.js a
 - Test narrow touch/keyboard/browser behavior and the generated public mirror; don't assume a desktop pass covers iOS/PWA behavior.
 
 ### Zoom in the mobile chat gallery
-Spread two fingers on the photo to zoom (up to 5×), drag to pan, and pinch back to fit to resume swiping. Navigation or reopening resets the photo. Captions and controls stay put; the page itself does not zoom. `web-ui/src/cards/gallery-touch.js` handles gestures on the photo viewport.
+The chat gallery and File Canvas image tabs share `cards/gallery-touch.js`. Spread two fingers (including across a photo edge) to enlarge the actual image up to 5×, or double-tap to toggle fit/2.5×. Drag to pan. Pinching back to fit restores gallery swiping; changing slides/tabs resets zoom. Save sits centered 10 CSS pixels below the fitted photo and stays reachable when enlarged. File Canvas retains its own original Save action; non-image tabs keep their toolbar button. The phone gallery’s Close button sits 24 CSS pixels lower than the desktop-style corner position, clears the top safe area, and stays put while zooming. Desktop gallery controls are unchanged.
+
+In main mobile chat, the final reply owns the file diff/Restore card. Mid-turn deliveries, the activity above a delivery, and the frozen activity before a steer never display it. File details remain available on the continuing answer.
+
+Mobile `.md` and `.markdown` file tabs load the Markdown libraries on demand. The sandboxed preview wraps each table in its own sideways-scroll region: words and PR numbers stay intact, while the surrounding paragraphs fit the phone.
 
 ## Map
 | Concern | Where (file → symbol) | Notes |
@@ -205,6 +209,7 @@ Always validate the URL format against the current router and gateway document s
   - `repairMobileLiveRowPlacement`: a live (`streaming`) assistant row is never above every prompt or above a prompt older than its start. It moves after its owning prompt (`_clientRequestId`), else to the thread end; an empty stale duplicate of the same request is folded into the row already in that turn. `_mergeMobileHistoryRecords(appendOnlyNewer)` also no longer anchors an ownerless live/untimed row before the page's first matched row (that was the "Working for..." row at index 0).
   - `orderMobileTurnDeliveries`: delivery rows (`messageKind`/`channelLabel === 'delivery'`, written by the gateway mid-turn as `delivery_<batch>`) that land between a prompt and its assistant row move directly after the assistant row, in send order. Deliveries older than the prompt stay put.
   - Presentation: `_renderThread` uses `buildMobileDeliveryPaintPlan`; an assistant row with answer text followed by deliveries paints as trace row (`key`) -> deliveries -> answer row (`key:answer`, no timer). Source rows are never mutated, so reload/reconnect yields the same order as live. `_patchMobileThreadMessage` falls back to a full render for split rows.
+  - Local delivery notifications update only an explicitly named, already loaded thread. They never select a different chat or seed a partial cache; unopened chats load the saved history. New phone queue and realtime voice steers are labeled mobile; desktop voice remains web. Existing rows are not relabeled.
   - Live `delivery_notification` rows carry `messageKind:'delivery'` and `messageId:'delivery_<batchId>'` so a history refresh merges rather than duplicates them.
 
 
@@ -267,3 +272,8 @@ Desktop live tool screenshots match the compact mobile trace thumbnails; complet
 Live desktop frames reconcile stable question/approval IDs and images together. A different card ID must not inherit a draft from the previous one.
 
 Mobile plugin controls load with the composer. The chat and subagent page renderers import the context chip directly; the shared mobile route no longer eagerly imports its detail runtime.
+
+The Creative gallery follows file-list continuation pages and deferred directories below generated/images or generated/videos; a partial Canvas tree is not a complete media index.
+
+### Chat menu: Sources
+Main chat’s **More (…) → Sources** opens a phone-sized dialog over the current conversation. Files is a tab in Sources, not a second menu action. Overview, Timeline, Files and Git use the desktop renderers, source classification, and Git inspector. `mobile-sources-panel.js` owns dialog state and uses the current chat's pinned mobile gateway; the separate subagent Sources sheet keeps its narrower scope. `/browse` still opens the workspace file browser.

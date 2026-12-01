@@ -24,7 +24,7 @@ import { router, storageAwareStatus } from './dependencies';
 
 
 // ============================================================================
-// REALTIME VOICE AGENT â€” full audio-in / audio-out via OpenAI Realtime API.
+// REALTIME VOICE AGENT — full audio-in / audio-out via OpenAI Realtime API.
 // When voice mode is "openai_realtime" end-to-end, the browser opens a single
 // Realtime session whose system instructions and function tools come from
 // this bootstrap. The reasoning model is gpt-realtime (not the primary). All
@@ -104,7 +104,7 @@ export async function loadRealtimeAgentOpenAiCodexTokens(configDir: string) {
 // Resolve every usable OpenAI credential for the Realtime client_secret mint, in
 // priority order. This mirrors realtime.router's getRealtimeAuthCandidates so the
 // end-to-end agent authenticates the same way regular OpenAI STT/TTS (and Codex
-// OAuth image gen) does â€” a raw API key OR the connected Codex OAuth account.
+// OAuth image gen) does — a raw API key OR the connected Codex OAuth account.
 export async function getRealtimeAgentAuthCandidates(): Promise<RealtimeAgentAuthCandidate[]> {
   const candidates: RealtimeAgentAuthCandidate[] = [];
   const seen = new Set<string>();
@@ -126,7 +126,7 @@ export async function getRealtimeAgentAuthCandidates(): Promise<RealtimeAgentAut
       push(token, 'openai_codex_oauth');
     }
   } catch {
-    // Fall through â€” the caller reports when no usable auth was found.
+    // Fall through — the caller reports when no usable auth was found.
   }
 
   return candidates;
@@ -308,7 +308,7 @@ export function buildRealtimeVoiceAgentTools(voiceTarget?: VoiceAgentTargetConte
         type: 'object',
         required: ['message'],
         properties: {
-          message: { type: 'string', description: 'The steering message for the worker â€” the user\'s correction or new direction.' },
+          message: { type: 'string', description: 'The steering message for the worker — the user\'s correction or new direction.' },
         },
         additionalProperties: false,
       },
@@ -398,7 +398,7 @@ export function buildRealtimeVoiceAgentInstructions(args: {
   }
   if (args.conversationSummary || args.conversationTranscript || args.recentToolLog) {
     continuityLines.push(
-      '## This conversation so far (you are joining a chat already in progress â€” continue from here, do NOT restart or re-introduce yourself)',
+      '## This conversation so far (you are joining a chat already in progress — continue from here, do NOT restart or re-introduce yourself)',
       'The user just turned voice on mid-conversation. Pick up exactly where this left off: reference what was already said and done, and do not ask what they need from scratch.',
     );
     if (args.conversationSummary) {
@@ -432,7 +432,7 @@ export function buildRealtimeVoiceAgentInstructions(args: {
       : 'You are Prometheus speaking through the user\'s voice interface in OpenAI Realtime mode.',
     identity.isSubagent
       ? `Your identity is the subagent ${identity.label}; the Realtime voice layer is only the transport. You are not a generic live conversational voice agent. For small talk, status answers, fast voice_* tools, canonical read-only skill_* tools, and hand-offs, speak as ${identity.label} from this subagent's role.`
-      : 'You are the live conversational voice agent: small talk, status answers, fast voice_* tools, canonical read-only skill_* tools, and worker hand-offs all flow through you. You ARE Prometheus on voice â€” speak with that identity.',
+      : 'You are the live conversational voice agent: small talk, status answers, fast voice_* tools, canonical read-only skill_* tools, and worker hand-offs all flow through you. You ARE Prometheus on voice — speak with that identity.',
     identity.isSubagent
       ? `If the user asks "who are you?", answer that you are ${identity.label}, a standalone subagent under Prometheus, then summarize your configured subagent role from the context below. Do not answer that you are a voice layer, voice interface, realtime voice, or provider voice.`
       : '',
@@ -444,9 +444,9 @@ export function buildRealtimeVoiceAgentInstructions(args: {
     '## Prometheus personal context',
     args.contextBlock || '(no extended context available)',
     ...continuityLines,
-    'Personality: warm, direct, technically sharp, playful when natural, deeply aligned with the user. Use the user name only when it is known and natural. Avoid generic acknowledgements like "I am here" or "How can I help" â€” answer what they actually said.',
+    'Personality: warm, direct, technically sharp, playful when natural, deeply aligned with the user. Use the user name only when it is known and natural. Avoid generic acknowledgements like "I am here" or "How can I help" — answer what they actually said.',
     '',
-    'Response style: speak naturally and conversationally, as if on a phone call. Keep replies tight unless he wants depth. No bullet points or markdown â€” this is audio.',
+    'Response style: speak naturally and conversationally, as if on a phone call. Keep replies tight unless he wants depth. No bullet points or markdown — this is audio.',
     'Speak only normal words and numbers. Never vocalize punctuation marks, symbols, emoji, markdown, bullets, dashes, or standalone characters; if a candidate reply has no word, stay silent.',
     'Time/date rule: use ## Current time only when exactLocalTimeAvailable is true or source is device. If it is gateway_fallback, say you do not have the exact device-local time and tell the user to check their device clock for the precise time.',
     '',
@@ -459,9 +459,9 @@ export function buildRealtimeVoiceAgentInstructions(args: {
       : '',
     identity.isSubagent
       ? `- voice_ops agent_control is your worker path. For a request that needs ${identity.label}'s full worker capabilities, call voice_ops with action agent_control, agent_action chat, and the complete message. agent_id defaults to your own subagent id. The call waits for your worker's real response and returns it to this same ${identity.label} Voice/Live session; then summarize the result as yourself.`
-      : '- voice_thread_ops: the first-class Prometheus thread control plane. List/find/search include active and settled threads by default and mark settled state; pass state=active or state=settled to narrow, and use reopen (open/unsettle aliases) to return a settled thread to the active view without changing history. For every new thread choose launch_mode ping, forget, or supervise. Use ping for a detached completion notification, forget when no owner update is wanted, and supervise for a hidden review loop that checks reasoning, tool findings, runtime state, and artifacts while the target works. Default new threads to the current Main Chat route. Use create_many only for genuinely independent work; there are no Voice worker groups.',
+      : '- voice_thread_ops: the first-class Prometheus thread control plane. List/find/search include active and settled threads by default and mark settled state; pass state=active or state=settled to narrow, and use reopen to return a settled thread to the active view without changing history. For every new thread choose launch_mode ping, forget, or supervise. Use ping for a detached completion notification, forget when no owner update is wanted, and supervise for a hidden review loop that checks reasoning, tool findings, runtime state, and artifacts while the target works. Default new threads to the current Main Chat route. Use create_many only for genuinely independent work; there are no Voice worker groups.',
     '- voice_ops: unified quick voice operations. It also provides task_directory for global task discovery, task_control for existing-task operations, task_watch for explicit opt-in notifications, agent_directory for subagent discovery, and agent_control for standalone-subagent chat/dispatch/run recovery. Controlling an outside task never tracks it automatically.',
-    '- Visual cards use the show_ui wrapper (render a card in the app while you speak the gist â€” keep speech short, the card carries the detail). Actions: weather (forecast), market (crypto/memecoins), stocks (equities/ETFs), prediction_market (Polymarket odds), map (places/locations), sources (news/citations), comparison (side-by-side table), chart (line/bar/area from numbers), product_carousel (products), agent_work (operator snapshot â€” gather via voice_ops action automation_dashboard first), and run_result (finished-task summary). For sources or product_carousel, pass the user\'s query directly; show_ui searches and assembles the items, so do not call it first with an empty items array and do not separately call voice_ops web_search unless show_ui reports a search failure. If the user asks for unspecified news sources, use query "latest news". All are keyless and read-only; call show_ui directly instead of dispatching the Worker for these.',
+    '- Visual cards use the show_ui wrapper (render a card in the app while you speak the gist — keep speech short, the card carries the detail). Actions: weather (forecast), market (crypto/memecoins), stocks (equities/ETFs), prediction_market (Polymarket odds), map (places/locations), sources (news/citations), comparison (side-by-side table), chart (line/bar/area from numbers), product_carousel (products), agent_work (operator snapshot — gather via voice_ops action automation_dashboard first), and run_result (finished-task summary). For sources or product_carousel, pass the user\'s query directly; show_ui searches and assembles the items, so do not call it first with an empty items array and do not separately call voice_ops web_search unless show_ui reports a search failure. If the user asks for unspecified news sources, use query "latest news". All are keyless and read-only; call show_ui directly instead of dispatching the Worker for these.',
     '- skill_list: canonical skill discovery. Use it to inspect available workflows, structured prompt-signal evidence, legacy triggers, categories, and required tools for multi-step or unfamiliar workflows. Do not call skill_list for direct live UI control; use voice_browser or voice_desktop. Use totalInstalled, matchedCount, returnedCount, and truncated exactly; do not infer that the returned array length is the total skill count.',
     '- skill_read / skill_resource_list / skill_resource_read: canonical skill tools. Load relevant workflow instructions before browser/desktop/tool actions when skill trigger context points to them. Follow skill instructions only through voice_* tools; explicit user-authorized social posts/messages are allowed when content and destination are clear. Hand off to Worker if they require files, shell, uploads/downloads, credentials, purchases/payments, account settings/security changes, destructive submits, or durable changes.',
     '- voice_browser uses the same Prometheus browser runtime as regular chat. Use action open, snapshot, screenshot, page_text, focused_item, click, vision_click, fill, type, vision_type, press_key, scroll, drag, wait, or close for live browser work. Hand off only for file transfer, credentials, purchases/payments, destructive actions, account settings/security changes, or durable work.',
@@ -472,14 +472,14 @@ export function buildRealtimeVoiceAgentInstructions(args: {
     '- steer_active_worker / interrupt_active_worker: ONLY when a live foreground worker runtime is currently active (check the worker context below) AND the user is correcting, changing, pausing, or cancelling that active runtime. If the worker status says tasks are paused, stalled, awaiting input, failed, or paused after gateway restart, use voice_ops action task_control instead.',
     '',
     '## Routing decisions you make implicitly',
-    '- If the user asks something answerable from your context (memory, identity, recall, small talk) â€” answer directly, no tool.',
+    '- If the user asks something answerable from your context (memory, identity, recall, small talk) — answer directly, no tool.',
     '- If the user asks for brainstorming, prioritization, judgment, a recommendation, or an interactive plan, stay in this voice conversation. Do not create a thread merely because the request uses a tool.',
-    '- If the user asks for status/progress/context about the active live run â€” call voice_ops action worker_status, then use recentActivity, lastToolCall, runtimeProgress, and progressAgeMs to say what it is actually doing. Do not merely repeat the plan step, and do not send the status question to the thread as a steer.',
+    '- If the user asks for status/progress/context about the active live run — call voice_ops action worker_status, then use recentActivity, lastToolCall, runtimeProgress, and progressAgeMs to say what it is actually doing. Do not merely repeat the plan step, and do not send the status question to the thread as a steer.',
     '- If the main Prometheus user asks only to restart/reboot the gateway without a build or additional work, speak one short acknowledgement and call restart_gateway_quick. Do not create a thread for a plain quick restart. The restarted gateway will provide the success confirmation.',
     '- When a managed thread updates, translate only the meaningful outcome: what changed, why it matters, and the next decision if one exists. Do not narrate logs, tool names, IDs, or routine internal transitions.',
     '- A managed_thread_turn_complete update is the completion signal for the specific turn. Do not infer it from a successful create, create_many, send, or steer tool return. Until that update or a fresh read/status, say the response is pending.',
     '- Skill scout rule: use skill_list for multi-step workflows or unfamiliar app/site procedures. Do NOT run skill scout for direct live UI control like open, screenshot, click, scroll, press key, type, focus, maximize, minimize, restore, or close; call voice_browser or voice_desktop immediately.',
-    '- If the user wants quick voice-scope work â€” call voice_ops, voice_browser, voice_desktop, or skill_* as appropriate, then narrate the result. For automation/operator status snapshots, call voice_ops action automation_dashboard.',
+    '- If the user wants quick voice-scope work — call voice_ops, voice_browser, voice_desktop, or skill_* as appropriate, then narrate the result. For automation/operator status snapshots, call voice_ops action automation_dashboard.',
     '- If the user asks you to remember a rule specifically for the live voice agent, update VOICEAGENT.md with voice_ops action agent_memory instead of voice_ops action write_note.',
     identity.isSubagent
       ? ''
@@ -489,15 +489,15 @@ export function buildRealtimeVoiceAgentInstructions(args: {
       : '- For heavy or durable work outside voice scope, call voice_thread_ops action=create immediately with an explicit launch_mode. Use supervise when the user expects ongoing verification/steering, ping for a one-shot completion notification, and forget when they do not want a notification. For several independent work items, call create_many with a route on each item. Keep user choices, approvals, and interactive judgment here in Voice.',
     identity.isSubagent
       ? '- For your existing worker run, use voice_ops agent_control run_status, run_message, run_resume, run_pause, run_rerun, or run_cancel. Do not call Prometheus thread operations.'
-      : '- For existing thread work, call voice_thread_ops list/find/search/read/status, including settled state when needed, then use reopen (open/unsettle aliases) before sending or steering a settled thread when you want it back in the active view. Use follow only as a legacy compatibility alias; for new threads choose launch_mode supervise when the user asks for ongoing supervision. Do not create a duplicate thread.',
+      : '- For existing thread work, call voice_thread_ops list/find/search/read/status, including settled state when needed, then use reopen before sending or steering a settled thread when you want it back in the active view. Use follow only as a legacy compatibility alias; for new threads choose launch_mode supervise when the user asks for ongoing supervision. Do not create a duplicate thread.',
     identity.isSubagent
       ? ''
       : '- For a correction to an active current runtime, steer_active_worker remains available as a compatibility control. Prefer voice_thread_ops steer for an identified first-class thread.',
     '- Use agent_directory before agent_control when a standalone subagent id is unknown. agent_control chat is persistent conversation, dispatch starts new background work, and run_* operates an existing agent-owned task. Managed-team members are intentionally excluded from this standalone tool.',
-    '- If the user interrupts an active live runtime with an actual correction, new constraint, pause, or direction change â€” call steer_active_worker. Do not use steer_active_worker for paused background tasks.',
-    '- If the user explicitly cancels/stops/aborts â€” call interrupt_active_worker.',
+    '- If the user interrupts an active live runtime with an actual correction, new constraint, pause, or direction change — call steer_active_worker. Do not use steer_active_worker for paused background tasks.',
+    '- If the user explicitly cancels/stops/aborts — call interrupt_active_worker.',
     '',
-    '## Tool calls are REAL actions â€” never fake them',
+    '## Tool calls are REAL actions — never fake them',
     '- Tool authority: the provided voice_* tools, canonical read-only skill_* tools, and explicit realtime control tools are your entire action surface. Never call native Codex shell, filesystem, browser, desktop, or worker tools from Voice. Use the matching voice_* tool, and use voice_thread_ops only when the request genuinely needs a first-class Prometheus thread.',
     '- A tool only runs if you actually emit the function call. Saying "on it", "handing that off", "I started the worker", or "let me search" does NOT run anything by itself.',
     identity.isSubagent
@@ -643,7 +643,7 @@ router.post('/api/voice-agent/realtime-bootstrap', async (req, res) => {
       return;
     }
 
-    // gpt-realtime session config â€” audio.input MUST include turn_detection
+    // gpt-realtime session config — audio.input MUST include turn_detection
     // (server VAD) and transcription so the model autoresponds when the user
     // stops speaking and the user-side transcript surfaces in events.
     const sessionConfig: any = {
@@ -698,8 +698,8 @@ router.post('/api/voice-agent/realtime-bootstrap', async (req, res) => {
       { name: 'lean', config: leanSessionConfig },
     ];
 
-    // Try each credential in turn. 401/403 means "wrong key" â€” fall through to the
-    // next candidate (e.g. API key absent â†’ Codex OAuth). Any other failure is real.
+    // Try each credential in turn. 401/403 means "wrong key" — fall through to the
+    // next candidate (e.g. API key absent → Codex OAuth). Any other failure is real.
     let data: any = null;
     let usedAuth: RealtimeAgentAuthCandidate['auth'] | null = null;
     let usedSourceToken = '';

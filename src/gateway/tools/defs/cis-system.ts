@@ -169,7 +169,7 @@ export function getCisSystemTools(): any[] {
       type: 'function',
       function: {
         name: 'request_team_member_turn',
-        description: 'Invite a managed-team member into the shared team room for planning, discussion, clarification, or readiness checks without starting an execution dispatch. The member uses their persistent room session and posts their reply into team chat. Use background=true to ask multiple members in parallel; when doing that, create an internal_watch(target.type="task") for each returned task_id so the coordinator/main chat resumes when answers are ready instead of polling.',
+        description: 'Invite a managed-team member into the shared team room for planning, discussion, clarification, or readiness checks without starting an execution dispatch. The member uses their persistent room session and posts their reply into team chat. Use background=true to ask multiple members in parallel. From main chat, create an internal_watch(target.type="task") for each returned task_id so you resume when answers are ready instead of polling; a team manager is woken automatically when the member finishes, so it should simply end its turn.',
         parameters: {
           type: 'object',
           required: ['team_id', 'agent_id', 'prompt'],

@@ -60,8 +60,10 @@ export interface ChatOutput {
   stopReason?: string;
   /** Why a streamed response ended as incomplete_stream (e.g. invalid_tool_json), when known. */
   incompleteCause?: string;
-  /** Provider-reported (or estimated) usage for per-round diagnostics. */
-  usage?: { outputTokens: number };
+  /** Provider-reported (or estimated, source:'estimated') usage for per-round diagnostics and compaction. */
+  usage?: import('../providers/LLMProvider').ModelUsage;
+  /** Content the provider cleared server-side from this request (Claude context editing backstop). */
+  contextEdits?: import('../providers/LLMProvider').ProviderContextEdits;
 }
 
 export class OllamaClient {
@@ -331,7 +333,7 @@ export class OllamaClient {
       activeToolCategories: promptManifest.toolSurface.activeCategories,
       durationMs: Date.now() - startedAt,
     });
-    return { message: result.message, thinking: result.thinking, stopReason: result.stopReason, incompleteCause: result.incompleteCause, usage };
+    return { message: result.message, thinking: result.thinking, stopReason: result.stopReason, incompleteCause: result.incompleteCause, usage, ...(result.contextEdits ? { contextEdits: result.contextEdits } : {}) };
   }
 
   // ─── Generate ───────────────────────────────────────────────────────────────

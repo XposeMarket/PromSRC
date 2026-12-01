@@ -27,6 +27,7 @@ const pureCases = [
   ['memory-atoms-real-corpus', 'tsx', 'src/gateway/memory-index/memory-atoms-real-corpus.stress.ts'],
   ['memory-bounds', 'tsx', 'src/gateway/memory-index/memory-bounds.regression.ts'],
   ['memory-platform', 'tsx', 'src/gateway/memory/memory-platform.regression.ts'],
+  ['memory-claim-evidence', 'tsx', 'src/gateway/memory/consolidation/claim-evidence.regression.ts'],
   ['memory-wrapper', 'tsx', 'src/gateway/agents-runtime/capabilities/memory-wrapper.regression.ts'],
   ['turn-context-packet', 'tsx', 'src/gateway/context/turn-context-packet.regression.ts'],
   ['commentary-context', 'tsx', 'src/gateway/context/commentary-context.regression.ts'],

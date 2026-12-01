@@ -98,7 +98,7 @@ export async function callVoiceAgentDecisionModel(
     }
     // Fast-route: transcript clearly matches a voice tool and no worker is active.
     // Routing/decision model skipped entirely. Reply is built deterministically from
-    // the tool result â€” no synthesis model call (cloud models take 500â€“4000ms even
+    // the tool result — no synthesis model call (cloud models take 500–4000ms even
     // with max_tokens=120; that defeats the purpose of fast-routing).
     // When a worker IS active we keep the full model path so it can decide whether
     // to answer, steer, or interrupt.
@@ -111,7 +111,7 @@ export async function callVoiceAgentDecisionModel(
       && (contextPacket.active !== true || isVoiceRuntimeControlTool(fallbackToolRequest.name))
     ) {
       const toolStartedAt = Date.now();
-      pushVoiceAgentProcessEntry(trace, 'info', `Voice latency: deterministic tool fast-route ${fallbackToolRequest.name} â€” routing model skipped.`, {
+      pushVoiceAgentProcessEntry(trace, 'info', `Voice latency: deterministic tool fast-route ${fallbackToolRequest.name} — routing model skipped.`, {
         stage: 'voice_fast_router',
         route: `tool:${fallbackToolRequest.name}`,
         totalMs: Date.now() - startedAt,
@@ -129,9 +129,9 @@ export async function callVoiceAgentDecisionModel(
         elapsedMs: Date.now() - toolStartedAt,
         totalMs: Date.now() - startedAt,
       });
-      // Synthesis pass: transcript + tool result â†’ one spoken reply.
+      // Synthesis pass: transcript + tool result → one spoken reply.
       // Uses the fastest available model (mini/haiku tier), not the primary executor.
-      // No personality context, no tool defs, no JSON schema â€” tiny prompt, tiny output.
+      // No personality context, no tool defs, no JSON schema — tiny prompt, tiny output.
       const fallbackSpokenReply = buildFastRouteSpokenReply(fallbackToolRequest.name, toolResult);
       let spokenReply = fallbackSpokenReply;
       try {
@@ -145,7 +145,7 @@ export async function callVoiceAgentDecisionModel(
               'Write a single spoken reply (1-3 sentences max) that delivers the result naturally and conversationally.',
               `Speak as ${targetIdentity.speakerName}: warm, direct, specific. Do not use markdown or bullet characters.`,
               targetIdentity.isSubagent ? 'Do not claim to be Prometheus. Do not mention getting or asking a worker.' : '',
-              'Return only the spoken reply â€” no JSON, no labels, no meta-commentary.',
+              'Return only the spoken reply — no JSON, no labels, no meta-commentary.',
             ].join('\n'),
           },
           {
@@ -154,7 +154,7 @@ export async function callVoiceAgentDecisionModel(
               `User said: "${compactVoiceText(transcript, 300)}"`,
               '',
               `Tool: ${friendlyVoiceToolName(fallbackToolRequest.name)}`,
-              `Result: ${toolResult?.ok !== false ? resultSummary || 'Complete.' : `Failed â€” ${resultSummary}`}`,
+              `Result: ${toolResult?.ok !== false ? resultSummary || 'Complete.' : `Failed — ${resultSummary}`}`,
             ].join('\n'),
           },
         ];
@@ -257,7 +257,7 @@ export async function callVoiceAgentDecisionModel(
     for (let i = 0; i < 3; i++) {
       const loopStartedAt = Date.now();
       // Stream the spokenReply field directly to TTS as the model generates it.
-      // Only emit chunks on the final pass (no tool calls expected) â€” we don't
+      // Only emit chunks on the final pass (no tool calls expected) — we don't
       // know in advance, so instantiate a streamer fresh and rely on it producing
       // no output when the model returns tool_calls.
       let firstChunkLogged = false;
@@ -334,7 +334,7 @@ export async function callVoiceAgentDecisionModel(
     // If streaming did not produce any speech chunks during the decision pass
     // (e.g., provider does not support onToken, or the model returned tool calls
     // for the entire loop), emit the final spokenReply as a single chunk so the
-    // client still speaks. This is the safety net â€” streaming is the fast path.
+    // client still speaks. This is the safety net — streaming is the fast path.
     if (onSpeechChunk && !modelStreamedAnySpeech && normalized.spokenReply) {
       try { onSpeechChunk(normalized.spokenReply); } catch {}
     }

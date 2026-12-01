@@ -26,6 +26,7 @@ import { buildTaskContinuitySnapshot, serializeTaskSessionMessage } from '../tas
 import { TeamExecutionQueueError, teamExecutionQueue } from './team-execution-queue';
 import { RuntimeAdmissionError } from '../runtime-admission';
 import { createTeamRunReceipt, type TeamRunReceiptWriter } from './team-run-receipts';
+import { buildTeamMemberCollaborationRules, buildTeamMemberFinishRules, buildTeamMemberParallelRules } from '../../runtime/role-instructions';
 
 async function withAdmissionRetry<T>(work: () => Promise<T>): Promise<T> {
   let attempt = 0;
@@ -188,17 +189,10 @@ export function buildTeamSubagentCallerContext(teamId: string, agentId: string, 
     pendingMessages.length > 0
       ? `\n[MESSAGES FOR YOU]\n${pendingMessages.map((m, i) => `${i + 1}. ${m}`).join('\n')}\nAcknowledge and act on these as part of your task.`
       : '',
-    `\n[TEAM COLLABORATION TOOLS]`,
-    `You always have team_ops available in this team execution. Use these tools when appropriate:`,
-    `- update_my_status: mark yourself running, blocked, waiting_for_context, ready, or done.`,
-    `- talk_to_teammate: message another member, "manager", or "all".`,
-    `- request_context / request_manager_help: ask the manager for missing context or escalation.`,
-    `- share_artifact: publish reusable outputs/files/findings into shared team state.`,
-    `- update_team_goal: propose or update plan items when your work reveals a better next step.`,
-    `- Do not call write_proposal from a team member turn. If your work is proposal-ready, send the manager a complete proposal-ready handoff with execution_mode (code_change/action/review), title, summary, affected files/resources, execution_steps, executor_prompt, evidence paths, risks, and acceptance tests.`,
+    // Member rules live in the role instruction registry (src/runtime/role-instructions.ts).
+    `\n${buildTeamMemberCollaborationRules()}`,
     ``,
-    `[ESCALATION]`,
-    `Post blockers or errors to team chat so the manager can act on them.`,
+    buildTeamMemberFinishRules(),
     task ? `\n[ASSIGNED TASK]\n${String(task).slice(0, 2000)}` : '',
   ].filter(Boolean).join('\n');
 
@@ -560,23 +554,13 @@ async function runTeamAgentViaChatInternal(
     pendingMessages.length > 0
       ? `\n[MESSAGES FOR YOU]\n${pendingMessages.map((m, i) => `${i + 1}. ${m}`).join('\n')}\nAcknowledge and act on these as part of your task.`
       : '',
-    `\n[TEAM COLLABORATION TOOLS]`,
-    `You always have team_ops available in this team dispatch. Use these tools when appropriate:`,
-    `- update_my_status: mark yourself running, blocked, waiting_for_context, ready, or done.`,
-    `- talk_to_teammate: message another member, "manager", or "all".`,
-    `- request_context / request_manager_help: ask the manager for missing context or escalation.`,
-    `- share_artifact: publish reusable outputs/files/findings into shared team state.`,
-    `- update_team_goal: propose or update plan items when your work reveals a better next step.`,
-    `\n[PARALLEL EXECUTION]`,
-    `Use background_spawn to run independent subtasks in parallel while you continue your main work.`,
-    `background_spawn(prompt) — spawns a full LLM agent; result is auto-merged at turn-end.`,
-    `  PROMPT MUST BE FULLY SELF-CONTAINED — include all file paths, context, and exact instructions.`,
-    `  The bg agent has no session history. Write outputs to the team workspace: ${teamWorkspacePath ?? '<workspace>'}`,
+    // Member rules live in the role instruction registry (src/runtime/role-instructions.ts).
+    `\n${buildTeamMemberCollaborationRules()}`,
+    `\n${buildTeamMemberParallelRules(teamWorkspacePath ? String(teamWorkspacePath) : undefined)}`,
     mcpServerSummary ? `\n${mcpServerSummary}` : '',
     planRequirementBlock,
     ``,
-    `[ESCALATION]`,
-    `Report blockers or errors with talk_to_teammate("manager") or request_manager_help so the manager can act on them.`,
+    buildTeamMemberFinishRules(),
   ].filter(Boolean).join('\n');
 
   if (pendingMessages.length > 0) {

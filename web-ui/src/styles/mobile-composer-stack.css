@@ -1235,3 +1235,16 @@ body.pm-mobile-active #pm-composer:not(.is-focused):not(.has-attachments) :is(pm
   width: 36px; min-width: 36px;
 }
 #pm-composer:is(.is-focused, .has-attachments) .pm-composer-model-badge { grid-area: 2 / 2; justify-self: start; }
+
+/* Hold Send while busy opens the one-message Queue/Steer menu
+   (mobile-send-hold-menu.js). Keep iOS from showing a callout or selecting
+   text during the hold; the menu itself reuses the queued-item popover. */
+body.pm-mobile-active #pm-composer .pm-haptic-host:has(> #pm-send-btn) {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body.pm-mobile-active .pm-send-hold-menu {
+  width: auto;
+  min-width: 116px;
+}

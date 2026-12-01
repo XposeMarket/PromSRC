@@ -142,7 +142,7 @@ export function initTriggerService(deps: TriggerServiceDeps): TriggerService {
         if (!getAgentById(ownerId)) return { ok: false, status: 'failed', error: `Owner agent not found: ${ownerId}` };
         const threadId = `subagent_chat_${ownerId}`;
         const extra = [
-          `TRIGGER RUN: rule "${context.rule.name}" (${context.rule.id}) matched ${context.event.source}${context.event.sourceId ? `/${context.event.sourceId}` : ''} event "${context.event.eventType}". This message came from an automation, not from Raul typing.`,
+          `TRIGGER RUN: rule "${context.rule.name}" (${context.rule.id}) matched ${context.event.source}${context.event.sourceId ? `/${context.event.sourceId}` : ''} event "${context.event.eventType}". This message came from an automation, not from the user typing.`,
           untrustedNote(context),
           'Run autonomously. Do not ask clarifying questions. Do not message main chat unless you are genuinely blocked and need the main agent. Finish with a short summary of what you did and the outcome.',
         ].filter(Boolean).join('\n');

@@ -188,10 +188,40 @@ async function broadcastBrowserViewportUpdate(
   } catch {}
 }
 
+type BrowserOpenOptions = { observe?: BrowserObserveMode; target?: BrowserProfileKind | string; profile?: BrowserProfileKind | string; inhouseProfile?: unknown; profileDirectory?: unknown; onPerformanceStage?: BrowserPerformanceObserver };
+
+const blankBrowserOption = (value: unknown): boolean => value == null || (typeof value === 'string' && !value.trim());
+
 export async function browserOpen(
   sessionId: string,
   url: string,
-  options?: { observe?: BrowserObserveMode; target?: BrowserProfileKind | string; profile?: BrowserProfileKind | string; inhouseProfile?: unknown; profileDirectory?: unknown; onPerformanceStage?: BrowserPerformanceObserver },
+  options?: BrowserOpenOptions,
+): Promise<string> {
+  // Empty placeholders ("") from strict-schema models are "not set". A present
+  // profile_directory used to switch targets with closeExisting:true, so every
+  // open closed and relaunched the browser.
+  const next: BrowserOpenOptions = { ...(options || {}) };
+  if (blankBrowserOption(next.target)) delete next.target;
+  if (blankBrowserOption(next.profile)) delete next.profile;
+  if (blankBrowserOption(next.profileDirectory)) delete next.profileDirectory;
+  if (blankBrowserOption(next.inhouseProfile)) delete next.inhouseProfile;
+  // The in-house browser exists only inside the Electron desktop app. On a
+  // headless/web gateway the request used to fail and cost a round trip; the
+  // regular Prometheus browser does the same job.
+  let note = '';
+  const requested = next.target ?? next.profile;
+  if (requested != null && normalizeBrowserProfileKind(requested) === 'inhouse' && !isInHouseBrowserAvailable()) {
+    next.target = 'prometheus'; delete next.profile; delete next.inhouseProfile;
+    note = 'Note: the in-house browser only exists in the Prometheus desktop app, so this opened in the regular Prometheus browser.\n';
+  }
+  const result = await browserOpenResolved(sessionId, url, next);
+  return note && !result.startsWith('ERROR') ? note + result : result;
+}
+
+async function browserOpenResolved(
+  sessionId: string,
+  url: string,
+  options?: BrowserOpenOptions,
 ): Promise<string> {
   // -- URL sanity guard ------------------------------------------------------
   // When called from inside the node_call<> VM sandbox the URL may arrive as
@@ -636,7 +666,7 @@ export async function browserClick(
         const available = listNamedBrowserElementsForUrl(session.page.url()).map((entry) => entry.name).slice(0, 12);
         const suffix = available.length
           ? ` Available saved elements for this site: ${available.join(', ')}.`
-          : ' No saved elements exist for this site yet.';
+          : ' No saved element or unique visible label matches it; use the ref number from the latest snapshot.';
         return attachShortcutsContext(
           `ERROR: Could not resolve a saved browser element named "${requestedElement}".${suffix}`,
           session.page.url(),
@@ -735,7 +765,7 @@ export async function browserFill(
         const available = listNamedBrowserElementsForUrl(session.page.url()).map((entry) => entry.name).slice(0, 12);
         const suffix = available.length
           ? ` Available saved elements for this site: ${available.join(', ')}.`
-          : ' No saved elements exist for this site yet.';
+          : ' No saved element or unique visible label matches it; use the ref number from the latest snapshot.';
         return attachShortcutsContext(
           `ERROR: Could not resolve a saved browser element named "${requestedElement}".${suffix}`,
           session.page.url(),
@@ -2484,7 +2514,7 @@ export async function browserGetPageText(
         const available = listNamedBrowserElementsForUrl(url).map((entry) => entry.name).slice(0, 12);
         const suffix = available.length
           ? ` Available saved elements for this site: ${available.join(', ')}.`
-          : ' No saved elements exist for this site yet.';
+          : ' No saved element or unique visible label matches it; use the ref number from the latest snapshot.';
         return attachShortcutsContext(
           `ERROR: Could not resolve a saved browser element named "${requestedElement}".${suffix}`,
           url,
@@ -2910,6 +2940,25 @@ export async function browserExtractStructured(
  * Much faster than desktop_screenshot because it uses Playwright's CDP directly.
  * Returns null if no session exists.
  */
+/**
+ * Full-quality image of the current tab for saving to a file (browser_observe
+ * screenshot save_path). PNG from CDP, optionally the full scrollable page;
+ * the in-house desktop browser returns its viewport capture.
+ */
+export async function browserCaptureImage(sessionId: string, options: { fullPage?: boolean } = {}): Promise<{ buffer: Buffer; mimeType: 'image/png' | 'image/jpeg'; fullPage: boolean } | null> {
+  const resolved = resolveSessionId(sessionId);
+  const recovery = await recoverInHouseSessionMapping(resolved);
+  if (recovery?.error) return null;
+  if (getInHouseSession(resolved)) {
+    const shot = await browserVisionScreenshotInHouse(resolved);
+    return shot?.base64 ? { buffer: Buffer.from(shot.base64, 'base64'), mimeType: shot.mimeType || 'image/png', fullPage: false } : null;
+  }
+  const session = sessions.get(resolved);
+  if (!session) return null;
+  const buffer: Buffer = await session.page.screenshot({ type: 'png', fullPage: options.fullPage === true });
+  return { buffer, mimeType: 'image/png', fullPage: options.fullPage === true };
+}
+
 export async function browserVisionScreenshot(sessionId: string): Promise<{
   base64: string;
   width: number;
@@ -3846,6 +3895,53 @@ export function listBrowserSessions(): BrowserSessionListEntry[] {
   });
 }
 
+/**
+ * element_name with no saved element: match a unique visible label instead.
+ * Models pass the text they see in the snapshot ("Next →") and used to get an
+ * error, then switched to blind coordinate clicks for the rest of the task
+ * (harness bench 2026-11-30: 17 vision clicks). Exact label match only, the
+ * innermost element wins, and anything ambiguous still fails so the model
+ * uses a ref.
+ */
+async function resolveVisibleTextElement(page: any, name: string): Promise<null | {
+  entry: BrowserKnowledgeElement;
+  selector: string;
+  tagName: string;
+  id: string;
+  text: string;
+  bounds: { x: number; y: number; width: number; height: number } | null;
+}> {
+  const wanted = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!wanted || !page) return null;
+  const token = `prom-target-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const meta = await page.evaluate((input: { wanted: string; token: string }) => {
+    const norm = (value: any) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const want = norm(input.wanted);
+    const doc = (globalThis as any).document;
+    const visible = (el: any) => {
+      const rect = el.getBoundingClientRect?.();
+      const style = (globalThis as any).getComputedStyle?.(el);
+      return !!rect && rect.width > 0 && rect.height > 0 && !(style && (style.display === 'none' || style.visibility === 'hidden'));
+    };
+    const label = (el: any) => norm(el.getAttribute?.('aria-label') || el.innerText || el.value || el.getAttribute?.('placeholder') || el.getAttribute?.('title') || '');
+    const candidates = Array.from(doc.querySelectorAll('a[href], button, input, select, textarea, summary, label, [role], [onclick], [tabindex], [data-testid], [data-sc-ref]')) as any[];
+    const matches = candidates.filter((el) => visible(el) && label(el) === want);
+    const innermost = matches.filter((el) => !matches.some((other) => other !== el && el.contains(other)));
+    if (innermost.length !== 1) return null;
+    const el = innermost[0];
+    el.setAttribute('data-prom-target', input.token);
+    const rect = el.getBoundingClientRect();
+    return {
+      tagName: String(el.tagName || '').toLowerCase(),
+      id: String(el.id || '').trim(),
+      text: label(el).slice(0, 240),
+      bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
+    };
+  }, { wanted, token }).catch(() => null);
+  if (!meta) return null;
+  return { entry: { name: wanted } as unknown as BrowserKnowledgeElement, selector: `[data-prom-target="${token}"]`, ...meta };
+}
+
 async function resolveNamedBrowserElement(
   sessionId: string,
   name: string,
@@ -3862,7 +3958,7 @@ async function resolveNamedBrowserElement(
   if (!session) return null;
   const url = String(session.page.url() || '').trim();
   const entry = matchNamedBrowserElementForUrl(url, name);
-  if (!entry) return null;
+  if (!entry) return resolveVisibleTextElement(session.page, name);
   const selectors = Array.from(new Set([
     String(entry.selector || '').trim(),
     ...(Array.isArray(entry.selectors) ? entry.selectors.map((value) => String(value || '').trim()) : []),

@@ -18,8 +18,36 @@ export function isMobileDeliveryRow(msg) {
     || String(msg.channelLabel || '').trim() === 'delivery';
 }
 
+/**
+ * delivery_notification events are session-scoped: the gateway already saved
+ * the row to that session's history, and web/mobile/terminal all render the
+ * same shared session. Origin routing picks one local surface label from the
+ * session's latest user message (a steer or queue message can be stamped
+ * 'web'), so the phone must not drop an event just because it says 'web'.
+ * Only non-local transports (Telegram, Discord, WhatsApp) are skipped; they
+ * are never broadcast on the websocket anyway.
+ */
+const MOBILE_LOCAL_DELIVERY_TARGETS = new Set(['', 'mobile', 'web', 'terminal', 'cli', 'all', 'origin']);
+export function isMobileLocalDeliveryTarget(target) {
+  return MOBILE_LOCAL_DELIVERY_TARGETS.has(String(target || '').trim().toLowerCase());
+}
+
 function requestIdOf(msg) {
   return String(msg?._clientRequestId || msg?.clientRequestId || '').trim();
+}
+
+export function canOwnMobileFileChanges(msg) {
+  return isAssistantTurnRow(msg) && msg.workflowPart !== 'before_interruption' && !msg._steerFrozenTrace && !msg.questionRequest;
+}
+
+// Never attach delayed changes to an earlier prompt merely because the current turn has no owner yet.
+export function latestMobileEditOwner(thread) {
+  for (let i=thread.length-1;i>=0;i--) {
+    const row=thread[i];
+    if (canOwnMobileFileChanges(row)) return row;
+    if (row?.role==='user' || row?.workflowPart==='before_interruption') break;
+  }
+  return null;
 }
 
 function isAssistantTurnRow(msg) {
@@ -152,7 +180,7 @@ export function buildMobileDeliveryPaintPlan(entries) {
     const text = String(msg?.body?.text || '').trim();
     let lastDelivery = index;
     while (lastDelivery + 1 < list.length && isMobileDeliveryRow(list[lastDelivery + 1]?.msg)) lastDelivery += 1;
-    if (!isAssistantTurnRow(msg) || !text || lastDelivery === index) {
+    if (!canOwnMobileFileChanges(msg) || !text || lastDelivery === index) {
       plan.push({ entry, part: 'full' });
       continue;
     }
@@ -169,7 +197,7 @@ export function mobileDeliverySplitMessage(msg, part) {
   if (!msg || part === 'full') return msg;
   const body = msg.body && typeof msg.body === 'object' ? msg.body : {};
   if (part === 'trace') {
-    return { ...msg, body: { ...body, text: '' }, content: '', finalResponseStarted: true, _pmHideActions: true };
+    return { ...msg, fileChanges: undefined, body: { ...body, text: '' }, content: '', finalResponseStarted: true, _pmHideActions: true };
   }
   return {
     role: 'ai',
@@ -184,5 +212,6 @@ export function mobileDeliverySplitMessage(msg, part) {
     _done: msg._done,
     suppressWorkTimer: true,
     _pmDeliverySplitAnswer: true,
+    fileChanges: msg.fileChanges,
   };
 }

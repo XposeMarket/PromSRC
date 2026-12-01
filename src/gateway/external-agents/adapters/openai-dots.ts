@@ -8,7 +8,7 @@
  */
 import crypto from 'crypto';
 import { DotsApiError, hasOpenAISignIn, isDotsAuthError, listRoomMessages, sendRoomMessage, type DotMessage } from '../../dots/dots-api';
-import { addUncertainSend, cancelDotsSync, clearUncertainSend, getDots, getSeenIds, getUncertainSends, markUncertainLanded, rememberSeen, rememberSent, setDotRoomBusy } from '../../dots/dots-sync';
+import { addUncertainSend, cancelDotsSync, clearUncertainSend, flushDotsState, getDots, getSeenIds, getUncertainSends, markUncertainLanded, rememberSeen, rememberSent, setDotRoomBusy } from '../../dots/dots-sync';
 import type { ExternalAgentAdapter, ExternalAgentVerifyResult, ExternalTurnInput, ExternalTurnResult } from '../types';
 
 const POLL_MS = 2_500;
@@ -90,12 +90,16 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
       if (released) return;
       released = true;
       if (safety) clearTimeout(safety);
-      if (acknowledge) {
-        try { rememberSeen(roomId, [...seenIds, ...replies.map((r) => r.id)]); } catch { /* the sync may show a reply twice, never loses one */ }
-        // The chat has saved that the earlier send arrived: only now do the same words count as a new message.
-        if (consumeOnPersist) { try { clearUncertainSend(roomId, token); } catch { /* kept: the next send is answered "already arrived" again */ } }
-      }
-      setDotRoomBusy(roomId, false);
+      if (!acknowledge) { setDotRoomBusy(roomId, false); return; }
+      try { rememberSeen(roomId, [...seenIds, ...replies.map((r) => r.id)]); } catch { /* the sync may show a reply twice, never loses one */ }
+      // The chat has saved that the earlier send arrived: only now do the same words count as a new message.
+      if (consumeOnPersist) { try { clearUncertainSend(roomId, token); } catch { /* kept: the next send is answered "already arrived" again */ } }
+      // The room stays busy until that bookkeeping is on disk, so a restart in between cannot make the
+      // background sync mirror these replies again. If the save keeps failing it is logged and retried
+      // with backoff; readers in this process already see the unsaved state, so the room is released.
+      void flushDotsState()
+        .catch((error: any) => console.warn('[dots] acknowledgement not saved yet:', String(error?.message || error).slice(0, 200)))
+        .finally(() => setDotRoomBusy(roomId, false));
     };
     const afterPersist = (): void => release(true);
     const armSafety = (): void => { safety = setTimeout(() => release(false), RELEASE_SAFETY_MS); safety.unref?.(); };
@@ -127,11 +131,20 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
       }
       // Replies the background sync already put in the chat while the first try was unanswered are not shown again.
       const already = landed ? getSeenIds(roomId) : new Set<string>();
-      if (landed) { seenIds.push(landed.id); markUncertainLanded(roomId, token); }
+      if (landed) {
+        seenIds.push(landed.id);
+        markUncertainLanded(roomId, token);
+        // Saved before continuing. If it cannot be saved the turn still goes on: a restart would only
+        // re-check ChatGPT's history and find the same landed message again, never post it twice.
+        await flushDotsState().catch((error: any) => console.warn('[dots] landed mark not saved yet:', String(error?.message || error).slice(0, 200)));
+      }
       if (!landed && !alreadySent) {
         // Saved before the request goes out, so the token survives a timeout or a restart.
         rememberSent(roomId, token);
         addUncertainSend(roomId, { token, textHash, at: Date.now() });
+        // State writes are asynchronous: the send intent must be on disk before the post, or a crash
+        // in between would lose the token and allow a second post. A failed save means no send.
+        await flushDotsState();
         const { message } = await sendRoomMessage(roomId, input.text, input.signal, token);
         if (message?.id) seenIds.push(message.id);
       }

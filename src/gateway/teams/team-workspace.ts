@@ -206,7 +206,7 @@ function bootstrapTeamAgentIdentityFiles(teamId: string, agentId: string, identi
       `Durable personal memory for ${displayName} inside team ${teamId}.`,
       '',
       'Keep role-specific lessons, decisions, corrections, preferences, and open threads here.',
-      'Shared team truth lives in the team record (manager: manage_team_goal log_completed), not in this private file.',
+      'Shared team truth lives in the team record (the manager logs it with team_ops_wrapper manage_goal log_completed), not in this private file.',
     ].join('\n'), 'utf-8');
   }
 
@@ -382,7 +382,7 @@ export function buildTeamInfoContent(team: ManagedTeam): string {
     `## What This Team Should Not Do`,
     `- Do not start work without an explicit run/start instruction or scheduled trigger.`,
     `- Do not launch every subagent by default.`,
-    `- Do not write outputs outside the team workspace unless a higher-level Prometheus flow explicitly approves it.`,
+    `- Do not write outputs outside the team workspace and the team's allowed work paths unless a higher-level Prometheus flow explicitly approves it.`,
     `- Do not treat subagent results as accepted until the manager verifies them.`,
     ``,
     `## Subagent Roster and Role Rationale`,
@@ -392,7 +392,7 @@ export function buildTeamInfoContent(team: ManagedTeam): string {
     `- Dispatch only the agents relevant to the current task.`,
     `- Check existing files and memory before doing new work.`,
     `- Verify created/modified files when relevant.`,
-    `- Record finished work with manage_team_goal(action="log_completed"); the team record is the single source of truth.`,
+    `- The manager records finished work with team_ops_wrapper(action:"manage_goal", team_action:"log_completed"); the team record is the single source of truth.`,
     ``,
     `## Quality Bar / Definition of Done`,
     `- Outputs are specific, evidence-backed, and usable by the team owner.`,

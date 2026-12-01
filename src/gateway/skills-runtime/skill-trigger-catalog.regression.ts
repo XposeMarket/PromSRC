@@ -39,7 +39,11 @@ for (const row of rows) {
   const sourceDir = ['connector-github', 'connector-gmail', 'connector-google-drive'].includes(row.id)
     ? path.join(root, 'src/extensions/bundled/connectors', connector, 'skill')
     : path.join(root, 'workspace/skills', row.id);
-  if (!row.localOnly) {
+  if (row.visibility === 'dev') {
+    // Maintainer skills can exist locally, but must never ship in the public bundle.
+    assert.equal(fs.existsSync(path.join(root, 'generated/bundled-skills', row.id)), false, `${row.id}: developer package must not ship`);
+    assertions++;
+  } else if (!row.localOnly) {
     const pkg = loadSkillPackage(sourceDir, row.id);
     assert.ok(pkg, `${row.id}: canonical package exists`);
     assert.deepEqual(pkg.triggerPolicy?.policy, validation.policy, `${row.id}: canonical parsed policy matches reviewed data`);

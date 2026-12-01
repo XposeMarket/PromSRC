@@ -2,7 +2,9 @@
 import { mobileNavTabs, mobileDrawerItems } from './mobile-data.js';
 import { ensureMobileShellStyles } from './mobile-style-owners.js';
 import { initMobileStatusBarTheme } from './mobile-status-bar-theme.js';
-import { renderMd, timeAgo } from '../utils.js';
+import { timeAgo } from '../utils.js';
+import { canvasDocumentStyle, isCanvasMarkdown, renderCanvasMarkdown } from './mobile-canvas-markdown.js';
+import { installGalleryTouch } from '../cards/gallery-touch.js';
 let shareFileCache, shareOrDownloadFile;
 let shareModulePromise;
 const loadShareModule = () => shareModulePromise ||= import('../share-file-cache.js').then(m => {
@@ -18,7 +20,7 @@ import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
   getGateway,
-  getGatewayFilter,
+  gatewayDisplayName, getGatewayFilter,
   setGatewayFilter,
   loadGatewayCatalog,
   gatewayStatusLabel,
@@ -1725,8 +1727,8 @@ function _renderDrawerGatewayFilterPanel() {
   panel.hidden = false;
   panel.innerHTML = `<div class="pm-drawer-gateway-pills" role="group" aria-label="Gateway view filter">${pill('all', 'All', filter.mode === 'all')}${entries.map((entry) => {
     const tone = _drawerGatewayStatusTone(entry.status);
-    const label = `<span class="pm-drawer-gateway-pill-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-drawer-gateway-pill-dot is-${tone}" aria-hidden="true"></span><span class="pm-drawer-gateway-pill-label">${escapeHtml(entry.name)}</span>`;
-    return pill(entry.gatewayId, label, filter.mode === 'selected' && selected.has(entry.gatewayId), ` title="${escapeHtml(`${entry.name} · ${gatewayStatusLabel(entry.status)}`)}"`);
+    const label = `<span class="pm-drawer-gateway-pill-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-drawer-gateway-pill-dot is-${tone}" aria-hidden="true"></span><span class="pm-drawer-gateway-pill-label">${escapeHtml(gatewayDisplayName(entry))}</span>`;
+    return pill(entry.gatewayId, label, filter.mode === 'selected' && selected.has(entry.gatewayId), ` title="${escapeHtml(`${gatewayDisplayName(entry)} · ${gatewayStatusLabel(entry.status)}`)}"`);
   }).join('')}</div>`;
   panel.querySelectorAll('[data-drawer-gateway-filter]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -1782,7 +1784,7 @@ function _mountDrawerGatewayFilterPanel() {
         }
       }
     }
-    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'status_changed'].includes(String(detail.type || ''))) {
+    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'nickname_changed', 'status_changed'].includes(String(detail.type || ''))) {
       _renderDrawerGatewayFilterPanel();
     }
   });
@@ -3714,6 +3716,7 @@ export function initMobileCanvasSheet() {
       const tabsEl = document.getElementById('pm-canvas-tabs');
       const bodyEl = document.getElementById('pm-canvas-body');
       const fileNameEl = document.getElementById('pm-canvas-file-name');
+      resetCanvasZoom(bodyEl); // Return the image's Save button before replacing the tab.
       const saveEl = document.getElementById('pm-canvas-save');
       const previewBtn = document.getElementById('pm-canvas-preview');
       const fullscreenBtn = document.getElementById('pm-canvas-fullscreen');
@@ -3850,7 +3853,7 @@ export function initMobileCanvasSheet() {
     const btn = document.getElementById('pm-canvas-preview');
     if (!bodyEl || !btn) return;
     // Markdown: render clean formatted MD inline (no screenshot round-trip).
-    if (getCanvasFileExt(tab) === 'md') {
+    if (isCanvasMarkdown(getCanvasFileExt(tab))) {
       renderCanvasTextInto(bodyEl, tab);
       return;
     }
@@ -4169,42 +4172,10 @@ function highlightCodeLine(line, ext) {
 // - For other text: scrollable escaped <pre>.
 function canvasTextDocHtml(ext, content, opts = {}) {
   const e = String(ext || '').toLowerCase();
-  const baseStyle = `
-    html,body{margin:0;height:auto}
-    body{font-family:system-ui,-apple-system,sans-serif;line-height:1.7;padding:18px 18px 64px;color:#17243b;-webkit-text-size-adjust:100%;word-wrap:break-word;overflow-wrap:anywhere}
-    h1,h2,h3{font-weight:700;margin:16px 0 8px;line-height:1.3}
-    code{background:#f0f4fb;padding:2px 6px;border-radius:4px;font-size:0.88em}
-    pre{background:#f0f4fb;padding:14px;border-radius:8px;overflow-x:auto}
-    pre code{background:none;padding:0}
-    blockquote{border-left:3px solid #3b82f6;padding-left:14px;color:#64748b;margin:10px 0}
-    table{border-collapse:collapse;width:100%}
-    th,td{border:1px solid #dbe3ee;padding:6px 10px}
-    a{color:#1668e3} hr{border:none;border-top:1px solid #dbe3ee;margin:16px 0}
-    img{max-width:100%;height:auto}
-    /* Code view */
-    .code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;padding:8px 0 64px;margin:0}
-    .ln{display:flex;white-space:pre}
-    .ln .g{flex:0 0 auto;min-width:38px;padding:0 10px 0 14px;text-align:right;color:#9aa6b8;user-select:none;border-right:1px solid #e6ecf5}
-    .ln .t{flex:1 1 auto;padding:0 14px;white-space:pre;overflow-wrap:normal}
-    .ln.changed{background:#eaf5ec}
-    .ln.changed .g{color:#2f9e54;font-weight:600;box-shadow:inset 2px 0 0 #2f9e54}
-    .gap{padding:6px 14px;color:#8a93a3;font-size:11px;background:#f6f8fc;border-top:1px solid #eef2f8;border-bottom:1px solid #eef2f8}
-    .tk-c{color:#7e8aa0;font-style:italic} .tk-s{color:#1f8a4c} .tk-n{color:#b5651d}
-    .tk-k{color:#9326c9;font-weight:600} .tk-f{color:#1668e3}
-    @media (prefers-color-scheme: dark){
-      body{color:#e6ebf5;background:#16181d}
-      code,pre{background:#23262e}
-      th,td{border-color:#2c313b} blockquote{color:#9aa4b5} hr{border-top-color:#2c313b}
-      .ln .g{color:#5b6678;border-right-color:#262b35}
-      .ln.changed{background:#16271c} .ln.changed .g{color:#56d98a;box-shadow:inset 2px 0 0 #2f9e54}
-      .gap{color:#7c8696;background:#1b1e25;border-color:#262b35}
-      .tk-c{color:#6b7686} .tk-s{color:#5fd38a} .tk-n{color:#e0a86a}
-      .tk-k{color:#c98bf0} .tk-f{color:#6aa9ff}
-    }
-  `;
+
   let inner;
-  if (e === 'md') {
-    inner = renderMd(String(content || ''));
+  if (isCanvasMarkdown(e)) {
+    inner = renderCanvasMarkdown(content);
   } else if (isCanvasCodeExt(e)) {
     const lines = String(content || '').replace(/\n$/, '').split('\n');
     const changed = Array.isArray(opts.changedRanges) ? opts.changedRanges : [];
@@ -4233,7 +4204,7 @@ function canvasTextDocHtml(ext, content, opts = {}) {
   } else {
     inner = `<pre style="white-space:pre-wrap">${escapeHtml(String(content || ''))}</pre>`;
   }
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${baseStyle}</style></head><body>${inner}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${canvasDocumentStyle}</style></head><body>${inner}</body></html>`;
 }
 
 // Code-file Preview: fetch git changed line ranges + file content, then render a
@@ -4326,7 +4297,9 @@ function renderCanvasTextInto(bodyEl, tab) {
   // text/markdown file failed over Funnel with "proxied remote requests require
   // a paired device or gateway token" (2026-11-04).
   mobileGatewayFetch(`/api/canvas/file?path=${encodeURIComponent(path)}`)
-    .then((r) => {
+    .then(async (r) => {
+      if (isCanvasMarkdown(ext)) await window.__PROM_ENSURE_MARKDOWN_LIBS?.();
+      if (window.__pmCanvasSheet?.tabs[window.__pmCanvasSheet.activeIdx] !== tab) return;
       if (r && typeof r.content === 'string') { show(canvasTextDocHtml(ext, r.content)); return; }
       if (r && r.isImage) {
         bodyEl.innerHTML = canvasZoomHtml(`<img src="${escapeHtml(tab.src)}" alt="${escapeHtml(tab.name)}">`);
@@ -4353,6 +4326,12 @@ function initCanvasZoom(root, options = {}) {
   const viewport = root?.querySelector?.('[data-canvas-zoom-viewport]');
   const content = root?.querySelector?.('[data-canvas-zoom-content]');
   if (!viewport || !content) return;
+  const photo = content.querySelector('img'), save = document.getElementById('pm-canvas-save');
+  if (photo && save) {
+    root.__pmCanvasZoomCleanup = installGalleryTouch(viewport, photo, save).dispose;
+    content.remove();
+    return;
+  }
   if (options.enabled === false) {
     content.style.transform = '';
     content.style.willChange = 'auto';

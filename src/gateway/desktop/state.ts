@@ -1,4 +1,5 @@
 import { normalizedWindowHandle } from './interaction-actions.js';
+import { desktopOcrChoiceFromArgs } from './ocr-policy.js';
 
 /**
  * desktop-tools.ts
@@ -306,7 +307,8 @@ export function parseDesktopScreenshotToolArgs(
   if (a.som === true || a.som === 'true' || mode === 'som' || mode === 'set-of-mark') {
     opts.som = true;
   }
-  if (a.skip_ocr === true || a.skipOcr === true) opts.skipOcr = true;
+  const ocrChoice = desktopOcrChoiceFromArgs(a);
+  if (ocrChoice !== undefined) opts.skipOcr = ocrChoice;
   return Object.keys(opts).length > 0 ? opts : undefined;
 }
 
@@ -876,7 +878,10 @@ public static class PrometheusWinApi {
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-  [DllImport("user32.dll")] public static extern uint GetCurrentThreadId();
+  // GetCurrentThreadId lives in kernel32, not user32. The user32 import threw
+  // EntryPointNotFoundException, so every focus that needed the AttachThreadInput
+  // fallback (window not already in front) failed with FOCUS_FAILED.
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 }
 "@ -Language CSharp
 }

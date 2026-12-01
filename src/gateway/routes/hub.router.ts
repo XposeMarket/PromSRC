@@ -14,11 +14,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SkillsManager } from '../skills-runtime/skills-manager';
 import { getConfig } from '../../config/config.js';
-import { readModelUsageEvents } from '../../providers/model-usage.js';
+import { scanModelUsageEvents } from '../../providers/model-usage.js';
 import { readHubUsageAnalytics } from '../hub-usage-analytics.js';
 import { listBackgroundStatuses } from '../tasks/task-runner.js';
 import { estimateModelUsageCost, resolveModelPricing } from '../../providers/model-pricing.js';
-import { readAllToolObservations } from '../tool-observations';
+import { readAllToolObservationsAsync } from '../tool-observations';
 import { getAllMainChatGoalRecords } from '../main-chat-goals';
 import { getSession, listSessionSummaries, type SessionSummary } from '../session';
 import {
@@ -347,21 +347,23 @@ function primaryPricingContext(): { provider: string; model: string } {
   }
 }
 
-function contextMicrosPerTokenFromModelEvents(events: any[]): number {
-  let inputCostMicros = 0;
-  let inputishTokens = 0;
-  for (const event of events) {
-    const cost = modelUsageCost(event);
-    const tokens = Math.max(
-      0,
-      Number(event?.estimatedProviderInputTokens || 0)
-      || Number(event?.inputTokens || 0)
-      || Number(event?.estimatedMessageInputTokens || 0),
-    );
-    if (tokens <= 0) continue;
-    inputCostMicros += cost.inputCostMicros + cost.cacheReadCostMicros + cost.cacheWriteCostMicros;
-    inputishTokens += tokens;
-  }
+type ContextCostTotals = { inputCostMicros: number; inputishTokens: number };
+
+/** Adds one model event's input-side cost and tokens (streamed; no event is kept). */
+function addContextCost(totals: ContextCostTotals, event: any): void {
+  const cost = modelUsageCost(event);
+  const tokens = Math.max(
+    0,
+    Number(event?.estimatedProviderInputTokens || 0)
+    || Number(event?.inputTokens || 0)
+    || Number(event?.estimatedMessageInputTokens || 0),
+  );
+  if (tokens <= 0) return;
+  totals.inputCostMicros += cost.inputCostMicros + cost.cacheReadCostMicros + cost.cacheWriteCostMicros;
+  totals.inputishTokens += tokens;
+}
+
+function contextMicrosPerTokenFromTotals({ inputCostMicros, inputishTokens }: ContextCostTotals): number {
   if (inputishTokens > 0) return inputCostMicros / inputishTokens;
   const primary = primaryPricingContext();
   return resolveModelPricing(primary.provider, primary.model).inputMicrosPerToken;
@@ -409,8 +411,34 @@ function addTokenBucket(buckets: Record<string, number>, timestamp: string, toke
 
 router.get('/api/hub/tokens/activity', async (req: Request, res: Response) => {
   try {
-    const modelEvents = await readModelUsageEvents();
-    const observations = readAllToolObservations(100_000);
+    // The model-usage ledger is ~220k rows: materializing it cost ~250 MB and seconds of GC per
+    // Hub visit, so rows are summed while streaming and none is kept. The lifetime window starts
+    // at the earliest timestamp, so every finite model row before tomorrow is inside it; only the
+    // earliest model timestamp is needed to place the window.
+    const untilMs = rangeWindow('all', []).untilMs;
+    const buckets: Record<string, number> = {};
+    let modelTokens = 0;
+    let toolContextTokens = 0;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let reasoningTokens = 0;
+    let cacheTokens = 0;
+    let earliestModelMs = Number.POSITIVE_INFINITY;
+    let earliestModelTimestamp = '';
+    await scanModelUsageEvents((e) => {
+      const t = Date.parse(e.timestamp || '');
+      if (!Number.isFinite(t)) return;
+      if (t < earliestModelMs) { earliestModelMs = t; earliestModelTimestamp = String(e.timestamp); }
+      if (t >= untilMs) return;
+      const total = Math.max(0, Number(e.totalTokens || 0));
+      modelTokens += total;
+      inputTokens += Math.max(0, Number(e.inputTokens || 0));
+      outputTokens += Math.max(0, Number(e.outputTokens || 0));
+      reasoningTokens += Math.max(0, Number(e.reasoningTokens || 0));
+      cacheTokens += Math.max(0, Number(e.cacheReadTokens || 0)) + Math.max(0, Number(e.cacheWriteTokens || 0));
+      addTokenBucket(buckets, e.timestamp, total);
+    });
+    const observations = await readAllToolObservationsAsync(100_000);
     const auditEarliestTimestamp = readAuditEarliestTimestampCached();
     const sessionTimestamps = listSessionSummaries()
       .filter(isUserChatSessionSummary)
@@ -418,7 +446,7 @@ router.get('/api/hub/tokens/activity', async (req: Request, res: Response) => {
       .filter(Boolean);
 
     const allTimestamps = [
-      ...modelEvents.map((e) => String(e.timestamp || '')),
+      earliestModelTimestamp,
       ...observations.map((obs) => Number(obs.createdAt || 0) > 0 ? new Date(Number(obs.createdAt)).toISOString() : ''),
       ...(auditEarliestTimestamp ? [auditEarliestTimestamp] : []),
       ...sessionTimestamps,
@@ -428,25 +456,6 @@ router.get('/api/hub/tokens/activity', async (req: Request, res: Response) => {
     // calendar stays fully visible without horizontal scrolling.
     const lifetimeWindow = rangeWindow('all', allTimestamps);
     const activityWindow = rangeWindow(String(req.query.range || 'all'), allTimestamps);
-    const buckets: Record<string, number> = {};
-    let modelTokens = 0;
-    let toolContextTokens = 0;
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let reasoningTokens = 0;
-    let cacheTokens = 0;
-
-    for (const e of modelEvents) {
-      const t = Date.parse(e.timestamp || '');
-      if (!Number.isFinite(t) || t < lifetimeWindow.sinceMs || t >= lifetimeWindow.untilMs) continue;
-      const total = Math.max(0, Number(e.totalTokens || 0));
-      modelTokens += total;
-      inputTokens += Math.max(0, Number(e.inputTokens || 0));
-      outputTokens += Math.max(0, Number(e.outputTokens || 0));
-      reasoningTokens += Math.max(0, Number(e.reasoningTokens || 0));
-      cacheTokens += Math.max(0, Number(e.cacheReadTokens || 0)) + Math.max(0, Number(e.cacheWriteTokens || 0));
-      addTokenBucket(buckets, e.timestamp, total);
-    }
 
     for (const obs of observations) {
       const t = Number(obs.createdAt || 0);
@@ -667,7 +676,7 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
       } catch { /* skip malformed */ }
     }
 
-    const observations = readAllToolObservations(100_000);
+    const observations = await readAllToolObservationsAsync(100_000);
     const observationTimestamps = observations
       .map((obs) => Number(obs.createdAt || 0))
       .filter((t) => Number.isFinite(t) && t > 0)
@@ -681,11 +690,13 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
       const t = Number(obs.createdAt || 0);
       return Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs;
     });
-    const modelEventsInRange = (await readModelUsageEvents()).filter((e) => {
+    // Streamed (the ledger is ~220k rows): only the input-side cost totals for the window are kept.
+    const contextCost: ContextCostTotals = { inputCostMicros: 0, inputishTokens: 0 };
+    await scanModelUsageEvents((e) => {
       const t = Date.parse(e.timestamp || '');
-      return Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs;
+      if (Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs) addContextCost(contextCost, e);
     });
-    const contextMicrosPerToken = contextMicrosPerTokenFromModelEvents(modelEventsInRange);
+    const contextMicrosPerToken = contextMicrosPerTokenFromTotals(contextCost);
 
     const dayCounts: Record<string, number> = {};
     const heatmapCounts: Record<string, number> = {};
@@ -873,12 +884,17 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
 router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
   try {
     const chatStats = getChatSessionStats();
-    const rawEvents = await readModelUsageEvents();
-    const window = rangeWindow(String(req.query.range || 'all'), rawEvents.map((e) => e.timestamp));
-    const inRange = rawEvents.filter((e) => {
-      const t = Date.parse(e.timestamp || '');
-      return Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs;
-    });
+    // Streamed: one pass over the ledger, nothing retained (see tokens/activity). Bounded ranges do
+    // not depend on timestamps. For 'all' the window starts at the earliest row, so every finite row
+    // before tomorrow is in range, and the heatmap floor max(start, today - 364 days) reduces to
+    // today - 364 days for any in-range row. The window itself is placed after the scan.
+    const range = String(req.query.range || 'all');
+    const pre = rangeWindow(range, []);
+    const isAll = pre.range === 'all';
+    const heatmapFloorMs = isAll ? (() => { const start = dayStart(new Date()); start.setDate(start.getDate() - 364); return start.getTime(); })() : pre.heatmapStartMs;
+    let earliestMs = Number.POSITIVE_INFINITY;
+    let earliestTimestamp = '';
+    let inRangeCount = 0;
 
     const dayTokens: Record<string, number> = {};
     const heatmapTokens: Record<string, number> = {};
@@ -902,15 +918,19 @@ router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
     let cacheCostMicros = 0;
     let totalCostMicros = 0;
 
-    for (const e of inRange) {
+    await scanModelUsageEvents((e) => {
+      const eventAt = Date.parse(e.timestamp || '');
+      if (!Number.isFinite(eventAt)) return;
+      if (eventAt < earliestMs) { earliestMs = eventAt; earliestTimestamp = String(e.timestamp); }
+      if ((!isAll && eventAt < pre.sinceMs) || eventAt >= pre.untilMs) return;
+      inRangeCount += 1;
       const eventTotalTokens = Number(e.totalTokens || 0);
       const cost = modelUsageCost(e);
       const eventCacheCostMicros = cost.cacheReadCostMicros + cost.cacheWriteCostMicros;
       const key = localDateKey(e.timestamp);
-      if (!key) continue;
+      if (!key) return;
       dayTokens[key] = (dayTokens[key] || 0) + eventTotalTokens;
-      const t = Date.parse(e.timestamp || '');
-      if (t >= window.heatmapStartMs) heatmapTokens[key] = (heatmapTokens[key] || 0) + eventTotalTokens;
+      if (eventAt >= heatmapFloorMs) heatmapTokens[key] = (heatmapTokens[key] || 0) + eventTotalTokens;
       const sessionId = String(e.sessionId || '').trim();
       if (sessionId && sessionId !== 'unknown') sessions.add(sessionId);
       const provider = String(e.provider || 'unknown');
@@ -935,7 +955,8 @@ router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
       reasoningCostMicros += cost.reasoningCostMicros;
       cacheCostMicros += eventCacheCostMicros;
       totalCostMicros += cost.totalCostMicros;
-    }
+    });
+    const window = rangeWindow(range, earliestTimestamp ? [earliestTimestamp] : []);
 
     const favoriteModel = topEntry(models);
     const favoriteModelByCalls = topEntry(modelCalls);
@@ -969,11 +990,11 @@ router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
       range: window.range,
       stats: {
         sessions: sessions.size,
-        messages: inRange.length,
+        messages: inRangeCount,
         chatSessions: chatStats.sessions,
         chatMessages: chatStats.messages,
         modelSessions: sessions.size,
-        modelCalls: inRange.length,
+        modelCalls: inRangeCount,
         total: totalTokens,
         totalTokens,
         inputTokens,
@@ -998,7 +1019,7 @@ router.get('/api/hub/models/overview', async (req: Request, res: Response) => {
       topProviders,
       dailyModels,
       summary: totalTokens > 0
-        ? `You've used ${totalTokens.toLocaleString()} token${totalTokens === 1 ? '' : 's'} across ${inRange.length.toLocaleString()} model call${inRange.length === 1 ? '' : 's'} (${formatUsdFromMicros(totalCostMicros)} est.).`
+        ? `You've used ${totalTokens.toLocaleString()} token${totalTokens === 1 ? '' : 's'} across ${inRangeCount.toLocaleString()} model call${inRangeCount === 1 ? '' : 's'} (${formatUsdFromMicros(totalCostMicros)} est.).`
         : 'No model usage recorded yet. New model calls will start filling this tracker.',
     });
   } catch (err: any) {

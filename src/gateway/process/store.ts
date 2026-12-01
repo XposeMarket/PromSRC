@@ -36,38 +36,142 @@ function safeFileName(value: string): string {
   return String(value || '').replace(/[^a-zA-Z0-9_.-]/g, '_');
 }
 
+/** Runs whose record can still change; they always stay resident. */
+function isUnfinished(record: ProcessRunRecord): boolean {
+  return record.state === 'starting' || record.state === 'running' || record.state === 'exiting';
+}
+
+interface ProcessRunIndexEntry {
+  at: number;
+  sessionId: string;
+  codingSessionId: string;
+}
+
+// Full records stay resident only for the newest runs, unfinished runs and a small
+// recently-opened set. Every other run is indexed (id, start time, chat) and read from disk
+// when asked for. Keeping every historical record resident grew with the store forever:
+// 78k terminal runs held ~550 MB of gateway heap (measured 2026-11-28).
+export const PROCESS_STORE_RESIDENT_NEWEST = 500; // listRecords() cap and the stale-run sweep
+export const PROCESS_STORE_RESIDENT_RECENT = 200;
+const RESIDENT_TRIM_AT = 2 * (PROCESS_STORE_RESIDENT_NEWEST + PROCESS_STORE_RESIDENT_RECENT);
+
 export class ProcessRunStore {
   readonly rootDir: string;
   readonly recordsDir: string;
   readonly logsDir: string;
+  // Every known run, newest-first order source. Small per entry; chat ids are pooled.
+  private readonly index = new Map<string, ProcessRunIndexEntry>();
+  // Full records held in memory (bounded by trimResident()).
   private readonly recordCache = new Map<string, ProcessRunRecord>();
+  // Resident ids by last open/write, least recent first.
+  private readonly touched = new Map<string, true>();
+  private readonly chatIdPool = new Map<string, string>();
+  // Resident count that triggers a trim. Grows with unfinished runs (never evicted) so a
+  // store full of them trims every ~700 additions, not on every write.
+  private residentLimit = RESIDENT_TRIM_AT;
+  private trimCount = 0;
   private primePromise: Promise<void> | null = null;
-  // Newest-first order of recordCache, rebuilt lazily. Sorting
+  // Newest-first order of the index, rebuilt lazily. Sorting
   // ~25k records with Date.parse inside the comparator blocked the gateway
   // ~280 ms on every /api/processes call (measured 2026-10-01).
   // Holds run ids, so output-driven record rewrites (same startedAt) and new
   // runs (newest) keep the order without a re-sort.
   private sortedIds: string[] | null = null;
 
-  private remember(record: ProcessRunRecord): void {
-    const previous = this.recordCache.get(record.runId);
+  private pooledChatId(value: unknown): string {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    const pooled = this.chatIdPool.get(text);
+    if (pooled !== undefined) return pooled;
+    this.chatIdPool.set(text, text);
+    return text;
+  }
+
+  private touch(runId: string): void {
+    this.touched.delete(runId);
+    this.touched.set(runId, true);
+  }
+
+  private remember(record: ProcessRunRecord, touch = true): void {
+    const at = Date.parse(record.startedAt) || 0;
+    const previous = this.index.get(record.runId);
+    this.index.set(record.runId, {
+      at,
+      sessionId: this.pooledChatId(record.sessionId),
+      codingSessionId: this.pooledChatId((record as any).codingSessionId),
+    });
     this.recordCache.set(record.runId, record);
-    if (!this.sortedIds) return;
-    if (previous) {
-      if (previous.startedAt !== record.startedAt) this.sortedIds = null;
-      return;
+    if (touch) this.touch(record.runId);
+    if (this.sortedIds) {
+      if (previous) {
+        if (previous.at !== at) this.sortedIds = null;
+      } else {
+        const first = this.sortedIds.length ? this.index.get(this.sortedIds[0]) : undefined;
+        if (!first || at >= first.at) this.sortedIds.unshift(record.runId);
+        else this.sortedIds = null;
+      }
     }
-    const first = this.sortedIds.length ? this.recordCache.get(this.sortedIds[0]) : undefined;
-    if (!first || (Date.parse(record.startedAt) || 0) >= (Date.parse(first.startedAt) || 0)) this.sortedIds.unshift(record.runId);
-    else this.sortedIds = null;
+    if (this.recordCache.size > this.residentLimit) this.trimResident();
+  }
+
+  /** Drops full records that are not newest, unfinished or recently opened. The index stays. */
+  private trimResident(): void {
+    this.trimCount += 1;
+    const keep = new Set<string>();
+    const byNewest = Array.from(this.recordCache.keys())
+      .sort((a, b) => (this.index.get(b)?.at || 0) - (this.index.get(a)?.at || 0));
+    for (let i = 0; i < byNewest.length && i < PROCESS_STORE_RESIDENT_NEWEST; i += 1) keep.add(byNewest[i]);
+    let pinned = 0;
+    for (const [id, record] of this.recordCache) {
+      if (!isUnfinished(record) || keep.has(id)) continue;
+      keep.add(id);
+      pinned += 1;
+    }
+    this.residentLimit = RESIDENT_TRIM_AT + pinned;
+    const touchedIds = Array.from(this.touched.keys());
+    for (let i = touchedIds.length - 1, recent = 0; i >= 0 && recent < PROCESS_STORE_RESIDENT_RECENT; i -= 1) {
+      const id = touchedIds[i];
+      if (keep.has(id) || !this.recordCache.has(id)) continue;
+      keep.add(id);
+      recent += 1;
+    }
+    for (const id of byNewest) {
+      if (keep.has(id)) continue;
+      this.recordCache.delete(id);
+      this.touched.delete(id);
+    }
   }
 
   private sortedOrder(): string[] {
     if (this.sortedIds) return this.sortedIds;
-    const keyed = Array.from(this.recordCache.values(), (record) => ({ id: record.runId, at: Date.parse(record.startedAt) || 0 }));
+    const keyed = Array.from(this.index, ([id, entry]) => ({ id, at: entry.at }));
     keyed.sort((a, b) => b.at - a.at);
     this.sortedIds = keyed.map((item) => item.id);
     return this.sortedIds;
+  }
+
+  private readRecordFile(runId: string): ProcessRunRecord | null {
+    try {
+      const p = this.recordPath(runId);
+      if (!fs.existsSync(p)) return null;
+      return JSON.parse(fs.readFileSync(p, 'utf-8')) as ProcessRunRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Resident record, else the disk copy (kept resident in the recent set when `keep`). */
+  private residentOrRead(runId: string, keep: boolean): ProcessRunRecord | null {
+    const cached = this.recordCache.get(runId);
+    if (cached) return cached;
+    const record = this.readRecordFile(runId);
+    if (record?.runId && keep) this.remember(record);
+    return record;
+  }
+
+  /** Diagnostics: runs known to the store, full records held in memory, trim limit and count. */
+  residentStats(): { indexed: number; resident: number; limit: number; trims: number } {
+    return { indexed: this.index.size, resident: this.recordCache.size, limit: this.residentLimit, trims: this.trimCount };
   }
 
   constructor(rootDir: string) {
@@ -155,16 +259,13 @@ export class ProcessRunStore {
 
   loadRecord(runId: string): ProcessRunRecord | null {
     const cached = this.recordCache.get(runId);
-    if (cached) return cached;
-    try {
-      const p = this.recordPath(runId);
-      if (!fs.existsSync(p)) return null;
-      const record = JSON.parse(fs.readFileSync(p, 'utf-8')) as ProcessRunRecord;
-      this.remember(record);
-      return record;
-    } catch {
-      return null;
+    if (cached) {
+      this.touch(runId);
+      return cached;
     }
+    const record = this.readRecordFile(runId);
+    if (record?.runId) this.remember(record);
+    return record;
   }
 
   /** Read historical records without blocking the gateway event loop. */
@@ -182,8 +283,9 @@ export class ProcessRunStore {
             return null;
           }
         }));
+        // Not a user open: history must not crowd the recently-opened set.
         for (const record of batch) {
-          if (record?.runId && !this.recordCache.has(record.runId)) this.remember(record);
+          if (record?.runId && !this.index.has(record.runId)) this.remember(record, false);
         }
       }
     })();
@@ -194,7 +296,8 @@ export class ProcessRunStore {
     const max = Math.max(1, Math.min(500, limit));
     const out: ProcessRunRecord[] = [];
     for (const id of this.sortedOrder()) {
-      const record = this.recordCache.get(id);
+      // The newest PROCESS_STORE_RESIDENT_NEWEST are resident; the disk path is a fallback.
+      const record = this.residentOrRead(id, false);
       if (record) out.push(record);
       if (out.length >= max) break;
     }
@@ -208,12 +311,13 @@ export class ProcessRunStore {
     const max = Math.max(1, Math.min(500, limit));
     const out: ProcessRunRecord[] = [];
     for (const id of this.sortedOrder()) {
-      const record = this.recordCache.get(id);
+      const entry = this.index.get(id);
+      if (!entry || (entry.sessionId !== sid && entry.codingSessionId !== sid)) continue;
+      // Older runs of an open chat are read once, then stay in the recently-opened set.
+      const record = this.residentOrRead(id, true);
       if (!record) continue;
-      if (String(record.sessionId || '').trim() === sid || String((record as any).codingSessionId || '').trim() === sid) {
-        out.push(record);
-        if (out.length >= max) break;
-      }
+      out.push(record);
+      if (out.length >= max) break;
     }
     return out;
   }

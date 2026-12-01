@@ -1,3 +1,5 @@
+import { isReloadGuardActive, requestAppReload } from '../features/chat/app-reload-coordinator.js';
+
 const PM_PWA_VERSION = 'pm-v314-2026-09-20-mobile-reconnect';
 const PM_SERVICE_WORKER_URL = `/service-worker.js?v=${PM_PWA_VERSION}`;
 
@@ -22,12 +24,11 @@ function installMobileUpdateReload() {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (reloaded) return;
     reloaded = true;
-    try {
-      const pendingUntil = Number(sessionStorage.getItem('pm_reload_pending_until') || 0);
-      if (pendingUntil > Date.now()) return;
-      sessionStorage.setItem('pm_reload_pending_until', String(Date.now() + 15000));
-    } catch {}
-    try { window.location.reload(); } catch {}
+    // A restart reload (ws.js) already owns navigation, or this page was just
+    // loaded by one and its assets are fresh: do not reload a second time.
+    if (isReloadGuardActive()) return;
+    // Deferred while the user is dictating or typing (drafts stay intact).
+    requestAppReload({ scopeId: 'service-worker', reason: 'service worker update' });
   });
 }
 installMobileUpdateReload();

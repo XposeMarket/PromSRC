@@ -19,7 +19,7 @@
     "src/tools/web.ts": 3511,
     "src/gateway/tools/defs/creative-tools.ts": 3504,
     "src/gateway/agents-runtime/handlers/default-tools.ts": 3431,
-    "src/gateway/brain/brain-runner.ts": 3400,
+    "src/gateway/brain/brain-runner.ts": 3049,
     "src/gateway/tasks/background-task-runner.ts": 3386,
     "src/gateway/teams/managed-teams.ts": 3316,
     "src/gateway/agents-runtime/handlers/creative.ts": 3300
@@ -32,7 +32,7 @@
       "web-ui/vendor/"
     ],
     "largeFiles": {
-      "web-ui/src/pages/ChatPage.js": 48763,
+      "web-ui/src/pages/ChatPage.js": 48286,
       "web-ui/src/styles/mobile.css": 19080,
       "web-ui/src/mobile/mobile-pages.js": 12644,
       "web-ui/src/styles/components.css": 9877,
@@ -45,7 +45,7 @@
       "web-ui/src/mobile/mobile-voice-runtime.js": 5546,
       "web-ui/src/styles/themes.css": 5485,
       "web-ui/src/mobile/mobile-chat-renderer-runtime.js": 5111,
-      "web-ui/src/mobile/mobile-shell.js": 4964,
+      "web-ui/src/mobile/mobile-shell.js": 4945,
       "web-ui/src/legacy-desktop-bootstrap.js": 4771,
       "web-ui/src/styles/pages.css": 4460,
       "web-ui/src/pages/SubagentsPage.js": 4097,

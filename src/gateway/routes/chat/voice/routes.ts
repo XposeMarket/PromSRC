@@ -274,7 +274,7 @@ router.post('/api/_removed/voice-agent-input', async (req, res) => {
           decision = {
             ...decision,
             action: 'answer_now',
-            spokenReply: decision.spokenReply || 'Iâ€™m on it. Iâ€™ll keep you posted as it moves.',
+            spokenReply: decision.spokenReply || 'I’m on it. I’ll keep you posted as it moves.',
             reason: `${decision.reason || 'voice_handoff'};thread_created`,
           };
           action = decision.action;

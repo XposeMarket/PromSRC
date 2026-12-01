@@ -181,7 +181,9 @@ export function detectKeywordToolCategories(input: string): RoutingSet {
   const desktopTool = /\b(?:desktop_screen|desktop_apps|desktop_window|desktop_input|desktop_background)\b/.test(text);
   const desktopTarget = /\b(?:desktop|native app|installed app|active window|screen|clipboard|monitor)\b/.test(text)
     || /\b(?:window)\b/.test(text) && /\b(?:app|focus|click|type|close|launch|screenshot|control|inspect)\b/.test(text);
-  const desktopAction = /\b(?:screenshot|capture|focus|click|type|press|drag|launch|open|close|control|inspect|list|clipboard|wait)\b/.test(text);
+  // "as close to production grade" is not a window action.
+  const desktopAction = /\b(?:screenshot|capture|focus|click|type|press|drag|launch|open|close|control|inspect|list|clipboard|wait)\b/
+    .test(text.replace(/\b(?:as |so |very |pretty |too )?close (?:to|enough|by|call)\b/g, ' '));
   if ((desktopTool || desktopTarget && desktopAction) && !/\bwindow of time\b/.test(text)) add(categories, 'desktop_automation');
 
   const directAssetTool = /\b(?:download_url|download_media|analyze_image|analyze_video)\b/.test(text);

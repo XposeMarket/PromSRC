@@ -43,6 +43,12 @@ export function saveComposerDraft(key, text) {
   writeDrafts(Object.fromEntries(retained));
 }
 
+// Desktop dictation writes input.value directly (no input event), so it saves
+// the active chat's draft through this or a reload drops the spoken text.
+export function saveDesktopComposerDraft(input) {
+  if (input) saveComposerDraft(composerDraftKey('desktop', globalThis.activeChatSessionId), input.value);
+}
+
 export function moveComposerDraft(fromKey, toKey) {
   if (!fromKey || !toKey || fromKey === toKey) return;
   const text = readComposerDraft(fromKey);

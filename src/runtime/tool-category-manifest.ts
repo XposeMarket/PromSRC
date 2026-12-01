@@ -54,8 +54,8 @@ const entry = (
 ): ToolCategoryManifestEntry => ({ id, aliases, menuLabel, activationHint, policyIds, instructionOwner: 'category_policy' });
 
 export const TOOL_CATEGORY_MANIFEST: Readonly<Record<ToolCategoryId, ToolCategoryManifestEntry>> = Object.freeze({
-  browser_automation: entry('browser_automation', ['browser'], 'browser_session/observe/act/extract wrappers', 'browser or web UI interaction'),
-  desktop_automation: entry('desktop_automation', ['desktop'], 'desktop_screen/apps/window/input/background wrappers', 'desktop or native application interaction'),
+  browser_automation: entry('browser_automation', ['browser'], 'browser_session/observe/act/extract wrappers, request_browser_login, request_final_action_approval', 'browser or web UI interaction'),
+  desktop_automation: entry('desktop_automation', ['desktop'], 'desktop_screen/apps/window/input/background wrappers, request_final_action_approval', 'desktop or native application interaction'),
   agents_and_teams: entry('agents_and_teams', ['team_ops', 'teams', 'agents'], 'agent_ops/chat_ops/team wrappers', 'agent or team administration and dispatch'),
   prometheus_source_read: entry('prometheus_source_read', ['source_read'], 'dev_source_read for Prometheus src/, web-ui/, and allowlisted root files', 'Prometheus source inspection'),
   prometheus_source_write: entry('prometheus_source_write', ['source_write'], 'dev_source_edit for approved Prometheus src/web-ui edits', 'approved Prometheus source changes'),
@@ -80,7 +80,7 @@ export const TOOL_CATEGORY_MANIFEST: Readonly<Record<ToolCategoryId, ToolCategor
   creative_hyperframes: entry('creative_hyperframes', ['hyperframes'], 'creative_hyperframes_ops wrapper', 'HyperFrames work'),
   creative_quality: entry('creative_quality', ['creative_qa', 'media_quality'], 'creative_quality_ops QA wrapper', 'creative quality assurance'),
   skills: entry('skills', ['skill_authoring'], 'skill_ops wrapper for authoring, packaging, import/export, resource maintenance, inspection, and metadata audits', 'skill authoring or maintenance'),
-  model_management: entry('model_management', ['agent_models', 'models'], 'agent fleet model defaults and saved provider accounts', 'agent model administration'),
+  model_management: entry('model_management', ['agent_models', 'models'], 'set_current_model (switch the live chat model), agent fleet model defaults and saved provider accounts', 'live model switch or agent model administration'),
   business: entry('business', ['entities'], 'structured business entities and BUSINESS.md context mode', 'business entity or business context administration'),
 });
 
@@ -118,10 +118,20 @@ const AUTOMATION_SESSIONS = names('prometheus_thread_ops');
 const AUTOMATIONS = new Set([...AUTOMATION_SCHEDULING, ...AUTOMATION_TASKS, ...AUTOMATION_RECOVERY, ...AUTOMATION_SESSIONS]);
 const RUNTIME_ADMIN = names('diagnostic_packet system_diagnostics gateway_restart');
 const SKILLS = names('skill_create skill_create_bundle skill_import_bundle skill_export_bundle skill_update_from_source skill_manifest_write skill_resource_write skill_resource_delete skill_inspect');
-const MODELS = names('get_agent_models set_agent_model provider_accounts');
+// set_current_model left core on 2026-11-30: 5 real uses in 30 days for ~230 schema
+// tokens on every call. Model-switch wording loads it (tool-category-strong-intent.ts),
+// calling it directly loads it, and tool_search finds it.
+const MODELS = names('get_agent_models set_agent_model provider_accounts set_current_model');
+// UI-only gates: meaningless without a browser/desktop surface, so they ride
+// with those categories (final-action approval is also available with desktop).
+const BROWSER_GATES = names('request_browser_login request_final_action_approval');
+/** Dispatchable duplicates of workspace_read actions (tree/search/validate). Their
+ * schemas stay off the ordinary file surface; they remain callable, searchable,
+ * and visible with prometheus_source_read, whose policy text uses them. */
+export const WORKSPACE_SCHEMA_DUPLICATE_TOOLS: ReadonlySet<string> = names('file_tree search_files validate_file');
 const BUSINESS = names('list_entities read_entity write_entity append_entity_event business_context_mode');
 const INTEGRATION_ADMIN = names('secure_access connection_ops mcp_server_manage webhook_manage plugin_ops');
-const EXTERNAL_APP_WRAPPERS = names('x_search_ops x_posts x_users x_lists x_dm x_admin vercel_ops');
+const EXTERNAL_APP_WRAPPERS = names('x_search_ops x_posts x_users x_lists x_dm x_admin vercel_ops api_request');
 const COMPOSITES = names('create_composite get_composite edit_composite delete_composite list_composites');
 const CREATIVE_CORE = names('get_creative_mode switch_creative_mode');
 const QUALITY = names('image_check_contrast image_check_text_overflow image_detect_empty_regions image_get_bounds_summary image_get_element_at_point image_get_overlaps video_render_contact_sheet video_render_frame video_check_audio_sync video_check_caption_timing video_analyze_frame video_analyze_timeline video_check_keyframes video_extract_clip_frames video_analyze_imported_video creative_quality_report creative_validate_layout creative_validate_composition_layers creative_preflight_overlay creative_sample_composite_frames creative_frame_trace creative_frame_diff creative_analyze_generated_video creative_compare_shots creative_select_best_take creative_retry_shot_until_pass creative_lint_html_motion_clip creative_measure_text creative_text_fit_report creative_composition_lint');
@@ -167,7 +177,7 @@ export function classifyToolFromManifest(nameInput: string, options: { isSavedCo
   const name = String(nameInput || '').trim();
   if (!name || CORE_OVERRIDES.has(name)) return null;
   if (CREATIVE_CORE.has(name)) return creativeCategory(name);
-  if (name === 'inspect_console' || name === 'run_accessibility_check' || name === 'browser_smoke_test' || name.startsWith('browser_')) return 'browser_automation';
+  if (name === 'inspect_console' || name === 'run_accessibility_check' || name === 'browser_smoke_test' || name.startsWith('browser_') || BROWSER_GATES.has(name)) return 'browser_automation';
   if (name.startsWith('desktop_')) return 'desktop_automation';
   if (EXTERNAL_APP_WRAPPERS.has(name) || name.startsWith('connector_') || name.startsWith('x_api_')) return 'external_apps';
   if (name.startsWith('mcp__')) return 'mcp_server_tools';
@@ -195,9 +205,7 @@ export function classifyToolFromManifest(nameInput: string, options: { isSavedCo
 
 export function getToolInstructionMetadata(name: string, options: { isSavedComposite?: (name: string) => boolean } = {}): ToolInstructionMetadata {
   const category = classifyToolFromManifest(name, options);
-  const additionalAvailability: ToolCategoryId[] = ['search_files', 'read_files_batch', 'file_tree'].includes(name)
-    ? ['prometheus_source_read']
-    : [];
+  const additionalAvailability = getAdditionalToolCategories(name);
   return {
     name,
     category,
@@ -206,6 +214,13 @@ export function getToolInstructionMetadata(name: string, options: { isSavedCompo
     policyIds: category ? [...TOOL_CATEGORY_MANIFEST[category].policyIds] : [],
     untrustedOutput: /^(browser_|web_|mcp__|connector_|x_api_)/.test(name),
   };
+}
+
+/** Categories other than the tool's own that also expose its schema. */
+export function getAdditionalToolCategories(name: string): ToolCategoryId[] {
+  if (name === 'search_files' || name === 'read_files_batch' || name === 'file_tree' || name === 'validate_file') return ['prometheus_source_read'];
+  if (name === 'request_final_action_approval') return ['desktop_automation'];
+  return [];
 }
 
 export function isToolAvailableForManifestCategory(name: string, category: ToolCategoryId): boolean {

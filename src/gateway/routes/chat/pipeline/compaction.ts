@@ -2,10 +2,12 @@ import path from 'path';
 import { compactLabels } from '../../../chat/manual-compact-state';
 import { getConfig } from '../../../../config/config';
 import { getOllamaClient } from '../../../../agents/ollama-client';
-import { getUsageCalibration } from '../../../../providers/model-usage';
+import { getUsageCalibration, resolveProviderPromptTokens } from '../../../../providers/model-usage';
+import { anthropicToolClearingTriggerTokens } from '../../../../providers/anthropic-context-editing';
+import type { ModelUsage, ProviderContextEdits } from '../../../../providers/LLMProvider';
 import { getSession, getWorkingContextForContext, recordSessionCompaction } from '../../../session';
 import { appendDurableCommentaryContext } from '../../../context/commentary-context';
-import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../../context/model-context';
+import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile, type ContextBudget, type ModelContextProfile } from '../../../context/model-context';
 import { adaptiveCompactionTargetTokens, compactionInputBudgetTokens, runCompactionTransaction } from '../../../context/compaction-safety';
 import { compactionDeadlineMs, midWorkflowCompactionRetryAllowed, recordMidWorkflowCompactionOutcome, withCompactionDeadline } from '../../../context/compaction-deadline';
 import { recordCompactionRequestPressure } from '../../../context/compaction-pressure';
@@ -260,6 +262,91 @@ export async function runContextCompactor(input: ContextCompactorRunInput): Prom
   }
 }
 
+/**
+ * What the provider actually counted for the latest request of this turn.
+ * Text estimates miss content the provider replays on every tool round
+ * (Claude thinking blocks, Codex reasoning items), which in a long turn can be
+ * half the prompt. Anchoring on the reported count keeps compaction honest.
+ */
+export interface ObservedProviderContext {
+  providerId: string;
+  model: string;
+  /** Prompt tokens the provider reported (input + cache), plus anything it cleared server-side. */
+  promptTokens: number;
+  /** Output of that response, including thinking that is replayed on the next request. */
+  outputTokens: number;
+  /** messages.length when that request was sent; anything after it is new since. */
+  messageCount: number;
+}
+
+export function observeProviderContext(
+  result: { usage?: ModelUsage; contextEdits?: ProviderContextEdits } | undefined,
+  messageCount: number,
+  profile: Pick<ModelContextProfile, 'providerId' | 'model'> | undefined,
+): ObservedProviderContext | undefined {
+  const usage = result?.usage;
+  if (!profile || !usage || usage.source === 'estimated') return undefined;
+  const reported = resolveProviderPromptTokens({
+    provider: profile.providerId,
+    inputTokens: usage.inputTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+  });
+  if (!(reported > 0)) return undefined;
+  return {
+    providerId: profile.providerId,
+    model: profile.model,
+    // Content the provider cleared is still in our history and is re-sent next round.
+    promptTokens: reported + Math.max(0, Number(result?.contextEdits?.clearedInputTokens) || 0),
+    outputTokens: Math.max(0, Number(usage.outputTokens) || 0),
+    messageCount: Math.max(0, Math.floor(messageCount)),
+  };
+}
+
+/** Next request size from the provider's own count plus an estimate of what was added since; 0 when unusable. */
+export function observedContextTokens(
+  observed: ObservedProviderContext | undefined,
+  messages: unknown[],
+  profile: ModelContextProfile,
+): number {
+  if (!observed || observed.providerId !== profile.providerId || observed.model !== profile.model) return 0;
+  // Messages were replaced (compaction) since the anchor: it no longer describes this history.
+  if (observed.messageCount > messages.length || observed.promptTokens <= 0) return 0;
+  const added = estimateMessageTokenBreakdownForModel(messages.slice(observed.messageCount), profile).totalTokens;
+  return observed.promptTokens + observed.outputTokens + added;
+}
+
+/**
+ * Mid-workflow compaction owns long-turn context. Where Prometheus enables
+ * Claude's server-side tool-result clearing (a backstop), compaction must fire
+ * first, with headroom for one more round of estimation error.
+ */
+export function midWorkflowTriggerTokens(budgetTriggerTokens: number, profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>, config: unknown = getConfig().getConfig()): number {
+  const clearing = /^anthropic$/i.test(String(profile.providerId || ''))
+    ? anthropicToolClearingTriggerTokens(profile.model, profile.contextWindowTokens, config)
+    : 0;
+  if (!clearing) return budgetTriggerTokens;
+  return Math.max(1, Math.min(budgetTriggerTokens, clearing - Math.max(16_000, Math.floor(clearing * 0.05))));
+}
+
+/** Request-pressure route key. The compaction pipeline records under it and the
+ * context-pressure router reads with it, so both must use this one builder. */
+export function midWorkflowPressureRoute(
+  profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>,
+  budget: Pick<ContextBudget, 'inputBudgetTokens' | 'compactionTriggerTokens'>,
+  config?: unknown,
+) {
+  return {
+    providerId: profile.providerId,
+    model: profile.model,
+    contextWindowTokens: profile.contextWindowTokens,
+    inputBudgetTokens: budget.inputBudgetTokens,
+    compactionTriggerTokens: config === undefined
+      ? midWorkflowTriggerTokens(budget.compactionTriggerTokens, profile)
+      : midWorkflowTriggerTokens(budget.compactionTriggerTokens, profile, config),
+  };
+}
+
 export async function maybeRunMidWorkflowCompaction(input: {
   sessionId: string;
   messages: Array<any>;
@@ -269,21 +356,22 @@ export async function maybeRunMidWorkflowCompaction(input: {
   abortSignal?: { aborted: boolean; signal?: AbortSignal };
   reasonHint?: string;
   routeSnapshot?: TurnRouteSnapshot;
+  /** Provider-reported size of the latest request in this turn (see observeProviderContext). */
+  observed?: ObservedProviderContext;
 }): Promise<{ compacted: boolean; summaryText?: string; projectedTokens: number; triggerTokens: number }> {
   const profile = input.routeSnapshot?.contextProfile || resolveActiveModelContextProfile();
   const budget = input.routeSnapshot?.contextBudget || buildContextBudget(profile);
+  const pressureRoute = midWorkflowPressureRoute(profile, budget);
+  const triggerTokens = pressureRoute.compactionTriggerTokens;
   // Correct the raw model-tokenizer estimate toward real provider input-token
   // counts so the mid-workflow trigger fires at the same effective fullness the
   // provider actually sees. Clamped + default-1.0 until enough samples exist.
   const calibrationFactor = getUsageCalibration(profile.providerId, profile.model).factor || 1;
   const projectedBreakdown = estimateMessageTokenBreakdownForModel(input.messages, profile);
-  const projectedTokens = Math.round(projectedBreakdown.totalTokens * calibrationFactor);
-  const pressureRoute = {
-    providerId: profile.providerId, model: profile.model,
-    contextWindowTokens: profile.contextWindowTokens,
-    inputBudgetTokens: budget.inputBudgetTokens,
-    compactionTriggerTokens: budget.compactionTriggerTokens,
-  };
+  const projectedTokens = Math.max(
+    Math.round(projectedBreakdown.totalTokens * calibrationFactor),
+    observedContextTokens(input.observed, input.messages, profile),
+  );
   recordCompactionRequestPressure(input.sessionId, getSession(input.sessionId), pressureRoute, projectedTokens);
   const policy = resolveRollingCompactionPolicy();
   const recentToolText = formatCompactionToolResults(input.sessionId, input.toolResults, policy.toolTurns);
@@ -292,15 +380,15 @@ export async function maybeRunMidWorkflowCompaction(input: {
     getWorkingContextForContext(input.sessionId, 8_000),
   ].filter(Boolean).join('\n\n');
   const recentToolTokens = Math.round(estimateTextTokensForModel(recentToolText, profile.tokenizer) * calibrationFactor);
-  if (!policy.enabled) return { compacted: false, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+  if (!policy.enabled) return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
   // Tool-log growth is bounded separately; it must not retire the entire
   // transcript while the active model request still fits its context budget.
-  const shouldCompact = projectedTokens >= budget.compactionTriggerTokens;
-  if (!shouldCompact) return { compacted: false, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+  const shouldCompact = projectedTokens >= triggerTokens;
+  if (!shouldCompact) return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
   // A failed attempt must not be repeated on every tool round: each retry
   // re-sends the full oversized request and blocks the turn for the deadline.
-  if (!midWorkflowCompactionRetryAllowed(input.sessionId, projectedTokens, budget.compactionTriggerTokens, Date.now(), profile.contextWindowTokens)) {
-    return { compacted: false, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+  if (!midWorkflowCompactionRetryAllowed(input.sessionId, projectedTokens, triggerTokens, Date.now(), profile.contextWindowTokens)) {
+    return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
   }
 
   const reason = 'projected_context_over_budget';
@@ -311,7 +399,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
       mode: 'mid_workflow',
       reason: input.reasonHint || reason,
       projected_tokens: projectedTokens,
-      trigger_tokens: budget.compactionTriggerTokens,
+      trigger_tokens: triggerTokens,
       input_budget_tokens: budget.inputBudgetTokens,
       context_window_tokens: profile.contextWindowTokens,
       provider: profile.providerId,
@@ -362,7 +450,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
       recordMeta: {
         reason,
         projected_tokens: projectedTokens,
-        trigger_tokens: budget.compactionTriggerTokens,
+        trigger_tokens: triggerTokens,
         input_budget_tokens: budget.inputBudgetTokens,
         context_window_tokens: profile.contextWindowTokens,
         provider: profile.providerId,
@@ -373,7 +461,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
       },
     });
     if (!compactorResult.compacted || !compactorResult.summaryText) {
-      if (input.abortSignal?.aborted) return { compacted: false, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+      if (input.abortSignal?.aborted) return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
       recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, false);
       input.sendSSE('tool_result', {
         action: CONTEXT_COMPACTION_TOOL_NAME,
@@ -389,7 +477,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
           input_budget_tokens: budget.inputBudgetTokens,
         },
       });
-      return { compacted: false, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+      return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
     }
     const boundedSummary = compactorResult.summaryText;
     recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, true);
@@ -431,7 +519,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
         largest_messages_after: newProjectedBreakdown.largestMessages,
       },
     });
-    return { compacted: true, summaryText: boundedSummary, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+    return { compacted: true, summaryText: boundedSummary, projectedTokens, triggerTokens: triggerTokens };
   } catch (err: any) {
     console.warn('[v2] Mid-workflow compaction failed:', err?.message || err);
     if (!input.abortSignal?.aborted) recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, false);
@@ -449,6 +537,6 @@ export async function maybeRunMidWorkflowCompaction(input: {
         input_budget_tokens: budget.inputBudgetTokens,
       },
     });
-    return { compacted: false, projectedTokens, triggerTokens: budget.compactionTriggerTokens };
+    return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
   }
 }

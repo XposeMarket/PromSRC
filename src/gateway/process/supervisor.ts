@@ -377,7 +377,9 @@ export class ProcessSupervisor {
       if (!shell) throw new Error(`Executable not found: ${argv[0]}`);
       return {requestedShell:'auto' as const, shellKind:'powershell' as const, shell, args:argv.slice(1), direct:true as const};
     })() : input.pty === true ? null : getDirectInvocation(command, input.shell, commandEnv);
-    const invocation = directInvocation || getShellInvocation(command, input.shell);
+    const invocation = input.interactive && input.pty === true
+      ? { requestedShell: 'auto' as const, shellKind: input.interactive.kind, shell: input.interactive.shell, args: [...input.interactive.args] }
+      : directInvocation || getShellInvocation(command, input.shell);
     const record: ProcessRunRecord = {
       runId,
       sessionId: input.sessionId,
@@ -399,6 +401,9 @@ export class ProcessSupervisor {
       startedAt,
       updatedAt: startedAt,
       stdinOpen: input.stdinMode === 'pipe' || input.input != null || input.pty === true,
+      ...(input.owner === 'user' ? { owner: 'user' as const } : {}),
+      ...(input.interactive && input.pty === true ? { interactive: true } : {}),
+      ...(input.pty === true ? { cols: input.cols || 120, rows: input.rows || 30 } : {}),
       stdoutBytes: 0,
       stderrBytes: 0,
       outputPreview: '',
@@ -677,8 +682,8 @@ export class ProcessSupervisor {
 
     const ptyProcess = pty.spawn(invocation.shell, invocation.args, {
       name: 'xterm-color',
-      cols: 120,
-      rows: 30,
+      cols: record.cols || 120,
+      rows: record.rows || 30,
       cwd,
       env: resolveCommandEnv() as any,
     });
@@ -808,12 +813,21 @@ export class ProcessSupervisor {
       write: (data: string) => {
         if (settled) return false;
         ptyProcess.write(String(data));
-        updateRecord({ waitingForInputHint: false, stdinOpen: true });
+        // Interactive terminals send every keystroke here: only persist and
+        // broadcast when the record actually changes.
+        if (record.waitingForInputHint || !record.stdinOpen) updateRecord({ waitingForInputHint: false, stdinOpen: true });
         return true;
       },
       closeStdin: () => {
         if (settled) return false;
         updateRecord({ stdinOpen: false, waitingForInputHint: false });
+        return true;
+      },
+      resize: (cols: number, rows: number) => {
+        if (settled) return false;
+        try { ptyProcess.resize(cols, rows); } catch { return false; }
+        record.cols = cols;
+        record.rows = rows;
         return true;
       },
     };
@@ -839,6 +853,20 @@ export class ProcessSupervisor {
     const run = this.active.get(runId);
     if (!run) return false;
     return run.closeStdin();
+  }
+
+  resize(runId: string, cols: number, rows: number): boolean {
+    const run = this.active.get(runId);
+    return !!run?.resize && run.resize(cols, rows);
+  }
+
+  /** Remember (and broadcast) that Prom typed into a user terminal so the UI can mark it. */
+  recordAgentInput(runId: string, text: string): void {
+    const run = this.active.get(runId);
+    if (!run || run.record.owner !== 'user') return;
+    const entry = { at: nowIso(), text: String(text || '').slice(0, 500), offset: run.record.stdoutBytes };
+    run.record.agentInputs = [...(run.record.agentInputs || []), entry].slice(-50);
+    this.persistAndBroadcast(run.record, 'process_run_agent_input', { input: entry });
   }
 
   private readonly completionObservers = new CompletionObservers<ProcessRunExit>();

@@ -87,21 +87,35 @@ function normalizedPath(value: string): string {
   return path.resolve(value);
 }
 
-function existsAsRegularFile(value: string): boolean {
-  try {
-    const stat = fs.lstatSync(value);
-    return stat.isFile() && !stat.isSymbolicLink();
-  } catch {
-    return false;
-  }
+/*
+ * Discovery walks every known agent folder (up to 4,000 files per source, plus Codex rollouts).
+ * As synchronous lstat/readdir it froze the whole gateway for 1.5-5.5 s per scan, and the stall
+ * watchdog restarted it more than once (Nov 21-28 2026). Every filesystem call here is now an
+ * fs.promises call on libuv's thread pool, with a small bounded fan-out per directory, so the
+ * event loop keeps serving chats while a scan runs.
+ */
+const LSTAT_FANOUT = 16;
+
+async function lstatOrNull(value: string): Promise<fs.Stats | null> {
+  try { return await fs.promises.lstat(value); } catch { return null; }
 }
 
-function existsAsDirectory(value: string): boolean {
-  try {
-    const stat = fs.lstatSync(value);
-    return stat.isDirectory() && !stat.isSymbolicLink();
-  } catch {
-    return false;
+async function existsAsRegularFile(value: string): Promise<boolean> {
+  const stat = await lstatOrNull(value);
+  return !!stat && stat.isFile() && !stat.isSymbolicLink();
+}
+
+async function existsAsDirectory(value: string): Promise<boolean> {
+  const stat = await lstatOrNull(value);
+  return !!stat && stat.isDirectory() && !stat.isSymbolicLink();
+}
+
+/** lstat a directory's entries in bounded parallel chunks, preserving entry order. */
+async function* statEntries(dir: string, entries: fs.Dirent[]): AsyncGenerator<{ entry: fs.Dirent; next: string; stat: fs.Stats | null }> {
+  for (let i = 0; i < entries.length; i += LSTAT_FANOUT) {
+    const chunk = entries.slice(i, i + LSTAT_FANOUT);
+    const stats = await Promise.all(chunk.map((entry) => lstatOrNull(path.join(dir, entry.name))));
+    for (let j = 0; j < chunk.length; j += 1) yield { entry: chunk[j], next: path.join(dir, chunk[j].name), stat: stats[j] };
   }
 }
 
@@ -122,28 +136,25 @@ function isSetupFile(relativePath: string): boolean {
     || /\.(json|yaml|yml|toml|env|md)$/i.test(lower);
 }
 
-function scanPath(root: string, adapter: ImportAdapterId, mode: CandidateDefinition['mode']): ScanStats {
+async function scanPath(root: string, adapter: ImportAdapterId, mode: CandidateDefinition['mode']): Promise<ScanStats> {
   const stats: ScanStats = { files: 0, bytes: 0, transcriptCount: 0, setupFileCount: 0, capped: false };
-  const visit = (current: string, relative: string, depth: number) => {
+  const visit = async (current: string, relative: string, depth: number): Promise<void> => {
     if (stats.files >= MAX_SCAN_FILES) {
       stats.capped = true;
       return;
     }
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
+      entries = await fs.promises.readdir(current, { withFileTypes: true });
     } catch {
       return;
     }
-    for (const entry of entries) {
+    for await (const { entry, next, stat } of statEntries(current, entries)) {
       if (stats.capped) return;
-      const next = path.join(current, entry.name);
       const nextRelative = relative ? `${relative}/${entry.name}` : entry.name;
-      let stat: fs.Stats;
-      try { stat = fs.lstatSync(next); } catch { continue; }
-      if (stat.isSymbolicLink()) continue;
+      if (!stat || stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) {
-        if (depth < MAX_SCAN_DEPTH) visit(next, nextRelative, depth + 1);
+        if (depth < MAX_SCAN_DEPTH) await visit(next, nextRelative, depth + 1);
         continue;
       }
       if (!stat.isFile()) continue;
@@ -156,19 +167,38 @@ function scanPath(root: string, adapter: ImportAdapterId, mode: CandidateDefinit
   };
 
   if (mode === 'file') {
-    try {
-      const stat = fs.lstatSync(root);
-      if (!stat.isSymbolicLink() && stat.isFile()) {
-        stats.files = 1;
-        stats.bytes = stat.size;
-        stats.transcriptCount = isTranscriptFile(path.basename(root), adapter) ? 1 : 0;
-        stats.setupFileCount = isSetupFile(path.basename(root)) ? 1 : 0;
-      }
-    } catch { /* absent or unreadable */ }
+    const stat = await lstatOrNull(root);
+    if (stat && !stat.isSymbolicLink() && stat.isFile()) {
+      stats.files = 1;
+      stats.bytes = stat.size;
+      stats.transcriptCount = isTranscriptFile(path.basename(root), adapter) ? 1 : 0;
+      stats.setupFileCount = isSetupFile(path.basename(root)) ? 1 : 0;
+    }
     return stats;
   }
-  if (existsAsDirectory(root)) visit(root, '', 0);
+  if (await existsAsDirectory(root)) await visit(root, '', 0);
   return stats;
+}
+
+/** Async twin of listCodexRolloutFiles for discovery (same bounds, order and filter). */
+async function listCodexRolloutFilesAsync(root: string): Promise<Array<{ absolutePath: string; relativePath: string; bytes: number }>> {
+  const out: Array<{ absolutePath: string; relativePath: string; bytes: number }> = [];
+  const walk = async (current: string, relative: string, depth: number): Promise<void> => {
+    if (out.length >= 8_000 || depth > MAX_SCAN_DEPTH) return;
+    let entries: fs.Dirent[];
+    try { entries = await fs.promises.readdir(current, { withFileTypes: true }); } catch { return; }
+    for await (const { entry, next, stat } of statEntries(current, entries)) {
+      if (out.length >= 8_000) return;
+      const nextRelative = relative ? `${relative}/${entry.name}` : entry.name;
+      if (!stat || stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) { await walk(next, nextRelative, depth + 1); continue; }
+      if (stat.isFile() && /^rollout[-_].+\.jsonl$/i.test(entry.name)) {
+        out.push({ absolutePath: next, relativePath: nextRelative.replace(/\\/g, '/'), bytes: stat.size });
+      }
+    }
+  };
+  await walk(root, '', 0);
+  return out.sort((a, b) => b.relativePath.localeCompare(a.relativePath));
 }
 
 export function listCodexRolloutFiles(root: string): Array<{ absolutePath: string; relativePath: string; bytes: number }> {
@@ -199,8 +229,8 @@ export function listCodexRolloutFiles(root: string): Array<{ absolutePath: strin
   return out.sort((a, b) => b.relativePath.localeCompare(a.relativePath));
 }
 
-function codexBatches(root: string): ImportSourceBatch[] {
-  const files = listCodexRolloutFiles(root);
+async function codexBatches(root: string): Promise<ImportSourceBatch[]> {
+  const files = await listCodexRolloutFilesAsync(root);
   const batches: ImportSourceBatch[] = [];
   let current: typeof files = [];
   let currentBytes = 0;
@@ -248,7 +278,7 @@ function candidate(
   };
 }
 
-function chatGptExportCandidates(homeDir: string): CandidateDefinition[] {
+async function chatGptExportCandidates(homeDir: string): Promise<CandidateDefinition[]> {
   const roots = [
     path.join(homeDir, 'Downloads'),
     path.join(homeDir, 'Desktop'),
@@ -256,9 +286,9 @@ function chatGptExportCandidates(homeDir: string): CandidateDefinition[] {
   ];
   const out: CandidateDefinition[] = [];
   for (const root of roots) {
-    if (!existsAsDirectory(root)) continue;
+    if (!(await existsAsDirectory(root))) continue;
     let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(root, { withFileTypes: true }).slice(0, MAX_EXPORT_DIRECTORY_ENTRIES); } catch { continue; }
+    try { entries = (await fs.promises.readdir(root, { withFileTypes: true })).slice(0, MAX_EXPORT_DIRECTORY_ENTRIES); } catch { continue; }
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const lower = entry.name.toLowerCase();
@@ -297,7 +327,7 @@ export function agentConversationRoot(agentId: string, options: ImportDiscoveryO
 }
 
 
-function definitions(options: Required<Pick<ImportDiscoveryOptions, 'homeDir' | 'localAppData' | 'appData'>>): CandidateDefinition[] {
+function definitions(options: Required<Pick<ImportDiscoveryOptions, 'homeDir' | 'localAppData' | 'appData'>>, exportCandidates: CandidateDefinition[]): CandidateDefinition[] {
   const { homeDir, localAppData, appData } = options;
   return [
     candidate({
@@ -382,24 +412,25 @@ function definitions(options: Required<Pick<ImportDiscoveryOptions, 'homeDir' | 
       includeWhen: (stats) => stats.transcriptCount > 0,
       notes: ['Cursor local database/history artifacts are supported where the schema exposes transcript messages.'],
     })),
-    ...chatGptExportCandidates(homeDir),
+    ...exportCandidates,
   ];
 }
 
-export function discoverImportSources(options: ImportDiscoveryOptions = {}): ImportDiscoveryResult {
+export async function discoverImportSources(options: ImportDiscoveryOptions = {}): Promise<ImportDiscoveryResult> {
   const homeDir = normalizedPath(options.homeDir || os.homedir());
   const localAppData = normalizedPath(options.localAppData || defaultLocalAppData(homeDir));
   const appData = normalizedPath(options.appData || defaultAppData(homeDir));
   const seen = new Set<string>();
   const sources: DiscoveredImportSource[] = [];
 
-  for (const definition of definitions({ homeDir, localAppData, appData })) {
+  const exportCandidates = await chatGptExportCandidates(homeDir);
+  for (const definition of definitions({ homeDir, localAppData, appData }, exportCandidates)) {
     const root = normalizedPath(definition.root);
     const dedupe = `${definition.kind}:${root.toLowerCase()}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
-    if (definition.mode === 'directory' ? !existsAsDirectory(root) : !existsAsRegularFile(root)) continue;
-    const stats = scanPath(root, definition.adapter, definition.mode);
+    if (definition.mode === 'directory' ? !(await existsAsDirectory(root)) : !(await existsAsRegularFile(root))) continue;
+    const stats = await scanPath(root, definition.adapter, definition.mode);
     if (!definition.includeWhen(stats)) continue;
     const notes = [...(definition.notes || [])];
     if (stats.capped) notes.push('Discovery reached its safety bound; build a preview to validate the complete selected source.');
@@ -410,7 +441,7 @@ export function discoverImportSources(options: ImportDiscoveryOptions = {}): Imp
         ? 'This source is larger than the bounded discovery scan. Choose a smaller subfolder for preview.'
         : `This source exceeds the ${Math.round(MAX_SCAN_BYTES / 1024 / 1024)} MiB single-import safety limit. Choose a smaller subfolder.`;
     if (previewBlockReason) notes.push(previewBlockReason);
-    const batches = definition.adapter === 'codex-local' && definition.kind === 'conversation' ? codexBatches(root) : [];
+    const batches = definition.adapter === 'codex-local' && definition.kind === 'conversation' ? await codexBatches(root) : [];
     if (batches.length > 1) notes.push(`Codex sessions are available as ${batches.length} bounded import batches; each batch gets its own preview, retry, and rollback record.`);
     sources.push({
       id: definition.id,

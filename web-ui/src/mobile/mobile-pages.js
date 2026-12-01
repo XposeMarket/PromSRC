@@ -5,11 +5,12 @@ import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 import { mobileStreamOwner } from './mobile-stream-owner.js';
 import { reconcileMobileStaleRuns } from './mobile-turn-lifecycle.js';
 import { renderAgentPet } from '../components/agent-pets.js';
-import { isMobileDeliveryRow, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
+import { latestMobileEditOwner, isMobileDeliveryRow, isMobileLocalDeliveryTarget, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
 import {
   ICONS, icon, escapeHtml, el, renderMobileHeader, wireHeaderActions, openDrawer, invalidateMobileDrawerSessions, refreshMobileDrawerSessions, isMobileChatPinned, toggleMobileChatPin,
 } from './mobile-shell.js';
 import { pmToast } from './mobile-feedback.js';
+import { mobileCardImageSources, mobileCardImageOnError } from './mobile-card-images.js';
 import { mobileApprovalCardCopy, mobileApprovalExpiryText, mobileApprovalRiskText, mobileApprovalSlideOutcome } from './mobile-approval-copy.js';
 import {
   formatMobileChatTime as _formatChatTime,
@@ -74,7 +75,7 @@ import {
  } from './mobile-api.js';
 import {
   getGateway,
-  loadGatewayCatalog,
+  gatewayDisplayName, loadGatewayCatalog,
   MOBILE_GATEWAY_STATUS,
   probeGateway,
   gatewayStatusLabel,
@@ -92,7 +93,7 @@ import {
   setPendingGatewayPair,
 } from './mobile-gateway-catalog.js';
 import { getAccount } from '../auth/account.js';
-import { renderMd, setInnerHTMLPreservingVisuals, withoutInlineCards } from '../utils.js';
+import { renderMd, setInnerHTMLPreservingVisuals, canAdoptVisualRow, withoutInlineCards } from '../utils.js';
 import { renderSourcePills } from '../cards/index.js';
 import { presentChatError, presentGoalAction } from '../chat-error-presentation.js';
 import { wsEventBus, wsSend } from '../ws.js';
@@ -299,6 +300,16 @@ if (!window.__pmMobileCompletionToastBridgeInstalled) {
       key: `delivery:${msg.batchId || msg.attachmentPath || msg.text || ''}`,
       title: 'New delivery',
       summary: msg.text || msg.caption || msg.fileName || 'Prometheus sent an update.',
+      route: _mobileCompletionRoute(msg),
+    });
+  });
+  // Reminder timers post without a model turn, so nothing streams: say it here.
+  wsEventBus.on('timer_done', (msg = {}) => {
+    if (String(msg.delivery || '') !== 'notify') return;
+    _showMobileCompletionToast({
+      key: `timer:${msg.timerId || msg.timer?.id || ''}`,
+      title: 'Reminder',
+      summary: msg.timer?.instruction || msg.result || 'Reminder',
       route: _mobileCompletionRoute(msg),
     });
   });
@@ -2879,7 +2890,7 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
       processEntries: [],
       liveTraceEntries: [],
       agentExecutionMode: 'execute',
-      suppressWorkTimer: true,
+      suppressWorkTimer: true, fileChanges: latestAi.fileChanges,
       _clientRequestId: latestAi._clientRequestId || data?.clientRequestId || '',
       // Same live stream continues after a steer; terminal frames match on it.
       _streamId: String(latestAi._streamId || workflowStreamId || '').trim(),
@@ -6888,8 +6899,9 @@ function _refreshMobileDeliveryThread(sid) {
 }
 
 function _appendMobileDeliveryNotification(msg = {}) {
-  const sid = String(msg.sessionId || __pmChat.activeSessionId || MOBILE_CHAT_SESSION_ID).trim() || MOBILE_CHAT_SESSION_ID;
-  if (!__pmChat.threads[sid]) __pmChat.threads[sid] = [];
+  const sid = String(msg.sessionId || '').trim();
+  // Unknown threads load from durable history; a partial cache suppresses loading and retry.
+  if (!sid || !Object.hasOwn(__pmChat.threads, sid) || !Array.isArray(__pmChat.threads[sid])) return;
   const text = String(msg.text || msg.caption || '').trim();
   const media = _deliveryNotificationToMobileMedia(msg);
   const key = media ? _mobileMediaKey(media) : '';
@@ -6941,8 +6953,9 @@ function _appendMobileDeliveryNotification(msg = {}) {
 if (!window.__pmMobileDeliveryBridgeInstalled) {
   window.__pmMobileDeliveryBridgeInstalled = true;
   wsEventBus.on('delivery_notification', (msg = {}) => {
-    const target = String(msg.target || '').toLowerCase();
-    if (target && target !== 'mobile' && target !== 'all') return;
+    // Session-scoped: a 'web'-labelled origin delivery still belongs in this
+    // session's thread on the phone (the toast alone is not the delivery).
+    if (!isMobileLocalDeliveryTarget(msg.target)) return;
     _appendMobileDeliveryNotification(msg);
   });
 }
@@ -7989,7 +8002,7 @@ function _mergeMobileWorkspaceChangeEvent(event = {}) {
   });
   if (!incoming) return false;
   const thread = Array.isArray(__pmChat.threads?.[sessionId]) ? __pmChat.threads[sessionId] : [];
-  const target = [...thread].reverse().find((message) => message?.role === 'ai' || message?.role === 'assistant');
+  const target = latestMobileEditOwner(thread);
   if (!target) return false;
   const existing = _normalizeMobileFileChanges(target.fileChanges);
   const files = [...(existing?.files || []), ...incoming.files];
@@ -8092,10 +8105,12 @@ function _renderMobileFileChanges(fileChanges) {
   return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
 }
 
-function _productCarouselImageUrl(item) {
-  const imagePath = String(item?.imagePath || '').trim();
-  if (imagePath) return `/api/canvas/download?path=${encodeURIComponent(imagePath)}`;
-  return String(item?.imageUrl || '').trim();
+// Local copy via the authenticated gateway URL (origin + pairing token), with
+// the original remote image as fallback. See mobile-card-images.js.
+function _mobileCardImg(item, cls, onFinalError) {
+  const { src, fallback } = mobileCardImageSources(item, { inline: buildInlineMediaUrl, preview: buildMobileVisionPreviewUrl });
+  if (!src) return '';
+  return `<img class="${cls}" src="${escapeHtml(src)}"${fallback ? ` data-fallback="${escapeHtml(fallback)}"` : ''} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="${escapeHtml(mobileCardImageOnError(onFinalError))}">`;
 }
 
 function _renderMobileProductCarousel(message) {
@@ -8105,7 +8120,7 @@ function _renderMobileProductCarousel(message) {
   const title = String(carousel?.title || '').trim();
   const cards = items.map((item) => {
     const productUrl = String(item?.productUrl || '').trim();
-    const imgSrc = _productCarouselImageUrl(item);
+    const imgHtml = _mobileCardImg(item, 'pm-product-img', "var p=document.createElement('div');p.className='pm-product-img pm-product-img-placeholder';this.replaceWith(p);");
     const tag = String(item?.tag || item?.badge || '').trim();
     const price = String(item?.price || '').trim();
     const desc = String(item?.description || '').trim();
@@ -8118,7 +8133,7 @@ function _renderMobileProductCarousel(message) {
       : '';
     const body = `
       <div class="pm-product-img-wrap">
-        ${imgSrc ? `<img class="pm-product-img" src="${escapeHtml(imgSrc)}" alt="" loading="lazy">` : '<div class="pm-product-img pm-product-img-placeholder"></div>'}
+        ${imgHtml || '<div class="pm-product-img pm-product-img-placeholder"></div>'}
         ${tag ? `<span class="pm-product-tag">${escapeHtml(tag)}</span>` : ''}
       </div>
       <strong class="pm-product-title">${escapeHtml(String(item?.title || 'Product'))}</strong>
@@ -8485,14 +8500,12 @@ function _renderMobileSources(a) {
   const title = String(a?.title || '').trim();
   const cards = items.map((it) => {
     const url = String(it.url || '').trim();
-    const img = it.imagePath
-      ? `/api/canvas/download?path=${encodeURIComponent(String(it.imagePath))}`
-      : String(it.imageUrl || '').trim();
+    const imgHtml = _mobileCardImg(it, 'pm-src-img', "this.closest('.pm-src-img-wrap')?.classList.add('pm-src-img-missing');this.remove();");
     const publisher = String(it.publisher || '').trim();
     const headline = String(it.title || url || 'Source').trim();
     const date = String(it.publishedAt || '').trim();
     const inner = `
-      <div class="pm-src-img-wrap${img ? '' : ' pm-src-img-missing'}">${img ? `<img class="pm-src-img" src="${escapeHtml(img)}" alt="" loading="lazy" onerror="this.closest('.pm-src-img-wrap')?.classList.add('pm-src-img-missing');this.remove()">` : ''}<div class="pm-src-img-placeholder"><span>${escapeHtml(publisher || headline)}</span></div></div>
+      <div class="pm-src-img-wrap${imgHtml ? '' : ' pm-src-img-missing'}">${imgHtml}<div class="pm-src-img-placeholder"><span>${escapeHtml(publisher || headline)}</span></div></div>
       <div class="pm-src-body">
         ${publisher ? `<div class="pm-src-publisher">${escapeHtml(publisher)}</div>` : ''}
         <strong class="pm-src-title">${escapeHtml(headline)}</strong>
@@ -9603,6 +9616,7 @@ const mobileChatRendererContext = Object.freeze(Object.defineProperties({}, {
   "pmToast": { enumerable: true, get: () => pmToast },
   "reconcileKeyedTimelineRows": { enumerable: true, get: () => reconcileKeyedTimelineRows },
   "setInnerHTMLPreservingVisuals": { enumerable: true, get: () => setInnerHTMLPreservingVisuals },
+  "canAdoptVisualRow": { enumerable: true, get: () => canAdoptVisualRow },
   "uploadMobileBinaryFile": { enumerable: true, get: () => uploadMobileBinaryFile },
   "uploadMobileTextFile": { enumerable: true, get: () => uploadMobileTextFile },
   "wsEventBus": { enumerable: true, get: () => wsEventBus },
@@ -9762,6 +9776,8 @@ async function _loadMobileSources(root = document, options = {}) {
 
 function _refreshMobileSourcesForSession(sessionId) {
   const sid = String(sessionId || '').trim();
+  const panel = document.querySelector('dialog.pm-chat-sources[open]');
+  if (panel?.dataset.sessionId === sid) panel.dispatchEvent(new Event('sources-changed'));
   if (!sid || mobileSourceState.history || mobileSourceState.sessionId !== sid) return;
   const popover = document.getElementById('pm-mobile-sources-popover');
   if (!popover || popover.hidden) return;
@@ -10666,10 +10682,17 @@ async function _saveMobileHtmlVisual(block, button = null) {
 
 function _wireMobileVisualSaveButtons(root = document) {
   root?.querySelectorAll?.('.pm-bubble .visual-block[data-vis-lang="html"][data-vis-code]').forEach((block) => {
-    if (block.dataset.pmVisualSaveWired === '1') return;
+    // Streaming patches morph the block (dropping this dataset flag) but keep
+    // the save row as a visual adornment, so check for the row itself too.
+    let sibling = block.nextElementSibling;
+    while (sibling?.hasAttribute?.('data-visual-adornment')) {
+      if (sibling.classList.contains('pm-visual-save-row')) return;
+      sibling = sibling.nextElementSibling;
+    }
     block.dataset.pmVisualSaveWired = '1';
     const row = document.createElement('div');
     row.className = 'pm-visual-save-row';
+    row.setAttribute('data-visual-adornment', 'save');
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'pm-visual-save-btn';
@@ -11126,7 +11149,7 @@ function loadMobileChatPageRenderer() {
   invalidateMobileChatSessionCache,
   invalidateMobileDrawerSessions,
   isCurrentGateway,
-  loadGatewayCatalog,
+  gatewayDisplayName, loadGatewayCatalog,
   loadGatewayStatus,
   loadMobileBackgroundStatus,
   loadMobileBackgroundStatuses,

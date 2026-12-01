@@ -52,13 +52,13 @@ export { __voiceToolEntryForTesting } from './chat/voice/core-tools';
 import { parseVoiceToolResult, voiceRuntimeContextText } from './chat/voice/fallback';
 import { hasRecentVoiceWorkflowUserMessage } from './chat/voice/spoken-reply';
 /**
- * routes/chat.router.ts â€” B6 Refactor
+ * routes/chat.router.ts — B6 Refactor
  *
  * The chat pipeline: handleChat + /api/chat SSE endpoint + /api/status.
- * Extracted verbatim from server-v2.ts â€” zero logic changes.
+ * Extracted verbatim from server-v2.ts — zero logic changes.
  *
  * Module-scope singletons (cronScheduler, telegramChannel, skillsManager)
- * are injected via initChatRouter() â€” same pattern as all other routers.
+ * are injected via initChatRouter() — same pattern as all other routers.
  */
 
 
@@ -137,7 +137,10 @@ import { bindExternalAgentForRequest } from '../external-agents/turn-runner';
 import { isExternalAgentId } from '../external-agents/types';
 import { mergeHistoryWithExistingMessageMetadata } from '../history-reconciliation';
 import { buildDurableChatTraceFromFrames, buildDurableChatTraceFromProcessEntries } from '../durable-chat-trace';
-import { extractTurnFileTouches, mergeTurnFileTouches, type TurnFileTouch } from '../file-change-summary';
+import {
+  extractTurnFileTouches, mergeTurnFileTouches, type TurnFileTouch,
+  countTextFileLines, inferGitStatusAsync, measureTurnCommitChangeAsync, snapshotLineDelta,
+} from '../file-change-summary';
 import {
   appendDurableCommentaryContext,
   buildDurableCommentaryContext,
@@ -291,7 +294,7 @@ import {
   getDesktopAdvisorPacket,
 } from '../desktop-tools';
 import { desktopBackgroundReleaseSession } from '../desktop-background';
-// import { runDesktopTask } from '../tasks/desktop-task-runner'; // removed â€” module deleted
+// import { runDesktopTask } from '../tasks/desktop-task-runner'; // removed — module deleted
 import { CronScheduler } from '../scheduling/cron-scheduler';
 import { automationDashboardTool } from '../scheduling/schedule-admin-tools';
 import { cancelThreadSupervision, listThreadSupervisions } from '../threads/thread-supervision';
@@ -497,7 +500,7 @@ type TurnFileChange = {
   oldPath?: string;
   diffPreview?: string;
   binary?: boolean;
-  baselineKind?: 'git-head' | 'git-index' | 'turn-snapshot' | 'none';
+  baselineKind?: 'git-head' | 'git-index' | 'git-commit' | 'turn-snapshot' | 'none';
   baselineId?: string;
 };
 
@@ -680,7 +683,15 @@ function extractTouchedFilesFromToolResult(result: any, workspacePath: string): 
       return s && !/^src[\\/]/i.test(s) ? path.join('src', s) : s;
     }));
   }
-  if (toolName === 'apply_patch' && typeof args.patch === 'string') {
+  // Patchsets (workspace_edit action:"patchset" runs as apply_workspace_patchset)
+  // name their files per edit, not at the top level.
+  if (Array.isArray(args.edits)) {
+    for (const edit of args.edits) {
+      if (!edit || typeof edit !== 'object') continue;
+      for (const key of ['path', 'file', 'filename']) if (edit[key] != null) candidates.push(edit[key]);
+    }
+  }
+  if ((toolName === 'apply_patch' || toolName === 'workspace_edit') && typeof args.patch === 'string') {
     candidates.push(...extractPatchTargetPaths(args.patch));
   }
   return Array.from(new Set(
@@ -766,29 +777,13 @@ async function findGitRootForPath(filePath: string, workspacePath: string): Prom
   }
 }
 
-function countTextFileLines(filePath: string): number {
-  try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size > 1_000_000) return 0;
-    const content = fs.readFileSync(filePath, 'utf8');
-    if (content.includes('\0')) return 0;
-    return content.length ? content.split(/\r?\n/).length : 0;
-  } catch {
-    return 0;
-  }
-}
-
-async function inferGitStatus(root: string, relPath: string, absPath: string): Promise<TurnFileChangeStatus> {
-  try {
-    const status = (await runGitText(root, ['status', '--porcelain', '--', relPath])).trim();
-    if (/^R/.test(status)) return 'renamed';
-    if (/^\?\?/.test(status) || /^A/.test(status)) return 'added';
-    if (/^D|^.D/.test(status)) return 'deleted';
-  } catch {}
-  return 'modified';
-}
-
-export async function collectTurnFileChanges(toolResults: any[] | undefined, workspacePath: string): Promise<TurnFileChanges | undefined> {
+/**
+ * End-of-turn file changes for the live chat path (non-blocking git).
+ * `sinceMs` is when the turn started: files the turn committed (PR work)
+ * are diffed from the revision the turn started at, so they are not lost
+ * once the working tree is clean again.
+ */
+export async function collectTurnFileChanges(toolResults: any[] | undefined, workspacePath: string, options: { sinceMs?: number } = {}): Promise<TurnFileChanges | undefined> {
   const terminalChanges = Array.from(new Map(
     (Array.isArray(toolResults) ? toolResults : [])
       .flatMap((result) => extractTerminalWorkspaceChangesFromToolResult(result, workspacePath))
@@ -819,7 +814,16 @@ export async function collectTurnFileChanges(toolResults: any[] | undefined, wor
 
     if (gitRoot) {
       const relPath = path.relative(gitRoot, absPath).replace(/\\/g, '/');
-      status = await inferGitStatus(gitRoot, relPath, absPath);
+      const committed = await measureTurnCommitChangeAsync(gitRoot, relPath, absPath, options.sinceMs);
+      if (committed) {
+        if (!committed.insertions && !committed.deletions && !committed.binary && !committed.diffPreview && committed.status !== 'added') return undefined;
+        return {
+          path: absPath,
+          displayPath: normalizeDisplayPath(absPath, workspacePath),
+          ...committed,
+        } as TurnFileChange;
+      }
+      status = await inferGitStatusAsync(gitRoot, relPath);
       try {
         // Plumbing diff-index/diff-files never write .git/index (porcelain diff
         // does, even with GIT_OPTIONAL_LOCKS=0, and leaves index.lock on a kill).
@@ -845,9 +849,24 @@ export async function collectTurnFileChanges(toolResults: any[] | undefined, wor
       } catch {}
       baselineKind = status === 'modified' && !diffPreview ? 'git-index' : 'git-head';
     } else if (fs.existsSync(absPath)) {
-      insertions = snapshot ? 0 : countTextFileLines(absPath);
       status = snapshot?.existed ? 'modified' : 'added';
       baselineKind = snapshot ? 'turn-snapshot' : 'none';
+      if (snapshot?.existed) {
+        // An edited non-git file (e.g. a workspace self/ doc) used to read +0/-0
+        // here and get dropped below; count its change against the snapshot.
+        const delta = snapshotLineDelta(workspacePath, absPath, snapshot.id);
+        insertions = delta?.insertions || 0;
+        deletions = delta?.deletions || 0;
+        // Unreadable snapshot (capped/binary/large), or bytes changed with no
+        // line delta (e.g. final newline only): still a change; the File Canvas
+        // renders the real diff from the snapshot.
+        if (!delta || (delta.changed && !delta.insertions && !delta.deletions)) return {
+          path: absPath, displayPath: normalizeDisplayPath(absPath, workspacePath), status,
+          insertions: 0, deletions: 0, baselineKind, baselineId: snapshot.id,
+        };
+      } else {
+        insertions = countTextFileLines(absPath);
+      }
     }
 
     if (!fs.existsSync(absPath) && status !== 'deleted') return undefined;
@@ -1904,7 +1923,7 @@ import { getRuntimeToolCategoryIds } from '../../runtime/tool-category-manifest'
 import { PROM_VIZ_REFERENCE } from '../prom-viz-reference';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../providers/chatgpt-web/chatgpt-bridge-sessions';
 
-// â”€â”€â”€ Injected singletons (set by initChatRouter in server-v2.ts) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Injected singletons (set by initChatRouter in server-v2.ts) ──────────────
 export let _cronScheduler: CronScheduler;
 export let _telegramChannel: TelegramChannel;
 export let _skillsManager: SkillsManager;
@@ -2529,7 +2548,7 @@ async function runAdmittedMainChatTurn({
   }, 5000);
   let stopMainChatHeartbeat = () => clearInterval(heartbeat);
 
-  // â”€â”€ Model busy guard â€” block cron scheduler while user chat is running â”€â”€
+  // ── Model busy guard — block cron scheduler while user chat is running ──
   setModelBusy(true);
 
   const abortController = new AbortController();
@@ -2624,7 +2643,7 @@ async function runAdmittedMainChatTurn({
     rawSendSSE(event, data);
     if (event === 'progress_state') recordPlannedChatProgress(runtimeId, resolvedSessionId, data, String(message || 'Planned chat'), undefined, String(message || ''));
     else if (event === 'tool_call' || event === 'tool_result') recordPlannedChatActivity(runtimeId, event, data);
-    // Skip per-token checkpointing â€” token/thinking_delta are high-frequency streaming
+    // Skip per-token checkpointing — token/thinking_delta are high-frequency streaming
     // events that don't need durable persistence. 3 sync fs ops per token was killing
     // streaming throughput by blocking the Node.js event loop on every chunk.
     if (event === 'thinking_delta') {
@@ -2727,7 +2746,7 @@ async function runAdmittedMainChatTurn({
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 220);
-        return `${toolName || 'runtime step'}: ${entry?.type === 'error' ? 'error' : 'recorded'}${content ? ` â€” ${content}` : ''}`;
+        return `${toolName || 'runtime step'}: ${entry?.type === 'error' ? 'error' : 'recorded'}${content ? ` — ${content}` : ''}`;
       });
     const activeTool = String(checkpoint.toolName || '').trim();
     const visibleCommentary = String(runtimeNarrationTail || checkpoint.narrationTail || '')
@@ -2768,10 +2787,10 @@ async function runAdmittedMainChatTurn({
   res?.on('close', () => {
     if (!requestCompleted && !abortSignal.aborted) {
       if (isMobileChatRequest) {
-        console.log(`[v2] Mobile client disconnected â€” keeping task alive for session ${resolvedSessionId}`);
+        console.log(`[v2] Mobile client disconnected — keeping task alive for session ${resolvedSessionId}`);
         return;
       }
-      console.log(`[v2] Desktop client disconnected â€” keeping task alive for session ${resolvedSessionId}`);
+      console.log(`[v2] Desktop client disconnected — keeping task alive for session ${resolvedSessionId}`);
     }
   });
 
@@ -2913,7 +2932,7 @@ async function runAdmittedMainChatTurn({
         }
       }
     }
-    setModelBusy(false); // release busy guard â€” cron scheduler may now run
+    setModelBusy(false); // release busy guard — cron scheduler may now run
     const goalAfterUserTurn = snapshotMainChatGoal(resolvedSessionId);
     if (goalAfterUserTurn?.status === 'active') {
       const resumeTimer = setTimeout(() => startMainChatGoalRunner(resolvedSessionId, 'post_user_turn'), 450);
@@ -2936,14 +2955,14 @@ function isTerminalProviderCapacityFailure(error: unknown): boolean {
  * out of the ordinary Chats sidebar. */
 
 
-// â”€â”€ List sessions endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── List sessions endpoint ────────────────────────────────────────────────────
 registerSessionsRoutes(router, { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus });
 
 
 registerRoomsVoiceRoutes(router, requireSafeSessionParam);
 
 
-// â”€â”€ Get single session by ID â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Get single session by ID ──────────────────────────────────────────────────
 registerSessionsDetailRoutes(router, { requireSafeSessionParam, editRerunAbortResetSessions, startMainChatGoalRunner, broadcastMainChatGoalState, storageAwareStatus });
 
 

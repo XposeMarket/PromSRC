@@ -1,4 +1,5 @@
-import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
+import { watchDesktopSendControl } from '../desktop-send-control.js';
+import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, normalizeBusySendOverride, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
 
 /**
  * Owns the desktop send orchestration boundary.
@@ -16,6 +17,7 @@ function desktopCompactionStatusFromText(value) {
 }
 
 export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
+  watchDesktopSendControl(globalThis.document);
   // Use the authed api() helper (paired/remote desktop needs its auth headers); raw fetch is a last resort.
   loadBusyComposerModeFromServer((url) => (typeof window.api === 'function' ? window.api(url) : fetch(url).then((r) => r.json()))).catch(() => {});
   return async function sendChat(queuedMessage = null, options = {}) {
@@ -459,8 +461,10 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       window.chatHistory = sessionHistoryRef;
     }
     const sessionQueue = getSessionQueuedPrompts(thisSessionId);
+    // Ctrl/Cmd+Enter passes the opposite of the busy-composer setting for this one message.
+    const busyOverride = normalizeBusySendOverride(options.busyAction);
     if (isSessionThinking(thisSessionId)) {
-      if (!queuedTurn && isActiveMainGoalRunning(thisSessionId) && !pendingChatFiles.length) {
+      if (!queuedTurn && busyOverride !== 'queue' && isActiveMainGoalRunning(thisSessionId) && !pendingChatFiles.length) {
         const steered = await steerActiveGoalRunFromComposer(message);
         if (steered) {
           clearChatComposerAfterSend(input, thisSessionId);
@@ -514,7 +518,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       forgetLocalMainChatRequest(thisSessionId, clientRequestId);
       // Busy composer mode 'steer': the turn was just queued; steer that exact item now.
       // On failure the item stays queued (steerQueuedPrompt only removes it on success).
-      if (shouldAutoSteerBusyTurn({ mode: getCachedBusyComposerMode(), isQueuedReplay: !!queuedTurn, sessionBusy: true })
+      if (shouldAutoSteerBusyTurn({ mode: busyOverride || getCachedBusyComposerMode(), isQueuedReplay: !!queuedTurn, sessionBusy: true })
         && window.activeChatSessionId === thisSessionId && typeof window.steerQueuedPrompt === 'function') {
         await window.steerQueuedPrompt(sessionQueue.length - 1);
       }
@@ -685,7 +689,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       updateHeartbeatUI();
       renderProgressPanel();
     }
-    sendBtn.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
     updateQueuedPromptUI();
     renderIfViewingThisSession();
     if (window.activeChatSessionId === thisSessionId) maybeAutoScrollRightColumn(true);
@@ -1965,7 +1969,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         updateHeartbeatUI();
         renderChatMessages();
       }
-      sendBtn.disabled = false;
+      if (sendBtn) sendBtn.disabled = false;
       releaseChatSendLock(sendLock);
       forgetLocalMainChatRequest(thisSessionId, clientRequestId, { immediate: true });
       scheduleChatContextWindowRefresh(500);
@@ -2002,7 +2006,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       updateHeartbeatUI();
       renderChatMessages();
     }
-    sendBtn.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
     releaseChatSendLock(sendLock);
     forgetLocalMainChatRequest(thisSessionId, clientRequestId);
     settleChatContextWindowLiveTurn(thisSessionId);

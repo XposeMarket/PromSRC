@@ -919,6 +919,22 @@ export function isDesktopToolName(name: string): boolean {
   return /^desktop_[a-z0-9_]+$/i.test(String(name || '').trim());
 }
 
+/**
+ * The capture a desktop action already took (capture_after:true, or the
+ * automatic capture after an approved final action), or null. The post-action
+ * observation reuses it instead of taking a second full screenshot.
+ */
+export function extractDesktopCaptureAfter(result: unknown): string | null {
+  const text = String(result ?? '');
+  const marker = '\n\nCapture after action:\n';
+  const index = text.lastIndexOf(marker);
+  if (index < 0) return null;
+  const capture = text.slice(index + marker.length).trim();
+  // Only a successful capture (the session packet it just stored) is reusable.
+  if (!/^Desktop screenshot captured\b/.test(capture)) return null;
+  return capture;
+}
+
 /** True when a desktop tool call is itself a screenshot/vision capture. */
 export function isDesktopVisualToolName(name: string, args?: Record<string, any>): boolean {
   const toolName = String(name || '').trim().toLowerCase();
@@ -1148,13 +1164,14 @@ export function buildDesktopScreenshotContent(
   toolResult: ToolResult,
   sessionId: string,
   goalReminder: string,
+  hasVision = primarySupportsVision(),
 ): string {
   if (toolResult.error) {
     return toolResult.result + goalReminder;
   }
 
   const packet = getDesktopAdvisorPacket(sessionId);
-  const hasVisionImage = primarySupportsVision() && !!packet?.screenshotBase64;
+  const hasVisionImage = hasVision && !!packet?.screenshotBase64;
 
   return [
     toolResult.result,
@@ -1188,8 +1205,9 @@ export function buildVisionScreenshotMessage(
     viewportWidth?: number;
     viewportHeight?: number;
   },
+  hasVision = primarySupportsVision(),
 ): { role: string; content: any[] } | null {
-  if (!primarySupportsVision()) return null;
+  if (!hasVision) return null;
 
   let base64: string | undefined;
   let label: string;
