@@ -84,6 +84,11 @@
       "seconds": 17
     },
     {
+      "name": "Verify compaction anchors on provider token counts and runs before Claude's backstop clearing",
+      "run": "npx tsx src/gateway/routes/chat/pipeline/compaction-provider-anchor.regression.ts",
+      "seconds": 5
+    },
+    {
       "name": "Verify memory contradiction, freshness, deletion and poisoned recall",
       "run": "npm run test:memory-recall",
       "seconds": 1

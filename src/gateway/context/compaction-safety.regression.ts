@@ -12,7 +12,7 @@ import {
 import { readChatRouterSource } from '../../testing/chat-router-source';
 
 const routerSource = readChatRouterSource();
-assert.match(routerSource, /const shouldCompact = projectedTokens >= budget\.compactionTriggerTokens;/, 'tool-log growth alone must not compact the whole transcript');
+assert.match(routerSource, /const shouldCompact = projectedTokens >= triggerTokens;/, 'tool-log growth alone must not compact the whole transcript');
 assert.match(routerSource, /No fixed word or character cap/, 'legacy word guidance must not be a validation ceiling');
 assert.match(routerSource, /abortSignal: signal/, 'provider request must honor the combined cancellation/deadline signal');
 assert.match(routerSource, /isAborted: \(\) => signal\.aborted/, 'late provider completion must not commit after timeout');
