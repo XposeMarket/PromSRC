@@ -7,7 +7,7 @@ import { anthropicToolClearingTriggerTokens } from '../../../../providers/anthro
 import type { ModelUsage, ProviderContextEdits } from '../../../../providers/LLMProvider';
 import { getSession, getWorkingContextForContext, recordSessionCompaction } from '../../../session';
 import { appendDurableCommentaryContext } from '../../../context/commentary-context';
-import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile, type ModelContextProfile } from '../../../context/model-context';
+import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile, type ContextBudget, type ModelContextProfile } from '../../../context/model-context';
 import { adaptiveCompactionTargetTokens, compactionInputBudgetTokens, runCompactionTransaction } from '../../../context/compaction-safety';
 import { compactionDeadlineMs, midWorkflowCompactionRetryAllowed, recordMidWorkflowCompactionOutcome, withCompactionDeadline } from '../../../context/compaction-deadline';
 import { recordCompactionRequestPressure } from '../../../context/compaction-pressure';
@@ -306,7 +306,7 @@ export function observeProviderContext(
 /** Next request size from the provider's own count plus an estimate of what was added since; 0 when unusable. */
 export function observedContextTokens(
   observed: ObservedProviderContext | undefined,
-  messages: Array<any>,
+  messages: unknown[],
   profile: ModelContextProfile,
 ): number {
   if (!observed || observed.providerId !== profile.providerId || observed.model !== profile.model) return 0;
@@ -321,12 +321,30 @@ export function observedContextTokens(
  * Claude's server-side tool-result clearing (a backstop), compaction must fire
  * first, with headroom for one more round of estimation error.
  */
-export function midWorkflowTriggerTokens(budgetTriggerTokens: number, profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>, config: any = getConfig().getConfig()): number {
+export function midWorkflowTriggerTokens(budgetTriggerTokens: number, profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>, config: unknown = getConfig().getConfig()): number {
   const clearing = /^anthropic$/i.test(String(profile.providerId || ''))
     ? anthropicToolClearingTriggerTokens(profile.model, profile.contextWindowTokens, config)
     : 0;
   if (!clearing) return budgetTriggerTokens;
   return Math.max(1, Math.min(budgetTriggerTokens, clearing - Math.max(16_000, Math.floor(clearing * 0.05))));
+}
+
+/** Request-pressure route key. The compaction pipeline records under it and the
+ * context-pressure router reads with it, so both must use this one builder. */
+export function midWorkflowPressureRoute(
+  profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>,
+  budget: Pick<ContextBudget, 'inputBudgetTokens' | 'compactionTriggerTokens'>,
+  config?: unknown,
+) {
+  return {
+    providerId: profile.providerId,
+    model: profile.model,
+    contextWindowTokens: profile.contextWindowTokens,
+    inputBudgetTokens: budget.inputBudgetTokens,
+    compactionTriggerTokens: config === undefined
+      ? midWorkflowTriggerTokens(budget.compactionTriggerTokens, profile)
+      : midWorkflowTriggerTokens(budget.compactionTriggerTokens, profile, config),
+  };
 }
 
 export async function maybeRunMidWorkflowCompaction(input: {
@@ -343,7 +361,8 @@ export async function maybeRunMidWorkflowCompaction(input: {
 }): Promise<{ compacted: boolean; summaryText?: string; projectedTokens: number; triggerTokens: number }> {
   const profile = input.routeSnapshot?.contextProfile || resolveActiveModelContextProfile();
   const budget = input.routeSnapshot?.contextBudget || buildContextBudget(profile);
-  const triggerTokens = midWorkflowTriggerTokens(budget.compactionTriggerTokens, profile);
+  const pressureRoute = midWorkflowPressureRoute(profile, budget);
+  const triggerTokens = pressureRoute.compactionTriggerTokens;
   // Correct the raw model-tokenizer estimate toward real provider input-token
   // counts so the mid-workflow trigger fires at the same effective fullness the
   // provider actually sees. Clamped + default-1.0 until enough samples exist.
@@ -353,12 +372,6 @@ export async function maybeRunMidWorkflowCompaction(input: {
     Math.round(projectedBreakdown.totalTokens * calibrationFactor),
     observedContextTokens(input.observed, input.messages, profile),
   );
-  const pressureRoute = {
-    providerId: profile.providerId, model: profile.model,
-    contextWindowTokens: profile.contextWindowTokens,
-    inputBudgetTokens: budget.inputBudgetTokens,
-    compactionTriggerTokens: triggerTokens,
-  };
   recordCompactionRequestPressure(input.sessionId, getSession(input.sessionId), pressureRoute, projectedTokens);
   const policy = resolveRollingCompactionPolicy();
   const recentToolText = formatCompactionToolResults(input.sessionId, input.toolResults, policy.toolTurns);
