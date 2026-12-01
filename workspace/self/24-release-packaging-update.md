@@ -34,7 +34,7 @@
 |---|---|---|
 | Version and app main | `package.json` → `version`, `main` | At verified revision: 1.0.17 and `electron/main.js`. |
 | Electron main process | `electron/main.js` | Window/runtime boot and main lifecycle. |
-| Desktop runtime/security | `electron/preload.js`, `electron/security.js`, `electron/gateway-process.js` | Preload, bridge, gateway child and security boundary. |
+| Desktop runtime/security | `electron/preload.js`, `electron/security.js`, `electron/gateway-process.js`, `electron/reload-shortcuts.js` | Preload, bridge, gateway child and security boundary; F5/Ctrl+Shift+R for the menu-less main window. |
 | Internal build scripts | `package.json` → `build:win`, `build:mac` | `electron-builder.yml`; backend/native/helper steps. |
 | Public preparation | `package.json` → `prepare:public:desktop` | Public web/runtime and native/helper setup. |
 | Public build | `package.json` → `build:public`, platform variants | `electron-builder-public.yml`, verifier. |

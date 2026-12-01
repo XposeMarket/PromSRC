@@ -29,6 +29,7 @@ const {
 const { spawn, execSync, execFile, execFileSync }  = require('child_process');
 const { checkCompiledBuildFreshness } = require('./compiled-build-freshness');
 const { createGatewayLog } = require('./gateway-log');
+const { installReloadShortcuts } = require('./reload-shortcuts');
 const path       = require('path');
 const http       = require('http');
 const net        = require('net');
@@ -4516,6 +4517,10 @@ function createWindow() {
   };
   mainWindow.webContents.on('will-navigate', guardMainNavigation);
   mainWindow.webContents.on('will-redirect', guardMainNavigation);
+  // No application menu means no default Reload accelerators (F5, Ctrl+R).
+  installReloadShortcuts(mainWindow.webContents, {
+    onReload: (action) => writeGatewayLog(`[main] Renderer ${action} from keyboard\n`),
+  });
 
   // The native browser is a separate view layered ABOVE the renderer. When the
   // renderer reloads (gateway restart reconnect, refresh, crash recovery) the

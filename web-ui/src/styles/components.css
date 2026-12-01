@@ -4087,7 +4087,6 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   min-width: 0;
   box-sizing: border-box;
   border-left: 3px solid rgba(245, 158, 11, 0.62);
-  padding-left: 10px;
   color: var(--text);
 }
 .live-turn-tool-group-shell {
@@ -4214,7 +4213,9 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
     display: none !important;
   }
 }
-.live-turn-tool-summary em {
+.live-turn-tool-summary > em {
+  flex: none;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 11px;
   font-style: normal;
@@ -4250,6 +4251,8 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   transform: rotate(90deg);
 }
 .live-turn-tool-body {
+  box-sizing: border-box;
+  padding-left: 10px;
   width: 100%;
   max-width: 100%;
   min-width: 0;

@@ -84,6 +84,11 @@
       "seconds": 17
     },
     {
+      "name": "Verify compaction anchors on provider token counts and runs before Claude's backstop clearing",
+      "run": "npx tsx src/gateway/routes/chat/pipeline/compaction-provider-anchor.regression.ts",
+      "seconds": 5
+    },
+    {
       "name": "Verify memory contradiction, freshness, deletion and poisoned recall",
       "run": "npm run test:memory-recall",
       "seconds": 1
@@ -338,6 +343,7 @@
       "name": "Verify desktop multi-chat and composer contracts",
       "run": [
         "node scripts/test-desktop-chat-layout-contract.mjs",
+        "node scripts/test-desktop-right-panel-width.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs",
         "node scripts/test-desktop-subagent-chat-ui.mjs",
         "npm run test:multi-chat-main-tab-cap"
@@ -408,6 +414,14 @@
       "name": "Verify web UI restart reload dedupe",
       "run": "npm run test:web-ui-refresh-loop",
       "seconds": 1
+    },
+    {
+      "name": "Verify desktop app picks up new web UI builds and reload keys",
+      "run": [
+        "node scripts/test-desktop-ui-refresh.mjs",
+        "npx tsx src/gateway/core/web-ui-build-id.regression.ts"
+      ],
+      "seconds": 3
     },
     {
       "name": "Verify August 12 mobile Liquid Glass restore",
