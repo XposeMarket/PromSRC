@@ -44,6 +44,21 @@ async function main(): Promise<void> {
     assert.equal(s.peekSessionWorkspaceIdentity('peek_hot_chat')!.canvasProjectLabel, 'Unsaved label');
     assert.ok(s.peekSessionWorkspaceIdentity('peek_hot_chat')!.workspace, 'default workspace filled in');
 
+    // Default-workspace chats may have edited a separate linked worktree. Only the
+    // latest assistant editing turn contributes hints; two roots are ambiguous.
+    const a = path.join(root, 'lane-a'), b = path.join(root, 'lane-b');
+    for (const dir of [a, b]) { fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, '.git'), 'gitdir: ../repo/.git/worktrees/lane'); }
+    const edit = (...dirs: string[]) => ({ role: 'assistant' as const, content: '', timestamp: Date.now(), fileChanges: { files: dirs.map(dir => ({ path: path.join(dir, 'changed.ts') })) } });
+    hot.history.push(edit(b), edit(root, a));
+    const inferred = () => s.singleEditedRepo(s.peekSessionWorkspaceIdentity(hot.id)!.changedDirs, root);
+    assert.equal(inferred(), a);
+    s.flushSession(hot.id);
+    assert.equal(s.evictSessionFromCache(hot.id), true);
+    assert.equal(inferred(), a, 'same evidence in a cold chat');
+    s.getSession(hot.id).history.push(edit(a, b));
+    assert.equal(inferred(), null, 'do not invent a branch for a multi-repo turn');
+    assert.equal(s.singleEditedRepo([a], a), null, 'do not label chats with the ambient default repo');
+
     // Unsafe and missing ids, and deleted chats.
     assert.equal(s.peekSessionWorkspaceIdentity('../escape'), null);
     assert.equal(s.peekSessionWorkspaceIdentity('peek_missing_chat'), null);

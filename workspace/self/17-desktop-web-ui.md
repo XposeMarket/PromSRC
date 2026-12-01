@@ -65,6 +65,9 @@ On a cold reopen, desktop catch-up and focus replay reconcile the active runtime
 
 In the desktop message navigator (`ChatPage.js` → `bindMessageNavigatorWave`), the widest stripe under the pointer or keyboard focus is also the brightest. Its neighbors share the glow without moving the chat. Leaving the rail restores the scroll-position highlight. On the desktop welcome screen, `new-chat-glance.css` sizes the running row to its actual provider stack; the mobile card keeps its smaller marks.
 
+### Compact desktop chat rows
+`renderChatSessionCard` keeps the full title; overflowing text fades before the trailing controls. A Git-backed chat shows its branch beside the time, or beside the options and pin on hover/focus. Hover or focus the branch for its name. `/api/coding/session-metadata` prefers the explicit project, Canvas root or session workspace; for a default-workspace chat it can use one unambiguous repo in the latest recorded editing turn. Non-Git or ambiguous chats have no icon. This is the current checkout branch, not a historical branch attribution.
+
 ### Desktop sidebar Priority Mode
 The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. The compact desktop rail keeps New Chat directly below the logo. Search, Bot mode, Priority, the in-rail sidebar toggle, Proposals and More appear only when expanded. Reopen with the logo or the title-bar toggle (`web-ui/src/styles/surfaces-polish.css`, `#sidebar.collapsed`).
 
