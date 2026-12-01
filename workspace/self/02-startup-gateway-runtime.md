@@ -205,7 +205,7 @@ Never use a broad “kill node” cleanup as a test. The gateway, build tools an
 
 ## Owner interfaces
 
-- Electron keeps user-facing app lifecycle, public HTTP relay and gateway child ownership in `electron/main.js`. Renderer reload and gateway-process replacement are not the same operation; restarting Electron-scoped code may require an app-level relaunch rather than in-process handoff.
+- Electron keeps user-facing app lifecycle, public HTTP relay and gateway child ownership in `electron/main.js`. Renderer reload and gateway-process replacement are not the same operation; restarting Electron-scoped code may require an app-level relaunch rather than in-process handoff. A gateway restart does not reload the renderer by itself. The desktop page reloads when `GET /api/web-ui/build` (core/app.ts -> `core/web-ui-build-id.ts`, the service worker's id, no-store and unauthenticated like `/api/health`) changes. See self/17 "Picking up a new web UI".
 - Gateway `lifecycle.ts` owns close hooks/cleanup ordering, while `gateway-handoff-host.ts` owns handoff socket transport/manifest/queue. `server-v2.ts` provides concrete callbacks and route/process composition. Keep the seams: transport does not decide runtime recovery policy.
 - CLI `gateway-supervisor-policy.ts` produces monitor/recovery decisions. `src/cli/index.ts` owns polling and child process actions. Electron's `supervisor.ts`/managed-child code is a separate supervisor implementation.
 - The command supervisor at `src/gateway/process/supervisor.ts` manages user shell/PTY commands; it is not the top-level gateway process manager. Use the full path to distinguish both `supervisor` names.

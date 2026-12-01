@@ -96,6 +96,25 @@ function defaultNotify() {
   } catch {}
 }
 
+// Service-worker-controlled pages (mobile PWA, desktop in a browser) would
+// serve /src modules from the worker's stale-while-revalidate cache on the next
+// load. Before an update reload, activate a waiting worker, check for a newer
+// one and drop the Prometheus caches so the reloaded page fetches the new
+// module graph. Electron registers no worker, so this is a no-op there.
+export async function prepareServiceWorkerReload({ nav = globalThis.navigator, cacheStorage = globalThis.caches } = {}) {
+  try {
+    const regs = await nav?.serviceWorker?.getRegistrations?.();
+    for (const reg of regs || []) {
+      try { reg.waiting?.postMessage?.('pm-skip-waiting'); } catch {}
+      try { await reg.update?.(); } catch {}
+    }
+  } catch {}
+  try {
+    const keys = await cacheStorage?.keys?.();
+    await Promise.all((keys || []).filter((key) => String(key).startsWith('prometheus-')).map((key) => cacheStorage.delete(key)));
+  } catch {}
+}
+
 // Request a reload. Concurrent requests in one page share a single reload.
 export function requestAppReload({ scopeId = 'update', reason = '', delayMs = 0, prepare = null, notify = defaultNotify } = {}) {
   if (pendingReload) return pendingReload.promise;

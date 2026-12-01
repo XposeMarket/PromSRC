@@ -416,6 +416,14 @@
       "seconds": 1
     },
     {
+      "name": "Verify desktop app picks up new web UI builds and reload keys",
+      "run": [
+        "node scripts/test-desktop-ui-refresh.mjs",
+        "npx tsx src/gateway/core/web-ui-build-id.regression.ts"
+      ],
+      "seconds": 3
+    },
+    {
       "name": "Verify August 12 mobile Liquid Glass restore",
       "run": "node scripts/test-mobile-liquid-glass-live-demo-material.mjs",
       "seconds": 1

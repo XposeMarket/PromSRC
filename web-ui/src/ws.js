@@ -12,7 +12,7 @@
  *   connectWS();
  */
 
-import { isReloadGuardActive, markReloadGuard, requestAppReload } from './features/chat/app-reload-coordinator.js';
+import { isReloadGuardActive, markReloadGuard, prepareServiceWorkerReload, requestAppReload } from './features/chat/app-reload-coordinator.js';
 
 // ─── Event Bus ─────────────────────────────────────────────────
 
@@ -287,17 +287,7 @@ function isMobileRoute() {
 
 async function prepareMobileReload() {
   if (!isMobileRoute()) return;
-  try {
-    const regs = await navigator.serviceWorker?.getRegistrations?.();
-    for (const reg of regs || []) {
-      try { reg.waiting?.postMessage?.('pm-skip-waiting'); } catch {}
-      try { await reg.update?.(); } catch {}
-    }
-  } catch {}
-  try {
-    const keys = await caches?.keys?.();
-    await Promise.all((keys || []).filter((key) => String(key).startsWith('prometheus-')).map((key) => caches.delete(key)));
-  } catch {}
+  await prepareServiceWorkerReload();
 }
 
 function reloadScopeId(msg = {}) {

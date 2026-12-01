@@ -3,6 +3,7 @@ import './context-review-entry.js';
 import { checkSessionDetailed, mountLoginScreen, getAccount, getPersistedAccount } from './auth/account.js';
 import { installMobileSettingsReturnBridge, normalizeRequestedSettingsTab } from './settings-return.js';
 import { finishPanelMotion } from './features/shell/panel-motion.js';
+import { installDesktopUiRefresh } from './features/shell/desktop-ui-refresh.js';
 
 installMobileSettingsReturnBridge(window);
 
@@ -40,6 +41,10 @@ if (mobileSurface) {
   window.__PROM_DESKTOP_MODULES_READY
     .then(() => import('./chat/external-agent-desktop.js'))
     .catch(() => {});
+  // Reload keys and pick up a newer web UI after a pull/restart (the desktop
+  // app has no menu accelerators and no service worker). Headless creative
+  // render windows must never reload themselves.
+  if (!window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled) installDesktopUiRefresh(window);
 }
 
 // Mobile Settings intentionally crosses into the canonical desktop document.
