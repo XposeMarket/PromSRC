@@ -11,7 +11,6 @@
     { "name": "Verify desktop visible-chat read timing", "run": "node scripts/test-desktop-chat-read.mjs", "seconds": 5 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
-    { "name": "Verify queued gateway restarts keep an app relaunch through a preempting restart", "run": "npx tsx src/gateway/runtime/gateway-restart-queue.regression.ts", "seconds": 6 },
     {
       "name": "Verify mobile microphone PCM conversion",
       "run": "node scripts/test-mobile-capture-pcm.mjs",
@@ -235,6 +234,11 @@
       "name": "Verify web_fetch batch (urls[]) routing in the capability executor",
       "run": "npx tsx src/gateway/agents-runtime/capabilities/web-fetch-batch.regression.ts",
       "seconds": 3
+    },
+    {
+      "name": "Verify queued gateway restarts keep an app relaunch through a preempting restart",
+      "run": "npx tsx src/gateway/runtime/gateway-restart-queue.regression.ts",
+      "seconds": 6
     },
     {
       "name": "Verify team reply routing and exported chat helpers",
