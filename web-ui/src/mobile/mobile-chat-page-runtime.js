@@ -348,7 +348,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       invalidateMobileChatSessionCache,
       invalidateMobileDrawerSessions,
       isCurrentGateway,
-      loadGatewayCatalog,
+      gatewayDisplayName, loadGatewayCatalog,
       loadGatewayStatus,
       loadMobileBackgroundStatus,
       loadMobileBackgroundStatuses,
@@ -1126,15 +1126,13 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   function renderChatTargetChip() {
     const target = currentChatGateway();
     if (!targetChip) return target;
-    const value = targetChip.querySelector('.pm-new-chat-context-value');
-    if (value) value.querySelector('strong').textContent = target?.name || 'Gateway unavailable';
-    else targetChip.innerHTML = `<strong>${escapeHtml(target?.name || 'Gateway unavailable')}</strong>`;
-    // Only offer a computer choice when there is another computer to choose.
+    const label = targetChip.querySelector('strong') || targetChip.appendChild(document.createElement('strong'));
+    label.textContent = gatewayDisplayName(target) || 'Gateway unavailable';
     const onlyOne = loadGatewayCatalog().length <= 1;
     targetChip.hidden = onlyOne;
     targetChip.disabled = onlyOne;
     targetChip.setAttribute('aria-expanded', String(!!targetPopover && targetPopover.dataset?.popoverType === 'target'));
-    targetChip.setAttribute('aria-label', target ? `Current gateway: ${target.name}` : 'Gateway target unavailable');
+    targetChip.setAttribute('aria-label', target ? `Current gateway: ${gatewayDisplayName(target)}` : 'Gateway target unavailable');
     return target;
   }
 
@@ -1391,7 +1389,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     wrapper.setAttribute('aria-modal', 'true');
     wrapper.setAttribute('aria-label', 'Gateway target');
     const entries = loadGatewayCatalog();
-    wrapper.innerHTML = `<div class="pm-new-chat-context-popover-title">${immutable ? 'Chat target' : 'Connected computer'}</div>${entries.map((entry) => `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-chat-target-id="${escapeHtml(entry.gatewayId)}" aria-selected="${String(entry.gatewayId === target?.gatewayId)}" ${immutable ? 'disabled' : ''}><span class="pm-new-chat-context-option-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(entry.name)}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${entry.gatewayId === target?.gatewayId ? ICONS.check : ''}</span></button>`).join('')}`;
+    wrapper.innerHTML = `<div class="pm-new-chat-context-popover-title">${immutable ? 'Chat target' : 'Connected computer'}</div>${entries.map((entry) => `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-chat-target-id="${escapeHtml(entry.gatewayId)}" aria-selected="${String(entry.gatewayId === target?.gatewayId)}" ${immutable ? 'disabled' : ''}><span class="pm-new-chat-context-option-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(gatewayDisplayName(entry))}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${entry.gatewayId === target?.gatewayId ? ICONS.check : ''}</span></button>`).join('')}`;
     const scrim = document.createElement('button');
     scrim.type = 'button';
     scrim.className = 'pm-chat-target-popover-scrim';
@@ -1482,7 +1480,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       const target = currentChatGateway();
       return loadGatewayCatalog().map((entry) => ({
         value: entry.gatewayId,
-        label: entry.name,
+        label: gatewayDisplayName(entry),
         selected: entry.gatewayId === target?.gatewayId,
         disabled: requestedSession !== MOBILE_CHAT_SESSION_ID,
       }));

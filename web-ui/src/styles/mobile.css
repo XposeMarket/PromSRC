@@ -1,4 +1,5 @@
 @import './mobile-shell.css';
+@import './mobile-pc-rename.css';
 @import './mobile-connection-pill.css';
 @import './mobile-light-tone.css';
 /* Voice-mode-style reasoning/model takeover: centered controls cover the lower third of chat. */
@@ -17026,7 +17027,6 @@ body.pm-mobile-active .pm-msheet.is-model-switch .pm-msheet-row:active {
 .pm-gateway-card.is-suspect .pm-gateway-status-dot { background: #d58a16; box-shadow: 0 0 0 4px rgba(213,138,22,.14); }
 .pm-gateway-card.is-offline .pm-gateway-status-dot,
 .pm-gateway-card.is-revoked .pm-gateway-status-dot { background: #c94a42; box-shadow: 0 0 0 4px rgba(201,74,66,.14); }
-.pm-gateway-status-label { flex: 0 0 auto; color: var(--pm-muted); font-size: 11px; font-weight: 800; }
 .pm-gateway-meta { display: grid; gap: 7px; margin: 13px 0; }
 .pm-gateway-meta div { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid color-mix(in srgb, var(--pm-border) 68%, transparent); padding-top: 7px; }
 .pm-gateway-meta dt { color: var(--pm-muted); font-size: 11px; }

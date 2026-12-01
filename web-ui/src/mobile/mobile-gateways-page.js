@@ -2,12 +2,12 @@
 // installation; this view never merges or writes gateway-owned state.
 
 import {
-  escapeHtml,
+  escapeHtml, ICONS,
   renderMobileHeader,
   wireHeaderActions,
 } from './mobile-shell.js';
 import {
-  gatewayStatusLabel,
+  gatewayDisplayName, setGatewayNickname, gatewayStatusLabel,
   getGatewayFilter,
   loadGatewayCatalog,
   refreshGatewayStatuses,
@@ -18,6 +18,8 @@ import {
   probeGateway,
   isMobileGatewayCatalogEnabled,
 } from './mobile-gateway-catalog.js';
+
+import { openPcRename } from './mobile-pc-rename.js';
 
 function _timeAgo(value) {
   const stamp = Number(value || 0);
@@ -52,9 +54,10 @@ function _gatewayCard(entry) {
       <div class="pm-gateway-card-head">
         <div class="pm-gateway-card-title-wrap">
           <span class="pm-gateway-status-dot" aria-hidden="true"></span>
-          <div><h2>${escapeHtml(entry.name)}</h2><p>${escapeHtml(entry.platform || 'unknown')} · ${escapeHtml(entry.version || 'unknown')}</p></div>
+          <div><h2>${escapeHtml(gatewayDisplayName(entry))}</h2><p>${escapeHtml(entry.platform || 'unknown')} · ${escapeHtml(entry.version || 'unknown')}</p></div>
         </div>
-        <span class="pm-gateway-status-label">${escapeHtml(gatewayStatusLabel(entry.status))}</span>
+        <div class="pm-gateway-card-tools"><span class="pm-gateway-status-label">${escapeHtml(gatewayStatusLabel(entry.status))}</span>
+          <button type="button" class="pm-icon-btn" data-gateway-action="rename" data-gateway-id="${escapeHtml(entry.gatewayId)}" aria-label="Rename ${escapeHtml(gatewayDisplayName(entry))}">${ICONS.compose}</button></div>
       </div>
       <dl class="pm-gateway-meta">
         <div><dt>Last contact</dt><dd>${escapeHtml(_timeAgo(entry.lastContactAt))}</dd></div>
@@ -102,6 +105,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
   const optionsEl = page.querySelector('#pm-gateway-filter-options');
   const filterAll = page.querySelector('#pm-gateway-filter-all');
   let entries = loadGatewayCatalog();
+  let closeEditor, editingId;
 
   // The legacy View filter surface is now the compact Devices row; keep the
   // stored all/selected filter behavior because the drawer uses the same state.
@@ -109,7 +113,7 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
     const filter = getGatewayFilter();
     const selected = new Set(filter.gatewayIds || []);
     filterAll.setAttribute('aria-pressed', String(filter.mode === 'all'));
-    optionsEl.innerHTML = entries.map((entry) => `<label class="pm-gateway-filter-option"><input type="checkbox" data-gateway-filter-id="${escapeHtml(entry.gatewayId)}" ${selected.has(entry.gatewayId) ? 'checked' : ''}><span>${escapeHtml(entry.name)}</span></label>`).join('');
+    optionsEl.innerHTML = entries.map((entry) => `<label class="pm-gateway-filter-option"><input type="checkbox" data-gateway-filter-id="${escapeHtml(entry.gatewayId)}" ${selected.has(entry.gatewayId) ? 'checked' : ''}><span>${escapeHtml(gatewayDisplayName(entry))}</span></label>`).join('');
     optionsEl.querySelectorAll('[data-gateway-filter-id]').forEach((input) => input.addEventListener('change', () => {
       const next = [...optionsEl.querySelectorAll('input:checked')].map((item) => item.getAttribute('data-gateway-filter-id'));
       setGatewayFilter(next);
@@ -124,13 +128,26 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
     list.querySelectorAll('[data-gateway-action]').forEach((button) => button.addEventListener('click', async () => {
       const id = button.getAttribute('data-gateway-id') || '';
       const action = button.getAttribute('data-gateway-action') || '';
+      if (action === 'rename') {
+        if (closeEditor) return;
+        editingId = id;
+        closeEditor = openPcRename({
+          name: gatewayDisplayName(entries.find(entry => entry.gatewayId === id)),
+          save: value => setGatewayNickname(editingId, value),
+          closed: () => {
+            list.querySelector(`[data-gateway-action="rename"][data-gateway-id="${CSS.escape(editingId)}"]`)?.focus({ preventScroll: true });
+            closeEditor = null; editingId = '';
+          },
+        });
+        return;
+      }
       try {
         button.disabled = true;
         if (action === 'reconnect') {
           const next = await probeGateway(id);
           renderList();
-          if (next?.status === 'online') window.pmToast?.(`${next.name || 'Gateway'} reconnected.`, 'success');
-          else window.pmToast?.(next?.lastError || `${next?.name || 'Gateway'} is ${gatewayStatusLabel(next?.status)}.`, 'error');
+          if (next?.status === 'online') window.pmToast?.(`${gatewayDisplayName(next) || 'Gateway'} reconnected.`, 'success');
+          else window.pmToast?.(next?.lastError || `${gatewayDisplayName(next) || 'Gateway'} is ${gatewayStatusLabel(next?.status)}.`, 'error');
           return;
         }
         if (action === 'forget') {
@@ -152,8 +169,11 @@ export async function renderMobileGatewaysPage(page, { navigate }) {
   page.querySelector('#pm-gateway-scan')?.addEventListener('click', () => _openPairingScanner(navigate));
   page.querySelector('#pm-gateway-refresh')?.addEventListener('click', async () => { await refreshGatewayStatuses(); renderList(); });
   filterAll?.addEventListener('click', () => { setGatewayFilter(entries.map((entry) => entry.gatewayId)); renderFilter(); renderList(); });
-  const unsubscribe = onGatewayCatalogChanged(() => { renderFilter(); renderList(); });
-  page._pmCleanup = () => unsubscribe();
+  const unsubscribe = onGatewayCatalogChanged(detail => {
+    if (detail?.type === 'gateway_identity_migrated' && detail.fromGatewayIds.includes(editingId)) editingId = detail.gateway.gatewayId;
+    renderList(); renderFilter();
+  });
+  page._pmCleanup = () => { unsubscribe(); closeEditor?.(); };
   renderFilter();
   renderList();
   refreshGatewayStatuses().then(() => { renderList(); }).catch(() => { renderList(); });
