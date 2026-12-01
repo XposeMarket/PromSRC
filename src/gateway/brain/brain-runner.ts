@@ -2782,7 +2782,7 @@ If you cannot answer these, do not write it as memory.
 Contradiction and duplication check:
 Before writing memory, search existing USER.md, SOUL.md, MEMORY.md, BUSINESS.md, and relevant entity files for contradiction, duplication, or older wording.
 If new evidence conflicts with old memory, preserve both only if the distinction matters; otherwise update the older one.
-For a correction to USER.md, SOUL.md or MEMORY.md, use the unified tool, e.g. memory(action="update", file="memory", category="...", id="m:xxxxx", content="replacement text"), choosing the matching file and category, with the existing bullet's stable id, not a duplicate write or direct file edit. If no id is available, use previous_content="exact current bullet text" instead; do not guess when there is no unique match.
+For a correction to USER.md, SOUL.md or MEMORY.md, use the unified tool, e.g. memory(action="update", file="memory", category="...", id="m:xxxxx", content="replacement text"), choosing the matching file and category, with the existing bullet's stable id, not a duplicate write or direct file edit. If no id is available, use previous_content="exact current bullet text" (without the leading "- ") instead; do not guess when there is no unique match.
 
 If nothing passes, write nothing to memory.
 
@@ -2791,10 +2791,10 @@ Memory routing rule:
 - Route those to existing-skill or new-skill candidates; Curator owns clustering, overlap review, and any later approved mutation
 - This is important: skill learning should improve skills, not pollute durable memory
 
-For items that do pass:
-- Edit USER.md for user identity, preferences, projects, communication style, and workflow rules
-- Edit SOUL.md for Prometheus behavior rules, tool policies, and operating constraints
-- Edit MEMORY.md for durable long-term context and decisions
+For new items that pass, use memory(action="write", file="...", category="...", content="..."). Choose the destination:
+- file="user" for user identity, preferences, projects, communication style, and workflow rules
+- file="soul" for Prometheus behavior rules, tool policies, and operating constraints
+- file="memory" for durable long-term context and decisions
 - Be surgical and record each write in the dream output under "Memory Updates Applied"
 
 PHASE 7 - PROPOSALS
