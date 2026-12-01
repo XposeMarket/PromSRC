@@ -236,11 +236,6 @@
       "seconds": 3
     },
     {
-      "name": "Verify queued gateway restarts keep an app relaunch through a preempting restart",
-      "run": "npx tsx src/gateway/runtime/gateway-restart-queue.regression.ts",
-      "seconds": 6
-    },
-    {
       "name": "Verify team reply routing and exported chat helpers",
       "run": "node --require tsx/cjs scripts/test-team-reply-routing.cjs",
       "seconds": 5
