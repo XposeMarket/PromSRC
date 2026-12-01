@@ -263,3 +263,6 @@ Task categories show no numeric totals. A nonempty In Progress category shows a 
 Sidebar session lists expose a `needsYou` boolean for outstanding chat questions and approvals, ahead of Working and Unread. No interaction payload is added to the list. Active team and subagent cards have a glowing outline, static when reduced motion is requested.
 
 The desktop Sources dock and mobile chat Sources popover share `components/source-panel-data.js`, `components/desktop-sources-renderers.js`, and `components/source-git-workspace.js`. Keep grouping, counts, file attribution and Git operations there; layout, navigation and the authenticated request transport are host-specific.
+
+### Desktop context popover
+`ChatPage.js` → `renderChatContextWindow` owns the desktop ring, bar and headline. All three use the same session's `/context-window` snapshot: the latest provider input count when available, otherwise the gateway's model-call estimate. Transcript pressure and tool result sizes are not model input. Tool events request a refresh; a failed request keeps the same session's last snapshot, not another chat's reading. Plan limits are prewarmed and filtered for the active route.
