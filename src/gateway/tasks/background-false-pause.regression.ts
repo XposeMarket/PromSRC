@@ -135,6 +135,11 @@ async function main(): Promise<void> {
     'It failed right after the restart.',
     "I'll stop by later to check",
     'Whats going on here',
+    'If the tests fail, restart the task.',
+    'Please restart the dev server, not the task.',
+    'stop asking me questions',
+    'kill the preview gateway',
+    'Okay, wait for my approval before doing anything.',
   ];
   for (const message of notCommands) {
     assert.equal(router.classifyRecoveryMessageIntent(message, 'chat'), 'conversation', message);
@@ -162,6 +167,10 @@ async function main(): Promise<void> {
     ['go ahead', 'task_panel', 'resume'],
     ["Go ahead, but don't edit the skill yet", 'task_panel', 'resume'],
     ['go ahead', 'chat', 'conversation'],
+    ['Stop the task. Why did it fail?', 'chat', 'cancel'],
+    ['Is it stuck? Stop it.', 'chat', 'cancel'],
+    ['stop everything', 'chat', 'cancel'],
+    ['ok', 'task_panel', 'resume'],
   ];
   for (const [message, source, expected] of commands) {
     assert.equal(router.classifyRecoveryMessageIntent(message, source), expected, `${source}: ${message.slice(0, 60)}`);
@@ -207,7 +216,10 @@ async function main(): Promise<void> {
     assert.equal(live?.status, 'needs_assistance', `task state unchanged after: ${message.slice(0, 40)}`);
     assert.notEqual(live?.pauseReason, 'user_pause');
   }
-  const stopped = await router.handleTaskRecoveryMessage(task.id, `Stop the task now.${longExplanation}`, { sourceSessionId: owner, source: 'chat' });
+  const held = await router.handleTaskRecoveryMessage(task.id, 'Okay, wait for my approval before doing anything.', { sourceSessionId: owner, source: 'task_panel' });
+  assert.equal(held.action, 'conversation', 'an acknowledgement followed by an explicit hold must not resume');
+  assert.equal(taskApi.loadTask(task.id)?.status, 'needs_assistance');
+  const stopped = await router.handleTaskRecoveryMessage(task.id, 'Stop the task. Why did it fail?', { sourceSessionId: owner, source: 'chat' });
   assert.equal(stopped.action, 'cancel');
   const afterStop = taskApi.loadTask(task.id);
   assert.equal(afterStop?.status, 'paused');

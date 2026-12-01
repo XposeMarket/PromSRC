@@ -490,12 +490,25 @@ const MAX_LEADING_COMMAND_CHARS = 120;
 const QUOTED_SEGMENT = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g;
 const POLITE_REQUEST = /^\s*(?:please|pls|plz|kindly|can you|could you|would you|will you|can u|could u)\b/i;
 const QUESTION_OPENER = /^\s*(?:what|why|how|when|where|who|which|whose|did|does|do (?:you|we|i|they)|is|are|was|were|will|would|should|shall|could|can|may|might|has|have|had)\b/i;
-const CLAUSE_SPLIT = /[.;!?\n]+|,\s*|\s+(?:and|then|but|so)\s+/i;
+const SENTENCE_SPLIT = /(?<=[.!?])\s+|\n+/;
+const CLAUSE_SPLIT = /[.;!?]+|,\s*|\s+(?:and|then|but|so)\s+/i;
+// A conditional ("if the tests fail, restart it") is an instruction for later, not a command now.
+const CONDITIONAL = /\b(?:if|unless|in case|whenever|once|when)\b/i;
+// An explicit hold ("okay, wait for my approval") cancels a broad acknowledgement.
+const HOLD = /\b(?:wait|hold (?:on|off|it)|not yet|pause|(?:don't|do not) (?:start|continue|proceed|resume|do anything)|before (?:doing|you do|starting|continuing))\b/i;
 const LEADING_FILLER = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|alright|no|nah|so|then|now|just|please|pls|plz|kindly|go ahead and|can you|could you|would you|will you|can u|could u)\b[\s,!:-]*)+/i;
-const CANCEL_COMMAND = /^(?:cancel|abort|stop|halt|kill)\b|^(?:do not|don't|dont) (?:continue|proceed|resume|keep going|go on)\b/i;
-const RERUN_COMMAND = /^(?:rerun|re-run|restart|redo|start (?:(?:it|this|that|the task|the run|everything) )?(?:again|over|from scratch)|run (?:(?:it|this|that|the task) )?again)\b/i;
-const RESUME_COMMAND = /^(?:resume|retry|unpause|try (?:(?:it|that|this) )?again)\b|^(?:continue|proceed|keep going|carry on|go ahead)\b.*\b(?:task|it|that|this|run|plan|work)\b/i;
-const BROAD_APPROVAL = /^(?:go ahead|proceed|continue|keep going|carry on|do it|do that|apply|use that plan|sounds good|ready|ok|okay|yes|yep|sure)\b/i;
+// What a bare verb may be aimed at for it to mean this task ("restart the dev server" does not).
+const TASK_TARGET = /^(?:$|(?:it|this|that|them|everything|all|task|now|right now|for now|again|over|from scratch|please|pls|asap|immediately|anyway|here)\b|the (?:task|run|job|work|agent|subagent|review|plan|process|whole thing)\b)/i;
+const CONTINUE_TARGET = /^(?:(?:it|this|that|task|with)\b|the (?:task|run|job|work|plan|review)\b)/i;
+const CANCEL_VERB = /^(?:cancel|abort|stop|halt|kill)\b/i;
+const CANCEL_PHRASE = /^(?:do not|don't|dont) (?:continue|proceed|resume|keep going|go on)\b/i;
+const RERUN_VERB = /^(?:rerun|re-run|restart|redo)\b/i;
+const RERUN_PHRASE = /^(?:start (?:(?:it|this|that|the task|the run|everything) )?(?:again|over|from scratch)|run (?:(?:it|this|that|the task) )?again)\b/i;
+const RESUME_VERB = /^(?:resume|retry|unpause)\b/i;
+const RESUME_PHRASE = /^try (?:(?:it|that|this) )?again\b/i;
+const CONTINUE_VERB = /^(?:continue|proceed|keep going|carry on|go ahead)\b/i;
+const GO_AHEAD = /^(?:go ahead|proceed|continue|keep going|carry on|do it|do that|apply|use that plan)\b/i;
+const STANDALONE_APPROVAL = /^\s*(?:ok(?:ay)?|yes|yep|sure|go ahead|proceed|continue|keep going|carry on|do it|do that|apply|sounds good|ready|use that plan)[\s.!]*$/i;
 
 export type TaskControlCommand = 'cancel' | 'rerun' | 'resume';
 
@@ -506,22 +519,35 @@ function taskControlCandidate(message: string): string {
   return first.length <= MAX_LEADING_COMMAND_CHARS ? first : '';
 }
 
+function verbAimedAtTask(command: string, verb: RegExp, target: RegExp): boolean {
+  const match = command.match(verb);
+  return !!match && target.test(command.slice(match[0].length).replace(/^[\s,!:-]+/, ''));
+}
+
 /** The task-control command a person's message issues, or null when it issues none. */
 export function classifyTaskControlCommand(message: string, opts?: { allowBroadApproval?: boolean }): TaskControlCommand | null {
   const candidate = taskControlCandidate(message).replace(QUOTED_SEGMENT, ' ').trim();
   if (!candidate) return null;
-  if (!POLITE_REQUEST.test(candidate) && (QUESTION_OPENER.test(candidate) || /\?\s*$/.test(candidate))) return null;
+  // Questions (unless phrased as a polite request) and conditionals drop out sentence by sentence,
+  // so "Stop the task. Why did it fail?" still stops while "Will it restart?" never reruns.
+  const sentences = candidate
+    .split(SENTENCE_SPLIT)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence && (POLITE_REQUEST.test(sentence) || !(QUESTION_OPENER.test(sentence) || /\?\s*$/.test(sentence))))
+    .filter((sentence) => !CONDITIONAL.test(sentence));
+  const hold = HOLD.test(candidate);
   let rerun = false;
   let resume = false;
-  let broad = false;
-  for (const part of candidate.split(CLAUSE_SPLIT)) {
-    const clause = String(part || '').trim();
-    if (!clause) continue;
-    const command = clause.replace(LEADING_FILLER, '').trim();
-    if (CANCEL_COMMAND.test(command)) return 'cancel';
-    if (RERUN_COMMAND.test(command)) rerun = true;
-    else if (RESUME_COMMAND.test(command)) resume = true;
-    if (BROAD_APPROVAL.test(clause)) broad = true;
+  let broad = !hold && STANDALONE_APPROVAL.test(candidate);
+  for (const sentence of sentences) {
+    for (const part of sentence.split(CLAUSE_SPLIT)) {
+      const command = String(part || '').trim().replace(LEADING_FILLER, '').trim();
+      if (!command) continue;
+      if (CANCEL_PHRASE.test(command) || verbAimedAtTask(command, CANCEL_VERB, TASK_TARGET)) return 'cancel';
+      if (RERUN_PHRASE.test(command) || verbAimedAtTask(command, RERUN_VERB, TASK_TARGET)) rerun = true;
+      else if (RESUME_PHRASE.test(command) || verbAimedAtTask(command, RESUME_VERB, TASK_TARGET) || verbAimedAtTask(command, CONTINUE_VERB, CONTINUE_TARGET)) resume = true;
+      if (!hold && GO_AHEAD.test(command)) broad = true;
+    }
   }
   if (rerun) return 'rerun';
   return resume || (opts?.allowBroadApproval && broad) ? 'resume' : null;
