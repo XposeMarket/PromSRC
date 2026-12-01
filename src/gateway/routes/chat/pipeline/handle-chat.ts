@@ -211,6 +211,7 @@ export async function handleChat(...args: Parameters<typeof handleChatUntraced>)
   });
 }
 
+import { TitlePass } from './session-title';
 import { shouldOmitStoredHistory } from './stored-history-policy';
 
 export async function handleChatUntraced(
@@ -233,7 +234,7 @@ export async function handleChatUntraced(
    * sized bubble splitting. Errors thrown by this callback are swallowed.
    */
   callerOnToken?: (token: string) => void,
-  runtimeOptions?: { mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
+  runtimeOptions?: { offerChatTitle?: (title: string) => void; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
 ): Promise<HandleChatResult> {
   const latencyStartAt = Date.now();
   // Stable key for this turn's cross-turn edit-log entries. Restart-resumed
@@ -3761,7 +3762,8 @@ Do not produce prose. Use the canonical thread tool now.` });
           }
         };
 
-	      const emitStreamToken = (chunk: string) => {
+	      const titlePass = runtimeOptions?.offerChatTitle ? new TitlePass() : undefined;
+        const emitStreamToken = (chunk: string) => {
 	        if (abortSignal?.aborted) return;
 	        const text = String(chunk || '');
 	        if (!text || suppressRunawayStream || openRecoveryStep()) return;
@@ -3877,6 +3879,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 	      const emitModelStreamEvent = (event: any) => {
 	        if (abortSignal?.aborted || !event || typeof event !== 'object') return;
         const type = String(event.type || '').trim().toLowerCase();
+        if (type === 'assistant_item_start' && titlePass) emitStreamToken(titlePass.startItem());
         // ChatGPT (web backend) runs its own tools server-side: web search,
         // python, connectors, and the Prometheus MCP bridge. Render each one
         // as a normal tool row, tagged origin=chatgpt so the UI can style it,
@@ -4042,7 +4045,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        speed: runtimeOptions?.speedOverride || activeGenerationRouteSnapshot?.speed,
 	        model: generationOverride.model,
 	        provider: generationOverride.provider,
-	        onToken: emitStreamToken,
+	        onToken: titlePass ? (delta: string) => emitStreamToken(titlePass.push(delta)) : emitStreamToken,
 	        onThinking: (chunk: string) => emitThinkingToken(chunk, 'thinking'),
 	        onReasoningSummary: (chunk: string) => emitThinkingToken(chunk, 'reasoning_summary'),
         onModelEvent: emitModelStreamEvent,
@@ -4326,6 +4329,13 @@ Do not produce prose. Use the canonical thread tool now.` });
         markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
       }
 
+      if (titlePass) {
+        emitStreamToken(titlePass.endItem());
+        const named = titlePass.finish(response?.content || '');
+        response.content = named.text; // keep the message identity and provider-native replay intact
+        if (named.markerOnly && !response.tool_calls?.length) return { type: 'chat', text: 'No final response was generated. Please retry.', noResultFailure: 'missing_final', toolResults: allToolResults };
+        if (named.title && (named.text.trim() || response.tool_calls?.length)) runtimeOptions?.offerChatTitle?.(named.title);
+      }
       const explicitThink = stripExplicitThinkTags(response?.content || '');
       if (explicitThink.thinking) {
         console.log(`[v2] TAG THINK (${explicitThink.thinking.length} chars): ${explicitThink.thinking.slice(0, 150)}...`);

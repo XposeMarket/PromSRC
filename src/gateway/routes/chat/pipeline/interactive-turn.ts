@@ -2,7 +2,7 @@ import { aggregateModelUsageEvents, summarizeTurnToolResultBudget } from '../../
 import { hasRecentVoiceWorkflowUserMessage } from '../.././chat/voice/spoken-reply';
 import crypto from 'crypto';
 import { createTurnTimingRecorder, type TurnTimingRecorder } from '../../../chat/turn-timing';
-import { enqueuePostTurnJob } from '../../../chat/post-turn-queue';
+import { beginChatTitle, TITLE_HINT } from './session-title';
 import { requestManualCompact } from '../manual-compact';
 import { COMPACT_BUSY, isCompactCommand, manualCompactions } from '../../../chat/manual-compact-state';
 import { getConfig } from '../../../../config/config';
@@ -49,7 +49,6 @@ interface InteractiveTurnDependencies {
   describeTurnAbortCause: typeof import('../../chat.router').describeTurnAbortCause;
   editRerunAbortResetSessions: typeof import('./handle-chat').editRerunAbortResetSessions;
   isPlannedRestartToolName: typeof import('../../chat.router').isPlannedRestartToolName;
-  maybeAutoNameChatSession: typeof import('./session-title').maybeAutoNameChatSession;
   finishMainChatStream: typeof import('../../chat.router').finishMainChatStream;
 }
 let normalizeTurnOrigin: InteractiveTurnDependencies['normalizeTurnOrigin'];
@@ -71,10 +70,9 @@ let buildDurableToolStreamTrace: InteractiveTurnDependencies['buildDurableToolSt
 let describeTurnAbortCause: InteractiveTurnDependencies['describeTurnAbortCause'];
 let editRerunAbortResetSessions: InteractiveTurnDependencies['editRerunAbortResetSessions'];
 let isPlannedRestartToolName: InteractiveTurnDependencies['isPlannedRestartToolName'];
-let maybeAutoNameChatSession: InteractiveTurnDependencies['maybeAutoNameChatSession'];
 let finishMainChatStream: InteractiveTurnDependencies['finishMainChatStream'];
 export function configureInteractiveTurnDependencies(deps: InteractiveTurnDependencies): void {
-  ({ normalizeTurnOrigin, persistTurnOriginChannelHint, getMainChatStream, beginMainChatStream, findSessionMainChatRuntime, announceRestartContinuityResumed, normalizeClientRequestId, appendMainChatStreamEvent, broadcastMainChatGoalState, startMainChatGoalRunner, CONTEXT_COMPACTION_TOOL_NAME, handleChat, shouldCheckBlockedTaskFollowup, formatTurnOriginContext, collectTurnFileChanges, buildDurableToolStreamTrace, describeTurnAbortCause, editRerunAbortResetSessions, isPlannedRestartToolName, maybeAutoNameChatSession, finishMainChatStream } = deps);
+  ({ normalizeTurnOrigin, persistTurnOriginChannelHint, getMainChatStream, beginMainChatStream, findSessionMainChatRuntime, announceRestartContinuityResumed, normalizeClientRequestId, appendMainChatStreamEvent, broadcastMainChatGoalState, startMainChatGoalRunner, CONTEXT_COMPACTION_TOOL_NAME, handleChat, shouldCheckBlockedTaskFollowup, formatTurnOriginContext, collectTurnFileChanges, buildDurableToolStreamTrace, describeTurnAbortCause, editRerunAbortResetSessions, isPlannedRestartToolName, finishMainChatStream } = deps);
 }
 
 
@@ -666,7 +664,9 @@ export async function runInteractiveTurn(
       });
     }
   })();
-  const mergedCallerContext = [originCtx, callerContext, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
+  const chatTitle = !scheduledOrigin && !isGoalContinuationTurn && !isSubagentChatSession && turnOrigin.channel !== 'system'
+    ? beginChatTitle(sessionId, message) : undefined;
+  const mergedCallerContext = [originCtx, callerContext, chatTitle ? TITLE_HINT : undefined, canvasCtx || undefined, assignedTaskAttentionCtx || undefined].filter(Boolean).join('\n\n') || undefined;
   const providerUsageCursor = captureModelUsageLogCursor();
   turnTiming.mark('model_usage_cursor_captured', { logBytes: providerUsageCursor.byteOffset });
   turnTiming.mark('handle_chat_start');
@@ -686,6 +686,7 @@ export async function runInteractiveTurn(
 	    callerOnToken,
       {
         mainChatUsageNotice: flags?.mainChatUsageNotice === true,
+        offerChatTitle: chatTitle?.offer,
         personalReferenceAccess: personalReferenceOwnerTurn,
         directSubagentChat: isDirectSubagentChatTurn,
         syntheticThreadSupervisionReview: isSyntheticThreadSupervisionReview,
@@ -1084,29 +1085,9 @@ export async function runInteractiveTurn(
       turnTiming.mark('tool_log_persisted', { durationMs: Date.now() - toolLogPersistStartedAt });
     }
     }
-    if (!isSubagentChatSession && !isSyntheticThreadSupervisionReview) {
-      enqueuePostTurnJob({
-        sessionId,
-        label: 'auto_title',
-        run: async () => {
-          const autoTitleStartedAt = Date.now();
-          const generatedSessionTitle = await maybeAutoNameChatSession(sessionId);
-          turnTiming.mark('auto_title_done', {
-            durationMs: Date.now() - autoTitleStartedAt,
-            generated: !!generatedSessionTitle,
-            deferred: true,
-          });
-          if (generatedSessionTitle) {
-            broadcastWS({
-              type: 'session_title',
-              sessionId,
-              title: generatedSessionTitle,
-              autoTitleLocked: true,
-            });
-          }
-        },
-      });
-      turnTiming.mark('post_turn_work_enqueued', { kind: 'auto_title' });
+    if (chatTitle && !abortSignal?.aborted && !result.noResultFailure) {
+      const title = chatTitle.commit();
+      if (title) broadcastWS({ type: 'session_title', sessionId, title, autoTitleLocked: true });
     }
   }
 

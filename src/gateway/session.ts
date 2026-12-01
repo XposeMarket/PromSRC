@@ -3808,17 +3808,22 @@ export function renameSession(id: string, title: string): SessionSummary | null 
   return buildSessionSummary(session);
 }
 
-export function autoNameSession(id: string, title: string): SessionSummary | null {
+export function autoNameSession(id: string, title: string, owner?: Session): SessionSummary | null {
   const sessionId = String(id || '').trim();
   const nextTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   if (!sessionId || !nextTitle) return null;
-  const session = getSession(sessionId);
-  if (session.autoTitleLocked === true) return null;
+  const session = owner ? getLoadedSession(sessionId) : getSession(sessionId);
+  if (!session || (owner && (session !== owner || owner.externalAgent || owner.externalImport)) || session.autoTitleLocked) return null;
+  const oldTitle = session.title, oldLock = session.autoTitleLocked, oldActive = session.lastActiveAt;
   session.title = nextTitle;
   session.autoTitleLocked = true;
-  session.lastActiveAt = Date.now();
-  flushSession(sessionId);
-  return buildSessionSummary(session);
+  if (!owner) session.lastActiveAt = Date.now(); // keep connected-agent behavior; native reply already advanced it
+  try { if (flushSession(sessionId)) return buildSessionSummary(session); } catch { /* directory may be unavailable */ }
+  session.title = oldTitle;
+  session.autoTitleLocked = oldLock;
+  session.lastActiveAt = oldActive;
+  saveSession(sessionId); // flush consumed the normal reply's pending save; restore it on failure
+  return null;
 }
 
 /**

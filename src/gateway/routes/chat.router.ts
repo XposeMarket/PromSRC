@@ -8,8 +8,7 @@ import { activeMainChatGoalRuns, broadcastMainChatGoalState, delayMs, isGrokGene
 export { activeMainChatGoalRuns, broadcastMainChatGoalState, delayMs, isGrokGenerationOverride, isGrokGreetingLikeMessage, INVISIBLE_FILLER_RUN, hasRunawayInvisibleTail, stripInvisibleFillerRuns, trimGrokRunawayRepetition, getParentheticalRuns, isLikelyGrokInlineLoop, trimGrokInlineLoop, shouldCheckBlockedTaskFollowup } from './chat/pipeline/text-guards';
 import { startMainChatGoalRunner, resumeMainChatGoalsInterruptedForRestart, configureGoalRunnerDependencies } from './chat/pipeline/goal-runner';
 export { startMainChatGoalRunner, resumeMainChatGoalsInterruptedForRestart } from './chat/pipeline/goal-runner';
-import { cleanGeneratedSessionTitle, sessionTitleTranscript, maybeAutoNameChatSession } from './chat/pipeline/session-title';
-export { cleanGeneratedSessionTitle, sessionTitleTranscript, maybeAutoNameChatSession } from './chat/pipeline/session-title';
+
 import { runInteractiveTurn, configureInteractiveTurnDependencies } from './chat/pipeline/interactive-turn';
 export {  } from './chat/pipeline/interactive-turn';
 import { describeRestartProvenance, extractPreRestartArtifacts, buildPreRestartWorkDigest, pendingBackgroundWakeRetries, wakeInterruptedBackgroundOwner, retriggerInterruptedMainChat, announceRestartContinuityResumed, configureRestartContinuityDependencies } from './chat/pipeline/restart-continuity';
@@ -2982,6 +2981,6 @@ configureVoiceDependencies({ ROLLING_COMPACTION_SUMMARY_PREFIX, LEGACY_COMPACTIO
 // Wire pipeline dependencies after router-owned state has been initialized.
 configureCompactionDependencies({ ROLLING_COMPACTION_SUMMARY_PREFIX, LEGACY_COMPACTION_SUMMARY_PREFIX, resolveRollingCompactionPolicy, CONTEXT_COMPACTION_TOOL_NAME });
 configureGoalRunnerDependencies({ activeMainChatGoalRuns, broadcastMainChatGoalState, runInteractiveTurn, appendRuntimeNarrationBoundary, runtimeProcessEntryFromSseEvent, appendRuntimeFileTouch, attachRuntimeProcessEntriesToLatestAssistant, delayMs });
-configureInteractiveTurnDependencies({ normalizeTurnOrigin, persistTurnOriginChannelHint, getMainChatStream, beginMainChatStream, findSessionMainChatRuntime, announceRestartContinuityResumed, normalizeClientRequestId, appendMainChatStreamEvent, broadcastMainChatGoalState, startMainChatGoalRunner, CONTEXT_COMPACTION_TOOL_NAME, handleChat, shouldCheckBlockedTaskFollowup, formatTurnOriginContext, collectTurnFileChanges, buildDurableToolStreamTrace, describeTurnAbortCause, editRerunAbortResetSessions, isPlannedRestartToolName, maybeAutoNameChatSession, finishMainChatStream });
+configureInteractiveTurnDependencies({ normalizeTurnOrigin, persistTurnOriginChannelHint, getMainChatStream, beginMainChatStream, findSessionMainChatRuntime, announceRestartContinuityResumed, normalizeClientRequestId, appendMainChatStreamEvent, broadcastMainChatGoalState, startMainChatGoalRunner, CONTEXT_COMPACTION_TOOL_NAME, handleChat, shouldCheckBlockedTaskFollowup, formatTurnOriginContext, collectTurnFileChanges, buildDurableToolStreamTrace, describeTurnAbortCause, editRerunAbortResetSessions, isPlannedRestartToolName, finishMainChatStream });
 configureRestartContinuityDependencies({ normalizeTurnOrigin, appendRuntimeNarrationBoundary, runtimeProcessEntryFromSseEvent, appendRuntimeFileTouch, runInteractiveTurn, appendMainChatStreamEvent });
 configureStreamDependencies({ getMainChatStream, router, requireSafeSessionParam, pruneMainChatStreams, reconcileMainChatTurn, storageAwareStatus });

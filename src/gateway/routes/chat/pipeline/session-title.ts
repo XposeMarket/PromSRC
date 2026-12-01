@@ -1,86 +1,101 @@
-import { getOllamaClient } from '../../../../agents/ollama-client';
-import { getSession, autoNameSession } from '../../../session';
+// Opt-in metadata on an already necessary assistant response. This module has
+// no provider client, tools, timers or access to any session other than its owner.
+import { autoNameSession, getLoadedSession } from '../../../session';
 
+const PREFIX = '[[prom-title:';
+const MAX_HEADER = 100;
+export const TITLE_HINT = `Optional sidebar name: when the topic is clear, you may start your normal response with one line [[prom-title:Short Specific Topic]] then a newline. Use 3–7 words, no secrets or personal details. Skip for greetings, uncertainty, or exact-format output. Never send just a name or call a tool for it.`;
 
-
-export function cleanGeneratedSessionTitle(raw: unknown): string {
-  let title = String(raw || '').trim();
-  const match = title.match(/\[\s*Title\s*:\s*([^\]]+)\]/i) || title.match(/^Title\s*:\s*(.+)$/i);
-  if (match) title = match[1] || '';
-  title = title
-    .split(/\r?\n/)[0]
-    .replace(/^["'`*_ \t]+|["'`*_ \t]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[.!?;:,\-]+$/g, '')
-    .trim();
-  if (!title) return '';
-  if (/^(?:new chat|untitled|greeting|hello|hey|hi)$/i.test(title)) return '';
-  if (/^(?:name this|chat thread|conversation|short helpful title)$/i.test(title)) return '';
-  const words = title.split(/\s+/).filter(Boolean);
-  if (words.length > 8) title = words.slice(0, 8).join(' ');
-  return title.slice(0, 60).trim();
+function titleValue(line: string): string {
+  if (!line.endsWith(']]') || line.length > MAX_HEADER) return '';
+  const title = line.slice(PREFIX.length, -2).trim().replace(/ +/g, ' ');
+  if (!title || title.length > 60 || /[\p{C}\p{Zl}\p{Zp}<>\[\]@/\\]/u.test(title) || !/[\p{L}\p{N}]/u.test(title)) return '';
+  if (/^(?:short specific topic|new chat|untitled|greeting|hello|hey|hi|conversation)$/i.test(title) || /\b(?:sk-|gh[pousr]_|AKIA)[\w-]{8,}/i.test(title)) return '';
+  return title;
 }
 
-export function sessionTitleTranscript(session: ReturnType<typeof getSession>): { transcript: string; userCount: number; hasSubstantiveUserText: boolean } {
-  const messages = Array.isArray(session?.history) ? session.history : [];
-  const visible = messages
-    .filter((msg: any) => {
-      const role = String(msg?.role || '').toLowerCase();
-      if (role !== 'user' && role !== 'assistant' && role !== 'ai') return false;
-      const content = String(msg?.content || '').trim();
-      if (!content) return false;
-      if (/^\s*(?:\[Title:|Title:)/i.test(content)) return false;
-      return true;
-    })
-    .slice(0, 6);
-  const userMessages = visible.filter((msg: any) => String(msg?.role || '').toLowerCase() === 'user');
-  const hasSubstantiveUserText = userMessages.some((msg: any) => {
-    const text = String(msg?.content || '').trim();
-    return text.length >= 8 && !/^(?:hi|hey|hello|yo|good morning|good afternoon|good evening|what'?s up|sup)[.!?\s]*$/i.test(text);
-  });
-  const transcript = visible
-    .map((msg: any) => {
-      const role = String(msg?.role || '').toLowerCase() === 'user' ? 'User' : 'Prometheus';
-      const content = String(msg?.content || '').replace(/\s+/g, ' ').trim().slice(0, 500);
-      return `${role}: ${content}`;
-    })
-    .join('\n')
-    .slice(0, 2200);
-  return { transcript, userCount: userMessages.length, hasSubstantiveUserText };
-}
-
-export async function maybeAutoNameChatSession(sessionId: string): Promise<string | null> {
-  const session = getSession(sessionId);
-  if (!session || session.autoTitleLocked === true) return null;
-  const { transcript, userCount, hasSubstantiveUserText } = sessionTitleTranscript(session);
-  if (!transcript || !hasSubstantiveUserText || userCount < 1 || userCount > 3) return null;
-
-  const prompt = [
-    'Name this Prometheus chat thread based on the context so far.',
-    'Return ONLY this exact shape: [Title:Short Helpful Title]',
-    'Rules: 3-7 words, specific to the task, no quotes, no markdown, no trailing punctuation, never use "New chat".',
-    '',
-    'Transcript:',
-    transcript,
-  ].join('\n');
-
-  let title = '';
-  try {
-    const generated = await Promise.race([
-      getOllamaClient().generate(prompt, 'executor', {
-        temperature: 0,
-        num_predict: 32,
-        think: 'none',
-        usageContext: { sessionId },
-      } as any),
-      new Promise<string>((resolve) => setTimeout(() => resolve(''), 3000)),
-    ]);
-    title = cleanGeneratedSessionTitle(generated);
-  } catch (err: any) {
-    console.warn('[chat-title] failed to generate session title:', err?.message || err);
+// Only the first line of an assistant item has authority. Ordinary tokens pass
+// immediately on mismatch. Once the reserved prefix matches, consume its line
+// even if malformed/truncated; never accumulate an unbounded invalid value.
+class ItemHeader {
+  private state: 'prefix' | 'header' | 'body' = 'prefix';
+  private held = '';
+  private oversized = false;
+  reserved = false;
+  title = '';
+  push(text: string): string {
+    if (!text || this.state === 'body') return text;
+    if (this.state === 'prefix') {
+      const need = PREFIX.length - this.held.length;
+      const start = this.held + text.slice(0, need);
+      if (!PREFIX.startsWith(start)) {
+        this.state = 'body';
+        return this.held + text;
+      }
+      this.held = start;
+      if (start !== PREFIX) return '';
+      this.state = 'header';
+      this.reserved = true;
+      text = text.slice(need);
+    }
+    const end = text.indexOf('\n');
+    const length = end < 0 ? text.length : end;
+    if (this.held.length + length > MAX_HEADER + 1) this.oversized = true;
+    if (!this.oversized) this.held += text.slice(0, length);
+    if (end < 0) return '';
+    this.close();
+    return text.slice(end + 1);
   }
+  close(): string {
+    if (this.state === 'prefix' && this.held.startsWith('[[prom-')) this.reserved = true;
+    const tail = this.state === 'prefix' && !this.reserved ? this.held : '';
+    if (this.state === 'header' && !this.oversized) this.title = titleValue(this.held.replace(/\r$/, ''));
+    this.state = 'body';
+    this.held = '';
+    return tail;
+  }
+}
 
-  if (!title) return null;
-  const summary = autoNameSession(sessionId, title);
-  return summary?.title || null;
+export class TitlePass {
+  private item = new ItemHeader();
+  private offsets: number[] = [];
+  private length = 0;
+  private streamedTitle = '';
+  push(delta: string): string { this.length += delta.length; return this.item.push(delta); }
+  endItem(): string {
+    const tail = this.item.close();
+    this.streamedTitle ||= this.item.title;
+    return tail;
+  }
+  startItem(): string {
+    const tail = this.endItem();
+    if (this.length && this.offsets.at(-1) !== this.length) this.offsets.push(this.length);
+    this.item = new ItemHeader();
+    return tail;
+  }
+  finish(raw: string): { text: string; title: string; markerOnly: boolean } {
+    // Some adapters return just the final item instead of all streamed items.
+    // In that case it is its own item; never scan arbitrary body text for tags.
+    const starts = raw.length === this.length ? [0, ...this.offsets] : [0];
+    let text = '', title = '', reserved = false;
+    for (let i = 0; i < starts.length; i++) {
+      const item = new ItemHeader();
+      text += item.push(raw.slice(starts[i], starts[i + 1])) + item.close();
+      reserved ||= item.reserved;
+      title ||= item.title;
+    }
+    return { text, title: title || this.streamedTitle, markerOnly: reserved && !text.trim() };
+  }
+}
+
+export function beginChatTitle(sessionId: string, message: string) {
+  const owner = getLoadedSession(sessionId);
+  if (!owner || owner.autoTitleLocked || owner.externalAgent || owner.externalImport || message.includes(PREFIX)) return undefined;
+  let candidate = '';
+  return {
+    offer(title: string) { candidate ||= title; },
+    commit(): string | undefined {
+      return candidate && autoNameSession(sessionId, candidate, owner) ? candidate : undefined;
+    },
+  };
 }

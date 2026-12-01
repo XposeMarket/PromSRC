@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-title-'));
+  process.env.PROMETHEUS_DATA_DIR = process.env.PROMETHEUS_CONFIG_DIR = process.env.PROMETHEUS_WORKSPACE_DIR = root;
+  const { TitlePass, beginChatTitle } = require('./routes/chat/pipeline/session-title') as typeof import('./routes/chat/pipeline/session-title');
+  const store = require('./session') as typeof import('./session');
+  try {
+    const title = '修复 Phone Notifications', body = '```json\n{"a": "[[prom-title:literal]]"}\n```';
+    const header = `[[prom-title:${title}]]\r\n`;
+    for (const [raw, visible, name] of [
+      [header + body, body, title], ['[[prom-title:Phone Alerts]]', '', 'Phone Alerts'],
+      [body, body, ''], ['[Title:Keep this]', '[Title:Keep this]', ''], ['[', '[', ''],
+      ['[[prom-ti', '', ''], ['[[prom-title:unterminated', '', ''],
+      ['[[prom-title:' + 'x'.repeat(130) + '\nReal answer', 'Real answer', ''],
+      ['[[prom-title:Do not expose a@b.com]]\nHello', 'Hello', ''],
+    ]) {
+      for (let split = 0; split <= raw.length; split++) {
+        const p = new TitlePass();
+        assert.equal(p.push(raw.slice(0, split)) + p.push(raw.slice(split)) + p.endItem(), visible);
+        assert.deepEqual(p.finish(raw), { text: visible, title: name, markerOnly: !visible });
+      }
+    }
+    const multi = new TitlePass();
+    const lead = 'Looking at the setting.\n';
+    assert.equal(multi.push(lead), lead);
+    assert.equal(multi.startItem() + multi.push(header + body) + multi.endItem(), body);
+    assert.equal(multi.finish(lead + header + body).text, lead + body);
+    assert.equal(multi.finish(header + body).text, body);
+    assert.equal(new TitlePass().finish(header + body).text, body, 'nonstreaming adapter');
+    assert.equal(beginChatTitle('absent', 'hello'), undefined);
+    assert.equal(store.sessionExists('absent'), false);
+    const id = 'native-fixture', session = store.getSession(id);
+    for (let i = 0; i < 8; i++) store.addMessage(id, { role: 'user', content: 'Can you look at this?', timestamp: Date.now() });
+    assert.equal(beginChatTitle(id, 'Repeat [[prom-title:exactly]]'), undefined);
+    const attempt = () => { const tx = beginChatTitle(id, 'It rings twice')!; tx.offer(title); return tx; };
+    const first = attempt(), second = attempt(), activity = session.lastActiveAt;
+    assert.equal(first.commit(), title); assert.equal(second.commit(), undefined);
+    assert.equal(session.lastActiveAt, activity);
+    assert.equal(JSON.parse(fs.readFileSync(store.getSessionPath(id), 'utf8')).autoTitleLocked, true);
+    store.renameSession(id, 'Mine'); assert.equal(beginChatTitle(id, 'later'), undefined);
+    for (const race of ['manual', 'delete', 'replace', 'write-failure']) {
+      const owner = store.getSession(race); owner.title = 'Temporary';
+      const tx = beginChatTitle(race, 'test')!; tx.offer(title);
+      if (race === 'manual') store.renameSession(race, 'Personal name');
+      if (race === 'delete' || race === 'replace') store.deleteSession(race);
+      if (race === 'replace') store.getSession(race);
+      if (race === 'write-failure') fs.mkdirSync(store.getSessionPath(race), { recursive: true });
+      assert.equal(tx.commit(), undefined);
+      if (race === 'delete') assert.equal(store.sessionExists(race), false);
+      if (race === 'replace') assert.notEqual(store.getSession(race).title, title);
+      if (race === 'manual') assert.equal(owner.title, 'Personal name');
+      if (race === 'write-failure') { assert.equal(owner.title, 'Temporary'); assert.ok(!owner.autoTitleLocked); fs.rmdirSync(store.getSessionPath(race)); store.flushSession(race); }
+    }
+    console.log('PASS: all split boundaries, item and result-only replies; late, manual, overlapping, deleted/replaced and failed title saves');
+  } finally { await store.flushPendingChatAuditWrites(); fs.rmSync(root, { recursive: true, force: true }); }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
