@@ -994,7 +994,7 @@ export async function extractCreativeLayers(
 
   // The segmentation pipeline and its codecs are needed for extraction, not for gateway boot.
   const { isSegmentationStackAvailable, produceCleanPlate, runApproximateCutouts, runForegroundSubjectCutout,
-    runSamCutouts, sampleLayerColors, tryTraceShapeLayers } = await import('./onnx/pipeline');
+    runSamCutouts, sampleLayerColors, tryTraceShapeLayers } = require('./onnx/pipeline') as typeof import('./onnx/pipeline');
   const stack = isSegmentationStackAvailable();
   const useSam = options.useSam !== false && stack.sam && !isSpriteSizedRaster;
   const useForegroundSubject = extractObjects
@@ -1279,7 +1279,7 @@ export async function refineCreativeLayerCutout(opts: {
   const refineDir = path.join(opts.storage.creativeDir, 'extractions', 'refined');
   const fileName = sanitizeSegment(opts.outputName || `refined_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}.png`, 'refined.png');
   const outAbs = path.join(refineDir, fileName.endsWith('.png') ? fileName : `${fileName}.png`);
-  const { refineCutoutWithPoints } = await import('./onnx/pipeline');
+  const { refineCutoutWithPoints } = require('./onnx/pipeline') as typeof import('./onnx/pipeline');
   const applied = await refineCutoutWithPoints({
     sourceAbsPath: sourceAsset.absPath,
     outputAbsPath: outAbs,

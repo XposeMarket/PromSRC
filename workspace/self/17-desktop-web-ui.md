@@ -211,6 +211,8 @@ Use this checklist as a starting point, not a substitute for the current source/
 - Image or font changes can affect public image/font budgets; consult generated tests and package scripts.
 
 ## Performance and lazy loading
+
+The Electron desktop document does not download the mobile QR decoder. Dedicated mobile still loads the local decoder; the legacy mixed-document mobile branch loads it in parallel and the scanner can await it. The optional Cinzel welcome font is requested after window load, so chat can paint and accept typing even while its host is stalled. `scripts/test-startup-critical-path.mjs` checks the source and public documents.
 - The production build emits hashed chunks; runtime references are generated, not hand-maintained.
 - Dynamic imports should remain behind the interaction/page that needs them.
 - Avoid importing a large creative/editor dependency in the desktop shell if it can load on demand.
@@ -263,6 +265,3 @@ Task categories show no numeric totals. A nonempty In Progress category shows a 
 Sidebar session lists expose a `needsYou` boolean for outstanding chat questions and approvals, ahead of Working and Unread. No interaction payload is added to the list. Active team and subagent cards have a glowing outline, static when reduced motion is requested.
 
 The desktop Sources dock and mobile chat Sources popover share `components/source-panel-data.js`, `components/desktop-sources-renderers.js`, and `components/source-git-workspace.js`. Keep grouping, counts, file attribution and Git operations there; layout, navigation and the authenticated request transport are host-specific.
-
-### Electron document startup
-The desktop document does not download the mobile QR decoder. Dedicated mobile still loads its local decoder; the legacy mixed-document mobile branch loads it in parallel and the scanner can await it. The optional Cinzel welcome font is requested after window load: the desktop shell can paint and accept typing even if the external host is slow. `scripts/test-startup-critical-path.mjs` checks the source and public documents against a held font response.
