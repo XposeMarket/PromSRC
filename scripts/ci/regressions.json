@@ -346,6 +346,7 @@
         "node scripts/test-desktop-right-panel-width.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs",
         "node scripts/test-desktop-subagent-chat-ui.mjs",
+        "npx tsx scripts/test-agent-room-live-tools.mjs",
         "npm run test:multi-chat-main-tab-cap"
       ],
       "seconds": 2

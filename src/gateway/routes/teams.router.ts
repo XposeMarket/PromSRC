@@ -34,6 +34,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { appendManagerNote, getTeamMemberAgentIds } from '../teams/managed-teams';
 import { type TaskStatus } from '../tasks/task-store';
+import { agentChatLiveTools } from './agent-chat-live-tools';
 import { abortLiveRuntime, listLiveRuntimes } from '../live-runtime-registry';
 import { deleteTeamCompletely } from '../agents-runtime/entity-delete';
 import { teamExecutionQueue } from '../teams/team-execution-queue';
@@ -2333,6 +2334,7 @@ router.get('/api/teams/:id/chat/stream', (req, res) => {
     pruneTeamChatStreams();
     const after = Math.max(0, Math.floor(Number(req.query.after || 0)) || 0);
     const stream = getTeamChatStream(req.params.id);
+    if (req.query.view === 'live-tools') return res.json(agentChatLiveTools(stream, listLiveRuntimes(), r => r.teamId === team.id));
     const events = stream
       ? stream.events
         .filter((frame) => Number(frame.seq || 0) > after)

@@ -7,6 +7,8 @@
  */
 
 import { api } from '../api.js';
+import { createRoomToolObserver, joinRoomToolSnapshots } from '../features/chat/agent-room-live-tools.js';
+const roomTools = createRoomToolObserver('agents', api);
 import { escHtml, renderMd, bgtToast, timeAgo, showToast } from '../utils.js';
 import { appendFinalResponseDelta, beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
 import { wsEventBus } from '../ws.js';
@@ -1858,7 +1860,7 @@ function subagentUnifiedDesktopHistory(agent) {
   const stream = getSubagentStreamingState(agent.id);
   if (stream) {
     liveMessages.push({
-      id: `subagent_live_${agent.id}`,
+      id: `subagent_live_${agent.id}`, roomRunId: stream.taskId || stream.streamId, roomDirect: !stream.taskId, localSse: stream.source === 'localSse',
       role: 'assistant',
       content: String(stream.content || stream.finalReply || ''),
       timestamp: Number(stream.startedAt || Date.now()) || Date.now(),
@@ -1872,6 +1874,13 @@ function subagentUnifiedDesktopHistory(agent) {
       workflowAvatarHtml: renderSubagentWorkflowAvatar(agent),
     });
   }
+  const host = () => document.getElementById('subagent-chat-messages');
+  const runs = roomTools.observe(agent.id, () => activeSubagentId === agent.id && subagentDetailTab === 'chat' && host()?.getClientRects().length, () => {
+    const scroll = getSubagentChatScrollSnapshot();
+    host().innerHTML = subagentUnifiedDesktopHistory(agent);
+    restoreSubagentChatScroll(scroll);
+  });
+  joinRoomToolSnapshots(liveMessages, history, runs, () => ({ workflowLabel: agentLabel, workflowAvatarHtml: renderSubagentWorkflowAvatar(agent) }));
   const historyHtml = renderer.renderHistory(history, {
     sessionId: getSubagentChatSessionId(agent.id),
     readonly: true,
@@ -2027,6 +2036,7 @@ function renderSubagentTabContent(agent) {
 }
 
 async function switchSubagentTab(tab, agentId) {
+  roomTools.reset();
   subagentDetailTab = tab;
   syncSubagentSourcePanelContext(agentId);
   if (!subagentsData.find(a => a.id === agentId)) return;

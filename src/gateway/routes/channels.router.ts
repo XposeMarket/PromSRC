@@ -29,6 +29,7 @@ import { deleteAgentCompletely } from '../agents-runtime/entity-delete';
 import { AGENT_PROMPT_FILENAME, readAgentPromptFile, writeAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { setRuntimeActorContext } from '../runtime-actor.js';
 import { resolveAgentToolFilter } from '../agents-runtime/agent-tool-policy';
+import { agentChatLiveTools } from './agent-chat-live-tools';
 import { buildDurableChatTraceFromFrames } from '../durable-chat-trace';
 import { buildDurableCommentaryContext } from '../context/commentary-context.js';
 
@@ -1641,6 +1642,15 @@ router.get('/api/agents/:id/chat/stream', (req, res) => {
     pruneSubagentChatStreams();
     const after = Math.max(0, Math.floor(Number(req.query.after || 0)) || 0);
     const stream = getSubagentChatStream(agentId);
+    if (req.query.view === 'live-tools') {
+      let owned: Set<string> | undefined;
+      return res.json(agentChatLiveTools(stream, listLiveRuntimes(), r => {
+        if (r.agentId) return r.agentId === agentId;
+        if (!r.taskId) return false;
+        owned ??= new Set(listTaskSummaries({ status: ['running', 'waiting_subagent'] }).filter(t => agentOwnsTask(agentId, t)).map(t => t.id));
+        return owned.has(r.taskId);
+      }));
+    }
     const events = stream
       ? stream.events
         .filter((frame) => Number(frame.seq || 0) > after)

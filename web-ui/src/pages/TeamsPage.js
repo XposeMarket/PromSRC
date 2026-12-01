@@ -15,6 +15,8 @@ import { renderContentReview } from '../components/ContentReview.js';
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 import { renderAgentVoicePicker as _renderAgentVoicePicker, agentVoicePickerHydrate, registerAgentVoicePickerOnSaved } from '../components/agent-voice-picker.js';
 import { api } from '../api.js';
+import { createRoomToolObserver, joinRoomToolSnapshots } from '../features/chat/agent-room-live-tools.js';
+const roomTools = createRoomToolObserver('teams', api);
 import { renderAgentPet, renderAgentPetStack, rememberAgentPets } from '../components/agent-pets.js';
 import { escHtml, renderMd, bgtToast, timeAgo, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
@@ -2536,6 +2538,7 @@ function teamDesktopStreamMessage(stream, label, idPrefix) {
   const durationMs = Number(stream?.durationMs || (finishedAt ? finishedAt - startedAt : 0)) || 0;
   return {
     id: `${idPrefix}_${String(stream?.streamId || stream?.taskId || startedAt)}`,
+    roomRunId: stream?.taskId || stream?.streamId, roomDirect: idPrefix === 'team_chat_live', localSse: stream?.source === 'localSse',
     role: 'assistant',
     content: String(stream?.content || stream?.finalReply || '').trim(),
     timestamp: startedAt,
@@ -2577,6 +2580,12 @@ function renderTeamUnifiedDesktopChatMessages(team) {
     liveMessages.push(teamDesktopStreamMessage(stream, String(stream.agentName || stream.agentId || 'Subagent'), 'team_dispatch_live'));
   });
 
+  const runs = roomTools.observe(team.id, () => activeTeamId === team.id && teamBoardTab === 'chat' && document.getElementById('team-chat-messages')?.getClientRects().length,
+    () => renderActiveTeamChat(team.id));
+  joinRoomToolSnapshots(liveMessages, history, runs, run => {
+    const label = run.manager || run.direct ? 'Manager' : _findAgentInTeam(run.agentId)?.name || run.agentId || 'Team member';
+    return { workflowLabel: label, workflowAvatarHtml: renderTeamWorkflowAvatar(run.agentId, label) };
+  });
   const historyHtml = renderer.renderHistory(history, {
     sessionId: `team_chat_${team.id}`,
     readonly: true,
@@ -3461,6 +3470,7 @@ function renderTeamBoard(teamId) {
 }
 
 async function switchTeamTab(tab, teamId) {
+  roomTools.reset();
   teamBoardTab = tab;
   if (tab === 'chat') await ensureUnifiedDesktopChatRenderer();
   if (activeTeamId !== teamId || teamBoardTab !== tab) return;

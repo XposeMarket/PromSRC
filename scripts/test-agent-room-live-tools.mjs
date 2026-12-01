@@ -1,0 +1,73 @@
+// Late join, not local send: start with tool activity at the gateway and no WS events.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { agentChatLiveTools } from '../src/gateway/routes/agent-chat-live-tools.ts';
+const agent = { id: 'reviewer', name: 'Reviewer', model: 'fixture' };
+const team = { id: 'review', name: 'Review team', subagentIds: [agent.id], status: 'active' };
+const startedAt = Date.now() - 3000;
+const row = (name, seq, type = 'tool') => ({ type, time: startedAt + seq, text: name, streamId: 'run-1', seq, extra: { action: name, toolCallId: `call-${name}`, event: type === 'tool' ? 'tool_call' : 'tool_result' } });
+const trace = [row('workspace_read', 1), row('workspace_read', 2, 'result')];
+const runtime = { id: 'r1', agentId: agent.id, teamId: team.id, taskId: 'run-1', kind: 'team_member', status: 'running', startedAt, checkpoint: { liveTraceEntries: trace }, recoveryData: { secret: 'never return this' } };
+const project = (collection, id) => agentChatLiveTools(null, [runtime, { ...runtime, id:'wrong', agentId:'other', teamId:'other' }, { ...runtime, status:'completed' }], r => r[collection === 'agents' ? 'agentId' : 'teamId'] === id);
+assert.equal(project('agents', agent.id).runs.length, 1);
+assert.equal(project('teams', 'missing').runs.length, 0);
+assert.ok(!JSON.stringify(project('teams', team.id)).includes('never return this'));
+const direct = {active:true, streamId:'direct', startedAt, events:[{type:'runtime_registered',data:{runtimeId:'r1'}},{type:'tool_call',seq:2,at:startedAt,data:{action:'skill_read',toolCallId:'abc'}},{type:'tool_call',data:{visibility:'private',action:'hidden'}}]};
+assert.equal(agentChatLiveTools(direct,[runtime],()=>true).runs.length, 1);
+assert.equal(agentChatLiveTools(direct,[runtime],()=>true).runs[0].entries.length, 1);
+assert.equal(agentChatLiveTools({...direct,active:false},[],()=>true).runs.length, 0);
+const web = path.resolve('web-ui');
+const browser = await chromium.launch();
+try {
+  for (const [collection, owner] of [['agents',agent.id],['teams',team.id]]) {
+    runtime.status = 'running'; trace.splice(2);
+    const page = await browser.newPage({viewport:{width:1440,height:900}});
+    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    let polls = 0;
+    await page.route('**/*', async route => {
+      if (new URL(route.request().url()).origin !== 'http://localhost:47282') return route.abort();
+      if (route.request().isNavigationRequest() && route.request().frame().parentFrame()) return route.fulfill({contentType:'text/html',body:'<!doctype html>'});
+      const {pathname:p,searchParams:q} = new URL(route.request().url());
+      if (p.startsWith('/api/')) {
+        let data = { success:true, authenticated:true, accountRequired:false, nextStep:'done', modelConnected:true, tasks:[], sessions:[], projects:[], items:[] };
+        if (p === '/api/agents') data.agents = [agent];
+        if (p === '/api/teams') data.teams = [team];
+        if (p.includes('/chat/stream') && q.get('view') === 'live-tools') { polls++; data=project(collection,owner); }
+        else if (p.endsWith('/chat')) data.messages = [{id:'prompt',role:'user',senderType:'user',content:'Review the current changes.',ts:startedAt-100,metadata:{source:'main_agent_dispatch',taskId:'run-1'}}];
+        else if (p.endsWith('/runs')) data.runs=[];
+        return route.fulfill({json:data});
+      }
+      const file=path.resolve(web,'.'+(p==='/'?'/index.html':p));
+      if(file.startsWith(web+path.sep)&&fs.existsSync(file)&&fs.statSync(file).isFile()) return route.fulfill({path:file});
+      return route.fulfill({status:404,body:''});
+    });
+    await page.goto('http://localhost:47282/?desktop=1',{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(() => !document.body.classList.contains('auth-pending') && typeof window.openSession === 'function' && typeof window.setMode === 'function', null, {timeout:10000}).catch(e => {console.error('desktop boot',errors); throw e;});
+    await page.evaluate(async ({collection,owner}) => {
+      const teams = collection==='teams';
+      await window.setMode(teams?'teams':'subagents');
+      await import(teams?'/src/pages/TeamsPage.js':'/src/pages/SubagentsPage.js');
+      if (teams) { await window.refreshTeams(); await window.openTeamBoard(owner); await window.switchTeamTab('chat',owner); }
+      else { await window.refreshSubagents(); await window.openSubagentDetail(owner); await window.switchSubagentTab('chat',owner); }
+    },{collection,owner});
+    const host = page.locator(collection==='teams'?'#team-chat-messages':'#subagent-chat-messages');
+    const rows = host.locator('.tool-activity-entry');
+    try {
+      const group = host.locator('details:has(.live-turn-tool-body)').first();
+      await group.waitFor({state:'visible',timeout:10000});
+      assert.ok(polls>0);
+      await group.locator('summary').first().click();
+      await rows.first().waitFor({state:'visible',timeout:4000});
+      trace.push(row('skill_read',3));
+      await host.locator('[data-live-trace-summary-key="reading skill"]').first().waitFor({state:'visible',timeout:8000});
+      if (!(await group.evaluate(g => g.open))) await group.locator('summary').first().click();
+      if(process.env.ROOM_SHOTS){fs.mkdirSync(process.env.ROOM_SHOTS,{recursive:true}); await page.screenshot({path:path.join(process.env.ROOM_SHOTS,`${collection}.png`)});}
+      runtime.status='completed'; await group.waitFor({state:'detached',timeout:6500});
+    } catch(e) { console.error({collection,polls,errors,html:(await host.innerHTML().catch(()=>'' )).slice(-3500)}); throw e; }
+    assert.deepEqual(errors,[]);
+    console.log(`PASS ${collection}: opened running chat, prior call/result, next tool, finished row removed`);
+    await page.close();
+  }
+} finally { await browser.close(); }
