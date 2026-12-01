@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify fresh chat worker priority and progress under contention", "run": "npm run test:model-call-worker-interactive", "seconds": 16 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
       "name": "Verify mobile microphone PCM conversion",
