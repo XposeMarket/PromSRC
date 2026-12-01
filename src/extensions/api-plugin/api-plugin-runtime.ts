@@ -47,7 +47,11 @@ const ok = (result: string): PrometheusToolExecutionResult => ({ result, error: 
 const fail = (result: string): PrometheusToolExecutionResult => ({ result, error: true });
 
 function scrub(text: string, key: string): string {
-  return key && key.length >= 6 ? text.split(key).join('[redacted]') : text;
+  if (!key) return text;
+  let out = text.split(key).join('[redacted]');
+  const encoded = encodeURIComponent(key);
+  if (encoded !== key) out = out.split(encoded).join('[redacted]');
+  return out;
 }
 
 async function send(url: string, init: RequestInit, transport: ApiPluginTransport): Promise<Response> {
@@ -174,7 +178,8 @@ export async function executeApiPluginRequest(
   }
   const { text, truncated } = method === 'HEAD' ? { text: '', truncated: false } : await readBounded(res);
   let out = scrub(text, key);
-  if (out && !truncated) { try { out = JSON.stringify(JSON.parse(out), null, 2); } catch { /* keep raw text */ } }
+  // Re-scrub after decoding: JSON escapes (\u002d) would otherwise turn back into the literal key.
+  if (out && !truncated) { try { out = scrub(JSON.stringify(JSON.parse(out), null, 2), key); } catch { /* keep raw text */ } }
   if (out.length > MAX_RESULT_CHARS) out = `${out.slice(0, MAX_RESULT_CHARS)}\n...[truncated ${out.length - MAX_RESULT_CHARS} chars]`;
   else if (truncated) out = `${out}\n...[response over ${MAX_RESPONSE_BYTES} bytes truncated]`;
   const head = `${label} -> ${res.status}`;

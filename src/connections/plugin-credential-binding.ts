@@ -24,16 +24,22 @@ function read(directory: string): Record<string, Binding> {
   try { return JSON.parse(fs.readFileSync(path.join(directory, 'plugin-credential-bindings.json'), 'utf8')); }
   catch (error: any) { if (error?.code === 'ENOENT') return {}; throw new Error('CREDENTIAL_BINDING_UNAVAILABLE'); }
 }
-export function bindPluginCredential(directory: string, serviceId: string, reference: string, attemptId: string): void {
+/**
+ * `approvedPin` is the API-plugin pin captured when the secure card was planned (the hosts the
+ * owner was shown). If the manifest changed since, the save is refused so a key is never bound
+ * to destinations the card did not display.
+ */
+export function bindPluginCredential(directory: string, serviceId: string, reference: string, attemptId: string, approvedPin?: string): void {
   const owners = JSON.parse(fs.readFileSync(path.join(directory, 'connection-credential-owners.json'), 'utf8'));
   if (owners[reference]?.serviceId !== serviceId || owners[reference]?.attemptId !== attemptId) throw new Error('CREDENTIAL_BINDING_MISMATCH');
+  const pin = currentApiPluginPin(serviceId);
+  if (pin && approvedPin !== pin) throw new Error('CREDENTIAL_BINDING_MISMATCH');
   const bindings = read(directory);
   setPluginCredentialState(directory, serviceId, true, 'replace-start');
   // Extra accounts bind under `<serviceId>::acct::<slug>` (active account scope); default keeps `serviceId`.
   const slot = bindingKeyFor(serviceId);
   const previous = bindings[slot];
   // The secure card named these hosts; the key is only usable while the manifest still matches them.
-  const pin = currentApiPluginPin(serviceId);
   bindings[slot] = pin ? { reference, attemptId, pin } : { reference, attemptId };
   const file = path.join(directory, 'plugin-credential-bindings.json');
   const temp = `${file}.${randomUUID()}.tmp`;
@@ -63,11 +69,11 @@ export function deleteBoundPluginCredential(directory: string, serviceId: string
 }
 
 /** Active-account binding state for an API plugin: whether a usable key is bound, and the pin it was saved under. */
-export function boundPluginCredentialPin(directory: string, serviceId: string): { bound: boolean; pin?: string } {
+export function boundPluginCredentialPin(directory: string, serviceId: string): { bound: boolean; pin?: string; reference?: string } {
   try {
     if (pluginCredentialState(directory, serviceId).stopped) return { bound: false };
     const binding = read(directory)[bindingKeyFor(serviceId)];
-    return binding ? { bound: true, pin: binding.pin } : { bound: false };
+    return binding ? { bound: true, pin: binding.pin, reference: binding.reference } : { bound: false };
   } catch { return { bound: false }; }
 }
 

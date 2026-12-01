@@ -44,7 +44,12 @@ export function validateConnectorApiPath(path: unknown): string | null {
   if (!value) return 'path is required.';
   if (!value.startsWith('/') || value.startsWith('//')) return 'path must be a relative API path starting with a single /.';
   if (/[\s\x00-\x1f\\@]/.test(value) || /:\/\//.test(value)) return 'path must not contain whitespace, backslashes, @, control characters, or a URL scheme.';
-  if (value.split('?')[0].split('/').some((seg) => seg === '..' || seg === '.' || /^%2e/i.test(seg))) return 'path must not contain . or .. segments.';
+  for (const seg of value.split('?')[0].split('/')) {
+    let decoded: string;
+    try { decoded = decodeURIComponent(seg); } catch { return 'path has invalid percent-encoding.'; }
+    // Encoded dots/slashes (.%2e, %2e%2e%2f) are normalized by URL parsers and servers into traversal.
+    if (/^%2e/i.test(seg) || decoded.split(/[\\/]/).some((part) => part === '.' || part === '..')) return 'path must not contain . or .. segments.';
+  }
   if (value.length > MAX_PATH_CHARS) return `path must be ${MAX_PATH_CHARS} characters or fewer.`;
   return null;
 }
@@ -138,7 +143,7 @@ export function apiPluginPin(spec: Pick<ApiPluginSpec, 'baseUrl' | 'bases' | 'au
 
 /** Cross-field rules a valid `api` block needs from the rest of the manifest. */
 export function apiPluginDescriptorIssues(descriptor: {
-  id?: string; kind?: string; api?: ApiPluginSpec;
+  id?: string; kind?: string; api?: ApiPluginSpec; runtime?: { entrypoint?: string; setupEntrypoint?: string };
   permissions?: { network?: { hosts?: string[]; allowWildcardHosts?: boolean }; secrets?: string[] };
   setup?: { authType?: string; fields?: Array<{ key: string }> };
 }): string[] {
@@ -146,6 +151,8 @@ export function apiPluginDescriptorIssues(descriptor: {
   if (!spec) return [];
   const issues: string[] = [];
   if (descriptor.kind !== 'connector') issues.push('api: only connector plugins can declare an api block');
+  // Manifest-only: a hand-written runtime could read the key without the host pin.
+  if (descriptor.runtime?.entrypoint || descriptor.runtime?.setupEntrypoint) issues.push('api: plugins with runtime code (entrypoint) cannot declare an api block');
   if (!API_PLUGIN_ID.test(String(descriptor.id || ''))) issues.push('api: plugin id must be 2-32 lowercase letters/digits starting with a letter');
   const allowed = descriptor.permissions?.network?.hosts || [];
   if (allowed.includes('*')) issues.push('api: permissions.network.hosts cannot use a wildcard');
@@ -163,7 +170,8 @@ export function normalizeApiKey(raw: unknown, style: ApiAuthStyle): string {
   let key = String(raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
   const scheme = style === 'bearer' ? 'Bearer' : style === 'key' ? 'Key' : style === 'token' ? 'Token' : '';
   if (scheme && key.toLowerCase().startsWith(`${scheme.toLowerCase()} `)) key = key.slice(scheme.length).trim();
-  return /^[\x21-\x7e]+$/.test(key) ? key : '';
+  // Real API keys are long; very short values cannot be scrubbed from output without mangling it.
+  return key.length >= 8 && /^[\x21-\x7e]+$/.test(key) ? key : '';
 }
 
 export function apiAuthHeader(auth: ApiPluginSpec['auth'], key: string): [string, string] {

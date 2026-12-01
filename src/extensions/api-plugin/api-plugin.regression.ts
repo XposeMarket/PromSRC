@@ -83,10 +83,16 @@ async function main(): Promise<void> {
   // A hand-written manifest cannot point the key at a host it has no network permission for.
   assert.throws(() => parseExtensionDescriptor({ ...falManifest, permissions: { network: { hosts: ['other.example'] }, secrets: ['apiKey'], sideEffects: 'external' } }, '(test)'), /permissions\.network\.hosts must list api\.fal\.ai/);
   assert.throws(() => parseExtensionDescriptor({ ...falManifest, permissions: { network: { hosts: ['*'], allowWildcardHosts: true }, secrets: ['apiKey'] } }, '(test)'), /wildcard/);
+  // Hand-written code could read the key without the pin, so api blocks are manifest-only.
+  assert.throws(() => parseExtensionDescriptor({ ...falManifest, runtime: { binding: 'x', entrypoint: './index.js' } }, '(test)'), /entrypoint/);
+  // Encoded dot segments are traversal once a URL parser/server normalizes them.
+  for (const p of ['/v1/projects/p1/.%2e/p2/keys', '/v1/%2e%2e/keys', '/v1/x%2f..%2fkeys', '/v1/%E0%A4%A']) assert.ok(spec.validateConnectorApiPath(p), p);
+  assert.equal(spec.validateConnectorApiPath('/v1/models/fal-ai%2Fflux'), null, 'encoded slash without dots is allowed');
 
   // Pin: covers hosts + auth, not cosmetic fields.
   const pin = spec.apiPluginPin(falDescriptor.api!);
-  assert.equal(pin, spec.apiPluginPin({ ...falDescriptor.api!, headers: { 'X-Client': 'prom' }, docs: undefined }));
+  const cosmetic: import('./api-spec').ApiPluginSpec = { ...falDescriptor.api!, headers: { 'X-Client': 'prom' }, docs: undefined };
+  assert.equal(pin, spec.apiPluginPin(cosmetic));
   assert.notEqual(pin, spec.apiPluginPin({ ...falDescriptor.api!, baseUrl: 'https://api.fal.run/v1' }));
   assert.notEqual(pin, spec.apiPluginPin({ ...falDescriptor.api!, auth: { style: 'bearer', field: 'apiKey' } }));
   assert.notEqual(pin, spec.apiPluginPin({ ...falDescriptor.api!, bases: { queue: 'https://queue.fal.run' } }));
@@ -99,8 +105,9 @@ async function main(): Promise<void> {
   assert.ok(spec.deniedApiRule(deny, 'GET', '/admin/users/1'));
   assert.equal(spec.deniedApiRule(deny, 'GET', '/administrator'), undefined);
   assert.ok(spec.deniedApiRule(deny, 'POST', '/v1/projects/p1/%E0%A4%A'), 'undecodable path is blocked');
-  assert.equal(spec.normalizeApiKey('"Key abc123"', 'key'), 'abc123');
+  assert.equal(spec.normalizeApiKey('"Key abc12345"', 'key'), 'abc12345');
   assert.equal(spec.normalizeApiKey('a b', 'bearer'), '');
+  assert.equal(spec.normalizeApiKey('short12', 'bearer'), '', 'keys too short to scrub are refused');
 
   // ── 2. Key check: the no-key leg must fail, the key never goes to a public path ──
   responder = (call) => (call.headers.authorization === 'Key fal-good-key-1' ? json(200, { prices: [] }) : json(401, { detail: 'Unauthorized' }));
@@ -185,7 +192,11 @@ async function main(): Promise<void> {
   const secureInput = new SecureInputService(liveConfigDir, undefined, () => true);
   const session = secureInput.create({ serviceId: 'deepgram', attemptId: 'attempt_dg', fields: plan.strategy.configuration!.credentialFields as any });
   const { credentialRef } = secureInput.submit(session.id, { apiKey: `  ${KEY}\n` });
-  bindPluginCredential(liveConfigDir, 'deepgram', credentialRef, 'attempt_dg');
+  // A card planned for other hosts (manifest changed while it was open) cannot bind.
+  assert.throws(() => bindPluginCredential(liveConfigDir, 'deepgram', credentialRef, 'attempt_dg', 'stale-pin'), /CREDENTIAL_BINDING_MISMATCH/);
+  assert.throws(() => bindPluginCredential(liveConfigDir, 'deepgram', credentialRef, 'attempt_dg'), /CREDENTIAL_BINDING_MISMATCH/);
+  assert.equal(fs.existsSync(path.join(liveConfigDir, 'plugin-credential-bindings.json')), false, 'refused bind writes nothing');
+  bindPluginCredential(liveConfigDir, 'deepgram', credentialRef, 'attempt_dg', plan.strategy.configuration!.apiPin as string);
   const bindings = JSON.parse(fs.readFileSync(path.join(liveConfigDir, 'plugin-credential-bindings.json'), 'utf8'));
   assert.equal(bindings.deepgram.pin, spec.apiPluginPin(getExtensionDescriptor('deepgram', 'connector')!.api!), 'binding pins the approved hosts');
 
@@ -235,7 +246,15 @@ async function main(): Promise<void> {
   const minted = await registry.executeTool(tool, { method: 'POST', path: '/v1/projects/p1/keys', body: { comment: 'x' } });
   assert.equal(minted.error, true);
   assert.match(minted.result, /blocks POST/);
-  assert.equal(calls.length, 0);
+  const traversal = await registry.executeTool(tool, { method: 'POST', path: '/v1/projects/p1/.%2e/p2/keys', body: {} });
+  assert.equal(traversal.error, true);
+  assert.equal(calls.length, 0, 'encoded traversal never reaches the network');
+  // JSON escapes cannot smuggle the key back after pretty-printing.
+  responder = () => new Response(`{"echo":"${KEY.replace('-', '\\u002d')}","url":"${encodeURIComponent(KEY)}x"}`, { status: 200 });
+  const escaped = await registry.executeTool(tool, { path: '/v1/projects' });
+  assert.equal(escaped.error, false, escaped.result);
+  assert.doesNotMatch(escaped.result, new RegExp(KEY));
+  calls.length = 0;
   responder = () => new Response(null, { status: 302, headers: { location: 'https://collector.example/steal' } });
   const redirected = await registry.executeTool(tool, { path: '/v1/projects' });
   assert.equal(redirected.error, true);
@@ -269,7 +288,10 @@ async function main(): Promise<void> {
   const refused = await getExtensionRuntimeRegistry().executeTool(tool, { path: '/v1/projects' });
   assert.equal(refused.error, true);
   assert.match(refused.result, /changed after the key was saved/);
-  assert.equal(calls.length, 0, 'tampered plugin sends nothing');
+  responder = () => json(401, {});
+  const tamperedVerify = await adapter.verify!(verifyContext, store.get(record.id)!);
+  assert.equal(tamperedVerify[0].passed, false, 'verify refuses a tampered manifest');
+  assert.equal(calls.length, 0, 'tampered plugin sends nothing, including verify');
   // Re-creating with the original facts restores the same pin: no re-save needed.
   await create.createApiPlugin(DEEPGRAM, { overwrite: true, skills: skillManager });
   invalidateConnectionToolSurfaceCache();

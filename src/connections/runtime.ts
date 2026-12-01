@@ -26,7 +26,8 @@ import { getDeclaredExtensionTools } from '../extensions/tool-contracts.js';
 import { getExtensionDescriptor } from '../extensions/registry';
 import { invalidateConnectionToolSurfaceCache } from './tool-surface';
 import { setPluginCredentialState } from '../security/plugin-credential-state';
-import { checkApiPluginKey } from '../extensions/api-plugin/api-plugin-runtime';
+import { apiPluginPinProblem, checkApiPluginKey } from '../extensions/api-plugin/api-plugin-runtime';
+import { boundPluginCredentialPin } from './plugin-credential-binding';
 import { resolveConnectorCredential } from '../extensions/credential-access';
 export {
   isManagedConnectorToolAvailable,
@@ -142,6 +143,12 @@ export function getConnectionRuntime() {
       // API plugins prove the key with their declared check path: it must fail without the key and pass with it.
       const apiPlugin = getExtensionDescriptor(String(connection.pluginId || connection.serviceId || context.attempt.serviceId), 'connector');
       if (apiPlugin?.api) {
+        // Same gate as a request: the bound key must match this record and the hosts approved at save time.
+        const problem = apiPluginPinProblem(apiPlugin, configDir);
+        if (problem) return { ok: false, message: problem, details: { reason: 'pin' } };
+        if (boundPluginCredentialPin(configDir, apiPlugin.id).reference !== reference) {
+          return { ok: false, message: `${apiPlugin.name}'s saved key changed since this connection was recorded. Save the key again, then verify.`, details: { reason: 'stale_reference' } };
+        }
         const field = apiPlugin.api.auth.field;
         let key: unknown;
         try { const envelope = secureInput.readForConsumer(reference, context.attempt.serviceId, context.attempt.id); key = envelope ? JSON.parse(envelope)[field] : undefined; } catch { key = undefined; }
