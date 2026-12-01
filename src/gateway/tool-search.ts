@@ -75,13 +75,13 @@ export interface ToolCatalogEntry {
  * excluded (see NEVER_AUTO_LOAD_TOOL_CATEGORIES).
  */
 function listNativeCategoryTools(): ToolCatalogEntry[] {
-  const { buildTools, getToolCategory } = require('./tool-builder') as typeof import('./tool-builder');
+  const { buildTools, getToolCategory, hideDuplicateWorkspaceSchemas } = require('./tool-builder') as typeof import('./tool-builder');
   const { getRuntimeToolCategoryIds } = require('../runtime/tool-category-manifest') as typeof import('../runtime/tool-category-manifest');
   const { canAutoLoadToolCategory } = require('../runtime/tool-category-strong-intent') as typeof import('../runtime/tool-category-strong-intent');
   const categories = new Set<string>(getRuntimeToolCategoryIds().map(String).filter((category) => canAutoLoadToolCategory(category)));
   const defs = buildTools({ getMCPManager, skipDynamicExtensionTools: true }, categories) as any[];
   const out: ToolCatalogEntry[] = [];
-  for (const def of defs) {
+  for (const def of hideDuplicateWorkspaceSchemas(defs, categories)) {
     const fn = def?.function || def;
     const name = String(fn?.name || '');
     const category = name ? getToolCategory(name) : null;
@@ -366,7 +366,7 @@ export async function handleToolSearchTool(
     return {
       name,
       args,
-      result: `Loaded the "${entry.category}" tools. ${entry.name} is now in your tool list: call it directly with these arguments (it was not run yet): ${JSON.stringify(callArgs || {}).slice(0, 600)}`,
+      result: `Loaded the "${entry.category}" tools. If ${entry.name} is offered on the next turn, call it directly with these arguments (not executed; filtered clients may omit it): ${JSON.stringify(callArgs || {}).slice(0, 600)}`,
       error: false,
     };
   }

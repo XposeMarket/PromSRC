@@ -2187,12 +2187,12 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
   if (name === 'tool_search' || name === 'tool_describe' || name === 'tool_call') {
     const { handleToolSearchTool } = await import('../tool-search');
     const { getSessionToolCeiling } = require('./tool-ceiling') as typeof import('./tool-ceiling');
-    const { activateToolCategory } = require('../session') as typeof import('../session');
+    const { activateToolCategory, getActivatedToolCategories } = require('../session') as typeof import('../session');
     const bridged = await handleToolSearchTool(name, args, (innerName, innerArgs) => (
       executeTool(innerName, innerArgs, workspacePath, deps, sessionId)
     ), {
       toolCeiling: getSessionToolCeiling(sessionId),
-      activateCategory: (category) => { if (sessionId) activateToolCategory(sessionId, category, { scope: 'turn' }); },
+      activateCategory: (category) => { if (sessionId && !getActivatedToolCategories(sessionId).has(category)) activateToolCategory(sessionId, category, { scope: 'turn' }); },
     });
     if (bridged) return bridged;
   }

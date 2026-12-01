@@ -92,6 +92,7 @@ import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRun
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
 import { getMCPManager } from '../../../mcp-manager';
+import { withDesktopVision, shouldSkipDesktopOcr } from '../../../desktop/ocr-policy';
 import { buildTools, executeTool, buildPersonalityContext, getOrchestrationSessionStats, getPreemptSessionCount, incrementPreemptSessionCount, type SubagentProfile, type HandleChatResult, type RuntimeProgressItem, buildProgressItems, logToolCall, isBrowserToolName, isDesktopToolName, isDesktopVisualToolName, buildBrowserAck, wrapUntrustedBrowserToolContent, buildDesktopAck, buildDesktopScreenshotContent, buildVisionScreenshotMessage, isContinuationCue, hasPendingExecutionIntent, isHardBlockerReply, hasConcreteCompletion, autoActivateToolCategories } from '../../../chat/chat-helpers';
 import { extractDesktopCaptureAfter } from '../../../chat/chat-helpers';
 import { canAutoLoadToolCategory } from '../../../../runtime/tool-category-strong-intent';
@@ -502,9 +503,7 @@ export async function handleChatUntraced(
       const actor = getRuntimeActorContext(sessionId);
       return !actor || actor.kind === 'main';
     })();
-  const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation && strongIntentLoadingEligible
-    ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields), { strongIntent: true })
-    : [];
+
   // New main chats start with the file tools loaded; warm retention unloads them
   // again if the chat never uses them. Agents, workers, voice and allowlisted
   // runtimes keep their declared surface.
@@ -520,6 +519,9 @@ export async function handleChatUntraced(
       try { seedDefaultWarmToolCategories(sessionId); } catch { /* retention is best-effort */ }
     }
   }
+  const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation && strongIntentLoadingEligible
+    ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields), { strongIntent: true })
+    : [];
   // Minimal agents (explicit tool allowlist): load the categories that hold the
   // allowlisted tools, otherwise e.g. allowed_tools:["workspace_run"] would be
   // filtered out because workspace_write was never activated. The filter below
@@ -1445,6 +1447,7 @@ export async function handleChatUntraced(
   let initialToolSurface = buildProviderToolSurface(initialGenerationOverride);
   tools = initialToolSurface.provider;
   let automaticProvisioningRolledBack = false;
+  const verifiedAutomatic = new Set<string>();
   for (const activation of automaticallyActivatedCategories) {
     const verification = verifyToolCategorySurface(activation.category, initialToolSurface.provider, {
       unboundedTools: initialToolSurface.unbounded,
@@ -1464,9 +1467,12 @@ export async function handleChatUntraced(
       // state when it cannot expose the requested representative tools; a
       // failed final verification must not leave the category advertised in
       // session state for later turns.
-      restoreToolCategoryActivationState(sessionId, activation.activationStateBefore);
       automaticProvisioningRolledBack = true;
-    }
+    } else verifiedAutomatic.add(activation.category);
+  }
+  if (automaticProvisioningRolledBack) {
+    for (const a of [...automaticallyActivatedCategories].reverse()) restoreToolCategoryActivationState(sessionId, a.activationStateBefore);
+    for (const a of automaticallyActivatedCategories) if (verifiedAutomatic.has(a.category)) activateToolCategory(sessionId, a.category, { scope: 'turn' });
   }
   if (
     automaticProvisioningRolledBack
@@ -2204,7 +2210,7 @@ export async function handleChatUntraced(
       ? captureToolCategoryActivationState(sessionId, requestedToolCategory)
       : null;
     try {
-      let toolResult = await executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId);
+      let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
       if (requestedToolCategory && !toolResult.error) {
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
@@ -2944,7 +2950,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // Keep existing desktop behavior — always inject on success
       if (toolResult?.error) return;
       const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'desktop');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'desktop');
+      const visionMessage = buildVisionScreenshotMessage(sessionId, 'desktop', currentModelCapabilities.hasVision);
       if (visionMessage) {
         messages.push(visionMessage);
       }
@@ -2999,7 +3005,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // Full vision screenshot
       try { await browserVisionScreenshot(sessionId); } catch {}
       const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser');
+      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
       if (visionMessage) {
         messages.push(visionMessage);
         sendSSE('info', { message: `Vision screenshot injected (browser) after ${toolName}.` });
@@ -3143,13 +3149,13 @@ Do not produce prose. Use the canonical thread tool now.` });
       ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser')
       : undefined;
     let visionMessage = options?.reuseExisting
-      ? buildVisionScreenshotMessage(sessionId, 'browser')
+      ? buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision)
       : null;
 
     if (!visionMessage && !preview) {
       try { await browserVisionScreenshot(sessionId); } catch {}
       preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser') || preview;
-      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser');
+      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
     }
 
     if (visionMessage) {
@@ -3252,13 +3258,14 @@ Do not produce prose. Use the canonical thread tool now.` });
           // screenshot itself cost ~1.9 s; capture is now ~0.2 s, so a shorter
           // settle keeps the frame post-action without padding every step.
           await desktopWait(Math.max(0, Math.min(1000, Number(process.env.PROMETHEUS_DESKTOP_AUTO_SCREENSHOT_SETTLE_MS ?? 150) || 0)));
-          const activeMonitorIndex = await desktopGetActiveMonitorIndex();
+          const skipOcr = shouldSkipDesktopOcr(undefined, () => currentModelCapabilities.hasVision);
+          const activeMonitorIndex = executedToolName === 'desktop_scroll' ? null : await desktopGetActiveMonitorIndex();
           autoToolArgs = activeMonitorIndex !== null ? { capture: activeMonitorIndex } : {};
           autoShot = activeMonitorIndex !== null
-            ? await desktopScreenshotWithHistory(sessionId, { capture: activeMonitorIndex })
-            : await desktopScreenshotWithHistory(sessionId);
+            ? await desktopScreenshotWithHistory(sessionId, { capture: activeMonitorIndex, skipOcr })
+            : await desktopScreenshotWithHistory(sessionId, { capture: 'all', skipOcr });
           if (String(autoShot).startsWith('ERROR')) {
-            autoShot = await desktopScreenshotWithHistory(sessionId);
+            autoShot = await desktopScreenshotWithHistory(sessionId, { capture: 'all', skipOcr });
           }
         }
         const syntheticResult: ToolResult = {
@@ -3268,7 +3275,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           error: String(autoShot).startsWith('ERROR'),
         };
         const autoShotContent = boundToolMessageContentForModelContext(
-          buildDesktopScreenshotContent(syntheticResult, sessionId, ''),
+          buildDesktopScreenshotContent(syntheticResult, sessionId, '', currentModelCapabilities.hasVision),
           autoToolName,
         );
         messages.push({
@@ -3707,7 +3714,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         let toolMessageContent = (isBrowserTool && multiAgentActive)
           ? buildBrowserAck(toolName, toolResult) + goalReminder
           : (isDesktopTool && isDesktopVisualTool2)
-            ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder)
+            ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder, currentModelCapabilities.hasVision)
             : (isDesktopTool)
               ? buildDesktopAck(toolName, toolResult) + goalReminder
               : toolResult.result + goalReminder;
@@ -6156,7 +6163,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       let toolMessageContent = (isBrowserTool && multiAgentActive)
         ? buildBrowserAck(toolName, toolResult) + goalReminder
         : (isDesktopTool && isDesktopVisualTool3)
-          ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder)
+          ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder, currentModelCapabilities.hasVision)
           : (isDesktopTool)
             ? buildDesktopAck(toolName, toolResult) + goalReminder
             : toolResult.result + goalReminder;

@@ -1164,13 +1164,14 @@ export function buildDesktopScreenshotContent(
   toolResult: ToolResult,
   sessionId: string,
   goalReminder: string,
+  hasVision = primarySupportsVision(),
 ): string {
   if (toolResult.error) {
     return toolResult.result + goalReminder;
   }
 
   const packet = getDesktopAdvisorPacket(sessionId);
-  const hasVisionImage = primarySupportsVision() && !!packet?.screenshotBase64;
+  const hasVisionImage = hasVision && !!packet?.screenshotBase64;
 
   return [
     toolResult.result,
@@ -1204,8 +1205,9 @@ export function buildVisionScreenshotMessage(
     viewportWidth?: number;
     viewportHeight?: number;
   },
+  hasVision = primarySupportsVision(),
 ): { role: string; content: any[] } | null {
-  if (!primarySupportsVision()) return null;
+  if (!hasVision) return null;
 
   let base64: string | undefined;
   let label: string;

@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
       "name": "Verify mobile product/source card images use authenticated gateway URLs",
       "run": "node scripts/test-mobile-card-images.mjs",

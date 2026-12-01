@@ -12,6 +12,10 @@
  * PROMETHEUS_DESKTOP_OCR=always|never overrides the default for operators.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+const routedVision = new AsyncLocalStorage<boolean>();
+export function withDesktopVision<T>(vision: boolean, run: () => T): T { return routedVision.run(vision, run); }
+
 /** Tri-state per-call OCR choice: true = skip, false = run, undefined = policy default. */
 export function desktopOcrChoiceFromArgs(args: Record<string, any> | null | undefined): boolean | undefined {
   if (!args || typeof args !== 'object') return undefined;
@@ -28,6 +32,8 @@ export function shouldSkipDesktopOcr(explicitSkip?: boolean, supportsVision?: ()
   if (mode === 'never') return true;
   try {
     if (supportsVision) return supportsVision() === true;
+    const route = routedVision.getStore();
+    if (route !== undefined) return route;
     // Lazy: vision-chat reads config; desktop modules must stay import-light.
     const { primarySupportsVision } = require('../vision-chat') as typeof import('../vision-chat');
     return primarySupportsVision() === true;

@@ -380,7 +380,7 @@ export async function desktopFocusWindowCanonical(
   const screenshot = await desktopWindowScreenshot(sessionId, {
     window_token: createDesktopWindowToken(resolved.window),
     focus_first: false,
-    skipOcr: options?.skipOcr === true,
+    skipOcr: options?.skipOcr,
     signal,
   });
   return screenshot.startsWith('ERROR')

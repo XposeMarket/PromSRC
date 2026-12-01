@@ -151,6 +151,7 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   // Negated tool-use clauses ("do not call media_generate", "never use the
   // browser") are removed before every matching pass.
   const text = normalize(stripped.text)
+    .replace(/\b(?:don'?t|do not|never|avoid)\s+(?:open|visit|navigate to|browse to|go to|load)\s+\S+/g, ' ')
     // The whole negated clause goes, up to punctuation or a contrast word, so
     // "do not call media_generate to generate an image" and "do not use
     // browser_act or media_generate" load nothing, while "..., just open the

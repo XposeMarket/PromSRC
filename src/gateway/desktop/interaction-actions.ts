@@ -1367,7 +1367,7 @@ export async function desktopFocusWindowVerified(
       handle: Number(activeWindow?.handle || target.handle),
       focus_first: false,
       padding: 8,
-      skipOcr: options?.skipOcr === true,
+      skipOcr: options?.skipOcr,
     }).catch((e: any) => `ERROR: ${e?.message || e}`);
     const packet = getDesktopAdvisorPacket(sessionId);
     if (packet?.screenshotBase64) {

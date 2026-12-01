@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { detectStrongToolCategoryIntent, canAutoLoadToolCategory, NEVER_AUTO_LOAD_TOOL_CATEGORIES } from '../runtime/tool-category-strong-intent';
 import { detectKeywordToolCategories } from '../runtime/tool-category-keyword-router';
 import { evaluateToolDispatch, type ToolDispatchRequest } from './chat/tool-dispatch-policy';
-import { desktopOcrChoiceFromArgs, shouldSkipDesktopOcr } from './desktop/ocr-policy';
+import { withDesktopVision, desktopOcrChoiceFromArgs, shouldSkipDesktopOcr } from './desktop/ocr-policy';
 import { extractDesktopCaptureAfter } from './chat/chat-helpers';
 import { buildToolCatalog, handleToolSearchTool, searchToolCatalog, summarizeToolCatalog } from './tool-search';
 
@@ -28,6 +28,7 @@ for (const [message, category] of positives) {
   assert.ok(detectStrongToolCategoryIntent(message).includes(category as any), `strong intent ${category}: ${message}`);
 }
 const negatives = [
+  'Do not open localhost:3000; just explain the setup',
   'Lets review it all and test improve anywhere that its lacking and make it as close to production grade as possible',
   "Why did the preview cut off? Didn't you open it in the browser or did you fetch it?",
   'Build a browser game called "Neon Breakout" as a single index.html',
@@ -92,6 +93,8 @@ assert.equal(desktopOcrChoiceFromArgs({ ocr: false }), true);
 assert.equal(desktopOcrChoiceFromArgs({ skipOcr: false }), false);
 const savedOcrEnv = process.env.PROMETHEUS_DESKTOP_OCR;
 delete process.env.PROMETHEUS_DESKTOP_OCR;
+assert.equal(withDesktopVision(false, () => shouldSkipDesktopOcr()), false);
+assert.equal(withDesktopVision(true, () => shouldSkipDesktopOcr()), true);
 assert.equal(shouldSkipDesktopOcr(undefined, () => true), true, 'vision model: skip OCR (image is attached, OCR text was never shown)');
 assert.equal(shouldSkipDesktopOcr(undefined, () => false), false, 'text-only model keeps OCR');
 assert.equal(shouldSkipDesktopOcr(undefined, () => { throw new Error('unknown'); }), false, 'unknown capability keeps OCR');
@@ -138,6 +141,8 @@ assert.deepEqual(detectStrongToolCategoryIntent('Do not use browser_act or media
   assert.ok(!summarizeToolCatalog(catalog).includes('browser_automation'), 'prompt summary lists connected apps only');
   assert.ok(searchToolCatalog('switch the live chat model', 5, catalog).some((hit) => hit.name === 'set_current_model'));
 
+  for (const alias of ['file_tree', 'validate_file', 'search_files']) assert.ok(!native.some(e => e.name === alias), alias);
+  assert.ok(native.some(e => e.name === 'workspace_read'));
   const calls: string[] = [];
   const activated: string[] = [];
   const execute = async (name: string, args: any) => { calls.push(name); return { name, args, result: 'ok', error: false }; };

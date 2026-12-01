@@ -553,12 +553,12 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
             window_handle: args.window_handle == null ? undefined : Number(args.window_handle),
             app_id: args.app_id == null ? undefined : String(args.app_id),
             title: args.title == null ? undefined : String(args.title),
-          }, args.include_screenshot !== false, deps.abortSignal?.signal, { skipOcr: args.skip_ocr !== false && args.skipOcr !== false });
+          }, args.include_screenshot !== false, deps.abortSignal?.signal, { skipOcr: desktopOcrChoiceFromArgs(args) });
           return { name, args, result, error: result.startsWith('ERROR') };
         }
         const verification = await desktopFocusWindowVerified(sessionId, String(args.name || ''), {
           includeScreenshot: args.include_screenshot !== false,
-          skipOcr: args.skip_ocr !== false && args.skipOcr !== false,
+          skipOcr: desktopOcrChoiceFromArgs(args),
         });
         if (!verification.ok) {
           return { name, args, result: verification.message, error: true };
@@ -1182,7 +1182,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
           );
         }
         if (!result.startsWith('ERROR') && args.capture_after === true) {
-          const after = await desktopScreenshotWithHistory(sessionId, await desktopCaptureAfterTarget());
+          const after = await desktopScreenshotWithHistory(sessionId, { capture: 'all' });
           result += `\n\nCapture after action:\n${after}`;
         }
         return { name, args, result, error: result.startsWith('ERROR') };
