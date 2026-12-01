@@ -50,12 +50,23 @@ try {
       { role: 'assistant', content: 'ok', timestamp: t + 1000 },
       { role: 'user', content: 'again', clientRequestId: 'b', timestamp: t + 600000 },
     ]);
-    return { users, previews: merged.find((m) => m.clientRequestId === 'req-1')?.attachmentPreviews?.length || 0, dupUsers: dup.filter((m) => m.role === 'user').map((m) => m.content), distinctUsers: distinct.filter((m) => m.role === 'user').length };
+    // Realtime Voice: two exchanges may share a request id and stay separate; one exchange's copies collapse.
+    const voice = (group, content) => ({ role: 'user', content, messageId: 'shared-id', clientRequestId: 'req-v', workflowGroupId: group, workflowPart: 'voice_user', timestamp: t });
+    const voiceRows = window.mergeFixture.reconcileChatHistoryAfterMerge([voice('voice_exchange_1_a', 'first'), voice('voice_exchange_2_b', 'second'), voice('voice_exchange_2_b', 'second')]);
+    // A sparse local copy keeps its content but picks up the gateway copy's ids, channel and workflow fields.
+    const rich = window.mergeFixture.mergeServerAndLocalHistory(
+      [{ role: 'user', content: 'local text', clientRequestId: 'req-r', timestamp: t }],
+      [{ role: 'user', content: 'local text', clientRequestId: 'req-r', messageId: 'srv-1', channel: 'desktop', origin: 'composer', workflowGroupId: 'wf-1', timestamp: t + 20000 }],
+    ).find((m) => m.clientRequestId === 'req-r');
+    return { users, previews: merged.find((m) => m.clientRequestId === 'req-1')?.attachmentPreviews?.length || 0, dupUsers: dup.filter((m) => m.role === 'user').map((m) => m.content), distinctUsers: distinct.filter((m) => m.role === 'user').length,
+      voiceUsers: voiceRows.map((m) => m.content), rich: rich && { content: rich.content, messageId: rich.messageId, channel: rich.channel, origin: rich.origin, workflowGroupId: rich.workflowGroupId } };
   });
   assert.deepEqual(result.users, ['Can we fix this please', 'steer 1', 'steer 2'], JSON.stringify(result));
   assert.equal(result.previews, 1);
   assert.deepEqual(result.dupUsers, ['Can we fix this please', 'steer 1'], JSON.stringify(result));
   assert.equal(result.distinctUsers, 2);
+  assert.deepEqual(result.voiceUsers, ['first', 'second'], JSON.stringify(result));
+  assert.deepEqual(result.rich, { content: 'local text', messageId: 'srv-1', channel: 'desktop', origin: 'composer', workflowGroupId: 'wf-1' }, JSON.stringify(result));
   console.log('steer history merge: original stays above steers, no duplicate', JSON.stringify(result));
 } finally {
   await browser.close();

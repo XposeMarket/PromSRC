@@ -44,6 +44,7 @@ import { createDesktopSendChatRuntime } from '../features/chat/runtime/desktop-s
 import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
+import { fillMissingRowFields, userRowIdentity } from '../features/chat/core/chat-user-row-identity.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
 const desktopManualCompact = createDesktopManualCompact(() => ({
@@ -16525,20 +16526,7 @@ function hasStoppedBubbleForRestartPacket(history, packet) {
   return false;
 }
 
-// Stable user-row identity (turn clientRequestId / chat-steer: id): timestamps differ between copies.
-function userRowIdentity(msg) {
-  if (String(msg?.role || '') !== 'user') return '';
-  const messageId = String(msg.messageId || '').trim();
-  if (/^chat-steer:/i.test(messageId)) return messageId;
-  const requestId = String(msg.clientRequestId || '').trim();
-  return requestId ? `req:${requestId}` : '';
-}
-
-function mergeSameUserRow(target, source) {
-  mergeChatMessageMetadata(target, source);
-  if (!target.attachmentPreviews?.length && source.attachmentPreviews?.length) target.attachmentPreviews = source.attachmentPreviews;
-  return target;
-}
+const mergeSameUserRow = (target, source) => fillMissingRowFields(mergeChatMessageMetadata(target, source), source);
 
 function userDuplicateKey(msg) {
   if (String(msg?.role || '') !== 'user') return '';
