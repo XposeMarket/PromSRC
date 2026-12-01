@@ -61,7 +61,7 @@ Shared browser modules cover API calls, websocket subscription, state, formattin
 On a cold reopen, desktop catch-up and focus replay reconcile the active runtime’s ordered public checkpoint with its retained stream frames (`checkpoint-timeline.js` → `restoreCheckpointTimeline`). The checkpoint supplies earlier tool phases and narration boundaries, while matching live rows keep their full details. A locally owned SSE turn stays authoritative.
 
 ### Desktop sidebar Priority Mode
-The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. From the collapsed rail, the bell expands the sidebar to show this view instead of opening a flyout. Search and the other rail flyouts retain their own behavior.
+The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. The compact desktop rail keeps New Chat directly below the logo. Search, Bot mode, Priority, the in-rail sidebar toggle, Proposals and More appear only when expanded. Reopen with the logo or the title-bar toggle (`web-ui/src/styles/surfaces-polish.css`, `#sidebar.collapsed`).
 
 ### Visual language and themes
 `themes.css` defines the built-in skins, theme identity and CSS variables. P1 black + gold is the default brand; its legacy ID is `light`. Presets share the dark P1 shell and can adjust colors within that system. Brand surfaces that intentionally ignore theme selection must still follow current brand guidance; do not revive orange/ember by copying old screenshots or CSS. Prefer theme tokens over hardcoded surfaces/colors. Mobile adapts shared theme selections with mobile-specific tokens; see [18](18-mobile-app.md).
