@@ -1,4 +1,4 @@
-// Real Chromium, desktop popover DOM + production handlers, controlled gateway responses.
+// Replay the recorded provider counts through the desktop popover and production handlers.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { chromium } from 'playwright';
@@ -7,42 +7,56 @@ const source = read('web-ui/src/pages/ChatPage.js');
 const handlers = source.slice(source.indexOf('async function fetchJsonWithTimeout'), source.indexOf('function toggleVoiceSettingsPopover'));
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: 'en-US' });
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await page.route('http://fixture.test/', r => r.fulfill({contentType:'text/html',body:'<!doctype html><body>'}));
+  await page.goto('http://fixture.test/');
   await page.evaluate(html => {
     const shell = new DOMParser().parseFromString(html, 'text/html');
     for (const id of ['chat-context-window-btn', 'chat-context-window-popover']) document.body.append(shell.getElementById(id));
   }, read('web-ui/index.html'));
-  await page.addStyleTag({content: read('web-ui/src/styles/components.css') + '\n.chat-context-window-popover {position:static;background:#292929;color:#eee;font:14px system-ui;}'});
-  await page.addScriptTag({content: read('web-ui/src/context-window-value.js').replace(/^export /gm, '')});
-  await page.addScriptTag({content: `const escHtml = s => String(s); const formatContextTokenCount = n => String(n);\n${handlers}`});
-  const result = await page.evaluate(async () => {
+  await page.addStyleTag({content:read('web-ui/src/styles/components.css').replace(/^@import[^;]*;/gm,'')+'\n:root{--accent:#75baff;--text:#eee;--muted:#aaa;} .chat-context-window-popover {position:static;background:#303030;color:#eee;font:14px system-ui;}'});
+  for (const file of ['context-window-value.js','chat-context-formatters.js']) await page.addScriptTag({content:read('web-ui/src/'+file).replace(/^export /gm, '')});
+  await page.addScriptTag({content:`const escHtml = s => String(s);\n${handlers}`});
+  const observed = await page.evaluate(async () => {
     window.activeChatSessionId = 'a'; window._activeProvider = 'fixture';
-    let release, old, delayA = false, limits = 0, pressure = 190400;
+    let count = 87542, reported = true, limits = 0, pressureReads = 0, releaseLimits, delayA = false, releaseA, fail = false;
     const ok = data => ({ok:true,json:async () => data});
     window.fetch = async path => {
-      if (path === '/api/usage/limits') { limits++; return new Promise(r => {release = () => r(ok({providers:[{provider:'fixture', windows:[{label:'Weekly',used_percent:18}]}]}));}); }
-      if (delayA && path.includes('/a/context-pressure')) return new Promise(r => {old = () => r(ok({pressureTokens:999999,contextWindowTokens:200000}));});
-      return ok(path.endsWith('pressure') ? {pressureTokens:pressure,contextWindowTokens:200000} : {currentStateTokens:35400,contextWindowTokens:128000,contextUsage:{usedTokens:35400,percent:28}});
+      if (path === '/api/usage/limits') { limits++; return new Promise(r => {releaseLimits = () => r(ok({providers:[{provider:'fixture', windows:[{label:'Weekly',used_percent:18}]}]}));}); }
+      if (path.endsWith('/context-pressure')) {pressureReads++; return ok({pressureTokens:443000,contextWindowTokens:272000});}
+      const sid = path.split('/')[3];
+      const response = ok({success:true,sessionId:sid,currentStateTokens:count,contextWindowTokens:272000,currentState:{latestProviderReportedInputTokens:reported ? count : 0}});
+      if (delayA && sid === 'a') return new Promise(r => {releaseA = () => r(response);});
+      return fail ? {ok:false} : response;
     };
+    const refresh = () => refreshChatContextWindow({force:true});
     const label = () => document.querySelector('#chat-context-window-total').textContent;
-    const plan = () => document.querySelector('#chat-context-window-plan-body').textContent.trim();
-    await refreshChatContextWindow(); // warm while closed
-    const warmBeforeClick = limits;
+    const readout = () => [label(), document.querySelector('#chat-context-window-fill').style.width,document.querySelector('#chat-context-window-btn').style.getPropertyValue('--chat-context-window-deg')];
+    await refresh(); const warm = limits;
     document.querySelector('#chat-context-window-btn').click();
-    const cold = plan(); const pending = refreshChatContextPlanUsage(); release(); await pending;
-    const initial = label(); const ready = plan();
-    await refreshChatContextPlanUsage();
-    delayA = true; await new Promise(r => setTimeout(r,0));
-    const late = refreshChatContextWindow({force:true});
-    window.activeChatSessionId = 'b'; pressure = 42000;
-    await refreshChatContextWindow({force:true}); old(); await late;
-    const switched = label(); pressure = 39000; await refreshChatContextWindow({force:true});
-    return {warmBeforeClick,limits,cold,ready,initial,switched,compacted:label()};
+    const pending = refreshChatContextPlanUsage();releaseLimits();await pending;
+    const samples = [readout()];
+    for (let i=0;i<12;i++) {recordChatContextWindowToolResult({telemetry:{resultTokens:443000+i*1000}},'a'); await refresh(); samples.push(readout());}
+    count=89098; await refresh(); const movement=readout(); document.querySelector('#chat-context-window-popover').hidden=false;
+    const tip=document.querySelector('#chat-context-window-btn').title;
+    fail=true; await refresh(); const retained=readout(); fail=false;
+    delayA=true; const late=refresh(); window.activeChatSessionId='b';count=42000;await refresh();releaseA();await late;const switched=label();
+    recordChatContextWindowToolResult({telemetry:{resultTokens:1e6}},'a');const afterBackground=label();
+    count=19500;await refresh();const decrease=label();count=280000;await refresh();const overflow=readout();
+    count=25000;reported=false;await refresh(); const estimate=label();
+    delayA=false; window.activeChatSessionId='a';count=89098;reported=true;fail=true;await refresh();const cached=label();
+    window.activeChatSessionId='empty';await refresh(); const unavailable=readout();
+    window.activeChatSessionId='a'; fail=false;await refresh();
+    return {samples,movement,tip,retained,switched,afterBackground,decrease,overflow,estimate,cached,unavailable,warm,limits,pressureReads,plan:document.querySelector('#chat-context-window-plan-body').textContent.trim()};
   });
-  assert.equal(result.warmBeforeClick,1); assert.equal(result.limits,1);
-  assert.match(result.cold,/Loading plan/); assert.match(result.ready,/82% left/);
-  assert.equal(result.initial,'190400 / 200000 (95%)');
-  assert.equal(result.switched,'42000 / 200000 (21%)'); assert.equal(result.compacted,'39000 / 200000 (20%)');
+  for (const s of observed.samples) assert.deepEqual(s,['87.5k / 272k (32%)','32.2%','116deg']);
+  assert.deepEqual(observed.movement,['89.1k / 272k (33%)','32.8%','118deg']); assert.deepEqual(observed.retained,observed.movement);
+  assert.match(observed.tip,/89,098 \/ 272,000 tokens \(provider-reported input\)/);
+  assert.equal(observed.switched,'42.0k / 272k (15%)'); assert.equal(observed.afterBackground,observed.switched);
+  assert.equal(observed.decrease,'19.5k / 272k (7%)');assert.deepEqual(observed.overflow,['280k / 272k (103%) · 8.0k over','100%','360deg']);
+  assert.equal(observed.estimate,'~25.0k / 272k (9%)');assert.equal(observed.cached,observed.movement[0]);assert.deepEqual(observed.unavailable,['Unavailable','0%','0deg']);
+  assert.equal(observed.warm,1);assert.equal(observed.limits,1);assert.match(observed.plan,/82% left/);assert.equal(observed.pressureReads,0);assert.deepEqual(errors,[]);
   if (process.env.POPOVER_SCREENSHOT) await page.locator('#chat-context-window-popover').screenshot({path:process.env.POPOVER_SCREENSHOT});
-  console.log('Desktop context popover passed:',result);
+  console.log('Desktop context replay passed:',observed.samples.length,'stable samples;',observed.movement,observed.tip,'; no pressure requests or page errors');
 } finally { await browser.close(); }

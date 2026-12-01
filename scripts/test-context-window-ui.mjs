@@ -47,14 +47,9 @@ assert.match(pressureModel, /history\.reduce\(\(total, message\) => total \+ est
 assert.match(pressureModel, /const activeHistory = history\.slice\(start\)/, 'compacted fallback must count every message after the summary checkpoint');
 assert.match(pressureModel, /if \(Number\.isFinite\(persistedEstimate\) && persistedEstimate >= 0\)/, 'persisted session pressure should remain authoritative when available');
 
-// The desktop gauge and server pressure snapshot must share the same active
-// thread contract. The bounded current-call rows and pressure fallback remain
-// separate detail views, but neither can overwrite the active state total.
-assert.match(desktopChat, /context-pressure`/, 'desktop must read full active-thread pressure');
-assert.match(desktopChat, /pressureData/, 'desktop must retain the pressure snapshot per session');
-assert.match(desktopChat, /hasCurrentState/, 'desktop must detect the active context-state snapshot');
-assert.match(desktopChat, /resolveActiveContextTokens/, 'desktop gauge must use the shared active-state precedence');
-assert.match(desktopChat, /current model-call composition/, 'current-call detail rows must be identified separately from active pressure');
+// The desktop headline is model input, not compaction pressure. The behavior
+// test replays actual overlapping reads, events and lower snapshots in Chromium.
+assert.doesNotMatch(desktopChat, /context-pressure`|resolveActiveContextTokens/, 'desktop must not substitute transcript pressure for model input');
 assert.match(live, /resolveActiveContextTokens/, 'live tracker must use the shared active-state precedence');
 assert.match(live, /currentStateKnown/, 'live tracker must retain whether the active state snapshot is known');
 
@@ -89,7 +84,6 @@ assert.equal(
 // tool-log, and reasoning text never enter this persistence path.
 assert.match(desktopChat, /readContextWindowCache/, 'desktop must hydrate the session-keyed context snapshot');
 assert.match(desktopChat, /writeContextWindowCache/, 'desktop must persist successful context snapshots');
-assert.match(desktopChat, /transient transport failure must never paint a healthy ring as zero/, 'desktop must retain the last good ring during recovery');
 assert.match(mobileContext, /_contextSnapshotsBySession/, 'mobile must retain context snapshots by session');
 assert.match(mobileContext, /_mergedContextSnapshot/, 'mobile must merge independently recovered context endpoints');
 assert.match(mobileContext, /_renderContext\(_mergedContextSnapshot\(_contextSnapshotForSession\(sid\)\)\)/, 'mobile must retain the last good ring during recovery');

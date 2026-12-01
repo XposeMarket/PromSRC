@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify desktop context snapshots never oscillate with tool pressure", "run": "node scripts/test-desktop-context-popover.mjs", "seconds": 4 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
