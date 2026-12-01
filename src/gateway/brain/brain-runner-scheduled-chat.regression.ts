@@ -39,6 +39,16 @@ async function main(): Promise<void> {
 
     assert.equal(forwardedChatArgs.length, 3, 'Thought, Dream, and Dream cleanup must each reach handleChat');
     const [thought, dream, cleanup] = forwardedChatArgs;
+    // Check the prompts reaching the actual router, not a private builder name.
+    assert.match(thought[0], /THOUGHT RUN 1 — Observation \+ Seed Capture/);
+    assert.match(dream[0], /BRAIN DREAM - Nightly Synthesis \+ Execution/);
+    assert.match(dream[0], /Thoughts available: 0/);
+    assert.match(dream[0], /next-day continuity decisions/);
+    assert.ok(dream[8].includes('memory'), 'the exact-update guidance requires the unified memory tool');
+    assert.match(dream[0], /memory\(action="update"[^\n]*id="m:xxxxx"/, 'nightly Dream must teach stable-id correction');
+    assert.match(dream[0], /previous_content="exact current bullet text"/, 'nightly Dream must describe the exact-text fallback');
+    assert.match(cleanup[0], /second Brain Dream pass: the memory solidifier and skill curator critic/);
+    assert.doesNotMatch(cleanup[0], /BRAIN DREAM - Nightly Synthesis \+ Execution/);
     assert.equal(thought[7], 'cron');
     const { getLocalDateStr, getWindowLabel, getThoughtArtifactKey } = await import('./brain-state');
     assert.equal(thought[1], `brain_thought_${getLocalDateStr(windowStart)}_${getWindowLabel(windowStart)}`, 'session date and name must use the same local window start even when caller date differs');
