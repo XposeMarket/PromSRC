@@ -24,6 +24,7 @@ import { CHAT_COMPOSER_SUGGESTION_LIMIT, CHAT_SKILL_TRIGGER, getChatSlashCommand
 import { createDormantSceneDocument, loadCreativeSceneGraph } from '../features/chat/optional/creative-scene-runtime.js';
 import { loadCodingDiffRenderer, loadProcessRunCards, loadSourcePanelEnvironment } from '../features/chat/optional/chat-detail-runtime.js';
 import { createRightPanelTabs } from '../features/right-panel/right-panel-tabs.js';
+import { lazyFolderRow, loadLazyFolder, canvasListPages } from '../features/right-panel/canvas-lazy-folders.js';
 import {
   appendCommandTerminalChunkToDom,
   applyCommandProcessEvent,
@@ -44372,7 +44373,7 @@ function toggleCanvasFolder(folderPath) {
   const nextPath = normalizeCanvasPath(folderPath);
   if (!nextPath) return;
   if (canvasFolderExpanded.has(nextPath)) canvasFolderExpanded.delete(nextPath);
-  else canvasFolderExpanded.add(nextPath);
+  else { canvasFolderExpanded.add(nextPath); loadLazyFolder(canvasWorkspaceTree, nextPath, () => canvasRenderWorkspaceTree(canvasWorkspaceTree, 0)); }
   const tree = document.getElementById('canvas-project-tree');
   if (tree) tree.innerHTML = canvasRenderWorkspaceTree(canvasWorkspaceTree, 0);
 }
@@ -44400,11 +44401,10 @@ async function canvasLoadWorkspaceFiles(rootOverride = null, options = {}) {
     const qs = new URLSearchParams();
     if (sid) qs.set('sessionId', sid);
     if (rootOverride) qs.set('root', normalizeCanvasPath(rootOverride));
-    const r = await fetch(`/api/canvas/files?${qs.toString()}`);
-    const d = await r.json();
+    const d = await canvasListPages(qs);
     if (!d.success) { tree.innerHTML = `<div style="padding:12px;color:var(--err)">${escHtml(d.error)}</div>`; return; }
     const nextRoot = normalizeCanvasPath(d.rootAbsPath || d.rootPath || '');
-    if (canvasWorkspaceRootPath !== nextRoot) canvasFolderExpanded.clear();
+    canvasFolderExpanded.clear();
     canvasWorkspaceRootPath = nextRoot;
     canvasWorkspaceTree = Array.isArray(d.files) ? d.files : [];
     if (d.projectRoot || canvasProjectRoot) {
@@ -44470,6 +44470,7 @@ function canvasRenderWorkspaceTree(nodes, depth) {
             <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:${isProjectRoot ? '800' : '700'}">${escHtml(node.name)}</span>
             ${isProjectRoot ? `<span style="font-size:10px;color:#f0d98b;font-weight:800">ROOT</span>` : `<button onclick="canvasUseFolderAsProject('${escHtml(folderPath).replace(/'/g, '\\&apos;')}', '${escHtml(node.name).replace(/'/g, '\\&apos;')}', event)" style="border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:6px;padding:1px 6px;font-size:10px;cursor:pointer">Use</button>`}
           </div>
+          ${lazyFolderRow(node, isOpen, pad)}
           ${isOpen && node.children && node.children.length ? `<div style="margin-left:${pad + 18}px;border-left:1px solid rgba(255,255,255,0.08)">${canvasRenderWorkspaceTree(node.children, depth + 1)}</div>` : ''}
         </div>`;
     }
