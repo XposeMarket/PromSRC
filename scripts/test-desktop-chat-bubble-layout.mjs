@@ -75,6 +75,33 @@ try {
     `assistant track and composer should share a width (${assistantTrackWidth}px vs ${metrics.composer.width}px)`);
   assert(metrics.userBody.width < metrics.userShell.width,
     'user bubble should remain intrinsic instead of becoming a full-width assistant track');
+  // A narrow docked track must give up title space, not split the trailing count.
+  const title = 'I’m checking how the panel resizes and where the new width gets applied. '.repeat(3);
+  const content = page.locator('#assistant-content');
+  await content.evaluate((el, title) => {
+    el.innerHTML = `<p>Checking the panel layout.</p><details class="live-turn-tool-group">
+      <summary class="live-turn-tool-summary"><span class="live-turn-tool-icon">⚒</span>
+      <strong class="t-think is-reasoning"><span class="t-think-sizer">${title}</span><span class="t-think-text">${title}</span></strong>
+      <span class="live-turn-tool-chevron">›</span><em>12 items</em></summary>
+      <div class="live-turn-tool-body">Inspecting layout</div></details>`;
+  }, title);
+  for (const width of [320, 720]) {
+    await content.evaluate((el, width) => { el.style.maxWidth = `${width}px`; }, width);
+    await page.locator('#chat-view').evaluate((el, width) => { el.style.width = `${width + 100}px`; }, width);
+    const row = await content.evaluate(el => {
+      const rect = sel => el.querySelector(sel).getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el.querySelector('em'));
+      return { lines: range.getClientRects().length, iconInset: rect('.live-turn-tool-icon').left - rect('p').left,
+        overflow: rect('em').right - rect('summary').right, titleWidth: rect('strong').width };
+    });
+    assert.equal(row.lines, 1, `count wraps at ${width}px`);
+    assert(Math.abs(row.iconInset) <= 1, `icon indented ${row.iconInset}px from the prose`);
+    assert(row.overflow <= 1 && row.titleWidth > 0, 'title and count both fit');
+    if (width === 320 && process.env.TOOL_SUMMARY_SCREENSHOT) await content.screenshot({ path: process.env.TOOL_SUMMARY_SCREENSHOT });
+  }
+  await content.locator('summary').click();
+  assert(await content.locator('.live-turn-tool-body').isVisible(), 'summary still opens');
 } finally {
   await browser.close();
 }
