@@ -4534,8 +4534,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     sideSheet?.classList.toggle('background-agent-detail-mode', !!backgroundRecord);
     if (backgroundRecord) {
       if (sideSubtitleEl && backgroundRecord.model) sideSubtitleEl.textContent = formatModelWithReasoning(backgroundRecord.model, backgroundRecord.providerId, backgroundRecord.reasoningEffort);
-      const status = String(backgroundRecord.status || 'running').toLowerCase();
-      const running = ['queued', 'running', 'in_progress'].includes(status);
       const agentName = String(backgroundRecord.agentName || 'Background agent');
       const message = _mobileBackgroundAgentDetailMessage(backgroundRecord);
       const promptText = _mobileBackgroundAgentDetailPrompt(backgroundRecord);
@@ -4611,9 +4609,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           workEndedAt: Number(round.completedAt || 0) || undefined,
           traceExpanded: sideState.backgroundTraceExpandedBySegment[`round:${round.executionId}`] ?? false,
         }, {
-          sender: agentName,
-          live: false,
-          keepLiveTraceVisible: true,
           backgroundAgentId: backgroundRecord.id,
           backgroundSegmentKey: `round:${round.executionId}`,
           backgroundActions: false,
@@ -4637,9 +4632,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
               traceExpanded: sideState.backgroundTraceExpandedBySegment[segmentKey]
                 ?? (index === timeline.steers.length ? sideState.backgroundTraceExpanded : false),
             }, {
-              sender: agentName,
-              live: running && index === timeline.steers.length,
-              keepLiveTraceVisible: true,
               backgroundAgentId: backgroundRecord.id,
               backgroundSegmentKey: segmentKey,
               backgroundActions: index === timeline.steers.length,

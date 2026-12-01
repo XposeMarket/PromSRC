@@ -9708,10 +9708,6 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 .pm-mobile-side-thread .pm-msg {
   flex: 0 0 auto;
 }
-.pm-mobile-side-thread .pm-msg.from-ai .pm-bubble {
-  min-width: 0;
-  max-width: 100%;
-}
 .pm-mobile-side-thread .pm-msg .markdown-body {
   min-width: 0;
   max-width: 100%;
