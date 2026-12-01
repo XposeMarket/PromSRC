@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify mobile Sources popover and shared desktop tabs", "run": "node scripts/test-mobile-sources-popover.mjs", "seconds": 4 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
       "name": "Verify mobile microphone PCM conversion",

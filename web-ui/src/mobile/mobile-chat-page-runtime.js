@@ -634,8 +634,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     pop.innerHTML = `
       <button class="pm-chat-settings-menu-item" id="pm-chat-settings-notifications" type="button" data-action="notifications" aria-pressed="false"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.bell}</span><span class="pm-chat-settings-menu-label">Notifications</span><span class="pm-chat-settings-menu-status" id="pm-chat-settings-notifications-status" aria-hidden="true" hidden>${ICONS.check}</span></button>
       <button class="pm-chat-settings-menu-item" id="pm-chat-settings-pin" type="button" data-action="pin" aria-pressed="${activeChatPinned ? 'true' : 'false'}"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.pin}</span><span class="pm-chat-settings-menu-label">${activeChatPinned ? 'Unpin from top' : 'Pin to top'}</span></button>
-      <button class="pm-chat-settings-menu-item" id="pm-chat-settings-files" type="button" data-action="files"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.doc}</span><span class="pm-chat-settings-menu-label">Files</span></button>
-      <button class="pm-chat-settings-menu-item" id="pm-chat-settings-resources" type="button" data-action="resources"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.layers}</span><span class="pm-chat-settings-menu-label">Resources</span></button>
+      <button class="pm-chat-settings-menu-item" id="pm-chat-settings-sources" type="button" data-action="sources"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.layers}</span><span class="pm-chat-settings-menu-label">Sources</span></button>
       <button class="pm-chat-settings-menu-item" id="pm-chat-settings-permissions" type="button" data-action="permissions"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.shield}</span><span class="pm-chat-settings-menu-label">Permissions</span></button>
       <button class="pm-chat-settings-menu-item" id="pm-chat-settings-connections" type="button" data-action="connections"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-chat-settings-menu-label">Connections</span></button>
       <button class="pm-chat-settings-menu-item" id="pm-chat-settings-open" type="button" data-action="settings"><span class="pm-chat-settings-menu-icon" aria-hidden="true">${ICONS.gear}</span><span class="pm-chat-settings-menu-label">Settings</span></button>
@@ -695,22 +694,27 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       }
     }, { passive: true });
 
-    pop.querySelector('#pm-chat-settings-files')?.addEventListener('click', () => {
+    pop.querySelector('#pm-chat-settings-sources')?.addEventListener('click', async () => {
       closeMenu();
-      requestAnimationFrame(() => {
-        handleBrowseCommand('').catch((err) => pmToast(err?.message || String(err || 'Could not open files'), 'error'));
-      });
-    }, { passive: true });
-
-    pop.querySelector('#pm-chat-settings-resources')?.addEventListener('click', () => {
-      closeMenu();
-      requestAnimationFrame(() => _openMobileSources(page, { history: false }));
-    }, { passive: true });
+      const dialog = page.querySelector('dialog.pm-chat-sources');
+      try {
+        const { openMobileSourcesPanel } = await import('./mobile-sources-panel.js');
+        if (!dialog?.isConnected || __pmChat.activeSessionId !== requestedSession) return;
+        openMobileSourcesPanel(dialog, {
+          sid: requestedSession, request: pinMobileGatewayFetch(currentChatGateway()?.gatewayId),
+          session: () => ({ history: __pmChat.threads[requestedSession] || [], projectId: targetProjectId, projectName: targetProjectLabel, title: page.querySelector('.pm-header-title')?.textContent }),
+          openRun: (id) => { if (!_mobileBackgroundAgentDetailRecord(id)) return false; openMobileBackgroundAgentDetail(id); return true; },
+          navigate, report: pmToast,
+          openFile: (path, name, kind) => window.__pmCanvasSheet.open({ path, name, kind,
+            src: _mobileMediaUrl({ path }, 'inline'), download: _mobileMediaUrl({ path }, 'download') }),
+          onClose: () => page.querySelector('.pm-header [data-action="settings"]')?.focus({ preventScroll: true }),
+        });
+      } catch (error) { pmToast(error?.message || 'Could not open Sources', 'error'); }
+    });
 
     document.body.appendChild(overlay);
     document.body.appendChild(pop);
     _refreshMobileChatPushButton().catch(() => {});
-    _prefetchBrowseRoot().catch(() => {});
   };
 
   const header = renderMobileHeader({
@@ -740,15 +744,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       <div class="pm-background-spawn-dock" id="pm-background-spawn-dock" hidden></div>
       <div class="pm-mobile-goal-strip" id="pm-mobile-goal-strip" hidden></div>
     </div>
-    <div id="pm-mobile-sources-popover" class="pm-mobile-sources-popover" hidden role="dialog" aria-modal="true" aria-label="Chat Sources">
-      <button type="button" id="pm-mobile-sources-scrim" class="pm-mobile-sources-popover-scrim" aria-label="Close Sources"></button>
-      <section class="pm-mobile-sources-panel">
-        <div class="pm-mobile-sources-header"><div><strong>Sources <span id="pm-mobile-sources-count"></span></strong><div id="pm-mobile-sources-mode">Attached to this chat</div></div><button type="button" id="pm-mobile-sources-close" class="pm-mobile-sources-close" aria-label="Close Sources">×</button></div>
-        <div class="pm-mobile-sources-toolbar"><button type="button" id="pm-mobile-sources-save" class="pm-mobile-source-toolbar-btn">Save current page</button><button type="button" id="pm-mobile-sources-history" class="pm-mobile-source-toolbar-btn">Browser history</button><button type="button" id="pm-mobile-sources-attached" class="pm-mobile-source-toolbar-btn">Attached</button></div>
-        <input id="pm-mobile-sources-search" class="pm-mobile-sources-search" type="search" placeholder="Search Sources" aria-label="Search Sources">
-        <div id="pm-mobile-sources-list" class="pm-mobile-sources-list"><div class="pm-mobile-sources-empty">Sources stay online and load selectively when needed.</div></div>
-      </section>
-    </div>
+    <dialog id="pm-chat-sources" class="pm-chat-sources" aria-label="Sources"></dialog>
     ${requestedSession === MOBILE_CHAT_SESSION_ID ? `
       <div class="pm-new-chat-context-dock" id="pm-new-chat-context-dock" aria-label="New chat direction">
         <button type="button" class="pm-new-chat-context-row" id="pm-chat-target-chip" aria-label="Current gateway target" aria-expanded="false">
@@ -894,53 +890,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     onSettings: openSettingsMenu,
     onNewChat: () => _startMobileNewChat(navigate),
   });
-  const sourcesSearch = page.querySelector('#pm-mobile-sources-search');
-  page.querySelector('#pm-mobile-sources-close')?.addEventListener('click', () => _closeMobileSources(page));
-  page.querySelector('#pm-mobile-sources-scrim')?.addEventListener('click', () => _closeMobileSources(page));
-  page.querySelector('#pm-mobile-sources-save')?.addEventListener('click', async () => {
-    try {
-      await saveMobileCurrentBrowserPage(requestedSession, requestedSession);
-      pmToast('Saved current Browser page to Sources', 'success');
-      await _loadMobileSources(page, { sessionId: requestedSession, history: false });
-    } catch (error) {
-      pmToast(error?.message || 'Could not save current Browser page', 'error');
-    }
-  });
-  page.querySelector('#pm-mobile-sources-history')?.addEventListener('click', () => _loadMobileSources(page, { sessionId: requestedSession, history: true }));
-  page.querySelector('#pm-mobile-sources-attached')?.addEventListener('click', () => _loadMobileSources(page, { sessionId: requestedSession, history: false }));
-  sourcesSearch?.addEventListener('input', () => {
-    const timer = Number(sourcesSearch.dataset.searchTimer || 0);
-    if (timer) clearTimeout(timer);
-    sourcesSearch.dataset.searchTimer = String(setTimeout(() => {
-      _loadMobileSources(page, { sessionId: requestedSession, history: mobileSourceState.history, query: sourcesSearch.value });
-    }, 250));
-  });
-  page.querySelector('#pm-mobile-sources-list')?.addEventListener('click', async (event) => {
-    const backgroundWorkButton = event.target?.closest?.('[data-mobile-background-work]');
-    const attachButton = event.target?.closest?.('[data-mobile-source-attach]');
-    const detachButton = event.target?.closest?.('[data-mobile-source-detach]');
-    if (backgroundWorkButton) {
-      event.preventDefault();
-      _closeMobileSources(page);
-      openMobileBackgroundAgentDetail(backgroundWorkButton.getAttribute('data-mobile-background-work') || '');
-      return;
-    }
-    try {
-      if (attachButton) {
-        const id = attachButton.getAttribute('data-mobile-source-attach') || '';
-        const source = mobileSourceState.resources.find((resource) => resource.id === id);
-        const url = String(source?.locator?.url || '').trim();
-        if (!url) return;
-        await attachMobileResource(requestedSession, { url, title: source.title, origin: 'browser_save', pinned: true });
-        await _loadMobileSources(page, { sessionId: requestedSession, history: false });
-      } else if (detachButton) {
-        await detachMobileResource(requestedSession, detachButton.getAttribute('data-mobile-source-detach') || '');
-        await _loadMobileSources(page, { sessionId: requestedSession, history: false });
-      }
-    } catch (error) {
-      pmToast(error?.message || 'Source operation failed', 'error');
-    }
-  });
+
   wireMobileContextWindow(page, { getSessionId: () => __pmChat.activeSessionId || MOBILE_CHAT_SESSION_ID });
   try {
     window.dispatchEvent(new CustomEvent('pm-mobile-session-changed', {
