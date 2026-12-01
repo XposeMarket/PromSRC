@@ -3796,7 +3796,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         };
 
 	      const emitStreamToken = (chunk: string) => {
-	        if (abortSignal?.aborted || roundAttempt?.acceptsEvents() === false) return;
+	        if (abortSignal?.aborted) return;
 	        const text = String(chunk || '');
 	        if (!text || suppressRunawayStream || openRecoveryStep()) return;
           noteProviderPassEvent('assistant_delta');
@@ -4208,6 +4208,11 @@ Do not produce prose. Use the canonical thread tool now.` });
         onPreempt: (superseded) => turnTiming.mark('provider_attempt_preempted', { attemptId: superseded.id, route: String(superseded.route), beforeDispatch: superseded.beforeDispatch, elapsedMs: Date.now() - superseded.startedAt, usage: 'unknown' }),
       });
       generationOptions.abortSignal = attempt.signal;
+      // Guard provider callbacks before any token formatter or inline metadata parser sees stale text.
+      if (attempt.route) {
+        const onCurrentToken = generationOptions.onToken;
+        generationOptions.onToken = (chunk: string) => { if (attempt.acceptsEvents()) onCurrentToken(chunk); };
+      }
       const generationPromise = attempt.race(async () => {
         try {
           return await withSpan(
