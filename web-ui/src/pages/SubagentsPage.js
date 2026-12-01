@@ -16,6 +16,7 @@ import { renderReasoningSelector, wireReasoningSelector } from '../components/re
 import { renderAgentPet, renderAgentPetPickerHtml, agentPetStateFromRun, rememberAgentPets, wireAgentPetPicker } from '../components/agent-pets.js';
 import { renderAgentVoicePicker as _renderAgentVoicePicker, agentVoicePickerHydrate, registerAgentVoicePickerOnSaved } from '../components/agent-voice-picker.js';
 import { SOURCE_PANEL_SURFACE, subagentChatSessionId } from '../source-panel-context.js';
+import { takePastedFiles } from '../features/chat/clipboard-files.js';
 import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
 import { bindWorkspaceFileTree, renderWorkspaceFileTree } from '../components/workspace-file-tree.js';
 import {
@@ -509,29 +510,9 @@ function onSubagentChatFilesChosen(agentId, input) {
   input.value = '';
 }
 
-function getSubagentClipboardFiles(clipboardData) {
-  const files = [];
-  const seen = new Set();
-  const addFile = (file) => {
-    if (!file) return;
-    const key = `${file.name}:${file.size}:${file.type}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    files.push(file);
-  };
-  Array.from(clipboardData?.files || []).forEach(addFile);
-  Array.from(clipboardData?.items || []).forEach((item) => {
-    if (!item || item.kind !== 'file') return;
-    try { addFile(item.getAsFile()); } catch {}
-  });
-  return files;
-}
-
 function handleSubagentChatPaste(event, agentId) {
-  const files = getSubagentClipboardFiles(event.clipboardData);
+  const files = takePastedFiles(event);
   if (!files.length) return;
-  const pastedText = event.clipboardData?.getData?.('text/plain') || '';
-  if (!pastedText.trim()) event.preventDefault();
   stageSubagentChatFiles(agentId, files);
   showToast(files.length === 1 ? 'Attachment staged' : `${files.length} attachments staged`, 'Press Send when you are ready.', 'success');
 }
