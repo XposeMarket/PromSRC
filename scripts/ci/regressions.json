@@ -246,6 +246,7 @@
       ],
       "seconds": 10
     },
+    { "name": "Verify manifest-only API plugins: create_api, pinned secure key, api_request, tamper refusal", "run": "npx tsx src/extensions/api-plugin/api-plugin.regression.ts", "seconds": 9 },
     {
       "name": "Verify connector/plugin tool-surface parity",
       "run": "npx tsx scripts/verify-extensions.ts && npx tsx src/extensions/tool-contracts.regression.ts",

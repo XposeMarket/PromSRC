@@ -150,6 +150,7 @@ import { finalizeDevEditMutation, prepareDevEditMutation, type PreparedDevEditMu
 import { ensurePrometheusExtensionRuntimeLoaded } from '../../extensions/extension-bootstrap';
 import '../process/command-outcome';
 import { getExtensionRuntimeRegistry, resolveConnectorWrapperCall } from '../../extensions/runtime-registry';
+import { resolveGenericApiRequestCall } from '../../extensions/api-plugin/generic-api-request';
 import { appendJournal, createTask, findTaskBySessionId, getEvidenceBusSnapshot, loadTask, setTaskStepRunning, updateTaskStatus, type TaskRecord, type TaskStatus, type TaskSummary } from '../tasks/task-store';
 import '../scheduling/schedule-agent';
 import { bindTaskRunToSession, getTaskRunBinding } from '../tasks/task-run-mirror';
@@ -1974,6 +1975,13 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
     if (externalAppWrapper.error) return { name, args, result: externalAppWrapper.error, error: true };
     name = externalAppWrapper.name;
     args = externalAppWrapper.args;
+  }
+  // api_request(connector:"fal", ...) becomes connector_fal_api_request BEFORE policy/approval.
+  const genericApiRequest = resolveGenericApiRequestCall(name, args);
+  if (genericApiRequest) {
+    if (genericApiRequest.error) return { name, args, result: genericApiRequest.error, error: true };
+    name = genericApiRequest.name;
+    args = genericApiRequest.args;
   }
   // Generated per-connector wrappers (connector_github, connector_gmail, ...)
   // resolve to the direct connector tool BEFORE policy evaluation, so the

@@ -17,6 +17,7 @@ import { getCompositeDefs, getCompositeManagementTools, loadComposites } from '.
 import { getToolSearchDefinitions } from './tool-search';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
+import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
 import {
   arePrometheusDevToolsVisible,
   getPublicBuildAllowedCategories,
@@ -462,6 +463,7 @@ const EXTERNAL_APP_WRAPPER_TOOL_NAMES = new Set([
   'x_dm',
   'x_admin',
   'vercel_ops',
+  'api_request',
 ]);
 
 const CORE_CREATIVE_CONTROL_TOOL_NAMES = new Set([
@@ -1672,6 +1674,8 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       const wrappedConnectors = new Set(
         extensionRegistry.listConnectorWrapperSpecs().map((spec) => spec.connectorId),
       );
+      // One api_request(connector, ...) door to every connected service's raw API.
+      if (listApiRequestConnectors(extensionRegistry).length) dynamicToolDefs.push(GENERIC_API_REQUEST_TOOL_DEF);
       dynamicToolDefs.push(
         ...wrapperDefs,
         ...extensionRegistry.listConnectedConnectorToolDefinitions()

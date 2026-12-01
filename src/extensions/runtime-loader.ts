@@ -2,6 +2,7 @@ import path from 'path';
 import { listExtensionDescriptors } from './registry.js';
 import { getExtensionRuntimeRegistry, registerBundledExtensionManifests } from './runtime-registry.js';
 import type { PrometheusExtensionDefinition } from './runtime-api.js';
+import { registerApiPluginTools } from './api-plugin/api-plugin-runtime.js';
 
 function isExtensionDefinition(value: unknown): value is PrometheusExtensionDefinition {
   return Boolean(
@@ -87,4 +88,8 @@ export function loadManifestRuntimeExtensions(): void {
       console.warn(`[extensions] Failed to load runtime entrypoint for ${descriptor.id}: ${String(err?.message || err)}`);
     }
   }
+
+  // Manifest-only API plugins (an `api` block, no index.js) get their request
+  // tool here; a hand-written entrypoint that registered it already keeps its own.
+  registerApiPluginTools(registry, listExtensionDescriptors('connector'));
 }

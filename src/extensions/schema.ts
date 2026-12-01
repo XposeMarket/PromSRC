@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PluginPermissionsSchema } from './permission-manifest.js';
+import { ApiPluginSpecSchema, apiPluginDescriptorIssues } from './api-plugin/api-spec.js';
 import type { ExtensionDescriptor } from './types.js';
 
 const ExtensionKindSchema = z.enum(['provider', 'connector', 'mcp_preset', 'integration']);
@@ -156,6 +157,7 @@ export const ExtensionDescriptorSchema = z.object({
     filesystem: p.filesystem ? { read: p.filesystem, write: p.filesystem } : undefined,
     secrets: p.credentials,
   }))]).optional(),
+  api: ApiPluginSpecSchema.optional(),
   connection: z.object({
     schemaVersion: z.literal(1),
     aliases: z.array(z.string().min(1)).optional(),
@@ -200,5 +202,7 @@ export function parseExtensionDescriptor(raw: unknown, sourcePath: string): Exte
       .join('; ');
     throw new Error(`Invalid extension descriptor at ${sourcePath}: ${message}`);
   }
+  const apiIssues = apiPluginDescriptorIssues(result.data);
+  if (apiIssues.length) throw new Error(`Invalid extension descriptor at ${sourcePath}: ${apiIssues.join('; ')}`);
   return result.data as ExtensionDescriptor;
 }

@@ -26,6 +26,9 @@ import { getDeclaredExtensionTools } from '../extensions/tool-contracts.js';
 import { getExtensionDescriptor } from '../extensions/registry';
 import { invalidateConnectionToolSurfaceCache } from './tool-surface';
 import { setPluginCredentialState } from '../security/plugin-credential-state';
+import { apiPluginPinProblem, checkApiPluginKey } from '../extensions/api-plugin/api-plugin-runtime';
+import { boundPluginCredentialPin } from './plugin-credential-binding';
+import { resolveConnectorCredential } from '../extensions/credential-access';
 export {
   isManagedConnectorToolAvailable,
   isManagedMcpToolAvailable,
@@ -136,7 +139,22 @@ export function getConnectionRuntime() {
     declaredTools: (pluginId) => getDeclaredExtensionTools(getExtensionDescriptor(pluginId) as any),
     // Safe read: run one of the plugin's own read-only tools that needs no arguments.
     // It uses the stored key through the normal credential path; nothing is returned to the model.
-    verifyCredential: async (_reference, _context, connection) => {
+    verifyCredential: async (reference, context, connection) => {
+      // API plugins prove the key with their declared check path: it must fail without the key and pass with it.
+      const apiPlugin = getExtensionDescriptor(String(connection.pluginId || connection.serviceId || context.attempt.serviceId), 'connector');
+      if (apiPlugin?.api) {
+        // Same gate as a request: the bound key must match this record and the hosts approved at save time.
+        const problem = apiPluginPinProblem(apiPlugin, configDir);
+        if (problem) return { ok: false, message: problem, details: { reason: 'pin' } };
+        if (boundPluginCredentialPin(configDir, apiPlugin.id).reference !== reference) {
+          return { ok: false, message: `${apiPlugin.name}'s saved key changed since this connection was recorded. Save the key again, then verify.`, details: { reason: 'stale_reference' } };
+        }
+        const field = apiPlugin.api.auth.field;
+        let key: unknown;
+        try { const envelope = secureInput.readForConsumer(reference, context.attempt.serviceId, context.attempt.id); key = envelope ? JSON.parse(envelope)[field] : undefined; } catch { key = undefined; }
+        if (typeof key !== 'string' || !key) key = resolveConnectorCredential(apiPlugin.id, field);
+        return checkApiPluginKey(apiPlugin, typeof key === 'string' ? key : '');
+      }
       const registry = getExtensionRuntimeRegistry();
       const probe = (connection.tools || [])
         .filter((tool) => tool.risk === 'read-only')
