@@ -539,6 +539,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify desktop composer typing during concurrent chat streams",
+      "run": "node scripts/test-desktop-busy-input.mjs",
+      "seconds": 8
+    },
+    {
       "name": "Verify desktop send survives detached composer control",
       "run": "node scripts/test-desktop-send-control.mjs",
       "seconds": 8

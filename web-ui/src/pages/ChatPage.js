@@ -22235,10 +22235,13 @@ function disableRealtimeVoiceMode() {
 
 function resizeChatInput(input = document.getElementById('chat-input')) {
   if (!input) return;
-  input.style.height = 'auto';
-  const desktopComposer = window.innerWidth > 900 && !document.body?.classList.contains('pm-mobile-active');
-  const maxHeight = desktopComposer ? 300 : 140;
-  input.style.height = Math.min(input.scrollHeight, maxHeight) + 'px';
+  const desktop = window.innerWidth > 900 && !document.body?.classList.contains('pm-mobile-active');
+  if (desktop && input.id === 'chat-input' && CSS.supports('field-sizing', 'content')) {
+    if (input.style.height && input.style.height !== 'auto') input.style.height = 'auto';
+  } else {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, desktop ? 300 : 140) + 'px';
+  }
   updateDesktopComposerRichPreview(input);
   updateDesktopComposerSendButton();
 }
