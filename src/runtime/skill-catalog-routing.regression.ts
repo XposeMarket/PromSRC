@@ -4,6 +4,16 @@ import { SkillsManager } from '../gateway/skills-runtime/skills-manager';
 
 const manager = new SkillsManager(path.join(process.cwd(), 'workspace', 'skills'));
 
+const desktopId = 'desktop-automation-playbook';
+const desktopPrompt = 'Take a screenshot of the desktop app';
+const desktop = manager.getAll().find(skill => skill.id === desktopId);
+assert.ok(desktop, 'the Windows desktop playbook is installed on every host');
+assert.deepEqual(desktop.requires?.platforms, ['win32']);
+if (process.platform !== 'win32') {
+  assert.equal(desktop.eligibility?.status, 'unsupported');
+  assert.ok(!manager.resolveRuntimeRouting(desktopPrompt).candidates.some(c => c.id === desktopId), 'an unsupported desktop skill must never be recommended');
+}
+
 const cases = [
   ['Find the latest web research on OpenAI pricing', 'web-researcher'],
   ['Research current facts online about this product', 'web-researcher'],
@@ -15,7 +25,7 @@ const cases = [
   ['Diagnose why the MCP server is not connecting', 'mcp-ops-troubleshooting'],
   ['Create an MCP server for this local service', 'mcp-server-builder'],
   ['Create a profile of one competitor company', 'competitor-profile'],
-  ['Take a screenshot of the desktop app', 'desktop-automation-playbook'],
+  ...(process.platform === 'win32' ? [[desktopPrompt, desktopId] as const] : []),
   ['Read and edit the PDF contract', 'pdf'],
   ['Draft an email reply to this message', 'email-composer'],
   ['Draft a Gmail reply to this message', 'connector-gmail'],
@@ -50,6 +60,7 @@ for (const [prompt, excluded] of [
 
 console.log(JSON.stringify({
   catalogSkills: manager.getAll().length,
+  desktopEligibility: desktop.eligibility?.status,
   positiveCases: cases.length,
   exactTopMatches: exact,
   exactTopMatchRate: exact / cases.length,
