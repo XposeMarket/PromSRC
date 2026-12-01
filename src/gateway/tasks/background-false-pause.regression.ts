@@ -140,6 +140,8 @@ async function main(): Promise<void> {
     'stop asking me questions',
     'kill the preview gateway',
     'Okay, wait for my approval before doing anything.',
+    'Please continue with the explanation, not the task.',
+    'Please restart this server, not the task.',
   ];
   for (const message of notCommands) {
     assert.equal(router.classifyRecoveryMessageIntent(message, 'chat'), 'conversation', message);
@@ -171,6 +173,9 @@ async function main(): Promise<void> {
     ['Is it stuck? Stop it.', 'chat', 'cancel'],
     ['stop everything', 'chat', 'cancel'],
     ['ok', 'task_panel', 'resume'],
+    ['continue with the task', 'chat', 'resume'],
+    ['stop it now please', 'chat', 'cancel'],
+    ['restart this task', 'chat', 'rerun'],
   ];
   for (const [message, source, expected] of commands) {
     assert.equal(router.classifyRecoveryMessageIntent(message, source), expected, `${source}: ${message.slice(0, 60)}`);
@@ -209,7 +214,7 @@ async function main(): Promise<void> {
     plan: [{ index: 0, description: 'Review', status: 'pending' }],
   } as any);
   taskApi.updateTaskStatus(task.id, 'needs_assistance');
-  for (const message of [pastedPlan, 'Will it restart on its own?', 'It says "stop the task".']) {
+  for (const message of [pastedPlan, 'Will it restart on its own?', 'It says "stop the task".', 'Please continue with the explanation, not the task.', 'Please restart this server, not the task.']) {
     const outcome = await router.handleTaskRecoveryMessage(task.id, message, { sourceSessionId: owner, source: 'chat' });
     assert.equal(outcome.action, 'conversation', message.slice(0, 40));
     const live = taskApi.loadTask(task.id);

@@ -497,9 +497,10 @@ const CONDITIONAL = /\b(?:if|unless|in case|whenever|once|when)\b/i;
 // An explicit hold ("okay, wait for my approval") cancels a broad acknowledgement.
 const HOLD = /\b(?:wait|hold (?:on|off|it)|not yet|pause|(?:don't|do not) (?:start|continue|proceed|resume|do anything)|before (?:doing|you do|starting|continuing))\b/i;
 const LEADING_FILLER = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|alright|no|nah|so|then|now|just|please|pls|plz|kindly|go ahead and|can you|could you|would you|will you|can u|could u)\b[\s,!:-]*)+/i;
-// What a bare verb may be aimed at for it to mean this task ("restart the dev server" does not).
-const TASK_TARGET = /^(?:$|(?:it|this|that|them|everything|all|task|now|right now|for now|again|over|from scratch|please|pls|asap|immediately|anyway|here)\b|the (?:task|run|job|work|agent|subagent|review|plan|process|whole thing)\b)/i;
-const CONTINUE_TARGET = /^(?:(?:it|this|that|task|with)\b|the (?:task|run|job|work|plan|review)\b)/i;
+// A bare verb means this task only when its whole object is the task ("restart this server" and
+// "continue with the explanation" do not): an optional task noun, then only adverbs like "now".
+const TASK_NOUN = /^(?:the (?:task|run|job|work|agent|subagent|review|plan|process|whole thing)|(?:this|that) (?:task|run|job)|it|this|that|them|everything|all|task)\b/i;
+const TRAILING_WORDS = /^(?:(?:now|right now|for now|again|over|from scratch|please|pls|asap|immediately|anyway|here|then|too)\b[\s!.]*)*$/i;
 const CANCEL_VERB = /^(?:cancel|abort|stop|halt|kill)\b/i;
 const CANCEL_PHRASE = /^(?:do not|don't|dont) (?:continue|proceed|resume|keep going|go on)\b/i;
 const RERUN_VERB = /^(?:rerun|re-run|restart|redo)\b/i;
@@ -519,9 +520,20 @@ function taskControlCandidate(message: string): string {
   return first.length <= MAX_LEADING_COMMAND_CHARS ? first : '';
 }
 
-function verbAimedAtTask(command: string, verb: RegExp, target: RegExp): boolean {
+function verbAimedAtTask(command: string, verb: RegExp, allowWith = false, requireNoun = false): boolean {
   const match = command.match(verb);
-  return !!match && target.test(command.slice(match[0].length).replace(/^[\s,!:-]+/, ''));
+  if (!match) return false;
+  let tail = command.slice(match[0].length).replace(/^[\s,!:-]+/, '').trim();
+  // continue/go ahead may say "with the task" or "the task with shorter waits"; "with X" alone is not the task.
+  if (allowWith && /^with\s+/i.test(tail)) {
+    tail = tail.replace(/^with\s+/i, '');
+    if (!TASK_NOUN.test(tail)) return false;
+  }
+  const noun = tail.match(TASK_NOUN);
+  if (requireNoun && !noun) return false;
+  if (noun) tail = tail.slice(noun[0].length).trim();
+  if (TRAILING_WORDS.test(tail)) return true;
+  return allowWith && !!noun && /^with\b/i.test(tail);
 }
 
 /** The task-control command a person's message issues, or null when it issues none. */
@@ -543,10 +555,10 @@ export function classifyTaskControlCommand(message: string, opts?: { allowBroadA
     for (const part of sentence.split(CLAUSE_SPLIT)) {
       const command = String(part || '').trim().replace(LEADING_FILLER, '').trim();
       if (!command) continue;
-      if (CANCEL_PHRASE.test(command) || verbAimedAtTask(command, CANCEL_VERB, TASK_TARGET)) return 'cancel';
-      if (RERUN_PHRASE.test(command) || verbAimedAtTask(command, RERUN_VERB, TASK_TARGET)) rerun = true;
-      else if (RESUME_PHRASE.test(command) || verbAimedAtTask(command, RESUME_VERB, TASK_TARGET) || verbAimedAtTask(command, CONTINUE_VERB, CONTINUE_TARGET)) resume = true;
-      if (!hold && GO_AHEAD.test(command)) broad = true;
+      if (CANCEL_PHRASE.test(command) || verbAimedAtTask(command, CANCEL_VERB)) return 'cancel';
+      if (RERUN_PHRASE.test(command) || verbAimedAtTask(command, RERUN_VERB)) rerun = true;
+      else if (RESUME_PHRASE.test(command) || verbAimedAtTask(command, RESUME_VERB) || verbAimedAtTask(command, CONTINUE_VERB, true, true)) resume = true;
+      if (!hold && verbAimedAtTask(command, GO_AHEAD, true)) broad = true;
     }
   }
   if (rerun) return 'rerun';
