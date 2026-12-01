@@ -5,7 +5,7 @@ import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 import { mobileStreamOwner } from './mobile-stream-owner.js';
 import { reconcileMobileStaleRuns } from './mobile-turn-lifecycle.js';
 import { renderAgentPet } from '../components/agent-pets.js';
-import { isMobileDeliveryRow, isMobileLocalDeliveryTarget, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
+import { latestMobileEditOwner, isMobileDeliveryRow, isMobileLocalDeliveryTarget, orderMobileTurnDeliveries, repairMobileLiveRowPlacement } from './mobile-thread-order.js';
 import {
   ICONS, icon, escapeHtml, el, renderMobileHeader, wireHeaderActions, openDrawer, invalidateMobileDrawerSessions, refreshMobileDrawerSessions, isMobileChatPinned, toggleMobileChatPin,
 } from './mobile-shell.js';
@@ -2890,7 +2890,7 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
       processEntries: [],
       liveTraceEntries: [],
       agentExecutionMode: 'execute',
-      suppressWorkTimer: true,
+      suppressWorkTimer: true, fileChanges: latestAi.fileChanges,
       _clientRequestId: latestAi._clientRequestId || data?.clientRequestId || '',
       // Same live stream continues after a steer; terminal frames match on it.
       _streamId: String(latestAi._streamId || workflowStreamId || '').trim(),
@@ -8002,7 +8002,7 @@ function _mergeMobileWorkspaceChangeEvent(event = {}) {
   });
   if (!incoming) return false;
   const thread = Array.isArray(__pmChat.threads?.[sessionId]) ? __pmChat.threads[sessionId] : [];
-  const target = [...thread].reverse().find((message) => message?.role === 'ai' || message?.role === 'assistant');
+  const target = latestMobileEditOwner(thread);
   if (!target) return false;
   const existing = _normalizeMobileFileChanges(target.fileChanges);
   const files = [...(existing?.files || []), ...incoming.files];

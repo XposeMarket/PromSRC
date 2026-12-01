@@ -30,7 +30,11 @@ The Tasks-only interaction host lives in features/tasks/mobile-interactions.js a
 - Test narrow touch/keyboard/browser behavior and the generated public mirror; don't assume a desktop pass covers iOS/PWA behavior.
 
 ### Zoom in the mobile chat gallery
-Spread two fingers on the photo to zoom (up to 5×), drag to pan, and pinch back to fit to resume swiping. Navigation or reopening resets the photo. Captions and controls stay put; the page itself does not zoom. `web-ui/src/cards/gallery-touch.js` handles gestures on the photo viewport.
+The chat gallery and File Canvas image tabs share `cards/gallery-touch.js`. Spread two fingers (including across a photo edge) to enlarge the actual image up to 5×, or double-tap to toggle fit/2.5×. Drag to pan. Pinching back to fit restores gallery swiping; changing slides/tabs resets zoom. Save sits centered 10 CSS pixels below the fitted photo and stays reachable when enlarged. File Canvas retains its own original Save action; non-image tabs keep their toolbar button. The phone gallery’s Close button sits 24 CSS pixels lower than the desktop-style corner position, clears the top safe area, and stays put while zooming. Desktop gallery controls are unchanged.
+
+In main mobile chat, the final reply owns the file diff/Restore card. Mid-turn deliveries, the activity above a delivery, and the frozen activity before a steer never display it. File details remain available on the continuing answer.
+
+Mobile `.md` and `.markdown` file tabs load the Markdown libraries on demand. The sandboxed preview wraps each table in its own sideways-scroll region: words and PR numbers stay intact, while the surrounding paragraphs fit the phone.
 
 ## Map
 | Concern | Where (file → symbol) | Notes |

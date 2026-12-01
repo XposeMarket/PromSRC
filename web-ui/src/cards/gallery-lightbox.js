@@ -19,18 +19,28 @@ export function openLightbox(items, start = 0) {
 dialog.pc-lightbox{box-sizing:border-box;margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none;overscroll-behavior:contain}dialog.pc-lightbox:not([open]){display:none}dialog.pc-lightbox::backdrop{background:transparent}.pc-lightbox img{touch-action:pan-y pinch-zoom}.pc-lightbox figcaption{overflow-wrap:anywhere}.pc-lightbox figcaption span{flex:none}.pc-lightbox .pc-lb-close{top:max(16px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right))}`;
   box.append(style);
   const image = box.querySelector('img'), caption = box.querySelector('figcaption');
-  let resetZoom, prepareSave;
+  let zoom, prepareSave;
   if (document.body.classList.contains('pm-mobile-active')) {
     const stage = document.createElement('div');
     stage.className = 'pc-lb-viewport';
-    image.replaceWith(stage); stage.append(image);
+    box.prepend(stage);
     box.classList.add('pc-lb-phone');
-    style.textContent += `dialog.pc-lb-phone{overflow:hidden;padding:0;background:#111}.pc-lb-viewport{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}.pc-lb-viewport img{display:block;max-width:calc(100% - 32px);max-height:80%;width:auto;height:auto;touch-action:none;-webkit-touch-callout:default!important}.pc-lb-phone button,.pc-lb-phone figcaption{z-index:1}.pc-lb-phone figcaption{position:absolute;left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));align-items:center;background:#161616d9;border-radius:10px;padding:8px 12px;max-height:18%;overflow:auto}.pc-lb-phone .pc-lb-save{position:absolute;top:max(16px,env(safe-area-inset-top));left:max(16px,env(safe-area-inset-left));min-height:44px;padding:0 16px;border:0;border-radius:22px;background:#303033;color:white;font:600 15px system-ui}.pc-lb-phone .pc-lb-nav,.pc-lb-phone .pc-lb-close{background:#252527dc;width:44px;height:44px}.pc-lb-phone .pc-lb-save-status{position:absolute;z-index:1;left:16px;top:calc(max(16px,env(safe-area-inset-top)) + 48px);max-width:80%;background:#222;color:white;border-radius:8px;padding:8px;font:14px system-ui}.pc-lb-save-status:empty{display:none}`;
+    style.textContent += `
+      dialog.pc-lb-phone{overflow:hidden;padding:0;background:#111}
+      .pc-lb-viewport img{-webkit-touch-callout:default!important}
+      .pc-lb-phone button,.pc-lb-phone figcaption{z-index:1;touch-action:manipulation}
+      .pc-lb-phone figcaption{position:absolute;left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));align-items:center;background:#161616d9;border-radius:10px;padding:8px 12px;max-height:min(36px,12%);overflow:auto}
+      .pc-lb-phone .pc-lb-save{padding:0 18px;border:0;border-radius:22px;background:#303033;color:white;font:600 15px system-ui}
+      .pc-lb-phone .pc-lb-nav,.pc-lb-phone .pc-lb-close{background:#252527dc;width:44px;height:44px}
+      .pc-lb-phone .pc-lb-close{top:calc(max(16px,env(safe-area-inset-top,0px)) + 24px)}
+      .pc-lb-phone .pc-lb-save-status{position:absolute;z-index:1;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);max-width:68%;background:#222;color:white;border-radius:8px;padding:8px;font:14px system-ui}
+      .pc-lb-save-status:empty{display:none}`;
     prepareSave = installGallerySave(box);
-    resetZoom = installGalleryTouch(stage, image, d => { if (multi) step(d); });
+    zoom = installGalleryTouch(stage, image, box.querySelector('.pc-lb-save'), d => { if (multi) step(d); }, 64);
+    box.addEventListener('close', () => zoom.dispose(), {once:true});
   }
   const paint = () => {
-    resetZoom?.();
+    zoom?.reset();
     const it = items[i];
     image.src = it.src || it.thumb;
     image.alt = it.title || '';
@@ -56,9 +66,9 @@ dialog.pc-lightbox{box-sizing:border-box;margin:0;border:0;width:100%;height:100
   });
   // Swipe on the photo only. Leave pinch-zoom, vertical gestures and source links alone.
   let origin;
-  if (!resetZoom) image.addEventListener('touchstart', e => { origin = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
+  if (!zoom) image.addEventListener('touchstart', e => { origin = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
   image.addEventListener('touchcancel', () => { origin = null; });
-  if (!resetZoom) image.addEventListener('touchend', e => {
+  if (!zoom) image.addEventListener('touchend', e => {
     if (!origin || !multi) return;
     const dx = e.changedTouches[0].clientX - origin.clientX, dy = e.changedTouches[0].clientY - origin.clientY;
     origin = null;

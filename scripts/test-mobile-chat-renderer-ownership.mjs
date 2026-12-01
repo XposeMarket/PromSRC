@@ -37,7 +37,7 @@ assert.match(sourceRuntime, /function _applyMobileAgentStreamEvent\s*\(/, 'rende
 assert.match(sourceRuntime, /function _renderMobileBackgroundSpawnDock\s*\(/, 'renderer runtime must own background-agent dock rendering');
 assert.match(
   sourceMessageRenderer,
-  /if \(!messageIsLive\) inner \+= _renderMobileFileChanges\(m\.fileChanges\);/,
+  /if \(!messageIsLive && canOwnMobileFileChanges\(m\)\) inner \+= _renderMobileFileChanges\(m\.fileChanges\);/,
   'main file-change cards must wait for the terminal turn state',
 );
 assert.match(sourceRuntime, /if \(!streaming\) inner \+= _renderMobileFileChanges\(_mobileAgentMessageFileChanges\(turnPresentation\)\);/, 'background file-change cards must wait for the terminal turn state');
@@ -184,6 +184,12 @@ const measurements = {
 // round-aware durable work (shared core round helpers + mobile thread rendering; the
 // desktop-only thread-history builder lives in desktop-background-agent-work.js and is not
 // in this slice): measured 309197 gzip vs main 88bd0577f's 308092 (+1105). Retain ~0.1% allowance.
-assert(measurements.gzipBytes <= 309500, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
+// Merge train 2026-12-01: main measured 307292. Each PR alone fit the 309500 ceiling, but the
+// combined tree measures 309879 (+2587). Per PR vs main: #1012 phone photo zoom/Save layout,
+// gallery touch ownership and Canvas Markdown tables +1985; #1027 PC nicknames +320;
+// #1022 shared Sources data/Git modules +144; #1019 steer user-row identity +134; #1017 +2.
+// Lazy-loading the photo/Canvas viewer (gallery-touch, phone-photo-layout,
+// mobile-canvas-markdown) is the follow-up that should win most of this back. Retain ~0.1% allowance.
+assert(measurements.gzipBytes <= 310190, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
 console.log(JSON.stringify({ buildId: manifest.buildId, measurements, rendererOutput }, null, 2));
 console.log('Mobile Chat renderer ownership contract passed.');

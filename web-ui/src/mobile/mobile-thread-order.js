@@ -36,6 +36,20 @@ function requestIdOf(msg) {
   return String(msg?._clientRequestId || msg?.clientRequestId || '').trim();
 }
 
+export function canOwnMobileFileChanges(msg) {
+  return isAssistantTurnRow(msg) && msg.workflowPart !== 'before_interruption' && !msg._steerFrozenTrace && !msg.questionRequest;
+}
+
+// Never attach delayed changes to an earlier prompt merely because the current turn has no owner yet.
+export function latestMobileEditOwner(thread) {
+  for (let i=thread.length-1;i>=0;i--) {
+    const row=thread[i];
+    if (canOwnMobileFileChanges(row)) return row;
+    if (row?.role==='user' || row?.workflowPart==='before_interruption') break;
+  }
+  return null;
+}
+
 function isAssistantTurnRow(msg) {
   return !!msg && (msg.role === 'ai' || msg.role === 'assistant') && !isMobileDeliveryRow(msg);
 }
@@ -166,7 +180,7 @@ export function buildMobileDeliveryPaintPlan(entries) {
     const text = String(msg?.body?.text || '').trim();
     let lastDelivery = index;
     while (lastDelivery + 1 < list.length && isMobileDeliveryRow(list[lastDelivery + 1]?.msg)) lastDelivery += 1;
-    if (!isAssistantTurnRow(msg) || !text || lastDelivery === index) {
+    if (!canOwnMobileFileChanges(msg) || !text || lastDelivery === index) {
       plan.push({ entry, part: 'full' });
       continue;
     }
@@ -183,7 +197,7 @@ export function mobileDeliverySplitMessage(msg, part) {
   if (!msg || part === 'full') return msg;
   const body = msg.body && typeof msg.body === 'object' ? msg.body : {};
   if (part === 'trace') {
-    return { ...msg, body: { ...body, text: '' }, content: '', finalResponseStarted: true, _pmHideActions: true };
+    return { ...msg, fileChanges: undefined, body: { ...body, text: '' }, content: '', finalResponseStarted: true, _pmHideActions: true };
   }
   return {
     role: 'ai',
@@ -198,5 +212,6 @@ export function mobileDeliverySplitMessage(msg, part) {
     _done: msg._done,
     suppressWorkTimer: true,
     _pmDeliverySplitAnswer: true,
+    fileChanges: msg.fileChanges,
   };
 }

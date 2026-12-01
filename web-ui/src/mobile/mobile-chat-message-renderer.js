@@ -1,3 +1,4 @@
+import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { renderConnectionChatCards } from '../features/connectors/connection-chat-card.js';
 import { pendingStatusMarkup } from './mobile-ttft-state.js';
 import { highlightMobileVoiceMarkdown } from './mobile-voice-markdown-highlight.js';
@@ -244,7 +245,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     // Tool results can carry the eventual edit summary before the assistant
     // turn has emitted its terminal frame. Keep the data on the turn for the
     // final render, but do not surface the card while work is still running.
-    if (!messageIsLive) inner += _renderMobileFileChanges(m.fileChanges);
+    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(m.fileChanges);
     inner += _renderMobileThreadLinkArtifacts(m);
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);
