@@ -11,7 +11,10 @@ import { isInternalBackgroundResult } from './history-reconciliation';
 import fs from 'fs';
 import path from 'path';
 import { addMessage, getHistoryForApiCall, getMainChatGoal, getRecentToolObservationsForContext, type ChatMessage } from './session';
-import { readRestartContext, clearRestartContext, queueStartupNotification, type RestartContext } from './lifecycle';
+import {
+  readRestartContext, clearRestartContext, queueStartupNotification, queuedAppRelaunchStillPending,
+  isGatewayHandoffDraining, type RestartContext,
+} from './lifecycle';
 import { markDevSourceEditContinuationComplete, type DevSourceEditContinuation } from './dev-source-approvals';
 import { markCoordinatedDevApplyBatch } from './dev-edit-coordinator';
 import { scheduleQueuedRestartContinuations, type ContinuationDeps } from './runtime/gateway-restart-queue';
@@ -23,6 +26,8 @@ export function queuedRestartContinuationDeps(): ContinuationDeps {
     createTimer: (input) => createMainChatTimer(input),
     hasTimer: (key, sessionId) => listMainChatTimers({ sessionId, includeDone: true })
       .some((timer) => timer.origin?.restartQueueKey === key),
+    // A queued app relaunch preempted by a gateway-only restart stays queued.
+    restartStillNeeded: (pending) => !isGatewayHandoffDraining() && queuedAppRelaunchStillPending(pending),
   };
 }
 import { finalizeMainChatGoalRestartRecovery } from './main-chat-goals';

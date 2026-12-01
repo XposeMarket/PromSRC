@@ -85,6 +85,36 @@ assert.match(wakeA.instruction, /Continue with: verify HEAD/);
 assert.match(wakeB.instruction, /Verify the gateway is healthy/);
 assert.ok(!fs.existsSync(file), 'stale record cleared');
 
+// 5b. A stale record whose app relaunch never happened (a stall-recovery warm
+// handoff replaced the gateway first) is adopted here, not dropped.
+queueGatewayRestart({
+  ctx: { ...baseCtx, affectedFiles: ['electron/main.js'] } as any,
+  requester: { sessionId: 'chat_e', reason: 'deploy electron', continuation: 'check F5', requestedAt: 8 },
+});
+fs.writeFileSync(file, JSON.stringify({ ...readPendingGatewayRestart()!, gatewayPid: process.pid + 1, lastError: 'old' }));
+setGatewayRestartQueueStateDir(() => dir);
+timers.length = 0;
+const asked: string[] = [];
+const stillNeeded = { ...timerDeps, restartStillNeeded: (p: any) => { asked.push(p.id); return true; } };
+assert.equal(scheduleQueuedRestartContinuations(null, stillNeeded, 1_000_000), 0, 'no wake-ups for a restart that still has to run');
+assert.equal(timers.length, 0);
+const adopted = readPendingGatewayRestart()!;
+assert.equal(adopted.gatewayPid, process.pid, 'adopted by this process');
+assert.ok(adopted.adoptedAt);
+assert.equal(adopted.lastError, undefined);
+assert.equal(isGatewayRestartDrainActive(), true, 'adopted record drains and fires here');
+assert.deepEqual(adopted.ctx.affectedFiles, ['electron/main.js'], 'relaunch scope kept');
+assert.equal(adopted.requesters[0].continuation, 'check F5', 'requester and continuation kept');
+assert.equal(scheduleQueuedRestartContinuations(null, stillNeeded, 1_000_100), 0);
+assert.equal(asked.length, 1, 'an owned record is not re-evaluated by the 30s retry');
+// Once the relaunch has happened (or the check fails), a stale record is woken and dropped as before.
+fs.writeFileSync(file, JSON.stringify({ ...adopted, gatewayPid: process.pid + 1, adoptedAt: undefined }));
+setGatewayRestartQueueStateDir(() => dir);
+const throwing = { ...timerDeps, restartStillNeeded: () => { throw new Error('ps failed'); } };
+assert.equal(scheduleQueuedRestartContinuations(null, throwing, 1_000_200), 1);
+assert.match(timers[0].instruction, /restarted before your queued restart fired/);
+assert.equal(readPendingGatewayRestart(), null, 'dropped once nothing is left to do');
+
 // 6. A queued restart that ran: requesters woken, no duplicates when a stale file also lists them.
 timers.length = 0;
 scheduleQueuedRestartContinuations(
@@ -174,6 +204,28 @@ async function runnerScenario(): Promise<void> {
   assert.ok(restored, 'silent launch failure keeps the restart queued');
   assert.match(String(restored?.lastError), /still running/);
   runner2.stop();
+  clearPendingGatewayRestart();
+
+  // A gateway draining after a warm handoff leaves the replacement's queue alone:
+  // it neither fires it nor wakes its requesters and deletes it as stale.
+  queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_h', reason: 'h', requestedAt: 9 } });
+  fs.writeFileSync(file, JSON.stringify({ ...readPendingGatewayRestart()!, gatewayPid: process.pid + 1 }));
+  setGatewayRestartQueueStateDir(() => dir);
+  let delivered = 0;
+  let fired = 0;
+  const runner3 = startGatewayRestartQueueRunner({
+    listRuntimes: () => [],
+    restart: async () => { fired += 1; },
+    isHandoffDraining: () => true,
+    deliverContinuations: () => { delivered += 1; },
+    tickMs: 500,
+    quietMs: 0,
+  });
+  await sleep(1200);
+  runner3.stop();
+  assert.equal(delivered, 0, 'draining host never runs the stale-record pass');
+  assert.equal(fired, 0);
+  assert.ok(readPendingGatewayRestart(), 'replacement restart still queued');
   clearPendingGatewayRestart();
 }
 

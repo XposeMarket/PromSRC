@@ -29,12 +29,24 @@ export interface PendingGatewayRestart {
   lastError?: string;
   /** Set on a record kept only to retry post-boot wake-ups for a restart that already ran. */
   ranAsQueued?: boolean;
+  /**
+   * Set when a later gateway process took over a stale record because the
+   * restart that replaced its owner did not do this restart's job (for example
+   * a stall-recovery warm handoff that kept the old Electron app running).
+   */
+  adoptedAt?: number;
 }
 
 export interface ContinuationDeps {
   createTimer: (input: { sessionId: string; instruction: string; dueAt: Date; label?: string; origin?: Record<string, any> }) => unknown;
   /** Idempotency: true when a wake-up timer with this key already exists. */
   hasTimer?: (key: string, sessionId: string) => boolean;
+  /**
+   * True when a stale record still has work the replacing restart did not do
+   * (an app relaunch that never happened). Such a record is adopted by this
+   * process and fires normally instead of being dropped as no longer needed.
+   */
+  restartStillNeeded?: (pending: PendingGatewayRestart) => boolean;
 }
 
 export interface QueuedRestartRecord {
@@ -109,7 +121,14 @@ export function isPendingRestartOwnedByThisProcess(
   pid: number = process.pid,
   processStartedAt: number = PROCESS_STARTED_AT,
 ): boolean {
-  return !!pending && pending.gatewayPid === pid && pending.createdAt >= processStartedAt - 1000;
+  return !!pending && pending.gatewayPid === pid
+    && Math.max(pending.createdAt, pending.adoptedAt || 0) >= processStartedAt - 1000;
+}
+
+function adoptStaleRestart(stale: PendingGatewayRestart): void {
+  const { lastError: _lastError, ...rest } = stale;
+  persist({ ...rest, gatewayPid: process.pid, adoptedAt: Date.now() });
+  console.log(`[restart-queue] ${stale.id} was not carried out by the restart that replaced gateway ${stale.gatewayPid}; keeping it queued here.`);
 }
 
 export function clearPendingGatewayRestart(): PendingGatewayRestart | null {
@@ -313,7 +332,16 @@ export function scheduleQueuedRestartContinuations(
       ran.requestedAt, restartCtx?.timestamp || now, true);
   }
   const stale = readPendingGatewayRestart();
-  if (stale && !isPendingRestartOwnedByThisProcess(stale)) {
+  const staleForeign = !!stale && !isPendingRestartOwnedByThisProcess(stale);
+  // Another restart (stall recovery, crash, warm handoff) can replace the
+  // gateway before a queued one fires. That covers a gateway-only restart, but
+  // not an app relaunch: keep such a request queued here instead of dropping it.
+  let adopted = false;
+  if (stale && staleForeign && !stale.ranAsQueued && deps.restartStillNeeded) {
+    try { adopted = deps.restartStillNeeded(stale) === true; } catch { adopted = false; }
+    if (adopted) adoptStaleRestart(stale);
+  }
+  if (stale && staleForeign && !adopted) {
     const covered = new Set(jobs.map((job) => job.sessionId));
     add(stale.id, stale.requesters.filter((entry) => !covered.has(entry.sessionId)),
       stale.ctx.summary || stale.ctx.title || String(stale.ctx.reason), stale.createdAt, now, !!stale.ranAsQueued);
@@ -350,7 +378,7 @@ export function scheduleQueuedRestartContinuations(
   // Persist undelivered wake-ups BEFORE dropping the stale queue record, so a
   // failed write leaves the stale record in place for the next boot to retry.
   writePendingWakeups(failed);
-  if (stale && !isPendingRestartOwnedByThisProcess(stale)) clearPendingGatewayRestart();
+  if (stale && staleForeign && !adopted) clearPendingGatewayRestart();
   return created;
 }
 
@@ -415,6 +443,10 @@ export function startGatewayRestartQueueRunner(deps: {
   };
   const tick = async (): Promise<void> => {
     if (firing) return;
+    // After a warm handoff this process only drains; the replacement owns the
+    // queue. Treating its fresh record as stale here would wake those
+    // requesters early and delete the request before it ever ran.
+    if (deps.isHandoffDraining?.()) return;
     const pending = readPendingGatewayRestart();
     const owned = isPendingRestartOwnedByThisProcess(pending);
     if (deps.deliverContinuations && Date.now() - lastDeliveryAttempt >= 30_000
@@ -423,7 +455,6 @@ export function startGatewayRestartQueueRunner(deps: {
       try { deps.deliverContinuations(); } catch (error: any) { console.warn(`[restart-queue] Wake-up retry failed: ${error?.message || error}`); }
     }
     if (!owned) { quietSince = null; return; }
-    if (deps.isHandoffDraining?.()) return;
     const now = Date.now();
     const decision = evaluateQueuedRestart({ runtimes: deps.listRuntimes(), quietSince, now, quietMs });
     quietSince = decision.quietSince;
