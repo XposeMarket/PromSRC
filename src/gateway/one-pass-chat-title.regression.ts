@@ -113,7 +113,7 @@ async function main(): Promise<void> {
   const sessionApi = require('./session') as typeof import('./session');
   const { flushPostTurnJobs } = require('./chat/post-turn-queue') as typeof import('./chat/post-turn-queue');
   const broadcaster = require('./comms/broadcaster') as typeof import('./comms/broadcaster');
-  router.initChatRouter({ skillsManager: new SkillsManager(skillsDir), telegramChannel: null, cronScheduler: null } as Parameters<typeof router.initChatRouter>[0]);
+  router.initChatRouter({ skillsManager: new SkillsManager(skillsDir), telegramChannel: null, cronScheduler: null } as unknown as Parameters<typeof router.initChatRouter>[0]);
   restore();
   assert.equal(typeof router.runInteractiveTurn, 'function', 'chat.router must export runInteractiveTurn');
 
@@ -232,6 +232,7 @@ async function main(): Promise<void> {
   runs.push(await runScenario('tool_loop_eligible_control_no_marker', { message: KYOTO, script: [toolRound, { text: BODY }] }));
   runs.push(await runScenario('direct_locked_control', { message: KYOTO, prepare: lock, script: [{ text: BODY }] }));
   runs.push(await runScenario('tool_loop_locked_control', { message: KYOTO, prepare: lock, script: [toolRound, { text: BODY }] }));
+  runs.push(await runScenario('tool_marker_only', { message: KYOTO, script: [toolRound, { text: '[[prom-title:No Final Answer]]\n' }] }));
   runs.push(await runScenario('marker_only_no_retry', { message: KYOTO, script: [{ text: '[[prom-title:Solo Marker Topic]]\n' }] }));
 
   fakeClients.clear();
@@ -276,7 +277,7 @@ const NOT_ELIGIBLE = ['direct_second_turn_after_title', 'direct_locked_control',
 const EXPECTED_CHAT: Record<string, number> = {
   direct_eligible_marker: 1, direct_second_turn_after_title: 1, direct_eligible_control_no_marker: 1,
   tool_loop_eligible_marker: 2, tool_loop_eligible_control_no_marker: 2,
-  direct_locked_control: 1, tool_loop_locked_control: 2, marker_only_no_retry: 1,
+  direct_locked_control: 1, tool_loop_locked_control: 2, marker_only_no_retry: 1, tool_marker_only: 2,
 };
 const BODY_HEAD = 'Here is a five day Kyoto plan.';
 
@@ -317,6 +318,11 @@ function targetChecks(runs: ScenarioRun[]): Check[] {
     check(out, `${id}: reply text unchanged`, () => assert.ok(r.resultText.startsWith(BODY_HEAD) && r.persistedAssistant.startsWith(BODY_HEAD)));
     check(out, `${id}: no model title invented, chat stays unlocked`, () => { assert.equal(r.lockedAfter, false); assert.equal(r.wsTitleFrames.length, 0); });
   }
+  const recovered = byId(runs, 'tool_marker_only');
+  check(out, 'tool work survives a marker-only final without another call', () => {
+    assert.ok(!recovered.noResultFailure); assert.match(recovered.resultText, /web_search|web search/i);
+    assert.equal(recovered.persistedAssistant, recovered.resultText); assert.ok(!recovered.lockedAfter);
+  });
   const solo = byId(runs, 'marker_only_no_retry');
   check(out, 'marker_only_no_retry: surfaced as missing_final (no silent retry)', () => assert.equal(solo.noResultFailure, 'missing_final'));
   check(out, 'marker_only_no_retry: title NOT applied from a reply with no answer', () => { assert.notEqual(solo.titleAfter, 'Solo Marker Topic'); assert.equal(solo.lockedAfter, false); assert.equal(solo.wsTitleFrames.length, 0); });

@@ -4333,7 +4333,11 @@ Do not produce prose. Use the canonical thread tool now.` });
         emitStreamToken(titlePass.endItem());
         const named = titlePass.finish(response?.content || '');
         response.content = named.text; // keep the message identity and provider-native replay intact
-        if (named.markerOnly && !response.tool_calls?.length) return { type: 'chat', text: 'No final response was generated. Please retry.', noResultFailure: 'missing_final', toolResults: allToolResults };
+        if (named.markerOnly && !response.tool_calls?.length) {
+          // Nothing to repair for naming. Preserve actual work with a local digest, never another model pass.
+          if (allToolResults.length) return { type: 'execute', text: await finishDegradedTurn('missing_final', undefined, lastPartialText, true), toolResults: allToolResults };
+          return { type: 'chat', text: 'No final response was generated. Please retry.', noResultFailure: 'missing_final' };
+        }
         if (named.title && (named.text.trim() || response.tool_calls?.length)) runtimeOptions?.offerChatTitle?.(named.title);
       }
       const explicitThink = stripExplicitThinkTags(response?.content || '');
