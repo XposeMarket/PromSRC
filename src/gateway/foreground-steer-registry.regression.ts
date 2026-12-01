@@ -10,7 +10,7 @@ async function main() {
   process.env.PROMETHEUS_RUNTIME_DIR = path.join(root, 'runtime');
   delete process.env.PROMETHEUS_STORAGE_LAYOUT;
   delete process.env.PROMETHEUS_APP_DATA_DIR;
-  const r = await import('./live-runtime-registry');
+  const r: typeof import('./live-runtime-registry') = require('./live-runtime-registry');
   const register = (sessionId: string) => r.registerLiveRuntime({kind: 'main_chat', label:'steer fixture', sessionId});
   const a = register('shared'), b = register('shared'), c = register('unrelated');
   let wakes = 0, other = 0;
@@ -31,12 +31,24 @@ async function main() {
   assert.deepEqual(r.consumePendingRuntimeSteersForSession('shared',16,b), [], 'other run cannot steal a correction');
   const second = queue('one more change', {foregroundUserSteer:true});
   assert.equal(wakes,2); assert.equal(late,1); assert.equal(other,0);
+  assert.deepEqual(r.consumePendingRuntimeSteersForSession('shared',16).map(s => s.message), ['automation', 'automation with a client-looking source'], 'an unowned drain must leave foreground corrections queued');
   const drained = r.consumePendingRuntimeSteersForSession('shared',16,a);
   assert.deepEqual(drained.slice(-2).map(s=>s.id), [first.id,second.id]);
   assert.equal(r.hasPendingForegroundUserSteer(a),false);
   assert.equal(r.hasPendingForegroundUserSteer(b),false);
   off();offB();offC(); queue('after cleanup', {foregroundUserSteer:true}); assert.equal(wakes,2);
   r.consumePendingRuntimeSteersForSession('shared',16,a);
+  const { applyChatSteer }: typeof import('./routes/chat/steer') = require('./routes/chat/steer');
+  const send = (streamOwner?: string, expectedRuntimeId?: string, clientSteerId?: string) => applyChatSteer(
+    { sessionId: 'shared', message: 'reply exactly once', expectedRuntimeId, clientSteerId },
+    () => streamOwner ? { active: true, runtimeId: streamOwner, streamId: 'fixture', nextSeq: 1, events: [] } as any : null,
+    { explicitForegroundUser: true, notifyWaiters: false });
+  assert.equal(send().status, 409, 'do not guess between competing runs');
+  assert.equal(send(a,b).status, 409, 'a stale client target cannot steer a different active stream');
+  assert.equal(send(a,undefined,'retry-id').status, 200);
+  assert.equal(send(a,undefined,'retry-id').body.alreadyAccepted, true);
+  assert.deepEqual(r.consumePendingRuntimeSteersForSession('shared',16,b), []);
+  assert.deepEqual(r.consumePendingRuntimeSteersForSession('shared',16,a).map(s => s.message), ['reply exactly once']);
   for (const id of [a,b,c]) r.finishLiveRuntime(id);
   console.log('PASS foreground wake: provenance, same-session runtime isolation, ordered repeats, no lost wakeup, unsubscribe');
 }

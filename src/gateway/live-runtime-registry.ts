@@ -1274,9 +1274,11 @@ export function consumePendingRuntimeSteersForSession(sessionId: string, limit =
     if (!isChatMatch && !isTaskMatch) continue;
     const queue = Array.isArray(record.pendingSteers) ? record.pendingSteers : [];
     const batchStart = out.length;
-    while (queue.length && out.length < limit) {
-      const event = queue.shift();
-      if (event) out.push(event);
+    // A legacy caller without a runtime id may still drain ordinary events, but
+    // never an explicit user's correction owned by a different foreground run.
+    for (let i = 0; i < queue.length && out.length < limit;) {
+      if (queue[i].foregroundUserSteer && runtimeId !== record.id) { i++; continue; }
+      out.push(queue.splice(i, 1)[0]);
     }
     if (out.length > batchStart) {
       record.pendingSteers = queue;

@@ -100,14 +100,24 @@ export function applyChatSteer(
         workflowGroupId: (priorSteer as any).workflowGroupId, alreadyAccepted: true } };
     }
     const expectedRuntimeId = String(body.expectedRuntimeId || body.runtimeId || '').trim();
-    const activeRuntime = listLiveRuntimes()
+    const liveStream = getMainChatStream(sessionId);
+    const streamOwner = internal.explicitForegroundUser && liveStream?.active ? liveStream.runtimeId : undefined;
+    if (expectedRuntimeId && streamOwner && expectedRuntimeId !== streamOwner) {
+      return { status: 409, body: { ok: false, success: false, error: 'The foreground chat run has changed. Refresh before steering.' } };
+    }
+    const targetRuntimeId = expectedRuntimeId || streamOwner;
+    const candidates = listLiveRuntimes()
       .filter((runtime) => (
         isSteerableChatRuntimeKind(runtime.kind)
         && String(runtime.sessionId || '') === sessionId
-        && (!expectedRuntimeId || runtime.id === expectedRuntimeId)
+        && (!targetRuntimeId || runtime.id === targetRuntimeId)
         && (internal.localRuntimeOnly !== true || !(Number(runtime.remoteHostPid || 0) > 0))
       ))
-      .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0))[0] || null;
+      .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0));
+    if (internal.explicitForegroundUser && !targetRuntimeId && candidates.length > 1) {
+      return { status: 409, body: { ok: false, success: false, error: 'More than one chat run is active. Refresh before steering.' } };
+    }
+    const activeRuntime = candidates[0];
     if (!activeRuntime?.id) {
       return { status: 409, body: { ok: false, success: false, error: 'No active steerable chat turn for this session.' } };
     }
@@ -135,7 +145,6 @@ export function applyChatSteer(
       const timestamp = Date.now();
       const displayMessage = String(body.displayMessage || message).trim() || message;
       const groupId = `chat_steer_${steer.event.id}`;
-      const liveStream = getMainChatStream(sessionId);
       const streamLive = !!(liveStream && liveStream.active);
       const boundarySeq = streamLive
         ? Math.max(0, Number(liveStream!.nextSeq || 1) - 1)
