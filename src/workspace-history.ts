@@ -218,15 +218,26 @@ function restoreDirectorySnapshot(contentPath: string, targetPath: string, exclu
   // outside the snapshot's scope. Preflight everything before touching disk.
   const targetStat = lstatOrNull(targetPath);
   if (targetStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${targetPath}`);
+  const assertRemovable = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const child = path.join(dir, entry.name);
+      const rel = path.relative(targetPath, child).split(path.sep).join('/');
+      if (entry.isSymbolicLink() || isSnapshotExcludedRel(rel, excludedRoots)) {
+        throw new Error(`cannot replace directory containing retained content: ${child}`);
+      }
+      if (entry.isDirectory()) assertRemovable(child);
+    }
+  };
   const preflight = (dir: string): void => {
-    let entries: fs.Dirent[] = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
       const src = path.join(dir, entry.name);
       const dest = path.join(targetPath, path.relative(contentPath, src));
       const destStat = lstatOrNull(dest);
       if (destStat?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${dest}`);
-      if (entry.isDirectory() && destStat?.isDirectory()) preflight(src);
+      if (entry.isSymbolicLink()) throw new Error('unexpected link in snapshot content');
+      if (entry.isFile() && destStat?.isDirectory()) assertRemovable(dest);
+      if (entry.isDirectory()) preflight(src);
     }
   };
   preflight(contentPath);
@@ -519,9 +530,19 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
   preview?: any;
 } {
   try {
+    if (!/^[a-zA-Z0-9._-]+$/.test(snapshotId) || snapshotId === '.' || snapshotId === '..') throw new Error('invalid snapshot id');
     const manifestPath = findSnapshotManifest(workspacePath, snapshotId);
     if (!manifestPath) return { ok: false, restored: [], deleted: [], error: `snapshot not found: ${snapshotId}` };
+    assertNoLinkedPath(workspacePath, manifestPath);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as WorkspaceSnapshotRecord;
+    const history = historyRoot(workspacePath);
+    if (manifest.id !== snapshotId || normalizeForCompare(manifest.workspacePath) !== normalizeForCompare(workspacePath)
+      || !manifest.targetPath || !isPathInside(workspacePath, manifest.targetPath) || isPathInside(history, manifest.targetPath)
+      || (isPathInside(manifest.targetPath, history) && (!manifest.existed || manifest.kind !== 'directory'))) throw new Error('snapshot does not belong to this workspace or target');
+    if (manifest.contentPath) {
+      if (normalizeForCompare(manifest.contentPath) !== normalizeForCompare(path.join(path.dirname(manifestPath), 'content'))) throw new Error('invalid snapshot content path');
+      assertNoLinkedPath(workspacePath, manifest.contentPath);
+    }
     const preview = {
       id: manifest.id,
       operation: manifest.operation,

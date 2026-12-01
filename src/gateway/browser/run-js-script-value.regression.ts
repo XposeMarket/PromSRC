@@ -21,6 +21,8 @@ const run = async (code: string): Promise<any> => (0, eval)(buildBrowserRunJsEnv
   assert.equal(expr.mode, 'expression');
   assert.equal(expr.text, '3');
 
+  assert.equal((await run('const label="return"; label.toUpperCase()')).text, 'RETURN');
+  assert.equal((await run('const xs=[2]; xs.map(x=>{return x*2}).join()')).text, '4');
   const withReturn = await run('const x = 4; return x * 2;');
   assert.equal(withReturn.mode, 'function-body');
   assert.equal(withReturn.text, '8');

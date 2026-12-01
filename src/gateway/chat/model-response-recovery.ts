@@ -56,7 +56,7 @@ export class ModelResponseRecovery {
     const grow = 2 ** this.tokenLimitHits;
     // What the fixed budget used to send. It stays the floor where the real
     // limit is only a table default or heuristic, so nothing gets smaller.
-    const legacy = anthropic ? Math.min(32_768, 16_384 * grow) : 4_096;
+
     let budget: number;
     if (anthropic) {
       const ceiling = Math.max(16_384, modelMax);
@@ -72,7 +72,7 @@ export class ModelResponseRecovery {
     // (window minus the compaction input budget), beyond what the old fixed
     // budget already requested. Prompt + output cannot outgrow the window.
     const room = Math.floor(Number(contextRoom) || 0);
-    if (room > 0) budget = Math.min(budget, Math.max(room, legacy));
+    if (room > 0) budget = Math.min(budget, room);
     // An explicit limit (configured max_output_tokens or the provider's own
     // model metadata) is a hard ceiling on every attempt.
     if (modelMax > 0 && (profile?.maxOutputSource === 'config_override' || profile?.maxOutputSource === 'provider_metadata')) budget = Math.min(budget, modelMax);
@@ -105,7 +105,7 @@ export class ModelResponseRecovery {
         stopReason === 'incomplete_stream' && (incompleteCause === 'invalid_tool_json' || incompleteCause === 'tool_block_unterminated')
           ? 'Your previous tool call arrived with invalid or truncated JSON arguments, so it was NOT executed. Do not resend the same long inline command. Put long or quote/backslash-heavy commands into a small script file (one short write call), then run that file with a short command. Keep each tool call compact.'
           : stopReason === 'max_tokens'
-          ? 'Your previous response hit the output token limit. If you attempted a large tool call or file write, its arguments may have been cut off and the call was NOT executed. Do not repeat that oversized call in one piece. The next response has a larger budget: write the file in 2-4 large parts (create it with the first part, then append the rest), each comfortably under half of what you just attempted. Do not split it into many small edits.'
+          ? 'Your previous response hit the output token limit. If you attempted a large tool call or file write, its arguments may have been cut off and the call was NOT executed. Do not repeat that oversized call in one piece. Stay within the available budget: write the file in 2-4 large parts (create it with the first part, then append the rest), each comfortably under half of what you just attempted. Do not split it into many small edits.'
           : stopReason === 'incomplete_stream'
             ? 'Your previous response stream was interrupted before completion. Any unfinished tool call was NOT executed; use a short next action instead of repeating a large output.'
             : 'The previous model response did not finish the active request. Tools remain available.',

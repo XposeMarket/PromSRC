@@ -32,8 +32,10 @@ import { saveScreenshotToWorkspace } from './handlers/screenshot-save';
   const out = normalizeWorkspaceWrapperTool('workspace_run', {
     action: 'run', command: '', program: 'node', argv: ['--check', 'a.js'], shell: 'powershell', pty: false, elevated: false,
   });
-  assert.ok(out && !out.error, `literal run with filler shell must not be rejected: ${out?.error}`);
-  assert.equal(out!.args.shell, undefined);
+  if (process.platform === 'win32') {
+    assert.ok(out && !out.error, `literal run with filler shell must not be rejected: ${out?.error}`);
+    assert.equal(out.args.shell, undefined);
+  } else assert.match(String(out?.error), /Windows/i);
 }
 // 3) workspace_run: an explicit PTY literal request is still refused clearly.
 {

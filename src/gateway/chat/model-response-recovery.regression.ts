@@ -38,7 +38,7 @@ override.inspect({}, 'max_tokens');
 assert.equal(override.outputBudget('anthropic', 'claude-opus-5-5', { maxOutputTokens: 20_000, maxOutputSource: 'config_override' }), 20_000, 'and stays a hard ceiling after a cap hit');
 // The context budget's free space bounds the request (never below the old fixed value).
 assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }, 40_000), 40_000);
-assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-4-5', { maxOutputTokens: 64_000 }, 9_000), 16_384, 'small rooms keep the old fixed budget');
+assert.equal(new ModelResponseRecovery().outputBudget('anthropic', 'claude-haiku-4-5', { maxOutputTokens: 64_000 }, 9_000), 9_000, 'known context room is a hard limit');
 const haiku = new ModelResponseRecovery();
 haiku.inspect({}, 'max_tokens');
 assert.equal(haiku.outputBudget('anthropic', 'claude-haiku-5-5', { maxOutputTokens: 128_000 }), 128_000, 'after a cap hit, grow to the model max');
