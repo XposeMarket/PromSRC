@@ -16,9 +16,10 @@ import { findPluginDirs, readPluginBundle, readSkillBundle, summarizeBundle } fr
 import { CATALOGS, filterCatalogEntries, loadCatalogs, resolveCatalogEntry } from './catalogs.js';
 import { invalidatePluginHookCache } from './plugin-hooks.js';
 import { resolveUserPluginsDir } from '../loader.js';
+import { createApiPlugin, listApiPlugins, removeApiPlugin } from '../api-plugin/create-api-plugin.js';
 
 export const PLUGIN_OPS_ACTIONS = [
-  'catalog', 'scan', 'skills', 'inspect', 'install', 'list', 'uninstall',
+  'create_api', 'catalog', 'scan', 'skills', 'inspect', 'install', 'list', 'uninstall',
   'activate_mcp', 'deactivate_mcp', 'enable_mcp', 'approve_hooks', 'revoke_hooks', 'marketplace',
 ] as const;
 
@@ -33,7 +34,9 @@ export const PLUGIN_OPS_TOOL_DEF = {
       'Other actions: scan (plugins installed in Claude Code/Codex/Hermes/OpenClaw on this computer) | skills (standalone skill folders: ~/.hermes/skills, ~/.openclaw/skills, ~/.agents/skills, ~/.claude/skills, ~/.codex/skills) | ' +
       'install(source) for a local folder, owner/repo[#subdir] or GitHub URL | list | uninstall(id, purge_data?) | ' +
       'activate_mcp(id) / deactivate_mcp(id): turn an import\'s MCP servers on/off (on = runs third-party code, needs the user\'s approval) | approve_hooks(id) / revoke_hooks(id) | enable_mcp(id): re-check after the user saved a secret. ' +
-      'Imported MCP servers and hooks start OFF. Never pass secrets; the user saves them on the Plugins page.',
+      'Imported MCP servers and hooks start OFF. Never pass secrets; the user saves them on the Plugins page. ' +
+      'create_api(api_plugin, skill?): add any API-key REST service with no code, after reading its official API docs. It installs one request tool, used as api_request(connector:"<id>", path). ' +
+      'Then connection_ops connect "<id>" shows the owner a secure card to save the key (only sent to the plugin\'s hosts); verify checks the key. Pass skill = markdown endpoint notes (mark each DOCS or TESTED, flag paid/destructive calls); it is saved as skill <id>-api and removed on uninstall.',
     parameters: {
       type: 'object',
       required: ['action'],
@@ -46,10 +49,33 @@ export const PLUGIN_OPS_TOOL_DEF = {
         query: { type: 'string', description: 'Filter text for catalog/scan/skills.' },
         refresh: { type: 'boolean', description: 'catalog: fetch live now instead of the 6-hour cache.' },
         parts: { type: 'array', items: { type: 'string', enum: ['skills', 'commands', 'agents', 'mcp', 'hooks'] }, description: 'install: parts to import (default all importable).' },
-        overwrite: { type: 'boolean', description: 'install: reinstall over an existing import of the same id (its data folder is kept).' },
+        overwrite: { type: 'boolean', description: 'install/create_api: replace an existing plugin of the same id (install keeps its data folder).' },
         purge_data: { type: 'boolean', description: 'uninstall: also delete the plugin\'s saved data folder.' },
         include_marketplaces: { type: 'boolean', description: 'scan: also list plugins in local marketplace checkouts.' },
         limit: { type: 'number', description: 'Max rows (default 40).' },
+        api_plugin: {
+          type: 'object',
+          description: 'create_api: service facts from its official docs. Server builds permissions, key field and tool.',
+          required: ['id', 'name', 'description', 'docs_url', 'base_url', 'auth', 'check_path'],
+          properties: {
+            id: { type: 'string', description: 'Lowercase letters/digits, e.g. fal, deepgram.' },
+            name: { type: 'string' },
+            description: { type: 'string', description: 'One line on what the service does.' },
+            docs_url: { type: 'string', description: 'Official API reference URL you read.' },
+            key_url: { type: 'string', description: 'Page where the user creates an API key.' },
+            key_help: { type: 'string', description: 'Short how-to for getting the key.' },
+            base_url: { type: 'string', description: 'https API base, e.g. https://api.fal.ai/v1' },
+            auth: { type: 'string', enum: ['bearer', 'key', 'token', 'header'], description: 'Authorization: Bearer|Key|Token <key>, or header = raw key in auth_header.' },
+            auth_header: { type: 'string', description: 'Header name for auth:"header", e.g. X-API-Key.' },
+            check_path: { type: 'string', description: 'A cheap GET that REQUIRES the key (401 without it), e.g. /v1/me. Never a paid call.' },
+            extra_bases: { type: 'object', description: 'Optional extra hosts {name: https url}.' },
+            headers: { type: 'object', description: 'Optional static non-secret headers, e.g. {"Notion-Version":"2022-06-28"}.' },
+            deny: { type: 'array', items: { type: 'string' }, description: 'Blocked calls like "POST /v1/keys" or "* /admin/**" (key-minting, billing, account deletion).' },
+            read_only: { type: 'boolean', description: 'Only allow GET/HEAD.' },
+            body: { type: 'string', enum: ['json', 'form'], description: 'Body encoding for writes (default json).' },
+          },
+        },
+        skill: { type: 'string', description: 'create_api: optional markdown endpoint notes saved as skill <id>-api.' },
       },
     },
   },
@@ -68,6 +94,19 @@ export async function runPluginOps(args: any, deps: PluginImportDeps): Promise<{
   const catalogOpts = { ...(deps.catalogOptions || {}), fetcher: deps.catalogOptions?.fetcher || deps.fetcher };
   try {
     switch (action) {
+      case 'create_api': {
+        if (!args?.api_plugin || typeof args.api_plugin !== 'object') return { result: 'create_api needs api_plugin: {id, name, description, docs_url, base_url, auth, check_path}.', error: true };
+        const res = await createApiPlugin(args.api_plugin, { skill: args?.skill, overwrite: args?.overwrite === true, skills: deps.skills });
+        return {
+          result: [
+            `${res.updated ? 'Updated' : 'Created'} API plugin "${res.id}" (tool ${res.tool}; key only sent to ${res.hosts.join(', ')}).`,
+            res.skill ? `Skill: ${res.skill}` : '',
+            res.warnings.length ? `Problems: ${res.warnings.join(' | ')}` : '',
+            `Next: connection_ops(action:"connect", service:"${res.id}") so the owner saves the key on the secure card, then verify. After that: api_request(connector:"${res.id}", path:"...").`,
+          ].filter(Boolean).join('\n'),
+          data: res,
+        };
+      }
       case 'catalog': {
         const results = await loadCatalogs({ ...catalogOpts, refresh: args?.refresh === true, catalog: args?.catalog || undefined });
         const hits = filterCatalogEntries(results, args?.query);
@@ -126,12 +165,16 @@ export async function runPluginOps(args: any, deps: PluginImportDeps): Promise<{
       }
       case 'list': {
         const rows = listImportedPlugins(userDir);
-        return {
-          result: rows.length ? rows.map((l) => `- ${l.id} [${l.format}] skills:${l.skills.length} mcp:${l.mcpServers.map((s) => `${s.id}(${s.enabled ? 'on' : s.activation === 'pending' ? 'off' : 'needs secret'})`).join(',') || 0} hooks:${l.hooks.length}${l.hooks.length ? (l.hooksApproved ? '(approved)' : '(off)') : ''}${l.provenance?.entry ? ` from ${l.provenance.entry}` : ''}${l.provenance?.commit ? `@${l.provenance.commit.slice(0, 12)}` : ''}`).join('\n') : 'No imported plugins.',
-          data: rows,
-        };
+        const apis = listApiPlugins();
+        const lines = [
+          ...rows.map((l) => `- ${l.id} [${l.format}] skills:${l.skills.length} mcp:${l.mcpServers.map((s) => `${s.id}(${s.enabled ? 'on' : s.activation === 'pending' ? 'off' : 'needs secret'})`).join(',') || 0} hooks:${l.hooks.length}${l.hooks.length ? (l.hooksApproved ? '(approved)' : '(off)') : ''}${l.provenance?.entry ? ` from ${l.provenance.entry}` : ''}${l.provenance?.commit ? `@${l.provenance.commit.slice(0, 12)}` : ''}`),
+          ...apis.map((p) => `- ${p.id} [api] ${p.name}: ${p.hosts.join(', ')}${p.skill ? ` skill:${p.skill}` : ''}`),
+        ];
+        return { result: lines.length ? lines.join('\n') : 'No imported or API plugins.', data: rows };
       }
       case 'uninstall': {
+        const api = removeApiPlugin(String(args?.id || ''), { skills: deps.skills });
+        if (api) return { result: `Uninstalled API plugin "${api.id}"${api.removedSkill ? ` and skill ${api.removedSkill}` : ''}.` };
         const res = await uninstallPlugin(String(args?.id || ''), deps, { purgeData: args?.purge_data === true });
         return { result: `Uninstalled "${res.id}": removed skills ${res.removedSkills.join(', ') || 'none'}; removed MCP ${res.removedMcp.join(', ') || 'none'}.${res.failed.length ? ` Could not remove: ${res.failed.join(', ')}.` : ''}${res.dataKept ? ` Saved data kept at ${res.dataKept} (uninstall with purge_data:true to delete it).` : ''}` };
       }

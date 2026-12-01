@@ -10,6 +10,7 @@ export {
   backgroundAgentFollowUpPromptMessage,
   backgroundAgentLaneExecutionId,
   backgroundAgentLaneKey,
+  backgroundAgentLaneRecords,
   backgroundAgentLaneRoundState,
   backgroundAgentPreview,
   backgroundAgentRoundTransition,

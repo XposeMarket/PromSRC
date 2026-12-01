@@ -15,7 +15,7 @@ try {
   if(u.pathname.startsWith('/api/')){if(u.pathname==='/api/coding/diff')diffRequests.push(Object.fromEntries(u.searchParams));const json={'/api/background':{statuses:gatewayRuns},'/api/account/status':{authenticated:true,accountRequired:false},'/api/onboarding/status':{nextStep:'done',modelConnected:true},'/api/coding/diff':{diff:patch,baselineKind:'git-head',insertions:1,deletions:1},'/api/canvas/file':{success:true,content:'const size = 316;',inWorkspace:true}};return route.fulfill({json:json[u.pathname]||{}});}
   const file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname));
   if(!file.startsWith(path.resolve(root)+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile())return route.fulfill({status:404,body:''});
-  if(u.pathname==='/src/pages/ChatPage.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(file,'utf8')+'\nwindow.fixture={sourcePanelState,chatResourcesState,setSourcePanelChatContext,renderSourcePanel,openFullSourcePanel,showSourcesMinimizedPanel,loadSourceRuns,getTabs:()=>canvasTabs};'});
+  if(u.pathname==='/src/pages/ChatPage.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(file,'utf8')+'\nwindow.fixture={sourcePanelState,chatResourcesState,setSourcePanelChatContext,renderSourcePanel,openFullSourcePanel,showSourcesMinimizedPanel,loadSourceRuns,ensureBackgroundSpawnDockMap,getTabs:()=>canvasTabs};'});
   return route.fulfill({path:file});
  });
  await page.goto(base+'/?desktop=1');await page.waitForFunction(()=>window.fixture);await page.waitForTimeout(800);
@@ -29,6 +29,10 @@ try {
   const rail=await page.locator('.prom-multi-chat-tabs:visible').first().boundingBox();
   for(const id of ['#theme-toggle','#drawerToggle']){const b=await page.locator(id).boundingBox();assert(b && b.height<=28 && Math.abs(b.y+b.height/2-rail.y-rail.height/2)<=1,JSON.stringify({id,b,rail}));}
  };await checkFloating();
+ // Expanded Sources keeps its place; the chat column makes room instead of sitting under it.
+ const shift=await page.evaluate(()=>{const cv=document.getElementById('chat-view'),dock=document.getElementById('right-panel').getBoundingClientRect(),pad=parseFloat(getComputedStyle(cv).paddingRight);return {pad,content:Math.round(cv.getBoundingClientRect().right-pad),dock:Math.round(dock.left)};});
+ assert(shift.pad>=300 && shift.content<=shift.dock-16,JSON.stringify(shift));
+
  await shot('overview',panel);
  await page.evaluate(()=>{const f=window.fixture,sid=window.activeChatSessionId,t=Date.now();localStorage.setItem('prometheus_background_agent_work_v1',JSON.stringify([{id:'audit',sessionId:sid,agentName:'Review layout',status:'running',providerId:'anthropic',model:'Claude',reasoningEffort:'medium',updatedAt:t},{id:'other',sessionId:'another-thread',agentName:'Unrelated run',status:'running',updatedAt:t}]));f.chatResourcesState.sessionId=sid;f.chatResourcesState.resources=Array.from({length:36},(_,i)=>({id:'r'+i,title:['Layout notes','Before.png','Editor reference'][i%3],threadId:sid,kind:'file',origin:i%2?'user_upload':'web_fetch',status:'available',locator:{path:'notes/'+i},createdAt:new Date(t-i*60000).toISOString()}));const file={id:'size',path:'/demo/layout.js',displayPath:'layout.js',status:'modified',baselineKind:'git-head',insertions:1,deletions:1};f.sourcePanelState.codingContext={root:'/demo',files:[file],roots:[]};f.renderSourcePanel();});
  assert.deepEqual(await panel.locator('.sec h3').allTextContents(), ['Environment','Lineage · 1 running','Changed by this thread','Recent sources']);
@@ -39,6 +43,19 @@ try {
  await panel.locator('.lineage-row').click();assert(await panel.locator('details[data-run="audit"]').evaluate(el=>el.open));
  await page.locator('[data-source-tab="overview"]').click();await page.evaluate(()=>window.setDockTimelineFilter('All'));
  await shot('overview-populated',panel);await shot('desktop-overview');
+ // Background-agent ticks re-render often: identical markup must not rebuild the body (flicker, lost hover/scroll).
+ assert.equal(await page.evaluate(()=>{const b=document.getElementById('source-panel-body'),first=b.firstElementChild;window.fixture.renderSourcePanel();window.fixture.renderSourcePanel();return b.firstElementChild===first;}),true);
+ const savedWork=await page.evaluate(()=>localStorage.getItem('prometheus_background_agent_work_v1'));
+ // The gateway reports running runs as in_progress; they still count as running.
+ gatewayRuns=[{id:'remote-live',spawnerSessionId:'sources-review',agentName:'Hermes',promptPreview:'Investigate steer',state:'in_progress',startedAt:Date.now()-5000}];
+ await page.evaluate(async()=>{await window.fixture.loadSourceRuns(window.activeChatSessionId,true);window.setSourcePanelTab('overview');});
+ assert.match(await panel.locator('.sec h3').filter({hasText:'Lineage'}).innerText(),/2 running/);
+ // Runs living in the runtime worker never reach /api/background and the local store is debounced: the live lane keeps the row.
+ gatewayRuns=[];
+ await page.evaluate(async()=>{const sid=window.activeChatSessionId;localStorage.removeItem('prometheus_background_agent_work_v1');window.fixture.ensureBackgroundSpawnDockMap().set('lane-live',{id:'lane-live',sessionId:sid,status:'running',task:'Live lane task',startedAt:Date.now(),updatedAt:Date.now()});await window.fixture.loadSourceRuns(sid,true);window.setSourcePanelTab('overview');});
+ assert.match(await panel.locator('.sec').filter({hasText:'Lineage'}).innerText(),/1 running[\s\S]*Live lane task/);
+ await page.evaluate(async(saved)=>{window.fixture.ensureBackgroundSpawnDockMap().delete('lane-live');localStorage.setItem('prometheus_background_agent_work_v1',saved);await window.fixture.loadSourceRuns(window.activeChatSessionId,true);window.setSourcePanelTab('overview');},savedWork);
+
  await page.locator('[data-source-tab="timeline"]').click();const busy=await panel.boundingBox();assert(busy.height<=page.viewportSize().height-busy.y && busy.height>quiet.height);assert(await page.locator('#source-panel-body').evaluate(e=>e.scrollHeight>e.clientHeight));assert(!((await panel.innerText()).includes('Unrelated run')));
  await shot('timeline',panel);await page.locator('.dock-filters button',{hasText:'Agents'}).click();await panel.locator('.dock-agent summary').click();assert.match(await panel.locator('.dock-agent summary .run-model').first().innerText(),/medium$/);
  await page.locator('[data-source-tab="files"]').click();const row=panel.locator('[data-source-item="workspace-file:size"]');await row.click();await page.waitForSelector('#canvas-diff-wrap .coding-diff-line');assert.equal(await page.locator('#coding-diff-workspace').count(),0);assert.equal(await page.locator('#source-panel-shell').isVisible(),false);assert.notEqual(await panel.evaluate(e=>getComputedStyle(e).position),'absolute');assert.equal(diffRequests.at(-1).view,'working');assert.equal(diffRequests.at(-1).sessionId,'sources-review');

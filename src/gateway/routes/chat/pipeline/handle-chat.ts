@@ -4051,7 +4051,8 @@ Do not produce prose. Use the canonical thread tool now.` });
             });
           }
         },
-        workerPriority: executionMode === 'interactive'
+        // Reserve startup capacity for a new message, not every tool round of a busy chat.
+        workerPriority: round === 0 && executionMode === 'interactive'
           && !/^(?:background_|subagent_|team_|brain_|auto_brain_|cron_)/i.test(String(sessionId || ''))
           ? 'interactive' : 'background',
 	        abortSignal: abortSignal?.signal,

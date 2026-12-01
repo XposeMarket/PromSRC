@@ -3261,7 +3261,6 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area #send-btn.realtime-voi
 :root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #canvas-browser-shell,
 :root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #canvas-browser-shell > div:first-child,
 :root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #browser-canvas-layout,
-:root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #browser-canvas-native-tabs,
 :root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #browser-canvas-live-card,
 :root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #browser-canvas-live-card > div:first-child,
 :root:is([data-skin="p1"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #browser-canvas-empty,

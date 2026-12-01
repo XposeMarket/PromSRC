@@ -129,6 +129,12 @@ router.post('/api/connection-attempts/:id/cancel', (req, res) => {
   catch (error: any) { res.status(400).json({ success: false, error: error?.message || String(error) }); }
 });
 
+/** API-plugin hosts/auth fingerprint captured when this card was planned (what the owner was shown). */
+function plannedApiPin(attempt: { plan?: { strategy: { configuration?: Record<string, unknown> } } } | undefined): string | undefined {
+  const pin = attempt?.plan?.strategy.configuration?.apiPin;
+  return typeof pin === 'string' ? pin : undefined;
+}
+
 router.get('/api/connection-secure-input/:sessionId', (req, res) => {
   const status = getConnectionRuntime().secureInput.status(req.params.sessionId);
   res.status(status.valid ? 200 : 404).json({ success: status.valid, ...status });
@@ -166,7 +172,7 @@ router.post('/api/connection-secure-input/:sessionId', (req, res, next) => {
       const addSlug = routeIncomingAccount(configDir, serviceId, 'credential', {},
         () => hasBoundPluginCredential(configDir, serviceId) && !pluginCredentialState(configDir, serviceId).stopped ? { accountId: '__default__' } : null);
       if (addSlug) {
-        try { runWithConnectorAccounts([serviceId], addSlug, () => bindPluginCredential(configDir, serviceId, result.credentialRef, session.attemptId!)); }
+        try { runWithConnectorAccounts([serviceId], addSlug, () => bindPluginCredential(configDir, serviceId, result.credentialRef, session.attemptId!, plannedApiPin(attempt))); }
         catch {
           removeAccountRecord(configDir, serviceId, addSlug);
           try { runtime.secureInput.clearReference(result.credentialRef, serviceId, session.attemptId!); } catch { /* reported below */ }
@@ -181,7 +187,7 @@ router.post('/api/connection-secure-input/:sessionId', (req, res, next) => {
     let stored: { prior: any; connectionId: string } | undefined;
     try {
       stored = runtime.orchestrator.recordStoredCredential(session.attemptId!, result.credentialRef);
-      bindPluginCredential(getConfig().getConfigDir(), session.serviceId!, result.credentialRef, session.attemptId!);
+      bindPluginCredential(getConfig().getConfigDir(), session.serviceId!, result.credentialRef, session.attemptId!, plannedApiPin(attempt));
     } catch {
       // N4: correct the pending record first (restore the prior record or remove the one this request created).
       // The previous vault key/binding is never touched here.

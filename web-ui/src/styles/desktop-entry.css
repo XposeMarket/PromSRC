@@ -1,17 +1,29 @@
+/* Production bundle root. Mirror web-ui/index.html's stylesheet links in the same
+   order: production replaces those links with this one file, so a sheet missing
+   here (right-panel tabs, Sources dock, settings kit...) ships unstyled. */
 @import './theme-tokens.css';
+@import './fonts.css';
 
 @import './base.css';
 @import './components.css';
 @import './desktop-composer-shelf.css';
+@import './agent-pets.css';
+@import './workspace-file-tree.css';
 @import './onboarding.css';
 @import './pages.css';
 @import './projects.css';
 @import './hub.css';
 @import './themes.css';
 @import './settings.css';
+@import './settings-kit.css';
+@import './agents-imports.css';
+@import './external-agents.css';
+@import './new-chat-glance.css';
 @import './surfaces-polish.css';
 @import './desktop-browser-layout.css';
+@import './desktop-sources-dock.css';
 @import './refined-markdown.css';
+@import './right-panel-tabs.css';
 
 /* Desktop chat paint isolation. Do not apply to mobile liquid glass. Layout
    containment (not paint clipping) keeps menus/glows outside rows intact. */

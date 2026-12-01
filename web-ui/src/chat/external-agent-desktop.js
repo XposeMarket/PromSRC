@@ -48,8 +48,8 @@ function ensureHost() {
   ui.host.className = 'ea-switcher';
   ui.host.id = 'ea-agent-switcher';
   ui.host.hidden = true;
-  const plus = row.querySelector('.ea-composer-more');
-  if (plus) plus.after(ui.host); else row.insertBefore(ui.host, row.firstChild);
+  const attachments = row.querySelector('.chat-attachment-controls');
+  if (attachments) attachments.after(ui.host); else row.prepend(ui.host);
   ui.host.addEventListener('click', onClick);
   ui.host.addEventListener('keydown', onKey);
   return ui.host;

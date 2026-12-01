@@ -4,20 +4,43 @@ import { randomUUID } from 'crypto';
 import { getVault } from '../security/vault';
 import { pluginCredentialState, setPluginCredentialState } from '../security/plugin-credential-state';
 import { bindingKeyFor, bindingKeyForSlug } from './connector-accounts';
-type Binding = { reference: string; attemptId: string };
+import { apiPluginPin } from '../extensions/api-plugin/api-spec';
+/** `pin` (API plugins only): fingerprint of the hosts/auth style the owner approved when saving. */
+type Binding = { reference: string; attemptId: string; pin?: string };
+
+/** Current API-plugin pin for a service, from its installed manifest (undefined for other plugins). */
+function currentApiPluginPin(serviceId: string): string | undefined {
+  // Lazy: the extension registry imports this module's neighbours; keep binding importable on its own.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { getExtensionDescriptor } = require('../extensions/registry') as typeof import('../extensions/registry');
+    const api = getExtensionDescriptor(serviceId, 'connector')?.api;
+    return api ? apiPluginPin(api) : undefined;
+  } catch {
+    return undefined; // Fail closed: an API plugin bound without a pin refuses requests until re-saved.
+  }
+}
 function read(directory: string): Record<string, Binding> {
   try { return JSON.parse(fs.readFileSync(path.join(directory, 'plugin-credential-bindings.json'), 'utf8')); }
   catch (error: any) { if (error?.code === 'ENOENT') return {}; throw new Error('CREDENTIAL_BINDING_UNAVAILABLE'); }
 }
-export function bindPluginCredential(directory: string, serviceId: string, reference: string, attemptId: string): void {
+/**
+ * `approvedPin` is the API-plugin pin captured when the secure card was planned (the hosts the
+ * owner was shown). If the manifest changed since, the save is refused so a key is never bound
+ * to destinations the card did not display.
+ */
+export function bindPluginCredential(directory: string, serviceId: string, reference: string, attemptId: string, approvedPin?: string): void {
   const owners = JSON.parse(fs.readFileSync(path.join(directory, 'connection-credential-owners.json'), 'utf8'));
   if (owners[reference]?.serviceId !== serviceId || owners[reference]?.attemptId !== attemptId) throw new Error('CREDENTIAL_BINDING_MISMATCH');
+  const pin = currentApiPluginPin(serviceId);
+  if (pin && approvedPin !== pin) throw new Error('CREDENTIAL_BINDING_MISMATCH');
   const bindings = read(directory);
   setPluginCredentialState(directory, serviceId, true, 'replace-start');
   // Extra accounts bind under `<serviceId>::acct::<slug>` (active account scope); default keeps `serviceId`.
   const slot = bindingKeyFor(serviceId);
   const previous = bindings[slot];
-  bindings[slot] = { reference, attemptId };
+  // The secure card named these hosts; the key is only usable while the manifest still matches them.
+  bindings[slot] = pin ? { reference, attemptId, pin } : { reference, attemptId };
   const file = path.join(directory, 'plugin-credential-bindings.json');
   const temp = `${file}.${randomUUID()}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(bindings), { mode: 0o600 }); fs.renameSync(temp, file);
@@ -43,6 +66,15 @@ export function deleteBoundPluginCredential(directory: string, serviceId: string
   const binding = read(directory)[serviceId];
   if (binding) getVault(directory).delete(binding.reference.replace(/^vault:/, ''), 'protected-plugin:delete');
   // Retain a tombstone binding so legacy/env fallback cannot silently reconnect.
+}
+
+/** Active-account binding state for an API plugin: whether a usable key is bound, and the pin it was saved under. */
+export function boundPluginCredentialPin(directory: string, serviceId: string): { bound: boolean; pin?: string; reference?: string } {
+  try {
+    if (pluginCredentialState(directory, serviceId).stopped) return { bound: false };
+    const binding = read(directory)[bindingKeyFor(serviceId)];
+    return binding ? { bound: true, pin: binding.pin, reference: binding.reference } : { bound: false };
+  } catch { return { bound: false }; }
 }
 
 export function hasBoundPluginCredential(directory: string, serviceId: string, slug = ''): boolean {

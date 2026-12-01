@@ -631,6 +631,22 @@ if (typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 
   globalThis.addEventListener('pagehide', flushBackgroundAgentWorkPersistence);
 }
 
+// Lineage rows from live stream lanes. The stored list is debounced and
+// /api/background cannot see agents that run in the runtime worker, so a
+// streaming lane is the freshest copy of a running agent. Lanes without a
+// session id belong to `fallbackSessionId` (the active chat).
+export function backgroundAgentLaneRecords(lanes, sessionId = '', fallbackSessionId = '') {
+  const sid = String(sessionId || '').trim();
+  const out = [];
+  for (const lane of lanes || []) {
+    if (!sid || !lane?.id || (lane.sessionId || fallbackSessionId) !== sid) continue;
+    const fields = { id: lane.id, sessionId: sid, status: lane.status, task: lane.task, model: lane.model, providerId: lane.providerId,
+      reasoningEffort: lane.reasoningEffort, startedAt: lane.startedAt, updatedAt: lane.updatedAt, completedAt: lane.completedAt, result: lane.result, error: lane.error };
+    out.push(Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== '')));
+  }
+  return out;
+}
+
 export function backgroundAgentWorkForSession(sessionId = '') {
   const sid = String(sessionId || '').trim();
   return readBackgroundAgentWork()

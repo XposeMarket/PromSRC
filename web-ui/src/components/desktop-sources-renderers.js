@@ -38,7 +38,7 @@ const row = (glyph, label, value = '', action = '') => {
 };
 const origin = (r) => origins.get(r.origin) || ['Added to thread', 'Other', 'file'];
 const runState = (s) =>
-  ({ completed: 'Done', running: 'Running', failed: 'Failed', queued: 'Queued', cancelled: 'Cancelled' })[s] ||
+  ({ completed: 'Done', running: 'Running', in_progress: 'Running', failed: 'Failed', queued: 'Queued', cancelled: 'Cancelled' })[s] ||
   String(s || 'Unknown');
 function providerMark(p = '') {
   const name = /anthropic|claude/i.test(p) ? 'claude' : /openai|codex/i.test(p) ? 'openai' : /xai|grok/i.test(p) ? 'xai' : '';
@@ -230,7 +230,7 @@ export function createDesktopSourcesRenderers({
   }
   function lineage(d) {
     if (d.sub) return '';
-    const n = d.runs.filter((i) => i.status === 'running').length;
+    const n = d.runs.filter((i) => i.status === 'running' || i.status === 'in_progress').length;
     return (
       sec(
         `Lineage${n ? ` · <em>${n} running</em>` : ''}`,

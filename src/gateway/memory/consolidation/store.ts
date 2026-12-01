@@ -47,6 +47,14 @@ export function upsertClaims(workspacePath: string, claims: MemoryClaim[]): Cons
   return store;
 }
 
+// Only explicit claim review calls this. Never derive a removal path from a
+// caller-supplied source ref; preserve the audit record and original evidence.
+export function retractAcceptedClaimDocument(workspacePath: string, id: string): void {
+  if (!/^claim_[0-9a-f]{16}$/.test(id)) throw new Error('Invalid generated claim id');
+  const { acceptedRoot } = consolidationPaths(workspacePath);
+  fs.rmSync(path.join(acceptedRoot, `${id}.md`), { force: true });
+}
+
 export function writeAcceptedClaimDocument(workspacePath: string, claim: MemoryClaim): string {
   const { acceptedRoot } = consolidationPaths(workspacePath);
   ensureDir(acceptedRoot);
