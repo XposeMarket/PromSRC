@@ -8,6 +8,9 @@ TasksPage renders planned_chat records as passive cards with authoritative steps
 > **Last verified:** 2026-10-07 against PromSRC `a48712ccc` · **Owner area:** `web-ui/src/`, `web-ui/`, `src/gateway/`, `scripts/`
 > **Read this when:** Changing desktop pages, shared browser UI, styles/themes, chat tool activity, or the generated public-web bundle. This is desktop-focused; see [18 Mobile app](18-mobile-app.md).
 
+### Desktop Send control and delivery
+The compact footer and normal input row share the original `#send-btn`. `watchDesktopSendControl` restores this same node if it is detached from either toolbar; it never resends messages. Desktop Enter dispatch and turn cleanup do not require the button to exist. A user bubble alone is not a gateway receipt: when diagnosing a missing turn, compare the client request ID or message with gateway records.
+
 ## TL;DR
 - `web-ui/` is the editable UI source; the gateway serves `generated/public-web-ui/`. Never edit generated copies to implement a feature.
 - Desktop entry is `web-ui/index.html` + `web-ui/src/desktop-entry.js` and `app.js`; feature pages live in `web-ui/src/pages/`.
@@ -235,6 +238,3 @@ Desktop Sources floats over chat; selecting a changed file opens its diff in the
 Task categories show no numeric totals. A nonempty In Progress category shows a green dot in parentheses; Needs You and Paused show red. All other categories and empty categories have plain labels. Counts used inside cards or for paging are unchanged.
 
 Sidebar session lists expose a `needsYou` boolean for outstanding chat questions and approvals, ahead of Working and Unread. No interaction payload is added to the list. Active team and subagent cards have a glowing outline, static when reduced motion is requested.
-
-### Desktop Send control and delivery
-The compact footer and normal input row share the original `#send-btn`. `watchDesktopSendControl` restores this same node if it is detached from either toolbar; it never resends messages. Desktop Enter dispatch and turn cleanup do not require the button to exist. A user bubble alone is not a gateway receipt: when diagnosing a missing turn, compare the client request ID or message with gateway records.
