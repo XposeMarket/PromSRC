@@ -109,6 +109,14 @@ assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\nDesk
 assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\nERROR: capture failed'), null, 'failed capture falls back to a fresh one');
 assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\n[DESKTOP_CANCELLED] interrupted'), null);
 
+// ── 4b. Window focus P/Invoke: GetCurrentThreadId must come from kernel32 ──────
+{
+  const { readFileSync } = require('node:fs') as typeof import('node:fs');
+  const stateSource = readFileSync(require.resolve('./desktop/state'), 'utf8');
+  assert.ok(!/DllImport\("user32\.dll"\)\]\s*public static extern uint GetCurrentThreadId/.test(stateSource), 'GetCurrentThreadId is not exported by user32.dll (FOCUS_FAILED)');
+  assert.match(stateSource, /DllImport\("kernel32\.dll"\)\]\s*public static extern uint GetCurrentThreadId/);
+}
+
 // ── 5. tool_search / tool_call reach native category tools ─────────────────────
 (async () => {
   const catalog = buildToolCatalog({ force: true });

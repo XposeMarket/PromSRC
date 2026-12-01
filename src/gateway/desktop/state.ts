@@ -878,7 +878,10 @@ public static class PrometheusWinApi {
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-  [DllImport("user32.dll")] public static extern uint GetCurrentThreadId();
+  // GetCurrentThreadId lives in kernel32, not user32. The user32 import threw
+  // EntryPointNotFoundException, so every focus that needed the AttachThreadInput
+  // fallback (window not already in front) failed with FOCUS_FAILED.
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 }
 "@ -Language CSharp
 }
