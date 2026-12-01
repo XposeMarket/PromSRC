@@ -1,0 +1,18 @@
+.pm-gateway-status-label { color: var(--pm-muted); font-size: 11px; font-weight: 800; }
+.pm-gateway-card-tools { display: grid; justify-items: end; }
+.pm-gateway-card-tools .pm-icon-btn { width: 44px; height: 44px; margin-inline-end: -8px; }
+.pm-pc-rename {
+  position: fixed; inset: auto; left: 50%; transform: translate(-50%, -50%);
+  box-sizing: border-box; width: min(340px, calc(100vw - 32px)); margin: 0; padding: 0;
+  border: 1px solid var(--pm-border); border-radius: 18px; color: var(--pm-text);
+  background: var(--pm-surface); box-shadow: 0 12px 48px #0003;
+}
+.pm-pc-rename.is-docked { transform: translate(-50%, -100%); }
+.pm-pc-rename::backdrop { background: rgb(0 0 0 / 30%); }
+.pm-pc-rename label { display: block; padding: 18px 18px 10px; font-size: 16px; font-weight: 650; }
+.pm-pc-rename input { box-sizing: border-box; width: calc(100% - 36px); margin: 0 18px 16px; padding: 10px 12px; font: inherit; font-size: 16px; color: inherit; background: transparent; border: 1px solid var(--pm-border); border-radius: 9px; }
+.pm-pc-rename p { margin: 0 18px 12px; font-size: 13px; }
+.pm-pc-rename footer { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--pm-border); }
+.pm-pc-rename button { appearance: none; min-height: 46px; background: none; box-shadow: none; border: 0; border-radius: 0; color: inherit; font: inherit; }
+.pm-pc-rename button + button { border-inline-start: 1px solid var(--pm-border); color: var(--pm-orange); font-weight: 600; }
+.pm-pc-rename button:disabled { opacity: .45; }
