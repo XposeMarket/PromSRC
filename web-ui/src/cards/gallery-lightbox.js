@@ -32,6 +32,7 @@ dialog.pc-lightbox{box-sizing:border-box;margin:0;border:0;width:100%;height:100
       .pc-lb-phone figcaption{position:absolute;left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));align-items:center;background:#161616d9;border-radius:10px;padding:8px 12px;max-height:min(36px,12%);overflow:auto}
       .pc-lb-phone .pc-lb-save{padding:0 18px;border:0;border-radius:22px;background:#303033;color:white;font:600 15px system-ui}
       .pc-lb-phone .pc-lb-nav,.pc-lb-phone .pc-lb-close{background:#252527dc;width:44px;height:44px}
+      .pc-lb-phone .pc-lb-close{top:calc(max(16px,env(safe-area-inset-top,0px)) + 24px)}
       .pc-lb-phone .pc-lb-save-status{position:absolute;z-index:1;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);max-width:68%;background:#222;color:white;border-radius:8px;padding:8px;font:14px system-ui}
       .pc-lb-save-status:empty{display:none}`;
     prepareSave = installGallerySave(box);

@@ -26,6 +26,10 @@ try {
   assert.equal(await dialog.locator('img').getAttribute('alt'),'High tide');assert.equal(await dialog.locator('figcaption span').innerText(),'2 / 3');
   assert.equal(await dialog.getByText('Open in Canvas').count(),0);
   await dialog.locator('img').evaluate(el=>el.decode());
+  const close=dialog.getByRole('button',{name:'Close',exact:true});
+  const closeBox=await close.boundingBox();
+  assert.equal(closeBox.y,mobile?40:16,'only the phone Close moves down');
+  if(mobile) assert.deepEqual([closeBox.width,closeBox.height],[44,44]);
   const shot=mobile?process.env.PREVIEW_SCREENSHOT:process.env.DESKTOP_SCREENSHOT;if(shot) await page.screenshot({path:shot});
   assert.equal(await dialog.getByRole('button',{name:'Save image'}).count(), mobile ? 1 : 0);
   if(mobile){
@@ -53,15 +57,22 @@ try {
     assert.ok((await geometry())[0]>3,'photo enlarged');assert.equal(await page.evaluate(()=>visualViewport.scale),1,'not page zoom');
     await touch('touchStart',-70);await touch('touchMove',70);await touch('touchEnd');
     assert.ok((await geometry())[1]>30,'photo pans');assert.equal(await photo.getAttribute('alt'),'High tide');
+    assert.deepEqual(await close.boundingBox(),closeBox,'zoom and pan do not move Close');
+    assert.ok(await close.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}),'Close receives taps over the enlarged photo');
     if(process.env.ZOOM_SCREENSHOT)await page.screenshot({path:process.env.ZOOM_SCREENSHOT});
     await dialog.getByLabel('Next',{exact:true}).tap();await page.waitForFunction(()=>document.querySelector('.pc-lightbox img').alt==='Dusk');assert.deepEqual(await geometry(),[1,0],'new slide fits');await dialog.getByLabel('Previous',{exact:true}).tap();
     await touch('touchStart',-25,25);await touch('touchMove',-75,75);await touch('touchMove',-12,12);await touch('touchEnd');
     assert.deepEqual(await geometry(),[1,0],'pinch back to fit');await cdp.detach();
   }
-  if(mobile&&!wk){const rect=await dialog.locator('img').boundingBox();const cdp=await page.context().newCDPSession(page);for(const [type,pos] of [['touchStart',.79],['touchMove',.62],['touchMove',.42],['touchMove',.22],['touchEnd',null]]) await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:pos===null?[]:[{x:rect.x+rect.width*pos,y:rect.y+rect.height*.6}]});}else await page.keyboard.press('ArrowRight');
+  if(mobile&&!wk){const rect=await dialog.locator('img').boundingBox();const cdp=await page.context().newCDPSession(page);for(const [type,pos] of [['touchStart',.79],['touchMove',.62],['touchMove',.42],['touchMove',.22],['touchEnd',null]]) await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:pos===null?[]:[{x:rect.x+rect.width*pos,y:rect.y+rect.height*.6}]});await cdp.detach();}else await page.keyboard.press('ArrowRight');
   assert.equal(await dialog.locator('img').getAttribute('alt'),'Dusk');await dialog.getByLabel('Next',{exact:true}).click();assert.equal(await dialog.locator('img').getAttribute('alt'),'Dawn');await dialog.getByLabel('Previous',{exact:true}).click();assert.equal(await dialog.locator('img').getAttribute('alt'),'Dusk');
-  await dialog.getByLabel('Close').click();assert.equal(await scroll(),before);
-  if(mobile){await page.locator('[data-pm-generated-primary]').click();assert.equal(await dialog.locator('figcaption span').innerText(),'3 / 3');await page.keyboard.press('Escape');await page.locator('dialog.pc-lightbox').waitFor({state:'detached'});await page.locator('.prom-inline-media').press('Enter');assert.equal(await dialog.locator('img').getAttribute('alt'),'Night');assert.equal(await dialog.locator('.pc-lb-nav').count(),0);await page.keyboard.press('Escape');await page.getByText('Clip',{exact:true}).tap();assert.equal(await page.evaluate(()=>window.legacy),1);}
+  await close.click();
+  await dialog.waitFor({state:'detached'});assert.equal(await scroll(),before);
+  if(mobile){await page.locator('[data-pm-generated-primary]').click();assert.equal(await dialog.locator('figcaption span').innerText(),'3 / 3');await page.keyboard.press('Escape');await page.locator('dialog.pc-lightbox').waitFor({state:'detached'});await page.locator('.prom-inline-media').press('Enter');assert.equal(await dialog.locator('img').getAttribute('alt'),'Night');assert.equal(await dialog.locator('.pc-lb-nav').count(),0);
+    const photo=dialog.locator('img');await photo.evaluate(img=>img.decode());const width=(await photo.boundingBox()).width;
+    const point={x:width/2,y:70};await photo.tap({position:point});await photo.tap({position:point});
+    assert.ok((await photo.boundingBox()).width>width*2,'single photo is enlarged before tapping Close');
+    await close.tap();await dialog.waitFor({state:'detached',timeout:3000});await page.getByText('Clip',{exact:true}).tap();assert.equal(await page.evaluate(()=>window.legacy),1);}
   assert.deepEqual(errors,[]);await page.close();
  }
  console.log('PASS: desktop gallery click + mobile mixed-message gallery, swipe, wrap, keyboard, single image, scroll restoration, non-image fallback');
