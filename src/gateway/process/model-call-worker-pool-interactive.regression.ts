@@ -88,6 +88,10 @@ async function main() {
       assert.ok(!started.includes('timeout'), 'timeout is removed even with idle reserved worker');
       finish('b6'); finish('b7'); await Promise.all(pending);
     }
+    // Default ceiling scales with installed RAM (os.totalmem reports slightly under the label).
+    const gib = 1024 ** 3;
+    assert.deepEqual([4, 7.8, 15.8, 31.8, 64, 128].map((size) => pool.defaultModelWorkerCount(size * gib)), [3, 3, 4, 8, 8, 8]);
+    assert.equal(pool.defaultModelWorkerCount(Number.NaN), 3);
     console.log(`PASS deterministic reserved capacity, bounded queue, FIFO and fairness (${single ? 1 : 3} workers)`);
   } finally {
     await pool.shutdownModelCallWorkerPool();
