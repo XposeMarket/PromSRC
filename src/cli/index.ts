@@ -18,8 +18,10 @@ import {
   resolveGatewayPort,
 } from '../config/gateway-port';
 import { resolveGatewayDataDir } from './gateway-instance-mode';
-import { getDatabase } from '../db/database';
-import { getOllamaClient } from '../agents/ollama-client';
+// Electron launches this CLI as its supervisor. Only individual CLI commands
+// need the jobs database/model client; do not load either before spawning the gateway.
+const getDatabase = () => (require('../db/database') as typeof import('../db/database')).getDatabase();
+const getOllamaClient = () => (require('../agents/ollama-client') as typeof import('../agents/ollama-client')).getOllamaClient();
 import * as ui from './ui.js';
 import {
   appendGatewaySupervisorEvidence,

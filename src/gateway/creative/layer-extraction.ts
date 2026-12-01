@@ -14,16 +14,7 @@ import {
   type CreativeAssetStorage,
 } from './assets';
 import { normalizeCreativeSceneDoc, summarizeCreativeSceneDoc, type CreativeSceneDoc } from './contracts';
-import {
-  isSegmentationStackAvailable,
-  produceCleanPlate,
-  runApproximateCutouts,
-  runForegroundSubjectCutout,
-  runSamCutouts,
-  sampleLayerColors,
-  tryTraceShapeLayers,
-  type ExtractionPipelineLayer,
-} from './onnx/pipeline';
+import type { ExtractionPipelineLayer } from './onnx/pipeline';
 
 export type CreativeLayerExtractionMode = 'fast' | 'balanced' | 'deep';
 
@@ -1001,6 +992,9 @@ export async function extractCreativeLayers(
     boxes: progressBoxesForLayers(pipelineLayers),
   });
 
+  // The segmentation pipeline and its codecs are needed for extraction, not for gateway boot.
+  const { isSegmentationStackAvailable, produceCleanPlate, runApproximateCutouts, runForegroundSubjectCutout,
+    runSamCutouts, sampleLayerColors, tryTraceShapeLayers } = await import('./onnx/pipeline');
   const stack = isSegmentationStackAvailable();
   const useSam = options.useSam !== false && stack.sam && !isSpriteSizedRaster;
   const useForegroundSubject = extractObjects
