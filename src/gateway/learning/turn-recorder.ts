@@ -143,8 +143,11 @@ export function buildLearningTurnRecord(input: LearningTurnInput): { record: Lea
   const signals: string[] = [];
   const candidates: LearningCandidate[] = [];
   const excerpt = safeExcerpt(request, 400);
-  if (CORRECTION_RE.test(request)) signals.push('user_correction');
-  if (INSTRUCTION_RE.test(request)) signals.push('explicit_instruction');
+  // Worker assignments can occupy the user role, even in an interactive wrapper.
+  // Keep their routing/error observations, never label the assignment a user correction.
+  const canAttributeUserSignal = input.executionMode === 'interactive' && !input.sessionId.startsWith('background_bg_');
+  if (canAttributeUserSignal && CORRECTION_RE.test(request)) signals.push('user_correction');
+  if (canAttributeUserSignal && INSTRUCTION_RE.test(request)) signals.push('explicit_instruction');
   if (toolErrors.length) signals.push('tool_errors');
   for (const kind of ['user_correction', 'explicit_instruction'] as const) {
     if (!signals.includes(kind)) continue;
