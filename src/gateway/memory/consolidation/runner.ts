@@ -26,7 +26,11 @@ export function consolidateMemory(workspacePath: string, options?: {
   if (options?.autoAccept) {
     for (const claim of Object.values(store.claims)) {
       if (claim.status !== 'proposed') continue;
+      // Do not grandfather old raw-line proposals merely because their stored
+      // authority string says 'user_correction'. The current extractor must
+      // independently establish the same authority before automatic acceptance.
       if (claim.confidence < 0.88 || !['explicit_user_instruction', 'user_correction'].includes(claim.authority)) continue;
+      if (!claims.some(current => current.id === claim.id && current.authority === claim.authority && current.confidence >= 0.88)) continue;
       claim.status = 'accepted';
       claim.updatedAt = new Date().toISOString();
       writeAcceptedClaimDocument(workspacePath, claim);
