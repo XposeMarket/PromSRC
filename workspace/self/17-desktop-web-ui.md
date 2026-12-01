@@ -60,6 +60,8 @@ Shared browser modules cover API calls, websocket subscription, state, formattin
 
 On a cold reopen, desktop catch-up and focus replay reconcile the active runtime’s ordered public checkpoint with its retained stream frames (`checkpoint-timeline.js` → `restoreCheckpointTimeline`). The checkpoint supplies earlier tool phases and narration boundaries, while matching live rows keep their full details. A locally owned SSE turn stays authoritative.
 
+In the desktop message navigator (`ChatPage.js` → `bindMessageNavigatorWave`), the widest stripe under the pointer or keyboard focus is also the brightest. Its neighbors share the glow without moving the chat. Leaving the rail restores the scroll-position highlight. On the desktop welcome screen, `new-chat-glance.css` sizes the running row to its actual provider stack; the mobile card keeps its smaller marks.
+
 ### Desktop sidebar Priority Mode
 The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. From the collapsed rail, the bell expands the sidebar to show this view instead of opening a flyout. Search and the other rail flyouts retain their own behavior.
 

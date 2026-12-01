@@ -101,6 +101,7 @@ import {
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
 import { backgroundAgentFollowUpThreadHistory, createDesktopBackgroundAgentWork } from '../features/chat/core/desktop-background-agent-work.js';
+import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
 installToolActivityExpansionPersistence();
 // Paints yield to typing: hold a stream paint until the composer has been idle 150ms,
@@ -15466,26 +15467,7 @@ function renderChatMessageNavigator() {
       setTimeout(() => target.classList.remove('navigator-target'), 1400);
     });
   }));
-  const updatePointerWave = (event) => {
-    const markers = Array.from(navigator.querySelectorAll('[data-chat-message-target]'));
-    const waveRadius = 23;
-    navigator.classList.add('is-pointer-tracking');
-    markers.forEach((marker) => {
-      const rect = marker.getBoundingClientRect();
-      const distance = Math.abs(event.clientY - (rect.top + (rect.height / 2)));
-      const strength = Math.exp(-((distance * distance) / (2 * waveRadius * waveRadius)));
-      const width = 9 + (17 * strength);
-      marker.style.setProperty('--nav-hover-wave-width', `${width.toFixed(2)}px`);
-    });
-  };
-  navigator.addEventListener('pointerenter', updatePointerWave);
-  navigator.addEventListener('pointermove', updatePointerWave);
-  navigator.addEventListener('pointerleave', () => {
-    navigator.classList.remove('is-pointer-tracking');
-    navigator.querySelectorAll('[data-chat-message-target]').forEach((marker) => {
-      marker.style.removeProperty('--nav-hover-wave-width');
-    });
-  });
+  bindMessageNavigatorWave(navigator);
   chatView.appendChild(navigator);
   updateChatMessageNavigatorActive(container);
 }

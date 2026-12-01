@@ -353,3 +353,16 @@ body:not(.pm-mobile-active) .chat-paint-paused .thinking-dot { animation-play-st
 @media (prefers-reduced-motion: reduce) {
   body:not(.pm-mobile-active) .thinking-dot { animation-play-state: paused !important; }
 }
+
+/* Let the widest stripe carry the light. A narrower halo keeps distant bars quiet. */
+.chat-message-navigator.is-exploring .chat-message-nav-marker::before {
+  --wave: var(--nav-wave, 0);
+  --light: calc(var(--wave) * var(--wave) * var(--wave));
+  width: calc(9px + 17px * var(--wave));
+  background: color-mix(in srgb, var(--brand) calc(30% + 70% * var(--light)), transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--brand) calc(55% * var(--light)), transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-message-navigator .chat-message-nav-marker::before,
+  .chat-message-navigator .chat-message-nav-preview { transition: none; }
+}

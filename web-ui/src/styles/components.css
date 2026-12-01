@@ -2260,9 +2260,6 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   box-shadow: none;
   transition: width 180ms cubic-bezier(.22,.75,.25,1), background 160ms ease, box-shadow 160ms ease;
 }
-.chat-message-navigator.is-pointer-tracking .chat-message-nav-marker::before {
-  width: var(--nav-hover-wave-width, 9px);
-}
 .chat-message-nav-marker.active::before {
   background: var(--brand);
   box-shadow: 0 0 9px color-mix(in srgb, var(--brand) 42%, transparent);
