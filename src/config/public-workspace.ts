@@ -126,6 +126,13 @@ export function seedBundledSkillsIntoDir(targetSkillsDir: string, bundledSkillsD
   if (!fs.existsSync(bundledSkillsDir)) return;
   fs.mkdirSync(targetSkillsDir, { recursive: true });
 
+  // No durable stamp: recheck the actual installed bytes on every boot. Never
+  // skip policy review for overlays, partial installs, explicit baselines, or
+  // a manifest that differs from what is shipped (including an old version).
+  const implicitBaseline = triggerBaseline === undefined || typeof triggerBaseline === 'function';
+  let reviewNeeded = !implicitBaseline;
+  const overlayDir = path.join(targetSkillsDir, '.manifests');
+  const hasOverlays = fs.existsSync(overlayDir);
   let seeded = 0;
   for (const entry of fs.readdirSync(bundledSkillsDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -137,6 +144,14 @@ export function seedBundledSkillsIntoDir(targetSkillsDir: string, bundledSkillsD
     if (!fs.existsSync(srcMd) && !fs.existsSync(srcMdLower) && !fs.existsSync(srcManifest)) continue;
 
     const destSkillDir = path.join(targetSkillsDir, entry.name);
+    // A byte-identical structured manifest has no triggerPolicy to upgrade.
+    // On the first install there cannot be an old policy in an absent folder.
+    if (!reviewNeeded && fs.existsSync(srcManifest)) {
+      try {
+        reviewNeeded = (hasOverlays && fs.existsSync(path.join(overlayDir, `${entry.name}.skill.json`)))
+          || (fs.existsSync(destSkillDir) && !fs.readFileSync(srcManifest).equals(fs.readFileSync(path.join(destSkillDir, 'skill.json'))));
+      } catch { reviewNeeded = true; }
+    }
     if (
       fs.existsSync(path.join(destSkillDir, 'SKILL.md')) ||
       fs.existsSync(path.join(destSkillDir, 'skill.md')) ||
@@ -147,6 +162,7 @@ export function seedBundledSkillsIntoDir(targetSkillsDir: string, bundledSkillsD
       fs.cpSync(srcSkillDir, destSkillDir, { recursive: true, force: false });
       seeded++;
     } catch {
+      reviewNeeded = true;
       // Ignore a single skill failure so one malformed bundle never prevents
       // first-run workspace initialization.
     }
@@ -157,8 +173,8 @@ export function seedBundledSkillsIntoDir(targetSkillsDir: string, bundledSkillsD
   // No caller baseline is required: the shipped bundle yields a validated one.
   // Nonfatal: seeding above is already complete, and any filesystem failure here (e.g. an
   // unwritable snapshot root) must not abort the caller or skip a later seed pass.
-  try {
-    const baseline = triggerBaseline ?? deriveTriggerBaseline(bundledSkillsDir).baseline;
+  if (reviewNeeded) try {
+    const baseline = (typeof triggerBaseline === 'function' ? triggerBaseline() : triggerBaseline) ?? deriveTriggerBaseline(bundledSkillsDir).baseline;
     const upgrade = runTriggerPolicyMigration({ skillsDir: targetSkillsDir, bundledSkillsDir, baseline, apply: true });
     if (upgrade.fatal) console.warn(`[Skills] Trigger policy upgrade skipped: ${upgrade.fatal}`);
     const pending = upgrade.items.filter(item => ['manual', 'preserved-custom', 'preserved-overlay'].includes(item.status));

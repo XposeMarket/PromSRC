@@ -18,6 +18,7 @@ import {
   resolveGatewayPort,
 } from '../config/gateway-port';
 import { resolveGatewayDataDir } from './gateway-instance-mode';
+import { ownersFromWindowsNetstat } from './windows-port-owners';
 // Electron launches this CLI as its supervisor. Only individual CLI commands
 // need the jobs database/model client; do not load either before spawning the gateway.
 const getDatabase = () => (require('../db/database') as typeof import('../db/database')).getDatabase();
@@ -373,22 +374,14 @@ function hasLiveGatewayHeartbeat(status: GatewayRuntimeStatus | null, maxAgeMs =
 
 function getGatewayPortOwnerPids(port = getGatewayPort()): number[] {
   if (process.platform === 'win32') {
-    const parseNetstatOwners = (out: string): number[] => Array.from(new Set(
-      out
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.includes(`:${port}`) && /\sLISTENING\s/i.test(line))
-        .map((line) => Number(line.split(/\s+/).pop()))
-        .filter(pid => Number.isFinite(pid) && pid > 0),
-    ));
     try {
-      const out = execSync('netstat -ano -p tcp', {
+      const out = execSync('netstat -ano', {
         encoding: 'utf-8',
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 5000,
       });
-      const pids = parseNetstatOwners(out);
-      if (pids.length > 0) return pids;
+      const pids = ownersFromWindowsNetstat(out, port);
+      if (pids !== null) return pids;
     } catch {}
     try {
       const out = execSync(

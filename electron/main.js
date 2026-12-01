@@ -4669,10 +4669,16 @@ app.whenReady().then(async () => {
   if (!singleInstanceLock) return;
 
   // ── Step 1: First-run / post-update dependency check ──────────────────
-  if (!IS_PACKAGED_RUNTIME && (needsDependencySetup() || getMissingPackages().length > 0)) {
-    const setupWin = createSetupWindow();
-    await runDependencySetup(setupWin);
-    setupWin.close();
+  if (!IS_PACKAGED_RUNTIME) {
+    if (getMissingPackages().length > 0) {
+      const setupWin = createSetupWindow();
+      await runDependencySetup(setupWin);
+      setupWin.close();
+    } else if (needsDependencySetup()) {
+      // A fresh profile is not a missing dependency. Do not create Chromium
+      // just to display “all packages present” before the real app starts.
+      markSetupComplete();
+    }
   }
 
   // ── Step 2: Show loading splash + start gateway ────────────────────────
