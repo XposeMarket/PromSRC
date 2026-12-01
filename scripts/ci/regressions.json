@@ -9,6 +9,11 @@
   },
   "regressions": [
     {
+      "name": "Verify mobile microphone PCM conversion",
+      "run": "node scripts/test-mobile-capture-pcm.mjs",
+      "seconds": 1
+    },
+    {
       "name": "Verify mobile product/source card images use authenticated gateway URLs",
       "run": "node scripts/test-mobile-card-images.mjs",
       "seconds": 1
