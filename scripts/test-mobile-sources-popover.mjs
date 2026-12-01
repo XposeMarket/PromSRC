@@ -8,7 +8,7 @@ const repo = { name:'Atlas', branch:'main', vcs:{kind:'git'}, commits:[] };
 const errors = [], scopes = [], browser = await chromium.launch();
 try {
  for (const width of [390,320]) {
-  const page = await browser.newPage({ viewport:{width,height:780}, isMobile:true, hasTouch:true, serviceWorkers:'block' });
+  const page = await browser.newPage({ viewport:{width,height:width===390?844:568}, isMobile:true, hasTouch:true, serviceWorkers:'block' });
   page.setDefaultTimeout(10000); page.on('pageerror', e => { errors.push(e.message); console.error(e.message); });
   await page.addInitScript(() => { localStorage.setItem('pm_device_token','fixture'); localStorage.setItem('pm_force_mobile','1'); });
   let rev = 0, fail = false;
