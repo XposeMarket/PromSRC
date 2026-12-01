@@ -3,8 +3,8 @@ export function installGalleryTouch(stage, image, step) {
   let scale = 1, x = 0, y = 0, gesture;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   function draw() {
-    const maxX = stage.clientWidth * (scale - 1) / 2;
-    const maxY = stage.clientHeight * (scale - 1) / 2;
+    const maxX = Math.max(0, (image.offsetWidth * scale - stage.clientWidth) / 2);
+    const maxY = Math.max(0, (image.offsetHeight * scale - stage.clientHeight) / 2);
     x = clamp(x, -maxX, maxX); y = clamp(y, -maxY, maxY);
     image.style.transform = scale === 1 ? '' : `translate(${x}px,${y}px) scale(${scale})`;
   }

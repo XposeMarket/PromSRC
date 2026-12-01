@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 
 const source = name => readFile(new URL('../web-ui/src/' + name, import.meta.url), 'utf8');
 assert.match(await source('mobile/mobile-router.js'), /installChatImagePreview\(document.body\)/);
 const names = ['Dawn', 'High tide', 'Dusk', 'Night'];
 const svg = i => `<svg xmlns="http://www.w3.org/2000/svg" width="700" height="510" viewBox="0 0 700 510"><rect width="700" height="510" fill="${['#b4d0d0','#a9c7d4','#caada3','#676c87'][i]}"/><circle cx="477" cy="150" r="61" fill="#ffe3ad"/><path d="M0 330L210 196 380 325 515 244 700 340V510H0Z" fill="#628589"/><path d="M0 335Q210 270 365 360T700 330V510H0Z" fill="#325f68"/></svg>`;
 const btn = (i, attr='data-pm-media') => `<button ${attr} data-kind="image" data-name="${names[i]}" data-src="/img/${i}"><img src="/img/${i}" alt="${names[i]}"></button>`;
-const browser = await chromium.launch({channel:'chromium'});
+const wk = process.env.GALLERY_WEBKIT === '1';
+const browser = wk ? await webkit.launch() : await chromium.launch({channel:'chromium'});
 try {
  for (const mobile of [false,true]) {
   const page = await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1000,height:700},isMobile:mobile,hasTouch:mobile});
@@ -26,13 +27,27 @@ try {
   assert.equal(await dialog.getByText('Open in Canvas').count(),0);
   await dialog.locator('img').evaluate(el=>el.decode());
   const shot=mobile?process.env.PREVIEW_SCREENSHOT:process.env.DESKTOP_SCREENSHOT;if(shot) await page.screenshot({path:shot});
+  assert.equal(await dialog.getByRole('button',{name:'Save image'}).count(), mobile ? 1 : 0);
   if(mobile){
+    const save=dialog.getByRole('button',{name:'Save image'});
+    assert.ok(await dialog.locator('img').evaluate(img=>document.elementFromPoint(innerWidth/2,innerHeight/2)===img),'photo receives native hold');
+    if(await page.evaluate(()=>CSS.supports('-webkit-touch-callout','default'))) assert.equal(await dialog.locator('img').evaluate(img=>getComputedStyle(img).getPropertyValue('-webkit-touch-callout')),'default');
+    await page.evaluate(()=>{Object.defineProperties(navigator,{canShare:{configurable:true,value:()=>true},share:{configurable:true,value:async ({files:[f]})=>{window.shared={name:f.name, type:f.type, body:await f.text()}}}})});
+    await save.tap();await page.waitForFunction(()=>window.shared?.name==='High tide.svg');
+    assert.equal(await page.evaluate(()=>window.shared.body),svg(1));
+    await dialog.getByLabel('Next',{exact:true}).tap();await save.tap();await page.waitForFunction(()=>window.shared?.name==='Dusk.svg');
+    assert.equal(await page.evaluate(()=>window.shared.body),svg(2));
+    await dialog.getByLabel('Previous',{exact:true}).tap();
+  }
+  if(mobile&&!wk){
     const photo=dialog.locator('img'), stage=dialog.locator('.pc-lb-viewport');
     const r=await stage.boundingBox(), cx=r.x+r.width/2, cy=r.y+r.height/2;
     const cdp=await page.context().newCDPSession(page);
     const touch=(type,...offsets)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:offsets.map((dx,id)=>({id,x:cx+dx,y:cy}))});
+    const fit=await photo.boundingBox();
     const matrix=()=>photo.evaluate(el=>{const m=new DOMMatrix(getComputedStyle(el).transform==='none'?'':getComputedStyle(el).transform);return [m.a,m.e]});
     await touch('touchStart',-18,18);await touch('touchMove',-65,65);await touch('touchEnd');
+    assert.ok(await photo.evaluate((img,{x,y})=>document.elementFromPoint(x,y)===img,{x:cx,y:fit.y-45}),'photo is visible and touchable beyond the original frame');
     assert.ok((await matrix())[0]>3,'photo enlarged');assert.equal(await page.evaluate(()=>visualViewport.scale),1,'not page zoom');
     await touch('touchStart',-70);await touch('touchMove',70);await touch('touchEnd');
     assert.ok((await matrix())[1]>30,'photo pans');assert.equal(await photo.getAttribute('alt'),'High tide');
@@ -41,7 +56,7 @@ try {
     await touch('touchStart',-25,25);await touch('touchMove',-75,75);await touch('touchMove',-12,12);await touch('touchEnd');
     assert.deepEqual(await matrix(),[1,0],'pinch back to fit');await cdp.detach();
   }
-  if(mobile){const rect=await dialog.locator('img').boundingBox();const cdp=await page.context().newCDPSession(page);for(const [type,pos] of [['touchStart',.79],['touchMove',.62],['touchMove',.42],['touchMove',.22],['touchEnd',null]]) await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:pos===null?[]:[{x:rect.x+rect.width*pos,y:rect.y+rect.height*.6}]});}else await page.keyboard.press('ArrowRight');
+  if(mobile&&!wk){const rect=await dialog.locator('img').boundingBox();const cdp=await page.context().newCDPSession(page);for(const [type,pos] of [['touchStart',.79],['touchMove',.62],['touchMove',.42],['touchMove',.22],['touchEnd',null]]) await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:pos===null?[]:[{x:rect.x+rect.width*pos,y:rect.y+rect.height*.6}]});}else await page.keyboard.press('ArrowRight');
   assert.equal(await dialog.locator('img').getAttribute('alt'),'Dusk');await dialog.getByLabel('Next',{exact:true}).click();assert.equal(await dialog.locator('img').getAttribute('alt'),'Dawn');await dialog.getByLabel('Previous',{exact:true}).click();assert.equal(await dialog.locator('img').getAttribute('alt'),'Dusk');
   await dialog.getByLabel('Close').click();assert.equal(await scroll(),before);
   if(mobile){await page.locator('[data-pm-generated-primary]').click();assert.equal(await dialog.locator('figcaption span').innerText(),'3 / 3');await page.keyboard.press('Escape');await page.locator('.prom-inline-media').focus();await page.keyboard.press('Enter');assert.equal(await dialog.locator('img').getAttribute('alt'),'Night');assert.equal(await dialog.locator('.pc-lb-nav').count(),0);await page.keyboard.press('Escape');await page.getByText('Clip',{exact:true}).tap();assert.equal(await page.evaluate(()=>window.legacy),1);}
