@@ -12,6 +12,7 @@ import { buildToolBenchmarkAggregate } from '../../tool-observations';
 import { buildUiActionIntent, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
 import { getBrowserRefLabel } from '../../browser-tools';
 import { desktopAccessibilityAction, desktopAccessibilityFindAndAct, desktopBackgroundCommand, desktopBackgroundPrepareSandbox, desktopBackgroundStatus, desktopClick, desktopClickText, desktopCloseApp, desktopDiffScreenshot, desktopDoctor, desktopDrag, desktopFindInstalledApp, desktopFindWindow, desktopFocusWindowCanonical, desktopFocusWindowVerified, desktopGetAccessibilityState, desktopGetAccessibilityTree, desktopGetClipboard, desktopGetMonitorsSummary, desktopGetProcessList, desktopGetWindowState, desktopGetWindowText, desktopLaunchApp, desktopListApps, desktopListInstalledApps, desktopListMacros, desktopListWindowsCanonical, desktopLocateText, desktopPixelWatch, desktopPressKey, desktopRecordMacro, desktopReplayMacro, desktopScreenshotWithHistory, desktopScroll, desktopSetClipboard, desktopStopMacro, desktopType, desktopTypeRaw, desktopWait, desktopWaitForChange, desktopWindowClick, desktopWindowControl, desktopWindowDrag, desktopWindowPressKey, desktopWindowScreenshot, desktopWindowScroll, desktopWindowType, getDesktopAdvisorPacketById, parseDesktopPointerMonitorArgs, parseDesktopScreenshotToolArgs, resolveCanonicalWindow, resolveDesktopActionPoint } from '../../desktop-tools';
+import { desktopOcrChoiceFromArgs } from '../../desktop/ocr-policy';
 import { executeDeliverySendScreenshot } from '../../delivery-screenshot.js';
 import { defaultChromeSigninDeps, listChromeAccounts } from '../../browser/chrome-signin-sync';
 import { ownerConsentActive } from '../../../security/secure-access-consent';
@@ -519,7 +520,8 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
             : undefined,
           mode: String(args.mode || '').toLowerCase() === 'som' || args.som === true ? 'som' : 'normal',
           som: args.som === true || String(args.mode || '').toLowerCase() === 'som',
-          skipOcr: args.skip_ocr === true || args.skipOcr === true,
+          // undefined = policy default (OCR only for text-only models); see desktop/ocr-policy.ts.
+          skipOcr: desktopOcrChoiceFromArgs(args),
           signal: deps.abortSignal?.signal,
         });
         return { name, args, result: result + saveDesktopCaptureNote(result), error: result.startsWith('ERROR') };

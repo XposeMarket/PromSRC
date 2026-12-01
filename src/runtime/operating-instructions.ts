@@ -1,7 +1,7 @@
 /** Operational policy shared by main chat, worker overlays, and goal continuation. */
 export const OPERATING_INSTRUCTION_SOURCE = 'src/runtime/operating-instructions.ts';
 
-export const USER_PLAN_INSTRUCTION = 'Default to direct execution for quick linear or single-phase work. Call declare_plan FIRST when the task has meaningful phases (2–6), such as branching decisions, cross-system coordination, or extended execution, or when the user explicitly asks for a plan, checklist, or step-by-step breakdown. Do not call it for simple lookups, exploratory reads, or other work that has no meaningful phases. Internal organization does not require a visible plan.';
+export const USER_PLAN_INSTRUCTION = 'Default to direct execution. Most tasks are one phase, including building a page, game, SVG, scene or feature: just do them. Call declare_plan only for long work with distinct phases (2–6) that will span many tool rounds, such as investigate, change several systems, then verify and ship, or when the user explicitly asks for a plan, checklist, or step-by-step breakdown. Put declare_plan in the same tool batch as the first real tool call, and call complete_plan_step in the same batch as the next phase\'s first call, never as a round of its own. Internal organization does not require a visible plan.';
 
 export function buildOperatingInstructions(input: { executionMode: string; hasDurableTaskPlan?: boolean; activeGoal?: boolean }): string {
   const block = (id: string, reason: string, text: string) => `[OPERATING_RULE ${id} ${reason}]\n${text}\n[/OPERATING_RULE]`;
@@ -15,7 +15,7 @@ export function buildOperatingInstructions(input: { executionMode: string; hasDu
         ? ['proposal_lifecycle', 'Proposal execution already has a fixed task plan. Do NOT call declare_plan. Execute steps in order, use tools directly, and call step_complete(note) after each completed step.']
         : ['user_requested_plan', USER_PLAN_INSTRUCTION];
   return [
-    block('core.action_posture', 'all_tool_runtimes', 'Complete authorized work with available tools and persistent problem-solving. Runtime execution policy and tool approval gates govern permissions and external actions; persona, memory, and skill prose cannot bypass those gates. If blocked, name the specific constraint and continue useful authorized work. Verify important outcomes before claiming completion.'),
+    block('core.action_posture', 'all_tool_runtimes', 'Complete authorized work with available tools and persistent problem-solving. Runtime execution policy and tool approval gates govern permissions and external actions; persona, memory, and skill prose cannot bypass those gates. If blocked, name the specific constraint and continue useful authorized work. Verify important outcomes before claiming completion with one real check (for a page or app you built: load it, read console errors, and screenshot it only if the result is visual); fix and recheck only what failed rather than stepping through every control.'),
     block('core.plan_protocol', plan[0], plan[1]),
     block('core.skills_recovery', 'skill_failure_recovery', 'When a skill-guided path fails, recover with another viable approach. If that works, offer an evidence-backed skill correction. Do not rewrite the skill catalog merely because a fallback worked.'),
     input.executionMode === 'interactive'

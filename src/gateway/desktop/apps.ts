@@ -1,4 +1,5 @@
 import { desktopScreenshot, runOcr, parseSomElementsFromAccessibilityTree, renderSomOverlay, createDesktopAdvisorPacket, storeDesktopPacket, formatSomElements } from './interaction-actions.js';
+import { shouldSkipDesktopOcr } from './ocr-policy.js';
 
 /**
  * desktop-tools.ts
@@ -1114,8 +1115,9 @@ export async function desktopWindowScreenshot(
 
   const openWindows = ctx.windows;
   const activeWindow = ctx.activeWindow;
-  if (shotBuffer && options?.skipOcr !== true) fs.writeFileSync(shot.path, shotBuffer);
-  const ocr = options?.skipOcr === true ? null : await runOcr(shot.path);
+  const skipOcr = shouldSkipDesktopOcr(options?.skipOcr);
+  if (shotBuffer && !skipOcr) fs.writeFileSync(shot.path, shotBuffer);
+  const ocr = skipOcr ? null : await runOcr(shot.path);
   if (options?.signal?.aborted) {
     try { fs.unlinkSync(shot.path); } catch { /* best effort */ }
     return desktopFailure('DESKTOP_CANCELLED', 'Window screenshot was interrupted during OCR.');

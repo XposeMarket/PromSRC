@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { buildTools } from './tool-builder';
 import { autoActivateToolCategories } from './tool-category-auto-activation';
+import { detectStrongToolCategoryIntent } from '../runtime/tool-category-strong-intent';
 
-for (const message of ['hello', 'edit the file and run a test in the browser', 'slack gmail connector schedule automation']) {
+// Broad keyword mentions never load tools; only strong intent does (tool-category-strong-intent.ts).
+for (const message of ['hello', 'slack gmail connector schedule automation']) {
   const marks: string[] = [];
   assert.deepEqual(autoActivateToolCategories('isolated-test', message, 8, label => marks.push(label)), []);
-  assert.deepEqual(marks, ['pre_context.toolcats.hint_only']);
+  assert.deepEqual(marks, ['pre_context.toolcats.strong_intent']);
 }
+assert.deepEqual(detectStrongToolCategoryIntent('edit the file and run a test in the browser'), ['browser_automation']);
 
 const deps = { getMCPManager: () => ({ getAllTools: () => [] }), skipDynamicExtensionTools: true };
 const surface = (categories: string[]) => buildTools(deps, new Set(categories));
@@ -26,5 +29,14 @@ assert.ok(names(core).includes('request_tool_category'));
 assert.ok(!names(core).includes('workspace_edit'));
 assert.ok(names(workspace).includes('workspace_edit'));
 assert.deepEqual(surface([]), core, 'expiry/removal returns exactly core, with no session leakage');
+// Core diet (2026-11-30): UI gates ride with browser/desktop, the live model switch with model_management,
+// and workspace_read covers tree/search/validate.
+for (const moved of ['set_current_model', 'request_final_action_approval', 'request_browser_login']) assert.ok(!names(core).includes(moved), `${moved} is not core`);
+for (const hidden of ['file_tree', 'search_files', 'validate_file']) assert.ok(!names(workspace).includes(hidden), `${hidden} schema is off the file surface`);
+assert.ok(names(workspace).includes('read_files_batch'));
+assert.ok(names(browser).includes('request_final_action_approval') && names(browser).includes('request_browser_login'));
+assert.ok(names(surface(['desktop_automation'])).includes('request_final_action_approval'), 'final-action approval also rides with desktop');
+assert.ok(!names(surface(['desktop_automation'])).includes('request_browser_login'));
+assert.ok(names(surface(['model_management'])).includes('set_current_model'));
 console.log(JSON.stringify({ coreTools: core.length, workspaceTools: workspace.length, workspaceBrowserTools: workspaceBrowser.length, coreSchemaChars: JSON.stringify(core).length, expandedSchemaChars: JSON.stringify(workspaceBrowser).length }));
 console.log('stable tool surface regression: PASS');

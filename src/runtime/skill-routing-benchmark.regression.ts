@@ -78,10 +78,12 @@ assert(!activeContext.includes('COMPLETE-gmail-replies-INSTRUCTIONS'));
 
 // Multi-skill reads: the active context must ask for every covering skill, never "only one".
 assert(!/single most relevant|Never read every matching|at most one/i.test(activeContext), 'active context must not cap skill reads at one');
-assert(/every skill whose procedure covers/i.test(activeContext));
-assert(/two or three/i.test(activeContext));
+// Several covering skills are still read together; reads are tied to need, not a fixed count (2026-11-30 setup diet).
+assert(/When several apply, read them together in one parallel batch/i.test(activeContext));
+assert(/whose procedure this task actually needs/i.test(activeContext));
 
-// Actionable tasks with no trigger match must trigger catalog discovery instead of "no skill required".
+// Discovery is for specialized workflows only. Ordinary actionable tasks no longer force
+// skill_list + skill_read rounds (16 skill reads over 7 benchmark tasks for gpt-6-luna).
 for (const message of [
   'investigate why the gateway restart keeps dropping my mobile session',
   'okay so clean up the old worktrees and test the build',
@@ -90,8 +92,14 @@ for (const message of [
 ]) {
   assert.equal(isActionableTaskRequest(message), true, `actionable: ${message}`);
   const report = resolveSkillRuntimeRouting({ skills, rankedMatches: [], message });
-  assert.equal(report.discoveryRecommended, true, `discovery: ${message}`);
-  assert(buildActiveSkillRoutingContext({ report, skills: skills as SkillRoutingSkill[] }).includes('[SKILL_DISCOVERY_REQUIRED]'));
+  const context = buildActiveSkillRoutingContext({ report, skills: skills as SkillRoutingSkill[] });
+  assert(!context.includes('[SKILL_DISCOVERY_REQUIRED]'), `no mandatory discovery: ${message}`);
+  if (report.discoveryRecommended) assert(context.includes('[SKILL_DISCOVERY]'));
+}
+for (const message of ['Build a browser game called Neon Breakout in a single index.html', 'make an svg of a lighthouse at night']) {
+  const report = resolveSkillRuntimeRouting({ skills, rankedMatches: [], message });
+  assert.equal(report.discoveryRecommended, false, `ordinary build needs no discovery: ${message}`);
+  assert(buildActiveSkillRoutingContext({ report, skills: skills as SkillRoutingSkill[] }).includes('No skill is required for this turn'));
 }
 for (const message of ['hey whats up', 'did you already test it', 'what is a worktree', 'do not publish anything yet', 'thanks for the help', 'is the build done']) {
   assert.equal(isActionableTaskRequest(message), false, `not actionable: ${message}`);

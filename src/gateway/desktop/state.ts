@@ -1,4 +1,5 @@
 import { normalizedWindowHandle } from './interaction-actions.js';
+import { desktopOcrChoiceFromArgs } from './ocr-policy.js';
 
 /**
  * desktop-tools.ts
@@ -306,7 +307,8 @@ export function parseDesktopScreenshotToolArgs(
   if (a.som === true || a.som === 'true' || mode === 'som' || mode === 'set-of-mark') {
     opts.som = true;
   }
-  if (a.skip_ocr === true || a.skipOcr === true) opts.skipOcr = true;
+  const ocrChoice = desktopOcrChoiceFromArgs(a);
+  if (ocrChoice !== undefined) opts.skipOcr = ocrChoice;
   return Object.keys(opts).length > 0 ? opts : undefined;
 }
 

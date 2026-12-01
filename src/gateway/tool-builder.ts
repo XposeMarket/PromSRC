@@ -30,7 +30,7 @@ import {
   auditToolCategoryParity,
   classifyToolFromManifest,
   getRuntimeToolCategoryIds,
-  isToolAvailableForManifestCategory,
+  isToolAvailableForManifestCategory, getAdditionalToolCategories, WORKSPACE_SCHEMA_DUPLICATE_TOOLS,
   normalizeManifestToolCategory,
   getAutomationWorkflowPackForTool,
 } from '../runtime/tool-category-manifest';
@@ -404,13 +404,16 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'gateway_restart',
 ]);
 
-// Agent fleet model defaults and saved provider accounts — switch_model and
-// set_current_model remain core for everyday model switching. Agent model
-// templates are managed in Settings (/api/settings/agent-model-default-templates).
+// Live model switch, agent fleet model defaults and saved provider accounts.
+// switch_model (per-turn tier) stays core. Agent model templates are managed
+// in Settings (/api/settings/agent-model-default-templates).
 const MODEL_MANAGEMENT_TOOL_NAMES = new Set([
   'get_agent_models',
   'set_agent_model',
   'provider_accounts',
+  // Moved out of core 2026-11-30 (5 uses / 30 days); loads on model-switch
+  // wording, on a direct call, or through tool_search.
+  'set_current_model',
 ]);
 
 // Business entity lifecycle administration and the BUSINESS.md context switch.
@@ -990,6 +993,7 @@ export function getLegacyToolCategory(name: string): InternalToolCategory | null
   if (name === 'generate_image' || name === 'generate_video') return null;
   if (CORE_CREATIVE_CONTROL_TOOL_NAMES.has(name)) return getCreativeToolCategory(name);
   if (name === 'inspect_console' || name === 'run_accessibility_check' || name === 'browser_smoke_test') return 'browser_automation';
+  if (name === 'request_browser_login' || name === 'request_final_action_approval') return 'browser_automation';
   if (name.startsWith('browser_')) return 'browser_automation';
   if (name.startsWith('desktop_')) return 'desktop_automation';
   if (EXTERNAL_APP_WRAPPER_TOOL_NAMES.has(name)) return 'external_apps';
@@ -1727,9 +1731,12 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     const filteredTools = visibleToolDefs.filter((t: any) => {
       const name = String(t?.function?.name || '');
       const cat = getToolCategory(name);
-      if (normalizedActiveCategories.has('prometheus_source_read') && isToolAvailableForManifestCategory(name, 'prometheus_source_read')) {
+      if (getAdditionalToolCategories(name).some((category) => normalizedActiveCategories.has(category))) {
         return true;
       }
+      // workspace_read(tree|search|grep|validate) covers these; keep the
+      // duplicate schemas off the ordinary file surface. Still dispatchable.
+      if (WORKSPACE_SCHEMA_DUPLICATE_TOOLS.has(name)) return false;
       return cat === null || normalizedActiveCategories.has(cat);
     });
     const categoryOrder = new Map([...normalizedActiveCategories].map((category, index) => [category, index + 1]));

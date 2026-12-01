@@ -919,6 +919,21 @@ export function isDesktopToolName(name: string): boolean {
   return /^desktop_[a-z0-9_]+$/i.test(String(name || '').trim());
 }
 
+/**
+ * The capture a desktop action already took (capture_after:true, or the
+ * automatic capture after an approved final action), or null. The post-action
+ * observation reuses it instead of taking a second full screenshot.
+ */
+export function extractDesktopCaptureAfter(result: unknown): string | null {
+  const text = String(result ?? '');
+  const marker = '\n\nCapture after action:\n';
+  const index = text.lastIndexOf(marker);
+  if (index < 0) return null;
+  const capture = text.slice(index + marker.length).trim();
+  if (!capture || /^ERROR\b/.test(capture) || /^\[DESKTOP_[A-Z_]+\]/.test(capture)) return null;
+  return capture;
+}
+
 /** True when a desktop tool call is itself a screenshot/vision capture. */
 export function isDesktopVisualToolName(name: string, args?: Record<string, any>): boolean {
   const toolName = String(name || '').trim().toLowerCase();

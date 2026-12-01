@@ -93,6 +93,8 @@ import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchC
 import { addCanvasFile } from '../.././canvas-state';
 import { getMCPManager } from '../../../mcp-manager';
 import { buildTools, executeTool, buildPersonalityContext, getOrchestrationSessionStats, getPreemptSessionCount, incrementPreemptSessionCount, type SubagentProfile, type HandleChatResult, type RuntimeProgressItem, buildProgressItems, logToolCall, isBrowserToolName, isDesktopToolName, isDesktopVisualToolName, buildBrowserAck, wrapUntrustedBrowserToolContent, buildDesktopAck, buildDesktopScreenshotContent, buildVisionScreenshotMessage, isContinuationCue, hasPendingExecutionIntent, isHardBlockerReply, hasConcreteCompletion, autoActivateToolCategories } from '../../../chat/chat-helpers';
+import { extractDesktopCaptureAfter } from '../../../chat/chat-helpers';
+import { canAutoLoadToolCategory } from '../../../../runtime/tool-category-strong-intent';
 import { isPublicDistributionBuild } from '../../../../runtime/distribution.js';
 import { detectStage4InstructionIntents } from '../../../../runtime/instruction-intent-detector';
 import { attachWorkspaceCheckpoint, createWorkspaceTurnCheckpoint } from '../../../../workspace-history';
@@ -490,7 +492,16 @@ export async function handleChatUntraced(
   // bare task as toolCategoryDetectionText so the wrapper's own wording never
   // provisions categories. Everyone else is scanned exactly like main chat.
   const toolCategoryDetectionText = String(runtimeOptions?.toolCategoryDetectionText || '').trim() || message;
-  const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation
+  // Strong-intent loading is for the interactive main chat only. Agents,
+  // workers, teams and allowlisted runtimes keep their declared surface
+  // (self/08: background spawn is explicit-tool-surface only).
+  const strongIntentLoadingEligible = executionMode === 'interactive'
+    && !(Array.isArray(toolFilter) && toolFilter.length > 0)
+    && (() => {
+      const actor = getRuntimeActorContext(sessionId);
+      return !actor || actor.kind === 'main';
+    })();
+  const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation && strongIntentLoadingEligible
     ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields))
     : [];
   // New main chats start with the file tools loaded; warm retention unloads them
@@ -1099,10 +1110,32 @@ export async function handleChatUntraced(
         return category && runtimeCategoryIds.has(String(category)) ? String(category) : null;
       },
       isCategoryActive: (category) => getActivatedToolCategories(sessionId).has(category),
+      // Calling a tool whose category is not loaded loads it and runs the call
+      // instead of refusing and costing a request_tool_category round.
+      canAutoActivateCategory: (category) => canAutoLoadToolCategory(category),
+      isBridgeCatalogTool: (name) => {
+        try {
+          const { buildToolCatalog } = require('../../../tool-search');
+          return (buildToolCatalog() as Array<{ name: string; source: string }>).some((entry) => entry?.name === name && entry.source !== 'native');
+        } catch {
+          return false;
+        }
+      },
       // Same check executeTool enforces for every execution; here it only
       // refuses a direct call before dispatch.
       withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId) || nonMainAgentToolRefusal(name, executionMode, sessionId),
     });
+  };
+  /** Load the category a dispatched call needs (see canAutoActivateCategory) and refresh the surface. */
+  const applyDispatchCategoryActivation = (decision: ToolDispatchDecision, toolName: string): void => {
+    if (!decision.ok || !decision.activateCategory) return;
+    try {
+      activateToolCategory(sessionId, decision.activateCategory, { scope: 'turn' });
+      tools = buildProviderToolSurface().provider;
+      console.log(`[v2] TOOL CATEGORY AUTO-LOADED on call: ${decision.activateCategory} (${toolName})`);
+    } catch {
+      // Best effort: the call still runs; the next generation rebuilds the surface.
+    }
   };
   let midWorkflowCompactionsThisTurn = 0;
   let compactedToolResultCount = 0;
@@ -3195,18 +3228,28 @@ Do not produce prose. Use the canonical thread tool now.` });
         turnTiming.mark('runtime.desktop_auto_screenshot_start', {
           toolName: executedToolName,
         });
-        // Short settle before the observation frame. Was a fixed 350 ms when a
-        // screenshot itself cost ~1.9 s; capture is now ~0.2 s, so a shorter
-        // settle keeps the frame post-action without padding every step.
-        await desktopWait(Math.max(0, Math.min(1000, Number(process.env.PROMETHEUS_DESKTOP_AUTO_SCREENSHOT_SETTLE_MS ?? 150) || 0)));
         const autoToolName: 'desktop_screenshot' = 'desktop_screenshot';
-        const activeMonitorIndex = await desktopGetActiveMonitorIndex();
-        const autoToolArgs = activeMonitorIndex !== null ? { capture: activeMonitorIndex } : {};
-        let autoShot = activeMonitorIndex !== null
-          ? await desktopScreenshotWithHistory(sessionId, { capture: activeMonitorIndex })
-          : await desktopScreenshotWithHistory(sessionId);
-        if (String(autoShot).startsWith('ERROR')) {
-          autoShot = await desktopScreenshotWithHistory(sessionId);
+        // capture_after (or an approved final action) already captured the
+        // post-action screen and stored it as the session packet. Attach that
+        // one instead of capturing a second time (was ~6.5 s per click with OCR).
+        const existingCapture = toolResult?.error ? null : extractDesktopCaptureAfter(toolResult?.result);
+        let autoToolArgs: Record<string, any> = {};
+        let autoShot: string;
+        if (existingCapture) {
+          autoShot = 'Post-action capture from this call (see "Capture after action" above).';
+        } else {
+          // Short settle before the observation frame. Was a fixed 350 ms when a
+          // screenshot itself cost ~1.9 s; capture is now ~0.2 s, so a shorter
+          // settle keeps the frame post-action without padding every step.
+          await desktopWait(Math.max(0, Math.min(1000, Number(process.env.PROMETHEUS_DESKTOP_AUTO_SCREENSHOT_SETTLE_MS ?? 150) || 0)));
+          const activeMonitorIndex = await desktopGetActiveMonitorIndex();
+          autoToolArgs = activeMonitorIndex !== null ? { capture: activeMonitorIndex } : {};
+          autoShot = activeMonitorIndex !== null
+            ? await desktopScreenshotWithHistory(sessionId, { capture: activeMonitorIndex })
+            : await desktopScreenshotWithHistory(sessionId);
+          if (String(autoShot).startsWith('ERROR')) {
+            autoShot = await desktopScreenshotWithHistory(sessionId);
+          }
         }
         const syntheticResult: ToolResult = {
           name: autoToolName,
@@ -4157,6 +4200,7 @@ Do not produce prose. Use the canonical thread tool now.` });
                 sendSSE('tool_result', { action: toolName, result: bridgeDecision.message, error: true, stepNum: allToolResults.length, toolCallId, origin: 'chatgpt_bridge', dispatchRefused: bridgeDecision.code });
                 return { result: bridgeDecision.message, error: true };
               }
+              applyDispatchCategoryActivation(bridgeDecision, toolName);
               sendSSE('tool_call', { action: toolName, args: toolArgs, stepNum: allToolResults.length + 1, toolCallId, origin: 'chatgpt_bridge' });
               const toolResult = await executeToolWithTelemetry(toolName, toolArgs, toolCallId);
               allToolResults.push(toolResult);
@@ -5065,7 +5109,11 @@ Do not produce prose. Use the canonical thread tool now.` });
     // paths; the ordered loop evaluates each call at its own dispatch moment
     // (so request_tool_category earlier in the batch can unlock a later call).
     const parallelBatchHasRefusal = parallelCallEntries.length > 1
-      && parallelCallEntries.some((entry: ParallelCallEntry) => !evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments).ok);
+      && parallelCallEntries.some((entry: ParallelCallEntry) => {
+        // A call that must first load its category runs on the serial path, which applies the activation.
+        const decision = evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments);
+        return !decision.ok || Boolean(decision.activateCategory);
+      });
     const canRunParallelBatch =
       parallelCallEntries.length > 1
       && !parallelBatchHasRefusal
@@ -5213,6 +5261,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (dispatchDecision.warning) {
           console.log(`[v2] DISPATCH WARN (${dispatchDecision.warning.code}): ${dispatchDecision.warning.message}`);
         }
+        applyDispatchCategoryActivation(dispatchDecision, toolName);
       }
 
       if (toolName === 'desktop_click') {

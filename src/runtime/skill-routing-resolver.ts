@@ -179,8 +179,11 @@ export function resolveSkillRuntimeRouting(input: {
     }
   }
 
+  // Only specialized workflows warrant a catalog lookup. Every actionable task
+  // used to qualify, which turned ordinary builds into skill_list + skill_read
+  // rounds (16 skill reads across 7 benchmark tasks for gpt-6-luna, Nov 30 2026).
   const discoveryRecommended = candidates.length === 0
-    && (isSpecializedWorkflowRequest(input.message) || isActionableTaskRequest(input.message));
+    && isSpecializedWorkflowRequest(input.message);
   return {
     version: 2,
     mode,
@@ -205,7 +208,7 @@ export function buildActiveSkillRoutingContext(input: {
   const byId = new Map(input.skills.map((skill) => [skill.id, skill]));
   const lines = [
     '[SKILLS]',
-    'Skills are tested playbooks for how work gets done here. For any actual task (build, fix, investigate, test, research, review, write, automate, deploy, clean up), check skills before the first action and read EVERY skill whose procedure covers a part of the task. Real tasks often need two or three: a domain skill for what you are working on plus workflow skills for how (for example a coding-loop skill for code edits, a verification skill before claiming done, a PR/worktree skill for source changes). Read them together in one parallel batch. Skip a candidate only when it shares words with the request but not the work. Skip skills for greetings, small talk, and quick factual answers.',
+    'Skills are tested playbooks for workflows that are done a specific way here. Read one when this task needs its procedure: a candidate below that covers the work, a skill the user names, or a specialized workflow (publishing, deployment, a PR pipeline, a team playbook) you do not already know. Ordinary builds, edits, research and questions that you can already do well need no skill. When several apply, read them together in one parallel batch. Skip a candidate that only shares words with the request.',
   ];
   // Heartbeat gets only the [SKILLS] header: no candidates, discovery, or "no skill" line.
   if (input.executionMode === 'heartbeat') return lines[0];
@@ -217,10 +220,10 @@ export function buildActiveSkillRoutingContext(input: {
       const evidence = candidate.promptSignalEvidence?.length ? `; matched ${candidate.promptSignalEvidence.join(', ')}` : '';
       lines.push(`- ${skill.id} [${candidate.reason}; ${candidate.confidence}; score ${candidate.score}${evidence}] — ${skill.description || skill.name}`);
     }
-    lines.push('Call skill_read for every candidate above that covers part of this task, in one parallel batch, before acting. If a phase of the task (testing, verification, deployment, review) has no candidate, call skill_list for that phase too. An explicitly requested skill must be read unless it is unavailable or excluded.');
+    lines.push('Call skill_read for each candidate above whose procedure this task actually needs, in one parallel batch, before acting on that part. An explicitly requested skill must be read unless it is unavailable or excluded.');
   }
   if (input.report.discoveryRecommended) {
-    lines.push('', '[SKILL_DISCOVERY_REQUIRED]', 'This is an actionable task and no installed skill matched by trigger. Before acting, call skill_list with a concise task-style query (one query per distinct phase if the task spans several, in parallel), then skill_read every strong result that covers part of the task. If nothing strong comes back, continue without a skill and, if the workflow proved reusable, offer to create one afterwards.');
+    lines.push('', '[SKILL_DISCOVERY]', 'This looks like a specialized workflow and no installed skill matched by trigger. If you do not already know how this workflow is done here, make one skill_list call with a short task query and read a strong result; otherwise continue without a skill.');
   } else if (!input.report.candidates.length) {
     lines.push('', WORKER_EXECUTION_MODES.has(input.executionMode || '') ? WORKER_SKILL_HINT : 'No skill is required for this turn. Do not call skill_list or skill_read unless the task develops into a genuinely specialized workflow.');
   }

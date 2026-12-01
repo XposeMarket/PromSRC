@@ -9,9 +9,10 @@
  *                                    approval/policy gates still apply)
  *
  * tool_call only accepts names that are currently in the searchable catalog
- * (connected connectors, available MCP tools, saved composites). That is the
- * permission boundary: it cannot reach core/category tools or disconnected
- * connectors.
+ * (connected connectors, available MCP tools, saved composites, and native
+ * category tools that are not loaded). It cannot reach disconnected connectors,
+ * source-edit tools, or anything outside the calling run's tool ceiling, and a
+ * native call loads its category so the schema is present on later rounds.
  */
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
@@ -58,10 +59,43 @@ export const TOOL_SEARCH_TOOL_NAMES = new Set(['tool_search', 'tool_describe', '
 
 export interface ToolCatalogEntry {
   name: string;
-  source: 'connector' | 'connector_wrapper' | 'mcp' | 'composite';
+  source: 'connector' | 'connector_wrapper' | 'mcp' | 'composite' | 'native';
   group: string;
   description: string;
   parameters: any;
+  /** Native entries: the tool category that owns the schema. */
+  category?: string;
+}
+
+/**
+ * Native Prometheus tools that live in on-demand categories (browser, desktop,
+ * media, automations, model management, ...). Built from the real tool
+ * builder so names, descriptions and schemas never drift from what a loaded
+ * category would show. Source-edit and dynamic connector/MCP categories are
+ * excluded (see NEVER_AUTO_LOAD_TOOL_CATEGORIES).
+ */
+function listNativeCategoryTools(): ToolCatalogEntry[] {
+  const { buildTools, getToolCategory } = require('./tool-builder') as typeof import('./tool-builder');
+  const { getRuntimeToolCategoryIds } = require('../runtime/tool-category-manifest') as typeof import('../runtime/tool-category-manifest');
+  const { canAutoLoadToolCategory } = require('../runtime/tool-category-strong-intent') as typeof import('../runtime/tool-category-strong-intent');
+  const categories = new Set<string>(getRuntimeToolCategoryIds().map(String).filter((category) => canAutoLoadToolCategory(category)));
+  const defs = buildTools({ getMCPManager, skipDynamicExtensionTools: true }, categories) as any[];
+  const out: ToolCatalogEntry[] = [];
+  for (const def of defs) {
+    const fn = def?.function || def;
+    const name = String(fn?.name || '');
+    const category = name ? getToolCategory(name) : null;
+    if (!name || !category || !canAutoLoadToolCategory(String(category))) continue;
+    out.push({
+      name,
+      source: 'native',
+      group: String(category),
+      category: String(category),
+      description: String(fn?.description || ''),
+      parameters: fn?.parameters || { type: 'object', properties: {} },
+    });
+  }
+  return out;
 }
 
 const CATALOG_TTL_MS = 5_000;
@@ -135,6 +169,10 @@ export function buildToolCatalog(options: { force?: boolean } = {}): ToolCatalog
     }
   } catch { /* composites dir may not exist */ }
 
+  try {
+    for (const entry of listNativeCategoryTools()) push(entry);
+  } catch { /* tool builder unavailable in isolated callers */ }
+
   catalogCache = { at: now, entries };
   return entries;
 }
@@ -174,9 +212,11 @@ export function searchToolCatalog(query: string, limit = 8, catalog = buildToolC
 
 /** Short prompt/status line: which groups are searchable right now. */
 export function summarizeToolCatalog(catalog = buildToolCatalog()): string {
-  if (!catalog.length) return '';
+  // Native category tools are already described by the [TOOLS] category menu.
+  const external = catalog.filter((entry) => entry.source !== 'native');
+  if (!external.length) return '';
   const groups = new Map<string, number>();
-  for (const entry of catalog) groups.set(entry.group, (groups.get(entry.group) || 0) + 1);
+  for (const entry of external) groups.set(entry.group, (groups.get(entry.group) || 0) + 1);
   return [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([group, count]) => `${group}(${count})`)
@@ -190,7 +230,7 @@ export function getToolSearchDefinitions(): any[] {
       function: {
         name: 'tool_search',
         description:
-          'Search the connected-app, MCP and composite tools that are not loaded in your tool list (GitHub, Gmail, Drive, Notion, Slack, MCP servers, saved composites, ...). '
+          'Search tools that are not loaded in your tool list: Prometheus tool categories (browser, desktop, media, automations, agents, model switching, ...) and connected apps, MCP servers and saved composites (GitHub, Gmail, Notion, Slack, ...). '
           + 'Returns tool names, argument lists (? = optional) and one-line summaries. Then call tool_call directly; use tool_describe only when you need the full schema.',
         parameters: {
           type: 'object',
@@ -219,7 +259,7 @@ export function getToolSearchDefinitions(): any[] {
       function: {
         name: 'tool_call',
         description:
-          'Call a connected-app, MCP or composite tool found with tool_search. Normal approval gates apply (sends, merges, posts still ask). '
+          'Call a tool found with tool_search. A Prometheus category tool also loads its category, so later calls can use it directly. Normal approval gates apply (sends, merges, posts, purchases still ask). '
           + 'Only tools returned by tool_search are callable here.',
         parameters: {
           type: 'object',
@@ -236,13 +276,27 @@ export function getToolSearchDefinitions(): any[] {
 
 export type ToolSearchExecute = (name: string, args: any) => Promise<{ name: string; args: any; result: string; error: boolean; [key: string]: any }>;
 
+export interface ToolSearchContext {
+  /** Tool allowlist of the calling run (handleChat records it); undefined = unrestricted. */
+  toolCeiling?: string[];
+  /** Load a native tool's category for the calling session. */
+  activateCategory?: (category: string) => void;
+}
+
+function withinToolCeiling(name: string, ceiling: string[] | undefined): boolean {
+  if (!ceiling || ceiling.length === 0) return true;
+  return ceiling.some((pattern) => (pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern));
+}
+
 export async function handleToolSearchTool(
   name: string,
   args: any,
   execute: ToolSearchExecute,
+  context: ToolSearchContext = {},
 ): Promise<{ name: string; args: any; result: string; error: boolean; [key: string]: any } | null> {
   if (!TOOL_SEARCH_TOOL_NAMES.has(name)) return null;
-  const catalog = buildToolCatalog();
+  // A restricted run only discovers and calls what its allowlist permits.
+  const catalog = buildToolCatalog().filter((entry) => entry.source !== 'native' || withinToolCeiling(entry.name, context.toolCeiling));
 
   if (name === 'tool_search') {
     const query = String(args?.query || args?.q || '').trim();
@@ -254,11 +308,14 @@ export async function handleToolSearchTool(
     if (!hits.length) {
       return { name, args, result: `No tools matched "${query}". Searchable groups: ${summarizeToolCatalog(catalog)}.`, error: false };
     }
-    const lines = hits.map((hit) => `- ${hit.name}(${argSummary(hit.parameters)}) [${hit.group}]: ${oneLine(hit.description)}`);
+    const lines = hits.map((hit) => `- ${hit.name}(${argSummary(hit.parameters)}) [${hit.source === 'native' ? `category ${hit.group}` : hit.group}]: ${oneLine(hit.description)}`);
+    const nativeNote = hits.some((hit) => hit.source === 'native')
+      ? ' Calling a category tool (directly or through tool_call) loads its category automatically.'
+      : '';
     return {
       name,
       args,
-      result: `${hits.length} match(es) for "${query}":\n${lines.join('\n')}\nCall with tool_call({"name":"<tool>","arguments":{...}}).`,
+      result: `${hits.length} match(es) for "${query}":\n${lines.join('\n')}\nCall with tool_call({"name":"<tool>","arguments":{...}}).${nativeNote}`,
       error: false,
     };
   }
@@ -293,6 +350,10 @@ export async function handleToolSearchTool(
   const missing = required.filter((key) => callArgs?.[key] === undefined || callArgs?.[key] === null || callArgs?.[key] === '');
   if (missing.length) {
     return { name, args, result: `${entry.name} is missing required argument(s): ${missing.join(', ')}. Arguments: ${argSummary(entry.parameters)}`, error: true };
+  }
+  if (entry.source === 'native' && entry.category) {
+    // Best effort: the call runs either way; loading puts the schema on the next rounds.
+    try { context.activateCategory?.(entry.category); } catch { /* activation is advisory */ }
   }
   const result = await execute(entry.name, callArgs || {});
   return { ...result, name: entry.name };

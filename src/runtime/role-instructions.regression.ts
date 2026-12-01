@@ -115,7 +115,9 @@ async function main() {
   for (const withheld of policy.NON_MAIN_AGENT_WITHHELD_TOOL_NAMES) {
     assert.ok(!new RegExp(`\\b${withheld}\\b`).test(agentLine), `agent [TOOLS] line must not offer ${withheld}`);
   }
-  assert.match(registry.buildCoreToolsLine('main'), /switch_model\/set_current_model/);
+  // set_current_model moved to model_management (2026-11-30); the live switch loads on demand.
+  assert.match(registry.buildCoreToolsLine('main'), /tool_search\/tool_call to find and run any unloaded tool, switch_model\)/);
+  assert.doesNotMatch(registry.buildCoreToolsLine('main'), /set_current_model|request_final_action_approval/);
 
   // 2. Role fixtures: the text each role receives and what it can call.
   const NON_MAIN = policy.NON_MAIN_AGENT_WITHHELD_TOOL_NAMES;
