@@ -96,7 +96,7 @@ import { buildObsoleteBrandBlockMessage, containsObsoleteProductBrand } from '..
 import { appendSubagentChatMessage } from '../agents-runtime/subagent-chat-store';
 import { buildSubagentAssignmentBlock } from '../agents-runtime/subagent-context';
 import { appendBackgroundSseTrace } from './background-agent-trace';
-import { createRoundActivityWindow } from './round-activity-window';
+import { clampRoundBaseMs, createRoundActivityWindow } from './round-activity-window';
 import {
   buildTaskContinuitySnapshot,
   formatTaskContinuityForPrompt,
@@ -225,7 +225,7 @@ function resolveRoundTimeoutMs(isResearchTask?: boolean): number {
   ];
   for (const raw of candidates) {
     const n = Number(raw);
-    if (Number.isFinite(n) && n >= 10_000) return Math.floor(n);
+    if (Number.isFinite(n) && n >= 10_000) return clampRoundBaseMs(n);
   }
   if (isResearchTask) return 300_000;
   return DEFAULT_ROUND_TIMEOUT_MS;
@@ -1586,8 +1586,12 @@ export class BackgroundTaskRunner {
     onRegisterPing?: (ping: (windowMs?: number) => void) => void,
   ): Promise<T> {
     let timeoutId: NodeJS.Timeout | null = null;
+    // Once this attempt settles, late pings (a tool result arriving after a timeout)
+    // must not rearm a timer whose abort flag the next attempt shares.
+    let settled = false;
 
     const scheduleTimeout = (windowMs: number = timeoutMs) => {
+      if (settled) return;
       if (timeoutId) clearTimeout(timeoutId);
       timeoutId = setTimeout(() => {
         if (abortSignal) abortSignal.aborted = true;
@@ -1606,6 +1610,7 @@ export class BackgroundTaskRunner {
     try {
       return await Promise.race([op, timeoutPromise]);
     } finally {
+      settled = true;
       if (timeoutId) clearTimeout(timeoutId);
     }
   }
@@ -1654,8 +1659,8 @@ export class BackgroundTaskRunner {
         let pingInactivityTimeout: ((windowMs?: number) => void) | null = null;
         const roundWindow = createRoundActivityWindow(roundTimeoutMs);
         const wrappedSendSSE = (event: string, data: any) => {
-          if (pingInactivityTimeout && event === 'tool_call') pingInactivityTimeout(roundWindow.onToolCall(data?.args));
-          else if (pingInactivityTimeout && event === 'tool_result') pingInactivityTimeout(roundWindow.onToolResult());
+          if (pingInactivityTimeout && event === 'tool_call') pingInactivityTimeout(roundWindow.onToolCall(data));
+          else if (pingInactivityTimeout && event === 'tool_result') pingInactivityTimeout(roundWindow.onToolResult(data));
           sendSSE(event, data);
         };
         if (task.subagentProfile || task.teamSubagent?.agentId) {
