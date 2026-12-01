@@ -2434,11 +2434,12 @@ export async function creativeExtractLayers({ sessionId, source, mode = 'balance
   });
 }
 
+import { galleryTree } from '../features/right-panel/canvas-list-pages.js';
 // List generated media for the gallery. Returns an array of { name, path, kind }.
 export async function loadCreativeGallery({ kind = 'image' } = {}) {
   const root = kind === 'video' ? 'generated/videos' : 'generated/images';
   try {
-    const r = await mfetch(`/api/canvas/files?root=${encodeURIComponent(root)}`);
+    const nodes = await galleryTree(root, mfetch);
     const flat = [];
     const walk = (nodes) => {
       if (!Array.isArray(nodes)) return;
@@ -2455,7 +2456,7 @@ export async function loadCreativeGallery({ kind = 'image' } = {}) {
         if (Array.isArray(n?.children)) walk(n.children);
       }
     };
-    walk(r?.files || []);
+    walk(nodes);
     flat.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
     return flat;
   } catch {

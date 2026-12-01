@@ -19,7 +19,7 @@
     "src/tools/web.ts": 3511,
     "src/gateway/tools/defs/creative-tools.ts": 3504,
     "src/gateway/agents-runtime/handlers/default-tools.ts": 3431,
-    "src/gateway/brain/brain-runner.ts": 3400,
+    "src/gateway/brain/brain-runner.ts": 3049,
     "src/gateway/tasks/background-task-runner.ts": 3386,
     "src/gateway/teams/managed-teams.ts": 3316,
     "src/gateway/agents-runtime/handlers/creative.ts": 3300

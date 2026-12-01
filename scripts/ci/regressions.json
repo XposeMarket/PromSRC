@@ -10,9 +10,19 @@
   "regressions": [
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
+      "name": "Verify mobile microphone PCM conversion",
+      "run": "node scripts/test-mobile-capture-pcm.mjs",
+      "seconds": 1
+    },
+    {
       "name": "Verify mobile product/source card images use authenticated gateway URLs",
       "run": "node scripts/test-mobile-card-images.mjs",
       "seconds": 1
+    },
+    {
+      "name": "Verify the File Canvas tree and launcher file search stay bounded and never hold the event loop",
+      "run": "npx tsx src/gateway/workspace-tree.regression.ts",
+      "seconds": 5
     },
     {
       "name": "Verify rich-card search fallback and product/news card previews",
@@ -32,6 +42,7 @@
       "run": [
         "npx tsx src/gateway/tasks/bg-task-list-window.regression.ts",
         "npx tsx src/gateway/tasks/planned-chat-runs.regression.ts",
+        "npx tsx src/gateway/tasks/planned-chat-resume.regression.ts",
         "npx tsx src/gateway/idle-cpu-caches.regression.ts",
         "npx tsx src/gateway/brain/brain-continuity.regression.ts",
         "npx tsx src/runtime/context-receipt-latency.regression.ts",
@@ -51,6 +62,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify imported HyperFrames catalog runtime selection",
+      "run": "npx tsx scripts/test-hyperframes-import-runtime.ts",
+      "seconds": 2
+    },
+    {
       "name": "Verify release workflow and updater manifests",
       "run": "node scripts/test-release-pipeline.mjs",
       "seconds": 1
@@ -66,9 +82,19 @@
       "seconds": 1
     },
     {
+      "name": "Verify skill discovery results and availability filtering",
+      "run": "node --require tsx/cjs scripts/test-skill-discovery-results.cjs",
+      "seconds": 3
+    },
+    {
       "name": "Verify replay-gated skill promotion",
       "run": "npm run test:skill-promotion",
       "seconds": 2
+    },
+    {
+      "name": "Verify strict skill catalog and installed routing examples",
+      "run": "npm run test:strict-skill-catalog && npm run test:skill-catalog-routing",
+      "seconds": 8
     },
     {
       "name": "Verify skill routing stays fast on long pastes (event-loop stall guard)",
@@ -195,6 +221,11 @@
       "name": "Verify web_fetch batch (urls[]) routing in the capability executor",
       "run": "npx tsx src/gateway/agents-runtime/capabilities/web-fetch-batch.regression.ts",
       "seconds": 3
+    },
+    {
+      "name": "Verify team reply routing and exported chat helpers",
+      "run": "node --require tsx/cjs scripts/test-team-reply-routing.cjs",
+      "seconds": 5
     },
     {
       "name": "Verify agent/team wrapper parameter alignment",
@@ -452,6 +483,11 @@
     {
       "name": "Verify gateway progress lease persistence",
       "run": "npm run test:gateway-progress-lease",
+      "seconds": 1
+    },
+    {
+      "name": "Verify side chat file and mixed-text paste behavior",
+      "run": "node scripts/test-side-chat-paste.mjs",
       "seconds": 1
     },
     {

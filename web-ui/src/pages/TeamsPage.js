@@ -19,6 +19,7 @@ import { renderAgentPet, renderAgentPetStack, rememberAgentPets } from '../compo
 import { escHtml, renderMd, bgtToast, timeAgo, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { applyToolActivityEvent } from '../tool-activity.js';
+import { takePastedFiles } from '../features/chat/clipboard-files.js';
 import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
 import { bindWorkspaceFileTree, renderWorkspaceFileTree } from '../components/workspace-file-tree.js';
 
@@ -681,29 +682,9 @@ function onTeamChatFilesChosen(teamId, input) {
   input.value = '';
 }
 
-function getTeamChatClipboardFiles(clipboardData) {
-  const files = [];
-  const seen = new Set();
-  const addFile = (file) => {
-    if (!file) return;
-    const key = `${file.name}:${file.size}:${file.type}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    files.push(file);
-  };
-  Array.from(clipboardData?.files || []).forEach(addFile);
-  Array.from(clipboardData?.items || []).forEach((item) => {
-    if (!item || item.kind !== 'file') return;
-    try { addFile(item.getAsFile()); } catch {}
-  });
-  return files;
-}
-
 function handleTeamChatPaste(event, teamId) {
-  const files = getTeamChatClipboardFiles(event.clipboardData);
+  const files = takePastedFiles(event);
   if (!files.length) return;
-  const pastedText = event.clipboardData?.getData?.('text/plain') || '';
-  if (!pastedText.trim()) event.preventDefault();
   stageTeamChatFiles(teamId, files);
   showToast(files.length === 1 ? 'Attachment staged' : `${files.length} attachments staged`, 'Press Send when you are ready.', 'success');
 }
