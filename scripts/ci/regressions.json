@@ -211,6 +211,11 @@
       "seconds": 3
     },
     {
+      "name": "Verify team reply routing and exported chat helpers",
+      "run": "node --require tsx/cjs scripts/test-team-reply-routing.cjs",
+      "seconds": 5
+    },
+    {
       "name": "Verify agent/team wrapper parameter alignment",
       "run": "npm run test:agent-team-wrapper-params",
       "seconds": 2
