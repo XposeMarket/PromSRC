@@ -361,6 +361,7 @@
 <link rel="stylesheet" href="src/styles/external-agents.css?v=external-agents-v1">
 <link rel="stylesheet" href="src/styles/new-chat-glance.css?v=glance-v1">
 <link rel="stylesheet" href="src/styles/surfaces-polish.css?v=ui-polish-2026-10">
+<link rel="stylesheet" href="src/styles/desktop-browser-layout.css?v=browser-layout-v2">
 <link rel="stylesheet" href="src/styles/desktop-sources-dock.css">
 <link rel="stylesheet" href="src/styles/refined-markdown.css?v=refined-markdown-v2">
 <link rel="stylesheet" href="src/styles/right-panel-tabs.css?v=rp-tabs-v1">
@@ -3123,17 +3124,12 @@
       </div>
       <div id="canvas-header-mode-rail" class="canvas-mode-rail rp-ctxbar">
         <div id="rp-terminal-bar" class="rp-terminal-bar"></div>
-        <div id="creative-mode-badge" class="rp-creative-badge" style="display:none"></div>
-        <div class="rp-mode-group">
-          <button data-creative-mode-btn="design" class="rp-design-btn" onclick="setCreativeModeFromUI('design')" title="Enter Design mode"><iconify-icon icon="solar:code-square-bold-duotone" width="15" height="15"></iconify-icon>Design</button>
-          <!-- Image, Video and Browser live on the New tab launcher now; kept (hidden) for code that syncs their state. -->
+        <!-- Image, Video and Browser open from the New tab launcher and close from their tab; kept (hidden) for code that syncs their state.
+             Design sits in the preview toolbar and Teach in the browser toolbar, so this bar only shows when a tab has controls for it. -->
+        <div class="rp-mode-group" hidden>
           <button data-creative-mode-btn="canvas" class="rp-legacy-mode" onclick="setCreativeModeFromUI('canvas')" title="Enter Image mode" hidden>Image</button>
           <button data-creative-mode-btn="video" class="rp-legacy-mode" onclick="setCreativeModeFromUI('video')" title="Enter Video mode" hidden>Video</button>
           <button id="canvas-browser-surface-btn" class="rp-legacy-mode" onclick="toggleBrowserCanvasSurface()" title="Show browser activity" hidden>Browser<span id="canvas-browser-live-dot" style="display:none"></span></button>
-          <button data-creative-mode-exit="true" class="rp-btn" onclick="exitCreativeModeFromUI()" title="Exit creative mode" style="display:none"><iconify-icon icon="solar:logout-2-bold-duotone" width="14" height="14"></iconify-icon>Exit</button>
-        </div>
-        <div id="canvas-browser-mode-rail" class="rp-browser-rail" style="display:none">
-          <button data-browser-mode-btn="teach" class="rp-btn" onclick="setBrowserInteractionMode('teach')" title="Teach mode">Teach</button>
         </div>
         <div id="canvas-publish-controls" class="rp-publish" style="display:none"></div>
         <div class="rp-seg">
@@ -3297,7 +3293,6 @@
         </div>
         <div id="canvas-browser-shell" style="display:none;flex:1;min-height:0;overflow:hidden;background:linear-gradient(180deg,rgba(56,189,248,0.08),rgba(14,165,233,0.03));">
           <div style="display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0">
-            <div id="browser-canvas-native-tabs" role="tablist" aria-label="Browser tabs" style="display:none;align-items:flex-end;gap:4px;min-width:0;min-height:38px;padding:5px 8px 0;border-bottom:1px solid rgba(148,163,184,0.18);background:rgba(2,6,23,0.42);overflow-x:auto;overflow-y:hidden"></div>
             <div id="browser-canvas-layout" style="display:grid;grid-template-columns:minmax(0,1.55fr) minmax(280px,0.95fr);gap:14px;padding:16px;flex:1;min-width:0;min-height:0">
               <div id="browser-canvas-live-card" style="min-width:0;min-height:0;border:1px solid rgba(148,163,184,0.24);border-radius:8px;overflow:hidden;background:rgba(2,6,23,0.5);display:flex;flex-direction:column">
                 <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid rgba(148,163,184,0.18);background:rgba(15,23,42,0.72)">
@@ -3308,6 +3303,9 @@
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#7dd3fc;flex-shrink:0"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
                     <input id="browser-canvas-address-input" type="text" spellcheck="false" onkeydown="handleBrowserCanvasAddressKeydown(event)" placeholder="Open a URL..." style="min-width:0;flex:1;height:28px;border:0;background:transparent;color:#e0f2fe;font-size:11px;font-family:'Manrope',sans-serif;outline:none" />
                     <button id="browser-canvas-open-btn" type="button" onclick="openBrowserCanvasAddress()" title="Open URL" style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:1px solid rgba(56,189,248,0.22);background:rgba(56,189,248,0.12);color:#bae6fd;border-radius:8px;cursor:pointer;flex-shrink:0"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"></line><polyline points="7 7 17 7 17 17"></polyline></svg></button>
+                  </div>
+                  <div id="canvas-browser-mode-rail" class="rp-browser-rail" style="display:none">
+                    <button data-browser-mode-btn="teach" class="rp-btn" onclick="setBrowserInteractionMode('teach')" title="Teach mode">Teach</button>
                   </div>
                   <div id="browser-canvas-url" style="display:none;margin-left:8px;font-size:11px;color:#cbd5f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">No active browser session</div>
                 </div>
@@ -3403,6 +3401,7 @@
         <div id="canvas-preview-shell" style="display:none;flex:1;min-height:0;flex-direction:column;background:#171615">
           <div id="canvas-preview-toolbar" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);background:rgba(0,0,0,0.22);flex-shrink:0">
             <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              <button data-creative-mode-btn="design" class="rp-design-btn" onclick="setCreativeModeFromUI('design')" title="Enter Design mode"><iconify-icon icon="solar:code-square-bold-duotone" width="15" height="15"></iconify-icon>Design</button>
               <button data-canvas-preview-device="responsive" onclick="setCanvasPreviewDevice('responsive')" class="canvas-preview-device-btn active" title="Responsive preview"><iconify-icon icon="solar:monitor-bold-duotone" width="14" height="14"></iconify-icon><span>Fit</span></button>
               <button data-canvas-preview-device="iphone15" onclick="setCanvasPreviewDevice('iphone15')" class="canvas-preview-device-btn" title="iPhone preview"><iconify-icon icon="solar:smartphone-bold-duotone" width="14" height="14"></iconify-icon><span>iPhone</span></button>
               <button data-canvas-preview-device="iphoneSE" onclick="setCanvasPreviewDevice('iphoneSE')" class="canvas-preview-device-btn" title="iPhone SE preview"><iconify-icon icon="solar:smartphone-bold-duotone" width="14" height="14"></iconify-icon><span>SE</span></button>

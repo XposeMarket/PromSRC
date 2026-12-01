@@ -2,7 +2,8 @@
 // and the New tab launcher (plans/in-app-terminal/DECISIONS.md). ChatPage still
 // owns the File Canvas, the browser surface and creative mode; this module owns
 // the non-file tabs (launcher, terminal, changes), the strip markup and which
-// surface is in front. Desktop only: the phone keeps its own Canvas sheet.
+// surface is in front. Each in-app browser page is its own tab here (there is no
+// second tab row inside the browser). Desktop only: the phone keeps its own Canvas sheet.
 import { api } from '../../api.js';
 import { escHtml as E, showToast } from '../../utils.js';
 
@@ -85,6 +86,7 @@ export function createRightPanelTabs(deps) {
   let launcherSuggestions = [];
   let searchRows = [];
   let searchTimer = null;
+  let browserSig = '';
 
   const sid = () => String(deps.sessionId?.() || W.activeChatSessionId || W.agentSessionId || '').trim();
   const newId = () => `rpt_${Math.random().toString(36).slice(2, 10)}`;
@@ -157,13 +159,33 @@ export function createRightPanelTabs(deps) {
     return tabHtml({ id: tab.id, kind: 'terminal', title, icon, iconCls: `is-term${live ? '' : ' is-ended'}`, active,
       tip: record?.cwd ? `${title} · ${record.cwd}` : title, extra: user ? '<span class="rp-you">You</span>' : '' });
   }
-  function specialTabHtml(tab, active, surface, browserLive) {
-    if (tab.kind === 'terminal') return terminalTabHtml(tab, active);
-    if (tab.kind === 'changes') return tabHtml({ id: tab.id, kind: 'changes', title: 'Changes', icon: rpIcon('diff'), iconCls: 'is-diff', active });
-    if (tab.kind === 'browser') {
+  // In-app browser pages ({ tabs, activeId } from deps.browserTabs) each get a
+  // tab where the browser entry sits. Without them (stream/remote providers) the
+  // single Browser tab stays.
+  const browserPages = () => { const pages = deps.browserTabs?.(); return pages?.tabs?.length ? pages : null; };
+  const sigOf = (pages) => (pages ? JSON.stringify([pages.activeId, pages.tabs.map((p) => [p.id, p.title, p.url, p.loading])]) : '');
+  const activePageId = (pages) => pages.activeId || pages.tabs.find((page) => page.active)?.id || '';
+  function pageTitle(page) {
+    const url = String(page.url || '');
+    if (!url || url === 'about:blank') return 'New tab';
+    if (page.title && page.title !== 'New Tab') return page.title;
+    try { return new URL(url).host || url; } catch { return url; }
+  }
+  function browserTabsHtml(tab, surface, browserLive) {
+    const pages = browserPages();
+    if (!pages) {
       return tabHtml({ id: tab.id, kind: 'browser', title: 'Browser', icon: rpIcon('globe'), iconCls: 'is-web', active: surface === 'browser',
         extra: browserLive ? '<span class="rp-dot" aria-label="Browser active"></span>' : '' });
     }
+    const activeId = activePageId(pages);
+    return pages.tabs.map((page) => tabHtml({ id: page.id, kind: 'page', title: pageTitle(page), tip: page.url, iconCls: 'is-web',
+      icon: page.loading ? '<span class="rp-dot is-loading" aria-label="Loading"></span>' : rpIcon('globe'),
+      active: surface === 'browser' && page.id === activeId })).join('');
+  }
+  function specialTabHtml(tab, active, surface, browserLive) {
+    if (tab.kind === 'terminal') return terminalTabHtml(tab, active);
+    if (tab.kind === 'changes') return tabHtml({ id: tab.id, kind: 'changes', title: 'Changes', icon: rpIcon('diff'), iconCls: 'is-diff', active });
+    if (tab.kind === 'browser') return browserTabsHtml(tab, surface, browserLive);
     return tabHtml({ id: tab.id, kind: 'launcher', title: 'New tab', icon: rpIcon('globe'), active });
   }
 
@@ -185,6 +207,7 @@ export function createRightPanelTabs(deps) {
     if (special?.kind === 'browser') special = null;
     if (st.activeId && !special) st.activeId = null;
     const activeFileId = surface === 'files' && !special ? deps.activeFileId() : null;
+    browserSig = sigOf(browserPages());
     let html = deps.fileTabs().map((tab) => fileTabHtml(tab, tab.id === activeFileId)).join('');
     if (surface === 'creative') {
       const mode = deps.creativeMode() || 'canvas';
@@ -377,6 +400,14 @@ export function createRightPanelTabs(deps) {
       W.openBrowserCanvasSurface?.();
       return;
     }
+    if (kind === 'page') {
+      st.activeId = null;
+      persist();
+      if (!deps.browserActive()) await W.openBrowserCanvasSurface?.();
+      const pages = browserPages();
+      if (pages && activePageId(pages) !== id) await W.selectNativeBrowserCanvasTab?.(id);
+      return;
+    }
     const tab = findTab(id, st);
     if (!tab) return;
     st.activeId = id;
@@ -409,12 +440,18 @@ export function createRightPanelTabs(deps) {
     entry.host.remove();
   }
 
+  // Closing the last tab closes the right panel; opening it again shows the New tab launcher.
+  function closePanel(st) {
+    st.activeId = null;
+    persist();
+    if (document.getElementById('right-panel')?.classList.contains('open')) W.toggleRightPanel?.();
+    else if (deps.isCanvasOpen()) W.toggleCanvas?.(false);
+  }
+
   function afterClose(st) {
     if (nothingOpen(st)) {
-      const tab = { id: newId(), kind: 'launcher' };
-      st.tabs.push(tab);
-      st.activeId = tab.id;
-      freshPane();
+      closePanel(st);
+      return;
     } else if (!st.activeId && !deps.activeFileId() && !deps.browserActive() && !deps.creativeMode()) {
       st.activeId = st.tabs.find((tab) => tab.kind !== 'browser')?.id || null;
     }
@@ -425,7 +462,17 @@ export function createRightPanelTabs(deps) {
   function closeTab(id, kind) {
     const st = state();
     if (kind === 'file') { W.canvasCloseTab?.(id); afterClose(st); return; }
-    if (kind === 'creative') { W.exitCreativeModeFromUI?.(); return; }
+    if (kind === 'creative') {
+      Promise.resolve(W.exitCreativeModeFromUI?.()).then(() => { if (nothingOpen(state())) closePanel(state()); }, () => {});
+      return;
+    }
+    if (kind === 'page') {
+      // Closing the last page hides the browser like the old Browser tab did; the session keeps its page.
+      if ((browserPages()?.tabs.length || 0) > 1) { W.closeNativeBrowserCanvasTab?.(id); return; }
+      const anchor = st.tabs.find((item) => item.kind === 'browser');
+      if (anchor) closeTab(anchor.id, 'browser');
+      return;
+    }
     const tab = findTab(id, st);
     if (!tab) return;
     const index = st.tabs.indexOf(tab);
@@ -560,15 +607,29 @@ export function createRightPanelTabs(deps) {
     if (kind === 'changes') { tab.kind = 'changes'; st.activeId = tab.id; freshPane(); persist(); refresh(); return; }
     removeTab(tab.id, st);
     persist();
-    if (kind === 'browser') { W.openBrowserCanvasSurface?.(); return; }
+    if (kind === 'browser') { openBrowserPage(''); return; }
     if (kind === 'files') { refresh(); deps.showFiles?.(); return; }
     W.setCreativeModeFromUI?.(kind === 'video' ? 'video' : 'canvas');
+  }
+
+  // The launcher is a new tab, so a URL opened from it becomes a new browser tab
+  // when the in-app browser already has pages. The Browser card adds a blank tab
+  // only while the browser is showing; after it was closed it brings the pages back.
+  async function openBrowserPage(url) {
+    const showing = state().tabs.some((tab) => tab.kind === 'browser');
+    if (browserPages() && W.newNativeBrowserCanvasTab && (url || showing)) {
+      if (!deps.browserActive()) await W.openBrowserCanvasSurface?.();
+      await W.newNativeBrowserCanvasTab(url);
+      return;
+    }
+    if (url) W.openPrometheusBrowserLink?.(url);
+    else W.openBrowserCanvasSurface?.();
   }
 
   function openFromLauncher(tab, target) {
     removeTab(tab.id);
     persist();
-    if (target.url) { W.openPrometheusBrowserLink?.(target.url); return; }
+    if (target.url) { openBrowserPage(target.url); return; }
     if (target.tabId) { W.canvasOpenTab?.(target.tabId); return; }
     if (target.path) { refresh(); W.canvasPresentFile?.(target.path, baseName(target.path), { skipTreeFocus: true }); }
   }
@@ -676,6 +737,10 @@ export function createRightPanelTabs(deps) {
       st.activeId = tab.id;
       freshPane();
       persist();
+    },
+    /** ChatPage, after browser state changes: redraw the strip when the in-app browser's pages changed. */
+    syncBrowserTabs() {
+      if (sigOf(browserPages()) !== browserSig && stripEl?.isConnected) renderStrip(stripEl, lastSurface);
     },
     openProcess,
     openLauncher,

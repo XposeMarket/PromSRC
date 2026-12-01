@@ -3,16 +3,18 @@ body:not(.pm-mobile-active) .workspace {
   position: relative;
   container: desktop-workspace / inline-size;
 }
+/* Chat keeps at least 340px beside a docked Canvas/browser (the narrow composer
+   fits it); below a 700px workspace the panel overlays instead. */
 body:not(.pm-mobile-active) .workspace > .center-col {
-  flex: 1 1 420px;
-  min-width: min(420px, 100%);
+  flex: 1 1 340px;
+  min-width: min(340px, 100%);
   container: desktop-chat / inline-size;
 }
 body:not(.pm-mobile-active) .right-panel.open.canvas-open {
   flex: 0 1 var(--right-w);
   width: var(--right-w);
   min-width: 360px;
-  max-width: calc(100% - 420px);
+  max-width: calc(100% - 340px);
 }
 body:not(.pm-mobile-active) .main-shell-wrap,
 body:not(.pm-mobile-active) #chat-view,
@@ -24,7 +26,7 @@ body:not(.pm-mobile-active) .msg-body {
   overflow-wrap: anywhere;
   word-break: normal;
 }
-@container desktop-workspace (max-width: 780px) {
+@container desktop-workspace (max-width: 700px) {
   body:not(.pm-mobile-active) .right-panel.open.canvas-open {
     position: absolute;
     inset: 0 0 0 auto;
@@ -68,15 +70,28 @@ body:not(.pm-mobile-active) #chat-model-name {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Narrow chat (a docked Canvas or browser, or a small window). Keep every named
+   area: dropping "hint" made the grid add implicit tracks and push Send out of
+   the card. The composer and project shelf use the column instead of a 720px track. */
 @container desktop-chat (max-width: 620px) {
   body:not(.pm-mobile-active) #chat-view > .chat-input-area {
-    grid-template-columns: 32px minmax(0, 1fr) 32px 32px !important;
+    width: calc(100% - 24px) !important;
+    max-width: none !important;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) 32px 32px !important;
     grid-template-areas:
-      "staging staging staging staging"
-      "input input input input"
-      "attach model voice send" !important;
+      "staging staging staging staging staging"
+      "input input input input input"
+      "attach hint model voice send" !important;
     column-gap: 6px !important;
     padding-inline: 10px !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > .chat-new-context-dock {
+    width: calc(100% - 48px) !important;
+    max-width: none !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area :is(#model-switcher-btn, #chat-model-name, .composer-model-title) {
+    white-space: nowrap;
+    min-width: 0;
   }
   body:not(.pm-mobile-active) #chat-view > .chat-input-area .chat-hint {
     display: none !important;
