@@ -760,6 +760,14 @@ export async function desktopDiffScreenshot(sessionId: string): Promise<string> 
     lines.push(`Window count: ${curCount} (unchanged).`);
   }
 
+  // A frame captured without OCR (the vision-model default) has no text to
+  // compare; absent OCR is not "no text".
+  if (prev.ocrText == null || current.ocrText == null) {
+    if (current.contentHash !== prev.contentHash) {
+      lines.push('Pixels changed. Text diff unavailable: OCR was not run on both frames (take the screenshots with ocr:true to compare text).');
+    }
+    return lines.join('\n');
+  }
   // OCR diff (simple — look for added/removed lines)
   const prevOcr = (prev.ocrText || '').split('\n').map((l) => l.trim()).filter(Boolean);
   const curOcr = (current.ocrText || '').split('\n').map((l) => l.trim()).filter(Boolean);

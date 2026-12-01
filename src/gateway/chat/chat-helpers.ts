@@ -930,7 +930,8 @@ export function extractDesktopCaptureAfter(result: unknown): string | null {
   const index = text.lastIndexOf(marker);
   if (index < 0) return null;
   const capture = text.slice(index + marker.length).trim();
-  if (!capture || /^ERROR\b/.test(capture) || /^\[DESKTOP_[A-Z_]+\]/.test(capture)) return null;
+  // Only a successful capture (the session packet it just stored) is reusable.
+  if (!/^Desktop screenshot captured\b/.test(capture)) return null;
   return capture;
 }
 

@@ -95,6 +95,7 @@ import { getMCPManager } from '../../../mcp-manager';
 import { buildTools, executeTool, buildPersonalityContext, getOrchestrationSessionStats, getPreemptSessionCount, incrementPreemptSessionCount, type SubagentProfile, type HandleChatResult, type RuntimeProgressItem, buildProgressItems, logToolCall, isBrowserToolName, isDesktopToolName, isDesktopVisualToolName, buildBrowserAck, wrapUntrustedBrowserToolContent, buildDesktopAck, buildDesktopScreenshotContent, buildVisionScreenshotMessage, isContinuationCue, hasPendingExecutionIntent, isHardBlockerReply, hasConcreteCompletion, autoActivateToolCategories } from '../../../chat/chat-helpers';
 import { extractDesktopCaptureAfter } from '../../../chat/chat-helpers';
 import { canAutoLoadToolCategory } from '../../../../runtime/tool-category-strong-intent';
+import { hideDuplicateWorkspaceSchemas } from '../../../tool-builder';
 import { isPublicDistributionBuild } from '../../../../runtime/distribution.js';
 import { detectStage4InstructionIntents } from '../../../../runtime/instruction-intent-detector';
 import { attachWorkspaceCheckpoint, createWorkspaceTurnCheckpoint } from '../../../../workspace-history';
@@ -502,7 +503,7 @@ export async function handleChatUntraced(
       return !actor || actor.kind === 'main';
     })();
   const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation && strongIntentLoadingEligible
-    ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields))
+    ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields), { strongIntent: true })
     : [];
   // New main chats start with the file tools loaded; warm retention unloads them
   // again if the chat never uses them. Agents, workers, voice and allowlisted
@@ -1022,7 +1023,9 @@ export async function handleChatUntraced(
     const categoryOverride = generationOverride?.source === 'turn_override'
       ? buildSwitchModelToolCategories()
       : undefined;
-    const unbounded = buildCurrentTurnTools(categoryOverride);
+    // workspace_read covers file_tree/search_files/validate_file; advertise the
+    // duplicates only to source-read sessions or runtimes that allowlist them.
+    const unbounded = hideDuplicateWorkspaceSchemas(buildCurrentTurnTools(categoryOverride), getActivatedToolCategories(sessionId), toolFilter);
     return {
       unbounded,
       provider: capToolsForProvider(unbounded, generationOverride),
@@ -1112,8 +1115,10 @@ export async function handleChatUntraced(
       isCategoryActive: (category) => getActivatedToolCategories(sessionId).has(category),
       // Calling a tool whose category is not loaded loads it and runs the call
       // instead of refusing and costing a request_tool_category round.
-      canAutoActivateCategory: (category) => canAutoLoadToolCategory(category),
+      // Supervision loops keep their read-only surface: never load or bridge.
+      canAutoActivateCategory: (category) => !isSupervisionLoop && canAutoLoadToolCategory(category),
       isBridgeCatalogTool: (name) => {
+        if (isSupervisionLoop) return false;
         try {
           const { buildToolCatalog } = require('../../../tool-search');
           return (buildToolCatalog() as Array<{ name: string; source: string }>).some((entry) => entry?.name === name && entry.source !== 'native');

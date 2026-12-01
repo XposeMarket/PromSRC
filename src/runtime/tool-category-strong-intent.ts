@@ -169,6 +169,8 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
       const index = match.index ?? 0;
       const before = text.slice(Math.max(0, index - 24), index);
       if (!/\b(?:use|call|run|load|activate|with|via|using)\s+(?:the\s+)?$/.test(before)) continue;
+      // "do not call browser_act", "never use desktop_input"
+      if (/\b(?:don'?t|do not|never|without|avoid|no need to|stop)\b[^.!?\n]{0,16}$/.test(text.slice(Math.max(0, index - 40), index))) continue;
       add(classifyToolFromManifest(name));
     }
   }

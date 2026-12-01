@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { buildTools } from './tool-builder';
+import { buildTools, hideDuplicateWorkspaceSchemas } from './tool-builder';
 import { autoActivateToolCategories } from './tool-category-auto-activation';
 import { detectStrongToolCategoryIntent } from '../runtime/tool-category-strong-intent';
 
 // Broad keyword mentions never load tools; only strong intent does (tool-category-strong-intent.ts).
 for (const message of ['hello', 'slack gmail connector schedule automation']) {
   const marks: string[] = [];
-  assert.deepEqual(autoActivateToolCategories('isolated-test', message, 8, label => marks.push(label)), []);
+  assert.deepEqual(autoActivateToolCategories('isolated-test', message, 8, label => marks.push(label), { strongIntent: true }), []);
   assert.deepEqual(marks, ['pre_context.toolcats.strong_intent']);
 }
+// Callers that do not opt in (realtime voice) stay inert.
+assert.deepEqual(autoActivateToolCategories('isolated-test', 'open localhost:3000 in the browser', 0), []);
 assert.deepEqual(detectStrongToolCategoryIntent('edit the file and run a test in the browser'), ['browser_automation']);
 
 const deps = { getMCPManager: () => ({ getAllTools: () => [] }), skipDynamicExtensionTools: true };
@@ -32,7 +34,13 @@ assert.deepEqual(surface([]), core, 'expiry/removal returns exactly core, with n
 // Core diet (2026-11-30): UI gates ride with browser/desktop, the live model switch with model_management,
 // and workspace_read covers tree/search/validate.
 for (const moved of ['set_current_model', 'request_final_action_approval', 'request_browser_login']) assert.ok(!names(core).includes(moved), `${moved} is not core`);
-for (const hidden of ['file_tree', 'search_files', 'validate_file']) assert.ok(!names(workspace).includes(hidden), `${hidden} schema is off the file surface`);
+// Duplicates stay dispatchable (buildTools keeps them) but are not advertised on the provider surface.
+for (const hidden of ['file_tree', 'search_files', 'validate_file']) {
+  assert.ok(names(workspace).includes(hidden), `${hidden} remains a known, dispatchable tool`);
+  assert.ok(!names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write'])).includes(hidden), `${hidden} schema is off the file surface`);
+  assert.ok(names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write', 'prometheus_source_read'])).includes(hidden), `${hidden} stays with source-read`);
+  assert.ok(names(hideDuplicateWorkspaceSchemas(workspace, ['workspace_write'], [hidden])).includes(hidden), `${hidden} stays when allowlisted`);
+}
 assert.ok(names(workspace).includes('read_files_batch'));
 assert.ok(names(browser).includes('request_final_action_approval') && names(browser).includes('request_browser_login'));
 assert.ok(names(surface(['desktop_automation'])).includes('request_final_action_approval'), 'final-action approval also rides with desktop');

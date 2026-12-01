@@ -140,11 +140,15 @@ export function normalizeDesktopWrapperTool(
   if ((action === 'locate_text' || action === 'click_text') && (!String(args.screenshot_id || '').trim() || !String(args.query || '').trim())) {
     return { name, args, error: `${name}(action="${action}") requires screenshot_id from a fresh exact-window crop and query.` };
   }
-  // Model-facing vision screenshots stay on the fast path. Structured text
-  // comes from the dedicated text/accessibility actions rather than OCR.
+  // OCR follows desktop/ocr-policy.ts: skipped for vision models (fast path),
+  // kept for text-only models. Only an explicit ocr:true forces it; strict
+  // clients' placeholder skip_ocr values are dropped.
   if (mappedName === 'desktop_screenshot' || mappedName === 'desktop_window_screenshot' || mappedName === 'desktop_focus_window') {
-    args.skip_ocr = true;
+    const wantsOcr = args.ocr === true;
     delete args.ocr;
+    delete args.skip_ocr;
+    delete args.skipOcr;
+    if (wantsOcr) args.skip_ocr = false;
   }
   // Strict-schema clients routinely populate verify:"auto" even when the
   // model did not request verification. Keep ordinary wrapper pointer actions

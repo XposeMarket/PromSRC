@@ -108,6 +108,11 @@ assert.equal(extractDesktopCaptureAfter('Clicked (412, 300).'), null);
 assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\nDesktop screenshot captured (2400x1005).'), 'Desktop screenshot captured (2400x1005).');
 assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\nERROR: capture failed'), null, 'failed capture falls back to a fresh one');
 assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\n[DESKTOP_CANCELLED] interrupted'), null);
+assert.equal(extractDesktopCaptureAfter('Done.\n\nCapture after action:\nstatus: ok'), null, 'only a real capture is reused');
+
+// Negated explicit tool names do not load anything.
+assert.deepEqual(detectStrongToolCategoryIntent('Do not call browser_act, just summarize the page text'), []);
+assert.deepEqual(detectStrongToolCategoryIntent('never use desktop_input here'), []);
 
 // ── 4b. Window focus P/Invoke: GetCurrentThreadId must come from kernel32 ──────
 {
@@ -134,11 +139,14 @@ assert.equal(extractDesktopCaptureAfter('Clicked.\n\nCapture after action:\n[DES
   const execute = async (name: string, args: any) => { calls.push(name); return { name, args, result: 'ok', error: false }; };
   const ok = await handleToolSearchTool('tool_call', { name: 'set_current_model', arguments: { model: 'anthropic/claude-haiku-5-5' } }, execute, { activateCategory: (category) => activated.push(category) });
   assert.equal(ok?.error, false);
-  assert.deepEqual(calls, ['set_current_model']);
+  assert.deepEqual(calls, [], 'native tools are loaded, never proxied through tool_call');
   assert.deepEqual(activated, ['model_management'], 'tool_call on a native tool loads its category');
+  assert.match(String(ok?.result), /call it directly/);
   const blocked = await handleToolSearchTool('tool_call', { name: 'set_current_model', arguments: { model: 'x/y' } }, execute, { toolCeiling: ['memory', 'web_*'] });
   assert.equal(blocked?.error, true, 'a restricted run cannot reach native tools outside its ceiling');
-  assert.deepEqual(calls, ['set_current_model'], 'blocked call never executed');
+  assert.deepEqual(calls, [], 'blocked call never executed');
+  const noActivator = await handleToolSearchTool('tool_call', { name: 'set_current_model', arguments: {} }, execute, {});
+  assert.equal(noActivator?.error, true, 'callers without a session activator get request_tool_category guidance');
   const search = await handleToolSearchTool('tool_search', { query: 'take a desktop screenshot' }, execute, { toolCeiling: ['memory'] });
   assert.ok(!/desktop_screen/.test(String(search?.result || '')), 'search hides native tools outside the ceiling');
   console.log(JSON.stringify({ nativeSearchable: native.length, positives: positives.length, negatives: negatives.length }));

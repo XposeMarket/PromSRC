@@ -404,6 +404,23 @@ const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'gateway_restart',
 ]);
 
+/**
+ * Drop the advertised schemas of file_tree/search_files/validate_file, which
+ * duplicate workspace_read(tree|grep|search|validate). Applied to the provider
+ * surface only: buildTools keeps them so dispatch still knows the names, and
+ * they stay advertised with prometheus_source_read (its policy text uses them)
+ * or when a runtime allowlist names them explicitly.
+ */
+export function hideDuplicateWorkspaceSchemas<T>(tools: T[], activeCategories: Iterable<string>, toolFilter?: string[] | null): T[] {
+  const active = new Set(Array.from(activeCategories || [], String));
+  if (active.has('prometheus_source_read')) return tools;
+  const allowlisted = new Set((toolFilter || []).map(String));
+  return tools.filter((tool: any) => {
+    const name = String(tool?.function?.name || tool?.name || '');
+    return !WORKSPACE_SCHEMA_DUPLICATE_TOOLS.has(name) || allowlisted.has(name);
+  });
+}
+
 // Live model switch, agent fleet model defaults and saved provider accounts.
 // switch_model (per-turn tier) stays core. Agent model templates are managed
 // in Settings (/api/settings/agent-model-default-templates).
@@ -1734,9 +1751,6 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       if (getAdditionalToolCategories(name).some((category) => normalizedActiveCategories.has(category))) {
         return true;
       }
-      // workspace_read(tree|search|grep|validate) covers these; keep the
-      // duplicate schemas off the ordinary file surface. Still dispatchable.
-      if (WORKSPACE_SCHEMA_DUPLICATE_TOOLS.has(name)) return false;
       return cat === null || normalizedActiveCategories.has(cat);
     });
     const categoryOrder = new Map([...normalizedActiveCategories].map((category, index) => [category, index + 1]));

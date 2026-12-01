@@ -259,7 +259,7 @@ export function getToolSearchDefinitions(): any[] {
       function: {
         name: 'tool_call',
         description:
-          'Call a tool found with tool_search. A Prometheus category tool also loads its category, so later calls can use it directly. Normal approval gates apply (sends, merges, posts, purchases still ask). '
+          'Call a connected-app, MCP or composite tool found with tool_search. For a Prometheus category tool, tool_call loads its category instead, and you then call that tool directly. Normal approval gates apply (sends, merges, posts, purchases still ask). '
           + 'Only tools returned by tool_search are callable here.',
         parameters: {
           type: 'object',
@@ -310,7 +310,7 @@ export async function handleToolSearchTool(
     }
     const lines = hits.map((hit) => `- ${hit.name}(${argSummary(hit.parameters)}) [${hit.source === 'native' ? `category ${hit.group}` : hit.group}]: ${oneLine(hit.description)}`);
     const nativeNote = hits.some((hit) => hit.source === 'native')
-      ? ' Calling a category tool (directly or through tool_call) loads its category automatically.'
+      ? ' For a category tool, tool_call (or a direct call) loads its category; then call it directly.'
       : '';
     return {
       name,
@@ -351,9 +351,24 @@ export async function handleToolSearchTool(
   if (missing.length) {
     return { name, args, result: `${entry.name} is missing required argument(s): ${missing.join(', ')}. Arguments: ${argSummary(entry.parameters)}`, error: true };
   }
-  if (entry.source === 'native' && entry.category) {
-    // Best effort: the call runs either way; loading puts the schema on the next rounds.
-    try { context.activateCategory?.(entry.category); } catch { /* activation is advisory */ }
+  if (entry.source === 'native') {
+    // Native tools are loaded, not proxied: the model then calls the tool by its
+    // own name, so trust labeling, observation, approval binding and voice/agent
+    // policies all see the real call (Astra review, perf/tool-activation).
+    if (!entry.category || !context.activateCategory) {
+      return { name, args, result: `${entry.name} belongs to a Prometheus tool category. Call request_tool_category({"category":"${entry.group}"}) and then call ${entry.name} directly.`, error: true };
+    }
+    try {
+      context.activateCategory(entry.category);
+    } catch (err: any) {
+      return { name, args, result: `Could not load the "${entry.category}" tools: ${err?.message || err}`, error: true };
+    }
+    return {
+      name,
+      args,
+      result: `Loaded the "${entry.category}" tools. ${entry.name} is now in your tool list: call it directly with these arguments (it was not run yet): ${JSON.stringify(callArgs || {}).slice(0, 600)}`,
+      error: false,
+    };
   }
   const result = await execute(entry.name, callArgs || {});
   return { ...result, name: entry.name };

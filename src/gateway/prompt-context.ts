@@ -1507,7 +1507,7 @@ function buildToolsContextUncached(activatedCategories: Set<string>, options?: {
   ${categoryMenu}
   Preferred category IDs are the names in the menu above; legacy IDs like browser, file_ops, team_ops, connectors, and mcp still work as aliases.
   Use: request_tool_category({"category":"browser_automation"}). A loaded category stays available while you keep using its tools and unloads by itself after a few unused turns, so never re-request an active one and do not use scope=session just to keep it. scope=ttl with turns guarantees a minimum lifetime; scope=session is only for an explicit ongoing workflow.
-  Shortcuts that skip the extra round: tool_search({query}) finds any unloaded tool by task and tool_call runs it (its category loads with it), and a direct call to a known tool from an unloaded category loads that category too.
+  Shortcuts: a direct call to a known tool from an unloaded category loads that category and runs the call; tool_search({query}) finds any unloaded tool by task, and tool_call on a Prometheus tool loads its category so you can call it next.
 
   ${fileEditRouting}
 ${arePrometheusDevToolsVisible()

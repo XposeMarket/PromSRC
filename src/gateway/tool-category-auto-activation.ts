@@ -34,7 +34,14 @@ export function autoActivateToolCategories(
   message: string,
   _historyLength: number,
   mark?: (label: string, fields?: Record<string, unknown>) => void,
+  options: { strongIntent?: boolean } = {},
 ): AutoActivatedToolCategory[] {
+  // Opt-in per caller: handle-chat verifies the surface and rolls back failed
+  // loads. Other callers (realtime voice) keep the old inert behaviour.
+  if (options.strongIntent !== true) {
+    mark?.('pre_context.toolcats.hint_only', { provisioned: 0 });
+    return [];
+  }
   let detected: string[] = [];
   try {
     detected = detectStrongToolCategoryIntent(message);
