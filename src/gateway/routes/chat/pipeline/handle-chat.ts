@@ -92,7 +92,11 @@ import { markLiveRuntimeProgress, consumePendingRuntimeSteersForSession, markRun
 import { pauseManagedTeamInternal, resumeManagedTeamInternal, buildTeamDispatchContext, runTeamAgentViaChat } from '../.././teams.router';
 import { addCanvasFile } from '../.././canvas-state';
 import { getMCPManager } from '../../../mcp-manager';
+import { withDesktopVision, shouldSkipDesktopOcr } from '../../../desktop/ocr-policy';
 import { buildTools, executeTool, buildPersonalityContext, getOrchestrationSessionStats, getPreemptSessionCount, incrementPreemptSessionCount, type SubagentProfile, type HandleChatResult, type RuntimeProgressItem, buildProgressItems, logToolCall, isBrowserToolName, isDesktopToolName, isDesktopVisualToolName, buildBrowserAck, wrapUntrustedBrowserToolContent, buildDesktopAck, buildDesktopScreenshotContent, buildVisionScreenshotMessage, isContinuationCue, hasPendingExecutionIntent, isHardBlockerReply, hasConcreteCompletion, autoActivateToolCategories } from '../../../chat/chat-helpers';
+import { extractDesktopCaptureAfter } from '../../../chat/chat-helpers';
+import { canAutoLoadToolCategory } from '../../../../runtime/tool-category-strong-intent';
+import { hideDuplicateWorkspaceSchemas } from '../../../tool-builder';
 import { isPublicDistributionBuild } from '../../../../runtime/distribution.js';
 import { detectStage4InstructionIntents } from '../../../../runtime/instruction-intent-detector';
 import { attachWorkspaceCheckpoint, createWorkspaceTurnCheckpoint } from '../../../../workspace-history';
@@ -490,9 +494,17 @@ export async function handleChatUntraced(
   // bare task as toolCategoryDetectionText so the wrapper's own wording never
   // provisions categories. Everyone else is scanned exactly like main chat.
   const toolCategoryDetectionText = String(runtimeOptions?.toolCategoryDetectionText || '').trim() || message;
-  const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation
-    ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields))
-    : [];
+  // Strong-intent loading is for the interactive main chat only. Agents,
+  // workers, teams and allowlisted runtimes keep their declared surface
+  // (self/08: background spawn is explicit-tool-surface only).
+  const strongIntentLoadingEligible = executionMode === 'interactive'
+    && !isNonMainAgentRun(executionMode, sessionId) && !isBackgroundSpawnWorkerSession(sessionId)
+    && !(Array.isArray(toolFilter) && toolFilter.length > 0)
+    && (() => {
+      const actor = getRuntimeActorContext(sessionId);
+      return !actor || actor.kind === 'main';
+    })();
+
   // New main chats start with the file tools loaded; warm retention unloads them
   // again if the chat never uses them. Agents, workers, voice and allowlisted
   // runtimes keep their declared surface.
@@ -508,6 +520,9 @@ export async function handleChatUntraced(
       try { seedDefaultWarmToolCategories(sessionId); } catch { /* retention is best-effort */ }
     }
   }
+  const automaticallyActivatedCategories = !isSupervisionLoop && !skipAutomaticToolCategoryActivation && strongIntentLoadingEligible
+    ? autoActivateToolCategories(sessionId, toolCategoryDetectionText, history.length, (label, fields) => htime(label, fields), { strongIntent: true })
+    : [];
   // Minimal agents (explicit tool allowlist): load the categories that hold the
   // allowlisted tools, otherwise e.g. allowed_tools:["workspace_run"] would be
   // filtered out because workspace_write was never activated. The filter below
@@ -1011,7 +1026,9 @@ export async function handleChatUntraced(
     const categoryOverride = generationOverride?.source === 'turn_override'
       ? buildSwitchModelToolCategories()
       : undefined;
-    const unbounded = buildCurrentTurnTools(categoryOverride);
+    // workspace_read covers file_tree/search_files/validate_file; advertise the
+    // duplicates only to source-read sessions or runtimes that allowlist them.
+    const unbounded = hideDuplicateWorkspaceSchemas(buildCurrentTurnTools(categoryOverride), getActivatedToolCategories(sessionId), toolFilter);
     return {
       unbounded,
       provider: capToolsForProvider(unbounded, generationOverride),
@@ -1085,9 +1102,9 @@ export async function handleChatUntraced(
       return false;
     }
   };
-  const evaluateTurnToolDispatch = (toolName: string, rawArguments: unknown): ToolDispatchDecision => {
+  const evaluateTurnToolDispatch = (toolName: string, rawArguments: unknown, applyLoad = false): ToolDispatchDecision => {
     const runtimeCategoryIds = new Set<string>(getRuntimeToolCategoryIds().map(String));
-    return evaluateToolDispatch({
+    const decision = evaluateToolDispatch({
       name: toolName,
       rawArguments,
       offered: toolNameSetOf(tools),
@@ -1099,10 +1116,38 @@ export async function handleChatUntraced(
         return category && runtimeCategoryIds.has(String(category)) ? String(category) : null;
       },
       isCategoryActive: (category) => getActivatedToolCategories(sessionId).has(category),
+      // Calling a tool whose category is not loaded loads it and runs the call
+      // instead of refusing and costing a request_tool_category round.
+      // Supervision loops keep their read-only surface: never load or bridge.
+      canAutoActivateCategory: (category) => strongIntentLoadingEligible && !isSupervisionLoop && canAutoLoadToolCategory(category),
+      isBridgeCatalogTool: (name) => {
+        if (!strongIntentLoadingEligible || isSupervisionLoop) return false;
+        try {
+          const { buildToolCatalog } = require('../../../tool-search');
+          return (buildToolCatalog() as Array<{ name: string; source: string }>).some((entry) => entry?.name === name && entry.source !== 'native');
+        } catch {
+          return false;
+        }
+      },
       // Same check executeTool enforces for every execution; here it only
-      // refuses a direct call before dispatch.
-      withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId) || nonMainAgentToolRefusal(name, executionMode, sessionId),
+      // refuses a direct call before dispatch. Supervision loops are held to
+      // their read-only list (their surface was filtered, but known unoffered
+      // tools used to pass the "known dispatchable" branch).
+      withheldReason: (name) => backgroundWorkerToolRefusal(name, sessionId) || nonMainAgentToolRefusal(name, executionMode, sessionId)
+        || (isSupervisionLoop && !SUPERVISION_READ_TOOL_NAMES.has(String(name || '').trim())
+          ? `${name} is not available in a supervision check (read-only tools only).`
+          : null),
     });
+    if (!applyLoad || !decision.ok || !decision.activateCategory) return decision;
+    const category = decision.activateCategory;
+    const before = captureToolCategoryActivationState(sessionId, category);
+    try {
+      activateToolCategory(sessionId, category, { scope: 'turn' });
+      const next = buildProviderToolSurface().provider;
+      if (toolNameSetOf(next).has(toolName)) { tools = next; return decision; }
+    } catch { /* Refuse below if the provider surface cannot be built. */ }
+    restoreToolCategoryActivationState(sessionId, before);
+    return { ok: false, code: 'not_offered', message: `${toolName} was not offered after loading ${category}; nothing ran. Call request_tool_category(${JSON.stringify({ category })}) and choose a tool from your function list.` };
   };
   let midWorkflowCompactionsThisTurn = 0;
   let compactedToolResultCount = 0;
@@ -1402,6 +1447,7 @@ export async function handleChatUntraced(
   let initialToolSurface = buildProviderToolSurface(initialGenerationOverride);
   tools = initialToolSurface.provider;
   let automaticProvisioningRolledBack = false;
+  const verifiedAutomatic = new Set<string>();
   for (const activation of automaticallyActivatedCategories) {
     const verification = verifyToolCategorySurface(activation.category, initialToolSurface.provider, {
       unboundedTools: initialToolSurface.unbounded,
@@ -1421,9 +1467,12 @@ export async function handleChatUntraced(
       // state when it cannot expose the requested representative tools; a
       // failed final verification must not leave the category advertised in
       // session state for later turns.
-      restoreToolCategoryActivationState(sessionId, activation.activationStateBefore);
       automaticProvisioningRolledBack = true;
-    }
+    } else verifiedAutomatic.add(activation.category);
+  }
+  if (automaticProvisioningRolledBack) {
+    for (const a of [...automaticallyActivatedCategories].reverse()) restoreToolCategoryActivationState(sessionId, a.activationStateBefore);
+    for (const a of automaticallyActivatedCategories) if (verifiedAutomatic.has(a.category)) activateToolCategory(sessionId, a.category, { scope: 'turn' });
   }
   if (
     automaticProvisioningRolledBack
@@ -2161,7 +2210,7 @@ export async function handleChatUntraced(
       ? captureToolCategoryActivationState(sessionId, requestedToolCategory)
       : null;
     try {
-      let toolResult = await executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId);
+      let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
       if (requestedToolCategory && !toolResult.error) {
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
@@ -2901,7 +2950,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // Keep existing desktop behavior — always inject on success
       if (toolResult?.error) return;
       const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'desktop');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'desktop');
+      const visionMessage = buildVisionScreenshotMessage(sessionId, 'desktop', currentModelCapabilities.hasVision);
       if (visionMessage) {
         messages.push(visionMessage);
       }
@@ -2956,7 +3005,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // Full vision screenshot
       try { await browserVisionScreenshot(sessionId); } catch {}
       const preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser');
-      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser');
+      const visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
       if (visionMessage) {
         messages.push(visionMessage);
         sendSSE('info', { message: `Vision screenshot injected (browser) after ${toolName}.` });
@@ -3100,13 +3149,13 @@ Do not produce prose. Use the canonical thread tool now.` });
       ? buildCapturedScreenshotPreviewPayload(sessionId, 'browser')
       : undefined;
     let visionMessage = options?.reuseExisting
-      ? buildVisionScreenshotMessage(sessionId, 'browser')
+      ? buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision)
       : null;
 
     if (!visionMessage && !preview) {
       try { await browserVisionScreenshot(sessionId); } catch {}
       preview = buildCapturedScreenshotPreviewPayload(sessionId, 'browser') || preview;
-      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser');
+      visionMessage = buildVisionScreenshotMessage(sessionId, 'browser', currentModelCapabilities.hasVision);
     }
 
     if (visionMessage) {
@@ -3195,18 +3244,29 @@ Do not produce prose. Use the canonical thread tool now.` });
         turnTiming.mark('runtime.desktop_auto_screenshot_start', {
           toolName: executedToolName,
         });
-        // Short settle before the observation frame. Was a fixed 350 ms when a
-        // screenshot itself cost ~1.9 s; capture is now ~0.2 s, so a shorter
-        // settle keeps the frame post-action without padding every step.
-        await desktopWait(Math.max(0, Math.min(1000, Number(process.env.PROMETHEUS_DESKTOP_AUTO_SCREENSHOT_SETTLE_MS ?? 150) || 0)));
         const autoToolName: 'desktop_screenshot' = 'desktop_screenshot';
-        const activeMonitorIndex = await desktopGetActiveMonitorIndex();
-        const autoToolArgs = activeMonitorIndex !== null ? { capture: activeMonitorIndex } : {};
-        let autoShot = activeMonitorIndex !== null
-          ? await desktopScreenshotWithHistory(sessionId, { capture: activeMonitorIndex })
-          : await desktopScreenshotWithHistory(sessionId);
-        if (String(autoShot).startsWith('ERROR')) {
-          autoShot = await desktopScreenshotWithHistory(sessionId);
+        // capture_after (or an approved final action) already captured the
+        // post-action screen and stored it as the session packet. Attach that
+        // one instead of capturing a second time (was ~6.5 s per click with OCR).
+        const existingCapture = toolResult?.error ? null : extractDesktopCaptureAfter(toolResult?.result);
+        let autoToolArgs: { capture?: number } = {};
+        let autoShot: string;
+        if (existingCapture) {
+          autoShot = 'Post-action capture from this call (see "Capture after action" above).';
+        } else {
+          // Short settle before the observation frame. Was a fixed 350 ms when a
+          // screenshot itself cost ~1.9 s; capture is now ~0.2 s, so a shorter
+          // settle keeps the frame post-action without padding every step.
+          await desktopWait(Math.max(0, Math.min(1000, Number(process.env.PROMETHEUS_DESKTOP_AUTO_SCREENSHOT_SETTLE_MS ?? 150) || 0)));
+          const skipOcr = shouldSkipDesktopOcr(undefined, () => currentModelCapabilities.hasVision);
+          const activeMonitorIndex = executedToolName === 'desktop_scroll' ? null : await desktopGetActiveMonitorIndex();
+          autoToolArgs = activeMonitorIndex !== null ? { capture: activeMonitorIndex } : {};
+          autoShot = activeMonitorIndex !== null
+            ? await desktopScreenshotWithHistory(sessionId, { capture: activeMonitorIndex, skipOcr })
+            : await desktopScreenshotWithHistory(sessionId, { capture: 'all', skipOcr });
+          if (String(autoShot).startsWith('ERROR')) {
+            autoShot = await desktopScreenshotWithHistory(sessionId, { capture: 'all', skipOcr });
+          }
         }
         const syntheticResult: ToolResult = {
           name: autoToolName,
@@ -3215,7 +3275,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           error: String(autoShot).startsWith('ERROR'),
         };
         const autoShotContent = boundToolMessageContentForModelContext(
-          buildDesktopScreenshotContent(syntheticResult, sessionId, ''),
+          buildDesktopScreenshotContent(syntheticResult, sessionId, '', currentModelCapabilities.hasVision),
           autoToolName,
         );
         messages.push({
@@ -3561,7 +3621,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         let toolMessageContent = (isBrowserTool && multiAgentActive)
           ? buildBrowserAck(toolName, toolResult) + goalReminder
           : (isDesktopTool && isDesktopVisualTool2)
-            ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder)
+            ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder, currentModelCapabilities.hasVision)
             : (isDesktopTool)
               ? buildDesktopAck(toolName, toolResult) + goalReminder
               : toolResult.result + goalReminder;
@@ -4057,7 +4117,7 @@ Do not produce prose. Use the canonical thread tool now.` });
               if (undeliveredChatSteers.length) markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
               // Bridge calls skip the provider tool_calls path, so apply the same
               // dispatch policy here: no un-offered, unknown or allowlist-breaking tool runs.
-              const bridgeDecision = evaluateTurnToolDispatch(toolName, toolArgs);
+              const bridgeDecision = evaluateTurnToolDispatch(toolName, toolArgs, true);
               if (!bridgeDecision.ok) {
                 console.warn(`[v2] DISPATCH REFUSED (${bridgeDecision.code}) via chatgpt_bridge: ${toolName}`);
                 allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, bridgeDecision.message, true));
@@ -4972,7 +5032,11 @@ Do not produce prose. Use the canonical thread tool now.` });
     // paths; the ordered loop evaluates each call at its own dispatch moment
     // (so request_tool_category earlier in the batch can unlock a later call).
     const parallelBatchHasRefusal = parallelCallEntries.length > 1
-      && parallelCallEntries.some((entry: ParallelCallEntry) => !evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments).ok);
+      && parallelCallEntries.some((entry: ParallelCallEntry) => {
+        // A call that must first load its category runs on the serial path, which applies the activation.
+        const decision = evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments);
+        return !decision.ok || Boolean(decision.activateCategory);
+      });
     const canRunParallelBatch =
       parallelCallEntries.length > 1
       && !parallelBatchHasRefusal
@@ -5094,7 +5158,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       if (!preDispatchedCalls.has(call)) {
-        const dispatchDecision = evaluateTurnToolDispatch(toolName, call.function?.arguments);
+        const dispatchDecision = evaluateTurnToolDispatch(toolName, call.function?.arguments, true);
         if (!dispatchDecision.ok) {
           console.warn(`[v2] DISPATCH REFUSED (${dispatchDecision.code}): ${toolName}`);
           recordSpan({ kind: 'tool_dispatch', name: toolName, startedAt: Date.now(), status: 'refused', attrs: { code: dispatchDecision.code } });
@@ -6004,7 +6068,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       let toolMessageContent = (isBrowserTool && multiAgentActive)
         ? buildBrowserAck(toolName, toolResult) + goalReminder
         : (isDesktopTool && isDesktopVisualTool3)
-          ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder)
+          ? buildDesktopScreenshotContent(toolResult, sessionId, goalReminder, currentModelCapabilities.hasVision)
           : (isDesktopTool)
             ? buildDesktopAck(toolName, toolResult) + goalReminder
             : toolResult.result + goalReminder;

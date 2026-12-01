@@ -12,6 +12,22 @@ import { buildToolBenchmarkAggregate } from '../../tool-observations';
 import { buildUiActionIntent, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
 import { getBrowserRefLabel } from '../../browser-tools';
 import { desktopAccessibilityAction, desktopAccessibilityFindAndAct, desktopBackgroundCommand, desktopBackgroundPrepareSandbox, desktopBackgroundStatus, desktopClick, desktopClickText, desktopCloseApp, desktopDiffScreenshot, desktopDoctor, desktopDrag, desktopFindInstalledApp, desktopFindWindow, desktopFocusWindowCanonical, desktopFocusWindowVerified, desktopGetAccessibilityState, desktopGetAccessibilityTree, desktopGetClipboard, desktopGetMonitorsSummary, desktopGetProcessList, desktopGetWindowState, desktopGetWindowText, desktopLaunchApp, desktopListApps, desktopListInstalledApps, desktopListMacros, desktopListWindowsCanonical, desktopLocateText, desktopPixelWatch, desktopPressKey, desktopRecordMacro, desktopReplayMacro, desktopScreenshotWithHistory, desktopScroll, desktopSetClipboard, desktopStopMacro, desktopType, desktopTypeRaw, desktopWait, desktopWaitForChange, desktopWindowClick, desktopWindowControl, desktopWindowDrag, desktopWindowPressKey, desktopWindowScreenshot, desktopWindowScroll, desktopWindowType, getDesktopAdvisorPacketById, parseDesktopPointerMonitorArgs, parseDesktopScreenshotToolArgs, resolveCanonicalWindow, resolveDesktopActionPoint } from '../../desktop-tools';
+import { desktopOcrChoiceFromArgs } from '../../desktop/ocr-policy';
+import { desktopGetActiveMonitorIndex } from '../../desktop/interaction-context';
+
+/**
+ * capture_after targets the monitor the action happened on, the same frame the
+ * automatic post-action observation would take, so that observation can reuse
+ * it instead of capturing again (falls back to all monitors when unknown).
+ */
+async function desktopCaptureAfterTarget(): Promise<{ capture: number | 'all' }> {
+  try {
+    const index = await desktopGetActiveMonitorIndex();
+    return index !== null ? { capture: index } : { capture: 'all' };
+  } catch {
+    return { capture: 'all' };
+  }
+}
 import { executeDeliverySendScreenshot } from '../../delivery-screenshot.js';
 import { defaultChromeSigninDeps, listChromeAccounts } from '../../browser/chrome-signin-sync';
 import { ownerConsentActive } from '../../../security/secure-access-consent';
@@ -519,7 +535,8 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
             : undefined,
           mode: String(args.mode || '').toLowerCase() === 'som' || args.som === true ? 'som' : 'normal',
           som: args.som === true || String(args.mode || '').toLowerCase() === 'som',
-          skipOcr: args.skip_ocr === true || args.skipOcr === true,
+          // undefined = policy default (OCR only for text-only models); see desktop/ocr-policy.ts.
+          skipOcr: desktopOcrChoiceFromArgs(args),
           signal: deps.abortSignal?.signal,
         });
         return { name, args, result: result + saveDesktopCaptureNote(result), error: result.startsWith('ERROR') };
@@ -536,12 +553,12 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
             window_handle: args.window_handle == null ? undefined : Number(args.window_handle),
             app_id: args.app_id == null ? undefined : String(args.app_id),
             title: args.title == null ? undefined : String(args.title),
-          }, args.include_screenshot !== false, deps.abortSignal?.signal, { skipOcr: args.skip_ocr !== false && args.skipOcr !== false });
+          }, args.include_screenshot !== false, deps.abortSignal?.signal, { skipOcr: desktopOcrChoiceFromArgs(args) });
           return { name, args, result, error: result.startsWith('ERROR') };
         }
         const verification = await desktopFocusWindowVerified(sessionId, String(args.name || ''), {
           includeScreenshot: args.include_screenshot !== false,
-          skipOcr: args.skip_ocr !== false && args.skipOcr !== false,
+          skipOcr: desktopOcrChoiceFromArgs(args),
         });
         if (!verification.ok) {
           return { name, args, result: verification.message, error: true };
@@ -648,7 +665,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
               },
             );
         if (!result.startsWith('ERROR') && (args.capture_after === true || hasFinalActionApproval)) {
-          const after = await desktopScreenshotWithHistory(sessionId, { capture: 'all' });
+          const after = await desktopScreenshotWithHistory(sessionId, await desktopCaptureAfterTarget());
           result += `\n\nCapture after action:\n${after}`;
         }
         return { name, args, result, error: result.startsWith('ERROR') };
@@ -691,6 +708,8 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
                 },
               );
         if (!result.startsWith('ERROR') && args.capture_after === true) {
+          // A coordinate scroll can hit an unfocused window on another monitor,
+          // so the foreground monitor is not proof of it: capture every monitor.
           const after = await desktopScreenshotWithHistory(sessionId, { capture: 'all' });
           result += `\n\nCapture after action:\n${after}`;
         }
@@ -703,7 +722,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
       case 'desktop_type': {
         let result = await desktopType(String(args.text || ''));
         if (!result.startsWith('ERROR') && args.capture_after === true) {
-          const after = await desktopScreenshotWithHistory(sessionId, { capture: 'all' });
+          const after = await desktopScreenshotWithHistory(sessionId, await desktopCaptureAfterTarget());
           result += `\n\nCapture after action:\n${after}`;
         }
         return { name, args, result, error: result.startsWith('ERROR') };
@@ -714,7 +733,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
         const hasFinalActionApproval = gate.approved;
         let result = await desktopPressKey(String(args.key || 'Enter'));
         if (!result.startsWith('ERROR') && hasFinalActionApproval) {
-          const after = await desktopScreenshotWithHistory(sessionId, { capture: 'all' });
+          const after = await desktopScreenshotWithHistory(sessionId, await desktopCaptureAfterTarget());
           result += `\n\nCapture after action:\n${after}`;
         }
         return { name, args, result, error: result.startsWith('ERROR') };

@@ -116,7 +116,7 @@ assert.match(
 );
 assert.match(
   chatRouterSource,
-  /!isSupervisionLoop\s*&&\s*!skipAutomaticToolCategoryActivation\s*\n?\s*\?\s*autoActivateToolCategories\(/,
+  /!isSupervisionLoop\s*&&\s*!skipAutomaticToolCategoryActivation(?:\s*&&\s*strongIntentLoadingEligible)?\s*\n?\s*\?\s*autoActivateToolCategories\(/,
   'chat.router must gate autoActivateToolCategories on skipAutomaticToolCategoryActivation',
 );
 assert.match(
@@ -199,8 +199,11 @@ assert.match(taskRunnerSource, /return `background_\$\{String\(record\.conversat
 assert.match(readFileSync(path.join(repoRoot, 'src', 'gateway', 'agents-runtime', 'subagent-manager.ts'), 'utf8'), /const subagentSessionId = `subagent_/,
   'standalone subagent sessions must not use the background_ prefix');
 
-// Main chat surface (core + automation_scheduling for update_heartbeat) offers all four.
-const mainSurface = toolNameSetOf(buildTools(deps, new Set(['automation_scheduling'])));
+// Main chat surface offers all four once their categories are loaded: automation_scheduling for
+// update_heartbeat, model_management for set_current_model (moved out of core 2026-11-30), and
+// browser_automation so the final-action approval gate below is actually on the surface.
+const mainSurface = toolNameSetOf(buildTools(deps, new Set(['automation_scheduling', 'model_management', 'browser_automation'])));
+assert.equal(mainSurface.has('request_final_action_approval'), true, 'browser surface carries the final-action approval gate');
 for (const name of WITHHELD) assert.equal(mainSurface.has(name), true, `main chat must offer ${name}`);
 // The worker strip removes exactly those; approval gates stay.
 const workerSurface = new Set([...mainSurface].filter((name) => !BACKGROUND_WORKER_WITHHELD_TOOL_NAMES.includes(name)));

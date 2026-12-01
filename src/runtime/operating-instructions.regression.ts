@@ -31,6 +31,8 @@ for (const input of [
 }
 const duplicate = buildOperatingInstructions({ executionMode: 'interactive' });
 assert.equal(inspectOperatingInstructions(duplicate + '\n' + duplicate).filter((block) => block.duplicate).length, 4);
-assert.match(duplicate, /Call declare_plan FIRST when the task has meaningful phases/);
+assert.match(duplicate, /Call declare_plan only for long work with distinct phases/);
+assert.match(duplicate, /same tool batch as the first real tool call/);
+assert.match(duplicate, /one real check/);
 assert.match(duplicate, /or when the user explicitly asks for a plan/);
 console.log('operating instructions: role matrix, authority, personality preservation, and emitted provenance passed');

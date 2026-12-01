@@ -112,12 +112,13 @@ export const CORE_TOOL_GROUPS: readonly CoreToolGroup[] = [
   { label: 'skill_list/skill_read for skill discovery', tools: ['skill_list', 'skill_read'], audiences: ALL_AUDIENCES },
   { label: 'background_ops', tools: ['background_ops'], audiences: ALL_AUDIENCES },
   { label: 'declare_plan/timer', tools: ['declare_plan', 'timer'], audiences: ['main'] },
-  { label: 'question/approval/login cards', tools: ['ask_prometheus_questions', 'request_final_action_approval', 'request_browser_login'], audiences: ['main'] },
-  { label: 'question/approval cards', tools: ['ask_prometheus_questions', 'request_final_action_approval'], audiences: ['agent', 'worker'] },
+  // request_final_action_approval / request_browser_login ride with browser_automation
+  // (and desktop_automation for final approval) since 2026-11-30.
+  { label: 'question cards', tools: ['ask_prometheus_questions'], audiences: ['main', 'agent', 'worker'] },
   { label: 'show_ui_card/delivery_send', tools: ['show_ui_card', 'delivery_send'], audiences: ['main'] },
   { label: 'delivery_send', tools: ['delivery_send'], audiences: ['autonomous', 'agent', 'worker'] },
-  { label: 'tool_search/tool_call for connected apps', tools: ['tool_search', 'tool_call'], audiences: ALL_AUDIENCES },
-  { label: 'switch_model/set_current_model', tools: ['switch_model', 'set_current_model'], audiences: ['main'] },
+  { label: 'tool_search/tool_call to find and run any unloaded tool', tools: ['tool_search', 'tool_call'], audiences: ALL_AUDIENCES },
+  { label: 'switch_model', tools: ['switch_model'], audiences: ['main'] },
 ];
 
 /** Tools the runtime strips from an audience (see tool-dispatch-policy). */

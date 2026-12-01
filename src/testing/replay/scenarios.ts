@@ -268,8 +268,24 @@ export const scenarios: ReplayScenario[] = [
     check(run) {
       assert.ok(!run.provider.requests[0].toolNames.includes('desktop_screenshot'), 'precondition: not offered');
       assert.ok(!run.dispatched.includes('desktop_screenshot'), 'un-offered tool reached executeTool');
+      assert.ok(!run.provider.requests[1].toolNames.includes('desktop_screen'), 'failed implicit load left desktop warm');
       // The model is told how to get the tool legitimately.
       assert.match(lastToolResultText(run.provider.requests[1]), /request_tool_category\(\{"category":"desktop_automation"\}\)/);
+    },
+  },
+  {
+    id: 'canonical-native-tool-loads-on-call',
+    kind: 'contract',
+    contract: 'Interactive main chat can implicitly load a native category when its provider surface offers the exact requested tool.',
+    input: {
+      message: 'Do the thing',
+      tools: { desktop_screen: () => ({ result: 'captured (stub)' }) },
+      script: [{ toolCalls: [{ name: 'desktop_screen', args: { action: 'screenshot' } }] }, { text: 'Done.' }],
+    },
+    check(run) {
+      assert.ok(!run.provider.requests[0].toolNames.includes('desktop_screen'), 'precondition: initially inactive');
+      assert.deepEqual(run.dispatched, ['desktop_screen']);
+      assert.ok(run.provider.requests[1].toolNames.includes('desktop_screen'), 'verified load reaches next request');
     },
   },
   {

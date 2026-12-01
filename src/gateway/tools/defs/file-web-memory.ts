@@ -83,7 +83,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'workspace_edit',
-        description: 'Unified workspace mutation wrapper. Use append to add log or note text without reading the last line; also supports create/write/surgical edits, deletes, mkdir, copy/move, patchsets, and unified patches. For large apps/games/pages, create a small runnable scaffold first, verify it exists, then add features incrementally with patchset/insert_after/replace_lines instead of trying one huge write. Native file tools remain the expected route for workspace edits.',
+        description: 'Unified workspace mutation wrapper. Use append to add log or note text without reading the last line; also supports create/write/surgical edits, deletes, mkdir, copy/move, patchsets, and unified patches. For a new app, game or page, write each complete file in one create/write call; split a single file across calls only past roughly 1,500 lines (write the first part, then append). Native file tools remain the expected route for workspace edits.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -346,7 +346,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'create_file',
-        description: 'Create a NEW file with content. Only use for files that do NOT exist yet. This can create a minimal runnable scaffold; for large apps/games/pages, verify the scaffold with file_stats/read_file, then add systems incrementally with insert_after/replace_lines/patchset instead of one oversized tool call.',
+        description: 'Create a NEW file with content. Only use for files that do NOT exist yet. Write the complete file in one call; split only a very large file (past roughly 1,500 lines) into a first part plus appends.',
         parameters: {
           type: 'object', required: ['filename', 'content'],
           properties: {
