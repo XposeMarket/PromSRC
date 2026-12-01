@@ -25,21 +25,9 @@
 @import './refined-markdown.css';
 @import './right-panel-tabs.css';
 
-/* Desktop chat paint isolation. Do not apply to mobile liquid glass. Layout
-   containment (not paint clipping) keeps menus/glows outside rows intact. */
+@import './desktop-chat-timeline.css';
+
 @media (min-width: 769px) {
-  #chat-messages, .side-chat-main-messages, #background-agent-side-messages {
-    contain: layout;
-  }
-  #chat-messages .msg-shell {
-    contain: layout style;
-  }
-  /* Let Chromium retain each measured height; live rows and rich interactive
-     visuals are excluded so stream scrolling and embedded canvases stay live. */
-  #chat-messages .msg-shell:not(:has([data-live-stream-body], iframe, canvas, video, input, textarea, [contenteditable])) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 160px;
-  }
   #chat-messages .chat-paint-paused *,
   #chat-messages .chat-paint-paused *::before,
   #chat-messages .chat-paint-paused *::after,
