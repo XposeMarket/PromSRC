@@ -476,6 +476,113 @@ export function isCancelIntent(message: string): boolean {
   return /\b(cancel|abort|stop( task)?|do not continue|don't continue)\b/i.test(message);
 }
 
+/**
+ * Task-control commands (stop, cancel, resume, retry, restart) act on a task only
+ * when a person actually issues one: a clause that STARTS with the command verb
+ * (after fillers such as "ok", "please", "can you"), in a short message or in the
+ * first short sentence of a long one. Questions ("will it restart?"), reported
+ * speech (it says “stop the task”), descriptions ("it failed after the restart")
+ * and pasted plans ("I'll stop any orphaned preview") are not commands; they go
+ * to the conversational path instead of pausing, resuming or rerunning the task.
+ */
+export const MAX_TASK_CONTROL_DIRECTIVE_CHARS = 280;
+const MAX_LEADING_COMMAND_CHARS = 120;
+const QUOTED_SEGMENT = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g;
+const POLITE_REQUEST = /^\s*(?:please|pls|plz|kindly|can you|could you|would you|will you|can u|could u)\b/i;
+const QUESTION_OPENER = /^\s*(?:what|why|how|when|where|who|which|whose|did|does|do (?:you|we|i|they)|is|are|was|were|will|would|should|shall|could|can|may|might|has|have|had)\b/i;
+const SENTENCE_SPLIT = /(?<=[.!?])\s+|\n+/;
+const CLAUSE_SPLIT = /[.;!?]+|,\s*|\s+(?:and|then|but|so)\s+/i;
+// A conditional ("if the tests fail, restart it") is an instruction for later, not a command now.
+const CONDITIONAL = /\b(?:if|unless|in case|whenever|once|when)\b/i;
+// An explicit hold ("okay, wait for my approval") cancels a broad acknowledgement.
+const HOLD = /\b(?:wait|hold (?:on|off|it)|not yet|pause|(?:don't|do not) (?:start|continue|proceed|resume|do anything)|before (?:doing|you do|starting|continuing))\b/i;
+const LEADING_FILLER = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|alright|no|nah|so|then|now|just|please|pls|plz|kindly|go ahead and|can you|could you|would you|will you|can u|could u)\b[\s,!:-]*)+/i;
+// A bare verb means this task only when its whole object is the task ("restart this server" and
+// "continue with the explanation" do not): an optional task noun, then only adverbs like "now".
+const TASK_NOUN = /^(?:the (?:task|run|job|work|agent|subagent|review|plan|process|whole thing)|(?:this|that) (?:task|run|job)|it|this|that|them|everything|all|task)\b/i;
+const TRAILING_WORDS = /^(?:(?:now|right now|for now|again|over|from scratch|please|pls|asap|immediately|anyway|here|then|too)\b[\s!.]*)*$/i;
+const CANCEL_VERB = /^(?:cancel|abort|stop|halt|kill)\b/i;
+const CANCEL_PHRASE = /^(?:do not|don't|dont) (?:continue|proceed|resume|keep going|go on)\b/i;
+const RERUN_VERB = /^(?:rerun|re-run|restart|redo)\b/i;
+const RERUN_PHRASE = /^(?:start (?:(?:it|this|that|the task|the run|everything) )?(?:again|over|from scratch)|run (?:(?:it|this|that|the task) )?again)\b/i;
+const RESUME_VERB = /^(?:resume|retry|unpause)\b/i;
+const RESUME_PHRASE = /^try (?:(?:it|that|this) )?again\b/i;
+const CONTINUE_VERB = /^(?:continue|proceed|keep going|carry on|go ahead)\b/i;
+const GO_AHEAD = /^(?:go ahead|proceed|continue|keep going|carry on|do it|do that|apply|use that plan)\b/i;
+const STANDALONE_APPROVAL = /^\s*(?:ok(?:ay)?|yes|yep|sure|go ahead|proceed|continue|keep going|carry on|do it|do that|apply|sounds good|ready|use that plan)[\s.!]*$/i;
+
+export type TaskControlCommand = 'cancel' | 'rerun' | 'resume';
+
+function taskControlCandidate(message: string): string {
+  const raw = String(message || '').trim();
+  if (!raw || raw.length <= MAX_TASK_CONTROL_DIRECTIVE_CHARS) return raw;
+  const first = raw.split(/(?<=[.!?])\s+|\n/)[0]?.trim() || '';
+  return first.length <= MAX_LEADING_COMMAND_CHARS ? first : '';
+}
+
+function verbAimedAtTask(command: string, verb: RegExp, allowWith = false, requireNoun = false): boolean {
+  const match = command.match(verb);
+  if (!match) return false;
+  let tail = command.slice(match[0].length).replace(/^[\s,!:-]+/, '').trim();
+  // continue/go ahead may say "with the task" or "the task with shorter waits"; "with X" alone is not the task.
+  if (allowWith && /^with\s+/i.test(tail)) {
+    tail = tail.replace(/^with\s+/i, '');
+    if (!TASK_NOUN.test(tail)) return false;
+  }
+  const noun = tail.match(TASK_NOUN);
+  if (requireNoun && !noun) return false;
+  if (noun) tail = tail.slice(noun[0].length).trim();
+  if (TRAILING_WORDS.test(tail)) return true;
+  return allowWith && !!noun && /^with\b/i.test(tail);
+}
+
+/** The task-control command a person's message issues, or null when it issues none. */
+export function classifyTaskControlCommand(message: string, opts?: { allowBroadApproval?: boolean }): TaskControlCommand | null {
+  const candidate = taskControlCandidate(message).replace(QUOTED_SEGMENT, ' ').trim();
+  if (!candidate) return null;
+  // Questions (unless phrased as a polite request) and conditionals drop out sentence by sentence,
+  // so "Stop the task. Why did it fail?" still stops while "Will it restart?" never reruns.
+  const sentences = candidate
+    .split(SENTENCE_SPLIT)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence && (POLITE_REQUEST.test(sentence) || !(QUESTION_OPENER.test(sentence) || /\?\s*$/.test(sentence))))
+    .filter((sentence) => !CONDITIONAL.test(sentence));
+  const hold = HOLD.test(candidate);
+  let rerun = false;
+  let resume = false;
+  let broad = !hold && STANDALONE_APPROVAL.test(candidate);
+  for (const sentence of sentences) {
+    for (const part of sentence.split(CLAUSE_SPLIT)) {
+      const command = String(part || '').trim().replace(LEADING_FILLER, '').trim();
+      if (!command) continue;
+      if (CANCEL_PHRASE.test(command) || verbAimedAtTask(command, CANCEL_VERB)) return 'cancel';
+      if (RERUN_PHRASE.test(command) || verbAimedAtTask(command, RERUN_VERB)) rerun = true;
+      else if (RESUME_PHRASE.test(command) || verbAimedAtTask(command, RESUME_VERB) || verbAimedAtTask(command, CONTINUE_VERB, true, true)) resume = true;
+      if (!hold && verbAimedAtTask(command, GO_AHEAD, true)) broad = true;
+    }
+  }
+  if (rerun) return 'rerun';
+  return resume || (opts?.allowBroadApproval && broad) ? 'resume' : null;
+}
+
+export type RecoveryMessageIntent = TaskControlCommand | 'conversation';
+
+/**
+ * What a message sent to a blocked task's recovery conversation asks for.
+ * Team-manager guidance is composed by the runtime as an explicit instruction
+ * and keeps its keyword routing; a person's message must issue a command.
+ */
+export function classifyRecoveryMessageIntent(message: string, source: string): RecoveryMessageIntent {
+  const text = String(message || '').trim();
+  if (!text) return 'conversation';
+  if (source === 'team_manager') {
+    if (isCancelIntent(text)) return 'cancel';
+    if (/\b(rerun|re-run|restart|start again|from scratch)\b/i.test(text)) return 'rerun';
+    return isResumeIntent(text) ? 'resume' : 'conversation';
+  }
+  return classifyTaskControlCommand(text, { allowBroadApproval: source === 'task_panel' }) || 'conversation';
+}
+
 export function isStatusQuestion(message: string): boolean {
   return /\?|^\s*(what|why|how|status|did|where|when)\b/i.test(message)
     || /\b(what happened|why did|status|stuck|failed|error|progress|what went wrong)\b/i.test(message);
@@ -1276,8 +1383,9 @@ export async function handleTaskRecoveryMessage(
   const sourceSessionId = String(opts?.sourceSessionId || task.sessionId || getTaskReplySessionIds(task)[0] || '').trim();
   const visibleMessage = String(opts?.visibleMessage || message).trim();
   const attachmentPreviews = Array.isArray(opts?.attachmentPreviews) ? opts.attachmentPreviews.slice(0, 8) : undefined;
+  const intent = classifyRecoveryMessageIntent(message, source);
 
-  if (isCancelIntent(message)) {
+  if (intent === 'cancel') {
     const ctl = await handleTaskControlAction(sourceSessionId, { action: 'pause', task_id: task.id, note: message });
     const reply = ctl.success ? (ctl.message || `Paused task "${task.title}".`) : `Could not pause task "${task.title}".`;
     persistRecoveryConversationUpdate(task.id, [
@@ -1288,16 +1396,8 @@ export async function handleTaskRecoveryMessage(
     return { handled: true, resumed: false, reply, action: 'cancel' };
   }
 
-  const explicitRerunRequested = /\b(rerun|re-run|restart|start again|from scratch)\b/i.test(message);
-  const broadAffirmation =
-    /\b(retry|try again)\b/i.test(message) ||
-    /^\s*(proceed|go ahead|ok|okay|continue|yes|yep|sure|do it|keep going|sounds good|ready|do that)\.?\s*$/i.test(message) ||
-    /\b(go ahead|continue|resume|proceed|apply|do that|use that plan)\b/i.test(message);
-  const allowBroadRecoveryApproval = source === 'task_panel';
-  const resumeRequestedBroad = isResumeIntent(message) || (allowBroadRecoveryApproval && broadAffirmation);
-
-  if (explicitRerunRequested || resumeRequestedBroad) {
-    const approvedAction: 'resume' | 'rerun' = explicitRerunRequested ? 'rerun' : 'resume';
+  if (intent === 'rerun' || intent === 'resume') {
+    const approvedAction: 'resume' | 'rerun' = intent;
     const resumeBrief = await synthesizeTaskResumeBrief(task, message, approvedAction);
     const summaryReply = approvedAction === 'rerun'
       ? `Rerunning task "${task.title}" from the start with the recovery brief below.\n\n${resumeBrief}`
@@ -1416,8 +1516,9 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   // into the task session so it can resume with that context.
   const clarificationTask = findClarificationWaitingTask(sessionId);
   if (clarificationTask) {
-    // If the user wants to cancel, honour that
-    if (isCancelIntent(message)) {
+    // If the user wants to cancel, honour that. An answer that merely
+    // mentions stopping is still the answer.
+    if (classifyTaskControlCommand(message) === 'cancel') {
       const ctl = await handleTaskControlAction(sessionId, { action: 'pause', task_id: clarificationTask.id, note: message });
       return ctl.success ? `Cancelled task "${clarificationTask.title}".` : null;
     }
@@ -1466,9 +1567,10 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   // ── Path A: Explicit task UUID in the message (original behavior) ───────────
   const explicitTaskId = parseTaskIdFromText(message);
   if (explicitTaskId) {
-    const rerunRequested = isRerunIntent(message);
-    const resumeRequested = isResumeIntent(message);
-    const cancelRequested = isCancelIntent(message);
+    const command = classifyTaskControlCommand(message);
+    const rerunRequested = command === 'rerun';
+    const resumeRequested = command === 'resume';
+    const cancelRequested = command === 'cancel';
     if (!rerunRequested && !resumeRequested && !cancelRequested) return null;
     const action = rerunRequested ? 'rerun' : cancelRequested ? 'pause' : 'resume';
     const ctl = await handleTaskControlAction(sessionId, { action, task_id: explicitTaskId, note: message });
@@ -1481,13 +1583,15 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   const blockedTask = findBlockedTaskForSession(sessionId);
   if (!blockedTask) return null;
 
-  const cancelRequested = isCancelIntent(message);
-  const rerunRequested = isRerunIntent(message);
+  // Only an actual command acts on the blocked task (see classifyTaskControlCommand).
+  const command = classifyTaskControlCommand(message);
+  const cancelRequested = command === 'cancel';
+  const rerunRequested = command === 'rerun';
 
   // Main-chat followups should not auto-resume paused/failed tasks from broad
   // acknowledgements. Let the model see/ask about the task unless the user
   // explicitly asks to resume/rerun/cancel.
-  const resumeRequestedBroad = isResumeIntent(message);
+  const resumeRequestedBroad = command === 'resume';
 
   if (!resumeRequestedBroad && !cancelRequested && !rerunRequested) return null;
 
