@@ -96,6 +96,7 @@ import { buildObsoleteBrandBlockMessage, containsObsoleteProductBrand } from '..
 import { appendSubagentChatMessage } from '../agents-runtime/subagent-chat-store';
 import { buildSubagentAssignmentBlock } from '../agents-runtime/subagent-context';
 import { appendBackgroundSseTrace } from './background-agent-trace';
+import { createRoundActivityWindow } from './round-activity-window';
 import {
   buildTaskContinuitySnapshot,
   formatTaskContinuityForPrompt,
@@ -122,6 +123,7 @@ const BACKGROUND_SESSION_MAX_MESSAGES = 40;
 // Keep the whole bounded active task transcript, including every assistant
 // turn's durable commentary capsule, until the session itself compacts.
 const MAX_RESUME_MESSAGES = BACKGROUND_SESSION_MAX_MESSAGES;
+// Base inactivity window for one round; running tools stretch it (round-activity-window.ts).
 const DEFAULT_ROUND_TIMEOUT_MS = 120_000;
 
 function persistExternallyInterruptedTaskContinuity(
@@ -165,10 +167,6 @@ function persistExternallyInterruptedTaskContinuity(
     ].filter(Boolean).join('\n\n'),
   });
 }
-// How long to wait after the LAST tool call before timing out a round.
-// This resets on every tool_call SSE event so slow-starting models don't
-// burn the budget before their first tool fires.
-const INACTIVITY_TIMEOUT_MS = 120_000;
 const NO_PROGRESS_ROUND_LIMIT = 3;
 const NO_PROGRESS_ROUND_DELAY_MS = 1000;
 
@@ -1582,19 +1580,19 @@ export class BackgroundTaskRunner {
     timeoutMs: number,
     abortSignal?: { aborted: boolean },
     // Optional callback to subscribe to activity pings that reset the inactivity clock.
-    // Pass a function; it receives a "ping" callback the caller should invoke on each
-    // tool_call SSE event. When present, timeoutMs starts after the first ping and then
-    // becomes the inactivity window since the most recent tool activity.
-    onRegisterPing?: (ping: () => void) => void,
+    // The caller invokes the ping on each tool event, optionally with the window to use
+    // from now (a running tool can stretch it). When present, the clock starts at the
+    // first ping; otherwise timeoutMs applies from the start.
+    onRegisterPing?: (ping: (windowMs?: number) => void) => void,
   ): Promise<T> {
     let timeoutId: NodeJS.Timeout | null = null;
 
-    const scheduleTimeout = () => {
+    const scheduleTimeout = (windowMs: number = timeoutMs) => {
       if (timeoutId) clearTimeout(timeoutId);
       timeoutId = setTimeout(() => {
         if (abortSignal) abortSignal.aborted = true;
-        reject(new Error(`Round timeout (${Math.round(timeoutMs / 1000)}s)`));
-      }, timeoutMs);
+        reject(new Error(`Round timeout (${Math.round(windowMs / 1000)}s)`));
+      }, windowMs);
       if (timeoutId && typeof (timeoutId as any).unref === 'function') (timeoutId as any).unref();
     };
 
@@ -1602,7 +1600,7 @@ export class BackgroundTaskRunner {
     const timeoutPromise = new Promise<T>((_, rej) => { reject = rej; });
 
     // Register the ping so callers can start/reset the inactivity window on tool activity.
-    if (onRegisterPing) onRegisterPing(() => scheduleTimeout());
+    if (onRegisterPing) onRegisterPing((windowMs) => scheduleTimeout(windowMs));
 
     if (!onRegisterPing) scheduleTimeout();
     try {
@@ -1650,13 +1648,14 @@ export class BackgroundTaskRunner {
       let attemptResult: { type: string; text: string; thinking?: string };
       // Pass the REFERENCE, not a snapshot, so pause requests update it live
       try {
-        // Wire up inactivity-based timeout: the clock resets each time a tool_call
-        // SSE fires, so the 120s budget is "120s since last tool activity" not
-        // "120s since handleChat was called". This prevents slow-startup models
-        // from burning the whole budget before their first tool fires.
-        let pingInactivityTimeout: (() => void) | null = null;
+        // Inactivity watchdog: the clock starts at the first tool call, stretches to
+        // cover each running tool's own declared bound, and restarts on every tool
+        // result (round-activity-window.ts). A long bounded call is not a hang.
+        let pingInactivityTimeout: ((windowMs?: number) => void) | null = null;
+        const roundWindow = createRoundActivityWindow(roundTimeoutMs);
         const wrappedSendSSE = (event: string, data: any) => {
-          if (event === 'tool_call' && pingInactivityTimeout) pingInactivityTimeout();
+          if (pingInactivityTimeout && event === 'tool_call') pingInactivityTimeout(roundWindow.onToolCall(data?.args));
+          else if (pingInactivityTimeout && event === 'tool_result') pingInactivityTimeout(roundWindow.onToolResult());
           sendSSE(event, data);
         };
         if (task.subagentProfile || task.teamSubagent?.agentId) {
@@ -1698,7 +1697,7 @@ export class BackgroundTaskRunner {
               : undefined,
             providerOverride,
           ),
-          INACTIVITY_TIMEOUT_MS,
+          roundTimeoutMs,
           abortSignal,
           (ping) => { pingInactivityTimeout = ping; },
         );

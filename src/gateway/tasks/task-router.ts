@@ -476,6 +476,42 @@ export function isCancelIntent(message: string): boolean {
   return /\b(cancel|abort|stop( task)?|do not continue|don't continue)\b/i.test(message);
 }
 
+/**
+ * Task-control words (stop, cancel, resume, retry, restart) only act on a task
+ * when a person sends them as a short command. A long message, such as a pasted
+ * recovery plan, uses them as content ("I'll stop any orphaned preview", "the
+ * queued restart"), and a question about them ("why did it stop?") is not a
+ * request. Both belong to the conversational path, not to pause/resume/rerun.
+ */
+export const MAX_TASK_CONTROL_DIRECTIVE_CHARS = 280;
+const CONTROL_QUESTION_OPENER = /^\s*(what|why|how|when|where|who|which|did|does|is|was|were|has|have|had)\b/i;
+
+export function isTaskControlDirective(message: string): boolean {
+  const text = String(message || '').trim();
+  return !!text && text.length <= MAX_TASK_CONTROL_DIRECTIVE_CHARS && !CONTROL_QUESTION_OPENER.test(text);
+}
+
+export type RecoveryMessageIntent = 'cancel' | 'rerun' | 'resume' | 'conversation';
+
+/**
+ * What a message sent to a blocked task's recovery conversation asks for.
+ * Team-manager guidance is composed by the runtime as an explicit instruction
+ * and keeps its keyword routing; a person's message must be a short directive.
+ */
+export function classifyRecoveryMessageIntent(message: string, source: string): RecoveryMessageIntent {
+  const text = String(message || '').trim();
+  if (!text) return 'conversation';
+  if (source !== 'team_manager' && !isTaskControlDirective(text)) return 'conversation';
+  if (isCancelIntent(text)) return 'cancel';
+  if (/\b(rerun|re-run|restart|start again|from scratch)\b/i.test(text)) return 'rerun';
+  const broadAffirmation =
+    /\b(retry|try again)\b/i.test(text) ||
+    /^\s*(proceed|go ahead|ok|okay|continue|yes|yep|sure|do it|keep going|sounds good|ready|do that)\.?\s*$/i.test(text) ||
+    /\b(go ahead|continue|resume|proceed|apply|do that|use that plan)\b/i.test(text);
+  if (isResumeIntent(text) || (source === 'task_panel' && broadAffirmation)) return 'resume';
+  return 'conversation';
+}
+
 export function isStatusQuestion(message: string): boolean {
   return /\?|^\s*(what|why|how|status|did|where|when)\b/i.test(message)
     || /\b(what happened|why did|status|stuck|failed|error|progress|what went wrong)\b/i.test(message);
@@ -1276,8 +1312,9 @@ export async function handleTaskRecoveryMessage(
   const sourceSessionId = String(opts?.sourceSessionId || task.sessionId || getTaskReplySessionIds(task)[0] || '').trim();
   const visibleMessage = String(opts?.visibleMessage || message).trim();
   const attachmentPreviews = Array.isArray(opts?.attachmentPreviews) ? opts.attachmentPreviews.slice(0, 8) : undefined;
+  const intent = classifyRecoveryMessageIntent(message, source);
 
-  if (isCancelIntent(message)) {
+  if (intent === 'cancel') {
     const ctl = await handleTaskControlAction(sourceSessionId, { action: 'pause', task_id: task.id, note: message });
     const reply = ctl.success ? (ctl.message || `Paused task "${task.title}".`) : `Could not pause task "${task.title}".`;
     persistRecoveryConversationUpdate(task.id, [
@@ -1288,16 +1325,8 @@ export async function handleTaskRecoveryMessage(
     return { handled: true, resumed: false, reply, action: 'cancel' };
   }
 
-  const explicitRerunRequested = /\b(rerun|re-run|restart|start again|from scratch)\b/i.test(message);
-  const broadAffirmation =
-    /\b(retry|try again)\b/i.test(message) ||
-    /^\s*(proceed|go ahead|ok|okay|continue|yes|yep|sure|do it|keep going|sounds good|ready|do that)\.?\s*$/i.test(message) ||
-    /\b(go ahead|continue|resume|proceed|apply|do that|use that plan)\b/i.test(message);
-  const allowBroadRecoveryApproval = source === 'task_panel';
-  const resumeRequestedBroad = isResumeIntent(message) || (allowBroadRecoveryApproval && broadAffirmation);
-
-  if (explicitRerunRequested || resumeRequestedBroad) {
-    const approvedAction: 'resume' | 'rerun' = explicitRerunRequested ? 'rerun' : 'resume';
+  if (intent === 'rerun' || intent === 'resume') {
+    const approvedAction: 'resume' | 'rerun' = intent;
     const resumeBrief = await synthesizeTaskResumeBrief(task, message, approvedAction);
     const summaryReply = approvedAction === 'rerun'
       ? `Rerunning task "${task.title}" from the start with the recovery brief below.\n\n${resumeBrief}`
@@ -1416,8 +1445,9 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   // into the task session so it can resume with that context.
   const clarificationTask = findClarificationWaitingTask(sessionId);
   if (clarificationTask) {
-    // If the user wants to cancel, honour that
-    if (isCancelIntent(message)) {
+    // If the user wants to cancel, honour that. A long answer that merely
+    // mentions stopping is still the answer.
+    if (isTaskControlDirective(message) && isCancelIntent(message)) {
       const ctl = await handleTaskControlAction(sessionId, { action: 'pause', task_id: clarificationTask.id, note: message });
       return ctl.success ? `Cancelled task "${clarificationTask.title}".` : null;
     }
@@ -1466,9 +1496,10 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   // ── Path A: Explicit task UUID in the message (original behavior) ───────────
   const explicitTaskId = parseTaskIdFromText(message);
   if (explicitTaskId) {
-    const rerunRequested = isRerunIntent(message);
-    const resumeRequested = isResumeIntent(message);
-    const cancelRequested = isCancelIntent(message);
+    const directive = isTaskControlDirective(message);
+    const rerunRequested = directive && isRerunIntent(message);
+    const resumeRequested = directive && isResumeIntent(message);
+    const cancelRequested = directive && isCancelIntent(message);
     if (!rerunRequested && !resumeRequested && !cancelRequested) return null;
     const action = rerunRequested ? 'rerun' : cancelRequested ? 'pause' : 'resume';
     const ctl = await handleTaskControlAction(sessionId, { action, task_id: explicitTaskId, note: message });
@@ -1481,13 +1512,15 @@ export async function tryHandleBlockedTaskFollowup(sessionId: string, rawMessage
   const blockedTask = findBlockedTaskForSession(sessionId);
   if (!blockedTask) return null;
 
-  const cancelRequested = isCancelIntent(message);
-  const rerunRequested = isRerunIntent(message);
+  // Only a short directive acts on the blocked task (see isTaskControlDirective).
+  const directive = isTaskControlDirective(message);
+  const cancelRequested = directive && isCancelIntent(message);
+  const rerunRequested = directive && isRerunIntent(message);
 
   // Main-chat followups should not auto-resume paused/failed tasks from broad
   // acknowledgements. Let the model see/ask about the task unless the user
   // explicitly asks to resume/rerun/cancel.
-  const resumeRequestedBroad = isResumeIntent(message);
+  const resumeRequestedBroad = directive && isResumeIntent(message);
 
   if (!resumeRequestedBroad && !cancelRequested && !rerunRequested) return null;
 
