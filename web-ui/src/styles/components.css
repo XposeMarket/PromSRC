@@ -9419,6 +9419,17 @@ button.source-panel-row:hover {
 }
 .prom-inline-figure.is-video .prom-inline-media { cursor: auto; width: 100%; }
 .prom-inline-video-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.prom-image-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:5px; font:500 12px/1.3 system-ui,sans-serif; }
+.prom-image-actions button { appearance:none; color:inherit; background:transparent; border:1px solid color-mix(in srgb,currentColor 30%,transparent); border-radius:6px; padding:5px 9px; font:inherit; cursor:pointer; }
+.prom-image-actions button:hover { background:color-mix(in srgb,currentColor 12%,transparent); }
+.prom-image-actions button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.prom-image-actions button:disabled { opacity:.6; cursor:wait; }
+.prom-image-actions [role=status] { font-weight:400; }
+.pc-lightbox .prom-image-actions { color:#eee; margin:0; }
+.pm-mobile-active .prom-image-actions { display:none; }
+.prom-image-context { position:fixed; inset:auto; margin:0; padding:6px; max-width:min(240px,90vw); border:1px solid #666; border-radius:9px; background:#25282e; color:#fff; box-shadow:0 4px 16px #0005; }
+.prom-image-context .prom-image-actions { margin:0; }
+
 .prom-inline-video-row .prom-inline-caption { flex: 1; min-width: 0; }
 .prom-inline-save { flex: none; margin-top: 4px; padding: 4px; border: 0; background: none; color: var(--prom-muted, rgba(127,127,127,.9)); cursor: pointer; line-height: 0; }
 .prom-inline-save:hover { color: var(--prom-text, inherit); }

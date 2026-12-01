@@ -10,6 +10,7 @@
 
 import { installGameProjectCards } from './components/game-project-card.js';
 import { extractCardFences, hasCardFence, installPromCards, renderDataCard, citeChips, extractInlineCards, withoutInlineCards, INLINE_CARD_RE } from './cards/index.js';
+import { imageActions, handleImageAction, imageContextMenu } from './desktop-image-actions.js';
 import { resolveWorkspaceFileLinks } from './workspace-file-links.js';
 export { withoutInlineCards };
 
@@ -1349,7 +1350,7 @@ function resolveWorkspaceImageSources(html) {
       return `<span class="prom-inline-figure is-video"><video class="prom-inline-media" src="${escapeAttr(url)}#t=0.1" controls playsinline preload="metadata" data-workspace-path="${pathAttr}" data-base-src="${escapeAttr(url)}"></video><span class="prom-inline-video-row">${caption || '<span></span>'}${saveIcon}</span></span>`;
     }
     const rest = attrs.replace(/\s(?:loading|class)="[^"]*"/gi, '');
-    return `<span class="prom-inline-figure"><img${rest} src="${escapeAttr(url)}" class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${pathAttr}" role="button" tabindex="0">${caption}</span>`;
+    return `<span class="prom-inline-figure"><img${rest} src="${escapeAttr(url)}" class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${pathAttr}" role="button" tabindex="0">${caption}${typeof document !== 'undefined' && !document.body?.classList.contains('pm-mobile-active') ? imageActions : ''}</span>`;
   });
 }
 
@@ -1397,8 +1398,11 @@ if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {
     if (typeof opener === 'function') {
       try { opener(detail); return; } catch { /* fall through to lightbox */ }
     }
-    openInlineMediaLightbox(detail);
+    if (document.body.classList.contains('pm-mobile-active')) openInlineMediaLightbox(detail);
+    else import('./cards/gallery-lightbox.js').then(({ openLightbox }) => openLightbox([{ src:detail.src, title:detail.name, path }]));
   };
+  document.addEventListener('contextmenu', imageContextMenu);
+  document.addEventListener('click', handleImageAction);
   document.addEventListener('click', activate);
   document.addEventListener('keydown', activate);
 

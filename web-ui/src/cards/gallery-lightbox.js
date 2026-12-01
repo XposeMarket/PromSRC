@@ -1,4 +1,5 @@
 import { installGallerySave } from './gallery-save.js';
+import { imageActions, handleImageAction } from '../desktop-image-actions.js';
 import { installGalleryTouch } from './gallery-touch.js';
 
 export function openLightbox(items, start = 0) {
@@ -38,12 +39,19 @@ dialog.pc-lightbox{box-sizing:border-box;margin:0;border:0;width:100%;height:100
     prepareSave = installGallerySave(box);
     zoom = installGalleryTouch(stage, image, box.querySelector('.pc-lb-save'), d => { if (multi) step(d); }, 64);
     box.addEventListener('close', () => zoom.dispose(), {once:true});
+  } else {
+    box.querySelector('figure').insertAdjacentHTML('beforeend', imageActions);
+    box.querySelector('.prom-image-actions').addEventListener('click', handleImageAction);
   }
   const paint = () => {
     zoom?.reset();
     const it = items[i];
     image.src = it.src || it.thumb;
     image.alt = it.title || '';
+    if (!zoom) {
+      image.dataset.workspacePath = it.path || '';
+      box.querySelector('.prom-image-actions [role=status]').textContent = '';
+    }
     prepareSave?.(image.src, image.alt);
     caption.textContent = it.title || '';
     if (it.page) {
