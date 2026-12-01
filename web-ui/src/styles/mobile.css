@@ -3156,6 +3156,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 .pm-trace-drawer.open {
   display: block;
 }
+.pm-trace-drawer[data-trace-live="1"]:not(.open),
 .pm-trace-drawer[data-trace-completed="1"]:not(.open) {
   display: none !important;
 }
@@ -8984,7 +8985,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 }
 
 /* P1 chat: quiet graphite user panels, white conversation text, gold activity. */
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg.from-user .pm-bubble {
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg.from-user .pm-bubble {
   border: 0;
   background: #363638;
   color: #fff;
@@ -8992,25 +8993,25 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
     inset 0 1px 0 rgba(255, 255, 255, .055),
     0 8px 20px rgba(0, 0, 0, .18);
 }
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg.from-user.voice-worker-handoff .pm-bubble {
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg.from-user.voice-worker-handoff .pm-bubble {
   border: 0;
   background: #363638;
 }
-:root:is([data-skin="blue"], [data-skin="purple"]) body.pm-mobile-active .pm-chat-body .pm-msg .pm-bubble {
+:root:is([data-skin="blue"], [data-skin="purple"]) body.pm-mobile-active .pm-chat-thread .pm-msg .pm-bubble {
   border: 0;
 }
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg.from-user .pm-bubble :where(.markdown-body, p, li, strong, em) {
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg.from-user .pm-bubble :where(.markdown-body, p, li, strong, em) {
   color: #fff;
 }
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg.from-ai .pm-bubble,
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg.from-ai :where(.markdown-body, .pm-live-md, .pm-live-prose, .pm-live-text, .pm-final-answer) {
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg.from-ai .pm-bubble,
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg.from-ai :where(.markdown-body, .pm-live-md, .pm-live-prose, .pm-live-text, .pm-final-answer) {
   color: #f7f5ef;
 }
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-work-timer,
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-handoff-sender {
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-work-timer,
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-handoff-sender {
   color: var(--pm-p1-gold-light);
 }
-:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-body, .pm-agent-chat-page) .pm-msg-status-divider {
+:root[data-skin="p1"] body.pm-mobile-active :is(.pm-chat-thread, .pm-agent-chat-page) .pm-msg-status-divider {
   background: linear-gradient(90deg, rgba(214, 183, 94, .42), rgba(214, 183, 94, .06));
 }
 :root[data-skin="p1"] body.pm-mobile-active .pm-chat-body .pm-trace-compaction[data-status="compacting"] strong::before {
@@ -9697,7 +9698,6 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   padding: 18px 14px calc(var(--pm-tabbar-h) + env(safe-area-inset-bottom) + 128px);
   display: flex;
   flex-direction: column;
-  gap: 18px;
   scrollbar-width: thin;
   overflow-x: hidden;
   overscroll-behavior-y: contain;
@@ -9707,8 +9707,6 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 }
 .pm-mobile-side-thread .pm-msg {
   flex: 0 0 auto;
-  width: 100%;
-  max-width: 100%;
 }
 .pm-mobile-side-thread .pm-msg.from-ai .pm-bubble {
   min-width: 0;
