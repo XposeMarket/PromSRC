@@ -371,7 +371,7 @@
     },
     {
       "name": "Verify sidebar chat metadata stays out of the transcript cache",
-      "run": "npm run test:session-identity-peek",
+      "run": ["npm run test:session-identity-peek", "node scripts/test-desktop-sidebar-title-rail.mjs"],
       "seconds": 1
     },
     {
