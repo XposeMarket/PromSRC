@@ -44,7 +44,7 @@ async function main() {
   }
   assert.equal(seen.length, 60); assert.equal(new Set(seen).size, 60);
 
-  const { galleryTree } = await import('../../web-ui/src/features/right-panel/canvas-list-pages.js');
+  const { galleryTree } = require('../../web-ui/src/features/right-panel/canvas-list-pages.js') as { galleryTree: (root: string, get: (url: string) => Promise<unknown>) => Promise<Array<{ path: string }>> };
   const gallery = await galleryTree('gallery', async (url: string) => {
     const qs = new URL(url, 'http://localhost').searchParams;
     if (qs.get('root') === 'gallery/nested') return { success: true, files: [{ type: 'file', path: 'gallery/nested/a.jpg' }] };
