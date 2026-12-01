@@ -81,7 +81,8 @@ body:not(.pm-mobile-active) .topbar :is(#theme-toggle,#drawerToggle) {
 }
 
 /* Scoped design atoms from the approved Sources reference. Canvas and the chat keep their own styles. */
-body:not(.pm-mobile-active) :is(#sources-minimized-panel, #right-panel:not(.canvas-open)) {
+body:not(.pm-mobile-active) :is(#sources-minimized-panel, #right-panel:not(.canvas-open)),
+dialog.pm-chat-sources {
   --sources-surface: var(--pm-pinned-chat-bg, var(--composer-bg, var(--panel-2)));
   --hover: color-mix(in srgb,var(--text) 5%,transparent); --press: color-mix(in srgb,var(--text) 9%,transparent); --sel: var(--t-accent-soft);
   --text-2: var(--t-text-2); --faint: var(--muted); --border: var(--line); --border-2: var(--t-border-strong);

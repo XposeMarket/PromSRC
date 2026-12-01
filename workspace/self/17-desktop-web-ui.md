@@ -251,3 +251,5 @@ Expanded desktop Sources keeps its place on the right and the chat column moves 
 Task categories show no numeric totals. A nonempty In Progress category shows a green dot in parentheses; Needs You and Paused show red. All other categories and empty categories have plain labels. Counts used inside cards or for paging are unchanged.
 
 Sidebar session lists expose a `needsYou` boolean for outstanding chat questions and approvals, ahead of Working and Unread. No interaction payload is added to the list. Active team and subagent cards have a glowing outline, static when reduced motion is requested.
+
+The desktop Sources dock and mobile chat Sources popover share `components/source-panel-data.js`, `components/desktop-sources-renderers.js`, and `components/source-git-workspace.js`. Keep grouping, counts, file attribution and Git operations there; layout, navigation and the authenticated request transport are host-specific.
