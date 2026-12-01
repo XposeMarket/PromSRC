@@ -1,17 +1,32 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 async function main(): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-brain-scheduled-chat-'));
+  // Session persistence and recall indexing outlive a scheduled turn. The parent
+  // owns cleanup, so no child timer or SQLite handle can race fixture removal.
+  if (!process.argv.includes('--scheduled-chat-fixture')) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-brain-scheduled-chat-'));
+    try {
+      const result = spawnSync(process.execPath, [...process.execArgv, __filename, '--scheduled-chat-fixture'], {
+        env: { ...process.env, PROMETHEUS_DATA_DIR: root, PROMETHEUS_WORKSPACE_DIR: path.join(root, 'workspace') },
+        stdio: 'inherit', timeout: 60_000,
+      });
+      if (result.error) throw result.error;
+      assert.equal(result.status, 0, 'scheduled runner and assertions must finish successfully');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    return;
+  }
+  const root = process.env.PROMETHEUS_DATA_DIR || '';
+  assert.equal(path.dirname(root), os.tmpdir());
+  assert.match(path.basename(root), /^prom-brain-scheduled-chat-[a-zA-Z0-9]+$/);
   const workspace = path.join(root, 'workspace');
-  const previousDataDir = process.env.PROMETHEUS_DATA_DIR;
-  const previousWorkspaceDir = process.env.PROMETHEUS_WORKSPACE_DIR;
-  process.env.PROMETHEUS_DATA_DIR = root;
-  process.env.PROMETHEUS_WORKSPACE_DIR = workspace;
-
-  try {
+  assert.equal(process.env.PROMETHEUS_WORKSPACE_DIR, workspace);
+  {
     const { BrainRunner, createBrainHandleChatAdapter } = await import('./brain-runner');
     const forwardedChatArgs: any[][] = [];
 
@@ -39,6 +54,19 @@ async function main(): Promise<void> {
 
     assert.equal(forwardedChatArgs.length, 3, 'Thought, Dream, and Dream cleanup must each reach handleChat');
     const [thought, dream, cleanup] = forwardedChatArgs;
+    // Check the prompts reaching the actual router, not a private builder name.
+    assert.match(thought[0], /THOUGHT RUN 1 — Observation \+ Seed Capture/);
+    assert.match(dream[0], /BRAIN DREAM - Nightly Synthesis \+ Execution/);
+    assert.match(dream[0], /Thoughts available: 0/);
+    assert.match(dream[0], /next-day continuity decisions/);
+    assert.ok(dream[8].includes('memory'), 'the exact-update guidance requires the unified memory tool');
+    assert.match(dream[0], /memory\(action="update"[^\n]*id="m:xxxxx"/, 'nightly Dream must teach stable-id correction');
+    assert.match(dream[0], /previous_content="exact current bullet text"/, 'nightly Dream must describe the exact-text fallback');
+    assert.doesNotMatch(dream[0], /\bEdit (?:USER|SOUL|MEMORY)\.md/i, 'Dream must not direct raw edits to managed memory files');
+    assert.match(dream[0], /memory\(action="write"/, 'new durable facts must use the unified memory writer');
+    for (const file of ['user', 'soul', 'memory']) assert.ok(dream[0].includes(`file="${file}"`), `route new facts to ${file}`);
+    assert.match(cleanup[0], /second Brain Dream pass: the memory solidifier and skill curator critic/);
+    assert.doesNotMatch(cleanup[0], /BRAIN DREAM - Nightly Synthesis \+ Execution/);
     assert.equal(thought[7], 'cron');
     const { getLocalDateStr, getWindowLabel, getThoughtArtifactKey } = await import('./brain-state');
     assert.equal(thought[1], `brain_thought_${getLocalDateStr(windowStart)}_${getWindowLabel(windowStart)}`, 'session date and name must use the same local window start even when caller date differs');
@@ -77,20 +105,12 @@ async function main(): Promise<void> {
 
     runner.stop('regression_complete');
     console.log('brain scheduled chat integration regression: ok');
-  } finally {
-    // Transcript writes are asynchronous; let them settle before removing fixtures.
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    (await import('../memory-index/recall-index')).closeRecallIndex(process.env.PROMETHEUS_WORKSPACE_DIR!);
-    (await import('../memory-index/sqlite-store')).closeSqliteMemoryConnections(process.env.PROMETHEUS_WORKSPACE_DIR!);
-    if (previousDataDir === undefined) delete process.env.PROMETHEUS_DATA_DIR;
-    else process.env.PROMETHEUS_DATA_DIR = previousDataDir;
-    if (previousWorkspaceDir === undefined) delete process.env.PROMETHEUS_WORKSPACE_DIR;
-    else process.env.PROMETHEUS_WORKSPACE_DIR = previousWorkspaceDir;
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
-main().catch((error) => {
+// A pending promise with an empty event loop must not count as a pass.
+process.exitCode = 1;
+main().then(() => { process.exitCode = 0; }).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
