@@ -1,7 +1,8 @@
 // Loaded only for actionable Tasks requests; the chat route keeps its own host.
 export function createTaskInteractions(c) {
+  const render = (q, currentIndex) => c.question({ ...q, currentIndex, maxIndex: c.maxIndex?.(q) ?? currentIndex });
   return {
-    question(payload) { c.upsert(payload); return c.question({ ...payload, currentIndex:c.index(payload) }); },
+    question(payload) { c.upsert(payload); return render(payload, c.index(payload)); },
     approval: payload => c.approval(payload),
     wire(root, entries, refresh) {
       root.querySelectorAll('[data-pm-approval-action][data-pm-approval-id]').forEach(c.wireApproval);
@@ -21,6 +22,18 @@ export function createTaskInteractions(c) {
           const result=await c.controller.cancel(q.id,{sessionId:entry.sessionId});
           if(result.ok)refresh();else cancel.disabled=false;
         };
+        // ‹ › step arrows: save this step, then repaint the card at the target step.
+        card.querySelectorAll('[data-pm-q-nav]').forEach(nav=>{nav.onclick=event=>{
+          event.stopPropagation(); if(nav.disabled)return;
+          c.remember(nav);
+          const state=c.drafts.get(q.id)||{}; const current=Number(card.dataset.pmQIndex||0);
+          const maxIndex=Math.max(Number(state.maxIndex)||0,Number(card.dataset.pmQMax||0),current);
+          const next=current+(Number(nav.dataset.pmQNav)<0?-1:1);
+          if(next<0||next>maxIndex)return;
+          c.drafts.set(q.id,{...state,index:next,maxIndex,focus:null});
+          card.outerHTML=render(q,next);
+          this.wire(root,entries,refresh);
+        };});
         const submit=card.querySelector('[data-pm-q-submit]');
         if(submit)submit.onclick=async event=>{
           event.stopPropagation();if(submit.disabled)return;submit.disabled=true;
@@ -31,7 +44,7 @@ export function createTaskInteractions(c) {
             stepIndex:Number(card.dataset.pmQIndex||0),advanceStep:true,
             onStepAdvance:({payload,nextIndex})=>{
               c.payload(normalized,payload,nextIndex);
-              card.outerHTML=c.question({...q,currentIndex:nextIndex});
+              card.outerHTML=render(q,nextIndex);
               this.wire(root,entries,refresh);
             },
           });

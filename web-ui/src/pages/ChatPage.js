@@ -61,6 +61,14 @@ import {
 } from '../features/chat/questions/question-model.js';
 import { createQuestionController } from '../features/chat/questions/question-controller.js';
 import { createDesktopQuestionTransport } from '../features/chat/questions/desktop-question-transport.js';
+import {
+  clearDesktopQuestionBlock,
+  desktopQuestionNavTarget,
+  installDesktopQuestionCardInteractions,
+  prepareDesktopQuestionOptionChange,
+  renderDesktopQuestionCard,
+  syncDesktopQuestionCardControls,
+} from '../features/chat/questions/desktop-question-view.js';
 import { restoreCheckpointTimeline } from '../features/chat/runtime/checkpoint-timeline.js';
 import { normalizeRecoveredTraceEntries, normalizeRecoveredTraceEntry } from '../features/chat/runtime/recovered-trace.js';
 import { appendChatSteerWorkflowSplit as appendChatSteerWorkflowSplitRuntime, appendRemoteChatSteer, steerAttachmentsToPreviews } from '../features/chat/runtime/chat-steer-events.js';
@@ -375,6 +383,7 @@ const desktopQuestionController = createQuestionController({
     showToast(title, String(error?.message || error), 'error');
   },
 });
+if (typeof document !== 'undefined') installDesktopQuestionCardInteractions(document);
 
 const {
   controller: desktopTimelineController,
@@ -14515,14 +14524,19 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const assistantApprovalHtml = !isUser ? renderInlineApprovalRequest(msg.approvalRequest) : '';
     // Pending questions are owned by the composer popover. Keep the history
     // copy out of the message stream so the prompt has one stable, actionable
-    // surface directly above the composer. A question-only message then
+    // surface directly above the composer. Answered, cancelled and expired
+    // questions leave no receipt either: the answer goes to the agent and its
+    // reply follows, and a question-only row otherwise sorted below that reply
+    // (mobile drops these rows the same way). A question-only message then
     // renders nothing here.
-    const isPendingQuestionMsg = !!msg.questionRequest && String(msg.questionRequest.status || 'pending').toLowerCase() === 'pending';
+    const questionStatus = msg.questionRequest ? String(msg.questionRequest.status || 'pending').toLowerCase() : '';
+    const isPendingQuestionMsg = questionStatus === 'pending';
     const renderSessionId = String(options.sessionId || window.activeChatSessionId || '').trim();
-    const suppressDockedQuestion = isPendingQuestionMsg
+    const suppressDockedQuestion = (isPendingQuestionMsg
       && !isSideBoundary
       && options.readonly !== true
-      && renderSessionId === String(window.activeChatSessionId || '').trim();
+      && renderSessionId === String(window.activeChatSessionId || '').trim())
+      || (!!questionStatus && !isPendingQuestionMsg);
     if (suppressDockedQuestion && !msg.content && !msg.approvalRequest) return '';
     // A finished approval leaves no row behind (no empty bubble and no
     // "Worked for 0s" header) once its receipt has faded.
@@ -15056,6 +15070,11 @@ function captureQuestionDraftState(root) {
         others: { ...(previous.others || {}) },
         general: String(previous.general || ''),
         index: Number(card.getAttribute('data-question-current-index')) || 0,
+        maxIndex: Math.max(
+          Number(previous.maxIndex) || 0,
+          Number(card.getAttribute('data-question-max-index')) || 0,
+          Number(card.getAttribute('data-question-current-index')) || 0,
+        ),
         composeTarget: card.getAttribute('data-question-compose-target') || '',
         focus: null,
       };
@@ -15089,12 +15108,13 @@ function captureQuestionDraftState(root) {
   } catch {}
   return out;
 }
-function restoreQuestionDraftState(map) {
+function restoreQuestionDraftState(map, target = null) {
   if (!map) return;
   try {
     Object.keys(map).forEach((qid) => {
       const sel = (window.CSS && CSS.escape) ? CSS.escape(qid) : qid;
-      const card = document.querySelector(`.chat-question-popover .chat-question-card[data-question-id="${sel}"]`)
+      const card = (target?.isConnected && target.getAttribute?.('data-question-id') === qid ? target : null)
+        || document.querySelector(`.chat-question-popover .chat-question-card[data-question-id="${sel}"]`)
         || document.querySelector(`.chat-question-card[data-question-id="${sel}"]`);
       if (!card) return;
       const state = map[qid];
@@ -15114,16 +15134,11 @@ function restoreQuestionDraftState(map) {
           el.value = info.value || '';
           if (!info.hidden) el.removeAttribute('hidden');
           else el.setAttribute('hidden', '');
-          const toggle = el.closest('.pq-other-row')?.querySelector('.pq-other-toggle');
-          if (toggle) {
-            toggle.classList.toggle('selected', !info.hidden);
-            toggle.setAttribute('aria-expanded', String(!info.hidden));
-            toggle.setAttribute('aria-pressed', String(!info.hidden));
-          }
         }
       });
       const gen = card.querySelector('[data-question-general-other="1"]');
       if (gen) gen.value = state.general || '';
+      syncDesktopQuestionCardControls(card);
       // Re-focus the textbox the user was typing in and restore the caret,
       // so a streaming re-render mid-keystroke doesn't drop focus.
       try {
@@ -17121,6 +17136,7 @@ function rememberDesktopQuestionPayload(question, payload, index) {
   const state = {
     ...previous,
     index: desktopQuestionStepIndex(question, { index }),
+    maxIndex: Math.max(Number(previous.maxIndex) || 0, desktopQuestionStepIndex(question, { index })),
     checked: Array.isArray(previous.checked) ? previous.checked.slice() : [],
     texts: { ...(previous.texts || {}) },
     others: { ...(previous.others || {}) },
@@ -17172,6 +17188,7 @@ function syncDesktopQuestionComposerPopover(sessionId = window.activeChatSession
   if (!question) {
     host.style.display = 'none';
     host.innerHTML = '';
+    host.__pqMarkup = '';
     host.removeAttribute('data-question-id');
     if (typeof updateDesktopComposerSendButton === 'function') updateDesktopComposerSendButton();
     return;
@@ -17179,10 +17196,16 @@ function syncDesktopQuestionComposerPopover(sessionId = window.activeChatSession
   const qid = String(question.id || '').trim();
   const draft = desktopQuestionDrafts.get(qid) || null;
   const currentIndex = desktopQuestionStepIndex(question, draft);
-  host.innerHTML = renderInlinePrometheusQuestion({ ...question, currentIndex });
+  const markup = renderInlinePrometheusQuestion({ ...question, currentIndex });
+  // Stream repaints call this every tick. An unchanged card keeps its DOM, so
+  // hover, focus, caret and live selections are never rebuilt underneath the user.
+  if (host.__pqMarkup !== markup || !host.firstElementChild) {
+    host.__pqMarkup = markup;
+    host.innerHTML = markup;
+    if (draft) restoreQuestionDraftState({ [qid]: { ...draft, index: currentIndex } });
+  }
   host.style.display = 'block';
   host.setAttribute('data-question-id', qid);
-  if (draft) restoreQuestionDraftState({ [qid]: { ...draft, index: currentIndex } });
   if (typeof updateDesktopComposerSendButton === 'function') updateDesktopComposerSendButton();
 }
 
@@ -19336,7 +19359,12 @@ function updateBackgroundSpawnDockOffset() {
     const chatView = document.getElementById('chat-view');
     const inputArea = document.querySelector('#chat-view > .chat-input-area');
     if (!chatView || !inputArea || document.hidden) return;
-    const edge = inputArea.getBoundingClientRect().top;
+    // The question card floats above the composer; lanes stack above both.
+    const questionCard = document.getElementById('chat-question-popover');
+    const edge = Math.min(
+      inputArea.getBoundingClientRect().top,
+      questionCard?.offsetHeight ? questionCard.getBoundingClientRect().top : Infinity,
+    );
     const bottom = Math.ceil(chatView.getBoundingClientRect().bottom - edge + 8);
     const value = `${bottom}px`;
     if (chatView.style.getPropertyValue('--background-spawn-dock-bottom') !== value) {
@@ -44255,74 +44283,17 @@ function cssEscapeValue(value) {
   return raw.replace(/["\\\]\[]/g, '\\$&');
 }
 
+// Markup lives in features/chat/questions/desktop-question-view.js; this
+// wrapper resolves the active step and the furthest step reached from drafts.
 function renderInlinePrometheusQuestion(item, options = {}) {
   if (!item || !item.id) return '';
   const question = normalizeQuestionRecord(item);
   if (!question.id) return '';
-  const pending = question.status === 'pending';
-  const idAttr = escHtml(question.id);
-  const idArg = encodeInlineJsString(question.id);
-  const statusLabel = question.status === 'answered' ? 'answered' : question.status;
-  const answerMap = new Map((question.answers || []).map((answer) => [String(answer?.id || ''), answer || {}]));
-  const requestedIndex = options.currentIndex ?? item.currentIndex ?? desktopQuestionDrafts.get(question.id)?.index;
+  const draft = desktopQuestionDrafts.get(question.id);
+  const requestedIndex = options.currentIndex ?? item.currentIndex ?? draft?.index;
   const currentIndex = desktopQuestionStepIndex(question, { index: requestedIndex });
-  const visibleQuestions = pending ? [question.questions[currentIndex]] : question.questions;
-  const questionBlocks = visibleQuestions.map((q, visibleIndex) => {
-    if (!q) return '';
-    const answer = answerMap.get(q.id) || {};
-    const qName = `${question.id}__${q.id}`;
-    const qIdArg = encodeInlineJsString(q.id);
-    const selected = Array.isArray(answer.selected) ? answer.selected : [];
-    const other = String(answer.other || '').trim();
-    const text = String(answer.text || '').trim();
-    if (!pending) {
-      const selectedText = selected.length ? selected.join(', ') : '';
-      const answerText = [selectedText, text, other ? `Other: ${other}` : ''].filter(Boolean).join('\n') || 'No answer';
-      return `<div class="chat-approval-scope"><span>${escHtml(q.label)}</span>${escHtml(answerText).replace(/\n/g, '<br>')}</div>`;
-    }
-    const options = (q.options || []).map((option, optIndex) => {
-      const inputId = `${qName}__${optIndex}`;
-      const type = q.mode === 'multi_select' ? 'checkbox' : 'radio';
-      // For single_select radios, allow re-clicking a checked option to deselect it.
-      const deselect = type === 'radio' ? ` onmousedown="toggleQuestionRadio(${encodeInlineJsString(inputId)})"` : '';
-      return `<label for="${escHtml(inputId)}" class="pq-option">
-        <input id="${escHtml(inputId)}" type="${type}" name="${escHtml(qName)}" value="${escHtml(option)}" data-question-id="${escHtml(q.id)}" onchange="handleDesktopQuestionOptionChange(${idArg}, ${qIdArg}, ${encodeInlineJsString(q.mode)})"${deselect} />
-        <span class="pq-option-check" aria-hidden="true"></span>
-        <span class="pq-option-label">${escHtml(option)}</span>
-      </label>`;
-    }).join('');
-    const otherInput = q.allowOther && q.mode !== 'text'
-      ? `<div class="pq-other-row">
-          <button type="button" class="pq-other-toggle" onclick="toggleQuestionOther(${idArg}, ${qIdArg})" aria-expanded="false" aria-pressed="false"><span class="pq-option-check" aria-hidden="true"></span><span>Other…</span></button>
-          <textarea class="pq-input" data-question-other="${escHtml(q.id)}" rows="2" placeholder="Type another answer" aria-label="Other answer for ${escHtml(q.label)}" hidden></textarea>
-        </div>`
-      : '';
-    const textInput = q.mode === 'text'
-      ? `<textarea class="pq-input" data-question-text="${escHtml(q.id)}" rows="3" placeholder="Type your answer" aria-label="${escHtml(q.label)}"></textarea>`
-      : '';
-    return `<div class="pq-block" data-question-compose-id="${escHtml(q.id)}" data-question-compose-mode="${escHtml(q.mode)}" data-question-compose-other="${q.allowOther ? 'true' : 'false'}" style="margin-top:${visibleIndex ? 10 : 0}px">
-      <div class="pq-q-label">${escHtml(q.label)}</div>
-      ${options ? `<div class="pq-options">${options}</div>` : ''}
-      ${textInput}
-      ${otherInput}
-    </div>`;
-  }).join('');
-  return `<div class="chat-approval-card chat-approval-card-low chat-question-card chat-question-card-${escHtml(statusLabel)}" data-question-id="${idAttr}" data-question-current-index="${currentIndex}">
-    ${pending && question.questions.length > 1 ? `<div class="pq-head"><span class="pq-progress" aria-label="Question ${currentIndex + 1} of ${question.questions.length}"><span class="pq-progress-current">${currentIndex + 1}</span><span class="pq-progress-total">/${question.questions.length}</span></span></div>` : ''}
-    ${questionBlocks}
-    ${pending && question.loginHandoff
-      ? `<div class="pq-login-handoff">
-          <span class="pq-login-origin">${escHtml(String(question.loginHandoff.url || ''))}</span><button class="pq-login-open" type="button" onclick="openDesktopLoginHandoff(${encodeInlineJsString(String(question.loginHandoff.url || ''))})">Open browser &amp; log in</button>
-          <span class="pq-login-note">You log in yourself. Prometheus never sees your password.</span>
-        </div>`
-      : ''}
-    ${pending
-      ? `<div class="pq-actions">
-          <button class="pq-submit" type="button" data-question-submit="1" onclick="submitInlinePrometheusQuestion(${idArg}, {sessionId:${encodeInlineJsString(question.sessionId || '')},cardRoot:this.closest('.chat-question-card')})">${currentIndex === question.questions.length - 1 ? 'Submit answer' : 'Next question'}</button>
-          <button class="pq-cancel" type="button" onclick="cancelInlinePrometheusQuestion(${idArg}, {sessionId:${encodeInlineJsString(question.sessionId || '')}})">Cancel</button>
-        </div>`
-      : ''}
-  </div>`;
+  const maxIndex = Math.max(currentIndex, Number(options.maxIndex ?? item.maxIndex ?? draft?.maxIndex) || 0);
+  return renderDesktopQuestionCard(question, { currentIndex, maxIndex, esc: escHtml, js: encodeInlineJsString });
 }
 
 // Login handoff: the agent parked its in-app browser on a login page. On desktop
@@ -44336,40 +44307,19 @@ async function openDesktopLoginHandoff() {
 }
 window.openDesktopLoginHandoff = openDesktopLoginHandoff;
 
-function toggleQuestionOther(questionId, itemId) {
-  const card = document.querySelector(`[data-question-id="${cssEscapeValue(questionId)}"]`);
-  const block = card?.querySelector?.(`[data-question-compose-id="${cssEscapeValue(itemId)}"]`);
-  if (!card || !block) return;
-  const input = block.querySelector('[data-question-other]');
-  const toggle = block.querySelector('.pq-other-toggle');
-  if (!input || !toggle) return;
-  const isOpen = !input.hasAttribute('hidden');
-  if (isOpen) {
-    input.setAttribute('hidden', '');
-    card.removeAttribute('data-question-compose-target');
-  } else {
-    input.removeAttribute('hidden');
-    card.setAttribute('data-question-compose-target', `${String(itemId)}::other`);
-  }
-  toggle.classList.toggle('selected', !isOpen);
-  toggle.setAttribute('aria-expanded', String(!isOpen));
-  toggle.setAttribute('aria-pressed', String(!isOpen));
-  if (!isOpen) {
-    try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch {} }
-  }
-  captureQuestionDraftState();
-}
-
-// Single_select radios can't be deselected natively. On mousedown, if the radio
-// is already checked, cancel the event and uncheck it so the user can clear it.
+// Radios cannot be cleared natively. Arm on the row's mousedown and act on the
+// input's click: on a click-to-advance step a second click advances again,
+// otherwise it clears the selection.
 function toggleQuestionRadio(inputId) {
   try {
     const el = document.getElementById(inputId);
-    if (!el || el.type !== 'radio') return;
-    if (el.checked) {
-      // Defer until after the native click would have re-checked it.
-      setTimeout(() => { el.checked = false; el.dispatchEvent(new Event('change', { bubbles: true })); }, 0);
-    }
+    if (!el || el.type !== 'radio' || !el.checked) return;
+    const armedAt = Date.now();
+    el.addEventListener('click', () => {
+      if (!el.isConnected || Date.now() - armedAt > 1500) return;
+      if (el.closest('.chat-question-card')?.getAttribute('data-question-auto-advance') !== '1') el.checked = false;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, { once: true });
   } catch {}
 }
 
@@ -44410,27 +44360,84 @@ function collectPrometheusQuestionAnswers(question, cardRoot) {
   return { answers, generalOther };
 }
 
-async function handleDesktopQuestionOptionChange(questionId, itemId, mode) {
-  if (String(mode || '').trim().toLowerCase() !== 'single_select') return;
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const question = findPendingPrometheusQuestionForSession(window.activeChatSessionId);
-  if (!question || String(question.id || '') !== String(questionId || '')) return;
-  const normalized = normalizeQuestionRecord(question);
-  const currentIndex = desktopQuestionStepIndex(normalized);
-  const currentQuestion = normalized.questions[currentIndex];
-  if (!currentQuestion || String(currentQuestion.id || '') !== String(itemId || '')) return;
-  const card = document.querySelector(`[data-question-id="${cssEscapeValue(questionId)}"]`);
-  const selected = card?.querySelector(`input[data-question-id="${cssEscapeValue(itemId)}"]:checked`);
-  if (!selected) return;
+function findDesktopQuestionCard(questionId, el = null) {
+  const own = el?.closest?.('.chat-question-card');
+  if (own?.isConnected) return own;
+  const selector = `.chat-question-card[data-question-id="${cssEscapeValue(questionId)}"]`;
+  return document.querySelector(`#chat-question-popover ${selector}`) || document.querySelector(selector);
+}
+
+// Single-question cards and the last step of a multi-question card only
+// select; Submit sends. Earlier single-select steps advance on click.
+async function handleDesktopQuestionOptionChange(questionId, itemId, mode, input = null) {
+  const card = findDesktopQuestionCard(questionId, input);
+  if (!card) return;
+  const advance = prepareDesktopQuestionOptionChange(card, itemId, mode);
+  captureQuestionDraftState(card);
+  if (!advance) return;
+  const stepIndex = Number(card.getAttribute('data-question-current-index')) || 0;
+  // Let the selected row register before the next step replaces it.
+  await new Promise((resolve) => setTimeout(resolve, 140));
+  const live = findDesktopQuestionCard(questionId, card);
+  if (!live || Number(live.getAttribute('data-question-current-index')) !== stepIndex) return;
+  if (!live.querySelector(`input[data-question-id="${cssEscapeValue(itemId)}"]:checked`)) return;
   await submitInlinePrometheusQuestion(questionId, {
-    stepIndex: currentIndex,
+    cardRoot: live,
+    stepIndex,
     advanceStep: true,
     autoAdvance: true,
   });
 }
 
+// Back/forward arrows move between steps the user has already reached. Answers
+// for every step live in desktopQuestionDrafts, so nothing is lost.
+function navigateInlinePrometheusQuestion(id, delta, el = null) {
+  const qid = String(id || '').trim();
+  const card = findDesktopQuestionCard(qid, el);
+  const next = desktopQuestionNavTarget(card, delta);
+  if (!card || next < 0) return false;
+  const captured = captureQuestionDraftState(card)[qid] || desktopQuestionDrafts.get(qid) || {};
+  const maxIndex = Math.max(Number(captured.maxIndex) || 0, Number(card.getAttribute('data-question-max-index')) || 0, next);
+  const state = { ...captured, index: next, maxIndex, focus: null, composeTarget: '' };
+  desktopQuestionDrafts.set(qid, state);
+  let fresh = null;
+  if (card.closest('#chat-question-popover')) {
+    syncDesktopQuestionComposerPopover(window.activeChatSessionId);
+    fresh = findDesktopQuestionCard(qid);
+  } else {
+    const record = desktopQuestionController.findQuestion(qid)?.record;
+    if (!record) return false;
+    const holder = document.createElement('div');
+    holder.innerHTML = renderInlinePrometheusQuestion({ ...record, currentIndex: next, maxIndex });
+    fresh = holder.firstElementChild;
+    if (!fresh) return false;
+    card.replaceWith(fresh);
+  }
+  restoreQuestionDraftState({ [qid]: state }, fresh);
+  const direction = Number(delta) < 0 ? 'prev' : 'next';
+  const focusTarget = fresh?.querySelector(`[data-question-nav="${direction}"]:not(:disabled)`)
+    || fresh?.querySelector('.pq-option input:checked')
+    || fresh?.querySelector('[data-question-nav]:not(:disabled)')
+    || fresh?.querySelector('.pq-option input, .pq-write-input');
+  try { focusTarget?.focus({ preventScroll: true }); } catch {}
+  return true;
+}
+
+// Skip is offered only for optional questions: clear this step's answer and
+// move on (or submit on the last step).
+async function skipInlinePrometheusQuestion(id, options = {}) {
+  const card = findDesktopQuestionCard(id, options.cardRoot);
+  const block = card?.querySelector('[data-question-compose-id]');
+  if (!card || block?.getAttribute('data-question-required') !== 'false') return false;
+  clearDesktopQuestionBlock(card);
+  captureQuestionDraftState(card);
+  return submitInlinePrometheusQuestion(id, { ...options, cardRoot: card });
+}
+
 function focusPrometheusQuestionComposer() {
-  const input = document.getElementById('chat-input');
+  // Validation lands on the card's own answer controls first.
+  const card = document.querySelector('#chat-question-popover .chat-question-card-pending');
+  const input = card?.querySelector('.pq-option input, .pq-write-input') || document.getElementById('chat-input');
   if (!input) return;
   try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch {} }
 }
@@ -44447,7 +44454,12 @@ async function submitInlinePrometheusQuestion(id, options = {}) {
   const cardRoot = options.cardRoot || null;
   const local = desktopQuestionController.findQuestion(id, options.sessionId);
   const localQuestion = local?.record ? normalizeQuestionRecord(local.record) : null;
-  const currentIndex = localQuestion ? desktopQuestionStepIndex(localQuestion) : 0;
+  // The card that was clicked is the authority for its step; drafts can lag a
+  // Tasks card or a just-navigated popover.
+  const cardIndex = Number(cardRoot?.getAttribute?.('data-question-current-index'));
+  const currentIndex = cardRoot?.isConnected && Number.isFinite(cardIndex)
+    ? cardIndex
+    : (localQuestion ? desktopQuestionStepIndex(localQuestion) : 0);
   const submitOptions = {
     ...options,
     stepIndex: options.stepIndex === undefined ? currentIndex : options.stepIndex,
@@ -44828,7 +44840,8 @@ window.resolveInlineApproval ||= resolveInlineApproval;
 window.submitInlinePrometheusQuestion ||= submitInlinePrometheusQuestion;
 window.renderInlinePrometheusQuestion ||= renderInlinePrometheusQuestion;
 window.cancelInlinePrometheusQuestion ||= cancelInlinePrometheusQuestion;
-if (typeof window.toggleQuestionOther !== 'function') window.toggleQuestionOther = toggleQuestionOther;
+window.navigateInlinePrometheusQuestion ||= navigateInlinePrometheusQuestion;
+window.skipInlinePrometheusQuestion ||= skipInlinePrometheusQuestion;
 if (typeof window.toggleQuestionRadio !== 'function') window.toggleQuestionRadio = toggleQuestionRadio;
 if (typeof window.handleDesktopQuestionOptionChange !== 'function') window.handleDesktopQuestionOptionChange = handleDesktopQuestionOptionChange;
 if (typeof window.loadApprovalProcessRun !== 'function') window.loadApprovalProcessRun = loadApprovalProcessRun;

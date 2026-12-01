@@ -35,7 +35,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.setContent('<html><body class="pm-mobile-active"><main class="pm-app"><form id="pm-composer" class="pm-composer has-pending-question"><div id="pm-mobile-question-popover" class="pm-mobile-question-popover" hidden></div></form></main></body></html>');
   await page.addStyleTag({ content: css });
-  const sources = [fn(renderer, '_renderMobileQuestionCard'), ...['_mobileQuestionToggleOption', '_mobileQuestionToggleOther', '_mobileQuestionRememberDraft', '_captureMobileQuestionDraftState', '_restoreMobileQuestionDraftState', '_paintMobileQuestionComposerPopover'].map(n => fn(pages, n)), fn(runtime, '_isQuestionKeyboardTarget'), fn(runtime, '_revealQuestionInput')];
+  const sources = [fn(renderer, '_renderMobileQuestionCard'), ...['_mobileQuestionToggleOption', '_mobileQuestionToggleOther', '_mobileQuestionRememberDraft', '_captureMobileQuestionDraftState', '_restoreMobileQuestionDraftState', '_mobileQuestionStepIndex', '_mobileQuestionMaxIndex', '_paintMobileQuestionComposerPopover'].map(n => fn(pages, n)), fn(runtime, '_isQuestionKeyboardTarget'), fn(runtime, '_revealQuestionInput')];
   await page.evaluate(({ sources, keySource }) => {
     window.eval(`const _mobileQuestionDrafts = new Map();
       const _normalizeMobileQuestion = q => q;

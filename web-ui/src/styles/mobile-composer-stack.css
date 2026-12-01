@@ -1085,8 +1085,28 @@ body.pm-mobile-active #pm-composer.has-pending-question .pm-mobile-question-popo
   overflow-y: auto;
 }
 .pm-q-answered { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* ‹ X/X › step arrows: revisit an earlier answer on multi-question cards. */
+.pm-q-head { gap: 0; margin: -6px -8px -4px 0; }
+.pm-q-head .pm-q-progress { min-width: 30px; text-align: center; }
+.pm-q-nav {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+.pm-q-nav svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.pm-q-nav:disabled { opacity: 0.28; }
+.pm-q-nav:not(:disabled):active { background: color-mix(in srgb, currentColor 14%, transparent); }
+.pm-q-nav:focus-visible { outline: 2px solid color-mix(in srgb, #38bdf8 70%, transparent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
-  .pm-q-opt, .pm-q-other-toggle, .pm-q-check, .pm-q-check::after { transition: none; }
+  .pm-q-opt, .pm-q-other-toggle, .pm-q-check, .pm-q-check::after, .pm-q-nav { transition: none; }
 }
 
 /* Protected saved-access add-secret host (#821). Lives here, not mobile.css,

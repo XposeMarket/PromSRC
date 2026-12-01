@@ -9005,6 +9005,7 @@ function _captureMobileQuestionDraftState(root) {
         composeTarget: card.getAttribute('data-pm-q-compose-target') || previous.composeTarget || '',
         focus: null,
       };
+      state.maxIndex = Math.max(Number(previous.maxIndex) || 0, Number(card.getAttribute('data-pm-q-max')) || 0, state.index);
       card.querySelectorAll('[data-pm-q]').forEach((block) => {
         const bid = block.getAttribute('data-pm-q') || '';
         state.selected[bid] = Array.from(block.querySelectorAll('.pm-q-opt.selected'))
@@ -9135,6 +9136,28 @@ function _mobileQuestionStepIndex(q, state = _mobileQuestionDrafts.get(String(q?
   const raw = Number(state?.index);
   return Number.isFinite(raw) ? Math.max(0, Math.min(total - 1, Math.floor(raw))) : 0;
 }
+// Furthest step the user has reached; the forward arrow stops there.
+function _mobileQuestionMaxIndex(q, state = null) {
+  const saved = _mobileQuestionDrafts.get(String(q?.id || '').trim());
+  return Math.max(Number(state?.maxIndex) || 0, Number(saved?.maxIndex) || 0, _mobileQuestionStepIndex(q, state || saved));
+}
+// ‹ › around the X/X counter: revisit a reached step without losing answers.
+function _mobileQuestionNav(btn, delta) {
+  const card = btn?.closest?.('[data-pm-q-card]');
+  const qid = String(card?.getAttribute('data-pm-q-card') || '').trim();
+  const host = card?.parentElement;
+  if (!card || !qid || btn.disabled || host?.id !== 'pm-mobile-question-popover') return false;
+  const captured = _captureMobileQuestionDraftState(host)[qid] || _mobileQuestionDrafts.get(qid) || {};
+  const current = Number(card.getAttribute('data-pm-q-index')) || 0;
+  const total = Number(card.getAttribute('data-pm-q-total')) || 1;
+  const maxIndex = Math.max(Number(captured.maxIndex) || 0, current);
+  const next = current + (Number(delta) < 0 ? -1 : 1);
+  if (next < 0 || next >= total || next > maxIndex) return false;
+  const state = { ...captured, index: next, maxIndex, focus: null };
+  _mobileQuestionDrafts.set(qid, state);
+  _syncMobileQuestionComposerPopover(__pmChat.activeSessionId, { [qid]: state });
+  return true;
+}
 function _rememberMobileQuestionPayload(q, payload, index) {
   const qid = String(q?.id || '').trim();
   if (!qid || !payload) return null;
@@ -9142,6 +9165,7 @@ function _rememberMobileQuestionPayload(q, payload, index) {
   const state = {
     ...previous,
     index: _mobileQuestionStepIndex(q, { index }),
+    maxIndex: Math.max(Number(previous.maxIndex) || 0, _mobileQuestionStepIndex(q, { index })),
     selected: { ...(previous.selected || {}) },
     texts: { ...(previous.texts || {}) },
     others: { ...(previous.others || {}) },
@@ -9225,7 +9249,7 @@ function _getPendingQuestionForSession(sessionId) {
 }
 
 function _paintMobileQuestionComposerPopover(host, composer, question, currentIndex, draftMap, sessionId) {
-  const markup = _renderMobileQuestionCard({ ...question, currentIndex });
+  const markup = _renderMobileQuestionCard({ ...question, currentIndex, maxIndex: _mobileQuestionMaxIndex(question, draftMap?.[String(question.id || '')]) });
   // Streaming/recovery refreshes must not replace an unchanged interactive
   // card: that restarts check transitions, loses the caret and blurs iOS inputs.
   if (!host.hidden && host.__pmQuestionMarkup === markup && host.firstElementChild) return;
@@ -9338,6 +9362,7 @@ if (typeof window !== 'undefined' && !window.__pmMobileQuestionBridgeInstalled) 
   window._mobileQuestionToggleOption = _mobileQuestionToggleOption;
   window._mobileQuestionToggleOther = _mobileQuestionToggleOther;
   window._mobileQuestionRememberDraft = _mobileQuestionRememberDraft;
+  window._mobileQuestionNav = _mobileQuestionNav;
   window._submitMobileQuestion = _submitMobileQuestion;
   window._cancelMobileQuestion = _cancelMobileQuestion;
   wsEventBus.on('question_created', async (msg = {}) => {
@@ -12675,7 +12700,7 @@ export {
 export async function prepareMobileTaskInteractions() {
   const [host] = await Promise.all([import('../features/tasks/mobile-interactions.js'), loadMobileChatRendererRuntime(), _ensureMobileQuestionController()]);
   return host.createTaskInteractions({
-    upsert:_upsertMobileQuestion, question:_renderMobileQuestionCard, index:_mobileQuestionStepIndex,
+    upsert:_upsertMobileQuestion, question:_renderMobileQuestionCard, index:_mobileQuestionStepIndex, maxIndex:_mobileQuestionMaxIndex,
     approval:_renderMobileApprovalCard, wireApproval:_wireMobileApprovalActionButton,
     wireProcess:_wireMobileProcessRunActions, expiry:_ensureMobileApprovalExpiryTicker,
     restore:_restoreMobileQuestionDraftState, drafts:_mobileQuestionDrafts, remember:_mobileQuestionRememberDraft,

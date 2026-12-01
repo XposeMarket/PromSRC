@@ -27,7 +27,9 @@ assert.match(cardSource, /pm-q-check/, 'select options must expose a checklist i
 assert.match(cardSource, /aria-pressed="false"/, 'select options must expose their selection state');
 assert.match(cardSource, /data-pm-q-other=.*hidden/, 'Other text input must start hidden');
 assert.match(questionModel, /const currentIndex = Number\.isFinite\(Number\(rawCurrentIndex\)\)/, 'the shared question model must preserve the active question index');
-assert.match(mobilePages, /_renderMobileQuestionCard\(\{\s*\.\.\.question,\s*currentIndex\s*\}\)/, 'the mobile composer must pass the active question index into the renderer');
+assert.match(mobilePages, /_renderMobileQuestionCard\(\{\s*\.\.\.question,\s*currentIndex,\s*maxIndex:/, 'the mobile composer must pass the active and furthest question index into the renderer');
+assert.match(cardSource, /_mobileQuestionNav\(this, -1\)[\s\S]*?pm-q-progress-current[\s\S]*?_mobileQuestionNav\(this, 1\)/, 'step arrows must sit before and after the X/X counter');
+assert.match(mobilePages, /function _mobileQuestionNav\(/, 'mobile question cards must support back/forward step navigation');
 assert.match(questionController, /const missing = getMissingQuestionAnswers\(/, 'the lifecycle controller must validate question answers before submission');
 assert.match(questionController, /questions: \[question\.questions\[currentStep\]\]/, 'the lifecycle controller must validate only the active step before advancing');
 assert.match(mobilePages, /advanceStep: true/, 'the mobile question card must advance intermediate steps without submitting early');
