@@ -44,6 +44,7 @@ import { createDesktopSendChatRuntime } from '../features/chat/runtime/desktop-s
 import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
+import { fillMissingRowFields, userRowIdentity } from '../features/chat/core/chat-user-row-identity.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
 const desktopManualCompact = createDesktopManualCompact(() => ({
@@ -87,6 +88,7 @@ import {
   backgroundAgentFollowUpLink,
   backgroundAgentLaneExecutionId,
   backgroundAgentLaneKey,
+  backgroundAgentLaneRecords,
   backgroundAgentLaneRoundState,
   backgroundAgentPreview,
   backgroundAgentRecordToMessage,
@@ -4633,11 +4635,9 @@ function updateCreativeModeControls() {
   const widthLockMessage = getCanvasWidthLockMessage();
   const browserState = getBrowserCanvasState();
   const browserSurfaceActive = isBrowserCanvasSurfaceActive();
-  const badge = document.getElementById('creative-mode-badge');
   const canvasToggleBtn = document.getElementById('canvas-toggle-btn');
   const backBtn = document.getElementById('canvas-context-btn');
   const resizeHandle = document.getElementById('rp-resize');
-  const exitButtons = document.querySelectorAll('[data-creative-mode-exit]');
   const modeButtons = document.querySelectorAll('[data-creative-mode-btn]');
   const browserSurfaceButtons = [
     document.getElementById('canvas-browser-surface-btn'),
@@ -4653,19 +4653,6 @@ function updateCreativeModeControls() {
 
   if (root) root.dataset.creativeMode = mode || '';
   if (document.body) document.body.classList.toggle('browser-surface-active', browserSurfaceActive);
-
-  if (badge) {
-    if (meta) {
-      badge.style.display = 'inline-flex';
-      badge.style.borderColor = meta.accent;
-      badge.style.background = meta.glow;
-      badge.style.color = meta.accent;
-      badge.textContent = `${meta.title} active`;
-    } else {
-      badge.style.display = 'none';
-      badge.textContent = '';
-    }
-  }
 
   modeButtons.forEach((btn) => {
     const btnMode = normalizeCreativeMode(btn.dataset.creativeModeBtn);
@@ -4684,9 +4671,6 @@ function updateCreativeModeControls() {
     }
   });
 
-  exitButtons.forEach((btn) => {
-    btn.style.display = meta ? 'inline-flex' : 'none';
-  });
   browserSurfaceButtons.forEach((btn) => {
     btn.dataset.active = browserSurfaceActive ? 'true' : 'false';
     btn.title = browserSurfaceActive ? 'Close browser surface' : 'Show browser activity';
@@ -4722,30 +4706,9 @@ function updateCreativeModeControls() {
   }
 }
 
-function renderNativeBrowserTabs(state, nativeProvider) {
-  const tabsEl = document.getElementById('browser-canvas-native-tabs');
-  if (!tabsEl) return;
-  const tabs = normalizeNativeBrowserTabs(state.nativeTabs);
-  if (!nativeProvider || !state.active) {
-    tabsEl.style.display = 'none';
-    tabsEl.innerHTML = '';
-    return;
-  }
-  const activeTabId = String(state.activeNativeTabId || '').trim();
-  tabsEl.style.display = 'flex';
-  tabsEl.innerHTML = `${tabs.map((tab) => {
-    const tabIdArg = JSON.stringify(tab.id).replace(/"/g, '&quot;');
-    const active = tab.id === activeTabId || (!activeTabId && tab.active);
-    const title = tab.title || (tab.url === 'about:blank' ? 'New Tab' : tab.url);
-    return `
-      <div class="browser-native-tab${active ? ' active' : ''}" role="tab" aria-selected="${active ? 'true' : 'false'}" tabindex="0" onclick="selectNativeBrowserCanvasTab(${tabIdArg}, event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectNativeBrowserCanvasTab(${tabIdArg}, event)}" title="${escHtml(tab.url || title)}">
-        <span style="width:7px;height:7px;border-radius:999px;background:${tab.loading ? '#fbbf24' : (active ? '#38bdf8' : '#64748b')};flex:0 0 auto"></span>
-        <span class="browser-native-tab-title">${escHtml(title)}</span>
-        <button class="browser-native-tab-close" type="button" title="Close tab" aria-label="Close ${escHtml(title)}" onclick="closeNativeBrowserCanvasTab(${tabIdArg}, event)">×</button>
-      </div>
-    `;
-  }).join('')}
-  <button class="browser-native-tab-new" type="button" title="New tab" aria-label="New tab" onclick="newNativeBrowserCanvasTab()">+</button>`;
+// In-app browser pages are tabs in the right panel's top strip (features/right-panel).
+function renderNativeBrowserTabs() {
+  rightPanelTabs.api?.syncBrowserTabs();
 }
 
 let browserSurfaceRendererModule = null;
@@ -16545,6 +16508,8 @@ function hasStoppedBubbleForRestartPacket(history, packet) {
   return false;
 }
 
+const mergeSameUserRow = (target, source) => fillMissingRowFields(mergeChatMessageMetadata(target, source), source);
+
 function userDuplicateKey(msg) {
   if (String(msg?.role || '') !== 'user') return '';
   const content = normalizedChatText(msg?.content || '');
@@ -16575,6 +16540,7 @@ function reconcileChatHistoryAfterMerge(history) {
   const source = Array.isArray(history) ? history.filter((msg) => msg && typeof msg === 'object' && !isInternalChatMessage(msg)) : [];
   const out = [];
   const seenUsers = new Map();
+  const seenUserIds = new Map();
   const hasGatewayRestartCheckpoint = source.some(isGatewayRestartCheckpointMessage);
   for (const raw of source) {
     const msg = { ...raw };
@@ -16613,6 +16579,11 @@ function reconcileChatHistoryAfterMerge(history) {
       });
       continue;
     }
+    const userId = userRowIdentity(msg);
+    if (userId && seenUserIds.has(userId)) {
+      mergeSameUserRow(out[seenUserIds.get(userId)], msg);
+      continue;
+    }
     const userKey = userDuplicateKey(msg);
     if (userKey) {
       const existingIndex = seenUsers.get(userKey);
@@ -16622,11 +16593,13 @@ function reconcileChatHistoryAfterMerge(history) {
           out[existingIndex] = chatMessageRichnessScore(msg) > chatMessageRichnessScore(existing)
             ? mergeChatMessageMetadata(msg, existing)
             : mergeChatMessageMetadata(existing, msg);
+          if (userId) seenUserIds.set(userId, existingIndex);
           continue;
         }
       }
       seenUsers.set(userKey, out.length);
     }
+    if (userId) seenUserIds.set(userId, out.length);
     out.push(msg);
   }
   return out;
@@ -16776,6 +16749,7 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
   const merged = [];
   const byKey = new Map();
   const byAssistantContent = new Map();
+  const byUserId = new Map();
   const addOrMerge = (raw, source) => {
     if (!raw || typeof raw !== 'object' || isInternalChatMessage(raw)) return;
     const msg = {
@@ -16784,6 +16758,12 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
       content: raw.content || '',
       timestamp: raw.timestamp || Date.now(),
     };
+    const userId = userRowIdentity(msg);
+    if (userId && byUserId.has(userId)) {
+      mergeSameUserRow(byUserId.get(userId), msg);
+      return;
+    }
+    if (userId) byUserId.set(userId, msg);
     const key = chatMessageMergeKey(msg);
     const contentKey = assistantContentMergeKey(msg);
     const existingByContent = contentKey ? byAssistantContent.get(contentKey) : null;
@@ -20486,7 +20466,7 @@ async function loadSourceRuns(sid, force = false) {
     const data = await api(`/api/background?sessionId=${encodeURIComponent(sid)}`);
     if (!Array.isArray(data?.statuses)) throw Error('Missing run list');
     request.records = data.statuses.filter(r => r?.id && r.spawnerSessionId === sid).map(r => ({
-      id: r.id, sessionId: sid, status: r.state, startedAt: r.startedAt, completedAt: r.completedAt,
+      id: r.id, sessionId: sid, status: r.state === 'in_progress' ? 'running' : r.state, startedAt: r.startedAt, completedAt: r.completedAt,
       updatedAt: r.completedAt || r.startedAt, providerId: r.providerId, model: r.model, reasoningEffort: r.reasoningEffort || r.executor_reasoning_effort,
       agentName: r.agentName, taskTitle: r.taskTitle || r.tags?.find(t => typeof t === 'string' && !t.includes(':')),
       task: r.promptPreview, result: r.result, error: r.error, fileChanges: r.fileChanges,
@@ -20497,6 +20477,10 @@ async function loadSourceRuns(sid, force = false) {
 }
 function sourceRecordsForThread(sid) {
   const records = new Map(backgroundAgentWorkForSession(sid).map(r => [r.id, r]));
+  for (const live of backgroundAgentLaneRecords(ensureBackgroundSpawnDockMap().values(), sid, window.activeChatSessionId)) {
+    const local = records.get(live.id);
+    records.set(live.id, { ...local, ...live, agentName: local?.agentName || resolveBackgroundAgentIdentity(live.id, {}).name });
+  }
   for (const r of sourceRunSnapshot.sid === sid ? sourceRunSnapshot.records : []) {
     const local = records.get(r.id);
     records.set(r.id, { ...local, ...r,
@@ -20639,10 +20623,15 @@ function renderSourcePanel() {
   const filterButton = document.getElementById('source-panel-filter');
   if (filterButton) filterButton.setAttribute('aria-pressed', sourcePanelState.filterOpen ? 'true' : 'false');
   const data = panelModel(sourcePanelData());
-  document.querySelectorAll('[data-source-tab]').forEach(b => { const k = b.dataset.sourceTab; const n = data.counts[k]; const label = k[0].toUpperCase() + k.slice(1); b.innerHTML = label + (n == null ? '' : ` <span>${n}</span>`); });
-  const expanded = new Set(Array.from(body.querySelectorAll('details[open]'), d => d.dataset.run || 'environment'));
-  body.innerHTML = `${tab === 'overview' ? sourcePanelScopeMarkup() : ''}${tab === 'overview' ? renderSourcePanelOverview(data) : tab === 'timeline' ? renderSourcePanelTimeline(data) : tab === 'files' ? renderSourcePanelFiles(data) : renderReferenceGit(data)}`;
-  for (const d of body.querySelectorAll('details')) if (expanded.has(d.dataset.run || 'environment')) d.open = true;
+  document.querySelectorAll('[data-source-tab]').forEach(b => { const k = b.dataset.sourceTab; const n = data.counts[k]; const label = k[0].toUpperCase() + k.slice(1); const next = label + (n == null ? '' : ` <span>${n}</span>`); if (b.innerHTML !== next) b.innerHTML = next; });
+  const html = `${tab === 'overview' ? sourcePanelScopeMarkup() : ''}${tab === 'overview' ? renderSourcePanelOverview(data) : tab === 'timeline' ? renderSourcePanelTimeline(data) : tab === 'files' ? renderSourcePanelFiles(data) : renderReferenceGit(data)}`;
+  // Agent ticks re-render often; identical markup is skipped (flicker, lost hover/scroll).
+  if (body.__sourceHtml !== html || !body.childElementCount) {
+    const expanded = new Set(Array.from(body.querySelectorAll('details[open]'), d => d.dataset.run || 'environment'));
+    body.innerHTML = html;
+    body.__sourceHtml = html;
+    for (const d of body.querySelectorAll('details')) if (expanded.has(d.dataset.run || 'environment')) d.open = true;
+  }
   const mini = document.getElementById('sources-minimized-panel');
   if (mini?.classList.contains('is-visible')) renderSourcesMinimizedPanel();
 }
@@ -42429,6 +42418,11 @@ function rightPanelTabs() {
   return rightPanelTabs.api ||= createRightPanelTabs({
     fileTabs: () => canvasTabs, activeFileId: () => activeCanvasTabId, isCanvasOpen: () => canvasOpen,
     browserActive: isBrowserCanvasSurfaceActive, browserLive: () => getBrowserCanvasState().active === true,
+    browserTabs: () => {
+      const state = getBrowserCanvasState();
+      if (!state.active || !isBrowserCanvasInHouseProvider(state) || !getNativeBrowserSurfaceApi()) return null;
+      return { tabs: normalizeNativeBrowserTabs(state.nativeTabs), activeId: String(state.activeNativeTabId || '').trim() };
+    },
     creativeMode: () => isStructuredCreativeMode() && normalizeCreativeMode(window.currentCreativeMode),
     showFiles: () => { canvasBrowserCollapsed = false; updateCanvasWorkspaceChrome(); canvasLoadWorkspaceFiles().catch(() => {}); },
     chatContext: () => ({ root: sourcePanelRemoteRoot()?.root || canvasProjectRoot, edits: sourcePanelData().edits, prs: sourcePanelState.gitRemoteData?.prs, processes: sourcePanelState.processRuns }),
