@@ -65,6 +65,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify skill discovery results and availability filtering",
+      "run": "node --require tsx/cjs scripts/test-skill-discovery-results.cjs",
+      "seconds": 3
+    },
+    {
       "name": "Verify replay-gated skill promotion",
       "run": "npm run test:skill-promotion",
       "seconds": 2
