@@ -90,6 +90,11 @@
       "seconds": 2
     },
     {
+      "name": "Verify strict skill catalog and installed routing examples",
+      "run": "npm run test:strict-skill-catalog && npm run test:skill-catalog-routing",
+      "seconds": 8
+    },
+    {
       "name": "Verify skill routing stays fast on long pastes (event-loop stall guard)",
       "run": "npm run test:skill-matcher-perf",
       "seconds": 1
