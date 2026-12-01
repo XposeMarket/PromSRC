@@ -14,8 +14,10 @@ import { assertCurrentPluginPermission } from '../../../permission-manifest.js';
 import type { PrometheusExtensionApi, PrometheusToolExecutionResult } from '../../../runtime-api.js';
 import { connectorConnected, getLiveConnector, notConnected, toolError, toolOk } from './connector-helpers.js';
 
-export const API_REQUEST_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
-const MAX_PATH_CHARS = 2000;
+// Path validation, form encoding and the method list are shared with manifest-only
+// API plugins (extensions/api-plugin), so every raw API tool applies the same rules.
+import { API_REQUEST_METHODS, encodeFormBody, validateConnectorApiPath } from '../../../api-plugin/api-spec.js';
+export { API_REQUEST_METHODS, encodeFormBody, validateConnectorApiPath };
 const MAX_BODY_CHARS = 200_000;
 const MAX_RESULT_CHARS = 60_000;
 
@@ -41,30 +43,6 @@ export interface ConnectorApiRequestSpec<C> {
 
 export function apiRequestToolName(connectorId: string): string {
   return `connector_${connectorId}_api_request`;
-}
-
-/** Relative provider paths only: no scheme, host, traversal, whitespace, or control chars. */
-export function validateConnectorApiPath(path: unknown): string | null {
-  const value = typeof path === 'string' ? path.trim() : '';
-  if (!value) return 'path is required.';
-  if (!value.startsWith('/') || value.startsWith('//')) return 'path must be a relative API path starting with a single /.';
-  if (/[\s\x00-\x1f\\@]/.test(value) || /:\/\//.test(value)) return 'path must not contain whitespace, backslashes, @, control characters, or a URL scheme.';
-  if (value.split('?')[0].split('/').some((seg) => seg === '..' || seg === '.' || /^%2e/i.test(seg))) return 'path must not contain . or .. segments.';
-  if (value.length > MAX_PATH_CHARS) return `path must be ${MAX_PATH_CHARS} characters or fewer.`;
-  return null;
-}
-
-/** Stripe-style form flattening: {a:{b:1}, c:[x,y]} -> a[b]=1&c[0]=x&c[1]=y */
-export function encodeFormBody(body: unknown): string {
-  const params = new URLSearchParams();
-  const walk = (value: unknown, key: string) => {
-    if (value === undefined || value === null) return;
-    if (Array.isArray(value)) { value.forEach((v, i) => walk(v, `${key}[${i}]`)); return; }
-    if (typeof value === 'object') { for (const [k, v] of Object.entries(value as Record<string, unknown>)) walk(v, key ? `${key}[${k}]` : k); return; }
-    params.append(key, String(value));
-  };
-  walk(body, '');
-  return params.toString();
 }
 
 async function resolveBase<C>(spec: ConnectorApiRequestSpec<C>, c: C, name: string): Promise<string> {

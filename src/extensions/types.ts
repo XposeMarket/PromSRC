@@ -1,5 +1,6 @@
 import type { PluginPermissions } from './permission-manifest.js';
 import type { PromptSignalConfig } from '../runtime/prompt-signal-matcher.js';
+import type { ApiPluginSpec } from './api-plugin/api-spec.js';
 
 export type ExtensionKind = 'provider' | 'connector' | 'mcp_preset' | 'integration';
 export type ExtensionTrustLevel = 'core' | 'bundled' | 'local' | 'third_party' | 'marketplace';
@@ -154,6 +155,8 @@ export type ExtensionDescriptor = {
   };
   compatibility?: { pluginApi?: string; prometheus?: string };
   permissions?: PluginPermissions;
+  /** Manifest-only REST API: one `connector_<id>_api_request` tool, no index.js (see api-plugin/api-spec.ts). */
+  api?: ApiPluginSpec;
   connection?: {
     schemaVersion: 1;
     /** Natural-language/provider identities accepted by universal connection discovery. */
