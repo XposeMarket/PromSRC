@@ -114,7 +114,7 @@ try {
     assert.ok(Math.abs(right.y + right.height / 2 - left.y - left.height / 2) <= 2, 'shield must be on the attachment row');
   };
   await toolbar(true);
-  await beside('.ea-composer-plus');
+  await beside('.agent-toggle .chat-attach-btn');
   const integrated = async () => {
     const shell = await area.boundingBox(),
       plan = await slot.boundingBox();
@@ -217,7 +217,7 @@ try {
     0,
   );
   await toolbar(true);
-  await beside('.ea-composer-plus');
+  await beside('.agent-toggle .chat-attach-btn');
   await area.getByRole('button', { name: 'Permissions: Lite', exact: true }).waitFor();
   await access.click();
   await area.getByRole('dialog', { name: 'Composer permissions' }).waitFor();
@@ -231,16 +231,15 @@ try {
   const grownHeight = (await area.boundingBox()).height;
   assert.ok(grownHeight > emptyHeight + 40);
   assert.ok(await input.evaluate((e) => e.scrollHeight <= e.clientHeight + 1));
-  await above("#chat-input", ".ea-composer-plus");
+  await above("#chat-input", ".agent-toggle .chat-attach-btn");
   await input.fill("");
   assert.ok(Math.abs((await area.boundingBox()).height - emptyHeight) <= 1);
-  await page.locator(".ea-composer-plus").click();
-  await page
-    .locator(".ea-composer-add-menu .chat-attach-btn")
-    .click({ trial: true });
-  console.log(
-    `Empty ${emptyHeight}px, four lines ${grownHeight}px; + menu accessible`,
-  );
+  assert.equal(await area.locator('.ea-composer-plus, .ea-composer-add-menu').count(), 0);
+  const attach = area.getByRole('button', { name: 'Attach file(s)', exact: true });
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), attach.click()]);
+  assert.equal(await chooser.element().getAttribute('id'), 'chat-file-input');
+  assert.equal(chooser.isMultiple(), true);
+  console.log(`Empty ${emptyHeight}px, four lines ${grownHeight}px; paperclip opened the native multi-file picker directly`);
   await page.route('**/api/settings/security', route => route.fulfill({ json: { toolPermissionMode: 'default' } }));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await area.getByRole('button', { name: 'Permissions: Default', exact: true }).waitFor();

@@ -19,8 +19,10 @@ const server=http.createServer((req,res)=>{
  const file=path.join(root,decodeURIComponent(req.url.split('?')[0]));if(!file.startsWith(root)||!fs.existsSync(file)){res.statusCode=404;return res.end();}res.setHeader('content-type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/plain');fs.createReadStream(file).pipe(res);
 });
 (async()=>{await new Promise(r=>server.listen(18929,'127.0.0.1',r));const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined),headless:true});try{const page=await browser.newPage({viewport:{width:1100,height:780}});const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:18929/fixture');
- await page.evaluate(async()=>{window.ui=await import('/web-ui/src/chat/external-agent-ui.js');await import('/web-ui/src/chat/external-agent-desktop.js');});await page.waitForSelector('.ea-composer-plus');
- await page.locator('.ea-composer-plus').click();await page.locator('#chat-voice-btn').click();assert.equal(await page.evaluate(()=>window.dictated),true);
+ await page.evaluate(async()=>{window.ui=await import('/web-ui/src/chat/external-agent-ui.js');await import('/web-ui/src/chat/external-agent-desktop.js');});await page.waitForSelector('.ea-minimal-composer .agent-toggle .chat-attach-btn');
+ assert.ok(await page.locator('.chat-attachment-controls + #ea-agent-switcher').isVisible(), 'agent follows the paperclip and shield');
+ const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.getByRole('button',{name:'Attach file(s)',exact:true}).click()]);assert.equal(await chooser.element().getAttribute('id'),'chat-file-input');
+ await page.locator('#chat-voice-btn').click();assert.equal(await page.evaluate(()=>window.dictated),true);
  await page.locator('#send-btn').click();assert.equal(await page.evaluate(()=>window.sent),true);
  await page.evaluate(()=>window.ui.setAgentChoice('codex','/fixture'));assert.deepEqual(await page.evaluate(()=>window.__promExternalAgent.fieldForSend('fixture')),{id:'codex',cwd:'/fixture'});assert.deepEqual(await page.evaluate(()=>window.__promExternalAgent.fieldForSend('fixture')),{id:'codex',cwd:'/fixture'},'failed send preserves choice');
  const inputBox=await page.locator('#chat-input').boundingBox(), pickerBox=await page.locator('#ea-agent-switcher').boundingBox();assert.ok(pickerBox.y>=inputBox.y+inputBox.height-2,'agent selector must sit in footer below input, not above');
