@@ -9,6 +9,7 @@ import { executeAnalyzeVideo } from './../../../tools/media-analysis';
 import { listWorkspaceHistory, restoreWorkspaceCheckpoint, restoreWorkspaceSnapshot } from './../../../workspace-history';
 import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, collectGrepMatchesInText, compareGrepMatches, createSearchMatcher, formatGrepToolResult, matchesGlobList, parseGlobList, readSimpleGitignore, resolveResultCharBudget, shouldSkipSearchPath, summarizeFileForTool, type SearchMatcher } from './../../../tools/file-intelligence';
 import { getProcessSupervisor } from './../../process/supervisor';
+import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
 import type { ProcessRunExit } from './../../process/types';
 import { capCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
@@ -1560,6 +1561,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (runId) {
           const run = supervisor.get(runId);
           if (!run) return { name, args, result: `No process found for ${runId}`, error: true };
+          const denied = agentProcessAccessError(run, sessionId, name);
+          if (denied) return { name, args, result: denied, error: true };
           const log = supervisor.log(runId, Math.max(500, Math.min(20_000, Number(args.max_chars || 4000))));
           const healthUrl = String(args.health_url || (args.port ? `http://127.0.0.1:${Number(args.port)}/` : '')).trim();
           let health: any = null;
@@ -1605,12 +1608,14 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
             verdict: run.state === 'running' ? (health ? (health.healthy ? 'running_and_healthy' : 'running_but_unhealthy') : 'running_unprobed') : `process_${run.state}`,
           }, null, 2), error: false };
         }
-        return { name, args, result: JSON.stringify({ runs: supervisor.list(Number(args.limit || 20)) }, null, 2), error: false };
+        return { name, args, result: JSON.stringify({ runs: filterRunsForAgent(supervisor.list(Number(args.limit || 20)), sessionId) }, null, 2), error: false };
       }
 
       case 'process_log': {
         const runId = String(args.runId || args.run_id || '').trim();
         if (!runId) return { name, args, result: 'runId is required', error: true };
+        const denied = agentProcessAccessError(getProcessSupervisor().get(runId), sessionId, name);
+        if (denied) return { name, args, result: denied, error: true };
         const log = getProcessSupervisor().logPage(runId, Number(args.offset_bytes) || 0, Number(args.maxChars || args.max_chars) || 64000);
         return { name, args, result: log || '(no output)', error: false };
       }
@@ -1620,6 +1625,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (!runId) return { name, args, result: 'runId is required', error: true };
         const supervisor = getProcessSupervisor();
         if (!supervisor.get(runId)) return { name, args, result: `No process found for ${runId}`, error: true };
+        const waitDenied = agentProcessAccessError(supervisor.get(runId), sessionId, name);
+        if (waitDenied) return { name, args, result: waitDenied, error: true };
         const waitMs = processWaitBudget(args.timeoutMs ?? args.timeout_ms);
         const observation = await boundedProcessWait<ProcessRunExit>({
           timeoutMs: waitMs,
@@ -1679,6 +1686,8 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         const runId = String(args.runId || args.run_id || '').trim();
         if (!runId) return { name, args, result: 'runId is required', error: true };
         const supervisor = getProcessSupervisor();
+        const killDenied = agentProcessAccessError(supervisor.get(runId), sessionId, name);
+        if (killDenied) return { name, args, result: killDenied, error: true };
         const killed = supervisor.cancel(runId);
         if (killed) return { name, args, result: `Killed ${runId}`, error: false };
         // Killing a process that already finished is the desired end state, not
@@ -1694,6 +1703,11 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
       case 'process_submit': {
         const runId = String(args.runId || args.run_id || '').trim();
         if (!runId) return { name, args, result: 'runId is required', error: true };
+        const submitTarget = getProcessSupervisor().get(runId);
+        const submitDenied = agentProcessAccessError(submitTarget, sessionId, name);
+        if (submitDenied) return { name, args, result: submitDenied, error: true };
+        // Mark Prom's input in the user's terminal before it echoes.
+        if (submitTarget?.owner === 'user') getProcessSupervisor().recordAgentInput(runId, String(args.data || ''));
         const ok = getProcessSupervisor().write(runId, String(args.data || ''), true);
         return { name, args, result: ok ? `Submitted input to ${runId}` : `Could not write to ${runId}`, error: !ok };
       }

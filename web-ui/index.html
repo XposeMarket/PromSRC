@@ -363,6 +363,7 @@
 <link rel="stylesheet" href="src/styles/surfaces-polish.css?v=ui-polish-2026-10">
 <link rel="stylesheet" href="src/styles/desktop-sources-dock.css">
 <link rel="stylesheet" href="src/styles/refined-markdown.css?v=refined-markdown-v2">
+<link rel="stylesheet" href="src/styles/right-panel-tabs.css?v=rp-tabs-v1">
 
 <!-- ── Prometheus Mobile PWA ─────────────────────────────────────── -->
 <meta name="application-name" content="Prometheus">
@@ -3106,49 +3107,55 @@
 
   <!-- Canvas Panel (full-column, hidden by default) -->
   <div id="canvas-panel" style="display:none;position:absolute;inset:0;z-index:20;isolation:isolate;flex-direction:column;background:#2a2a2a">
-    <div style="display:flex;align-items:stretch;border-bottom:1px solid rgba(255,255,255,0.09);background:rgba(0,0,0,0.25);flex-shrink:0;min-height:40px">
-      <button id="canvas-context-btn" onclick="toggleCanvas()" title="Back to Context" style="display:flex;align-items:center;gap:5px;border:0;border-right:1px solid rgba(255,255,255,0.09);background:transparent;color:#9a9890;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif;flex-shrink:0;transition:color 0.12s ease" onmouseover="this.style.color='#e8e6e1'" onmouseout="this.style.color='#9a9890'">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-        Back
-      </button>
-      <div id="canvas-tabs" style="display:flex;align-items:stretch;flex:1 1 220px;min-width:160px;overflow-x:auto"></div>
-      <div id="canvas-header-mode-rail" class="canvas-mode-rail" style="display:flex;align-items:center;gap:4px;padding:4px 8px;flex:0 1 auto;min-width:0;overflow:visible;scrollbar-width:thin;border-left:1px solid rgba(255,255,255,0.09);position:relative;z-index:100">
-        <div id="creative-mode-badge" style="display:none;align-items:center;gap:6px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);border-radius:999px;padding:4px 10px;font-size:10px;font-weight:800;font-family:'Manrope',sans-serif;letter-spacing:0.04em;text-transform:uppercase"></div>
-        <div style="display:flex;align-items:center;gap:4px;padding-right:4px;margin-right:2px;border-right:1px solid rgba(255,255,255,0.09)">
-          <button data-creative-mode-btn="design" onclick="setCreativeModeFromUI('design')" title="Enter Design mode" style="display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#9a9890;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif"><iconify-icon icon="solar:code-square-bold-duotone" width="14" height="14"></iconify-icon>Design</button>
-          <button data-creative-mode-btn="canvas" onclick="setCreativeModeFromUI('canvas')" title="Enter Image mode" style="display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#9a9890;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif"><iconify-icon icon="solar:palette-round-bold-duotone" width="14" height="14"></iconify-icon>Image</button>
-          <button data-creative-mode-btn="video" onclick="setCreativeModeFromUI('video')" title="Enter Video mode" style="display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#9a9890;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif"><iconify-icon icon="solar:clapperboard-play-bold-duotone" width="14" height="14"></iconify-icon>Video</button>
-          <button id="canvas-browser-surface-btn" onclick="toggleBrowserCanvasSurface()" title="Show browser activity" style="display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#9a9890;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif;position:relative"><iconify-icon icon="solar:global-bold-duotone" width="14" height="14"></iconify-icon>Browser<span id="canvas-browser-live-dot" style="display:none;width:7px;height:7px;border-radius:999px;background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,0.14)"></span></button>
-          <button data-creative-mode-exit="true" onclick="exitCreativeModeFromUI()" title="Exit creative mode" style="display:none;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#e8e6e1;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif"><iconify-icon icon="solar:logout-2-bold-duotone" width="14" height="14"></iconify-icon>Exit</button>
-        </div>
-        <div id="canvas-browser-mode-rail" style="display:none;align-items:center;gap:4px;padding-right:6px;margin-right:2px;border-right:1px solid rgba(255,255,255,0.09)">
-           <button data-browser-mode-btn="teach" onclick="setBrowserInteractionMode('teach')" title="Teach mode" style="display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.06);color:#9a9890;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif">Teach</button>
-        </div>
-        <div id="canvas-publish-controls" style="display:none;align-items:center;gap:6px;padding-right:6px;margin-right:2px;border-right:1px solid rgba(255,255,255,0.09)"></div>
-        <div style="display:inline-flex;align-items:center;border:1px solid rgba(255,255,255,0.12);border-radius:8px;overflow:hidden;background:rgba(255,255,255,0.06)">
-          <button type="button" id="sources-return" hidden onclick="returnToSources()">← Sources</button>
-          <button id="canvas-code-btn" onclick="setCanvasMode('code')" class="canvas-mode-btn active" style="border:0;background:transparent;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif;color:#9a9890">File</button>
-          <button id="canvas-diff-btn" onclick="setCanvasMode('diff')" class="canvas-mode-btn" style="display:none;border:0;background:transparent;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif;color:#9a9890">Changes</button>
-          <button id="canvas-preview-btn" onclick="setCanvasMode('preview')" class="canvas-mode-btn" style="border:0;background:transparent;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif;color:#9a9890">Preview</button>
-        </div>
-        <div id="canvas-save-controls" style="display:flex;align-items:stretch;position:relative;z-index:1000">
-          <button onclick="canvasSave('workspace')" id="canvas-save-btn" title="Save workspace (Ctrl+S)" style="display:flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,0.12);border-right:0;border-radius:8px 0 0 8px;background:rgba(255,255,255,0.07);color:#e8e6e1;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif">
-            <iconify-icon icon="solar:diskette-bold-duotone" width="14" height="14"></iconify-icon>
-            Save
+    <!-- One tab strip for files, terminals, the browser and creative work; a context bar per tab kind below it. -->
+    <div class="rp-head">
+      <div class="rp-tabstrip">
+        <div id="canvas-tabs" class="rp-tabs"></div>
+        <div class="rp-strip-ctl">
+          <button id="canvas-fullscreen-btn" class="rp-ib" onclick="toggleCanvasFullscreen()" title="Fullscreen" aria-label="Fullscreen">
+            <svg data-canvas-fullscreen-icon="expand" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"></path></svg>
+            <svg data-canvas-fullscreen-icon="exit" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6"></path></svg>
           </button>
-          <button onclick="toggleCanvasSaveMenu(event)" id="canvas-save-menu-btn" title="Save options" aria-label="Save options" aria-expanded="false" style="display:flex;align-items:center;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.07);color:#9a9890;border-radius:0 8px 8px 0;padding:4px 6px;font-size:10px;cursor:pointer;font-family:'Manrope',sans-serif">⌄</button>
+          <button id="canvas-context-btn" class="rp-ib" onclick="toggleCanvas()" title="Back to Context" aria-label="Close Canvas">
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M15 4v16" stroke="currentColor" stroke-width="1.7"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="canvas-header-mode-rail" class="canvas-mode-rail rp-ctxbar">
+        <div id="rp-terminal-bar" class="rp-terminal-bar"></div>
+        <div id="creative-mode-badge" class="rp-creative-badge" style="display:none"></div>
+        <div class="rp-mode-group">
+          <button data-creative-mode-btn="design" class="rp-design-btn" onclick="setCreativeModeFromUI('design')" title="Enter Design mode"><iconify-icon icon="solar:code-square-bold-duotone" width="15" height="15"></iconify-icon>Design</button>
+          <!-- Image, Video and Browser live on the New tab launcher now; kept (hidden) for code that syncs their state. -->
+          <button data-creative-mode-btn="canvas" class="rp-legacy-mode" onclick="setCreativeModeFromUI('canvas')" title="Enter Image mode" hidden>Image</button>
+          <button data-creative-mode-btn="video" class="rp-legacy-mode" onclick="setCreativeModeFromUI('video')" title="Enter Video mode" hidden>Video</button>
+          <button id="canvas-browser-surface-btn" class="rp-legacy-mode" onclick="toggleBrowserCanvasSurface()" title="Show browser activity" hidden>Browser<span id="canvas-browser-live-dot" style="display:none"></span></button>
+          <button data-creative-mode-exit="true" class="rp-btn" onclick="exitCreativeModeFromUI()" title="Exit creative mode" style="display:none"><iconify-icon icon="solar:logout-2-bold-duotone" width="14" height="14"></iconify-icon>Exit</button>
+        </div>
+        <div id="canvas-browser-mode-rail" class="rp-browser-rail" style="display:none">
+          <button data-browser-mode-btn="teach" class="rp-btn" onclick="setBrowserInteractionMode('teach')" title="Teach mode">Teach</button>
+        </div>
+        <div id="canvas-publish-controls" class="rp-publish" style="display:none"></div>
+        <div class="rp-seg">
+          <button type="button" id="sources-return" hidden onclick="returnToSources()">← Sources</button>
+          <button id="canvas-code-btn" onclick="setCanvasMode('code')" class="canvas-mode-btn active">File</button>
+          <button id="canvas-diff-btn" onclick="setCanvasMode('diff')" class="canvas-mode-btn" style="display:none">Changes</button>
+          <button id="canvas-preview-btn" onclick="setCanvasMode('preview')" class="canvas-mode-btn">Preview</button>
+        </div>
+        <span class="rp-ctx-spacer"></span>
+        <div id="canvas-save-controls" class="rp-save">
+          <button onclick="canvasSave('workspace')" id="canvas-save-btn" title="Save workspace (Ctrl+S)"><iconify-icon icon="solar:diskette-bold-duotone" width="15" height="15"></iconify-icon>Save</button>
+          <button onclick="toggleCanvasSaveMenu(event)" id="canvas-save-menu-btn" title="Save options" aria-label="Save options" aria-expanded="false">⌄</button>
           <div id="canvas-save-menu" hidden style="position:absolute;z-index:10000;right:0;top:calc(100% + 6px);min-width:150px;padding:4px;border:1px solid rgba(255,255,255,0.14);border-radius:9px;background:var(--panel);box-shadow:0 12px 28px rgba(0,0,0,0.24)">
             <button type="button" onclick="canvasSave('workspace')" style="display:block;width:100%;border:0;background:transparent;color:var(--text);text-align:left;border-radius:6px;padding:7px 8px;font-size:11px;cursor:pointer;font-family:'Manrope',sans-serif">Save workspace</button>
             <button type="button" id="canvas-save-original-btn" onclick="canvasSave('original')" style="display:block;width:100%;border:0;background:transparent;color:var(--text);text-align:left;border-radius:6px;padding:7px 8px;font-size:11px;cursor:pointer;font-family:'Manrope',sans-serif">Save original</button>
           </div>
         </div>
-        <button id="canvas-fullscreen-btn" onclick="toggleCanvasFullscreen()" title="Fullscreen" aria-label="Fullscreen" style="display:flex;align-items:center;gap:4px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.07);color:#9a9890;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Manrope',sans-serif;transition:all 0.15s ease">
-          <svg data-canvas-fullscreen-icon="expand" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"></path></svg>
-          <svg data-canvas-fullscreen-icon="exit" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6"></path></svg>
-        </button>
       </div>
     </div>
     <div style="flex:1;min-height:0;display:flex;position:relative">
+      <!-- Launcher, terminal and Changes tabs render here, over the File Canvas body. -->
+      <div id="rp-tab-surface" class="rp-tab-surface" hidden></div>
       <div id="canvas-workspace-sidebar" style="display:none;flex-direction:column;min-width:280px;width:280px;border-right:1px solid rgba(255,255,255,0.08);background:rgba(0,0,0,0.12);transition:width 0.18s ease,min-width 0.18s ease">
         <div id="canvas-workspace-header" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.08)">
           <div id="canvas-workspace-header-info" style="min-width:0">

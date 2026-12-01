@@ -23,6 +23,7 @@ import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
 import { CHAT_COMPOSER_SUGGESTION_LIMIT, CHAT_SKILL_TRIGGER, getChatSlashCommands, mergeSlashCommandSkillIds } from '../chat-slash-commands.js';
 import { createDormantSceneDocument, loadCreativeSceneGraph } from '../features/chat/optional/creative-scene-runtime.js';
 import { loadCodingDiffRenderer, loadProcessRunCards, loadSourcePanelEnvironment } from '../features/chat/optional/chat-detail-runtime.js';
+import { createRightPanelTabs } from '../features/right-panel/right-panel-tabs.js';
 import {
   appendCommandTerminalChunkToDom,
   applyCommandProcessEvent,
@@ -21384,10 +21385,7 @@ function openSourcePanelWork(type, id) {
 }
 
 function openSourcePanelProcess(runId) {
-  const id = String(runId || '').trim();
-  if (!id) return;
-  openFullSourcePanel();
-  if (typeof window.openProcessRunDetails === 'function') window.openProcessRunDetails(id);
+  rightPanelTabs().openProcess(runId);
 }
 
 function openSourcePanelItem(key) {
@@ -42001,6 +41999,7 @@ function toggleCanvas(nextOpen = null, options = {}) {
     } catch (err) {
       addProcessEntry('error', `Canvas editor init failed: ${String(err?.message || err)}`);
     }
+    rightPanelTabs().onPanelOpened();
     const activeTab = canvasTabs.find((tab) => tab.id === activeCanvasTabId) || null;
     try {
       applyCanvasViewMode(activeTab?.mode || 'code', activeTab);
@@ -42190,6 +42189,7 @@ function canvasOpenTab(id) {
   activeCanvasTabId = id;
   const tab = canvasTabs.find(t => t.id === id);
   if (!tab) return;
+  rightPanelTabs().onFileActivated();
   // Apply view mode FIRST so the change event fires with the correct mode already set
   applyCanvasViewMode(tab.mode || 'code', tab);
   if (canvasEditor) {
@@ -42441,12 +42441,22 @@ function applyCanvasViewMode(mode, tab) {
   syncCanvasSurfaceWidthLock(tab);
 }
 
+// Right panel tabs (features/right-panel).
+function rightPanelTabs() {
+  return rightPanelTabs.api ||= createRightPanelTabs({
+    fileTabs: () => canvasTabs, activeFileId: () => activeCanvasTabId, isCanvasOpen: () => canvasOpen,
+    browserActive: isBrowserCanvasSurfaceActive, browserLive: () => getBrowserCanvasState().active === true,
+    creativeMode: () => isStructuredCreativeMode() && normalizeCreativeMode(window.currentCreativeMode),
+    showFiles: () => { canvasBrowserCollapsed = false; updateCanvasWorkspaceChrome(); canvasLoadWorkspaceFiles().catch(() => {}); },
+    chatContext: () => ({ root: sourcePanelRemoteRoot()?.root || canvasProjectRoot, edits: sourcePanelData().edits, prs: sourcePanelState.gitRemoteData?.prs, processes: sourcePanelState.processRuns }),
+  });
+}
+
 function canvasRenderTabs() {
   const tabsEl = document.getElementById('canvas-tabs');
   if (!tabsEl) return;
   if (isStructuredCreativeMode()) {
-    const label = getStructuredCreativeModeLabel(window.currentCreativeMode);
-    tabsEl.innerHTML = `<div class="canvas-tab active" style="cursor:default"><span>${escHtml(label)}</span></div>`;
+    rightPanelTabs().renderStrip(tabsEl, 'creative');
     const codeModeBtn = document.getElementById('canvas-code-btn');
     const diffModeBtn = document.getElementById('canvas-diff-btn');
     const previewModeBtn = document.getElementById('canvas-preview-btn');
@@ -42461,7 +42471,7 @@ function canvasRenderTabs() {
     return;
   }
   if (isBrowserCanvasSurfaceActive()) {
-    tabsEl.innerHTML = '<div class="canvas-tab active" style="cursor:default"><span>Live Browser</span></div>';
+    rightPanelTabs().renderStrip(tabsEl, 'browser');
     const codeModeBtn = document.getElementById('canvas-code-btn');
     const diffModeBtn = document.getElementById('canvas-diff-btn');
     const previewModeBtn = document.getElementById('canvas-preview-btn');
@@ -42475,12 +42485,7 @@ function canvasRenderTabs() {
     renderBrowserCanvasSurface();
     return;
   }
-  tabsEl.innerHTML = canvasTabs.map(t => `
-    <div class="canvas-tab ${t.id === activeCanvasTabId ? 'active' : ''} ${t.dirty ? 'canvas-tab-dirty' : ''} ${t.externalChanged ? 'canvas-tab-external' : ''}" onclick="canvasOpenTab('${t.id}')" title="${escHtml(t.externalChanged ? 'Changed outside Canvas · ' : '')}${escHtml(t.diskPath || t.name)}">
-      <span>${escHtml(t.name)}</span>
-      <button class="canvas-tab-close" onclick="canvasCloseTab('${t.id}', event)" title="Close">×</button>
-    </div>
-  `).join('') + `<button class="canvas-new-tab" onclick="canvasNewFile()" title="New file">+</button>`;
+  rightPanelTabs().renderStrip(tabsEl, 'files');
   const tab = canvasTabs.find(t => t.id === activeCanvasTabId);
   const codeModeBtn = document.getElementById('canvas-code-btn');
   const diffModeBtn = document.getElementById('canvas-diff-btn');
@@ -45631,6 +45636,7 @@ window.toggleSourcePanelFilter = toggleSourcePanelFilter;
 window.filterSourcePanel = filterSourcePanel;
 window.clearSourcePanelFilter = clearSourcePanelFilter;
 window.openSourcePanelItem = openSourcePanelItem;
+window.openSourcePanelProcess = openSourcePanelProcess;
 window.openSourcePanelWork = openSourcePanelWork;
 window.openBackgroundAgentDetail = openBackgroundAgentDetail;
 window.closeBackgroundAgentDetail = closeBackgroundAgentDetail;

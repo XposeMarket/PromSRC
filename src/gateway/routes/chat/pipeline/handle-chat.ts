@@ -4049,7 +4049,15 @@ Do not produce prose. Use the canonical thread tool now.` });
         tools: roundTools,
         temperature: 0.3,
         num_ctx: roundContextWindow,
-        num_predict: grokGreetingLikeTurn ? 256 : modelResponseRecovery.outputBudget(generationOverride.providerId || '', generationOverride.model || ''),
+        num_predict: grokGreetingLikeTurn ? 256 : modelResponseRecovery.outputBudget(
+          generationOverride.providerId || '',
+          generationOverride.model || '',
+          activeGenerationRouteSnapshot?.contextProfile,
+          (() => {
+            const budget = activeGenerationRouteSnapshot?.contextBudget || activeContextBudget;
+            return budget ? budget.contextWindowTokens - budget.inputBudgetTokens : 0;
+          })(),
+        ),
 	        think: primaryThinkMode,
 	        speed: runtimeOptions?.speedOverride || activeGenerationRouteSnapshot?.speed,
 	        model: generationOverride.model,

@@ -1040,8 +1040,12 @@ export class AnthropicAdapter implements LLMProvider {
         const budget = typeof anthropicCfg.thinking_budget === 'number'
           ? anthropicCfg.thinking_budget
           : (manualThinking && !effortNative && effort && MANUAL_EFFORT_BUDGETS[effort]) || 10000;
-        body.thinking = { type: 'enabled', budget_tokens: budget };
-        body.max_tokens = Math.max(body.max_tokens, budget + 8192);
+        // A caller-supplied maximum includes thinking. Never expand it on the wire.
+        if (!options?.max_tokens) body.max_tokens = Math.max(body.max_tokens, budget + 8192);
+        const cap = Math.floor(Number(anthropicCfg.max_output_tokens));
+        if (cap > 0) body.max_tokens = Math.min(body.max_tokens, cap);
+        const fitted = Math.min(budget, body.max_tokens - Math.min(8192, Math.max(1, Math.floor(body.max_tokens / 4))));
+        if (fitted >= 1024) body.thinking = { type: 'enabled', budget_tokens: fitted };
       }
     }
 

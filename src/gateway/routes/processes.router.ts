@@ -4,6 +4,19 @@ import { validateShellRequest } from '../../tools/shell.js';
 import { runTerminal } from '../terminal-service';
 import type { ProcessShell } from '../process/types';
 import { router as contextWindowPressureRouter } from './context-window-pressure.router';
+import { isDirectLoopbackRequest } from '../gateway-auth';
+import { getConfig } from '../../config/config';
+import { clampTerminalSize, isUserTerminal, resolveInteractiveShell, resolveTerminalCwd } from '../process/user-terminal';
+import path from 'path';
+
+// A user terminal is a live shell on this computer. Opening or typing into one
+// is limited to direct requests from this machine (the desktop app / local web
+// UI), never a phone over Tailscale Funnel or another reverse proxy.
+const USER_TERMINAL_LOCAL_ONLY = 'Terminals can only be used from Prometheus on this computer.';
+
+function userTerminalBlocked(req: express.Request, runId: string): boolean {
+  return isUserTerminal(getProcessSupervisor().get(runId)) && !isDirectLoopbackRequest(req);
+}
 
 export const router = express.Router();
 
@@ -77,13 +90,56 @@ router.post('/api/processes', async (req, res) => {
   }
 });
 
+// Open an interactive terminal (the person's own shell) for a chat.
+router.post('/api/processes/terminal', async (req, res) => {
+  if (!isDirectLoopbackRequest(req)) {
+    res.status(403).json({ error: USER_TERMINAL_LOCAL_ONLY });
+    return;
+  }
+  const sessionId = String(req.body?.sessionId || '').trim();
+  if (!sessionId) {
+    res.status(400).json({ error: 'sessionId is required' });
+    return;
+  }
+  try {
+    const supervisor = getProcessSupervisor();
+    await supervisor.ready();
+    const shell = await resolveInteractiveShell();
+    const cwd = resolveTerminalCwd(req.body?.cwd);
+    const size = clampTerminalSize(req.body?.cols, req.body?.rows);
+    const run = await supervisor.spawn({
+      command: shell.label,
+      cwd,
+      mode: 'background',
+      pty: true,
+      interactive: shell,
+      owner: 'user',
+      sessionId,
+      title: `${shell.short} · ${path.basename(cwd) || cwd}`,
+      captureOutput: false,
+      ...size,
+    });
+    res.json({ run: run.record });
+  } catch (err: any) {
+    res.status(400).json({ error: String(err?.message || err) });
+  }
+});
+
+router.post('/api/processes/:runId/resize', (req, res) => {
+  const { cols, rows } = clampTerminalSize(req.body?.cols, req.body?.rows);
+  res.json({ ok: getProcessSupervisor().resize(String(req.params.runId || ''), cols, rows) });
+});
+
 router.get('/api/processes/:runId', (req, res) => {
   const run = getProcessSupervisor().get(String(req.params.runId || ''));
   if (!run) {
     res.status(404).json({ error: 'run not found' });
     return;
   }
-  res.json({ run });
+  // User terminals show whether Prom's typing asks first (Default) or not (Lite).
+  if (!isUserTerminal(run)) { res.json({ run }); return; }
+  const approvalMode = (getConfig().getConfig() as any)?.tools?.permissions?.shell?.approval_mode === 'lite' ? 'lite' : 'default';
+  res.json({ run, approvalMode });
 });
 
 router.get('/api/processes/:runId/log', (req, res) => {
@@ -96,6 +152,11 @@ router.post('/api/processes/:runId/rerun', async (req, res) => {
     const previous = getProcessSupervisor().get(String(req.params.runId || ''));
     if (!previous) {
       res.status(404).json({ error: 'run not found' });
+      return;
+    }
+    if (isUserTerminal(previous)) {
+      // Reopen a user terminal through POST /api/processes/terminal instead.
+      res.status(400).json({ error: 'Use Reopen to start a new terminal.' });
       return;
     }
     const result = await runTerminal({
@@ -120,22 +181,18 @@ router.post('/api/processes/:runId/rerun', async (req, res) => {
   }
 });
 
-router.post('/api/processes/:runId/kill', (req, res) => {
-  const ok = getProcessSupervisor().cancel(String(req.params.runId || ''));
-  res.json({ ok });
-});
-
-router.post('/api/processes/:runId/write', (req, res) => {
-  const ok = getProcessSupervisor().write(String(req.params.runId || ''), String(req.body?.data || ''), false);
-  res.json({ ok });
-});
-
-router.post('/api/processes/:runId/submit', (req, res) => {
-  const ok = getProcessSupervisor().write(String(req.params.runId || ''), String(req.body?.data || ''), true);
-  res.json({ ok });
-});
-
-router.post('/api/processes/:runId/close', (req, res) => {
-  const ok = getProcessSupervisor().closeStdin(String(req.params.runId || ''));
-  res.json({ ok });
-});
+for (const action of ['kill', 'write', 'submit', 'close'] as const) {
+  router.post(`/api/processes/:runId/${action}`, (req, res) => {
+    const runId = String(req.params.runId || '');
+    if (userTerminalBlocked(req, runId)) {
+      res.status(403).json({ ok: false, error: USER_TERMINAL_LOCAL_ONLY });
+      return;
+    }
+    const supervisor = getProcessSupervisor();
+    const data = String(req.body?.data || '');
+    const ok = action === 'kill' ? supervisor.cancel(runId)
+      : action === 'close' ? supervisor.closeStdin(runId)
+      : supervisor.write(runId, data, action === 'submit');
+    res.json({ ok });
+  });
+}
