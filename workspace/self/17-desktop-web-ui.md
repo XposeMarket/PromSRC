@@ -235,3 +235,6 @@ Desktop Sources floats over chat; selecting a changed file opens its diff in the
 Task categories show no numeric totals. A nonempty In Progress category shows a green dot in parentheses; Needs You and Paused show red. All other categories and empty categories have plain labels. Counts used inside cards or for paging are unchanged.
 
 Sidebar session lists expose a `needsYou` boolean for outstanding chat questions and approvals, ahead of Working and Unread. No interaction payload is added to the list. Active team and subagent cards have a glowing outline, static when reduced motion is requested.
+
+### Desktop Send control and delivery
+The compact footer and normal input row share the original `#send-btn`. `watchDesktopSendControl` restores this same node if it is detached from either toolbar; it never resends messages. Desktop Enter dispatch and turn cleanup do not require the button to exist. A user bubble alone is not a gateway receipt: when diagnosing a missing turn, compare the client request ID or message with gateway records.
