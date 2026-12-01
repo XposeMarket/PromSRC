@@ -16,8 +16,8 @@ const componentsCss = fs.readFileSync(path.join(root, 'web-ui/src/styles/compone
 const themesCss = fs.readFileSync(path.join(root, 'web-ui/src/styles/themes.css'), 'utf8');
 
 assert.match(codingRouter, /router\.get\('\/api\/coding\/session-metadata'/);
-assert.match(codingRouter, /getCodingWorkspaceSession\(root\)/);
-assert.match(codingRouter, /path\.resolve\(root\)\.toLowerCase\(\) !== path\.resolve\(configuredRoot\)\.toLowerCase\(\)/);
+assert.match(codingRouter, /singleEditedRepo\(identity\.changedDirs, configuredRoot\)/);
+assert.match(codingRouter, /if \(!root\) return \{ sessionId, connected: false \}/);
 
 assert.match(desktopBootstrap, /function ensureSidebarBranchMetadata\(sessions = \[\]\)/);
 assert.match(desktopBootstrap, /\/api\/coding\/session-metadata\?/);

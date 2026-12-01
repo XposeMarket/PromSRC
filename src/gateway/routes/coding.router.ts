@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { warmGitReads } from '../coding/git-read-cache';
+import { cachedGitRead, primeGitReads, runGitReadAsync, warmGitReads } from '../coding/git-read-cache';
 import {
   getCodingWorkspaceSession,
   getCodingWorkspaceSessionAsync,
@@ -29,7 +29,7 @@ import {
 import { findProjectBySessionId } from '../projects/project-store';
 import { getConfig } from '../../config/config.js';
 import { getSession, getSessionSummaryById, getWorkspace, sessionExists, getSessionStorageDirectory } from '../session';
-import { peekSessionWorkspaceIdentity } from '../session-identity-peek';
+import { peekSessionWorkspaceIdentity, singleEditedRepo } from '../session-identity-peek';
 import { getConnector, isConnectorConnected } from '../../integrations/connector-registry';
 
 export const router = express.Router();
@@ -121,7 +121,7 @@ router.get('/api/coding/session', async (req, res) => {
  * every refresh.  The desktop sidebar asks for the small batch it currently
  * needs, while the source panel remains the detailed coding-context owner.
  * A branch is considered chat-scoped when the session belongs to a project,
- * has a Canvas root, or uses a workspace other than the configured default.
+ * has a Canvas root, uses a non-default workspace, or edited one identifiable repo.
  */
 router.get('/api/coding/session-metadata', async (req, res) => {
   try {
@@ -136,15 +136,21 @@ router.get('/api/coding/session-metadata', async (req, res) => {
         .filter((value) => value && (getSessionSummaryById(value) !== null || sessionExists(value))),
     )).slice(0, 80);
     const configuredRoot = resolveCodingRoot(getConfig().getWorkspacePath());
-    const codingByRoot = new Map<string, Promise<Awaited<ReturnType<typeof getCodingWorkspaceSessionAsync>>>>();
+    const branchByRoot = new Map<string, Promise<string>>();
+    const readBranch = async (root: string) => {
+      const args = ['branch', '--show-current'];
+      await primeGitReads(root, [{ args }]);
+      return cachedGitRead(root, args, () => '', 'trim', () => runGitReadAsync(root, args, { timeout: 5000, mode: 'trim' }));
+    };
     const metadataFor = async (sessionId: string) => {
-      // Four fields, not the transcript: getSession() would pull every cold chat in the
+      // Identity and bounded directory hints, not the transcript: getSession() would pull every cold chat in the
       // batch into the session cache (~290 MB retained after one desktop reconnect).
       // A chat known only to the index (transcript missing/unreadable) keeps its project
       // badge: fall back to the configured workspace, as getSession()'s default did.
       const project = findProjectBySessionId(sessionId);
       const identity = peekSessionWorkspaceIdentity(sessionId) || {
-        workspace: getConfig().getWorkspacePath(),
+        workspace: configuredRoot,
+        changedDirs: [],
         canvasProjectRoot: null,
         canvasProjectLabel: null,
         canvasProjectLink: null,
@@ -153,23 +159,16 @@ router.get('/api/coding/session-metadata', async (req, res) => {
       const canvasRoot = String(identity.canvasProjectRoot || '').trim();
       const sessionRoot = String(identity.workspace || '').trim();
       const rawRoot = projectRoot || canvasRoot || sessionRoot;
-      const root = resolveCodingRoot(rawRoot);
-      const scoped = Boolean(
-        projectRoot
-        || canvasRoot
-        || path.resolve(root).toLowerCase() !== path.resolve(configuredRoot).toLowerCase(),
-      );
-      if (!scoped) return { sessionId, connected: false };
-      const rootKey = path.resolve(root).toLowerCase();
-      let pending = codingByRoot.get(rootKey);
+      const explicitRoot = resolveCodingRoot(rawRoot);
+      const root = projectRoot || canvasRoot || path.relative(configuredRoot, explicitRoot) !== ''
+        ? explicitRoot : singleEditedRepo(identity.changedDirs, configuredRoot);
+      if (!root) return { sessionId, connected: false };
+      let pending = branchByRoot.get(root);
       if (!pending) {
-        pending = getCodingWorkspaceSessionAsync(root);
-        codingByRoot.set(rootKey, pending);
+        pending = readBranch(root);
+        branchByRoot.set(root, pending);
       }
-      let coding;
-      try { coding = await pending; }
-      catch { return { sessionId, connected: false }; }
-      const branch = String(coding.branch || '').trim();
+      const branch = await pending.catch(() => '');
       if (!branch) return { sessionId, connected: false };
       return {
         sessionId,
@@ -177,7 +176,7 @@ router.get('/api/coding/session-metadata', async (req, res) => {
         root,
         branch,
         projectName: String(project?.name || identity.canvasProjectLabel || '').trim() || undefined,
-        repositoryName: String(identity.canvasProjectLink?.github?.repoFullName || coding.name || '').trim() || undefined,
+        repositoryName: String(identity.canvasProjectLink?.github?.repoFullName || path.basename(root) || '').trim() || undefined,
       };
     };
     // A cold chat is still parsed once per file version (460 KB on average, tens of MB for
