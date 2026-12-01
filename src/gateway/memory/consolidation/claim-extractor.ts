@@ -120,7 +120,11 @@ function extractFromLine(line: string, source: SourceDoc): MemoryClaim[] {
     const match = trimmed.match(regex);
     if (!match?.[1] || match[1].length <= 8) continue;
     if ((type === 'task_outcome' || type === 'open_loop') && !['task_state', 'proposal_state', 'project_state', 'chat_session'].includes(source.sourceType)) continue;
-    claims.push(buildClaim(type, match[1], source, authority, confidence));
+    // These are lines in an audit artifact, not authenticated human messages.
+    // Even a worker assignment or assistant reply can start with 'Correction:'.
+    if (type === 'user_correction') continue;
+    const assertedByUser = authority === 'explicit_user_instruction';
+    claims.push(buildClaim(type, match[1], source, assertedByUser ? 'raw_evidence' : authority, assertedByUser ? Math.min(confidence, 0.65) : confidence));
   }
   return claims;
 }

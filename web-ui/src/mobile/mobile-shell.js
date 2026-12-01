@@ -18,7 +18,7 @@ import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
   getGateway,
-  getGatewayFilter,
+  gatewayDisplayName, getGatewayFilter,
   setGatewayFilter,
   loadGatewayCatalog,
   gatewayStatusLabel,
@@ -1725,8 +1725,8 @@ function _renderDrawerGatewayFilterPanel() {
   panel.hidden = false;
   panel.innerHTML = `<div class="pm-drawer-gateway-pills" role="group" aria-label="Gateway view filter">${pill('all', 'All', filter.mode === 'all')}${entries.map((entry) => {
     const tone = _drawerGatewayStatusTone(entry.status);
-    const label = `<span class="pm-drawer-gateway-pill-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-drawer-gateway-pill-dot is-${tone}" aria-hidden="true"></span><span class="pm-drawer-gateway-pill-label">${escapeHtml(entry.name)}</span>`;
-    return pill(entry.gatewayId, label, filter.mode === 'selected' && selected.has(entry.gatewayId), ` title="${escapeHtml(`${entry.name} · ${gatewayStatusLabel(entry.status)}`)}"`);
+    const label = `<span class="pm-drawer-gateway-pill-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-drawer-gateway-pill-dot is-${tone}" aria-hidden="true"></span><span class="pm-drawer-gateway-pill-label">${escapeHtml(gatewayDisplayName(entry))}</span>`;
+    return pill(entry.gatewayId, label, filter.mode === 'selected' && selected.has(entry.gatewayId), ` title="${escapeHtml(`${gatewayDisplayName(entry)} · ${gatewayStatusLabel(entry.status)}`)}"`);
   }).join('')}</div>`;
   panel.querySelectorAll('[data-drawer-gateway-filter]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -1782,7 +1782,7 @@ function _mountDrawerGatewayFilterPanel() {
         }
       }
     }
-    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'status_changed'].includes(String(detail.type || ''))) {
+    if (!detail || ['filter_changed', 'gateway_upserted', 'gateway_forgotten', 'nickname_changed', 'status_changed'].includes(String(detail.type || ''))) {
       _renderDrawerGatewayFilterPanel();
     }
   });

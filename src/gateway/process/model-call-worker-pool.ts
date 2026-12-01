@@ -1,6 +1,7 @@
 import { fork, type ChildProcess } from 'child_process';
 import { backgroundWorkerOptions } from './background-worker-options.js';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import type { ModelStreamEvent } from '../../providers/LLMProvider.js';
@@ -196,7 +197,25 @@ function abortError(reason?: unknown): Error {
 }
 
 const enabled = String(process.env.PROMETHEUS_MODEL_CALL_WORKERS || '1').trim() !== '0';
-const workerCount = envInt('PROMETHEUS_MODEL_WORKER_COUNT', 3, 1, 4);
+/**
+ * Every model call in the gateway (all chats, agents, schedules) shares this pool,
+ * one call per worker. A fixed 3 made busy multi-chat sessions wait 40-90 s in line.
+ * Calls are network-bound and each worker is a ~60-130 MB child that only starts
+ * under real concurrent demand and idles out, so size the ceiling from installed RAM:
+ * ~8 GB keeps 3, ~16 GB gets 4, 32 GB or more gets 8.
+ * In a container os.totalmem() is the host's RAM, so honor a cgroup limit when one is set.
+ */
+export function modelWorkerMemoryBytes(
+  totalMem: number = os.totalmem(),
+  constrained: number = Number((process as { constrainedMemory?: () => number | undefined }).constrainedMemory?.() ?? 0),
+): number {
+  return Number.isFinite(constrained) && constrained > 0 ? Math.min(totalMem, constrained) : totalMem;
+}
+export function defaultModelWorkerCount(totalMemBytes: number = modelWorkerMemoryBytes()): number {
+  const gib = Number(totalMemBytes) / 1024 ** 3;
+  return Number.isFinite(gib) ? Math.max(3, Math.min(8, Math.round(gib / 4))) : 3;
+}
+const workerCount = envInt('PROMETHEUS_MODEL_WORKER_COUNT', defaultModelWorkerCount(), 1, 16);
 const idleTtlMs = envInt('PROMETHEUS_MODEL_WORKER_IDLE_TTL_MS', 60_000, 0, 30 * 60_000);
 // Two warm slots: one background call no longer forces the next user turn to
 // cold-boot a child process (~400-700ms before the provider request).

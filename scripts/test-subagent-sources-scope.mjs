@@ -53,7 +53,7 @@ const resourceStore = read('src/gateway/resources/resource-store.ts');
 assert.match(desktop, /showSourcesMinimizedPanel[\s\S]{0,500}!sourcePanelContextIsActive\(\)/);
 assert.match(desktop, /sourcePanelResourceBelongsToContext\(resource, context\)/);
 assert.match(desktop, /isSubagentChat \? \[\] : sourcePanelEditItems/);
-assert.match(desktop, /case 'resources_changed'/);
+assert.match(read('web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js'), /case 'resources_changed'/);
 assert.match(subagents, /syncSubagentSourcePanelContext\(agentId\)/);
 assert.match(subagents, /activeSubagentId = null;\s+syncSubagentSourcePanelContext\(\)/);
 assert.ok((subagents.match(/case 'resources_changed'/g) || []).length >= 2, 'live and replay stream handlers must refresh Sources');

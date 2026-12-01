@@ -24,7 +24,7 @@ export function isExternalSideEffect(toolName: string, args: any = {}): boolean 
   const name = toolName.toLowerCase();
   const action = String(args.action || '').toLowerCase();
   const writeRequest = !['GET', 'HEAD', 'OPTIONS'].includes(String(args.method || args.http_method || 'GET').toUpperCase());
-  if (/^connector_.*_api_request$/.test(name)) return writeRequest;
+  if (/^connector_.*_api_request$/.test(name) || name === 'api_request') return writeRequest;
   if (/^connector_.*$/.test(name) && action === 'api_request') return writeRequest;
   if (name === 'connector_gmail') return action === 'send_email';
   if (name === 'connector_gmail_send_email') return true;

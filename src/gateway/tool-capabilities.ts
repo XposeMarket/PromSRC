@@ -155,6 +155,11 @@ const EXTERNAL_WRITE: ToolCapabilityMetadata = Object.freeze({
   readOnly: false, localWrite: false, externalWrite: true,
   destructive: false, credentialUse: true, known: true,
 });
+/** A remote DELETE: an external write that also destroys data. */
+const EXTERNAL_DESTRUCTIVE: ToolCapabilityMetadata = Object.freeze({
+  readOnly: false, localWrite: false, externalWrite: true,
+  destructive: true, credentialUse: true, known: true,
+});
 const UNKNOWN_FAIL_CLOSED: ToolCapabilityMetadata = Object.freeze({
   readOnly: false, localWrite: false, externalWrite: true,
   destructive: true, credentialUse: true, known: false,
@@ -274,6 +279,7 @@ export function inferConnectorToolCapabilities(
   if (isApiRequest) {
     const method = String(args?.method || '').trim().toUpperCase();
     if (method === 'GET' || method === 'HEAD') return CREDENTIAL_READ_ONLY;
+    if (method === 'DELETE') return EXTERNAL_DESTRUCTIVE;
     if (method) return EXTERNAL_WRITE;
     // A connector-specific read-only API wrapper must declare that boundary
     // explicitly; a generic request without a method is not safe to assume.
@@ -325,9 +331,11 @@ export function resolveToolCapabilityMetadata(
   // Raw provider API escape hatches: read-only only for an explicit safe
   // method; a missing or mutating method fails toward the write gate.
   // connector_gdrive_api_request is a GET-only read tool with its own declaration.
-  if (name === 'x_api_request' || (/^connector_[a-z0-9]+_api_request$/.test(name) && name !== 'connector_gdrive_api_request')) {
+  // api_request(connector:...) normally resolves to the connector's own tool before policy runs.
+  if (name === 'x_api_request' || name === 'api_request' || (/^connector_[a-z0-9]+_api_request$/.test(name) && name !== 'connector_gdrive_api_request')) {
     const method = String(args?.method || '').trim().toUpperCase();
     if (method === 'GET' || method === 'HEAD') return CREDENTIAL_READ_ONLY;
+    if (method === 'DELETE') return EXTERNAL_DESTRUCTIVE;
     return EXTERNAL_WRITE;
   }
   // Generative video projects: reads are local; set_key stores a credential;

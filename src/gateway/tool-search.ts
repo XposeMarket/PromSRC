@@ -16,6 +16,7 @@
  */
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { getExtensionRuntimeRegistry } from '../extensions/runtime-registry';
+import { GENERIC_API_REQUEST_TOOL_DEF, listApiRequestConnectors } from '../extensions/api-plugin/generic-api-request';
 import { getMCPManager } from './mcp-manager';
 
 /** Common agent spellings for required args (GitHub REST names, camelCase). */
@@ -127,6 +128,11 @@ export function buildToolCatalog(options: { force?: boolean } = {}): ToolCatalog
   try {
     ensurePrometheusExtensionRuntimeLoaded();
     const registry = getExtensionRuntimeRegistry();
+    const apiConnectors = listApiRequestConnectors(registry);
+    if (apiConnectors.length) {
+      const fn = GENERIC_API_REQUEST_TOOL_DEF.function;
+      push({ name: fn.name, source: 'connector', group: 'api', description: `${fn.description} Connected: ${apiConnectors.join(', ')}.`, parameters: fn.parameters });
+    }
     for (const def of registry.listConnectedConnectorToolDefinitions()) {
       const fn = def?.function || def;
       const name = String(fn?.name || '');

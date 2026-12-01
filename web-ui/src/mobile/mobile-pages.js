@@ -75,7 +75,7 @@ import {
  } from './mobile-api.js';
 import {
   getGateway,
-  loadGatewayCatalog,
+  gatewayDisplayName, loadGatewayCatalog,
   MOBILE_GATEWAY_STATUS,
   probeGateway,
   gatewayStatusLabel,
@@ -9776,6 +9776,8 @@ async function _loadMobileSources(root = document, options = {}) {
 
 function _refreshMobileSourcesForSession(sessionId) {
   const sid = String(sessionId || '').trim();
+  const panel = document.querySelector('dialog.pm-chat-sources[open]');
+  if (panel?.dataset.sessionId === sid) panel.dispatchEvent(new Event('sources-changed'));
   if (!sid || mobileSourceState.history || mobileSourceState.sessionId !== sid) return;
   const popover = document.getElementById('pm-mobile-sources-popover');
   if (!popover || popover.hidden) return;
@@ -11147,7 +11149,7 @@ function loadMobileChatPageRenderer() {
   invalidateMobileChatSessionCache,
   invalidateMobileDrawerSessions,
   isCurrentGateway,
-  loadGatewayCatalog,
+  gatewayDisplayName, loadGatewayCatalog,
   loadGatewayStatus,
   loadMobileBackgroundStatus,
   loadMobileBackgroundStatuses,

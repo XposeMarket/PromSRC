@@ -39,6 +39,12 @@ assert.equal(stale.record.offered.length, 0);
 
 // Corrections become deduped candidates; plain requests do not.
 const corr = 'no, I told you NebulaX is the full ecosystem. From now on check the repo first.';
+for (const [sessionId, executionMode] of [['background_bg_fixture', 'interactive'], ['job', 'cron'], ['worker', 'background_agent']]) {
+  const worker = buildLearningTurnRecord({ workspacePath: root, sessionId, executionMode, request: corr, finalResponse: '', toolResults: tools });
+  assert.equal(worker.candidates.length, 0);
+  assert.ok(worker.record.signals.includes('tool_errors'));
+  assert.ok(!worker.record.signals.includes('user_correction'));
+}
 recordLearningTurn({ workspacePath: root, sessionId: 's2', executionMode: 'interactive', request: corr, finalResponse: '', toolResults: [] });
 recordLearningTurn({ workspacePath: root, sessionId: 's2', executionMode: 'interactive', request: corr, finalResponse: '', toolResults: [] });
 recordLearningTurn({ workspacePath: root, sessionId: 's1', executionMode: 'interactive', request, finalResponse: '', toolResults: tools, routing });

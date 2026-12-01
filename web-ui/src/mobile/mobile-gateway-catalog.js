@@ -24,6 +24,27 @@ export const MOBILE_GATEWAY_STATUS = Object.freeze({
 });
 
 const CATALOG_KEY = 'pm_mobile_gateway_catalog_v1';
+// Presentation only: keep the nickname out of gateway descriptors and requests.
+const NICKNAME_PREFIX = 'pm_mobile_gateway_nickname_v1:';
+function nicknameKey(id) { return NICKNAME_PREFIX + id; }
+export function gatewayDisplayName(entry) {
+  if (!entry) return '';
+  try { return _storage()?.getItem(nicknameKey(entry.gatewayId)) || entry.name; } catch { return entry.name; }
+}
+export function setGatewayNickname(id, value) {
+  const entry = getGateway(id);
+  if (!entry) throw new Error('This connection is no longer on this phone.');
+  const name = String(value ?? '').trim();
+  if (!name.replace(/[\p{Cf}\p{Cc}\s]/gu, '') || name.length > 120) throw new Error('Enter a name of up to 120 characters.');
+  const key = nicknameKey(id);
+  const override = name === entry.name ? null : name;
+  try {
+    const store = _storage();
+    if (override === null) store.removeItem(key); else store.setItem(key, override);
+    if (store.getItem(key) !== override) throw new Error();
+  } catch { throw new Error('Could not save the name on this phone.'); }
+  _emitCatalogChanged({ type: 'nickname_changed', gatewayId: id });
+}
 const FILTER_KEY = 'pm_mobile_gateway_filter_v1';
 const ACTIVE_KEY = 'pm_mobile_active_gateway_v1';
 const SESSION_TARGETS_KEY = 'pm_mobile_session_targets_v1';
@@ -317,6 +338,16 @@ function _migrateGatewayReferences(oldIds, nextGateway) {
   if (!(oldIds instanceof Set) || !oldIds.size || !nextGateway?.gatewayId) return;
   const nextId = String(nextGateway.gatewayId);
   const nextOrigin = normalizeGatewayOrigin(nextGateway.origin);
+  // Migrate presentation separately: a storage failure must never block pairing.
+  try {
+    const store = _storage();
+    for (const id of oldIds) {
+      const name = store?.getItem(nicknameKey(id));
+      if (!name) continue;
+      if (!store.getItem(nicknameKey(nextId))) store.setItem(nicknameKey(nextId), name);
+      store.removeItem(nicknameKey(id));
+    }
+  } catch {}
 
   const active = String(_readJson(ACTIVE_KEY, '') || '').trim();
   if (oldIds.has(active)) {
@@ -456,6 +487,7 @@ export function forgetGateway(gatewayId) {
   const next = entries.filter((entry) => entry.gatewayId !== id);
   if (next.length === entries.length) return false;
   saveGatewayCatalog(next);
+  _remove(nicknameKey(id));
   setGatewayToken(id, '');
   if (String(_readJson(ACTIVE_KEY, '') || '') === id) _remove(ACTIVE_KEY);
   _emitCatalogChanged({ type: 'gateway_forgotten', gatewayId: id });

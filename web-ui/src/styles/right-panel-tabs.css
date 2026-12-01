@@ -52,6 +52,8 @@
 #canvas-panel #canvas-tabs .rp-tab-x .rp-i { width: 14px; height: 14px; }
 #canvas-panel #canvas-tabs .rp-tab-x:hover { opacity: 1; background: var(--rp-fill-2); color: var(--rp-text); }
 #canvas-panel .rp-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--rp-live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--rp-live) 16%, transparent); flex: none; display: inline-block; }
+#canvas-panel .rp-dot.is-loading { background: #e0b44c; box-shadow: 0 0 0 3px rgba(224,180,76,.16); animation: rp-loading .8s ease-in-out infinite alternate; }
+@keyframes rp-loading { to { opacity: .35; } }
 #canvas-panel .rp-dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--rp-gold); flex: none; }
 #canvas-panel .rp-you { font-size: 9.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--rp-gold); border: 1px solid color-mix(in srgb, var(--rp-gold) 35%, transparent); border-radius: 5px; padding: 2px 5px 1px; line-height: 1; }
 #canvas-panel #canvas-tabs .rp-tab-add {
@@ -69,7 +71,8 @@
   background: var(--rp-bg); font-size: 11.5px; color: var(--rp-muted); overflow: visible; min-width: 0;
 }
 #canvas-panel .rp-ctx-spacer { flex: 1 1 auto; min-width: 8px; }
-#canvas-panel .rp-mode-group, #canvas-panel .rp-browser-rail, #canvas-panel .rp-publish { display: inline-flex; align-items: center; gap: 6px; }
+#canvas-panel .rp-browser-rail, #canvas-panel .rp-publish { display: inline-flex; align-items: center; gap: 6px; }
+#canvas-panel .rp-mode-group { display: none !important; }
 #canvas-panel .rp-legacy-mode { display: none !important; }
 #canvas-panel .rp-btn, #canvas-panel .rp-design-btn, #canvas-panel .rp-save > button {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--rp-line2); border-radius: 8px;
@@ -88,14 +91,20 @@
 #canvas-panel .rp-save { position: relative; display: flex; align-items: stretch; z-index: 1000; }
 #canvas-panel .rp-save > #canvas-save-btn { color: var(--rp-text); border-radius: 8px 0 0 8px; border-right: 0; }
 #canvas-panel .rp-save > #canvas-save-menu-btn { border-radius: 0 8px 8px 0; padding: 0 7px; font-size: 10px; }
-#canvas-panel .rp-creative-badge { align-items: center; gap: 6px; border: 1px solid var(--rp-line2); border-radius: 999px; padding: 4px 10px; font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
 #canvas-panel .rp-terminal-bar { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 #canvas-panel .rp-terminal-bar:empty { display: none; }
 #canvas-panel .rp-bar-title { color: var(--rp-text); font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 #canvas-panel .rp-bar-cwd { color: var(--rp-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-size: 11.5px; }
 
-/* Which context-bar pieces show for each tab kind (data-rp-kind is set by right-panel-tabs.js). */
-#canvas-panel:is([data-rp-kind="launcher"], [data-rp-kind="changes"], [data-rp-kind="empty"]) .rp-ctxbar { display: none !important; }
+/* Which context-bar pieces show for each tab kind (data-rp-kind is set by right-panel-tabs.js).
+   Browser (Teach lives in its toolbar) and Image/Video (closed from their tab) have no bar. */
+#canvas-panel:is([data-rp-kind="launcher"], [data-rp-kind="changes"], [data-rp-kind="empty"], [data-rp-kind="browser"], [data-rp-kind="creative"]) .rp-ctxbar { display: none !important; }
+/* A file tab with nothing to show here (images: no File/Preview toggle, no Save) drops the bar too. */
+#canvas-panel[data-rp-kind="file"] .rp-seg:not(:has(> button:not([hidden], [style*="display: none"], [style*="display:none"]))) { display: none !important; }
+#canvas-panel[data-rp-kind="file"] .rp-ctxbar:not(:has(.rp-seg > button:not([hidden], [style*="display: none"], [style*="display:none"]))):not(:has(> :is(#canvas-save-controls, #canvas-publish-controls):not([style*="display: none"], [style*="display:none"]))) { display: none !important; }
+#canvas-panel #canvas-preview-toolbar .rp-design-btn { margin-right: 4px; }
+/* Image and Video have their own library column; the workspace tree only crowds them. */
+#canvas-panel[data-rp-kind="creative"] #canvas-workspace-sidebar { display: none !important; }
 #canvas-panel:not([data-rp-kind="terminal"]) #rp-terminal-bar { display: none !important; }
 #canvas-panel[data-rp-kind="terminal"] .rp-ctxbar > :not(#rp-terminal-bar) { display: none !important; }
 #canvas-panel[data-rp-kind] :is(.rp-design-btn, .rp-seg) { display: none !important; }

@@ -560,13 +560,19 @@ function termStem(term: string): string {
  * occur as words (prefix match on a light stem) and the smallest window of
  * words containing one occurrence of each matched term.
  */
-export function scoreRecallBody(body: string, terms: string[]): { matched: number; span: number } {
+export function scoreRecallBody(body: string, terms: string[], traceTerms?: Set<string>): { matched: number; span: number } {
   const words = String(body || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const stems = terms.map(termStem);
   const hits: Array<{ pos: number; term: number }> = [];
   for (let i = 0; i < words.length; i += 1) {
+    let first = true;
     for (let t = 0; t < stems.length; t += 1) {
-      if (words[i].startsWith(stems[t])) { hits.push({ pos: i, term: t }); break; }
+      if (!words[i].startsWith(stems[t])) continue;
+      // Preserve first-stem ranking while collecting all receipt matches in
+      // this same pass, including overlapping stems. Never re-tokenize per term.
+      if (first) hits.push({ pos: i, term: t });
+      if (!traceTerms) break;
+      traceTerms.add(terms[t]); first = false;
     }
   }
   const present = new Set(hits.map((h) => h.term));
@@ -606,7 +612,7 @@ export function recallConfidence(terms: number, matched: number, span: number): 
 
 function parseDate(value: string | undefined, endOfDay = false): number | null {
   if (!value) return null;
-  const v = /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T${endOfDay ? '23:59:59' : '00:00:00'}` : value;
+  const v = /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T${endOfDay ? '23:59:59.999' : '00:00:00'}` : value;
   const t = Date.parse(v);
   return Number.isFinite(t) ? t : null;
 }
@@ -631,7 +637,7 @@ export function searchRecall(workspacePath: string, params: RecallSearchParams):
 }
 
 /** Ranked search over an open index. No warm-up, no stats: callers own that. */
-function searchRecallCore(db: any, params: RecallSearchParams & { terms: string[] }, workspacePath: string): RecallHit[] {
+function searchRecallCore(db: any, params: RecallSearchParams & { terms: string[]; automatic?: boolean }, workspacePath: string): RecallHit[] {
   const terms = params.terms;
   const limit = Math.max(1, Math.min(30, Number(params.limit || 8)));
   const sources = (params.sources || []).filter(Boolean);
@@ -639,12 +645,26 @@ function searchRecallCore(db: any, params: RecallSearchParams & { terms: string[
   const to = parseDate(params.dateTo, true);
   const exclude = String(params.excludeSessionId || '');
 
+  // Eligibility must precede the bounded BM25 candidate window, otherwise one
+  // excluded conversation (or source/date) can crowd every valid result out.
+  const conditions: string[] = ['recall_fts MATCH ?'];
+  const bindings: Array<string | number> = [];
+  if (exclude) { conditions.push("coalesce(session_id,'') <> ?"); bindings.push(exclude); }
+  if (sources.length) { conditions.push(`source IN (${sources.map(() => '?').join(',')})`); bindings.push(...sources); }
+  if (from !== null) { conditions.push('CAST(ts AS INTEGER) >= ?'); bindings.push(from); }
+  if (to !== null) { conditions.push('CAST(ts AS INTEGER) <= ?'); bindings.push(to); }
+  if (params.automatic) {
+    conditions.push("source <> 'memory'");
+    for (const prefix of ['auto_', 'brain_', 'audit_', 'probe_', 'background_bg_']) {
+      conditions.push("coalesce(session_id,'') NOT GLOB ?"); bindings.push(prefix + '*');
+    }
+  }
   const run = (match: string, phrase: boolean) => db.prepare(`
     SELECT source, session_id, role, ts, path, title, body,
            snippet(recall_fts, 0, '«', '»', '…', 40) AS snip,
            bm25(recall_fts, 1.0, 0.4) AS rank
-    FROM recall_fts WHERE recall_fts MATCH ?
-    ORDER BY rank LIMIT ?`).all(match, limit * 25).map((r: any) => ({ ...r, phrase }));
+    FROM recall_fts WHERE ${conditions.join(' AND ')}
+    ORDER BY rank LIMIT ?`).all(match, ...bindings, limit * 25).map((r: any) => ({ ...r, phrase }));
 
   const rows: any[] = [];
   const quoted = terms.map((t) => `"${t.replace(/"/g, '')}"`);
@@ -662,36 +682,34 @@ function searchRecallCore(db: any, params: RecallSearchParams & { terms: string[
   const identity = (r: any) => retrievalSourceId(`${r.source}:${r.path}:${r.session_id}:${r.ts}:${r.body}`);
   const decisions = new Map<string, import('../../runtime/retrieval-provenance').RetrievalCandidate>();
   for (const r of rows) {
-    const reason = exclude && r.session_id === exclude ? 'excluded_session' : sources.length && !sources.includes(r.source) ? 'source_filter' : (from !== null && Number(r.ts) < from) || (to !== null && Number(r.ts) > to) ? 'date_filter' : 'rank_limit';
-    decisions.set(identity(r), { sourceId: identity(r), source: r.source, selected: false, reason });
+    const id = identity(r);
+    if (!decisions.has(id)) decisions.set(id, { sourceId: id, source: r.source, selected: false, reason: 'rank_limit' });
   }
   const { referenceSourceAllowed, forgottenReferenceSessions } = require('../resources/reference-library');
   const hiddenReferenceSessions = forgottenReferenceSessions(workspacePath);
   const scored = rows
     .filter((r) => referenceSourceAllowed(workspacePath, { sessionId: r.session_id, path: r.path }, hiddenReferenceSessions))
-    .filter((r) => !exclude || r.session_id !== exclude)
-    .filter((r) => !sources.length || sources.includes(r.source))
-    .filter((r) => (from === null || Number(r.ts) >= from) && (to === null || Number(r.ts) <= to))
     .map((r) => {
-      const { matched, span } = scoreRecallBody(String(r.body || ''), terms);
+      const traceTerms = new Set<string>();
+      const { matched, span } = scoreRecallBody(String(r.body || ''), terms, traceTerms);
       const { confidence, coverage, tight } = recallConfidence(terms.length, matched, span);
       const ageDays = Math.max(0, (nowMs - Number(r.ts || 0)) / 86_400_000);
       const recency = Number(r.ts) ? Math.max(0, 0.05 - ageDays * 0.0005) : 0;
       const sourceBoost = r.source === 'idea' || r.source === 'memory' ? 0.04 : r.source === 'note' ? 0.02 : 0;
       const proximity = matched >= 2 && Number.isFinite(span) ? Math.min(1, (matched * 2) / span) : (tight ? 1 : 0);
       const score = coverage * 0.55 + proximity * 0.3 + recency + sourceBoost + Math.min(0.05, -Number(r.rank) / 400);
-      return { r: { ...r, phrase: tight && matched >= 2 }, coverage, score, confidence };
+      return { r: { ...r, phrase: tight && matched >= 2 }, coverage, score, confidence, traceTerms };
     })
     .sort((a, b) => b.score - a.score);
 
   for (const [index, entry] of scored.entries()) {
     const d = decisions.get(identity(entry.r))!; d.rank = index + 1; d.score = entry.score;
-    d.matchedTerms = terms.filter(t => scoreRecallBody(String(entry.r.body || ''), [t]).matched > 0);
+    d.matchedTerms = terms.filter(t => entry.traceTerms.has(t));
   }
   for (const { r, coverage, score, confidence } of scored) {
     const decision = decisions.get(identity(r))!;
     const key = `${r.path}:${r.ts}:${String(r.body).slice(0, 80)}`;
-    if (seenDoc.has(key)) { decision.reason = 'duplicate_document'; continue; }
+    if (seenDoc.has(key)) { if (!decision.selected) decision.reason = 'duplicate_document'; continue; }
     seenDoc.add(key);
     const sess = String(r.session_id || r.path);
     const count = perSession.get(sess) || 0;
@@ -915,6 +933,7 @@ export function buildAutoRecallContext(workspacePath: string, message: string, o
 
   const result = searchRecallCore(db, {
     query: terms.join(' '),
+    automatic: true,
     retrieval,
     terms,
     limit: 12,
@@ -924,8 +943,6 @@ export function buildAutoRecallContext(workspacePath: string, message: string, o
   // (e.g. "card") would pull unrelated history in on every mention.
   const singleRareOk = terms.length === 1 && withDf[0].df <= 40;
   const usable = result.filter((h) => {
-    if (h.source === 'memory') return false; // MEMORY/USER already injected via atoms/profile
-    if (/^(auto_|brain_|audit_|probe_)/.test(h.sessionId)) return false; // synthetic runs
     // A lone rare term that only ever appears in user messages is usually a
     // typo ("thise"), not a topic. Real topics show up in notes/replies too.
     if (terms.length === 1) return singleRareOk && !(h.source === 'transcript' && h.role === 'user');
@@ -948,7 +965,7 @@ export function buildAutoRecallContext(workspacePath: string, message: string, o
     retrieval.thresholds = { ...retrieval.thresholds, maxHits, maxChars, partialCoverage: 0.6, singleRareDf: 40, maxDfRatio: AUTO_MAX_DF_RATIO };
     for (const h of result) {
       const d = retrieval.candidates.find(c => c.sourceId === h.sourceId);
-      if (d) { d.selected = emitted.has(h); d.reason = emitted.has(h) ? 'injected' : !admitted.has(h) ? h.source === 'memory' ? 'already_in_atomic_profile' : /^(auto_|brain_|audit_|probe_)/.test(h.sessionId) ? 'synthetic_session' : 'confidence_or_rare_term_gate' : !picked.includes(h) ? 'session_diversity_or_hit_limit' : 'character_budget'; }
+      if (d) { d.selected = emitted.has(h); d.reason = emitted.has(h) ? 'injected' : !admitted.has(h) ? 'confidence_or_rare_term_gate' : !picked.includes(h) ? 'session_diversity_or_hit_limit' : 'character_budget'; }
     }
   };
   if (!picked.length) { updateDecisions(); return done({ terms, candidates: result.length, skipped: 'no_confident_match' }); }

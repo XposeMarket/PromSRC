@@ -1,3 +1,4 @@
+import { watchDesktopSendControl } from '../desktop-send-control.js';
 import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, normalizeBusySendOverride, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
 
 /**
@@ -16,6 +17,7 @@ function desktopCompactionStatusFromText(value) {
 }
 
 export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
+  watchDesktopSendControl(globalThis.document);
   // Use the authed api() helper (paired/remote desktop needs its auth headers); raw fetch is a last resort.
   loadBusyComposerModeFromServer((url) => (typeof window.api === 'function' ? window.api(url) : fetch(url).then((r) => r.json()))).catch(() => {});
   return async function sendChat(queuedMessage = null, options = {}) {
@@ -687,7 +689,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       updateHeartbeatUI();
       renderProgressPanel();
     }
-    sendBtn.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
     updateQueuedPromptUI();
     renderIfViewingThisSession();
     if (window.activeChatSessionId === thisSessionId) maybeAutoScrollRightColumn(true);
@@ -1967,7 +1969,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         updateHeartbeatUI();
         renderChatMessages();
       }
-      sendBtn.disabled = false;
+      if (sendBtn) sendBtn.disabled = false;
       releaseChatSendLock(sendLock);
       forgetLocalMainChatRequest(thisSessionId, clientRequestId, { immediate: true });
       scheduleChatContextWindowRefresh(500);
@@ -2004,7 +2006,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       updateHeartbeatUI();
       renderChatMessages();
     }
-    sendBtn.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
     releaseChatSendLock(sendLock);
     forgetLocalMainChatRequest(thisSessionId, clientRequestId);
     settleChatContextWindowLiveTurn(thisSessionId);
