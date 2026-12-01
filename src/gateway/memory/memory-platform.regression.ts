@@ -7,6 +7,8 @@ import { orderedMemoryEmbeddingProviders } from './embeddings/registry';
 import type { MemoryEmbeddingProvider } from './embeddings/types';
 import { rerankMmr } from './ranking/mmr';
 import { temporalDecayMultiplier } from './ranking/temporal-decay';
+import { closeSqliteMemoryConnections } from '../memory-index/sqlite-store';
+import { refreshMemoryIndexFromAudit, searchMemoryIndex } from '../memory-index';
 import { consolidateMemory, reviewMemoryClaim } from './consolidation/runner';
 
 async function testHashProvider() {
@@ -82,7 +84,21 @@ function testConsolidation() {
     const accepted = reviewMemoryClaim(root, claim.id, 'accept', 'regression');
     assert.equal(accepted.ok, true);
     assert.ok(accepted.sourcePath?.includes('memory/files/curated-claims/'));
+    const file = path.join(root, 'audit', accepted.sourcePath!);
+    for (const action of ['reject', 'supersede'] as const) {
+      refreshMemoryIndexFromAudit(root, { force: true, minIntervalMs: 0 });
+      const hits = () => searchMemoryIndex(root, { query: claim.summary, limit: 20 }, { scheduleRefresh: false }).hits.filter(h => h.sourcePath === accepted.sourcePath);
+      assert.ok(hits().length > 0, 'accepted document is searchable');
+      assert.equal(reviewMemoryClaim(root, claim.id, action).ok, true);
+      assert.ok(!fs.existsSync(file));
+      refreshMemoryIndexFromAudit(root, { force: true, minIntervalMs: 0 });
+      assert.equal(hits().length, 0, 'withdrawn document cannot return after refresh');
+      assert.ok(fs.existsSync(path.join(auditChat, 'session.json')), 'preserve original source');
+      assert.equal(reviewMemoryClaim(root, claim.id, 'accept').sourcePath, accepted.sourcePath);
+      assert.ok(fs.existsSync(file));
+    }
   } finally {
+    closeSqliteMemoryConnections(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 }

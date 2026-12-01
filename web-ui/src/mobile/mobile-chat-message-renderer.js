@@ -27,7 +27,7 @@ function mobileRowAwaitsQuestionAnswer(row) {
  * function keeps the same live state and sibling presentation helpers.
  */
 export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
-  function _renderChatMessageHtml(m, index = -1, rowKey = '', rowSignature = '') {
+  function _renderChatMessageHtml(m, index = -1, rowKey = '', rowSignature = '', sheet = null) {
     const {
       ICONS,
       __pmChat,
@@ -106,7 +106,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const statusDividerHtml = '<div class="pm-msg-status-divider" aria-hidden="true"></div>';
     const voiceSpeaker = String(m?.voiceSpeaker || '').trim();
     let inner = voiceSpeaker ? `<div class="pm-voice-room-speaker">${escapeHtml(voiceSpeaker)}</div>` : '';
-    inner += _renderMobileWorkTimer(m);
+    inner += _renderMobileWorkTimer(m, { expanded: sheet?.expanded });
     if (inner) inner += statusDividerHtml;
     const renderedApprovalIds = new Set();
     if (m.approvalRequest) {
@@ -141,14 +141,18 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     // surface; keeping thoughts beside it makes the disclosure look broken
     // after a reconnect even though the turn itself is complete.
     const hasCompletedTrace = _mobileHasCompletedTrace(completedTraceEntries);
-    const renderCompletedTraceNow = traceFrozenForSteer || m._pmTraceExpanded === true;
+    // Side rows do not index the main transcript. Materialize their own trace,
+    // never a same-index main turn when the disclosure is tapped.
+    const renderCompletedTraceNow = !!sheet || traceFrozenForSteer || m._pmTraceExpanded === true;
     const completedTraceHtml = hasCompletedTrace && renderCompletedTraceNow
       ? _renderMobileGroupedTrace(completedTraceEntries, { streaming: false })
       : '';
     const hasPendingImageGeneration = _hasPendingImageGeneration(m) && !_collectMessageMedia(m).some((media) => media.kind === 'image' && media.generated);
     if (hasLiveTrace) {
-      inner += liveTraceHtml;
-    } else if (traceFrozenForSteer && hasCompletedTrace) {
+      inner += sheet?.agentId && !m.suppressWorkTimer
+        ? `<div class="pm-trace-drawer${sheet.expanded ? ' open' : ''}" data-trace-live="1">${liveTraceHtml}</div>`
+        : liveTraceHtml;
+    } else if ((traceFrozenForSteer || (sheet && m.suppressWorkTimer)) && hasCompletedTrace) {
       // The captured half of a steer is still live conversation context, not a
       // completed historical drawer. Keep its tool stream visible above the
       // injected user message while the continuation runs below it.
@@ -157,7 +161,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // Completed thoughts and tools belong to one collapsed drawer. The
       // timer is its only disclosure control, including for turns recovered
       // from cache after the transport has already finished.
-      inner += `<div class="pm-trace-drawer" data-trace-completed="1"${renderCompletedTraceNow ? '' : ' data-pm-trace-lazy="1"'}>${completedTraceHtml}</div>`;
+      inner += `<div class="pm-trace-drawer${sheet?.expanded ? ' open' : ''}" data-trace-completed="1"${renderCompletedTraceNow ? '' : ' data-pm-trace-lazy="1"'}>${completedTraceHtml}</div>`;
     }
     const awaitingQuestionAnswer = mobileRowAwaitsQuestionAnswer(m) && !hasPendingImageGeneration;
     if (awaitingQuestionAnswer && (messageIsLive || hasLiveTraceEntries || hasCompletedTrace)) {
@@ -221,7 +225,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
         </button>
       `).join('')}</div>`;
     }
-    const activeApprovals = messageIsLive
+    const activeApprovals = messageIsLive && !sheet
       ? _getPendingApprovalsForSession(__pmChat.activeSessionId).filter((approval) => {
           const approvalId = String(approval?.id || '').trim();
           return !approvalId || !renderedApprovalIds.has(approvalId);
@@ -245,9 +249,10 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     inner += _renderMobileThreadLinkArtifacts(m);
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);
-    return `<div class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
+    const owner = sheet?.agentId ? ` data-pm-background-agent-message="${escapeHtml(sheet.agentId)}" data-pm-background-segment="${escapeHtml(sheet.segmentKey)}"` : '';
+    return `<div${owner} class="pm-msg from-ai${m.workflowPart ? ` workflow-${escapeHtml(String(m.workflowPart))}` : ''}" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(`${stableRowSignature}:view`)}"${messageIsLive ? ' data-streaming="1"' : ''}>
       ${workflowLabel ? `<div class="pm-workflow-transition-label">${escapeHtml(workflowLabel)}</div>` : ''}
-      <div class="pm-bubble">${inner}</div>${_renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
+      <div class="pm-bubble">${inner}</div>${sheet?.actionsHtml ?? _renderMobileMessageActions(m, msgIndex)}${revealTime}</div>`;
   }
 
   return _renderChatMessageHtml;

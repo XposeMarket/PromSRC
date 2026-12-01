@@ -106,7 +106,7 @@ export class ConnectionOrchestrator {
     try {
       const discovery = this.options.plans.discover?.(attempt.metadata?.pluginKind ? `${attempt.metadata.pluginKind}:${attempt.serviceId}` : attempt.serviceId);
       if (discovery?.status === 'research_required' && attempt.metadata?.officialSource !== true) {
-        return this.transition(this.options.attempts.update(id, { metadata: { ...(attempt.metadata || {}), discovery } }), 'research_required', 'No installed match was found. Research official sources before proposing a connection definition.');
+        return this.transition(this.options.attempts.update(id, { metadata: { ...(attempt.metadata || {}), discovery } }), 'research_required', 'No installed match was found. Research official sources before proposing a connection definition. For an API-key REST service, create it from its official API docs with plugin_ops(action:"create_api") (no code), then connect again.');
       }
       if (discovery?.status === 'ambiguous') {
         return this.transition(this.options.attempts.update(id, { metadata: { ...(attempt.metadata || {}), discovery } }), 'research_required', 'Multiple connection plugins match. Select one before continuing.');

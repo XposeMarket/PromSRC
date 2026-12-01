@@ -8,6 +8,9 @@ TasksPage renders planned_chat records as passive cards with authoritative steps
 > **Last verified:** 2026-10-07 against PromSRC `a48712ccc` · **Owner area:** `web-ui/src/`, `web-ui/`, `src/gateway/`, `scripts/`
 > **Read this when:** Changing desktop pages, shared browser UI, styles/themes, chat tool activity, or the generated public-web bundle. This is desktop-focused; see [18 Mobile app](18-mobile-app.md).
 
+### Desktop Send control and delivery
+The compact footer and normal input row share the original `#send-btn`. `watchDesktopSendControl` restores this same node if it is detached from either toolbar; it never resends messages. Desktop Enter dispatch and turn cleanup do not require the button to exist. A user bubble alone is not a gateway receipt: when diagnosing a missing turn, compare the client request ID or message with gateway records.
+
 ## TL;DR
 - `web-ui/` is the editable UI source; the gateway serves `generated/public-web-ui/`. Never edit generated copies to implement a feature.
 - Desktop entry is `web-ui/index.html` + `web-ui/src/desktop-entry.js` and `app.js`; feature pages live in `web-ui/src/pages/`.
@@ -60,8 +63,10 @@ Shared browser modules cover API calls, websocket subscription, state, formattin
 
 On a cold reopen, desktop catch-up and focus replay reconcile the active runtime’s ordered public checkpoint with its retained stream frames (`checkpoint-timeline.js` → `restoreCheckpointTimeline`). The checkpoint supplies earlier tool phases and narration boundaries, while matching live rows keep their full details. A locally owned SSE turn stays authoritative.
 
+In the desktop message navigator (`ChatPage.js` → `bindMessageNavigatorWave`), the widest stripe under the pointer or keyboard focus is also the brightest. Its neighbors share the glow without moving the chat. Leaving the rail restores the scroll-position highlight. On the desktop welcome screen, `new-chat-glance.css` sizes the running row to its actual provider stack; the mobile card keeps its smaller marks.
+
 ### Desktop sidebar Priority Mode
-The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. From the collapsed rail, the bell expands the sidebar to show this view instead of opening a flyout. Search and the other rail flyouts retain their own behavior.
+The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. The compact desktop rail keeps New Chat directly below the logo. Search, Bot mode, Priority, the in-rail sidebar toggle, Proposals and More appear only when expanded. Reopen with the logo or the title-bar toggle (`web-ui/src/styles/surfaces-polish.css`, `#sidebar.collapsed`).
 
 ### Visual language and themes
 `themes.css` defines the built-in skins, theme identity and CSS variables. P1 black + gold is the default brand; its legacy ID is `light`. Presets share the dark P1 shell and can adjust colors within that system. Brand surfaces that intentionally ignore theme selection must still follow current brand guidance; do not revive orange/ember by copying old screenshots or CSS. Prefer theme tokens over hardcoded surfaces/colors. Mobile adapts shared theme selections with mobile-specific tokens; see [18](18-mobile-app.md).
@@ -187,7 +192,7 @@ Use this checklist as a starting point, not a substitute for the current source/
 - Check each page's empty, loading, error and stale states; these are materially different from a zero-result success.
 
 ## Stylesheet and asset ownership
-- `desktop-entry.css` establishes the import root; inspect the cascade before adding another global rule.
+- `desktop-entry.css` is the import root of the **production** bundle (`scripts/build-web-ui-production.mjs`). The source-served `web-ui/index.html` links every stylesheet one by one and never loads `desktop-entry.css`, so a new desktop stylesheet must be listed in BOTH places. `desktop-browser-layout.css` sat in the bundle only, so its narrow-window rules never ran from source until fix/right-panel-browser-tabs linked it. Inspect the cascade before adding another global rule.
 - `base.css` and `components.css` provide shared primitives; `styles/pages/` owns page-specific layout.
 - `themes.css` is the source of theme/skin tokens; use semantic tokens rather than copying hex colors into a page.
 - A page can be mounted in an overlay, drawer or narrow panel even if its default desktop route is wide.
@@ -216,7 +221,7 @@ Desktop SSE and replay use source reasoning_summary, visibility summary, exact d
 ### Pending Tasks readable details (fix/tasks-readable-details, Nov8)
 `features/tasks/task-detail-render.js` is shared by desktop TasksPage and mobile Tasks. Tool activity uses native details/summary with tool name and timestamp; arguments/results are hidden initially and use escaped pretty JSON or existing sanitized Markdown. Evidence renders actual content/value as Markdown, not raw object JSON. Open disclosures survive polling replacement. Existing compact activity retention/truncation is unchanged. No glass/navigation redesign. Not merged/live.
 
-Desktop Sources floats over chat; selecting a changed file opens its diff in the docked File Canvas. Overview, file rows, lineage, and timeline markup live in `web-ui/src/components/desktop-sources-renderers.js`; ChatPage owns session state and navigation.
+Expanded desktop Sources keeps its place on the right and the chat column moves left to make room (the minimized peek still floats); selecting a changed file opens its diff in the docked File Canvas. Overview, file rows, lineage, and timeline markup live in `web-ui/src/components/desktop-sources-renderers.js`; ChatPage owns session state and navigation.
 
 ### Sources repo linking and Timeline layout (fix/sources-git-linking, Nov 28)
 - **Where the repo comes from.** Branch, Git tab and PR rows come from `/api/coding/context` (`src/gateway/coding/workspace-context.ts`), which discovers repositories from the paths in each assistant message's `fileChanges`. Those are written at the end of a turn by `collectTurnFileChanges`. There are two implementations:
@@ -230,6 +235,17 @@ Desktop Sources floats over chat; selecting a changed file opens its diff in the
 - **Turn diffs.** The `turn` diff view for a `git-commit` file always shows the frozen end-of-turn `diffPreview` (capped at 12k). It never rebuilds against the current working tree, which would attribute later edits to the turn.
 - **Snapshot deltas** are order-sensitive (shared head/tail trimmed, then an LCS of the middle, falling back to a multiset count above 2M cells) and size-checked (1 MB) before reading. A byte change with no line delta (e.g. final newline only) still records the file.
 - **Timeline.** Run details render as Assignment/Outcome blocks (`runDetail`, light markdown, `white-space:pre-line`, Outcome clamped to 16 lines). The summary's 2-line assignment clamp keeps `overflow:hidden` and hides while expanded; it used to spill over the details. The floating panel's max height is `min(880px, 100% - 70px)` and the minimized card's is `min(760px, 100dvh - 80px)`. Test: `node scripts/test-desktop-sources-timeline.mjs`.
+
+### Right panel tabs, browser pages and narrow layout (fix/right-panel-browser-tabs, Dec 1; pending PR, not live)
+- **One tab row.** Each in-app (Electron native) browser page is its own tab in the right panel strip (`features/right-panel/right-panel-tabs.js`, tab kind `page`, rendered where the `browser` entry sits). ChatPage passes `deps.browserTabs()` from `getBrowserCanvasState().nativeTabs`; `renderNativeBrowserTabs()` now only calls `rightPanelTabs.api.syncBrowserTabs()`, which redraws the strip when the page list's signature changes. Stream/remote providers keep the single "Browser" tab. There is no `#browser-canvas-native-tabs` row any more.
+- **Opening pages.** The New tab launcher opens a typed URL as a new browser tab when the browser already has pages. Its Browser card adds a blank tab only while the browser is showing; after the browser was closed it brings the existing pages back. Closing the last page hides the browser like the old Browser tab (the session keeps its page).
+- **Closing the last tab closes the right panel** (`closePanel` → `toggleRightPanel`/`toggleCanvas(false)`); reopening shows the launcher. Closing the Image/Video tab exits creative mode the same way.
+- **Context bar.** Design lives in the preview toolbar before Fit (file tabs in Preview). Teach lives in the browser toolbar after the address field. The creative "… active" pill and Exit button are gone (close the tab instead). The bar (`.rp-ctxbar`) is hidden for browser/creative tabs and for file tabs with nothing in it (e.g. images), via `:has()` rules in `right-panel-tabs.css`. Image/Video hide the workspace tree (`[data-rp-kind="creative"] #canvas-workspace-sidebar`).
+- **Narrow layout.** `desktop-browser-layout.css` (now linked in index.html): chat keeps ≥340px beside a docked Canvas/browser, the panel overlays below a 700px workspace, and at ≤620px of chat the composer uses the column width with a 5-area grid (`attach hint model voice send`). The old 4-area template dropped `hint`, so the grid grew implicit columns and pushed Send out of the card.
+- **Sources shift.** In `desktop-sources-dock.css`, an expanded dock (workspace ≥900px) pads `#chat-view` by dock width + 40px (`#chat-view#chat-view` outranks the welcome page's `!important` padding). The absolutely centered conversation composer is offset by half that space.
+- **Sources stability.** `renderSourcePanel` skips the body `innerHTML` write when the markup is unchanged; background-agent ticks used to rebuild it several times a second. Lineage merges the live stream lanes (`ensureBackgroundSpawnDockMap`) with the stored list, and maps the gateway's `in_progress` state to running. `/api/background` cannot see agents that run in the runtime worker (see ISSUES.md), so the live lane is the reliable source while a run streams.
+- **Steer duplicate.** `mergeServerAndLocalHistory` and `reconcileChatHistoryAfterMerge` match user rows by identity before the timestamp-bucket key (`features/chat/core/chat-user-row-identity.js`, mirroring the gateway's `historyMessageMergeKey`: a Realtime Voice exchange id first, since several exchanges can share one request id; then a steer's `chat-steer:` messageId; then the turn's `clientRequestId`). The dropped copy's missing fields (ids, channel, origin, workflow, attachments) are copied onto the kept row (`fillMissingRowFields`). Merged history syncs back to the gateway's saved session, so a wrong identity match is permanent data loss; keep the voice case first. The local copy is stamped after uploads and the gateway copy on receipt, so the original user message of a steered turn could be appended again below the steers.
+- Tests: `scripts/test-desktop-sources-dock.mjs` (shift, no rebuild, `in_progress`, live lane) and `scripts/test-chat-steer-history-merge.mjs`. On origin/main 2955b8a76 the dock test already failed three stale assertions: busy height ≤521 (dock max is now `min(880px, 100% - 70px)`), laptop height ≤443, and the remote run's "Outcome" detail.
 
 ### Tasks header indicators
 Task categories show no numeric totals. A nonempty In Progress category shows a green dot in parentheses; Needs You and Paused show red. All other categories and empty categories have plain labels. Counts used inside cards or for paging are unchanged.

@@ -24,7 +24,8 @@ vm.createContext(mobileSummary);
 vm.runInContext(extract('web-ui/src/mobile/mobile-pages.js', ['_setMobileLiveProgressNarration', '_handleMobileReasoningSummaryDelta']), mobileSummary);
 const runtime = createMobileChatRendererRuntime({
   ICONS: {}, _formatTimeAgo: () => '', _formatMobileWorkDuration: value => `${value}ms`,
-  _isMobileVoiceTraceTurn: () => false,
+  _isMobileVoiceTraceTurn: () => false, _mobileWorkflowTransitionLabel: () => '',
+  _renderMobileVoiceWorkgroup: () => '', _renderMobileChatErrorPresentation: () => '',
   _mobileWorkflowTraceEntriesForMessage: message => message.liveTraceEntries || [],
   _renderMobileWorkTimer: () => '<div data-expandable="trace">Working for 1s</div>',
   _renderMobileMarkdown: text => `<p>${escapeHtml(text)}</p>`,

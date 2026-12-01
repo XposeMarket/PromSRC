@@ -79,6 +79,12 @@
 #chat-welcome.chat-welcome-glance .pm-glance-mark { width: 40px; height: 40px; }
 .chat-welcome-pane.chat-welcome-glance .pm-glance-greet { font-size: 22px; }
 
+/* Desktop running row: measure the visible stack, not a reserved three-logo column. */
+.chat-welcome-glance .pm-glance-row[data-glance-open="tasks"] { gap: 8px; }
+.chat-welcome-glance .pm-glance-pile { width: auto; }
+.chat-welcome-glance .pm-glance-av { width: 28px; height: 28px; }
+.chat-welcome-glance .pm-glance-av img { width: 18px; height: 18px; }
+
 /* Mobile: hug the actual provider stack instead of reserving three logos. */
 .pm-mobile-empty-chat .pm-glance-row[data-glance-open="tasks"] { gap: 8px; }
 .pm-mobile-empty-chat .pm-glance-pile { width: auto; }

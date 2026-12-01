@@ -75,7 +75,7 @@ import {
  } from './mobile-api.js';
 import {
   getGateway,
-  loadGatewayCatalog,
+  gatewayDisplayName, loadGatewayCatalog,
   MOBILE_GATEWAY_STATUS,
   probeGateway,
   gatewayStatusLabel,
@@ -11147,7 +11147,7 @@ function loadMobileChatPageRenderer() {
   invalidateMobileChatSessionCache,
   invalidateMobileDrawerSessions,
   isCurrentGateway,
-  loadGatewayCatalog,
+  gatewayDisplayName, loadGatewayCatalog,
   loadGatewayStatus,
   loadMobileBackgroundStatus,
   loadMobileBackgroundStatuses,

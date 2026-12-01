@@ -3,6 +3,7 @@ import { extractMemoryClaims } from './claim-extractor';
 import { applyClaimConflicts } from './conflict-detector';
 import {
   readConsolidationStore,
+  retractAcceptedClaimDocument,
   upsertClaims,
   writeAcceptedClaimDocument,
   writeConsolidationStore,
@@ -26,7 +27,11 @@ export function consolidateMemory(workspacePath: string, options?: {
   if (options?.autoAccept) {
     for (const claim of Object.values(store.claims)) {
       if (claim.status !== 'proposed') continue;
+      // Do not grandfather old raw-line proposals merely because their stored
+      // authority string says 'user_correction'. The current extractor must
+      // independently establish the same authority before automatic acceptance.
       if (claim.confidence < 0.88 || !['explicit_user_instruction', 'user_correction'].includes(claim.authority)) continue;
+      if (!claims.some(current => current.id === claim.id && current.authority === claim.authority && current.confidence >= 0.88)) continue;
       claim.status = 'accepted';
       claim.updatedAt = new Date().toISOString();
       writeAcceptedClaimDocument(workspacePath, claim);
@@ -68,8 +73,10 @@ export function reviewMemoryClaim(workspacePath: string, claimId: string, action
   if (action === 'accept') {
     claim.status = 'accepted';
     sourcePath = writeAcceptedClaimDocument(workspacePath, claim);
+  } else if (action === 'reject' || action === 'supersede') {
+    retractAcceptedClaimDocument(workspacePath, claim.id);
   }
   writeConsolidationStore(workspacePath, applyClaimConflicts(store));
-  if (action === 'accept') scheduleMemoryIndexRefresh(workspacePath, { force: true, minIntervalMs: 0, maxChangedFiles: 500 });
+  scheduleMemoryIndexRefresh(workspacePath, { force: true, minIntervalMs: 0, maxChangedFiles: 500 });
   return { ok: true, claim, sourcePath };
 }

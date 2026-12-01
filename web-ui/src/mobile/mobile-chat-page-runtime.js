@@ -348,7 +348,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       invalidateMobileChatSessionCache,
       invalidateMobileDrawerSessions,
       isCurrentGateway,
-      loadGatewayCatalog,
+      gatewayDisplayName, loadGatewayCatalog,
       loadGatewayStatus,
       loadMobileBackgroundStatus,
       loadMobileBackgroundStatuses,
@@ -872,7 +872,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
             <span id="pm-mobile-side-subtitle">Prometheus · Mobile</span>
           </div>
         </header>
-        <div class="pm-mobile-side-thread" id="pm-mobile-side-thread"></div>
+        <div class="pm-mobile-side-thread pm-chat-thread" id="pm-mobile-side-thread"></div>
         <div class="pm-mobile-side-plan" id="pm-mobile-side-plan" hidden></div>
         <form class="pm-composer pm-mobile-side-composer" id="pm-mobile-side-composer">
           <span class="pm-glass-lens" aria-hidden="true"></span>
@@ -1126,15 +1126,13 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   function renderChatTargetChip() {
     const target = currentChatGateway();
     if (!targetChip) return target;
-    const value = targetChip.querySelector('.pm-new-chat-context-value');
-    if (value) value.querySelector('strong').textContent = target?.name || 'Gateway unavailable';
-    else targetChip.innerHTML = `<strong>${escapeHtml(target?.name || 'Gateway unavailable')}</strong>`;
-    // Only offer a computer choice when there is another computer to choose.
+    const label = targetChip.querySelector('strong') || targetChip.appendChild(document.createElement('strong'));
+    label.textContent = gatewayDisplayName(target) || 'Gateway unavailable';
     const onlyOne = loadGatewayCatalog().length <= 1;
     targetChip.hidden = onlyOne;
     targetChip.disabled = onlyOne;
     targetChip.setAttribute('aria-expanded', String(!!targetPopover && targetPopover.dataset?.popoverType === 'target'));
-    targetChip.setAttribute('aria-label', target ? `Current gateway: ${target.name}` : 'Gateway target unavailable');
+    targetChip.setAttribute('aria-label', target ? `Current gateway: ${gatewayDisplayName(target)}` : 'Gateway target unavailable');
     return target;
   }
 
@@ -1391,7 +1389,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     wrapper.setAttribute('aria-modal', 'true');
     wrapper.setAttribute('aria-label', 'Gateway target');
     const entries = loadGatewayCatalog();
-    wrapper.innerHTML = `<div class="pm-new-chat-context-popover-title">${immutable ? 'Chat target' : 'Connected computer'}</div>${entries.map((entry) => `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-chat-target-id="${escapeHtml(entry.gatewayId)}" aria-selected="${String(entry.gatewayId === target?.gatewayId)}" ${immutable ? 'disabled' : ''}><span class="pm-new-chat-context-option-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(entry.name)}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${entry.gatewayId === target?.gatewayId ? ICONS.check : ''}</span></button>`).join('')}`;
+    wrapper.innerHTML = `<div class="pm-new-chat-context-popover-title">${immutable ? 'Chat target' : 'Connected computer'}</div>${entries.map((entry) => `<button type="button" class="pm-chat-settings-menu-item pm-new-chat-context-option" data-chat-target-id="${escapeHtml(entry.gatewayId)}" aria-selected="${String(entry.gatewayId === target?.gatewayId)}" ${immutable ? 'disabled' : ''}><span class="pm-new-chat-context-option-icon" aria-hidden="true">${ICONS.monitor}</span><span class="pm-new-chat-context-option-copy"><strong>${escapeHtml(gatewayDisplayName(entry))}</strong></span><span class="pm-new-chat-context-option-check" aria-hidden="true">${entry.gatewayId === target?.gatewayId ? ICONS.check : ''}</span></button>`).join('')}`;
     const scrim = document.createElement('button');
     scrim.type = 'button';
     scrim.className = 'pm-chat-target-popover-scrim';
@@ -1482,7 +1480,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       const target = currentChatGateway();
       return loadGatewayCatalog().map((entry) => ({
         value: entry.gatewayId,
-        label: entry.name,
+        label: gatewayDisplayName(entry),
         selected: entry.gatewayId === target?.gatewayId,
         disabled: requestedSession !== MOBILE_CHAT_SESSION_ID,
       }));
@@ -4444,6 +4442,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     const record = _mobileBackgroundAgentDetailRecord(cleanId);
     if (!cleanId || !record) return;
     sideState.backgroundAgentId = cleanId;
+    sideState.backgroundTraceExpandedBySegment = {};
     sideState.backgroundTraceExpanded = null;
     sideState.backgroundPlanOpen = false;
     sideState.link = null;
@@ -4509,7 +4508,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     if (!sideThreadEl) return;
     const openBackgroundId = String(sideState.backgroundAgentId || '').trim();
     if (openBackgroundId && sideState.sideThreadRendered) {
-      const renderedBackgroundMessages = sideThreadEl.querySelectorAll('.pm-agent-chat-msg[data-pm-background-agent-message]');
+      const renderedBackgroundMessages = sideThreadEl.querySelectorAll('[data-pm-background-agent-message]');
       renderedBackgroundMessages.forEach((renderedBackgroundMessage) => {
         if (String(renderedBackgroundMessage.getAttribute('data-pm-background-agent-message') || '').trim() !== openBackgroundId) return;
         const renderedTimer = renderedBackgroundMessage.querySelector('[data-expandable="trace"]');
@@ -4521,7 +4520,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           const expanded = renderedTimer.classList.contains('expanded');
           const segmentKey = String(renderedBackgroundMessage.getAttribute('data-pm-background-segment') || 'main');
           sideState.backgroundTraceExpandedBySegment[segmentKey] = expanded;
-          sideState.backgroundTraceExpanded = expanded;
+          if (segmentKey === 'latest') sideState.backgroundTraceExpanded = expanded;
         }
       });
     }
@@ -4533,8 +4532,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     sideSheet?.classList.toggle('background-agent-detail-mode', !!backgroundRecord);
     if (backgroundRecord) {
       if (sideSubtitleEl && backgroundRecord.model) sideSubtitleEl.textContent = formatModelWithReasoning(backgroundRecord.model, backgroundRecord.providerId, backgroundRecord.reasoningEffort);
-      const status = String(backgroundRecord.status || 'running').toLowerCase();
-      const running = ['queued', 'running', 'in_progress'].includes(status);
       const agentName = String(backgroundRecord.agentName || 'Background agent');
       const message = _mobileBackgroundAgentDetailMessage(backgroundRecord);
       const promptText = _mobileBackgroundAgentDetailPrompt(backgroundRecord);
@@ -4610,9 +4607,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           workEndedAt: Number(round.completedAt || 0) || undefined,
           traceExpanded: sideState.backgroundTraceExpandedBySegment[`round:${round.executionId}`] ?? false,
         }, {
-          sender: agentName,
-          live: false,
-          keepLiveTraceVisible: true,
           backgroundAgentId: backgroundRecord.id,
           backgroundSegmentKey: `round:${round.executionId}`,
           backgroundActions: false,
@@ -4636,9 +4630,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
               traceExpanded: sideState.backgroundTraceExpandedBySegment[segmentKey]
                 ?? (index === timeline.steers.length ? sideState.backgroundTraceExpanded : false),
             }, {
-              sender: agentName,
-              live: running && index === timeline.steers.length,
-              keepLiveTraceVisible: true,
               backgroundAgentId: backgroundRecord.id,
               backgroundSegmentKey: segmentKey,
               backgroundActions: index === timeline.steers.length,
@@ -4657,7 +4648,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         .map((msg, index) => ({ msg, index }))
         .filter(({ msg, index }) => msg && msg.sideChatBoundary !== true && !_isMobileHiddenTranscriptMessage(msg, index));
       setInnerHTMLPreservingVisuals(sideThreadEl, visible.length
-        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index)).join('')
+        ? visible.map(({ msg, index }) => _renderChatMessageHtml(msg, index, '', '', {})).join('')
         : '<div class="pm-mobile-side-empty">Start the side chat from /side.</div>');
     }
     sideState.sideThreadRendered = true;
