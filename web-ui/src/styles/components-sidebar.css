@@ -133,7 +133,7 @@
   opacity: .72;
 }
 
-/* Working: liquid metal animated border ring */
+/* A static gradient keeps working rows distinct without repainting the sidebar each frame. */
 .job-item.is-working {
   border-color: transparent;
   box-shadow:
@@ -151,7 +151,6 @@
     rgba(255,255,255,0.20)
   );
   opacity: .86;
-  animation: prometheus-liquid-spin 13s linear infinite;
 }
 
 #channels-list .job-item.channel-chat-item:not(.active):not(.unread) {
@@ -286,7 +285,6 @@
     color-mix(in srgb, var(--pm-ember, var(--pm-orange)), transparent 28%),
     rgba(255,255,255,0.26)
   );
-  animation: prometheus-liquid-spin 2.8s linear infinite;
   mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);

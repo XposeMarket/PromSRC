@@ -347,6 +347,7 @@
         "node scripts/test-desktop-right-panel-width.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs",
+        "node scripts/test-desktop-busy-sidebar-paint.mjs",
         "node scripts/test-desktop-subagent-chat-ui.mjs",
         "npm run test:multi-chat-main-tab-cap"
       ],
