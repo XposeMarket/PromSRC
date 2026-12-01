@@ -1088,6 +1088,7 @@ export async function runInteractiveTurn(
       enqueuePostTurnJob({
         sessionId,
         label: 'auto_title',
+        lane: 'title',
         run: async () => {
           const autoTitleStartedAt = Date.now();
           const generatedSessionTitle = await maybeAutoNameChatSession(sessionId);

@@ -1,7 +1,12 @@
 import { getOllamaClient } from '../../../../agents/ollama-client';
-import { getSession, autoNameSession } from '../../../session';
+import { getLoadedSession, getSession, sessionExists, autoNameSession } from '../../../session';
 
+// This runs off the response path. Hosted and cold local models can take tens of seconds.
+const TITLE_DEADLINE_MS = 90_000;
 
+function existingSession(id: string) {
+  return getLoadedSession(id) ?? (sessionExists(id) ? getSession(id) : undefined);
+}
 
 export function cleanGeneratedSessionTitle(raw: unknown): string {
   let title = String(raw || '').trim();
@@ -50,8 +55,9 @@ export function sessionTitleTranscript(session: ReturnType<typeof getSession>): 
 }
 
 export async function maybeAutoNameChatSession(sessionId: string): Promise<string | null> {
-  const session = getSession(sessionId);
+  const session = existingSession(sessionId);
   if (!session || session.autoTitleLocked === true) return null;
+  const createdAt = session.createdAt;
   const { transcript, userCount, hasSubstantiveUserText } = sessionTitleTranscript(session);
   if (!transcript || !hasSubstantiveUserText || userCount < 1 || userCount > 3) return null;
 
@@ -65,6 +71,8 @@ export async function maybeAutoNameChatSession(sessionId: string): Promise<strin
   ].join('\n');
 
   let title = '';
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const generated = await Promise.race([
       getOllamaClient().generate(prompt, 'executor', {
@@ -72,15 +80,22 @@ export async function maybeAutoNameChatSession(sessionId: string): Promise<strin
         num_predict: 32,
         think: 'none',
         usageContext: { sessionId },
-      } as any),
-      new Promise<string>((resolve) => setTimeout(() => resolve(''), 3000)),
+        abortSignal: controller.signal,
+      }),
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => { resolve(''); controller.abort(); }, TITLE_DEADLINE_MS);
+      }),
     ]);
     title = cleanGeneratedSessionTitle(generated);
   } catch (err: any) {
     console.warn('[chat-title] failed to generate session title:', err?.message || err);
+  } finally {
+    clearTimeout(timer);
   }
 
-  if (!title) return null;
+  // Do not let a stale result recreate a deleted chat or name its replacement.
+  const current = title ? existingSession(sessionId) : undefined;
+  if (!current || current.createdAt !== createdAt) return null;
   const summary = autoNameSession(sessionId, title);
   return summary?.title || null;
 }

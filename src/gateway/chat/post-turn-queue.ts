@@ -1,6 +1,7 @@
 export interface PostTurnJob {
   sessionId: string;
   label: string;
+  lane?: 'title';
   run: () => Promise<void> | void;
 }
 
@@ -13,78 +14,69 @@ export interface PostTurnQueueStatus {
 }
 
 type QueuedPostTurnJob = PostTurnJob & { queuedAt: number };
-
-const queue: QueuedPostTurnJob[] = [];
+interface Lane { queue: QueuedPostTurnJob[]; scheduled: boolean; active: boolean }
+const normal: Lane = { queue: [], scheduled: false, active: false };
+// Model-backed naming must not delay stop hooks or attaching process entries to a reply.
+const titles: Lane = { queue: [], scheduled: false, active: false };
+const lanes = [normal, titles];
 const idleWaiters = new Set<() => void>();
-let scheduled = false;
-let active = false;
 let completed = 0;
 let failed = 0;
 
-function resolveIdleWaiters(): void {
-  if (active || scheduled || queue.length) return;
-  for (const resolve of idleWaiters) resolve();
-  idleWaiters.clear();
+function isIdle(): boolean {
+  return lanes.every(lane => !lane.active && !lane.scheduled && !lane.queue.length);
 }
 
-function scheduleDrain(): void {
-  if (scheduled || active) return;
-  scheduled = true;
+function scheduleDrain(lane: Lane): void {
+  if (lane.scheduled || lane.active) return;
+  lane.scheduled = true;
   setImmediate(() => {
-    scheduled = false;
-    void drainQueue();
+    lane.scheduled = false;
+    void drainQueue(lane);
   });
 }
 
-async function drainQueue(): Promise<void> {
-  if (active) return;
-  active = true;
+async function drainQueue(lane: Lane): Promise<void> {
+  lane.active = true;
   try {
-    while (queue.length) {
-      const job = queue.shift()!;
+    while (lane.queue.length) {
+      const job = lane.queue.shift()!;
       try {
         await job.run();
         completed += 1;
       } catch (error: any) {
         failed += 1;
-        console.warn(
-          `[post-turn] ${job.label} failed for ${job.sessionId}:`,
-          String(error?.message || error),
-        );
+        console.warn(`[post-turn] ${job.label} failed for ${job.sessionId}:`, String(error?.message || error));
       }
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   } finally {
-    active = false;
-    if (queue.length) scheduleDrain();
-    resolveIdleWaiters();
+    lane.active = false;
+    if (isIdle()) {
+      for (const resolve of idleWaiters) resolve();
+      idleWaiters.clear();
+    }
   }
 }
 
 export function enqueuePostTurnJob(job: PostTurnJob): void {
-  queue.push({
-    sessionId: String(job.sessionId || '').trim() || 'unknown',
-    label: String(job.label || '').trim() || 'post_turn',
-    run: job.run,
-    queuedAt: Date.now(),
-  });
-  scheduleDrain();
+  const lane = job.lane === 'title' ? titles : normal;
+  lane.queue.push({ ...job, sessionId: String(job.sessionId || '').trim() || 'unknown', label: String(job.label || '').trim() || 'post_turn', queuedAt: Date.now() });
+  scheduleDrain(lane);
 }
 
 export function getPostTurnQueueStatus(): PostTurnQueueStatus {
+  const times = lanes.flatMap(lane => lane.queue[0] ? [lane.queue[0].queuedAt] : []);
   return {
-    queued: queue.length,
-    active,
-    oldestQueuedAt: queue[0]?.queuedAt,
+    queued: normal.queue.length + titles.queue.length,
+    active: lanes.some(lane => lane.active),
+    oldestQueuedAt: times.length ? Math.min(...times) : undefined,
     completed,
     failed,
   };
 }
 
 export function flushPostTurnJobs(): Promise<void> {
-  if (!active && !scheduled && queue.length === 0) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    idleWaiters.add(resolve);
-    scheduleDrain();
-  });
+  if (isIdle()) return Promise.resolve();
+  return new Promise<void>((resolve) => { idleWaiters.add(resolve); });
 }

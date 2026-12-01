@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify delayed chat titles and post-turn queue isolation", "run": ["npx tsx src/gateway/routes/chat/pipeline/session-title.regression.ts", "npx tsx src/gateway/chat/post-turn-queue.regression.ts"], "seconds": 9 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     {
