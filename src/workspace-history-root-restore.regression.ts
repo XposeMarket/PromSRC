@@ -47,6 +47,16 @@ try {
   assert.ok(fs.existsSync(path.join(root, 'skills/demo/SKILL.md')), 'workspace-root skills survive a root restore');
   assert.ok(fs.existsSync(path.join(root, '.prometheus/history/snapshots', snap!.id, 'manifest.json')), 'snapshot itself survives');
 
+  // A predictable directory/file conflict must refuse before pruning any sibling.
+  write('asset', 'old');
+  const conflict = createWorkspaceSnapshot({ workspacePath: root, targetPath: root, operation: 'before-edit' })!;
+  fs.unlinkSync(path.join(root, 'asset'));
+  write('asset/audit/keep', 'preserve');
+  write('draft.md', 'not disposable');
+  assert.equal(restoreWorkspaceSnapshot(root, conflict.id).ok, false);
+  assert.equal(fs.readFileSync(path.join(root, 'draft.md'), 'utf8'), 'not disposable');
+  assert.equal(fs.readFileSync(path.join(root, 'asset/audit/keep'), 'utf8'), 'preserve');
+
   // A snapshotted folder replaced by a junction to an outside folder: restore
   // must refuse instead of writing (or pruning) through the link.
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-outside-'));

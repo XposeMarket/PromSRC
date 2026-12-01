@@ -12,6 +12,7 @@
  * No dependency on deprecated page.accessibility or page.ariaSnapshot APIs.
  */
 
+import { Script } from 'node:vm';
 import { BrowserConsoleEntry } from './types.js';
 import { resolveSessionId } from './extraction.js';
 import { recoverInHouseSessionMapping } from './inhouse-sessions.js';
@@ -22,6 +23,9 @@ import { MAX_NETWORK_INTERCEPT_ENTRIES } from './snapshot-format.js';
 
 
 export function buildBrowserRunJsEnvelopeSource(code: string): string {
+  // Parse as a Script, not a function body; no user code is executed here.
+  let scriptSyntax = true;
+  try { new Script(String(code)); } catch { scriptSyntax = false; }
   return `
     (async () => {
       const source = ${JSON.stringify(String(code || ''))};
@@ -96,7 +100,7 @@ export function buildBrowserRunJsEnvelopeSource(code: string): string {
       // 2026-11-30: 7 run_js calls where 4 would do). Like the DevTools console,
       // run it as a script and return the last expression's value. Code that
       // uses return/await keeps the async function-body path below.
-      if (!/\\breturn\\b|\\bawait\\b/.test(trimmed)) {
+      if (${scriptSyntax}) {
         let scriptCompiles = true;
         try { new Function(trimmed); } catch (err) { scriptCompiles = false; }
         if (scriptCompiles) {

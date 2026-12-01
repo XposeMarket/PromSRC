@@ -705,7 +705,7 @@ export class TerminalWorkspaceTracker {
           if (isUnderRoots(file.relativePath, managedRoots)) {
             // Command-named file inside a managed root: the root snapshot leaves
             // that folder out, so keep this one file's own before-image.
-            if (file.size > MAX_DIFF_BYTES) continue;
+            if (file.size > MAX_TOTAL_BYTES) continue;
             const snapshot = createWorkspaceSnapshot({
               workspacePath: this.workspacePath,
               targetPath: file.absolutePath,

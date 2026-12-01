@@ -211,7 +211,7 @@ export async function browserOpen(
   let note = '';
   const requested = next.target ?? next.profile;
   if (requested != null && normalizeBrowserProfileKind(requested) === 'inhouse' && !isInHouseBrowserAvailable()) {
-    delete next.target; delete next.profile; delete next.inhouseProfile;
+    next.target = 'prometheus'; delete next.profile; delete next.inhouseProfile;
     note = 'Note: the in-house browser only exists in the Prometheus desktop app, so this opened in the regular Prometheus browser.\n';
   }
   const result = await browserOpenResolved(sessionId, url, next);
@@ -2945,18 +2945,18 @@ export async function browserExtractStructured(
  * screenshot save_path). PNG from CDP, optionally the full scrollable page;
  * the in-house desktop browser returns its viewport capture.
  */
-export async function browserCaptureImage(sessionId: string, options: { fullPage?: boolean } = {}): Promise<{ buffer: Buffer; mimeType: 'image/png' | 'image/jpeg' } | null> {
+export async function browserCaptureImage(sessionId: string, options: { fullPage?: boolean } = {}): Promise<{ buffer: Buffer; mimeType: 'image/png' | 'image/jpeg'; fullPage: boolean } | null> {
   const resolved = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolved);
   if (recovery?.error) return null;
   if (getInHouseSession(resolved)) {
     const shot = await browserVisionScreenshotInHouse(resolved);
-    return shot?.base64 ? { buffer: Buffer.from(shot.base64, 'base64'), mimeType: shot.mimeType || 'image/png' } : null;
+    return shot?.base64 ? { buffer: Buffer.from(shot.base64, 'base64'), mimeType: shot.mimeType || 'image/png', fullPage: false } : null;
   }
   const session = sessions.get(resolved);
   if (!session) return null;
   const buffer: Buffer = await session.page.screenshot({ type: 'png', fullPage: options.fullPage === true });
-  return { buffer, mimeType: 'image/png' };
+  return { buffer, mimeType: 'image/png', fullPage: options.fullPage === true };
 }
 
 export async function browserVisionScreenshot(sessionId: string): Promise<{
@@ -3924,7 +3924,7 @@ async function resolveVisibleTextElement(page: any, name: string): Promise<null 
       return !!rect && rect.width > 0 && rect.height > 0 && !(style && (style.display === 'none' || style.visibility === 'hidden'));
     };
     const label = (el: any) => norm(el.getAttribute?.('aria-label') || el.innerText || el.value || el.getAttribute?.('placeholder') || el.getAttribute?.('title') || '');
-    const candidates = Array.from(doc.querySelectorAll('a[href], button, input, select, textarea, summary, label, [role], [onclick], [tabindex], [data-testid]')) as any[];
+    const candidates = Array.from(doc.querySelectorAll('a[href], button, input, select, textarea, summary, label, [role], [onclick], [tabindex], [data-testid], [data-sc-ref]')) as any[];
     const matches = candidates.filter((el) => visible(el) && label(el) === want);
     const innermost = matches.filter((el) => !matches.some((other) => other !== el && el.contains(other)));
     if (innermost.length !== 1) return null;

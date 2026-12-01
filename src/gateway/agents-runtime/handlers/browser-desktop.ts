@@ -272,7 +272,7 @@ export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext
             ? saveScreenshotToWorkspace(workspacePath, args.save_path, image.buffer, image.mimeType)
             : { ok: false as const, error: 'no browser image was available' };
           saveNote = saved.ok
-            ? ` Saved to ${saved.relPath} (${saved.bytes} bytes${args.full_page === true ? ', full page' : ''}).`
+            ? ` Saved to ${saved.relPath} (${saved.bytes} bytes${image?.fullPage ? ', full page' : ', viewport'}).`
             : ` Could not save the screenshot: ${saved.error}.`;
         }
         // Return metadata text; chat.router injects the cached PNG as a user image
