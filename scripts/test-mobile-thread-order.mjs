@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import {
-  buildMobileDeliveryPaintPlan,
+  buildMobileDeliveryPaintPlan, canOwnMobileFileChanges, latestMobileEditOwner,
   isMobileDeliveryRow,
   isMobileLocalDeliveryTarget,
   mobileDeliverySplitMessage,
@@ -50,7 +50,13 @@ test('(2) after final -> trace, deliveries (send order), final text', () => {
   orderMobileTurnDeliveries(list);
   assert.deepEqual(ids(list), ['u1', 'turn', 'd1', 'd2']);
   assert.deepEqual(paint(list), ['u1', 'turn:trace', 'd1', 'd2', 'turn:answer']);
+  final.fileChanges={checkpoint:{id:'undo-me'},files:[{path:'fix.js'}]};
+  const frozen={...final,workflowPart:'before_interruption',streaming:false};
+  assert.equal(canOwnMobileFileChanges(frozen),false); assert.equal(canOwnMobileFileChanges(delivery('mid',4)),false);
+  assert.equal(latestMobileEditOwner([final,user('steer',3),frozen,delivery('mid',4)]),null);
+  assert.equal(latestMobileEditOwner([frozen,user('steer',3),final,delivery('mid',4)]),final);
   const tracePart = mobileDeliverySplitMessage(final, 'trace');
+  assert.equal(tracePart.fileChanges,undefined); assert.equal(mobileDeliverySplitMessage(final,'answer').fileChanges,final.fileChanges);
   const answerPart = mobileDeliverySplitMessage(final, 'answer');
   assert.equal(tracePart.body.text, '');
   assert.deepEqual(tracePart.processEntries, final.processEntries);

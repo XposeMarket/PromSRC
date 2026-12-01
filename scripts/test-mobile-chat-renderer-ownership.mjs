@@ -37,7 +37,7 @@ assert.match(sourceRuntime, /function _applyMobileAgentStreamEvent\s*\(/, 'rende
 assert.match(sourceRuntime, /function _renderMobileBackgroundSpawnDock\s*\(/, 'renderer runtime must own background-agent dock rendering');
 assert.match(
   sourceMessageRenderer,
-  /if \(!messageIsLive\) inner \+= _renderMobileFileChanges\(m\.fileChanges\);/,
+  /if \(!messageIsLive && canOwnMobileFileChanges\(m\)\) inner \+= _renderMobileFileChanges\(m\.fileChanges\);/,
   'main file-change cards must wait for the terminal turn state',
 );
 assert.match(sourceRuntime, /if \(!streaming\) inner \+= _renderMobileFileChanges\(_mobileAgentMessageFileChanges\(turnPresentation\)\);/, 'background file-change cards must wait for the terminal turn state');

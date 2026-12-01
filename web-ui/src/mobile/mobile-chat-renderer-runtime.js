@@ -12,7 +12,7 @@ import { waitCountdownHtml } from '../features/chat/tool-wait-countdown.js';
 import { createMobileChatMessageRenderer } from './mobile-chat-message-renderer.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml } from '../chat/new-chat-glance.js';
 import { createVoiceWorkerRecovery } from './mobile-voice-worker-recovery.js';
-import { buildMobileDeliveryPaintPlan, isMobileDeliveryRow, mobileDeliverySplitMessage } from './mobile-thread-order.js';
+import { latestMobileEditOwner, buildMobileDeliveryPaintPlan, isMobileDeliveryRow, mobileDeliverySplitMessage } from './mobile-thread-order.js';
 import { normalizeMobileImage } from './mobile-image-shrink.js';
 import { swapKeyedTimelineSession } from '../features/chat/timeline/keyed-dom.js';
 import { animateThinkingTextSwap, renderThinkingState } from '../utils.js';
@@ -5000,7 +5000,7 @@ function _mergeMobileFileChangesWithBackground(mainFileChanges, sessionId = __pm
 
 function _mergeMobileLatestAssistantBackgroundFileChanges(sessionId = __pmChat.activeSessionId) {
   const thread = __pmChat.threads?.[sessionId] || [];
-  const latest = [...thread].reverse().find((turn) => _isMobileAssistantMessage(turn));
+  const latest = latestMobileEditOwner(thread);
   if (!latest) return false;
   const merged = _mergeMobileFileChangesWithBackground(latest.fileChanges || null, sessionId);
   if (!merged || merged === latest.fileChanges) return false;

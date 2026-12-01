@@ -30,6 +30,8 @@ try {
   assert.equal(await dialog.getByRole('button',{name:'Save image'}).count(), mobile ? 1 : 0);
   if(mobile){
     const save=dialog.getByRole('button',{name:'Save image'});
+    const fit=await dialog.locator('img').boundingBox(), btn=await save.boundingBox();
+    assert.ok(Math.abs(btn.x+btn.width/2-fit.x-fit.width/2)<1 && Math.abs(btn.y-fit.y-fit.height-10)<1,'Save centered 10px below fitted image');
     assert.ok(await dialog.locator('img').evaluate(img=>document.elementFromPoint(innerWidth/2,innerHeight/2)===img),'photo receives native hold');
     if(await page.evaluate(()=>CSS.supports('-webkit-touch-callout','default'))) assert.equal(await dialog.locator('img').evaluate(img=>getComputedStyle(img).getPropertyValue('-webkit-touch-callout')),'default');
     await page.evaluate(()=>{Object.defineProperties(navigator,{canShare:{configurable:true,value:()=>true},share:{configurable:true,value:async ({files:[f]})=>{window.shared={name:f.name, type:f.type, body:await f.text()}}}})});
@@ -45,21 +47,21 @@ try {
     const cdp=await page.context().newCDPSession(page);
     const touch=(type,...offsets)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:offsets.map((dx,id)=>({id,x:cx+dx,y:cy}))});
     const fit=await photo.boundingBox();
-    const matrix=()=>photo.evaluate(el=>{const m=new DOMMatrix(getComputedStyle(el).transform==='none'?'':getComputedStyle(el).transform);return [m.a,m.e]});
+    const geometry=async()=>{const b=await photo.boundingBox();return [b.width/fit.width,b.x+b.width/2-cx]};
     await touch('touchStart',-18,18);await touch('touchMove',-65,65);await touch('touchEnd');
     assert.ok(await photo.evaluate((img,{x,y})=>document.elementFromPoint(x,y)===img,{x:cx,y:fit.y-45}),'photo is visible and touchable beyond the original frame');
-    assert.ok((await matrix())[0]>3,'photo enlarged');assert.equal(await page.evaluate(()=>visualViewport.scale),1,'not page zoom');
+    assert.ok((await geometry())[0]>3,'photo enlarged');assert.equal(await page.evaluate(()=>visualViewport.scale),1,'not page zoom');
     await touch('touchStart',-70);await touch('touchMove',70);await touch('touchEnd');
-    assert.ok((await matrix())[1]>30,'photo pans');assert.equal(await photo.getAttribute('alt'),'High tide');
+    assert.ok((await geometry())[1]>30,'photo pans');assert.equal(await photo.getAttribute('alt'),'High tide');
     if(process.env.ZOOM_SCREENSHOT)await page.screenshot({path:process.env.ZOOM_SCREENSHOT});
-    await dialog.getByLabel('Next',{exact:true}).tap();assert.deepEqual(await matrix(),[1,0],'new slide fits');await dialog.getByLabel('Previous',{exact:true}).tap();
+    await dialog.getByLabel('Next',{exact:true}).tap();await page.waitForFunction(()=>document.querySelector('.pc-lightbox img').alt==='Dusk');assert.deepEqual(await geometry(),[1,0],'new slide fits');await dialog.getByLabel('Previous',{exact:true}).tap();
     await touch('touchStart',-25,25);await touch('touchMove',-75,75);await touch('touchMove',-12,12);await touch('touchEnd');
-    assert.deepEqual(await matrix(),[1,0],'pinch back to fit');await cdp.detach();
+    assert.deepEqual(await geometry(),[1,0],'pinch back to fit');await cdp.detach();
   }
   if(mobile&&!wk){const rect=await dialog.locator('img').boundingBox();const cdp=await page.context().newCDPSession(page);for(const [type,pos] of [['touchStart',.79],['touchMove',.62],['touchMove',.42],['touchMove',.22],['touchEnd',null]]) await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:pos===null?[]:[{x:rect.x+rect.width*pos,y:rect.y+rect.height*.6}]});}else await page.keyboard.press('ArrowRight');
   assert.equal(await dialog.locator('img').getAttribute('alt'),'Dusk');await dialog.getByLabel('Next',{exact:true}).click();assert.equal(await dialog.locator('img').getAttribute('alt'),'Dawn');await dialog.getByLabel('Previous',{exact:true}).click();assert.equal(await dialog.locator('img').getAttribute('alt'),'Dusk');
   await dialog.getByLabel('Close').click();assert.equal(await scroll(),before);
-  if(mobile){await page.locator('[data-pm-generated-primary]').click();assert.equal(await dialog.locator('figcaption span').innerText(),'3 / 3');await page.keyboard.press('Escape');await page.locator('.prom-inline-media').focus();await page.keyboard.press('Enter');assert.equal(await dialog.locator('img').getAttribute('alt'),'Night');assert.equal(await dialog.locator('.pc-lb-nav').count(),0);await page.keyboard.press('Escape');await page.getByText('Clip',{exact:true}).tap();assert.equal(await page.evaluate(()=>window.legacy),1);}
+  if(mobile){await page.locator('[data-pm-generated-primary]').click();assert.equal(await dialog.locator('figcaption span').innerText(),'3 / 3');await page.keyboard.press('Escape');await page.locator('dialog.pc-lightbox').waitFor({state:'detached'});await page.locator('.prom-inline-media').press('Enter');assert.equal(await dialog.locator('img').getAttribute('alt'),'Night');assert.equal(await dialog.locator('.pc-lb-nav').count(),0);await page.keyboard.press('Escape');await page.getByText('Clip',{exact:true}).tap();assert.equal(await page.evaluate(()=>window.legacy),1);}
   assert.deepEqual(errors,[]);await page.close();
  }
  console.log('PASS: desktop gallery click + mobile mixed-message gallery, swipe, wrap, keyboard, single image, scroll restoration, non-image fallback');
