@@ -3869,6 +3869,12 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
     inset 0 -1px 1px rgba(0,0,0,0.06);
 }
 
+/* Let layout size the primary desktop textarea once per frame instead of
+   forcing synchronous layout from the input event. Keep theme min/max sizes. */
+@media (width > 900px) {
+  body:not(.pm-mobile-active) #chat-input { field-sizing: content; }
+}
+
 /* Keep long composer drafts scrollable without exposing an intrusive native
    scrollbar inside the input surface. */
 .chat-input-area textarea {

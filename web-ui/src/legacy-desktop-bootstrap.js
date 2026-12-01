@@ -1707,6 +1707,7 @@ function scheduleSessionListRefresh() {
     _sessionListRefreshFrame = 0;
     window.renderSessionsList?.();
     window.refreshVisibleChannelsList?.();
+    window.refreshPromMultiChatTabs?.();
   };
   _sessionListRefreshFrame = typeof requestAnimationFrame === 'function'
     ? requestAnimationFrame(refresh)
