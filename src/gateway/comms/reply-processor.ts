@@ -148,7 +148,10 @@ export function stripExplicitThinkTags(text: string): { cleaned: string; thinkin
     return '';
   });
 
-  const openIdx = cleaned.toLowerCase().lastIndexOf('<think>');
+  // Locate the last opening tag on the ORIGINAL string: lowercasing first can
+  // change its length (e.g. U+0130) and shift the slice into the private block.
+  let openIdx = -1;
+  for (const match of cleaned.matchAll(/<think>/gi)) openIdx = match.index ?? openIdx;
   if (openIdx !== -1) {
     const trailing = cleaned
       .slice(openIdx + '<think>'.length)
