@@ -1693,7 +1693,7 @@ details.msg-stage--bg > summary.msg-stage-title:hover { color: var(--text); }
 /* Desktop new-chat stack: welcome content, recessed project shelf, composer.
    The selector is a sibling of the composer so its popover can clear the Brain
    cards while its tucked lower edge remains beneath the composer surface. */
-body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > #chat-messages {
+body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages {
   position: relative;
   z-index: 0;
 }
@@ -1720,7 +1720,9 @@ body:not(.pm-mobile-active) #chat-view > .chat-new-context-dock {
 body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view > .chat-new-context-dock {
   z-index: 1;
 }
-body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area {
+/* #chat-view twice keeps the weight of the :has() this replaced, so the welcome
+   composer still outranks `#chat-view.chat-empty > .chat-input-area { z-index: 10 }`. */
+body:not(.pm-mobile-active) #chat-view#chat-view.has-chat-welcome > .chat-input-area {
   position: relative;
   z-index: 2;
 }
@@ -2218,7 +2220,8 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   );
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
-  transition: scrollbar-color 180ms ease;
+  /* No scrollbar-color transition: the property is inherited, so each frame of
+     the fade restyled every message in the transcript. */
 }
 
 .chat-message-navigator {

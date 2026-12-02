@@ -1,13 +1,16 @@
-/* Only the file editor participates in workspace layout. Sources floats over chat. */
-body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) { position:relative; --dock-width: clamp(278px, 23vw, 316px); }
+/* Only the file editor participates in workspace layout. Sources floats over chat.
+   State classes (features/shell/shell-state.js) stand in for :has() on these
+   ancestors: a :has() anchor on .workspace/#chat-view restyled the whole chat on
+   every streamed write. body.right-sources-docked = #right-panel.open:not(.canvas-open). */
+body.right-sources-docked:not(.pm-mobile-active) .workspace { position:relative; --dock-width: clamp(278px, 23vw, 316px); }
 /* Expanded Sources keeps its place on the right and the chat column moves left to make room
    (the minimized peek still floats). Narrow windows keep the overlay so chat stays readable. */
 body:not(.pm-mobile-active) .workspace > .center-col #chat-view { transition: padding-right .18s ease; }
 @container desktop-workspace (min-width: 900px) {
   /* #chat-view#chat-view outranks the welcome page's !important padding (themes.css). */
-  body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) > .center-col #chat-view#chat-view { --sources-dock-space: calc(var(--dock-width) + 40px); padding-right: var(--sources-dock-space) !important; }
+  body.right-sources-docked:not(.pm-mobile-active) .workspace > .center-col #chat-view#chat-view { --sources-dock-space: calc(var(--dock-width) + 40px); padding-right: var(--sources-dock-space) !important; }
   /* The conversation composer is absolutely centered, which padding does not move. */
-  body:not(.pm-mobile-active) .workspace:has(> #right-panel.open:not(.canvas-open)) > .center-col #chat-view:not(.chat-empty):not(:has(> #chat-messages > #chat-welcome)) > .chat-input-area {
+  body.right-sources-docked:not(.pm-mobile-active) .workspace > .center-col #chat-view:not(.chat-empty):not(.has-chat-welcome) > .chat-input-area {
     left: calc(50% - var(--sources-dock-space) / 2);
     width: min(var(--chat-content-max-width, 720px), calc(100% - var(--sources-dock-space) - 40px));
   }
@@ -75,7 +78,7 @@ body:not(.pm-mobile-active) .topbar :is(#theme-toggle,#drawerToggle) {
   padding:0; flex:0 0 26px; display:inline-flex; align-items:center; justify-content:center;
 }
 @media(min-width:901px) {
-  body:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap:has(> .topbar + .main-shell > .prom-multi-chat-tabs:not([hidden])) > .topbar > .topbar-right {
+  body.prom-multi-chat-tabs-active:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap > .topbar > .topbar-right {
     top:0; height:40px; align-items:center; flex-wrap:nowrap;
   }
 }
