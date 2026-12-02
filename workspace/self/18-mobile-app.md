@@ -155,6 +155,7 @@ If step 5 succeeds but step 6 fails, inspect host/origin and the shared `getDevi
 - Test first install with no cache and an upgrade with an older cache; both are relevant.
 - Check network failure behavior: pairing should explain the issue rather than remain a blank root.
 - `mobile.html` has boot repair logic that can force a cache-busted retry; preserve its one-retry guard.
+- The static boot loader (`.pm-mobile-startup`: Loading / Refreshing / Repair app cache) must stay `position:relative; z-index:1`. `mobile-shell.css` paints an opaque fixed `body.pm-mobile-active::before` at z-index 0, and a static loader renders under it (a black screen for the whole boot on slow networks). `scripts/test-mobile-boot-loader-visible.mjs` checks real pixels.
 
 ## Mobile chat verification cases
 - Send a short text turn and wait for a final response; ensure only one message is persisted.
