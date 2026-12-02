@@ -69,6 +69,15 @@ const STYLE_DEFINITIONS = Object.freeze({
       attribute: 'data-prom-mobile-plugins-route-style',
     }),
   ]),
+  schedule: Object.freeze([
+    Object.freeze({
+      id: 'pm-mobile-schedule-route-style',
+      file: 'mobile-schedule.css',
+      layer: 'route',
+      version: 'pm-v1-2026-12-02-schedule-editor',
+      attribute: 'data-prom-mobile-schedule-route-style',
+    }),
+  ]),
   settings: Object.freeze([
     Object.freeze({
       id: 'pm-mobile-settings-route-style',

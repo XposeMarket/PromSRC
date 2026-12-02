@@ -23,6 +23,7 @@ import { recordAgentRun } from '../../scheduler';
 import { buildSelfReflectionInstruction } from '../../config/self-reflection.js';
 import { loadScheduleMemory, formatScheduleMemoryForPrompt, startRunLogEntry, completeScheduledRun, updateRunLogEntry, addLearnedContext, setNote, type ScheduleAgentMemory } from './schedule-memory';
 import { ensureScheduleOwnerAgent, ensureScheduleRuntimeForAgent } from './schedule-agent';
+import { checkScheduleReasoning, scheduleReasoningFits, scheduleReasoningOptions } from './schedule-reasoning';
 import { archiveCompletedScheduledJob, deleteArchivedScheduledJob } from './schedule-archive';
 import { readAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { appendSubagentChatMessage, getSubagentChatHistory } from '../agents-runtime/subagent-chat-store';
@@ -85,6 +86,7 @@ export interface CronJob {
   payloadKind: 'agentTurn' | 'systemEvent'; // default: agentTurn
   systemEventText?: string;                  // used when payloadKind=systemEvent
   model?: string;                            // optional per-job model override
+  reasoningEffort?: string;                  // optional reasoning level; only with model (schedule-reasoning.ts)
   subagent_id?: string;      // optional: ID of a subagent definition in workspace/.prometheus/subagents/
   team_id?: string;          // optional: managed team ID for manager-led scheduled team runs
   assignmentTarget?: 'main' | 'subagent' | 'team';
@@ -287,8 +289,10 @@ function normalizeScheduleContextRefs(value: any): NonNullable<CronJob['context_
     const title = String(ref?.title || '').trim().slice(0, 160);
     const content = String(ref?.content || '').trim().slice(0, 12000);
     if (!title || !content) return null;
+    // Ids are kept verbatim: trimming made ' a' and 'a' the same reference (Astra, PR #1063).
+    const rawId = String(ref?.id ?? '');
     return {
-      id: String(ref?.id || `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`).trim(),
+      id: rawId.trim() ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       title,
       content,
       createdAt: Number(ref?.createdAt || ref?.created_at || now) || now,
@@ -867,7 +871,9 @@ interface SchedulerDeps {
     callerContext?: string,
     modelOverride?: string,
     executionMode?: 'interactive' | 'background_task' | 'heartbeat' | 'cron',
-    toolFilter?: string[]
+    toolFilter?: string[],
+    attachments?: undefined,
+    reasoningOptions?: { enabled?: boolean; level?: string },
   ) => Promise<{ type: string; text: string; thinking?: string }>;
   broadcast: (data: object) => void; // WebSocket broadcast to all clients
   deliverTelegram?: (text: string) => Promise<void>; // optional telegram delivery
@@ -1135,6 +1141,7 @@ export class CronScheduler {
       payloadKind: partial.payloadKind === 'systemEvent' ? 'systemEvent' : 'agentTurn',
       systemEventText: typeof partial.systemEventText === 'string' ? partial.systemEventText : undefined,
       model: typeof partial.model === 'string' ? partial.model : undefined,
+      reasoningEffort: checkScheduleReasoning(partial.reasoningEffort, partial.model) || undefined,
       subagent_id: typeof partial.subagent_id === 'string' ? partial.subagent_id : undefined,
       team_id: typeof (partial as any).team_id === 'string' ? (partial as any).team_id : undefined,
       assignmentTarget: partial.assignmentTarget === 'main' || partial.assignmentTarget === 'subagent' || partial.assignmentTarget === 'team'
@@ -1201,6 +1208,11 @@ export class CronScheduler {
     if ('precheck' in partial) normalizedPartial.precheck = normalizeSchedulePrecheck(partial.precheck, partial.kind || current.kind || 'agent');
     else normalizeSchedulePrecheck(current.precheck, partial.kind || current.kind || 'agent');
     validateScheduledExecution({ ...current, ...normalizedPartial });
+    // A reasoning level belongs to the job's model: validate a new one against the resulting model,
+    // and drop a stored one the new model does not offer (clearing the model clears it too).
+    const nextModel = 'model' in partial ? partial.model : current.model;
+    if ('reasoningEffort' in partial) normalizedPartial.reasoningEffort = checkScheduleReasoning(partial.reasoningEffort, nextModel) || undefined;
+    else if ('model' in partial && !scheduleReasoningFits(current.reasoningEffort, nextModel)) normalizedPartial.reasoningEffort = undefined;
     const nextTz = normalizedPartial.tz !== undefined ? normalizedPartial.tz : current.tz;
     const tzError = normalizedPartial.tz !== undefined ? validateScheduleTimezone(normalizedPartial.tz) : null;
     if (tzError) throw new Error(tzError);
@@ -1693,6 +1705,8 @@ export class CronScheduler {
         }
       } else {
         const modelOverride = String(job.model || '').trim() || undefined;
+        // Only applies with the job's own model; otherwise the owner's normal reasoning is used.
+        const reasoningOptions = scheduleReasoningOptions(modelOverride, job.reasoningEffort);
 
         // Inject schedule memory (dedup keys + learned context only — no run summaries),
         // last-run orientation, and any messages exchanged in the job thread since
@@ -2079,6 +2093,8 @@ export class CronScheduler {
                 modelOverride || String((agentDef as any)?.model || '').trim() || undefined,
                 'cron',
                 previewToolFilter,
+                undefined,
+                reasoningOptions,
               );
               resultText = abortSignal.aborted
                 ? 'ERROR: Run aborted by operator.'
@@ -2276,6 +2292,8 @@ export class CronScheduler {
           modelOverride,
           'cron',
           previewToolFilter,
+          undefined,
+          reasoningOptions,
         );
         resultText = abortSignal.aborted
           ? 'ERROR: Run aborted by operator.'
@@ -2304,6 +2322,8 @@ export class CronScheduler {
               modelOverride,
               'cron',
               previewToolFilter,
+              undefined,
+              reasoningOptions,
             );
             const synthText = String(synthResult.text || '').trim();
             if (synthText.length > resultText.trim().length + 50) {

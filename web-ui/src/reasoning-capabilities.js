@@ -68,6 +68,9 @@ export function reasoningCapability(provider, model) {
     return { efforts, defaultEffort: /^claude-(?:opus-5-5|haiku-5-5)(?:-|$)/.test(name) ? 'medium' : 'high', thinkingMode: /^claude-opus-4-5(?:-|$)/.test(name) ? 'manual' : 'adaptive', nativeEffort: true };
   }
   if (id === 'perplexity') return { efforts: ['low','medium','high'] };
+  // Same model list as shouldSendReasoningEffort in openai-compat-adapter.ts: other Grok slugs
+  // (non-reasoning, composer, build, 4.20 reasoning) never receive an effort, so offer none.
+  if (id === 'xai' && !/^(?:grok-latest$|grok-4\.(?:3|5|6|7)(?:-|$)|grok-4\.20-multi-agent(?:-|$)|grok-3-mini(?:-|$))/.test(name)) return { efforts: [] };
   // docs.x.ai: xhigh is available on grok-4.6 and later (+ 4.20 multi-agent).
   if (id === 'xai') return { efforts: /^(?:grok-4\.(?:6|7)(?:-|$)|grok-4\.20-multi-agent(?:-|$))/.test(name) ? ['low','medium','high','xhigh'] : ['low','medium','high'], defaultEffort: 'high' };
   return { efforts: [] };

@@ -164,6 +164,11 @@ function _reasoningRowHtml(prefix, agentId, provider, model, currentEffort = '',
     <div style="font-size:10px;color:var(--muted);margin-top:3px">${cur ? 'Explicit per-agent override.' : 'Inherited from Settings; choose provider default to clear the override.'}</div>`;
 }
 
+// Catalog + per-provider model lists, shared with components/model-route-choices.js
+// (schedule editors). That code lives in its own module so the mobile chat bundle,
+// which loads this picker, does not carry schedule-only helpers.
+export { _fetchCatalog as fetchProviderCatalog, _getModelsForProvider as providerModelIds, BUILTIN_LABELS as BUILTIN_PROVIDER_LABELS };
+
 // ── Public render ───────────────────────────────────────────────────────────
 
 export function renderAgentModelPicker(agent, prefix) {

@@ -10,6 +10,7 @@
   "regressions": [
     { "name": "Verify desktop visible-chat read timing", "run": "node scripts/test-desktop-chat-read.mjs", "seconds": 5 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
+    { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 24 },
@@ -146,6 +147,7 @@
       "run": "npm run test:schedule-result-text",
       "seconds": 3
     },
+    { "name": "Verify desktop and mobile schedule editors keep schedules, timezones, prompts, models and reasoning intact", "run": "npm run test:schedule-editor", "seconds": 3 },
     {
       "name": "Verify proxied loopback requests (Tailscale Funnel) are not trusted",
       "run": "npm run test:gateway-auth-proxy",

@@ -508,8 +508,8 @@ startupMark('skills manager constructed');
 const cronStorePath = path.join(CONFIG_DIR_PATH, 'cron', 'jobs.json');
 const cronScheduler = new CronScheduler({
   storePath: cronStorePath,
-  handleChat: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, modelOverride, executionMode, toolFilter) =>
-    handleChat(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, modelOverride, executionMode, toolFilter),
+  handleChat: (message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, modelOverride, executionMode, toolFilter, attachments, reasoningOptions) =>
+    handleChat(message, sessionId, sendSSE, pinnedMessages, abortSignal, callerContext, modelOverride, executionMode, toolFilter, attachments, reasoningOptions as Parameters<typeof handleChat>[10]),
   broadcast: broadcastWS,
   deliverTelegram: (text: string) => telegramChannel.sendToAllowed(text),
   getMainSessionId: () => getLastMainSessionId() || 'default',
