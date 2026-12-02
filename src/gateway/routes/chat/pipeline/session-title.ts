@@ -16,7 +16,10 @@ function titleValue(line: string): string {
   return title;
 }
 
-type Phase = 'lead' | 'header' | 'trail' | 'drop' | 'body';
+type Phase = 'lead' | 'header' | 'await' | 'trail' | 'body';
+
+// A marker line held this long with no ]] or newline is answer text, not a name.
+const MAX_HOLD = 1000;
 
 // Before the reserved prefix only a short whitespace run and one optional ** may
 // appear. Anything else that cannot become the prefix is released at once.
@@ -31,19 +34,35 @@ function leadInfo(s: string): { state: 'need' | 'miss' | 'match'; start: number;
   return { state: rest.startsWith(PREFIX) ? 'match' : 'miss', start, bold };
 }
 
-// One assistant item. A header ends at the first ]] within MAX_HEADER; only when
-// no such ]] arrives before a newline (or MAX_HEADER passes) is the rest of that
-// line dropped. Text after a valid header is ordinary text and streams at once.
+// The words of a marker line without the reserved marker itself.
+function markerText(fromPrefix: string): string {
+  return fromPrefix.slice(PREFIX.length).replace(/^[ \t]+/, '');
+}
+
+// A short unclosed marker line is a forgotten ]] only when it reads as a title:
+// a valid title that does not end a sentence.
+function looksLikeTitle(line: string): boolean {
+  return titleValue(PREFIX + line + ']]') !== '' && !/[.?!]$/.test(line.trim());
+}
+
+// One assistant item. A header ends at the first ]] before a newline; a valid
+// title is kept as the name and text after it streams at once. A title that is
+// over-long (or invalid) is dropped, but the text after its ]] is still answer
+// text and is kept. A marker line that never closes must not take the answer with
+// it: a short title-like line followed by more text is a forgotten ]] and is
+// dropped, any other unclosed line is shown without the marker, and a long
+// unclosed line is released once it passes MAX_HOLD.
 class ItemHeader {
   private phase: Phase = 'lead';
   private held = '';
   private start = 0;
   private bold = false;
+  private line = '';
+  private eol = '\n';
   reserved = false;
   title = '';
   push(text: string): string {
     if (!text || this.phase === 'body') return text;
-    if (this.phase === 'drop') return this.dropTo(text);
     this.held += text;
     if (this.phase === 'lead') {
       const info = leadInfo(this.held);
@@ -54,7 +73,9 @@ class ItemHeader {
       this.start = info.start;
       this.bold = info.bold;
     }
-    return this.phase === 'header' ? this.header() : this.trail();
+    if (this.phase === 'header') return this.header();
+    if (this.phase === 'await') return this.await();
+    return this.trail();
   }
   close(): string {
     let tail = '';
@@ -62,45 +83,56 @@ class ItemHeader {
       const reserved = /^\s*(?:\*\*)?\[\[prom-/.test(this.held);
       this.reserved ||= reserved;
       if (!reserved) tail = this.held;
+    } else if (this.phase === 'header') {
+      // The reply ended on a marker line with no ]] and no newline (header() ends
+      // the header at any ]] before a newline), so the line is answer text.
+      tail = markerText(this.held.slice(this.start));
+    } else if (this.phase === 'await') {
+      tail = this.line;
     }
     this.phase = 'body';
     this.held = '';
     return tail;
   }
-  private release(): string {
-    const text = this.held;
+  private release(text = this.held): string {
     this.held = '';
     this.phase = 'body';
     return text;
   }
-  private dropTo(text: string): string {
-    const nl = text.indexOf('\n');
-    if (nl < 0) return '';
-    this.phase = 'body';
-    return text.slice(nl + 1);
-  }
   private header(): string {
-    const limit = this.start + MAX_HEADER;
     const close = this.held.indexOf(']]', this.start);
     const nl = this.held.indexOf('\n', this.start);
-    if (close >= 0 && close + 2 <= limit && (nl < 0 || close < nl)) {
+    // Any ]] before the first newline ends the header. An over-long one is dropped
+    // by titleValue, and the text after it goes through trail(), so nothing is lost.
+    // It counts only inside the MAX_HOLD window, so one-shot and char-by-char input
+    // take the same path.
+    if (close >= 0 && close + 2 - this.start <= MAX_HOLD + 1 && (nl < 0 || close < nl)) {
       this.title = titleValue(this.held.slice(this.start, close + 2));
       this.held = this.held.slice(close + 2);
       this.phase = 'trail';
       return this.trail();
     }
     if (nl >= 0) {
-      const rest = this.held.slice(nl + 1);
-      this.held = '';
-      this.phase = 'body';
-      return rest;
+      const line = this.held.slice(this.start, nl);
+      if (line.length > MAX_HEADER) return this.release(markerText(this.held.slice(this.start)));
+      this.eol = line.endsWith('\r') ? '\r\n' : '\n';
+      this.line = markerText(line).replace(/\r$/, '');
+      this.held = this.held.slice(nl + 1);
+      this.phase = 'await';
+      return this.await();
     }
-    if (this.held.length >= limit) {
-      this.held = '';
-      this.phase = 'drop';
-    }
+    if (this.held.length - this.start > MAX_HOLD) return this.release(markerText(this.held.slice(this.start)));
     return '';
   }
+  // After a short unclosed marker line: a line that reads like a title (and does not
+  // end a sentence) was a forgotten ]] and is dropped. Any other line is answer text,
+  // so it is released with its line break and the rest exactly as received.
+  private await(): string {
+    if (!/\S/.test(this.held)) return '';
+    if (looksLikeTitle(this.line)) return this.release(this.held.replace(/^(?:[ \t]*\r?\n)+/, ''));
+    return this.release(this.line + this.eol + this.held);
+  }
+
   // After a valid header: an optional closing ** (bold form), then one space, or
   // one line break plus one blank line. Waits only for the few chars that decide.
   private trail(): string {
