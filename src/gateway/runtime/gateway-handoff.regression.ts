@@ -256,6 +256,11 @@ async function main(): Promise<void> {
   {
     const lifecycle = await import('../lifecycle');
     const base = { reason: 'manual' as const, timestamp: Date.now() };
+    // This process may itself run under the desktop app (its env carries the
+    // app's stamp); the plan checks below need a run with no desktop app.
+    const savedElectronEnv = { pid: process.env.PROMETHEUS_ELECTRON_PID, at: process.env.PROMETHEUS_ELECTRON_STARTED_AT };
+    delete process.env.PROMETHEUS_ELECTRON_PID;
+    delete process.env.PROMETHEUS_ELECTRON_STARTED_AT;
     const rt = (extra: Record<string, unknown>) => ({ id: 'r', kind: 'main_chat', label: 'x', startedAt: 1, abortable: true, status: 'running', ...extra }) as any;
     assert.equal(lifecycle.isRestartInitiatingRuntime(rt({ checkpoint: { toolName: 'gateway_restart' } }), base), true, 'the turn inside gateway_restart is the initiator');
     assert.equal(lifecycle.isRestartInitiatingRuntime(rt({ checkpoint: { toolName: 'prom_apply_dev_changes' } }), base), true);
@@ -270,16 +275,42 @@ async function main(): Promise<void> {
     assert.equal(lifecycle.planGatewayHandoff({ ...base, restartLauncher: 'external_supervisor' }).reason, 'supervisor_without_ipc', 'no IPC channel means no handoff under a supervisor');
     // Queued app relaunch: still pending only while the running app predates the request.
     const electronEnv = { PROMETHEUS_ELECTRON_PID: '4242', PROMETHEUS_ELECTRON_STARTED_AT: '1000' } as NodeJS.ProcessEnv;
+    // Checkout fixtures: electron/ code older than the app (stamped 1000 ms), and newer.
+    const electronFixture = (mtimeSec: number) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-electron-'));
+      fs.mkdirSync(path.join(root, 'electron', 'node_modules'), { recursive: true });
+      const touch = (rel: string, sec: number) => { const f = path.join(root, 'electron', rel); fs.writeFileSync(f, ''); fs.utimesSync(f, sec, sec); };
+      touch('preload.js', mtimeSec);
+      touch('update-channel.test.js', 50); // tests and node_modules never count
+      touch(path.join('node_modules', 'dep.js'), 50);
+      return root;
+    };
+    const oldCode = electronFixture(0.5), newCode = electronFixture(10);
+    assert.equal(lifecycle.electronCodeChangedSinceAppStart(electronEnv, oldCode), false, 'electron/ unchanged since the app started');
+    assert.equal(lifecycle.electronCodeChangedSinceAppStart(electronEnv, newCode), true, 'any electron/ file, not just main.js');
+    assert.equal(lifecycle.electronCodeChangedSinceAppStart({} as NodeJS.ProcessEnv, newCode), false, 'no desktop app: nothing to relaunch');
     const relaunchReq = { createdAt: 5000, ctx: { affectedFiles: ['electron/main.js', 'src/gateway/core/app.ts'] } };
     assert.equal(lifecycle.restartNeedsAppRelaunch(relaunchReq.ctx), true);
     assert.equal(lifecycle.restartNeedsAppRelaunch({ restartScope: 'supervisor' }), true);
     assert.equal(lifecycle.restartNeedsAppRelaunch({ affectedFiles: ['src/gateway/core/app.ts'] }), false);
     assert.equal(lifecycle.electronAppStartedAtMs(electronEnv), 1000, 'Electron stamp wins over a pid lookup');
-    assert.equal(lifecycle.queuedAppRelaunchStillPending(relaunchReq, electronEnv), true, 'app started before the request: relaunch never happened');
-    assert.equal(lifecycle.queuedAppRelaunchStillPending({ ...relaunchReq, createdAt: 500 }, electronEnv), false, 'app relaunched after the request');
-    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { restartScope: 'supervisor' } }, electronEnv), true);
-    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { affectedFiles: ['src/x.ts'] } }, electronEnv), false, 'gateway-only restart is covered by any restart');
-    assert.equal(lifecycle.queuedAppRelaunchStillPending(relaunchReq, {} as NodeJS.ProcessEnv), false, 'no desktop app: nothing to relaunch');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending(relaunchReq, electronEnv, oldCode), true, 'app started before the request: relaunch never happened');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ ...relaunchReq, createdAt: 500 }, electronEnv, oldCode), false, 'app relaunched after the request');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { restartScope: 'supervisor' } }, electronEnv, oldCode), true);
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { affectedFiles: ['src/x.ts'] } }, electronEnv, oldCode), false, 'gateway-only restart is covered by any restart');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { affectedFiles: ['src/x.ts'] } }, electronEnv, newCode), true, 'a pull/deploy restart that named no electron/ files still relaunches when electron/ changed');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: {} }, electronEnv, newCode), true, 'a restart with no file list at all, too');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending(relaunchReq, {} as NodeJS.ProcessEnv, newCode), false, 'no desktop app: nothing to relaunch');
+    // A warm handoff keeps the old Electron main, so changed electron/ code on
+    // disk refuses it even when the request lists no electron/ files. This
+    // checkout's electron/ files are far newer than an app stamped at 1000 ms.
+    process.env.PROMETHEUS_ELECTRON_PID = '4242';
+    process.env.PROMETHEUS_ELECTRON_STARTED_AT = '1000';
+    assert.equal(lifecycle.planGatewayHandoff({ ...base, electronManaged: true, restartLauncher: 'electron', affectedFiles: ['src/x.ts'] }).reason, 'electron_main_changed');
+    assert.notEqual(lifecycle.planGatewayHandoff({ ...base, restartLauncher: 'external_supervisor' }).reason, 'electron_main_changed', 'no desktop app launcher: not an Electron concern');
+    assert.equal(lifecycle.planGatewayHandoff({ ...base, reason: 'repair', electronManaged: true, restartLauncher: 'electron' }).reason, 'electron_without_ipc', 'a stall/memory recovery keeps its warm handoff');
+    delete process.env.PROMETHEUS_ELECTRON_PID;
+    delete process.env.PROMETHEUS_ELECTRON_STARTED_AT;
     // With a launcher IPC channel present, both Electron and the supervisor
     // hand off; a live non-initiating runtime is what makes it eligible.
     const originalSend = (process as any).send;
@@ -300,6 +331,8 @@ async function main(): Promise<void> {
     } finally {
       (process as any).send = originalSend;
       try { Object.defineProperty(process, 'connected', { value: originalConnected, configurable: true, writable: true }); } catch {}
+      if (savedElectronEnv.pid !== undefined) process.env.PROMETHEUS_ELECTRON_PID = savedElectronEnv.pid;
+      if (savedElectronEnv.at !== undefined) process.env.PROMETHEUS_ELECTRON_STARTED_AT = savedElectronEnv.at;
     }
   }
 
