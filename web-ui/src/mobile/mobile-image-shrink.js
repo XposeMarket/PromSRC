@@ -3,6 +3,7 @@
 // Downscale on device before upload. Returns null when the image is already
 // small enough (sent untouched) or cannot be decoded.
 const MOBILE_IMAGE_MAX_EDGE = 2000;
+export const VOICE_PHOTO_FILE_MAX_BYTES = 15 * 1024 * 1024;
 const MOBILE_IMAGE_MAX_BYTES = 1_500_000;
 
 export async function shrinkMobileImageFile(file) {
