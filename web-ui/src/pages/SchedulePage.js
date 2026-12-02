@@ -6,8 +6,8 @@
  *
  * Editor modal markup lives in web-ui/index.html (#schedule-modal). The Repeat
  * field's mapping and save rules are shared with the mobile editor through
- * components/schedule-repeat.js; the "Runs on" model list comes from
- * components/model-route-choices.js (loadModelRouteChoices).
+ * components/schedule-repeat.js; the "Runs on" Provider → Model → Reasoning
+ * picker comes from components/model-route-choices.js (bindModelRoutePicker).
  *
  * Dependencies: api() from api.js, escHtml/showToast/showConfirm from utils.js
  * Cross-page: openAgentSettings, _updateHeartbeatMdPreview (window.* during migration)
@@ -16,7 +16,7 @@
 import { api } from '../api.js';
 import { escHtml, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
-import { loadModelRouteChoices, modelRouteOptionsHtml, formatModelRouteLabel } from '../components/model-route-choices.js';
+import { loadModelRouteChoices, bindModelRoutePicker, formatModelRouteSummary } from '../components/model-route-choices.js';
 import {
   SCHEDULE_REPEAT_OPTIONS,
   SCHEDULE_WEEKDAYS,
@@ -40,7 +40,7 @@ let _scheduleCtxRefEditId = null;
 const scheduleRunStates = new Map();
 let _scheduleRepeatOriginal = null;   // Repeat state the editor opened with (edits only)
 let _scheduleEditorTimezone = '';     // the edited job's own timezone (browser zone for new jobs)
-let _scheduleModelChoices = null;
+let _scheduleRoutePicker = null; // "Runs on" Provider → Model → Reasoning (see _scheduleRoute)
 let _scheduleModalLoadToken = 0;
 let _scheduleEditSnapshot = null;     // the job as it was when the editor opened (edits only)
 
@@ -496,8 +496,8 @@ function _renderCronCard(job) {
             : `<span style="font-size:10px;color:var(--muted);font-style:italic">No owner selected</span>`
           }
           ${job.model ? `<strong style="margin-left:6px">Runs on:</strong>
-            <span title="${escHtml(job.model)}" style="display:inline-flex;align-items:center;border:1px solid var(--line);background:var(--panel-2);color:var(--text);
-                   border-radius:999px;padding:2px 9px;font-size:10px;font-weight:700;white-space:nowrap">${escHtml(formatModelRouteLabel(job.model) || job.model)}</span>` : ''}
+            <span title="${escHtml([job.model, job.reasoning_effort].filter(Boolean).join(' · '))}" style="display:inline-flex;align-items:center;border:1px solid var(--line);background:var(--panel-2);color:var(--text);
+                   border-radius:999px;padding:2px 9px;font-size:10px;font-weight:700;white-space:nowrap">${escHtml(formatModelRouteSummary(job.model, job.reasoning_effort) || job.model)}</span>` : ''}
         </div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:center;gap:8px;flex-shrink:0;padding-top:2px">
@@ -922,7 +922,7 @@ async function _loadScheduleModalData() {
   const [agentsResult, skillsResult, modelChoices] = await Promise.all([
     api('/api/agents').catch(() => null),
     api('/api/skills').catch(() => ({ skills: [] })),
-    loadModelRouteChoices().catch(() => []),
+    loadModelRouteChoices().catch(() => null), // null = unknown, so a saved provider is not shown as disconnected
   ]);
   // The modal may have been closed or reopened for another job while loading.
   if (token !== _scheduleModalLoadToken) return;
@@ -949,8 +949,7 @@ async function _loadScheduleModalData() {
   }
 
   scheduleSkillsCache = Array.isArray(skillsResult?.skills) ? skillsResult.skills : [];
-  _scheduleModelChoices = Array.isArray(modelChoices) ? modelChoices : [];
-  _renderScheduleModelSelect(); // keeps the current selection
+  if (Array.isArray(modelChoices)) _scheduleRoute().setChoices(modelChoices); // keeps the current selection
   _renderScheduleSkills();
   _renderScheduleContextRefs();
 }
@@ -962,15 +961,20 @@ function _scheduleModelDefaultLabel() {
   return owner === SCHEDULE_OWNER_MAIN ? 'Same as main chat' : "Agent's own model";
 }
 
-function _renderScheduleModelSelect(current) {
-  const sel = document.getElementById('schedule-model');
-  if (!sel) return;
-  const value = current !== undefined ? current : sel.value;
-  sel.innerHTML = modelRouteOptionsHtml(_scheduleModelChoices || [], value, _scheduleModelDefaultLabel());
+/** The "Runs on" picker, bound once (the modal DOM is reused for every job). */
+function _scheduleRoute() {
+  if (!_scheduleRoutePicker) {
+    const el = (id) => document.getElementById(id);
+    _scheduleRoutePicker = bindModelRoutePicker(
+      { provider: el('schedule-provider'), model: el('schedule-model'), reasoning: el('schedule-reasoning'), detail: [el('schedule-model-wrap'), el('schedule-reasoning-wrap')] },
+      { defaultLabel: _scheduleModelDefaultLabel() },
+    );
+  }
+  return _scheduleRoutePicker;
 }
 
 function onScheduleOwnerChange() {
-  _renderScheduleModelSelect();
+  _scheduleRoute().setDefaultLabel(_scheduleModelDefaultLabel());
 }
 
 function updateSchedulePromptCount() {
@@ -1036,7 +1040,8 @@ function _fillScheduleModal(job) {
     teamOwner.textContent = teamId ? `Team run: ${teamsById[teamId]?.name || teamId}. The team manager picks who works on it.` : '';
   }
   show('schedule-model-field', !teamId && !isScript);
-  _renderScheduleModelSelect(job?.model || '');
+  _scheduleRoute().setDefaultLabel(_scheduleModelDefaultLabel());
+  _scheduleRoute().set(job?.model || '', job?.reasoning_effort || '');
   onScheduleOccurrenceChange();
 }
 
@@ -1047,6 +1052,7 @@ function _openScheduleModal(job) {
   document.getElementById('schedule-modal-title').textContent = job ? 'Edit Schedule' : 'New Schedule';
   document.getElementById('schedule-save-btn').textContent = job ? 'Save Changes' : 'Create Schedule';
   _setScheduleAttachmentsFromJob(job);
+  _fillScheduleModal(job);
   _scheduleEditSnapshot = job ? {
     id: job.id,
     kind: job.kind === 'script' ? 'script' : 'agent',
@@ -1055,10 +1061,11 @@ function _openScheduleModal(job) {
     prompt: String(job.prompt || ''),
     owner: _scheduleOwnerValue(job) || SCHEDULE_OWNER_MAIN,
     model: String(job.model || ''),
+    // As the picker shows it (a level the model no longer offers reads as Default, as it runs).
+    reasoning: _scheduleRoute().reasoning(),
     skillsKey: _scheduleSkillsKey(),
     refsKey: _scheduleRefsKey(),
   } : null;
-  _fillScheduleModal(job);
   _renderScheduleSkills();
   _renderScheduleContextRefs();
   document.getElementById('schedule-modal').style.display = 'flex';
@@ -1129,7 +1136,8 @@ async function saveSchedule() {
   const name = document.getElementById('schedule-name').value.trim();
   const prompt = document.getElementById('schedule-prompt').value;
   const ownerValue = document.getElementById('schedule-subagent').value.trim() || SCHEDULE_OWNER_MAIN;
-  const model = document.getElementById('schedule-model')?.value || '';
+  const model = _scheduleRoute().route();
+  const reasoning = _scheduleRoute().reasoning();
   // Textarea values always use \n line breaks, so compare without CRLF differences.
   const promptChanged = !job || prompt !== job.prompt.replace(/\r\n?/g, '\n');
 
@@ -1152,6 +1160,7 @@ async function saveSchedule() {
   if (!isScript && promptChanged) body.prompt = prompt;
   if (!currentTeamId && (!job || ownerValue !== job.owner)) body.subagent_id = ownerValue === SCHEDULE_OWNER_MAIN ? '' : ownerValue;
   if (!currentTeamId && !isScript && (job ? model !== job.model : model)) body.model = model;
+  if (!currentTeamId && !isScript && (job ? reasoning !== job.reasoning : reasoning)) body.reasoning_effort = reasoning;
   if (!job || _scheduleSkillsKey() !== job.skillsKey) body.skillIds = _scheduleSkillIds;
   if (!job || _scheduleRefsKey() !== job.refsKey) body.context_refs = _scheduleContextRefs;
   if (job && Object.keys(body).length === 2) { closeScheduleModal(); return; } // nothing changed

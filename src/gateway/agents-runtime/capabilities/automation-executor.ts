@@ -42,6 +42,7 @@ import {
 } from '../../tool-builder';
 import { getManagedTeam } from '../../teams/managed-teams';
 import { ensureScheduleRuntimeForAgent } from '../../scheduling/schedule-agent';
+import { checkScheduleReasoning } from '../../scheduling/schedule-reasoning';
 import { systemDiagnosticsTool } from '../../diagnostics/system-diagnostics';
 import { createDiagnosticPacket, getDiagnosticPacket, listDiagnosticPackets, updateDiagnosticPacketStatus } from '../../diagnostics/diagnostic-packet-store';
 import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../../threads/thread-ops';
@@ -682,6 +683,12 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
           const delivery = (args.delivery && typeof args.delivery === 'object') ? args.delivery : {};
           const channel = normalizeDeliveryChannel(delivery.channel || args.channel);
           const modelOverride = String(args.model_override || args.model || '').trim() || undefined;
+          let reasoningEffort = '';
+          try {
+            reasoningEffort = checkScheduleReasoning(args.reasoning_effort, modelOverride);
+          } catch (err) {
+            return { name, args, result: err instanceof Error ? err.message : String(err), error: true };
+          }
           const nameValue = String(args.name || '').trim() || `Scheduled task ${new Date().toLocaleString()}`;
 
           if (channel !== 'web') {
@@ -732,6 +739,7 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
             tz: timezone,
             sessionTarget: assignmentTarget === 'main' ? 'main' : 'isolated',
             model: modelOverride,
+            reasoningEffort: reasoningEffort || undefined,
             subagent_id: requestedSubagentId,
             team_id: requestedTeamId,
             assignmentTarget,
@@ -919,6 +927,8 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
             const mv = String(args.model_override || args.model || '').trim();
             patch.model = mv || undefined;
           }
+          // updateJob validates it against the job's resulting model.
+          if (args.reasoning_effort !== undefined) patch.reasoningEffort = String(args.reasoning_effort ?? '').trim() || undefined;
           if (args.delivery !== undefined || args.channel !== undefined) {
             const delivery = (args.delivery && typeof args.delivery === 'object') ? args.delivery : {};
             const channel = normalizeDeliveryChannel(delivery.channel || args.channel);

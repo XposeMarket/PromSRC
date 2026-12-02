@@ -89,7 +89,7 @@ assert.match(router, /kind: job\.kind === 'script' \? 'script' : 'agent'/, '/api
 assert.match(router, /if \(hasModel\) partial\.model = scheduleModel \|\| undefined;/, 'PUT can set and clear the model');
 
 const html = read('web-ui/index.html');
-for (const id of ['schedule-model', 'schedule-day', 'schedule-run-at', 'schedule-tz-hint', 'schedule-context-ref-list', 'schedule-ctx-title', 'schedule-ctx-modal', 'schedule-ctx-modal-title']) {
+for (const id of ['schedule-provider', 'schedule-model', 'schedule-reasoning', 'schedule-day', 'schedule-run-at', 'schedule-tz-hint', 'schedule-context-ref-list', 'schedule-ctx-title', 'schedule-ctx-modal', 'schedule-ctx-modal-title']) {
   assert.ok(html.includes(`id="${id}"`), `desktop modal has #${id}`);
 }
 assert.ok(!html.includes('Never (manual only)'));
@@ -111,7 +111,7 @@ assert.doesNotMatch(read('web-ui/src/styles/mobile.css'), /\.pm-schedule-editor\
 assert.match(mobile, /ensureMobileStyleOwner\('schedule'\)/, 'the editor installs its route stylesheet');
 assert.match(read('web-ui/src/mobile/mobile-style-owners.js'), /schedule: Object\.freeze\(\[[\s\S]*?mobile-schedule\.css/);
 // The Runs on helpers stay out of agent-model-picker.js, which ships in the mobile chat bundle.
-assert.doesNotMatch(read('web-ui/src/components/agent-model-picker.js'), /function modelRouteOptionsHtml|function loadModelRouteChoices/);
+assert.doesNotMatch(read('web-ui/src/components/agent-model-picker.js'), /function bindModelRoutePicker|function loadModelRouteChoices/);
 
 // 8. Astra review round 1 (PR #1063): edits send only changed fields, saves stay bound to the opened
 //    job, owner/model pickers are set before the async load, ids never reach inline JavaScript,
@@ -123,7 +123,7 @@ assert.match(desktop, /\(job \? model !== job\.model : model\)\) body\.model = m
 assert.match(desktop, /_scheduleSkillsKey\(\) !== job\.skillsKey\) body\.skillIds/);
 assert.match(desktop, /_scheduleRefsKey\(\) !== job\.refsKey\) body\.context_refs/);
 assert.match(desktop, /const keep = sel\.value \|\| SCHEDULE_OWNER_MAIN;/, 'late agent list keeps the current owner selection');
-assert.match(desktop, /_renderScheduleModelSelect\(\); \/\/ keeps the current selection/);
+assert.match(desktop, /if \(Array\.isArray\(modelChoices\)\) _scheduleRoute\(\)\.setChoices\(modelChoices\); \/\/ keeps the current selection/);
 assert.match(desktop, /owner\.value = ownerValue;/, 'owner picker set synchronously when the editor opens');
 assert.doesNotMatch(desktop, /onclick="(?:openScheduleCtxRefModal|removeScheduleSkill)\(/, 'no ids interpolated into inline JavaScript');
 assert.match(desktop, /data-schedule-ctx-ref="\$\{escHtml\(ref\.id\)\}"/);
@@ -139,7 +139,10 @@ assert.match(router, /Context references are limited to 12,000 characters each\.
 assert.match(router, /\/\^\[A-Za-z0-9_\.:-\]\{1,100\}\$\/\.test\(rawId\)/, 'context reference ids sanitized server-side');
 // Astra round 2: ids sanitized on writes only (reads stay stable), empty schedules refused,
 // per-reference routes refuse oversized text, names compared trimmed on both sides.
-assert.match(router, /const id = rawId && \(safe \|\| !sanitizeIds\) \? rawId :/);
+// Astra round 3: stored ids are read back verbatim (trimming merged ' a' and 'a'), and only known
+// schedule fields count, so a typo key ({ patern: ... }) is refused instead of defaulting to 09:00.
+assert.match(router, /const id = rawId\.trim\(\) && \(safe \|\| !sanitizeIds\) \? rawId :/);
+assert.match(router, /const meaningful = !!spec && typeof spec === 'object' && SCHEDULE_SPEC_FIELDS\.some\(/);
 assert.equal((router.match(/\{ sanitizeIds: true \}/g) || []).length, 2, 'POST and PUT /api/schedules sanitize ref ids');
 assert.match(router, /function readScheduleSpecInput\(body: any\)/);
 assert.match(router, /if \(!meaningful\) throw scheduleInputError\('The schedule is empty/);
@@ -147,5 +150,21 @@ assert.equal((router.match(/limited to a 160-character title and 12,000 characte
 assert.doesNotMatch(router, /String\(req\.body\.content\)\.trim\(\)\.slice\(0, 12000\)/);
 assert.match(desktop, /if \(!job \|\| name !== job\.name\.trim\(\)\) body\.name = name;/);
 assert.match(mobile, /name: String\(raw\.name \?\? item\.name \?\? ''\)\.trim\(\),/);
+
+// 9. Runs on = Provider -> Model -> Reasoning on both surfaces (behaviour of the stored level and the
+//    run-time options is in src/gateway/scheduling/schedule-reasoning.regression.ts).
+assert.match(router, /reasoning_effort: String\(job\.reasoningEffort \|\| ''\)\.trim\(\)/, '/api/schedules returns the reasoning level');
+assert.match(router, /const scheduleReasoning = checkScheduleReasoning\(req\.body\?\.reasoning_effort, scheduleModel\);/, 'POST checks the level against the model');
+assert.match(router, /checkScheduleReasoning\(req\.body\.reasoning_effort, hasModel \? scheduleModel : existing\.model\)/, 'PUT checks it against the resulting model, before side effects');
+assert.match(router, /if \(hasReasoning\) partial\.reasoningEffort = scheduleReasoning \|\| undefined;/, 'PUT can set and clear the level');
+const routePicker = read('web-ui/src/components/model-route-choices.js');
+assert.match(routePicker, /export function bindModelRoutePicker\(/);
+assert.match(routePicker, /effortOptions\(providerId, modelId, false\)/, 'levels come from the selected model');
+assert.match(desktop, /\(job \? reasoning !== job\.reasoning : reasoning\)\) body\.reasoning_effort = reasoning;/, 'desktop sends the level only when changed');
+assert.match(mobile, /\(snapshot \? reasoning !== snapshot\.reasoning : reasoning\)\) body\.reasoning_effort = reasoning;/, 'mobile sends the level only when changed');
+assert.match(mobile, /data-field="provider"[\s\S]*data-field="model"[\s\S]*data-field="reasoning"/, 'mobile has the three selectors');
+const scheduler = read('src/gateway/scheduling/cron-scheduler.ts');
+assert.equal((scheduler.match(/previewToolFilter,\s+undefined,\s+reasoningOptions,/g) || []).length, 3, 'all three scheduled handleChat calls pass the reasoning');
+assert.match(read('src/gateway/server-v2.ts'), /toolFilter, attachments, reasoningOptions as Parameters<typeof handleChat>\[10\]\)/, 'the server forwards it to handleChat');
 
 console.log('schedule editor regressions passed');

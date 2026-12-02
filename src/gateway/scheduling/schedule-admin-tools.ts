@@ -1,4 +1,5 @@
 import { normalizeSchedulePrecheck } from './schedule-precheck';
+import { checkScheduleReasoning, scheduleReasoningFits } from './schedule-reasoning';
 
 import fs from 'fs';
 import path from 'path';
@@ -99,7 +100,9 @@ function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
     const title = String(raw?.title || '').trim().slice(0, 160);
     const content = String(raw?.content || '').trim().slice(0, 12000);
     if (!title || !content) return null;
-    const id = String(raw?.id || `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`).trim();
+    // Ids are kept verbatim: trimming made ' a' and 'a' the same reference (Astra, PR #1063).
+    const rawId = String(raw?.id ?? '');
+    const id = rawId.trim() ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prior = existingById.get(id) || {};
     return {
       id,
@@ -148,6 +151,7 @@ function summarizeJob(job: CronJob): Record<string, any> {
     deliverToMainChannel: (job as any).deliverToMainChannel === true,
     previewOnly: (job as any).previewOnly === true,
     model: job.model || null,
+    reasoningEffort: job.reasoningEffort || null,
     sessionTarget: job.sessionTarget || 'isolated',
     expectedOutputs: normalizeExpectedOutputs((job as any).expectedOutputs || []),
     expectedResult: normalizeExpectedResult((job as any).expectedResult) || null,
@@ -486,6 +490,8 @@ function buildSchedulePatch(args: any): { patch: Record<string, any>; errors: st
   if (args?.model_override !== undefined || args?.model !== undefined) {
     patch.model = String(args.model_override ?? args.model ?? '').trim() || undefined;
   }
+  // updateJob validates it against the job's resulting model.
+  if (args?.reasoning_effort !== undefined) patch.reasoningEffort = String(args.reasoning_effort ?? '').trim() || undefined;
   if (args?.precheck !== undefined) {
     try { patch.precheck = normalizeSchedulePrecheck(args.precheck); }
     catch (error: any) { errors.push(String(error?.message || error)); }
@@ -585,6 +591,15 @@ export function scheduleJobPatchTool(scheduler: SchedulerLike, args: any): Sched
 
   const { patch, errors } = buildSchedulePatch(args);
   if (errors.length) return { success: false, error: errors.join(' ') };
+  // Same reasoning rule as updateJob, applied here so the preview shows it: a new level must fit the
+  // job's resulting model, and a model change drops a stored level the new model does not offer.
+  const nextModel = 'model' in patch ? patch.model : job.model;
+  if ('reasoningEffort' in patch) {
+    try { checkScheduleReasoning(patch.reasoningEffort, nextModel); }
+    catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
+  } else if ('model' in patch && !scheduleReasoningFits(job.reasoningEffort, nextModel)) {
+    patch.reasoningEffort = undefined;
+  }
   const changes = diffPatch(job, patch);
   if (changes.length === 0) {
     return { success: true, message: 'No changes detected.', data: { job: summarizeJob(job), changes: [] } };

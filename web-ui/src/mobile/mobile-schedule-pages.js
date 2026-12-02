@@ -12,7 +12,7 @@ import {
   toggleSchedule,
   updateMobileSchedule,
 } from './mobile-api.js';
-import { formatModelRouteLabel, loadModelRouteChoices, modelRouteOptionsHtml } from '../components/model-route-choices.js';
+import { bindModelRoutePicker, formatModelRouteSummary, loadModelRouteChoices } from '../components/model-route-choices.js';
 import { ensureMobileStyleOwner } from './mobile-style-owners.js';
 import {
   SCHEDULE_REPEAT_OPTIONS,
@@ -46,7 +46,7 @@ function scheduleCardHtml(s) {
     : '';
   const footLeft = s.assignedTo ? `Assigned to ${s.assignedTo}` : (s.footLeft || '');
   const model = String(s.raw?.model || '').trim();
-  const footRight = s.footRight || (model ? `Runs on ${formatModelRouteLabel(model) || model}` : '');
+  const footRight = s.footRight || (model ? `Runs on ${formatModelRouteSummary(model, s.raw?.reasoning_effort) || model}` : '');
   const description = s.description || (s.raw?.kind === 'script' ? 'Runs a script on this schedule.' : '');
   return `
     <article class="pm-schedule-card ${sessionId ? 'pm-schedule-card-linked' : ''}" data-id="${escapeHtml(s.id)}" data-session-id="${escapeHtml(sessionId)}" data-linked-chat="${sessionId ? 'true' : 'false'}" role="button" tabindex="0" aria-label="${escapeHtml(s.name || 'Schedule')}${sessionId ? ': open scheduled task chat' : ': no chat session available'}">
@@ -76,7 +76,7 @@ function scheduleCardHtml(s) {
 
 /* ---------------- SCHEDULE EDITOR (create + edit) ----------------
  * Same fields and save rules as the desktop modal; the Repeat rules live in
- * components/schedule-repeat.js, the model list in model-route-choices.js and
+ * components/schedule-repeat.js, the Runs on picker in model-route-choices.js and
  * the styles in styles/mobile-schedule.css (route-owned, 'schedule'). */
 const MOBILE_SCHEDULE_OWNER_MAIN = '__main__';
 const MOBILE_SCHEDULE_PROMPT_MAX = 20000; // matches the /api/schedules limit
@@ -107,7 +107,7 @@ async function _loadMobileSkillChoices() {
     .filter((s) => s.id);
 }
 
-function _mobileScheduleEditorHtml(item, { agents = [], modelChoices = [] } = {}) {
+function _mobileScheduleEditorHtml(item, { agents = [] } = {}) {
   const raw = item?.raw || {};
   const isScript = raw.kind === 'script';
   const teamId = String(raw.team_id || '').trim();
@@ -137,10 +137,15 @@ function _mobileScheduleEditorHtml(item, { agents = [], modelChoices = [] } = {}
         ? `<div class="pm-schedule-field"><span class="pm-schedule-label">Assigned to</span><p class="pm-schedule-hint">Team run: ${escapeHtml(teamId)}. The team manager picks who works on it.</p></div>`
         : `<label><span class="pm-schedule-label">Assigned to</span><select data-field="owner">${agentOptions.join('')}</select></label>`}
       ${teamId || isScript ? '' : `
-      <label><span class="pm-schedule-label">Runs on</span>
-        <select data-field="model">${modelRouteOptionsHtml(modelChoices, raw.model || '', _mobileModelDefaultLabel(owner))}</select>
+      <div class="pm-schedule-field pm-schedule-route">
+        <span class="pm-schedule-label">Runs on</span>
+        <label><small>Provider</small><select data-field="provider"></select></label>
+        <div class="pm-schedule-inline" data-route-detail>
+          <label><small>Model</small><select data-field="model"></select></label>
+          <label><small>Reasoning</small><select data-field="reasoning"></select></label>
+        </div>
         <span class="pm-schedule-hint">Only this job switches model. It still gets your memory, files and tools.</span>
-      </label>`}
+      </div>`}
       <label class="pm-schedule-prompt-field"><span class="pm-schedule-label">Prompt <small data-prompt-count></small></span>
         <textarea data-field="prompt"${isScript ? ' disabled' : ''} placeholder="${isScript ? 'This job runs a script, not a prompt. Ask Prom to change its command.' : 'What should happen each time this runs?'}">${escapeHtml(item?.prompt || '')}</textarea>
       </label>
@@ -173,6 +178,11 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
   const field = (name) => q(`[data-field="${name}"]`);
   const value = (name) => String(field(name)?.value || '').trim();
   const show = (el, visible) => { if (el) el.style.display = visible ? '' : 'none'; };
+  // Provider → Model → Reasoning; Model and Reasoning hide while Provider is on the default.
+  const route = bindModelRoutePicker(
+    { provider: field('provider'), model: field('model'), reasoning: field('reasoning'), detail: [q('[data-route-detail]')] },
+    { route: raw.model || '', effort: raw.reasoning_effort || '', groups: modelChoices, defaultLabel: _mobileModelDefaultLabel(_mobileScheduleOwnerValue(raw)) },
+  );
   let skillIds = Array.isArray(item?.skillIds) ? [...item.skillIds] : [];
   let refs = (Array.isArray(item?.contextRefs) ? item.contextRefs : [])
     .map((ref) => ({ ...ref, title: String(ref?.title || ''), content: String(ref?.content || '') }));
@@ -183,6 +193,8 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
     prompt: String(raw.prompt ?? item.prompt ?? ''),
     owner: _mobileScheduleOwnerValue(raw),
     model: String(raw.model || ''),
+    // As the picker shows it (a level the model no longer offers reads as Default, as it runs).
+    reasoning: route.reasoning(),
     skills: JSON.stringify(skillIds),
     refs: refsKey(refs),
   } : null;
@@ -239,10 +251,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
   if (snapshot && field('prompt')) field('prompt').value = snapshot.prompt;
   field('repeat')?.addEventListener('change', syncRepeat);
   field('prompt')?.addEventListener('input', syncPromptCount);
-  field('owner')?.addEventListener('change', () => {
-    const model = field('model');
-    if (model) model.innerHTML = modelRouteOptionsHtml(modelChoices, model.value, _mobileModelDefaultLabel(value('owner')));
-  });
+  field('owner')?.addEventListener('change', () => route.setDefaultLabel(_mobileModelDefaultLabel(value('owner'))));
   field('addSkill')?.addEventListener('change', (event) => {
     const id = String(event.target.value || '').trim();
     if (id && !skillIds.includes(id)) skillIds.push(id);
@@ -290,7 +299,8 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
       .filter((ref) => ref.title || ref.content);
     if (contextRefs.some((ref) => !ref.title || !ref.content)) throw new Error('Each context reference needs a title and some text.');
     const owner = value('owner') || MOBILE_SCHEDULE_OWNER_MAIN;
-    const model = value('model');
+    const model = route.route();
+    const reasoning = route.reasoning();
     // An edit sends only what changed since the editor opened, so untouched text is never rewritten
     // and an editor left open cannot undo a change made somewhere else in the meantime.
     const body = { confirm: true, delivery_channel: 'web', ...repeat.fields };
@@ -300,6 +310,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
     if (!isScript && promptChanged) body.prompt = prompt;
     if (!teamId && (!snapshot || owner !== snapshot.owner)) body.subagent_id = owner === MOBILE_SCHEDULE_OWNER_MAIN ? '' : owner;
     if (!teamId && !isScript && (snapshot ? model !== snapshot.model : model)) body.model = model;
+    if (!teamId && !isScript && (snapshot ? reasoning !== snapshot.reasoning : reasoning)) body.reasoning_effort = reasoning;
     if (!snapshot || JSON.stringify(skillIds) !== snapshot.skills) body.skillIds = skillIds;
     if (!snapshot || refsKey(contextRefs) !== snapshot.refs) body.context_refs = contextRefs;
     return body;
@@ -350,7 +361,7 @@ export async function renderScheduleEditorPage(page, { scheduleId, navigate, cre
     create ? Promise.resolve([]) : loadMobileSchedules({ force: true }).then((v) => v, (err) => err),
     loadMobileSubagents().catch(() => []),
     _loadMobileSkillChoices(),
-    loadModelRouteChoices().catch(() => []),
+    loadModelRouteChoices().catch(() => null), // null = unknown, so a saved provider is not shown as disconnected
   ]);
   if (!page.isConnected || !body.isConnected) return;
   if (itemsResult instanceof Error) {
@@ -367,7 +378,7 @@ export async function renderScheduleEditorPage(page, { scheduleId, navigate, cre
     return;
   }
   const agentList = (Array.isArray(agents) ? agents : []).filter((a) => a?.id);
-  body.innerHTML = _mobileScheduleEditorHtml(item, { agents: agentList, modelChoices });
+  body.innerHTML = _mobileScheduleEditorHtml(item, { agents: agentList });
   _wireMobileScheduleEditor(body.querySelector('[data-schedule-editor]'), { item, navigate, skills, modelChoices });
 }
 

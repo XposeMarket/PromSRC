@@ -1,15 +1,18 @@
 /**
- * model-route-choices.js — "provider/model" choices for forms that store one
- * model route string: the desktop and mobile schedule editors ("Runs on").
+ * model-route-choices.js — Provider → Model → Reasoning selectors for forms that
+ * store one model route ("provider/model") plus a reasoning level: the desktop
+ * and mobile schedule editors ("Runs on").
  *
  * Reuses the agent picker's provider catalog, credential filter and model lists,
- * so the choices match the Subagents/Teams pickers. Kept out of
- * agent-model-picker.js because that module ships in the mobile chat bundle.
+ * so the choices match the Subagents/Teams pickers, and reasoning-capabilities.js
+ * for the levels each model offers. Kept out of agent-model-picker.js because
+ * that module ships in the mobile chat bundle.
  */
 import { escHtml } from '../utils.js';
 import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogItems } from './model-provider-credentials.js';
 import { formatModelDisplayName } from '../model-display.js';
 import { BUILTIN_PROVIDER_LABELS, fetchProviderCatalog, providerModelIds } from './agent-model-picker.js';
+import { effortOptions, formatReasoningSelectorLabel } from '../reasoning-capabilities.js';
 
 /** Model choices grouped by connected provider: [{ providerId, label, models: [{ value, label }] }]. */
 export async function loadModelRouteChoices() {
@@ -23,27 +26,110 @@ export async function loadModelRouteChoices() {
     .filter((group) => group.models.length);
 }
 
-/** "xai/grok-4.6" -> "Grok 4.6"; '' -> ''. */
-export function formatModelRouteLabel(value) {
+function splitRoute(value) {
   const raw = String(value || '').trim();
   const slash = raw.indexOf('/');
-  const model = slash > 0 ? raw.slice(slash + 1) : raw;
-  return model ? formatModelDisplayName(model, slash > 0 ? raw.slice(0, slash) : '') : '';
+  return slash > 0 ? { provider: raw.slice(0, slash), model: raw.slice(slash + 1) } : { provider: '', model: '' };
+}
+
+/** "xai/grok-4.6" -> "Grok 4.6"; '' -> ''. */
+export function formatModelRouteLabel(value) {
+  const { provider, model } = splitRoute(value);
+  return model ? formatModelDisplayName(model, provider) : '';
+}
+
+/** "xai/grok-4.6" + "xhigh" -> "Grok 4.6 · Extra High"; no route -> ''. */
+export function formatModelRouteSummary(route, reasoning = '') {
+  const label = formatModelRouteLabel(route);
+  if (!label) return '';
+  const { provider, model } = splitRoute(route);
+  const effort = String(reasoning || '').trim();
+  return effort ? `${label} · ${formatReasoningSelectorLabel(effort, provider, model)}` : label;
 }
 
 /**
- * <option> list: a default ("Same as main chat") first, then one optgroup per
- * provider. A saved value that is not in the list (provider disconnected, or a
- * model missing from the static list) stays selectable so saving never drops it.
+ * Wires three <select>s (provider, model, reasoning). While Provider is on the default
+ * ("Same as main chat" / "Agent's own model") the `detail` elements are hidden and the
+ * picker stores nothing. Picking a provider selects its first model; changing the model
+ * keeps the reasoning level only if the new model offers it.
+ *
+ * State lives here, not in the DOM, so a save before the catalog loads keeps the saved
+ * route, and a saved provider or model that is no longer listed stays selected.
+ *
+ * Returns { route(), reasoning(), set(route, reasoning), setChoices(groups), setDefaultLabel(label) }.
  */
-export function modelRouteOptionsHtml(groups, current = '', defaultLabel = 'Same as main chat') {
-  const value = String(current || '').trim();
-  const known = (groups || []).some((group) => group.models.some((m) => m.value === value));
-  const option = (v, label, selected) => `<option value="${escHtml(v)}"${selected ? ' selected' : ''}>${escHtml(label)}</option>`;
-  let html = option('', defaultLabel, !value);
-  if (value && !known) html += option(value, `${formatModelRouteLabel(value) || value} (current)`, true);
-  for (const group of groups || []) {
-    html += `<optgroup label="${escHtml(group.label)}">${group.models.map((m) => option(m.value, m.label, m.value === value)).join('')}</optgroup>`;
-  }
-  return html;
+export function bindModelRoutePicker({ provider, model, reasoning, detail = [] }, { route = '', effort = '', groups = null, defaultLabel = 'Same as main chat' } = {}) {
+  let choices = Array.isArray(groups) ? groups : [];
+  let loaded = Array.isArray(groups);
+  let defLabel = defaultLabel;
+  let providerId = '';
+  let modelId = '';
+  let level = '';
+  const option = (value, label, selected) => `<option value="${escHtml(value)}"${selected ? ' selected' : ''}>${escHtml(label)}</option>`;
+  const groupFor = (id) => choices.find((group) => group.providerId === id);
+  const modelsFor = (id) => (groupFor(id)?.models || []).map((m) => ({ id: m.value.slice(id.length + 1), label: m.label }));
+  const levelsFor = () => (providerId && modelId ? effortOptions(providerId, modelId, false) : []);
+
+  const render = () => {
+    if (!provider || !model || !reasoning) return;
+    let html = option('', defLabel, !providerId);
+    if (providerId && !groupFor(providerId)) {
+      const name = BUILTIN_PROVIDER_LABELS[providerId] || providerId;
+      html += option(providerId, loaded ? `${name} (not connected)` : name, true);
+    }
+    html += choices.map((group) => option(group.providerId, group.label, group.providerId === providerId)).join('');
+    provider.innerHTML = html;
+    for (const el of detail) if (el) el.style.display = providerId ? '' : 'none';
+    if (!providerId) {
+      model.innerHTML = '';
+      reasoning.innerHTML = '';
+      return;
+    }
+    const models = modelsFor(providerId);
+    let modelHtml = '';
+    if (modelId && !models.some((m) => m.id === modelId)) modelHtml += option(modelId, `${formatModelDisplayName(modelId, providerId)}${loaded ? ' (current)' : ''}`, true);
+    modelHtml += models.map((m) => option(m.id, m.label, m.id === modelId)).join('');
+    model.innerHTML = modelHtml;
+    const levels = levelsFor();
+    reasoning.innerHTML = levels.length
+      ? option('', 'Default', !level) + levels.map((value) => option(value, formatReasoningSelectorLabel(value, providerId, modelId), value === level)).join('')
+      : option('', 'Not adjustable', true);
+    reasoning.disabled = !levels.length;
+  };
+  const fitLevel = () => { if (level && !levelsFor().includes(level)) level = ''; };
+
+  provider?.addEventListener('change', () => {
+    providerId = provider.value;
+    modelId = providerId ? (modelsFor(providerId)[0]?.id || '') : '';
+    fitLevel();
+    render();
+  });
+  model?.addEventListener('change', () => {
+    modelId = model.value;
+    fitLevel();
+    render();
+  });
+  reasoning?.addEventListener('change', () => { level = reasoning.value; });
+
+  const api = {
+    route: () => (providerId && modelId ? `${providerId}/${modelId}` : ''),
+    reasoning: () => (providerId && modelId ? level : ''),
+    set(nextRoute, nextEffort) {
+      ({ provider: providerId, model: modelId } = splitRoute(nextRoute));
+      level = String(nextEffort || '').trim().toLowerCase();
+      fitLevel(); // a stored level this model no longer offers is not applied at run time either
+      render();
+    },
+    setChoices(nextGroups) {
+      choices = Array.isArray(nextGroups) ? nextGroups : [];
+      loaded = true;
+      render();
+    },
+    setDefaultLabel(label) {
+      defLabel = label;
+      render();
+    },
+  };
+  api.set(route, effort);
+  return api;
 }

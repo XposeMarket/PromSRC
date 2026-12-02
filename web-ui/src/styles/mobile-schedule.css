@@ -40,6 +40,9 @@
   .pm-schedule-editor textarea { resize: vertical; line-height: 1.5; }
   .pm-schedule-inline { display: flex; gap: 8px; }
   .pm-schedule-inline > * { flex: 1 1 0; }
+  .pm-schedule-route label small { color: var(--pm-muted); font-size: 11.5px; font-weight: 600; }
+  .pm-schedule-route [data-route-detail] > label:first-child { flex-grow: 1.4; }
+  .pm-schedule-route select:disabled { opacity: .6; }
   .pm-schedule-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .pm-schedule-chip {
     display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
