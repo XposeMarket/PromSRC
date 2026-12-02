@@ -74,7 +74,7 @@
     },
     {
       "name": "Verify imported HyperFrames catalog runtime selection",
-      "run": "npx tsx scripts/test-hyperframes-import-runtime.ts",
+      "run": ["npx tsx scripts/test-hyperframes-import-runtime.ts", "node scripts/test-hyperframes-feature-loader.mjs"],
       "seconds": 2
     },
     {
