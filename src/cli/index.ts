@@ -786,6 +786,10 @@ async function runSupervisedGateway(): Promise<void> {
     if (!explicitQuickRestart && !plannedRestart) await clearUnhealthyGatewayPort(child?.pid ? [child.pid] : []);
     if (stopping) return;
     const launchedGatewayProcessStartedAt = allocateGatewayProcessStartedAt();
+    const newestDrainingPid = Array.from(drainingChildren.entries())
+      .filter(([, draining]) => draining.exitCode === null && draining.signalCode === null)
+      .map(([pid]) => pid)
+      .pop();
     const launched = spawn(process.execPath, gatewayChildArgs(), {
       cwd: process.cwd(),
       env: {
@@ -794,6 +798,9 @@ async function runSupervisedGateway(): Promise<void> {
         PROMETHEUS_SUPERVISOR_STATE_DIR: supervisorStateDir,
         PROMETHEUS_GATEWAY_PROCESS_STARTED_AT: String(launchedGatewayProcessStartedAt),
         ...(explicitQuickRestart ? { PROMETHEUS_HOT_RESTART: '1' } : {}),
+        // Name the newest draining predecessor, so the hot child keeps its
+        // turns owned there and watches for its exit even without a manifest.
+        ...(explicitQuickRestart && newestDrainingPid ? { PROMETHEUS_HANDOFF_HOST_PID: String(newestDrainingPid) } : {}),
       },
       // The IPC channel carries the warm-handoff notice; everything else the
       // gateway prints still goes to this terminal. When the desktop app owns

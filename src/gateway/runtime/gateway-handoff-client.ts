@@ -68,6 +68,17 @@ export type GatewayHandoffClientState = 'connecting' | 'connected' | 'reconnecti
  */
 export type GatewayHandoffAttemptOutcome = 'reached' | 'listener_missing' | 'no_answer';
 
+/**
+ * Whether a missing listener proves a pid is not hosting a handoff. True for
+ * Windows named pipes: they exist exactly while the server process holds them
+ * and nothing else can remove them. Not for POSIX: a temp cleaner can unlink a
+ * live host's socket file while the host keeps running its turns, so there a
+ * live pid is held until it exits.
+ */
+export function missingListenerMeansNotHosting(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32';
+}
+
 export class GatewayHandoffClient {
   readonly hostPid: number;
   private socket: net.Socket | null = null;
@@ -172,14 +183,17 @@ export class GatewayHandoffClient {
       // Only the newest attempt may deliver frames, its hello included: a late
       // hello on a superseded socket must not replace a newer running set.
       this.latestSocket = socket;
+      this.helloReceived = false;
       const settle = (value: boolean, outcome?: GatewayHandoffAttemptOutcome) => {
         if (settled) return;
         settled = true;
         this.lastOutcome = outcome || (reached ? 'reached' : 'no_answer');
         resolve(value);
       };
+      // Each attempt times out on its own; a previous connection's hello never
+      // keeps a stalled attempt alive past its deadline.
       const helloTimer = setTimeout(() => {
-        if (!this.helloReceived) {
+        if (!settled) {
           try { socket.destroy(); } catch {}
           settle(false);
         }
@@ -441,9 +455,16 @@ export class GatewayHandoffClient {
     this.rejectPending('Handoff client closed.');
     const finalState: GatewayHandoffClientState = this.state === 'drained' || this.state === 'lost' ? this.state : 'closed';
     const socket = this.socket;
+    const pendingAttempt = this.latestSocket;
     this.socket = null;
+    this.latestSocket = null;
     try { socket?.end(); } catch {}
     try { socket?.destroy(); } catch {}
+    // An attempt still connecting is cancelled too, so it cannot evict another
+    // gateway's connection to the host after this client is closed.
+    if (pendingAttempt && pendingAttempt !== socket) {
+      try { pendingAttempt.destroy(); } catch {}
+    }
     this.setState(finalState);
     for (const waiter of this.stateWaiters) waiter();
     this.stateWaiters.clear();
@@ -498,12 +519,15 @@ export async function adoptGatewayHandoffHosts(options: GatewayHandoffAdoptionOp
     const ok = await client.connect();
     if (!ok) {
       unreachable += 1;
-      if (client.currentState !== 'lost' && client.lastAttemptOutcome !== 'listener_missing' && isPidAlive(manifest.hostPid)) {
-        unreachableLive.push(manifest);
-      }
-      if (client.currentState !== 'lost') client.close();
+      const finished = client.currentState === 'lost' || client.currentState === 'drained';
+      const notHosting = client.lastAttemptOutcome === 'listener_missing' && missingListenerMeansNotHosting();
+      if (!finished && !notHosting && isPidAlive(manifest.hostPid)) unreachableLive.push(manifest);
+      if (!finished) client.close();
       continue;
     }
+    // A host that finished draining in the same read as its hello was already
+    // released by hostDrained; it is not adopted.
+    if (client.currentState !== 'connected') continue;
     try { options.onAdopted?.(client); } catch {}
     hosts.push(client);
   }

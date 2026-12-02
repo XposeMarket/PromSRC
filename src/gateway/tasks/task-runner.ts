@@ -1153,11 +1153,16 @@ function safeBackgroundDirectory(directory: string): boolean {
   try { return fs.statSync(directory).isDirectory(); } catch { return false; }
 }
 
-export function recoverBackgroundExecutions(options: { isHostedElsewhere?: (runtime: any) => boolean } = {}): string[] {
+export function recoverBackgroundExecutions(options: {
+  isHostedElsewhere?: (runtime: any) => boolean;
+  /** Late passes: only executions owned by these released previous gateways. */
+  onlyOwnerPids?: ReadonlySet<number>;
+} = {}): string[] {
   if (!_bgDeps?.handleChat || isPreviewMode()) return [];
   const recovered: string[] = [];
   for (const envelope of readBackgroundExecutions()) {
     if (_ephemeralBackgroundRuns.has(envelope.id)) continue;
+    if (options.onlyOwnerPids && !options.onlyOwnerPids.has(Number(envelope.ownerPid))) continue;
     if (options.isHostedElsewhere?.({ pid: envelope.ownerPid, status: 'running' })) continue;
     const saved = envelope.record;
     const terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);

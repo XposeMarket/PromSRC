@@ -31,7 +31,7 @@ async function main(): Promise<void> {
 
   const protocol = await import('./gateway-handoff-protocol');
   const { GatewayHandoffHost } = await import('./gateway-handoff-host');
-  const { GatewayHandoffClient, adoptGatewayHandoffHosts } = await import('./gateway-handoff-client');
+  const { GatewayHandoffClient, adoptGatewayHandoffHosts, missingListenerMeansNotHosting } = await import('./gateway-handoff-client');
 
   // ── Framing ────────────────────────────────────────────────────────────────
   {
@@ -261,7 +261,11 @@ async function main(): Promise<void> {
       version: 1, hostPid: stalePid, processStartedAt: 1, socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, stalePid), startedAt: Date.now(), reason: 'stale', runtimeIds: [],
     });
     const stale = await adoptGatewayHandoffHosts({ stateDir, adapter: unusedAdapter(), isPidAlive: (pid: number) => pid === stalePid, connectTimeoutMs: 600 });
-    assert.deepEqual(stale.unreachableLive, [], 'no listener at the socket path: the pid is not hosting anything');
+    if (missingListenerMeansNotHosting()) {
+      assert.deepEqual(stale.unreachableLive, [], 'Windows: no handoff pipe for the pid, so it is not hosting anything');
+    } else {
+      assert.deepEqual(stale.unreachableLive.map((m) => m.hostPid), [stalePid], 'POSIX: a live pid is held even when its socket file is gone');
+    }
     protocol.removeGatewayHandoffManifest(stateDir, stalePid);
 
     // Frames from a superseded attempt never count, the hello included.
@@ -298,7 +302,12 @@ async function main(): Promise<void> {
     bridge.setHandoffPidAliveCheckForTest((pid) => alive.has(pid));
     let recoveries = 0;
     const releasedIds: string[] = [];
-    bridge.setHandoffRecoveryHandler((ids) => { recoveries += 1; releasedIds.push(...(ids || [])); });
+    const releasedPids: number[] = [];
+    bridge.setHandoffRecoveryHandler((ids, pids) => {
+      recoveries += 1;
+      releasedIds.push(...(ids || []));
+      releasedPids.push(...(pids || []));
+    });
     try {
       // A fresh (cold) process: the ledger says gateway 6464 runs a turn, 6464 is
       // alive, and its handshake never arrives.
@@ -332,6 +341,7 @@ async function main(): Promise<void> {
       assert.equal(registry.listDurableRuntimes().find((r) => r.id === 'rt-carried')?.status, 'interrupted');
       await waitFor(() => recoveries === 1, 2_000, 'recovery runs once the host is gone');
       assert.deepEqual(releasedIds, ['rt-carried'], 'the late pass is scoped to what the host released');
+      assert.deepEqual(releasedPids, [oldPid], 'background recovery is scoped to the released host');
       assert.equal(runtimeRecovery.deferredMainChatRecoveryOwnedHere('rt-carried', bridge.isRuntimeHostedByLiveHandoffHost), true, 'once released, it is recoverable here');
       assert.equal(protocol.readGatewayHandoffManifests(stateDir).some((m) => m.hostPid === oldPid), false, 'its manifest is cleared');
       assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'nothing is recovered twice');
@@ -349,9 +359,17 @@ async function main(): Promise<void> {
       registry.upsertRemoteLiveRuntime(reusedPid, { id: 'rt-reused-pid', kind: 'main_chat', label: 'reused', startedAt: 1, status: 'running', sessionId: 'reused-session' });
       assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'one missing-listener check never releases a live pid');
       assert.equal(registry.getLiveRuntime('rt-reused-pid')?.remoteHostPid, reusedPid);
-      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [reusedPid], 'a second one does');
-      assert.equal(registry.getLiveRuntime('rt-reused-pid'), null);
-      alive.delete(reusedPid);
+      const second = (await bridge.runGatewayHandoffHostWatch()).recovered;
+      if (missingListenerMeansNotHosting()) {
+        assert.deepEqual(second, [reusedPid], 'Windows: a second missing-pipe check releases it');
+        assert.equal(registry.getLiveRuntime('rt-reused-pid'), null);
+        alive.delete(reusedPid);
+      } else {
+        assert.deepEqual(second, [], 'POSIX: a live pid is held until it exits, socket file or not');
+        assert.equal(registry.getLiveRuntime('rt-reused-pid')?.remoteHostPid, reusedPid);
+        alive.delete(reusedPid);
+        assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [reusedPid], 'POSIX: released once it exits');
+      }
 
       // A compact hello never erases the detail recovery needs.
       registry.upsertRemoteLiveRuntime(8181, {
@@ -389,6 +407,30 @@ async function main(): Promise<void> {
       await host.complete([]);
       await waitFor(() => registry.getLiveRuntime('rt-late') === null, 3_000, 'a drained host\'s mirrors are dropped');
       alive.delete(latePid);
+
+      // Retiring upstream hosts (this gateway starts handing off) cancels a
+      // watch attempt that is still connecting: it never adopts afterwards.
+      const cancelPid = 6969;
+      alive.add(cancelPid);
+      const cancelHost = new GatewayHandoffHost({
+        stateDir,
+        hostPid: cancelPid,
+        reason: 'cancel',
+        socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, cancelPid),
+        listRunningRuntimes: () => [{ id: 'rt-cancel', kind: 'subagent', label: 'cancel', startedAt: 1, status: 'running' }],
+        onControl: () => ({ ok: true }),
+        log: () => undefined,
+      });
+      await cancelHost.start();
+      registry.upsertRemoteLiveRuntime(cancelPid, { id: 'rt-cancel', kind: 'subagent', label: 'cancel', startedAt: 1, status: 'running' });
+      const pendingWatch = bridge.runGatewayHandoffHostWatch();
+      bridge.closeAdoptedHandoffHosts();
+      const cancelled = await pendingWatch;
+      assert.deepEqual(cancelled.adopted, [], 'an attempt in flight when hosts are retired never adopts');
+      assert.deepEqual(bridge.listAdoptedHandoffHosts(), []);
+      cancelHost.stop();
+      alive.delete(cancelPid);
+      registry.dropRemoteLiveRuntimesForHost(cancelPid);
     } finally {
       bridge.closeAdoptedHandoffHosts();
       bridge.setHandoffPidAliveCheckForTest(null);

@@ -437,8 +437,11 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
       isHostedElsewhere: isRuntimeHostedByLiveHandoffHost,
       notify: (message) => console.log(`[RuntimeRecovery] ${message}`),
     });
-    setHandoffRecoveryHandler((runtimeIds) => {
-      recoverBackgroundExecutions({ isHostedElsewhere: isRuntimeHostedByLiveHandoffHost });
+    setHandoffRecoveryHandler((runtimeIds, hostPids) => {
+      recoverBackgroundExecutions({
+        isHostedElsewhere: isRuntimeHostedByLiveHandoffHost,
+        onlyOwnerPids: hostPids?.length ? new Set(hostPids) : undefined,
+      });
       const late = recoverInterruptedRuntimes({
         launchBackgroundTaskRunner,
         completePlainGatewayRestartTask,
