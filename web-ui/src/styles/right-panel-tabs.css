@@ -41,6 +41,8 @@
 #canvas-panel #canvas-tabs .rp-tab-ic.is-file { color: var(--rp-files); }
 #canvas-panel #canvas-tabs .rp-tab-ic.is-term { color: var(--rp-term); }
 #canvas-panel #canvas-tabs .rp-tab-ic.is-ended { color: var(--rp-dim); }
+#canvas-panel #canvas-tabs .rp-tab.is-asleep:not(.active) .t,
+#canvas-panel #canvas-tabs .rp-tab.is-asleep:not(.active) .rp-tab-ic { opacity: .55; }
 #canvas-panel #canvas-tabs .rp-tab-ic.is-web { color: var(--rp-web); }
 #canvas-panel #canvas-tabs .rp-tab-ic.is-diff { color: var(--rp-diff); }
 #canvas-panel #canvas-tabs .rp-tab-ic.is-img { color: var(--rp-img); }

@@ -16,6 +16,7 @@ import { getInHouseBrowserRpcConfig } from './chrome.js';
 import { InHouseBrowserSession, BrowserSessionMetadata } from './types.js';
 import { inHouseSessions, mainBrowserProfileDirectoryPreferences } from './state.js';
 import { resolveSessionId } from './extraction.js';
+import { inAppBrowserPolicyPayload } from './inapp-browser-settings.js';
 
 
 export function isInHouseBrowserAvailable(): boolean {
@@ -81,6 +82,29 @@ export function takeInHouseDialogNotes(sessionId: string): string[] {
   return notes;
 }
 
+// Every request carries the user's in-app browser settings (ad blocking,
+// awake tabs per chat) with a stamp; the desktop app applies them when the
+// stamp changes, so a restarted app is never left on stale settings.
+function withInHouseBrowserPolicy(route: string, payload: Record<string, any>): Record<string, any> {
+  const name = String(route || '').replace(/^\/+/, '');
+  if (name === 'policy' || name.startsWith('protected-')) return payload || {};
+  try {
+    return { ...(payload || {}), policy: inAppBrowserPolicyPayload() };
+  } catch {
+    return payload || {};
+  }
+}
+
+// Tab notes from the desktop app (a tab was put to sleep, woken, or closed at
+// the per-chat limit) are shown to the agent with the page dialog reports.
+function inHouseResultNotes(data: any): string[] {
+  const dialogs = Array.isArray(data?.dialogs) ? data.dialogs : [];
+  const tabNotes = Array.isArray(data?.tabNotes)
+    ? data.tabNotes.filter((note: unknown) => typeof note === 'string' && note.trim()).map((note: string) => `NOTE: ${note.trim()}`)
+    : [];
+  return [...dialogs, ...tabNotes];
+}
+
 export async function callInHouseBrowser<T = any>(route: string, payload: Record<string, any> = {}, timeoutMs?: number): Promise<T> {
   const cfg = getInHouseBrowserRpcConfig();
   if (!cfg) {
@@ -97,7 +121,7 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
         'content-type': 'application/json',
         authorization: `Bearer ${cfg.token}`,
       },
-      body: JSON.stringify(payload || {}),
+      body: JSON.stringify(withInHouseBrowserPolicy(route, payload)),
       signal: controller?.signal,
     } as any);
   } catch (error: any) {
@@ -111,7 +135,7 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
   } catch {
     throw new Error(`Invalid JSON from in-house browser (${route}); session=${String(payload.sessionId || '')}.`);
   }
-  if (payload?.sessionId) rememberInHouseDialogNotes(String(payload.sessionId), data?.dialogs);
+  if (payload?.sessionId) rememberInHouseDialogNotes(String(payload.sessionId), inHouseResultNotes(data));
   if (!resp.ok || data?.ok === false || data?.error) {
     throw new Error(String(data?.error || `In-house browser RPC failed (${resp.status}).`));
   }
@@ -119,6 +143,26 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
     throw new Error(`Invalid response from in-house browser (${route}); session=${String(payload.sessionId || '')}: missing success result.`);
   }
   return data?.result as T;
+}
+
+/** Sends the saved in-app browser settings now. Returns the app's memory status, or null when the app is not running. */
+export async function pushInHouseBrowserPolicy(): Promise<any | null> {
+  if (!isInHouseBrowserAvailable()) return null;
+  try {
+    return await callInHouseBrowser('policy', inAppBrowserPolicyPayload(), 8_000);
+  } catch {
+    return null;
+  }
+}
+
+/** Awake/asleep tab counts, limits and ad blocking status, or null when the app is not running. */
+export async function readInHouseBrowserMemory(): Promise<any | null> {
+  if (!isInHouseBrowserAvailable()) return null;
+  try {
+    return await callInHouseBrowser('memory', {}, 4_000);
+  } catch {
+    return null;
+  }
 }
 
 export function getInHouseSession(sessionId: string): InHouseBrowserSession | undefined {
@@ -134,6 +178,7 @@ export function normalizeInHouseTabs(tabs: unknown): InHouseBrowserSession['tabs
     url: String(tab?.url || 'about:blank').trim() || 'about:blank',
     loading: tab?.loading === true,
     active: tab?.active === true,
+    asleep: tab?.asleep === true,
     canGoBack: tab?.canGoBack === true,
     canGoForward: tab?.canGoForward === true,
   })).filter((tab) => tab.id);

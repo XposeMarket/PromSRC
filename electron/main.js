@@ -36,6 +36,7 @@ const net        = require('net');
 const fs         = require('fs');
 const { pathToFileURL } = require('url');
 const crypto     = require('crypto');
+const os         = require('os');
 const {
   isLocalGatewayUrl,
   isTrustedRendererUrl,
@@ -50,6 +51,11 @@ const { installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialog
 const { buildNativeFillScript, buildNativeReadbackScript, verifyTypedFill } = require('./native-browser-forms');
 const { createNativeBrowserLeaseManager } = require('./native-browser-leases');
 const { assertNativeTabUsable, withNativePageTimeout, loadNativeUrlWithBudget } = require('./native-browser-errors');
+const {
+  NATIVE_SLEEP_SAFETY_SCRIPT, NATIVE_EDIT_TRACKER_SCRIPT, resolveNativeBrowserMemoryPolicy, nativeMemoryPressure,
+  planNativeTabCloses, planNativeTabSleeps, describeNativeTabSleep, sumNativeBrowserPageBytes,
+} = require('./native-browser-memory');
+const { createNativeAdBlocker } = require('./native-browser-adblock');
 const {
   DEFAULT_UPDATE_CHANNEL,
   UPDATE_CHANNELS,
@@ -75,7 +81,6 @@ const {
   getNativeBrowserOSProcessId,
   normalizeElectronProcessMetrics,
   resolveNativeBrowserIdleCloseMs,
-  shouldCloseIdleNativeBrowserView,
   shouldLogNativeBrowserResource,
 } = require('./native-browser-resource-policy');
 // ─── Config ────────────────────────────────────────────────────────────────
@@ -953,6 +958,17 @@ const NATIVE_BROWSER_RESOURCE_LOG_INTERVAL_MS = 60_000;
 const NATIVE_BROWSER_RESOURCE_HIDDEN_LOG_INTERVAL_MS = 30 * 60_000;
 // Hidden tabs untouched for this long are closed. PROMETHEUS_NATIVE_BROWSER_IDLE_CLOSE_HOURS=0 disables it.
 const NATIVE_BROWSER_IDLE_CLOSE_MS = resolveNativeBrowserIdleCloseMs(process.env.PROMETHEUS_NATIVE_BROWSER_IDLE_CLOSE_HOURS);
+// Memory guardrails (native-browser-memory.js): hidden tabs SLEEP (renderer
+// freed; URL and title kept; reloaded when selected or used) when idle, over
+// the awake-tab caps or under memory pressure. The gateway pushes the user's
+// settings (awake tabs per chat, ad blocking) with /policy.
+let nativeBrowserMemoryPolicy = resolveNativeBrowserMemoryPolicy({ closeAfterMs: NATIVE_BROWSER_IDLE_CLOSE_MS }, process.env, os.totalmem());
+const nativeBrowserSleepingTabs = new Map(); // tab key -> { sessionId, partition, tabId, url, title, lastActivityAt, sleptAt, reason }
+const nativeBrowserTabNotes = new Map();     // sessionId -> lines reported in that session's next RPC reply
+const nativeAdBlocker = createNativeAdBlocker();
+let nativeBrowserPolicyStamp = '';
+let nativeBrowserMemoryCheckTimer = null;
+let nativeBrowserMemoryEnforcing = false;
 const NATIVE_BROWSER_RESOURCE_MAX_VIEWS_PER_SAMPLE = 16;
 let nativeBrowserResourceTimer = null;
 let nativeBrowserResourceSampleInFlight = false;
@@ -2488,10 +2504,30 @@ function ensureNativeBrowserNetworkObserver(view, partition) {
       ts: Date.now(),
     });
   };
+  // Ad/tracker blocking (native-browser-adblock.js): third-party requests to
+  // listed ad/tracking hosts are cancelled unless the tab's site is allowed.
+  const beforeRequest = (details = {}, callback) => {
+    let cancel = false;
+    try {
+      const target = getNativeViewByWebContentsId(details.webContentsId);
+      // The committed page URL (meta.url can still be the previous page while
+      // a new one loads its first resources).
+      let topUrl = '';
+      try { topUrl = target && !target.webContents.isDestroyed() ? target.webContents.getURL() : ''; } catch {}
+      if (!topUrl && target) topUrl = String(nativeViewMeta(target).url || '');
+      cancel = nativeAdBlocker.decide({ url: details.url, topUrl, resourceType: details.resourceType }).block === true;
+      if (cancel && target) {
+        const meta = nativeViewMeta(target);
+        meta.blockedRequests = (meta.blockedRequests || 0) + 1;
+      }
+    } catch {}
+    callback({ cancel });
+  };
   try {
     networkSession.webRequest.onCompleted(completed);
     networkSession.webRequest.onErrorOccurred(error);
-    nativeBrowserNetworkSessions.set(key, { session: networkSession, completed, error });
+    networkSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, beforeRequest);
+    nativeBrowserNetworkSessions.set(key, { session: networkSession, completed, error, beforeRequest });
   } catch (err) {
     writeGatewayLog(`[main] Failed to attach native browser network observer for ${key}: ${err?.message || err}\n`);
   }
@@ -2681,53 +2717,265 @@ async function collectNativeBrowserResourceMetrics(
   return record;
 }
 
-// Hidden tabs from finished, paused or abandoned sessions used to live until
-// the app quit, each holding a renderer process. Close the ones nobody has
-// touched for the idle limit; the presented tab and leased tabs are kept.
-function closeIdleNativeBrowserViews(now = Date.now()) {
-  if (!(NATIVE_BROWSER_IDLE_CLOSE_MS > 0)) return 0;
-  let closed = 0;
-  for (const [key, view] of [...nativeBrowserViews]) {
+function nativeTabPresented(meta) {
+  return meta.presented === true
+    || (presentedNativePartition === meta.partition && presentedNativeTabId === meta.tabId);
+}
+
+function noteNativeTab(sessionId, line) {
+  const sid = String(sessionId || '').trim();
+  if (!sid || !line) return;
+  const lines = nativeBrowserTabNotes.get(sid) || [];
+  lines.push(String(line).slice(0, 300));
+  nativeBrowserTabNotes.set(sid, lines.slice(-8));
+}
+
+function takeNativeTabNotes(sessionId) {
+  const sid = String(sessionId || '').trim();
+  const lines = nativeBrowserTabNotes.get(sid) || [];
+  nativeBrowserTabNotes.delete(sid);
+  return lines;
+}
+
+function forgetNativeTabFromRegistry(sessionId, partition, tabId) {
+  const sid = String(sessionId || '').trim();
+  const registry = getNativeTabRegistry(sid, partition, false);
+  if (!registry) return;
+  registry.tabIds = registry.tabIds.filter((id) => id !== tabId);
+  if (registry.activeTabId === tabId) registry.activeTabId = registry.tabIds[0] || '';
+  if (!registry.tabIds.length) nativeBrowserSessionTabs.delete(nativeSessionKey(sid, partition));
+}
+
+// Closes one tab (awake or asleep) and removes it from its chat's tab list.
+function closeNativeTabByKey(key, reason = '') {
+  const asleep = nativeBrowserSleepingTabs.get(key);
+  let sid = '';
+  let tabId = '';
+  let title = '';
+  if (asleep) {
+    nativeBrowserSleepingTabs.delete(key);
+    forgetNativeTabFromRegistry(asleep.sessionId, asleep.partition, asleep.tabId);
+    ({ sessionId: sid, tabId, title } = asleep);
+  } else {
+    const view = nativeBrowserViews.get(key);
+    if (!view) return false;
     const meta = nativeViewMeta(view);
-    const presented = meta.presented === true
-      || (presentedNativePartition === meta.partition && presentedNativeTabId === meta.tabId);
-    if (!shouldCloseIdleNativeBrowserView({
-      presented,
-      leaseActive: nativeBrowserLeases.has(key),
-      lastActivityAt: meta.lastActivityAt,
-      now,
-      idleCloseMs: NATIVE_BROWSER_IDLE_CLOSE_MS,
-    })) continue;
-    const sid = String(meta.sessionId || '').trim();
-    const registry = getNativeTabRegistry(sid, meta.partition, false);
     try {
       destroyNativeBrowserView(meta.partition, meta.tabId, view);
     } catch (error) {
-      writeGatewayLog(`[main][native-browser-idle-close] failed tab=${meta.tabId}: ${error?.message || error}\n`);
-      continue;
+      writeGatewayLog(`[main][native-browser-close] failed tab=${meta.tabId}: ${error?.message || error}\n`);
+      return false;
     }
-    if (registry) {
-      registry.tabIds = registry.tabIds.filter((id) => id !== meta.tabId);
-      if (registry.activeTabId === meta.tabId) registry.activeTabId = registry.tabIds[0] || '';
-      if (!registry.tabIds.length) nativeBrowserSessionTabs.delete(nativeSessionKey(sid, meta.partition));
-    }
-    closed += 1;
-    writeGatewayLog(`[main][native-browser-idle-close] ${JSON.stringify({
-      sessionId: sid,
-      tabId: meta.tabId,
-      idleHours: Math.round(((now - Number(meta.lastActivityAt || now)) / 3_600_000) * 10) / 10,
-    })}\n`);
+    forgetNativeTabFromRegistry(meta.sessionId, meta.partition, meta.tabId);
+    sid = String(meta.sessionId || '');
+    tabId = meta.tabId;
+    title = meta.title || meta.url || '';
   }
-  return closed;
+  if (reason === 'tab-limit') {
+    noteNativeTab(sid, `Closed the oldest tab "${String(title).slice(0, 80)}" (this chat reached ${nativeBrowserMemoryPolicy.maxTabsPerSession} tabs).`);
+  }
+  writeGatewayLog(`[main][native-browser-close] ${JSON.stringify({ sessionId: sid, tabId, reason, asleep: !!asleep })}\n`);
+  return true;
+}
+
+// Frees a hidden tab's renderer but keeps the tab (URL + title) in its chat's
+// tab list. The next select/use reloads it (wakeSleepingNativeTab).
+function sleepNativeBrowserView(view, reason) {
+  const meta = nativeViewMeta(view);
+  if (meta.closing || nativeTabPresented(meta) || nativeBrowserLeaseHeld(meta)) return false;
+  const wc = view.webContents;
+  const url = (wc && !wc.isDestroyed() ? wc.getURL() : '') || meta.url || 'about:blank';
+  const entry = {
+    sessionId: String(meta.sessionId || ''),
+    partition: meta.partition,
+    tabId: meta.tabId,
+    url,
+    title: (wc && !wc.isDestroyed() ? wc.getTitle() : '') || meta.title || '',
+    openerTabId: meta.openerTabId || '',
+    lastActivityAt: meta.lastActivityAt || Date.now(),
+    sleptAt: Date.now(),
+    reason,
+  };
+  try {
+    destroyNativeBrowserView(meta.partition, meta.tabId, view);
+  } catch (error) {
+    writeGatewayLog(`[main][native-browser-sleep] failed tab=${meta.tabId}: ${error?.message || error}\n`);
+    return false;
+  }
+  nativeBrowserSleepingTabs.set(nativeTabKey(entry.partition, entry.tabId), entry);
+  noteNativeTab(entry.sessionId, describeNativeTabSleep(entry));
+  writeGatewayLog(`[main][native-browser-sleep] ${JSON.stringify({ sessionId: entry.sessionId, tabId: entry.tabId, reason })}\n`);
+  return true;
+}
+
+// A freshly created view for a sleeping tab reloads its page, unless the
+// caller is about to load a different URL anyway (replaceUrl).
+function wakeSleepingNativeTab(view, partition, tabId, options = {}) {
+  const key = nativeTabKey(partition, tabId);
+  const asleep = nativeBrowserSleepingTabs.get(key);
+  if (!asleep) return;
+  nativeBrowserSleepingTabs.delete(key);
+  const meta = nativeViewMeta(view);
+  meta.url = asleep.url;
+  meta.title = asleep.title;
+  if (!meta.openerTabId) meta.openerTabId = asleep.openerTabId || '';
+  if (options.replaceUrl === true || !asleep.url || asleep.url === 'about:blank') return;
+  noteNativeTab(asleep.sessionId, `Woke "${String(asleep.title || asleep.url).slice(0, 80)}": it was asleep to save memory, so the page reloaded.`);
+  meta.waking = loadNativeUrlWithBudget(view.webContents, asleep.url, NATIVE_BROWSER_LOAD_BUDGET_MS)
+    .catch((error) => { meta.lastError = String(error?.message || error); return null; })
+    .finally(() => { meta.waking = null; });
+}
+
+// Pages with edited fields, a non-empty editor or audible media never sleep
+// (NATIVE_SLEEP_SAFETY_SCRIPT). A crashed or gone renderer has nothing to lose.
+async function nativeTabSafeToSleep(view) {
+  const meta = nativeViewMeta(view);
+  const wc = view.webContents;
+  if (!wc || wc.isDestroyed() || meta.crashed) return true;
+  try {
+    const result = await withNativePageTimeout(wc.executeJavaScript(NATIVE_SLEEP_SAFETY_SCRIPT, true), 1500, meta, 'the sleep check');
+    return result?.safe === true;
+  } catch {
+    return false;
+  }
+}
+
+function nativeBrowserUiProcessIds() {
+  const pids = [];
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      const pid = win.webContents?.getOSProcessId?.();
+      if (pid) pids.push(pid);
+    } catch {}
+  }
+  return pids;
+}
+
+function nativeBrowserMemoryTabs(now) {
+  const tabs = [];
+  for (const [key, view] of nativeBrowserViews) {
+    const meta = nativeViewMeta(view);
+    if (meta.closing) continue;
+    tabs.push({
+      key,
+      sessionId: String(meta.sessionId || ''),
+      presented: nativeTabPresented(meta),
+      leased: nativeBrowserLeaseHeld(meta),
+      protected: Number(meta.keepAwakeUntil || 0) > now || !!meta.waking,
+      asleep: false,
+      lastActivityAt: meta.lastActivityAt,
+    });
+  }
+  for (const [key, entry] of nativeBrowserSleepingTabs) {
+    tabs.push({ key, sessionId: entry.sessionId, presented: false, leased: false, asleep: true, lastActivityAt: entry.lastActivityAt });
+  }
+  return tabs;
+}
+
+// Runs every resource sample (10 s) and shortly after a tab opens: closes tabs
+// past the idle limit or the per-chat tab ceiling, then puts hidden tabs to
+// sleep when idle, over the awake caps, or when memory is short.
+async function enforceNativeBrowserMemoryPolicy(now = Date.now(), { processMetrics = null } = {}) {
+  if (nativeBrowserMemoryEnforcing) return { closed: 0, slept: 0, pressure: null };
+  nativeBrowserMemoryEnforcing = true;
+  try {
+    const policy = nativeBrowserMemoryPolicy;
+    let closed = 0;
+    let slept = 0;
+    for (const { key, reason } of planNativeTabCloses(nativeBrowserMemoryTabs(now), { now, policy })) {
+      if (closeNativeTabByKey(key, reason)) closed += 1;
+    }
+    const metrics = processMetrics || readNativeBrowserProcessMetrics();
+    const pressure = nativeMemoryPressure({
+      freeBytes: os.freemem(),
+      totalBytes: os.totalmem(),
+      browserBytes: sumNativeBrowserPageBytes(metrics, nativeBrowserUiProcessIds()),
+      policy,
+    });
+    // A page found unsafe to sleep stays awake for a minute and the planner
+    // picks the next least recently used tab instead.
+    for (let round = 0; round < 3; round += 1) {
+      const plan = planNativeTabSleeps(nativeBrowserMemoryTabs(now), { now, policy, pressure });
+      if (!plan.length) break;
+      let skipped = false;
+      for (const { key, reason } of plan) {
+        const view = nativeBrowserViews.get(key);
+        if (!view) continue;
+        if (!(await nativeTabSafeToSleep(view))) {
+          nativeViewMeta(view).keepAwakeUntil = now + 60_000;
+          skipped = true;
+          continue;
+        }
+        if (sleepNativeBrowserView(view, reason)) slept += 1;
+      }
+      if (!skipped) break;
+    }
+    if (closed || slept) {
+      try { broadcastNativeBrowserState(); } catch {}
+      stopNativeBrowserResourceSamplerIfIdle();
+    }
+    return { closed, slept, pressure };
+  } finally {
+    nativeBrowserMemoryEnforcing = false;
+  }
+}
+
+function scheduleNativeBrowserMemoryCheck() {
+  if (nativeBrowserMemoryCheckTimer) return;
+  nativeBrowserMemoryCheckTimer = setTimeout(() => {
+    nativeBrowserMemoryCheckTimer = null;
+    void enforceNativeBrowserMemoryPolicy().catch((error) => {
+      writeGatewayLog(`[main][native-browser-memory] check failed: ${error?.message || error}\n`);
+    });
+  }, 250);
+  nativeBrowserMemoryCheckTimer.unref?.();
+}
+
+// Settings pushed by the gateway (Settings > In-app browser): awake tabs per
+// chat and ad/tracker blocking with per-site exceptions.
+function applyNativeBrowserPolicy(policy = {}) {
+  const adBlocking = nativeAdBlocker.configure({
+    enabled: policy.blockAds !== false,
+    allowSites: Array.isArray(policy.adAllowSites) ? policy.adAllowSites : [],
+  });
+  nativeBrowserMemoryPolicy = resolveNativeBrowserMemoryPolicy({
+    maxLiveTabsPerSession: policy.maxLiveTabsPerChat,
+    closeAfterMs: NATIVE_BROWSER_IDLE_CLOSE_MS,
+  }, process.env, os.totalmem());
+  nativeBrowserPolicyStamp = String(policy.stamp || '');
+  scheduleNativeBrowserMemoryCheck();
+  return describeNativeBrowserMemory({ adBlocking });
+}
+
+function describeNativeBrowserMemory(extra = {}) {
+  const policy = nativeBrowserMemoryPolicy;
+  let awake = 0;
+  for (const view of nativeBrowserViews.values()) if (!nativeViewMeta(view).closing) awake += 1;
+  return {
+    stamp: nativeBrowserPolicyStamp,
+    awakeTabs: awake,
+    asleepTabs: nativeBrowserSleepingTabs.size,
+    policy: {
+      maxLiveTabsPerChat: policy.maxLiveTabsPerSession,
+      maxLiveTabsTotal: policy.maxLiveTabsTotal,
+      maxTabsPerChat: policy.maxTabsPerSession,
+      sleepAfterMinutes: Math.round(policy.sleepAfterMs / 60_000),
+      closeAfterHours: Math.round(policy.closeAfterMs / 360_000) / 10,
+      browserBudgetMb: Math.round(policy.browserBudgetBytes / (1024 * 1024)),
+    },
+    adBlocking: nativeAdBlocker.snapshot(),
+    timestamp: Date.now(),
+    ...extra,
+  };
 }
 
 async function sampleNativeBrowserResources() {
   if (nativeBrowserResourceSampleInFlight || !nativeBrowserViews.size) return;
   nativeBrowserResourceSampleInFlight = true;
   try {
-    closeIdleNativeBrowserViews();
-    if (!nativeBrowserViews.size) return;
     const processMetrics = readNativeBrowserProcessMetrics();
+    await enforceNativeBrowserMemoryPolicy(Date.now(), { processMetrics });
+    if (!nativeBrowserViews.size) return;
     const gpu = readNativeBrowserGpuDiagnostics();
     const views = Array.from(nativeBrowserViews.values()).slice(0, NATIVE_BROWSER_RESOURCE_MAX_VIEWS_PER_SAMPLE);
     await Promise.allSettled(views.map((view) => collectNativeBrowserResourceMetrics(view, processMetrics, gpu)));
@@ -2795,7 +3043,9 @@ async function getNativeBrowserResourceMetrics({ sessionId = '', tabId = '' } = 
 function nativeTabsForSession(sessionId, partition, activeTabId = '') {
   const registry = getNativeTabRegistry(sessionId, partition, false);
   const activeId = String(activeTabId || registry?.activeTabId || '').trim();
-  const liveTabIds = (registry?.tabIds || []).filter((tabId) => !!getNativeViewByPartition(partition, tabId));
+  // Sleeping tabs (no renderer) stay in the list; selecting one wakes it.
+  const liveTabIds = (registry?.tabIds || []).filter((tabId) => !!getNativeViewByPartition(partition, tabId)
+    || nativeBrowserSleepingTabs.has(nativeTabKey(partition, tabId)));
   if (registry && liveTabIds.length !== registry.tabIds.length) {
     registry.tabIds = liveTabIds;
     if (!liveTabIds.includes(registry.activeTabId)) registry.activeTabId = liveTabIds[0] || '';
@@ -2803,11 +3053,13 @@ function nativeTabsForSession(sessionId, partition, activeTabId = '') {
   }
   return liveTabIds.map((tabId, index) => {
     const view = getNativeViewByPartition(partition, tabId);
-    const meta = view ? refreshNativeViewMeta(view) : { url: 'about:blank', title: '', loading: false, lastError: '' };
+    const asleep = view ? null : nativeBrowserSleepingTabs.get(nativeTabKey(partition, tabId));
+    const meta = view ? refreshNativeViewMeta(view) : { url: asleep?.url || 'about:blank', title: asleep?.title || '', loading: false, lastError: '' };
     const wc = view?.webContents;
     return {
       id: tabId,
       index,
+      asleep: !!asleep,
       title: meta.title || 'New Tab',
       url: meta.url || 'about:blank',
       loading: meta.loading === true,
@@ -2912,6 +3164,8 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
       onUpdate();
     },
   });
+  // Remembers typing on the page so the sleep check never unloads an edited editor.
+  wc.on('dom-ready', () => { wc.executeJavaScript(NATIVE_EDIT_TRACKER_SCRIPT, true).catch(() => {}); });
   // Chromium's hang monitor: lets a timed-out action say "the page is not responding".
   wc.on('unresponsive', () => { if (!meta.unresponsiveSince) meta.unresponsiveSince = Date.now(); onUpdate(); });
   wc.on('responsive', () => { meta.unresponsiveSince = 0; onUpdate(); });
@@ -3060,6 +3314,8 @@ function ensureNativeBrowserView(sessionId = '', profileId = '', requestedTabId 
   ensureNativeBrowserNetworkObserver(view, partition);
   applyNativeBrowserVisibilityPolicy(view, false);
   startNativeBrowserResourceSampler();
+  wakeSleepingNativeTab(view, partition, tabId, options);
+  scheduleNativeBrowserMemoryCheck();
   // Callers such as newNativeBrowserTab destructure `wc`; returning only the view
   // made every new-tab-with-URL fail with "reading 'loadURL'" of undefined.
   return { view, wc: view.webContents, partition, tabId };
@@ -3267,7 +3523,11 @@ function selectNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {
   const requested = String(tabId || '').trim();
   const selectedTabId = requested || registry.tabIds[Math.max(0, Math.min(registry.tabIds.length - 1, Number(index) || 0))];
   if (!registry.tabIds.includes(selectedTabId)) throw new Error('No native browser tab "' + selectedTabId + '".');
-  const view = getNativeViewByPartition(partition, selectedTabId);
+  let view = getNativeViewByPartition(partition, selectedTabId);
+  // A sleeping tab gets a new renderer and reloads its page.
+  if (!view && nativeBrowserSleepingTabs.has(nativeTabKey(partition, selectedTabId))) {
+    view = ensureNativeBrowserView(sid, '', selectedTabId).view;
+  }
   if (!view) throw new Error('The requested native browser tab is no longer available.');
   registry.activeTabId = selectedTabId;
   presentNativeView(partition, selectedTabId, sid);
@@ -3343,6 +3603,7 @@ function closeNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {}
   const closingTabId = registry.tabIds[tabIndex];
   const view = getNativeViewByPartition(partition, closingTabId);
   if (view) destroyNativeBrowserView(partition, closingTabId, view);
+  nativeBrowserSleepingTabs.delete(nativeTabKey(partition, closingTabId));
   registry.tabIds.splice(tabIndex, 1);
   if (!registry.tabIds.length) {
     nativeBrowserSessionTabs.delete(nativeSessionKey(sid, partition));
@@ -3379,9 +3640,41 @@ function closeNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {}
 // Close is deliberately stronger than hide/detach: it removes every native
 // tab owned by the chat session and clears the native registry. This makes a
 // subsequent browser_open deterministic and prevents stale tabs from
-// surviving a test-session teardown.
-function closeNativeBrowserSession({ sessionId = '' } = {}) {
+// surviving a test-session teardown. keepPresented (a finished agent/task run):
+// close the run's hidden and sleeping tabs but keep the one the user is
+// looking at (closeHiddenNativeTabsForSession returns null when none of the
+// session's tabs is presented, so the full close runs).
+function closeHiddenNativeTabsForSession(sid) {
+  const ownsPresented = [...nativeBrowserSessionTabs.values()].some((registry) => registry.sessionId === sid
+    && registry.partition === presentedNativePartition && registry.tabIds.includes(presentedNativeTabId));
+  if (!ownsPresented) return null;
+  const presentedKey = nativeTabKey(presentedNativePartition, presentedNativeTabId);
+  const keys = new Set();
+  for (const registry of nativeBrowserSessionTabs.values()) {
+    if (registry.sessionId !== sid) continue;
+    for (const tabId of registry.tabIds) keys.add(nativeTabKey(registry.partition, tabId));
+  }
+  for (const view of nativeBrowserViews.values()) {
+    const meta = nativeViewMeta(view);
+    if (meta.sessionId === sid) keys.add(nativeTabKey(meta.partition, meta.tabId));
+  }
+  for (const [key, entry] of nativeBrowserSleepingTabs) if (entry.sessionId === sid) keys.add(key);
+  keys.delete(presentedKey);
+  let closed = 0;
+  for (const key of keys) if (closeNativeTabByKey(key, 'run-end')) closed += 1;
+  try { broadcastNativeBrowserState(); } catch {}
+  return { sessionId: sid, keptPresented: true, closedTabs: closed, timestamp: Date.now() };
+}
+
+function closeNativeBrowserSession({ sessionId = '', keepPresented = false } = {}) {
   const sid = String(sessionId || '').trim();
+  if (keepPresented === true && sid) {
+    const partial = closeHiddenNativeTabsForSession(sid);
+    if (partial) return partial;
+  }
+  for (const [key, entry] of [...nativeBrowserSleepingTabs]) {
+    if (entry.sessionId === sid) nativeBrowserSleepingTabs.delete(key);
+  }
   const registries = [];
   for (const [key, registry] of nativeBrowserSessionTabs) {
     if (registry?.sessionId === sid || (sid && key.startsWith(`${sid}::`))) {
@@ -4229,8 +4522,11 @@ async function startNativeBrowserRpcServer() {
       // every reply, success or error, so the gateway can tell the agent.
       const withDialogs = (body) => {
         let dialogs = [];
+        let tabNotes = [];
         try { dialogs = takeNativeDialogNotes(payload.sessionId); } catch {}
-        return dialogs.length ? { ...body, dialogs } : body;
+        try { tabNotes = takeNativeTabNotes(payload.sessionId); } catch {}
+        const out = dialogs.length ? { ...body, dialogs } : body;
+        return tabNotes.length ? { ...out, tabNotes } : out;
       };
       try {
         pathName = new URL(req.url || '/', 'http://127.0.0.1').pathname;
@@ -4277,8 +4573,42 @@ function nativeRunJsTimeoutMs(value) {
   return Number.isFinite(ms) && ms > 0 ? Math.max(1000, Math.min(120000, ms)) : NATIVE_BROWSER_PAGE_TIMEOUT_MS;
 }
 
+// Routes that never wake a sleeping tab (they list, close, configure or do
+// their own tab resolution).
+const NATIVE_RPC_NO_WAKE = new Set([
+  '/protected-status', '/protected-prepare', '/protected-submit', '/protected-cancel', '/state', '/metrics',
+  '/tabs', '/select-tab', '/new-tab', '/close-tab', '/close', '/hide', '/leases', '/policy', '/memory', '/bounds',
+]);
+
+// Before a page action on a sleeping tab, give it a renderer and wait for its
+// page to reload (bounded by the load budget). open/navigate to a NEW url skip
+// the old page.
+async function wakeNativeTabForRequest(pathName, payload = {}) {
+  if (NATIVE_RPC_NO_WAKE.has(pathName)) return;
+  const sid = String(payload.sessionId || '').trim();
+  const partition = resolveNativePartition(sid, '');
+  const registry = getNativeTabRegistry(sid, partition, false);
+  const tabId = String(payload.tabId || registry?.activeTabId || '').trim();
+  if (!tabId) return;
+  let view = getNativeViewByPartition(partition, tabId);
+  if (!view && nativeBrowserSleepingTabs.has(nativeTabKey(partition, tabId))) {
+    const replaceUrl = (pathName === '/open' && !!payload.url)
+      || (pathName === '/navigate' && String(payload.action || '').toLowerCase() === 'open');
+    view = ensureNativeBrowserView(sid, '', tabId, { replaceUrl }).view;
+  }
+  const waking = view ? nativeViewMeta(view).waking : null;
+  if (waking) await waking;
+}
+
 async function routeNativeBrowserRpc(pathName, payload) {
+  // Open-type calls carry the user's browser settings; apply when changed.
+  if (payload?.policy && typeof payload.policy === 'object' && String(payload.policy.stamp || '') !== nativeBrowserPolicyStamp) {
+    applyNativeBrowserPolicy(payload.policy);
+  }
+  await wakeNativeTabForRequest(pathName, payload || {});
   switch (pathName) {
+    case '/policy': return applyNativeBrowserPolicy(payload);
+    case '/memory': return describeNativeBrowserMemory();
     case '/protected-status': return { supported: protectedAccess.supported() };
     case '/protected-prepare': return protectedAccess.prepare(payload);
     case '/protected-submit': return protectedAccess.submit(payload);

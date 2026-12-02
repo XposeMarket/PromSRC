@@ -35,7 +35,7 @@ async function startFixtureServer({ portA = 0, portB = 0 } = {}) {
   let A = portA;
   const appA = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    hits.push({ t: Date.now(), path: url.pathname, ua: req.headers['user-agent'] });
+    hits.push({ t: Date.now(), path: url.pathname, host: String(req.headers.host || '').replace(/:\d+$/, ''), ua: req.headers['user-agent'] });
     if (hits.length > 500) hits.shift();
     switch (url.pathname) {
       case '/':
@@ -74,6 +74,24 @@ async function startFixtureServer({ portA = 0, portB = 0 } = {}) {
         return send(res, 405, 'POST only', 'text/plain');
       case '/hits':
         return send(res, 200, JSON.stringify(hits.slice(-50), null, 1), 'application/json');
+      // Ad-heavy page: n cross-site ad iframes (each from a different ad
+      // network) + an ad script, like a news site. Tests map every host to
+      // 127.0.0.1 (Chromium --host-resolver-rules="MAP * 127.0.0.1"), so each
+      // iframe is its own site and gets its own renderer process unless the
+      // request is blocked.
+      case '/ads': {
+        const networks = ['doubleclick.net', 'adnxs.com', 'criteo.com', 'taboola.com', 'outbrain.com', 'pubmatic.com', 'rubiconproject.com', 'openx.net'];
+        const n = Math.max(0, Math.min(networks.length, Number(url.searchParams.get('n') || 4)));
+        const frames = networks.slice(0, n).map((d, i) => `<iframe src="http://ads.${d}:${A}/adframe?i=${i}" width="300" height="120"></iframe>`).join('');
+        return send(res, 200, `<!doctype html><title>ads page</title><h1>news story</h1>${frames}
+  <script src="http://pagead2.googlesyndication.com:${A}/adscript.js"></script><script src="/first.js"></script>`);
+      }
+      case '/adframe':
+        return send(res, 200, `<!doctype html><title>ad ${url.searchParams.get('i') || ''}</title><body style="background:#fd0">AD</body>`);
+      case '/adscript.js':
+        return send(res, 200, 'window.__adScriptRan = true;', 'text/javascript');
+      case '/first.js':
+        return send(res, 200, 'window.__firstPartyRan = true;', 'text/javascript');
       case '/long':
         return send(res, 200, '<!doctype html><title>long</title>' + Array.from({ length: 3000 }, (_, i) => `<p id="p${i}">Paragraph ${i} ${'lorem ipsum '.repeat(8)}</p>`).join('') + '<p id="bottom">BOTTOM MARKER</p>');
       default:
