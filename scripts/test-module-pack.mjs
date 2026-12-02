@@ -18,15 +18,25 @@ const { buildModulePack } = require('./build-module-pack.js');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-module-pack-'));
 const dist = path.join(root, 'dist');
-const write = (rel, text) => { const p = path.join(dist, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
+// Fixed whole-second mtime so "same size, same mtime" rewrites are exact.
+const T = 1_700_000_000;
+const write = (rel, text, mtime = T) => { const p = path.join(dist, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); fs.utimesSync(p, mtime, mtime); return p; };
+const hookPath = path.join(dist, 'boot', 'module-pack.js');
+const mainPath = path.join(dist, 'app', 'main.js');
 try {
   fs.mkdirSync(path.join(dist, 'boot'), { recursive: true });
-  fs.copyFileSync(hookSource, path.join(dist, 'boot', 'module-pack.js'));
-  write('shared/util.js', "exports.hits = 0; exports.dir = __dirname; exports.file = __filename;\n");
+  fs.copyFileSync(hookSource, hookPath);
+  const utilFile = write('shared/util.js', "exports.hits = 0; exports.dir = __dirname; exports.file = __filename;\n");
   write('app/lib.js', "const u = require('../shared/util'); u.hits++; module.exports = { name: 'lib-v1', util: u };\n");
   write('app/dir/index.js', "module.exports = { name: 'dir-index', util: require('../../shared/util.js') };\n");
   write('app/shadow/index.js', "module.exports = { name: 'shadow-index' };\n");
   write('app/shadow.json', '{ "name": "shadow-json" }\n');
+  write('app/foo.js', "module.exports = 'foo-file';\n");
+  write('app/foo/index.js', "module.exports = 'foo-dir';\n");
+  const lateFile = write('app/late.js', "module.exports = 'late-v1';\n");
+  write('app/resolver.js', "exports.resolve = () => require.resolve('./late'); exports.load = () => require('./late');\n");
+  write('app/thrower.js', "module.exports = () => { throw new Error('boom'); };\n//# sourceMappingURL=thrower.js.map\n");
+  write('app/thrower.js.map', JSON.stringify({ version: 3, file: 'thrower.js', sources: ['thrower.ts'], names: [], mappings: 'AAAA,yBAAyB' }));
   write('app/never.regression.js', "module.exports = 'test file';\n");
   write('app/main.js', [
     "const lib = require('./lib');",
@@ -34,7 +44,7 @@ try {
     "const shadow = require('./shadow');",
     "const util = require('../shared/util');",
     "module.exports = {",
-    "  lib: lib.name, dir: dir.name, shadow: shadow.name,",
+    "  lib: lib.name, dir: dir.name, shadow: shadow.name, slash: require('./foo/'), plain: require('./foo'),",
     "  sameUtil: lib.util === util && dir.util === util, hits: util.hits,",
     "  utilDir: util.dir, utilFile: util.file, mainDir: __dirname,",
     "  cacheKeys: Object.keys(require.cache).filter((k) => k.includes('prom-module-pack-')).map((k) => require('path').relative(require('path').join(__dirname, '..'), k).split(require('path').sep).join('/')).sort(),",
@@ -43,67 +53,68 @@ try {
 
   const pack = buildModulePack(root);
   assert.equal(pack.skipped, 1, 'shadow/index.js must stay on disk (Node prefers shadow.json)');
-  const header = fs.readFileSync(pack.target);
-  const entries = JSON.parse(header.toString('utf8', 12, 12 + header.readUInt32LE(8))).entries;
+  const readHeader = () => {
+    const buf = fs.readFileSync(pack.target);
+    const length = buf.readUInt32LE(8);
+    return { buf, dataStart: 12 + length, header: JSON.parse(buf.toString('utf8', 12, 12 + length)) };
+  };
+  const { entries } = readHeader().header;
   assert.ok(entries['app/main.js'] && entries['shared/util.js'] && entries['boot/module-pack.js']);
+  assert.equal(entries['app/main.js'].length, 6, 'entries carry ctime and a content digest');
   assert.equal(entries['app/never.regression.js'], undefined, 'test files are not packed');
   assert.equal(entries['app/shadow/index.js'], undefined);
 
-  const run = (env = {}) => {
+  // Runs `body` (which sets `out`) in a fresh process with the hook installed.
+  const runScript = (body, env = {}, args = []) => {
     const script = [
-      `const hook = require(${JSON.stringify(path.join(dist, 'boot', 'module-pack.js'))});`,
+      `const fs = require('fs');`,
+      `const hook = require(${JSON.stringify(hookPath)});`,
       `let out, error;`,
-      `try { out = require(${JSON.stringify(path.join(dist, 'app', 'main.js'))}); } catch (e) { error = e.code || e.message; }`,
-      `process.stdout.write(JSON.stringify({ out, error, stats: hook.getModulePackStats() }));`,
+      `try { ${body} } catch (e) { error = e.code || e.message; }`,
+      `const written = hook.writeModuleCodeCacheNow();`,
+      `process.stdout.write(JSON.stringify({ out, error, written, stats: hook.getModulePackStats() }));`,
     ].join('\n');
-    const child = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    const child = spawnSync(process.execPath, [...args, '-e', script], { env: { ...process.env, ...env }, encoding: 'utf8' });
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);
   };
+  const run = (env = {}, args = []) => runScript(`out = require(${JSON.stringify(mainPath)});`, env, args);
+  const writer = { PROMETHEUS_MODULE_CODE_CACHE_WRITER: '1' };
 
   const disk = run({ PROMETHEUS_MODULE_PACK: '0' });
   assert.equal(disk.stats.active, false);
   assert.equal(disk.stats.packedLoads, 0);
+  assert.equal(disk.out.slash, 'foo-dir');
+  assert.equal(disk.out.plain, 'foo-file');
   const packed = run();
   assert.equal(packed.stats.active, true, packed.stats.reason);
   assert.ok(packed.stats.packedLoads >= 3, `expected packed loads, got ${JSON.stringify(packed.stats)}`);
   assert.equal(packed.stats.diskFallbacks, 0);
   assert.deepEqual(packed.out, disk.out, 'packed and disk loading must be indistinguishable');
   assert.equal(packed.out.shadow, 'shadow-json', 'Node resolution order (X.json before X/index.js) preserved');
+  assert.equal(packed.out.slash, 'foo-dir', "require('./foo/') is a directory request, never the sibling foo.js");
   assert.equal(packed.out.sameUtil, true, 'one module instance per file');
   assert.equal(packed.out.hits, 1);
   assert.equal(packed.out.utilDir, path.join(dist, 'shared'), '__dirname is the real module folder');
 
+  const utilOld = fs.readFileSync(utilFile, 'utf8');
+  const utilWith = (n) => utilOld.replace('exports.hits = 0;', `exports.hits = ${n};`);
+  assert.equal(utilWith(7).length, utilOld.length);
+
   // V8 code cache: the gateway writes it once; later boots compile from it with identical results.
   const cacheFile = path.join(dist, 'boot', 'module-pack.v8cache');
-  const runWriter = () => {
-    const script = [
-      `const hook = require(${JSON.stringify(path.join(dist, 'boot', 'module-pack.js'))});`,
-      `const out = require(${JSON.stringify(path.join(dist, 'app', 'main.js'))});`,
-      `const written = hook.writeModuleCodeCacheNow();`,
-      `process.stdout.write(JSON.stringify({ out, written, stats: hook.getModulePackStats() }));`,
-    ].join('\n');
-    const child = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, PROMETHEUS_MODULE_CODE_CACHE_WRITER: '1' }, encoding: 'utf8' });
-    assert.equal(child.status, 0, child.stderr);
-    return JSON.parse(child.stdout);
-  };
   if (packed.stats.codeCache === 'active') {
-    const first = runWriter();
+    const first = run(writer);
     assert.ok(first.written >= 3, `code cache written: ${JSON.stringify(first.stats)}`);
     assert.ok(fs.existsSync(cacheFile));
     const cachedRun = run();
     assert.ok(cachedRun.stats.codeCacheHits >= 3, `code cache hits: ${JSON.stringify(cachedRun.stats)}`);
     assert.equal(cachedRun.stats.codeCacheRejected, 0);
     assert.deepEqual(cachedRun.out, disk.out, 'code-cached modules behave identically');
-    // Same-length source change + repack: V8 alone would accept the old bytecode
-    // (it only checks length). The size+mtime key must force a recompile.
-    const utilFile = path.join(dist, 'shared', 'util.js');
-    const utilOld = fs.readFileSync(utilFile, 'utf8');
-    const utilNew = utilOld.replace('exports.hits = 0;', 'exports.hits = 7;');
-    assert.equal(utilNew.length, utilOld.length);
-    fs.writeFileSync(utilFile, utilNew);
-    const bumped = new Date(Date.now() + 3000);
-    fs.utimesSync(utilFile, bumped, bumped);
+    // Same-length source change with the SAME mtime + repack: V8 alone would
+    // accept the old bytecode (it only checks length), and so would a size+mtime
+    // key. The digest key must force a recompile.
+    write('shared/util.js', utilWith(7));
     buildModulePack(root);
     const repacked = run();
     assert.equal(repacked.out.hits, 8, 'new source ran, not cached bytecode of the old source');
@@ -112,9 +123,7 @@ try {
     // A corrupt cache is ignored.
     fs.writeFileSync(cacheFile, 'garbage');
     assert.deepEqual(run().out.lib, 'lib-v1');
-    fs.writeFileSync(utilFile, utilOld);
-    const restored = new Date(Date.now() + 6000);
-    fs.utimesSync(utilFile, restored, restored);
+    write('shared/util.js', utilOld);
     buildModulePack(root);
     fs.rmSync(cacheFile, { force: true });
   } else {
@@ -123,6 +132,82 @@ try {
   const noCache = run({ PROMETHEUS_MODULE_CODE_CACHE: '0' });
   assert.equal(noCache.stats.codeCache, 'off');
   assert.deepEqual(noCache.out, disk.out);
+
+  // Source maps: modules compile through module._compile, so stacks keep TypeScript locations.
+  const throwerPath = path.join(dist, 'app', 'thrower.js');
+  const throwBody = `require(${JSON.stringify(mainPath)}); try { require(${JSON.stringify(throwerPath)})(); } catch (e) { out = e.stack; }`;
+  for (const [env, args] of [[{}, ['--enable-source-maps']], [{ NODE_OPTIONS: '--enable-source-maps' }, []]]) {
+    run(writer); // a cache exists for the plain runtime
+    const mapped = runScript(throwBody, { ...writer, ...env }, args);
+    assert.equal(mapped.stats.codeCache, 'source-maps', 'code cache path is skipped under --enable-source-maps');
+    assert.equal(mapped.stats.codeCacheHits + mapped.stats.codeCacheMisses, 0);
+    assert.ok(mapped.stats.packedLoads >= 3, 'still served from the pack');
+    assert.match(mapped.out, /thrower\.ts:1/, `source-mapped stack: ${mapped.out}`);
+  }
+  fs.rmSync(cacheFile, { force: true });
+
+  // Same size, same mtime, different content, no repack: ctime moved, so the
+  // digest is checked and the new file is served from disk.
+  write('shared/util.js', utilWith(5));
+  assert.equal(fs.statSync(utilFile).mtimeMs, T * 1000);
+  const forged = run();
+  assert.equal(forged.out.hits, 6, 'a same-size same-mtime rewrite is never served from the stale pack');
+  assert.equal(forged.stats.diskFallbacks, 1);
+  // Copied/installed file (new ctime, same content): verified once by digest,
+  // remembered by the gateway, then one stat again.
+  write('shared/util.js', utilOld);
+  const copied = run(writer);
+  assert.equal(copied.out.hits, 1);
+  assert.equal(copied.stats.attested, 1, 'a copied file is digest-verified');
+  assert.equal(copied.stats.diskFallbacks, 0);
+  const recopied = run();
+  assert.equal(recopied.stats.attested, 0, 'the verified ctime is remembered');
+  assert.equal(recopied.stats.diskFallbacks, 0);
+  assert.deepEqual(recopied.out, disk.out);
+
+  // require.resolve(), then a rebuild, then require(): the new file loads.
+  const resolverPath = path.join(dist, 'app', 'resolver.js');
+  const rebuilt = runScript([
+    `const r = require(${JSON.stringify(resolverPath)});`,
+    `const resolved = r.resolve();`,
+    `fs.writeFileSync(${JSON.stringify(lateFile)}, "module.exports = 'late-v2';\\n"); fs.utimesSync(${JSON.stringify(lateFile)}, ${T}, ${T});`,
+    `out = { abs: require(resolved), rel: r.load() };`,
+  ].join('\n'));
+  assert.deepEqual(rebuilt.out, { abs: 'late-v2', rel: 'late-v2' }, 'resolve-then-rebuild-then-require serves the new file');
+  // A require.cache eviction re-checks the file too.
+  write('app/late.js', "module.exports = 'late-v1';\n");
+  const evicted = runScript([
+    `const r = require(${JSON.stringify(resolverPath)});`,
+    `const first = r.load();`,
+    `delete require.cache[r.resolve()];`,
+    `fs.writeFileSync(${JSON.stringify(lateFile)}, "module.exports = 'late-v3';\\n"); fs.utimesSync(${JSON.stringify(lateFile)}, ${T}, ${T});`,
+    `out = { first, second: r.load() };`,
+  ].join('\n'));
+  assert.deepEqual(evicted.out, { first: 'late-v1', second: 'late-v3' }, 'an evicted module reloads the file on disk');
+  write('app/late.js', "module.exports = 'late-v1';\n");
+
+  // Files added beside packed modules after packing follow Node's order.
+  const dirJson = write('app/dir.json', '{ "name": "dir-json" }\n');
+  const extless = write('app/lib', "const u = require('../shared/util'); u.hits++; module.exports = { name: 'lib-extless', util: u };\n");
+  const added = run();
+  assert.equal(added.out.dir, 'dir-json', 'a new X.json beats the packed X/index.js');
+  assert.equal(added.out.lib, 'lib-extless', 'a new extensionless X beats the packed X.js');
+  assert.deepEqual(added.out, run({ PROMETHEUS_MODULE_PACK: '0' }).out);
+  fs.rmSync(dirJson); fs.rmSync(extless);
+
+  // Same-length corruption of a packed module is caught by its digest.
+  {
+    const { buf, dataStart, header } = readHeader();
+    const [offset] = header.entries['shared/util.js'];
+    const at = buf.indexOf('hits = 0', dataStart + offset) + 7;
+    buf[at] = '9'.charCodeAt(0);
+    fs.writeFileSync(pack.target, buf);
+    const corrupted = run();
+    assert.equal(corrupted.out.hits, 1, 'corrupt packed bytes never run');
+    assert.equal(corrupted.stats.diskFallbacks, 1);
+    assert.deepEqual(corrupted.out, disk.out);
+    buildModulePack(root);
+  }
 
   // A file rebuilt or hand-edited after packing is served from disk, never from the stale pack.
   const lib = path.join(dist, 'app', 'lib.js');
@@ -151,12 +236,10 @@ try {
 
   // A corrupt pack disables itself; loading still works.
   fs.writeFileSync(pack.target, 'not a pack');
-  fs.mkdirSync(path.join(dist, 'app', 'dir'), { recursive: true });
-  fs.writeFileSync(path.join(dist, 'app', 'dir', 'index.js'), "module.exports = { name: 'dir-index', util: require('../../shared/util.js') };\n");
   const corrupt = run();
   assert.equal(corrupt.stats.active, false);
   assert.equal(corrupt.out.lib, 'lib-v2-edited');
-  console.log(`Module pack PASS: ${packed.stats.packedLoads} packed loads match disk loading; stale file served from disk; MODULE_NOT_FOUND and corrupt-pack fallbacks intact.`);
+  console.log(`Module pack PASS: ${packed.stats.packedLoads} packed loads match disk loading; digest-keyed code cache; same-size/same-mtime rewrites, resolve-then-rebuild, cache eviction and corrupt payloads served from disk; trailing-slash/X.json/extensionless resolution follows Node; source maps bypass the code cache; MODULE_NOT_FOUND and corrupt-pack fallbacks intact.`);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

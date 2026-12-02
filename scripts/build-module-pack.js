@@ -6,19 +6,31 @@
  * and the copy steps.
  *
  * Format: 8-byte magic "PMPACK01", uint32 LE header length, UTF-8 JSON header
- * { version: 1, createdAt, entries: { "<posix path rel. to dist>": [offset, length, size, mtimeMs] } },
- * then the concatenated module bytes. size/mtimeMs are each file's stat at pack
- * time; the runtime serves a module from the pack only while they still match.
+ * { version: 2, digest: "crc32"|"sha1", createdAt,
+ *   entries: { "<posix path rel. to dist>": [offset, length, size, mtimeMs, ctimeMs, digest] } },
+ * then the concatenated module bytes. size/mtimeMs/ctimeMs are each file's stat
+ * at pack time and digest is its content digest (zlib.crc32 where this Node has
+ * it, else sha1); the runtime serves a module from the pack only while the stat
+ * still matches (or the file's digest does) and the packed bytes match digest.
  *
  *   node scripts/build-module-pack.js [--root <repo>] [--quiet]
  */
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
 
 const MAGIC = 'PMPACK01';
 const PACK_REL = path.join('boot', 'module-pack.bin');
 // Tests and the regression harnesses are never imported by the gateway.
 const EXCLUDED = /\.(regression|test|spec|integration)\.js$/;
+const DIGEST = typeof zlib.crc32 === 'function' ? 'crc32' : 'sha1';
+
+/** Same digest as moduleDigest() in src/boot/module-pack.ts. */
+function digestOf(bytes, algorithm = DIGEST) {
+  if (algorithm === 'crc32') return (zlib.crc32(bytes) >>> 0).toString(16).padStart(8, '0');
+  return crypto.createHash('sha1').update(bytes).digest('hex');
+}
 
 function parseArgs(argv) {
   const opts = { root: path.resolve(__dirname, '..'), quiet: false };
@@ -74,13 +86,13 @@ function buildModulePack(root) {
     const bytes = fs.readFileSync(file);
     const after = fs.statSync(file);
     // Changed while reading: leave it out; the runtime loads it from disk.
-    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.length !== after.size) { skipped++; continue; }
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || bytes.length !== after.size) { skipped++; continue; }
     const rel = path.relative(dist, file).split(path.sep).join('/');
-    entries[rel] = [offset, bytes.length, after.size, after.mtimeMs];
+    entries[rel] = [offset, bytes.length, after.size, after.mtimeMs, after.ctimeMs, digestOf(bytes)];
     chunks.push(bytes);
     offset += bytes.length;
   }
-  const header = Buffer.from(JSON.stringify({ version: 1, createdAt: Date.now(), entries }), 'utf8');
+  const header = Buffer.from(JSON.stringify({ version: 2, digest: DIGEST, createdAt: Date.now(), entries }), 'utf8');
   const prefix = Buffer.alloc(12);
   prefix.write(MAGIC, 0, 'latin1');
   prefix.writeUInt32LE(header.length, 8);
@@ -97,4 +109,4 @@ if (require.main === module) {
   if (!opts.quiet) console.log(`[build] Module pack: ${result.modules} modules, ${(result.bytes / 1048576).toFixed(1)} MB${result.skipped ? `, ${result.skipped} left on disk` : ''} -> ${path.relative(opts.root, result.target)}`);
 }
 
-module.exports = { buildModulePack, MAGIC, PACK_REL };
+module.exports = { buildModulePack, digestOf, DIGEST, MAGIC, PACK_REL };
