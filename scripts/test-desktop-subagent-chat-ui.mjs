@@ -171,8 +171,12 @@ assert.match(promBotCollab, /workflowAvatarHtml:\s*PROM_BOT_WORKFLOW_ICON/,
   'Prom Bot group rows must carry the Prom Bot sidebar icon');
 assert.match(promBotCollab, /async function renderGroupRoom\(\{ forceBottom = false \}/,
   'Prom Bot group rerenders must preserve the reading anchor');
-assert.match(subagents, /restoreSubagentChatScroll\(chatScrollSnapshot, \{ forceBottom: force \}\)/,
+// Streaming refreshes go through the coalesced board render; only a forced refresh
+// (or a new message) carries forceBottom through to the scroll restore.
+assert.match(subagents, /requestSubagentBoardRender\(agentId, \{ forceBottom: force \}\)/,
   'subagent streaming refreshes must not unconditionally jump a scrolled user');
+assert.match(subagents, /restoreSubagentChatScroll\(chatScrollSnapshot, \{ forceBottom \}\)/,
+  'the coalesced subagent board render must honor a pending forceBottom request only');
 assert.match(teams, /const wasNearBottom = messagesBefore[\s\S]*?Math\.min\(previousScrollTop/,
   'team streaming refreshes must not unconditionally jump a scrolled user');
 
