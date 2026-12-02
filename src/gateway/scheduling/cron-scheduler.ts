@@ -1179,10 +1179,8 @@ export class CronScheduler {
     this.refreshStoreFromDiskIfChanged();
     const idx = this.store.jobs.findIndex(j => j.id === id);
     if (idx === -1) return null;
-    // undefined means "not supplied" (sparse PUT bodies); only an explicit null clears a route pointer.
-    const normalizedPartial: Partial<CronJob> = Object.fromEntries(
-      Object.entries(partial).filter(([, value]) => value !== undefined)
-    ) as Partial<CronJob>;
+    // Omitted fields are unchanged. Internal assignment tools explicitly pass an undefined owner to clear it.
+    const normalizedPartial: Partial<CronJob> = { ...partial };
     // Run state is not a free-form field. Map status/enabled input to pause or
     // resume intent and apply it through applyPauseState so the two never disagree.
     let pauseIntent: boolean | null = null;
@@ -1237,9 +1235,8 @@ export class CronScheduler {
     if ((['subagent_id', 'team_id', 'assignmentTarget', 'runAt', 'schedule', 'type', 'tz', 'payloadKind', 'kind'] as const)
       .some(k => k in normalizedPartial && (current[k] ?? null) !== (normalizedPartial[k] ?? null))) this.agentQueue.cancel(id);
     Object.assign(current, normalizedPartial);
-    // Explicit null clears a route pointer (unassignment); undefined never reaches here.
-    for (const key of ['subagent_id', 'team_id', 'runAt'] as const) {
-      if (normalizedPartial[key] === null) delete (current as any)[key];
+    for (const [key, value] of Object.entries(normalizedPartial)) {
+      if (value === undefined || (value === null && ['subagent_id', 'team_id'].includes(key))) delete (current as any)[key];
     }
     if (pauseIntent === true) this.applyPauseState(current, true, pausedReasonInput || current.pausedReason || 'manual');
     else if (rearmOneShot) {

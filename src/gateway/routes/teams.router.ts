@@ -1991,7 +1991,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
 	      updates.enabled = req.body.enabled === true;
 	      if (updates.enabled) updates.status = 'scheduled';
 	    }
-	    const job = _cronScheduler.updateJob(req.params.id, updates);
+	    const job = _cronScheduler.updateJob(req.params.id, Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined)));
     
     res.json({ success: true, job });
   } catch (err: any) {
@@ -2060,13 +2060,13 @@ router.post('/api/schedules/:id/run', (req: any, res: any) => {
       return res.status(409).json({ success: false, error: 'Schedule owner could not be prepared; the schedule is paused for configuration review.', jobId: job.id, jobName: job.name, status: 'paused' });
     }
     const queued = after?.status === 'queued';
-    const status = queued ? 'queued' : after?.status === 'running' ? 'running' : 'requested';
+    const runStatus = queued ? 'queued' : after?.status === 'running' ? 'running' : 'requested';
     res.json({
       success: true,
       message: queued ? 'Schedule queued' : 'Schedule triggered',
       jobId: job.id,
       jobName: job.name,
-      status,
+      status: runStatus,
       queued,
       queueReason: queued ? String(after?.queueReason || '') : '',
     });

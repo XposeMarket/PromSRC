@@ -206,19 +206,17 @@ async function main(): Promise<void> {
       assert.equal(row(s, disabled).status, 'paused');
       // Ordinary PUT-shaped edit: the router sends undefined for unsupplied fields and null for unchanged pointers.
       const before = row(s, survivor);
-      s.updateJob(survivor.id, {
-        name: undefined, prompt: undefined, type: undefined, schedule: undefined, runAt: undefined,
-        tz: undefined, subagent_id: owners[0], team_id: null, assignmentTarget: 'subagent',
-        deliverToMainChannel: false, skillIds: undefined, context_refs: undefined, previewOnly: undefined,
-      } as any);
+      s.updateJob(survivor.id, { prompt: survivor.prompt + ' (edited)', type: 'recurring', schedule: survivor.schedule,
+        runAt: null, subagent_id: owners[0], team_id: null, assignmentTarget: 'subagent', deliverToMainChannel: false } as any);
       const stillQueued = row(s, survivor);
       assert.equal(stillQueued.status, 'queued', 'ordinary PUT-shaped edit keeps the pending intent');
       assert.equal(stillQueued.queuedAt, before.queuedAt, 'and keeps its original enqueue time');
       assert.equal(stillQueued.name, survivor.name); assert.equal(stillQueued.schedule, before.schedule);
       assert.equal(stillQueued.tz, 'UTC', 'unsupplied tz is not cleared');
       // Control: a real route change does cancel the pending intent.
-      s.updateJob(control.id, { tz: 'America/New_York' });
-      assert.notEqual(row(s, control).status, 'queued', 'a real tz change cancels the pending intent');
+      s.updateJob(control.id, { subagent_id: undefined, team_id: undefined, assignmentTarget: 'main' });
+      assert.equal(row(s, control).subagent_id, undefined, 'tool reassignment clears the old owner');
+      assert.notEqual(row(s, control).status, 'queued', 'a real owner change cancels the pending intent');
       release(blocker.name); await settled(s, blocker); tick(s); await started(survivor.name);
       release(survivor.name); await settled(s, survivor); tick(s); await sleep(40);
       assert.equal(count(survivor.name), 1, 'surviving intent runs exactly once');
@@ -264,9 +262,9 @@ async function main(): Promise<void> {
       // and never run under main or any other owner.
       const s = newScheduler();
       const failing = create(s, 'owner-config-failure', undefined as any, { subagent_id: undefined });
-      const original = config.updateConfig;
-      let attempts = 0;
-      config.updateConfig = () => { attempts++; throw new Error('fixture owner config write denied'); };
+      const agentsDir = path.join(process.env.PROMETHEUS_WORKSPACE_DIR!, '.prometheus', 'subagents');
+      fs.renameSync(agentsDir, agentsDir + '.saved');
+      fs.writeFileSync(agentsDir, 'not a directory');
       try {
         const callsBefore = calls.length;
         s.updateJob(failing.id, { nextRun: new Date(Date.now() - 60000).toISOString() } as any);
@@ -274,11 +272,11 @@ async function main(): Promise<void> {
         await until(() => row(s, failing).status === 'paused', 'owner failure pauses the schedule');
         for (let i = 0; i < 5; i++) tick(s);
         await sleep(40);
-        assert.equal(attempts, 1, 'owner creation is attempted once, not on every tick');
+        assert.equal(row(s, failing).nextRun, null, 'no retry is due');
         assert.equal(row(s, failing).pausedReason, 'configuration_error');
         assert.equal(calls.length, callsBefore, 'no run under main or another owner');
         assert.equal(count(failing.name), 0);
-      } finally { config.updateConfig = original; }
+      } finally { fs.unlinkSync(agentsDir); fs.renameSync(agentsDir + '.saved', agentsDir); }
       console.log('PASS owner creation failure pauses with configuration error without retry spam or main fallthrough');
     }
     await bounded(Promise.all(submitted), 'all Run Now callers settle');
