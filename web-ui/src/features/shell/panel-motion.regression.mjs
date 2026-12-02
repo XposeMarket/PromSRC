@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   animatePanelWidth, getPanelMotionTarget, getPanelMotionTiming, isPanelInMotion, finishPanelMotion, PANEL_MOTION,
+  isAnyPanelInMotion, whenPanelMotionIdle,
 } from './panel-motion.js';
 
 // Minimal DOM stand-ins. Width comes from an inline width when set, else from the
@@ -262,6 +263,38 @@ await test('instant paths (reduced motion, hidden tab, no WAAPI) commit with the
     assert.equal(settled.width, 64, `${label}: onSettle (page-view sync) measures the final width, not the start`);
     assert.equal(el.animations.length, 0, `${label}: no width animation`);
   }
+});
+
+await test('isAnyPanelInMotion / whenPanelMotionIdle: measuring followers run once, after the last motion settles', async () => {
+  const env = makeEnv();
+  const el = makePanel(env, { open: true, openW: 280, closedW: 64 });
+  let ran = 0;
+  assert.equal(isAnyPanelInMotion(), false, 'no motion leaked from earlier cases');
+  whenPanelMotionIdle(() => { ran += 1; });
+  assert.equal(ran, 1, 'idle: runs at once');
+  animatePanelWidth(el, { apply: () => el.classList.remove('open'), revert: () => el.classList.add('open'), deferApply: true, measureTo: () => 64, win: env.win });
+  assert.equal(isAnyPanelInMotion(), true);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    whenPanelMotionIdle(() => { ran += 1; });
+    whenPanelMotionIdle(() => { throw new Error('boom'); });
+    whenPanelMotionIdle(() => { ran += 1; });
+    // A reversal (finish + a new motion in the same task) is not idle.
+    el.visualWidth = 170;
+    animatePanelWidth(el, { apply: () => el.classList.add('open'), measureTo: () => 280, win: env.win });
+    await Promise.resolve(); await Promise.resolve();
+    assert.equal(ran, 1, 'still moving after the reversal: followers wait');
+    el.animations.at(-1).end();
+    assert.equal(isAnyPanelInMotion(), false);
+    assert.equal(ran, 1, 'flushed after the settle, not inside it');
+    await Promise.resolve();
+    assert.equal(ran, 3, 'followers run once the last motion settles; a throwing one does not block the rest');
+  } finally {
+    console.warn = warn;
+  }
+  whenPanelMotionIdle(() => { ran += 1; });
+  assert.equal(ran, 4, 'idle again: runs at once');
 });
 
 console.log(`\n${passed} passed`);

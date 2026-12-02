@@ -43,48 +43,48 @@ body:not(.pm-mobile-active) .msg-body {
 /* Preserve the user's collapsed preference; automatic rail mode is CSS-only
    and disappears immediately when the canvas closes or the window grows. */
 @media (max-width: 1400px) {
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) .sidebar:not(.collapsed) {
+  body.right-canvas-docked:not(.pm-mobile-active) .sidebar:not(.collapsed) {
     width: var(--sidebar-rail-w) !important;
     min-width: var(--sidebar-rail-w) !important;
     flex: 0 0 var(--sidebar-rail-w);
     transition: none;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) .sidebar:not(.collapsed) :is(.sidebar-scroll, .sidebar-search, .sidebar-section, .sidebar-footer, .sidebar-resize-handle, .sidebar-pages-toggle, #sidebar-sessions-section, #sidebar-pinned-section, #sidebar-projects-section) {
+  body.right-canvas-docked:not(.pm-mobile-active) .sidebar:not(.collapsed) :is(.sidebar-scroll, .sidebar-search, .sidebar-section, .sidebar-footer, .sidebar-resize-handle, .sidebar-pages-toggle, #sidebar-sessions-section, #sidebar-pinned-section, #sidebar-projects-section) {
     display: none !important;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) .sidebar:not(.collapsed) :is(.nav-item, .sidebar-top) {
+  body.right-canvas-docked:not(.pm-mobile-active) .sidebar:not(.collapsed) :is(.nav-item, .sidebar-top) {
     justify-content: center !important;
     padding-inline: 0 !important;
     min-width: 0;
     font-size: 0 !important;
     gap: 0 !important;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) .sidebar:not(.collapsed) :is(.nav-item > span, .nav-label, .sidebar-brand, .sidebar-title) {
+  body.right-canvas-docked:not(.pm-mobile-active) .sidebar:not(.collapsed) :is(.nav-item > span, .nav-label, .sidebar-brand, .sidebar-title) {
     display: none !important;
   }
   /* Same geometry as the collapsed rail (surfaces-polish.css): the logo on top
      (it toggles the sidebar), icon-only 36px buttons, header actions hidden.
      Without this the expanded header (search, priority, Prom Bot, hamburger,
      "New chat" label) spilled out of the rail. */
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) #sidebar:not(.collapsed) .sidebar-fixed {
+  body.right-canvas-docked:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-fixed {
     gap: 8px !important;
     padding: 10px 4px !important;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) #sidebar:not(.collapsed) .sidebar-top {
+  body.right-canvas-docked:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-top {
     flex-direction: column;
     gap: 8px;
     height: auto !important;
     min-height: 0 !important;
     padding: 0 !important;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) #sidebar:not(.collapsed) :is(.sidebar-top-actions, .new-chat > span) {
+  body.right-canvas-docked:not(.pm-mobile-active) #sidebar:not(.collapsed) :is(.sidebar-top-actions, .new-chat > span) {
     display: none !important;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) #sidebar:not(.collapsed) .logo {
+  body.right-canvas-docked:not(.pm-mobile-active) #sidebar:not(.collapsed) .logo {
     width: 34px !important;
     height: 34px !important;
   }
-  body:not(.pm-mobile-active):has(.right-panel.open.canvas-open) #sidebar:not(.collapsed) :is(.nav-item, .new-chat) {
+  body.right-canvas-docked:not(.pm-mobile-active) #sidebar:not(.collapsed) :is(.nav-item, .new-chat) {
     width: 36px !important;
     height: 36px;
     min-height: 36px;

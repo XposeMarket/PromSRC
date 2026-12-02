@@ -16,7 +16,8 @@
 // - deferApply: collapse keeps the current layout while the edge moves and swaps at
 //   the end; the swap is masked by a short opacity settle on the content children.
 // getPanelMotionTiming() lets layout followers (page views) use the destination
-// width and the same timing mid-motion. Nothing here touches <body>.
+// width and the same timing mid-motion; isAnyPanelInMotion()/whenPanelMotionIdle()
+// let measuring followers wait for the settled layout. Nothing here touches <body>.
 
 export const PANEL_MOTION = Object.freeze({
   openMs: 260,
@@ -26,6 +27,33 @@ export const PANEL_MOTION = Object.freeze({
 });
 
 const active = new WeakMap();
+// Every in-flight motion, for followers that should wait for the layout to settle
+// (e.g. a ResizeObserver that would otherwise measure on every frame of a slide).
+const running = new Set();
+const idleCallbacks = new Set();
+const defer = (fn) => (typeof queueMicrotask === 'function' ? queueMicrotask(fn) : Promise.resolve().then(fn));
+
+/** True while any panel width motion is running. */
+export function isAnyPanelInMotion() {
+  return running.size > 0;
+}
+
+/** Run `callback` once no panel is moving: now when idle, else after the last motion settles. */
+export function whenPanelMotionIdle(callback) {
+  if (typeof callback !== 'function') return;
+  if (!running.size) { callback(); return; }
+  idleCallbacks.add(callback);
+}
+
+// Deferred a microtask so a reversal (finish + immediate new motion) is not idle.
+function flushIdleCallbacks() {
+  if (running.size || !idleCallbacks.size) return;
+  const callbacks = [...idleCallbacks];
+  idleCallbacks.clear();
+  for (const callback of callbacks) {
+    try { callback(); } catch (error) { console.warn('[panel-motion] idle callback failed', error); }
+  }
+}
 
 export function shouldReducePanelMotion(win = globalThis.window) {
   try {
@@ -191,6 +219,7 @@ export function animatePanelWidth(el, {
   function finish(forced = false) {
     if (active.get(el) !== entry) return;
     active.delete(el);
+    running.delete(entry);
     clearTimeout(timer);
     anim.onfinish = null;
     if (deferApply) apply();
@@ -204,6 +233,7 @@ export function animatePanelWidth(el, {
       for (const child of children) fadeAnim(child, 0.35, 1, { duration: PANEL_MOTION.settleFadeMs, easing: 'ease-out' });
     }
     settle();
+    defer(flushIdleCallbacks);
   }
   // Fallback when no finish event arrives (hidden tab, detached element). A
   // visibly running animation (e.g. DevTools slow motion) is given more time.
@@ -213,6 +243,7 @@ export function animatePanelWidth(el, {
     finish(false);
   };
   active.set(el, entry);
+  running.add(entry);
   anim.onfinish = () => finish(false);
   timer = setTimeout(fallback, duration + 120);
   return { instant: false, from, to };

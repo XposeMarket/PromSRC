@@ -8,6 +8,8 @@
 // etc.) so only the same .chat-input-area/.chat-input-row styling path used by
 // the main chat can affect the visible control.
 
+import { isAnyPanelInMotion, whenPanelMotionIdle } from '../shell/panel-motion.js';
+
 const SECONDARY_COMPOSER_SELECTOR = [
   '.side-chat-composer.chat-input-area',
   '.unified-agent-chat-composer.chat-input-area',
@@ -35,6 +37,7 @@ const DESKTOP_MESSAGE_SCROLLER_SELECTOR = [
 
 let desktopComposerResizeObserver = null;
 let desktopComposerLayoutFrame = 0;
+let desktopComposerSyncAfterMotion = false;
 const observedDesktopComposers = new WeakSet();
 
 function visibleDesktopElement(element) {
@@ -86,6 +89,19 @@ function syncAllDesktopComposerLayouts() {
 
 function queueDesktopComposerLayoutSync() {
   if (desktopComposerLayoutFrame || typeof requestAnimationFrame !== 'function') return;
+  // A sliding sidebar or right panel resizes the composer on every frame. The
+  // clearance only depends on the settled layout, so measure once when it lands
+  // instead of forcing a layout (and maybe a transcript-wide restyle) per frame.
+  if (isAnyPanelInMotion()) {
+    if (!desktopComposerSyncAfterMotion) {
+      desktopComposerSyncAfterMotion = true;
+      whenPanelMotionIdle(() => {
+        desktopComposerSyncAfterMotion = false;
+        queueDesktopComposerLayoutSync();
+      });
+    }
+    return;
+  }
   desktopComposerLayoutFrame = requestAnimationFrame(syncAllDesktopComposerLayouts);
 }
 
