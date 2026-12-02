@@ -4911,9 +4911,9 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
   }
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sidebar :is(
-    #pinned-chats-list .job-item,
+    #pinned-chats-list .job-item:not(:has(.sidebar-title-ink)),
     #sidebar-projects-section .project-chat-row,
-    #sidebar-projects-section .project-chat-children .project-chat-session-card,
+    #sidebar-projects-section .project-chat-children .project-chat-session-card:not(:has(.sidebar-title-ink)),
     .project-sidebar-row
   ) {
     padding-right: 64px !important;
@@ -4997,7 +4997,6 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
       rgba(255,255,255,.26)
     );
     opacity: .95;
-    animation: prometheus-liquid-spin 2.8s linear infinite;
   }
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sidebar :is(.chat-session-item.job-item, .project-chat-session-card).unread:not(.is-working)::before {
@@ -5086,7 +5085,6 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
       rgba(255,255,255,.26)
     );
     opacity: .95;
-    animation: prometheus-liquid-spin 2.8s linear infinite;
   }
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sidebar .priority-chat-card.unread:not(.is-working)::before {

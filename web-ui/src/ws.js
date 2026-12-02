@@ -350,7 +350,10 @@ let _wsStreamFocusSent = '';
 function _currentStreamFocusIds() {
   const ids = new Set();
   const add = (value) => { const id = String(value || '').trim(); if (id) ids.add(id); };
-  if (!document.body?.classList?.contains('pm-mobile-active')) add(window.activeChatSessionId);
+  if (!document.body?.classList?.contains('pm-mobile-active')) {
+    add(window.activeChatSessionId);
+    if (window.sideChatSplitOpen) add(window.activeSideChatId);
+  }
   add(window.__pmChat?.activeSessionId);
   add(window.__pmVoice?.targetSessionId);
   try { (window.__promExtraStreamFocusSessionIds || []).forEach(add); } catch {}
@@ -397,6 +400,7 @@ window.syncWsStreamFocusActivity = syncWsStreamFocusActivity;
 window.addEventListener('focus', syncWsStreamFocusActivity);
 window.addEventListener('prometheus:chat-session-activated', syncWsStreamFocusActivity);
 window.addEventListener('prometheus:pane-activity', syncWsStreamFocusActivity);
+window.addEventListener('prometheus:side-chat-state', syncWsStreamFocusActivity);
 document.addEventListener('visibilitychange', syncWsStreamFocusActivity);
 syncWsStreamFocusActivity();
 window.syncWsStreamFocus = syncWsStreamFocus;

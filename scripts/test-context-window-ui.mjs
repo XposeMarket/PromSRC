@@ -47,14 +47,9 @@ assert.match(pressureModel, /history\.reduce\(\(total, message\) => total \+ est
 assert.match(pressureModel, /const activeHistory = history\.slice\(start\)/, 'compacted fallback must count every message after the summary checkpoint');
 assert.match(pressureModel, /if \(Number\.isFinite\(persistedEstimate\) && persistedEstimate >= 0\)/, 'persisted session pressure should remain authoritative when available');
 
-// The desktop gauge and server pressure snapshot must share the same active
-// thread contract. The bounded current-call rows and pressure fallback remain
-// separate detail views, but neither can overwrite the active state total.
-assert.match(desktopChat, /context-pressure`/, 'desktop must read full active-thread pressure');
-assert.match(desktopChat, /pressureData/, 'desktop must retain the pressure snapshot per session');
-assert.match(desktopChat, /hasCurrentState/, 'desktop must detect the active context-state snapshot');
-assert.match(desktopChat, /resolveActiveContextTokens/, 'desktop gauge must use the shared active-state precedence');
-assert.match(desktopChat, /current model-call composition/, 'current-call detail rows must be identified separately from active pressure');
+// The desktop headline is model input, not compaction pressure. The behavior
+// test replays actual overlapping reads, events and lower snapshots in Chromium.
+assert.doesNotMatch(desktopChat, /context-pressure`|resolveActiveContextTokens/, 'desktop must not substitute transcript pressure for model input');
 assert.match(live, /resolveActiveContextTokens/, 'live tracker must use the shared active-state precedence');
 assert.match(live, /currentStateKnown/, 'live tracker must retain whether the active state snapshot is known');
 
@@ -89,7 +84,6 @@ assert.equal(
 // tool-log, and reasoning text never enter this persistence path.
 assert.match(desktopChat, /readContextWindowCache/, 'desktop must hydrate the session-keyed context snapshot');
 assert.match(desktopChat, /writeContextWindowCache/, 'desktop must persist successful context snapshots');
-assert.match(desktopChat, /transient transport failure must never paint a healthy ring as zero/, 'desktop must retain the last good ring during recovery');
 assert.match(mobileContext, /_contextSnapshotsBySession/, 'mobile must retain context snapshots by session');
 assert.match(mobileContext, /_mergedContextSnapshot/, 'mobile must merge independently recovered context endpoints');
 assert.match(mobileContext, /_renderContext\(_mergedContextSnapshot\(_contextSnapshotForSession\(sid\)\)\)/, 'mobile must retain the last good ring during recovery');
@@ -140,12 +134,10 @@ try {
   else globalThis.window = originalWindow;
 }
 
-// performance.js is shared by desktop and mobile. The browser-level
-// performance-foundation test exercises both effects: mobile never requests
-// this owner, while desktop Chat activation does. Keep only the feature-owner
-// boundary here instead of locking the dynamic import to one source location.
+// Desktop and mobile must leave the visible meter to their snapshot owner.
+// The performance-foundation browser regression also checks actual module requests.
 assert.match(performance, /const shouldBootMobile = window\.__PROM_SHOULD_BOOT_MOBILE\?\.\(\) === true;/, 'the shared entry must resolve the mobile predicate before feature loading');
-assert.match(performance, /startDesktopFeature\('Context Window', \(\) => import\('\.\/context-window-live-tracking\.js'\)\)/, 'desktop Chat activation must lazily request the shared context meter');
+assert.doesNotMatch(performance, /import\('\.\/context-window-live-tracking\.js'\)/, 'desktop must not boot a second timer that overwrites the session meter');
 assert.doesNotMatch(performance, /^import ['"]\.\/context-window-live-tracking\.js['"];?$/m, 'mobile-safe shared boot must not statically import the context meter');
 assert.match(performance, /new CustomEvent\('prometheus:client-performance-mark', \{ detail: entry \}\)/, 'only scrubbed telemetry may be published to the live estimator');
 assert.equal(performance, generatedPerformance, 'performance source/generated mirrors must stay byte-identical');

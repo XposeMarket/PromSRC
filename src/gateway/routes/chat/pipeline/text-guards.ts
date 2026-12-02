@@ -1,7 +1,7 @@
 import { snapshotMainChatGoal } from '../../../main-chat-goals';
 import { broadcastWS } from '../../../comms/broadcaster';
 import { normalizeForDedup, isGreetingLikeMessage } from '../../../comms/reply-processor';
-import { isResumeIntent, isRerunIntent, isCancelIntent, parseTaskIdFromText } from '../../../tasks/task-router';
+import { classifyTaskControlCommand, parseTaskIdFromText } from '../../../tasks/task-router';
 
 
 
@@ -170,7 +170,7 @@ export function shouldCheckBlockedTaskFollowup(message: string): boolean {
   const text = String(message || '').trim();
   if (!text) return false;
   if (parseTaskIdFromText(text)) return true;
-  if (isResumeIntent(text) || isRerunIntent(text) || isCancelIntent(text)) return true;
+  if (classifyTaskControlCommand(text)) return true;
   if (/^\s*(proceed|go ahead|ok|okay|continue|yes|yep|sure|do it|keep going|try again|move on|sounds good|ready|done|fixed|logged in|i logged in|all good)\.?\s*$/i.test(text)) return true;
   if (/\b(logged in|fixed it|done now|all set|ready now|answered|clarification|the answer is|use this|try again)\b/i.test(text)) return true;
   return false;

@@ -268,7 +268,6 @@ let _pinnedChats = JSON.parse(localStorage.getItem('prometheus_pinned_chats') ||
 window._pinnedChats = _pinnedChats;
 const _sidebarBranchMetadata = new Map();
 let _sidebarBranchMetadataRequest = null;
-let _sidebarBranchMetadataInFlightIds = new Set();
 
 function _isPrioritySession(session) {
   if (!session || typeof session !== 'object') return false;
@@ -716,24 +715,18 @@ function _sidebarInlineBranchMetadata(session) {
 }
 
 function _sidebarBranchMetadataForSession(session) {
-  const inline = _sidebarInlineBranchMetadata(session);
-  if (inline) return inline;
   const id = String(session?.id || '').trim();
-  return id && _sidebarBranchMetadata.has(id) ? _sidebarBranchMetadata.get(id) : null;
+  const hit = _sidebarBranchMetadata.get(id);
+  return hit ? hit.value : _sidebarInlineBranchMetadata(session);
 }
 
 function ensureSidebarBranchMetadata(sessions = []) {
-  const candidates = Array.from(new Map(
-    (Array.isArray(sessions) ? sessions : [])
-      .filter((session) => session && String(session.id || '').trim())
-      .map((session) => [String(session.id).trim(), session]),
-  ).values());
-  const missing = candidates
-    .map((session) => String(session.id).trim())
-    .filter((id) => !_sidebarBranchMetadata.has(id) && !_sidebarBranchMetadataInFlightIds.has(id))
+  const ids = new Set((Array.isArray(sessions) ? sessions : []).map(s => String(s?.id || '').trim()).filter(Boolean));
+  const now = Date.now();
+  const missing = [...ids]
+    .filter(id => !(_sidebarBranchMetadata.get(id)?.expires > now))
     .slice(0, 80);
   if (!missing.length || _sidebarBranchMetadataRequest) return;
-  _sidebarBranchMetadataInFlightIds = new Set(missing);
   const params = new URLSearchParams({ sessionIds: missing.join(',') });
   _sidebarBranchMetadataRequest = fetch(`/api/coding/session-metadata?${params.toString()}`)
     .then((response) => {
@@ -741,26 +734,18 @@ function ensureSidebarBranchMetadata(sessions = []) {
       return response.json();
     })
     .then((data) => {
-      const returned = new Set();
+      const expires = Date.now() + 60_000;
+      for (const id of missing) _sidebarBranchMetadata.set(id, { value: null, expires });
       (Array.isArray(data?.sessions) ? data.sessions : []).forEach((item) => {
         const id = String(item?.sessionId || '').trim();
         if (!id) return;
-        returned.add(id);
-        _sidebarBranchMetadata.set(id, item?.connected === true && String(item?.branch || '').trim()
-          ? item
-          : null);
-      });
-      missing.forEach((id) => {
-        if (!returned.has(id)) _sidebarBranchMetadata.set(id, null);
+        if (item?.connected === true && String(item.branch || '').trim()) _sidebarBranchMetadata.set(id, { value: item, expires });
       });
       scheduleSessionListRefresh();
       window.renderProjectsList?.();
     })
     .catch(() => {})
-    .finally(() => {
-      _sidebarBranchMetadataRequest = null;
-      _sidebarBranchMetadataInFlightIds.clear();
-    });
+    .finally(() => { _sidebarBranchMetadataRequest = null; });
 }
 
 function renderSidebarBranchIndicator(session, placement = 'default') {
@@ -1707,6 +1692,7 @@ function scheduleSessionListRefresh() {
     _sessionListRefreshFrame = 0;
     window.renderSessionsList?.();
     window.refreshVisibleChannelsList?.();
+    window.refreshPromMultiChatTabs?.();
   };
   _sessionListRefreshFrame = typeof requestAnimationFrame === 'function'
     ? requestAnimationFrame(refresh)
@@ -1959,7 +1945,7 @@ function renderChatSessionCard(s, options = {}) {
         <div class="job-item-title-wrap">
           ${unreadDot}
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
-          <div class="job-item-title">${escHtml(s.title || 'New chat')}</div>
+          <div class="job-item-title"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></div>
         </div>
       </div>
       ${sessionMeta ? `<div class="job-item-meta">${sessionMeta}</div>` : ''}
