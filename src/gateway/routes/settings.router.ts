@@ -1532,33 +1532,14 @@ router.patch('/api/agents/:id/model', (req, res) => {
 // ─── System Stats API ───────────────────────────────────────────────────────────
 
 import * as osModule from 'os';
-
-// Track previous CPU times for accurate utilization
-let prevCpuTimes: { idle: number; total: number } | null = null;
-
-function getCpuPercent(): number {
-  const cpus = osModule.cpus();
-  let totalIdle = 0; let totalTick = 0;
-  for (const cpu of cpus) {
-    for (const type in cpu.times) totalTick += (cpu.times as any)[type];
-    totalIdle += cpu.times.idle;
-  }
-  const idle = totalIdle / cpus.length;
-  const total = totalTick / cpus.length;
-  if (!prevCpuTimes) { prevCpuTimes = { idle, total }; return 0; }
-  const idleDiff = idle - prevCpuTimes.idle;
-  const totalDiff = total - prevCpuTimes.total;
-  prevCpuTimes = { idle, total };
-  if (totalDiff === 0) return 0;
-  return Math.round(100 * (1 - idleDiff / totalDiff));
-}
+import { readSystemCpuPercent } from '../core/system-cpu';
 
 router.get('/api/system-stats', async (_req, res) => {
   const totalMem = osModule.totalmem();
   const freeMem = osModule.freemem();
   const usedMem = totalMem - freeMem;
   const memPercent = (usedMem / totalMem) * 100;
-  const cpuPercent = getCpuPercent();
+  const cpuPercent = readSystemCpuPercent();
   const rss = process.memoryUsage().rss;
 
   // Check if Ollama is reachable

@@ -153,7 +153,8 @@ export async function browserNewTab(sessionId: string, url?: string): Promise<st
       const result: any = await callInHouseBrowser('new-tab', { sessionId: resolved, url: requestedUrl });
       const inHouse = upsertInHouseSession(resolved, result);
       const warning = String(result?.operationWarning || '').trim();
-      return `Opened new Prometheus in-house browser tab.${warning ? `\nWARNING: ${warning}` : ''}\n${formatInHouseTabs(inHouse)}`;
+      const note = String(result?.operationNote || '').trim();
+      return `Opened new Prometheus in-house browser tab.${warning ? `\nWARNING: ${warning}` : ''}${note ? `\n${note}` : ''}\n${formatInHouseTabs(inHouse)}`;
     } catch (err: any) {
       // Electron may have created the WebContents before a late loadURL error
       // or response race surfaced. Re-read authoritative tab state before
