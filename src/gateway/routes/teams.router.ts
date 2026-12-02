@@ -1808,13 +1808,24 @@ function readSchedulePrompt(value: any): string {
 // Malformed input is refused too: a non-list used to become [] and erase every saved reference, and an
 // entry without a title or text was silently dropped. [] stays the explicit way to clear them.
 function checkScheduleContextRefs(value: any): void {
-  if (value === undefined || value === null) return;
   if (!Array.isArray(value)) throw scheduleInputError('context_refs must be a list of { title, content }.');
   for (const ref of value) {
     if (!String(ref?.title ?? '').trim() || !String(ref?.content ?? '').trim()) throw scheduleInputError('Each context reference needs a title and some text.');
     if (String(ref?.title ?? '').trim().length > 160) throw scheduleInputError('Context reference titles are limited to 160 characters.');
     if (String(ref?.content ?? '').trim().length > 12000) throw scheduleInputError('Context references are limited to 12,000 characters each.');
   }
+}
+
+// The context_refs of a POST/PUT body, picked by property presence once (context_refs, else the
+// contextReferences alias). A supplied value is validated as is, so null / false / "" are 400, never an
+// erase. Not supplied = unchanged (PUT) / none (POST); [] is the explicit clear.
+function readScheduleContextRefsInput(body: any): { supplied: boolean; value: any[] } {
+  const has = (key: string) => !!body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, key);
+  const key = has('context_refs') ? 'context_refs' : has('contextReferences') ? 'contextReferences' : '';
+  if (!key) return { supplied: false, value: [] };
+  const value = body[key];
+  checkScheduleContextRefs(value);
+  return { supplied: true, value };
 }
 
 // The schedule part of a POST/PUT body, or null when none was sent. An empty one (`pattern: ""`,
@@ -1941,7 +1952,7 @@ router.post('/api/schedules', (req: any, res: any) => {
     // No silent default: a create without a schedule used to become daily at 09:00.
     const scheduleSpec = readScheduleSpecInput(req.body);
     if (!scheduleSpec) throw scheduleInputError('A schedule (pattern or schedule) is required.');
-    checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
+    const contextRefsInput = readScheduleContextRefsInput(req.body);
 
     const normalizedSchedule = normalizeScheduleInput(scheduleSpec, timezone || 'UTC');
     checkScheduleRunAt(normalizedSchedule);
@@ -1962,7 +1973,7 @@ router.post('/api/schedules', (req: any, res: any) => {
       deliverToMainChannel: !selectedTeamId && !selectedSubagentId,
       enabled: req.body?.enabled !== false,
       skillIds: normalizeScheduleSkillIds(req.body?.skillIds),
-      context_refs: normalizeScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences, [], { sanitizeIds: true }),
+      context_refs: normalizeScheduleContextRefs(contextRefsInput.value, [], { sanitizeIds: true }),
       previewOnly: req.body?.previewOnly === true || req.body?.preview_only === true,
     } as any);
 
@@ -2034,7 +2045,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         ? checkScheduleReasoning(req.body.reasoning_effort, hasModel ? scheduleModel : existing.model)
         : '';
       checkScheduleTimezone(timezone);
-      checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
+      const contextRefsInput = readScheduleContextRefsInput(req.body);
       const scheduleSpec = readScheduleSpecInput(req.body);
       const hasPattern = scheduleSpec !== null;
       const normalizedSchedule = hasPattern
@@ -2079,8 +2090,6 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
       // subagent_id, team_id, assignmentTarget and deliverToMainChannel exactly as stored.
       const ownerSupplied = hasIncomingTeam || hasIncomingSubagent;
       const hasSkillIds = Object.prototype.hasOwnProperty.call(req.body || {}, 'skillIds');
-      const hasContextRefs = Object.prototype.hasOwnProperty.call(req.body || {}, 'context_refs')
-        || Object.prototype.hasOwnProperty.call(req.body || {}, 'contextReferences');
       const hasPreviewOnly = Object.prototype.hasOwnProperty.call(req.body || {}, 'previewOnly')
         || Object.prototype.hasOwnProperty.call(req.body || {}, 'preview_only');
 
@@ -2099,8 +2108,8 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         assignmentTarget: ownerSupplied ? assignmentTarget : undefined,
         deliverToMainChannel: ownerSupplied ? deliverToMainChannel : undefined,
         skillIds: hasSkillIds ? normalizeScheduleSkillIds(req.body.skillIds) : undefined,
-        context_refs: hasContextRefs
-          ? normalizeScheduleContextRefs(req.body.context_refs || req.body.contextReferences, existing?.context_refs || existing?.contextReferences, { sanitizeIds: true })
+        context_refs: contextRefsInput.supplied
+          ? normalizeScheduleContextRefs(contextRefsInput.value, existing?.context_refs || existing?.contextReferences, { sanitizeIds: true })
           : undefined,
 	      previewOnly: hasPreviewOnly ? (req.body.previewOnly === true || req.body.preview_only === true) : undefined,
 	    };

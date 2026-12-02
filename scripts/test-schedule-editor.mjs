@@ -160,6 +160,16 @@ assert.equal((router.match(/limited to a 160-character title and 12,000 characte
 assert.doesNotMatch(router, /String\(req\.body\.content\)\.trim\(\)\.slice\(0, 12000\)/);
 assert.match(desktop, /if \(!job \|\| name !== job\.name\.trim\(\)\) body\.name = name;/);
 assert.match(mobile, /name: String\(raw\.name \?\? item\.name \?\? ''\)\.trim\(\),/);
+// Steward review: context_refs is picked by property presence once and that exact value is validated,
+// so { context_refs: null | false | "" } is 400 instead of slipping past an `||` alias and erasing refs.
+assert.match(router, /function readScheduleContextRefsInput\(body: any\): \{ supplied: boolean; value: any\[\] \}/);
+assert.match(router, /const key = has\('context_refs'\) \? 'context_refs' : has\('contextReferences'\) \? 'contextReferences' : '';/);
+assert.doesNotMatch(router, /if \(value === undefined \|\| value === null\) return;/, 'a supplied null is not skipped');
+assert.doesNotMatch(router, /req\.body\??\.context_refs \|\| req\.body\??\.contextReferences/, 'no || alias lookup for incoming refs');
+assert.equal((router.match(/const contextRefsInput = readScheduleContextRefsInput\(req\.body\);/g) || []).length, 2, 'POST and PUT share the helper');
+assert.match(router, /normalizeScheduleContextRefs\(contextRefsInput\.value, \[\], \{ sanitizeIds: true \}\)/);
+assert.match(router, /context_refs: contextRefsInput\.supplied\s*\? normalizeScheduleContextRefs\(contextRefsInput\.value,/);
+assert.ok(router.indexOf('const contextRefsInput = readScheduleContextRefsInput(req.body);', router.indexOf("router.put('/api/schedules/:id'")) < router.indexOf('ensureScheduleRuntimeForAgent(incomingSubagentId'), 'PUT validates refs before side effects');
 
 // 9. Runs on = Provider -> Model -> Reasoning on both surfaces (behaviour of the stored level and the
 //    run-time options is in src/gateway/scheduling/schedule-reasoning.regression.ts).
