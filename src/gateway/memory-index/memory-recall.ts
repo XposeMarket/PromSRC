@@ -88,7 +88,7 @@ function normalizeCategoryHeading(value: string): string {
 // Match the existing writer contract: categories are matched case- and
 // separator-insensitively against display headings ("personality" -> "## Personality"),
 // so a write never creates a duplicate normalized section beside an existing one.
-function categoryRange(fileContent: string, category: string): { bodyStart: number; end: number } | null {
+function categoryRange(fileContent: string, category: string): { bodyStart: number; end: number; eol: '\r\n' | '\n' } | null {
   const wanted = normalizeCategoryHeading(category);
   if (!wanted) return null;
   const headingRe = /^##[ \t]+(.+?)[ \t]*\r?$/gm;
@@ -96,15 +96,30 @@ function categoryRange(fileContent: string, category: string): { bodyStart: numb
   let bodyStart = -1;
   while ((match = headingRe.exec(fileContent)) !== null) {
     if (normalizeCategoryHeading(match[1]) === wanted) {
+      // bodyStart is the heading's own line terminator ("\r" of CRLF, or "\n"). Its eol is the
+      // one this section is written with.
       bodyStart = match.index + match[0].replace(/\r$/, '').length;
       break;
     }
   }
   if (bodyStart === -1) return null;
+  // A heading at EOF has no terminator of its own; use the file's EOL so a CRLF file stays CRLF.
+  const eol: '\r\n' | '\n' = fileContent.startsWith('\r\n', bodyStart)
+    ? '\r\n'
+    : (bodyStart >= fileContent.length && fileContent.includes('\r\n') ? '\r\n' : '\n');
+  // A boundary is a LF; for CRLF the section ends at the CR before it, so the blank line's CR is never
+  // treated as body text (that is what produced the stray "\r" and bare "\n" before "---").
+  const lineEnd = (index: number) => (index > bodyStart && fileContent[index - 1] === '\r' ? index - 1 : index);
   const nextHeading = fileContent.indexOf('\n## ', bodyStart);
   const closing = fileContent.indexOf('\n---', bodyStart);
-  const end = [nextHeading, closing, fileContent.length].filter((value) => value >= 0).sort((a, b) => a - b)[0];
-  return { bodyStart, end };
+  const boundaries = [nextHeading, closing].filter((value) => value >= 0).map(lineEnd);
+  const end = Math.min(fileContent.length, ...boundaries);
+  return { bodyStart, end, eol };
+}
+
+/** One physical line: any CR/LF inside a fact collapses to a space (single-bullet contract). */
+function oneLineFact(value: string): string {
+  return String(value || '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
 }
 
 function entryDate(value: string): number | undefined {
@@ -250,7 +265,7 @@ export function replaceMemoryBulletById(content: string, id: string, newFact: st
   // The parent's child block is one unit: it is replaced with the parent (old lines returned for archiving).
   const end = bulletBlockEnd(lines, target);
   const previousLines = lines.slice(target, end).map((l) => l.replace(/\r$/, ''));
-  lines.splice(target, end - target, `- ${String(newFact).trim()} [${date}] <!-- m:${wanted} -->${cr}`);
+  lines.splice(target, end - target, `- ${oneLineFact(newFact)} [${date}] <!-- m:${wanted} -->${cr}`);
   return { content: lines.join('\n'), previous, previousLines };
 }
 
@@ -287,6 +302,7 @@ export function supersedeSectionConflicts(
   const sectionText = fileContent.slice(section.bodyStart, section.end);
   const lines = sectionText.split(/\r?\n/);
   const superseded: Array<{ id?: string; text: string; lines: string[] }> = [];
+  const eol = section.eol;
   const kept: string[] = [];
   let index = 0;
   while (index < lines.length) {
@@ -303,7 +319,6 @@ export function supersedeSectionConflicts(
     index += 1;
   }
   if (!superseded.length) return { content: fileContent, superseded };
-  const eol = sectionText.includes('\r\n') ? '\r\n' : '\n';
   return {
     content: fileContent.slice(0, section.bodyStart) + kept.join(eol) + fileContent.slice(section.end),
     superseded,
@@ -325,21 +340,23 @@ export function nearestMemoryBullets(content: string, fact: string, limit = 3, m
   return scored.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 export function writeMemoryFact(fileContent: string, category: string, fact: string, date: string): MemoryFactWriteResult {
-  const safeFact = String(fact || '').trim();
+  const safeFact = oneLineFact(fact);
   const poisoned = isPoisonMemoryFact(safeFact);
   const id = newBulletId(collectBulletIds(fileContent));
   const flag = poisoned ? ' [memory-status:untrusted]' : '';
   const entry = `- ${safeFact} [${date}]${flag} <!-- m:${id} -->`;
   const section = categoryRange(fileContent, category);
   if (!section) {
+    const fileEol = fileContent.includes('\r\n') ? '\r\n' : '\n';
     const closing = fileContent.lastIndexOf('\n---');
-    const insertAt = closing === -1 ? fileContent.length : closing;
-    const content = fileContent.slice(0, insertAt) + `\n\n## ${category}\n${entry}\n` + fileContent.slice(insertAt);
+    let insertAt = closing === -1 ? fileContent.length : closing;
+    if (closing > 0 && fileContent[closing - 1] === '\r') insertAt = closing - 1;
+    const content = fileContent.slice(0, insertAt) + `${fileEol}${fileEol}## ${category}${fileEol}${entry}${fileEol}` + fileContent.slice(insertAt);
     return finishMemoryWrite(content, id, [], poisoned, safeFact);
   }
 
   const sectionText = fileContent.slice(section.bodyStart, section.end);
-  const eol = sectionText.includes('\r\n') ? '\r\n' : '\n';
+  const eol = section.eol;
   const superseded: Array<{ id?: string; text: string; lines?: string[] }> = [];
   const kept: string[] = [];
   const rawLines = sectionText.split(/\r?\n/);
