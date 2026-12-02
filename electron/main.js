@@ -53,6 +53,10 @@ const {
 } = require('./native-browser-frames');
 const { DRAG_PROBE_ARM, DRAG_PROBE_READ, nativeDragEnd, dragWithCdp, describeNativeDrag } = require('./native-browser-drag');
 const { READ_VIEWPORT_SCRIPT, planNativeViewport, applyNativeViewport, reapplyNativeViewport, describeNativeViewport } = require('./native-browser-viewport');
+const {
+  classifyNativePermission, nativePermissionKinds, webOrigin, createSitePermissionStore,
+  createNativePermissionBroker, decideNativePermissionCheck,
+} = require('./native-browser-permissions');
 const { installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs } = require('./native-browser-dialogs');
 const { buildNativeFillScript, buildNativeReadbackScript, verifyTypedFill } = require('./native-browser-forms');
 const { createNativeBrowserLeaseManager } = require('./native-browser-leases');
@@ -981,6 +985,100 @@ const nativeBrowserSleepingTabs = new Map(); // tab key -> { sessionId, partitio
 const nativeBrowserTabNotes = new Map();     // sessionId -> lines reported in that session's next RPC reply
 const nativeAdBlocker = createNativeAdBlocker();
 let nativeBrowserPolicyStamp = '';
+// Site permissions (native-browser-permissions.js, plans/inapp-browser-permissions/PLAN.md):
+// nothing sensitive is granted without the user's answer.
+let nativeSitePermissionStore = null;
+const nativeSitePermissions = () => (nativeSitePermissionStore ||= createSitePermissionStore(path.join(app.getPath('userData'), 'inapp-site-permissions.json')));
+// Tracked by Session object, not profile name: a re-imported profile can get a
+// new session under the same name, and it must get handlers too.
+const nativePermissionSessions = new WeakSet();
+let nativePermissionBrokerInstance = null;
+// The tab is the one on screen in the browser panel (not a hidden/agent tab).
+const nativeTabOnScreen = (meta) => !!(meta && meta.partition === presentedNativePartition && meta.tabId === presentedNativeTabId
+  && nativeBrowserState.attached && nativeBrowserState.visible);
+function nativePermissionBroker() {
+  if (nativePermissionBrokerInstance) return nativePermissionBrokerInstance;
+  nativePermissionBrokerInstance = createNativePermissionBroker({
+    store: nativeSitePermissions(),
+    onChange: ({ type, request }) => {
+      if (type === 'pending') {
+        noteNativeTab(request.sessionId, `${request.text}. The user has been asked (a bar above the page and a card in this chat). It stays blocked unless they allow it; agents cannot answer it.`);
+      } else {
+        const how = request.reason === 'timeout' ? 'blocked: no answer in time'
+          : request.reason === 'tab-closed' ? 'blocked: the tab closed or left the page'
+          : request.granted ? `allowed by the user${request.reason === 'user:allow-always' ? ' (remembered for this site)' : ' (this time)'}` : 'blocked by the user (remembered for this site)';
+        noteNativeTab(request.sessionId, `Site permission: ${request.text}: ${how}.`);
+      }
+      if (request.partition === presentedNativePartition && request.tabId === presentedNativeTabId) broadcastNativeBrowserState();
+    },
+  });
+  return nativePermissionBrokerInstance;
+}
+// Origin of who is asking: an http(s) origin, or for blob: (and other) URLs the origin they were made under; '' when opaque.
+function requesterOrigin(url) {
+  const direct = webOrigin(url);
+  if (direct) return direct;
+  try { return webOrigin(new URL(String(url || '')).origin); } catch { return ''; }
+}
+
+
+// Installed on each in-app session before its first page loads.
+function ensureNativeBrowserPermissionHandlers(networkSession, partitionName) {
+  if (!networkSession) return;
+  if (nativePermissionSessions.has(networkSession)) return;
+  nativePermissionSessions.add(networkSession);
+  const partition = String(partitionName || '').trim() || 'default';
+  try {
+    networkSession.setPermissionRequestHandler((wc, permission, callback, details = {}) => {
+      let settled = false;
+      const reply = (granted) => { if (!settled) { settled = true; try { callback(granted === true); } catch {} } };
+      try {
+        const cls = classifyNativePermission(permission);
+        if (cls !== 'ask') return reply(cls === 'allow');
+        const target = getNativeViewByWebContentsId(wc?.id);
+        let topUrl = '';
+        try { topUrl = wc?.getURL?.() || ''; } catch {}
+        const origin = webOrigin(topUrl);
+        // Not an in-app tab, or not a web page (file:, data:, about:): fail closed.
+        if (!target || !origin) return reply(false);
+        const meta = nativeViewMeta(target);
+        const requester = requesterOrigin(details.requestingUrl);
+        // A child frame counts as a frame even when its URL is not http(s) (data:, about:srcdoc, sandboxed, blob:).
+        const fromFrame = details.isMainFrame === false && requester !== origin ? (requester || 'an embedded frame') : '';
+        const decision = nativePermissionBroker().request({
+          partition, origin, kinds: nativePermissionKinds(permission, details),
+          sessionId: String(meta.sessionId || ''), tabId: String(meta.tabId || ''),
+          fromFrame,
+          onScreen: nativeTabOnScreen(meta),
+        }, reply);
+        if (decision === 'deny-cap') noteNativeTab(meta.sessionId, 'Too many permission requests are waiting on this tab; a new one was denied.');
+      } catch (error) {
+        writeGatewayLog(`[main][site-permissions] request failed: ${error?.message || error}\n`);
+        reply(false);
+      }
+    });
+    // Checks (navigator.permissions.query) only report what was allowed; they never grant.
+    networkSession.setPermissionCheckHandler((wc, permission, requestingOrigin, details = {}) => {
+      let topUrl = '';
+      try { topUrl = wc?.getURL?.() || ''; } catch {}
+      const origin = webOrigin(topUrl) || webOrigin(details.embeddingOrigin) || webOrigin(requestingOrigin);
+      const target = wc ? getNativeViewByWebContentsId(wc.id) : null;
+      // A frame of another site asking never reads the page's remembered allow.
+      return decideNativePermissionCheck({ store: nativeSitePermissions(), partition, origin, permission, mediaType: details.mediaType,
+        requestingOrigin, onScreen: target ? nativeTabOnScreen(nativeViewMeta(target)) : false });
+    });
+    // No device chooser exists: HID / serial / USB pick nothing and are never granted.
+    networkSession.setDevicePermissionHandler?.(() => false);
+    // No screen picker either: screen capture is refused explicitly, so a
+    // future Electron default can never open it up.
+    networkSession.setDisplayMediaRequestHandler?.((_request, cb) => { try { cb({}); } catch {} });
+    for (const name of ['select-hid-device', 'select-serial-port', 'select-usb-device']) {
+      networkSession.on(name, (event, _details, callback) => { event.preventDefault(); try { callback(); } catch {} });
+    }
+  } catch (error) {
+    writeGatewayLog(`[main][site-permissions] could not install handlers for ${partition}: ${error?.message || error}\n`);
+  }
+}
 let nativeBrowserMemoryCheckTimer = null;
 let nativeBrowserMemoryEnforcing = false;
 const NATIVE_BROWSER_RESOURCE_MAX_VIEWS_PER_SAMPLE = 16;
@@ -2492,6 +2590,7 @@ function ensureNativeBrowserNetworkObserver(view, partition) {
   const key = String(partition || '').trim();
   const wc = view?.webContents;
   const networkSession = wc?.session;
+  ensureNativeBrowserPermissionHandlers(networkSession, key);
   if (!key || !networkSession?.webRequest || nativeBrowserNetworkSessions.has(key)) return;
   const completed = (details = {}) => {
     const target = getNativeViewByWebContentsId(details.webContentsId);
@@ -3108,7 +3207,9 @@ function broadcastNativeBrowserState(extra = {}) {
     ? resolveNativeProfileDescriptor(nativeBrowserState.profile).label
     : nativeBrowserState.profileLabel;
   nativeBrowserState.partition = partition || nativeBrowserState.partition;
-  const payload = { ...nativeBrowserState, ...extra, timestamp: Date.now() };
+  // The tab on screen's waiting site-permission requests (the bar above the page).
+  const permissionPrompts = partition && tabId && nativePermissionBrokerInstance ? nativePermissionBrokerInstance.pendingForTab(partition, tabId) : [];
+  const payload = { ...nativeBrowserState, permissionPrompts, ...extra, timestamp: Date.now() };
   if (mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.webContents.send('native-browser-state', payload); } catch {}
   }
@@ -3173,6 +3274,8 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
   wc.on('preload-error', (_e, preloadPath, error) => {
     writeGatewayLog(`[main][inhouse-preload-error] ${preloadPath}: ${error && error.message ? error.message : error}\n`);
   });
+  // Web Bluetooth: there is no device chooser, so no device is ever picked for the page.
+  wc.on('select-bluetooth-device', (event, _list, callback) => { event.preventDefault(); try { callback(''); } catch {} });
   // alert/confirm/prompt/beforeunload: answered at once and reported to the
   // next tool result instead of wedging the hidden tab (native-browser-dialogs.js).
   installNativeDialogHandling(wc, meta, {
@@ -3235,6 +3338,10 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
     }
   });
   wc.on('did-navigate', (_event, url) => { meta.lastError = ''; meta.crashed = null; meta.unresponsiveSince = 0; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
+  // A page that navigated away can no longer use an answer it was waiting for.
+  wc.on('did-start-navigation', (details) => {
+    if (details?.isMainFrame && !details?.isSameDocument && nativePermissionBrokerInstance) nativePermissionBrokerInstance.dropTab(meta.partition, meta.tabId);
+  });
   wc.on('did-navigate-in-page', (_event, url) => { meta.lastError = ''; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
   wc.on('page-title-updated', (_event, title) => { meta.title = title || wc.getTitle() || ''; onUpdate(); });
   // Sub-frame (ad iframe) failures and replaced navigations (-3) are not tab errors.
@@ -3595,6 +3702,7 @@ async function newNativeBrowserTab({ sessionId = '', url = '', profile = '', loa
 function destroyNativeBrowserView(partition, tabId, view) {
   const key = nativeTabKey(partition, tabId);
   nativeViewMeta(view).closing = true;
+  if (nativePermissionBrokerInstance) nativePermissionBrokerInstance.dropTab(partition, tabId);
   releaseNativeBrowserLease(view);
   unparkNativeBrowserView(view);
   detachNativeBrowserView(view);
@@ -4602,7 +4710,11 @@ async function startNativeBrowserRpcServer() {
         try { dialogs = takeNativeDialogNotes(payload.sessionId); } catch {}
         try { tabNotes = takeNativeTabNotes(payload.sessionId); } catch {}
         const out = dialogs.length ? { ...body, dialogs } : body;
-        return tabNotes.length ? { ...out, tabNotes } : out;
+        const withNotes = tabNotes.length ? { ...out, tabNotes } : out;
+        // The session's waiting site-permission requests, so the gateway can post a card.
+        let permissionRequests = [];
+        try { permissionRequests = payload.sessionId && nativePermissionBrokerInstance ? nativePermissionBrokerInstance.pendingForSession(payload.sessionId) : []; } catch {}
+        return permissionRequests.length ? { ...withNotes, permissionRequests } : withNotes;
       };
       try {
         pathName = new URL(req.url || '/', 'http://127.0.0.1').pathname;
@@ -4654,6 +4766,7 @@ function nativeRunJsTimeoutMs(value) {
 const NATIVE_RPC_NO_WAKE = new Set([
   '/protected-status', '/protected-prepare', '/protected-submit', '/protected-cancel', '/state', '/metrics',
   '/tabs', '/select-tab', '/new-tab', '/close-tab', '/close', '/hide', '/leases', '/policy', '/memory', '/bounds',
+  '/permissions', '/permission-answer', '/permission-forget',
 ]);
 
 // Before a page action on a sleeping tab, give it a renderer and wait for its
@@ -4731,6 +4844,18 @@ async function routeNativeBrowserRpc(pathName, payload) {
       return armNativeDialog(wc, nativeViewMeta(view), { accept: payload.accept === true, text: payload.text });
     }
     case '/leases': return nativeBrowserLeases.snapshot();
+    // Site permissions: waiting requests + remembered answers; the user's answer; forget.
+    case '/permissions': return { pending: nativePermissionBroker().all(), remembered: nativeSitePermissions().list() };
+    case '/permission-answer': {
+      const settled = nativePermissionBroker().answer(payload.id, String(payload.decision || ''));
+      if (!settled) throw new Error('That permission request is no longer waiting (answered, timed out, or its tab closed).');
+      return settled;
+    }
+    case '/permission-forget': {
+      const origin = webOrigin(payload.origin);
+      if (!origin) throw new Error('origin must be an http(s) origin.');
+      return { removed: nativeSitePermissions().forget(String(payload.partition || ''), origin, String(payload.kind || '')) };
+    }
     default: return NATIVE_RPC_UNKNOWN_ROUTE;
   }
 }

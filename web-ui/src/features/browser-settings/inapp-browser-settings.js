@@ -4,6 +4,7 @@
 // Saves go to /api/browser/inapp-settings; the gateway pushes them to the
 // desktop app right away.
 import { api } from '../../api.js';
+import { mountSitePermissionsList } from './site-permissions.js';
 
 const AWAKE_TAB_CHOICES = [2, 4, 6, 8, 10, 15, 20, 30];
 
@@ -42,8 +43,19 @@ function rowsHtml() {
         </span>
       </label>
       <select id="settings-inapp-awake-tabs" class="settings-row-select" aria-label="Tabs kept awake per chat">${options}</select>
+    </div>
+    <div class="settings-search-row settings-inapp-permissions-row">
+      <div class="settings-search-row-label">
+        <span class="settings-row-label-stack">
+          <span class="settings-inapp-title">Site permissions <span class="settings-help" tabindex="0" aria-label="Site permission details" data-settings-help="${PERMISSIONS_HELP}">?</span></span>
+          <span class="settings-row-hint">Sites ask before using your camera, microphone, location, notifications or clipboard. Remove an answer to be asked again.</span>
+        </span>
+      </div>
+      <div id="settings-inapp-site-permissions" class="settings-site-permissions"></div>
     </div>`;
 }
+
+const PERMISSIONS_HELP = 'A page in the in-app browser that asks for your camera, microphone, location, notifications, clipboard or MIDI waits for your answer: a bar above the page, or a card in the chat that opened it (also on your phone). No answer within 10 minutes means blocked. Agents cannot answer for you. Always allow and Block are remembered per site; Allow this time is not.';
 
 function setText(root, selector, text) {
   const el = root.querySelector(selector);
@@ -127,5 +139,5 @@ export async function mountInAppBrowserSettings(root) {
       void save(root, { maxLiveTabsPerChat: Number(event.target.value) });
     });
   }
-  await refresh(root);
+  await Promise.all([refresh(root), mountSitePermissionsList(root.querySelector('#settings-inapp-site-permissions'))]);
 }

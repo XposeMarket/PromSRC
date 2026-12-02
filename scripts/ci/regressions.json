@@ -756,6 +756,11 @@
       "name": "Verify in-app browser frames and shadow DOM targeting, modifier chords, drag and viewport plans, and their gateway tools",
       "run": ["node scripts/test-native-browser-abilities.cjs", "npx tsx src/gateway/browser/inhouse-abilities.regression.ts"],
       "seconds": 8
+    },
+    {
+      "name": "Verify in-app browser site permissions are never granted without an answer, and permission cards post once, resolve to the desktop app and never start a chat turn",
+      "run": ["node scripts/test-native-browser-permissions.cjs", "npx tsx src/gateway/browser/inapp-site-permissions.regression.ts"],
+      "seconds": 10
     }
   ]
 }
