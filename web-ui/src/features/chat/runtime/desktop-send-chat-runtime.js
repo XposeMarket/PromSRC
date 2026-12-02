@@ -323,12 +323,13 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       if (window.activeChatSessionId === thisSessionId) applyStreamStateToWindow(thisSessionId);
       // DOM writes happen in the next rAF; measure and run the motion hook in onFlushed.
       renderStreamingChatUpdate(thisSessionId, () => {
-        const afterTextLen = String(document.getElementById('streaming-text-content')?.textContent || '').length;
-        if (!firstVisibleTokenMarked && afterTextLen > lastVisibleTextLen && afterTextLen > 0) {
-          firstVisibleTokenMarked = true;
-          markChatPerformance('chat_first_visible_token', { traceId: streamTraceId, size: afterTextLen });
+        if (!firstVisibleTokenMarked && window.activeChatSessionId === thisSessionId) {
+          const size = document.getElementById('streaming-text-content')?.textContent?.length || 0;
+          if (size > 0) {
+            firstVisibleTokenMarked = true;
+            markChatPerformance('chat_first_visible_token', { traceId: streamTraceId, size });
+          }
         }
-        lastVisibleTextLen = Math.max(lastVisibleTextLen, afterTextLen);
         markLiveStreamMotionAfterRender(thisSessionId);
       });
     };
