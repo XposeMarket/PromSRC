@@ -65,6 +65,9 @@ On a cold reopen, desktop catch-up and focus replay reconcile the active runtime
 
 In the desktop message navigator (`ChatPage.js` → `bindMessageNavigatorWave`), the widest stripe under the pointer or keyboard focus is also the brightest. Its neighbors share the glow without moving the chat. Leaving the rail restores the scroll-position highlight. On the desktop welcome screen, `new-chat-glance.css` sizes the running row to its actual provider stack; the mobile card keeps its smaller marks.
 
+### Compact desktop chat rows
+`renderChatSessionCard` keeps the full title; overflowing text fades before the trailing controls. A Git-backed chat shows its branch beside the time, or beside the options and pin on hover/focus. Hover or focus the branch for its name. `/api/coding/session-metadata` prefers the explicit project, Canvas root or session workspace; for a default-workspace chat it can use one unambiguous repo in the latest recorded editing turn. Non-Git or ambiguous chats have no icon. This is the current checkout branch, not a historical branch attribution.
+
 ### Desktop sidebar Priority Mode
 The bell switches the contents of `.sidebar-scroll` from the normal Pinned, Projects and Sessions sections to the inline Priority list. The compact desktop rail keeps New Chat directly below the logo. Search, Bot mode, Priority, the in-rail sidebar toggle, Proposals and More appear only when expanded. Reopen with the logo or the title-bar toggle (`web-ui/src/styles/surfaces-polish.css`, `#sidebar.collapsed`).
 
@@ -263,3 +266,6 @@ Task categories show no numeric totals. A nonempty In Progress category shows a 
 Sidebar session lists expose a `needsYou` boolean for outstanding chat questions and approvals, ahead of Working and Unread. No interaction payload is added to the list. Active team and subagent cards have a glowing outline, static when reduced motion is requested.
 
 The desktop Sources dock and mobile chat Sources popover share `components/source-panel-data.js`, `components/desktop-sources-renderers.js`, and `components/source-git-workspace.js`. Keep grouping, counts, file attribution and Git operations there; layout, navigation and the authenticated request transport are host-specific.
+
+### Desktop context popover
+`ChatPage.js` → `renderChatContextWindow` owns the desktop ring, bar and headline. All three use the same session's `/context-window` snapshot: the latest provider input count when available, otherwise the gateway's model-call estimate. Transcript pressure and tool result sizes are not model input. Tool events request a refresh; a failed request keeps the same session's last snapshot, not another chat's reading. Plan limits are prewarmed and filtered for the active route.

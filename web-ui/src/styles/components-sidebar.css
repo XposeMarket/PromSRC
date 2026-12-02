@@ -133,7 +133,7 @@
   opacity: .72;
 }
 
-/* Working: liquid metal animated border ring */
+/* A static gradient keeps working rows distinct without repainting the sidebar each frame. */
 .job-item.is-working {
   border-color: transparent;
   box-shadow:
@@ -151,7 +151,6 @@
     rgba(255,255,255,0.20)
   );
   opacity: .86;
-  animation: prometheus-liquid-spin 13s linear infinite;
 }
 
 #channels-list .job-item.channel-chat-item:not(.active):not(.unread) {
@@ -286,7 +285,6 @@
     color-mix(in srgb, var(--pm-ember, var(--pm-orange)), transparent 28%),
     rgba(255,255,255,0.26)
   );
-  animation: prometheus-liquid-spin 2.8s linear infinite;
   mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
@@ -1046,3 +1044,60 @@ body:not(.pm-mobile-active) .chat-session-item:focus-within .chat-settle-btn {
 body:not(.pm-mobile-active) :is(.subagent-card,.team-house-wrap).is-roster-working { outline:2px solid var(--accent); outline-offset:-2px; box-shadow:0 0 12px color-mix(in srgb,var(--accent) 45%,transparent); }
 @media (prefers-reduced-motion:no-preference) { :is(.subagent-card,.team-house-wrap).is-roster-working { animation:desktop-roster-glow 1.8s ease-in-out infinite alternate; } }
 @keyframes desktop-roster-glow { to { box-shadow:0 0 18px color-mix(in srgb,var(--accent) 65%,transparent); } }
+
+/* Compact session rows only. The metadata column measures the real timestamp;
+   its replacement reserves just the two existing, absolutely positioned controls. */
+body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-session-options-trigger) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 4px;
+  row-gap: 0;
+  padding-right: 8px !important;
+  --row-time-display: inline;
+  --row-action-space: 0px;
+}
+body:not(.pm-mobile-active) #sidebar .chat-session-item:is(:hover, :focus-within, .is-menu-open) {
+  --row-time-display: none;
+  --row-action-space: 46px;
+}
+@media (max-width: 900px) {
+  body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-session-options-trigger) {
+    --row-time-display: none;
+    --row-action-space: 46px;
+  }
+}
+#sidebar .chat-session-item:has(.sidebar-title-ink) > .job-item-head {
+  grid-area: 1 / 1;
+  padding-right: 0;
+}
+#sidebar .chat-session-item:has(.sidebar-title-ink) .job-item-title-wrap {
+  display: flex;
+  align-items: center;
+  padding-right: 0;
+}
+#sidebar .chat-session-item .job-item-title:has(> .sidebar-title-ink) {
+  flex: 1 1 auto;
+  min-width: 0;
+  container-type: inline-size;
+  text-overflow: clip;
+}
+/* 100% is the ink's natural width; 100cqi is the available title width.
+   With no overflow the gradient has zero length, even for an exact fit. */
+#sidebar .sidebar-title-ink {
+  display: block;
+  width: max-content;
+  mask-image: linear-gradient(to right, #000 calc(100cqi - clamp(0px, 100% - 100cqi, 16px)), transparent 100cqi);
+}
+body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) > .chat-session-top-meta {
+  grid-area: 1 / 2 / span 2;
+  position: static;
+  transform: none;
+  height: auto;
+  max-width: none;
+  padding-right: var(--row-action-space);
+}
+#sidebar .chat-session-item:has(.sidebar-title-ink) .chat-session-top-time { display: var(--row-time-display); }
+#sidebar .chat-session-item:has(.sidebar-title-ink) > .chat-session-options-trigger { top: 50%; transform: translateY(-50%); }
+#sidebar .chat-session-item:has(.sidebar-title-ink) > .job-item-meta { grid-area: 2 / 1; }
+#sidebar .chat-session-item:has(.sidebar-title-ink) > .session-search-preview { grid-column: 1 / -1; }

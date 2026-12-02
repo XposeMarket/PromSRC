@@ -1,0 +1,17 @@
+/* Shared by the local desktop shell and its production bundle. Leave live
+   controls and embedded media laid out; only skip offscreen text history. */
+@media (min-width: 769px) {
+  body:not(.pm-mobile-active) :is(#chat-messages, .side-chat-main-messages, #background-agent-side-messages) {
+    contain: layout;
+  }
+  body:not(.pm-mobile-active) #chat-messages .msg-shell {
+    contain: layout style;
+    /* A skipped row is size-contained. In a flex column its automatic minimum
+       can become zero: do not let the flex algorithm shrink its placeholder. */
+    flex-shrink: 0;
+  }
+  body:not(.pm-mobile-active) #chat-messages .msg-shell:not(:has([data-live-stream-body], iframe, canvas, video, input, textarea, [contenteditable])) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 160px;
+  }
+}
