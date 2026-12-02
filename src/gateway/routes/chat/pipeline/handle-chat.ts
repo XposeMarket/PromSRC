@@ -80,7 +80,7 @@ import { listManagedTeams } from '../../../teams/managed-teams';
 import { setCurrentInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { canExecuteToolCallsInParallel, executeToolCallsInParallel, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
 import { buildTools as _buildTools, getToolCategory, isSchemaHiddenCompatToolName, type ToolResult, normalizeToolArgsForTool } from '../../../tool-builder';
-import { countEquivalentFailedReads } from '../../../tool-failure-guard';
+import { countEquivalentFailedReads, equivalentFailedReadSignature } from '../../../tool-failure-guard';
 import { broadcastWS } from '../../../comms/broadcaster';
 import { isOrchestrationSkillEnabled } from '../../../skills-runtime/skill-windows';
 import { getPrimaryModel } from '../../../../providers/factory';
@@ -1965,6 +1965,7 @@ export async function handleChatUntraced(
   // Tools are only skipped once they hit DUPLICATE_SKIP_THRESHOLD identical calls.
   // desktop_* and browser_* tools are always exempt — the screen/page changes each call.
   const DUPLICATE_SKIP_THRESHOLD = 5;
+  const EQUIVALENT_READ_FAILURE_LIMIT = 2;
   const seenToolCalls = new Map<string, number>();
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
   const allowsRepeatedCall = (name: string, args: any): boolean =>
@@ -5071,23 +5072,36 @@ Do not produce prose. Use the canonical thread tool now.` });
     // A batch with any call the dispatch policy would refuse skips the parallel
     // paths; the ordered loop evaluates each call at its own dispatch moment
     // (so request_tool_category earlier in the batch can unlock a later call).
-    const batchRepeatCounts = new Map<string, number>();
     const parallelBatchHasRefusal = parallelCallEntries.length > 1
       && parallelCallEntries.some((entry: ParallelCallEntry) => {
         // A call that must first load its category runs on the serial path, which applies the activation.
         const decision = evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments);
-        if (!decision.ok || decision.activateCategory) return true;
-        // The ordered loop may skip or replay an identical call. Eager dispatch
-        // must not launch it before that decision, even as a later group member.
+        return !decision.ok || Boolean(decision.activateCategory);
+      });
+    // The ordered loop skips, replays or blocks some calls (duplicate threshold,
+    // equivalent read failures). A call it would not dispatch must never start
+    // early. Check calls in dispatch order: earlier launched calls count as
+    // repeats, and an earlier equivalent read may fail before this one is reached.
+    const createDispatchPreflight = () => {
+      const repeatCounts = new Map<string, number>();
+      const pendingReads = new Map<string, number>();
+      return (entry: ParallelCallEntry): boolean => {
+        const readSignature = equivalentFailedReadSignature(entry.toolName, entry.toolArgs);
+        const pendingReadFailures = readSignature ? pendingReads.get(readSignature) ?? 0 : 0;
+        if (readSignature) pendingReads.set(readSignature, pendingReadFailures + 1);
+        if (countEquivalentFailedReads(entry.toolName, entry.toolArgs, allToolResults) + pendingReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) return true;
         if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
         const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
-        const count = (batchRepeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
-        batchRepeatCounts.set(key, count);
+        const count = (repeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
+        repeatCounts.set(key, count);
         return count > DUPLICATE_SKIP_THRESHOLD;
-      });
+      };
+    };
+    const batchPreflight = createDispatchPreflight();
     const canRunParallelBatch =
       parallelCallEntries.length > 1
       && !parallelBatchHasRefusal
+      && !parallelCallEntries.some((entry: ParallelCallEntry) => batchPreflight(entry))
       && parallelCallEntries.every((entry: ParallelCallEntry) => Boolean(entry.toolCallId))
       && !isBootStartupTurn
       && !isHotRestartTurn
@@ -5125,11 +5139,25 @@ Do not produce prose. Use the canonical thread tool now.` });
       for (const group of partitionToolCallsForParallelExecution(parallelCallEntries.map((entry: ParallelCallEntry) => entry.parallelCall))) {
         if (!group.parallel || group.calls.length < 2) continue;
         const entries = group.calls.map((parallelCall) => entryByParallelCall.get(parallelCall)!).filter(Boolean);
-        registerParallelGroup(entries);
         // If the ordered loop skips the leader, later members must run normally.
         lazyParallelGroupByCall.set(entries[0].sourceCall, entries);
       }
     }
+    // Called once the leader has passed the ordered loop's guards. Members the
+    // loop would skip or block run on the ordered path; metadata is published
+    // only for a group that will launch.
+    const prepareLazyParallelGroupFor = (call: any): void => {
+      const entries = lazyParallelGroupByCall.get(call);
+      if (!entries) return;
+      const preflight = createDispatchPreflight();
+      const launchable = entries.filter((entry, index) => !preflight(entry) || index === 0);
+      if (launchable.length < 2) {
+        lazyParallelGroupByCall.delete(call);
+        return;
+      }
+      lazyParallelGroupByCall.set(call, launchable);
+      registerParallelGroup(launchable);
+    };
     const runLazyParallelGroupFor = async (call: any): Promise<void> => {
       const entries = lazyParallelGroupByCall.get(call);
       if (!entries) return;
@@ -5418,7 +5446,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       const equivalentReadFailures = countEquivalentFailedReads(toolName, toolArgs, allToolResults);
-      if (equivalentReadFailures >= 2) {
+      if (equivalentReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) {
         const blockMsg = [
           `READ RETRY BLOCKED: ${equivalentReadFailures} equivalent attempts already failed for this read target.`,
           'Do not try another wrapper, slash style, absolute path, or nearby spelling for the same target.',
@@ -5583,6 +5611,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
 
       if (!preDispatchedCalls.has(call)) {
+        prepareLazyParallelGroupFor(call);
         console.log(`[v2] TOOL[${round + 1}]: ${toolName}(${JSON.stringify(toolArgs).slice(0, 150)})`);
         if (!PROGRESS_LIFECYCLE_TOOLS.has(toolName)) {
           markProgressStepStart(toolName);

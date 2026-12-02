@@ -134,6 +134,80 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'blocked-read-stays-out-of-parallel-group',
+    kind: 'contract',
+    contract: 'A read the equivalent-failure guard blocks is never dispatched as a member of a parallel group.',
+    input: {
+      message: 'Read missing.txt and fetch the reference page.',
+      tools: {
+        web_fetch: (args) => ({ result: `body of ${args.url}` }),
+        read_file: () => ({ result: 'File not found: missing.txt', error: true }),
+      },
+      script: [
+        { toolCalls: [{ id: 'call_miss_1', name: 'read_file', args: { filename: 'missing.txt' } }] },
+        { toolCalls: [{ id: 'call_miss_2', name: 'read_file', args: { filename: 'missing.txt' } }] },
+        { toolCalls: [
+          { id: 'call_fetch_1', name: 'web_fetch', args: { url: 'https://a.test' } },
+          { id: 'call_miss_3', name: 'read_file', args: { filename: 'missing.txt' } },
+          { id: 'call_fetch_2', name: 'web_fetch', args: { url: 'https://a.test' } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      assert.deepEqual(run.dispatchedCalls.map(call => `${call.name} ${call.args?.url ?? call.args?.filename}`), [
+        'read_file missing.txt',
+        'read_file missing.txt',
+        'web_fetch https://a.test',
+        'web_fetch https://a.test',
+      ]);
+      const fed = new Map(toolMessagesIn(run.provider.requests[3]).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_miss_3') || '', /READ RETRY BLOCKED/);
+      assert.match(fed.get('call_fetch_1') || '', /body of https:\/\/a\.test/);
+      assert.match(fed.get('call_fetch_2') || '', /body of https:\/\/a\.test/);
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
+    id: 'skipped-lazy-group-leader-runs-members-serially',
+    kind: 'contract',
+    contract: 'When the ordered loop blocks a lazy group leader, the group never launches and its members run once, serially, without group metadata.',
+    input: {
+      message: 'Read missing.txt and fetch two reference pages.',
+      tools: {
+        web_fetch: (args) => ({ result: `body of ${args.url}` }),
+        read_file: () => ({ result: 'File not found: missing.txt', error: true }),
+      },
+      script: [
+        { toolCalls: [{ id: 'call_miss_1', name: 'read_file', args: { filename: 'missing.txt' } }] },
+        // Groups: [read, fetch a] then [read, fetch b]. The second leader passes
+        // preflight but fails the guard once the first read fails again.
+        { toolCalls: [
+          { id: 'call_miss_2', name: 'read_file', args: { filename: 'missing.txt' } },
+          { id: 'call_fetch_a', name: 'web_fetch', args: { url: 'https://a.test' } },
+          { id: 'call_miss_3', name: 'read_file', args: { filename: 'missing.txt' } },
+          { id: 'call_fetch_b', name: 'web_fetch', args: { url: 'https://b.test' } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      assert.deepEqual(run.dispatchedCalls.map(call => `${call.name} ${call.args?.url ?? call.args?.filename}`).sort(), [
+        'read_file missing.txt',
+        'read_file missing.txt',
+        'web_fetch https://a.test',
+        'web_fetch https://b.test',
+      ]);
+      const fed = new Map(toolMessagesIn(run.provider.requests[2]).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_miss_3') || '', /READ RETRY BLOCKED/);
+      assert.match(fed.get('call_fetch_b') || '', /body of https:\/\/b\.test/);
+      const toolCallEvent = (id: string) => run.events.find((entry) => entry.event === 'tool_call' && entry.data?.toolCallId === id)?.data;
+      assert.equal(toolCallEvent('call_fetch_a')?.parallelSize, 2, 'the launched group carries its metadata');
+      assert.equal(toolCallEvent('call_fetch_b')?.parallelGroupId, undefined, 'a member of a skipped group runs without group metadata');
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
     id: 'tool-crash-is-reported',
     kind: 'contract',
     contract: 'A tool that throws becomes an error result the model can see; the turn continues.',
