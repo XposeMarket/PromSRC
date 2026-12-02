@@ -136,6 +136,7 @@ if ($LASTEXITCODE -ne 0) {
   $behind = (git rev-list --count HEAD..origin/main).Trim()
   $mainShort = (git rev-parse --short origin/main).Trim()
   if ($NoCatchUp) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main. Fix: git merge origin/main (no rebase: force-push is blocked for agents), then rerun." }
+  elseif (@($script:results | ? { $_.Gate -eq 'location' -and $_.Status -eq 'FAIL' }).Count) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main; not catching up because the location gate failed (pr-finish only merges inside a PR worktree)." }
   elseif ($dirty.Count) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main; not catching up over uncommitted changes. Commit first, then rerun." }
   else {
     # The fix this gate used to print, done here: a plain merge (agents may not force-push; squash-merge flattens it).

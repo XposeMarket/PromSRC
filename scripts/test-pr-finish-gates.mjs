@@ -61,8 +61,8 @@ function lane(spec, edit) {
   commitAll(dir, 'change');
   return dir;
 }
-function finish(dir) {
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Worktree', dir, '-NoPush', '-Live', path.join(root, 'no-live')], { cwd: dir, env, encoding: 'utf8', timeout: 180_000 });
+function finish(dir, live = path.join(root, 'no-live')) {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Worktree', dir, '-NoPush', '-Live', live], { cwd: dir, env, encoding: 'utf8', timeout: 180_000 });
   return { code: r.status, out: `${r.stdout}\n${r.stderr}` };
 }
 function moveMain(edit, msg) {
@@ -126,6 +126,20 @@ try {
     assert.equal(again.code, 0, again.out);
     assert.match(again.out, /\[PASS\] scope/, 'a rerun finds the file listed');
     console.log('ok 4 - unlisted files are added to the spec instead of failing');
+  }
+  // 5. Behind origin/main but the location gate FAILs (live checkout): never catches up, HEAD unchanged.
+  {
+    const dir = lane(SPEC_OK(['check-x.mjs']));
+    moveMain((d) => write(d, 'README.md', 'seed\nmain moved again\n'), 'main moves again');
+    const before = git(dir, 'rev-parse', 'HEAD');
+    const { code, out } = finish(dir, dir);
+    assert.equal(code, 1, out);
+    assert.match(out, /\[FAIL\] location: running in the LIVE checkout/, out);
+    assert.match(out, /\[FAIL\] rebased: .*not catching up because the location gate failed/, out);
+    assert.match(out, /PREFLIGHT BLOCKED/, out);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), before, 'HEAD must not move');
+    assert.equal(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD')), false, 'no merge may start');
+    console.log('ok 5 - never catches up outside a PR worktree');
   }
 } finally {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
