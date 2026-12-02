@@ -33,6 +33,8 @@ export type MainChatStreamState = {
   /** Live-only public answer text (`token` frames) for steer splits; never replayed. */
   publicTokens?: MainChatPublicToken[];
   publicTokenChars?: number;
+  /** Inline think-tag state across token frames (tags can split between frames). */
+  publicThinkState?: { inThink: boolean; carry: string };
 };
 
 export type MainChatPublicToken = { seq: number; text: string };
@@ -40,19 +42,92 @@ export type MainChatPublicToken = { seq: number; text: string };
 /** Bounds the in-memory public text kept per stream for steer splits. */
 export const MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS = 48_000;
 
+const THINK_OPEN_TAG = '<think>';
+const THINK_CLOSE_TAG = '</think>';
+
+/** Length of the longest suffix of `text` that is a proper prefix of `tag` (case-insensitive). */
+function partialTagSuffixLength(text: string, tag: string): number {
+  const lower = text.toLowerCase();
+  for (let k = Math.min(tag.length - 1, lower.length); k > 0; k--) {
+    if (tag.startsWith(lower.slice(-k))) return k;
+  }
+  return 0;
+}
+
+/**
+ * Raw token frames can carry inline think blocks that are only stripped once
+ * the provider response completes. A steer can land before that, so the public
+ * buffer drops think content itself, statefully across frames, including tags
+ * split between frames and a think block still open at the steer.
+ */
+function publicTextOutsideThink(stream: MainChatStreamState, chunk: string): string {
+  const state = stream.publicThinkState || (stream.publicThinkState = { inThink: false, carry: '' });
+  let rest = state.carry + chunk;
+  state.carry = '';
+  let out = '';
+  while (rest) {
+    const lower = rest.toLowerCase();
+    if (state.inThink) {
+      const close = lower.indexOf(THINK_CLOSE_TAG);
+      if (close < 0) {
+        const keep = partialTagSuffixLength(rest, THINK_CLOSE_TAG);
+        state.carry = keep ? rest.slice(-keep) : '';
+        return out;
+      }
+      rest = rest.slice(close + THINK_CLOSE_TAG.length);
+      state.inThink = false;
+      continue;
+    }
+    const open = lower.indexOf(THINK_OPEN_TAG);
+    const close = lower.indexOf(THINK_CLOSE_TAG);
+    if (close >= 0 && (open < 0 || close < open)) {
+      out += rest.slice(0, close); // stray close tag: drop the tag only, like stripExplicitThinkTags
+      rest = rest.slice(close + THINK_CLOSE_TAG.length);
+      continue;
+    }
+    if (open >= 0) {
+      out += rest.slice(0, open);
+      rest = rest.slice(open + THINK_OPEN_TAG.length);
+      state.inThink = true;
+      continue;
+    }
+    const keep = Math.max(partialTagSuffixLength(rest, THINK_OPEN_TAG), partialTagSuffixLength(rest, THINK_CLOSE_TAG));
+    out += keep ? rest.slice(0, -keep) : rest;
+    state.carry = keep ? rest.slice(-keep) : '';
+    return out;
+  }
+  return out;
+}
+
 function recordMainChatPublicToken(stream: MainChatStreamState, frame: MainChatStreamFrame): void {
   const data = frame.data || {};
   const visibility = String(data.visibility || data.reasoningKind || '').trim().toLowerCase();
   if (visibility === 'private' || visibility === 'internal') return;
-  const text = typeof data.text === 'string' ? data.text : '';
+  const raw = typeof data.text === 'string' ? data.text : '';
+  if (!raw) return;
+  const text = publicTextOutsideThink(stream, raw);
   if (!text) return;
   const list = stream.publicTokens || (stream.publicTokens = []);
   list.push({ seq: frame.seq, text });
   stream.publicTokenChars = (stream.publicTokenChars || 0) + text.length;
+  // Keep the newest MAX chars: trim only the excess prefix, never a whole oversized frame.
   while ((stream.publicTokenChars || 0) > MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS && list.length) {
-    const dropped = list.shift()!;
-    stream.publicTokenChars = (stream.publicTokenChars || 0) - dropped.text.length;
+    const excess: number = (stream.publicTokenChars || 0) - MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS;
+    const head = list[0];
+    if (head.text.length <= excess) {
+      list.shift();
+      stream.publicTokenChars = (stream.publicTokenChars || 0) - head.text.length;
+    } else {
+      head.text = head.text.slice(excess);
+      stream.publicTokenChars = (stream.publicTokenChars || 0) - excess;
+    }
   }
+}
+
+function clearMainChatPublicTokens(stream: MainChatStreamState): void {
+  stream.publicTokens = undefined;
+  stream.publicTokenChars = 0;
+  stream.publicThinkState = undefined;
 }
 
 /** Public answer text emitted strictly after lowerSeq and up to upperSeq (one steer segment). */
@@ -142,6 +217,8 @@ function finishMainChatStream(sessionId: string, streamId: string): void {
   stream.active = false;
   stream.completedAt = Date.now();
   stream.updatedAt = stream.completedAt;
+  // Steer splits only read a live stream; finished streams keep replay events, not raw answer text.
+  clearMainChatPublicTokens(stream);
   const key = `${stream.sessionId}:${stream.streamId}`;
   const timer = mainChatStreamUpdateTimers.get(key);
   if (timer) {

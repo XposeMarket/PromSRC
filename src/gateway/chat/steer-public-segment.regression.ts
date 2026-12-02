@@ -77,9 +77,41 @@ async function main() {
   assert.equal(beforeRows().length, 2, 'empty segment does not persist a blank before row');
   assert.equal((third.body as any).beforeMessageId, undefined);
 
+  // Inline think blocks are raw in token frames until the provider response completes.
+  // Tags split across frames and a steer while the block is still open must not leak.
+  frame('token', { text: 'Visible A <thi' });
+  frame('token', { text: 'nk>SECRET_PLAN_ONE' });
+  const fourth = steer('steer inside an open think block');
+  assert.equal(fourth.status, 200, JSON.stringify(fourth.body));
+  const b4 = beforeRows().at(-1) as any;
+  assert.equal(b4.content, 'Visible A', 'only the text before the open think tag persists');
+  frame('token', { text: ' SECRET_PLAN_TWO</th' });
+  frame('token', { text: 'INK>Visible B' });
+  const fifth = steer('steer after the think block closed');
+  assert.equal(fifth.status, 200, JSON.stringify(fifth.body));
+  const b5 = beforeRows().at(-1) as any;
+  assert.equal(b5.content, 'Visible B', 'think content continuing from the previous segment is dropped');
+  assert.equal(JSON.stringify(getSession(sid).history).includes('SECRET_PLAN'), false, 'no inline think text in durable history');
+
   // Replacement final stream is not part of the split: text after the boundary stays out of before rows.
   frame('token', { text: 'Final answer' });
   assert.equal(beforeRows().every((e: any) => !String(e.content).includes('Final answer')), true);
+
+  // A single oversized frame keeps its newest MAX chars instead of erasing the buffer.
+  const { MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS, publicTokenTextBetween }: typeof import('./main-chat-stream-store') = require('./main-chat-stream-store');
+  const big = 'x'.repeat(MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS + 10) + 'END';
+  const bigFrame = frame('token', { text: big })!;
+  const live = store.getMainChatStream(sid)!;
+  assert.equal(live.publicTokenChars, MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS, 'buffer stays at the cap');
+  const kept = publicTokenTextBetween(live, bigFrame.seq - 1, bigFrame.seq);
+  assert.equal(kept, big.slice(-MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS), 'exact newest suffix of the oversized frame is retained');
+
+  // Finishing the stream frees the raw answer buffer but keeps replayable events.
+  const eventsBefore = live.events.length;
+  store.finishMainChatStream(sid, stream.streamId);
+  assert.equal(live.publicTokens, undefined, 'finished stream drops its public token buffer');
+  assert.equal(live.publicTokenChars, 0);
+  assert.equal(live.events.length, eventsBefore, 'replay events are untouched');
 
   registry.finishLiveRuntime(runtimeId);
   console.log('PASS steer public segment: text persisted once per segment, private excluded, repeat steers isolated, no blank row');

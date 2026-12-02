@@ -49,10 +49,15 @@ export function appendChatSteerWorkflowSplit({
   // A steer can arrive between a public token and the next tool event. Capture
   // that visible buffer here; the tool-start mover has not run yet.
   const pendingAnswer = String(st?.streamingAIText || '').trim();
+  // When the gateway persisted its own before-row it already saved this segment's
+  // public text as the row content. Keep the same text as content here (as mobile
+  // does) so the live row matches the durable one after sync/reload, instead of
+  // demoting the visible answer into a synthetic thought.
+  const serverOwnsBefore = !!String(data.beforeMessageId || '').trim();
   // Deterministic id (no Date.now()) so a re-applied steer event cannot duplicate the captured text.
   const stableSteerId = String(data.eventId || data.workflowGroupId || data.beforeMessageId || '').trim();
   const commentaryId = `steer_commentary_${stableSteerId || `len_${pendingAnswer.length}`}`;
-  if (pendingAnswer && !traces.some((trace) => trace?.id === commentaryId)) traces.push({
+  if (pendingAnswer && !serverOwnsBefore && !traces.some((trace) => trace?.id === commentaryId)) traces.push({
     id: commentaryId,
     type: 'think', text: pendingAnswer, time: Date.now(),
     extra: { source: 'agent_thought', visibility: 'user', reasoningKind: 'full_thought' },
@@ -71,7 +76,7 @@ export function appendChatSteerWorkflowSplit({
   addProcessEntry?.(sid, 'warn', `Chat steer queued: ${text.slice(0, 180)}`, { actor: 'Chat Steer', eventId: data.eventId, runtimeId: data.runtimeId });
   const continuationStart = sess.processLog.length;
   if (st || entries.length || traces.length) sess.history.push({
-    role: 'assistant', content: '', timestamp: Date.now(), workStartedAt: started,
+    role: 'assistant', content: serverOwnsBefore ? pendingAnswer : '', timestamp: Date.now(), workStartedAt: started,
     liveTraceEntries: traces, processEntries: entries, _steerTimerAnchor: timerAnchor,
     suppressWorkTimer: !timerAnchor, workflowGroupId: groupId, workflowPart: 'before_interruption',
     workflowLabel: 'Tool stream before steer', ...(data.beforeMessageId ? { messageId: data.beforeMessageId } : {}),
