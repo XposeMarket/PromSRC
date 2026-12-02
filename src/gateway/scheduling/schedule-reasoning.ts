@@ -2,8 +2,8 @@
  * schedule-reasoning.ts — per-job reasoning level for scheduled jobs.
  *
  * A job may pin a model route ("provider/model") and, with it, a reasoning level.
- * Levels are model-specific (Grok 4.6 offers low..xhigh, Opus 5.5 low..max, some
- * OpenAI models also offer none), so a level is only stored and applied together
+ * Levels are model-specific (Grok 4.6 offers low..xhigh, Opus 5.5 low..max, and
+ * non-reasoning Grok slugs none), so a level is only stored and applied together
  * with an explicit model. Without one the run uses the owner's normal reasoning
  * (main chat's setting, or the agent's own).
  *
@@ -18,10 +18,14 @@ function splitRoute(route: unknown): { provider: string; model: string } {
   return slash > 0 ? { provider: raw.slice(0, slash), model: raw.slice(slash + 1) } : { provider: '', model: '' };
 }
 
-/** Reasoning levels the route's model offers; [] when there is no route or nothing to adjust. */
+/**
+ * Reasoning levels a job can pin for the route's model; [] when there is no route or nothing to adjust.
+ * 'none' is left out: the chat path turns it into "thinking off", which the Codex adapter sends as no
+ * effort at all (the provider default), so pinning it would not do what it says.
+ */
 export function scheduleReasoningLevels(route: unknown): ReasoningEffort[] {
   const { provider, model } = splitRoute(route);
-  return provider && model ? getReasoningCapability(provider, model).efforts.slice() : [];
+  return provider && model ? getReasoningCapability(provider, model).efforts.filter((level) => level !== 'none') : [];
 }
 
 function normalizeLevel(value: unknown): string {

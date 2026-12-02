@@ -108,7 +108,9 @@ export function normalizeScheduleToolContextRefs(value: any, existing: any[] = [
     const title = String(raw?.title || '').trim().slice(0, 160);
     const content = String(raw?.content || '').trim().slice(0, 12000);
     if (!title || !content) return null;
-    const id = String(raw?.id || `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`).trim();
+    // Ids are kept verbatim: trimming made ' a' and 'a' the same reference (Astra, PR #1063).
+    const rawId = String(raw?.id ?? '');
+    const id = rawId.trim() ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prior = existingById.get(id) || {};
     return {
       id,

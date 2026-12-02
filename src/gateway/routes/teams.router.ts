@@ -29,7 +29,8 @@ import { dismissTeamSuggestion } from '../teams/team-detector';
 import { claimAgentForTeamWorkspace, ensureTeamAgentIdentity } from '../teams/team-workspace';
 import { AGENT_PROMPT_FILENAME, readAgentPromptFile, writeAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { ensureScheduleRuntimeForAgent } from '../scheduling/schedule-agent';
-import { normalizeScheduleSpec, parseSchedulePattern } from '../scheduling/schedule-pattern';
+import { normalizeScheduleSpec, parseSchedulePattern, scheduleSpecHasFields } from '../scheduling/schedule-pattern';
+import { validateScheduleTimezone } from '../scheduling/cron-scheduler';
 import { checkScheduleReasoning } from '../scheduling/schedule-reasoning';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1771,8 +1772,9 @@ function normalizeScheduleContextRefs(value: any, existing: any[] = [], { saniti
     // Writes keep ids to a safe token (or mint one). Reads return stored ids unchanged so a legacy
     // id stays stable for the per-reference routes; the editors only render ids in escaped attributes.
     // Reads keep the stored id verbatim (no trim), so two ids that differ only by spaces never collide.
+    // A write keeps an id that is already stored on this job exactly, so a legacy id is not reminted.
     const rawId = String(raw?.id ?? '');
-    const safe = /^[A-Za-z0-9_.:-]{1,100}$/.test(rawId);
+    const safe = /^[A-Za-z0-9_.:-]{1,100}$/.test(rawId) || existingById.has(rawId);
     const id = rawId.trim() && (safe || !sanitizeIds) ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prior = existingById.get(id) || {};
     return {
@@ -1803,33 +1805,27 @@ function readSchedulePrompt(value: any): string {
 }
 
 // Over-long context references are refused, not silently cut (the store keeps 160 / 12,000 chars).
+// Malformed input is refused too: a non-list used to become [] and erase every saved reference, and an
+// entry without a title or text was silently dropped. [] stays the explicit way to clear them.
 function checkScheduleContextRefs(value: any): void {
-  if (!Array.isArray(value)) return;
+  if (value === undefined || value === null) return;
+  if (!Array.isArray(value)) throw scheduleInputError('context_refs must be a list of { title, content }.');
   for (const ref of value) {
+    if (!String(ref?.title ?? '').trim() || !String(ref?.content ?? '').trim()) throw scheduleInputError('Each context reference needs a title and some text.');
     if (String(ref?.title ?? '').trim().length > 160) throw scheduleInputError('Context reference titles are limited to 160 characters.');
     if (String(ref?.content ?? '').trim().length > 12000) throw scheduleInputError('Context references are limited to 12,000 characters each.');
   }
 }
 
 // The schedule part of a POST/PUT body, or null when none was sent. An empty one (`pattern: ""`,
-// `schedule: {}`) is refused: normalizeScheduleSpec would otherwise default it to daily at 09:00.
-const SCHEDULE_SPEC_FIELDS = [
-  'run_at', 'runAt', 'at', 'cron', 'pattern', 'text', 'natural_language', 'naturalLanguage',
-  'time', 'at_time', 'atTime', 'every_hours', 'everyHours', 'interval_hours', 'every_days', 'everyDays',
-  'interval_days', 'days_of_week', 'daysOfWeek', 'weekdays', 'repeat', 'recurrence', 'preset',
-];
-
+// `schedule: {}`) is refused: only fields normalizeScheduleSpec reads count (scheduleSpecHasFields,
+// shared with the schedule tools), so a typo such as `patern` is refused, not defaulted to 09:00.
 function readScheduleSpecInput(body: any): any | null {
   const hasPattern = body?.pattern !== undefined;
   const hasSchedule = body?.schedule !== undefined;
   if (!hasPattern && !hasSchedule) return null;
   const spec = hasSchedule ? body.schedule : { pattern: body.pattern };
-  // Only fields normalizeScheduleSpec reads count, so a typo such as `patern` is refused, not defaulted.
-  const meaningful = !!spec && typeof spec === 'object' && SCHEDULE_SPEC_FIELDS.some((key) => {
-    const value = spec[key];
-    return Array.isArray(value) ? value.length > 0 : String(value ?? '').trim() !== '';
-  });
-  if (!meaningful) throw scheduleInputError('The schedule is empty. Send a cron pattern, plain-English text or a one-time run_at.');
+  if (!scheduleSpecHasFields(spec)) throw scheduleInputError('The schedule is empty. Send a cron pattern, plain-English text or a one-time run_at.');
   return spec;
 }
 
@@ -1840,6 +1836,13 @@ function normalizeScheduleInput(spec: any, timezone: string) {
   } catch (err: any) {
     throw scheduleInputError(String(err?.message || err));
   }
+}
+
+// A bad timezone is a 400 checked before any side effect (owner runtime creation), on POST and PUT.
+function checkScheduleTimezone(timezone: any): void {
+  if (timezone === undefined || timezone === null || timezone === '') return;
+  const error = validateScheduleTimezone(String(timezone));
+  if (error) throw scheduleInputError(error);
 }
 
 // A newly supplied one-time run must be in the future (the editors check too, but time can pass in transit).
@@ -1929,6 +1932,7 @@ router.post('/api/schedules', (req: any, res: any) => {
     const scheduleModel = readScheduleModel(req.body?.model);
     // A reasoning level is only kept together with a model it belongs to (400 otherwise).
     const scheduleReasoning = checkScheduleReasoning(req.body?.reasoning_effort, scheduleModel);
+    checkScheduleTimezone(timezone);
     const selectedTeamId = String(team_id || '').trim();
     if (selectedTeamId && !getManagedTeam(selectedTeamId)) {
       return res.status(404).json({ success: false, error: `Team not found: ${selectedTeamId}` });
@@ -2029,6 +2033,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
       const scheduleReasoning = hasReasoning
         ? checkScheduleReasoning(req.body.reasoning_effort, hasModel ? scheduleModel : existing.model)
         : '';
+      checkScheduleTimezone(timezone);
       checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
       const scheduleSpec = readScheduleSpecInput(req.body);
       const hasPattern = scheduleSpec !== null;

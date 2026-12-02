@@ -2062,7 +2062,7 @@ export function resolveConfiguredAgentReasoning(
 }
 export type ReasoningOptions = {
   enabled?: boolean;
-  level?: 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'extra_high' | 'max' | 'ultra';
+  level?: 'low' | 'medium' | 'high' | 'xhigh' | 'extra_high' | 'max' | 'ultra';
 };
 export const ROLLING_COMPACTION_SUMMARY_PREFIX = '[Rolling context summary]';
 export const LEGACY_COMPACTION_SUMMARY_PREFIX = '[Compacted context summary]';

@@ -142,10 +142,20 @@ assert.match(router, /\/\^\[A-Za-z0-9_\.:-\]\{1,100\}\$\/\.test\(rawId\)/, 'cont
 // Astra round 3: stored ids are read back verbatim (trimming merged ' a' and 'a'), and only known
 // schedule fields count, so a typo key ({ patern: ... }) is refused instead of defaulting to 09:00.
 assert.match(router, /const id = rawId\.trim\(\) && \(safe \|\| !sanitizeIds\) \? rawId :/);
-assert.match(router, /const meaningful = !!spec && typeof spec === 'object' && SCHEDULE_SPEC_FIELDS\.some\(/);
+assert.match(router, /if \(!scheduleSpecHasFields\(spec\)\) throw scheduleInputError/);
+// Astra round 4: the same known-fields rule lives in the shared parser, so the schedule tools refuse a
+// typo too; malformed context_refs (non-list, entry without title/text) are 400 instead of erasing refs;
+// a stored legacy id is kept on writes; a bad timezone is 400 before owner side effects; the subagent
+// tool path keeps ids verbatim.
+assert.match(read('src/gateway/scheduling/schedule-pattern.ts'), /if \(!scheduleSpecHasFields\(schedule\)\) \{/);
+assert.match(router, /if \(!Array\.isArray\(value\)\) throw scheduleInputError\('context_refs must be a list/);
+assert.match(router, /Each context reference needs a title and some text\./);
+assert.match(router, /const safe = \/\^\[A-Za-z0-9_\.:-\]\{1,100\}\$\/\.test\(rawId\) \|\| existingById\.has\(rawId\);/);
+assert.equal((router.match(/checkScheduleTimezone\(timezone\);/g) || []).length, 2, 'POST and PUT check the timezone first');
+assert.match(read('src/gateway/agents-runtime/subagent-executor.ts'), /const id = rawId\.trim\(\) \? rawId : `ref_/);
 assert.equal((router.match(/\{ sanitizeIds: true \}/g) || []).length, 2, 'POST and PUT /api/schedules sanitize ref ids');
 assert.match(router, /function readScheduleSpecInput\(body: any\)/);
-assert.match(router, /if \(!meaningful\) throw scheduleInputError\('The schedule is empty/);
+assert.match(router, /throw scheduleInputError\('The schedule is empty/);
 assert.equal((router.match(/limited to a 160-character title and 12,000 characters of text/g) || []).length, 2, 'per-reference POST and PUT refuse oversized refs');
 assert.doesNotMatch(router, /String\(req\.body\.content\)\.trim\(\)\.slice\(0, 12000\)/);
 assert.match(desktop, /if \(!job \|\| name !== job\.name\.trim\(\)\) body\.name = name;/);
@@ -159,7 +169,8 @@ assert.match(router, /checkScheduleReasoning\(req\.body\.reasoning_effort, hasMo
 assert.match(router, /if \(hasReasoning\) partial\.reasoningEffort = scheduleReasoning \|\| undefined;/, 'PUT can set and clear the level');
 const routePicker = read('web-ui/src/components/model-route-choices.js');
 assert.match(routePicker, /export function bindModelRoutePicker\(/);
-assert.match(routePicker, /effortOptions\(providerId, modelId, false\)/, 'levels come from the selected model');
+assert.match(routePicker, /effortOptions\(providerId, modelId, false\)\.filter\(\(value\) => value !== 'none'\)/, 'levels come from the selected model, without none');
+assert.match(routePicker, /route: \(\) => legacy \|\|/, 'a stored bare model name is returned unchanged (untouched Save never clears it)');
 assert.match(desktop, /\(job \? reasoning !== job\.reasoning : reasoning\)\) body\.reasoning_effort = reasoning;/, 'desktop sends the level only when changed');
 assert.match(mobile, /\(snapshot \? reasoning !== snapshot\.reasoning : reasoning\)\) body\.reasoning_effort = reasoning;/, 'mobile sends the level only when changed');
 assert.match(mobile, /data-field="provider"[\s\S]*data-field="model"[\s\S]*data-field="reasoning"/, 'mobile has the three selectors');

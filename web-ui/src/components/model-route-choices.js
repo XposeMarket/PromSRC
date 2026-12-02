@@ -54,7 +54,10 @@ export function formatModelRouteSummary(route, reasoning = '') {
  * keeps the reasoning level only if the new model offers it.
  *
  * State lives here, not in the DOM, so a save before the catalog loads keeps the saved
- * route, and a saved provider or model that is no longer listed stays selected.
+ * route, and a saved provider or model that is no longer listed stays selected. A stored
+ * value that is not "provider/model" (the schedule tools accept a bare model name) stays
+ * selected as "(current)" and is returned unchanged until the user picks something else.
+ * Levels leave out 'none' (see schedule-reasoning.ts: the chat path cannot deliver it).
  *
  * Returns { route(), reasoning(), set(route, reasoning), setChoices(groups), setDefaultLabel(label) }.
  */
@@ -62,16 +65,26 @@ export function bindModelRoutePicker({ provider, model, reasoning, detail = [] }
   let choices = Array.isArray(groups) ? groups : [];
   let loaded = Array.isArray(groups);
   let defLabel = defaultLabel;
+  const LEGACY = '__current__';
   let providerId = '';
   let modelId = '';
   let level = '';
+  let legacy = ''; // a stored value that is not provider/model, kept as is
   const option = (value, label, selected) => `<option value="${escHtml(value)}"${selected ? ' selected' : ''}>${escHtml(label)}</option>`;
   const groupFor = (id) => choices.find((group) => group.providerId === id);
   const modelsFor = (id) => (groupFor(id)?.models || []).map((m) => ({ id: m.value.slice(id.length + 1), label: m.label }));
-  const levelsFor = () => (providerId && modelId ? effortOptions(providerId, modelId, false) : []);
+  const levelsFor = () => (providerId && modelId ? effortOptions(providerId, modelId, false).filter((value) => value !== 'none') : []);
 
   const render = () => {
     if (!provider || !model || !reasoning) return;
+    if (legacy) {
+      provider.innerHTML = option('', defLabel, false) + option(LEGACY, `${legacy} (current)`, true)
+        + choices.map((group) => option(group.providerId, group.label, false)).join('');
+      for (const el of detail) if (el) el.style.display = 'none';
+      model.innerHTML = '';
+      reasoning.innerHTML = '';
+      return;
+    }
     let html = option('', defLabel, !providerId);
     if (providerId && !groupFor(providerId)) {
       const name = BUILTIN_PROVIDER_LABELS[providerId] || providerId;
@@ -99,6 +112,8 @@ export function bindModelRoutePicker({ provider, model, reasoning, detail = [] }
   const fitLevel = () => { if (level && !levelsFor().includes(level)) level = ''; };
 
   provider?.addEventListener('change', () => {
+    if (provider.value === LEGACY) return;
+    legacy = '';
     providerId = provider.value;
     modelId = providerId ? (modelsFor(providerId)[0]?.id || '') : '';
     fitLevel();
@@ -112,10 +127,11 @@ export function bindModelRoutePicker({ provider, model, reasoning, detail = [] }
   reasoning?.addEventListener('change', () => { level = reasoning.value; });
 
   const api = {
-    route: () => (providerId && modelId ? `${providerId}/${modelId}` : ''),
-    reasoning: () => (providerId && modelId ? level : ''),
+    route: () => legacy || (providerId && modelId ? `${providerId}/${modelId}` : ''),
+    reasoning: () => (!legacy && providerId && modelId ? level : ''),
     set(nextRoute, nextEffort) {
       ({ provider: providerId, model: modelId } = splitRoute(nextRoute));
+      legacy = providerId ? '' : String(nextRoute || '').trim();
       level = String(nextEffort || '').trim().toLowerCase();
       fitLevel(); // a stored level this model no longer offers is not applied at run time either
       render();

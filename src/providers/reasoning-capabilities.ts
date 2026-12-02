@@ -103,6 +103,9 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
 
   if (id === 'perplexity') return { efforts: ['low', 'medium', 'high'] };
   if (id === 'xai') {
+    // Same model list as shouldSendReasoningEffort in openai-compat-adapter.ts: other Grok slugs
+    // (non-reasoning, composer, build, 4.20 reasoning) never receive an effort, so offer none.
+    if (!/^(?:grok-latest$|grok-4\.(?:3|5|6|7)(?:-|$)|grok-4\.20-multi-agent(?:-|$)|grok-3-mini(?:-|$))/.test(name)) return { efforts: [] };
     return {
       // docs.x.ai: xhigh is available on grok-4.6 and later (+ 4.20 multi-agent).
       efforts: /^(?:grok-4\.(?:6|7)(?:-|$)|grok-4\.20-multi-agent(?:-|$))/.test(name)

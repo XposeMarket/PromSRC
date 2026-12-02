@@ -28,6 +28,14 @@ async function main() {
   assert.throws(() => checkScheduleReasoning('max', 'xai/grok-4.6'), (err: any) => err.status === 400 && /low, medium, high, xhigh/.test(err.message));
   assert.ok(scheduleReasoningFits('', 'xai/grok-4.6'));
   assert.ok(!scheduleReasoningFits('xhigh', 'xai/grok-4.5'));
+  // Only levels that actually reach the provider (Astra round 4): Grok slugs the xAI adapter never sends an
+  // effort for offer none, and 'none' is not pinnable (the chat path sends it as no effort at all).
+  assert.deepEqual(scheduleReasoningLevels('xai/grok-4.20-0309-non-reasoning'), []);
+  assert.deepEqual(scheduleReasoningLevels('xai/grok-composer-2.5-fast'), []);
+  assert.deepEqual(scheduleReasoningLevels('xai/grok-4.3-latest'), ['low', 'medium', 'high']);
+  assert.ok(!scheduleReasoningLevels('openai_codex/gpt-6.1-terra').includes('none' as any));
+  assert.throws(() => checkScheduleReasoning('high', 'xai/grok-4.20-0309-non-reasoning'), /no adjustable reasoning/);
+  assert.throws(() => checkScheduleReasoning('none', 'openai_codex/gpt-6.1-terra'), (err: any) => err.status === 400);
 
   // 3. Run-time options: only with the job's own model, and never for a level the model no longer offers.
   assert.deepEqual(scheduleReasoningOptions('xai/grok-4.6', 'xhigh'), { enabled: true, level: 'xhigh' });
@@ -86,6 +94,17 @@ async function main() {
   const ids = (reloaded.getJobs().find((job) => job.id === refsJob.id)!.context_refs || []).map((ref) => ref.id);
   assert.deepEqual(ids.slice(0, 2), ['a', ' a'], 'ids kept verbatim across a reload');
   assert.match(ids[2], /^ref_/, 'a blank id gets a generated one');
+
+  // 7. A malformed schedule object never replaces a schedule through the tools (shared parser).
+  const { normalizeScheduleSpec } = await import('./schedule-pattern');
+  assert.throws(() => normalizeScheduleSpec({ kind: 'recurring', patern: '0 20 * * 5' }, 'UTC'), /no time or pattern/);
+  assert.throws(() => normalizeScheduleSpec({ kind: 'recurring' }, 'UTC'), /no time or pattern/);
+  assert.equal((normalizeScheduleSpec({ repeat: 'weekdays', time: '08:30' }, 'UTC') as any).cron, '30 8 * * 1-5');
+  const { scheduleJobPatchTool } = await import('./schedule-admin-tools');
+  const friday = scheduler.createJob({ ...base, name: 'friday', schedule: '0 20 * * 5' });
+  const patched = scheduleJobPatchTool(scheduler as any, { job_id: friday.id, action: 'apply', confirm: true, schedule: { kind: 'recurring', patern: '0 9 * * *' } });
+  assert.equal(patched.success, false, 'typo schedule patch refused');
+  assert.equal(stored(friday.id).schedule, '0 20 * * 5', 'schedule untouched');
 }
 
 main().then(() => {
