@@ -26,6 +26,7 @@ import { showTutorial } from '../onboarding/tutorial-overlay.js';
 import { renderProviderUsageCard } from './HubPage.js';
 import { effortOptions, validEffort, supportsFastSpeed, reasoningCapability } from '../reasoning-capabilities.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
+import { mountInAppBrowserSettings } from '../features/browser-settings/inapp-browser-settings.js';
 import { formatModelDisplayName, relabelModelSelect } from '../model-display.js';
 import { mountProviderAccountsList } from '../settings/provider-accounts-list.js';
 import { initSettingsMobileNav, showMobileSettingsPage } from '../settings/settings-mobile-nav.js';
@@ -3542,6 +3543,7 @@ async function openSettings(tab) {
     }),
     loadChromeProfileSettings().catch(() => {}),
     loadChromeSigninSync().catch(() => {}),
+    mountInAppBrowserSettings(document.getElementById('settings-inapp-browser-rows')).catch(() => {}),
     loadSessionCompactionSettings().catch(() => {}),
     loadAutoSettleSettings().catch(() => {}),
   ];

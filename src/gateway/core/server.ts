@@ -20,6 +20,7 @@ import { getConfig } from '../../config/config';
 import { getPublicWebUiRoot, hasPublicWebUiBuild, isPublicDistributionBuild, resolvePrometheusRoot } from '../../runtime/distribution.js';
 import { setWss, setWsClientStreamFocus } from '../comms/broadcaster';
 import { hookBus } from '../hooks';
+import { readSystemCpuPercent } from './system-cpu';
 import { isGatewayListenerReopenInProgress, shouldExitOnGatewayListenerError } from '../runtime/handoff-replacement-bind';
 import { trackInflightHttp } from '../runtime/inflight-http';
 import { listPendingStartupNotifications, markStartupNotificationDelivered } from '../lifecycle';
@@ -514,7 +515,7 @@ function tryRawGatewayFastPath(
   const gpuAvailable = !!(gpuInfo?.nvidiaAvailable || gpuInfo?.amdAvailable || gpuInfo?.appleSilicon);
   sendRawJson(res, {
     system: {
-      cpu_percent: 0,
+      cpu_percent: readSystemCpuPercent(),
       memory_percent: totalMem > 0 ? (usedMem / totalMem) * 100 : 0,
       memory_used_gb: usedMem / (1024 ** 3),
       memory_total_gb: totalMem / (1024 ** 3),

@@ -36,6 +36,7 @@ const net        = require('net');
 const fs         = require('fs');
 const { pathToFileURL } = require('url');
 const crypto     = require('crypto');
+const os         = require('os');
 const {
   isLocalGatewayUrl,
   isTrustedRendererUrl,
@@ -45,7 +46,26 @@ const {
   parseWindowsListeningPids,
 } = require('./security');
 const { getNativeBrowserViewImplementations } = require('./native-browser-view');
-const { normalizeSteps, runSteps } = require('./native-browser-input');
+const { normalizeSteps, runSteps, nativeKeyEventParams } = require('./native-browser-input');
+const {
+  nativeDeepTarget, buildNativeSnapshotScript, buildNativeLocateScript, collectNativeFrameElements,
+  formatNativeSnapshot, locateNativeFrameElement, runInFrame,
+} = require('./native-browser-frames');
+const { DRAG_PROBE_ARM, DRAG_PROBE_READ, nativeDragEnd, dragWithCdp, describeNativeDrag } = require('./native-browser-drag');
+const { READ_VIEWPORT_SCRIPT, planNativeViewport, applyNativeViewport, reapplyNativeViewport, describeNativeViewport } = require('./native-browser-viewport');
+const {
+  classifyNativePermission, nativePermissionKinds, webOrigin, createSitePermissionStore,
+  createNativePermissionBroker, decideNativePermissionCheck,
+} = require('./native-browser-permissions');
+const { installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs } = require('./native-browser-dialogs');
+const { buildNativeFillScript, buildNativeReadbackScript, verifyTypedFill } = require('./native-browser-forms');
+const { createNativeBrowserLeaseManager } = require('./native-browser-leases');
+const { assertNativeTabUsable, withNativePageTimeout, loadNativeUrlWithBudget } = require('./native-browser-errors');
+const {
+  NATIVE_SLEEP_SAFETY_SCRIPT, NATIVE_EDIT_TRACKER_SCRIPT, resolveNativeBrowserMemoryPolicy, nativeMemoryPressure,
+  planNativeTabCloses, planNativeTabSleeps, describeNativeTabSleep, sumNativeBrowserPageBytes,
+} = require('./native-browser-memory');
+const { createNativeAdBlocker } = require('./native-browser-adblock');
 const {
   DEFAULT_UPDATE_CHANNEL,
   UPDATE_CHANNELS,
@@ -71,7 +91,6 @@ const {
   getNativeBrowserOSProcessId,
   normalizeElectronProcessMetrics,
   resolveNativeBrowserIdleCloseMs,
-  shouldCloseIdleNativeBrowserView,
   shouldLogNativeBrowserResource,
 } = require('./native-browser-resource-policy');
 // ─── Config ────────────────────────────────────────────────────────────────
@@ -914,11 +933,35 @@ const nativeBrowserSessionPartitions = new Map(); // sessionId -> partition
 const nativeBrowserSessionTabs = new Map(); // `${sessionId}::${profileKey}` -> { partition, tabIds, activeTabId }
 const nativeBrowserProfileSessions = new Map(); // imported profile id -> Electron Session
 const nativeBrowserAutomationHosts = new Map(); // tab registry key -> hidden, non-focusable host
-const nativeBrowserActivityLeases = new Map(); // tab registry key -> { timer, expiresAt }
 const nativeBrowserActiveInputs = new Map(); // tab key -> AbortController; reject concurrent input
 const NATIVE_BROWSER_AUTOMATION_SIZE = { width: 1280, height: 800 };
+// Hidden tabs lay out at the size of the user's browser panel (the last one
+// shown), so a page an agent worked on looks the same when the user opens it.
+// A panel narrower than this keeps the desktop default instead of forcing
+// phone layouts on every agent tab; browser_session(action:"viewport") sets
+// an exact size.
+const NATIVE_BROWSER_PANEL_SYNC_MIN = { width: 800, height: 500 };
+let nativeLastPanelSize = null;
+const nativeBrowserViewportOverrides = new Map(); // tab key -> { metrics, zoom } (native-browser-viewport.js)
+// Activity leases (native-browser-leases.js): a hidden tab renders while an
+// action runs plus a warm grace period. Up to MAX tabs at once; more wait in
+// a queue for LEASE_WAIT_MS instead of failing.
 const NATIVE_BROWSER_LEASE_MS = 12000;
-const NATIVE_BROWSER_MAX_LEASES = 2;
+const NATIVE_BROWSER_MAX_LEASES = 4;
+const NATIVE_BROWSER_LEASE_WAIT_MS = 8000;
+// Page-bound work (scripts, input) reports a busy page after this long, well
+// before the gateway's own RPC timeout, so the agent learns what went wrong.
+const NATIVE_BROWSER_PAGE_TIMEOUT_MS = 10000;
+// open/navigate return after this long with "still loading" instead of failing.
+const NATIVE_BROWSER_LOAD_BUDGET_MS = 15000;
+const nativeBrowserLeases = createNativeBrowserLeaseManager({
+  max: NATIVE_BROWSER_MAX_LEASES,
+  graceMs: NATIVE_BROWSER_LEASE_MS,
+  waitMs: NATIVE_BROWSER_LEASE_WAIT_MS,
+  keyOf: (view) => { const meta = nativeViewMeta(view); return nativeTabKey(meta.partition, meta.tabId); },
+  activate: (view) => activateNativeBrowserLease(view),
+  deactivate: (view) => deactivateNativeBrowserLease(view),
+});
 // Diagnostics are kept with the native WebContents rather than in the
 // gateway. That makes screenshots/console/network reads survive a gateway
 // restart or a lost in-memory session mapping.
@@ -933,6 +976,111 @@ const NATIVE_BROWSER_RESOURCE_LOG_INTERVAL_MS = 60_000;
 const NATIVE_BROWSER_RESOURCE_HIDDEN_LOG_INTERVAL_MS = 30 * 60_000;
 // Hidden tabs untouched for this long are closed. PROMETHEUS_NATIVE_BROWSER_IDLE_CLOSE_HOURS=0 disables it.
 const NATIVE_BROWSER_IDLE_CLOSE_MS = resolveNativeBrowserIdleCloseMs(process.env.PROMETHEUS_NATIVE_BROWSER_IDLE_CLOSE_HOURS);
+// Memory guardrails (native-browser-memory.js): hidden tabs SLEEP (renderer
+// freed; URL and title kept; reloaded when selected or used) when idle, over
+// the awake-tab caps or under memory pressure. The gateway pushes the user's
+// settings (awake tabs per chat, ad blocking) with /policy.
+let nativeBrowserMemoryPolicy = resolveNativeBrowserMemoryPolicy({ closeAfterMs: NATIVE_BROWSER_IDLE_CLOSE_MS }, process.env, os.totalmem());
+const nativeBrowserSleepingTabs = new Map(); // tab key -> { sessionId, partition, tabId, url, title, lastActivityAt, sleptAt, reason }
+const nativeBrowserTabNotes = new Map();     // sessionId -> lines reported in that session's next RPC reply
+const nativeAdBlocker = createNativeAdBlocker();
+let nativeBrowserPolicyStamp = '';
+// Site permissions (native-browser-permissions.js, plans/inapp-browser-permissions/PLAN.md):
+// nothing sensitive is granted without the user's answer.
+let nativeSitePermissionStore = null;
+const nativeSitePermissions = () => (nativeSitePermissionStore ||= createSitePermissionStore(path.join(app.getPath('userData'), 'inapp-site-permissions.json')));
+// Tracked by Session object, not profile name: a re-imported profile can get a
+// new session under the same name, and it must get handlers too.
+const nativePermissionSessions = new WeakSet();
+let nativePermissionBrokerInstance = null;
+// The tab is the one on screen in the browser panel (not a hidden/agent tab).
+const nativeTabOnScreen = (meta) => !!(meta && meta.partition === presentedNativePartition && meta.tabId === presentedNativeTabId
+  && nativeBrowserState.attached && nativeBrowserState.visible);
+function nativePermissionBroker() {
+  if (nativePermissionBrokerInstance) return nativePermissionBrokerInstance;
+  nativePermissionBrokerInstance = createNativePermissionBroker({
+    store: nativeSitePermissions(),
+    onChange: ({ type, request }) => {
+      if (type === 'pending') {
+        noteNativeTab(request.sessionId, `${request.text}. The user has been asked (a bar above the page and a card in this chat). It stays blocked unless they allow it; agents cannot answer it.`);
+      } else {
+        const how = request.reason === 'timeout' ? 'blocked: no answer in time'
+          : request.reason === 'tab-closed' ? 'blocked: the tab closed or left the page'
+          : request.granted ? `allowed by the user${request.reason === 'user:allow-always' ? ' (remembered for this site)' : ' (this time)'}` : 'blocked by the user (remembered for this site)';
+        noteNativeTab(request.sessionId, `Site permission: ${request.text}: ${how}.`);
+      }
+      if (request.partition === presentedNativePartition && request.tabId === presentedNativeTabId) broadcastNativeBrowserState();
+    },
+  });
+  return nativePermissionBrokerInstance;
+}
+// Origin of who is asking: an http(s) origin, or for blob: (and other) URLs the origin they were made under; '' when opaque.
+function requesterOrigin(url) {
+  const direct = webOrigin(url);
+  if (direct) return direct;
+  try { return webOrigin(new URL(String(url || '')).origin); } catch { return ''; }
+}
+
+
+// Installed on each in-app session before its first page loads.
+function ensureNativeBrowserPermissionHandlers(networkSession, partitionName) {
+  if (!networkSession) return;
+  if (nativePermissionSessions.has(networkSession)) return;
+  nativePermissionSessions.add(networkSession);
+  const partition = String(partitionName || '').trim() || 'default';
+  try {
+    networkSession.setPermissionRequestHandler((wc, permission, callback, details = {}) => {
+      let settled = false;
+      const reply = (granted) => { if (!settled) { settled = true; try { callback(granted === true); } catch {} } };
+      try {
+        const cls = classifyNativePermission(permission);
+        if (cls !== 'ask') return reply(cls === 'allow');
+        const target = getNativeViewByWebContentsId(wc?.id);
+        let topUrl = '';
+        try { topUrl = wc?.getURL?.() || ''; } catch {}
+        const origin = webOrigin(topUrl);
+        // Not an in-app tab, or not a web page (file:, data:, about:): fail closed.
+        if (!target || !origin) return reply(false);
+        const meta = nativeViewMeta(target);
+        const requester = requesterOrigin(details.requestingUrl);
+        // A child frame counts as a frame even when its URL is not http(s) (data:, about:srcdoc, sandboxed, blob:).
+        const fromFrame = details.isMainFrame === false && requester !== origin ? (requester || 'an embedded frame') : '';
+        const decision = nativePermissionBroker().request({
+          partition, origin, kinds: nativePermissionKinds(permission, details),
+          sessionId: String(meta.sessionId || ''), tabId: String(meta.tabId || ''),
+          fromFrame,
+          onScreen: nativeTabOnScreen(meta),
+        }, reply);
+        if (decision === 'deny-cap') noteNativeTab(meta.sessionId, 'Too many permission requests are waiting on this tab; a new one was denied.');
+      } catch (error) {
+        writeGatewayLog(`[main][site-permissions] request failed: ${error?.message || error}\n`);
+        reply(false);
+      }
+    });
+    // Checks (navigator.permissions.query) only report what was allowed; they never grant.
+    networkSession.setPermissionCheckHandler((wc, permission, requestingOrigin, details = {}) => {
+      let topUrl = '';
+      try { topUrl = wc?.getURL?.() || ''; } catch {}
+      const origin = webOrigin(topUrl) || webOrigin(details.embeddingOrigin) || webOrigin(requestingOrigin);
+      const target = wc ? getNativeViewByWebContentsId(wc.id) : null;
+      // A frame of another site asking never reads the page's remembered allow.
+      return decideNativePermissionCheck({ store: nativeSitePermissions(), partition, origin, permission, mediaType: details.mediaType,
+        requestingOrigin, onScreen: target ? nativeTabOnScreen(nativeViewMeta(target)) : false });
+    });
+    // No device chooser exists: HID / serial / USB pick nothing and are never granted.
+    networkSession.setDevicePermissionHandler?.(() => false);
+    // No screen picker either: screen capture is refused explicitly, so a
+    // future Electron default can never open it up.
+    networkSession.setDisplayMediaRequestHandler?.((_request, cb) => { try { cb({}); } catch {} });
+    for (const name of ['select-hid-device', 'select-serial-port', 'select-usb-device']) {
+      networkSession.on(name, (event, _details, callback) => { event.preventDefault(); try { callback(); } catch {} });
+    }
+  } catch (error) {
+    writeGatewayLog(`[main][site-permissions] could not install handlers for ${partition}: ${error?.message || error}\n`);
+  }
+}
+let nativeBrowserMemoryCheckTimer = null;
+let nativeBrowserMemoryEnforcing = false;
 const NATIVE_BROWSER_RESOURCE_MAX_VIEWS_PER_SAMPLE = 16;
 let nativeBrowserResourceTimer = null;
 let nativeBrowserResourceSampleInFlight = false;
@@ -2294,7 +2442,7 @@ function detachNativeBrowserView(view) {
 // activity lease, then hide again. Presentation reparents the same view.
 function nativeAutomationSize(view) {
   const meta = nativeViewMeta(view);
-  const last = meta.automationSize || NATIVE_BROWSER_AUTOMATION_SIZE;
+  const last = meta.automationSize || nativeLastPanelSize || NATIVE_BROWSER_AUTOMATION_SIZE;
   return { width: Math.max(320, Math.min(1920, last.width || 1280)), height: Math.max(240, Math.min(1080, last.height || 800)) };
 }
 function parkNativeBrowserView(view) {
@@ -2339,30 +2487,12 @@ function unparkNativeBrowserView(view) {
   try { host.destroy(); } catch {}
   if (!view.webContents?.isDestroyed?.()) applyNativeBrowserVisibilityPolicy(view, meta.presented);
 }
-function releaseNativeBrowserLease(view) {
+// Lease bookkeeping (who holds a slot, the wait queue, the warm grace period)
+// lives in native-browser-leases.js; these callbacks show and hide the host.
+function activateNativeBrowserLease(view) {
   const meta = nativeViewMeta(view);
-  const key = nativeTabKey(meta.partition, meta.tabId);
-  const lease = nativeBrowserActivityLeases.get(key);
-  if (lease) clearTimeout(lease.timer);
-  nativeBrowserActivityLeases.delete(key);
-  nativeBrowserActiveInputs.get(key)?.abort();
-  nativeBrowserActiveInputs.delete(key);
-  try { if (meta.automationHost && !meta.automationHost.isDestroyed()) meta.automationHost.hide(); } catch {}
-  if (!view.webContents?.isDestroyed?.()) applyNativeBrowserVisibilityPolicy(view, meta.presented);
-}
-function leaseNativeBrowserActivity(view) {
-  const meta = nativeViewMeta(view);
-  const key = nativeTabKey(meta.partition, meta.tabId);
-  if (!nativeBrowserActivityLeases.has(key) && nativeBrowserActivityLeases.size >= NATIVE_BROWSER_MAX_LEASES) {
-    throw new Error('Maximum concurrent browser activity leases reached.');
-  }
-  const old = nativeBrowserActivityLeases.get(key);
-  if (old) clearTimeout(old.timer);
-  const expiresAt = Date.now() + NATIVE_BROWSER_LEASE_MS;
   meta.lastActivityAt = Date.now();
-  const timer = setTimeout(() => releaseNativeBrowserLease(view), NATIVE_BROWSER_LEASE_MS);
-  timer.unref?.();
-  nativeBrowserActivityLeases.set(key, { timer, expiresAt });
+  if (!view?.webContents || view.webContents.isDestroyed?.()) return;
   // showInactive creates a compositor without focus or an on-screen surface.
   const host = meta.automationHost;
   applyNativeBrowserVisibilityPolicy(view, meta.presented);
@@ -2372,6 +2502,27 @@ function leaseNativeBrowserActivity(view) {
     view.setVisible?.(true);
     if (!host.isVisible()) host.showInactive();
   }
+}
+function deactivateNativeBrowserLease(view) {
+  const meta = nativeViewMeta(view);
+  const key = nativeTabKey(meta.partition, meta.tabId);
+  nativeBrowserActiveInputs.get(key)?.abort();
+  nativeBrowserActiveInputs.delete(key);
+  try { if (meta.automationHost && !meta.automationHost.isDestroyed()) meta.automationHost.hide(); } catch {}
+  if (view?.webContents && !view.webContents.isDestroyed?.()) applyNativeBrowserVisibilityPolicy(view, meta.presented);
+}
+function releaseNativeBrowserLease(view) {
+  nativeBrowserLeases.forget(view);
+  deactivateNativeBrowserLease(view);
+}
+function nativeBrowserLeaseHeld(meta) {
+  return nativeBrowserLeases.has(nativeTabKey(meta.partition, meta.tabId));
+}
+// Waits for a free slot (FIFO, NATIVE_BROWSER_LEASE_WAIT_MS) instead of failing.
+async function leaseNativeBrowserActivity(view) {
+  await nativeBrowserLeases.acquire(view);
+  const expiresAt = Date.now() + NATIVE_BROWSER_LEASE_MS;
+  nativeViewMeta(view).activityLeaseExpiresAt = expiresAt;
   return expiresAt;
 }
 
@@ -2439,6 +2590,7 @@ function ensureNativeBrowserNetworkObserver(view, partition) {
   const key = String(partition || '').trim();
   const wc = view?.webContents;
   const networkSession = wc?.session;
+  ensureNativeBrowserPermissionHandlers(networkSession, key);
   if (!key || !networkSession?.webRequest || nativeBrowserNetworkSessions.has(key)) return;
   const completed = (details = {}) => {
     const target = getNativeViewByWebContentsId(details.webContentsId);
@@ -2465,10 +2617,30 @@ function ensureNativeBrowserNetworkObserver(view, partition) {
       ts: Date.now(),
     });
   };
+  // Ad/tracker blocking (native-browser-adblock.js): third-party requests to
+  // listed ad/tracking hosts are cancelled unless the tab's site is allowed.
+  const beforeRequest = (details = {}, callback) => {
+    let cancel = false;
+    try {
+      const target = getNativeViewByWebContentsId(details.webContentsId);
+      // The committed page URL (meta.url can still be the previous page while
+      // a new one loads its first resources).
+      let topUrl = '';
+      try { topUrl = target && !target.webContents.isDestroyed() ? target.webContents.getURL() : ''; } catch {}
+      if (!topUrl && target) topUrl = String(nativeViewMeta(target).url || '');
+      cancel = nativeAdBlocker.decide({ url: details.url, topUrl, resourceType: details.resourceType }).block === true;
+      if (cancel && target) {
+        const meta = nativeViewMeta(target);
+        meta.blockedRequests = (meta.blockedRequests || 0) + 1;
+      }
+    } catch {}
+    callback({ cancel });
+  };
   try {
     networkSession.webRequest.onCompleted(completed);
     networkSession.webRequest.onErrorOccurred(error);
-    nativeBrowserNetworkSessions.set(key, { session: networkSession, completed, error });
+    networkSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, beforeRequest);
+    nativeBrowserNetworkSessions.set(key, { session: networkSession, completed, error, beforeRequest });
   } catch (err) {
     writeGatewayLog(`[main] Failed to attach native browser network observer for ${key}: ${err?.message || err}\n`);
   }
@@ -2658,54 +2830,269 @@ async function collectNativeBrowserResourceMetrics(
   return record;
 }
 
-// Hidden tabs from finished, paused or abandoned sessions used to live until
-// the app quit, each holding a renderer process. Close the ones nobody has
-// touched for the idle limit; the presented tab and leased tabs are kept.
-function closeIdleNativeBrowserViews(now = Date.now()) {
-  if (!(NATIVE_BROWSER_IDLE_CLOSE_MS > 0)) return 0;
-  let closed = 0;
-  for (const [key, view] of [...nativeBrowserViews]) {
+function nativeTabPresented(meta) {
+  return meta.presented === true
+    || (presentedNativePartition === meta.partition && presentedNativeTabId === meta.tabId);
+}
+
+function noteNativeTab(sessionId, line) {
+  const sid = String(sessionId || '').trim();
+  if (!sid || !line) return;
+  const lines = nativeBrowserTabNotes.get(sid) || [];
+  lines.push(String(line).slice(0, 300));
+  nativeBrowserTabNotes.set(sid, lines.slice(-8));
+}
+
+function takeNativeTabNotes(sessionId) {
+  const sid = String(sessionId || '').trim();
+  const lines = nativeBrowserTabNotes.get(sid) || [];
+  nativeBrowserTabNotes.delete(sid);
+  return lines;
+}
+
+function forgetNativeTabFromRegistry(sessionId, partition, tabId) {
+  const sid = String(sessionId || '').trim();
+  const registry = getNativeTabRegistry(sid, partition, false);
+  if (!registry) return;
+  registry.tabIds = registry.tabIds.filter((id) => id !== tabId);
+  if (registry.activeTabId === tabId) registry.activeTabId = registry.tabIds[0] || '';
+  if (!registry.tabIds.length) nativeBrowserSessionTabs.delete(nativeSessionKey(sid, partition));
+}
+
+// Closes one tab (awake or asleep) and removes it from its chat's tab list.
+function closeNativeTabByKey(key, reason = '') {
+  nativeBrowserViewportOverrides.delete(key);
+  const asleep = nativeBrowserSleepingTabs.get(key);
+  let sid = '';
+  let tabId = '';
+  let title = '';
+  if (asleep) {
+    nativeBrowserSleepingTabs.delete(key);
+    forgetNativeTabFromRegistry(asleep.sessionId, asleep.partition, asleep.tabId);
+    ({ sessionId: sid, tabId, title } = asleep);
+  } else {
+    const view = nativeBrowserViews.get(key);
+    if (!view) return false;
     const meta = nativeViewMeta(view);
-    const lease = nativeBrowserActivityLeases.get(key);
-    const presented = meta.presented === true
-      || (presentedNativePartition === meta.partition && presentedNativeTabId === meta.tabId);
-    if (!shouldCloseIdleNativeBrowserView({
-      presented,
-      leaseActive: !!lease && lease.expiresAt > now,
-      lastActivityAt: meta.lastActivityAt,
-      now,
-      idleCloseMs: NATIVE_BROWSER_IDLE_CLOSE_MS,
-    })) continue;
-    const sid = String(meta.sessionId || '').trim();
-    const registry = getNativeTabRegistry(sid, meta.partition, false);
     try {
       destroyNativeBrowserView(meta.partition, meta.tabId, view);
     } catch (error) {
-      writeGatewayLog(`[main][native-browser-idle-close] failed tab=${meta.tabId}: ${error?.message || error}\n`);
-      continue;
+      writeGatewayLog(`[main][native-browser-close] failed tab=${meta.tabId}: ${error?.message || error}\n`);
+      return false;
     }
-    if (registry) {
-      registry.tabIds = registry.tabIds.filter((id) => id !== meta.tabId);
-      if (registry.activeTabId === meta.tabId) registry.activeTabId = registry.tabIds[0] || '';
-      if (!registry.tabIds.length) nativeBrowserSessionTabs.delete(nativeSessionKey(sid, meta.partition));
-    }
-    closed += 1;
-    writeGatewayLog(`[main][native-browser-idle-close] ${JSON.stringify({
-      sessionId: sid,
-      tabId: meta.tabId,
-      idleHours: Math.round(((now - Number(meta.lastActivityAt || now)) / 3_600_000) * 10) / 10,
-    })}\n`);
+    forgetNativeTabFromRegistry(meta.sessionId, meta.partition, meta.tabId);
+    sid = String(meta.sessionId || '');
+    tabId = meta.tabId;
+    title = meta.title || meta.url || '';
   }
-  return closed;
+  if (reason === 'tab-limit') {
+    noteNativeTab(sid, `Closed the oldest tab "${String(title).slice(0, 80)}" (this chat reached ${nativeBrowserMemoryPolicy.maxTabsPerSession} tabs).`);
+  }
+  writeGatewayLog(`[main][native-browser-close] ${JSON.stringify({ sessionId: sid, tabId, reason, asleep: !!asleep })}\n`);
+  return true;
+}
+
+// Frees a hidden tab's renderer but keeps the tab (URL + title) in its chat's
+// tab list. The next select/use reloads it (wakeSleepingNativeTab).
+function sleepNativeBrowserView(view, reason) {
+  const meta = nativeViewMeta(view);
+  if (meta.closing || nativeTabPresented(meta) || nativeBrowserLeaseHeld(meta)) return false;
+  const wc = view.webContents;
+  const url = (wc && !wc.isDestroyed() ? wc.getURL() : '') || meta.url || 'about:blank';
+  const entry = {
+    sessionId: String(meta.sessionId || ''),
+    partition: meta.partition,
+    tabId: meta.tabId,
+    url,
+    title: (wc && !wc.isDestroyed() ? wc.getTitle() : '') || meta.title || '',
+    openerTabId: meta.openerTabId || '',
+    lastActivityAt: meta.lastActivityAt || Date.now(),
+    sleptAt: Date.now(),
+    reason,
+  };
+  try {
+    destroyNativeBrowserView(meta.partition, meta.tabId, view);
+  } catch (error) {
+    writeGatewayLog(`[main][native-browser-sleep] failed tab=${meta.tabId}: ${error?.message || error}\n`);
+    return false;
+  }
+  nativeBrowserSleepingTabs.set(nativeTabKey(entry.partition, entry.tabId), entry);
+  noteNativeTab(entry.sessionId, describeNativeTabSleep(entry));
+  writeGatewayLog(`[main][native-browser-sleep] ${JSON.stringify({ sessionId: entry.sessionId, tabId: entry.tabId, reason })}\n`);
+  return true;
+}
+
+// A freshly created view for a sleeping tab reloads its page, unless the
+// caller is about to load a different URL anyway (replaceUrl).
+function wakeSleepingNativeTab(view, partition, tabId, options = {}) {
+  const key = nativeTabKey(partition, tabId);
+  const asleep = nativeBrowserSleepingTabs.get(key);
+  if (!asleep) return;
+  nativeBrowserSleepingTabs.delete(key);
+  const meta = nativeViewMeta(view);
+  meta.url = asleep.url;
+  meta.title = asleep.title;
+  if (!meta.openerTabId) meta.openerTabId = asleep.openerTabId || '';
+  // A woken tab is a new webContents: give it back its viewport override.
+  const viewport = nativeBrowserViewportOverrides.get(key);
+  if (viewport) reapplyNativeViewport(view.webContents, viewport).catch(() => {});
+  if (options.replaceUrl === true || !asleep.url || asleep.url === 'about:blank') return;
+  noteNativeTab(asleep.sessionId, `Woke "${String(asleep.title || asleep.url).slice(0, 80)}": it was asleep to save memory, so the page reloaded.`);
+  meta.waking = loadNativeUrlWithBudget(view.webContents, asleep.url, NATIVE_BROWSER_LOAD_BUDGET_MS)
+    .catch((error) => { meta.lastError = String(error?.message || error); return null; })
+    .finally(() => { meta.waking = null; });
+}
+
+// Pages with edited fields, a non-empty editor or audible media never sleep
+// (NATIVE_SLEEP_SAFETY_SCRIPT). A crashed or gone renderer has nothing to lose.
+async function nativeTabSafeToSleep(view) {
+  const meta = nativeViewMeta(view);
+  const wc = view.webContents;
+  if (!wc || wc.isDestroyed() || meta.crashed) return true;
+  try {
+    const result = await withNativePageTimeout(wc.executeJavaScript(NATIVE_SLEEP_SAFETY_SCRIPT, true), 1500, meta, 'the sleep check');
+    return result?.safe === true;
+  } catch {
+    return false;
+  }
+}
+
+function nativeBrowserUiProcessIds() {
+  const pids = [];
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      const pid = win.webContents?.getOSProcessId?.();
+      if (pid) pids.push(pid);
+    } catch {}
+  }
+  return pids;
+}
+
+function nativeBrowserMemoryTabs(now) {
+  const tabs = [];
+  for (const [key, view] of nativeBrowserViews) {
+    const meta = nativeViewMeta(view);
+    if (meta.closing) continue;
+    tabs.push({
+      key,
+      sessionId: String(meta.sessionId || ''),
+      presented: nativeTabPresented(meta),
+      leased: nativeBrowserLeaseHeld(meta),
+      protected: Number(meta.keepAwakeUntil || 0) > now || !!meta.waking,
+      asleep: false,
+      lastActivityAt: meta.lastActivityAt,
+    });
+  }
+  for (const [key, entry] of nativeBrowserSleepingTabs) {
+    tabs.push({ key, sessionId: entry.sessionId, presented: false, leased: false, asleep: true, lastActivityAt: entry.lastActivityAt });
+  }
+  return tabs;
+}
+
+// Runs every resource sample (10 s) and shortly after a tab opens: closes tabs
+// past the idle limit or the per-chat tab ceiling, then puts hidden tabs to
+// sleep when idle, over the awake caps, or when memory is short.
+async function enforceNativeBrowserMemoryPolicy(now = Date.now(), { processMetrics = null } = {}) {
+  if (nativeBrowserMemoryEnforcing) return { closed: 0, slept: 0, pressure: null };
+  nativeBrowserMemoryEnforcing = true;
+  try {
+    const policy = nativeBrowserMemoryPolicy;
+    let closed = 0;
+    let slept = 0;
+    for (const { key, reason } of planNativeTabCloses(nativeBrowserMemoryTabs(now), { now, policy })) {
+      if (closeNativeTabByKey(key, reason)) closed += 1;
+    }
+    const metrics = processMetrics || readNativeBrowserProcessMetrics();
+    const pressure = nativeMemoryPressure({
+      freeBytes: os.freemem(),
+      totalBytes: os.totalmem(),
+      browserBytes: sumNativeBrowserPageBytes(metrics, nativeBrowserUiProcessIds()),
+      policy,
+    });
+    // A page found unsafe to sleep stays awake for a minute and the planner
+    // picks the next least recently used tab instead.
+    for (let round = 0; round < 3; round += 1) {
+      const plan = planNativeTabSleeps(nativeBrowserMemoryTabs(now), { now, policy, pressure });
+      if (!plan.length) break;
+      let skipped = false;
+      for (const { key, reason } of plan) {
+        const view = nativeBrowserViews.get(key);
+        if (!view) continue;
+        if (!(await nativeTabSafeToSleep(view))) {
+          nativeViewMeta(view).keepAwakeUntil = now + 60_000;
+          skipped = true;
+          continue;
+        }
+        if (sleepNativeBrowserView(view, reason)) slept += 1;
+      }
+      if (!skipped) break;
+    }
+    if (closed || slept) {
+      try { broadcastNativeBrowserState(); } catch {}
+      stopNativeBrowserResourceSamplerIfIdle();
+    }
+    return { closed, slept, pressure };
+  } finally {
+    nativeBrowserMemoryEnforcing = false;
+  }
+}
+
+function scheduleNativeBrowserMemoryCheck() {
+  if (nativeBrowserMemoryCheckTimer) return;
+  nativeBrowserMemoryCheckTimer = setTimeout(() => {
+    nativeBrowserMemoryCheckTimer = null;
+    void enforceNativeBrowserMemoryPolicy().catch((error) => {
+      writeGatewayLog(`[main][native-browser-memory] check failed: ${error?.message || error}\n`);
+    });
+  }, 250);
+  nativeBrowserMemoryCheckTimer.unref?.();
+}
+
+// Settings pushed by the gateway (Settings > In-app browser): awake tabs per
+// chat and ad/tracker blocking with per-site exceptions.
+function applyNativeBrowserPolicy(policy = {}) {
+  const adBlocking = nativeAdBlocker.configure({
+    enabled: policy.blockAds !== false,
+    allowSites: Array.isArray(policy.adAllowSites) ? policy.adAllowSites : [],
+  });
+  nativeBrowserMemoryPolicy = resolveNativeBrowserMemoryPolicy({
+    maxLiveTabsPerSession: policy.maxLiveTabsPerChat,
+    closeAfterMs: NATIVE_BROWSER_IDLE_CLOSE_MS,
+  }, process.env, os.totalmem());
+  nativeBrowserPolicyStamp = String(policy.stamp || '');
+  scheduleNativeBrowserMemoryCheck();
+  return describeNativeBrowserMemory({ adBlocking });
+}
+
+function describeNativeBrowserMemory(extra = {}) {
+  const policy = nativeBrowserMemoryPolicy;
+  let awake = 0;
+  for (const view of nativeBrowserViews.values()) if (!nativeViewMeta(view).closing) awake += 1;
+  return {
+    stamp: nativeBrowserPolicyStamp,
+    awakeTabs: awake,
+    asleepTabs: nativeBrowserSleepingTabs.size,
+    policy: {
+      maxLiveTabsPerChat: policy.maxLiveTabsPerSession,
+      maxLiveTabsTotal: policy.maxLiveTabsTotal,
+      maxTabsPerChat: policy.maxTabsPerSession,
+      sleepAfterMinutes: Math.round(policy.sleepAfterMs / 60_000),
+      closeAfterHours: Math.round(policy.closeAfterMs / 360_000) / 10,
+      browserBudgetMb: Math.round(policy.browserBudgetBytes / (1024 * 1024)),
+    },
+    adBlocking: nativeAdBlocker.snapshot(),
+    timestamp: Date.now(),
+    ...extra,
+  };
 }
 
 async function sampleNativeBrowserResources() {
   if (nativeBrowserResourceSampleInFlight || !nativeBrowserViews.size) return;
   nativeBrowserResourceSampleInFlight = true;
   try {
-    closeIdleNativeBrowserViews();
-    if (!nativeBrowserViews.size) return;
     const processMetrics = readNativeBrowserProcessMetrics();
+    await enforceNativeBrowserMemoryPolicy(Date.now(), { processMetrics });
+    if (!nativeBrowserViews.size) return;
     const gpu = readNativeBrowserGpuDiagnostics();
     const views = Array.from(nativeBrowserViews.values()).slice(0, NATIVE_BROWSER_RESOURCE_MAX_VIEWS_PER_SAMPLE);
     await Promise.allSettled(views.map((view) => collectNativeBrowserResourceMetrics(view, processMetrics, gpu)));
@@ -2735,13 +3122,13 @@ function applyNativeBrowserVisibilityPolicy(view, presented = false) {
   if (!wc || wc.isDestroyed?.()) return;
   try {
     // Idle tabs throttle; bounded activity leases temporarily enable rendering.
-    const lease = nativeBrowserActivityLeases.get(nativeTabKey(meta.partition, meta.tabId));
-    const throttled = !lease || lease.expiresAt <= Date.now();
+    const leased = nativeBrowserLeaseHeld(meta);
+    const throttled = !leased;
     wc.setBackgroundThrottling(throttled);
     const hostWC = meta.automationHost?.webContents;
     if (hostWC && !hostWC.isDestroyed()) hostWC.setBackgroundThrottling(throttled);
     meta.backgroundThrottling = wc.backgroundThrottling !== false;
-    meta.activityLeaseExpiresAt = lease?.expiresAt || 0;
+    if (!leased) meta.activityLeaseExpiresAt = 0;
   } catch {
     meta.backgroundThrottling = true;
   }
@@ -2773,7 +3160,9 @@ async function getNativeBrowserResourceMetrics({ sessionId = '', tabId = '' } = 
 function nativeTabsForSession(sessionId, partition, activeTabId = '') {
   const registry = getNativeTabRegistry(sessionId, partition, false);
   const activeId = String(activeTabId || registry?.activeTabId || '').trim();
-  const liveTabIds = (registry?.tabIds || []).filter((tabId) => !!getNativeViewByPartition(partition, tabId));
+  // Sleeping tabs (no renderer) stay in the list; selecting one wakes it.
+  const liveTabIds = (registry?.tabIds || []).filter((tabId) => !!getNativeViewByPartition(partition, tabId)
+    || nativeBrowserSleepingTabs.has(nativeTabKey(partition, tabId)));
   if (registry && liveTabIds.length !== registry.tabIds.length) {
     registry.tabIds = liveTabIds;
     if (!liveTabIds.includes(registry.activeTabId)) registry.activeTabId = liveTabIds[0] || '';
@@ -2781,11 +3170,13 @@ function nativeTabsForSession(sessionId, partition, activeTabId = '') {
   }
   return liveTabIds.map((tabId, index) => {
     const view = getNativeViewByPartition(partition, tabId);
-    const meta = view ? refreshNativeViewMeta(view) : { url: 'about:blank', title: '', loading: false, lastError: '' };
+    const asleep = view ? null : nativeBrowserSleepingTabs.get(nativeTabKey(partition, tabId));
+    const meta = view ? refreshNativeViewMeta(view) : { url: asleep?.url || 'about:blank', title: asleep?.title || '', loading: false, lastError: '' };
     const wc = view?.webContents;
     return {
       id: tabId,
       index,
+      asleep: !!asleep,
       title: meta.title || 'New Tab',
       url: meta.url || 'about:blank',
       loading: meta.loading === true,
@@ -2816,7 +3207,9 @@ function broadcastNativeBrowserState(extra = {}) {
     ? resolveNativeProfileDescriptor(nativeBrowserState.profile).label
     : nativeBrowserState.profileLabel;
   nativeBrowserState.partition = partition || nativeBrowserState.partition;
-  const payload = { ...nativeBrowserState, ...extra, timestamp: Date.now() };
+  // The tab on screen's waiting site-permission requests (the bar above the page).
+  const permissionPrompts = partition && tabId && nativePermissionBrokerInstance ? nativePermissionBrokerInstance.pendingForTab(partition, tabId) : [];
+  const payload = { ...nativeBrowserState, permissionPrompts, ...extra, timestamp: Date.now() };
   if (mainWindow && !mainWindow.isDestroyed()) {
     try { mainWindow.webContents.send('native-browser-state', payload); } catch {}
   }
@@ -2881,17 +3274,51 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
   wc.on('preload-error', (_e, preloadPath, error) => {
     writeGatewayLog(`[main][inhouse-preload-error] ${preloadPath}: ${error && error.message ? error.message : error}\n`);
   });
+  // Web Bluetooth: there is no device chooser, so no device is ever picked for the page.
+  wc.on('select-bluetooth-device', (event, _list, callback) => { event.preventDefault(); try { callback(''); } catch {} });
+  // alert/confirm/prompt/beforeunload: answered at once and reported to the
+  // next tool result instead of wedging the hidden tab (native-browser-dialogs.js).
+  installNativeDialogHandling(wc, meta, {
+    log: (line) => writeGatewayLog(`[main][native-dialog] ${line}\n`),
+    onRecord: (entry) => {
+      appendNativeDiagnosticEntry(meta, { source: 'dialog', level: 'info', message: describeNativeDialogs([entry])[0], ts: entry.ts, url: entry.url });
+      onUpdate();
+    },
+  });
+  // Remembers typing on the page so the sleep check never unloads an edited editor.
+  wc.on('dom-ready', () => { wc.executeJavaScript(NATIVE_EDIT_TRACKER_SCRIPT, true).catch(() => {}); });
+  // Chromium's hang monitor: lets a timed-out action say "the page is not responding".
+  wc.on('unresponsive', () => { if (!meta.unresponsiveSince) meta.unresponsiveSince = Date.now(); onUpdate(); });
+  wc.on('responsive', () => { meta.unresponsiveSince = 0; onUpdate(); });
   wc.once('destroyed', () => {
     releaseNativeBrowserLease(view);
     const host = nativeBrowserAutomationHosts.get(nativeTabKey(partition, tabId));
     nativeBrowserAutomationHosts.delete(nativeTabKey(partition, tabId));
     try { if (host && !host.isDestroyed()) host.destroy(); } catch {}
     nativeBrowserViews.delete(nativeTabKey(partition, tabId));
+    // A page closed itself (window.close() in an OAuth popup). Prometheus-initiated
+    // closes set meta.closing and update the registry themselves.
+    if (!meta.closing) forgetSelfClosedNativeTab(sessionId, partition, tabId, meta.openerTabId);
     stopNativeBrowserResourceSamplerIfIdle();
   });
   wc.setWindowOpenHandler(({ url }) => {
     try {
       const targetUrl = normalizeBrowserUrlForLoad(url);
+      // OAuth and payment popups answer through window.opener/postMessage, so
+      // Chromium creates the popup (keeping the opener link) and Prometheus
+      // adopts its WebContents as a new in-app tab.
+      if (canAdoptNativePopup()) {
+        return {
+          action: 'allow',
+          createWindow: (options) => {
+            const created = ensureNativeBrowserView(sessionId, '', '', {
+              forceNew: true, adoptWebContents: options.webContents, openerTabId: tabId,
+            });
+            presentNativeView(created.partition, created.tabId, sessionId);
+            return created.wc;
+          },
+        };
+      }
       Promise.resolve().then(async () => {
         const created = ensureNativeBrowserView(sessionId, '', '', { forceNew: true });
         presentNativeView(partition, created.tabId, sessionId);
@@ -2910,11 +3337,24 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
       try { wc.send('prometheus-design-mode', { enabled: true }); } catch {}
     }
   });
-  wc.on('did-navigate', (_event, url) => { meta.lastError = ''; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
+  wc.on('did-navigate', (_event, url) => { meta.lastError = ''; meta.crashed = null; meta.unresponsiveSince = 0; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
+  // A page that navigated away can no longer use an answer it was waiting for.
+  wc.on('did-start-navigation', (details) => {
+    if (details?.isMainFrame && !details?.isSameDocument && nativePermissionBrokerInstance) nativePermissionBrokerInstance.dropTab(meta.partition, meta.tabId);
+  });
   wc.on('did-navigate-in-page', (_event, url) => { meta.lastError = ''; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
   wc.on('page-title-updated', (_event, title) => { meta.title = title || wc.getTitle() || ''; onUpdate(); });
-  wc.on('did-fail-load', (_event, _code, description, validatedURL) => { meta.lastError = description || 'Native browser load failed.'; meta.url = validatedURL || wc.getURL() || meta.url; onUpdate(); });
+  // Sub-frame (ad iframe) failures and replaced navigations (-3) are not tab errors.
+  wc.on('did-fail-load', (_event, code, description, validatedURL, isMainFrame) => {
+    if (isMainFrame === false || code === -3) return;
+    meta.lastError = description || 'Native browser load failed.';
+    meta.url = validatedURL || wc.getURL() || meta.url;
+    onUpdate();
+  });
   wc.on('render-process-gone', (_event, details = {}) => {
+    meta.crashed = { reason: details.reason || '', exitCode: details.exitCode, at: Date.now() };
+    // A crashed tab must not keep a render slot that other tabs are waiting for.
+    nativeBrowserLeases.forget(view);
     appendNativeDiagnosticEntry(meta, {
       source: 'render_process',
       level: 'error',
@@ -2962,10 +3402,14 @@ function ensureNativeBrowserView(sessionId = '', profileId = '', requestedTabId 
   if (profileDescriptor.session) webPreferences.session = profileDescriptor.session;
   else webPreferences.partition = partition;
   let creationError = null;
+  // window.open popups arrive as a WebContents Chromium already created (and
+  // linked to its opener); only WebContentsView can adopt one.
+  const adopt = options.adoptWebContents || null;
   for (const implementation of nativeBrowserViewImplementations()) {
+    if (adopt && implementation.kind !== 'web-contents') continue;
     let candidate = null;
     try {
-      candidate = new implementation.Constructor({ webPreferences });
+      candidate = new implementation.Constructor(adopt ? { webContents: adopt } : { webPreferences });
       candidate.__prometheusNativeBrowserViewKind = implementation.kind;
       // Start in the automation host below. Attaching a never-rendered view to
       // the main window first couples its initial compositor to UI presentation.
@@ -2982,21 +3426,59 @@ function ensureNativeBrowserView(sessionId = '', profileId = '', requestedTabId 
   }
   if (!view) throw creationError || new Error('Electron native browser surface could not be created.');
 
-  view.setBounds({ x: 0, y: 0, ...NATIVE_BROWSER_AUTOMATION_SIZE });
+  view.setBounds({ x: 0, y: 0, ...(nativeLastPanelSize || NATIVE_BROWSER_AUTOMATION_SIZE) });
   applyNativeBrowserUserAgent(view);
   const meta = nativeViewMeta(view);
   meta.sessionId = sid;
   meta.partition = partition;
   meta.tabId = tabId;
+  meta.openerTabId = String(options.openerTabId || '');
   wireNativeViewEvents(view, partition, sid, tabId);
   nativeBrowserViews.set(nativeTabKey(partition, tabId), view);
   parkNativeBrowserView(view);
   ensureNativeBrowserNetworkObserver(view, partition);
   applyNativeBrowserVisibilityPolicy(view, false);
   startNativeBrowserResourceSampler();
+  wakeSleepingNativeTab(view, partition, tabId, options);
+  scheduleNativeBrowserMemoryCheck();
   // Callers such as newNativeBrowserTab destructure `wc`; returning only the view
   // made every new-tab-with-URL fail with "reading 'loadURL'" of undefined.
   return { view, wc: view.webContents, partition, tabId };
+}
+
+function canAdoptNativePopup() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  return nativeBrowserViewImplementations().some((implementation) => implementation.kind === 'web-contents');
+}
+
+// A tab whose page closed itself: drop it from the registry and show its
+// opener (or the last tab) so the panel never points at a dead tab.
+function forgetSelfClosedNativeTab(sessionId, partition, tabId, openerTabId = '') {
+  const sid = String(sessionId || '').trim();
+  const registry = getNativeTabRegistry(sid, partition, false);
+  if (!registry || !registry.tabIds.includes(tabId)) return;
+  registry.tabIds = registry.tabIds.filter((id) => id !== tabId);
+  if (!registry.tabIds.length) {
+    nativeBrowserSessionTabs.delete(nativeSessionKey(sid, partition));
+    if (presentedNativePartition === partition && presentedNativeTabId === tabId) {
+      presentedNativePartition = '';
+      presentedNativeTabId = '';
+      nativeBrowserState.attached = false;
+      nativeBrowserState.visible = false;
+      nativeBrowserState.bounds = { ...NATIVE_BROWSER_EMPTY_BOUNDS };
+      nativeBrowserState.activeTabId = '';
+      nativeBrowserState.tabs = [];
+      broadcastNativeBrowserState({ attached: false, visible: false, activeTabId: '', tabs: [] });
+    }
+    return;
+  }
+  if (registry.activeTabId !== tabId) return;
+  registry.activeTabId = registry.tabIds.includes(openerTabId) ? openerTabId : registry.tabIds[registry.tabIds.length - 1];
+  if (presentedNativePartition === partition && presentedNativeTabId === tabId) {
+    setImmediate(() => {
+      try { presentNativeView(partition, registry.activeTabId, sid); broadcastNativeBrowserState(); } catch {}
+    });
+  }
 }
 
 function requireNativeViewForSession(sessionId, profileId = '', tabId = '') {
@@ -3053,6 +3535,9 @@ function setNativeBrowserBounds(bounds = {}, sessionId = '', tabId = '') {
     try {
       if (nativeBrowserState.visible) {
         nativeViewMeta(view).automationSize = { width: next.width, height: next.height };
+        if (next.width >= NATIVE_BROWSER_PANEL_SYNC_MIN.width && next.height >= NATIVE_BROWSER_PANEL_SYNC_MIN.height) {
+          nativeLastPanelSize = { width: next.width, height: next.height };
+        }
         view.setBounds(next);
       } else parkNativeBrowserView(view);
     } catch (err) {
@@ -3073,7 +3558,7 @@ function hideNativeBrowserSurface(reason = '') {
   return broadcastNativeBrowserState({ reason, attached: false, visible: false });
 }
 
-async function openNativeBrowserSurface({ sessionId = '', url = '', profile = '', tabId = '', useDesktopProfile = false } = {}) {
+async function openNativeBrowserSurface({ sessionId = '', url = '', profile = '', tabId = '', useDesktopProfile = false, loadBudgetMs = 0 } = {}) {
   if (!profile && useDesktopProfile === true && !nativeBrowserSessionPartitions.has(sessionId)) {
     profile = await require('./selected-browser-profile.cjs').readSelectedBrowserProfile(
       mainWindow, GATEWAY_URL, (id) => getImportedChromeProfile(USER_DATA_DIR, id),
@@ -3086,10 +3571,18 @@ async function openNativeBrowserSurface({ sessionId = '', url = '', profile = ''
   const meta = nativeViewMeta(view);
   meta.lastError = '';
   const targetUrl = normalizeBrowserUrlForLoad(url || meta.url || 'about:blank');
-  if (targetUrl && targetUrl !== 'about:blank') await wc.loadURL(targetUrl);
+  let loadNote = '';
+  if (targetUrl && targetUrl !== 'about:blank') {
+    loadNote = (await loadNativeUrlWithBudget(wc, targetUrl, nativeLoadBudgetMs(loadBudgetMs))).note || '';
+  }
   meta.url = wc.getURL() || targetUrl;
   meta.title = wc.getTitle() || '';
-  return emitNativeSessionState(sessionId, view, partition);
+  return emitNativeSessionState(sessionId, view, partition, loadNote ? { operationNote: loadNote } : {});
+}
+
+function nativeLoadBudgetMs(value) {
+  const ms = Number(value);
+  return Number.isFinite(ms) && ms > 0 ? Math.max(1000, Math.min(60000, ms)) : NATIVE_BROWSER_LOAD_BUDGET_MS;
 }
 
 // Idempotent attach used by the renderer to (re)mount + present the view without
@@ -3107,18 +3600,19 @@ async function attachNativeBrowserSurface({ sessionId = '', url = '', profile = 
   const hasRealPage = currentUrl && currentUrl !== 'about:blank';
   if (!hasRealPage) {
     const targetUrl = normalizeBrowserUrlForLoad(url || meta.url || 'about:blank');
-    if (targetUrl && targetUrl !== 'about:blank') await wc.loadURL(targetUrl);
+    if (targetUrl && targetUrl !== 'about:blank') await loadNativeUrlWithBudget(wc, targetUrl, NATIVE_BROWSER_LOAD_BUDGET_MS);
   }
   meta.url = wc.getURL() || meta.url || 'about:blank';
   meta.title = wc.getTitle() || meta.title || '';
   return broadcastNativeBrowserState();
 }
 
-async function navigateNativeBrowserSurface({ action = '', url = '', sessionId = '', tabId = '' } = {}) {
+async function navigateNativeBrowserSurface({ action = '', url = '', sessionId = '', tabId = '', loadBudgetMs = 0 } = {}) {
   const { view, wc, partition, tabId: resolvedTabId } = requireNativeViewForSession(sessionId, '', tabId);
   presentNativeView(partition, resolvedTabId, sessionId);
   const normalized = String(action || '').trim().toLowerCase();
   nativeViewMeta(view).lastError = '';
+  let loadNote = '';
   if (normalized === 'back') {
     if (wc.canGoBack()) wc.goBack();
   } else if (normalized === 'forward') {
@@ -3126,11 +3620,11 @@ async function navigateNativeBrowserSurface({ action = '', url = '', sessionId =
   } else if (normalized === 'reload') {
     wc.reload();
   } else if (normalized === 'open') {
-    await wc.loadURL(normalizeBrowserUrlForLoad(url));
+    loadNote = (await loadNativeUrlWithBudget(wc, normalizeBrowserUrlForLoad(url), nativeLoadBudgetMs(loadBudgetMs))).note || '';
   } else {
     throw new Error(`Unsupported native browser navigation action "${normalized || 'unknown'}".`);
   }
-  return emitNativeSessionState(sessionId, view, partition);
+  return emitNativeSessionState(sessionId, view, partition, loadNote ? { operationNote: loadNote } : {});
 }
 
 function listNativeBrowserTabs({ sessionId = '', profile = '' } = {}) {
@@ -3157,7 +3651,11 @@ function selectNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {
   const requested = String(tabId || '').trim();
   const selectedTabId = requested || registry.tabIds[Math.max(0, Math.min(registry.tabIds.length - 1, Number(index) || 0))];
   if (!registry.tabIds.includes(selectedTabId)) throw new Error('No native browser tab "' + selectedTabId + '".');
-  const view = getNativeViewByPartition(partition, selectedTabId);
+  let view = getNativeViewByPartition(partition, selectedTabId);
+  // A sleeping tab gets a new renderer and reloads its page.
+  if (!view && nativeBrowserSleepingTabs.has(nativeTabKey(partition, selectedTabId))) {
+    view = ensureNativeBrowserView(sid, '', selectedTabId).view;
+  }
   if (!view) throw new Error('The requested native browser tab is no longer available.');
   registry.activeTabId = selectedTabId;
   presentNativeView(partition, selectedTabId, sid);
@@ -3166,7 +3664,7 @@ function selectNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {
   return emitNativeSessionState(sid, view, partition);
 }
 
-async function newNativeBrowserTab({ sessionId = '', url = '', profile = '' } = {}) {
+async function newNativeBrowserTab({ sessionId = '', url = '', profile = '', loadBudgetMs = 0 } = {}) {
   const sid = String(sessionId || '').trim();
   const { view, wc, partition, tabId } = ensureNativeBrowserView(sid, profile, '', { forceNew: true });
   presentNativeView(partition, tabId, sid);
@@ -3179,9 +3677,10 @@ async function newNativeBrowserTab({ sessionId = '', url = '', profile = '' } = 
   // interrupted by a redirect/race after Chromium has already registered the
   // tab; do not turn that successful tab creation into an RPC 500.
   let navigationWarning = '';
+  let loadNote = '';
   if (targetUrl && targetUrl !== 'about:blank') {
     try {
-      await wc.loadURL(targetUrl);
+      loadNote = (await loadNativeUrlWithBudget(wc, targetUrl, nativeLoadBudgetMs(loadBudgetMs))).note || '';
     } catch (err) {
       navigationWarning = String(err?.message || err);
       meta.lastError = navigationWarning;
@@ -3197,11 +3696,13 @@ async function newNativeBrowserTab({ sessionId = '', url = '', profile = '' } = 
   refreshNativeViewMeta(view);
   return emitNativeSessionState(sid, view, partition, navigationWarning ? {
     operationWarning: `Tab created, but navigation did not complete: ${navigationWarning}`,
-  } : {});
+  } : (loadNote ? { operationNote: loadNote } : {}));
 }
 
 function destroyNativeBrowserView(partition, tabId, view) {
   const key = nativeTabKey(partition, tabId);
+  nativeViewMeta(view).closing = true;
+  if (nativePermissionBrokerInstance) nativePermissionBrokerInstance.dropTab(partition, tabId);
   releaseNativeBrowserLease(view);
   unparkNativeBrowserView(view);
   detachNativeBrowserView(view);
@@ -3231,6 +3732,7 @@ function closeNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {}
   const closingTabId = registry.tabIds[tabIndex];
   const view = getNativeViewByPartition(partition, closingTabId);
   if (view) destroyNativeBrowserView(partition, closingTabId, view);
+  nativeBrowserSleepingTabs.delete(nativeTabKey(partition, closingTabId));
   registry.tabIds.splice(tabIndex, 1);
   if (!registry.tabIds.length) {
     nativeBrowserSessionTabs.delete(nativeSessionKey(sid, partition));
@@ -3267,9 +3769,41 @@ function closeNativeBrowserTab({ sessionId = '', tabId = '', index = null } = {}
 // Close is deliberately stronger than hide/detach: it removes every native
 // tab owned by the chat session and clears the native registry. This makes a
 // subsequent browser_open deterministic and prevents stale tabs from
-// surviving a test-session teardown.
-function closeNativeBrowserSession({ sessionId = '' } = {}) {
+// surviving a test-session teardown. keepPresented (a finished agent/task run):
+// close the run's hidden and sleeping tabs but keep the one the user is
+// looking at (closeHiddenNativeTabsForSession returns null when none of the
+// session's tabs is presented, so the full close runs).
+function closeHiddenNativeTabsForSession(sid) {
+  const ownsPresented = [...nativeBrowserSessionTabs.values()].some((registry) => registry.sessionId === sid
+    && registry.partition === presentedNativePartition && registry.tabIds.includes(presentedNativeTabId));
+  if (!ownsPresented) return null;
+  const presentedKey = nativeTabKey(presentedNativePartition, presentedNativeTabId);
+  const keys = new Set();
+  for (const registry of nativeBrowserSessionTabs.values()) {
+    if (registry.sessionId !== sid) continue;
+    for (const tabId of registry.tabIds) keys.add(nativeTabKey(registry.partition, tabId));
+  }
+  for (const view of nativeBrowserViews.values()) {
+    const meta = nativeViewMeta(view);
+    if (meta.sessionId === sid) keys.add(nativeTabKey(meta.partition, meta.tabId));
+  }
+  for (const [key, entry] of nativeBrowserSleepingTabs) if (entry.sessionId === sid) keys.add(key);
+  keys.delete(presentedKey);
+  let closed = 0;
+  for (const key of keys) if (closeNativeTabByKey(key, 'run-end')) closed += 1;
+  try { broadcastNativeBrowserState(); } catch {}
+  return { sessionId: sid, keptPresented: true, closedTabs: closed, timestamp: Date.now() };
+}
+
+function closeNativeBrowserSession({ sessionId = '', keepPresented = false } = {}) {
   const sid = String(sessionId || '').trim();
+  if (keepPresented === true && sid) {
+    const partial = closeHiddenNativeTabsForSession(sid);
+    if (partial) return partial;
+  }
+  for (const [key, entry] of [...nativeBrowserSleepingTabs]) {
+    if (entry.sessionId === sid) nativeBrowserSleepingTabs.delete(key);
+  }
   const registries = [];
   for (const [key, registry] of nativeBrowserSessionTabs) {
     if (registry?.sessionId === sid || (sid && key.startsWith(`${sid}::`))) {
@@ -3362,46 +3896,6 @@ function stateNativeBrowserSurface({ sessionId = '' } = {}) {
   return broadcastNativeBrowserState();
 }
 
-function buildNativeSnapshotScript() {
-  return `(() => {
-    const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"],summary';
-    const visible = (el) => {
-      const rect = el.getBoundingClientRect && el.getBoundingClientRect();
-      if (!rect || (rect.width <= 0 && rect.height <= 0)) return false;
-      const style = getComputedStyle(el);
-      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) !== 0;
-    };
-    const textOf = (el) => String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || ((el.type === 'password' || /password|one-time-code/i.test(el.autocomplete || '') || el.hasAttribute('data-prom-secret')) ? '' : el.value) || el.href || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 140);
-    const roleOf = (el) => String(el.getAttribute('role') || el.tagName || '').toLowerCase();
-    const inputish = (el) => {
-      const tag = String(el.tagName || '').toLowerCase();
-      const role = roleOf(el);
-      return ['input','textarea','select'].includes(tag) || el.isContentEditable || ['textbox','searchbox','combobox'].includes(role);
-    };
-    const elements = Array.from(document.querySelectorAll(selector)).filter(visible).slice(0, 240).map((el, index) => {
-      const ref = index + 1;
-      try { el.setAttribute('data-prometheus-native-ref', String(ref)); } catch {}
-      const rect = el.getBoundingClientRect();
-      return {
-        ref,
-        role: roleOf(el),
-        tag: String(el.tagName || '').toLowerCase(),
-        name: textOf(el),
-        isInput: inputish(el),
-        selector: el.id ? '#' + CSS.escape(el.id) : '',
-        bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
-      };
-    });
-    const lines = [
-      'Page: ' + (document.title || location.href),
-      'URL: ' + location.href,
-      'Elements (' + elements.length + '):',
-      ...elements.map((el) => '@' + el.ref + ' [' + (el.isInput ? 'INPUT ' : '') + (el.role || el.tag || 'element') + '] ' + (el.name || el.selector || el.tag))
-    ];
-    return { url: location.href, title: document.title || '', viewportWidth: innerWidth, viewportHeight: innerHeight, elements, snapshot: lines.join('\\n') };
-  })()`;
-}
-
 // Resolves once no scroll event has fired for 120 ms (capture phase, so inner
 // scrollers count too), or after maxMs. Cheap: no layout walks per tick.
 async function waitForNativeScrollSettle(wc, maxMs = 900) {
@@ -3419,9 +3913,11 @@ async function waitForNativeScrollSettle(wc, maxMs = 900) {
   } catch {}
 }
 
-async function executeNativeBrowserJavaScript(code, sessionId = '') {
-  const { wc } = requireNativeViewForSession(sessionId);
-  const result = await wc.executeJavaScript(code, true);
+async function executeNativeBrowserJavaScript(code, sessionId = '', timeoutMs = NATIVE_BROWSER_PAGE_TIMEOUT_MS) {
+  const { view, wc } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  const result = await withNativePageTimeout(wc.executeJavaScript(code, true), timeoutMs, meta, 'the script');
   // Pages whose CSP forbids 'unsafe-eval' (chatgpt.com, GitHub, banks) reject
   // the run_js envelope's new Function(). CDP Runtime.evaluate is not subject
   // to page CSP, so re-run the user's code there and wrap it the same way.
@@ -3432,7 +3928,9 @@ async function executeNativeBrowserJavaScript(code, sessionId = '') {
   try {
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach('1.3');
-    const evaluate = (expression) => dbg.sendCommand('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true, timeout: 15000 });
+    const evaluate = (expression) => withNativePageTimeout(
+      dbg.sendCommand('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true, timeout: timeoutMs }),
+      timeoutMs + 1000, meta, 'the script');
     let r = await evaluate(`(async () => (${userCode.replace(/;\s*$/, '')}))()`);
     let mode = 'cdp-expression';
     if (r?.exceptionDetails && /SyntaxError/.test(String(r.exceptionDetails?.exception?.description || r.exceptionDetails.text || ''))) {
@@ -3457,41 +3955,55 @@ function extractRunJsUserSource(envelope) {
   try { return JSON.parse(m[1]); } catch { return null; }
 }
 
+// Snapshot = the page's controls, including open shadow roots and iframes
+// (same- and cross-origin; native-browser-frames.js). Frame elements are
+// numbered after the page's own and remembered in meta.frameRefs.
 async function snapshotNativeBrowserSurface(sessionId = '') {
   const { view, wc, partition } = requireNativeViewForSession(sessionId);
-  const result = await wc.executeJavaScript(buildNativeSnapshotScript(), true);
   const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  const result = await withNativePageTimeout(wc.executeJavaScript(buildNativeSnapshotScript(), true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the snapshot');
+  let framed = { elements: [], refs: new Map(), scanned: 0 };
+  try { framed = await collectNativeFrameElements(wc, result); } catch (error) {
+    writeGatewayLog(`[main][native-browser-snapshot] frame scan failed: ${error?.message || error}\n`);
+  }
+  meta.frameRefs = framed.refs;
   meta.url = String(result?.url || meta.url || '');
   meta.title = String(result?.title || meta.title || '');
   if (partition === presentedNativePartition) broadcastNativeBrowserState();
-  return result;
+  const { frames: _frames, ...rest } = result || {};
+  return { ...rest, elements: [...(result?.elements || []), ...framed.elements], framesScanned: framed.scanned, snapshot: formatNativeSnapshot(result, framed.elements) };
 }
 
+// Kept for main-frame scripts (fill helpers): a ref or selector, searched
+// through open shadow roots.
 function nativeTargetSelector(payload = {}) {
-  return payload.selector
-    ? `document.querySelector(${JSON.stringify(String(payload.selector))})`
-    : `document.querySelector('[data-prometheus-native-ref="${Number(payload.ref || 0)}"]')`;
+  return nativeDeepTarget(payload);
 }
 
 // Locate an element, scroll it into view, and return its viewport-center click
-// point plus metadata. Used so clicks/fills dispatch REAL OS input events at the
-// correct pixel (trusted, isTrusted=true) instead of synthetic el.click().
-async function locateNativeElement(payload = {}, sessionId = '') {
-  return executeNativeBrowserJavaScript(`(() => {
-    const el = ${nativeTargetSelector(payload)};
-    if (!el) return { ok: false, error: 'Target element not found.' };
-    el.scrollIntoView?.({ block: 'center', inline: 'center' });
-    const rect = el.getBoundingClientRect();
-    const cx = Math.round(Math.max(1, Math.min(window.innerWidth - 1, rect.left + rect.width / 2)));
-    const cy = Math.round(Math.max(1, Math.min(window.innerHeight - 1, rect.top + rect.height / 2)));
-    const tag = String(el.tagName || '').toLowerCase();
-    const name = String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || ((el.type === 'password' || /password|one-time-code/i.test(el.autocomplete || '') || el.hasAttribute('data-prom-secret')) ? '' : el.value) || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
-    const role = String(el.getAttribute('role') || el.tagName || '').toLowerCase();
-    const editable = tag === 'input' || tag === 'textarea' || el.isContentEditable === true;
-    return { ok: true, x: cx, y: cy, tag, role, name, editable,
-      bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) } };
-  })()`, sessionId);
+// point plus metadata, so clicks/fills dispatch REAL input (isTrusted=true) at
+// the correct pixel. An element inside an iframe gets top-level coordinates.
+// Returns { located, run, target }: run(code) executes in the element's frame
+// and target is the element expression valid there.
+async function locateNativeTarget(payload = {}, sessionId = '', { scroll = 'center' } = {}) {
+  const { view, wc } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  const entry = !payload.selector && Number(payload.ref) > 0 ? meta.frameRefs?.get(Number(payload.ref)) : null;
+  if (entry) {
+    const { located, frame } = await locateNativeFrameElement(wc, entry, { scroll, timeoutMs: NATIVE_BROWSER_PAGE_TIMEOUT_MS });
+    const run = (code, ms = NATIVE_BROWSER_PAGE_TIMEOUT_MS) => runInFrame(frame, code, ms);
+    return { located, run, target: nativeDeepTarget({ ref: entry.localRef }) };
+  }
+  const target = nativeDeepTarget(payload);
+  const run = (code) => executeNativeBrowserJavaScript(code, sessionId);
+  return { located: await run(buildNativeLocateScript(target, { scroll })), run, target };
 }
+
+async function locateNativeElement(payload = {}, sessionId = '') {
+  return (await locateNativeTarget(payload, sessionId)).located;
+}
+
 
 async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true) {
   const dbg = wc.debugger;
@@ -3505,10 +4017,12 @@ async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = tru
     if (movePointer) await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
     else wc.sendInputEvent({ type: 'mouseMove', x, y });
     pressed = true;
-    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1 });
+    // `buttons` is the held-button bitmask (1 left, 2 right); without it some
+    // pages treat the press as a plain move and never see contextmenu.
+    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'right' ? 2 : 1, clickCount: 1 });
   } finally {
     try {
-      if (pressed) await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 });
+      if (pressed) await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 1 });
     } finally {
       await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
     }
@@ -3583,39 +4097,79 @@ async function ensureNativeHiddenSurfacePaint(view) {
   throw new Error(`surface_not_rendered: hidden browser input deferred until first paint (${lastError?.message || lastError}); surface=${JSON.stringify(surface)}`);
 }
 
+// Right-clicks are checked: the result says whether the page got contextmenu.
+const CONTEXT_MENU_PROBE_ARM = `(() => {
+  try {
+    if (window.__promCtxProbe) removeEventListener('contextmenu', window.__promCtxProbe, true);
+    window.__promCtxSeen = 0;
+    window.__promCtxProbe = () => { window.__promCtxSeen += 1; };
+    addEventListener('contextmenu', window.__promCtxProbe, true);
+    return true;
+  } catch { return false; }
+})()`;
+const CONTEXT_MENU_PROBE_READ = `(() => {
+  const seen = Number(window.__promCtxSeen || 0);
+  try { if (window.__promCtxProbe) removeEventListener('contextmenu', window.__promCtxProbe, true); } catch {}
+  window.__promCtxProbe = null;
+  return seen;
+})()`;
+
+// probeRun runs the contextmenu probe in the frame that holds the target.
+async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
+  const meta = nativeViewMeta(view);
+  const right = button === 'right';
+  const probe = (code, what) => (probeRun ? probeRun(code) : withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what));
+  if (right) await probe(CONTEXT_MENU_PROBE_ARM, 'the right-click').catch(() => null);
+  await withNativePageTimeout(sendNativeMouseClick(wc, x, y, right ? 'right' : 'left', meta.visible), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the click');
+  if (!right) return {};
+  const seen = await probe(CONTEXT_MENU_PROBE_READ, 'the right-click check').catch(() => null);
+  if (Number(seen) > 0) return { contextMenu: true };
+  return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
+}
+
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
   const sessionId = payload.sessionId || '';
   await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
-  const located = await locateNativeElement(payload, sessionId);
+  const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
-  leaseNativeBrowserActivity(view);
+  await leaseNativeBrowserActivity(view);
   await ensureNativeHiddenSurfacePaint(view);
   if (expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc)) {
     throw new Error('Download tab changed before the click.');
   }
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
-  await sendNativeMouseClick(wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', nativeViewMeta(view).visible);
-  return located;
+  const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
+  return { ...located, ...checked };
 }
 
+// Fill = set + read back. <select>, checkboxes and date/range/color inputs are
+// set natively (no click, so no native picker opens); text fields and rich
+// editors are typed as trusted input. A fill that did not take is an error.
 async function fillNativeBrowserSurface(payload = {}) {
   const sessionId = payload.sessionId || '';
   await snapshotNativeBrowserSurface(sessionId).catch(() => null);
-  const text = String(payload.text || '');
+  const text = String(payload.text ?? '');
   const { view, wc } = requireNativeViewForSession(sessionId);
-  const located = await locateNativeElement(payload, sessionId);
+  // run/target point at the element's own frame (an iframe field works too).
+  const { located, run, target } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
-  leaseNativeBrowserActivity(view);
+  await leaseNativeBrowserActivity(view);
+  const prepared = await run(buildNativeFillScript(target, text));
+  if (!prepared || prepared.ok === false) throw new Error(prepared?.error || 'Could not fill the field.');
+  const base = { ok: true, role: located.role, name: located.name, bounds: located.bounds, kind: prepared.kind };
+  if (prepared.mode === 'native') {
+    return { ...base, verified: true, method: 'native', value: String(prepared.label || prepared.after || ''), ...(prepared.warning ? { warning: prepared.warning } : {}) };
+  }
   await ensureNativeHiddenSurfacePaint(view);
   // Focus the field with a real click, select any existing content, then type
   // the value as TRUSTED input. This is required for rich editors like X's
   // Draft.js composer (a contenteditable) that ignore programmatic textContent,
   // and it keeps isTrusted=true so anti-bot checks accept it.
-  await sendNativeMouseClick(wc, located.x, located.y, 'left', nativeViewMeta(view).visible);
-  await executeNativeBrowserJavaScript(`(() => {
-    const el = ${nativeTargetSelector(payload)};
+  await clickNativeAt(view, wc, located.x, located.y, 'left');
+  await run(`(() => {
+    const el = ${target};
     if (!el) return false;
     el.focus?.();
     try {
@@ -3624,25 +4178,34 @@ async function fillNativeBrowserSurface(payload = {}) {
       else { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
     } catch {}
     return true;
-  })()`, sessionId);
+  })()`);
   // Replace the selection with the new text via the real input pipeline.
   if (text) {
-    wc.insertText(text);
+    await withNativePageTimeout(Promise.resolve(wc.insertText(text)), NATIVE_BROWSER_PAGE_TIMEOUT_MS, nativeViewMeta(view), 'typing');
   } else {
     // Empty value = clear the field.
     wc.sendInputEvent({ type: 'keyDown', keyCode: 'Delete' });
     wc.sendInputEvent({ type: 'keyUp', keyCode: 'Delete' });
+    await new Promise((resolve) => setTimeout(resolve, 40));
   }
   // For plain input/textarea, also fire change so frameworks that only listen on
   // blur/change settle their state.
-  await executeNativeBrowserJavaScript(`(() => {
-    const el = ${nativeTargetSelector(payload)};
+  await run(`(() => {
+    const el = ${target};
     if (!el) return false;
     const tag = String(el.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
-  })()`, sessionId).catch(() => null);
-  return { ok: true, role: located.role, name: located.name, bounds: located.bounds };
+  })()`).catch(() => null);
+  const readback = await run(buildNativeReadbackScript(target)).catch(() => null);
+  const check = verifyTypedFill({ requested: text, prepared, readback }); // throws when the fill had no effect
+  return {
+    ...base,
+    verified: check.verified === true,
+    method: 'typed',
+    ...(readback && readback.ok !== false && !readback.secret ? { value: String(readback.value || '').slice(0, 200) } : {}),
+    ...(check.warning ? { warning: check.warning } : {}),
+  };
 }
 
 async function inputNativeBrowserSurface(payload = {}) {
@@ -3652,19 +4215,22 @@ async function inputNativeBrowserSurface(payload = {}) {
   const registry = getNativeTabRegistry(sid, partition, false);
   if (requestedTab && !registry?.tabIds.includes(requestedTab)) throw new Error('Browser tab does not belong to this session.');
   const { view, wc, tabId } = requireNativeViewForSession(sid, '', requestedTab);
+  const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  const pageEval = (code, what) => withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what);
   const action = String(payload.action || '').trim().toLowerCase();
   if (action === 'text') {
-    leaseNativeBrowserActivity(view);
+    await leaseNativeBrowserActivity(view);
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach('1.3');
     await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-    try { await dbg.sendCommand('Input.insertText', { text: String(payload.text || '') }); }
+    try { await withNativePageTimeout(dbg.sendCommand('Input.insertText', { text: String(payload.text || '') }), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'typing'); }
     finally { await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {}); }
   } else if (action === 'key' || action === 'sequence' || payload.sequence !== undefined) {
     const steps = normalizeSteps(payload);
     const inputKey = nativeTabKey(resolveNativePartition(sid, ''), tabId);
     if (nativeBrowserActiveInputs.has(inputKey)) throw new Error('Browser tab already has an active input sequence.');
-    const expiresAt = leaseNativeBrowserActivity(view);
+    const expiresAt = await leaseNativeBrowserActivity(view);
     const controller = new AbortController();
     nativeBrowserActiveInputs.set(inputKey, controller);
     const abort = () => controller.abort();
@@ -3679,10 +4245,10 @@ async function inputNativeBrowserSurface(payload = {}) {
       await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
       timeout = setTimeout(abort, 10500);
       timeout.unref?.();
-      const count = await runSteps(steps, (type, key) => dbg.sendCommand('Input.dispatchKeyEvent', {
-        type, key: key.key, code: key.code, windowsVirtualKeyCode: key.vk,
-        nativeVirtualKeyCode: key.vk, text: type === 'keyDown' && key.key.length === 1 ? key.key : undefined,
-      }), controller.signal);
+      // Modifiers follow the keys held in the chord, so Ctrl+A or Ctrl+Shift+K
+      // reach the page as shortcuts (no typed text).
+      const count = await runSteps(steps, (type, key, held) => dbg.sendCommand('Input.dispatchKeyEvent',
+        nativeKeyEventParams(type, key, held)), controller.signal);
       // Page/Home/End keys start a smooth scroll; wait for it to settle so the
       // next screenshot shows the final position instead of a mid-animation frame.
       if (steps.some((s) => !s.holdMs && s.keys.some((k) => ['PageUp', 'PageDown', 'Home', 'End'].includes(k.key)))) {
@@ -3697,7 +4263,7 @@ async function inputNativeBrowserSurface(payload = {}) {
       try { if (!wc.isDestroyed?.() && wc.debugger?.isAttached?.()) await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }); } catch {}
     }
   } else if (action === 'wheel') {
-    leaseNativeBrowserActivity(view);
+    await leaseNativeBrowserActivity(view);
     // Callers pass DOM-convention deltas (positive deltaY = scroll down).
     // Electron's mouseWheel uses wheel-tick convention (negative = down), so
     // negate. Then VERIFY movement and fall back to a DOM scroll of the main
@@ -3706,7 +4272,7 @@ async function inputNativeBrowserSurface(payload = {}) {
     const deltaY = Number(payload.deltaY || 0);
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) throw new Error('Invalid wheel delta.');
     const readScroll = `(() => { const s = document.scrollingElement || document.documentElement; return { y: Math.round(s.scrollTop || window.scrollY || 0), x: Math.round(s.scrollLeft || window.scrollX || 0), w: innerWidth, h: innerHeight }; })()`;
-    let before = await wc.executeJavaScript(readScroll, true).catch(() => null);
+    let before = await pageEval(readScroll, 'the scroll').catch(() => null);
     // Default to the viewport centre: a fixed (60,180) point lands on sidebars
     // and nav rails (e.g. chatgpt.com) and scrolls the wrong element.
     const wheelX = Math.max(0, Math.round(payload.x == null ? (Number(before?.w) || 800) / 2 : Number(payload.x)));
@@ -3716,16 +4282,16 @@ async function inputNativeBrowserSurface(payload = {}) {
     // retains the existing DOM fallback if the hidden surface ignores it.
     wc.sendInputEvent({ type: 'mouseWheel', x: wheelX, y: wheelY,
       deltaX: -deltaX, deltaY: -deltaY, canScroll: true });
-    let after = await wc.executeJavaScript(readScroll, true).catch(() => null);
+    let after = await pageEval(readScroll, 'the scroll').catch(() => null);
     if (before && after && before.x === after.x && before.y === after.y) {
       await new Promise((resolve) => setTimeout(resolve, 35));
-      after = await wc.executeJavaScript(readScroll, true).catch(() => after);
+      after = await pageEval(readScroll, 'the scroll').catch(() => after);
     }
     let method = 'wheel';
     if (before && after && before.y === after.y && before.x === after.x && (deltaY || deltaX)) {
       // Wheel did not move the document: scroll the largest scrollable element
       // (feeds/apps often scroll an inner container), else the window.
-      const fallback = await wc.executeJavaScript(`(() => {
+      const fallback = await pageEval(`(() => {
         const dy = ${JSON.stringify(deltaY)}, dx = ${JSON.stringify(deltaX)};
         const root = document.scrollingElement || document.documentElement;
         let target = root;
@@ -3747,7 +4313,7 @@ async function inputNativeBrowserSurface(payload = {}) {
         const beforeY = Math.round(target.scrollTop || 0), beforeX = Math.round(target.scrollLeft || 0);
         target.scrollBy({ top: dy, left: dx, behavior: 'instant' });
         return { beforeY, beforeX, y: Math.round(target.scrollTop || 0), x: Math.round(target.scrollLeft || 0), container: target !== root };
-      })()`, true).catch(() => null);
+      })()`, 'the scroll').catch(() => null);
       if (fallback) {
         // Report the container's own before/after so column-reverse chat
         // scrollers (negative scrollTop) do not read as "0 -> -3200".
@@ -3759,16 +4325,80 @@ async function inputNativeBrowserSurface(payload = {}) {
     const moved = !!(before && after && (before.y !== after.y || before.x !== after.x));
     return { ok: true, moved, method, before, after };
   } else if (action === 'click') {
-    leaseNativeBrowserActivity(view);
+    await leaseNativeBrowserActivity(view);
     await ensureNativeHiddenSurfacePaint(view);
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
     const y = Math.max(0, Math.round(Number(payload.y || 0)));
-    const button = payload.button === 'right' ? 'right' : 'left';
-    await sendNativeMouseClick(wc, x, y, button, nativeViewMeta(view).visible);
+    const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left');
+    return { ok: true, ...checked };
   } else {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);
   }
   return { ok: true };
+}
+
+// Drag (browser_act action:"drag"): each end is a ref, a selector or x/y in
+// page pixels. Both ends are found before any input, the start is re-read
+// without scrolling, then one trusted press-move-release gesture runs
+// (HTML5 drag-and-drop is completed through CDP drag interception).
+async function dragNativeBrowserSurface(payload = {}) {
+  const sessionId = payload.sessionId || '';
+  const fromSpec = nativeDragEnd(payload.from, 'start');
+  const toSpec = nativeDragEnd(payload.to, 'end');
+  if (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  const { view, wc } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  const point = async (spec, scroll) => {
+    if (spec.x !== undefined) return { x: spec.x, y: spec.y, label: `(${spec.x}, ${spec.y})` };
+    const { located } = await locateNativeTarget(spec, sessionId, { scroll });
+    if (!located?.ok) throw new Error(`${located?.error || 'Target element not found.'} (${spec.ref ? `@${spec.ref}` : spec.selector})`);
+    return { x: located.x, y: located.y, label: spec.ref ? `@${spec.ref}` : spec.selector, name: located.name };
+  };
+  await point(fromSpec, 'nearest');
+  const to = await point(toSpec, 'nearest');
+  const from = await point(fromSpec, 'none');
+  await leaseNativeBrowserActivity(view);
+  await ensureNativeHiddenSurfacePaint(view);
+  await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag').catch(() => null);
+  const dbg = wc.debugger;
+  if (!dbg.isAttached()) dbg.attach('1.3');
+  await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  let gesture;
+  try {
+    gesture = await withNativePageTimeout(dragWithCdp(dbg, from, to, { steps: payload.steps }), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag');
+  } finally {
+    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+  }
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  // The probe sees the main page only; a drag inside an iframe reports no check.
+  const probe = await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_READ, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag check').catch(() => null);
+  return { ok: true, from, to, ...describeNativeDrag(gesture.method, probe) };
+}
+
+// Page size / phone emulation / zoom for the session's tab
+// (browser_session action:"viewport"). With no size or zoom it only reports.
+async function viewportNativeBrowserSurface(payload = {}) {
+  const sessionId = payload.sessionId || '';
+  const { view, wc, tabId } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  if (loginPhoneViews.has(wc.id)) throw new Error('This tab is showing the phone sign-in view. Finish or cancel the sign-in first.');
+  const key = nativeTabKey(meta.partition, meta.tabId);
+  const plan = planNativeViewport(payload, nativeBrowserViewportOverrides.get(key) || null);
+  if (plan.change) {
+    await applyNativeViewport(wc, plan);
+    if (plan.state) nativeBrowserViewportOverrides.set(key, plan.state);
+    else nativeBrowserViewportOverrides.delete(key);
+  }
+  const page = await withNativePageTimeout(wc.executeJavaScript(READ_VIEWPORT_SCRIPT, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the viewport check').catch(() => null);
+  const shown = meta.presented && nativeBrowserState.visible && nativeBrowserState.bounds?.width;
+  const panel = shown ? { width: nativeBrowserState.bounds.width, height: nativeBrowserState.bounds.height } : null;
+  const hiddenSize = shown ? null : nativeAutomationSize(view);
+  const state = nativeBrowserViewportOverrides.get(key) || null;
+  const zoom = typeof wc.getZoomFactor === 'function' ? wc.getZoomFactor() : 1;
+  return { ok: true, tabId, page, panel, hiddenSize, override: state, zoom,
+    summary: describeNativeViewport({ page, panel, hiddenSize, state, zoom }) };
 }
 
 // webContents ids currently in login phone mode (sharp CDP frames).
@@ -3847,7 +4477,8 @@ async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [] 
 
 async function screenshotNativeBrowserSurface(sessionId = '') {
   const { view, wc, partition } = requireNativeViewForSession(sessionId);
-  leaseNativeBrowserActivity(view);
+  assertNativeTabUsable(nativeViewMeta(view));
+  await leaseNativeBrowserActivity(view);
   // Login phone mode: capturePage ignores the emulated 3x device scale and
   // returns CSS-pixel frames (371px wide), which look blurry on a 3x iPhone.
   // CDP's captureScreenshot honours the emulated scale, so frames are sharp.
@@ -3864,6 +4495,22 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
           mimeType: 'image/jpeg', url: meta.url, title: meta.title,
           profile: nativeProfileFromPartition(partition),
         };
+      }
+    } catch {}
+  }
+  // A fixed viewport (browser_session action:"viewport") renders at its own
+  // size, which the view's own capture does not show; CDP captures the page.
+  const sized = nativeBrowserViewportOverrides.get(nativeTabKey(nativeViewMeta(view).partition, nativeViewMeta(view).tabId));
+  if (sized?.metrics && wc.debugger.isAttached()) {
+    try {
+      const shot = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+      const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
+      const vp = await wc.executeJavaScript('({ width: window.innerWidth, height: window.innerHeight })', true).catch(() => null);
+      const size = image.getSize();
+      const meta = nativeViewMeta(view);
+      if (size.width > 0 && vp?.width) {
+        return { base64: shot.data, width: size.width, height: size.height, viewportWidth: vp.width, viewportHeight: vp.height,
+          mimeType: 'image/png', url: meta.url, title: meta.title, profile: nativeProfileFromPartition(partition) };
       }
     } catch {}
   }
@@ -4054,55 +4701,34 @@ async function startNativeBrowserRpcServer() {
     req.on('end', async () => {
       let payload = {};
       try { payload = raw ? JSON.parse(raw) : {}; } catch { return respond(400, { error: 'Invalid JSON.' }); }
+      let pathName = '';
+      // Dialogs the session's pages opened (since the last reply) ride along on
+      // every reply, success or error, so the gateway can tell the agent.
+      const withDialogs = (body) => {
+        let dialogs = [];
+        let tabNotes = [];
+        try { dialogs = takeNativeDialogNotes(payload.sessionId); } catch {}
+        try { tabNotes = takeNativeTabNotes(payload.sessionId); } catch {}
+        const out = dialogs.length ? { ...body, dialogs } : body;
+        const withNotes = tabNotes.length ? { ...out, tabNotes } : out;
+        // The session's waiting site-permission requests, so the gateway can post a card.
+        let permissionRequests = [];
+        try { permissionRequests = payload.sessionId && nativePermissionBrokerInstance ? nativePermissionBrokerInstance.pendingForSession(payload.sessionId) : []; } catch {}
+        return permissionRequests.length ? { ...withNotes, permissionRequests } : withNotes;
+      };
       try {
-        const pathName = new URL(req.url || '/', 'http://127.0.0.1').pathname;
-        let result;
-        if (pathName === '/protected-status') result = { supported: protectedAccess.supported() };
-        else if (pathName === '/protected-prepare') result = await protectedAccess.prepare(payload);
-        else if (pathName === '/protected-submit') result = await protectedAccess.submit(payload);
-        else if (pathName === '/protected-cancel') result = protectedAccess.cancel(payload);
-        else if (pathName === '/state') result = stateNativeBrowserSurface(payload);
-        else if (pathName === '/metrics') result = await getNativeBrowserResourceMetrics(payload);
-        else if (pathName === '/tabs') result = listNativeBrowserTabs(payload);
-        else if (pathName === '/select-tab') result = selectNativeBrowserTab(payload);
-        else if (pathName === '/new-tab') result = await newNativeBrowserTab(payload);
-        else if (pathName === '/close-tab') result = closeNativeBrowserTab(payload);
-        else if (pathName === '/close') result = closeNativeBrowserSession(payload);
-        else if (pathName === '/attach') result = await attachNativeBrowserSurface(payload);
-        else if (pathName === '/bounds') result = setNativeBrowserBounds(payload.bounds || payload, payload.sessionId, payload.tabId);
-        else if (pathName === '/hide') result = hideNativeBrowserSurface('rpc hide');
-        else if (pathName === '/open') result = await openNativeBrowserSurface(payload);
-        else if (pathName === '/navigate') result = await navigateNativeBrowserSurface(payload);
-        else if (pathName === '/snapshot') result = await snapshotNativeBrowserSurface(payload.sessionId);
-        else if (pathName === '/click') result = await clickNativeBrowserSurface(payload);
-        else if (pathName === '/click-download') {
-          const { wc } = requireNativeViewForSession(payload.sessionId);
-          result = await require('./browser-download.cjs').captureClickedDownload(wc, payload,
-            active => clickNativeBrowserSurface(payload, wc, active));
-        }
-        else if (pathName === '/fill') result = await fillNativeBrowserSurface(payload);
-        else if (pathName === '/upload-file') {
-          const { wc } = requireNativeViewForSession(payload.sessionId || '');
-          result = await require('./browser-upload.cjs').uploadNativeFiles(wc, payload);
-        }
-        else if (pathName === '/input') result = await inputNativeBrowserSurface(payload);
-        else if (pathName === '/screenshot') result = await screenshotNativeBrowserSurface(payload.sessionId);
-        else if (pathName === '/console') result = nativeBrowserConsole(payload);
-        else if (pathName === '/network') result = nativeBrowserNetwork(payload);
-        else if (pathName === '/inspect') result = await inspectNativeBrowserPoint(payload);
-        else if (pathName === '/login-view') result = await loginViewNativeBrowserSurface(payload);
-        else if (pathName === '/login-state') result = await loginStateNativeBrowserSurface(payload);
-        else if (pathName === '/import-cookies') result = await importCookiesNativeBrowserSurface(payload);
-        else if (pathName === '/run-js') result = await executeNativeBrowserJavaScript(String(payload.code || ''), payload.sessionId);
-        else return respond(404, { error: 'Unknown native browser RPC route.' });
-        return respond(200, { ok: true, result });
+        pathName = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+        // Leases taken while this request runs are released when it settles.
+        const result = await nativeBrowserLeases.runScoped(() => routeNativeBrowserRpc(pathName, payload));
+        if (result === NATIVE_RPC_UNKNOWN_ROUTE) return respond(404, { error: 'Unknown native browser RPC route.' });
+        return respond(200, withDialogs({ ok: true, result }));
       } catch (err) {
         // Always return the concrete reason (e.g. "Target element not found.")
         // so tools can report it instead of an opaque "RPC failed (500)".
-        const message = String(err?.message || err || '').trim() || `Native browser ${pathName} failed.`;
+        const message = String(err?.message || err || '').trim() || `Native browser ${pathName || 'request'} failed.`;
         nativeBrowserState.lastError = message;
         try { broadcastNativeBrowserState(); } catch {}
-        return respond(500, { error: message });
+        return respond(500, withDialogs({ error: message }));
       }
     });
   });
@@ -4116,6 +4742,122 @@ async function startNativeBrowserRpcServer() {
   });
   writeGatewayLog(`[main] Native browser RPC listening on 127.0.0.1:${nativeBrowserRpcPort}\n`);
   return nativeBrowserRpcPort;
+}
+
+const NATIVE_RPC_UNKNOWN_ROUTE = Symbol('unknown-native-rpc-route');
+
+function takeNativeDialogNotes(sessionId) {
+  const sid = String(sessionId || '').trim();
+  const metas = [];
+  for (const view of nativeBrowserViews.values()) {
+    const meta = nativeViewMeta(view);
+    if (meta.sessionId === sid) metas.push(meta);
+  }
+  return describeNativeDialogs(takeUnreportedNativeDialogs(metas));
+}
+
+function nativeRunJsTimeoutMs(value) {
+  const ms = Number(value);
+  return Number.isFinite(ms) && ms > 0 ? Math.max(1000, Math.min(120000, ms)) : NATIVE_BROWSER_PAGE_TIMEOUT_MS;
+}
+
+// Routes that never wake a sleeping tab (they list, close, configure or do
+// their own tab resolution).
+const NATIVE_RPC_NO_WAKE = new Set([
+  '/protected-status', '/protected-prepare', '/protected-submit', '/protected-cancel', '/state', '/metrics',
+  '/tabs', '/select-tab', '/new-tab', '/close-tab', '/close', '/hide', '/leases', '/policy', '/memory', '/bounds',
+  '/permissions', '/permission-answer', '/permission-forget',
+]);
+
+// Before a page action on a sleeping tab, give it a renderer and wait for its
+// page to reload (bounded by the load budget). open/navigate to a NEW url skip
+// the old page.
+async function wakeNativeTabForRequest(pathName, payload = {}) {
+  if (NATIVE_RPC_NO_WAKE.has(pathName)) return;
+  const sid = String(payload.sessionId || '').trim();
+  const partition = resolveNativePartition(sid, '');
+  const registry = getNativeTabRegistry(sid, partition, false);
+  const tabId = String(payload.tabId || registry?.activeTabId || '').trim();
+  if (!tabId) return;
+  let view = getNativeViewByPartition(partition, tabId);
+  if (!view && nativeBrowserSleepingTabs.has(nativeTabKey(partition, tabId))) {
+    const replaceUrl = (pathName === '/open' && !!payload.url)
+      || (pathName === '/navigate' && String(payload.action || '').toLowerCase() === 'open');
+    view = ensureNativeBrowserView(sid, '', tabId, { replaceUrl }).view;
+  }
+  const waking = view ? nativeViewMeta(view).waking : null;
+  if (waking) await waking;
+}
+
+async function routeNativeBrowserRpc(pathName, payload) {
+  // Open-type calls carry the user's browser settings; apply when changed.
+  if (payload?.policy && typeof payload.policy === 'object' && String(payload.policy.stamp || '') !== nativeBrowserPolicyStamp) {
+    applyNativeBrowserPolicy(payload.policy);
+  }
+  await wakeNativeTabForRequest(pathName, payload || {});
+  switch (pathName) {
+    case '/policy': return applyNativeBrowserPolicy(payload);
+    case '/memory': return describeNativeBrowserMemory();
+    case '/protected-status': return { supported: protectedAccess.supported() };
+    case '/protected-prepare': return protectedAccess.prepare(payload);
+    case '/protected-submit': return protectedAccess.submit(payload);
+    case '/protected-cancel': return protectedAccess.cancel(payload);
+    case '/state': return stateNativeBrowserSurface(payload);
+    case '/metrics': return getNativeBrowserResourceMetrics(payload);
+    case '/tabs': return listNativeBrowserTabs(payload);
+    case '/select-tab': return selectNativeBrowserTab(payload);
+    case '/new-tab': return newNativeBrowserTab(payload);
+    case '/close-tab': return closeNativeBrowserTab(payload);
+    case '/close': return closeNativeBrowserSession(payload);
+    case '/attach': return attachNativeBrowserSurface(payload);
+    case '/bounds': return setNativeBrowserBounds(payload.bounds || payload, payload.sessionId, payload.tabId);
+    case '/hide': return hideNativeBrowserSurface('rpc hide');
+    case '/open': return openNativeBrowserSurface(payload);
+    case '/navigate': return navigateNativeBrowserSurface(payload);
+    case '/snapshot': return snapshotNativeBrowserSurface(payload.sessionId);
+    case '/click': return clickNativeBrowserSurface(payload);
+    case '/click-download': {
+      const { wc } = requireNativeViewForSession(payload.sessionId);
+      return require('./browser-download.cjs').captureClickedDownload(wc, payload,
+        active => clickNativeBrowserSurface(payload, wc, active));
+    }
+    case '/fill': return fillNativeBrowserSurface(payload);
+    case '/upload-file': {
+      const { wc } = requireNativeViewForSession(payload.sessionId || '');
+      return require('./browser-upload.cjs').uploadNativeFiles(wc, payload);
+    }
+    case '/input': return inputNativeBrowserSurface(payload);
+    case '/drag': return dragNativeBrowserSurface(payload);
+    case '/viewport': return viewportNativeBrowserSurface(payload);
+    case '/screenshot': return screenshotNativeBrowserSurface(payload.sessionId);
+    case '/console': return nativeBrowserConsole(payload);
+    case '/network': return nativeBrowserNetwork(payload);
+    case '/inspect': return inspectNativeBrowserPoint(payload);
+    case '/login-view': return loginViewNativeBrowserSurface(payload);
+    case '/login-state': return loginStateNativeBrowserSurface(payload);
+    case '/import-cookies': return importCookiesNativeBrowserSurface(payload);
+    case '/run-js': return executeNativeBrowserJavaScript(String(payload.code || ''), payload.sessionId, nativeRunJsTimeoutMs(payload.timeoutMs));
+    // Answer the next alert/confirm/prompt on the session's active tab
+    // (browser_act ... dialog:"accept"|"dismiss", dialog_text).
+    case '/dialog-arm': {
+      const { view, wc } = requireNativeViewForSession(payload.sessionId || '');
+      return armNativeDialog(wc, nativeViewMeta(view), { accept: payload.accept === true, text: payload.text });
+    }
+    case '/leases': return nativeBrowserLeases.snapshot();
+    // Site permissions: waiting requests + remembered answers; the user's answer; forget.
+    case '/permissions': return { pending: nativePermissionBroker().all(), remembered: nativeSitePermissions().list() };
+    case '/permission-answer': {
+      const settled = nativePermissionBroker().answer(payload.id, String(payload.decision || ''));
+      if (!settled) throw new Error('That permission request is no longer waiting (answered, timed out, or its tab closed).');
+      return settled;
+    }
+    case '/permission-forget': {
+      const origin = webOrigin(payload.origin);
+      if (!origin) throw new Error('origin must be an http(s) origin.');
+      return { removed: nativeSitePermissions().forget(String(payload.partition || ''), origin, String(payload.kind || '')) };
+    }
+    default: return NATIVE_RPC_UNKNOWN_ROUTE;
+  }
 }
 
 // ─── Loading Screen ────────────────────────────────────────────────────────

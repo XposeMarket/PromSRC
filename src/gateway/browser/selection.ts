@@ -253,6 +253,6 @@ export function formatInHouseTabs(session: InHouseBrowserSession): string {
   if (!tabs.length) return 'No tabs are open in the Prometheus in-house browser.';
   return [
     `Browser tabs for Prometheus in-house browser (${tabs.length}):`,
-    ...tabs.map((tab) => `${tab.id === session.activeTabId || tab.active ? '*' : ' '} [${tab.index}] ${tab.title || '(untitled)'} ${tab.url || ''}`),
+    ...tabs.map((tab) => `${tab.id === session.activeTabId || tab.active ? '*' : ' '} [${tab.index}] ${tab.title || '(untitled)'} ${tab.url || ''}${tab.asleep ? ' (asleep: reloads when selected)' : ''}`),
   ].join('\n');
 }

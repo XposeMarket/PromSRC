@@ -6,6 +6,7 @@
 // second tab row inside the browser). Desktop only: the phone keeps its own Canvas sheet.
 import { api } from '../../api.js';
 import { escHtml as E, showToast } from '../../utils.js';
+import { attachTabOverflow } from '../tab-overflow.js';
 
 const STORE_KEY = 'prom.rightPanelTabs.v1';
 const MAX_SESSIONS = 40;
@@ -163,7 +164,7 @@ export function createRightPanelTabs(deps) {
   // tab where the browser entry sits. Without them (stream/remote providers) the
   // single Browser tab stays.
   const browserPages = () => { const pages = deps.browserTabs?.(); return pages?.tabs?.length ? pages : null; };
-  const sigOf = (pages) => (pages ? JSON.stringify([pages.activeId, pages.tabs.map((p) => [p.id, p.title, p.url, p.loading])]) : '');
+  const sigOf = (pages) => (pages ? JSON.stringify([pages.activeId, pages.tabs.map((p) => [p.id, p.title, p.url, p.loading, !!p.asleep])]) : '');
   const activePageId = (pages) => pages.activeId || pages.tabs.find((page) => page.active)?.id || '';
   function pageTitle(page) {
     const url = String(page.url || '');
@@ -178,7 +179,9 @@ export function createRightPanelTabs(deps) {
         extra: browserLive ? '<span class="rp-dot" aria-label="Browser active"></span>' : '' });
     }
     const activeId = activePageId(pages);
-    return pages.tabs.map((page) => tabHtml({ id: page.id, kind: 'page', title: pageTitle(page), tip: page.url, iconCls: 'is-web',
+    // A sleeping tab (unloaded to save memory) is dimmed and reloads when opened.
+    return pages.tabs.map((page) => tabHtml({ id: page.id, kind: 'page', title: pageTitle(page), iconCls: 'is-web',
+      tip: page.asleep ? `${page.url} · Asleep to save memory. Reloads when opened.` : page.url, cls: page.asleep ? 'is-asleep' : '',
       icon: page.loading ? '<span class="rp-dot is-loading" aria-label="Loading"></span>' : rpIcon('globe'),
       active: surface === 'browser' && page.id === activeId })).join('');
   }
@@ -695,6 +698,14 @@ export function createRightPanelTabs(deps) {
     if (stripEl === tabsEl) return;
     stripEl = tabsEl;
     tabsEl.setAttribute('role', 'tablist');
+    // Tabs past the edge: a +N button with a menu of every tab.
+    attachTabOverflow(tabsEl, {
+      itemSelector: '.rp-tab', className: 'rp-tab-overflow',
+      labelOf: (el) => el.querySelector('.t')?.textContent || el.getAttribute('title') || 'Tab',
+      isDim: (el) => el.classList.contains('is-asleep'),
+      // The in-app browser page is a native view drawn above this menu.
+      onOpenChange: (open) => window.promObscureNativeBrowser?.(open),
+    });
     tabsEl.addEventListener('click', (event) => {
       if (event.target.closest('[data-rp-new]')) { openLauncher(); return; }
       const close = event.target.closest('[data-rp-close]');

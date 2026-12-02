@@ -1,0 +1,126 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser capability fixture</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; }
+  section { border: 1px solid #ccc; padding: 8px; margin: 8px 0; }
+  .menu { position: relative; display: inline-block; }
+  .menu .items { display: none; position: absolute; background: #eef; border: 1px solid #99c; padding: 6px; }
+  .menu:hover .items { display: block; }
+  #vp { font-weight: bold; }
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; }
+  #overlay div { background: #fff; padding: 20px; }
+  #scrollbox { height: 80px; overflow: auto; border: 1px dashed #999; }
+  #drop { width: 160px; height: 50px; border: 2px dashed #6a6; }
+  #drag { width: 60px; height: 30px; background: #fc6; }
+  @media (max-width: 600px) { #mq::after { content: 'MOBILE LAYOUT'; color: #c00; } }
+  @media (min-width: 601px) { #mq::after { content: 'DESKTOP LAYOUT'; color: #060; } }
+</style>
+</head>
+<body>
+<h1>Capability fixture</h1>
+<p>Viewport: <span id="vp"></span> · DPR <span id="dpr"></span> · <span id="mq"></span> · visibility <span id="vis"></span></p>
+<p>Event log: <span id="out">(none)</span></p>
+
+<section id="dialogs">
+  <button id="btn-alert" onclick="alert('fixture alert'); log('alert closed')">Alert</button>
+  <button id="btn-confirm" onclick="log('confirm=' + confirm('fixture confirm?'))">Confirm</button>
+  <button id="btn-prompt" onclick="log('prompt=' + prompt('fixture prompt', 'default'))">Prompt</button>
+  <button id="btn-beforeunload" onclick="window.onbeforeunload = (e) => { e.preventDefault(); e.returnValue = ''; }; log('beforeunload armed')">Arm beforeunload</button>
+</section>
+
+<section id="windows">
+  <button id="btn-popup" onclick="const w = window.open('/light?n=popup', 'fixturePopup', 'width=400,height=300'); log('popup=' + (w ? 'opened' : 'blocked'))">window.open popup</button>
+  <a id="link-blank" href="/light?n=blank" target="_blank">target=_blank link</a>
+  <a id="link-download" href="/download.csv">Download CSV</a>
+  <button id="btn-oauth-popup" onclick="const w = window.open('/popup-reply', 'fixtureOauth', 'width=400,height=300'); log('oauth popup=' + (w ? 'opened' : 'blocked'))">OAuth-style popup</button>
+  <!-- window.URL, not URL: inside an inline handler `URL` resolves to document.URL (a string). -->
+  <button id="btn-blob" onclick="const a=document.createElement('a');a.href=window.URL.createObjectURL(new Blob(['blob,data\n1,2'],{type:'text/csv'}));a.download='fixture-blob.csv';a.click();log('blob download clicked')">Blob download</button>
+</section>
+
+<section id="forms">
+  <form id="upload-form" action="/upload" method="post" enctype="multipart/form-data">
+    <input id="file-input" type="file" name="f" multiple onchange="log('files=' + [...this.files].map(f => f.name + ':' + f.size).join(','))">
+    <button id="btn-upload" type="submit">Upload</button>
+  </form>
+  <label>Native select
+    <select id="native-select" onchange="log('select=' + this.value)">
+      <option value="one">One</option><option value="two">Two</option><option value="three">Three</option>
+    </select>
+  </label>
+  <input id="date-input" type="date" onchange="log('date=' + this.value)">
+  <input id="color-input" type="color" onchange="log('color=' + this.value)">
+  <input id="range-input" type="range" min="0" max="100" value="10" oninput="log('range=' + this.value)">
+  <div id="editable" contenteditable="true" style="border:1px solid #aaa;min-height:24px" oninput="log('editable=' + this.textContent)">edit me</div>
+  <input id="text-input" placeholder="plain text input" oninput="log('text=' + this.value)">
+  <input id="password-input" type="password" placeholder="password field">
+</section>
+
+<section id="interaction">
+  <span class="menu"><button id="hover-trigger">Hover menu</button><span class="items"><button id="hover-item" onclick="log('hover item clicked')">Hidden item</button></span></span>
+  <button id="btn-overlay" onclick="document.getElementById('overlay').style.display='flex'">Open modal overlay</button>
+  <div id="ctx" style="display:inline-block;padding:4px;background:#eee" oncontextmenu="event.preventDefault(); log('contextmenu at ' + event.clientX + ',' + event.clientY)">Right-click me</div>
+  <button id="btn-dbl" ondblclick="log('double click')">Double click me</button>
+  <button id="btn-copy" onclick="navigator.clipboard.writeText('fixture-clip').then(() => log('clipboard ok'), (e) => log('clipboard err ' + e.name))">Copy to clipboard</button>
+  <button id="btn-geo" onclick="navigator.geolocation.getCurrentPosition(() => log('geo ok'), (e) => log('geo err ' + e.code))">Geolocation</button>
+  <button id="btn-notif" onclick="Notification.requestPermission().then((p) => log('notif=' + p))">Notification permission</button>
+  <button id="btn-fullscreen" onclick="document.documentElement.requestFullscreen().then(() => log('fullscreen ok'), (e) => log('fullscreen err ' + e.name))">Fullscreen</button>
+  <button id="btn-delayed" onclick="setTimeout(() => { const b = document.createElement('button'); b.id = 'late-btn'; b.textContent = 'Late button'; b.onclick = () => log('late clicked'); document.getElementById('interaction').append(b); }, 3000); log('late button in 3s')">Spawn late button</button>
+  <div id="scrollbox">${'nested scroll '.repeat(1)}<p>row 1</p><p>row 2</p><p>row 3</p><p>row 4</p><p>row 5</p><p>row 6</p><p id="nested-bottom">nested bottom</p></div>
+  <div style="display:flex;gap:12px;align-items:center"><div id="drag" draggable="true" ondragstart="event.dataTransfer.setData('text','x')">drag me</div>
+  <div id="drop" ondragover="event.preventDefault()" ondrop="event.preventDefault(); log('dropped')">drop zone</div></div>
+  <div id="keys" tabindex="0" style="padding:4px;background:#def" onkeydown="log('key=' + (event.ctrlKey ? 'Ctrl+' : '') + (event.shiftKey ? 'Shift+' : '') + event.key)">Focus me and press keys</div>
+  <input id="chord-input" value="hello world" aria-label="chord input">
+  <div id="slider-track" style="position:relative;width:240px;height:18px;background:#ddd;touch-action:none"><div id="slider-knob" style="position:absolute;left:0;top:0;width:18px;height:18px;background:#36c"></div></div>
+</section>
+
+<section id="shadow-host-section"><div id="shadow-host"></div></section>
+
+<section id="frames">
+  <iframe id="same-frame" srcdoc="<button id='sf-btn' onclick=&quot;parent.log('same-origin frame clicked')&quot;>Same-origin frame button</button><input id='sf-input' placeholder='sf input'>" style="height:60px;width:45%"></iframe>
+  <iframe id="xo-frame" src="http://127.0.0.1:__PORT_B__/" style="height:90px;width:45%"></iframe>
+</section>
+
+<section id="media">
+  <canvas id="gl" width="160" height="90"></canvas>
+  <video id="vid" width="160" height="90" muted loop playsinline></video>
+  <span id="media-out"></span>
+</section>
+
+<div id="overlay"><div>Modal content <button id="overlay-close" onclick="document.getElementById('overlay').style.display='none'; log('overlay closed')">Close modal</button></div></div>
+
+<script>
+  function log(msg) { const o = document.getElementById('out'); o.textContent = msg; (window.__events ||= []).push(msg); console.log('[fixture]', msg); }
+  function vp() {
+    document.getElementById('vp').textContent = innerWidth + 'x' + innerHeight;
+    document.getElementById('dpr').textContent = devicePixelRatio;
+    document.getElementById('vis').textContent = document.visibilityState;
+  }
+  addEventListener('resize', vp); document.addEventListener('visibilitychange', vp); vp();
+  addEventListener('message', (e) => log('msg=' + e.data));
+  const host = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+  host.innerHTML = '<button id="shadow-btn">Shadow DOM button</button><input id="shadow-input" placeholder="shadow input">';
+  host.getElementById('shadow-btn').onclick = () => log('shadow clicked');
+  // Pointer-driven slider (like sortable lists and range widgets built on pointer events).
+  const knob = document.getElementById('slider-knob');
+  knob.addEventListener('pointerdown', (e) => {
+    knob.setPointerCapture(e.pointerId);
+    const grab = e.clientX - knob.offsetLeft;
+    const move = (ev) => { knob.style.left = Math.max(0, Math.min(222, ev.clientX - grab)) + 'px'; };
+    const up = () => { knob.removeEventListener('pointermove', move); knob.removeEventListener('pointerup', up); log('slider at ' + parseInt(knob.style.left || '0', 10)); };
+    knob.addEventListener('pointermove', move);
+    knob.addEventListener('pointerup', up);
+  });
+  // WebGL spinner (keeps the GPU busy while visible)
+  const gl = document.getElementById('gl').getContext('webgl');
+  let frames = 0;
+  (function draw(t) { frames++; if (gl) { gl.clearColor((Math.sin(t / 300) + 1) / 2, 0.3, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); } requestAnimationFrame(draw); })(0);
+  setInterval(() => { document.getElementById('media-out').textContent = 'raf/s=' + frames + ' webgl=' + !!gl; window.__rafPerSec = frames; frames = 0; }, 1000);
+  console.error('[fixture] deliberate console error for diagnostics');
+  fetch('/does-not-exist').catch(() => {});
+</script>
+</body>
+</html>

@@ -47,7 +47,7 @@ import { BrowserLiveStreamFocus, buildBrowserSessionRestoreRecord, isRestorableB
 import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extractStructuredFromPage, buildAdvisorPacketForSession, BrowserSelectorPack, buildBrowserSelectorPack } from './browser/extraction.js';
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
-import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse } from './browser/inhouse-actions.js';
+import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
 import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
@@ -615,7 +615,7 @@ export async function browserNavigateControl(
 export async function browserClick(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
-  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver },
+  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right' },
 ): Promise<string> {
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
@@ -625,6 +625,11 @@ export async function browserClick(
   if (getInHouseSession(sessionId)) return browserClickInHouse(sessionId, target, options);
   const session = sessions.get(resolveSessionId(sessionId));
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
+  // Ref/selector clicks on the Chrome lanes are left clicks only; never
+  // report a left click as the requested right-click.
+  if (options?.button === 'right') {
+    return 'ERROR: Right-click by ref or selector is only available in the in-app browser. Use browser_act(action:"vision_click", x, y, button:"right") here. No click was sent.';
+  }
   const requestedElement = typeof target === 'object' && target !== null ? String(target.element || '').trim() : '';
   const requestedSelector = typeof target === 'object' && target !== null ? String(target.selector || '').trim() : '';
   const requestedRef = typeof target === 'number'
@@ -1615,7 +1620,10 @@ export async function browserDrag(
   } = {},
 ): Promise<string> {
   if (getInHouseSession(sessionId)) {
-    return inHouseUnsupportedToolMessage('browser_drag', 'Use browser_act(action:"click"/"fill"/"scroll") for in-house browser interactions.');
+    return browserDragInHouse(sessionId,
+      { ref: options.from_ref, x: options.from_x, y: options.from_y },
+      { ref: options.to_ref, x: options.to_x, y: options.to_y },
+      { steps: options.steps, observe: options.observe });
   }
   const session = sessions.get(resolveSessionId(sessionId));
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
@@ -3087,14 +3095,16 @@ export async function browserVisionClick(
       py = Math.round(py * lastShot.coordinateScale.y);
     }
     try {
-      await callInHouseBrowser('input', { sessionId: resolvedVision, action: 'click', x: px, y: py, button });
+      const clicked: any = await callInHouseBrowser('input', { sessionId: resolvedVision, action: 'click', x: px, y: py, button });
       await new Promise((r) => setTimeout(r, 500));
+      const verb = button === 'right' ? 'Vision-right-clicked' : 'Vision-clicked';
+      const note = clicked?.warning ? `\nWARNING: ${clicked.warning}` : '';
       const observeMode = options?.observe || resolveBrowserObserveMode('browser_vision_click');
       if (shouldReturnSnapshot(observeMode)) {
-        return `Vision-clicked (${px}, ${py}) in Prometheus in-house browser.\n\n${await browserSnapshotInHouse(resolvedVision)}`;
+        return `${verb} (${px}, ${py}) in Prometheus in-house browser.${note}\n\n${await browserSnapshotInHouse(resolvedVision)}`;
       }
-      broadcastInHouseBrowserStatus(resolvedVision, 'browser_vision_click', `Vision-clicked (${px}, ${py}) in Prometheus in-house browser.`, { active: true });
-      return `Vision-clicked (${px}, ${py}) in Prometheus in-house browser.`;
+      broadcastInHouseBrowserStatus(resolvedVision, 'browser_vision_click', `${verb} (${px}, ${py}) in Prometheus in-house browser.`, { active: true });
+      return `${verb} (${px}, ${py}) in Prometheus in-house browser.${note}`;
     } catch (err: any) {
       return `ERROR: In-house vision click failed: ${err.message}`;
     }

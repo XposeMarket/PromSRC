@@ -52,12 +52,16 @@ export async function browserOpenInHouse(
       url: String(inHouse.url || targetUrl),
     }).catch(() => null);
     const syncNote = sync?.synced && sync.imported > 0 ? `Chrome sign-ins synced for ${sync.domain} (${sync.imported} cookies).` : '';
+    // A slow page is not a failure: Electron returns after its load budget
+    // with a note and the page keeps loading.
+    const loadNote = String(state.operationNote || '').trim();
+    const notes = [syncNote, loadNote].filter(Boolean).join('\n');
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_open');
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await browserSnapshotInHouse(resolved);
-      return syncNote ? `${syncNote}\n${snapshot}` : snapshot;
+      return notes ? `${notes}\n${snapshot}` : snapshot;
     }
-    return `Browser opened in Prometheus in-house browser.${syncNote ? `\n${syncNote}` : ''}\nPage: ${inHouse.title || inHouse.url}\nURL: ${inHouse.url}`;
+    return `Browser opened in Prometheus in-house browser.${notes ? `\n${notes}` : ''}\nPage: ${inHouse.title || inHouse.url}\nURL: ${inHouse.url}`;
   } catch (err: any) {
     return `ERROR: In-house browser open failed: ${err.message}`;
   }
@@ -123,7 +127,7 @@ export async function waitForInHouseClickReadiness(sessionId: string): Promise<s
 export async function browserClickInHouse(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
-  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver },
+  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right' },
 ): Promise<string> {
   const resolved = resolveSessionId(sessionId);
   const inHouse = getInHouseSession(resolved);
@@ -148,9 +152,12 @@ export async function browserClickInHouse(
     totalMs: Math.round((performance.now() - startedAt) * 10) / 10,
     observeMode, settledBy,
   });
+  const right = options?.button === 'right';
+  const verb = right ? 'Right-clicked' : 'Clicked';
   try {
-    const clicked: any = await callInHouseBrowser('click', { sessionId: resolved, ref: requestedRef, selector: requestedSelector });
+    const clicked: any = await callInHouseBrowser('click', { sessionId: resolved, ref: requestedRef, selector: requestedSelector, ...(right ? { button: 'right' } : {}) });
     nativeRpcMs = performance.now() - startedAt;
+    const clickNote = clicked?.warning ? `\nWARNING: ${clicked.warning}` : '';
     if (shouldReturnSnapshot(observeMode)) {
       const readinessStartedAt = performance.now();
       settledBy = await waitForInHouseClickReadiness(resolved);
@@ -160,15 +167,15 @@ export async function browserClickInHouse(
       observationMs = performance.now() - observationStartedAt;
       record();
       if (snapshot.startsWith('ERROR')) return `ERROR: Click action completed, but its observation failed. Do not repeat the click; retry browser_observe.\n${snapshot}`;
-      return `Clicked ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}")\n\n${snapshot}`;
+      return `${verb} ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}")${clickNote}\n\n${snapshot}`;
     }
     // compact/delta/screenshot have no inline observation in this native handler.
     // Never charge them for readiness or imply they verified the resulting page.
-    broadcastInHouseBrowserStatus(resolved, 'browser_click', `Clicked ${requestedSelector || `@${requestedRef}`} in Prometheus in-house browser.`, {
+    broadcastInHouseBrowserStatus(resolved, 'browser_click', `${verb} ${requestedSelector || `@${requestedRef}`} in Prometheus in-house browser.`, {
       active: true,
     });
     record();
-    return `Clicked ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}").`;
+    return `${verb} ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}").${clickNote}`;
   } catch (err: any) {
     markBrowserPerformance(options?.onPerformanceStage, 'click_error_timing', { totalMs: Math.round(performance.now() - startedAt), observeMode });
     return `ERROR: In-house browser click failed: ${err.message}`;
@@ -193,19 +200,35 @@ export async function browserFillInHouse(
   }
   try {
     const filled: any = await callInHouseBrowser('fill', { sessionId: resolved, ref: requestedRef, selector: requestedSelector, text: String(text || '') });
+    const summary = describeInHouseFill(requestedSelector || `@${requestedRef}`, filled, String(text || ''));
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_fill');
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await browserSnapshotInHouse(resolved);
       if (snapshot.startsWith('ERROR')) return `ERROR: Fill action completed, but its observation failed. Do not repeat the fill; retry browser_observe.\n${snapshot}`;
-      return `Filled ${requestedSelector || `@${requestedRef}`} (${filled?.role || 'element'}: "${filled?.name || ''}") with "${String(text || '').slice(0, 50)}".\n\n${snapshot}`;
+      return `${summary}\n\n${snapshot}`;
     }
     broadcastInHouseBrowserStatus(resolved, 'browser_fill', `Filled ${requestedSelector || `@${requestedRef}`} in Prometheus in-house browser.`, {
       active: true,
     });
-    return `Filled ${requestedSelector || `@${requestedRef}`} (${filled?.role || 'element'}: "${filled?.name || ''}") with "${String(text || '').slice(0, 50)}".`;
+    return summary;
   } catch (err: any) {
     return `ERROR: In-house browser fill failed: ${err.message}`;
   }
+}
+
+/**
+ * Result line for an in-app fill. Electron reads every fill back: a <select>
+ * or date/range field reports the value it actually holds, and a fill that
+ * did not take arrives as an error instead of a false "Filled".
+ */
+export function describeInHouseFill(target: string, filled: any, text: string): string {
+  const head = `Filled ${target} (${filled?.role || 'element'}: "${filled?.name || ''}") with "${text.slice(0, 50)}".`;
+  const notes: string[] = [];
+  const shown = String(filled?.value ?? '');
+  if (filled?.method === 'native' && shown && shown !== text) notes.push(`The field now shows "${shown.slice(0, 80)}".`);
+  if (filled?.warning) notes.push(`NOTE: ${filled.warning}`);
+  else if (filled?.verified === false) notes.push('NOTE: Could not confirm the field value afterwards; check it with a snapshot.');
+  return notes.length ? `${head} ${notes.join(' ')}` : head;
 }
 
 export type BrowserKeyOptions = {
@@ -216,6 +239,32 @@ export type BrowserKeyOptions = {
   tab_id?: string;
 };
 
+const CHORD_MODIFIER_KEY = /^(control|ctrl|meta|cmd|alt)$/i;
+const SUBMIT_OR_EDIT_KEY = /^(enter|return|space|spacebar|delete|del|backspace)$/i;
+const PRINTABLE_KEY = /^(key[a-z]|digit[0-9]|[a-z0-9])$/i;
+const PASTE_KEY = /^(v|keyv)$/i;
+const PASTE_MODIFIER_KEY = /^(control|ctrl|meta|cmd)$/i;
+const INSERT_KEY = /^insert$/i;
+const SHIFT_KEY = /^shift$/i;
+const PASTE_REFUSAL = 'paste shortcuts (Ctrl+V, Cmd+V, Shift+Insert) are not sent: they would paste the user\'s clipboard into the page. Type the text with browser_act(action:"type") instead.';
+
+/**
+ * Why a chord is refused ('' = allowed). Letters and digits are shortcuts only
+ * with Control, Alt or Meta held (Ctrl+A, Ctrl+Shift+K); without one they
+ * would be typing, which is browser_act(action:"type"). Submit and edit keys
+ * stay out of chords so the final-action approval check (which reads the
+ * top-level key) always sees them.
+ */
+export function nativeChordRefusal(keys: string[]): string {
+  const names = keys.map((k) => String(k || '').trim());
+  if (names.some((k) => SUBMIT_OR_EDIT_KEY.test(k))) return 'Enter, Space, Delete and Backspace cannot be part of a chord or sequence; send them as key so the final-action check sees them.';
+  // Paste would put the user's own clipboard into the page (prompt-injection leak).
+  if (names.some((k) => PASTE_KEY.test(k)) && names.some((k) => PASTE_MODIFIER_KEY.test(k))) return PASTE_REFUSAL;
+  if (names.some((k) => INSERT_KEY.test(k)) && names.some((k) => SHIFT_KEY.test(k))) return PASTE_REFUSAL;
+  if (names.some((k) => PRINTABLE_KEY.test(k)) && !names.some((k) => CHORD_MODIFIER_KEY.test(k))) return 'a letter or digit in a chord needs Control, Alt or Meta with it (Ctrl+A, Ctrl+Shift+K); type text with browser_act(action:"type").';
+  return '';
+}
+
 export function validatedNativeKeyOptions(options?: BrowserKeyOptions): Record<string, unknown> | string {
   if (!options) return {};
   const payload: Record<string, unknown> = {};
@@ -225,7 +274,8 @@ export function validatedNativeKeyOptions(options?: BrowserKeyOptions): Record<s
   }
   if (options.keys !== undefined) {
     if (!Array.isArray(options.keys) || options.keys.length < 1 || options.keys.length > 4 || options.keys.some(k => typeof k !== 'string' || !k.trim())) return 'keys must contain 1�4 nonempty key names.';
-    if (options.keys.some(k => /^(enter|return|space|spacebar|delete|backspace)$/i.test(k.trim()) || /^(key[a-z]|digit[0-9])$/i.test(k.trim()) || /^[a-z0-9]$/i.test(k.trim()))) return 'keys cannot include printable/submit/edit keys until chord final-action approval checking is supported.';
+    const refused = nativeChordRefusal(options.keys);
+    if (refused) return `keys: ${refused}`;
     payload.keys = options.keys;
   }
   if (options.sequence !== undefined) {
@@ -237,9 +287,10 @@ export function validatedNativeKeyOptions(options?: BrowserKeyOptions): Record<s
       const keys = step.keys;
       if (keys !== undefined && (!Array.isArray(keys) || keys.length < 1 || keys.length > 4 || keys.some(k => typeof k !== 'string' || !k.trim()))) return 'sequence step keys must contain 1�4 nonempty key names.';
       if (step.key !== undefined && (typeof step.key !== 'string' || !step.key.trim())) return 'sequence step key must be a nonempty string.';
-      // The final-action approval gate currently inspects the top-level key, not
-      // arbitrary keys nested in a sequence. Reject those until the gate supports them.
-      if ([step.key, ...(keys || [])].some(k => /^(enter|return|space|spacebar|delete|backspace)$/i.test(String(k || '').trim()) || /^(key[a-z]|digit[0-9])$/i.test(String(k || '').trim()) || /^[a-z0-9]$/i.test(String(k || '').trim()))) return 'sequence cannot include submit, printable, or editing keys until nested final-action approval checking is supported.';
+      // The final-action approval gate inspects the top-level key, so submit and
+      // edit keys stay out of sequences (nativeChordRefusal).
+      const stepRefused = nativeChordRefusal([...(step.key === undefined ? [] : [String(step.key)]), ...(keys || [])]);
+      if (stepRefused) return `sequence: ${stepRefused}`;
       if (keys === undefined && step.key === undefined && step.wait_ms === undefined) return 'sequence step needs key, keys, or wait_ms.';
       if (step.hold_ms !== undefined && (!Number.isInteger(step.hold_ms) || step.hold_ms < 0 || step.hold_ms > 5000)) return 'sequence hold_ms must be an integer between 0 and 5000.';
       if (step.wait_ms !== undefined && (!Number.isInteger(step.wait_ms) || step.wait_ms < 0 || step.wait_ms > 5000)) return 'sequence wait_ms must be an integer between 0 and 5000.';
@@ -271,6 +322,81 @@ export async function browserPressKeyInHouse(sessionId: string, key: string, opt
   }
 }
 
+export type InHouseDragEnd = { ref?: number; selector?: string; x?: number; y?: number };
+
+function dragEndPayload(end: InHouseDragEnd, label: string): Record<string, unknown> | string {
+  const ref = Number(end.ref || 0);
+  if (Number.isFinite(ref) && ref > 0) return { ref };
+  if (end.selector) return { selector: String(end.selector) };
+  if (Number.isFinite(Number(end.x)) && Number.isFinite(Number(end.y)) && end.x !== undefined && end.y !== undefined) return { x: Number(end.x), y: Number(end.y) };
+  return `the drag ${label} needs a ref (from_ref/to_ref) or x and y (from_x/from_y, to_x/to_y).`;
+}
+
+/**
+ * Drag in the in-app browser: a trusted press, moves and release. HTML5
+ * drag-and-drop (draggable="true") is completed through CDP, and the result
+ * says whether the page accepted the drop.
+ */
+export async function browserDragInHouse(
+  sessionId: string,
+  from: InHouseDragEnd,
+  to: InHouseDragEnd,
+  options: { steps?: number; observe?: BrowserObserveMode } = {},
+): Promise<string> {
+  const resolved = resolveSessionId(sessionId);
+  if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
+  const start = dragEndPayload(from, 'start');
+  const end = dragEndPayload(to, 'end');
+  if (typeof start === 'string') return `ERROR: ${start} No input sent.`;
+  if (typeof end === 'string') return `ERROR: ${end} No input sent.`;
+  try {
+    const steps = options.steps === undefined ? undefined : Math.max(2, Math.min(80, Math.floor(Number(options.steps) || 12)));
+    const result: any = await callInHouseBrowser('drag', { sessionId: resolved, from: start, to: end, ...(steps ? { steps } : {}) });
+    const label = (p: any) => String(p?.label || (p ? `(${p.x}, ${p.y})` : '?'));
+    const how = result?.method === 'html5'
+      ? (result?.dropped ? 'HTML5 drag-and-drop; the page accepted the drop' : 'HTML5 drag-and-drop')
+      : `pointer drag${result?.moves ? `, ${result.moves} moves` : ''}`;
+    const head = `Dragged from ${label(result?.from)} to ${label(result?.to)} (${how}).`;
+    const note = result?.warning ? `\nWARNING: ${result.warning}` : '';
+    broadcastInHouseBrowserStatus(resolved, 'browser_drag', head, { active: true });
+    const observeMode = options.observe || resolveBrowserObserveMode('browser_drag');
+    if (shouldReturnSnapshot(observeMode)) return `${head}${note}\n\n${await browserSnapshotInHouse(resolved)}`;
+    return `${head}${note}`;
+  } catch (err: any) {
+    return `ERROR: In-house browser drag failed: ${err.message}`;
+  }
+}
+
+/**
+ * Page size, phone emulation and zoom for the session's in-app tab. With no
+ * width/height/mobile/zoom/reset it only reports the current size.
+ */
+export async function browserViewportInHouse(
+  sessionId: string,
+  args: { width?: number; height?: number; mobile?: boolean; zoom?: number; reset?: boolean } = {},
+): Promise<string> {
+  const resolved = resolveSessionId(sessionId);
+  if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
+  const payload: Record<string, unknown> = { sessionId: resolved };
+  for (const key of ['width', 'height', 'zoom'] as const) {
+    if (args[key] === undefined || args[key] === null) continue;
+    const n = Number(args[key]);
+    if (!Number.isFinite(n)) return `ERROR: ${key} must be a number.`;
+    payload[key] = n;
+  }
+  if (typeof args.mobile === 'boolean') payload.mobile = args.mobile;
+  if (args.reset === true) payload.reset = true;
+  try {
+    const result: any = await callInHouseBrowser('viewport', payload);
+    const changed = Object.keys(payload).length > 1;
+    const summary = String(result?.summary || '').trim() || 'Viewport updated.';
+    if (changed) broadcastInHouseBrowserStatus(resolved, 'browser_viewport', summary, { active: true });
+    return `${changed ? 'Viewport set. ' : ''}${summary}`;
+  } catch (err: any) {
+    return `ERROR: In-house browser viewport failed: ${err.message}`;
+  }
+}
+
 export async function browserTypeInHouse(sessionId: string, text: string, options?: { observe?: BrowserObserveMode }): Promise<string> {
   const resolved = resolveSessionId(sessionId);
   if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
@@ -291,7 +417,9 @@ export async function browserRunJsInHouse(sessionId: string, code: string): Prom
   if (!inHouse) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
   if (!String(code || '').trim()) return 'ERROR: code parameter is required.';
   try {
-    const result = await callInHouseBrowser('run-js', { sessionId: resolved, code: buildBrowserRunJsEnvelopeSource(code) });
+    // User scripts may await network work: give them 25 s on the page, and the
+    // RPC a little longer so a busy page is reported as such.
+    const result = await callInHouseBrowser('run-js', { sessionId: resolved, code: buildBrowserRunJsEnvelopeSource(code), timeoutMs: 25_000 }, 32_000);
     broadcastInHouseBrowserStatus(resolved, 'browser_run_js', 'Ran JavaScript in Prometheus in-house browser.', { active: true });
     return formatBrowserRunJsEnvelope(result);
   } catch (err: any) {

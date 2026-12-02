@@ -9,6 +9,8 @@
 // window.sideChatLinks entries flagged `multiChat`, so it survives left-tab
 // switches. This module never parses the stored session cache on render; tab
 // metadata comes from the in-memory session registry.
+import { attachTabOverflow } from '../tab-overflow.js';
+
 const MULTI_CHAT_STORAGE_KEY = 'prometheus_multi_chat_tabs_v3';
 const DRAG_MIME = 'application/x-prometheus-chat';
 const MAX_TABS = 30;
@@ -601,6 +603,14 @@ function ensureTabStrip() {
     event.preventDefault();
   }, { passive: false });
   mainShell.insertBefore(strip, mainShell.firstElementChild);
+  // Tabs past the edge (a narrow chat column with the right panel open):
+  // a +N button pinned to the strip's end with a menu of every open chat.
+  attachTabOverflow(strip, {
+    itemSelector: '.prom-multi-chat-tab', className: 'prom-multi-chat-overflow', placement: 'inside',
+    labelOf: (el) => el.querySelector('.prom-multi-chat-tab-title')?.textContent || 'Chat',
+    clickTarget: (el) => el.querySelector('.prom-multi-chat-tab-open'),
+    isActive: (el) => el.classList.contains('is-main'),
+  });
   return strip;
 }
 

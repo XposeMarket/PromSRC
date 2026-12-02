@@ -21,6 +21,10 @@ import {
   browserLoginChromePaired,
 } from '../browser-tools';
 import { defaultChromeSigninDeps, listChromeAccounts, readChromeSigninGrant, setChromeSigninGrant } from '../browser/chrome-signin-sync';
+import { readInAppBrowserSettings, writeInAppBrowserSettings } from '../browser/inapp-browser-settings';
+import { pushInHouseBrowserPolicy, readInHouseBrowserMemory } from '../browser/inhouse';
+import { answerSitePermission, forgetSitePermission, listSitePermissions } from '../browser/inapp-site-permissions';
+import { requireGatewayAuth } from '../gateway-auth';
 
 const sharp: any = (sharpModule as any)?.default || sharpModule;
 import {
@@ -363,6 +367,52 @@ router.post('/api/browser/chrome-signin-sync', (req, res) => {
     res.json({ success: true, ...grant });
   } catch (error: any) {
     res.status(500).json({ success: false, error: String(error?.message || error) });
+  }
+});
+
+// In-app browser: ad/tracker blocking, sites allowed to show ads, and tabs kept
+// awake per chat. `live` is the desktop app's current status (null when the app
+// is not running); a save is pushed to the app right away.
+router.get('/api/browser/inapp-settings', async (_req, res) => {
+  res.json({ success: true, settings: readInAppBrowserSettings(), live: await readInHouseBrowserMemory() });
+});
+
+router.post('/api/browser/inapp-settings', async (req, res) => {
+  try {
+    const settings = writeInAppBrowserSettings(req.body || {});
+    res.json({ success: true, settings, live: await pushInHouseBrowserPolicy() });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: String(error?.message || error) });
+  }
+});
+
+// In-app browser site permissions (plans/inapp-browser-permissions/PLAN.md):
+// waiting requests and remembered answers; the user's answer; forget one.
+// Answers are user actions (the bar above the page, Settings, or a card).
+router.get('/api/browser/site-permissions', requireGatewayAuth, async (_req, res) => {
+  const data = await listSitePermissions();
+  res.json({ success: true, running: !!data, pending: data?.pending || [], remembered: data?.remembered || [] });
+});
+
+router.post('/api/browser/site-permissions/answer', requireGatewayAuth, async (req, res) => {
+  const decision = String(req.body?.decision || '');
+  if (!['allow', 'allow-always', 'block'].includes(decision)) {
+    res.status(400).json({ success: false, error: 'decision must be allow, allow-always or block.' });
+    return;
+  }
+  try {
+    res.json({ success: true, settled: await answerSitePermission(String(req.body?.id || ''), decision as any) });
+  } catch (error: any) {
+    res.status(409).json({ success: false, error: String(error?.message || error) });
+  }
+});
+
+router.post('/api/browser/site-permissions/forget', requireGatewayAuth, async (req, res) => {
+  try {
+    const removed = await forgetSitePermission(String(req.body?.partition || ''), String(req.body?.origin || ''), String(req.body?.kind || ''));
+    res.json({ success: true, removed });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: String(error?.message || error) });
   }
 });
 

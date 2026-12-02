@@ -250,17 +250,8 @@ function resolveNativeBrowserIdleCloseMs(rawHours) {
   return Math.floor(hours * 60 * 60 * 1000);
 }
 
-// Idle age, never a resource sample, decides this. The presented tab and any
-// tab holding an activity lease are always kept.
-function shouldCloseIdleNativeBrowserView({ presented, leaseActive, lastActivityAt, now, idleCloseMs } = {}) {
-  const limit = Number(idleCloseMs);
-  if (!Number.isFinite(limit) || limit <= 0) return false;
-  if (presented === true || leaseActive === true) return false;
-  const last = Number(lastActivityAt);
-  const current = Number(now);
-  if (!Number.isFinite(last) || last <= 0 || !Number.isFinite(current)) return false;
-  return current - last >= limit;
-}
+// Which tabs close (and which sleep first) is decided in
+// native-browser-memory.js (planNativeTabCloses / planNativeTabSleeps).
 
 // A presented tab repeats its pressure line on the short interval. A hidden
 // tab logs when its own pressure level changes and otherwise only on the long
@@ -282,7 +273,6 @@ function shouldLogNativeBrowserResource({
 module.exports = {
   NATIVE_BROWSER_DEFAULT_IDLE_CLOSE_HOURS,
   resolveNativeBrowserIdleCloseMs,
-  shouldCloseIdleNativeBrowserView,
   shouldLogNativeBrowserResource,
   NATIVE_BROWSER_RESOURCE_THRESHOLDS,
   buildNativeBrowserProcessBreakdown,

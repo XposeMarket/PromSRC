@@ -18,6 +18,7 @@ import { backgroundSpawnLaneSummary, backgroundSpawnStatusLabel, mergeBackground
 import { installDesktopChatRead } from '../features/chat/desktop-chat-read.js';
 import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js';
 import { animatePanelWidth } from '../features/shell/panel-motion.js';
+import { observeShellState, syncChatWelcomeState, syncRightPanelDockState } from '../features/shell/shell-state.js';
 import { renderSourcePills } from '../cards/index.js';
 import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, visualRowAdoption } from '../utils.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
@@ -27,6 +28,7 @@ import { CHAT_COMPOSER_SUGGESTION_LIMIT, CHAT_SKILL_TRIGGER, getChatSlashCommand
 import { createDormantSceneDocument, loadCreativeSceneGraph } from '../features/chat/optional/creative-scene-runtime.js';
 import { loadCodingDiffRenderer, loadProcessRunCards, loadSourcePanelEnvironment } from '../features/chat/optional/chat-detail-runtime.js';
 import { createRightPanelTabs } from '../features/right-panel/right-panel-tabs.js';
+import { renderSitePermissionBar } from '../features/browser-settings/site-permissions.js';
 import { lazyFolderRow, loadLazyFolder, canvasListPages } from '../features/right-panel/canvas-lazy-folders.js';
 import {
   appendCommandTerminalChunkToDom,
@@ -3665,6 +3667,7 @@ function normalizeNativeBrowserTabs(tabs) {
     url: String(tab?.url || 'about:blank').trim() || 'about:blank',
     loading: tab?.loading === true,
     active: tab?.active === true,
+    asleep: tab?.asleep === true,
     index: Number.isFinite(Number(tab?.index)) ? Number(tab.index) : index,
     canGoBack: tab?.canGoBack === true,
     canGoForward: tab?.canGoForward === true,
@@ -3741,6 +3744,14 @@ function announceNativeBrowserStateToGateway(nativeState, state = getBrowserCanv
   else nativeBrowserGatewaySyncTimers.set(sid, setTimeout(send, 80));
 }
 
+// A DOM menu over the browser stage (tab-overflow.js) hides the native view,
+// which is composited above the page, until the menu closes.
+let nativeBrowserObscured = 0;
+window.promObscureNativeBrowser = (on) => {
+  nativeBrowserObscured = Math.max(0, nativeBrowserObscured + (on ? 1 : -1));
+  queueNativeBrowserSurfaceSync({ force: true });
+};
+
 function getNativeBrowserBoundsElement() {
   return document.getElementById('browser-canvas-frame-stage') || document.getElementById('browser-canvas-frame-wrap');
 }
@@ -3768,6 +3779,7 @@ async function syncNativeBrowserSurface(options = {}) {
      && sessionId
      && isBrowserCanvasInHouseProvider(state)
      && !isSettingsSurfaceVisible()
+     && !nativeBrowserObscured
    );
   if (!shouldShow) {
     nativeBrowserLastBoundsKey = '';
@@ -4001,7 +4013,16 @@ function ensureNativeBrowserBoundsObserver() {
     try { nativeBrowserBoundsObserver.observe(element); } catch {}
   });
   window.addEventListener('resize', () => queueNativeBrowserSurfaceSync({ force: true }), { passive: true });
-  window.addEventListener('scroll', () => queueNativeBrowserSurfaceSync({ force: true }), { passive: true, capture: true });
+  // Only a scroll of the page or of an ancestor can move the browser stage. The
+  // chat scroller fires every frame while a reply streams, and forcing a native
+  // setBounds for each one cost a main-process round trip per frame (re-present
+  // every tab view, then broadcast state back). Unchanged bounds dedupe by key.
+  window.addEventListener('scroll', (event) => {
+    const target = event.target;
+    const stage = getNativeBrowserBoundsElement();
+    if (stage && target && target !== document && typeof target.contains === 'function' && !target.contains(stage)) return;
+    queueNativeBrowserSurfaceSync();
+  }, { passive: true, capture: true });
   window.visualViewport?.addEventListener('resize', () => queueNativeBrowserSurfaceSync({ force: true }), { passive: true });
 }
 
@@ -4012,6 +4033,9 @@ function ensureNativeBrowserSurfaceStateListener() {
     if (!nativeState || typeof nativeState !== 'object') return;
     const sid = String(nativeState.sessionId || '').trim();
     if (!sid || sid !== getBrowserCanvasVisibleSessionId()) return;
+    // Site permission requests for the tab on screen: a bar above the page;
+    // the native page moves down under it.
+    renderSitePermissionBar(nativeState.permissionPrompts, { onLayout: () => queueNativeBrowserSurfaceSync({ force: true }) });
     const state = getBrowserCanvasState();
     // Hiding the native view should not erase this session's browser context
     // while tabs still exist. Closing the last tab sends an empty tab list and
@@ -6251,6 +6275,7 @@ function applyCreativeModeUI(options = {}) {
   }
   if (!suppressAutoOpen && canvasOpen && rightPanel && panel) {
     rightPanel.classList.add('canvas-open');
+    syncRightPanelDockState();
     rightPanel.scrollTop = 0;
     panel.style.display = 'flex';
     if (topbar) topbar.style.display = 'none';
@@ -9115,6 +9140,7 @@ function setMode(mode) {
   if (mode !== 'chat') {
     if (rightPanel) {
       rightPanel.classList.remove('open');
+      syncRightPanelDockState();
       rightPanel.style.removeProperty('width');
       rightPanel.style.removeProperty('min-width');
       rightPanel.style.removeProperty('max-width');
@@ -15159,6 +15185,7 @@ function renderChatMessages() {
     if (chatView) chatView.classList.add('chat-empty');
     if (sessionLoadNotice) {
       setInnerHTMLPreservingVisuals(container, sessionLoadNotice);
+      syncChatWelcomeState();
     } else {
       setInnerHTMLPreservingVisuals(container, projectWelcome ? `
         <div class="chat-welcome chat-welcome-project" id="chat-welcome">
@@ -15166,6 +15193,7 @@ function renderChatMessages() {
           <h2>Prometheus One</h2>
           <p>${escHtml(projectWelcome.prompt)}</p>
         </div>` : `<div class="chat-welcome chat-welcome-glance" id="chat-welcome" onclick="openNewChatGlanceTarget(event)">${renderNewChatGlanceHtml()}</div>`);
+      syncChatWelcomeState();
       if (!projectWelcome) refreshNewChatGlance();
     }
     syncDesktopQuestionComposerPopover(window.activeChatSessionId);
@@ -15181,6 +15209,9 @@ function renderChatMessages() {
   }
 
   if (chatView) chatView.classList.remove('chat-empty');
+  // Every non-empty render replaces the welcome; switch the layout before the
+  // write so scroll-follow measures the conversation layout, not the landing one.
+  syncChatWelcomeState(false);
   // A new chat on the left of a split still gets its landing page instead of a blank pane.
   const splitMainEmpty = splitActive && visibleHistory.length === 0 && !voicePendingHtml && !sessionLoadNotice
     && !isSessionThinking(window.activeChatSessionId);
@@ -15575,6 +15606,7 @@ function patchStreamingChatBubble(sessionId) {
     const html = renderSessionThinkingHtml(sid);
     if (!html) return true;
     list.querySelector('#chat-welcome')?.remove();
+    syncChatWelcomeState();
     if (isActive) document.getElementById('chat-view')?.classList.remove('chat-empty');
     list.insertAdjacentHTML('beforeend', html);
     bubble = Array.from(list.querySelectorAll('[data-live-stream-body]'))
@@ -41155,6 +41187,7 @@ function toggleLeftPanel() {
 }
 
 function syncHeaderCanvasChrome() {
+  syncRightPanelDockState();
   const rightPanel = document.getElementById('right-panel');
   const browserState = getBrowserCanvasState();
   const canvasButton = document.getElementById('canvas-toggle-btn');
@@ -41206,6 +41239,7 @@ function toggleRightPanel() {
     fade: isOpen ? panelContent : null,
     apply: () => {
       panel.classList.toggle('open', isOpen);
+      syncRightPanelDockState();
       document.body.classList.toggle('right-collapsed', !isOpen);
       if (!isOpen) {
         // When closing: clear inline resize styles so CSS width:0 takes effect
@@ -41249,6 +41283,7 @@ function toggleCanvas(nextOpen = null, options = {}) {
     if (rightPanel) {
       rightPanelCanvasSavedScrollTop = rightPanel.scrollTop || 0;
       rightPanel.classList.add('canvas-open');
+      syncRightPanelDockState();
       rightPanel.scrollTop = 0;
     }
     document.body.classList.remove('right-collapsed');
@@ -41302,6 +41337,7 @@ function toggleCanvas(nextOpen = null, options = {}) {
     const rightPanel = document.getElementById('right-panel');
     if (rightPanel) {
       rightPanel.classList.remove('canvas-open');
+      syncRightPanelDockState();
       rightPanel.scrollTop = rightPanelCanvasSavedScrollTop || 0;
       resetRightPanelWidth();
     }
@@ -42964,6 +43000,7 @@ function chatFileUploadInit() {
 ensureChatPasteListener();
 
 function setupChatMessageScrollbarFade() {
+  observeShellState();
   const messages = document.getElementById('chat-messages');
   if (!messages || messages.dataset.scrollbarFadeBound === '1') return;
   messages.dataset.scrollbarFadeBound = '1';
@@ -42978,14 +43015,27 @@ function setupChatMessageScrollbarFade() {
   };
 
   const reveal = () => {
-    messages.classList.add('chat-scroller-active');
+    if (!messages.classList.contains('chat-scroller-active')) messages.classList.add('chat-scroller-active');
     hideSoon();
   };
 
-  messages.addEventListener('scroll', reveal, { passive: true });
-  messages.addEventListener('wheel', reveal, { passive: true });
-  messages.addEventListener('touchmove', reveal, { passive: true });
-  messages.addEventListener('pointerdown', reveal);
+  // Only the reader's own scrolling shows the bar. Stream follow, scroll anchoring
+  // (a sidebar/panel slide reflowing the chat) and scroll restores also fire
+  // 'scroll'; showing the bar for those flipped scrollbar-color, an inherited
+  // property, which restyled the whole transcript mid-stream and mid-slide.
+  let intentAt = -Infinity;
+  let pointerHeld = false;
+  const noteIntent = () => { intentAt = performance.now(); reveal(); };
+  const releasePointer = () => { if (pointerHeld) { pointerHeld = false; intentAt = performance.now(); } };
+  messages.addEventListener('scroll', () => {
+    if (pointerHeld || performance.now() - intentAt < 700) reveal();
+  }, { passive: true });
+  messages.addEventListener('wheel', noteIntent, { passive: true });
+  messages.addEventListener('touchmove', noteIntent, { passive: true });
+  messages.addEventListener('keydown', noteIntent);
+  messages.addEventListener('pointerdown', () => { pointerHeld = true; noteIntent(); });
+  window.addEventListener('pointerup', releasePointer, { passive: true });
+  window.addEventListener('pointercancel', releasePointer, { passive: true });
 
   wireDesktopTimelineScroller(messages, () => `desktop:main:${window.activeChatSessionId}`, { trackPrimary: true });
   messages.addEventListener('scroll', () => updateChatMessageNavigatorActive(messages), { passive: true });
@@ -45014,6 +45064,7 @@ window.uploadStagedFilesToCanvas = uploadStagedFilesToCanvas;
 window.buildFileContextNote = buildFileContextNote;
 window.chatFileUploadInit = chatFileUploadInit;
 window.setupChatMessageScrollbarFade = setupChatMessageScrollbarFade;
+observeShellState();
 window.canvasInitDrop = canvasInitDrop;
 window.canvasOpenContent = canvasOpenContent;
 window.canvasPickFiles = canvasPickFiles;

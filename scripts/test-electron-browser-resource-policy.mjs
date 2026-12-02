@@ -114,15 +114,18 @@ assert.equal(normalizedMemoryPressure.processBreakdown.gpu.cpuPercent, 35);
 assert.match(mainSource, /backgroundThrottling:\s*true/);
 assert.match(mainSource, /wc\.setBackgroundThrottling\(throttled\)/);
 assert.match(mainSource, /hostWC\.setBackgroundThrottling\(throttled\)/);
-assert.match(mainSource, /NATIVE_BROWSER_MAX_LEASES = 2/);
-assert.match(mainSource, /setTimeout\(\(\) => releaseNativeBrowserLease\(view\), NATIVE_BROWSER_LEASE_MS\)/);
+// Leases: a bounded number of hidden tabs render at once; extra requests wait
+// in a queue (native-browser-leases.js) and slots are freed after a grace.
+assert.match(mainSource, /NATIVE_BROWSER_MAX_LEASES = \d+/);
+assert.match(mainSource, /createNativeBrowserLeaseManager\(\{[\s\S]*graceMs: NATIVE_BROWSER_LEASE_MS/);
+assert.match(mainSource, /nativeBrowserLeases\.runScoped\(/);
 assert.match(mainSource, /parkNativeBrowserView\(view\)/);
 assert.ok(mainSource.includes('Native capture returned a zero-size frame.'));
 assert.ok(mainSource.includes('Compositor capture returned a zero-size frame.'));
 assert.match(mainSource, /surface_not_rendered:/);
 assert.ok(mainSource.includes('host.showInactive()'));
 assert.ok(mainSource.includes('meta.automationHost.hide()'));
-assert.match(mainSource, /pathName === '\/metrics'/);
+assert.match(mainSource, /case '\/metrics'/);
 assert.match(mainSource, /sampleNativeBrowserResources/);
 assert.match(mainSource, /applyNativeBrowserVisibilityPolicy\(v, isSelected\)/);
 assert.match(mainSource, /getNativeBrowserOSProcessId\(wc\)/);
@@ -131,7 +134,9 @@ assert.match(mainSource, /isHardwareAccelerationEnabled/);
 assert.match(mainSource, /getGPUFeatureStatus/);
 assert.match(mainSource, /buildNativeBrowserProcessBreakdown/);
 
-// Idle hidden tabs are closed by age; presented and leased tabs never are.
+// The idle-close limit (24 h default) still comes from the environment; the
+// close/sleep decisions moved to native-browser-memory.js (planNativeTabCloses /
+// planNativeTabSleeps, covered by scripts/test-native-browser-memory.cjs).
 const policy = require('../electron/native-browser-resource-policy.js');
 const HOUR = 60 * 60 * 1000;
 assert.equal(policy.resolveNativeBrowserIdleCloseMs(undefined), 24 * HOUR);
@@ -140,14 +145,7 @@ assert.equal(policy.resolveNativeBrowserIdleCloseMs('6'), 6 * HOUR);
 assert.equal(policy.resolveNativeBrowserIdleCloseMs('0'), 0, '0 disables idle closing');
 assert.equal(policy.resolveNativeBrowserIdleCloseMs('nope'), 24 * HOUR);
 assert.equal(policy.resolveNativeBrowserIdleCloseMs('-3'), 24 * HOUR);
-const idleBase = { presented: false, leaseActive: false, lastActivityAt: 1_000, now: 1_000 + 25 * HOUR, idleCloseMs: 24 * HOUR };
-assert.equal(policy.shouldCloseIdleNativeBrowserView(idleBase), true);
-assert.equal(policy.shouldCloseIdleNativeBrowserView({ ...idleBase, now: 1_000 + 23 * HOUR }), false, 'still inside the idle limit');
-assert.equal(policy.shouldCloseIdleNativeBrowserView({ ...idleBase, presented: true }), false, 'the visible tab is never closed');
-assert.equal(policy.shouldCloseIdleNativeBrowserView({ ...idleBase, leaseActive: true }), false, 'a tab in use is never closed');
-assert.equal(policy.shouldCloseIdleNativeBrowserView({ ...idleBase, idleCloseMs: 0 }), false, 'disabled');
-assert.equal(policy.shouldCloseIdleNativeBrowserView({ ...idleBase, lastActivityAt: 0 }), false, 'unknown activity time is kept');
-assert.equal(policy.shouldCloseIdleNativeBrowserView(), false);
+assert.equal(policy.shouldCloseIdleNativeBrowserView, undefined, 'idle closing lives in native-browser-memory.js now');
 
 // Hidden tabs log on their own pressure change, then only on the long interval.
 const logBase = { presented: false, pressureLevel: 'elevated', processPressureLevel: 'elevated', lastPressureKey: 'elevated:elevated', lastLogAt: 0, now: 61_000, visibleIntervalMs: 60_000, hiddenIntervalMs: 1_800_000 };
@@ -158,7 +156,32 @@ assert.equal(policy.shouldLogNativeBrowserResource({ ...logBase, lastPressureKey
 assert.equal(policy.shouldLogNativeBrowserResource({ ...logBase, pressureLevel: 'high', lastPressureKey: 'elevated:elevated' }), true, 'hidden tab logs when its own level changes');
 assert.equal(policy.shouldLogNativeBrowserResource({ ...logBase, pressureLevel: 'normal', lastPressureKey: 'normal:normal' }), false, 'app-wide pressure alone does not make a hidden tab log every minute');
 assert.equal(policy.shouldLogNativeBrowserResource({ ...logBase, pressureLevel: 'normal', processPressureLevel: 'normal' }), false, 'nothing to log when normal');
-assert.match(mainSource, /closeIdleNativeBrowserViews\(\);/);
+// Memory guardrails: every resource sample (and each new tab) runs the
+// enforcer, which closes past the idle/tab limits, then sleeps hidden tabs
+// (never the presented, leased, waking or unsafe-to-sleep ones).
+assert.doesNotMatch(mainSource, /closeIdleNativeBrowserViews/);
+assert.match(mainSource, /await enforceNativeBrowserMemoryPolicy\(Date\.now\(\), \{ processMetrics \}\)/);
+assert.match(mainSource, /planNativeTabCloses\(nativeBrowserMemoryTabs\(now\)/);
+assert.match(mainSource, /planNativeTabSleeps\(nativeBrowserMemoryTabs\(now\), \{ now, policy, pressure \}\)/);
+assert.match(mainSource, /if \(!\(await nativeTabSafeToSleep\(view\)\)\)/);
+assert.match(mainSource, /presented: nativeTabPresented\(meta\),\s*leased: nativeBrowserLeaseHeld\(meta\)/);
+assert.match(mainSource, /if \(meta\.closing \|\| nativeTabPresented\(meta\) \|\| nativeBrowserLeaseHeld\(meta\)\) return false;/);
+assert.match(mainSource, /wc\.executeJavaScript\(NATIVE_EDIT_TRACKER_SCRIPT, true\)/);
+// A sleeping tab stays in its chat's tab list and wakes on select or use.
+assert.match(mainSource, /nativeBrowserSleepingTabs\.set\(nativeTabKey\(entry\.partition, entry\.tabId\), entry\)/);
+assert.match(mainSource, /async function wakeNativeTabForRequest\(pathName, payload = \{\}\)/);
+assert.match(mainSource, /await wakeNativeTabForRequest\(pathName, payload \|\| \{\}\)/);
+assert.match(mainSource, /asleep: !!asleep,/);
+// Settings from the gateway (stamp) and a run's end (keepPresented).
+assert.match(mainSource, /case '\/policy': return applyNativeBrowserPolicy\(payload\);/);
+assert.match(mainSource, /case '\/memory': return describeNativeBrowserMemory\(\);/);
+assert.match(mainSource, /String\(payload\.policy\.stamp \|\| ''\) !== nativeBrowserPolicyStamp/);
+assert.match(mainSource, /if \(keepPresented === true && sid\)/);
+assert.match(mainSource, /nativeAdBlocker\.decide\(\{ url: details\.url, topUrl, resourceType: details\.resourceType \}\)/);
+// Tab notes (and waiting site-permission requests) ride on every RPC reply.
+assert.match(mainSource, /const withNotes = tabNotes\.length \? \{ \.\.\.out, tabNotes \} : out;/);
+assert.match(mainSource, /return permissionRequests\.length \? \{ \.\.\.withNotes, permissionRequests \} : withNotes;/);
+
 assert.match(mainSource, /nativeViewMeta\(view\)\.lastActivityAt = Date\.now\(\)/);
 assert.match(mainSource, /shouldLogNativeBrowserResource\(\{/);
 

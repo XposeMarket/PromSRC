@@ -45,6 +45,8 @@ export interface PrometheusQuestionRecord {
   expiresAt?: number;
   /** Present when this card asks the user to log in inside the in-app browser. */
   loginHandoff?: PrometheusLoginHandoff;
+  /** Set only by the gateway when it creates a card for a kind (never from agent input). */
+  kind?: string;
 }
 
 export interface PrometheusLoginHandoff {
@@ -495,6 +497,23 @@ export class PrometheusQuestionQueue {
   }
 }
 
+// Cards answered by code rather than by a waiting chat turn (in-app browser
+// site permissions). A card dispatches to its resolver only when the server-set
+// `kind` matches AND its first question id has the registered prefix: an agent
+// can pick any id, but never the kind. Their answer runs the resolver, from any
+// gateway process (even after a restart), and never queues a chat "resume" prompt.
+type QuestionKindResolver = (record: PrometheusQuestionRecord) => void;
+const questionKindResolvers = new Map<string, { prefix: string; resolver: QuestionKindResolver }>();
+export function registerQuestionKindResolver(kind: string, questionIdPrefix: string, resolver: QuestionKindResolver): void {
+  questionKindResolvers.set(String(kind), { prefix: String(questionIdPrefix), resolver });
+}
+function questionKindResolverFor(record: PrometheusQuestionRecord): QuestionKindResolver | null {
+  const kind = String(record?.kind || '');
+  const entry = kind ? questionKindResolvers.get(kind) : undefined;
+  const qid = String(record?.questions?.[0]?.id || '');
+  return entry && entry.prefix && qid.startsWith(entry.prefix) ? entry.resolver : null;
+}
+
 let questionQueueInstance: PrometheusQuestionQueue | null = null;
 
 export function getPrometheusQuestionQueue(): PrometheusQuestionQueue {
@@ -546,12 +565,16 @@ export function submitPrometheusQuestionResponse(input: SubmitPrometheusQuestion
   }
   const resolved = queue.submit(questionId, answers, input.generalOther, resolvedBy);
   if (!resolved) return { success: false, statusCode: 409, error: 'Question could not be answered' };
+  const kindResolver = questionKindResolverFor(resolved);
+  if (kindResolver) {
+    try { kindResolver(resolved); } catch (err: any) { console.warn('[PrometheusQuestions] card resolver failed:', err?.message || err); }
+  }
 
   let resumePrompt = '';
   // The waiter may register just after a fast mobile answer on an older
   // gateway. Its foreground runtime is still alive, so sending a fallback
   // prompt would queue a second turn behind the original completed answer.
-  if (!hadLiveWaiter && !hasLiveQuestionSessionOwner(resolved)) {
+  if (!kindResolver && !hadLiveWaiter && !hasLiveQuestionSessionOwner(resolved)) {
     resumePrompt = [
       `The pending Prometheus question "${resolved.id}" was answered after its original chat turn was interrupted.`,
       `Original question prompt: ${resolved.prompt}`,

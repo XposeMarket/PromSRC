@@ -1146,6 +1146,14 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
     // Runs whether the round completed, failed, was cancelled or threw.
     releaseWorkerSession();
     runtimeAdmissionLease?.release();
+    // A finished round closes the in-app browser tabs it opened (the tab on
+    // screen stays). Fire and forget; a follow-up round reopens what it needs.
+    if (['completed', 'failed', 'cancelled'].includes(String(record.state))) {
+      const browserSessionId = backgroundRuntimeSessionId(record);
+      void import('../browser/inhouse-run-end')
+        .then((m) => m.releaseInHouseBrowserAfterRun([browserSessionId], 'background agent finished'))
+        .catch(() => {});
+    }
   });
 }
 
