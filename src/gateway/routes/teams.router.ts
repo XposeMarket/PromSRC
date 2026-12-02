@@ -1767,7 +1767,9 @@ function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
     const title = String(raw?.title || '').trim().slice(0, 160);
     const content = String(raw?.content || '').trim().slice(0, 12000);
     if (!title || !content) return null;
-    const id = String(raw?.id || `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`).trim();
+    // Ids are rendered into editor markup; keep them to a safe token or mint a new one.
+    const rawId = String(raw?.id || '').trim();
+    const id = /^[A-Za-z0-9_.:-]{1,100}$/.test(rawId) ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prior = existingById.get(id) || {};
     return {
       id,
@@ -1794,6 +1796,22 @@ function readSchedulePrompt(value: any): string {
     throw scheduleInputError(`Prompt is ${text.length} characters; the limit is ${SCHEDULE_PROMPT_MAX_CHARS}.`);
   }
   return text;
+}
+
+// Over-long context references are refused, not silently cut (the store keeps 160 / 12,000 chars).
+function checkScheduleContextRefs(value: any): void {
+  if (!Array.isArray(value)) return;
+  for (const ref of value) {
+    if (String(ref?.title ?? '').trim().length > 160) throw scheduleInputError('Context reference titles are limited to 160 characters.');
+    if (String(ref?.content ?? '').trim().length > 12000) throw scheduleInputError('Context references are limited to 12,000 characters each.');
+  }
+}
+
+// A newly supplied one-time run must be in the future (the editors check too, but time can pass in transit).
+function checkScheduleRunAt(normalized: { kind: string; runAt?: string } | null): void {
+  if (normalized?.kind === 'one-shot' && Date.parse(String(normalized.runAt)) <= Date.now()) {
+    throw scheduleInputError('Pick a run time in the future.');
+  }
 }
 
 // Per-job model route ("provider/model"). Empty = the owner's normal model:
@@ -1878,8 +1896,12 @@ router.post('/api/schedules', (req: any, res: any) => {
       return res.status(404).json({ success: false, error: `Team not found: ${selectedTeamId}` });
     }
     const selectedSubagentId = selectedTeamId ? '' : String(subagent_id || '').trim();
+    // No silent default: a create without a schedule used to become daily at 09:00.
+    if (pattern === undefined && req.body.schedule === undefined) throw scheduleInputError('A schedule (pattern or schedule) is required.');
+    checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
 
     const normalizedSchedule = normalizeScheduleSpec(req.body.schedule || { pattern }, timezone || 'UTC');
+    checkScheduleRunAt(normalizedSchedule);
 
     const job = _cronScheduler.createJob({
       name: scheduleName,
@@ -1955,10 +1977,18 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
   
 	  try {
       const existing = _cronScheduler.getJobStatus(req.params.id)?.job;
+      // An editor left open on a deleted job must not fall through to a create or a silent no-op.
+      if (!existing) return res.status(404).json({ success: false, error: 'Schedule not found. It may have been deleted.' });
       // Validate before any side effect (owner runtime creation below).
       const promptText = prompt ? readSchedulePrompt(prompt) : '';
       const hasModel = Object.prototype.hasOwnProperty.call(req.body || {}, 'model');
       const scheduleModel = hasModel ? readScheduleModel(req.body.model) : '';
+      checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
+      const hasPattern = pattern !== undefined || req.body.schedule !== undefined;
+      const normalizedSchedule = hasPattern
+        ? normalizeScheduleSpec(req.body.schedule || { pattern }, timezone || existing?.tz || 'UTC')
+        : null;
+      checkScheduleRunAt(normalizedSchedule);
       const hasIncomingTeam = Object.prototype.hasOwnProperty.call(req.body || {}, 'team_id');
       const incomingTeamId = hasIncomingTeam ? String(team_id || '').trim() : String(existing?.team_id || '').trim();
       if (incomingTeamId && !getManagedTeam(incomingTeamId)) {
@@ -1993,10 +2023,9 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         });
       }
 
-      const hasPattern = pattern !== undefined || req.body.schedule !== undefined;
-      const normalizedSchedule = hasPattern
-        ? normalizeScheduleSpec(req.body.schedule || { pattern }, timezone || existing?.tz || 'UTC')
-        : null;
+      // Routing is only rewritten when the request names an owner; an edit that omits both keeps
+      // subagent_id, team_id, assignmentTarget and deliverToMainChannel exactly as stored.
+      const ownerSupplied = hasIncomingTeam || hasIncomingSubagent;
       const hasSkillIds = Object.prototype.hasOwnProperty.call(req.body || {}, 'skillIds');
       const hasContextRefs = Object.prototype.hasOwnProperty.call(req.body || {}, 'context_refs')
         || Object.prototype.hasOwnProperty.call(req.body || {}, 'contextReferences');
@@ -2013,10 +2042,10 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         tz: timezone || undefined,
         // undefined = not supplied (scheduler ignores it, so ordinary edits never clear route fields).
         // null = explicit unassignment of the pointer.
-        subagent_id: incomingTeamId || !incomingSubagentId ? null : ownerAgent.agentId,
-        team_id: incomingTeamId || null,
-        assignmentTarget,
-        deliverToMainChannel,
+        subagent_id: !ownerSupplied ? undefined : (incomingTeamId || !incomingSubagentId ? null : ownerAgent.agentId),
+        team_id: !ownerSupplied ? undefined : (incomingTeamId || null),
+        assignmentTarget: ownerSupplied ? assignmentTarget : undefined,
+        deliverToMainChannel: ownerSupplied ? deliverToMainChannel : undefined,
         skillIds: hasSkillIds ? normalizeScheduleSkillIds(req.body.skillIds) : undefined,
         context_refs: hasContextRefs
           ? normalizeScheduleContextRefs(req.body.context_refs || req.body.contextReferences, existing?.context_refs || existing?.contextReferences)
@@ -2026,6 +2055,10 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
 	    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'enabled')) {
 	      updates.enabled = req.body.enabled === true;
 	      if (updates.enabled) updates.status = 'scheduled';
+	    } else if (normalizedSchedule?.kind === 'one-shot' && existing.type === 'one-shot' && existing.status === 'completed') {
+	      // A new future time on a finished one-time job means "run it again". updateJob only rearms a
+	      // completed one-shot when the same update enables it together with the new runAt.
+	      updates.enabled = true;
 	    }
 	    const partial: any = Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined));
 	    // An explicit empty model clears the override (updateJob deletes keys set to undefined).

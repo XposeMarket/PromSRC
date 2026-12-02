@@ -97,13 +97,14 @@ assert.ok(!html.includes('Never (manual only)'));
 const desktop = read('web-ui/src/pages/SchedulePage.js');
 assert.match(desktop, /scheduleRepeatBody\(_readScheduleRepeatState\(\), \{ original: _scheduleRepeatOriginal \}\)/);
 assert.doesNotMatch(desktop, /pattern: pattern \|\| '0 9 \* \* \*'/, 'no silent daily-9AM fallback');
-assert.match(desktop, /scheduleChanged \? \{ timezone:/, 'timezone only sent with a changed schedule');
+assert.match(desktop, /if \(Object\.keys\(repeat\.fields\)\.length\) body\.timezone =/, 'timezone only sent with a changed schedule');
 
 const mobile = read('web-ui/src/mobile/mobile-schedule-pages.js');
 assert.match(mobile, /querySelector\('\.pm-cta'\)\?\.addEventListener\('click'/, 'mobile New Schedule is wired');
-assert.match(mobile, /scheduleRepeatBody\(readRepeat\(\), \{ original \}\)/);
+assert.match(mobile, /scheduleRepeatBody\(readRepeat\(\), \{ original: originalRepeat \}\)/);
+assert.match(mobile, /if \(Object\.keys\(repeat\.fields\)\.length\) body\.timezone = timezone;/);
 assert.doesNotMatch(mobile, /data-field="subagent"/, 'mobile owner is a picker, not free text');
-assert.match(mobile, /context_refs: contextRefs/, 'mobile edits context references');
+assert.match(mobile, /body\.context_refs = contextRefs;/, 'mobile edits context references');
 assert.match(read('web-ui/src/mobile/mobile-router.js'), /=== 'new'\) \{\s*return owner\.renderScheduleEditorPage\(slot, \{ create: true/);
 assert.match(read('web-ui/src/styles/mobile-schedule.css'), /\.pm-schedule-editor \*, [^{]*\{ box-sizing: border-box; \}/, 'mobile inputs stay inside the card');
 assert.doesNotMatch(read('web-ui/src/styles/mobile.css'), /\.pm-schedule-editor\b/, 'editor styles are route-owned, not in the shared mobile.css');
@@ -111,5 +112,31 @@ assert.match(mobile, /ensureMobileStyleOwner\('schedule'\)/, 'the editor install
 assert.match(read('web-ui/src/mobile/mobile-style-owners.js'), /schedule: Object\.freeze\(\[[\s\S]*?mobile-schedule\.css/);
 // The Runs on helpers stay out of agent-model-picker.js, which ships in the mobile chat bundle.
 assert.doesNotMatch(read('web-ui/src/components/agent-model-picker.js'), /function modelRouteOptionsHtml|function loadModelRouteChoices/);
+
+// 8. Astra review round 1 (PR #1063): edits send only changed fields, saves stay bound to the opened
+//    job, owner/model pickers are set before the async load, ids never reach inline JavaScript,
+//    and the route refuses instead of guessing.
+assert.match(desktop, /const job = _scheduleEditSnapshot;/, 'desktop Save is bound to the job captured on open');
+assert.match(desktop, /if \(!job \|\| name !== job\.name\) body\.name = name;/);
+assert.match(desktop, /if \(!isScript && promptChanged\) body\.prompt = prompt;/, 'untouched prompts are not resent');
+assert.match(desktop, /\(!job \|\| ownerValue !== job\.owner\)\) body\.subagent_id/, 'owner only sent when changed');
+assert.match(desktop, /\(job \? model !== job\.model : model\)\) body\.model = model;/, 'model only sent when changed');
+assert.match(desktop, /_scheduleSkillsKey\(\) !== job\.skillsKey\) body\.skillIds/);
+assert.match(desktop, /_scheduleRefsKey\(\) !== job\.refsKey\) body\.context_refs/);
+assert.match(desktop, /const keep = sel\.value \|\| SCHEDULE_OWNER_MAIN;/, 'late agent list keeps the current owner selection');
+assert.match(desktop, /_renderScheduleModelSelect\(\); \/\/ keeps the current selection/);
+assert.match(desktop, /owner\.value = ownerValue;/, 'owner picker set synchronously when the editor opens');
+assert.doesNotMatch(desktop, /onclick="(?:openScheduleCtxRefModal|removeScheduleSkill)\(/, 'no ids interpolated into inline JavaScript');
+assert.match(desktop, /data-schedule-ctx-ref="\$\{escHtml\(ref\.id\)\}"/);
+assert.match(mobile, /if \(!teamId && \(!snapshot \|\| owner !== snapshot\.owner\)\) body\.subagent_id/);
+assert.match(mobile, /if \(!isScript && promptChanged\) body\.prompt = prompt;/);
+assert.match(router, /if \(!existing\) return res\.status\(404\)/, 'PUT on a deleted job is a 404, not a silent no-op');
+assert.match(router, /const ownerSupplied = hasIncomingTeam \|\| hasIncomingSubagent;/, 'PUT keeps routing unless an owner is supplied');
+assert.match(router, /subagent_id: !ownerSupplied \? undefined/);
+assert.match(router, /if \(pattern === undefined && req\.body\.schedule === undefined\) throw scheduleInputError/, 'POST has no silent daily-09:00 default');
+assert.match(router, /checkScheduleRunAt\(normalizedSchedule\);[\s\S]*checkScheduleRunAt\(normalizedSchedule\);/, 'past one-time runs refused on POST and PUT');
+assert.match(router, /existing\.type === 'one-shot' && existing\.status === 'completed'\) \{[\s\S]{0,260}updates\.enabled = true;/, 'rescheduling a finished one-time job rearms it');
+assert.match(router, /Context references are limited to 12,000 characters each\./, 'oversized references refused, not cut');
+assert.match(router, /\/\^\[A-Za-z0-9_\.:-\]\{1,100\}\$\/\.test\(rawId\)/, 'context reference ids sanitized server-side');
 
 console.log('schedule editor regressions passed');

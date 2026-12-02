@@ -168,7 +168,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
   const isScript = raw.kind === 'script';
   const teamId = String(raw.team_id || '').trim();
   const timezone = editor.getAttribute('data-timezone') || _mobileScheduleLocalTimezone();
-  const original = item ? scheduleRepeatStateFromJob(raw) : null;
+  const originalRepeat = item ? scheduleRepeatStateFromJob(raw) : null;
   const q = (selector) => editor.querySelector(selector);
   const field = (name) => q(`[data-field="${name}"]`);
   const value = (name) => String(field(name)?.value || '').trim();
@@ -176,6 +176,16 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
   let skillIds = Array.isArray(item?.skillIds) ? [...item.skillIds] : [];
   let refs = (Array.isArray(item?.contextRefs) ? item.contextRefs : [])
     .map((ref) => ({ ...ref, title: String(ref?.title || ''), content: String(ref?.content || '') }));
+  const refsKey = (list) => JSON.stringify(list.map((ref) => [ref.id || '', String(ref.title).trim(), String(ref.content).trim()]));
+  // The job as it opened: an edit sends only fields that differ from this (see collectPayload).
+  const snapshot = item ? {
+    name: String(item.name || ''),
+    prompt: String(raw.prompt ?? item.prompt ?? ''),
+    owner: _mobileScheduleOwnerValue(raw),
+    model: String(raw.model || ''),
+    skills: JSON.stringify(skillIds),
+    refs: refsKey(refs),
+  } : null;
 
   const readRepeat = () => ({ repeat: value('repeat'), time: value('time'), day: value('day'), runAtLocal: value('runAt'), pattern: value('pattern') });
   const syncRepeat = () => {
@@ -219,12 +229,14 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
       ? refs.map((ref, i) => `
         <div class="pm-schedule-ref" data-ref-index="${i}">
           <input type="text" data-ref-title maxlength="160" value="${escapeHtml(ref.title)}" placeholder="Title" aria-label="Reference title">
-          <textarea data-ref-content rows="3" placeholder="What the job should know" aria-label="Reference text">${escapeHtml(ref.content)}</textarea>
+          <textarea data-ref-content rows="3" maxlength="12000" placeholder="What the job should know" aria-label="Reference text">${escapeHtml(ref.content)}</textarea>
           <button type="button" class="pm-schedule-ref-remove" data-ref-remove>Remove</button>
         </div>`).join('')
       : '<span class="pm-schedule-hint">No context references attached.</span>';
   };
 
+  // Set the prompt from JS: HTML parsing drops a leading newline inside <textarea>.
+  if (snapshot && field('prompt')) field('prompt').value = snapshot.prompt;
   field('repeat')?.addEventListener('change', syncRepeat);
   field('prompt')?.addEventListener('input', syncPromptCount);
   field('owner')?.addEventListener('change', () => {
@@ -265,30 +277,32 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
 
   const collectPayload = () => {
     const name = value('name');
-    const prompt = value('prompt');
+    const prompt = String(field('prompt')?.value || '');
+    // Textarea values always use \n line breaks, so compare without CRLF differences.
+    const promptChanged = !snapshot || prompt !== snapshot.prompt.replace(/\r\n?/g, '\n');
     if (!name) throw new Error('Give this schedule a name.');
-    if (!isScript && !prompt) throw new Error('Say what should happen when it runs.');
-    if (prompt.length > MOBILE_SCHEDULE_PROMPT_MAX) throw new Error(`The prompt limit is ${MOBILE_SCHEDULE_PROMPT_MAX.toLocaleString()} characters.`);
-    const repeat = scheduleRepeatBody(readRepeat(), { original });
+    if (!isScript && promptChanged && !prompt.trim()) throw new Error('Say what should happen when it runs.');
+    if (!isScript && promptChanged && prompt.length > MOBILE_SCHEDULE_PROMPT_MAX) throw new Error(`The prompt limit is ${MOBILE_SCHEDULE_PROMPT_MAX.toLocaleString()} characters.`);
+    const repeat = scheduleRepeatBody(readRepeat(), { original: originalRepeat });
     if (!repeat.ok) throw new Error(repeat.error);
     const contextRefs = refs
       .map((ref) => ({ ...ref, title: ref.title.trim(), content: ref.content.trim() }))
       .filter((ref) => ref.title || ref.content);
     if (contextRefs.some((ref) => !ref.title || !ref.content)) throw new Error('Each context reference needs a title and some text.');
     const owner = value('owner') || MOBILE_SCHEDULE_OWNER_MAIN;
-    return {
-      name,
-      ...(isScript ? {} : { prompt }),
-      ...repeat.fields,
-      // A changed schedule keeps the job's own timezone; an unchanged one sends none.
-      ...(Object.keys(repeat.fields).length ? { timezone } : {}),
-      delivery_channel: 'web',
-      confirm: true,
-      ...(teamId ? {} : { subagent_id: owner === MOBILE_SCHEDULE_OWNER_MAIN ? '' : owner }),
-      ...(teamId || isScript ? {} : { model: value('model') }),
-      skillIds,
-      context_refs: contextRefs,
-    };
+    const model = value('model');
+    // An edit sends only what changed since the editor opened, so untouched text is never rewritten
+    // and an editor left open cannot undo a change made somewhere else in the meantime.
+    const body = { confirm: true, delivery_channel: 'web', ...repeat.fields };
+    // A changed schedule keeps the job's own timezone; an unchanged one sends none.
+    if (Object.keys(repeat.fields).length) body.timezone = timezone;
+    if (!snapshot || name !== snapshot.name) body.name = name;
+    if (!isScript && promptChanged) body.prompt = prompt;
+    if (!teamId && (!snapshot || owner !== snapshot.owner)) body.subagent_id = owner === MOBILE_SCHEDULE_OWNER_MAIN ? '' : owner;
+    if (!teamId && !isScript && (snapshot ? model !== snapshot.model : model)) body.model = model;
+    if (!snapshot || JSON.stringify(skillIds) !== snapshot.skills) body.skillIds = skillIds;
+    if (!snapshot || refsKey(contextRefs) !== snapshot.refs) body.context_refs = contextRefs;
+    return body;
   };
 
   q('[data-schedule-save]')?.addEventListener('click', async (event) => {
@@ -298,6 +312,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
     btn.textContent = 'Saving…';
     try {
       const payload = collectPayload();
+      if (item && Object.keys(payload).length === 2) { navigate?.('#mobile/schedule'); return; } // nothing changed
       const result = await updateMobileSchedule(item, payload); // item null = create
       if (!result || result.success === false) throw new Error(result?.error || 'Save failed');
       pmToast(item ? 'Schedule saved' : 'Schedule created', 'success');

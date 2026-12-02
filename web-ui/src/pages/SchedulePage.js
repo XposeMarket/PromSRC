@@ -42,6 +42,7 @@ let _scheduleRepeatOriginal = null;   // Repeat state the editor opened with (ed
 let _scheduleEditorTimezone = '';     // the edited job's own timezone (browser zone for new jobs)
 let _scheduleModelChoices = null;
 let _scheduleModalLoadToken = 0;
+let _scheduleEditSnapshot = null;     // the job as it was when the editor opened (edits only)
 
 const SCHEDULE_OWNER_MAIN = '__main__';
 const SCHEDULE_PROMPT_MAX_CHARS = 20000; // matches the /api/schedules limit
@@ -781,6 +782,14 @@ function _renderScheduleSkills() {
   const chips = document.getElementById('schedule-skill-chips');
   const select = document.getElementById('schedule-skill-select');
   if (!chips || !select) return;
+  // Ids go in data attributes with one delegated listener, never into inline JavaScript.
+  if (!chips.dataset.wired) {
+    chips.dataset.wired = '1';
+    chips.addEventListener('click', (event) => {
+      const btn = event.target?.closest?.('[data-schedule-skill-remove]');
+      if (btn) removeScheduleSkill(btn.getAttribute('data-schedule-skill-remove'));
+    });
+  }
   const byId = new Map(scheduleSkillsCache.map(skill => [String(skill.id || '').trim(), skill]));
   chips.innerHTML = _scheduleSkillIds.length
     ? _scheduleSkillIds.map((id) => {
@@ -788,7 +797,7 @@ function _renderScheduleSkills() {
         const label = skill.name && skill.name !== id ? `${skill.name} (${id})` : id;
         return `<span style="display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel-2);border-radius:999px;padding:4px 9px;font-size:11px;font-weight:700;max-width:100%">
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(label)}</span>
-          <button type="button" onclick="removeScheduleSkill('${escHtml(id)}')" style="border:0;background:none;color:var(--muted);cursor:pointer;font-weight:900;padding:0;line-height:1">&times;</button>
+          <button type="button" data-schedule-skill-remove="${escHtml(id)}" aria-label="Remove ${escHtml(label)}" style="border:0;background:none;color:var(--muted);cursor:pointer;font-weight:900;padding:0;line-height:1">&times;</button>
         </span>`;
       }).join('')
     : '<span style="font-size:11px;color:var(--muted)">No skills attached.</span>';
@@ -828,12 +837,19 @@ async function reloadScheduleSkills() {
 function _renderScheduleContextRefs() {
   const list = document.getElementById('schedule-context-ref-list');
   if (!list) return;
+  if (!list.dataset.wired) {
+    list.dataset.wired = '1';
+    list.addEventListener('click', (event) => {
+      const btn = event.target?.closest?.('[data-schedule-ctx-ref]');
+      if (btn) openScheduleCtxRefModal(btn.getAttribute('data-schedule-ctx-ref'));
+    });
+  }
   if (!_scheduleContextRefs.length) {
     list.innerHTML = '<div style="font-size:11px;color:var(--muted);border:1px dashed var(--line);border-radius:8px;padding:9px 10px">No context references attached.</div>';
     return;
   }
   list.innerHTML = _scheduleContextRefs.map((ref) => `
-    <button type="button" onclick="openScheduleCtxRefModal('${escHtml(ref.id)}')" style="text-align:left;border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:9px 10px;cursor:pointer;color:var(--text)">
+    <button type="button" data-schedule-ctx-ref="${escHtml(ref.id)}" style="text-align:left;border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:9px 10px;cursor:pointer;color:var(--text)">
       <div style="font-size:12px;font-weight:800;margin-bottom:3px">${escHtml(ref.title)}</div>
       <div style="font-size:11px;color:var(--muted);line-height:1.45;white-space:pre-wrap">${escHtml(ref.content.slice(0, 220))}${ref.content.length > 220 ? '...' : ''}</div>
     </button>
@@ -911,9 +927,10 @@ async function _loadScheduleModalData() {
   // The modal may have been closed or reopened for another job while loading.
   if (token !== _scheduleModalLoadToken) return;
 
-  const job = editingScheduleId ? schedules.find(j => j.id === editingScheduleId) : null;
   const sel = document.getElementById('schedule-subagent');
   if (sel) {
+    // Keep what the picker shows now (set from the job when the editor opened, or changed by the user).
+    const keep = sel.value || SCHEDULE_OWNER_MAIN;
     sel.innerHTML = '<option value="__main__">Main agent (Prometheus)</option>';
     window._agentsCache = window._agentsCache || {};
     for (const a of (Array.isArray(agentsResult?.agents) ? agentsResult.agents : [])) {
@@ -923,7 +940,7 @@ async function _loadScheduleModalData() {
       opt.textContent = a.name ? `${a.name} (${a.id})` : a.id;
       sel.appendChild(opt);
     }
-    const sid = job ? _scheduleOwnerValue(job) : SCHEDULE_OWNER_MAIN;
+    const sid = keep;
     if (sid) {
       if (![...sel.options].some(o => o.value === sid)) sel.add(new Option(`${sid} (not found)`, sid));
       sel.value = sid;
@@ -933,7 +950,7 @@ async function _loadScheduleModalData() {
 
   scheduleSkillsCache = Array.isArray(skillsResult?.skills) ? skillsResult.skills : [];
   _scheduleModelChoices = Array.isArray(modelChoices) ? modelChoices : [];
-  _renderScheduleModelSelect(job?.model || '');
+  _renderScheduleModelSelect(); // keeps the current selection
   _renderScheduleSkills();
   _renderScheduleContextRefs();
 }
@@ -1005,8 +1022,14 @@ function _fillScheduleModal(job) {
   updateSchedulePromptCount();
 
   // Team runs are owned by the team (its manager picks the agents and models).
+  // Select the job's owner now, not when the agent list arrives, so an early Save cannot reassign it.
   const owner = document.getElementById('schedule-subagent');
-  if (owner) owner.style.display = teamId ? 'none' : '';
+  if (owner) {
+    owner.style.display = teamId ? 'none' : '';
+    const ownerValue = (job && _scheduleOwnerValue(job)) || SCHEDULE_OWNER_MAIN;
+    if (![...owner.options].some((o) => o.value === ownerValue)) owner.add(new Option(window._agentsCache?.[ownerValue] || ownerValue, ownerValue));
+    owner.value = ownerValue;
+  }
   const teamOwner = document.getElementById('schedule-team-owner');
   if (teamOwner) {
     teamOwner.style.display = teamId ? '' : 'none';
@@ -1024,6 +1047,17 @@ function _openScheduleModal(job) {
   document.getElementById('schedule-modal-title').textContent = job ? 'Edit Schedule' : 'New Schedule';
   document.getElementById('schedule-save-btn').textContent = job ? 'Save Changes' : 'Create Schedule';
   _setScheduleAttachmentsFromJob(job);
+  _scheduleEditSnapshot = job ? {
+    id: job.id,
+    kind: job.kind === 'script' ? 'script' : 'agent',
+    team_id: String(job.team_id || '').trim(),
+    name: String(job.name || ''),
+    prompt: String(job.prompt || ''),
+    owner: _scheduleOwnerValue(job) || SCHEDULE_OWNER_MAIN,
+    model: String(job.model || ''),
+    skillsKey: _scheduleSkillsKey(),
+    refsKey: _scheduleRefsKey(),
+  } : null;
   _fillScheduleModal(job);
   _renderScheduleSkills();
   _renderScheduleContextRefs();
@@ -1047,8 +1081,12 @@ function closeScheduleModal() {
   closeScheduleCtxRefModal();
   editingScheduleId = null;
   _scheduleRepeatOriginal = null;
+  _scheduleEditSnapshot = null;
   _scheduleModalLoadToken++;
 }
+
+const _scheduleSkillsKey = () => JSON.stringify(_scheduleSkillIds);
+const _scheduleRefsKey = () => JSON.stringify(_scheduleContextRefs.map((ref) => [ref.id, ref.title, ref.content]));
 
 // --- PATTERN CHECK ----------------------------------------------------------
 
@@ -1083,43 +1121,45 @@ function _scheduleErrorText(err) {
 }
 
 async function saveSchedule() {
-  const job = editingScheduleId ? schedules.find(j => j.id === editingScheduleId) : null;
+  // Bound to the job captured when the editor opened: a refresh that drops it from the list must
+  // not turn Save into a create (the route answers 404 if it was deleted).
+  const job = _scheduleEditSnapshot;
   const isScript = job?.kind === 'script';
+  const currentTeamId = job?.team_id || '';
   const name = document.getElementById('schedule-name').value.trim();
-  const prompt = document.getElementById('schedule-prompt').value.trim();
+  const prompt = document.getElementById('schedule-prompt').value;
   const ownerValue = document.getElementById('schedule-subagent').value.trim() || SCHEDULE_OWNER_MAIN;
-  const subagentId = ownerValue === SCHEDULE_OWNER_MAIN ? '' : ownerValue;
-  const currentTeamId = String(job?.team_id || '').trim();
+  const model = document.getElementById('schedule-model')?.value || '';
+  // Textarea values always use \n line breaks, so compare without CRLF differences.
+  const promptChanged = !job || prompt !== job.prompt.replace(/\r\n?/g, '\n');
 
   if (!name) { showToast('Name required', 'Give this schedule a name.', 'warning'); return; }
-  if (!isScript && !prompt) { showToast('Prompt required', 'Say what should happen when it runs.', 'warning'); return; }
-  if (prompt.length > SCHEDULE_PROMPT_MAX_CHARS) {
+  if (!isScript && promptChanged && !prompt.trim()) { showToast('Prompt required', 'Say what should happen when it runs.', 'warning'); return; }
+  if (!isScript && promptChanged && prompt.length > SCHEDULE_PROMPT_MAX_CHARS) {
     showToast('Prompt too long', `The limit is ${SCHEDULE_PROMPT_MAX_CHARS.toLocaleString()} characters.`, 'warning');
     return;
   }
   const repeat = scheduleRepeatBody(_readScheduleRepeatState(), { original: _scheduleRepeatOriginal });
   if (!repeat.ok) { showToast('Check the schedule', repeat.error, 'warning'); return; }
-  const scheduleChanged = Object.keys(repeat.fields).length > 0;
 
-  const body = {
-    name,
-    ...(isScript ? {} : { prompt }),
-    ...repeat.fields,
-    // Only a changed schedule carries a timezone, and it is the job's own zone,
-    // so editing from a browser in another zone never moves the job's run time.
-    ...(scheduleChanged ? { timezone: _scheduleEditorTimezone || _scheduleLocalTimezone() } : {}),
-    delivery_channel: 'web',
-    confirm: true,
-    ...(currentTeamId ? {} : { subagent_id: subagentId }),
-    ...(currentTeamId || isScript ? {} : { model: document.getElementById('schedule-model')?.value || '' }),
-    skillIds: _scheduleSkillIds,
-    context_refs: _scheduleContextRefs,
-  };
+  // An edit sends only what changed since the editor opened, so untouched text is never rewritten
+  // and an editor left open cannot undo a change made somewhere else in the meantime.
+  const body = { confirm: true, delivery_channel: 'web', ...repeat.fields };
+  // Only a changed schedule carries a timezone, and it is the job's own zone,
+  // so editing from a browser in another zone never moves the job's run time.
+  if (Object.keys(repeat.fields).length) body.timezone = _scheduleEditorTimezone || _scheduleLocalTimezone();
+  if (!job || name !== job.name) body.name = name;
+  if (!isScript && promptChanged) body.prompt = prompt;
+  if (!currentTeamId && (!job || ownerValue !== job.owner)) body.subagent_id = ownerValue === SCHEDULE_OWNER_MAIN ? '' : ownerValue;
+  if (!currentTeamId && !isScript && (job ? model !== job.model : model)) body.model = model;
+  if (!job || _scheduleSkillsKey() !== job.skillsKey) body.skillIds = _scheduleSkillIds;
+  if (!job || _scheduleRefsKey() !== job.refsKey) body.context_refs = _scheduleContextRefs;
+  if (job && Object.keys(body).length === 2) { closeScheduleModal(); return; } // nothing changed
 
   const btn = document.getElementById('schedule-save-btn');
   if (btn) btn.disabled = true;
   try {
-    const result = await api(job ? `/api/schedules/${job.id}` : '/api/schedules', {
+    const result = await api(job ? `/api/schedules/${encodeURIComponent(job.id)}` : '/api/schedules', {
       method: job ? 'PUT' : 'POST',
       body: JSON.stringify(body),
     });

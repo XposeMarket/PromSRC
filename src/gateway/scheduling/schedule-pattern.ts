@@ -88,6 +88,8 @@ export function normalizeScheduleSpec(input: any, timezone?: string): Normalized
 
   const cron = String(schedule.cron || schedule.pattern || '').trim();
   if (cron) {
+    // croner accepts an ISO date as a one-time pattern, which would store a one-shot as "recurring".
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(cron)) throw new Error(`Use run_at for a one-time schedule, not a cron pattern: "${cron}"`);
     validateCronExpression(cron, tz);
     return { kind: 'recurring', cron, preview: `Cron: ${cron}`, timezone: tz };
   }
@@ -127,7 +129,9 @@ export function normalizeScheduleSpec(input: any, timezone?: string): Normalized
 export function parseSchedulePattern(text: string, timezone?: string): NormalizedSchedule {
   const t = String(text || '').trim().toLowerCase();
   if (!t) throw new Error('text is required');
-  if (/^\S+\s+\S+\s+\S+\s+\S+\s+\S+(?:\s+\S+)?$/.test(t) && /^[\d*/,\-?a-z]+ /i.test(t)) {
+  // Cron by field syntax: the first field (minute, or second for 6-field cron) never contains
+  // letters, so five-word English like "every day at 9 am" is not mistaken for cron.
+  if (/^\S+\s+\S+\s+\S+\s+\S+\s+\S+(?:\s+\S+)?$/.test(t) && /^[\d*/,\-?]+ /.test(t)) {
     validateCronExpression(t, timezone);
     return { kind: 'recurring', cron: t, preview: `Cron: ${t}`, timezone };
   }
