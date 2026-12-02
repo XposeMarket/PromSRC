@@ -33,6 +33,9 @@ try {
   fs.writeFileSync(file, '{ broken');
   let store = p.createSitePermissionStore(file);
   assert.deepEqual(store.list(), [], 'a broken file reads as empty');
+  const moved = fs.readdirSync(dir).filter((n) => /^inapp-site-permissions\.json\.corrupt-\d+$/.test(n));
+  assert.equal(moved.length, 1, 'a file that is not JSON is moved aside, not overwritten');
+  assert.equal(fs.readFileSync(path.join(dir, moved[0]), 'utf8'), '{ broken');
   store.set('persist:main', 'https://meet.example', 'camera', 'allow');
   store.set('persist:main', 'https://meet.example', 'microphone', 'block');
   store.set('persist:main', '', 'camera', 'allow'); // ignored: no origin
@@ -47,6 +50,13 @@ try {
   assert.equal(store.forget('persist:main', 'https://meet.example', 'camera'), 1);
   assert.equal(store.forget('persist:main', 'https://meet.example'), 1);
   assert.deepEqual(store.list(), []);
+  // A read error other than "no file" never overwrites the real file.
+  const unreadable = path.join(dir, 'unreadable.json');
+  fs.mkdirSync(unreadable); // reading a directory fails with a non-ENOENT error
+  const blocked = p.createSitePermissionStore(unreadable);
+  blocked.set('persist:main', 'https://meet.example', 'camera', 'allow');
+  assert.equal(blocked.get('persist:main', 'https://meet.example', 'camera'), undefined, 'nothing is remembered while unreadable');
+  assert.ok(fs.statSync(unreadable).isDirectory(), 'the unreadable path was left alone');
 
   // --- broker -----------------------------------------------------------------
   const events = [];
@@ -84,6 +94,24 @@ try {
   broker.answer(blk, 'block');
   assert.equal(broker.request({ ...base, kinds: ['geolocation'], fromFrame: 'https://maps.example' }, cb('gf')), 'block', 'a blocked site stays blocked for its frames');
 
+  // At most 3 waiting requests per tab: the 4th is denied at once and not stored.
+  const capBroker = p.createNativePermissionBroker({ store, timeoutMs: 60_000 });
+  const capResults = [];
+  const capCb = (tag) => (granted) => capResults.push(`${tag}:${granted}`);
+  const capTab = { partition: 'persist:main', origin: 'https://busy.example', tabId: 't9', sessionId: 'chat-1' };
+  for (const kind of ['midi', 'clipboard-read', 'midiSysex']) capBroker.request({ ...capTab, kinds: [kind] }, capCb(kind));
+  assert.equal(capBroker.request({ ...capTab, kinds: ['window-management'] }, capCb('fourth')), 'deny', 'the 4th waiting request is denied at once');
+  assert.deepEqual(capResults, ['fourth:false']);
+  assert.equal(capBroker.pendingForTab('persist:main', 't9').length, 3, 'the denied request is not stored');
+  // Frames from two different origins asking for the same kind share one waiting request.
+  const frameA = capBroker.request({ ...capTab, tabId: 't10', kinds: ['camera'], fromFrame: 'https://a-frame.example' }, capCb('fa'));
+  const frameB = capBroker.request({ ...capTab, tabId: 't10', kinds: ['camera'], fromFrame: 'https://b-frame.example' }, capCb('fb'));
+  assert.equal(frameA, frameB, 'frames of one tab and kind share one waiting request');
+  assert.equal(capBroker.pendingForTab('persist:main', 't10').length, 1);
+  capBroker.dropTab('persist:main', 't9');
+  capBroker.dropTab('persist:main', 't10');
+  assert.equal(capBroker.all().length, 0, 'closing the tabs ends every waiting request');
+
   // Timeout denies.
   const quick = p.createNativePermissionBroker({ store, timeoutMs: 30 });
   let timedOut = null;
@@ -100,6 +128,11 @@ try {
     assert.equal(check('geolocation'), false, 'blocked');
     assert.equal(check('clipboard-read'), false, 'never asked = no');
     assert.equal(p.decideNativePermissionCheck({ store, partition: 'persist:main', origin: '', permission: 'notifications' }), false);
+    // A cross-site frame never reads the page's remembered allow (notifications is allowed for meet.example).
+    assert.equal(check('notifications'), true, 'the page itself reads its remembered allow');
+    assert.equal(check('notifications', { requestingOrigin: 'https://meet.example' }), true, 'same-origin frames behave as today');
+    assert.equal(check('notifications', { requestingOrigin: 'https://ads.example' }), false, 'a cross-site frame is refused');
+    assert.equal(check('fullscreen', { requestingOrigin: 'https://ads.example' }), true, 'always-allowed kinds stay allowed for frames');
     console.log('native browser site permission checks passed');
     fs.rmSync(dir, { recursive: true, force: true });
   }, 80);

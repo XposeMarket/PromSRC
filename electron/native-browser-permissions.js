@@ -41,6 +41,8 @@ const ON_SCREEN_ONLY = new Set(['camera', 'microphone', 'geolocation', 'clipboar
 // App links that may be allowed "Always" (others are asked every time).
 const SAFE_EXTERNAL_SCHEMES = new Set(['mailto', 'tel', 'sms', 'zoommtg', 'zoomus', 'msteams', 'slack', 'spotify']);
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+// Waiting requests per tab: a page with many frames cannot flood the bar or the chat.
+const MAX_WAITING_PER_TAB = 3;
 const DECISIONS = new Set(['allow', 'allow-always', 'block']);
 
 /** 'allow' | 'deny' | 'ask' for an Electron permission name. */
@@ -113,14 +115,34 @@ function preDecideNativePermission({ kinds, fromFrame = '', onScreen = true }) {
 /**
  * <userData>/inapp-site-permissions.json:
  *   { version: 1, sites: { "<partition>|<origin>": { "<kind>": { decision: "allow"|"block", at } } } }
- * A missing or broken file reads as empty. Writes are atomic (temp + rename).
+ * A missing file reads as empty; a file that is not JSON is moved aside to
+ * "<name>.corrupt-<timestamp>". Any other read error reads as empty for now,
+ * is not cached, and blocks writes until a read succeeds, so a transient error
+ * never overwrites the real file. Writes are atomic (temp + rename).
  */
 function createSitePermissionStore(file) {
   let cache = null;
+  const emptyStore = () => ({ version: 1, sites: {} });
   const read = () => {
     if (cache) return cache;
+    let raw = '';
+    try { raw = fs.readFileSync(file, 'utf8'); } catch (error) {
+      if (error?.code === 'ENOENT') return (cache = emptyStore());
+      // Not cached: the next call retries, and writes wait until a read succeeds.
+      console.warn(`[site-permissions] could not read ${file} (${error?.code || error?.message || error}); answers are not saved until it reads again`);
+      return emptyStore();
+    }
     let parsed = null;
-    try { parsed = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+    try { parsed = JSON.parse(raw); } catch {
+      const quarantine = `${file}.corrupt-${Date.now()}`;
+      try {
+        fs.renameSync(file, quarantine);
+        console.warn(`[site-permissions] ${file} was not valid JSON; moved it to ${quarantine}`);
+      } catch (error) {
+        console.warn(`[site-permissions] ${file} is not valid JSON and could not be moved aside (${error?.message || error}); answers are not saved until it is fixed`);
+        return emptyStore();
+      }
+    }
     const sites = {};
     if (parsed && typeof parsed === 'object' && parsed.sites && typeof parsed.sites === 'object') {
       for (const [key, kinds] of Object.entries(parsed.sites)) {
@@ -132,17 +154,19 @@ function createSitePermissionStore(file) {
         }
       }
     }
-    cache = { version: 1, sites };
-    return cache;
+    return (cache = { version: 1, sites });
   };
   const write = () => {
-    const data = JSON.stringify(read(), null, 2);
+    // No cache means the file could not be read: never overwrite it blind.
+    if (!cache) { console.warn(`[site-permissions] not saving ${file}: it could not be read`); return; }
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, data);
+      fs.writeFileSync(tmp, JSON.stringify(cache, null, 2));
       fs.renameSync(tmp, file);
-    } catch {}
+    } catch (error) {
+      console.warn(`[site-permissions] could not save ${file}: ${error?.message || error}`);
+    }
   };
   const keyOf = (partition, origin) => `${String(partition || '')}|${origin}`;
   return {
@@ -228,9 +252,14 @@ function createNativePermissionBroker({ store, timeoutMs = DEFAULT_TIMEOUT_MS, o
         // A site the user blocked stays blocked for its embedded frames too.
         callback(false); return 'block';
       }
-      const key = `${partition}|${tabId}|${origin}|${fromFrame}|${kinds.join(',')}`;
+      // Frames share one waiting request per tab and kind (their own origin is ignored).
+      const key = `${partition}|${tabId}|${origin}|${fromFrame ? 'frame' : 'page'}|${kinds.join(',')}`;
       for (const entry of pending.values()) {
         if (entry.key === key) { entry.callbacks.push(callback); return entry.id; }
+      }
+      if ([...pending.values()].filter((e) => e.partition === partition && e.tabId === tabId).length >= MAX_WAITING_PER_TAB) {
+        callback(false);
+        return 'deny';
       }
       const id = crypto.randomUUID();
       const createdAt = Date.now();
@@ -275,10 +304,12 @@ function createNativePermissionBroker({ store, timeoutMs = DEFAULT_TIMEOUT_MS, o
  * grant on their own. Electron's check handler can only say yes or no, so an
  * unanswered permission reads as "denied" (not "prompt") until it is allowed.
  */
-function decideNativePermissionCheck({ store, partition, origin, permission, mediaType = '', onScreen = true }) {
+function decideNativePermissionCheck({ store, partition, origin, permission, mediaType = '', onScreen = true, requestingOrigin = '' }) {
   const cls = classifyNativePermission(permission);
   if (cls === 'allow') return true;
   if (cls === 'deny' || !origin) return false;
+  // An embedded cross-site frame (or an opaque one) never reads the page's remembered answers.
+  if (requestingOrigin && webOrigin(requestingOrigin) !== origin) return false;
   const kinds = permission === 'media'
     ? (mediaType === 'video' ? ['camera'] : mediaType === 'audio' ? ['microphone'] : ['camera', 'microphone'])
     : [String(permission)];

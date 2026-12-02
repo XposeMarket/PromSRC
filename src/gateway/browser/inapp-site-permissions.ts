@@ -31,6 +31,8 @@ export type SitePermissionRequest = {
 };
 
 export const SITE_PERMISSION_CARD_PREFIX = 'site_permission_';
+// Set on the card record by this module only; agent input never carries it.
+export const SITE_PERMISSION_KIND = 'site_permission';
 const OPTION_ONCE = 'Allow this time';
 const OPTION_BLOCK = 'Block';
 const optionAlways = (host: string) => `Always allow on ${host}`;
@@ -81,6 +83,7 @@ function broadcast(event: Record<string, any>): void {
 }
 
 const requestIdOf = (record: PrometheusQuestionRecord): string => {
+  if (record.kind !== SITE_PERMISSION_KIND) return ''; // an agent card with a matching id is not a permission card
   const qid = String(record.questions?.[0]?.id || '');
   return qid.startsWith(SITE_PERMISSION_CARD_PREFIX) ? qid.slice(SITE_PERMISSION_CARD_PREFIX.length) : '';
 };
@@ -141,13 +144,16 @@ export function syncSitePermissionCards(sessionId: string, requests: unknown): v
     if (cards.has(request.id)) continue;
     let card: PrometheusQuestionRecord;
     try {
-      card = queue.create(createPrometheusQuestionPayload({
-        sessionId: sid,
-        originType: originTypeFor(sid),
-        originLabel: 'In-app browser',
-        ttlMs: Math.max(60_000, Number(request.expiresAt || 0) - Date.now()),
-        questions: [sitePermissionCardQuestion(request)],
-      }));
+      card = queue.create({
+        ...createPrometheusQuestionPayload({
+          sessionId: sid,
+          originType: originTypeFor(sid),
+          originLabel: 'In-app browser',
+          ttlMs: Math.max(60_000, Number(request.expiresAt || 0) - Date.now()),
+          questions: [sitePermissionCardQuestion(request)],
+        }),
+        kind: SITE_PERMISSION_KIND,
+      });
     } catch {
       continue;
     }
@@ -206,7 +212,7 @@ export async function describeSitePermissionsForAgent(): Promise<{ result: strin
 }
 
 // A permission card's answer goes to the desktop app, from any gateway process.
-registerQuestionKindResolver(SITE_PERMISSION_CARD_PREFIX, (record) => {
+registerQuestionKindResolver(SITE_PERMISSION_KIND, SITE_PERMISSION_CARD_PREFIX, (record) => {
   const requestId = requestIdOf(record);
   const question = record.questions?.[0];
   const answer = (record.answers || []).find((a: any) => a?.id === question?.id) || (record.answers || [])[0];

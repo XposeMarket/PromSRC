@@ -103,6 +103,18 @@ async function main() {
     await assert.rejects(sp.answerSitePermission('req-notif', 'allow'), /no longer waiting/);
     await assert.rejects(sp.answerSitePermission('req-notif', 'maybe' as any), /decision must be/);
 
+    // --- a card an agent creates with a permission id is an ordinary card --------------
+    const answersBefore = requests.filter((r) => r.route === 'permission-answer').length;
+    const agentInput: any = { sessionId: 'chat-1', questions: [{ id: 'site_permission_x', label: 'Pick one', options: ['A', 'B'] }], kind: sp.SITE_PERMISSION_KIND };
+    const agentCard = queue.create(questions.createPrometheusQuestionPayload(agentInput));
+    assert.equal(agentCard.kind, undefined, 'agent input never sets the server-only kind');
+    sp.syncSitePermissionCards('chat-1', []); // would cancel permission cards that are no longer waiting
+    assert.ok(queue.listPending().some((q) => q.id === agentCard.id), 'not treated as a permission card');
+    const submittedAgent = questions.submitPrometheusQuestionResponse({ questionId: agentCard.id, answers: [{ id: 'site_permission_x', selected: ['A'] }] as any });
+    assert.equal(submittedAgent.success, true);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(requests.filter((r) => r.route === 'permission-answer').length, answersBefore, 'an agent card never reaches the permission answer route');
+
     // --- agents: read-only, no ids --------------------------------------------------
     pending = [camera];
     const agent = await sp.describeSitePermissionsForAgent();

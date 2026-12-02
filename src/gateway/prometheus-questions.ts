@@ -45,6 +45,8 @@ export interface PrometheusQuestionRecord {
   expiresAt?: number;
   /** Present when this card asks the user to log in inside the in-app browser. */
   loginHandoff?: PrometheusLoginHandoff;
+  /** Set only by the gateway when it creates a card for a kind (never from agent input). */
+  kind?: string;
 }
 
 export interface PrometheusLoginHandoff {
@@ -496,18 +498,20 @@ export class PrometheusQuestionQueue {
 }
 
 // Cards answered by code rather than by a waiting chat turn (in-app browser
-// site permissions): matched by their first question's id prefix. Their answer
-// runs the resolver, from any gateway process (even after a restart), and never
-// queues a chat "resume" prompt.
+// site permissions). A card dispatches to its resolver only when the server-set
+// `kind` matches AND its first question id has the registered prefix: an agent
+// can pick any id, but never the kind. Their answer runs the resolver, from any
+// gateway process (even after a restart), and never queues a chat "resume" prompt.
 type QuestionKindResolver = (record: PrometheusQuestionRecord) => void;
-const questionKindResolvers = new Map<string, QuestionKindResolver>();
-export function registerQuestionKindResolver(questionIdPrefix: string, resolver: QuestionKindResolver): void {
-  questionKindResolvers.set(String(questionIdPrefix), resolver);
+const questionKindResolvers = new Map<string, { prefix: string; resolver: QuestionKindResolver }>();
+export function registerQuestionKindResolver(kind: string, questionIdPrefix: string, resolver: QuestionKindResolver): void {
+  questionKindResolvers.set(String(kind), { prefix: String(questionIdPrefix), resolver });
 }
 function questionKindResolverFor(record: PrometheusQuestionRecord): QuestionKindResolver | null {
+  const kind = String(record?.kind || '');
+  const entry = kind ? questionKindResolvers.get(kind) : undefined;
   const qid = String(record?.questions?.[0]?.id || '');
-  for (const [prefix, resolver] of questionKindResolvers) if (prefix && qid.startsWith(prefix)) return resolver;
-  return null;
+  return entry && entry.prefix && qid.startsWith(entry.prefix) ? entry.resolver : null;
 }
 
 let questionQueueInstance: PrometheusQuestionQueue | null = null;

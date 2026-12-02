@@ -53,6 +53,8 @@ assert.match(mainSource, /function ensureNativeBrowserNetworkObserver\(view, par
 assert.match(mainSource, /networkSession\.setPermissionRequestHandler\(/, 'in-app sessions must not keep Electron\'s grant-everything default');
 assert.match(mainSource, /networkSession\.setPermissionCheckHandler\(/);
 assert.match(mainSource, /networkSession\.setDevicePermissionHandler\?\.\(\(\) => false\)/);
+assert.match(mainSource, /wc\.on\('select-bluetooth-device', \(event, _list, callback\) => \{ event\.preventDefault\(\); try \{ callback\(''\); \} catch \{\} \}\);/, 'Web Bluetooth must never let Electron pick a device for the page');
+assert.match(mainSource, /requestingOrigin, onScreen: target/, 'the permission check must pass the frame\'s requesting origin');
 assert.match(mainSource, /networkSession\.setDisplayMediaRequestHandler\?\.\(/);
 assert.match(mainSource, /new WeakSet\(\)/, 'handlers are tracked per Session object');
 assert.match(mainSource, /case '\/console'/, 'native browser RPC must expose console diagnostics');

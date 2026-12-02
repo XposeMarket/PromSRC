@@ -1053,8 +1053,9 @@ function ensureNativeBrowserPermissionHandlers(networkSession, partitionName) {
       try { topUrl = wc?.getURL?.() || ''; } catch {}
       const origin = webOrigin(topUrl) || webOrigin(details.embeddingOrigin) || webOrigin(requestingOrigin);
       const target = wc ? getNativeViewByWebContentsId(wc.id) : null;
+      // A frame of another site asking never reads the page's remembered allow.
       return decideNativePermissionCheck({ store: nativeSitePermissions(), partition, origin, permission, mediaType: details.mediaType,
-        onScreen: target ? nativeTabOnScreen(nativeViewMeta(target)) : false });
+        requestingOrigin, onScreen: target ? nativeTabOnScreen(nativeViewMeta(target)) : false });
     });
     // No device chooser exists: HID / serial / USB pick nothing and are never granted.
     networkSession.setDevicePermissionHandler?.(() => false);
@@ -3263,6 +3264,8 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
   wc.on('preload-error', (_e, preloadPath, error) => {
     writeGatewayLog(`[main][inhouse-preload-error] ${preloadPath}: ${error && error.message ? error.message : error}\n`);
   });
+  // Web Bluetooth: there is no device chooser, so no device is ever picked for the page.
+  wc.on('select-bluetooth-device', (event, _list, callback) => { event.preventDefault(); try { callback(''); } catch {} });
   // alert/confirm/prompt/beforeunload: answered at once and reported to the
   // next tool result instead of wedging the hidden tab (native-browser-dialogs.js).
   installNativeDialogHandling(wc, meta, {
