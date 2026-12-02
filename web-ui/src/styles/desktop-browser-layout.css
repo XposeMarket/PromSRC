@@ -98,12 +98,40 @@ body:not(.pm-mobile-active) #chat-model-name {
   body:not(.pm-mobile-active) #chat-view > .chat-input-area .chat-hint {
     display: none !important;
   }
+  /* No width:100% here. With connected agents the composer is the flex-row
+     .ea-minimal-composer (external-agents.css), where 100% meant the whole
+     footer, and flex: 0 0 auto kept it there: the model picker filled the row
+     and pushed the mic and Send/Stop out of the card (docked browser, Dec 2026).
+     In the grid layout it stretches to its column; in the flex row it may
+     shrink, and the model name ellipsizes either way. */
   body:not(.pm-mobile-active) #chat-view > .chat-input-area .chat-model-switcher-wrap {
-    width: 100%;
+    flex: 0 1 auto;
+    min-width: 0;
     justify-content: flex-end;
     overflow: visible;
   }
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area.ea-minimal-composer > .agent-toggle > :is(.chat-attachment-controls, #chat-voice-btn, #send-btn) {
+    flex: none;
+  }
   body:not(.pm-mobile-active) #chat-view > .chat-input-area #model-switcher-btn {
     overflow: hidden;
+  }
+  /* The agent picker (external-agent-desktop.js) has no grid area of its own.
+     The hidden hint's slot is free here, so it lives there instead of being
+     auto-placed into a new track. */
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area > .agent-toggle > .ea-switcher {
+    grid-area: hint;
+    min-width: 0;
+    margin-right: 0;
+  }
+  /* Clip the button, not the host: the agent menu opens out of the host. */
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area .ea-switcher-btn {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area .ea-switcher :is(.ea-switcher-folder, .ea-quiet-line) {
+    display: none;
   }
 }
