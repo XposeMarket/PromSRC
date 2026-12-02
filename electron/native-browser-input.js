@@ -27,6 +27,10 @@ function normalizeSteps(payload = {}) {
     if (!Array.isArray(keys) || keys.length > 4 || (!keys.length && !waitOnly)) throw new Error('Input chord needs 1–4 keys or a waitMs-only step.');
     const normalized = keys.map(normalizeKey);
     if (new Set(normalized.map(k => k.accelerator)).size !== normalized.length) throw new Error('Duplicate key in chord.');
+    // Defense in depth: never send a paste chord (Ctrl/Cmd+V, Shift+Insert).
+    const accelerators = normalized.map(k => k.accelerator);
+    if ((accelerators.includes('V') && (accelerators.includes('Control') || accelerators.includes('Meta')))
+      || (accelerators.includes('Insert') && accelerators.includes('Shift'))) throw new Error(PASTE_REFUSAL);
     const holdMs = boundedMs(step.holdMs, 5000);
     const delayMs = boundedMs(step.waitMs ?? step.delayMs, 5000);
     total += holdMs + delayMs;
@@ -73,7 +77,9 @@ function nativeKeyModifiers(held = []) {
   return bits;
 }
 // macOS runs Cmd shortcuts as editing commands, not from the key event alone.
-const MAC_EDIT_COMMANDS = Object.freeze({ a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: 'undo' });
+// Paste is deliberately absent: it would paste the user's clipboard into the page.
+const MAC_EDIT_COMMANDS = Object.freeze({ a: 'selectAll', c: 'copy', x: 'cut', z: 'undo' });
+const PASTE_REFUSAL = 'paste shortcuts (Ctrl+V, Cmd+V, Shift+Insert) are not sent: they would paste the user\'s clipboard into the page.';
 
 /**
  * Input.dispatchKeyEvent params for one key of a chord. With Ctrl, Alt or Cmd

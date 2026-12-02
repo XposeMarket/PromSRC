@@ -242,6 +242,11 @@ export type BrowserKeyOptions = {
 const CHORD_MODIFIER_KEY = /^(control|ctrl|meta|cmd|alt)$/i;
 const SUBMIT_OR_EDIT_KEY = /^(enter|return|space|spacebar|delete|del|backspace)$/i;
 const PRINTABLE_KEY = /^(key[a-z]|digit[0-9]|[a-z0-9])$/i;
+const PASTE_KEY = /^(v|keyv)$/i;
+const PASTE_MODIFIER_KEY = /^(control|ctrl|meta|cmd)$/i;
+const INSERT_KEY = /^insert$/i;
+const SHIFT_KEY = /^shift$/i;
+const PASTE_REFUSAL = 'paste shortcuts (Ctrl+V, Cmd+V, Shift+Insert) are not sent: they would paste the user\'s clipboard into the page. Type the text with browser_act(action:"type") instead.';
 
 /**
  * Why a chord is refused ('' = allowed). Letters and digits are shortcuts only
@@ -253,6 +258,9 @@ const PRINTABLE_KEY = /^(key[a-z]|digit[0-9]|[a-z0-9])$/i;
 export function nativeChordRefusal(keys: string[]): string {
   const names = keys.map((k) => String(k || '').trim());
   if (names.some((k) => SUBMIT_OR_EDIT_KEY.test(k))) return 'Enter, Space, Delete and Backspace cannot be part of a chord or sequence; send them as key so the final-action check sees them.';
+  // Paste would put the user's own clipboard into the page (prompt-injection leak).
+  if (names.some((k) => PASTE_KEY.test(k)) && names.some((k) => PASTE_MODIFIER_KEY.test(k))) return PASTE_REFUSAL;
+  if (names.some((k) => INSERT_KEY.test(k)) && names.some((k) => SHIFT_KEY.test(k))) return PASTE_REFUSAL;
   if (names.some((k) => PRINTABLE_KEY.test(k)) && !names.some((k) => CHORD_MODIFIER_KEY.test(k))) return 'a letter or digit in a chord needs Control, Alt or Meta with it (Ctrl+A, Ctrl+Shift+K); type text with browser_act(action:"type").';
   return '';
 }
