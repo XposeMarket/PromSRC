@@ -1759,7 +1759,7 @@ function normalizeScheduleSkillIds(value: any): string[] {
   ));
 }
 
-function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
+function normalizeScheduleContextRefs(value: any, existing: any[] = [], { sanitizeIds = false }: { sanitizeIds?: boolean } = {}): any[] {
   if (!Array.isArray(value)) return [];
   const existingById = new Map((Array.isArray(existing) ? existing : []).map((ref: any) => [String(ref?.id || ''), ref]));
   const now = Date.now();
@@ -1767,9 +1767,11 @@ function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
     const title = String(raw?.title || '').trim().slice(0, 160);
     const content = String(raw?.content || '').trim().slice(0, 12000);
     if (!title || !content) return null;
-    // Ids are rendered into editor markup; keep them to a safe token or mint a new one.
+    // Writes keep ids to a safe token (or mint one). Reads return stored ids unchanged so a legacy
+    // id stays stable for the per-reference routes; the editors only render ids in escaped attributes.
     const rawId = String(raw?.id || '').trim();
-    const id = /^[A-Za-z0-9_.:-]{1,100}$/.test(rawId) ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const safe = /^[A-Za-z0-9_.:-]{1,100}$/.test(rawId);
+    const id = rawId && (safe || !sanitizeIds) ? rawId : `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prior = existingById.get(id) || {};
     return {
       id,
@@ -1804,6 +1806,29 @@ function checkScheduleContextRefs(value: any): void {
   for (const ref of value) {
     if (String(ref?.title ?? '').trim().length > 160) throw scheduleInputError('Context reference titles are limited to 160 characters.');
     if (String(ref?.content ?? '').trim().length > 12000) throw scheduleInputError('Context references are limited to 12,000 characters each.');
+  }
+}
+
+// The schedule part of a POST/PUT body, or null when none was sent. An empty one (`pattern: ""`,
+// `schedule: {}`) is refused: normalizeScheduleSpec would otherwise default it to daily at 09:00.
+function readScheduleSpecInput(body: any): any | null {
+  const hasPattern = body?.pattern !== undefined;
+  const hasSchedule = body?.schedule !== undefined;
+  if (!hasPattern && !hasSchedule) return null;
+  const spec = hasSchedule ? body.schedule : { pattern: body.pattern };
+  const meaningful = !!spec && typeof spec === 'object' && Object.entries(spec).some(([key, value]) =>
+    !['kind', 'type', 'timezone', 'tz'].includes(key)
+    && (Array.isArray(value) ? value.length > 0 : String(value ?? '').trim() !== ''));
+  if (!meaningful) throw scheduleInputError('The schedule is empty. Send a cron pattern, plain-English text or a one-time run_at.');
+  return spec;
+}
+
+// Parser failures (bad cron, ISO date as cron, unparseable text, bad run_at) are input errors: 400.
+function normalizeScheduleInput(spec: any, timezone: string) {
+  try {
+    return normalizeScheduleSpec(spec, timezone);
+  } catch (err: any) {
+    throw scheduleInputError(String(err?.message || err));
   }
 }
 
@@ -1897,10 +1922,11 @@ router.post('/api/schedules', (req: any, res: any) => {
     }
     const selectedSubagentId = selectedTeamId ? '' : String(subagent_id || '').trim();
     // No silent default: a create without a schedule used to become daily at 09:00.
-    if (pattern === undefined && req.body.schedule === undefined) throw scheduleInputError('A schedule (pattern or schedule) is required.');
+    const scheduleSpec = readScheduleSpecInput(req.body);
+    if (!scheduleSpec) throw scheduleInputError('A schedule (pattern or schedule) is required.');
     checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
 
-    const normalizedSchedule = normalizeScheduleSpec(req.body.schedule || { pattern }, timezone || 'UTC');
+    const normalizedSchedule = normalizeScheduleInput(scheduleSpec, timezone || 'UTC');
     checkScheduleRunAt(normalizedSchedule);
 
     const job = _cronScheduler.createJob({
@@ -1918,7 +1944,7 @@ router.post('/api/schedules', (req: any, res: any) => {
       deliverToMainChannel: !selectedTeamId && !selectedSubagentId,
       enabled: req.body?.enabled !== false,
       skillIds: normalizeScheduleSkillIds(req.body?.skillIds),
-      context_refs: normalizeScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences),
+      context_refs: normalizeScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences, [], { sanitizeIds: true }),
       previewOnly: req.body?.previewOnly === true || req.body?.preview_only === true,
     } as any);
 
@@ -1984,9 +2010,10 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
       const hasModel = Object.prototype.hasOwnProperty.call(req.body || {}, 'model');
       const scheduleModel = hasModel ? readScheduleModel(req.body.model) : '';
       checkScheduleContextRefs(req.body?.context_refs || req.body?.contextReferences);
-      const hasPattern = pattern !== undefined || req.body.schedule !== undefined;
+      const scheduleSpec = readScheduleSpecInput(req.body);
+      const hasPattern = scheduleSpec !== null;
       const normalizedSchedule = hasPattern
-        ? normalizeScheduleSpec(req.body.schedule || { pattern }, timezone || existing?.tz || 'UTC')
+        ? normalizeScheduleInput(scheduleSpec, timezone || existing?.tz || 'UTC')
         : null;
       checkScheduleRunAt(normalizedSchedule);
       const hasIncomingTeam = Object.prototype.hasOwnProperty.call(req.body || {}, 'team_id');
@@ -2048,7 +2075,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         deliverToMainChannel: ownerSupplied ? deliverToMainChannel : undefined,
         skillIds: hasSkillIds ? normalizeScheduleSkillIds(req.body.skillIds) : undefined,
         context_refs: hasContextRefs
-          ? normalizeScheduleContextRefs(req.body.context_refs || req.body.contextReferences, existing?.context_refs || existing?.contextReferences)
+          ? normalizeScheduleContextRefs(req.body.context_refs || req.body.contextReferences, existing?.context_refs || existing?.contextReferences, { sanitizeIds: true })
           : undefined,
 	      previewOnly: hasPreviewOnly ? (req.body.previewOnly === true || req.body.preview_only === true) : undefined,
 	    };
@@ -2479,6 +2506,9 @@ router.post('/api/schedules/:id/context-refs', (req: any, res: any) => {
     const title = String(req.body?.title || '').trim();
     const content = String(req.body?.content || '').trim();
     if (!title || !content) return res.status(400).json({ success: false, error: 'title and content are required' });
+    if (title.length > 160 || content.length > 12000) {
+      return res.status(400).json({ success: false, error: 'Context references are limited to a 160-character title and 12,000 characters of text.' });
+    }
     const refs = normalizeScheduleContextRefs(job.context_refs || job.contextReferences);
     const now = Date.now();
     const ref = { id: `ref_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`, title, content, createdAt: now, updatedAt: now };
@@ -2497,8 +2527,14 @@ router.put('/api/schedules/:id/context-refs/:refId', (req: any, res: any) => {
     const refs = normalizeScheduleContextRefs(job.context_refs || job.contextReferences);
     const idx = refs.findIndex((ref: any) => ref.id === req.params.refId);
     if (idx < 0) return res.status(404).json({ success: false, error: 'Ref not found' });
-    if (req.body?.title !== undefined) refs[idx].title = String(req.body.title).trim().slice(0, 160);
-    if (req.body?.content !== undefined) refs[idx].content = String(req.body.content).trim().slice(0, 12000);
+    const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : refs[idx].title;
+    const nextContent = req.body?.content !== undefined ? String(req.body.content).trim() : refs[idx].content;
+    if (!nextTitle || !nextContent) return res.status(400).json({ success: false, error: 'title and content cannot be empty' });
+    if (nextTitle.length > 160 || nextContent.length > 12000) {
+      return res.status(400).json({ success: false, error: 'Context references are limited to a 160-character title and 12,000 characters of text.' });
+    }
+    refs[idx].title = nextTitle;
+    refs[idx].content = nextContent;
     refs[idx].updatedAt = Date.now();
     _cronScheduler.updateJob(req.params.id, { context_refs: refs });
     res.json({ success: true, ref: refs[idx] });

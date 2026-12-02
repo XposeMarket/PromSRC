@@ -117,7 +117,6 @@ assert.doesNotMatch(read('web-ui/src/components/agent-model-picker.js'), /functi
 //    job, owner/model pickers are set before the async load, ids never reach inline JavaScript,
 //    and the route refuses instead of guessing.
 assert.match(desktop, /const job = _scheduleEditSnapshot;/, 'desktop Save is bound to the job captured on open');
-assert.match(desktop, /if \(!job \|\| name !== job\.name\) body\.name = name;/);
 assert.match(desktop, /if \(!isScript && promptChanged\) body\.prompt = prompt;/, 'untouched prompts are not resent');
 assert.match(desktop, /\(!job \|\| ownerValue !== job\.owner\)\) body\.subagent_id/, 'owner only sent when changed');
 assert.match(desktop, /\(job \? model !== job\.model : model\)\) body\.model = model;/, 'model only sent when changed');
@@ -133,10 +132,20 @@ assert.match(mobile, /if \(!isScript && promptChanged\) body\.prompt = prompt;/)
 assert.match(router, /if \(!existing\) return res\.status\(404\)/, 'PUT on a deleted job is a 404, not a silent no-op');
 assert.match(router, /const ownerSupplied = hasIncomingTeam \|\| hasIncomingSubagent;/, 'PUT keeps routing unless an owner is supplied');
 assert.match(router, /subagent_id: !ownerSupplied \? undefined/);
-assert.match(router, /if \(pattern === undefined && req\.body\.schedule === undefined\) throw scheduleInputError/, 'POST has no silent daily-09:00 default');
+assert.match(router, /if \(!scheduleSpec\) throw scheduleInputError\('A schedule \(pattern or schedule\) is required\.'\);/, 'POST has no silent daily-09:00 default');
 assert.match(router, /checkScheduleRunAt\(normalizedSchedule\);[\s\S]*checkScheduleRunAt\(normalizedSchedule\);/, 'past one-time runs refused on POST and PUT');
 assert.match(router, /existing\.type === 'one-shot' && existing\.status === 'completed'\) \{[\s\S]{0,260}updates\.enabled = true;/, 'rescheduling a finished one-time job rearms it');
 assert.match(router, /Context references are limited to 12,000 characters each\./, 'oversized references refused, not cut');
 assert.match(router, /\/\^\[A-Za-z0-9_\.:-\]\{1,100\}\$\/\.test\(rawId\)/, 'context reference ids sanitized server-side');
+// Astra round 2: ids sanitized on writes only (reads stay stable), empty schedules refused,
+// per-reference routes refuse oversized text, names compared trimmed on both sides.
+assert.match(router, /const id = rawId && \(safe \|\| !sanitizeIds\) \? rawId :/);
+assert.equal((router.match(/\{ sanitizeIds: true \}/g) || []).length, 2, 'POST and PUT /api/schedules sanitize ref ids');
+assert.match(router, /function readScheduleSpecInput\(body: any\)/);
+assert.match(router, /if \(!meaningful\) throw scheduleInputError\('The schedule is empty/);
+assert.equal((router.match(/limited to a 160-character title and 12,000 characters of text/g) || []).length, 2, 'per-reference POST and PUT refuse oversized refs');
+assert.doesNotMatch(router, /String\(req\.body\.content\)\.trim\(\)\.slice\(0, 12000\)/);
+assert.match(desktop, /if \(!job \|\| name !== job\.name\.trim\(\)\) body\.name = name;/);
+assert.match(mobile, /name: String\(raw\.name \?\? item\.name \?\? ''\)\.trim\(\),/);
 
 console.log('schedule editor regressions passed');

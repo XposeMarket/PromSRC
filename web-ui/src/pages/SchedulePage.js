@@ -1148,7 +1148,7 @@ async function saveSchedule() {
   // Only a changed schedule carries a timezone, and it is the job's own zone,
   // so editing from a browser in another zone never moves the job's run time.
   if (Object.keys(repeat.fields).length) body.timezone = _scheduleEditorTimezone || _scheduleLocalTimezone();
-  if (!job || name !== job.name) body.name = name;
+  if (!job || name !== job.name.trim()) body.name = name; // compare trimmed on both sides
   if (!isScript && promptChanged) body.prompt = prompt;
   if (!currentTeamId && (!job || ownerValue !== job.owner)) body.subagent_id = ownerValue === SCHEDULE_OWNER_MAIN ? '' : ownerValue;
   if (!currentTeamId && !isScript && (job ? model !== job.model : model)) body.model = model;

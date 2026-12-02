@@ -179,7 +179,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
   const refsKey = (list) => JSON.stringify(list.map((ref) => [ref.id || '', String(ref.title).trim(), String(ref.content).trim()]));
   // The job as it opened: an edit sends only fields that differ from this (see collectPayload).
   const snapshot = item ? {
-    name: String(item.name || ''),
+    name: String(raw.name ?? item.name ?? '').trim(),
     prompt: String(raw.prompt ?? item.prompt ?? ''),
     owner: _mobileScheduleOwnerValue(raw),
     model: String(raw.model || ''),
