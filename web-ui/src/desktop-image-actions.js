@@ -70,19 +70,46 @@ export async function handleImageAction(event, targetImage) {
 }
 
 // Electron has no built-in image context menu. Keep the browser's native menu on web.
+// The menu is popover="manual" with explicit dismissal. popover="auto" light-dismisses on the
+// pointer gesture that opened it: Linux/macOS fire contextmenu on mousedown, so the following
+// pointerup/mouseup must not close it. Only Escape, a pointerdown that starts a new gesture
+// outside the menu, window blur/resize, or the menu being hidden or removed close it.
+let closeImageContextMenu = null;
 export function imageContextMenu(event) {
   if (!window.prometheusApp || document.body.classList.contains('pm-mobile-active')) return;
   const img = event.target.closest?.('#chat-messages img, .prom-inline-figure img, .pc-lightbox img');
   if (!img || !img.naturalWidth || !HTMLElement.prototype.showPopover) return;
   event.preventDefault();
-  document.querySelector('.prom-image-context')?.remove();
+  closeImageContextMenu?.();
+  const opener = document.activeElement;
   const menu = document.createElement('div');
-  menu.className = 'prom-image-context'; menu.popover = 'auto'; menu.innerHTML = imageActions;
+  menu.className = 'prom-image-context'; menu.popover = 'manual'; menu.innerHTML = imageActions;
+  const controller = new AbortController(), { signal } = controller;
+  const close = () => {
+    if (closeImageContextMenu === close) closeImageContextMenu = null;
+    if (signal.aborted) return;
+    controller.abort();
+    const hadFocus = menu.contains(document.activeElement);
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    menu.remove();
+    if (hadFocus && opener?.isConnected) opener.focus?.({ preventScroll: true });
+  };
+  closeImageContextMenu = close;
   (img.closest('dialog[open]') || document.body).appendChild(menu); menu.showPopover();
   const rect = menu.getBoundingClientRect(), anchor = img.getBoundingClientRect();
   menu.style.left = Math.max(4, Math.min(event.clientX || anchor.left, innerWidth - rect.width - 4)) + 'px';
   menu.style.top = Math.max(4, Math.min(event.clientY || anchor.top, innerHeight - rect.height - 4)) + 'px';
-  menu.addEventListener('click', e => handleImageAction(e, img));
-  menu.addEventListener('toggle', e => { if (e.newState === 'closed') menu.remove(); });
-  menu.querySelector('button').focus();
+  menu.addEventListener('click', e => handleImageAction(e, img), { signal });
+  menu.addEventListener('toggle', e => { if (e.newState === 'closed') close(); }, { signal });
+  // Escape closes only the menu; it must not also reach a surrounding dialog.
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault(); e.stopPropagation(); close();
+  }, { signal, capture: true });
+  document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) close(); }, { signal, capture: true });
+  // The menu is position:fixed, so page scrolling cannot misplace it; scroll does not dismiss it.
+  window.addEventListener('blur', close, { signal });
+  window.addEventListener('resize', close, { signal });
+  menu.querySelector('button').focus({ preventScroll: true });
 }
+

@@ -83,6 +83,35 @@ async function main() {
     const menu = page.locator('.prom-image-context:popover-open');
     await save(menu,'red.svg',svg,'context menu'); assert.deepEqual(await copy(menu,'context menu'),[640,400,204,51,17,255]);
     await page.keyboard.press('Escape'); await menu.waitFor({state:'detached'});
+    // Linux and macOS send contextmenu on mousedown (Windows sends it after mouseup), so the menu
+    // is opened before the opening gesture's pointerup/mouseup. Replay that order on every platform
+    // with trusted mouse input: exactly one contextmenu, sent on mousedown, then the release.
+    step('electron context menu, Linux event order');
+    const upload = page.locator('#upload');
+    await upload.scrollIntoViewIfNeeded();
+    const uploadBox = await upload.boundingBox();
+    await page.mouse.move(uploadBox.x + uploadBox.width / 2, uploadBox.y + uploadBox.height / 2);
+    await upload.evaluate(el => {
+      window.__linuxOrderContextmenuSent = false;
+      el.addEventListener('mousedown', e => {
+        if (e.button !== 2) return;
+        window.__linuxOrderContextmenuSent = true;
+        el.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, button:2, clientX:e.clientX, clientY:e.clientY}));
+      }, {capture:true, once:true});
+      // Drop the trusted contextmenu that Windows sends after mouseup, so only the Linux-order one is seen.
+      const dropTrusted = e => { if (!e.isTrusted) return; e.stopImmediatePropagation(); window.removeEventListener('contextmenu', dropTrusted, true); };
+      window.addEventListener('contextmenu', dropTrusted, true);
+    });
+    await page.mouse.down({button:'right'});
+    await page.mouse.up({button:'right'});
+    assert.equal(await page.evaluate(() => window.__linuxOrderContextmenuSent), true, 'mousedown did not reach the upload image');
+    const linuxMenu = page.locator('.prom-image-context:popover-open');
+    await linuxMenu.waitFor();
+    await page.waitForTimeout(200); // a light dismiss on the trailing mouseup would have fired by now
+    assert.equal(await linuxMenu.count(), 1, 'menu closed on the release of the gesture that opened it');
+    await save(linuxMenu,'red.svg',svg,'context menu, Linux order');
+    await page.keyboard.press('Escape'); await linuxMenu.waitFor({state:'detached'});
+
     step('expanded lightbox');
     await photo.focus(); await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog',{name:'Image gallery'});
