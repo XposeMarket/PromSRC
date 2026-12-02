@@ -258,6 +258,29 @@ async function main(): Promise<void> {
     [false, [4]],
   ]);
 
+  const mixed = [
+    ...independentReads.slice(0, 2),
+    ...independentStarts,
+    { name: 'workspace_run', args: { action: 'wait', runId: 'run-a' } },
+    { name: 'workspace_run', args: { action: 'wait', runId: 'run-b' } },
+  ];
+  assert.equal(canExecuteToolCallsInParallel(mixed), false);
+  assert.deepEqual(partitionToolCallsForParallelExecution(mixed), [
+    { parallel: true, calls: mixed.slice(0, 2) },
+    { parallel: true, calls: mixed.slice(2, 4) },
+    { parallel: true, calls: mixed.slice(4) },
+  ]);
+
+  // Repeated reads and same-resource starts cannot overlap, but they do not
+  // invalidate the useful group before or after the conflict.
+  for (const pair of [independentReads.slice(0, 2), independentStarts]) {
+    const repeated = [pair[0], pair[1], pair[1], pair[0]];
+    assert.deepEqual(partitionToolCallsForParallelExecution(repeated), [
+      { parallel: true, calls: repeated.slice(0, 2) },
+      { parallel: true, calls: repeated.slice(2) },
+    ]);
+  }
+
   console.log('parallel tool call regression checks passed');
 }
 

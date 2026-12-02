@@ -318,68 +318,63 @@ function callFingerprint(call: ParallelToolCall): string {
   return `${String(call?.name || '').trim()}\n${args}`;
 }
 
-/**
- * Returns true only for a whole independent batch.  Callers that receive a
- * mixed batch should keep the original order and partition it around serial
- * calls rather than running only a convenient subset ahead of a mutation.
- */
-export function canExecuteToolCallsInParallel(calls: readonly ParallelToolCall[]): boolean {
-  if (calls.length < 2) return false;
-  const seen = new Set<string>();
-  const shellResources = new Set<string>();
-  let hasStartOrRun = false;
-  let hasWait = false;
-  let hasOtherTool = false;
-  let hasReadOnlyRun = false;
-  for (const call of calls) {
-    if (!isParallelSafeToolCall(call)) return false;
-    const fingerprint = callFingerprint(call);
-    if (seen.has(fingerprint)) return false;
-    seen.add(fingerprint);
+// Track only the current contiguous group. A conflict finishes that group before
+// the conflicting call starts, so other independent neighbours can still overlap.
+class ParallelGroup {
+  private readonly fingerprints = new Set<string>();
+  private readonly shellResources = new Set<string>();
+  private lane?: 'keyed-shell' | 'reads-and-waits';
+
+  admit(call: ParallelToolCall): boolean {
     const operation = shellOperation(call);
     if (operation) {
-      if (shellResources.has(operation.resource)) return false;
-      shellResources.add(operation.resource);
-      if (operation.kind === 'wait') hasWait = true;
-      else if (operation.readOnly) hasReadOnlyRun = true;
-      else hasStartOrRun = true;
-    } else hasOtherTool = true;
+      if (operation.kind === 'other' || !operation.resource) return false;
+    } else if (!isParallelSafeToolCall(call)) {
+      return false;
+    }
+
+    // A keyed shell may mutate a resource inspected by an unkeyed read or wait.
+    const lane = operation && operation.kind !== 'wait' && !operation.readOnly ? 'keyed-shell' : 'reads-and-waits';
+    if (this.lane && this.lane !== lane) return false;
+    if (operation && this.shellResources.has(operation.resource)) return false;
+    const fingerprint = callFingerprint(call);
+    if (this.fingerprints.has(fingerprint)) return false;
+
+    this.lane = lane;
+    this.fingerprints.add(fingerprint);
+    if (operation) this.shellResources.add(operation.resource);
+    return true;
   }
-  // A non-read-only shell run/start (even when keyed) may mutate what an unkeyed
-  // read-only probe inspects (e.g. git index.lock), so it never shares a batch with one.
-  // A wait in the same batch as a new start is likely dependent, even when
-  // the model supplied a runId. A shell run/start may also mutate data that a
-  // separate read would inspect, so admit shell batches only with other shells.
-  return !(hasStartOrRun && (hasWait || hasOtherTool || hasReadOnlyRun));
 }
 
-/**
- * Split a model batch into ordered groups. A safe group can be run with the
- * bounded executor; a serial group contains one call or an unsafe run.
- */
+export function canExecuteToolCallsInParallel(calls: readonly ParallelToolCall[]): boolean {
+  const group = new ParallelGroup();
+  return calls.length >= 2 && calls.every(call => group.admit(call));
+}
+
+/** Split in input order. No group starts until the preceding group settles. */
 export function partitionToolCallsForParallelExecution(
   calls: readonly ParallelToolCall[],
 ): Array<{ parallel: boolean; calls: ParallelToolCall[] }> {
   const groups: Array<{ parallel: boolean; calls: ParallelToolCall[] }> = [];
-  let safeGroup: ParallelToolCall[] = [];
-  const flushSafeGroup = () => {
-    if (!safeGroup.length) return;
-    groups.push({
-      parallel: canExecuteToolCallsInParallel(safeGroup),
-      calls: safeGroup,
-    });
-    safeGroup = [];
+  let policy = new ParallelGroup();
+  let pending: ParallelToolCall[] = [];
+  const flush = () => {
+    if (pending.length) groups.push({ parallel: pending.length > 1, calls: pending });
+    pending = [];
+    policy = new ParallelGroup();
   };
 
   for (const call of calls) {
-    if (isParallelSafeToolCall(call)) {
-      safeGroup.push(call);
+    if (policy.admit(call)) {
+      pending.push(call);
       continue;
     }
-    flushSafeGroup();
-    groups.push({ parallel: false, calls: [call] });
+    flush();
+    if (policy.admit(call)) pending.push(call);
+    else groups.push({ parallel: false, calls: [call] });
   }
-  flushSafeGroup();
+  flush();
   return groups;
 }
 
