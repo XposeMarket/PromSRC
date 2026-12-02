@@ -175,6 +175,8 @@ ok('ci:rebalance merges measured timings into setups and regressions');
       { name: 'ledger', run: 'npx tsx src/gateway/ledger.regression.ts' },
       { name: 'bot', run: 'npm run test:chain' },
       { name: 'other', run: ['node scripts/other.mjs'] },
+      { name: 'eval', run: 'node ./evals/gateway-example.mjs' },
+      { name: 'mobile', run: 'npx tsx --test apps/mobile/tests/example.test.ts' },
     ] };
     const pick = (files) => relatedRegressions(fake, files, { root, scripts }).map((entry) => entry.name);
     assert.deepEqual(testFilesOf(fake.regressions[1], scripts), ['scripts/test-bot.mjs'], 'npm run scripts are followed transitively');
@@ -183,6 +185,8 @@ ok('ci:rebalance merges measured timings into setups and regressions');
     assert.deepEqual(pick(['src\\gateway\\ledger.regression.ts']), ['ledger'], 'a changed test selects itself (Windows separators)');
     assert.deepEqual(pick(['package.json', 'scripts/ci/regressions.json', 'workspace/self/x.md']), [], 'suite-wide files and docs select nothing');
     assert.deepEqual(pick(['src/gateway/index.ts']), [], 'generic stems do not match imports');
+    assert.deepEqual(pick(['evals/gateway-example.mjs']), ['eval']);
+    assert.deepEqual(pick(['apps/mobile/tests/example.test.ts']), ['mobile']);
     const listFile = path.join(root, 'changed.txt');
     fs.writeFileSync(listFile, `\uFEFFsrc/${['no', 'match', process.pid, Date.now().toString(36)].join('-')}.ts\r\n`);
     const log = []; const realLog = console.log; console.log = (line) => log.push(String(line));

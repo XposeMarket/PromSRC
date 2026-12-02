@@ -235,7 +235,7 @@ export function summarize(run) {
   return { verdict, text, markdown, timings };
 }
 
-const TEST_FILE = /(?:^|[\s"'=])((?:\.\/)?(?:src|scripts|web-ui|electron|tests?)\/[\w./-]+\.(?:ts|tsx|mjs|cjs|js))\b/g;
+const TEST_FILE = /(?:^|[\s"'=])((?:\.\/)?[\w-][\w.-]*\/[\w./-]+\.(?:ts|tsx|mjs|cjs|js))\b/g;
 const NPM_RUN = /\bnpm(?:\.cmd)? run(?: -s| --silent)? ([\w:.-]+)/g;
 // Files every test mentions; changing them would select the whole suite without saying anything useful.
 const IGNORED_NEEDLES = /^(?:package(?:-lock)?\.json$|scripts\/ci\/regressions\.json$|\.github\/|tsconfig[\w.-]*\.json$)/;
