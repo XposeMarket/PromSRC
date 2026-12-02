@@ -1,5 +1,3 @@
-import Jimp from 'jimp';
-
 export interface NormalizedScreenshot {
   buffer: Buffer;
   mimeType: 'image/png' | 'image/jpeg';
@@ -73,6 +71,7 @@ export async function readImageSize(input: Buffer): Promise<{ width: number; hei
       if (meta?.width && meta?.height) return { width: meta.width, height: meta.height };
     } catch { /* fall through */ }
   }
+  const { default: Jimp } = await import('jimp');
   const image = await Jimp.read(input);
   return { width: image.bitmap.width, height: image.bitmap.height };
 }
@@ -85,6 +84,7 @@ export async function cropImageBuffer(input: Buffer, left: number, top: number, 
       return await sharp(input).extract({ left, top, width, height }).png({ compressionLevel: 1 }).toBuffer();
     } catch { /* fall through */ }
   }
+  const { default: Jimp } = await import('jimp');
   const image = await Jimp.read(input);
   image.crop(left, top, width, height);
   return image.getBufferAsync(Jimp.MIME_PNG);
@@ -156,6 +156,7 @@ export async function normalizeScreenshotBuffer(
     }
   }
 
+  const { default: Jimp } = await import('jimp');
   const image = await Jimp.read(input);
   const originalWidth = image.bitmap.width;
   const originalHeight = image.bitmap.height;

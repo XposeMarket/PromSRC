@@ -28,7 +28,6 @@ import { promisify } from 'util';
 
 import crypto from 'crypto';
 
-import Jimp from 'jimp';
 
 import {
   getInstalledAppsInventory,
@@ -695,6 +694,7 @@ export async function captureScreenshotInternal(
     const logicalW = result.bounds.width || 1;
     const logicalH = result.bounds.height || 1;
     if (result.devicePixelRatio && Math.abs(result.devicePixelRatio - 1) > 0.01) {
+      const { default: Jimp } = await import('jimp');
       const img = await Jimp.read(buf);
       img.resize(logicalW, logicalH, Jimp.RESIZE_BILINEAR);
       buf = await img.getBufferAsync(Jimp.MIME_PNG);
@@ -1305,6 +1305,7 @@ export async function recognizeDesktopVisualLines(png: Buffer, cacheKey: string)
     let ocrInput = png;
     let coordinateScale = 1;
     try {
+      const { default: Jimp } = await import('jimp');
       const image = await Jimp.read(png);
       let luminanceTotal = 0;
       const sampleStep = Math.max(1, Math.floor(Math.min(image.bitmap.width, image.bitmap.height) / 96));

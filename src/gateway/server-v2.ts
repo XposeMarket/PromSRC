@@ -478,13 +478,10 @@ if (process.env.PROMETHEUS_BUNDLED_SKILLS_DIR) {
       seenFolders.add(folderKey(dir));
       seedTargets.push(dir);
     }
-    let triggerBaseline: unknown;
-    if (seedTargets.length > 1) {
-      try {
-        const { deriveTriggerBaseline } = require('../config/skill-trigger-migration.js') as typeof import('../config/skill-trigger-migration');
-        triggerBaseline = deriveTriggerBaseline(bundledSkillsDir).baseline;
-      } catch { /* each seed pass derives (and reports) it on its own */ }
-    }
+    // Most boots have no old manifests at all. Share the full migration baseline
+    // across distinct physical targets, but only construct it on a mismatch.
+    let sharedBaseline: unknown;
+    const triggerBaseline = () => (sharedBaseline ??= (require('../config/skill-trigger-migration.js') as typeof import('../config/skill-trigger-migration')).deriveTriggerBaseline(bundledSkillsDir).baseline);
     for (const dir of seedTargets) seedBundledSkillsIntoDir(dir, bundledSkillsDir, triggerBaseline);
   } catch (e: any) {
     console.warn('[Skills] Could not seed bundled skills:', e?.message);

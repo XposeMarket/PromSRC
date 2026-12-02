@@ -18,7 +18,6 @@ import { promisify } from 'util';
 
 import crypto from 'crypto';
 
-import Jimp from 'jimp';
 
 import {
   getInstalledAppsInventory,
@@ -1072,6 +1071,7 @@ export async function renderSomOverlay(
   captureRegion: { left: number; top: number; width: number; height: number },
 ): Promise<Buffer> {
   if (!elements.length) return input;
+  const { default: Jimp } = await import('jimp');
   const image = await Jimp.read(input);
   const font = await Jimp.loadFont(Jimp.FONT_SANS_16_WHITE);
   const scaleX = image.bitmap.width / Math.max(1, captureRegion.width);
@@ -1307,6 +1307,7 @@ export async function writeDesktopFocusThumbnail(packet: DesktopAdvisorPacket): 
   fs.writeFileSync(basePath, buffer);
 
   try {
+    const { default: Jimp } = await import('jimp');
     const image = await Jimp.read(buffer);
     image.scaleToFit(480, 320);
     const thumbnailPath = path.join(os.tmpdir(), `prometheus-focus-${packet.screenshotId}-thumb.${ext}`);

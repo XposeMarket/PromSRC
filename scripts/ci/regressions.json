@@ -463,6 +463,8 @@
       "run": "node scripts/test-mobile-gateway-contract.mjs",
       "seconds": 2
     },
+    { "name": "Verify startup renderer critical path", "run": "node scripts/test-startup-critical-path.mjs", "seconds": 8 },
+    { "name": "Verify gateway first-use image codecs", "run": "node scripts/test-startup-image-codecs.mjs", "needs": ["backend"], "seconds": 3 },
     {
       "name": "Verify mobile pairing QR decoder",
       "run": "node scripts/test-mobile-pairing-qr-decoder.mjs",

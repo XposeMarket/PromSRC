@@ -214,6 +214,8 @@ Use this checklist as a starting point, not a substitute for the current source/
 - Image or font changes can affect public image/font budgets; consult generated tests and package scripts.
 
 ## Performance and lazy loading
+
+The Electron desktop document does not download the mobile QR decoder. Dedicated mobile still loads the local decoder; the legacy mixed-document mobile branch loads it in parallel and the scanner can await it. The optional Cinzel welcome font is requested after window load, so chat can paint and accept typing even while its host is stalled. `scripts/test-startup-critical-path.mjs` checks the source and public documents.
 - The production build emits hashed chunks; runtime references are generated, not hand-maintained.
 - Dynamic imports should remain behind the interaction/page that needs them.
 - Avoid importing a large creative/editor dependency in the desktop shell if it can load on demand.

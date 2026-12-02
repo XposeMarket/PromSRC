@@ -41,8 +41,7 @@
 </script>
 <link rel="manifest" href="/manifest.webmanifest">
 <title>Prometheus</title>
-<script src="vendor/jsqr/jsQR.js"></script>
-  <script>
+<script>
   (() => {
     if (typeof window.__PROM_SHOULD_BOOT_MOBILE === 'function') return;
     function shouldBootMobile() {
@@ -98,6 +97,8 @@
       const params = new URLSearchParams(window.location.search || '');
       const creativeRenderWorker = params.get('creativeRenderWorker') === '1';
       if (!creativeRenderWorker && window.__PROM_SHOULD_BOOT_MOBILE?.()) {
+        // Only the mixed-version phone document needs the local QR decoder.
+        window.__PROM_QR_READY = loadExternalScript('/vendor/jsqr/jsQR.js');
         const purifierReady = loadExternalScript('vendor/dompurify/purify.min.js');
         const markedReady = purifierReady.then(() => loadExternalScript('vendor/marked/marked.min.js'))
           .then((result) => {
@@ -378,9 +379,16 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/Prometheus.png">
 <link rel="icon" type="image/png" sizes="512x512" href="/assets/Prometheus.png">
 <link rel="shortcut icon" href="/assets/Prometheus.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600&display=swap" rel="stylesheet">
+<!-- The optional welcome typeface must never hold up parsing, paint, or chat. -->
+<script>
+  window.addEventListener('load', () => {
+    if (window.__PROM_SHOULD_BOOT_MOBILE?.()) return;
+    const font = document.createElement('link');
+    font.rel = 'stylesheet';
+    font.href = 'https://fonts.googleapis.com/css2?family=Cinzel:wght@600&display=swap';
+    document.head.appendChild(font);
+  }, { once: true });
+</script>
 <script>
   (() => {
     const params = new URLSearchParams(window.location.search || '');
