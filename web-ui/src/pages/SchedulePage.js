@@ -434,11 +434,12 @@ function _renderCronCard(job) {
   const enabled    = job.enabled !== false;
   const running    = job.status === 'running';
   const isPaused   = job.status === 'paused';
+  const isQueued   = job.status === 'queued';
   const isDisabled = !enabled;
 
-  const statusLabel = running ? 'running' : isDisabled ? 'disabled' : isPaused ? 'paused' : 'active';
-  const statusBg    = running ? 'rgba(167,139,250,.15)' : isDisabled ? '#e5e7eb' : isPaused ? '#fff4d6' : '#c8f0c4';
-  const statusTxt   = running ? '#6d28d9' : isDisabled ? '#374151' : isPaused ? '#7d5700' : '#0d5c2f';
+  const statusLabel = running ? 'running' : isDisabled ? 'disabled' : isPaused ? 'paused' : isQueued ? 'queued' : 'active';
+  const statusBg    = running ? 'rgba(167,139,250,.15)' : isDisabled ? '#e5e7eb' : isPaused ? '#fff4d6' : isQueued ? '#fde68a' : '#c8f0c4';
+  const statusTxt   = running ? '#6d28d9' : isDisabled ? '#374151' : isPaused ? '#7d5700' : isQueued ? '#78350f' : '#0d5c2f';
 
   const ownerValue = _scheduleOwnerValue(job);
   const subagentId = ownerValue === SCHEDULE_OWNER_MAIN ? '' : ownerValue;
@@ -487,10 +488,10 @@ function _renderCronCard(job) {
         ${_toggleHtml(enabled, `toggleJobEnabled('${job.id}', ${!enabled})`)}
         ${_scheduleChatControlHtml(job)}
         <button onclick="event.stopPropagation(); runScheduleNow('${job.id}')"
-          style="border:1px solid var(--line);background:var(--panel-2);color:var(--muted);
+          style="border:1px solid ${isQueued ? '#f59e0b' : 'var(--line)'};background:${isQueued ? '#fef3c7' : 'var(--panel-2)'};color:${isQueued ? '#78350f' : 'var(--muted)'};
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;
-                 cursor:pointer;white-space:nowrap"
-          title="Run now">Run Now</button>
+                 cursor:${isQueued ? 'not-allowed' : 'pointer'};opacity:${isQueued ? '.85' : '1'};white-space:nowrap"
+          ${isQueued ? 'disabled' : ''} title="${isQueued ? 'Already waiting for this agent' : 'Run now'}">${isQueued ? 'Queued' : 'Run Now'}</button>
         <button onclick="event.stopPropagation(); deleteSchedule('${job.id}')"
           style="border:1px solid #ff6b6b;background:#ffe0e0;color:#8b0000;
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;
@@ -511,12 +512,18 @@ function _formatNextRun(job) {
   return _formatMaybeDate(job.next_run || job.nextRun);
 }
 
-// Health strip: last error, consecutive failures, pause reason.
+// Health strip: last error, consecutive failures, pause reason, queue reason.
 function _scheduleHealthHtml(job) {
   const parts = [];
   const errs = Number(job.consecutive_errors || 0);
   const lastError = String(job.last_error || '').trim();
   const pausedReason = String(job.paused_reason || '').trim();
+  const queueReason = String(job.queue_reason || '').trim();
+  if (queueReason && job.status === 'queued') {
+    return `<div style="font-size:11px;line-height:1.45;color:#78350f;background:#fef3c7;
+                border:1px solid #f59e0b;border-radius:7px;padding:5px 8px;margin-bottom:6px;min-width:0">
+        <div><strong>Queued:</strong> ${escHtml(queueReason)}</div></div>`;
+  }
   if (pausedReason && pausedReason !== 'manual' && (job.status === 'paused' || job.status === 'disabled' || job.enabled === false)) {
     parts.push(`<div><strong>Paused:</strong> ${escHtml(pausedReason.replace(/_/g, ' '))}</div>`);
   }
@@ -595,15 +602,16 @@ function _renderTeamScheduleCard(job) {
   const enabled    = job.enabled !== false;
   const running    = job.status === 'running';
   const isPaused   = job.status === 'paused';
+  const isQueued   = job.status === 'queued';
   const isDisabled = !enabled;
   const teamId     = String(job.team_id || '').trim();
   const team       = teamsById[teamId] || null;
   const teamName   = team?.name || teamId || 'Team';
   const memberCount = Array.isArray(team?.subagentIds) ? team.subagentIds.length : null;
   const purpose = String(team?.purpose || team?.mission || team?.teamContext || team?.description || job.prompt || '').trim();
-  const statusLabel = running ? 'running' : isDisabled ? 'disabled' : isPaused ? 'paused' : 'active';
-  const statusBg    = running ? 'rgba(20,184,166,.16)' : isDisabled ? '#e5e7eb' : isPaused ? '#fff4d6' : '#d9f7ed';
-  const statusTxt   = running ? '#0f766e' : isDisabled ? '#374151' : isPaused ? '#7d5700' : '#066046';
+  const statusLabel = running ? 'running' : isDisabled ? 'disabled' : isPaused ? 'paused' : isQueued ? 'queued' : 'active';
+  const statusBg    = running ? 'rgba(20,184,166,.16)' : isDisabled ? '#e5e7eb' : isPaused ? '#fff4d6' : isQueued ? '#fde68a' : '#d9f7ed';
+  const statusTxt   = running ? '#0f766e' : isDisabled ? '#374151' : isPaused ? '#7d5700' : isQueued ? '#78350f' : '#066046';
   const scheduleText = _formatScheduleSummary(job);
   const nextRun = _formatNextRun(job);
   const lastRun = _formatMaybeDate(job.last_run || job.lastRun);
@@ -645,10 +653,10 @@ function _renderTeamScheduleCard(job) {
         ${_toggleHtml(enabled, `toggleJobEnabled('${job.id}', ${!enabled})`)}
         ${_scheduleChatControlHtml(job)}
         <button onclick="event.stopPropagation(); runScheduleNow('${job.id}')"
-          style="border:1px solid rgba(20,184,166,.35);background:rgba(20,184,166,.10);color:#0f766e;
+          style="border:1px solid ${isQueued ? '#f59e0b' : 'rgba(20,184,166,.35)'};background:${isQueued ? '#fef3c7' : 'rgba(20,184,166,.10)'};color:${isQueued ? '#78350f' : '#0f766e'};
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;
-                 cursor:pointer;white-space:nowrap"
-          title="Start team run now">Run Team</button>
+                  cursor:${isQueued ? 'not-allowed' : 'pointer'};opacity:${isQueued ? '.85' : '1'};white-space:nowrap"
+          ${isQueued ? 'disabled' : ''} title="${isQueued ? 'Already waiting' : 'Start team run now'}">${isQueued ? 'Queued' : 'Run Team'}</button>
         <button onclick="event.stopPropagation(); deleteSchedule('${job.id}')"
           style="border:1px solid #ff6b6b;background:#ffe0e0;color:#8b0000;
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;
@@ -1114,7 +1122,13 @@ async function runScheduleNow(jobId) {
     });
     if (result.success) {
       await refreshSchedules();
-      showToast('Schedule running now', job?.name || '', 'success');
+      if (result.queued) {
+        showToast('Schedule queued', result.queueReason || job?.name || '', 'success');
+      } else if (result.status === 'running') {
+        showToast('Schedule running now', job?.name || '', 'success');
+      } else {
+        showToast('Run requested', job?.name || '', 'success');
+      }
       // The scheduler acknowledges before the run task is necessarily persisted.
       // Re-check once the task/run-log write has had a chance to complete.
       setTimeout(async () => {

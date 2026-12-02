@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { Cron } from 'croner';
 import { normalizeSchedulePrecheck, executeSchedulePrecheck, type SchedulePrecheck } from './schedule-precheck';
+import { AgentScheduleQueue, liveAgentBlocker, type WaitingRun } from './agent-schedule-queue';
 import { SchedulerAdmission, planDueSlots, validateScheduledExecution, type ScheduledSlot } from './scheduler-admission';
 import { quarantineCorruptStateFile } from '../state-file-quarantine';
 import { addMessage, clearHistory, consolidateLegacyAutomatedSessions, flushSession, getHistory, getSession, setActivatedToolCategories, setWorkspace } from '../session';
@@ -104,6 +105,7 @@ export interface CronJob {
   lastOrchestrationDurationMs?: number | null;
   consecutiveErrors?: number;
   queuedAt?: string | null;
+  queueReason?: string; // read-only projection; pending intents live outside jobs.json
   /** Gateway pid executing this run. A warm-handoff replacement must not re-fire a job another live gateway is still running. */
   runningPid?: number | null;
   deleteAfterRun?: boolean;
@@ -888,6 +890,7 @@ export class CronScheduler {
   private runningJobIds: Set<string> = new Set();
   private storeMtimeMs = 0;
   private admission: SchedulerAdmission;
+  private agentQueue: AgentScheduleQueue;
   private pendingRunHistoryCompactions: Map<string, NodeJS.Timeout> = new Map();
 
   private defaultStore(): CronStore {
@@ -906,6 +909,7 @@ export class CronScheduler {
     this.deps = deps;
     this.storePath = deps.storePath;
     this.admission = new SchedulerAdmission(this.storePath);
+    this.agentQueue = new AgentScheduleQueue(this.storePath);
     this.store = this.loadStore();
     try { this.storeMtimeMs = fs.statSync(this.storePath).mtimeMs; } catch { this.storeMtimeMs = 0; }
     this.normalizeDisabledJobStatuses();
@@ -1175,6 +1179,7 @@ export class CronScheduler {
     this.refreshStoreFromDiskIfChanged();
     const idx = this.store.jobs.findIndex(j => j.id === id);
     if (idx === -1) return null;
+    // Omitted fields are unchanged. Internal assignment tools explicitly pass an undefined owner to clear it.
     const normalizedPartial: Partial<CronJob> = { ...partial };
     // Run state is not a free-form field. Map status/enabled input to pause or
     // resume intent and apply it through applyPauseState so the two never disagree.
@@ -1224,9 +1229,14 @@ export class CronScheduler {
     // Mutate in place: a running executeJobInner holds this same object, so
     // replacing it would leave the run writing to a stale copy (pauses and
     // edits made during a run were silently lost or undone).
+    delete normalizedPartial.queueReason;
+    delete normalizedPartial.queuedAt;
+    // null and undefined are the same absence: only a real value change cancels a queued intent.
+    if ((['subagent_id', 'team_id', 'assignmentTarget', 'runAt', 'schedule', 'type', 'tz', 'payloadKind', 'kind'] as const)
+      .some(k => k in normalizedPartial && (current[k] ?? null) !== (normalizedPartial[k] ?? null))) this.agentQueue.cancel(id);
     Object.assign(current, normalizedPartial);
     for (const [key, value] of Object.entries(normalizedPartial)) {
-      if (value === undefined) delete (current as any)[key];
+      if (value === undefined || (value === null && ['subagent_id', 'team_id'].includes(key))) delete (current as any)[key];
     }
     if (pauseIntent === true) this.applyPauseState(current, true, pausedReasonInput || current.pausedReason || 'manual');
     else if (rearmOneShot) {
@@ -1261,6 +1271,7 @@ export class CronScheduler {
     this.refreshStoreFromDiskIfChanged();
     const before = this.store.jobs.length;
     this.store.jobs = this.store.jobs.filter(j => j.id !== id);
+    this.agentQueue.cancel(id);
     const deletedArchive = deleteArchivedScheduledJob(id);
     if (this.store.jobs.length === before && !deletedArchive) return false;
     const pendingCompaction = this.pendingRunHistoryCompactions.get(id);
@@ -1376,6 +1387,25 @@ export class CronScheduler {
       if (require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive?.()) return;
     } catch { /* queue unavailable in isolated tests */ }
     this.refreshStoreFromDiskIfChanged();
+    const waiting = this.agentQueue.list();
+    const waitingIds = new Set(waiting.map(row => row.jobId));
+    const owners = new Set<string>();
+    for (const row of waiting) {
+      const job = this.store.jobs.find(j => j.id === row.jobId);
+      let rowOwner: string | undefined;
+      if (job) {
+        // A failed owner prepare already paused the job and logged once; the drain must not throw every tick.
+        try { rowOwner = this.standaloneSession(job); } catch { rowOwner = undefined; }
+      }
+      if (!job || !job.enabled || job.status === 'paused' || job.status === 'completed' || rowOwner !== row.owner) {
+        this.agentQueue.cancel(row.jobId);
+        continue;
+      }
+      if (owners.has(row.owner) || this.runningJobIds.has(job.id) || job.status === 'running') continue;
+      owners.add(row.owner);
+      const next = job.type === 'one-shot' ? null : getNextRun(job.schedule, new Date(), job.tz).toISOString();
+      void this.executeJob(job, row.slot, next, row).catch(err => console.error('[CronScheduler] Queue drain:', err));
+    }
     // CRITICAL: Check if ANY cron jobs are enabled, not just heartbeat!
     // Heartbeat is a separate feature — regular cron jobs should execute independent of it.
     const hasEnabledJobs = this.store.jobs.some(j => j.enabled && j.type !== 'heartbeat');
@@ -1413,11 +1443,9 @@ export class CronScheduler {
 
     if (overdue.length === 0) return;
 
-    // Do not serialize unrelated schedules. Each run gets its own task/session
-    // and the gateway admission layer is observability-only by default; only
-    // the same schedule is guarded against duplicate execution.
+    // Distinct owners progress independently; executeJob arbitrates shared owner sessions.
     for (const job of overdue) {
-      if (this.runningJobIds.has(job.id)) continue;
+      if (waitingIds.has(job.id) || this.runningJobIds.has(job.id)) continue;
       console.log(`[CronScheduler] Tick — starting scheduled job "${job.name}"`);
       // Recovery is serialized per job, but unrelated schedules remain parallel.
       this.executeDueJob(job, now).catch(err =>
@@ -1442,18 +1470,64 @@ export class CronScheduler {
     }
     for (const slot of plan.slots) {
       if (!job.enabled || job.status === 'paused') break;
-      await this.executeJob(job, slot, plan.nextRun);
+      if (await this.executeJob(job, slot, plan.nextRun) === 'waiting') break;
     }
   }
 
-  private async executeJob(job: CronJob, slot?: ScheduledSlot, nextRun?: string | null): Promise<void> {
-    // Always release the per-job guard in finally so a crashed run can never
-    // wedge future runs of that schedule.
+  private standaloneSession(job: CronJob): string | undefined {
+    if (job.kind === 'script' || job.payloadKind === 'systemEvent' || job.team_id || job.subagent_id === 'main') return;
+    if (!job.subagent_id && job.assignmentTarget === 'subagent') {
+      let ownerId: string;
+      try {
+        ownerId = ensureScheduleOwnerAgent({ scheduleId: job.id, scheduleName: job.name, prompt: job.prompt, model: job.model }).agentId;
+      } catch (err: any) {
+        // Never run under main or retry every tick: pause for configuration review, then surface it.
+        const message = String(err?.message || err);
+        console.error(`[CronScheduler] Owner agent for "${job.name}" (${job.id}) could not be created; schedule paused: ${message}`);
+        this.applyPauseState(job, true, 'configuration_error');
+        this.saveStore();
+        this.broadcastUpdate();
+        throw new Error(`Schedule "${job.name}" paused: owner agent unavailable (${message})`);
+      }
+      job.subagent_id = ownerId;
+      job.deliverToMainChannel = false;
+      this.saveStore();
+    }
+    const id = job.subagent_id?.trim();
+    if (id && !getAgentTeamId(id) && !hydrateManagedTeamFromWorkspaceInfo(id)) return getSubagentChatSessionId(id);
+  }
+
+  private async executeJob(job: CronJob, slot?: ScheduledSlot, nextRun?: string | null, pending?: WaitingRun): Promise<'waiting' | void> {
     if (this.runningJobIds.has(job.id)) return;
-    const release = this.admission.acquire(job.id, slot?.scheduledAt, job.timeoutMs || (job.kind === 'script' ? 120000 : 3600000));
+    const owner = this.standaloneSession(job);
+    let releaseOwner: (() => void) | null = null;
+    if (owner) {
+      const head = this.agentQueue.list().find(row => row.owner === owner);
+      // A stale tick must not start a canceled/replaced intent. Run Now joins rather than overtakes the head.
+      if (pending && head?.token !== pending.token) return;
+      const active = this.store.jobs.find(j => (this.runningJobIds.has(j.id) || isForeignLiveGatewayPid(j.runningPid)) && j.subagent_id && getSubagentChatSessionId(j.subagent_id) === owner);
+      const blocker = active?.name || liveAgentBlocker(job.subagent_id!.trim(), owner);
+      const draining = require('../lifecycle').isGatewayHandoffDraining?.() || require('../runtime/gateway-restart-queue').isGatewayRestartDrainActive?.();
+      if (!draining && !blocker && (!head || pending)) releaseOwner = this.admission.acquire(`owner:${owner}`, undefined, 30_000);
+      if (!releaseOwner) {
+        if (!job.enabled || job.status === 'paused' || job.status === 'completed') throw new Error('Enable this schedule before queuing it.');
+        const reason = 'Waiting for ' + (blocker || (head && this.store.jobs.find(j => j.id === head.jobId)?.name) || (draining ? 'gateway restart' : 'the current agent task'));
+        if (!pending && this.agentQueue.enqueue(job.id, owner, reason, slot)) this.broadcastUpdate();
+        return 'waiting';
+      }
+    }
+    try {
+      return await this.executeAdmittedJob(job, slot, nextRun, pending, !!owner);
+    } finally { releaseOwner?.(); }
+  }
+
+  private async executeAdmittedJob(job: CronJob, slot?: ScheduledSlot, nextRun?: string | null, pending?: WaitingRun, standalone = false): Promise<void> {
+    const receipt = slot?.scheduledAt || (pending ? `manual:${pending.token}` : undefined);
+    const release = this.admission.acquire(job.id, receipt, job.timeoutMs || (job.kind === 'script' ? 120000 : 3600000));
     if (!release) {
       // A crash after admission must not wedge the persisted due cursor forever.
-      if (slot && this.admission.isConsumed(job.id, slot.scheduledAt) && !this.admission.isLeased(job.id)) {
+      if (receipt && this.admission.isConsumed(job.id, receipt) && !this.admission.isLeased(job.id)) {
+        if (pending) this.agentQueue.cancel(job.id);
         job.nextRun = nextRun ?? null;
         if (job.type === 'one-shot') { job.status = 'completed'; job.enabled = false; }
         this.saveStore();
@@ -1462,8 +1536,17 @@ export class CronScheduler {
     }
     this.runningJobIds.add(job.id);
     try {
+      if (pending) {
+        this.agentQueue.cancel(job.id);
+        job.queuedAt = new Date(pending.at).toISOString();
+      }
       await this.executeGatedJob(job, slot);
       if (slot && job.status !== 'paused') {
+        // At most one fresh check for ticks missed while this agent actually ran.
+        if (standalone && nextRun && Date.parse(nextRun) <= Date.now()) {
+          const missed = planDueSlots({ ...job, nextRun, misfire_policy: 'run_once' }, new Date());
+          nextRun = job.misfire_policy === 'skip' ? missed.nextRun : missed.slots.at(-1)?.scheduledAt ?? missed.nextRun;
+        }
         job.nextRun = nextRun ?? null;
         this.saveStore();
       }
@@ -1506,7 +1589,7 @@ export class CronScheduler {
       if (job.type === 'one-shot') { job.enabled = false; job.nextRun = null; }
       else if (!paused) job.nextRun = getNextRun(job.schedule, new Date(), job.tz).toISOString();
       this.saveStore();
-      this.deps.broadcast({ type: 'task_done', jobId: job.id, jobName: job.name, isOk: !failed, duration, jobs: this.store.jobs, config: this.store.heartbeat });
+      this.deps.broadcast({ type: 'task_done', jobId: job.id, jobName: job.name, isOk: !failed, duration, jobs: this.agentQueue.project(this.store.jobs), config: this.store.heartbeat });
     }
   }
 
@@ -1537,7 +1620,7 @@ export class CronScheduler {
     if (job.type === 'one-shot') { job.enabled = false; job.nextRun = null; }
     else if ((job.status as string) !== 'paused') job.nextRun = getNextRun(job.schedule, new Date(), job.tz).toISOString();
     this.saveStore();
-    this.deps.broadcast({ type: 'task_done', jobId: job.id, jobName: job.name, isOk: outcome.status !== 'failed', duration, jobs: this.store.jobs, config: this.store.heartbeat });
+    this.deps.broadcast({ type: 'task_done', jobId: job.id, jobName: job.name, isOk: outcome.status !== 'failed', duration, jobs: this.agentQueue.project(this.store.jobs), config: this.store.heartbeat });
   }
 
   private async executeJobInner(job: CronJob, slot?: ScheduledSlot, precheckOutput = ''): Promise<void> {
@@ -1551,7 +1634,7 @@ export class CronScheduler {
     job.queuedAt = null;
     job.lastRunStartedAt = new Date(start).toISOString();
     this.saveStore();
-    this.deps.broadcast({ type: 'tasks_update', jobs: this.store.jobs, config: this.store.heartbeat });
+    this.deps.broadcast({ type: 'tasks_update', jobs: this.agentQueue.project(this.store.jobs), config: this.store.heartbeat });
     this.deps.broadcast({ type: 'task_running', jobId: job.id, jobName: job.name });
 
     // Agent turns always run in their own isolated session. sessionTarget:'main'
@@ -1564,27 +1647,8 @@ export class CronScheduler {
     const targetSessionId = resolveScheduledRunSessionId(job, mainSessionId, start);
     const isolatedRunSession = targetSessionId !== mainSessionId;
     const scheduledTeamId = String((job as any).team_id || '').trim();
-    let scheduledTeam = scheduledTeamId ? getManagedTeam(scheduledTeamId) : null;
-    let teamSubagentId = String(job.subagent_id || '').trim();
-    if (!scheduledTeamId && !teamSubagentId && job.assignmentTarget === 'subagent') {
-      try {
-        const owner = ensureScheduleOwnerAgent({
-          scheduleId: job.id,
-          scheduleName: job.name,
-          prompt: job.prompt,
-          model: job.model,
-        });
-        job.subagent_id = owner.agentId;
-        job.assignmentTarget = 'subagent';
-        job.deliverToMainChannel = false;
-        teamSubagentId = owner.agentId;
-        this.saveStore();
-        this.deps.broadcast({ type: 'tasks_update', jobs: this.store.jobs, config: this.store.heartbeat });
-        console.log(`[CronScheduler] Assigned schedule "${job.name}" to owner subagent ${owner.agentId}`);
-      } catch (err: any) {
-        console.warn(`[CronScheduler] Failed to create schedule owner for "${job.name}":`, err?.message || err);
-      }
-    }
+    const scheduledTeam = scheduledTeamId ? getManagedTeam(scheduledTeamId) : null;
+    const teamSubagentId = String(job.subagent_id || '').trim();
     let teamId = scheduledTeam?.id || (teamSubagentId ? getAgentTeamId(teamSubagentId) : null);
     let team = scheduledTeam || (teamId ? getManagedTeam(teamId) : null);
     if (!team && teamSubagentId) {
@@ -1918,6 +1982,7 @@ export class CronScheduler {
             const runtimeId = registerLiveRuntime({
               kind: 'cron',
               label: `Scheduled owner chat - ${job.name}`,
+              agentId: teamSubagentId,
               sessionId: chatSessionId,
               taskId: cronTask.id,
               scheduleId: job.id,
@@ -2368,6 +2433,8 @@ export class CronScheduler {
     }
     resultText = summarizeVerifiedScheduledResult(resultText, expectedOutputVerification);
 
+    // Keep other jobs (including newly queued or paused assignments) from the replacement gateway.
+    this.refreshStoreFromDiskIfChanged();
     // Determine if this is a silent OK or real output
     const isOk = /^\s*HEARTBEAT_OK\s*$/i.test(resultText);
     const isBlockedMissingSource = /^\s*ERROR:\s*BLOCKED: required scheduled-job source file is missing\./i.test(resultText);
@@ -2606,7 +2673,7 @@ export class CronScheduler {
       isOk,
       duration,
       automatedSession,
-      jobs: this.store.jobs,
+      jobs: this.agentQueue.project(this.store.jobs),
       config: this.store.heartbeat,
     });
   }
@@ -2621,6 +2688,7 @@ export class CronScheduler {
    */
   private applyPauseState(job: CronJob, paused: boolean, reason: CronJob['pausedReason'] = 'manual'): boolean {
     if (paused) {
+      this.agentQueue.cancel(job.id);
       job.enabled = false;
       job.nextRun = null;
       // A finished job stays finished; disabling it only stops it being revived.
@@ -2691,7 +2759,7 @@ export class CronScheduler {
   getJobs(): CronJob[] {
     this.refreshStoreFromDiskIfChanged();
     this.repairStaleRunningJobStatuses();
-    return this.store.jobs;
+    return this.agentQueue.project(this.store.jobs);
   }
 
   /**
@@ -2699,7 +2767,7 @@ export class CronScheduler {
    */
   getJobStatus(id: string): { job: CronJob | null; isPaused: boolean; pauseReason?: string } {
     this.repairStaleRunningJobStatuses();
-    const job = this.store.jobs.find(j => j.id === id);
+    const job = this.agentQueue.project(this.store.jobs).find(j => j.id === id);
     return {
       job: job || null,
       isPaused: job?.status === 'paused',
@@ -2726,6 +2794,6 @@ export class CronScheduler {
   }
 
   private broadcastUpdate(): void {
-    this.deps.broadcast({ type: 'tasks_update', jobs: this.store.jobs, config: this.store.heartbeat });
+    this.deps.broadcast({ type: 'tasks_update', jobs: this.agentQueue.project(this.store.jobs), config: this.store.heartbeat });
   }
 }

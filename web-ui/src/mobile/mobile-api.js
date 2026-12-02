@@ -737,6 +737,7 @@ function _normalizeCronJob(job) {
   const enabled = job.enabled !== false;
   const running = job.status === 'running';
   const paused = job.status === 'paused';
+  const queued = job.status === 'queued';
   const subagentId = String(job.subagent_id || job.subagentId || '').trim() || null;
   const cron = String(job.cron || job.run_at || job.pattern || '').trim();
   const sessionId = String(job.last_output_session_id || job.lastOutputSessionId || '').trim() || null;
@@ -746,7 +747,7 @@ function _normalizeCronJob(job) {
     emoji: pickEmoji(job),
     name: job.name || 'Schedule',
     color: pickColor(job.name),
-    status: running ? 'running' : (!enabled ? 'disabled' : (paused ? 'paused' : 'active')),
+    status: running ? 'running' : (!enabled ? 'disabled' : (paused ? 'paused' : (queued ? 'queued' : 'active'))),
     builtin: false,
     enabled,
     description: String(job.prompt || job.description || '').slice(0, 160),
@@ -759,6 +760,7 @@ function _normalizeCronJob(job) {
     deliveryChannel: job.delivery_channel || job.deliveryChannel || 'web',
     sessionId,
     lastResult: String(job.last_result || job.lastResult || '').trim(),
+    queueReason: queued ? String(job.queue_reason || '').trim() : '',
     skillIds: Array.isArray(job.skillIds) ? job.skillIds.map(id => String(id || '').trim()).filter(Boolean) : [],
     contextRefs: Array.isArray(job.context_refs)
       ? job.context_refs
