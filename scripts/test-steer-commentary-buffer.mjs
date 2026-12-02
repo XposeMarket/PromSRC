@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import {appendChatSteerWorkflowSplit} from '../web-ui/src/features/chat/runtime/chat-steer-events.js';
+import {appendChatSteerWorkflowSplit, stripInlineThinkText} from '../web-ui/src/features/chat/runtime/chat-steer-events.js';
+assert.equal(stripInlineThinkText('A <think>x</think>B <THINK>open'), 'A B');
+assert.equal(stripInlineThinkText('<think>only private'), '');
+assert.equal(stripInlineThinkText('plain'), 'plain');
 const session={history:[],processLog:[]};const state={streamingAIText:'First visible paragraph',finalResponseStarted:true,liveTraceEntries:[{type:'reasoning_summary',text:'Summary1',extra:{source:'reasoning_summary',visibility:'summary'}}],currentTurnStartIndex:0};
 const split=(n,serverRow=true)=>appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer'+n,data:{messageId:'steer'+n,...(serverRow?{beforeMessageId:'before'+n}:{}),workflowGroupId:'chat_steer_'+n},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
 const textTraces=(row,text)=>row.liveTraceEntries.filter(e=>e.text===text).length;
@@ -33,6 +36,11 @@ state.streamingAIText='New continuation';split(2);assert.equal(state.streamingAI
   state.streamingAIText='<think>ONLY_PRIVATE';state.liveTraceEntries=[{type:'tool',text:'ran a tool'}];
   appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer5',data:{messageId:'steer5',beforeContent:'',workflowGroupId:'chat_steer_5'},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
   const row5=session.history.find(r=>r.workflowGroupId==='chat_steer_5'&&r.role==='assistant');assert.equal(row5.content,'');assert.equal(JSON.stringify(row5).includes('ONLY_PRIVATE'),false);
+  // token -> tool start (mover) -> steer: the paragraph is stored once, as answer text, next to the tool.
+  state.streamingAIText='';state.liveTraceEntries=[{id:'m1',type:'think',text:'Paragraph before tool',extra:{visibility:'user',source:'agent_thought',reasoningKind:'full_thought'}},{type:'tool',text:'ran write_file'}];
+  appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer7',data:{messageId:'steer7',beforeMessageId:'before7',beforeContent:'Paragraph before tool\n\nmore after',workflowGroupId:'chat_steer_7'},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
+  const row7=session.history.find(r=>r.messageId==='before7');assert.equal(row7.content,'Paragraph before tool\n\nmore after');
+  assert.equal(textTraces(row7,'Paragraph before tool'),0,'moved paragraph is not duplicated as commentary');assert(row7.liveTraceEntries.some(e=>e.type==='tool'),'tool trace kept');
   // Legacy fallback commentary is sanitized too.
   state.streamingAIText='Legacy visible <think>LEGACY_PRIVATE';state.liveTraceEntries=[];split(6,false);
   const row6=session.history.find(r=>r.workflowGroupId==='chat_steer_6'&&r.role==='assistant');assert.equal(textTraces(row6,'Legacy visible'),1);assert.equal(JSON.stringify(row6).includes('LEGACY_PRIVATE'),false);

@@ -65,6 +65,17 @@ export function appendChatSteerWorkflowSplit({
   const canonicalBefore = typeof data.beforeContent === 'string' ? data.beforeContent.trim() : null;
   const serverOwnsBefore = !!String(data.beforeMessageId || '').trim();
   const beforeContent = canonicalBefore !== null ? canonicalBefore : (serverOwnsBefore ? pendingAnswer : '');
+  // Streamed paragraphs that the tool-start mover turned into commentary are part
+  // of the canonical text now; keep each paragraph once, as the row's answer text.
+  if (canonicalBefore) {
+    const normalized = canonicalBefore.replace(/\s+/g, ' ');
+    for (let i = traces.length - 1; i >= 0; i--) {
+      const trace = traces[i];
+      const isMovedAnswer = (trace?.type === 'think' || trace?.type === 'preamble') && trace?.extra?.source === 'agent_thought';
+      const traceText = String(trace?.text || '').replace(/\s+/g, ' ').trim();
+      if (isMovedAnswer && traceText && normalized.includes(traceText)) traces.splice(i, 1);
+    }
+  }
   // Deterministic id (no Date.now()) so a re-applied steer event cannot duplicate the captured text.
   const stableSteerId = String(data.eventId || data.workflowGroupId || data.beforeMessageId || '').trim();
   const commentaryId = `steer_commentary_${stableSteerId || `len_${pendingAnswer.length}`}`;

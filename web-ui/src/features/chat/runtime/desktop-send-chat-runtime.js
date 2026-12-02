@@ -1,4 +1,5 @@
 import { watchDesktopSendControl } from '../desktop-send-control.js';
+import { stripInlineThinkText } from './chat-steer-events.js';
 import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, normalizeBusySendOverride, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
 
 /**
@@ -434,8 +435,15 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       scheduleStreamingRenderFor(thisSessionId, renderIfViewingThisSession);
     };
     const moveVisibleAnswerTextIntoWorkflowTrace = () => {
-      const text = String(streamState.streamingAIText || '').trim();
-      if (!text) return;
+      // Raw token text can still hold inline think blocks; never promote them
+      // into a user-visible (and synced) trace entry.
+      const text = stripInlineThinkText(streamState.streamingAIText);
+      if (!text) {
+        streamState.streamingAIText = '';
+        streamState.finalResponseStarted = false;
+        if (window.activeChatSessionId === thisSessionId) window.streamingAIText = '';
+        return;
+      }
       if (isDesktopProgressNarration(text)) {
         setDesktopLiveProgressNarration(streamState, text, appendLiveTrace);
       } else {

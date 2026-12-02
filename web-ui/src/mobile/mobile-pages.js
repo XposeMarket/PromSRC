@@ -2786,6 +2786,13 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
       if (turn.workflowPart === 'before_interruption') {
         if (data.beforeMessageId) turn.messageId = data.beforeMessageId;
         turn.steerContinuationMessageId = `${data.workflowGroupId}:continuation`;
+        // The gateway's think-filtered segment text replaces the raw local stream
+        // text, including '' when the segment had no public answer.
+        if (typeof data.beforeContent === 'string') {
+          turn.content = data.beforeContent;
+          turn.body = { ...(turn.body || {}), text: data.beforeContent };
+          if (typeof turn.text === 'string') turn.text = data.beforeContent;
+        }
       }
       if (turn.workflowPart === 'interruption_response') turn.messageId = `${data.workflowGroupId}:continuation`;
       if (data.workflowBoundarySeq !== undefined) turn.workflowBoundarySeq = data.workflowBoundarySeq;
@@ -2861,6 +2868,11 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
       latestAi.time = _nowTime();
       latestAi.timestamp = Number(latestAi.timestamp || Date.now()) || Date.now();
       latestAi.content = String(latestAi.body?.text || latestAi.content || '');
+    }
+    if (typeof data?.beforeContent === 'string') {
+      latestAi.content = data.beforeContent;
+      latestAi.body = { ...(latestAi.body || {}), text: data.beforeContent };
+      if (typeof latestAi.text === 'string') latestAi.text = data.beforeContent;
     }
   }
   thread.push({

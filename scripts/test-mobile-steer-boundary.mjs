@@ -119,6 +119,21 @@ assert.equal(restartThread[1].body.attachments[0].workspacePath, preview.workspa
 assert.equal(restartThread[2].messageId, 'chat_steer_image:continuation');
 assert.equal(restartThread[0].steerContinuationMessageId, 'chat_steer_image:continuation');
 assert.equal(paints, 2, 'acknowledgement immediately repaints');
+// Canonical think-filtered partial replaces raw frozen text on acknowledgement and on first delivery.
+{
+  const ackThread = [{ role: 'ai', streaming: true, workStartedAt: 1, timestamp: 1, body: { text: 'Shown RAW_PRIVATE_ACK' }, content: '', processEntries: [], liveTraceEntries: [] }];
+  sandbox.__pmChat.threads.ack = ackThread;
+  sandbox._appendMobileQueuedSteerTurn('ack', 'Turn left', { clientSteerId: 'ack-1', messageId: 'pending-steer:ack-1', workflowGroupId: 'chat_steer_pending_ack-1' });
+  sandbox._appendMobileQueuedSteerTurn('ack', 'Turn left', { clientSteerId: 'ack-1', messageId: 'durable-ack', workflowGroupId: 'chat_steer_ack', beforeMessageId: 'chat_steer_ack:before', beforeContent: 'Shown' });
+  assert.equal(ackThread[0].content, 'Shown');
+  assert.equal(ackThread[0].body.text, 'Shown');
+  assert.equal(JSON.stringify(ackThread).includes('RAW_PRIVATE_ACK'), false, 'acknowledgement drops raw private text');
+  const wsThread = [{ role: 'ai', streaming: true, workStartedAt: 1, timestamp: 1, body: { text: 'RAW_PRIVATE_WS' }, content: '', processEntries: [], liveTraceEntries: [] }];
+  sandbox.__pmChat.threads.ws = wsThread;
+  sandbox._appendMobileQueuedSteerTurn('ws', 'Stop that', { messageId: 'durable-ws', workflowGroupId: 'chat_steer_ws', beforeContent: '' });
+  assert.equal(wsThread[0].content, '');
+  assert.equal(JSON.stringify(wsThread).includes('RAW_PRIVATE_WS'), false, "'' canonical clears raw text on first delivery");
+}
 const mobileSource = fs.readFileSync(file, 'utf8');
 const listener = mobileSource.slice(mobileSource.indexOf("wsEventBus.on('chat_steer'"), mobileSource.indexOf("wsEventBus.on('main_chat_stream_event'"));
 assert.doesNotMatch(listener, /activeRuns|_readMobileActiveRun/, 'accepted steer must survive a cleared restart busy marker');
