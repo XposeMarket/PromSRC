@@ -2788,7 +2788,8 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
         turn.steerContinuationMessageId = `${data.workflowGroupId}:continuation`;
         // The gateway's think-filtered segment text replaces the raw local stream
         // text, including '' when the segment had no public answer.
-        if (typeof data.beforeContent === 'string') {
+        // Only a row frozen from the live stream; never rewrite a completed answer.
+        if (typeof data.beforeContent === 'string' && turn._steerFrozeLiveStream === true) {
           turn.content = data.beforeContent;
           turn.body = { ...(turn.body || {}), text: data.beforeContent };
           if (typeof turn.text === 'string') turn.text = data.beforeContent;
@@ -2849,6 +2850,12 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
     try {
       Object.defineProperty(latestAi, '_mobileSteerRollback', { value: mobileSteerRollback, configurable: true, writable: true, enumerable: false });
     } catch { latestAi._mobileSteerRollback = mobileSteerRollback; }
+    // Whether this split froze the live stream (vs an already completed answer on
+    // an idle phone). Canonical steer text may only replace the former.
+    const frozeLiveStream = latestAi.streaming === true;
+    try {
+      Object.defineProperty(latestAi, '_steerFrozeLiveStream', { value: frozeLiveStream, configurable: true, writable: true, enumerable: false });
+    } catch { /* frozen object: canonical text is then never applied */ }
     latestAi._steerFrozenTrace = true;
     latestAi.workflowGroupId = workflowGroupId;
     latestAi.workflowPart = 'before_interruption';
@@ -2869,7 +2876,7 @@ function _appendMobileQueuedSteerTurn(sessionId, message, data = {}) {
       latestAi.timestamp = Number(latestAi.timestamp || Date.now()) || Date.now();
       latestAi.content = String(latestAi.body?.text || latestAi.content || '');
     }
-    if (typeof data?.beforeContent === 'string') {
+    if (typeof data?.beforeContent === 'string' && frozeLiveStream) {
       latestAi.content = data.beforeContent;
       latestAi.body = { ...(latestAi.body || {}), text: data.beforeContent };
       if (typeof latestAi.text === 'string') latestAi.text = data.beforeContent;

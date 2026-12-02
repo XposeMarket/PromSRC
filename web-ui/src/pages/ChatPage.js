@@ -64,7 +64,7 @@ import { createQuestionController } from '../features/chat/questions/question-co
 import { createDesktopQuestionTransport } from '../features/chat/questions/desktop-question-transport.js';
 import { restoreCheckpointTimeline } from '../features/chat/runtime/checkpoint-timeline.js';
 import { normalizeRecoveredTraceEntries, normalizeRecoveredTraceEntry } from '../features/chat/runtime/recovered-trace.js';
-import { appendChatSteerWorkflowSplit as appendChatSteerWorkflowSplitRuntime, appendRemoteChatSteer, steerAttachmentsToPreviews } from '../features/chat/runtime/chat-steer-events.js';
+import { appendChatSteerWorkflowSplit as appendChatSteerWorkflowSplitRuntime, appendRemoteChatSteer, steerAttachmentsToPreviews, stripInlineThinkText } from '../features/chat/runtime/chat-steer-events.js';
 import { createQueuedPromptTools } from '../features/chat/runtime/queued-prompt.js';
 import { allocateTimelinePaneBudgets } from '../features/chat/timeline/weighted-timeline.js';
 import { createDesktopTimelineView } from '../features/chat/timeline/desktop-timeline-view.js';
@@ -46294,8 +46294,14 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
     renderStreamingChatUpdate(sid);
   };
   const moveVisibleAnswerTextIntoWorkflowTrace = () => {
-    const text = String(streamState.streamingAIText || '').trim();
-    if (!text) return;
+    // Same rule as the local handler: raw token text may hold inline think
+    // blocks, which never become a user-visible (and synced) trace entry.
+    const text = stripInlineThinkText(streamState.streamingAIText);
+    if (!text) {
+      streamState.streamingAIText = '';
+      streamState.finalResponseStarted = false;
+      return;
+    }
     const appendTrace = (type, content, options) => appendLiveTraceToStreamState(streamState, type, content, options);
     if (isDesktopProgressNarration(text)) {
       setDesktopLiveProgressNarration(streamState, text, appendTrace);

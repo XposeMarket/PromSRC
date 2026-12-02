@@ -133,6 +133,13 @@ assert.equal(paints, 2, 'acknowledgement immediately repaints');
   sandbox._appendMobileQueuedSteerTurn('ws', 'Stop that', { messageId: 'durable-ws', workflowGroupId: 'chat_steer_ws', beforeContent: '' });
   assert.equal(wsThread[0].content, '');
   assert.equal(JSON.stringify(wsThread).includes('RAW_PRIVATE_WS'), false, "'' canonical clears raw text on first delivery");
+  // An idle phone whose latest row is a completed answer: a remote steer never rewrites it.
+  const doneThread = [{ role: 'ai', streaming: false, workStartedAt: 1, timestamp: 1, body: { text: 'Finished answer' }, content: 'Finished answer', processEntries: [], liveTraceEntries: [] }];
+  sandbox.__pmChat.threads.done = doneThread;
+  sandbox._appendMobileQueuedSteerTurn('done', 'Next thing', { messageId: 'durable-done', workflowGroupId: 'chat_steer_done', beforeContent: '' });
+  assert.equal(doneThread[0].content, 'Finished answer', 'completed answer keeps its text');
+  assert.equal(doneThread[0].body.text, 'Finished answer');
+  assert.equal(JSON.parse(JSON.stringify(doneThread[0]))._steerFrozeLiveStream, undefined, 'marker is not persisted');
 }
 const mobileSource = fs.readFileSync(file, 'utf8');
 const listener = mobileSource.slice(mobileSource.indexOf("wsEventBus.on('chat_steer'"), mobileSource.indexOf("wsEventBus.on('main_chat_stream_event'"));

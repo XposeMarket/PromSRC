@@ -41,6 +41,14 @@ state.streamingAIText='New continuation';split(2);assert.equal(state.streamingAI
   appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer7',data:{messageId:'steer7',beforeMessageId:'before7',beforeContent:'Paragraph before tool\n\nmore after',workflowGroupId:'chat_steer_7'},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
   const row7=session.history.find(r=>r.messageId==='before7');assert.equal(row7.content,'Paragraph before tool\n\nmore after');
   assert.equal(textTraces(row7,'Paragraph before tool'),0,'moved paragraph is not duplicated as commentary');assert(row7.liveTraceEntries.some(e=>e.type==='tool'),'tool trace kept');
+  // Moved progress narration (agent_progress) is deduplicated the same way; independent summaries stay.
+  state.streamingAIText='';state.liveTraceEntries=[{type:'think',text:'Checking files.',extra:{visibility:'summary',source:'agent_progress'}},{type:'reasoning_summary',text:'Checking files.',extra:{source:'reasoning_summary',visibility:'summary'}}];
+  appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer8',data:{messageId:'steer8',beforeMessageId:'before8',beforeContent:'Checking files.',workflowGroupId:'chat_steer_8'},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
+  const row8=session.history.find(r=>r.messageId==='before8');assert.equal(row8.liveTraceEntries.filter(e=>e.extra?.source==='agent_progress').length,0);assert.equal(row8.liveTraceEntries.filter(e=>e.type==='reasoning_summary').length,1,'provider summaries are not touched');
+  // The remote-session WS handler uses the same sanitizer as the local one.
+  const page=(await import('node:fs')).readFileSync('web-ui/src/pages/ChatPage.js','utf8');
+  const remoteMover=page.slice(page.indexOf('const moveVisibleAnswerTextIntoWorkflowTrace = () => {'),page.indexOf('const movePreToolAnswerTextIntoPreamble = moveVisibleAnswerTextIntoWorkflowTrace;'));
+  assert.match(remoteMover,/stripInlineThinkText\(streamState\.streamingAIText\)/,'remote desktop mover strips inline think text');
   // Legacy fallback commentary is sanitized too.
   state.streamingAIText='Legacy visible <think>LEGACY_PRIVATE';state.liveTraceEntries=[];split(6,false);
   const row6=session.history.find(r=>r.workflowGroupId==='chat_steer_6'&&r.role==='assistant');assert.equal(textTraces(row6,'Legacy visible'),1);assert.equal(JSON.stringify(row6).includes('LEGACY_PRIVATE'),false);

@@ -71,7 +71,9 @@ export function appendChatSteerWorkflowSplit({
     const normalized = canonicalBefore.replace(/\s+/g, ' ');
     for (let i = traces.length - 1; i >= 0; i--) {
       const trace = traces[i];
-      const isMovedAnswer = (trace?.type === 'think' || trace?.type === 'preamble') && trace?.extra?.source === 'agent_thought';
+      // agent_thought = moved answer paragraph; agent_progress = moved progress narration.
+      const source = String(trace?.extra?.source || trace?.source || '').toLowerCase();
+      const isMovedAnswer = (trace?.type === 'think' || trace?.type === 'preamble') && (source === 'agent_thought' || source === 'agent_progress');
       const traceText = String(trace?.text || '').replace(/\s+/g, ' ').trim();
       if (isMovedAnswer && traceText && normalized.includes(traceText)) traces.splice(i, 1);
     }
