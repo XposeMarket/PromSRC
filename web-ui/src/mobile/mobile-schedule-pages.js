@@ -15,6 +15,7 @@ import {
 function _mobileScheduleStatusLabel(s) {
   const status = String(s?.status || '').toLowerCase();
   if (status === 'running') return 'RUNNING';
+  if (status === 'queued') return 'QUEUED';
   if (status === 'paused' || status === 'disabled' || s?.enabled === false) return 'PAUSED';
   return 'ACTIVE';
 }
@@ -22,6 +23,8 @@ function _mobileScheduleStatusLabel(s) {
 function scheduleCardHtml(s) {
   const statusLabel = _mobileScheduleStatusLabel(s);
   const statusClass = statusLabel.toLowerCase();
+  const isQueued = s.status === 'queued';
+  const queueReason = isQueued ? String(s.queueReason || '').trim() : '';
   const sessionId = String(s.sessionId || '').trim();
   const next = s.next && s.next !== '—'
     ? `<div class="pm-schedule-meta-item">${ICONS.clock}<span><small>Next</small><b>${escapeHtml(s.next)}</b></span></div>`
@@ -44,13 +47,14 @@ function scheduleCardHtml(s) {
         <button class="pm-toggle ${s.enabled ? 'on' : ''}" data-toggle aria-label="${s.enabled ? 'Pause' : 'Resume'} schedule"></button>
       </div>
       <p class="pm-schedule-desc">${escapeHtml(s.description)}</p>
+      ${queueReason ? `<p class="pm-schedule-queue-reason">${escapeHtml(queueReason)}</p>` : ''}
       ${next || last ? `<div class="pm-schedule-meta">${next}${last}</div>` : ''}
       <div class="pm-schedule-foot">
         <span class="pm-schedule-foot-copy">
           ${footLeft ? `<strong>${escapeHtml(footLeft)}</strong>` : ''}
           ${footRight ? `<small>${escapeHtml(footRight)}</small>` : ''}
         </span>
-        <button class="pm-run-btn" data-run>Run Now</button>
+        <button class="pm-run-btn" data-run${isQueued ? ' title="Force run now — bypasses queue"' : ''}>${isQueued ? 'Force Run' : 'Run Now'}</button>
       </div>
     </article>
   `;

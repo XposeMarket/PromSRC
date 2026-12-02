@@ -816,6 +816,9 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
             };
           }
           const after = deps.cronScheduler.getJobs().find((j: any) => j.id === jobId);
+          if (after?.status === 'queued') {
+            return { name, args, result: JSON.stringify({ success: true, action: 'run_now', job_id: jobId, status: 'queued', reason: after.queueReason, queued_at: after.queuedAt }), error: false };
+          }
           if (settled) {
             const lastResult = String(after?.lastResult || '');
             const failed = /^\s*ERROR:/i.test(lastResult);

@@ -686,7 +686,7 @@ export class BackgroundTaskRunner {
       recoveryData: { ownerSessionId: task.originatingSessionId || task.sessionId },
       taskId,
       teamId: task.teamSubagent?.teamId,
-      agentId: task.teamSubagent?.agentId,
+      agentId: task.teamSubagent?.agentId || task.subagentProfile || undefined,
       scheduleId: task.scheduleId,
       source: task.channel,
       detail: String(task.prompt || task.title || '').slice(0, 500),

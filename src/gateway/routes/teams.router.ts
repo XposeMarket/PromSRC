@@ -1782,6 +1782,7 @@ function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
 function serializeSchedule(job: any): any {
   const isEnabled = job.enabled !== false;
   const isPaused  = job.status === 'paused';
+  const isQueued  = job.status === 'queued';
   const contextRefs = normalizeScheduleContextRefs(job.context_refs || job.contextReferences);
   return {
     id: job.id,
@@ -1792,6 +1793,7 @@ function serializeSchedule(job: any): any {
     timezone: job.tz,
     enabled: isEnabled,
     status: !isEnabled ? 'disabled' : isPaused ? 'paused' : (job.status || 'scheduled'),
+    queue_reason: isQueued ? String(job.queueReason || '').trim().slice(0, 200) : '',
     next_run: job.nextRun,
     last_run: job.lastRun,
     last_result: (job.lastResult || '').slice(0, 200),
