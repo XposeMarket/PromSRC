@@ -1642,10 +1642,7 @@ function isStaleIndexedSummary(summary: SessionSummary): boolean {
   if (isCommandTitleText(summary.title)) return true;
   if (!(summary.messageCount > 0)) return false;
   const preview = String(summary.preview || '').trim();
-  // A chat with no assistant turn has no model to record, so `lastModel` stays
-  // undefined for it forever. Treating that as stale re-read every user-only
-  // transcript on every boot. Only a row that has an answer but no model is stale.
-  return (summary.lastModel === undefined && summary.lastAssistantAt !== undefined)
+  return summary.lastModel === undefined
     || !summary.lastMessageAt
     || !preview
     // Legacy rows copied the title into the preview. A one-message chat
@@ -4145,23 +4142,13 @@ export function reorderSessionSidebar(
   if (!requestedIds.length) return [];
 
   // Index-only listing: a reorder must not start the transcript-wide repair.
-  const available = getSortedSessionSummaries(
-    options.channel || 'web',
-    true,
-    'all',
-    options.state || 'all',
-    false,
-    false,
-  );
+  const available = getSortedSessionSummaries(options.channel || 'web', true, 'all', options.state || 'all', false, false);
   const availableIds = available.map((summary) => summary.id);
   const availableSet = new Set(availableIds);
-  // Unknown-only request: nothing to move, so the stored order is left alone.
-  if (!requestedIds.some((id) => availableSet.has(id))) return [];
-  const orderedIds = [
-    ...requestedIds.filter((id) => availableSet.has(id)),
-    ...availableIds.filter((id) => !requestedIds.includes(id)),
-  ];
-  if (!orderedIds.length) return [];
+  // Only known rows move: unknown ids change nothing, omitted rows keep their stored ranks.
+  const movedIds = requestedIds.filter((id) => availableSet.has(id));
+  if (!movedIds.length) return [];
+  const orderedIds = [...movedIds, ...availableIds.filter((id) => !movedIds.includes(id))];
 
   const index = loadSessionIndex();
   const maxExistingOrder = available.reduce((max, summary) => {
@@ -4169,23 +4156,13 @@ export function reorderSessionSidebar(
     return value === undefined ? max : Math.max(max, value);
   }, 0);
   const base = Math.max(Date.now() * 1000, maxExistingOrder + orderedIds.length + 1);
-  orderedIds.forEach((id, position) => {
-    const order = base + orderedIds.length - position;
+  movedIds.forEach((id, position) => {
+    const order = base + movedIds.length - position;
     const summary = index.summaries[id];
-    if (summary) {
-      // Older compact indexes may have been written before import provenance
-      // or sidebar ordering was added. A row that already has an order was
-      // written by a reorder (which hydrated it), so only never-ordered moved
-      // rows are read; a normal chat moved again costs no transcript read.
-      const hydrated = summary.sidebarOrder === undefined
-        ? buildSessionSummaryFromFile(id)
-        : null;
-      index.summaries[id] = {
-        ...summary,
-        ...(hydrated || {}),
-        sidebarOrder: order,
-      };
-    }
+    // Rows indexed before import provenance existed lack externalImport: restore it from the
+    // moved transcript even if the row already has an order (order is not provenance).
+    const hydrated = summary.externalImport ? null : buildSessionSummaryFromFile(id);
+    index.summaries[id] = { ...summary, ...(hydrated || {}), sidebarOrder: order };
     const cached = sessions.get(id);
     if (cached) cached.sidebarOrder = order;
   });
