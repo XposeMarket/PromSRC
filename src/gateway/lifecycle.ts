@@ -67,11 +67,43 @@ function electronPidStartMs(pid: number): number {
   } catch { return 0; }
 }
 
+/**
+ * When the running desktop app started (epoch ms), or 0 when unknown or not
+ * Electron-managed. Electron stamps PROMETHEUS_ELECTRON_STARTED_AT; apps
+ * started before that stamp existed fall back to the process start time
+ * (Windows only).
+ */
+export function electronAppStartedAtMs(env: NodeJS.ProcessEnv = process.env): number {
+  const stamped = Number(env.PROMETHEUS_ELECTRON_STARTED_AT || 0);
+  if (Number.isFinite(stamped) && stamped > 0) return stamped;
+  return electronPidStartMs(Number(env.PROMETHEUS_ELECTRON_PID || 0));
+}
+
+/** A restart whose job includes relaunching the desktop app (electron/ code or supervisor scope). */
+export function restartNeedsAppRelaunch(ctx: Pick<RestartContext, 'restartScope' | 'affectedFiles'>): boolean {
+  return ctx.restartScope === 'supervisor' || requiresElectronRelaunchForFiles(ctx.affectedFiles);
+}
+
+/**
+ * True when a queued restart asked for a desktop app relaunch and the app
+ * running now started before that request, so the relaunch never happened.
+ * A stall-recovery warm handoff or crash restart replaces only the gateway and
+ * keeps the old Electron main, so it must not count as having done the job.
+ */
+export function queuedAppRelaunchStillPending(
+  pending: { createdAt: number; ctx: Pick<RestartContext, 'restartScope' | 'affectedFiles'> },
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!restartNeedsAppRelaunch(pending.ctx)) return false;
+  if (!env.PROMETHEUS_ELECTRON_PID && !env.PROMETHEUS_ELECTRON_STARTED_AT) return false;
+  const startedAt = electronAppStartedAtMs(env);
+  return startedAt > 0 && startedAt < pending.createdAt;
+}
+
 /** True when electron/main.js was modified after the running Electron app started. */
 export function electronMainChangedSinceAppStart(): boolean {
   try {
-    const pid = Number(process.env.PROMETHEUS_ELECTRON_PID || 0);
-    const startedAt = electronPidStartMs(pid);
+    const startedAt = electronAppStartedAtMs();
     if (!startedAt) return false;
     const mainJs = path.join(repoRootForElectron(), 'electron', 'main.js');
     return fs.existsSync(mainJs) && fs.statSync(mainJs).mtimeMs > startedAt + 1000;

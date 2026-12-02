@@ -268,6 +268,18 @@ async function main(): Promise<void> {
     assert.equal(lifecycle.planGatewayHandoff({ ...base, electronManaged: true }).reason, 'electron_without_ipc', 'an Electron main without the IPC channel keeps the code-42 restart');
     assert.equal(lifecycle.planGatewayHandoff({ ...base, restartScope: 'supervisor' }).reason, 'supervisor_replacement');
     assert.equal(lifecycle.planGatewayHandoff({ ...base, restartLauncher: 'external_supervisor' }).reason, 'supervisor_without_ipc', 'no IPC channel means no handoff under a supervisor');
+    // Queued app relaunch: still pending only while the running app predates the request.
+    const electronEnv = { PROMETHEUS_ELECTRON_PID: '4242', PROMETHEUS_ELECTRON_STARTED_AT: '1000' } as NodeJS.ProcessEnv;
+    const relaunchReq = { createdAt: 5000, ctx: { affectedFiles: ['electron/main.js', 'src/gateway/core/app.ts'] } };
+    assert.equal(lifecycle.restartNeedsAppRelaunch(relaunchReq.ctx), true);
+    assert.equal(lifecycle.restartNeedsAppRelaunch({ restartScope: 'supervisor' }), true);
+    assert.equal(lifecycle.restartNeedsAppRelaunch({ affectedFiles: ['src/gateway/core/app.ts'] }), false);
+    assert.equal(lifecycle.electronAppStartedAtMs(electronEnv), 1000, 'Electron stamp wins over a pid lookup');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending(relaunchReq, electronEnv), true, 'app started before the request: relaunch never happened');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ ...relaunchReq, createdAt: 500 }, electronEnv), false, 'app relaunched after the request');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { restartScope: 'supervisor' } }, electronEnv), true);
+    assert.equal(lifecycle.queuedAppRelaunchStillPending({ createdAt: 5000, ctx: { affectedFiles: ['src/x.ts'] } }, electronEnv), false, 'gateway-only restart is covered by any restart');
+    assert.equal(lifecycle.queuedAppRelaunchStillPending(relaunchReq, {} as NodeJS.ProcessEnv), false, 'no desktop app: nothing to relaunch');
     // With a launcher IPC channel present, both Electron and the supervisor
     // hand off; a live non-initiating runtime is what makes it eligible.
     const originalSend = (process as any).send;

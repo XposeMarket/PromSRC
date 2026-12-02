@@ -449,6 +449,8 @@ let updaterInstallerPath = '';
 let isGatewayRestarting = false;
 // Gateway asks for a full app relaunch (electron/ changed or supervisor-scope restart).
 const GATEWAY_APP_RELAUNCH_EXIT_CODE = 43;
+// Fallback app start stamp when process.getCreationTime() is unavailable.
+const ELECTRON_MAIN_LOADED_AT = Date.now();
 const NATIVE_BROWSER_RPC_TOKEN = crypto.randomBytes(32).toString('hex');
 const PAIRING_ADMIN_TOKEN = crypto.randomBytes(32).toString('hex');
 // PR821 F3: owner proof for /api/secure-access mutations. Held only by the owner
@@ -1808,6 +1810,8 @@ function buildGatewayEnvironment() {
     PROMETHEUS_ELECTRON_MANAGED:    '1',
     PROMETHEUS_VAULT_OS_PROTECTED: safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text') ? '1' : '0',
     PROMETHEUS_ELECTRON_PID:        String(process.pid),
+    // Lets the gateway tell whether a queued app relaunch already happened (any OS).
+    PROMETHEUS_ELECTRON_STARTED_AT: String(Math.round(Number(process.getCreationTime?.()) || ELECTRON_MAIN_LOADED_AT)),
     // Lets the gateway know exit 43 (full app relaunch) is understood here.
     PROMETHEUS_ELECTRON_SUPPORTS_RELAUNCH: '1',
     PROMETHEUS_GATEWAY_STALL_AUTORESTART: process.env.PROMETHEUS_GATEWAY_STALL_AUTORESTART ?? '1',
