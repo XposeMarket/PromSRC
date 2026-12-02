@@ -6,6 +6,7 @@
 // Tasks refreshes also ran once per event.
 // Real Chromium, real desktop shell and page modules; gateway and WS are stubbed.
 // BG_CHURN_UI=<path to another web-ui> runs the same checks against older code.
+// BG_CHURN_SHOTS=<dir> also saves screenshots of the caught-up agent chat.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,8 @@ const ORIGIN = 'http://localhost:47283';
 const web = path.resolve(process.env.BG_CHURN_UI || 'web-ui');
 const purifyFile = path.join(path.dirname(createRequire(import.meta.url).resolve('dompurify')), 'purify.min.js');
 const agent = { id: 'steward', name: 'Steward', model: 'fixture' };
+const shots = process.env.BG_CHURN_SHOTS ? path.resolve(process.env.BG_CHURN_SHOTS) : '';
+if (shots) fs.mkdirSync(shots, { recursive: true });
 
 const browser = await chromium.launch();
 try {
@@ -97,6 +100,7 @@ try {
     await window.switchSubagentTab('chat', id);
   }, agent.id);
   await chatIncludes('hidden-39');
+  if (shots) await page.screenshot({ path: path.join(shots, 'agent-chat-after-hidden-stream.png') });
 
   // 4. A board hidden by its container (no mode change) defers too, then catches up
   //    in the first frames after it is shown again, with a single render.
@@ -115,6 +119,7 @@ try {
   const shownRenders = await renders();
   assert.ok(caughtUp, 'shown board must show the latest streamed text within two frames');
   assert.equal(shownRenders, 1, `shown board should catch up with exactly one render, got ${shownRenders}`);
+  if (shots) await page.screenshot({ path: path.join(shots, 'agent-chat-shown-again.png') });
 
   // 5. Sidebar refresh requests coalesce (one per frame, at most ~4/s).
   const sidebarRuns = await page.evaluate(async () => {
