@@ -64,7 +64,8 @@ assert.equal(stepDeferredMainChatRecovery({ ...fakeRuntime, id: 'rt-drain-2' }, 
 const root = path.resolve(__dirname, '..');
 const router = readChatRouterSource();
 const serverSource = fs.readFileSync(path.join(root, 'server-v2.ts'), 'utf8');
-assert.match(serverSource, /stepDeferredMainChatRecovery\(runtime, retriggerInterruptedMainChat, deferredDrainFirstFailureAt\) === 'retry'/, 'startup drain re-queues only bounded retries');
+assert.match(serverSource, /stepDeferredMainChatRecovery\(runtime, retriggerInterruptedMainChat, deferredDrainFirstFailureAt, ownedHere\) === 'retry'/, 'startup drain re-queues only bounded retries');
+assert.match(serverSource, /deferredMainChatRecoveryOwnedHere\(runtimeId, isRuntimeHostedByLiveHandoffHost\)/, 'startup drain re-checks that no live previous gateway owns the turn before starting it');
 const start = router.indexOf('export function retriggerInterruptedMainChat(');
 const claimAt = router.indexOf("claimRuntimeRecovery(", start);
 const leaseAt = router.indexOf('mainChatTurnCoordinator.tryAcquire(sessionId)', start);

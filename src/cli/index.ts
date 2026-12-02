@@ -28,6 +28,7 @@ import {
   appendGatewaySupervisorEvidence,
   buildGatewaySupervisorEvidence,
   classifyGatewaySupervisorObservation,
+  nextGatewayHealthFailureCount,
   readGatewayProgressLease,
   type GatewayRuntimeStatusSnapshot,
 } from './gateway-supervisor-policy.js';
@@ -785,6 +786,10 @@ async function runSupervisedGateway(): Promise<void> {
     if (!explicitQuickRestart && !plannedRestart) await clearUnhealthyGatewayPort(child?.pid ? [child.pid] : []);
     if (stopping) return;
     const launchedGatewayProcessStartedAt = allocateGatewayProcessStartedAt();
+    const newestDrainingPid = Array.from(drainingChildren.entries())
+      .filter(([, draining]) => draining.exitCode === null && draining.signalCode === null)
+      .map(([pid]) => pid)
+      .pop();
     const launched = spawn(process.execPath, gatewayChildArgs(), {
       cwd: process.cwd(),
       env: {
@@ -793,6 +798,9 @@ async function runSupervisedGateway(): Promise<void> {
         PROMETHEUS_SUPERVISOR_STATE_DIR: supervisorStateDir,
         PROMETHEUS_GATEWAY_PROCESS_STARTED_AT: String(launchedGatewayProcessStartedAt),
         ...(explicitQuickRestart ? { PROMETHEUS_HOT_RESTART: '1' } : {}),
+        // Name the newest draining predecessor, so the hot child keeps its
+        // turns owned there and watches for its exit even without a manifest.
+        ...(explicitQuickRestart && newestDrainingPid ? { PROMETHEUS_HANDOFF_HOST_PID: String(newestDrainingPid) } : {}),
       },
       // The IPC channel carries the warm-handoff notice; everything else the
       // gateway prints still goes to this terminal. When the desktop app owns
@@ -978,21 +986,32 @@ async function runSupervisedGateway(): Promise<void> {
   await sleep(20_000);
 
   let consecutiveFailures = 0;
+  let failureChildPid: number | undefined;
   while (!stopping) {
     await sleep(15_000);
     if (stopping) break;
     const now = Date.now();
+    // Sample the child before probing. launch() assigns through a nested
+    // closure, which TypeScript's control-flow analysis does not model after
+    // the initial null assignment.
+    const observedChild = child as ChildProcess | null;
+    const childPid = observedChild?.pid;
     const probe = await probeGatewayHealth();
-    consecutiveFailures = probe.healthy ? 0 : consecutiveFailures + 1;
+    // A handoff or relaunch during the probe: the result belongs to neither
+    // child, so it must not count against the new one.
+    if ((child as ChildProcess | null) !== observedChild) continue;
+    consecutiveFailures = nextGatewayHealthFailureCount({
+      previousCount: consecutiveFailures,
+      previousChildPid: failureChildPid,
+      childPid,
+      healthy: probe.healthy,
+    });
+    failureChildPid = childPid;
     const runtimeStatus = readGatewayRuntimeStatus();
     const progressLease = readGatewayProgressLease(getGatewayStateRoot());
     // PID inspection shells out on supported platforms. Keep the healthy path
     // cheap; ownership is required only before a failed probe may cause a kill.
     const portOwnerPids = probe.healthy ? [] : getGatewayPortOwnerPids();
-    // launch() assigns through a nested closure, which TypeScript's control-flow
-    // analysis does not model after the initial null assignment.
-    const observedChild = child as ChildProcess | null;
-    const childPid = observedChild?.pid;
     const childExited = !observedChild || observedChild.exitCode !== null || observedChild.signalCode !== null;
     const decision = classifyGatewaySupervisorObservation({
       now,

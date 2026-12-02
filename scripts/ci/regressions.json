@@ -524,6 +524,16 @@
       ]
     },
     {
+      "name": "Verify warm gateway handoff adoption and dead-host recovery",
+      "run": "npm run test:gateway-handoff",
+      "seconds": 10
+    },
+    {
+      "name": "Verify queued gateway restart blockers and handoff bind",
+      "run": "npm run test:gateway-restart-churn",
+      "seconds": 10
+    },
+    {
       "name": "Verify gateway progress lease persistence",
       "run": "npm run test:gateway-progress-lease",
       "seconds": 1

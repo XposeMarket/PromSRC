@@ -8,8 +8,19 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+
+// An emptied event loop ends the process with code 0 in the middle of main();
+// without this guard that reads as a pass in CI.
+let finished = false;
+process.on('exit', (code) => {
+  if (code === 0 && !finished) {
+    console.error('gateway handoff regression: exited before finishing');
+    process.exitCode = 1;
+  }
+});
 
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-gateway-handoff-'));
@@ -20,7 +31,7 @@ async function main(): Promise<void> {
 
   const protocol = await import('./gateway-handoff-protocol');
   const { GatewayHandoffHost } = await import('./gateway-handoff-host');
-  const { GatewayHandoffClient, adoptGatewayHandoffHosts } = await import('./gateway-handoff-client');
+  const { GatewayHandoffClient, adoptGatewayHandoffHosts, missingListenerMeansNotHosting } = await import('./gateway-handoff-client');
 
   // ── Framing ────────────────────────────────────────────────────────────────
   {
@@ -176,6 +187,271 @@ async function main(): Promise<void> {
     assert.equal(client.currentState, 'lost');
     assert.equal(protocol.readGatewayHandoffManifests(stateDir).length, 0, 'lost host manifest cleared');
     client.close();
+  }
+
+  // ── A hello larger than one frame still adopts (2026-12-02 incident) ───────
+  {
+    const hostPid = 6262;
+    const tail = 'n'.repeat(200_000);
+    const running = Array.from({ length: 8 }, (_, i) => ({
+      id: `rt-big-${i}`, kind: 'main_chat', label: `chat ${i}`, startedAt: i + 1, status: 'running', sessionId: `big-${i}`, checkpoint: { narrationTail: tail },
+    }));
+    const fitted = protocol.fitGatewayHandoffHello({ protocolVersion: 1, type: 'hello', hostPid, processStartedAt: 1, runtimes: running });
+    assert.equal(fitted.compacted, true, '8 busy turns overflow one frame');
+    assert.equal(fitted.fits, true);
+    assert.equal(fitted.hello.runtimes[0].sessionId, 'big-0', 'compact snapshots keep identity and ownership');
+    assert.equal('checkpoint' in fitted.hello.runtimes[0], false, 'compact snapshots drop the heavy detail');
+    assert.equal(protocol.fitGatewayHandoffHello(fitted.hello, 300).fits, false, 'a set that cannot fit at all is reported, not truncated');
+    const host = new GatewayHandoffHost({
+      stateDir,
+      hostPid,
+      reason: 'big hello',
+      socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, hostPid),
+      listRunningRuntimes: () => running,
+      onControl: () => ({ ok: true }),
+      log: () => undefined,
+    });
+    await host.start();
+    const synced: string[] = [];
+    const detail = new Map<string, any>();
+    const adoption = await adoptGatewayHandoffHosts({
+      stateDir,
+      adapter: {
+        ...unusedAdapter(),
+        syncHostRuntimes: (_pid: number, runtimes: any[]) => { synced.push(...runtimes.map((r) => r.id)); },
+        upsertHostRuntime: (_pid: number, runtime: any) => { detail.set(runtime.id, runtime); },
+      },
+      isPidAlive: () => true,
+      connectTimeoutMs: 3_000,
+    });
+    assert.equal(adoption.hosts.length, 1, 'a host carrying more than one frame of state can still be adopted');
+    assert.equal(synced.length, 8, 'the compact hello carries the whole running set');
+    await waitFor(() => detail.size === 8, 2_000, 'per-runtime detail follows the compact hello');
+    assert.equal(detail.get('rt-big-3')?.checkpoint?.narrationTail?.length, 200_000);
+    adoption.hosts[0].close();
+    host.stop();
+  }
+
+  // ── A host that never says hello (2026-12-02 incident) ─────────────────────
+  {
+    const hostPid = 6363;
+    const preHello = protocol.encodeGatewayHandoffFrame({
+      protocolVersion: 1, type: 'runtime_upsert', eventType: 'checkpoint',
+      runtime: { id: 'rt-pre-hello', kind: 'main_chat', label: 'x', startedAt: 1, status: 'running' },
+    })!;
+    const silent = await startSilentHost(stateDir, protocol, hostPid, preHello);
+    const upserts: string[] = [];
+    const adoption = await adoptGatewayHandoffHosts({
+      stateDir,
+      adapter: { ...unusedAdapter(), upsertHostRuntime: (_pid: number, runtime: any) => { upserts.push(runtime.id); } },
+      isPidAlive: (pid: number) => pid === hostPid,
+      connectTimeoutMs: 1_000,
+    });
+    assert.equal(adoption.hosts.length, 0);
+    assert.ok(silent.accepted() >= 1, 'the host listener accepted the connection');
+    assert.deepEqual(adoption.unreachableLive.map((m) => m.hostPid), [hostPid], 'a live host with no hello still owns its turns');
+    assert.deepEqual(upserts, [], 'frames sent before the hello never become mirrors');
+    assert.ok(protocol.readGatewayHandoffManifests(stateDir).some((m) => m.hostPid === hostPid), 'the live host keeps its manifest');
+    await silent.close();
+    protocol.removeGatewayHandoffManifest(stateDir, hostPid);
+
+    // A live pid with no handoff listener (stale manifest, reused pid) owns nothing.
+    const stalePid = 6868;
+    protocol.writeGatewayHandoffManifest(stateDir, {
+      version: 1, hostPid: stalePid, processStartedAt: 1, socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, stalePid), startedAt: Date.now(), reason: 'stale', runtimeIds: [],
+    });
+    const stale = await adoptGatewayHandoffHosts({ stateDir, adapter: unusedAdapter(), isPidAlive: (pid: number) => pid === stalePid, connectTimeoutMs: 600 });
+    if (missingListenerMeansNotHosting()) {
+      assert.deepEqual(stale.unreachableLive, [], 'Windows: no handoff pipe for the pid, so it is not hosting anything');
+    } else {
+      assert.deepEqual(stale.unreachableLive.map((m) => m.hostPid), [stalePid], 'POSIX: a live pid is held even when its socket file is gone');
+    }
+    protocol.removeGatewayHandoffManifest(stateDir, stalePid);
+
+    // Frames from a superseded attempt never count, the hello included.
+    const superseded = new GatewayHandoffClient({
+      manifest: { version: 1, hostPid: 2, processStartedAt: 1, socketPath: 'unused', startedAt: 1, reason: 'x', runtimeIds: [] },
+      adapter: unusedAdapter(),
+    });
+    (superseded as any).latestSocket = { id: 'newer' };
+    (superseded as any).handleHostMessage({ protocolVersion: 1, type: 'hello', hostPid: 2, processStartedAt: 1, runtimes: [{ id: 'z', kind: 'x', label: 'x', startedAt: 1 }] }, { id: 'older' });
+    assert.equal(superseded.currentState, 'connecting', 'an old socket\'s hello never replaces a newer running set');
+    superseded.close();
+
+    const closed = new GatewayHandoffClient({
+      manifest: { version: 1, hostPid: 1, processStartedAt: 1, socketPath: 'unused', startedAt: 1, reason: 'x', runtimeIds: [] },
+      adapter: unusedAdapter(),
+    });
+    closed.close();
+    (closed as any).handleHostMessage({ protocolVersion: 1, type: 'hello', hostPid: 1, processStartedAt: 1, runtimes: [{ id: 'z', kind: 'x', label: 'x', startedAt: 1 }] }, null);
+    assert.equal(closed.currentState, 'closed', 'a closed client never comes back to life');
+  }
+
+  // ── Bridge: a live host owns its turns on a cold boot; mirrors never outlive it ─
+  {
+    delete process.env.PROMETHEUS_HOT_RESTART;
+    process.env.PROMETHEUS_GATEWAY_HANDOFF_CONNECT_TIMEOUT_MS = '1000';
+    process.env.PROMETHEUS_GATEWAY_HANDOFF_RETRY_TIMEOUT_MS = '1000';
+    process.env.PROMETHEUS_GATEWAY_HANDOFF_WATCH_MS = '600000';
+    // Import the registry first: under tsx, importing the bridge first loads the
+    // registry through require() and a later import() gets a second instance.
+    const registry = await import('../live-runtime-registry');
+    const runtimeRecovery = await import('../runtime-recovery');
+    const bridge = await import('./gateway-handoff-bridge');
+    const alive = new Set<number>();
+    bridge.setHandoffPidAliveCheckForTest((pid) => alive.has(pid));
+    let recoveries = 0;
+    const releasedIds: string[] = [];
+    const releasedPids: number[] = [];
+    const handlerCalls: Array<{ ids: string[]; pids: number[] }> = [];
+    bridge.setHandoffRecoveryHandler((ids, pids) => {
+      recoveries += 1;
+      releasedIds.push(...(ids || []));
+      releasedPids.push(...(pids || []));
+      handlerCalls.push({ ids: ids || [], pids: pids || [] });
+    });
+    try {
+      // A fresh (cold) process: the ledger says gateway 6464 runs a turn, 6464 is
+      // alive, and its handshake never arrives.
+      const oldPid = 6464;
+      alive.add(oldPid);
+      registry.upsertRemoteLiveRuntime(oldPid, { id: 'rt-carried', kind: 'main_chat', label: 'carried', startedAt: 1, status: 'running', sessionId: 'carried-session' });
+      registry.dropRemoteLiveRuntimesForHost(oldPid);
+      assert.equal(registry.getLiveRuntime('rt-carried'), null, 'only the ledger entry exists at boot');
+      const silent = await startSilentHost(stateDir, protocol, oldPid);
+      const boot = await bridge.adoptGatewayHandoffHostsAtBoot();
+      assert.equal(boot.hosts, 0);
+      assert.equal(boot.unadopted, 1, 'the silent live host is kept as the owner');
+      const ledgerEntry = registry.listDurableRuntimes().find((r) => r.id === 'rt-carried');
+      assert.ok(ledgerEntry);
+      assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(ledgerEntry), true, 'a cold boot does not re-run a live host\'s turn');
+      assert.equal(registry.getLiveRuntime('rt-carried')?.remoteHostPid, oldPid, 'its turn shows as busy here meanwhile');
+      assert.equal(recoveries, 0);
+      assert.equal(runtimeRecovery.deferredMainChatRecoveryOwnedHere('rt-carried', bridge.isRuntimeHostedByLiveHandoffHost), false, 'the deferred boot drain never starts a held turn');
+      // Control that cannot reach the owner is reported, not faked.
+      const stop = registry.abortLiveRuntime('rt-carried', 'operator_abort');
+      assert.equal(stop.ok, false, 'stopping a turn whose host is unreachable is reported as unavailable');
+      assert.equal(registry.getLiveRuntime('rt-carried')?.abortRequestedAt, undefined, 'so its mirror keeps blocking a queued restart');
+      assert.equal(registry.addPendingRuntimeSteer('rt-carried', { sessionId: 'carried-session', message: 'hurry' } as any).ok, false, 'a steer is not silently dropped');
+
+      // The host exits without ever answering: its turn is recovered once.
+      alive.delete(oldPid);
+      await silent.close();
+      const watch = await bridge.runGatewayHandoffHostWatch();
+      assert.deepEqual(watch.recovered, [oldPid]);
+      assert.equal(registry.getLiveRuntime('rt-carried'), null, 'the mirror is gone with its host');
+      assert.equal(registry.listDurableRuntimes().find((r) => r.id === 'rt-carried')?.status, 'interrupted');
+      await waitFor(() => recoveries === 1, 2_000, 'recovery runs once the host is gone');
+      assert.deepEqual(releasedIds, ['rt-carried'], 'the late pass is scoped to what the host released');
+      assert.deepEqual(releasedPids, [oldPid], 'background recovery is scoped to the released host');
+      assert.equal(runtimeRecovery.deferredMainChatRecoveryOwnedHere('rt-carried', bridge.isRuntimeHostedByLiveHandoffHost), true, 'once released, it is recoverable here');
+      assert.equal(protocol.readGatewayHandoffManifests(stateDir).some((m) => m.hostPid === oldPid), false, 'its manifest is cleared');
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'nothing is recovered twice');
+
+      // A mirror whose host process is gone never outlives it.
+      registry.upsertRemoteLiveRuntime(6565, { id: 'rt-orphan-mirror', kind: 'main_chat', label: 'orphan', startedAt: 1, status: 'running', sessionId: 'orphan-session' });
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [6565]);
+      assert.equal(registry.getLiveRuntime('rt-orphan-mirror'), null);
+
+      // A live pid whose handoff listener stays gone (reused pid, finished host)
+      // is released, but only after two checks, and an unreadable manifest is
+      // never the reason.
+      const reusedPid = 6767;
+      alive.add(reusedPid);
+      registry.upsertRemoteLiveRuntime(reusedPid, { id: 'rt-reused-pid', kind: 'main_chat', label: 'reused', startedAt: 1, status: 'running', sessionId: 'reused-session' });
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'one missing-listener check never releases a live pid');
+      assert.equal(registry.getLiveRuntime('rt-reused-pid')?.remoteHostPid, reusedPid);
+      const second = (await bridge.runGatewayHandoffHostWatch()).recovered;
+      if (missingListenerMeansNotHosting()) {
+        assert.deepEqual(second, [reusedPid], 'Windows: a second missing-pipe check releases it');
+        assert.equal(registry.getLiveRuntime('rt-reused-pid'), null);
+        alive.delete(reusedPid);
+      } else {
+        assert.deepEqual(second, [], 'POSIX: a live pid is held until it exits, socket file or not');
+        assert.equal(registry.getLiveRuntime('rt-reused-pid')?.remoteHostPid, reusedPid);
+        alive.delete(reusedPid);
+        assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [reusedPid], 'POSIX: released once it exits');
+      }
+
+      // A held host with no running ledger rows still owns queued background
+      // work: its death releases it, and the pass runs pid-scoped with no ids.
+      const heldPid = 7171;
+      alive.add(heldPid);
+      const held = await startSilentHost(stateDir, protocol, heldPid);
+      await bridge.adoptGatewayHandoffHostsAtBoot();
+      await held.close();
+      alive.delete(heldPid);
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [heldPid]);
+      await waitFor(() => handlerCalls.some((call) => call.pids.includes(heldPid)), 2_000, 'a held host with no runtimes still runs its pid-scoped pass');
+      const heldCalls = handlerCalls.filter((call) => call.pids.includes(heldPid));
+      assert.equal(heldCalls.length, 1, 'the released host is recovered exactly once');
+      assert.deepEqual(heldCalls[0].ids, [], 'no runtime ids were released');
+
+      // A compact hello never erases the detail recovery needs.
+      registry.upsertRemoteLiveRuntime(8181, {
+        id: 'rt-detail', kind: 'main_chat', label: 'detail', startedAt: 1, status: 'running', sessionId: 'detail-session',
+        recoveryData: { message: 'finish the deploy' }, checkpoint: { event: 'working', message: 'step 3' },
+      });
+      registry.syncRemoteLiveRuntimes(8181, [protocol.minimalGatewayHandoffRuntimeSnapshot({
+        id: 'rt-detail', kind: 'main_chat', label: 'detail', startedAt: 1, status: 'running', sessionId: 'detail-session',
+      } as any) as any]);
+      assert.equal((registry.getLiveRuntime('rt-detail') as any)?.recoveryData?.message, 'finish the deploy', 'the mirror keeps its detail');
+      const releasedDetail = registry.markRemoteHostRuntimesInterrupted(8181, 'test');
+      assert.equal((releasedDetail.find((r) => r.id === 'rt-detail') as any)?.recoveryData?.message, 'finish the deploy', 'the interrupted record keeps the original request');
+      assert.equal((releasedDetail.find((r) => r.id === 'rt-detail') as any)?.handoffCompact, undefined, 'the compact marker is never stored');
+
+      // A live host that answers later is adopted on retry and mirrored normally.
+      const latePid = 6666;
+      alive.add(latePid);
+      const lateSilent = await startSilentHost(stateDir, protocol, latePid);
+      assert.equal((await bridge.adoptGatewayHandoffHostsAtBoot()).unadopted, 1);
+      await lateSilent.close();
+      const host = new GatewayHandoffHost({
+        stateDir,
+        hostPid: latePid,
+        reason: 'late answer',
+        socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, latePid),
+        listRunningRuntimes: () => [{ id: 'rt-late', kind: 'subagent', label: 'late', startedAt: 1, status: 'running' }],
+        onControl: () => ({ ok: true }),
+        log: () => undefined,
+      });
+      await host.start();
+      const retry = await bridge.runGatewayHandoffHostWatch();
+      assert.deepEqual(retry.adopted, [latePid]);
+      assert.equal(registry.getLiveRuntime('rt-late')?.remoteHostPid, latePid);
+      assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(registry.getLiveRuntime('rt-late')), true);
+      await host.complete([]);
+      await waitFor(() => registry.getLiveRuntime('rt-late') === null, 3_000, 'a drained host\'s mirrors are dropped');
+      alive.delete(latePid);
+
+      // Retiring upstream hosts (this gateway starts handing off) cancels a
+      // watch attempt that is still connecting: it never adopts afterwards.
+      const cancelPid = 6969;
+      alive.add(cancelPid);
+      const cancelHost = new GatewayHandoffHost({
+        stateDir,
+        hostPid: cancelPid,
+        reason: 'cancel',
+        socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, cancelPid),
+        listRunningRuntimes: () => [{ id: 'rt-cancel', kind: 'subagent', label: 'cancel', startedAt: 1, status: 'running' }],
+        onControl: () => ({ ok: true }),
+        log: () => undefined,
+      });
+      await cancelHost.start();
+      registry.upsertRemoteLiveRuntime(cancelPid, { id: 'rt-cancel', kind: 'subagent', label: 'cancel', startedAt: 1, status: 'running' });
+      const pendingWatch = bridge.runGatewayHandoffHostWatch();
+      bridge.closeAdoptedHandoffHosts();
+      const cancelled = await pendingWatch;
+      assert.deepEqual(cancelled.adopted, [], 'an attempt in flight when hosts are retired never adopts');
+      assert.deepEqual(bridge.listAdoptedHandoffHosts(), []);
+      cancelHost.stop();
+      alive.delete(cancelPid);
+      registry.dropRemoteLiveRuntimesForHost(cancelPid);
+    } finally {
+      bridge.closeAdoptedHandoffHosts();
+      bridge.setHandoffPidAliveCheckForTest(null);
+      bridge.setHandoffRecoveryHandler(null);
+    }
   }
 
   // ── Registry: remote mirrors, forwarding, sink freeze ──────────────────────
@@ -336,6 +612,7 @@ async function main(): Promise<void> {
     }
   }
 
+  finished = true;
   console.log('gateway handoff regression: ok');
   try { await (await import('../gateway-progress-lease')).flushRuntimeProgressLease(); } catch {}
   fs.rmSync(root, { recursive: true, force: true });
@@ -351,6 +628,42 @@ function unusedAdapter() {
     hostDrained: () => undefined,
     hostLost: () => undefined,
     log: () => undefined,
+  };
+}
+
+/** A host listener that accepts connections but never sends its hello (the 2026-12-02 failure mode). */
+async function startSilentHost(
+  stateDir: string,
+  protocol: typeof import('./gateway-handoff-protocol'),
+  hostPid: number,
+  preHelloFrame?: string,
+): Promise<{ accepted: () => number; close: () => Promise<void> }> {
+  const socketPath = protocol.resolveGatewayHandoffSocketPath(stateDir, hostPid);
+  const sockets = new Set<net.Socket>();
+  let acceptedCount = 0;
+  const server = net.createServer((socket) => {
+    acceptedCount += 1;
+    sockets.add(socket);
+    socket.on('error', () => undefined);
+    socket.on('close', () => sockets.delete(socket));
+    if (preHelloFrame) socket.write(preHelloFrame);
+  });
+  if (process.platform !== 'win32') {
+    try { fs.rmSync(socketPath, { force: true }); } catch {}
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => resolve());
+  });
+  protocol.writeGatewayHandoffManifest(stateDir, {
+    version: 1, hostPid, processStartedAt: 1, socketPath, startedAt: Date.now(), reason: 'silent host', runtimeIds: [],
+  });
+  return {
+    accepted: () => acceptedCount,
+    close: () => new Promise<void>((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => resolve());
+    }),
   };
 }
 

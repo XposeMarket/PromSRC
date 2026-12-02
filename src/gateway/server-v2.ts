@@ -84,12 +84,12 @@ import { TelegramChannel } from './comms/telegram-channel';
 import { TelegramPersonaBotManager } from './comms/telegram-persona-bots';
 import { TelegramTeamRoomBridge } from './comms/telegram-team-room-bridge';
 import { readRestartContext, setShutdownHooks } from './lifecycle';
-import { adoptGatewayHandoffHostsAtBoot, startHandoffSyntheticRuntimeFixture } from './runtime/gateway-handoff-bridge';
+import { adoptGatewayHandoffHostsAtBoot, isRuntimeHostedByLiveHandoffHost, startHandoffSyntheticRuntimeFixture } from './runtime/gateway-handoff-bridge';
 import { startHeapPressureSampler, stopHeapPressureSampler } from './runtime/heap-pressure-sampler';
 import { closeListeningHandle, listenWithHandoffRetry, setGatewayListenerReopenInProgress } from './runtime/handoff-replacement-bind';
 import { predecessorOwnsHandoffListener } from './runtime/gateway-handoff-safe-abort';
 import { attachOpenAiRealtimeProxy, attachXaiVoiceStreaming } from './voice/xai-streaming';
-import { prepareActiveRuntimesForGatewayShutdown, stepDeferredMainChatRecovery, isPlannedMainChatRestartRuntime, isFirstLoneCrashRetry, registerRestartContinuityEmitter } from './runtime-recovery';
+import { prepareActiveRuntimesForGatewayShutdown, stepDeferredMainChatRecovery, deferredMainChatRecoveryOwnedHere, isPlannedMainChatRestartRuntime, isFirstLoneCrashRetry, registerRestartContinuityEmitter } from './runtime-recovery';
 import { resumeDurableDetachedTurns } from './threads/thread-ops';
 import { browserVisionScreenshot, browserVisionClick, browserVisionType, browserPreviewScreenshot } from './browser-tools';
 import { assertSupportedNodeRuntime } from './runtime/node-runtime';
@@ -1381,7 +1381,7 @@ async function startGatewayListeners(): Promise<void> {
   try {
     const adoption = await adoptGatewayHandoffHostsAtBoot();
     if (adoption.hosts || adoption.staleManifests || adoption.unreachable) {
-      console.log(`[gateway-handoff] Adopted ${adoption.hosts} draining gateway(s)${adoption.staleManifests ? `, cleared ${adoption.staleManifests} stale manifest(s)` : ''}${adoption.unreachable ? `, ${adoption.unreachable} unreachable` : ''}.`);
+      console.log(`[gateway-handoff] Adopted ${adoption.hosts} draining gateway(s)${adoption.staleManifests ? `, cleared ${adoption.staleManifests} stale manifest(s)` : ''}${adoption.unreachable ? `, ${adoption.unreachable} unreachable` : ''}${adoption.unadopted ? ` (${adoption.unadopted} still running and kept as the owner of its turns)` : ''}.`);
     }
     startupMark('handoff hosts adopted');
   } catch (err: any) {
@@ -1564,7 +1564,8 @@ async function startGatewayListeners(): Promise<void> {
         if (shuttingDown || draining || recoveryQueue.length === 0) return;
         const runtime = recoveryQueue.shift();
         if (!runtime) return;
-        if (stepDeferredMainChatRecovery(runtime, retriggerInterruptedMainChat, deferredDrainFirstFailureAt) === 'retry') {
+        const ownedHere = (runtimeId: string) => deferredMainChatRecoveryOwnedHere(runtimeId, isRuntimeHostedByLiveHandoffHost);
+        if (stepDeferredMainChatRecovery(runtime, retriggerInterruptedMainChat, deferredDrainFirstFailureAt, ownedHere) === 'retry') {
           recoveryQueue.push(runtime);
         }
         scheduleRecoveryDrain(recoveryQueue[0] && isPlannedMainChatRestartRuntime(recoveryQueue[0])

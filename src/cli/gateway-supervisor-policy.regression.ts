@@ -6,6 +6,7 @@ import {
   appendGatewaySupervisorEvidence,
   buildGatewaySupervisorEvidence,
   classifyGatewaySupervisorObservation,
+  nextGatewayHealthFailureCount,
   type GatewaySupervisorObservation,
 } from './gateway-supervisor-policy';
 
@@ -410,6 +411,16 @@ function observation(overrides: Partial<GatewaySupervisorObservation> = {}): Gat
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
+}
+
+{
+  // A new child starts its own failure count. On 2026-12-02 a replacement
+  // inherited its predecessor's failures (4-6, limit 2) and was killed after
+  // one slow probe.
+  assert.equal(nextGatewayHealthFailureCount({ previousCount: 3, previousChildPid: 24980, childPid: 9780, healthy: false }), 1, 'a new child starts at one failure');
+  assert.equal(nextGatewayHealthFailureCount({ previousCount: 1, previousChildPid: 9780, childPid: 9780, healthy: false }), 2, 'the same child keeps counting');
+  assert.equal(nextGatewayHealthFailureCount({ previousCount: 5, previousChildPid: 9780, childPid: 9780, healthy: true }), 0, 'a healthy probe resets');
+  assert.equal(nextGatewayHealthFailureCount({ previousCount: 2, healthy: false }), 3, 'with no child at all, failures keep counting');
 }
 
 console.log('gateway-supervisor-policy regression passed');

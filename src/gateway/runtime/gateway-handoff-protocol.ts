@@ -173,6 +173,43 @@ export function encodeGatewayHandoffFrame(message: GatewayHandoffMessage, maxByt
   return `${serialized}\n`;
 }
 
+/** Fields a replacement needs to mirror a carried runtime as busy and route control to its host. */
+const MINIMAL_HANDOFF_RUNTIME_FIELDS = [
+  'id', 'kind', 'label', 'status', 'sessionId', 'taskId', 'teamId', 'agentId', 'scheduleId', 'source',
+  'chatId', 'clientRequestId', 'startedAt', 'updatedAt', 'abortable', 'abortRequestedAt', 'recoveryPolicy', 'pid',
+] as const;
+
+export function minimalGatewayHandoffRuntimeSnapshot(runtime: GatewayHandoffRuntimeSnapshot): GatewayHandoffRuntimeSnapshot {
+  const out: Record<string, unknown> = {};
+  for (const key of MINIMAL_HANDOFF_RUNTIME_FIELDS) {
+    const value = (runtime as Record<string, unknown>)[key];
+    if (value === undefined || value === null) continue;
+    out[key] = typeof value === 'string' ? value.slice(0, 512) : value;
+  }
+  // Tells the replacement to keep the detail it already holds for this runtime.
+  out.handoffCompact = true;
+  return out as GatewayHandoffRuntimeSnapshot;
+}
+
+export type GatewayHandoffHello = Extract<GatewayHandoffHostMessage, { type: 'hello' }>;
+
+/**
+ * The hello carries the host's whole running set in one frame, and a host whose
+ * hello is dropped can never be adopted. On 2026-12-02 a host with 8 busy turns
+ * overflowed the frame bound: both replacements gave up on it, and the cold one
+ * re-ran its turns while it was still running them. Over the bound, send
+ * identity-only snapshots (the host follows up with one bounded upsert per
+ * runtime), and report `fits:false` only when even that cannot fit.
+ */
+export function fitGatewayHandoffHello(
+  hello: GatewayHandoffHello,
+  maxBytes = GATEWAY_HANDOFF_MAX_FRAME_BYTES,
+): { hello: GatewayHandoffHello; compacted: boolean; fits: boolean } {
+  if (gatewayHandoffFrameBytes(hello) <= maxBytes) return { hello, compacted: false, fits: true };
+  const compact: GatewayHandoffHello = { ...hello, runtimes: hello.runtimes.map(minimalGatewayHandoffRuntimeSnapshot) };
+  return { hello: compact, compacted: true, fits: gatewayHandoffFrameBytes(compact) <= maxBytes };
+}
+
 export interface GatewayHandoffFrameParser {
   push(chunk: Buffer | string): void;
   /** Bytes buffered for the frame currently being assembled. */

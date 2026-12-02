@@ -437,13 +437,20 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
       isHostedElsewhere: isRuntimeHostedByLiveHandoffHost,
       notify: (message) => console.log(`[RuntimeRecovery] ${message}`),
     });
-    setHandoffRecoveryHandler(() => {
-      recoverBackgroundExecutions({ isHostedElsewhere: isRuntimeHostedByLiveHandoffHost });
+    setHandoffRecoveryHandler((runtimeIds, hostPids) => {
+      recoverBackgroundExecutions({
+        isHostedElsewhere: isRuntimeHostedByLiveHandoffHost,
+        // An empty array scopes to nothing; only a missing argument is unscoped.
+        onlyOwnerPids: hostPids ? new Set(hostPids) : undefined,
+      });
       const late = recoverInterruptedRuntimes({
         launchBackgroundTaskRunner,
         completePlainGatewayRestartTask,
         retriggerInterruptedMainChat,
         isHostedElsewhere: isRuntimeHostedByLiveHandoffHost,
+        // Only what the previous gateway released: boot recovery and its
+        // deferred drain own every other interrupted runtime.
+        onlyRuntimeIds: runtimeIds ? new Set(runtimeIds) : undefined,
         notify: (message) => console.log(`[RuntimeRecovery/handoff] ${message}`),
       });
       // The listener and team deps are already up when a previous gateway releases runtimes.

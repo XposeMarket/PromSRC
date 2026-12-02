@@ -13,6 +13,7 @@ import {
   GATEWAY_HANDOFF_PROTOCOL_VERSION,
   createGatewayHandoffFrameParser,
   encodeGatewayHandoffFrame,
+  fitGatewayHandoffHello,
   removeGatewayHandoffManifest,
   resolveGatewayHandoffSocketPath,
   writeGatewayHandoffManifest,
@@ -153,13 +154,32 @@ export class GatewayHandoffHost {
         this.log('replacement gateway disconnected');
       }
     });
-    this.writeFrame(socket, {
+    const runtimes = this.options.listRunningRuntimes();
+    const { hello, compacted, fits } = fitGatewayHandoffHello({
       protocolVersion: GATEWAY_HANDOFF_PROTOCOL_VERSION,
       type: 'hello',
       hostPid: this.hostPid,
       processStartedAt: this.processStartedAt,
-      runtimes: this.options.listRunningRuntimes(),
+      runtimes,
     });
+    if (!fits || !this.writeFrame(socket, hello)) {
+      // Without a hello the replacement cannot adopt this host, and anything
+      // else sent on this socket would reach it as state nobody owns. Hang up
+      // so it sees a clean failure, and do not count it as connected.
+      this.log(`could not send hello for ${runtimes.length} runtime(s); closing the replacement connection`);
+      if (this.client === socket) {
+        this.client = null;
+        this.clientPid = undefined;
+      }
+      try { socket.destroy(); } catch {}
+      return;
+    }
+    if (compacted) {
+      this.log(`hello compacted for ${runtimes.length} runtime(s); sending their detail as separate updates`);
+      for (const runtime of runtimes) {
+        this.writeFrame(socket, { protocolVersion: GATEWAY_HANDOFF_PROTOCOL_VERSION, type: 'runtime_upsert', runtime, eventType: 'remote_sync' });
+      }
+    }
     while (this.queuedBroadcasts.length) {
       const queued = this.queuedBroadcasts.shift()!;
       this.writeFrame(socket, queued);

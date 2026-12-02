@@ -308,8 +308,28 @@ export function requestRemoteRuntimeControl(
   return true;
 }
 
-export function setRemoteRuntimeControlForwarder(forwarder: RemoteRuntimeControlForwarder | null): void {
+let remoteRuntimeControlReachable: ((hostPid: number) => boolean) | null = null;
+
+/**
+ * `reachable` reports whether a control request can reach the gateway that
+ * owns a mirror right now. Without it, an installed forwarder counts as reachable.
+ */
+export function setRemoteRuntimeControlForwarder(
+  forwarder: RemoteRuntimeControlForwarder | null,
+  reachable?: (hostPid: number) => boolean,
+): void {
   remoteRuntimeControlForwarder = forwarder;
+  remoteRuntimeControlReachable = forwarder ? reachable || null : null;
+}
+
+function isRemoteControlReachable(record: LiveRuntimeRecord): boolean {
+  const hostPid = Number(record.remoteHostPid || 0);
+  if (!hostPid || !remoteRuntimeControlForwarder) return false;
+  return remoteRuntimeControlReachable ? remoteRuntimeControlReachable(hostPid) === true : true;
+}
+
+function remoteControlUnavailable(record: LiveRuntimeRecord, action: string): string {
+  return `This turn runs in a previous gateway process (pid ${record.remoteHostPid}) that is not reachable right now, so it cannot be ${action} from here yet. It stays held until that process answers or exits.`;
 }
 
 function isRemoteRecord(record: LiveRuntimeRecord | undefined | null): boolean {
@@ -712,7 +732,22 @@ export function upsertRemoteLiveRuntime(
   eventType = 'remote_mirror',
   extra?: Record<string, any>,
 ): LiveRuntimeSnapshot | null {
-  const snapshot = normalizeRemoteSnapshot(hostPid, input);
+  let source = input;
+  if (input?.handoffCompact === true) {
+    // A compact hello carries identity only. Keep the detail already held for
+    // this runtime (the full record written before the handoff, or an earlier
+    // update) until the host's full update replaces it; recovery needs it if
+    // the host dies first.
+    const id = String(input.id || '').trim();
+    const held = activeRuntimes.get(id);
+    const { handoffCompact: _compact, ...identity } = input;
+    source = {
+      ...(readLedger().runtimes[id] || {}),
+      ...(held && isRemoteRecord(held) ? toSnapshot(held) : {}),
+      ...identity,
+    };
+  }
+  const snapshot = normalizeRemoteSnapshot(hostPid, source);
   if (!snapshot) return null;
   const existing = activeRuntimes.get(snapshot.id);
   if (existing && !isRemoteRecord(existing)) {
@@ -1053,6 +1088,11 @@ export function abortLiveRuntime(id: string, reason = 'operator_abort', options:
   const record = activeRuntimes.get(key);
   if (!record) return { ok: false, error: 'Runtime not found.' };
   if (!record.abortable) return { ok: false, runtime: toSnapshot(record), error: 'Runtime is not abortable.' };
+  // Do not mark a mirror aborted when the request cannot reach its owner: the
+  // turn keeps running there, and a marked mirror stops blocking restarts.
+  if (isRemoteRecord(record) && !isRemoteControlReachable(record)) {
+    return { ok: false, runtime: toSnapshot(record), error: remoteControlUnavailable(record, 'stopped') };
+  }
 
   record.abortRequestedAt = Date.now();
   record.abortReason = String(reason || 'operator_abort').slice(0, 160);
@@ -1146,6 +1186,9 @@ export function addPendingRuntimeSteer(
   const record = activeRuntimes.get(String(id || ''));
   if (!record) return { ok: false, error: 'Runtime not found.' };
   if (isRemoteRecord(record)) {
+    if (!isRemoteControlReachable(record)) {
+      return { ok: false, runtime: toSnapshot(record), error: remoteControlUnavailable(record, 'steered') };
+    }
     const remoteEvent: RuntimeSteerEvent = {
       ...(input as RuntimeSteerEvent),
       id: String(input.id || crypto.randomUUID()),
