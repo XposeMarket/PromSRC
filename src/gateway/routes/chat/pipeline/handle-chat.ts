@@ -1967,6 +1967,8 @@ export async function handleChatUntraced(
   const DUPLICATE_SKIP_THRESHOLD = 5;
   const seenToolCalls = new Map<string, number>();
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
+  const allowsRepeatedCall = (name: string, args: any): boolean =>
+    name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args);
   // Only list_files is safe to replay from cache — read_file must always re-execute
   // because a write tool (replace_lines, edit, write_file, etc.) may have changed
   // the file between the first read and the verification read.
@@ -5069,11 +5071,19 @@ Do not produce prose. Use the canonical thread tool now.` });
     // A batch with any call the dispatch policy would refuse skips the parallel
     // paths; the ordered loop evaluates each call at its own dispatch moment
     // (so request_tool_category earlier in the batch can unlock a later call).
+    const batchRepeatCounts = new Map<string, number>();
     const parallelBatchHasRefusal = parallelCallEntries.length > 1
       && parallelCallEntries.some((entry: ParallelCallEntry) => {
         // A call that must first load its category runs on the serial path, which applies the activation.
         const decision = evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments);
-        return !decision.ok || Boolean(decision.activateCategory);
+        if (!decision.ok || decision.activateCategory) return true;
+        // The ordered loop may skip or replay an identical call. Eager dispatch
+        // must not launch it before that decision, even as a later group member.
+        if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
+        const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
+        const count = (batchRepeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
+        batchRepeatCounts.set(key, count);
+        return count > DUPLICATE_SKIP_THRESHOLD;
       });
     const canRunParallelBatch =
       parallelCallEntries.length > 1
@@ -5091,7 +5101,6 @@ Do not produce prose. Use the canonical thread tool now.` });
     // earlier reads and a read after a write still sees the write. Telemetry showed
     // only 168 of 1,057 multi-call batches overlapping under all-or-nothing.
     const lazyParallelGroupByCall = new Map<any, ParallelCallEntry[]>();
-    const lazyParallelGroupsRun = new Set<ParallelCallEntry[]>();
     // Explicit dispatch identity, not inferred from neighbouring timestamps.
     const parallelMetaByCall = new Map<ParallelCallEntry['sourceCall'], { parallelGroupId: string; parallelIndex: number; parallelSize: number }>();
     let parallelGroupOrdinal = 0;
@@ -5117,13 +5126,13 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (!group.parallel || group.calls.length < 2) continue;
         const entries = group.calls.map((parallelCall) => entryByParallelCall.get(parallelCall)!).filter(Boolean);
         registerParallelGroup(entries);
-        for (const entry of entries) lazyParallelGroupByCall.set(entry.sourceCall, entries);
+        // If the ordered loop skips the leader, later members must run normally.
+        lazyParallelGroupByCall.set(entries[0].sourceCall, entries);
       }
     }
     const runLazyParallelGroupFor = async (call: any): Promise<void> => {
       const entries = lazyParallelGroupByCall.get(call);
-      if (!entries || lazyParallelGroupsRun.has(entries)) return;
-      lazyParallelGroupsRun.add(entries);
+      if (!entries) return;
       console.log(`[v2] TOOL[${round + 1}] parallel group: ${entries.map((entry) => entry.toolName).join(', ')}`);
       const outcomes = await executeToolCallsInParallel(
         entries.map((entry) => entry.parallelCall),
@@ -5520,8 +5529,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
       // browser_* and desktop_* tools are always allowed to repeat — the browser page
       // and the desktop screen change on every call so caching/blocking makes no sense.
-      const allowRepeatedTool =
-        toolName.startsWith('browser_') || toolName.startsWith('desktop_') || isPollingToolCall(toolName, toolArgs);
+      const allowRepeatedTool = allowsRepeatedCall(toolName, toolArgs);
       const callKey = `${toolName}:${JSON.stringify(toolArgs)}`;
       if (!allowRepeatedTool) {
         const callCount = (seenToolCalls.get(callKey) ?? 0) + 1;

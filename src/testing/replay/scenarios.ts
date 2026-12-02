@@ -107,6 +107,33 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'skipped-parallel-group-leader',
+    kind: 'contract',
+    contract: 'Repeated calls skipped by the ordered loop stay skipped in mixed and fully parallel batches.',
+    input: {
+      message: 'Inspect the skill catalog and fetch two reference pages.',
+      tools: { web_fetch: (args) => ({ result: String(args.url) }) },
+      script: [
+        ...Array.from({ length: 5 }, () => ({ toolCalls: [{ name: 'skill_list', args: { query: 'catalog' } }] })),
+        { toolCalls: [
+          { name: 'skill_list', args: { query: 'catalog' } },
+          { name: 'web_fetch', args: { url: 'https://a.test' } },
+          { name: 'web_fetch', args: { url: 'https://a.test' } },
+        ] },
+        { toolCalls: [
+          { name: 'web_fetch', args: { url: 'https://b.test' } },
+          { name: 'skill_list', args: { query: 'catalog' } },
+        ] },
+        { text: 'Checked.' },
+      ],
+    },
+    check(run) {
+      assert.equal(run.dispatched.filter(name => name === 'skill_list').length, 5);
+      assert.equal(run.dispatched.filter(name => name === 'web_fetch').length, 3);
+      assert.equal(run.result?.text, 'Checked.');
+    },
+  },
+  {
     id: 'tool-crash-is-reported',
     kind: 'contract',
     contract: 'A tool that throws becomes an error result the model can see; the turn continues.',
