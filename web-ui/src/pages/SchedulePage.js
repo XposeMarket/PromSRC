@@ -1122,7 +1122,13 @@ async function runScheduleNow(jobId) {
     });
     if (result.success) {
       await refreshSchedules();
-      showToast('Schedule running now', job?.name || '', 'success');
+      if (result.queued) {
+        showToast('Schedule queued', result.queueReason || job?.name || '', 'success');
+      } else if (result.status === 'running') {
+        showToast('Schedule running now', job?.name || '', 'success');
+      } else {
+        showToast('Run requested', job?.name || '', 'success');
+      }
       // The scheduler acknowledges before the run task is necessarily persisted.
       // Re-check once the task/run-log write has had a chance to complete.
       setTimeout(async () => {

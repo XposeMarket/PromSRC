@@ -11511,17 +11511,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 .pm-schedule-state.active { color: var(--pm-accent); }
 .pm-schedule-state.running { color: var(--pm-purple); }
 .pm-schedule-state.paused { color: var(--pm-muted); }
-.pm-schedule-state.queued { color: #b45309; }
-.pm-schedule-queue-reason {
-  font-size: 11px;
-  color: #92400e;
-  background: rgba(245,158,11,.10);
-  border: 1px solid rgba(245,158,11,.30);
-  border-radius: 7px;
-  padding: 5px 9px;
-  margin: 4px 0 2px;
-  line-height: 1.45;
-}
+.pm-schedule-state.queued, .pm-schedule-queue-reason { color: var(--pm-amber, #b45309); }
 .pm-schedule-kind { opacity: .72; }
 .pm-schedule-linked-label {
   display: inline-flex;

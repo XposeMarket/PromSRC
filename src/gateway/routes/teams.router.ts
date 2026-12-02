@@ -1882,7 +1882,7 @@ router.post('/api/schedules', (req: any, res: any) => {
     }
     if (!selectedTeamId && !selectedSubagentId) {
       _cronScheduler.updateJob(job.id, {
-        subagent_id: undefined,
+        subagent_id: null,
         assignmentTarget: 'main',
         deliverToMainChannel: true,
       } as any);
@@ -1971,11 +1971,14 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
 	      name: name ? String(name).slice(0, 100) : undefined,
 	      prompt: prompt ? String(prompt).slice(0, 2000) : undefined,
         type: normalizedSchedule ? (normalizedSchedule.kind === 'one-shot' ? 'one-shot' : 'recurring') : undefined,
-	      schedule: normalizedSchedule?.kind === 'recurring' ? normalizedSchedule.cron : undefined,
-	      runAt: normalizedSchedule?.kind === 'one-shot' ? normalizedSchedule.runAt : undefined,
+	      // Only an actual pattern edit touches schedule/runAt; a switch clears the other kind explicitly.
+	      schedule: hasPattern ? (normalizedSchedule?.kind === 'recurring' ? normalizedSchedule.cron : null) : undefined,
+	      runAt: hasPattern ? (normalizedSchedule?.kind === 'one-shot' ? normalizedSchedule.runAt : null) : undefined,
         tz: timezone || undefined,
-        subagent_id: incomingTeamId || !incomingSubagentId ? undefined : ownerAgent.agentId,
-        team_id: incomingTeamId || undefined,
+        // undefined = not supplied (scheduler ignores it, so ordinary edits never clear route fields).
+        // null = explicit unassignment of the pointer.
+        subagent_id: incomingTeamId || !incomingSubagentId ? null : ownerAgent.agentId,
+        team_id: incomingTeamId || null,
         assignmentTarget,
         deliverToMainChannel,
         skillIds: hasSkillIds ? normalizeScheduleSkillIds(req.body.skillIds) : undefined,
@@ -2051,7 +2054,22 @@ router.post('/api/schedules/:id/run', (req: any, res: any) => {
     runPromise.catch((err: any) => {
       console.error(`[Schedules] Run-now failed for ${req.params.id}:`, err?.message || err);
     });
-    res.json({ success: true, message: 'Schedule triggered', jobId: job.id, jobName: job.name });
+    // runJobNow queues or admits synchronously, so the projection read here reflects the call.
+    const after = _cronScheduler.getJobStatus(req.params.id)?.job;
+    if (after?.status === 'paused' && after.pausedReason === 'configuration_error') {
+      return res.status(409).json({ success: false, error: 'Schedule owner could not be prepared; the schedule is paused for configuration review.', jobId: job.id, jobName: job.name, status: 'paused' });
+    }
+    const queued = after?.status === 'queued';
+    const status = queued ? 'queued' : after?.status === 'running' ? 'running' : 'requested';
+    res.json({
+      success: true,
+      message: queued ? 'Schedule queued' : 'Schedule triggered',
+      jobId: job.id,
+      jobName: job.name,
+      status,
+      queued,
+      queueReason: queued ? String(after?.queueReason || '') : '',
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

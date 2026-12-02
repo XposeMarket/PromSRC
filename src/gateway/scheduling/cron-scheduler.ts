@@ -1179,7 +1179,10 @@ export class CronScheduler {
     this.refreshStoreFromDiskIfChanged();
     const idx = this.store.jobs.findIndex(j => j.id === id);
     if (idx === -1) return null;
-    const normalizedPartial: Partial<CronJob> = { ...partial };
+    // undefined means "not supplied" (sparse PUT bodies); only an explicit null clears a route pointer.
+    const normalizedPartial: Partial<CronJob> = Object.fromEntries(
+      Object.entries(partial).filter(([, value]) => value !== undefined)
+    ) as Partial<CronJob>;
     // Run state is not a free-form field. Map status/enabled input to pause or
     // resume intent and apply it through applyPauseState so the two never disagree.
     let pauseIntent: boolean | null = null;
@@ -1230,11 +1233,13 @@ export class CronScheduler {
     // edits made during a run were silently lost or undone).
     delete normalizedPartial.queueReason;
     delete normalizedPartial.queuedAt;
+    // null and undefined are the same absence: only a real value change cancels a queued intent.
     if ((['subagent_id', 'team_id', 'assignmentTarget', 'runAt', 'schedule', 'type', 'tz', 'payloadKind', 'kind'] as const)
-      .some(k => k in normalizedPartial && current[k] !== normalizedPartial[k])) this.agentQueue.cancel(id);
+      .some(k => k in normalizedPartial && (current[k] ?? null) !== (normalizedPartial[k] ?? null))) this.agentQueue.cancel(id);
     Object.assign(current, normalizedPartial);
-    for (const [key, value] of Object.entries(normalizedPartial)) {
-      if (value === undefined) delete (current as any)[key];
+    // Explicit null clears a route pointer (unassignment); undefined never reaches here.
+    for (const key of ['subagent_id', 'team_id', 'runAt'] as const) {
+      if (normalizedPartial[key] === null) delete (current as any)[key];
     }
     if (pauseIntent === true) this.applyPauseState(current, true, pausedReasonInput || current.pausedReason || 'manual');
     else if (rearmOneShot) {
@@ -1390,7 +1395,12 @@ export class CronScheduler {
     const owners = new Set<string>();
     for (const row of waiting) {
       const job = this.store.jobs.find(j => j.id === row.jobId);
-      if (!job || !job.enabled || job.status === 'paused' || job.status === 'completed' || this.standaloneSession(job) !== row.owner) {
+      let rowOwner: string | undefined;
+      if (job) {
+        // A failed owner prepare already paused the job and logged once; the drain must not throw every tick.
+        try { rowOwner = this.standaloneSession(job); } catch { rowOwner = undefined; }
+      }
+      if (!job || !job.enabled || job.status === 'paused' || job.status === 'completed' || rowOwner !== row.owner) {
         this.agentQueue.cancel(row.jobId);
         continue;
       }
@@ -1470,7 +1480,19 @@ export class CronScheduler {
   private standaloneSession(job: CronJob): string | undefined {
     if (job.kind === 'script' || job.payloadKind === 'systemEvent' || job.team_id || job.subagent_id === 'main') return;
     if (!job.subagent_id && job.assignmentTarget === 'subagent') {
-      job.subagent_id = ensureScheduleOwnerAgent({ scheduleId: job.id, scheduleName: job.name, prompt: job.prompt, model: job.model }).agentId;
+      let ownerId: string;
+      try {
+        ownerId = ensureScheduleOwnerAgent({ scheduleId: job.id, scheduleName: job.name, prompt: job.prompt, model: job.model }).agentId;
+      } catch (err: any) {
+        // Never run under main or retry every tick: pause for configuration review, then surface it.
+        const message = String(err?.message || err);
+        console.error(`[CronScheduler] Owner agent for "${job.name}" (${job.id}) could not be created; schedule paused: ${message}`);
+        this.applyPauseState(job, true, 'configuration_error');
+        this.saveStore();
+        this.broadcastUpdate();
+        throw new Error(`Schedule "${job.name}" paused: owner agent unavailable (${message})`);
+      }
+      job.subagent_id = ownerId;
       job.deliverToMainChannel = false;
       this.saveStore();
     }

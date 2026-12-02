@@ -198,14 +198,31 @@ async function main(): Promise<void> {
       const s = newScheduler(); const blocker = create(s, 'mutation-blocker');
       const paused = create(s, 'mutation-paused'); const deleted = create(s, 'mutation-deleted');
       const disabled = create(s, 'mutation-cancelled'); const survivor = create(s, 'mutation-survivor');
+      const control = create(s, 'mutation-control');
       submit(s, blocker); await started(blocker.name);
-      for (const job of [paused, deleted, disabled, survivor]) { submit(s, job); await queued(s, job); }
+      for (const job of [paused, deleted, disabled, survivor, control]) { submit(s, job); await queued(s, job); }
       s.pauseJob(paused.id); s.deleteJob(deleted.id); s.updateJob(disabled.id, { enabled: false });
       assert.equal(row(s, paused).status, 'paused'); assert.equal(row(s, deleted), undefined);
       assert.equal(row(s, disabled).status, 'paused');
+      // Ordinary PUT-shaped edit: the router sends undefined for unsupplied fields and null for unchanged pointers.
+      const before = row(s, survivor);
+      s.updateJob(survivor.id, {
+        name: undefined, prompt: undefined, type: undefined, schedule: undefined, runAt: undefined,
+        tz: undefined, subagent_id: owners[0], team_id: null, assignmentTarget: 'subagent',
+        deliverToMainChannel: false, skillIds: undefined, context_refs: undefined, previewOnly: undefined,
+      } as any);
+      const stillQueued = row(s, survivor);
+      assert.equal(stillQueued.status, 'queued', 'ordinary PUT-shaped edit keeps the pending intent');
+      assert.equal(stillQueued.queuedAt, before.queuedAt, 'and keeps its original enqueue time');
+      assert.equal(stillQueued.name, survivor.name); assert.equal(stillQueued.schedule, before.schedule);
+      assert.equal(stillQueued.tz, 'UTC', 'unsupplied tz is not cleared');
+      // Control: a real route change does cancel the pending intent.
+      s.updateJob(control.id, { tz: 'America/New_York' });
+      assert.notEqual(row(s, control).status, 'queued', 'a real tz change cancels the pending intent');
       release(blocker.name); await settled(s, blocker); tick(s); await started(survivor.name);
       release(survivor.name); await settled(s, survivor); tick(s); await sleep(40);
-      for (const job of [paused, deleted, disabled]) { assert.equal(count(job.name), 0); assert.equal(loadRunLog(job.id).runs.length, 0); }
+      assert.equal(count(survivor.name), 1, 'surviving intent runs exactly once');
+      for (const job of [paused, deleted, disabled, control]) { assert.equal(count(job.name), 0); assert.equal(loadRunLog(job.id).runs.length, 0); }
       console.log('PASS queued pause/delete/disable cancellation and progress past removed FIFO entries');
     }
     {
@@ -241,6 +258,28 @@ async function main(): Promise<void> {
       release(job.name); await settled(s, job); tick(s); await sleep(40);
       assert.equal(count(job.name), 1);
       console.log('PASS live non-cron owner registration blocks and finishing it permits tick drain');
+    }
+    {
+      // Owner creation failure: a due job must pause once with a config error, never retry each tick,
+      // and never run under main or any other owner.
+      const s = newScheduler();
+      const failing = create(s, 'owner-config-failure', undefined as any, { subagent_id: undefined });
+      const original = config.updateConfig;
+      let attempts = 0;
+      config.updateConfig = () => { attempts++; throw new Error('fixture owner config write denied'); };
+      try {
+        const callsBefore = calls.length;
+        s.updateJob(failing.id, { nextRun: new Date(Date.now() - 60000).toISOString() } as any);
+        tick(s);
+        await until(() => row(s, failing).status === 'paused', 'owner failure pauses the schedule');
+        for (let i = 0; i < 5; i++) tick(s);
+        await sleep(40);
+        assert.equal(attempts, 1, 'owner creation is attempted once, not on every tick');
+        assert.equal(row(s, failing).pausedReason, 'configuration_error');
+        assert.equal(calls.length, callsBefore, 'no run under main or another owner');
+        assert.equal(count(failing.name), 0);
+      } finally { config.updateConfig = original; }
+      console.log('PASS owner creation failure pauses with configuration error without retry spam or main fallthrough');
     }
     await bounded(Promise.all(submitted), 'all Run Now callers settle');
     assert.deepEqual(errors, [], 'coalesced Run Now requests must not reject');

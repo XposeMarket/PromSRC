@@ -633,7 +633,9 @@ export async function renderSchedulePage(page, { revalidate = true, navigate } =
         try {
           const r = await runScheduleNow(item);
           if (!r || r.success === false) throw new Error(r?.error || 'Run failed');
-          pmToast(`${item.name} triggered`, 'success');
+          if (r.queued) pmToast(`${item.name} queued${r.queueReason ? `: ${r.queueReason}` : ''}`, 'success');
+          else if (r.status === 'running') pmToast(`${item.name} running`, 'success');
+          else pmToast(`${item.name} run requested`, 'success');
         } catch (err) {
           pmToast(err.message || 'Run failed', 'error');
         } finally {
