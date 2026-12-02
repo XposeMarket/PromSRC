@@ -1,11 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-// web-push (and its asn1/jws crypto stack) loads on first use, not at gateway startup.
-let webpushModule: typeof import('web-push') | null = null;
+// web-push (and its asn1/jws crypto stack) loads on first use, not at gateway
+// startup. Node's require cache memoizes it; no module-level state here.
 const webpush = (): typeof import('web-push') => {
-  if (!webpushModule) { const mod: any = require('web-push'); webpushModule = (mod?.default || mod) as typeof import('web-push'); }
-  return webpushModule;
+  const mod: any = require('web-push');
+  return (mod?.default || mod) as typeof import('web-push');
 };
 import { getConfig } from '../../config/config';
 

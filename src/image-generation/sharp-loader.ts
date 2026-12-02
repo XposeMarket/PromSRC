@@ -5,12 +5,8 @@
  */
 type Sharp = typeof import('sharp');
 
-let cached: Sharp | null = null;
-
+/** Node's require cache memoizes the module; no module-level state here. */
 export function loadSharp(): Sharp {
-  if (!cached) {
-    const mod: any = require('sharp');
-    cached = (mod?.default || mod) as Sharp;
-  }
-  return cached;
+  const mod: any = require('sharp');
+  return (mod?.default || mod) as Sharp;
 }
