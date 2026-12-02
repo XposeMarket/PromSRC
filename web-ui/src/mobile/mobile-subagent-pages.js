@@ -232,7 +232,7 @@ export async function renderSubagentDetailPage(page, { agentId, navigate, initia
 
   let agent = null;
   try {
-    agent = await loadMobileSubagentDetail(agentId);
+    agent = await loadMobileSubagentDetail(agentId, { force: true });
   } catch (err) {
     body.innerHTML = `<div class="pm-empty"><div class="pm-empty-icon">${ICONS.robot}</div><h2>Couldn’t load subagent</h2><p>${escapeHtml(err.message || 'Network error')}</p></div>`;
     return;
@@ -293,7 +293,7 @@ export async function renderSubagentDetailPage(page, { agentId, navigate, initia
         </div>
       </div>
 
-      ${_renderAgentModelPicker(agent, modelPickerScope)}
+      ${_renderAgentModelPicker(agent.raw, modelPickerScope)}
       ${_renderAgentVoicePicker(agent, voicePickerScope)}
       <div class="pm-agent-pet-section">
         <div class="pm-detail-sub">Pet</div>
@@ -333,13 +333,9 @@ export async function renderSubagentDetailPage(page, { agentId, navigate, initia
   const refreshOverview = () => renderSubagentDetailPage(page, { agentId, navigate, initialTab: 'overview' });
   registerAgentModelPickerOnSaved(modelPickerScope, refreshOverview);
   registerAgentVoicePickerOnSaved(voicePickerScope, refreshOverview);
-  agentModelPickerHydrate(modelPickerScope, agent);
+  agentModelPickerHydrate(modelPickerScope, agent.raw);
   agentVoicePickerHydrate(voicePickerScope, agent);
-  wireAgentPetPicker(body, agent.id, async () => {
-    // Mobile caches subagent data for 6h; force a reload so the new pet shows on every list.
-    try { await loadMobileSubagents({ force: true }); } catch {}
-    refreshOverview();
-  });
+  wireAgentPetPicker(body, agent.id, refreshOverview);
 
   async function selectTab(tabName) {
     try { tabSlot?._pmCleanup?.(); } catch {}

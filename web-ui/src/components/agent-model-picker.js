@@ -152,16 +152,17 @@ function _reasoningRowHtml(prefix, agentId, provider, model, currentEffort = '',
   if (!opts.some((value) => value)) return `<div style="font-size:10px;color:var(--muted);margin-top:7px">No adjustable reasoning levels for ${escHtml(formatModelDisplayName(model, provider))}.</div>`;
   const cur = String(currentEffort || '').trim().toLowerCase();
   const inherited = String(inheritedEffort || '').trim().toLowerCase();
-  const selected = cur || inherited;
+  const selected = opts.includes(cur) ? cur : '';
+  const inheritLabel = !selected && inherited ? `${formatReasoningSelectorLabel(inherited, provider, model)} (inherited)` : 'Use Settings default';
   return `
     <div style="display:flex;align-items:center;gap:8px;margin-top:7px;flex-wrap:wrap">
       <label style="font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:0.04em;min-width:110px;flex:0 0 110px">Reasoning</label>
       <select id="${prefix}-effort-${escHtml(agentId)}" style="flex:1 1 140px;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;background:var(--panel);color:var(--text)">
-        ${opts.map((o) => `<option value="${escHtml(o)}" ${o===selected?'selected':''}>${escHtml(o ? formatReasoningSelectorLabel(o, provider, model) : '— Use provider default —')}${!cur && o === inherited ? ' (inherited)' : ''}</option>`).join('')}
+        ${opts.map((o) => `<option value="${escHtml(o)}" ${o===selected?'selected':''}>${escHtml(o ? formatReasoningSelectorLabel(o, provider, model) : inheritLabel)}</option>`).join('')}
       </select>
       <button onclick="agentModelPickerSaveReasoning('${prefix}','${escHtml(agentId)}')" style="border:1px solid var(--line);background:var(--panel-2);color:var(--muted);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer">Save</button>
     </div>
-    <div style="font-size:10px;color:var(--muted);margin-top:3px">${cur ? 'Explicit per-agent override.' : 'Inherited from Settings; choose provider default to clear the override.'}</div>`;
+    <div style="font-size:10px;color:var(--muted);margin-top:3px">${selected ? 'Set for this agent. Choose Use Settings default to inherit instead.' : inherited ? 'Inherited from Settings.' : 'No reasoning level set in Settings; using the provider default.'}</div>`;
 }
 
 // ── Public render ───────────────────────────────────────────────────────────
@@ -181,10 +182,10 @@ export function renderAgentModelPicker(agent, prefix) {
   const effectiveModelName = String(agent.effectiveModelName || effectiveParsed.model || '').trim();
   const provider = parsed.provider || (explicitRaw && effectiveProvider ? effectiveProvider : '');
   const model = parsed.model;
-  const reasoningProvider = provider || effectiveProvider;
-  const reasoningModel = model || effectiveModelName;
+  const reasoningProvider = effectiveProvider || provider;
+  const reasoningModel = effectiveModelName || model;
   const inheritedReasoning = String(agent.effectiveReasoningEffort || '').trim();
-  const agentReasoning = String(agent.reasoning_effort || '').trim();
+  const agentReasoning = agent.effectiveReasoningSource === 'agent_override' ? inheritedReasoning : String(agent.reasoning_effort || '').trim();
   const item = _getCatalogItem(provider);
   const accent = item?.ui?.color || 'var(--brand)';
   return `
@@ -224,9 +225,15 @@ export function renderAgentModelPicker(agent, prefix) {
  * providers and the reasoning row reflects actual server state.
  */
 export async function agentModelPickerHydrate(prefix, agent) {
-  await Promise.all([_fetchCatalog(false), _fetchLlm(true), fetchCredentialedModelProviderIds()]);
   const wrap = document.getElementById(`${prefix}-wrap-${agent.id}`);
   if (!wrap) return;
+  let edited = false;
+  const onEdit = () => { edited = true; };
+  wrap.addEventListener('input', onEdit);
+  wrap.addEventListener('change', onEdit);
+  try { await Promise.all([_fetchCatalog(false), fetchCredentialedModelProviderIds()]); }
+  finally { wrap.removeEventListener('input', onEdit); wrap.removeEventListener('change', onEdit); }
+  if (!wrap.isConnected || edited || wrap.contains(document.activeElement)) return;
   // Replace the whole inner HTML so provider+model dropdowns get the
   // catalog-sourced options.
   const newHtml = renderAgentModelPicker(agent, prefix);
@@ -244,10 +251,7 @@ window.agentModelPickerOnProviderChange = function (prefix, agentId) {
   const provider = provSel?.value || '';
   const mdlSel = document.getElementById(`${prefix}-modelselect-${agentId}`);
   if (mdlSel) mdlSel.innerHTML = _modelOptionsHtml(provider, '');
-  const reasoningEl = document.getElementById(`${prefix}-reasoning-${agentId}`);
-  if (reasoningEl) {
-    reasoningEl.innerHTML = _reasoningRowHtml(prefix, agentId, provider, mdlSel?.value || '', '', '');
-  }
+  // Reasoning has its own Save button. It edits the saved route, not this model draft.
 };
 
 window.agentModelPickerRefreshLiveModels = async function (prefix, agentId) {
@@ -335,7 +339,8 @@ window.agentModelPickerSaveReasoning = async function (prefix, agentId) {
   const status = document.getElementById(`${prefix}-status-${agentId}`);
   if (status) status.textContent = 'Saving reasoning override…';
   const sel = document.getElementById(`${prefix}-effort-${agentId}`);
-  const reasoningEffort = (sel?.value || '').trim();
+  if (!sel) return;
+  const reasoningEffort = sel.value.trim();
   try {
     await api(`/api/agents/${encodeURIComponent(agentId)}/model`, {
       method: 'PATCH',

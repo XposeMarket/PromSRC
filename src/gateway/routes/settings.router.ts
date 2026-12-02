@@ -18,7 +18,8 @@ import { resolveHookConfig, buildWebhookRouter } from '../comms/webhook-handler'
 import { getOllamaClient } from '../../agents/ollama-client';
 import { getCredentialHandler } from '../../security/credential-handler';
 import { hasReasoningCapabilityPolicy, normalizeReasoningEffort, normalizeSpeed } from '../../providers/reasoning-capabilities';
-import { resolveConfiguredAgentModel } from '../../agents/model-routing.js';
+import { resolveConfiguredAgentRouting } from '../../agents/model-routing.js';
+import { getTeamMemberAgentIds } from '../teams/managed-teams';
 import { EXTRA_SEARCH_PROVIDERS, searchProviderCatalog } from '../../tools/search-provider-registry.js';
 
 /** Copy new extra-provider credential fields from a request body. Masked/blank keys keep the stored value; url fields accept '' to clear. */
@@ -1504,17 +1505,14 @@ router.patch('/api/agents/:id/model', (req, res) => {
     agents[idx] = rest;
   }
   if (hasReasoning) {
-    const activeModel = model || agents[idx].model || resolveConfiguredAgentModel(current, agents[idx], {
-      isManager: agents[idx].isTeamManager === true,
-      isTeamMember: agents[idx].isTeamMember === true,
-      fallbackToPrimary: true,
-    }).model || '';
-    const { provider, model: modelName } = splitProviderModel(activeModel);
-    const effort = normalizeReasoningEffort(provider, modelName, requestedReasoning);
+    const route = resolveConfiguredAgentRouting(current, agents[idx], {
+      isTeamMember: getTeamMemberAgentIds().has(agentId),
+    });
+    const effort = normalizeReasoningEffort(route.providerId || '', route.modelName || '', requestedReasoning);
     if (requestedReasoning && !effort) {
       res.status(400).json({
         success: false,
-        error: `Reasoning effort "${requestedReasoning}" is not supported by ${activeModel || 'the selected model'}`,
+        error: `Reasoning effort "${requestedReasoning}" is not supported by ${route.model || 'the selected model'}`,
       });
       return;
     }

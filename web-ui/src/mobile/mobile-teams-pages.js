@@ -41,7 +41,7 @@ import {
   loadMemoryGraph,
   loadMobileApprovals,
   loadMobileTeamDetail,
-  loadMobileSubagentDetail,
+  loadMobileSubagents,
   loadMobileTeams,
   loadTeamChat,
   loadTeamChatStreamReplay,
@@ -485,10 +485,8 @@ async function _renderSubagentsTab(slot, team) {
   }
 
   const members = team.members.filter(m => m.id !== 'manager');
-  const agentDetails = new Map((await Promise.all(members.map(async (member) => {
-    const detail = await loadMobileSubagentDetail(member.id).catch(() => null);
-    return [member.id, detail];
-  }))).filter(([, detail]) => detail));
+  const profiles = members.length ? await loadMobileSubagents({ force: true }).catch(() => []) : [];
+  const agentDetails = new Map(profiles.map(profile => [profile.id, profile.raw]));
   const pickerScopes = [];
   const cards = members.map(m => {
     const s = states[m.id] || {};
