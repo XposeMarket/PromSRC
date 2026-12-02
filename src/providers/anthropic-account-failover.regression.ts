@@ -19,6 +19,7 @@ const MODEL = 'claude-opus-5-5';
 const USAGE_429 = JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: "This request would exceed your account's rate limit. Please try again later." } });
 const INVALID_400 = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'messages.0: bad input' } });
 const OVERLOAD = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+const API_500 = '{"type":"error","error":{"type":"api_error","message":"Internal server error"}}';
 const EXTRA_USAGE = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: "You're out of extra usage. Add more at claude.ai/settings/usage and keep going." } });
 
 // 1. Which failures move to the next account.
@@ -28,6 +29,17 @@ assert.equal(isAnthropicAccountFailure(400, EXTRA_USAGE, true), true, 'out of ex
 assert.equal(isAnthropicAccountFailure(400, INVALID_400), false, 'a bad request never burns other accounts');
 assert.equal(isAnthropicAccountFailure(529, OVERLOAD), false, 'overload is Anthropic capacity');
 assert.equal(isAnthropicAccountFailure(500, OVERLOAD), false, 'overloaded_error body on a 500');
+// Server and transient errors belong to Anthropic, not the account: they stay put.
+assert.equal(isAnthropicAccountFailure(500, API_500), false, 'plain 500 api_error');
+assert.equal(isAnthropicAccountFailure(503, ''), false, '503');
+assert.equal(isAnthropicAccountFailure(408, ''), false, '408');
+assert.equal(isAnthropicAccountFailure(409, ''), false, '409');
+// Account-owned: limits, auth and billing move.
+assert.equal(isAnthropicAccountFailure(429, ''), true, '429');
+assert.equal(isAnthropicAccountFailure(401, ''), true, '401');
+assert.equal(isAnthropicAccountFailure(402, ''), true, '402');
+assert.equal(isAnthropicAccountFailure(403, ''), true, '403');
+assert.equal(isAnthropicAccountFailure(400, 'You are out of usage credits'), true, 'a 400 that says the account is out of usage');
 
 // 2. Cooldown comes from the rejection's own reset headers.
 const now = 1_800_000_000_000;
@@ -136,6 +148,15 @@ async function main() {
     route({ 'acct-a': () => new Response(INVALID_400, { status: 400 }) });
     await assert.rejects(pool.chat(user, MODEL), /API error 400/);
     assert.deepEqual(seen.splice(0), ['acct-a']);
+
+    // 8b. A plain Anthropic 500 stays on account A: B is not tried, and A is not put on cooldown.
+    resetAnthropicAccountCooldowns();
+    route({ 'acct-a': () => new Response(API_500, { status: 500 }), 'acct-b': okToolCall });
+    await assert.rejects(pool.chat(user, MODEL), /API error 500/);
+    assert.deepEqual(seen.splice(0), ['acct-a'], 'a 500 never moves to another account');
+    route({ 'acct-a': okToolCall, 'acct-b': okToolCall });
+    await pool.chat(user, MODEL);
+    assert.deepEqual(seen.splice(0), ['acct-a'], 'A is not cooling down after a 500');
 
     // 9. Every account limited: each is tried once, then the limit error surfaces as before.
     resetAnthropicAccountCooldowns();

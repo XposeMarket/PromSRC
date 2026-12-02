@@ -276,7 +276,7 @@ import type {
 } from './LLMProvider';
 import { PROMPT_CACHE_MARKER } from './LLMProvider';
 import {
-  buildAuthHeaders, loadTokens,
+  buildAuthHeaders, loadTokens, hasStoredTokens,
   ANTHROPIC_API_BASE,
   invalidateClaudeCliVersionCache, isClaudeCodeVersionTooOldError,
 } from '../auth/anthropic-oauth';
@@ -957,7 +957,7 @@ export class AnthropicAdapter implements LLMProvider {
   }
 
   private accountConnected(accountId: string): boolean {
-    try { return loadTokens(this.configDir!, accountId) !== null; } catch { return false; }
+    try { return hasStoredTokens(this.configDir!, accountId); } catch { return false; }
   }
 
   async chat(messages: ChatMessage[], model: string, options?: ChatOptions): Promise<ChatResult> {

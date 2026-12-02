@@ -10,6 +10,8 @@
  *   rate limits, auth, billing, "out of extra usage"). Invalid requests stay
  *   put so a bad prompt can't burn through every account, and 529/overloaded
  *   is Anthropic capacity, which the adapter already backs off and retries.
+ *   5xx, 408 and 409 are server or transient request errors, not account
+ *   limits, so they stay on the selected account and start no cooldown.
  * - A failed account cools down until its reset (Anthropic's unified
  *   rate-limit headers or retry-after), so later calls go straight to an
  *   account that works instead of re-hitting the limit. Cooling accounts are
@@ -28,7 +30,10 @@ const accountKey = (accountId?: string): string => String(accountId || '').trim(
 /** True when another account may succeed where this one failed. */
 export function isAnthropicAccountFailure(status: number, raw: string, outOfExtraUsage = false): boolean {
   if (status === 529 || /"type"\s*:\s*"overloaded_error"/.test(String(raw || ''))) return false;
-  return outOfExtraUsage || isRetryableAccountFailure(status, raw);
+  if (outOfExtraUsage) return true;
+  if (status === 401 || status === 402 || status === 403 || status === 429) return true;
+  if (status === 408 || status === 409 || status >= 500) return false;
+  return isRetryableAccountFailure(status, raw);
 }
 
 /** Absolute ms from an epoch-seconds, epoch-ms or ISO header value; NaN when unusable. */
