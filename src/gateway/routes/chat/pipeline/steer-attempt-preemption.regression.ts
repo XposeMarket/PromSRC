@@ -297,6 +297,20 @@ async function attemptChecks(m: Mod) {
     onlyThink.push({ role: 'user', content: 'change course' });
     privateOnly.afterDrain(onlyThink, 1);
     assert.deepEqual(onlyThink.map((message) => message.role), ['user', 'user'], 'a private-only partial adds no assistant message');
+    // Unicode case expansion before the tag cannot shift the cut; a half-streamed tag is dropped.
+    const partialOf = (raw: string) => {
+      const turn = new m.SteerPreemptionTurn('rt', 'turn', 6, fakeDeps().deps);
+      const history: Array<{ role: string; content?: unknown }> = [{ role: 'user', content: 'go' }];
+      turn.notePreempted(raw, history.length);
+      history.push({ role: 'user', content: 'steer' });
+      turn.afterDrain(history, 1);
+      const assistant = history.find((message) => message.role === 'assistant');
+      return assistant ? String(assistant.content).split('\n\n[Reply interrupted')[0] : null;
+    };
+    const wide = '\u0130'.repeat(12);
+    assert.equal(partialOf(`${wide} visible <THINK>SECRET`), `${wide} visible`, 'only the public prefix reaches the replacement request');
+    assert.equal(partialOf('a <think>SECRET_B</think> b </think> c <thi'), 'a  b  c');
+    assert.equal(partialOf('plain text'), 'plain text');
   }
 }
 

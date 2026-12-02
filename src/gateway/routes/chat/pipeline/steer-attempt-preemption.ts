@@ -291,7 +291,10 @@ export class SteerPreemptionTurn {
     this.replacementRound = true;
     // The replacement model sees only what the user saw: inline think blocks in
     // raw token text (including one still open at the preempt) are dropped.
-    const text = stripExplicitThinkTags(String(visibleText || '')).cleaned.trim();
+    // A preempt can also land mid-tag: drop a trailing, half-streamed opening tag.
+    const text = stripExplicitThinkTags(String(visibleText || '')).cleaned
+      .replace(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '')
+      .trim();
     this.pendingPartial = text ? { index: messageCount, text } : null;
   }
 
