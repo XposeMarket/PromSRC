@@ -99,7 +99,9 @@ export function setHandoffRecoveryHandler(handler: ((runtimeIds?: string[], host
 }
 
 function scheduleRecoveryPass(reason: string, runtimeIds: string[], hostPid: number): void {
-  if (!recoveryHandler || !runtimeIds.length) return;
+  // Even with no interrupted runtimes, a released host may still own queued
+  // background executions; the pid-scoped pass recovers those.
+  if (!recoveryHandler) return;
   // A gateway that is itself draining is no longer the owner of new work; the
   // newest replacement (which also adopted this host) runs recovery instead.
   if (isGatewayDraining()) {
@@ -123,7 +125,7 @@ function scheduleRecoveryPass(reason: string, runtimeIds: string[], hostPid: num
       return;
     }
     try {
-      console.log(`[gateway-handoff] running interrupted-runtime recovery for ${ids.length} runtime(s) (${reason})`);
+      console.log(`[gateway-handoff] running interrupted-runtime recovery for ${ids.length} runtime(s) and host(s) ${pids.join(', ')} (${reason})`);
       recoveryHandler?.(ids, pids);
     } catch (error: any) {
       console.warn('[gateway-handoff] recovery pass failed:', error?.message || error);

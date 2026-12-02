@@ -303,10 +303,12 @@ async function main(): Promise<void> {
     let recoveries = 0;
     const releasedIds: string[] = [];
     const releasedPids: number[] = [];
+    const handlerCalls: Array<{ ids: string[]; pids: number[] }> = [];
     bridge.setHandoffRecoveryHandler((ids, pids) => {
       recoveries += 1;
       releasedIds.push(...(ids || []));
       releasedPids.push(...(pids || []));
+      handlerCalls.push({ ids: ids || [], pids: pids || [] });
     });
     try {
       // A fresh (cold) process: the ledger says gateway 6464 runs a turn, 6464 is
@@ -370,6 +372,20 @@ async function main(): Promise<void> {
         alive.delete(reusedPid);
         assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [reusedPid], 'POSIX: released once it exits');
       }
+
+      // A held host with no running ledger rows still owns queued background
+      // work: its death releases it, and the pass runs pid-scoped with no ids.
+      const heldPid = 7171;
+      alive.add(heldPid);
+      const held = await startSilentHost(stateDir, protocol, heldPid);
+      await bridge.adoptGatewayHandoffHostsAtBoot();
+      await held.close();
+      alive.delete(heldPid);
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [heldPid]);
+      await waitFor(() => handlerCalls.some((call) => call.pids.includes(heldPid)), 2_000, 'a held host with no runtimes still runs its pid-scoped pass');
+      const heldCalls = handlerCalls.filter((call) => call.pids.includes(heldPid));
+      assert.equal(heldCalls.length, 1, 'the released host is recovered exactly once');
+      assert.deepEqual(heldCalls[0].ids, [], 'no runtime ids were released');
 
       // A compact hello never erases the detail recovery needs.
       registry.upsertRemoteLiveRuntime(8181, {
