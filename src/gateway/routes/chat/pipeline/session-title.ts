@@ -16,7 +16,10 @@ function titleValue(line: string): string {
   return title;
 }
 
-type Phase = 'lead' | 'header' | 'trail' | 'drop' | 'body';
+type Phase = 'lead' | 'header' | 'await' | 'trail' | 'body';
+
+// A marker line held this long with no ]] or newline is answer text, not a name.
+const MAX_HOLD = 1000;
 
 // Before the reserved prefix only a short whitespace run and one optional ** may
 // appear. Anything else that cannot become the prefix is released at once.
@@ -31,19 +34,27 @@ function leadInfo(s: string): { state: 'need' | 'miss' | 'match'; start: number;
   return { state: rest.startsWith(PREFIX) ? 'match' : 'miss', start, bold };
 }
 
-// One assistant item. A header ends at the first ]] within MAX_HEADER; only when
-// no such ]] arrives before a newline (or MAX_HEADER passes) is the rest of that
-// line dropped. Text after a valid header is ordinary text and streams at once.
+// The words of a marker line without the reserved marker itself.
+function markerText(fromPrefix: string): string {
+  return fromPrefix.slice(PREFIX.length).replace(/^[ \t]+/, '');
+}
+
+// One assistant item. A header ends at the first ]] within MAX_HEADER; text after
+// a valid header is ordinary text and streams at once. A marker that never closes
+// must not take the answer with it: a short marker line followed by more text is
+// a forgotten ]] and is dropped, an over-long one that does close is stripped,
+// and anything else (the whole reply on that line, or a long unclosed line) is
+// shown without the marker.
 class ItemHeader {
   private phase: Phase = 'lead';
   private held = '';
   private start = 0;
   private bold = false;
+  private line = '';
   reserved = false;
   title = '';
   push(text: string): string {
     if (!text || this.phase === 'body') return text;
-    if (this.phase === 'drop') return this.dropTo(text);
     this.held += text;
     if (this.phase === 'lead') {
       const info = leadInfo(this.held);
@@ -54,7 +65,9 @@ class ItemHeader {
       this.start = info.start;
       this.bold = info.bold;
     }
-    return this.phase === 'header' ? this.header() : this.trail();
+    if (this.phase === 'header') return this.header();
+    if (this.phase === 'await') return this.await();
+    return this.trail();
   }
   close(): string {
     let tail = '';
@@ -62,22 +75,21 @@ class ItemHeader {
       const reserved = /^\s*(?:\*\*)?\[\[prom-/.test(this.held);
       this.reserved ||= reserved;
       if (!reserved) tail = this.held;
+    } else if (this.phase === 'header') {
+      // The reply ended on the marker line. Only an over-long header (it did
+      // close) has nothing to show; otherwise that line was the answer.
+      if (this.held.indexOf(']]', this.start) < 0) tail = markerText(this.held.slice(this.start));
+    } else if (this.phase === 'await') {
+      tail = this.line;
     }
     this.phase = 'body';
     this.held = '';
     return tail;
   }
-  private release(): string {
-    const text = this.held;
+  private release(text = this.held): string {
     this.held = '';
     this.phase = 'body';
     return text;
-  }
-  private dropTo(text: string): string {
-    const nl = text.indexOf('\n');
-    if (nl < 0) return '';
-    this.phase = 'body';
-    return text.slice(nl + 1);
   }
   private header(): string {
     const limit = this.start + MAX_HEADER;
@@ -90,16 +102,23 @@ class ItemHeader {
       return this.trail();
     }
     if (nl >= 0) {
+      const line = this.held.slice(this.start, nl);
       const rest = this.held.slice(nl + 1);
-      this.held = '';
-      this.phase = 'body';
-      return rest;
+      if (close >= 0 && close < nl) return this.release(rest); // over-long header: strip it
+      if (line.length > MAX_HEADER) return this.release(markerText(this.held.slice(this.start)));
+      this.line = markerText(line).replace(/\r$/, '');
+      this.held = rest;
+      this.phase = 'await';
+      return this.await();
     }
-    if (this.held.length >= limit) {
-      this.held = '';
-      this.phase = 'drop';
-    }
+    if (this.held.length - this.start > MAX_HOLD) return this.release(markerText(this.held.slice(this.start)));
     return '';
+  }
+  // After a short unclosed marker line: the first visible character decides
+  // whether it was a forgotten ]] (more text follows) or the whole answer.
+  private await(): string {
+    if (!/\S/.test(this.held)) return '';
+    return this.release(this.held.replace(/^(?:[ \t]*\r?\n)+/, ''));
   }
   // After a valid header: an optional closing ** (bold form), then one space, or
   // one line break plus one blank line. Waits only for the few chars that decide.
