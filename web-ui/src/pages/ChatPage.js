@@ -27,6 +27,7 @@ import { CHAT_COMPOSER_SUGGESTION_LIMIT, CHAT_SKILL_TRIGGER, getChatSlashCommand
 import { createDormantSceneDocument, loadCreativeSceneGraph } from '../features/chat/optional/creative-scene-runtime.js';
 import { loadCodingDiffRenderer, loadProcessRunCards, loadSourcePanelEnvironment } from '../features/chat/optional/chat-detail-runtime.js';
 import { createRightPanelTabs } from '../features/right-panel/right-panel-tabs.js';
+import { renderSitePermissionBar } from '../features/browser-settings/site-permissions.js';
 import { lazyFolderRow, loadLazyFolder, canvasListPages } from '../features/right-panel/canvas-lazy-folders.js';
 import {
   appendCommandTerminalChunkToDom,
@@ -4022,6 +4023,9 @@ function ensureNativeBrowserSurfaceStateListener() {
     if (!nativeState || typeof nativeState !== 'object') return;
     const sid = String(nativeState.sessionId || '').trim();
     if (!sid || sid !== getBrowserCanvasVisibleSessionId()) return;
+    // Site permission requests for the tab on screen: a bar above the page;
+    // the native page moves down under it.
+    renderSitePermissionBar(nativeState.permissionPrompts, { onLayout: () => queueNativeBrowserSurfaceSync({ force: true }) });
     const state = getBrowserCanvasState();
     // Hiding the native view should not erase this session's browser context
     // while tabs still exist. Closing the last tab sends an empty tab list and

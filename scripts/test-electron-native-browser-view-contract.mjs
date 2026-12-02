@@ -48,6 +48,13 @@ assert.match(mainSource, /case '\/viewport': return viewportNativeBrowserSurface
 assert.match(mainSource, /collectNativeFrameElements\(wc, result\)/, 'snapshots must include iframe elements');
 assert.match(mainSource, /meta\.frameRefs\?\.get\(Number\(payload\.ref\)\)/, 'frame refs must route clicks and fills into their frame');
 assert.match(mainSource, /nativeKeyEventParams\(type, key, held\)/, 'key chords must carry modifiers');
+// Site permissions: every in-app session gets the handlers before its first page loads.
+assert.match(mainSource, /function ensureNativeBrowserNetworkObserver\(view, partition\) \{[\s\S]{0,200}ensureNativeBrowserPermissionHandlers\(networkSession, key\)/, 'permission handlers are installed with the network observer');
+assert.match(mainSource, /networkSession\.setPermissionRequestHandler\(/, 'in-app sessions must not keep Electron\'s grant-everything default');
+assert.match(mainSource, /networkSession\.setPermissionCheckHandler\(/);
+assert.match(mainSource, /networkSession\.setDevicePermissionHandler\?\.\(\(\) => false\)/);
+assert.match(mainSource, /networkSession\.setDisplayMediaRequestHandler\?\.\(/);
+assert.match(mainSource, /new WeakSet\(\)/, 'handlers are tracked per Session object');
 assert.match(mainSource, /case '\/console'/, 'native browser RPC must expose console diagnostics');
 assert.match(mainSource, /case '\/network'/, 'native browser RPC must expose network diagnostics');
 assert.match(mainSource, /case '\/dialog-arm'/, 'native browser RPC must let a tool choose the answer to a page dialog');

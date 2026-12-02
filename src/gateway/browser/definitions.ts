@@ -22,12 +22,12 @@ export function getBrowserToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'browser_session',
-        description: 'Unified browser session/navigation wrapper. Use for health checks, profile target selection, opening URLs, tab management, and closing the browser lane. ad_blocking shows the in-app browser\'s ad/tracker blocking and tab memory status; with site + allow_ads:true it lets one site show ads (use when a page breaks or asks to turn the ad blocker off), allow_ads:false blocks them again. viewport (in-app browser) reports the page size; width+height fix it for this tab, mobile:true gives a phone-sized touch page (mobile:false goes back), zoom sets page zoom (per site, like Chrome), reset:true undoes all of it.',
+        description: 'Unified browser session/navigation wrapper. Use for health checks, profile target selection, opening URLs, tab management, and closing the browser lane. ad_blocking shows the in-app browser\'s ad/tracker blocking and tab memory status; with site + allow_ads:true it lets one site show ads (use when a page breaks or asks to turn the ad blocker off), allow_ads:false blocks them again. viewport (in-app browser) reports the page size; width+height fix it for this tab, mobile:true gives a phone-sized touch page (mobile:false goes back), zoom sets page zoom (per site, like Chrome), reset:true undoes all of it. site_permissions lists pages waiting for camera/microphone/location/notification/clipboard permission and the user\'s remembered answers; only the user can answer or change them.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['doctor', 'set_profile_target', 'open', 'list_tabs', 'select_tab', 'new_tab', 'close_tab', 'close', 'chrome_accounts', 'ad_blocking', 'viewport'] },
+            action: { type: 'string', enum: ['doctor', 'set_profile_target', 'open', 'list_tabs', 'select_tab', 'new_tab', 'close_tab', 'close', 'chrome_accounts', 'ad_blocking', 'viewport', 'site_permissions'] },
             url: { type: 'string', description: 'URL for open/new_tab.' },
             target: { type: 'string', enum: ['inhouse', 'prometheus', 'user_chrome'], default: 'inhouse', description: 'Browser target for open/set_profile_target. On Electron desktop, omit this to use the embedded in-house browser. prometheus is the secondary Prometheus-owned Chrome/CDP lane; user_chrome is the paired real Chrome extension lane.' },
             profile: { type: 'string', enum: ['inhouse', 'prometheus', 'user_chrome'], description: 'Alias for target. Defaults to inhouse on Electron desktop.' },

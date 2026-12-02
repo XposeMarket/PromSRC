@@ -495,6 +495,21 @@ export class PrometheusQuestionQueue {
   }
 }
 
+// Cards answered by code rather than by a waiting chat turn (in-app browser
+// site permissions): matched by their first question's id prefix. Their answer
+// runs the resolver, from any gateway process (even after a restart), and never
+// queues a chat "resume" prompt.
+type QuestionKindResolver = (record: PrometheusQuestionRecord) => void;
+const questionKindResolvers = new Map<string, QuestionKindResolver>();
+export function registerQuestionKindResolver(questionIdPrefix: string, resolver: QuestionKindResolver): void {
+  questionKindResolvers.set(String(questionIdPrefix), resolver);
+}
+function questionKindResolverFor(record: PrometheusQuestionRecord): QuestionKindResolver | null {
+  const qid = String(record?.questions?.[0]?.id || '');
+  for (const [prefix, resolver] of questionKindResolvers) if (prefix && qid.startsWith(prefix)) return resolver;
+  return null;
+}
+
 let questionQueueInstance: PrometheusQuestionQueue | null = null;
 
 export function getPrometheusQuestionQueue(): PrometheusQuestionQueue {
@@ -546,12 +561,16 @@ export function submitPrometheusQuestionResponse(input: SubmitPrometheusQuestion
   }
   const resolved = queue.submit(questionId, answers, input.generalOther, resolvedBy);
   if (!resolved) return { success: false, statusCode: 409, error: 'Question could not be answered' };
+  const kindResolver = questionKindResolverFor(resolved);
+  if (kindResolver) {
+    try { kindResolver(resolved); } catch (err: any) { console.warn('[PrometheusQuestions] card resolver failed:', err?.message || err); }
+  }
 
   let resumePrompt = '';
   // The waiter may register just after a fast mobile answer on an older
   // gateway. Its foreground runtime is still alive, so sending a fallback
   // prompt would queue a second turn behind the original completed answer.
-  if (!hadLiveWaiter && !hasLiveQuestionSessionOwner(resolved)) {
+  if (!kindResolver && !hadLiveWaiter && !hasLiveQuestionSessionOwner(resolved)) {
     resumePrompt = [
       `The pending Prometheus question "${resolved.id}" was answered after its original chat turn was interrupted.`,
       `Original question prompt: ${resolved.prompt}`,

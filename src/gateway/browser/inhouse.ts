@@ -105,6 +105,14 @@ function inHouseResultNotes(data: any): string[] {
   return [...dialogs, ...tabNotes];
 }
 
+// Waiting site-permission requests in a reply go to inapp-site-permissions.ts
+// (registered there, so this module has no import cycle with it).
+type PermissionRequestListener = (sessionId: string, requests: unknown[]) => void;
+let permissionRequestListener: PermissionRequestListener | null = null;
+export function setInHousePermissionRequestListener(listener: PermissionRequestListener | null): void {
+  permissionRequestListener = listener;
+}
+
 export async function callInHouseBrowser<T = any>(route: string, payload: Record<string, any> = {}, timeoutMs?: number): Promise<T> {
   const cfg = getInHouseBrowserRpcConfig();
   if (!cfg) {
@@ -135,7 +143,13 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
   } catch {
     throw new Error(`Invalid JSON from in-house browser (${route}); session=${String(payload.sessionId || '')}.`);
   }
-  if (payload?.sessionId) rememberInHouseDialogNotes(String(payload.sessionId), inHouseResultNotes(data));
+  if (payload?.sessionId) {
+    rememberInHouseDialogNotes(String(payload.sessionId), inHouseResultNotes(data));
+    // An empty list still matters: it lets stale permission cards be cancelled.
+    if (permissionRequestListener) {
+      try { permissionRequestListener(String(payload.sessionId), Array.isArray(data?.permissionRequests) ? data.permissionRequests : []); } catch {}
+    }
+  }
   if (!resp.ok || data?.ok === false || data?.error) {
     throw new Error(String(data?.error || `In-house browser RPC failed (${resp.status}).`));
   }

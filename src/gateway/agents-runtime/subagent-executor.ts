@@ -3432,6 +3432,7 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'browser_chrome_accounts':
       case 'browser_ad_blocking':
       case 'browser_viewport':
+      case 'browser_site_permissions':
       case 'browser_doctor':
       case 'browser_set_profile_target':
       case 'browser_open':
