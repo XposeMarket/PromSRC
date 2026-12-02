@@ -44,12 +44,19 @@ export const MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS = 48_000;
 
 const THINK_OPEN_TAG = '<think>';
 const THINK_CLOSE_TAG = '</think>';
+// Matched against the ORIGINAL text: lowercasing first can change string length
+// (e.g. U+0130) and shift slice offsets into a private block.
+const THINK_OPEN_RE = /<think>/i;
+const THINK_CLOSE_RE = /<\/think>/i;
 
-/** Length of the longest suffix of `text` that is a proper prefix of `tag` (case-insensitive). */
+/** Frame types that end a provider response's text, so the next text starts a fresh response. */
+const PUBLIC_THINK_RESET_FRAMES = new Set(['provider_attempt_superseded', 'tool_call', 'tool_result']);
+
+/** Length of the longest suffix of `text` that is a proper prefix of `tag` (ASCII case-insensitive). */
 function partialTagSuffixLength(text: string, tag: string): number {
-  const lower = text.toLowerCase();
-  for (let k = Math.min(tag.length - 1, lower.length); k > 0; k--) {
-    if (tag.startsWith(lower.slice(-k))) return k;
+  for (let k = Math.min(tag.length - 1, text.length); k > 0; k--) {
+    const tail = text.slice(-k);
+    if (/^[\x00-\x7f]*$/.test(tail) && tag.startsWith(tail.toLowerCase())) return k;
   }
   return 0;
 }
@@ -66,9 +73,8 @@ function publicTextOutsideThink(stream: MainChatStreamState, chunk: string): str
   state.carry = '';
   let out = '';
   while (rest) {
-    const lower = rest.toLowerCase();
     if (state.inThink) {
-      const close = lower.indexOf(THINK_CLOSE_TAG);
+      const close = rest.search(THINK_CLOSE_RE);
       if (close < 0) {
         const keep = partialTagSuffixLength(rest, THINK_CLOSE_TAG);
         state.carry = keep ? rest.slice(-keep) : '';
@@ -78,8 +84,8 @@ function publicTextOutsideThink(stream: MainChatStreamState, chunk: string): str
       state.inThink = false;
       continue;
     }
-    const open = lower.indexOf(THINK_OPEN_TAG);
-    const close = lower.indexOf(THINK_CLOSE_TAG);
+    const open = rest.search(THINK_OPEN_RE);
+    const close = rest.search(THINK_CLOSE_RE);
     if (close >= 0 && (open < 0 || close < open)) {
       out += rest.slice(0, close); // stray close tag: drop the tag only, like stripExplicitThinkTags
       rest = rest.slice(close + THINK_CLOSE_TAG.length);
@@ -278,7 +284,9 @@ function appendMainChatStreamEvent(sessionId: string, streamId: string, type: st
     data: cleanData,
   };
   if (frame.type === 'progress_state') stream.progressState = frame.data;
-  if (frame.type === 'token') recordMainChatPublicToken(stream, frame);
+  // Only a live stream records answer text; a late token after finish must not refill the freed buffer.
+  if (frame.type === 'token' && stream.active) recordMainChatPublicToken(stream, frame);
+  else if (PUBLIC_THINK_RESET_FRAMES.has(frame.type)) stream.publicThinkState = undefined;
   const delivery = classifyMainChatStreamEvent(frame.type, frame.data);
   const retain = delivery.retain;
   if (retain) {

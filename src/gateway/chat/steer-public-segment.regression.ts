@@ -52,6 +52,7 @@ async function main() {
   assert.equal(serialized.includes('PRIVATE_THOUGHT'), false, 'private thinking is never persisted');
   assert.equal(serialized.includes('Summary header'), false, 'reasoning summary is not promoted into the answer row');
   assert.equal((first.body as any).beforeMessageId, b1.messageId);
+  assert.equal((first.body as any).beforeContent, 'Step 1: Design the page.', 'clients get the canonical filtered segment text');
 
   // Round 2 (after the first steer): new public text, then a second steer.
   frame('token', { text: 'Step 2 text' });
@@ -76,6 +77,7 @@ async function main() {
   assert.equal(third.status, 200, JSON.stringify(third.body));
   assert.equal(beforeRows().length, 2, 'empty segment does not persist a blank before row');
   assert.equal((third.body as any).beforeMessageId, undefined);
+  assert.equal((third.body as any).beforeContent, '', 'an intentionally absent row is explicit, not mistaken for an old gateway');
 
   // Inline think blocks are raw in token frames until the provider response completes.
   // Tags split across frames and a steer while the block is still open must not leak.
@@ -92,6 +94,24 @@ async function main() {
   const b5 = beforeRows().at(-1) as any;
   assert.equal(b5.content, 'Visible B', 'think content continuing from the previous segment is dropped');
   assert.equal(JSON.stringify(getSession(sid).history).includes('SECRET_PLAN'), false, 'no inline think text in durable history');
+
+  // Lowercasing can change string length (U+0130); delimiter offsets must come from the original text.
+  frame('token', { text: '\u0130\u0130\u0130\u0130\u0130\u0130 <think>SECRET_UNICODE</think> tail' });
+  steer('unicode prefix');
+  const bu = beforeRows().at(-1) as any;
+  assert.equal(bu.content, '\u0130\u0130\u0130\u0130\u0130\u0130  tail', 'exactly the text outside the think block');
+  assert.equal(String(bu.content).includes('SECRET_UNICODE'), false, 'unicode prefix cannot shift the think offset');
+  assert.equal(String(bu.content).includes('think'), false, 'no tag fragments persist');
+  assert.ok(String(bu.content).startsWith('\u0130\u0130\u0130\u0130\u0130\u0130') && String(bu.content).endsWith('tail'));
+
+  // A preempted attempt that stopped inside a think block must not mute its replacement.
+  frame('token', { text: 'Visible C <think>SECRET_C' });
+  steer('preempt while thinking');
+  assert.equal((beforeRows().at(-1) as any).content, 'Visible C');
+  frame('provider_attempt_superseded', { attemptId: 'a1', beforeDispatch: false, visibleChars: 9 });
+  frame('token', { text: 'Replacement text' });
+  steer('second preemption');
+  assert.equal((beforeRows().at(-1) as any).content, 'Replacement text', 'fresh provider attempt starts outside any think block');
 
   // Replacement final stream is not part of the split: text after the boundary stays out of before rows.
   frame('token', { text: 'Final answer' });
@@ -112,6 +132,8 @@ async function main() {
   assert.equal(live.publicTokens, undefined, 'finished stream drops its public token buffer');
   assert.equal(live.publicTokenChars, 0);
   assert.equal(live.events.length, eventsBefore, 'replay events are untouched');
+  frame('token', { text: 'late token after finish' });
+  assert.equal(live.publicTokens, undefined, 'a late token does not refill a finished stream buffer');
 
   registry.finishLiveRuntime(runtimeId);
   console.log('PASS steer public segment: text persisted once per segment, private excluded, repeat steers isolated, no blank row');

@@ -24,4 +24,17 @@ state.streamingAIText='New continuation';split(2);assert.equal(state.streamingAI
   const row=session.history[4];assert.equal(row.workflowPart,'before_interruption');assert.equal(row.content,'');assert.equal(textTraces(row,'Fallback text'),1);
   const ids=row.liveTraceEntries.map(e=>e.id);assert.equal(new Set(ids).size,ids.length);
 }
+// Current gateway: canonical filtered text wins over the raw local buffer (which may hold inline think text).
+{
+  state.streamingAIText='Shown <think>RAW_PRIVATE';state.liveTraceEntries=[];
+  appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer4',data:{messageId:'steer4',beforeMessageId:'before4',beforeContent:'Shown',workflowGroupId:'chat_steer_4'},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
+  const row=session.history.find(r=>r.messageId==='before4');assert.equal(row.content,'Shown');assert.equal(JSON.stringify(row).includes('RAW_PRIVATE'),false);
+  // Server intentionally made no before-row ('' canonical): never backfill from the raw buffer, no commentary.
+  state.streamingAIText='<think>ONLY_PRIVATE';state.liveTraceEntries=[{type:'tool',text:'ran a tool'}];
+  appendChatSteerWorkflowSplit({sessionId:'dummy',steerText:'steer5',data:{messageId:'steer5',beforeContent:'',workflowGroupId:'chat_steer_5'},getSession:()=>session,getStreamState:()=>state,workflowGroupIds:()=>[],addProcessEntry:()=>{}});
+  const row5=session.history.find(r=>r.workflowGroupId==='chat_steer_5'&&r.role==='assistant');assert.equal(row5.content,'');assert.equal(JSON.stringify(row5).includes('ONLY_PRIVATE'),false);
+  // Legacy fallback commentary is sanitized too.
+  state.streamingAIText='Legacy visible <think>LEGACY_PRIVATE';state.liveTraceEntries=[];split(6,false);
+  const row6=session.history.find(r=>r.workflowGroupId==='chat_steer_6'&&r.role==='assistant');assert.equal(textTraces(row6,'Legacy visible'),1);assert.equal(JSON.stringify(row6).includes('LEGACY_PRIVATE'),false);
+}
 console.log('real desktop steer splitter keeps the visible partial as answer text when the server owns the row, commentary fallback otherwise, resets continuation PASS');

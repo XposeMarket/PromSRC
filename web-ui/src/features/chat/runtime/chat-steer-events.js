@@ -12,6 +12,15 @@ export function steerAttachmentsToPreviews(attachments) {
   }).filter((attachment) => attachment.dataUrl);
 }
 
+// Same rule as the gateway's stripExplicitThinkTags: drop closed think blocks,
+// everything after an unclosed opening tag, and stray closing tags.
+export function stripInlineThinkText(text) {
+  let out = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const open = out.search(/<think>/i);
+  if (open >= 0) out = out.slice(0, open);
+  return out.replace(/<\/think>/gi, '').trim();
+}
+
 export function findChatSteerRow(history, data = {}) {
   return (Array.isArray(history) ? history : []).find((row) => row?.role === 'user'
     && ((data.messageId && row.messageId === data.messageId)
@@ -48,16 +57,18 @@ export function appendChatSteerWorkflowSplit({
   const traces = Array.isArray(st?.liveTraceEntries) ? st.liveTraceEntries.slice() : [];
   // A steer can arrive between a public token and the next tool event. Capture
   // that visible buffer here; the tool-start mover has not run yet.
-  const pendingAnswer = String(st?.streamingAIText || '').trim();
-  // When the gateway persisted its own before-row it already saved this segment's
-  // public text as the row content. Keep the same text as content here (as mobile
-  // does) so the live row matches the durable one after sync/reload, instead of
-  // demoting the visible answer into a synthetic thought.
+  const pendingAnswer = stripInlineThinkText(st?.streamingAIText);
+  // Current gateways send the canonical, think-filtered segment text (beforeContent,
+  // '' when the segment had none). Use it as the row's answer text, as mobile and
+  // the durable row do, so sync/reload never adds the raw local buffer. Older
+  // gateways only send beforeMessageId; fall back to the sanitized local text.
+  const canonicalBefore = typeof data.beforeContent === 'string' ? data.beforeContent.trim() : null;
   const serverOwnsBefore = !!String(data.beforeMessageId || '').trim();
+  const beforeContent = canonicalBefore !== null ? canonicalBefore : (serverOwnsBefore ? pendingAnswer : '');
   // Deterministic id (no Date.now()) so a re-applied steer event cannot duplicate the captured text.
   const stableSteerId = String(data.eventId || data.workflowGroupId || data.beforeMessageId || '').trim();
   const commentaryId = `steer_commentary_${stableSteerId || `len_${pendingAnswer.length}`}`;
-  if (pendingAnswer && !serverOwnsBefore && !traces.some((trace) => trace?.id === commentaryId)) traces.push({
+  if (pendingAnswer && canonicalBefore === null && !serverOwnsBefore && !traces.some((trace) => trace?.id === commentaryId)) traces.push({
     id: commentaryId,
     type: 'think', text: pendingAnswer, time: Date.now(),
     extra: { source: 'agent_thought', visibility: 'user', reasoningKind: 'full_thought' },
@@ -76,7 +87,7 @@ export function appendChatSteerWorkflowSplit({
   addProcessEntry?.(sid, 'warn', `Chat steer queued: ${text.slice(0, 180)}`, { actor: 'Chat Steer', eventId: data.eventId, runtimeId: data.runtimeId });
   const continuationStart = sess.processLog.length;
   if (st || entries.length || traces.length) sess.history.push({
-    role: 'assistant', content: serverOwnsBefore ? pendingAnswer : '', timestamp: Date.now(), workStartedAt: started,
+    role: 'assistant', content: beforeContent, timestamp: Date.now(), workStartedAt: started,
     liveTraceEntries: traces, processEntries: entries, _steerTimerAnchor: timerAnchor,
     suppressWorkTimer: !timerAnchor, workflowGroupId: groupId, workflowPart: 'before_interruption',
     workflowLabel: 'Tool stream before steer', ...(data.beforeMessageId ? { messageId: data.beforeMessageId } : {}),

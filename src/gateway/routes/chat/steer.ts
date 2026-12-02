@@ -240,6 +240,9 @@ export function applyChatSteer(
       workflowGroupId: durableSteer?.workflowGroupId,
       messageId: durableSteer?.messageId,
       beforeMessageId: durableBefore?.messageId,
+      // Canonical, think-filtered segment text ('' when none). Clients use this
+      // instead of their raw stream buffer so a synced row never gains private text.
+      ...(durableSteer ? { beforeContent: String(durableBefore?.content || '') } : {}),
       workflowBoundarySeq: durableSteer?.workflowBoundarySeq,
       workflowStreamId: durableSteer?.workflowStreamId,
       timestamp: durableSteer?.timestamp,
@@ -263,6 +266,7 @@ export function applyChatSteer(
         workflowBoundarySeq: durableSteer.workflowBoundarySeq,
         workflowStreamId: durableSteer.workflowStreamId,
         ...(durableBefore ? { beforeMessageId: durableBefore.messageId } : {}),
+        beforeContent: String(durableBefore?.content || ''),
       } : {}),
     } };
   } catch (err: any) {
