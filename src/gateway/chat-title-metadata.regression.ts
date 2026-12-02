@@ -29,6 +29,12 @@ async function main() {
       ['[[prom-title:Kyoto Trip\r\n  indented code', '  indented code', ''],
       // An over-long header that does close is still stripped.
       ['[[prom-title:' + 'Long title words '.repeat(7) + ']]\nHello', 'Hello', ''],
+      // An over-long header that closes keeps the answer text after its ]] (same line too).
+      ['[[prom-title:' + 'Long title words '.repeat(7) + ']] Sure, the answer is 42.\nMore', 'Sure, the answer is 42.\nMore', ''],
+      ['[[prom-title:' + 'Long title words '.repeat(7) + ']] Sure, the answer is 42.', 'Sure, the answer is 42.', ''],
+      ['**[[prom-title:' + 'Long title words '.repeat(7) + ']]** Sure, the answer is 42.', 'Sure, the answer is 42.', ''],
+      // A short unclosed line that reads as a sentence is answer text, not a forgotten ]].
+      ['[[prom-title:Sure, the answer is 42.\nHere is why: math.', 'Sure, the answer is 42.\nHere is why: math.', ''],
       ['[[prom-title:Do not expose a@b.com]]\nHello', 'Hello', ''],
       ['[[prom-title:Kyoto Trip]] Sure, the answer is 42.', 'Sure, the answer is 42.', 'Kyoto Trip'],
       ['[[prom-title:Kyoto Trip]] Para one.\n\nPara two.', 'Para one.\n\nPara two.', 'Kyoto Trip'],

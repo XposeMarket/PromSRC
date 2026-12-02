@@ -39,18 +39,26 @@ function markerText(fromPrefix: string): string {
   return fromPrefix.slice(PREFIX.length).replace(/^[ \t]+/, '');
 }
 
-// One assistant item. A header ends at the first ]] within MAX_HEADER; text after
-// a valid header is ordinary text and streams at once. A marker that never closes
-// must not take the answer with it: a short marker line followed by more text is
-// a forgotten ]] and is dropped, an over-long one that does close is stripped,
-// and anything else (the whole reply on that line, or a long unclosed line) is
-// shown without the marker.
+// A short unclosed marker line is a forgotten ]] only when it reads as a title:
+// a valid title that does not end a sentence.
+function looksLikeTitle(line: string): boolean {
+  return titleValue(PREFIX + line + ']]') !== '' && !/[.?!]$/.test(line.trim());
+}
+
+// One assistant item. A header ends at the first ]] before a newline; a valid
+// title is kept as the name and text after it streams at once. A title that is
+// over-long (or invalid) is dropped, but the text after its ]] is still answer
+// text and is kept. A marker line that never closes must not take the answer with
+// it: a short title-like line followed by more text is a forgotten ]] and is
+// dropped, any other unclosed line is shown without the marker, and a long
+// unclosed line is released once it passes MAX_HOLD.
 class ItemHeader {
   private phase: Phase = 'lead';
   private held = '';
   private start = 0;
   private bold = false;
   private line = '';
+  private eol = '\n';
   reserved = false;
   title = '';
   push(text: string): string {
@@ -76,9 +84,9 @@ class ItemHeader {
       this.reserved ||= reserved;
       if (!reserved) tail = this.held;
     } else if (this.phase === 'header') {
-      // The reply ended on the marker line. Only an over-long header (it did
-      // close) has nothing to show; otherwise that line was the answer.
-      if (this.held.indexOf(']]', this.start) < 0) tail = markerText(this.held.slice(this.start));
+      // The reply ended on a marker line with no ]] and no newline (header() ends
+      // the header at any ]] before a newline), so the line is answer text.
+      tail = markerText(this.held.slice(this.start));
     } else if (this.phase === 'await') {
       tail = this.line;
     }
@@ -92,10 +100,13 @@ class ItemHeader {
     return text;
   }
   private header(): string {
-    const limit = this.start + MAX_HEADER;
     const close = this.held.indexOf(']]', this.start);
     const nl = this.held.indexOf('\n', this.start);
-    if (close >= 0 && close + 2 <= limit && (nl < 0 || close < nl)) {
+    // Any ]] before the first newline ends the header. An over-long one is dropped
+    // by titleValue, and the text after it goes through trail(), so nothing is lost.
+    // It counts only inside the MAX_HOLD window, so one-shot and char-by-char input
+    // take the same path.
+    if (close >= 0 && close + 2 - this.start <= MAX_HOLD + 1 && (nl < 0 || close < nl)) {
       this.title = titleValue(this.held.slice(this.start, close + 2));
       this.held = this.held.slice(close + 2);
       this.phase = 'trail';
@@ -103,23 +114,25 @@ class ItemHeader {
     }
     if (nl >= 0) {
       const line = this.held.slice(this.start, nl);
-      const rest = this.held.slice(nl + 1);
-      if (close >= 0 && close < nl) return this.release(rest); // over-long header: strip it
       if (line.length > MAX_HEADER) return this.release(markerText(this.held.slice(this.start)));
+      this.eol = line.endsWith('\r') ? '\r\n' : '\n';
       this.line = markerText(line).replace(/\r$/, '');
-      this.held = rest;
+      this.held = this.held.slice(nl + 1);
       this.phase = 'await';
       return this.await();
     }
     if (this.held.length - this.start > MAX_HOLD) return this.release(markerText(this.held.slice(this.start)));
     return '';
   }
-  // After a short unclosed marker line: the first visible character decides
-  // whether it was a forgotten ]] (more text follows) or the whole answer.
+  // After a short unclosed marker line: a line that reads like a title (and does not
+  // end a sentence) was a forgotten ]] and is dropped. Any other line is answer text,
+  // so it is released with its line break and the rest exactly as received.
   private await(): string {
     if (!/\S/.test(this.held)) return '';
-    return this.release(this.held.replace(/^(?:[ \t]*\r?\n)+/, ''));
+    if (looksLikeTitle(this.line)) return this.release(this.held.replace(/^(?:[ \t]*\r?\n)+/, ''));
+    return this.release(this.line + this.eol + this.held);
   }
+
   // After a valid header: an optional closing ** (bold form), then one space, or
   // one line break plus one blank line. Waits only for the few chars that decide.
   private trail(): string {
