@@ -281,6 +281,22 @@ async function attemptChecks(m: Mod) {
     empty.notePreempted('partial', 1);
     empty.afterDrain(history, 0);
     assert.deepEqual(history.map((message) => message.role), ['user'], 'never ends history on an assistant prefill');
+
+    // Inline think text never reaches the replacement request as assistant speech.
+    const thinking = new m.SteerPreemptionTurn('rt', 'turn', 6, fakeDeps().deps);
+    const withThink: Array<{ role: string; content?: unknown }> = [{ role: 'user', content: 'plan it' }];
+    thinking.notePreempted('Public prefix <think>PRIVATE_MARKER still open', withThink.length);
+    withThink.push({ role: 'user', content: 'change course' });
+    thinking.afterDrain(withThink, 1);
+    assert.deepEqual(withThink.map((message) => message.role), ['user', 'assistant', 'user']);
+    assert.match(String(withThink[1].content), /^Public prefix\n/);
+    assert.equal(JSON.stringify(withThink).includes('PRIVATE_MARKER'), false, 'private think text stays out of model history');
+    const privateOnly = new m.SteerPreemptionTurn('rt', 'turn', 6, fakeDeps().deps);
+    const onlyThink: Array<{ role: string; content?: unknown }> = [{ role: 'user', content: 'plan it' }];
+    privateOnly.notePreempted('<think>ONLY_PRIVATE</think>', onlyThink.length);
+    onlyThink.push({ role: 'user', content: 'change course' });
+    privateOnly.afterDrain(onlyThink, 1);
+    assert.deepEqual(onlyThink.map((message) => message.role), ['user', 'user'], 'a private-only partial adds no assistant message');
   }
 }
 

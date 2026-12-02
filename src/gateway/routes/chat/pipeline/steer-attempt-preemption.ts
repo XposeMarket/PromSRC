@@ -20,6 +20,7 @@ import {
   onForegroundUserSteer,
 } from '../../../live-runtime-registry';
 import { getModelCallWorkerPoolStatus } from '../../../process/model-call-worker-pool';
+import { stripExplicitThinkTags } from '../../../comms/reply-processor';
 
 export type SteerPreemptionRoute = 'anthropic_messages' | 'codex_responses';
 
@@ -288,7 +289,9 @@ export class SteerPreemptionTurn {
   notePreempted(visibleText: string, messageCount: number): void {
     this.awaitingDrain = true;
     this.replacementRound = true;
-    const text = String(visibleText || '').trim();
+    // The replacement model sees only what the user saw: inline think blocks in
+    // raw token text (including one still open at the preempt) are dropped.
+    const text = stripExplicitThinkTags(String(visibleText || '')).cleaned.trim();
     this.pendingPartial = text ? { index: messageCount, text } : null;
   }
 
