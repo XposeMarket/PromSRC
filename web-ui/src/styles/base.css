@@ -43,6 +43,9 @@
   --sidebar-seg-bg: rgba(255,255,255,0.07);
   --sidebar-seg-active: rgba(255,255,255,0.15);
   --sidebar-w: 280px;
+  /* Collapsed desktop rail (and the automatic Canvas rail). app.js SIDEBAR_RAIL_W
+     mirrors it for the slide destination. */
+  --sidebar-rail-w: 48px;
   --right-w: 380px;
   --log-bg: #fbfdff;
   --log-text: #5f6f86;

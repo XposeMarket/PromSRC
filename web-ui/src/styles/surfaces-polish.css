@@ -241,16 +241,16 @@ body:not(.pm-mobile-active) :is(.right-panel, .sources-minimized-panel) :is(.sou
 
 /* ── Desktop pass 2: compact navigation rail ──────────────────── */
 body:not(.pm-mobile-active) .sidebar.collapsed {
-  width: 64px; min-width: 64px; visibility: visible; pointer-events: auto;
+  width: var(--sidebar-rail-w); min-width: var(--sidebar-rail-w); visibility: visible; pointer-events: auto;
   overflow: visible !important; background: var(--panel) !important;
   border-right: 1px solid color-mix(in srgb, var(--text) 8%, transparent) !important;
 }
-body:not(.pm-mobile-active) .sidebar.collapsed :is(.sidebar-fixed, .sidebar-footer) { padding: 10px; overflow: visible; }
+body:not(.pm-mobile-active) .sidebar.collapsed :is(.sidebar-fixed, .sidebar-footer) { padding: 10px 4px; overflow: visible; }
 body:not(.pm-mobile-active) .sidebar.collapsed .sidebar-top { flex-direction: column; gap: 8px; }
 body:not(.pm-mobile-active) #sidebar.collapsed :is(.sidebar-top-actions, #nav-proposals, .nav-more-wrap) { display: none !important; }
 body:not(.pm-mobile-active) .sidebar.collapsed .nav-group { display: flex !important; flex-direction: column; gap: 4px; padding: 8px 0; }
 body:not(.pm-mobile-active) .sidebar.collapsed :is(.nav-item, .new-chat, .sidebar-header-btn) {
-  width: 40px; height: 36px; min-height: 36px; margin: 0 auto; padding: 0;
+  width: 36px; height: 36px; min-height: 36px; margin: 0 auto; padding: 0;
   display: flex; align-items: center; justify-content: center; gap: 0;
   border: 0; border-radius: 10px; background: transparent; box-shadow: none;
 }
@@ -263,7 +263,9 @@ body:not(.pm-mobile-active) .sidebar.collapsed :is(.sidebar-scroll, .sidebar-pag
 body:not(.pm-mobile-active) .sidebar.collapsed .sidebar-footer { margin-top: auto; }
 body:not(.pm-mobile-active) .sidebar.collapsed .sidebar-footer .nav-item { font-size: 0; }
 body:not(.pm-mobile-active) .sidebar.collapsed .more-popover { left: calc(100% + 10px); right: auto; }
-body:not(.pm-mobile-active) .sidebar.collapsed ~ .workspace .page-view { left: 64px !important; }
+body:not(.pm-mobile-active) .sidebar.collapsed ~ .workspace .page-view { left: var(--sidebar-rail-w) !important; }
+/* Every skin sizes the rail logo at 38px; the 48px rail leaves 39px of content. */
+body:not(.pm-mobile-active) #sidebar.collapsed .logo { width: 34px; height: 34px; }
 
 /* One menu surface contract. Keep positioning and visibility owned by each
    menu; search and the Prom Bot flyout use the same surface without pretending
@@ -293,17 +295,17 @@ body:not(.pm-mobile-active) :is(.panel-toggle-btn, .sidebar .icon-btn):hover { b
 body:not(.pm-mobile-active) .panel-toggle-btn.active { background: color-mix(in srgb, var(--brand) 12%, transparent); color: var(--brand); border-color: transparent; box-shadow: none; }
 body:not(.pm-mobile-active).left-collapsed .sidebar-inner { opacity: 1; pointer-events: auto; overflow: visible; }
 body:not(.pm-mobile-active) .sidebar.collapsed .sidebar-footer { border-top: 0; background: transparent; }
-body:not(.pm-mobile-active) .sidebar.collapsed .more-popover { left: 74px; }
+body:not(.pm-mobile-active) .sidebar.collapsed .more-popover { left: calc(var(--sidebar-rail-w) + 10px); }
 body:not(.pm-mobile-active) .model-switcher-popover :is(.model-switcher-row strong, .model-switcher-option span) { min-width: 0; overflow-wrap: anywhere; }
 body:not(.pm-mobile-active) .model-switcher-popover .model-switcher-row strong { font-size: 13px; font-weight: 500; }
-/* Rail controls open usable flyouts rather than clipping into the 64px lane. */
-body:not(.pm-mobile-active) .sidebar.collapsed.sidebar-search-open .sidebar-search:not([hidden]) { display: flex !important; position: fixed; left: 74px; top: 56px; width: 280px; z-index: 1100; }
+/* Rail controls open usable flyouts rather than clipping into the narrow lane. */
+body:not(.pm-mobile-active) .sidebar.collapsed.sidebar-search-open .sidebar-search:not([hidden]) { display: flex !important; position: fixed; left: calc(var(--sidebar-rail-w) + 10px); top: 56px; width: 280px; z-index: 1100; }
 body:not(.pm-mobile-active) .sidebar.collapsed #sidebar-priority-panel { display: none; }
 body:not(.pm-mobile-active) .sidebar.collapsed :is(#prom-bot-sidebar-section, #prom-bot-bots-section) { display: none !important; }
 /* Explicit geometry wins over the legacy themed header's fixed-height row. */
 body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-top { height: auto !important; min-height: 0 !important; flex: 0 0 auto; padding: 0 !important; align-items: center; }
-body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-fixed { gap: 8px !important; padding: 10px !important; }
-body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-scroll { display: flex !important; padding: 0 10px; overflow: visible; flex: 1 1 auto; }
+body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-fixed { gap: 8px !important; padding: 10px 4px !important; }
+body:not(.pm-mobile-active) #sidebar.collapsed .sidebar-scroll { display: flex !important; padding: 0 4px; overflow: visible; flex: 1 1 auto; }
 body:not(.pm-mobile-active) #sidebar.collapsed .nav-group { gap: 4px !important; }
 body:not(.pm-mobile-active) #sidebar.collapsed :is(.nav-item, .new-chat) { padding: 0 !important; gap: 0 !important; }
 body:not(.pm-mobile-active) #sidebar.collapsed :is(.nav-item, .new-chat):hover { background: color-mix(in srgb, var(--text) 8%, transparent) !important; }
@@ -356,7 +358,7 @@ body:not(.pm-mobile-active) .chat-paint-paused .thinking-dot { animation-play-st
 .chat-message-navigator.is-exploring .chat-message-nav-marker::before {
   --wave: var(--nav-wave, 0);
   --light: calc(var(--wave) * var(--wave) * var(--wave));
-  width: calc(9px + 17px * var(--wave));
+  width: calc(var(--chat-nav-mark-w, 9px) + 17px * var(--wave));
   background: color-mix(in srgb, var(--brand) calc(30% + 70% * var(--light)), transparent);
   box-shadow: 0 0 10px color-mix(in srgb, var(--brand) calc(55% * var(--light)), transparent);
 }

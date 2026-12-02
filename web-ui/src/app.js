@@ -696,7 +696,7 @@ export function updateAppearanceBackgroundOpacity(value) {
 // ── Right panel (inline drawer) ───────────────────────────────
 const RIGHT_PANEL_W = 380;
 const SIDEBAR_DEFAULT_W = 280; // matches --sidebar-w
-const SIDEBAR_RAIL_W = 64; // matches the collapsed desktop rail (surfaces-polish.css)
+const SIDEBAR_RAIL_W = 48; // matches --sidebar-rail-w (base.css), the collapsed desktop rail
 const SIDEBAR_MIN_W = 180;
 const SIDEBAR_MAX_W = 400;
 const SIDEBAR_PAGES_COLLAPSED_KEY = 'sidebar_pages_collapsed';
@@ -745,11 +745,11 @@ function _syncPageViewPositions() {
   const sidebar = document.getElementById('sidebar');
   const collapsed = sidebar && sidebar.classList.contains('collapsed');
   const sidebarRight = collapsed
-    ? Math.round(sidebar?.getBoundingClientRect().width || 64)
+    ? Math.round(sidebar?.getBoundingClientRect().width || SIDEBAR_RAIL_W)
     : sidebar
       ? Math.round(_sidebarDragW || sidebar.getBoundingClientRect().width || SIDEBAR_DEFAULT_W)
       : SIDEBAR_DEFAULT_W;
-  // Single source of truth: the rendered sidebar width. This follows the 64px rail
+  // Single source of truth: the rendered sidebar width. This follows the rail
   // (automatic browser rail or collapsed state) and the dragged width, so pages never
   // keep a stale full-width offset after the rail appears or disappears.
   // While the sidebar slides, use its destination width: measuring here would read
