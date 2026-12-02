@@ -215,7 +215,7 @@ import {
 } from './chat/chat-helpers';
 import { createApp } from './core/app';
 import { createServer } from './core/server';
-import { runStartup, setStartupMarkSink, startPostReadyWorkspaceStartup } from './core/startup';
+import { runStartup, scheduleGpuProbeAfterListen, setStartupMarkSink, startPostReadyWorkspaceStartup } from './core/startup';
 import { getMemoryIndexRefreshWorkerStatus, scheduleMemoryIndexRefresh, shutdownMemoryIndexRefreshWorker } from './memory-index/index';
 import { warmMemoryAtomSnapshot } from './memory-index/memory-atoms.js';
 import {
@@ -1466,13 +1466,15 @@ async function startGatewayListeners(): Promise<void> {
 
   const onMainListenerReady = (): void => {
     startupMark('server listen callback');
-    // Recovered background results retry delivery now, ahead of every deferred
-    // foreground recovery below (those wait at least 250ms).
-    if (!skipInPreview('runtime-recovery')) {
-      void drainRecoveredBackgroundResults()
+    // Recovered background results retry delivery now. Foreground recovery below
+    // (detached-turn resume, main-chat recovery) waits for this drain, so no parent
+    // turn resumes before its recovered completion is queued; the listener does not.
+    const recoveredResultsQueued: Promise<void> = skipInPreview('runtime-recovery') ? Promise.resolve()
+      : drainRecoveredBackgroundResults()
         .then((count) => { if (count) startupMark(`recovered background results delivered after listen (${count})`); })
         .catch((error) => console.warn('[runtime-recovery] Recovered background result delivery failed:', error?.message || error));
-    }
+    // GPU probing shells out synchronously (nvidia-smi); run it once the gateway has been answering for a bit.
+    scheduleGpuProbeAfterListen();
     // Pending approvals from turns that died long ago never resolve on their own.
     // Expire them at startup and hourly (unref'd so it never holds the process open).
     try {
@@ -1526,10 +1528,12 @@ async function startGatewayListeners(): Promise<void> {
     try { startHandoffSyntheticRuntimeFixture(); } catch {}
     // Accepted peer turns can die before the chat runtime registers. Drain
     // their durable queue independently of the interrupted-runtime ledger.
-    try {
-      const resumed = skipInPreview('detached-turn-resume') ? 0 : resumeDurableDetachedTurns({ runInteractiveTurn, broadcastWS });
-      if (resumed) console.info(`[runtime-recovery] Resumed ${resumed} queued detached thread turn(s).`);
-    } catch (error) { console.warn('[runtime-recovery] Queued detached turn recovery failed:', error); }
+    void recoveredResultsQueued.then(() => {
+      try {
+        const resumed = skipInPreview('detached-turn-resume') ? 0 : resumeDurableDetachedTurns({ runInteractiveTurn, broadcastWS });
+        if (resumed) console.info(`[runtime-recovery] Resumed ${resumed} queued detached thread turn(s).`);
+      } catch (error) { console.warn('[runtime-recovery] Queued detached turn recovery failed:', error); }
+    });
     // Foreground recovery checkpoints are durable before the listener binds,
     // but their model turns are deliberately drained only after readiness.
     // Stagger admissions briefly to avoid a CPU-bound context backlog, but
@@ -1590,7 +1594,8 @@ async function startGatewayListeners(): Promise<void> {
           ? plannedDelayMs : crashDelayMs);
       };
       const firstDelayMs = delayForRuntime(recoveryQueue[0]);
-      scheduleRecoveryDrain(firstDelayMs);
+      // After recovered background results are queued (see recoveredResultsQueued).
+      void recoveredResultsQueued.then(() => scheduleRecoveryDrain(firstDelayMs));
       startupMark(`foreground recovery deferred ${firstDelayMs}ms (${recoveryQueue.length} turn(s))`);
 
     }

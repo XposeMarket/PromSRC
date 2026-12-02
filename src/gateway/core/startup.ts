@@ -271,6 +271,29 @@ function rewakeInterruptedTeamManagers(runtimes: LiveRuntimeSnapshot[], logPrefi
   }
 }
 
+let gpuProbeScheduled = false;
+/**
+ * Detect GPU hardware once (cached for /api/system-stats). detectGpu() shells out
+ * synchronously (nvidia-smi / rocminfo), so the gateway calls this from its
+ * listener-ready callback and the probe runs a few seconds after the port is
+ * bound, never before it. The settings route detects (and caches) on demand if
+ * it is asked first.
+ */
+export function scheduleGpuProbeAfterListen(delayMs = 3_000): void {
+  if (gpuProbeScheduled) return;
+  gpuProbeScheduled = true;
+  const gpuTimer = setTimeout(() => {
+    try {
+      logGpuStatus();
+      detectGpu();
+      startupMark('gpu detected after listen');
+    } catch (err: any) {
+      console.warn('[GPU] Deferred detection failed:', err?.message || err);
+    }
+  }, delayMs);
+  if (typeof (gpuTimer as any).unref === 'function') (gpuTimer as any).unref();
+}
+
 export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot[]> {
   if (isPreviewMode()) logPreviewModeBanner();
   startupMark('runStartup entered');
@@ -296,21 +319,7 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
   try { retireLegacySelfRepairStore(getConfig().getConfigDir()); }
   catch (err: any) { console.warn('[SelfRepair] Could not archive legacy patch records:', err?.message || err); }
 
-  // Detect GPU hardware once — caches result for /api/system-stats, no repeated probes.
-  // detectGpu() shells out synchronously (nvidia-smi / rocminfo). A setImmediate
-  // still ran it before the listener bound, because startup awaits yield to it;
-  // run it once the gateway has been answering for a few seconds instead. The
-  // settings route detects (and caches) on demand if it is asked first.
-  const gpuTimer = setTimeout(() => {
-    try {
-      logGpuStatus();
-      detectGpu();
-      startupMark('gpu detected after listen');
-    } catch (err: any) {
-      console.warn('[GPU] Deferred detection failed:', err?.message || err);
-    }
-  }, 5_000);
-  if (typeof (gpuTimer as any).unref === 'function') (gpuTimer as any).unref();
+  // GPU detection runs from the listener-ready path (scheduleGpuProbeAfterListen).
   startupMark('gpu detection deferred');
 
   // Auto-apply the designated default template so agent_model_defaults is always consistent

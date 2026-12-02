@@ -14,7 +14,7 @@ import crypto from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPreviewMode } from '../runtime/preview-mode';
-import { saveBackgroundExecution, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecution, deleteBackgroundExecution } from './background-execution-store';
+import { saveBackgroundExecution, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
 import { formatResumeEvidence, recordToolCall, recordToolResult, shouldDeleteExecutionSnapshot, shouldScopeBackgroundRun } from './background-tool-ledger';
 import { recomputeFollowUpScope } from './background-follow-up-scope';
 import { followUpAdmissionKey } from './background-follow-up-identity';
@@ -1268,8 +1268,8 @@ export function recoverBackgroundExecutions(options: {
     if (_ephemeralBackgroundRuns.has(envelope.id)) continue;
     if (options.onlyOwnerPids && !options.onlyOwnerPids.has(Number(envelope.ownerPid))) continue;
     if (options.isHostedElsewhere?.({ pid: envelope.ownerPid, status: 'running' })) continue;
-    const saved = envelope.record;
-    const terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
+    let saved = envelope.record;
+    let terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
     if (shouldDeleteExecutionSnapshot(saved, Date.now())) { deleteBackgroundExecution(envelope.id); continue; }
     if (saved.followUp) {
       // A follow-up round exists only while its owner-bound conversation admits
@@ -1278,7 +1278,14 @@ export function recoverBackgroundExecutions(options: {
       const conv = readBackgroundConversation(String(saved.conversationId || ''));
       if (!conv || !conv.rounds.some((round) => round.executionId === envelope.id)) { deleteBackgroundExecution(envelope.id); continue; }
     }
-    if (!terminal && !claimBackgroundExecution(envelope)) continue;
+    if (!terminal) {
+      // The claim re-reads the snapshot under its lock. Act on that record, not
+      // the boot prefetch: a draining previous gateway may have finished it since.
+      const claimed = claimBackgroundExecutionRecord(envelope);
+      if (!claimed) continue;
+      saved = claimed.record;
+      terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
+    }
     const record = { ...saved, promise: Promise.resolve(), backgroundStream: createBackgroundAgentStream(), resumed: true } as EphemeralBackgroundRecord;
     _ephemeralBackgroundRuns.set(record.id, record);
     if (terminal) {

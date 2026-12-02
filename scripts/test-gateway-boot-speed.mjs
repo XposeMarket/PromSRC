@@ -268,9 +268,14 @@ assert.match(read('scripts/build-backend.mjs'), /\['scripts\/build-module-pack\.
 // Recovered background results are delivered after the listener binds, without rewriting snapshots.
 assert.match(startup, /recoverBackgroundExecutions\(\{ isHostedElsewhere: isRuntimeHostedByLiveHandoffHost, deferTerminalDelivery: true \}\)/);
 assert.match(startup, /awaitBackgroundExecutionPrefetch\(\)/);
-assert.match(server, /const onMainListenerReady = \(\): void => \{\s*\n\s*startupMark\('server listen callback'\);[\s\S]{0,400}drainRecoveredBackgroundResults\(\)/);
+assert.match(server, /const onMainListenerReady = \(\): void => \{\s*\n\s*startupMark\('server listen callback'\);[\s\S]{0,400}const recoveredResultsQueued[^\n]*\n\s*: drainRecoveredBackgroundResults\(\)/);
+// Foreground recovery (detached-turn resume, main-chat recovery) waits for the recovered-result drain.
+assert.match(server, /void recoveredResultsQueued\.then\(\(\) => \{\s*\n\s*try \{\s*\n\s*const resumed = [^\n]*resumeDurableDetachedTurns\(/, 'detached turns resume after recovered results are queued');
+assert.match(server, /void recoveredResultsQueued\.then\(\(\) => scheduleRecoveryDrain\(firstDelayMs\)\);/, 'main-chat recovery starts after recovered results are queued');
 // Synchronous GPU probing (nvidia-smi) and the stall sampler start after the listener, not before it.
 assert.doesNotMatch(startup, /setImmediate\(\(\) => \{\s*\n\s*try \{\s*\n\s*logGpuStatus\(\);/, 'GPU probe must not run in a pre-listen setImmediate');
+assert.doesNotMatch(startup.slice(startup.indexOf('export async function runStartup')), /logGpuStatus\(\)|detectGpu\(\)/, 'runStartup never probes the GPU (it can still be before listen)');
+assert.match(server, /const onMainListenerReady = \(\): void => \{[\s\S]{0,1200}scheduleGpuProbeAfterListen\(\);/, 'GPU probe is scheduled from the listener-ready path');
 assert.match(read('src/gateway/comms/broadcaster.ts'), /setTimeout\(startStallProfiler, STALL_PROFILER_START_DELAY_MS\)/);
 // The default model template rewrites config.json only when it changes something.
 assert.match(startup, /if \(changed\) cm2\.updateConfig\(patch as any\);/);

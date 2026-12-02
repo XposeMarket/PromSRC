@@ -67,6 +67,31 @@ async function child() {
   // Join still returns the full result, exactly as without deferral.
   const joined = await runner.backgroundJoin({ backgroundId: undelivered, joinPolicy: 'wait_all' });
   assert.equal(joined.result, resultFor(1));
+
+  // Warm handoff race: the boot prefetch read an in_progress snapshot, then the
+  // previous gateway saved the completed result and exited. Recovery must act
+  // on the completed record read under the claim: never resume the stale one.
+  const template = JSON.parse(fs.readFileSync(snapshot(undelivered), 'utf8'));
+  const raceId = 'bg_handoff-race';
+  const deadPid = spawnSync(process.execPath, ['-e', '0']).pid!;
+  const { result: _r, completedAt: _c, deliveredAt: _d, mergedAt: _m, conversationId: _conv, ...base } = template.record;
+  const envelopeFor = (record: Record<string, unknown>) => JSON.stringify({
+    ...template, id: raceId, ownerPid: deadPid, ownerToken: 'previous-gateway', record: { ...base, ...record, id: raceId, outstandingTools: [] },
+  });
+  fs.writeFileSync(snapshot(raceId), envelopeFor({ state: 'in_progress' }));
+  store.prefetchBackgroundExecutions();
+  await store.awaitBackgroundExecutionPrefetch();
+  fs.writeFileSync(snapshot(raceId), envelopeFor({ state: 'completed', result: 'HANDOFF_COMPLETED_RESULT', completedAt: Date.now() }));
+  assert.deepEqual(runner.recoverBackgroundExecutions({ deferTerminalDelivery: true }), [], 'a finished execution is never resumed');
+  assert.equal(calls, 0, 'no model turn ran from the stale prefetched snapshot');
+  assert.equal(await runner.drainRecoveredBackgroundResults(), 1);
+  const raceEvents = runtime.consumePendingRuntimeSteersForSession(parent, 20);
+  assert.equal(raceEvents.length, 1);
+  assert.equal(raceEvents[0].backgroundAgentId, raceId);
+  assert.equal(raceEvents[0].message, 'HANDOFF_COMPLETED_RESULT', 'the completed result is what recovery delivers');
+  const raceSnapshot = store.readBackgroundExecution(raceId).record;
+  assert.equal(raceSnapshot.state, 'completed');
+  assert.equal(raceSnapshot.result, 'HANDOFF_COMPLETED_RESULT', 'the success is never overwritten');
   process.exit(0);
 }
 
@@ -81,6 +106,6 @@ else {
       });
       assert.equal(run.status, 0, `${phase}: ${run.stdout}\n${run.stderr}`);
     }
-    console.log('background recovery deferral regression: PASS (no pre-listen delivery or snapshot rewrite; post-listen drain delivers only the unacknowledged full result once)');
+    console.log('background recovery deferral regression: PASS (no pre-listen delivery or snapshot rewrite; post-listen drain delivers only the unacknowledged full result once; a snapshot completed after prefetch is delivered, not resumed)');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

@@ -133,6 +133,14 @@ export function readBackgroundExecution(id: string): BackgroundExecutionEnvelope
 }
 /** SQLite's process lock is automatically released even when a claimant dies. */
 export function claimBackgroundExecution(item: BackgroundExecutionEnvelope): boolean {
+  return !!claimBackgroundExecutionRecord(item);
+}
+/**
+ * Claim a dead owner's execution and return the authoritative snapshot read
+ * under the claim (null when not claimed). Callers must act on this record, not
+ * on `item`: a boot prefetch can predate the previous owner's final save.
+ */
+export function claimBackgroundExecutionRecord(item: BackgroundExecutionEnvelope): BackgroundExecutionEnvelope | null {
   let db: import('better-sqlite3').Database | undefined;
   try {
     const Database = require('better-sqlite3') as typeof import('better-sqlite3');
@@ -142,11 +150,11 @@ export function claimBackgroundExecution(item: BackgroundExecutionEnvelope): boo
     // owner-liveness check and atomic owner rewrite across replacement processes.
     const current = readBackgroundExecution(item.id);
     if (!current || current.ownerToken !== item.ownerToken || current.ownerPid !== item.ownerPid
-      || alive(current.ownerPid)) return false;
+      || alive(current.ownerPid)) return null;
     saveBackgroundExecution(current.record);
     db.exec('COMMIT');
-    return true;
-  } catch { return false; } // unknown/busy ownership is never permission to execute
+    return current;
+  } catch { return null; } // unknown/busy ownership is never permission to execute
   finally {
     if (db) {
       try { if (db.inTransaction) db.exec('ROLLBACK'); } catch { /* close still releases the OS lock */ }

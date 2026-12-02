@@ -150,8 +150,6 @@ export function skillSeedInputsFingerprint(targetSkillsDir: string, bundledSkill
     stamp(`${side}/skill.md`, path.join(dir, 'skill.md'));
   };
   const overlayDir = path.join(targetSkillsDir, '.manifests');
-  let overlays = new Set<string>();
-  try { overlays = new Set(fs.readdirSync(overlayDir)); } catch { /* none */ }
   const ids = fs.readdirSync(bundledSkillsDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('_') && !entry.name.startsWith('.'))
     .map((entry) => entry.name)
@@ -160,8 +158,9 @@ export function skillSeedInputsFingerprint(targetSkillsDir: string, bundledSkill
     hash.update(`id\0${id}\n`);
     skillFiles(`b:${id}`, path.join(bundledSkillsDir, id));
     skillFiles(`t:${id}`, path.join(targetSkillsDir, id));
-    const overlay = `${id}.skill.json`;
-    if (overlays.has(overlay)) stamp(`o:${id}`, path.join(overlayDir, overlay));
+    // By path, exactly as the migration looks it up (case-insensitive on
+    // Windows), recording absence too so adding or removing it is a change.
+    stamp(`o:${id}`, path.join(overlayDir, `${id}.skill.json`));
   }
   return hash.digest('hex');
 }

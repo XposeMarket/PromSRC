@@ -60,13 +60,32 @@ try {
   fs.writeFileSync(path.join(installed, '.manifests', 'portrait-skill.skill.json'), JSON.stringify({ triggers: ['custom'] }));
   boot();
   assert.equal(fullPasses(), 4, 'a new overlay is re-reviewed');
+  const overlayLower = path.join(installed, '.manifests', 'portrait-skill.skill.json');
+  fs.rmSync(overlayLower);
+  boot();
+  assert.equal(fullPasses(), 5, 'a removed overlay is re-reviewed');
+  // Overlays are looked up by path, so on a case-insensitive file system (Windows)
+  // `Portrait-Skill.skill.json` is the overlay for `portrait-skill`: adding and
+  // removing it must both invalidate the stamp.
+  if (fs.existsSync(path.join(installed, 'PORTRAIT-SKILL'))) {
+    const overlayMixed = path.join(installed, '.manifests', 'Portrait-Skill.skill.json');
+    fs.writeFileSync(overlayMixed, JSON.stringify({ triggers: ['custom'] }));
+    boot();
+    assert.equal(fullPasses(), 6, 'a differently-cased overlay is an input');
+    boot();
+    assert.equal(fullPasses(), 6, 'stable while it stays');
+    fs.rmSync(overlayMixed);
+    boot();
+    assert.equal(fullPasses(), 7, 'removing a differently-cased overlay invalidates the stamp');
+  }
+  const beforeUpdate = fullPasses();
 
   // Shipped manifest changed (app update): full pass again.
   const shippedManifest = path.join(bundled, 'portrait-skill', 'skill.json');
   fs.writeFileSync(shippedManifest, JSON.stringify({ ...SHIPPED, version: '1.0.1', triggerPolicy: POLICY }));
   later(shippedManifest, 4000);
   boot();
-  assert.equal(fullPasses(), 5, 'an updated bundle is re-reviewed');
+  assert.equal(fullPasses(), beforeUpdate + 1, 'an updated bundle is re-reviewed');
 
   // A deleted seeded skill comes back on the next boot.
   fs.rmSync(path.join(installed, 'new-skill'), { recursive: true });
@@ -93,7 +112,7 @@ try {
   // Explicit baselines (scripts, tests) are never skipped.
   seedBundledSkillsIntoDir(installed, bundled, baseline, { stampFile });
   assert.equal(fullPasses(), stable + 2, 'an explicit baseline always runs');
-  originalInfo('skill seed stamp regression: PASS (unchanged inputs skip; new/edited/overlay/updated/removed inputs and failed runs force the full pass)');
+  originalInfo('skill seed stamp regression: PASS (unchanged inputs skip; new/edited/overlay (any case, added or removed)/updated/removed inputs and failed runs force the full pass)');
 } finally {
   console.info = originalInfo;
   fs.rmSync(root, { recursive: true, force: true });
