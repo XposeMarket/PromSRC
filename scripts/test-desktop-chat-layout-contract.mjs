@@ -268,18 +268,18 @@ if (!/prom-multi-chat-native-split/.test(multiChatCss)) {
 if (!/body:not\(\.pm-mobile-active\) #chat-view > #chat-messages\.side-chat-split-shell \{\s*padding: 0 !important;/.test(sourceComponents)) {
   throw new Error('split panes must ignore theme clearance padding so both composers line up');
 }
-if (!/\.main-shell:has\(> \.prom-multi-chat-tabs:not\(\[hidden\]\)\) > #chat-context-header/.test(multiChatCss)
+if (!/body\.prom-multi-chat-tabs-active:not\(\.pm-mobile-active\) \.main-shell > #chat-context-header/.test(multiChatCss)
   || /:has\(\.prom-multi-chat-tabs:not\(\[hidden\]\)\) #chat-messages/.test(multiChatCss)) {
   throw new Error('chat tabs must replace the context header above the native main/side headers');
 }
-const tabHeaderRules = themes.match(/body:not\(\.pm-mobile-active\):not\(\.electron-shell\) \.main-shell-wrap:has\(> \.topbar \+ \.main-shell > \.prom-multi-chat-tabs:not\(\[hidden\]\)\)[\s\S]*?(?=\/\* Give the jump-to-message rail)/)?.[0] || '';
+const tabHeaderRules = themes.match(/body\.prom-multi-chat-tabs-active:not\(\.pm-mobile-active\):not\(\.electron-shell\) \.main-shell-wrap > \.topbar[\s\S]*?(?=\/\* Give the jump-to-message rail)/)?.[0] || '';
 if (!tabHeaderRules
   || !/\.topbar\s*\{[\s\S]*?height:\s*0\s*!important/.test(tabHeaderRules)
   || !/\.topbar-left\s*\{[\s\S]*?display:\s*none\s*!important/.test(tabHeaderRules)
   || !/\.topbar-right\s*\{[\s\S]*?position:\s*absolute/.test(tabHeaderRules)) {
   throw new Error('browser tab placement must not collapse the Electron shared header');
 }
-if (/body:not\(\.pm-mobile-active\) \.main-shell-wrap:has\(> \.topbar \+ \.main-shell > \.prom-multi-chat-tabs:not\(\[hidden\]\)\) > \.topbar/.test(themes)) {
+if (/body\.prom-multi-chat-tabs-active:not\(\.pm-mobile-active\) \.main-shell-wrap > \.topbar/.test(themes)) {
   throw new Error('multi-chat tabs must not change the Electron topbar geometry');
 }
 
@@ -342,7 +342,7 @@ if (!railVar || railVar !== railJs) {
   throw new Error(`--sidebar-rail-w (${railVar}) and app.js SIDEBAR_RAIL_W (${railJs}) must match`);
 }
 const railBlock = surfacesPolish.match(/body:not\(\.pm-mobile-active\) \.sidebar\.collapsed \{([\s\S]*?)\}/)?.[1] || '';
-const autoRailBlock = browserLayout.match(/\.right-panel\.open\.canvas-open\) \.sidebar:not\(\.collapsed\) \{([\s\S]*?)\}/)?.[1] || '';
+const autoRailBlock = browserLayout.match(/body\.right-canvas-docked:not\(\.pm-mobile-active\) \.sidebar:not\(\.collapsed\) \{([\s\S]*?)\}/)?.[1] || '';
 if (!/width:\s*var\(--sidebar-rail-w\)/.test(railBlock) || !/width:\s*var\(--sidebar-rail-w\)\s*!important/.test(autoRailBlock)) {
   throw new Error('collapsed and automatic Canvas rails must both use --sidebar-rail-w');
 }
@@ -371,4 +371,34 @@ if (!/width:\s*var\(--chat-nav-mark-w, 9px\)/.test(sourceComponents) || !/calc\(
   throw new Error('navigator stripe width must come from --chat-nav-mark-w (rest and hover wave)');
 }
 
-console.log('desktop chat layout contract: browser-style tabs, native split reuse, no iframe runtime, native pane headers, split-scoped Sources, composer parity, one rail width, and narrow-chat text/composer alignment ok');
+// Smoothness (Dec 2 2026). A :has() anchored on a chat ancestor is re-checked on
+// every DOM write below it, and a non-subject :has() restyles the anchor's whole
+// subtree, so these restyled the entire chat per streamed token and per composer
+// update. The shell keeps that state as classes (features/shell/shell-state.js).
+{
+  const desktopSheets = ['themes', 'components', 'desktop-browser-layout', 'desktop-sources-dock', 'multi-chat-workspace']
+    .map((name) => [name, read(`web-ui/src/styles/${name}.css`)]);
+  const ancestorHas = /(?:#chat-view|\.workspace|\.main-shell-wrap|\.main-shell|body:not\(\.pm-mobile-active\)(?::not\(\.[\w-]+\))*)(?:[.#][\w-]+)*:(?:has\(|is\([^){]*:has\()/;
+  for (const [name, css] of desktopSheets) {
+    const hit = css.split('\n').find((line) => ancestorHas.test(line));
+    if (hit) throw new Error(`${name}.css anchors :has() on a chat ancestor (use a shell state class): ${hit.trim().slice(0, 140)}`);
+  }
+  const shellState = read('web-ui/src/features/shell/shell-state.js');
+  for (const name of ['right-sources-docked', 'right-canvas-docked', 'has-chat-welcome']) {
+    if (!shellState.includes(`'${name}'`)) throw new Error(`shell-state.js must own the ${name} class`);
+  }
+  if (!/syncChatWelcomeState\(false\);[\s\S]{0,200}const splitMainEmpty/.test(sourceChat)) {
+    throw new Error('renderChatMessages must leave the welcome layout before writing a conversation (scroll-follow measures it)');
+  }
+  // scrollbar-color is inherited: transitioning it restyled every message per frame.
+  const scrollerRule = sourceComponents.match(/\n#chat-messages \{[\s\S]*?\n\}/g) || [];
+  if (scrollerRule.some((rule) => /transition:[^;]*scrollbar-color/.test(rule))) {
+    throw new Error('#chat-messages must not transition scrollbar-color (inherited: restyles the whole transcript per frame)');
+  }
+  const fade = extractFunction(sourceChat, 'function setupChatMessageScrollbarFade()', 'function canvasInitDrop');
+  if (/addEventListener\('scroll', reveal/.test(fade) || !/performance\.now\(\) - intentAt/.test(fade)) {
+    throw new Error('the chat scrollbar may only appear for reader scroll intent, not stream-follow or scroll-anchoring scrolls');
+  }
+}
+
+console.log('desktop chat layout contract: browser-style tabs, native split reuse, no iframe runtime, native pane headers, split-scoped Sources, composer parity, one rail width, narrow-chat text/composer alignment, and no chat-ancestor :has() ok');

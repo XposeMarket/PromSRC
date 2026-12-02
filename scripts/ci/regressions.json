@@ -346,6 +346,7 @@
       "name": "Verify desktop multi-chat and composer contracts",
       "run": [
         "node scripts/test-desktop-chat-layout-contract.mjs",
+        "node web-ui/src/features/shell/shell-state.regression.mjs",
         "node scripts/test-desktop-right-panel-width.mjs",
         "node scripts/test-desktop-narrow-composer-row.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",

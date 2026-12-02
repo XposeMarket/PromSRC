@@ -1,5 +1,6 @@
 import { markClientPerformance } from './performance.js';
 import { animatePanelWidth, finishPanelMotion, getPanelMotionTarget, getPanelMotionTiming } from './features/shell/panel-motion.js';
+import { syncRightPanelDockState } from './features/shell/shell-state.js';
 
 /**
  * app.js — F1 Scaffold
@@ -785,6 +786,7 @@ export function toggleRightPanel() {
 
   const wasOpen = panel.classList.contains('open');
   const isOpen = panel.classList.toggle('open');
+  syncRightPanelDockState();
   document.body.classList.toggle('right-collapsed', !isOpen);
   if (toggleBtn) toggleBtn.classList.toggle('active', isOpen);
 
@@ -1248,6 +1250,7 @@ export function setMode(mode) {
   const rightPanel = document.getElementById('right-panel');
   if (rightPanel && mode !== 'chat') {
     rightPanel.classList.remove('open');
+    syncRightPanelDockState();
     rightPanel.style.removeProperty('width');
     rightPanel.style.removeProperty('min-width');
     rightPanel.style.removeProperty('max-width');
