@@ -187,6 +187,50 @@ async function attemptChecks(m: Mod) {
     attempt.dispose();
   }
 
+  // A transient queue blip at wake time retries instead of waiting out the held response.
+  step('saturation clears while steer pending');
+  {
+    const f = fakeDeps();
+    const turn = new m.SteerPreemptionTurn('rt', 'turn', 6, f.deps);
+    const attempt = turn.begin({ route: 'codex_responses' });
+    const provider = held<string>();
+    const raced = attempt.race(() => provider.promise);
+    raced.catch(() => {});
+    f.setSaturated(true);
+    f.steer();
+    assert.equal(attempt.preempted, false, 'saturated at wake keeps the handoff for now');
+    f.setSaturated(false);
+    const keepAlive = setTimeout(() => {}, 5_000);
+    const started = Date.now();
+    while (!attempt.preempted && Date.now() - started < 2_000) await new Promise((r) => setTimeout(r, 20));
+    clearTimeout(keepAlive);
+    assert.equal(attempt.preempted, true, 'preempts once the queue drains while the steer is still pending');
+    assert.ok(Date.now() - started < m.STEER_SATURATION_RETRY_MS * 5, 'retry is prompt');
+    await assert.rejects(raced, (e: unknown) => m.isSteerAttemptPreempted(e));
+    attempt.dispose();
+  }
+
+  // No retry after the steer was drained elsewhere or the attempt finished.
+  step('saturation retry stops when not pending');
+  {
+    const f = fakeDeps();
+    const turn = new m.SteerPreemptionTurn('rt', 'turn', 6, f.deps);
+    const attempt = turn.begin({ route: 'anthropic_messages' });
+    const provider = held<string>();
+    const raced = attempt.race(() => provider.promise);
+    f.setSaturated(true);
+    f.steer();
+    f.drain();
+    f.setSaturated(false);
+    const keepAlive = setTimeout(() => {}, 5_000);
+    await new Promise((r) => setTimeout(r, m.STEER_SATURATION_RETRY_MS * 3));
+    clearTimeout(keepAlive);
+    assert.equal(attempt.preempted, false, 'drained steer never triggers a late preempt');
+    provider.resolve('done');
+    assert.equal(await raced, 'done');
+    attempt.dispose();
+  }
+
   // Bounded restarts under sustained input; the newest steer is still drained normally.
   step('bounded restarts');
   {

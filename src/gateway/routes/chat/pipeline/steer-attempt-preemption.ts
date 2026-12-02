@@ -96,6 +96,9 @@ export function isSteerAttemptPreempted(error: unknown): error is SteerAttemptPr
   return error instanceof SteerAttemptPreemptedError;
 }
 
+/** How often a saturated-at-wake attempt re-checks the worker queue while its steer is still pending. */
+export const STEER_SATURATION_RETRY_MS = 100;
+
 export interface SteerPreemptionDeps {
   subscribe: (runtimeId: string, listener: () => void) => () => void;
   hasPending: (runtimeId: string) => boolean;
@@ -130,6 +133,8 @@ export class ProviderAttempt {
   private readonly controller: AbortController | null;
   private unsubscribe: (() => void) | null = null;
   private rejectRace: ((error: Error) => void) | null = null;
+  private armedRuntimeId = '';
+  private saturationRetry: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     readonly id: string,
@@ -148,6 +153,7 @@ export class ProviderAttempt {
   /** Subscribe last: the registry runs a synchronous pending check. */
   arm(runtimeId: string): void {
     if (!this.controller) return;
+    this.armedRuntimeId = runtimeId;
     try {
       this.unsubscribe = this.deps.subscribe(runtimeId, () => this.preempt());
     } catch {
@@ -163,7 +169,13 @@ export class ProviderAttempt {
   preempt(): boolean {
     if (!this.controller || this.preempted || this.settled || this.closed) return false;
     if (this.turnSignal?.aborted) return false; // Stop wins; never steer through Stop.
-    if (!this.beforeDispatch && this.deps.isSaturated()) return false;
+    if (!this.beforeDispatch && this.deps.isSaturated()) {
+      // A momentary queue blip must not cost the whole held response: keep
+      // re-checking while the steer is still pending and this attempt is open.
+      this.retryWhenUnsaturated();
+      return false;
+    }
+    this.clearSaturationRetry();
     this.preempted = true;
     try { this.onPreempt(this); } catch { /* telemetry only */ }
     const error = new SteerAttemptPreemptedError(this.id, this.beforeDispatch);
@@ -203,8 +215,26 @@ export class ProviderAttempt {
     });
   }
 
+  private retryWhenUnsaturated(): void {
+    if (this.saturationRetry || this.closed || this.settled || this.preempted) return;
+    const timer = setTimeout(() => {
+      this.saturationRetry = null;
+      if (this.closed || this.settled || this.preempted) return;
+      if (this.armedRuntimeId && !this.deps.hasPending(this.armedRuntimeId)) return;
+      this.preempt();
+    }, STEER_SATURATION_RETRY_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.saturationRetry = timer;
+  }
+
+  private clearSaturationRetry(): void {
+    if (this.saturationRetry) clearTimeout(this.saturationRetry);
+    this.saturationRetry = null;
+  }
+
   dispose(): void {
     this.closed = true;
+    this.clearSaturationRetry();
     this.rejectRace = null;
     const unsubscribe = this.unsubscribe;
     this.unsubscribe = null;

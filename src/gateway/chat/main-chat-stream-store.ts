@@ -30,7 +30,39 @@ export type MainChatStreamState = {
   abortExecution?: (reason: string) => void;
   /** Latest declared plan; replay cursors can skip its frames. */
   progressState?: any;
+  /** Live-only public answer text (`token` frames) for steer splits; never replayed. */
+  publicTokens?: MainChatPublicToken[];
+  publicTokenChars?: number;
 };
+
+export type MainChatPublicToken = { seq: number; text: string };
+
+/** Bounds the in-memory public text kept per stream for steer splits. */
+export const MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS = 48_000;
+
+function recordMainChatPublicToken(stream: MainChatStreamState, frame: MainChatStreamFrame): void {
+  const data = frame.data || {};
+  const visibility = String(data.visibility || data.reasoningKind || '').trim().toLowerCase();
+  if (visibility === 'private' || visibility === 'internal') return;
+  const text = typeof data.text === 'string' ? data.text : '';
+  if (!text) return;
+  const list = stream.publicTokens || (stream.publicTokens = []);
+  list.push({ seq: frame.seq, text });
+  stream.publicTokenChars = (stream.publicTokenChars || 0) + text.length;
+  while ((stream.publicTokenChars || 0) > MAIN_CHAT_PUBLIC_TOKEN_MAX_CHARS && list.length) {
+    const dropped = list.shift()!;
+    stream.publicTokenChars = (stream.publicTokenChars || 0) - dropped.text.length;
+  }
+}
+
+/** Public answer text emitted strictly after lowerSeq and up to upperSeq (one steer segment). */
+export function publicTokenTextBetween(stream: MainChatStreamState, lowerSeq: number, upperSeq: number): string {
+  return (stream.publicTokens || [])
+    .filter((token) => token.seq > lowerSeq && token.seq <= upperSeq)
+    .map((token) => token.text)
+    .join('')
+    .trim();
+}
 
 /** Replay retention and delivery only; runtime reconciliation stays in the router. */
 export function createMainChatStreamStore(deps: {
@@ -169,6 +201,7 @@ function appendMainChatStreamEvent(sessionId: string, streamId: string, type: st
     data: cleanData,
   };
   if (frame.type === 'progress_state') stream.progressState = frame.data;
+  if (frame.type === 'token') recordMainChatPublicToken(stream, frame);
   const delivery = classifyMainChatStreamEvent(frame.type, frame.data);
   const retain = delivery.retain;
   if (retain) {

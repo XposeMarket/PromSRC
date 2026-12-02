@@ -50,7 +50,7 @@ import {
 } from '../../live-runtime-registry';
 import { normalizeRuntimeVisionAttachmentsInput, normalizeRuntimeAttachmentPreviewsInput, summarizeMobileRuntime } from './shared';
 import { isMobileQueueRequestId } from '../../chat/mobile-main-chat-queue';
-import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
+import { publicTokenTextBetween, type MainChatStreamState } from '../../chat/main-chat-stream-store';
 
 
 
@@ -162,16 +162,24 @@ export function applyChatSteer(
       const beforeMessageId = prevSteer ? `${prevSteer.workflowGroupId}:continuation` : `${groupId}:before`;
       if (streamLive && boundarySeq > lowerSeq) {
         const frames = liveStream!.events.filter((f: any) => Number(f.seq) > lowerSeq && Number(f.seq) <= boundarySeq);
-        durableBefore = {
-          role: 'assistant', content: '', timestamp: timestamp - 1,
-          messageId: beforeMessageId,
-          workflowGroupId: groupId, workflowPart: 'before_interruption', workflowLabel: 'Tool stream before steer',
-          workflowBoundarySeq: boundarySeq, workflowStreamId: boundaryStreamId,
-          liveTraceEntries: buildDurableChatTraceFromFrames(frames, `trace_${liveStream!.streamId}`) || [],
-          ...(String(body.clientRequestId || '').trim() ? { clientRequestId: String(body.clientRequestId).trim() } : {}),
-        };
-        if (!getSession(sessionId).history.some((e: any) => String(e?.messageId || '') === beforeMessageId)) {
-          addMessage(sessionId, durableBefore, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
+        // Public answer text of this segment is live-only (token frames are not
+        // replayed), so it comes from the bounded public buffer, not the events.
+        const beforeText = publicTokenTextBetween(liveStream!, lowerSeq, boundarySeq);
+        const beforeTrace = buildDurableChatTraceFromFrames(frames, `trace_${liveStream!.streamId}`) || [];
+        // A segment with neither public text nor tool trace is not a row: an
+        // empty before-row is what rendered as the blank pre-steer bubble.
+        if (beforeText || beforeTrace.length) {
+          durableBefore = {
+            role: 'assistant', content: beforeText, timestamp: timestamp - 1,
+            messageId: beforeMessageId,
+            workflowGroupId: groupId, workflowPart: 'before_interruption', workflowLabel: 'Tool stream before steer',
+            workflowBoundarySeq: boundarySeq, workflowStreamId: boundaryStreamId,
+            liveTraceEntries: beforeTrace,
+            ...(String(body.clientRequestId || '').trim() ? { clientRequestId: String(body.clientRequestId).trim() } : {}),
+          };
+          if (!getSession(sessionId).history.some((e: any) => String(e?.messageId || '') === beforeMessageId)) {
+            addMessage(sessionId, durableBefore, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
+          }
         }
       }
       durableSteer = {
