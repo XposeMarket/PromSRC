@@ -1014,6 +1014,13 @@ function nativePermissionBroker() {
   });
   return nativePermissionBrokerInstance;
 }
+// Origin of who is asking: an http(s) origin, or for blob: (and other) URLs the origin they were made under; '' when opaque.
+function requesterOrigin(url) {
+  const direct = webOrigin(url);
+  if (direct) return direct;
+  try { return webOrigin(new URL(String(url || '')).origin); } catch { return ''; }
+}
+
 
 // Installed on each in-app session before its first page loads.
 function ensureNativeBrowserPermissionHandlers(networkSession, partitionName) {
@@ -1035,13 +1042,16 @@ function ensureNativeBrowserPermissionHandlers(networkSession, partitionName) {
         // Not an in-app tab, or not a web page (file:, data:, about:): fail closed.
         if (!target || !origin) return reply(false);
         const meta = nativeViewMeta(target);
-        const requester = webOrigin(details.requestingUrl);
-        nativePermissionBroker().request({
+        const requester = requesterOrigin(details.requestingUrl);
+        // A child frame counts as a frame even when its URL is not http(s) (data:, about:srcdoc, sandboxed, blob:).
+        const fromFrame = details.isMainFrame === false && requester !== origin ? (requester || 'an embedded frame') : '';
+        const decision = nativePermissionBroker().request({
           partition, origin, kinds: nativePermissionKinds(permission, details),
           sessionId: String(meta.sessionId || ''), tabId: String(meta.tabId || ''),
-          fromFrame: requester && requester !== origin ? requester : '',
+          fromFrame,
           onScreen: nativeTabOnScreen(meta),
         }, reply);
+        if (decision === 'deny-cap') noteNativeTab(meta.sessionId, 'Too many permission requests are waiting on this tab; a new one was denied.');
       } catch (error) {
         writeGatewayLog(`[main][site-permissions] request failed: ${error?.message || error}\n`);
         reply(false);

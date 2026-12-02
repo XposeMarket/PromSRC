@@ -100,17 +100,51 @@ try {
   const capCb = (tag) => (granted) => capResults.push(`${tag}:${granted}`);
   const capTab = { partition: 'persist:main', origin: 'https://busy.example', tabId: 't9', sessionId: 'chat-1' };
   for (const kind of ['midi', 'clipboard-read', 'midiSysex']) capBroker.request({ ...capTab, kinds: [kind] }, capCb(kind));
-  assert.equal(capBroker.request({ ...capTab, kinds: ['window-management'] }, capCb('fourth')), 'deny', 'the 4th waiting request is denied at once');
+  assert.equal(capBroker.request({ ...capTab, kinds: ['window-management'] }, capCb('fourth')), 'deny-cap', 'the 4th waiting request is denied at once');
   assert.deepEqual(capResults, ['fourth:false']);
+
   assert.equal(capBroker.pendingForTab('persist:main', 't9').length, 3, 'the denied request is not stored');
-  // Frames from two different origins asking for the same kind share one waiting request.
+  // Frames of different origins wait apart; two asks from the same frame origin share one waiting request.
   const frameA = capBroker.request({ ...capTab, tabId: 't10', kinds: ['camera'], fromFrame: 'https://a-frame.example' }, capCb('fa'));
   const frameB = capBroker.request({ ...capTab, tabId: 't10', kinds: ['camera'], fromFrame: 'https://b-frame.example' }, capCb('fb'));
-  assert.equal(frameA, frameB, 'frames of one tab and kind share one waiting request');
-  assert.equal(capBroker.pendingForTab('persist:main', 't10').length, 1);
+  const frameA2 = capBroker.request({ ...capTab, tabId: 't10', kinds: ['camera'], fromFrame: 'https://a-frame.example' }, capCb('fa2'));
+  assert.notEqual(frameA, frameB, 'frames of different origins wait apart');
+  assert.equal(frameA2, frameA, 'two asks from the same frame origin share one waiting request');
+  assert.equal(capBroker.pendingForTab('persist:main', 't10').length, 2);
+
   capBroker.dropTab('persist:main', 't9');
   capBroker.dropTab('persist:main', 't10');
   assert.equal(capBroker.all().length, 0, 'closing the tabs ends every waiting request');
+
+  // Frames hold at most 2 of the 3 slots, so the page always keeps one.
+  const slotBroker = p.createNativePermissionBroker({ store, timeoutMs: 60_000 });
+  const slot = { partition: 'persist:main', origin: 'https://slot.example', tabId: 't20', sessionId: 'chat-1' };
+  const slotResults = [];
+  const slotCb = (tag) => (granted) => slotResults.push(`${tag}:${granted}`);
+  assert.notEqual(slotBroker.request({ ...slot, kinds: ['midi'], fromFrame: 'https://f1.example' }, slotCb('f1')), 'deny-cap');
+  assert.notEqual(slotBroker.request({ ...slot, kinds: ['midi'], fromFrame: 'https://f2.example' }, slotCb('f2')), 'deny-cap');
+  assert.equal(slotBroker.request({ ...slot, kinds: ['midi'], fromFrame: 'https://f3.example' }, slotCb('f3')), 'deny-cap', 'a third frame request is denied at once');
+  assert.deepEqual(slotResults, ['f3:false']);
+  const pageSlot = slotBroker.request({ ...slot, kinds: ['clipboard-read'] }, slotCb('page'));
+  assert.notEqual(pageSlot, 'deny-cap', 'the page still gets a waiting request');
+  assert.equal(slotBroker.pendingForTab('persist:main', 't20').length, 3);
+  assert.equal(slotBroker.request({ ...slot, kinds: ['geolocation'] }, slotCb('extra')), 'deny-cap', 'the tab is full');
+  slotBroker.dropTab('persist:main', 't20');
+
+  // A child frame with a non-web URL (data:, about:srcdoc, blob:) is still a frame:
+  // never the page's remembered allow, never notifications.
+  const opaque = { partition: 'persist:main', origin: 'https://meet.example', tabId: 't30', sessionId: 'chat-1' };
+  const opaqueResults = [];
+  const opaqueCb = (tag) => (granted) => opaqueResults.push(`${tag}:${granted}`);
+  const opaqueId = broker.request({ ...opaque, kinds: ['camera'], fromFrame: 'an embedded frame' }, opaqueCb('op'));
+  assert.notEqual(opaqueId, 'allow', 'a remembered allow never applies to an embedded frame');
+  assert.equal(broker.all().find((r) => r.id === opaqueId).canAlways, false);
+  assert.equal(broker.request({ ...opaque, kinds: ['notifications'], fromFrame: 'an embedded frame' }, opaqueCb('on')), 'deny', 'frames are denied notifications');
+  broker.answer(opaqueId, 'allow-always');
+  assert.equal(store.get('persist:main', 'an embedded frame', 'camera'), undefined, 'an embedded frame is never stored as a site');
+  broker.dropTab('persist:main', 't30');
+  assert.deepEqual(opaqueResults, ['on:false', 'op:true'], 'the denied ask resolves at once; the answered one resolves on Allow');
+
 
   // Timeout denies.
   const quick = p.createNativePermissionBroker({ store, timeoutMs: 30 });

@@ -43,6 +43,8 @@ const SAFE_EXTERNAL_SCHEMES = new Set(['mailto', 'tel', 'sms', 'zoommtg', 'zoomu
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 // Waiting requests per tab: a page with many frames cannot flood the bar or the chat.
 const MAX_WAITING_PER_TAB = 3;
+// Of those slots, frames (any embedded origin) may hold at most this many; the page always keeps one.
+const MAX_FRAME_WAITING_PER_TAB = 2;
 const DECISIONS = new Set(['allow', 'allow-always', 'block']);
 
 /** 'allow' | 'deny' | 'ask' for an Electron permission name. */
@@ -252,15 +254,20 @@ function createNativePermissionBroker({ store, timeoutMs = DEFAULT_TIMEOUT_MS, o
         // A site the user blocked stays blocked for its embedded frames too.
         callback(false); return 'block';
       }
-      // Frames share one waiting request per tab and kind (their own origin is ignored).
-      const key = `${partition}|${tabId}|${origin}|${fromFrame ? 'frame' : 'page'}|${kinds.join(',')}`;
+      // Repeats from the same requester (page, or one frame origin) share one waiting request;
+      // frames of different origins wait apart. An embedded frame with no web origin is 'an embedded frame'.
+      const key = `${partition}|${tabId}|${origin}|${fromFrame}|${kinds.join(',')}`;
       for (const entry of pending.values()) {
         if (entry.key === key) { entry.callbacks.push(callback); return entry.id; }
       }
-      if ([...pending.values()].filter((e) => e.partition === partition && e.tabId === tabId).length >= MAX_WAITING_PER_TAB) {
+      // Slots: at most MAX_WAITING_PER_TAB per tab, and frames may hold at most
+      // MAX_FRAME_WAITING_PER_TAB of them, so a busy frame cannot starve the page.
+      const tabWaiting = [...pending.values()].filter((e) => e.partition === partition && e.tabId === tabId);
+      if (tabWaiting.length >= MAX_WAITING_PER_TAB || (fromFrame && tabWaiting.filter((e) => e.fromFrame).length >= MAX_FRAME_WAITING_PER_TAB)) {
         callback(false);
-        return 'deny';
+        return 'deny-cap';
       }
+
       const id = crypto.randomUUID();
       const createdAt = Date.now();
       const entry = { id, key, partition, origin, kinds: kinds.slice(), sessionId, tabId, fromFrame, onScreen: onScreen !== false,
