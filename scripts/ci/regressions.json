@@ -771,6 +771,7 @@
       "name": "Verify in-app browser site permissions are never granted without an answer, and permission cards post once, resolve to the desktop app and never start a chat turn",
       "run": ["node scripts/test-native-browser-permissions.cjs", "npx tsx src/gateway/browser/inapp-site-permissions.regression.ts"],
       "seconds": 10
-    }
+    },
+    { "name": "Verify pr-finish fails fast on paperwork, catches up with origin/main and lists unlisted files (Windows only)", "run": "node scripts/test-pr-finish-gates.mjs", "seconds": 1 }
   ]
 }
