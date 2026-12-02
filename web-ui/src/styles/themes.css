@@ -1959,7 +1959,7 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
   /* Electron's topbar is a fixed native titlebar overlay. Keep that shared
      header intact when tabs appear; only the browser/PWA flow needs to
      collapse its in-flow page-title row to make room for the tab rail. */
-  body:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap:has(> .topbar + .main-shell > .prom-multi-chat-tabs:not([hidden])) > .topbar {
+  body.prom-multi-chat-tabs-active:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap > .topbar {
     height: 0 !important;
     min-height: 0 !important;
     padding: 0 16px !important;
@@ -1968,18 +1968,18 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
     z-index: 100 !important;
   }
 
-  body:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap:has(> .topbar + .main-shell > .prom-multi-chat-tabs:not([hidden])) > .topbar > .topbar-left {
+  body.prom-multi-chat-tabs-active:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap > .topbar > .topbar-left {
     display: none !important;
   }
 
-  body:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap:has(> .topbar + .main-shell > .prom-multi-chat-tabs:not([hidden])) > .topbar > .topbar-right {
+  body.prom-multi-chat-tabs-active:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap > .topbar > .topbar-right {
     position: absolute;
     top: 10px;
     right: 16px;
     z-index: 101;
   }
 
-  body:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap:has(> .topbar + .main-shell > .prom-multi-chat-tabs:not([hidden])) .prom-multi-chat-tabs {
+  body.prom-multi-chat-tabs-active:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap .prom-multi-chat-tabs {
     padding-right: 270px;
   }
 
@@ -3953,7 +3953,7 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
    stack as the Brain cards instead of leaving a full-height flex spacer above
    it. */
 @media (min-width: 901px) {
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome {
     overflow-x: hidden !important;
     overflow-y: auto !important;
     align-items: stretch !important;
@@ -3962,7 +3962,7 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
     gap: 0 !important;
   }
 
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > #chat-messages {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages {
     flex: 0 0 auto !important;
     min-height: auto !important;
     width: 100% !important;
@@ -3972,13 +3972,13 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
     justify-content: flex-start !important;
   }
 
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > #chat-messages > #chat-welcome {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages > #chat-welcome {
     height: auto !important;
     max-height: none !important;
     flex: 0 1 auto !important;
   }
 
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area {
     position: relative !important;
     bottom: auto !important;
     left: auto !important;
@@ -4717,9 +4717,13 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
 }
 
 :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sidebar:not(.collapsed) ~ .workspace .main-shell-wrap {
-  --prom-multi-chat-flush-start: 0px;
   border-top-left-radius: 14px;
   overflow: hidden;
+}
+/* Declared on the tab strip, its only consumer. An inherited variable on the shell
+   restyled the whole transcript every time the sidebar toggled. */
+:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sidebar:not(.collapsed) ~ .workspace .main-shell-wrap .prom-multi-chat-tabs {
+  --prom-multi-chat-flush-start: 0px;
 }
 
 /* Final empty-chat polish: the selector is a back shelf for the composer,
@@ -4768,11 +4772,11 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
 :root[data-skin-kind="palette"] { --pm-brain-card-surface: var(--panel-2); }
 
 @media (min-width: 901px) {
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, :has(> #chat-messages > #chat-welcome)) .chat-welcome {
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-welcome {
     width: min(780px, 100%) !important;
   }
 
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, :has(> #chat-messages > #chat-welcome)) .chat-pulse-cards {
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-cards {
     width: 100% !important;
     max-width: 780px !important;
     align-self: center;
@@ -4780,8 +4784,8 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
     margin-top: 9px !important;
   }
 
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, :has(> #chat-messages > #chat-welcome)) .chat-pulse-card,
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, :has(> #chat-messages > #chat-welcome)) .chat-pulse-card:is(:hover, :focus-visible) {
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card,
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card:is(:hover, :focus-visible) {
     position: relative;
     min-height: 36px !important;
     box-sizing: border-box;
@@ -4794,12 +4798,12 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
     box-shadow: 0 6px 18px rgba(0, 0, 0, .14), inset 0 1px 0 rgba(255, 255, 255, .035) !important;
   }
 
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, :has(> #chat-messages > #chat-welcome)) .chat-pulse-card-icon {
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card-icon {
     position: absolute;
     left: 14px;
   }
 
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, :has(> #chat-messages > #chat-welcome)) .chat-pulse-card-body {
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card-body {
     flex: 0 1 auto;
     max-width: 100%;
     text-align: center;
@@ -5105,7 +5109,7 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
 
   /* Move only the empty-chat welcome group upward; the composer remains in
      its existing flow position. */
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > #chat-messages > #chat-welcome {
+  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view.has-chat-welcome > #chat-messages > #chat-welcome {
     transform: translateY(clamp(-44px, -3.6vh, -14px)) !important;
   }
 
@@ -5183,25 +5187,25 @@ body:not(.pm-mobile-active) :where(
 
   /* The selector is a back shelf. The foreground composer edge owns the
      overlap shadow so the shelf cannot visually sit on top of the composer. */
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area {
     isolation: isolate;
   }
 
   /* Keep only a small tucked edge behind the composer. The earlier 34px
      overlap made the selector look like it was floating in front of the input. */
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area > .chat-new-context-dock {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area > .chat-new-context-dock {
     bottom: calc(100% - 12px) !important;
     padding-bottom: 16px !important;
   }
 
-  body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area > .chat-new-context-dock {
+  body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view.has-chat-welcome > .chat-input-area > .chat-new-context-dock {
     z-index: 0 !important;
   }
 
   /* The row wrappers use display: contents, so raise their real grid items
      explicitly. This keeps the composer controls and its edge in front of
      the recessed selector shelf while the shelf remains clickable above it. */
-  body:not(.pm-mobile-active) #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area > :is(.chat-input-row, .agent-toggle) > * {
+  body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area > :is(.chat-input-row, .agent-toggle) > * {
     position: relative;
     z-index: 2 !important;
   }
@@ -5209,7 +5213,7 @@ body:not(.pm-mobile-active) :where(
   /* Do not paint a solid pseudo-element across the composer edge. The
      composer itself already owns the overlap shadow; a separate strip made
      the project selector look like a broken horizontal overlay. */
-  body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view:has(> #chat-messages > #chat-welcome) > .chat-input-area::before {
+  body:not(.pm-mobile-active).desktop-new-context-popover-open #chat-view.has-chat-welcome > .chat-input-area::before {
     content: none !important;
     display: none !important;
   }
@@ -5242,7 +5246,7 @@ body:not(.pm-mobile-active) :is(
 @media (min-width: 901px) {
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome {
     transform: none !important;
@@ -5251,7 +5255,7 @@ body:not(.pm-mobile-active) :is(
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome:has(.chat-pulse-cards)
     > :is(p, .hint, .chat-pulse-cards) {
@@ -5262,7 +5266,7 @@ body:not(.pm-mobile-active) :is(
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome
     > :is(h2, p, .hint) {
@@ -5272,7 +5276,7 @@ body:not(.pm-mobile-active) :is(
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome
     > p {
@@ -5281,7 +5285,7 @@ body:not(.pm-mobile-active) :is(
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome:has(.chat-pulse-cards)
     > .chat-pulse-cards {
@@ -5293,7 +5297,7 @@ body:not(.pm-mobile-active) :is(
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome
     .chat-pulse-card {
@@ -5306,7 +5310,7 @@ body:not(.pm-mobile-active) :is(
 
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
     body:not(.pm-mobile-active)
-    #chat-view:has(> #chat-messages > #chat-welcome)
+    #chat-view.has-chat-welcome
     > #chat-messages
     > #chat-welcome
     .chat-pulse-card-body {

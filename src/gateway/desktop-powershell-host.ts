@@ -48,7 +48,7 @@ while ($true) {
   $sep = $line.IndexOf(' ')
   if ($sep -lt 1) { continue }
   $id = $line.Substring(0, $sep)
-  $file = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line.Substring($sep + 1)))
+  $file = $line.Substring($sep + 1)
   $out = ''; $err = ''; $fatal = ''; $code = 0
   try {
     $global:LASTEXITCODE = 0
@@ -217,7 +217,10 @@ class PowerShellHost {
         cleanupAbort = () => opts.signal?.removeEventListener('abort', onAbort);
       }
       this.pending.set(id, { resolve, reject, timer, file, cleanupAbort });
-      proc.stdin.write(`${id} ${Buffer.from(file, 'utf8').toString('base64')}\n`);
+      // Plain UTF-8 path (InputEncoding is UTF-8 in HOST_SCRIPT; paths never
+      // contain newlines). No base64 decode in the host script: decode-and-run
+      // shapes are what Defender's ML flags.
+      proc.stdin.write(`${id} ${file}\n`);
     });
   }
 }

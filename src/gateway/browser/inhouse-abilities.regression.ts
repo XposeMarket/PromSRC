@@ -23,6 +23,18 @@ async function main() {
   assert.match(nativeChordRefusal(['Shift', 'a']), /needs Control, Alt or Meta/, 'Shift+a would be typing');
   assert.match(nativeChordRefusal(['Control', 'Enter']), /cannot be part of a chord/, 'Ctrl+Enter often sends: keep it on the checked key path');
   assert.match(nativeChordRefusal(['Control', 'Backspace']), /cannot be part of a chord/);
+  // paste would put the user's clipboard into the page: refused in chords and sequence steps
+  for (const keys of [['Control', 'v'], ['Meta', 'KeyV'], ['Cmd', 'v'], ['Ctrl', 'Shift', 'v'], ['Shift', 'Insert']]) {
+    assert.match(nativeChordRefusal(keys), /paste shortcuts \(Ctrl\+V, Cmd\+V, Shift\+Insert\)/, `refuse ${keys.join('+')}`);
+  }
+  assert.match(String(validatedNativeKeyOptions({ sequence: [{ keys: ['Control', 'a'] }, { keys: ['Meta', 'v'] }] })), /^sequence: paste shortcuts/);
+  assert.match(String(validatedNativeKeyOptions({ sequence: [{ key: 'Insert', keys: ['Shift'] }] })), /^sequence: paste shortcuts/);
+  assert.match(String(validatedNativeKeyOptions({ keys: ['Control', 'v'] })), /^keys: paste shortcuts/);
+  // Ctrl+C / Ctrl+X / Ctrl+A / Ctrl+Z stay allowed; Ctrl+Insert (copy) is not a paste.
+  for (const keys of [['Control', 'a'], ['Control', 'c'], ['Control', 'x'], ['Control', 'z'], ['Control', 'Insert']]) {
+    assert.equal(nativeChordRefusal(keys), '', `allow ${keys.join('+')}`);
+  }
+
   assert.deepEqual(validatedNativeKeyOptions({ keys: ['Control', 'a'] }), { keys: ['Control', 'a'] });
   assert.match(String(validatedNativeKeyOptions({ keys: ['a', 'b'] })), /^keys: a letter or digit/);
   assert.deepEqual(validatedNativeKeyOptions({ sequence: [{ keys: ['Control', 'a'] }, { keys: ['Control', 'c'] }] }),

@@ -285,7 +285,7 @@ body:not(.pm-mobile-active) .prom-multi-chat-project span {
 
 /* The tab row takes the same top slot as the normal context header, which
    it replaces on desktop (the strip carries the title and project). */
-body:not(.pm-mobile-active) .main-shell:has(> .prom-multi-chat-tabs:not([hidden])) > #chat-context-header {
+body.prom-multi-chat-tabs-active:not(.pm-mobile-active) .main-shell > #chat-context-header {
   display: none !important;
 }
 
