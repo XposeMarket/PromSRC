@@ -29,11 +29,14 @@
     background: var(--pm-bg);
     color: var(--pm-text);
     padding: 10px 11px;
-    font: 500 15px/1.35 inherit;
+    font-weight: 500;
+    line-height: 1.35;
   }
   .pm-schedule-editor textarea:disabled { opacity: .7; min-height: 72px !important; height: auto !important; }
+  /* Fields use the app-wide 16px from mobile-shell.css. The unlayered base font rules beat this
+     route layer, so the monospace prompt/cron boxes need !important (layered !important wins). */
   .pm-schedule-prompt-field textarea,
-  .pm-schedule-editor input[data-field="pattern"] { font-family: var(--t-font-mono); font-size: 13.5px; }
+  .pm-schedule-editor input[data-field="pattern"] { font-family: var(--t-font-mono) !important; font-size: 14px !important; }
   .pm-schedule-editor textarea { resize: vertical; line-height: 1.5; }
   .pm-schedule-inline { display: flex; gap: 8px; }
   .pm-schedule-inline > * { flex: 1 1 0; }
