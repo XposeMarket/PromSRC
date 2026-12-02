@@ -395,6 +395,7 @@ async function runCommandCaptured(
     workspacePath: options.workspacePath || getConfig().getWorkspacePath(),
     trackWorkspaceChanges: options.trackWorkspaceChanges === true
       || (options.trackWorkspaceChanges !== false && shouldTrackTerminalWorkspaceChanges(command)),
+    cancellation: options.cancellation,
     onOutput: options.onOutput,
   });
   let exit: ProcessRunExit | undefined;

@@ -421,6 +421,17 @@ export class ProcessSupervisor {
         })
       : null;
     if (workspaceTracker) record.workspacePath = workspaceTracker.workspacePath;
+    if (input.cancellation?.aborted || input.cancellation?.signal?.aborted) {
+      // Stop arrived while the baseline was pending: never start the child.
+      if (workspaceTracker) await workspaceTracker.finalize().catch(() => null);
+      Object.assign(record, {
+        state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), durationMs: Date.now() - Date.parse(startedAt),
+        exitCode: null, exitSignal: null, terminationReason: 'manual_cancel', stdinOpen: false,
+        failureSummary: 'Command cancelled before launch',
+      } satisfies Partial<ProcessRunRecord>);
+      this.persistAndBroadcast(record, 'process_run_exited');
+      throw new Error('Command cancelled before launch');
+    }
 
     if (input.pty === true) {
       return this.spawnPty(input, record, invocation, workspaceTracker);
