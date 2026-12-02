@@ -18120,8 +18120,11 @@ function persistSession(id) {
   s.updatedAt = Date.now();
   syncDesktopChatRuntime(s, { source: 'desktop-persist' });
   scheduleSaveChatSessions({ background: id !== window.activeChatSessionId });
-  if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
-  window.scheduleSessionListRefresh?.();
+  // Persist runs per stream tick for every working thread; the coalesced refresh
+  // renders the sidebar before the next paint, so a synchronous render here only
+  // rebuilt the same 3k-node list twice.
+  if (typeof window.scheduleSessionListRefresh === 'function') window.scheduleSessionListRefresh();
+  else if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
   if (typeof window.updateStats === 'function') window.updateStats([]);
   // Re-render messages only if user is currently viewing this session.
   if (isSessionVisibleInChatSurface(id)) {

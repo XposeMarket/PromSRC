@@ -1685,18 +1685,32 @@ function _prioritySessionActivityTime(session) {
   return candidates.length ? Math.max(...candidates) : _priorityTimestampMillis(session?.createdAt);
 }
 
+// Working threads ask for a sidebar refresh on every persisted stream tick (several
+// per second with a few threads running), and any changed row rebuilds the whole
+// list. Coalesce to one refresh per frame and at most ~4 per second; the first
+// request after a quiet period still lands on the next frame.
+const SESSION_LIST_REFRESH_MIN_INTERVAL_MS = 250;
 let _sessionListRefreshFrame = 0;
+let _sessionListRefreshTimer = 0;
+let _sessionListLastRefreshAt = -Infinity;
 function scheduleSessionListRefresh() {
-  if (_sessionListRefreshFrame) return;
+  if (_sessionListRefreshFrame || _sessionListRefreshTimer) return;
   const refresh = () => {
     _sessionListRefreshFrame = 0;
+    _sessionListLastRefreshAt = Date.now();
     window.renderSessionsList?.();
     window.refreshVisibleChannelsList?.();
     window.refreshPromMultiChatTabs?.();
   };
-  _sessionListRefreshFrame = typeof requestAnimationFrame === 'function'
-    ? requestAnimationFrame(refresh)
-    : setTimeout(refresh, 0);
+  const queueFrame = () => {
+    _sessionListRefreshTimer = 0;
+    _sessionListRefreshFrame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(refresh)
+      : setTimeout(refresh, 0);
+  };
+  const waitMs = SESSION_LIST_REFRESH_MIN_INTERVAL_MS - (Date.now() - _sessionListLastRefreshAt);
+  if (waitMs > 0) _sessionListRefreshTimer = setTimeout(queueFrame, waitMs);
+  else queueFrame();
 }
 window.scheduleSessionListRefresh = scheduleSessionListRefresh;
 

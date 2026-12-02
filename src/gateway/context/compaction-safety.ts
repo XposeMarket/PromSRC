@@ -44,39 +44,103 @@ const REQUIRED_SECTIONS = [
   'Continue From Here',
 ];
 
+const canonicalHeading = (text: string) => text.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+const SECTION_KEYS = REQUIRED_SECTIONS.map(canonicalHeading);
+/** Sections whose body must carry a real handoff, not "Unknown"/"None yet". */
+const HANDOFF_SECTIONS = [0, 5, 7, 9];
+
+/**
+ * `rest` is a heading for section `index` when it is the title alone, or the
+ * title followed by ":" / " - " / " — " and inline content. Returns the inline
+ * content ('' for a bare title), or null when it is not that heading.
+ */
+function headingContent(rest: string, index: number): string | null {
+  const key = SECTION_KEYS[index];
+  if (!key) return null;
+  if (canonicalHeading(rest) === key) return '';
+  const split = rest.match(/^(.+?)\s*(?::|\s[-–—]\s)\s*(.+)$/);
+  return split && canonicalHeading(split[1]) === key ? split[2].trim() : null;
+}
+
 /** A rejected summary must never become the checkpoint for discarded messages. */
 export function normalizeCompactionSummary(value: unknown): string {
   // Models decorate headings unpredictably ("## 1) Pending tasks", "**1. X**",
-  // "1. X" without a colon). Canonicalize recognizable headings so valid
-  // handoffs are not rejected for formatting alone.
-  const canonical = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  return String(value || '').trim().split(/\r?\n/).map((line) => {
-    const plain = line.trim().replace(/^#{1,6}\s*/, '').replace(/\*\*|__/g, '').trim();
-    const match = plain.match(/^(\d{1,2})\s*[.):-]?\s*(.+?)\s*:?\s*$/);
-    if (!match) return line;
-    const index = Number(match[1]) - 1;
-    const section = REQUIRED_SECTIONS[index];
-    return section && canonical(match[2]) === canonical(section) ? `${index + 1}. ${section}:` : line;
-  }).join('\n');
+  // "1. X" without a colon, "4. Errors, Fixes, and Test Results: None yet.",
+  // "### 6 — Recent User Messages"). Canonicalize recognizable headings, moving
+  // inline content onto its own line, so valid handoffs are not rejected for
+  // formatting alone (Dec 1 2026: Opus summaries were rejected three times in
+  // one chat and compaction never ran).
+  const strip = (line: string) => line.trim().replace(/^#{1,6}\s*/, '').replace(/\*\*|__/g, '').trim();
+  // Inline-content headings only count at the left margin; an indented
+  // numbered item is a list entry inside some other section.
+  const atMargin = (line: string) => !/^\s{2,}/.test(line);
+  const found = new Set<number>();
+  const out: string[] = [];
+  for (const line of String(value || '').trim().split(/\r?\n/)) {
+    const match = strip(line).match(/^(\d{1,2})\s*[.):\-–—]?\s*(.+)$/);
+    const index = match ? Number(match[1]) - 1 : -1;
+    const content = match ? headingContent(match[2], index) : null;
+    if (content === null || (content && !atMargin(line))) { out.push(line); continue; }
+    found.add(index);
+    out.push(`${index + 1}. ${REQUIRED_SECTIONS[index]}:`);
+    if (content) out.push(content);
+  }
+  // Unnumbered titles ("Pending Tasks:") stand in only for a section that has
+  // no numbered heading at all, first occurrence only.
+  if (found.size === REQUIRED_SECTIONS.length) return out.join('\n');
+  const result: string[] = [];
+  for (const line of out) {
+    const index = atMargin(line) && !/^(?:\d|[-*•+]\s)/.test(strip(line))
+      ? SECTION_KEYS.findIndex((_key, i) => !found.has(i) && headingContent(strip(line), i) !== null)
+      : -1;
+    if (index < 0) { result.push(line); continue; }
+    const content = headingContent(strip(line), index) || '';
+    found.add(index);
+    result.push(`${index + 1}. ${REQUIRED_SECTIONS[index]}:`);
+    if (content) result.push(content);
+  }
+  return result.join('\n');
+}
+
+/**
+ * Why a normalized summary is structurally unusable ('' when it is usable):
+ * missing_heading_N, duplicate_heading_N, heading_order_N, or empty_section_N.
+ */
+export function compactionStructureProblem(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const positions = REQUIRED_SECTIONS.map((section, index) => {
+    const heading = `${index + 1}. ${section}:`;
+    const matches = lines.flatMap((line, position) => line.trim() === heading ? [position] : []);
+    return matches.length === 1 ? matches[0] : matches.length > 1 ? -2 : -1;
+  });
+  for (let index = 0; index < positions.length; index++) {
+    if (positions[index] === -1) return `missing_heading_${index + 1}`;
+    if (positions[index] === -2) return `duplicate_heading_${index + 1}`;
+    if (index > 0 && positions[index] <= positions[index - 1]) return `heading_order_${index + 1}`;
+  }
+  // A formal outline with no actual handoff would still drop the active task.
+  for (const index of HANDOFF_SECTIONS) {
+    const body = lines.slice(positions[index] + 1, positions[index + 1] ?? lines.length).join(' ').trim();
+    const meaningfulBody = body.replace(/^(?:[-*]\s*|\d+\.\s*)+/, '');
+    if (!meaningfulBody || /^(?:unknown|none yet\.?)(?:\s|$)/i.test(meaningfulBody)) return `empty_section_${index + 1}`;
+  }
+  return '';
 }
 
 export function isUsableCompactionSummary(value: unknown, _maxWords = 0, budget: CompactionSummaryBudget = {}): value is string {
   const text = String(value || '').trim();
   if (!text || summaryBudgetRejection(text, budget)) return false;
   if (/\[\.\.\.truncated(?:[^\]]*)\]|\bCOMPACTION_(?:INCOMPLETE|FAILED)\b/i.test(text)) return false;
-  const lines = text.split(/\r?\n/);
-  const headings = REQUIRED_SECTIONS.map((section, index) => {
-    const heading = `${index + 1}. ${section}:`;
-    const matches = lines.flatMap((line, position) => line.trim() === heading ? [position] : []);
-    return matches.length === 1 ? matches[0] : -1;
-  });
-  if (headings.some((position, index) => position < 0 || (index > 0 && position <= headings[index - 1]))) return false;
-  // A formal outline with no actual handoff would still drop the active task.
-  return [0, 5, 7, 9].every((index) => {
-    const body = lines.slice(headings[index] + 1, headings[index + 1] ?? lines.length).join(' ').trim();
-    const meaningfulBody = body.replace(/^(?:[-*]\s*|\d+\.\s*)+/, '');
-    return !!meaningfulBody && !/^(?:unknown|none yet\.?)(?:\s|$)/i.test(meaningfulBody);
-  });
+  return !compactionStructureProblem(text);
+}
+
+/** The first line that mentions a section the summary got wrong, for the rejection log. */
+export function compactionProblemExcerpt(text: string, problem: string): string {
+  const index = Number(problem.match(/_(\d+)$/)?.[1] || 0) - 1;
+  const key = SECTION_KEYS[index];
+  if (!key) return '';
+  const line = text.split(/\r?\n/).find((candidate) => canonicalHeading(candidate).includes(key));
+  return line ? line.trim().slice(0, 160) : '(section title not found)';
 }
 
 /** Reserve output tokens and headroom before sending a compactor request. */
@@ -114,7 +178,8 @@ export function compactionSummaryRejection(value: string, _maxWords: number, unc
   const budgetReason = summaryBudgetRejection(value, budget);
   if (budgetReason) return budgetReason;
   if (/\[\.\.\.truncated(?:[^\]]*)\]|\bCOMPACTION_(?:INCOMPLETE|FAILED)\b/i.test(value)) return 'truncated';
-  return isUsableCompactionSummary(value) ? '' : 'sections_or_content';
+  const problem = compactionStructureProblem(value.trim());
+  return problem ? `sections_or_content:${problem}` : '';
 }
 
 export interface CompactionTransactionInput<T> {
@@ -129,7 +194,8 @@ export interface CompactionTransactionInput<T> {
   summarize: (prompt: string) => Promise<string>;
   commit: (summary: string, passCount: number) => void | Promise<void>;
   isAborted?: () => boolean;
-  onInvalidSummary?: (details: { reason: string; words: number; chars: number; attempt: number }) => void;
+  /** `near` is the offending line (<=160 chars) when a section is wrong, so the log says what to fix. */
+  onInvalidSummary?: (details: { reason: string; words: number; chars: number; attempt: number; near?: string }) => void;
 }
 
 export type CompactionTransactionResult =
@@ -171,12 +237,17 @@ export async function runCompactionTransaction<T>(
     const summaryBudget = { sourceTokens: sourceTokens + previousTokens, outputBudgetTokens: input.numPredict, tokenizer: input.tokenizer };
     const valid = (text: string) => isUsableCompactionSummary(text, input.maxWords, summaryBudget)
       && text !== previousSummary;
-    const reportInvalid = (attempt: number) => input.onInvalidSummary?.({
-      reason: compactionSummaryRejection(summary, input.maxWords, summary === previousSummary, summaryBudget),
-      words: (summary.match(/\S+/g) || []).length,
-      chars: summary.length,
-      attempt,
-    });
+    const reportInvalid = (attempt: number) => {
+      const reason = compactionSummaryRejection(summary, input.maxWords, summary === previousSummary, summaryBudget);
+      const near = reason.startsWith('sections_or_content:') ? compactionProblemExcerpt(summary, reason) : '';
+      input.onInvalidSummary?.({
+        reason,
+        words: (summary.match(/\S+/g) || []).length,
+        chars: summary.length,
+        attempt,
+        ...(near ? { near } : {}),
+      });
+    };
     if (!valid(summary)) {
       reportInvalid(1);
       // One bounded repair attempt. Never truncate a handoff or advance the

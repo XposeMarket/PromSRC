@@ -93,6 +93,7 @@ let bgtOriginalApprovalRenderer = null;
 let bgtNeedsYouAction = '';
 let bgtOpenTaskId = null;    // currently open panel task id
 window.bgtOpenTaskId = null;
+let bgtOpenPanelStale = false; // open panel missed task events while Tasks was off screen
 let bgtEditMode = false;
 let bgtDraggedTaskId = null;
 let bgtDragClickSuppressUntil = 0;
@@ -537,7 +538,8 @@ function startNeedsYouLive() {
     // Fallback while the Tasks page is visible; ws push covers the normal case.
     bgtNeedsYouPollTimer = setInterval(() => {
       if (document.hidden) return;
-      if (!document.getElementById('bgt-board')) return;
+      // The board stays in the DOM after leaving Tasks; poll only while it is on screen.
+      if (!document.getElementById('bgt-board')?.getClientRects().length) return;
       refreshNeedsYouNow();
     }, 20000);
   }
@@ -546,6 +548,10 @@ function startNeedsYouLive() {
 // --- Fetch & Render ----------------------------------------------------------
 async function refreshBgTasks() {
   startNeedsYouLive();
+  if (bgtOpenPanelStale && bgtOpenTaskId) {
+    bgtOpenPanelStale = false;
+    void bgtRefreshOpenPanel();
+  }
   const serverQuery = bgtSearchQuery.trim().toLowerCase();
   const finishedWindow = serverQuery ? Math.max(bgtFinishedWindow, BGT_FINISHED_SEARCH_WINDOW) : bgtFinishedWindow;
   const listUrl = `/api/bg-tasks?finished=${finishedWindow}${serverQuery ? `&q=${encodeURIComponent(serverQuery)}` : ''}`;
@@ -1855,13 +1861,50 @@ window.handleErrorResponseWsEvent = handleErrorResponseWsEvent;
 // bgtToast already on window via utils.js import
 
 // ─── WS Event Handlers (F5) ────────────────────────────────────
+// Task events arrive several times a second while agents work (tool calls, steps,
+// planned-chat updates). Each board refresh is three gateway reads plus a full
+// board render, so event-driven refreshes coalesce into one per 400 ms and never
+// overlap. The open task panel refreshes only while Tasks is on screen and catches
+// up when the user comes back (refreshBgTasks runs on entering the view).
+const BGT_EVENT_REFRESH_DELAY_MS = 400;
+let bgtEventRefreshTimer = 0;
+let bgtEventRefreshInFlight = false;
+let bgtEventRefreshAgain = false;
+
+function scheduleBgTasksRefreshFromEvent() {
+  if (window.currentMode !== 'bgtasks' || bgtEventRefreshTimer) return;
+  if (bgtEventRefreshInFlight) { bgtEventRefreshAgain = true; return; }
+  bgtEventRefreshTimer = setTimeout(async () => {
+    bgtEventRefreshTimer = 0;
+    if (window.currentMode !== 'bgtasks') return;
+    bgtEventRefreshInFlight = true;
+    try {
+      await refreshBgTasks();
+    } catch (err) {
+      console.error('[BGT] event refresh error:', err);
+    } finally {
+      bgtEventRefreshInFlight = false;
+      if (bgtEventRefreshAgain) {
+        bgtEventRefreshAgain = false;
+        scheduleBgTasksRefreshFromEvent();
+      }
+    }
+  }, BGT_EVENT_REFRESH_DELAY_MS);
+}
+
+function refreshOpenBgtPanelFromEvent(taskId) {
+  if (!window.bgtOpenTaskId || taskId !== window.bgtOpenTaskId) return;
+  if (window.currentMode === 'bgtasks') bgtRefreshOpenPanel();
+  else bgtOpenPanelStale = true;
+}
+
 const _taskEvents = ['planned_chat_updated','task_running','task_complete','task_paused','task_failed',
   'task_needs_assistance','task_step_done','task_tool_call','task_heartbeat_resumed'];
 
 _taskEvents.forEach(evt => {
   wsEventBus.on(evt, (msg) => {
-    if (window.currentMode === 'bgtasks') refreshBgTasks();
-    if (window.bgtOpenTaskId && msg.taskId === window.bgtOpenTaskId) bgtRefreshOpenPanel();
+    scheduleBgTasksRefreshFromEvent();
+    refreshOpenBgtPanelFromEvent(msg?.taskId);
     if (evt === 'task_complete') {
       bgtToast('\u2713 Task complete', msg.summary ? msg.summary.slice(0,120) : '');
       // Backend task_done.automatedSession is the single source of truth for cron/scheduled auto sessions.
@@ -1875,13 +1918,13 @@ _taskEvents.forEach(evt => {
 });
 
 wsEventBus.on('task_panel_update', (msg) => {
-  if (window.bgtOpenTaskId && msg.taskId === window.bgtOpenTaskId) bgtRefreshOpenPanel();
+  refreshOpenBgtPanelFromEvent(msg?.taskId);
 });
 wsEventBus.on('managed_thread_update', () => {
-  if (window.currentMode === 'bgtasks') refreshBgTasks();
+  scheduleBgTasksRefreshFromEvent();
 });
 wsEventBus.on('managed_thread_turn_complete', () => {
-  if (window.currentMode === 'bgtasks') refreshBgTasks();
+  scheduleBgTasksRefreshFromEvent();
 });
 ['approval_created', 'approval_approved', 'approval_denied'].forEach((eventName) => {
   wsEventBus.on(eventName, (msg) => {

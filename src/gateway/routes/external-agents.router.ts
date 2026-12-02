@@ -7,7 +7,7 @@ import { Router } from 'express';
 
 import { getAgentFolderGroups } from '../external-agents/agent-folder-groups';
 import { isPickableAgentFolder } from '../external-agents/scratch-folders';
-import { findProjectBySessionId, listProjects } from '../projects/project-store';
+import { listProjects, listSessionProjectMembership } from '../projects/project-store';
 import { getConfig } from '../../config/config';
 import {
   getExternalAgentAdapter,
@@ -61,6 +61,18 @@ const IMPORT_SOURCE_AGENT: Record<string, string> = {
  */
 router.get('/api/external-agents/session-map', (_req, res) => {
   const sessions: Record<string, { agentId: string; cwd?: string; title: string; at: number; imported?: boolean; projectId?: string }> = {};
+  // One stamp-cached membership read for the whole map (the same source the session list
+  // uses). A per-chat findProjectBySessionId re-read and path-confined a project file for
+  // every harness and imported chat, blocking the loop ~0.5 s per poll on large histories.
+  let membership: Map<string, { id: string; name: string }> | null = null;
+  const projectIdOf = (sessionId: string): string => {
+    try {
+      membership ??= listSessionProjectMembership();
+      return membership.get(sessionId)?.id || '';
+    } catch {
+      return '';
+    }
+  };
   try {
     for (const s of listSessionSummaries() as any[]) {
       if (!s?.id) continue;
@@ -68,16 +80,14 @@ router.get('/api/external-agents/session-map', (_req, res) => {
       const title = String(s.title || 'New chat').slice(0, 200);
       if (s.externalAgent?.agentId) {
         // Chats filed in a Prometheus project show there, not in the harness section.
-        let projectId = '';
-        try { projectId = findProjectBySessionId(s.id)?.id || ''; } catch { projectId = ''; }
+        const projectId = projectIdOf(s.id);
         sessions[s.id] = { agentId: String(s.externalAgent.agentId), cwd: String(s.externalAgent.cwd || ''), title, at, ...(projectId ? { projectId } : {}) };
         continue;
       }
       const src = s.externalImport?.source || {};
       const key = [src.adapter, src.provider].map((v: any) => String(v || '').trim().toLowerCase()).find((v: string) => IMPORT_SOURCE_AGENT[v]);
       if (key) {
-        let projectId = '';
-        try { projectId = findProjectBySessionId(s.id)?.id || ''; } catch { projectId = ''; }
+        const projectId = projectIdOf(s.id);
         sessions[s.id] = { agentId: IMPORT_SOURCE_AGENT[key], title, at, imported: true, ...(projectId ? { projectId } : {}) };
       }
     }

@@ -22,6 +22,7 @@ import { anthropicToolClearingEdit, anthropicToolClearingTriggerTokens, parseApp
 import type { ProviderContextEdits } from './LLMProvider';
 import { classifyToolFromManifest } from '../runtime/tool-category-manifest';
 import { canonicalAnthropicToolValue } from './anthropic-tool-cache';
+import { isAnthropicAccountFailure, noteAnthropicAccountFailure, noteAnthropicAccountServed, orderAnthropicAccountCandidates } from './anthropic-account-failover';
 
 /**
  * Anthropic capacity errors (HTTP 529 / overloaded_error). They say nothing
@@ -275,7 +276,7 @@ import type {
 } from './LLMProvider';
 import { PROMPT_CACHE_MARKER } from './LLMProvider';
 import {
-  buildAuthHeaders, loadTokens,
+  buildAuthHeaders, loadTokens, hasStoredTokens,
   ANTHROPIC_API_BASE,
   invalidateClaudeCliVersionCache, isClaudeCodeVersionTooOldError,
 } from '../auth/anthropic-oauth';
@@ -380,9 +381,11 @@ export class AnthropicAdapter implements LLMProvider {
   readonly id: string;
   private configDir?: string;
   private accountId?: string;
+  /** Other connected Claude accounts, in failover order (see anthropic-account-failover.ts). */
+  private accountIds: string[] = [];
   private directConfig?: AnthropicDirectConfig;
 
-  constructor(config: string | (AnthropicDirectConfig & { accountId?: string }) | { configDir: string; accountId?: string }) {
+  constructor(config: string | (AnthropicDirectConfig & { accountId?: string }) | { configDir: string; accountId?: string; accountIds?: string[] }) {
     if (typeof config === 'string') {
       this.id = 'anthropic';
       this.configDir = config;
@@ -392,6 +395,9 @@ export class AnthropicAdapter implements LLMProvider {
       this.id = 'anthropic';
       this.configDir = config.configDir;
       this.accountId = String(config.accountId || '').trim() || undefined;
+      this.accountIds = Array.isArray(config.accountIds)
+        ? config.accountIds.map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
       return;
     }
     this.id = config.providerId;
@@ -594,7 +600,7 @@ export class AnthropicAdapter implements LLMProvider {
 
   // --- Convert Prometheus ChatMessage[] ? Anthropic messages format ------------
 
-  private async buildMessages(messages: ChatMessage[], omitIntradayNotes?: boolean, model?: string): Promise<{ system: string; messages: any[]; turnUserIndex: number }> {
+  private async buildMessages(messages: ChatMessage[], omitIntradayNotes?: boolean, model?: string, accountId = this.accountId): Promise<{ system: string; messages: any[]; turnUserIndex: number }> {
     let systemPrompt = '';
     let turnUserIndex = -1;
     const sourceUsers = new Set(messages.filter((message) => message.role === 'user'));
@@ -651,7 +657,8 @@ export class AnthropicAdapter implements LLMProvider {
         }
 
         const replay = m.providerReplay;
-        const native = replay && replay.provider === this.id && replay.model === model && replay.account === (this.accountId || '');
+        // Thinking signatures belong to the account that minted them.
+        const native = replay && replay.provider === this.id && replay.model === model && replay.account === (accountId || '');
         anthropicMessages.push({ role: 'assistant', content: native ? replay.blocks : content });
         continue;
       }
@@ -876,10 +883,10 @@ export class AnthropicAdapter implements LLMProvider {
 
   // Only add interleaved-thinking beta when extended thinking is actually enabled.
   // Adding it unconditionally causes 429s on OAuth tokens.
-  private buildHeaders(model: string, extendedThinkingEnabled = false, fastSpeed = false, tokens?: AnthropicTokens | null): Record<string, string> {
+  private buildHeaders(model: string, extendedThinkingEnabled = false, fastSpeed = false, tokens?: AnthropicTokens | null, accountId = this.accountId): Record<string, string> {
     const headers = this.directConfig
       ? this.buildDirectHeaders()
-      : buildAuthHeaders(this.configDir!, this.accountId, tokens);
+      : buildAuthHeaders(this.configDir!, accountId, tokens);
     const isThinkingGeneration = /claude-(sonnet|opus)-4-(6|7|8)/.test(model);
     if (isThinkingGeneration && extendedThinkingEnabled) {
       const existing = headers['anthropic-beta'];
@@ -938,7 +945,40 @@ export class AnthropicAdapter implements LLMProvider {
     };
   }
 
+  /** Connected setup-token accounts to try, selected account first; cooling-down accounts last. */
+  private accountCandidates(): Array<string | undefined> {
+    if (this.directConfig || !this.configDir) return [this.accountId];
+    const ids = [this.accountId, ...this.accountIds]
+      .map((id) => String(id || '').trim())
+      .filter((id, index, all) => id && all.indexOf(id) === index);
+    if (ids.length <= 1) return [this.accountId];
+    const connected = ids.filter((id) => this.accountConnected(id));
+    return orderAnthropicAccountCandidates(connected.length ? connected : [ids[0]]);
+  }
+
+  private accountConnected(accountId: string): boolean {
+    try { return hasStoredTokens(this.configDir!, accountId); } catch { return false; }
+  }
+
   async chat(messages: ChatMessage[], model: string, options?: ChatOptions): Promise<ChatResult> {
+    const candidates = this.accountCandidates();
+    for (let index = 0; ; index += 1) {
+      const accountId = candidates[index];
+      try {
+        const result = await this.chatOnAccount(accountId, messages, model, options);
+        if (candidates.length > 1) noteAnthropicAccountServed(accountId);
+        return result;
+      } catch (err: any) {
+        // Only an HTTP rejection that belongs to the account carries accountFailover;
+        // nothing has streamed to the caller at that point, so the next account is safe.
+        if (candidates.length > 1 && err?.accountFailover) noteAnthropicAccountFailure(accountId, Number(err.status), err.rateLimitHeaders || {});
+        if (index + 1 >= candidates.length || !err?.accountFailover || options?.abortSignal?.aborted) throw err;
+        console.warn(`[anthropic] ${model}: Claude account "${accountId || 'default'}" failed (HTTP ${err.status}); trying the next connected account.`);
+      }
+    }
+  }
+
+  private async chatOnAccount(accountId: string | undefined, messages: ChatMessage[], model: string, options?: ChatOptions): Promise<ChatResult> {
     const raw = getConfig().getConfig() as any;
     const anthropicCfg = raw.llm?.providers?.[this.id] || raw.llm?.providers?.anthropic || {};
     const configuredEffort = this.normalizeEffort((anthropicCfg as any).reasoning_effort, model);
@@ -951,10 +991,10 @@ export class AnthropicAdapter implements LLMProvider {
 
     const fastSpeed = normalizeSpeed('anthropic', model, options?.speed || anthropicCfg.speed || (anthropicCfg.fast_mode === true ? 'fast' : 'standard')) === 'fast';
     const vaultTokens = !this.directConfig && this.configDir
-      ? loadTokens(this.configDir, this.accountId)
+      ? loadTokens(this.configDir, accountId)
       : null;
-    const headers = this.buildHeaders(model, extendedThinkingEnabled, fastSpeed, vaultTokens);
-    const { system, messages: anthropicMessages, turnUserIndex } = await this.buildMessages(pruneHistoryImages(messages).messages, options?.omitIntradayNotes, model);
+    const headers = this.buildHeaders(model, extendedThinkingEnabled, fastSpeed, vaultTokens, accountId);
+    const { system, messages: anthropicMessages, turnUserIndex } = await this.buildMessages(pruneHistoryImages(messages).messages, options?.omitIntradayNotes, model, accountId);
 
     const body: any = {
       model,
@@ -1066,7 +1106,7 @@ export class AnthropicAdapter implements LLMProvider {
       body.context_management = { edits: [anthropicToolClearingEdit(clearingTrigger)] };
     }
     const requestedSystem = body.system;
-    const checkpoint = binding && prepareAnthropicContinuation(body, headers, messages, model, this.id, this.accountId || '', VOLATILE_TURN_CONTEXT_HEADER);
+    const checkpoint = binding && prepareAnthropicContinuation(body, headers, messages, model, this.id, accountId || '', VOLATILE_TURN_CONTEXT_HEADER);
     const accept = (result: ChatResult) => {
       if (result.message.providerReplay && checkpoint) result.message.providerReplay.anthropic = checkpoint();
       return result;
@@ -1105,7 +1145,7 @@ export class AnthropicAdapter implements LLMProvider {
       effort: body.output_config?.effort || null,
       anthropicBeta: String((headers as any)['anthropic-beta'] || '').slice(0, 300),
       model,
-      accountId: this.accountId || null,
+      accountId: accountId || null,
       authMode: isOAuth ? 'setup_token' : (headers['x-api-key'] ? 'api_key' : 'other'),
       firstSystemIsPreamble: body.system?.[0]?.text === claudeCodePreamble.text,
       systemBlocks: Array.isArray(body.system) ? body.system.length : 0,
@@ -1213,6 +1253,7 @@ export class AnthropicAdapter implements LLMProvider {
       }
       throw Object.assign(new Error(`${this.id} API error ${response.status}: ${raw.slice(0, 500)}`), {
         status: response.status, rateLimitHeaders: collectRateLimitHeaders(response),
+        accountFailover: isOAuth && isAnthropicAccountFailure(response.status, raw, isOutOfExtraUsageError(raw)),
       });
     };
 
@@ -1335,7 +1376,7 @@ export class AnthropicAdapter implements LLMProvider {
             : undefined,
         };
         try {
-          return accept(await this.parseStreamingResponse(response, model, tracked));
+          return accept(await this.parseStreamingResponse(response, model, tracked, accountId));
         } catch (err: any) {
           const message = String(err?.message || err || '');
           if (committed || streamRetry >= ANTHROPIC_OVERLOAD_MAX_RETRIES
@@ -1352,12 +1393,12 @@ export class AnthropicAdapter implements LLMProvider {
 
 
     const data = await response.json() as any;
-    return accept(this.parseResponse(data, model));
+    return accept(this.parseResponse(data, model, accountId));
   }
 
   // --- Parse Anthropic streaming SSE response ----------------------------------
 
-  private async parseStreamingResponse(response: Response, model: string, options: ChatOptions): Promise<ChatResult> {
+  private async parseStreamingResponse(response: Response, model: string, options: ChatOptions, accountId = this.accountId): Promise<ChatResult> {
     const reader = response.body?.getReader();
     if (!reader) throw new Error('No response body from Anthropic streaming endpoint');
 
@@ -1585,7 +1626,7 @@ export class AnthropicAdapter implements LLMProvider {
 
     const message: ChatMessage = {
       ...(toolCalls.length ? { providerReplay: {
-        provider: this.id, model, account: this.accountId || '', blocks: Object.values(blocks).map(b => b.native),
+        provider: this.id, model, account: accountId || '', blocks: Object.values(blocks).map(b => b.native),
       } } : {}),
       role:       'assistant',
       content:    textContent || refusal || null,
@@ -1648,7 +1689,7 @@ export class AnthropicAdapter implements LLMProvider {
 
   // --- Parse Anthropic response ? ChatResult ----------------------------------
 
-  private parseResponse(data: any, model: string): ChatResult {
+  private parseResponse(data: any, model: string, accountId = this.accountId): ChatResult {
     logInputTransformations(data.input_transformations);
     let textContent = '';
     let thinking = '';
@@ -1675,7 +1716,7 @@ export class AnthropicAdapter implements LLMProvider {
 
     const message: ChatMessage = {
       ...(toolCalls.length ? { providerReplay: {
-        provider: this.id, model, account: this.accountId || '', blocks: data.content,
+        provider: this.id, model, account: accountId || '', blocks: data.content,
       } } : {}),
       role:       'assistant',
       content:    textContent || refusal || null,
