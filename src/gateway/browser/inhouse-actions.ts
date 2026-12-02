@@ -52,12 +52,16 @@ export async function browserOpenInHouse(
       url: String(inHouse.url || targetUrl),
     }).catch(() => null);
     const syncNote = sync?.synced && sync.imported > 0 ? `Chrome sign-ins synced for ${sync.domain} (${sync.imported} cookies).` : '';
+    // A slow page is not a failure: Electron returns after its load budget
+    // with a note and the page keeps loading.
+    const loadNote = String(state.operationNote || '').trim();
+    const notes = [syncNote, loadNote].filter(Boolean).join('\n');
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_open');
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await browserSnapshotInHouse(resolved);
-      return syncNote ? `${syncNote}\n${snapshot}` : snapshot;
+      return notes ? `${notes}\n${snapshot}` : snapshot;
     }
-    return `Browser opened in Prometheus in-house browser.${syncNote ? `\n${syncNote}` : ''}\nPage: ${inHouse.title || inHouse.url}\nURL: ${inHouse.url}`;
+    return `Browser opened in Prometheus in-house browser.${notes ? `\n${notes}` : ''}\nPage: ${inHouse.title || inHouse.url}\nURL: ${inHouse.url}`;
   } catch (err: any) {
     return `ERROR: In-house browser open failed: ${err.message}`;
   }
@@ -123,7 +127,7 @@ export async function waitForInHouseClickReadiness(sessionId: string): Promise<s
 export async function browserClickInHouse(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
-  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver },
+  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right' },
 ): Promise<string> {
   const resolved = resolveSessionId(sessionId);
   const inHouse = getInHouseSession(resolved);
@@ -148,9 +152,12 @@ export async function browserClickInHouse(
     totalMs: Math.round((performance.now() - startedAt) * 10) / 10,
     observeMode, settledBy,
   });
+  const right = options?.button === 'right';
+  const verb = right ? 'Right-clicked' : 'Clicked';
   try {
-    const clicked: any = await callInHouseBrowser('click', { sessionId: resolved, ref: requestedRef, selector: requestedSelector });
+    const clicked: any = await callInHouseBrowser('click', { sessionId: resolved, ref: requestedRef, selector: requestedSelector, ...(right ? { button: 'right' } : {}) });
     nativeRpcMs = performance.now() - startedAt;
+    const clickNote = clicked?.warning ? `\nWARNING: ${clicked.warning}` : '';
     if (shouldReturnSnapshot(observeMode)) {
       const readinessStartedAt = performance.now();
       settledBy = await waitForInHouseClickReadiness(resolved);
@@ -160,15 +167,15 @@ export async function browserClickInHouse(
       observationMs = performance.now() - observationStartedAt;
       record();
       if (snapshot.startsWith('ERROR')) return `ERROR: Click action completed, but its observation failed. Do not repeat the click; retry browser_observe.\n${snapshot}`;
-      return `Clicked ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}")\n\n${snapshot}`;
+      return `${verb} ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}")${clickNote}\n\n${snapshot}`;
     }
     // compact/delta/screenshot have no inline observation in this native handler.
     // Never charge them for readiness or imply they verified the resulting page.
-    broadcastInHouseBrowserStatus(resolved, 'browser_click', `Clicked ${requestedSelector || `@${requestedRef}`} in Prometheus in-house browser.`, {
+    broadcastInHouseBrowserStatus(resolved, 'browser_click', `${verb} ${requestedSelector || `@${requestedRef}`} in Prometheus in-house browser.`, {
       active: true,
     });
     record();
-    return `Clicked ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}").`;
+    return `${verb} ${requestedSelector || `@${requestedRef}`} (${clicked?.role || 'element'}: "${clicked?.name || ''}").${clickNote}`;
   } catch (err: any) {
     markBrowserPerformance(options?.onPerformanceStage, 'click_error_timing', { totalMs: Math.round(performance.now() - startedAt), observeMode });
     return `ERROR: In-house browser click failed: ${err.message}`;
@@ -193,19 +200,35 @@ export async function browserFillInHouse(
   }
   try {
     const filled: any = await callInHouseBrowser('fill', { sessionId: resolved, ref: requestedRef, selector: requestedSelector, text: String(text || '') });
+    const summary = describeInHouseFill(requestedSelector || `@${requestedRef}`, filled, String(text || ''));
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_fill');
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await browserSnapshotInHouse(resolved);
       if (snapshot.startsWith('ERROR')) return `ERROR: Fill action completed, but its observation failed. Do not repeat the fill; retry browser_observe.\n${snapshot}`;
-      return `Filled ${requestedSelector || `@${requestedRef}`} (${filled?.role || 'element'}: "${filled?.name || ''}") with "${String(text || '').slice(0, 50)}".\n\n${snapshot}`;
+      return `${summary}\n\n${snapshot}`;
     }
     broadcastInHouseBrowserStatus(resolved, 'browser_fill', `Filled ${requestedSelector || `@${requestedRef}`} in Prometheus in-house browser.`, {
       active: true,
     });
-    return `Filled ${requestedSelector || `@${requestedRef}`} (${filled?.role || 'element'}: "${filled?.name || ''}") with "${String(text || '').slice(0, 50)}".`;
+    return summary;
   } catch (err: any) {
     return `ERROR: In-house browser fill failed: ${err.message}`;
   }
+}
+
+/**
+ * Result line for an in-app fill. Electron reads every fill back: a <select>
+ * or date/range field reports the value it actually holds, and a fill that
+ * did not take arrives as an error instead of a false "Filled".
+ */
+export function describeInHouseFill(target: string, filled: any, text: string): string {
+  const head = `Filled ${target} (${filled?.role || 'element'}: "${filled?.name || ''}") with "${text.slice(0, 50)}".`;
+  const notes: string[] = [];
+  const shown = String(filled?.value ?? '');
+  if (filled?.method === 'native' && shown && shown !== text) notes.push(`The field now shows "${shown.slice(0, 80)}".`);
+  if (filled?.warning) notes.push(`NOTE: ${filled.warning}`);
+  else if (filled?.verified === false) notes.push('NOTE: Could not confirm the field value afterwards; check it with a snapshot.');
+  return notes.length ? `${head} ${notes.join(' ')}` : head;
 }
 
 export type BrowserKeyOptions = {
@@ -291,7 +314,9 @@ export async function browserRunJsInHouse(sessionId: string, code: string): Prom
   if (!inHouse) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
   if (!String(code || '').trim()) return 'ERROR: code parameter is required.';
   try {
-    const result = await callInHouseBrowser('run-js', { sessionId: resolved, code: buildBrowserRunJsEnvelopeSource(code) });
+    // User scripts may await network work: give them 25 s on the page, and the
+    // RPC a little longer so a busy page is reported as such.
+    const result = await callInHouseBrowser('run-js', { sessionId: resolved, code: buildBrowserRunJsEnvelopeSource(code), timeoutMs: 25_000 }, 32_000);
     broadcastInHouseBrowserStatus(resolved, 'browser_run_js', 'Ran JavaScript in Prometheus in-house browser.', { active: true });
     return formatBrowserRunJsEnvelope(result);
   } catch (err: any) {

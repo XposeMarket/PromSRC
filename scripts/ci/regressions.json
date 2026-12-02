@@ -738,6 +738,11 @@
       "name": "Verify background rounds survive long bounded tool calls and pasted control words do not pause tasks",
       "run": "npx tsx src/gateway/tasks/background-false-pause.regression.ts",
       "seconds": 6
+    },
+    {
+      "name": "Verify in-app browser leases queue concurrent tabs, dialogs answer once, fills verify, and page failures are named",
+      "run": ["node scripts/test-native-browser-helpers.cjs", "npx tsx src/gateway/browser/inhouse-correctness.regression.ts"],
+      "seconds": 6
     }
   ]
 }

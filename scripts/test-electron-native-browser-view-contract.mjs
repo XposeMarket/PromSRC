@@ -42,9 +42,10 @@ assert.equal(view.webContents.__prometheusNavigationPrepared, true);
 // Electron main process (which would require a running app).
 const mainSource = fs.readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8');
 assert.match(mainSource, /function closeNativeBrowserSession\(/, 'native browser must expose an authoritative session close path');
-assert.match(mainSource, /pathName === '\/close'/, 'native browser RPC must expose session close');
-assert.match(mainSource, /pathName === '\/console'/, 'native browser RPC must expose console diagnostics');
-assert.match(mainSource, /pathName === '\/network'/, 'native browser RPC must expose network diagnostics');
+assert.match(mainSource, /case '\/close'/, 'native browser RPC must expose session close');
+assert.match(mainSource, /case '\/console'/, 'native browser RPC must expose console diagnostics');
+assert.match(mainSource, /case '\/network'/, 'native browser RPC must expose network diagnostics');
+assert.match(mainSource, /case '\/dialog-arm'/, 'native browser RPC must let a tool choose the answer to a page dialog');
 assert.match(mainSource, /operationWarning:/, 'native tab creation must preserve successful creation when navigation warns');
 assert.match(mainSource, /nativeBrowserNetworkSessions/, 'native network diagnostics must retain bounded per-partition state');
 
