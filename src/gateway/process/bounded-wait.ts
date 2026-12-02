@@ -1,8 +1,8 @@
 export const DEFAULT_PROCESS_WAIT_MS = 10_000;
 export const MAX_PROCESS_WAIT_MS = 300_000;
-export function processWaitBudget(raw: unknown): number {
-  const value = Number(raw ?? DEFAULT_PROCESS_WAIT_MS);
-  return Number.isFinite(value) ? Math.max(1_000, Math.min(MAX_PROCESS_WAIT_MS, value)) : DEFAULT_PROCESS_WAIT_MS;
+export function processWaitBudget(raw: unknown, defaultMs = DEFAULT_PROCESS_WAIT_MS): number {
+  const value = Number(raw ?? defaultMs);
+  return Number.isFinite(value) ? Math.max(1_000, Math.min(MAX_PROCESS_WAIT_MS, value)) : defaultMs;
 }
 
 /** Compact m:ss clock for user-facing wait progress, e.g. 75_000 -> "1:15". */
