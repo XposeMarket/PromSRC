@@ -106,6 +106,11 @@ async function main() {
   assert.ok(shortOutputBudget > MID_TRIGGER_1M, '8k-output 1M profile needs a clearing cap');
   assert.equal(shortOutputTrigger, MID_TRIGGER_1M, '8k-output 1M profile keeps the exact relative-margin cap');
   assert.ok(shortOutputTrigger <= CLEARING_1M - 16_000, '8k-output 1M profile stays at least 16k below clearing');
+  const shortOutput200kProfile = { ...opus, contextWindowTokens: 200_000, maxOutputTokens: 8_192 } as unknown as Profile;
+  const shortOutput200kBudget = buildContextBudget(shortOutput200kProfile, { compactionThreshold: 'auto' }).compactionTriggerTokens;
+  const shortOutput200kTrigger = compaction.midWorkflowTriggerTokens(shortOutput200kBudget, shortOutput200kProfile, {});
+  assert.equal(shortOutput200kTrigger, 168_000, '8k-output 200k profile keeps the 16k absolute clearing margin');
+  assert.ok(184_000 - shortOutput200kTrigger >= 16_000, '8k-output 200k profile stays at least 16k below clearing');
   assert.equal(compaction.midWorkflowTriggerTokens(400_000, opus, {}), 400_000, 'a lower user threshold still wins');
   assert.equal(compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, opus, { context: { tool_result_elision: false } }), AUTO_BUDGET_TRIGGER, 'no backstop, no cap');
   assert.equal(compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, { ...opus, providerId: 'openai_codex', model: 'gpt-6.1-sol' }, {}), AUTO_BUDGET_TRIGGER);
