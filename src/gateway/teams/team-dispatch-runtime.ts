@@ -1076,6 +1076,11 @@ async function runTeamAgentViaChatInternal(
     _activeAgentSessions.delete(sessionId);
     _activeAgentSessions.delete(dispatchRuntimeSessionId);
     clearTaskRunBinding(sessionId, cronTask.id);
+    // A finished dispatch closes the in-app browser tabs the member opened
+    // (the tab on screen stays). Fire and forget.
+    void import('../browser/inhouse-run-end')
+      .then((m) => m.releaseInHouseBrowserAfterRun([sessionId, dispatchRuntimeSessionId], 'team dispatch finished'))
+      .catch(() => {});
     if (teamId) {
       try {
         const { hasPendingAgentMessages, listPendingTeamDirectThreadsForParticipant } = require('./managed-teams');

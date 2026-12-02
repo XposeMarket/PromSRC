@@ -3666,6 +3666,7 @@ function normalizeNativeBrowserTabs(tabs) {
     url: String(tab?.url || 'about:blank').trim() || 'about:blank',
     loading: tab?.loading === true,
     active: tab?.active === true,
+    asleep: tab?.asleep === true,
     index: Number.isFinite(Number(tab?.index)) ? Number(tab.index) : index,
     canGoBack: tab?.canGoBack === true,
     canGoForward: tab?.canGoForward === true,

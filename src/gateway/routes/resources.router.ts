@@ -21,6 +21,8 @@ import {
   browserLoginChromePaired,
 } from '../browser-tools';
 import { defaultChromeSigninDeps, listChromeAccounts, readChromeSigninGrant, setChromeSigninGrant } from '../browser/chrome-signin-sync';
+import { readInAppBrowserSettings, writeInAppBrowserSettings } from '../browser/inapp-browser-settings';
+import { pushInHouseBrowserPolicy, readInHouseBrowserMemory } from '../browser/inhouse';
 
 const sharp: any = (sharpModule as any)?.default || sharpModule;
 import {
@@ -361,6 +363,22 @@ router.post('/api/browser/chrome-signin-sync', (req, res) => {
   try {
     const grant = setChromeSigninGrant(req.body?.enabled === true);
     res.json({ success: true, ...grant });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: String(error?.message || error) });
+  }
+});
+
+// In-app browser: ad/tracker blocking, sites allowed to show ads, and tabs kept
+// awake per chat. `live` is the desktop app's current status (null when the app
+// is not running); a save is pushed to the app right away.
+router.get('/api/browser/inapp-settings', async (_req, res) => {
+  res.json({ success: true, settings: readInAppBrowserSettings(), live: await readInHouseBrowserMemory() });
+});
+
+router.post('/api/browser/inapp-settings', async (req, res) => {
+  try {
+    const settings = writeInAppBrowserSettings(req.body || {});
+    res.json({ success: true, settings, live: await pushInHouseBrowserPolicy() });
   } catch (error: any) {
     res.status(500).json({ success: false, error: String(error?.message || error) });
   }

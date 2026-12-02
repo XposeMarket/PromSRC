@@ -746,6 +746,11 @@
       "name": "Verify in-app browser leases queue concurrent tabs, dialogs answer once, fills verify, and page failures are named",
       "run": ["node scripts/test-native-browser-helpers.cjs", "npx tsx src/gateway/browser/inhouse-correctness.regression.ts"],
       "seconds": 6
+    },
+    {
+      "name": "Verify in-app browser tabs sleep and close by plan, ad blocking is third-party only, and settings and run-end cleanup reach the desktop app",
+      "run": ["node scripts/test-native-browser-memory.cjs", "npx tsx src/gateway/browser/inhouse-memory.regression.ts"],
+      "seconds": 8
     }
   ]
 }

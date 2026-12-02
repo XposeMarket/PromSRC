@@ -776,6 +776,15 @@ export class BackgroundTaskRunner {
       activeRunners.delete(taskId);
       pauseRequests.delete(taskId);
       taskAbortSignals.delete(taskId);
+      // A finished task closes the in-app browser tabs it opened (the tab on
+      // screen stays). Paused or waiting tasks keep theirs.
+      let endStatus = '';
+      try { endStatus = String(loadTask(taskId)?.status || ''); } catch {}
+      if (endStatus === 'complete' || endStatus === 'failed') {
+        void import('../browser/inhouse-run-end')
+          .then((m) => m.releaseInHouseBrowserAfterRun([`task_${taskId}`], 'task finished'))
+          .catch(() => {});
+      }
     }
   }
 

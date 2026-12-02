@@ -22,12 +22,12 @@ export function getBrowserToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'browser_session',
-        description: 'Unified browser session/navigation wrapper. Use for health checks, profile target selection, opening URLs, tab management, and closing the browser lane.',
+        description: 'Unified browser session/navigation wrapper. Use for health checks, profile target selection, opening URLs, tab management, and closing the browser lane. ad_blocking shows the in-app browser\'s ad/tracker blocking and tab memory status; with site + allow_ads:true it lets one site show ads (use when a page breaks or asks to turn the ad blocker off), allow_ads:false blocks them again.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['doctor', 'set_profile_target', 'open', 'list_tabs', 'select_tab', 'new_tab', 'close_tab', 'close', 'chrome_accounts'] },
+            action: { type: 'string', enum: ['doctor', 'set_profile_target', 'open', 'list_tabs', 'select_tab', 'new_tab', 'close_tab', 'close', 'chrome_accounts', 'ad_blocking'] },
             url: { type: 'string', description: 'URL for open/new_tab.' },
             target: { type: 'string', enum: ['inhouse', 'prometheus', 'user_chrome'], default: 'inhouse', description: 'Browser target for open/set_profile_target. On Electron desktop, omit this to use the embedded in-house browser. prometheus is the secondary Prometheus-owned Chrome/CDP lane; user_chrome is the paired real Chrome extension lane.' },
             profile: { type: 'string', enum: ['inhouse', 'prometheus', 'user_chrome'], description: 'Alias for target. Defaults to inhouse on Electron desktop.' },
@@ -35,6 +35,8 @@ export function getBrowserToolDefinitions(): any[] {
             profile_directory: { type: 'string' },
             close_existing: { type: 'boolean' },
             index: { type: 'number', description: 'Tab index for select_tab/close_tab.' },
+            site: { type: 'string', description: 'For ad_blocking: the site, e.g. example.com.' },
+            allow_ads: { type: 'boolean', description: 'For ad_blocking with site: true lets the site show ads, false blocks them again.' },
             observe: { type: 'string', enum: OBSERVE_MODE_ENUM },
           },
         },

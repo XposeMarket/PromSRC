@@ -66,6 +66,8 @@ export interface InHouseBrowserSession {
     url: string;
     loading: boolean;
     active: boolean;
+    /** Put to sleep to save memory: page unloaded, reloads when selected or used. */
+    asleep?: boolean;
     canGoBack?: boolean;
     canGoForward?: boolean;
   }>;

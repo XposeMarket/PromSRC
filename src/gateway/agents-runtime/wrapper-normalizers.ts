@@ -656,6 +656,7 @@ export function normalizeBrowserWrapperTool(name: string, rawArgs: any): { name:
     if (action === 'close_tab') return { name: 'browser_close_tab', args };
     if (action === 'close') return { name: 'browser_close', args };
     if (action === 'chrome_accounts') return { name: 'browser_chrome_accounts', args };
+    if (action === 'ad_blocking' || action === 'ads') return { name: 'browser_ad_blocking', args };
     return { name, args: rawArgs, error: `Unsupported browser_session action "${action}".` };
   }
 
