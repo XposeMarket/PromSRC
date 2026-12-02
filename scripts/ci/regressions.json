@@ -308,6 +308,7 @@
       ],
       "seconds": 10
     },
+    { "name": "Verify desktop chat image downloads and clipboard pixels", "run": "node scripts/test-desktop-chat-image-actions.mjs", "seconds": 4 },
     {
       "name": "Verify new-chat glance (running, needs you, usage, greeting name)",
       "run": "npx tsx src/gateway/new-chat-glance.regression.ts",

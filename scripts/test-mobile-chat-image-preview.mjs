@@ -31,7 +31,8 @@ try {
   assert.equal(closeBox.y,mobile?40:16,'only the phone Close moves down');
   if(mobile) assert.deepEqual([closeBox.width,closeBox.height],[44,44]);
   const shot=mobile?process.env.PREVIEW_SCREENSHOT:process.env.DESKTOP_SCREENSHOT;if(shot) await page.screenshot({path:shot});
-  assert.equal(await dialog.getByRole('button',{name:'Save image'}).count(), mobile ? 1 : 0);
+  assert.equal(await dialog.getByRole('button',{name:'Save image'}).count(), 1);
+  assert.equal(await dialog.getByRole('button',{name:'Copy image'}).count(), mobile ? 0 : 1);
   if(mobile){
     const save=dialog.getByRole('button',{name:'Save image'});
     const fit=await dialog.locator('img').boundingBox(), btn=await save.boundingBox();
