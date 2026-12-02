@@ -16,7 +16,7 @@ import { ProcessOutputBatcher } from './output-batcher';
 import { CompletionObservers } from './completion-observers';
 import { withNpmShimsOnPath } from './npm-shims';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
-import { claimWarmPowerShell, prewarmPowerShell, sendWarmScript } from './warm-powershell';
+import { abandonWarmPowerShell, claimWarmPowerShell, prewarmPowerShell, sendWarmScript } from './warm-powershell';
 import type {
   ManagedProcessRun,
   ProcessLogResult,
@@ -430,12 +430,18 @@ export class ProcessSupervisor {
     // the ~400 ms startup is off the critical path. Same wrapper, fresh process
     // per command. Only for runs that don't need stdin themselves.
     const wantsStdin = input.stdinMode === 'pipe' || input.input != null;
-    const warmChild = !directInvocation && !wantsStdin && invocation.shellKind === 'powershell' && process.platform === 'win32'
+    let warmChild = !directInvocation && !wantsStdin && invocation.shellKind === 'powershell' && process.platform === 'win32'
       ? claimWarmPowerShell(invocation.shell, commandEnv, cwd)
       : null;
     if (warmChild) {
-      sendWarmScript(warmChild, cwd, buildWindowsPowerShellWrapper(command));
-      record.shellCommand = `${invocation.shell} [warm] ${command}`;
+      try {
+        sendWarmScript(warmChild, cwd, buildWindowsPowerShellWrapper(command));
+        record.shellCommand = `${invocation.shell} [warm] ${command}`;
+      } catch {
+        // The per-command script file could not be written: run cold instead.
+        abandonWarmPowerShell(warmChild);
+        warmChild = null;
+      }
     }
     const child = warmChild || spawn(invocation.shell, invocation.args, {
       cwd,

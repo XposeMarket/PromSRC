@@ -5,16 +5,31 @@
  * and every shell-path command (pipes, $vars, cmdlets, quotes) paid it. A
  * shared long-lived host would leak cwd, variables, `exit` and kill semantics
  * between commands, so instead we keep a small pool of *spare* processes that
- * have already started and are blocked reading stdin. A command claims one,
- * sends its script (base64 UTF-8) and closes stdin; the process runs the exact
- * same wrapper the cold path uses and exits. Each command still gets a fresh
- * process (fresh state, own pid tree, real exit code, streaming stdout/stderr);
- * only the startup cost moves off the critical path. A replacement spare is
- * started in the background after every claim.
+ * have already started and are blocked reading stdin. A command claims one and
+ * the process runs the exact same wrapper the cold path uses, then exits. Each
+ * command still gets a fresh process (fresh state, own pid tree, real exit
+ * code, streaming stdout/stderr); only the startup cost moves off the critical
+ * path. A replacement spare is started in the background after every claim.
+ *
+ * Transport: every spare runs a fixed runner script with `-File`. The runner
+ * prints a ready marker, then blocks reading ONE line of stdin: the name of a
+ * per-command .ps1 (UTF-8 with BOM) in the same private directory. It
+ * dot-sources that file and exits with its exit code. The command text never
+ * travels as base64 and nothing goes through Invoke-Expression: Microsoft
+ * Defender's ML classifies the `FromBase64String(stdin) | Invoke-Expression`
+ * bootstrap this module used to run as Trojan:Win32/Commando.B!ml.
+ *
+ * Only spares that printed the ready marker are claimed. If spares keep dying
+ * before they are ready (for example Group Policy forces an execution policy
+ * that blocks -File), the pool turns itself off and every command takes the
+ * cold `-Command` path, which execution policy does not affect.
  *
  * Set PROMETHEUS_DISABLE_WARM_SHELL=1 to turn this off.
  */
+import crypto from 'crypto';
+import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 
 // Spares start in a neutral directory: an idle process whose cwd is a user
@@ -26,33 +41,54 @@ const POOL_SIZE = Math.max(0, Math.min(4, Number(process.env.PROMETHEUS_WARM_SHE
 // Spares are recycled periodically so a long-idle process never runs with a
 // stale environment (PATH is also compared on every claim).
 const MAX_SPARE_AGE_MS = 10 * 60_000;
+// Spares that exit before printing the ready marker this many times turn the
+// pool off for the rest of the process (cold path only).
+const MAX_STARTUP_FAILURES = 3;
 
-// Reads the whole of stdin, decodes base64 UTF-8 (stdin is decoded with the OEM
-// codepage in PS 5.1, so raw non-ASCII would be mangled), sets the location and
-// runs it in global scope exactly like -Command would. Empty stdin (gateway
-// died / spare discarded) exits quietly.
-export const WARM_BOOTSTRAP = [
-  '$__pmIn = [Console]::In.ReadToEnd()',
-  'if ([string]::IsNullOrWhiteSpace($__pmIn)) { exit 0 }',
-  '$__pmScript = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($__pmIn.Trim()))',
-  'Remove-Variable __pmIn',
-  'Invoke-Expression $__pmScript',
-].join('; ');
+const READY_MARKER = '\u0001PMWARM\u0002';
+const SCRIPT_NAME_RE = /^[0-9a-f]{32}\.ps1$/;
+const DIR_PREFIX = 'prometheus-warm-ps-';
+const RUNNER_NAME = 'runner.ps1';
+const UTF8_BOM = '\uFEFF';
+
+// Reads one line (a bare file name, validated), dot-sources that file from the
+// runner's own directory so it runs at script level like -Command would, and
+// exits with its exit code. The wrapper always ends with an explicit `exit`,
+// so $LASTEXITCODE carries the same value the cold path would return. Empty
+// stdin (gateway died / spare discarded) exits quietly.
+export const WARM_RUNNER_SCRIPT = [
+  "[Console]::Out.Write([string][char]1 + 'PMWARM' + [string][char]2)",
+  '[Console]::Out.Flush()',
+  '$__pmName = [Console]::In.ReadLine()',
+  "if ($null -eq $__pmName -or $__pmName.Trim() -notmatch '^[0-9a-f]{32}\\.ps1$') { exit 0 }",
+  '$__pmFile = Join-Path $PSScriptRoot $__pmName.Trim()',
+  'Remove-Variable __pmName',
+  '. $__pmFile',
+  'exit $LASTEXITCODE',
+  '',
+].join('\r\n');
 
 interface Spare {
   child: ChildProcessWithoutNullStreams;
   exe: string;
   pathValue: string;
   createdAt: number;
+  ready: boolean;
+  settled: boolean; // claimed or discarded: its exit is not a startup failure
+  onStdout: ((chunk: Buffer) => void) | null;
 }
 
 const spares: Spare[] = [];
 let refillScheduled = false;
-let stats = { claimed: 0, cold: 0, spawned: 0 };
+let stats = { claimed: 0, cold: 0, spawned: 0, startupFailures: 0 };
+let lastStartupError = '';
+let scriptDirPath: string | null = null;
+let runnerOverrideForTest: string | null = null;
 
 export function isWarmShellEnabled(): boolean {
   return process.platform === 'win32'
     && POOL_SIZE > 0
+    && stats.startupFailures < MAX_STARTUP_FAILURES
     && String(process.env.PROMETHEUS_DISABLE_WARM_SHELL || '').trim() !== '1';
 }
 
@@ -67,20 +103,80 @@ function alive(spare: Spare): boolean {
 }
 
 function discard(spare: Spare): void {
+  spare.settled = true;
   try { spare.child.stdin.end(); } catch {}
   try { spare.child.kill(); } catch {}
 }
 
-function startSpare(exe: string, env: NodeJS.ProcessEnv, cwd: string): Spare | null {
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err: any) { return err?.code === 'EPERM'; }
+}
+
+/** Remove private dirs left behind by gateways that are no longer running. */
+function sweepStaleDirs(): void {
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(os.tmpdir()); } catch { return; }
+  for (const name of entries) {
+    if (!name.startsWith(DIR_PREFIX)) continue;
+    const pid = Number(name.slice(DIR_PREFIX.length));
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || pidAlive(pid)) continue;
+    try { fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true }); } catch {}
+  }
+}
+
+/** Private per-gateway directory holding the runner and per-command scripts. Throws when unwritable. */
+function ensureScriptDir(): string {
+  if (scriptDirPath && fs.existsSync(scriptDirPath)) return scriptDirPath;
+  if (!scriptDirPath) sweepStaleDirs();
+  const dir = path.join(os.tmpdir(), `${DIR_PREFIX}${process.pid}`);
+  fs.mkdirSync(dir, { recursive: true });
+  scriptDirPath = dir;
+  return dir;
+}
+
+/** Runner path, (re)written when missing or changed. Throws when it can't be written. */
+function ensureRunner(): string {
+  const file = path.join(ensureScriptDir(), RUNNER_NAME);
+  const want = UTF8_BOM + (runnerOverrideForTest ?? WARM_RUNNER_SCRIPT);
+  let have = '';
+  try { have = fs.readFileSync(file, 'utf8'); } catch {}
+  if (have !== want) fs.writeFileSync(file, want, 'utf8');
+  return file;
+}
+
+/** Exact argv a spare is started with (exported for the regression). */
+export function warmSpareArgs(runnerPath: string): string[] {
+  return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', runnerPath];
+}
+
+function startSpare(exe: string, env: NodeJS.ProcessEnv): Spare | null {
+  let runner: string;
+  try { runner = ensureRunner(); } catch { return null; }
   try {
-    const child = spawn(exe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', WARM_BOOTSTRAP], {
+    const child = spawn(exe, warmSpareArgs(runner), {
       cwd: SPARE_CWD,
       env,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     }) as ChildProcessWithoutNullStreams;
     stats.spawned += 1;
-    const spare: Spare = { child, exe, pathValue: pathOf(env), createdAt: Date.now() };
+    const spare: Spare = { child, exe, pathValue: pathOf(env), createdAt: Date.now(), ready: false, settled: false, onStdout: null };
+    let seen = '';
+    let errText = '';
+    const onStdout = (chunk: Buffer) => {
+      seen += chunk.toString('latin1');
+      if (seen.includes(READY_MARKER)) {
+        spare.ready = true;
+        child.stdout.off('data', onStdout);
+        spare.onStdout = null;
+      } else if (seen.length > 4096) {
+        seen = seen.slice(-64);
+      }
+    };
+    const onStderr = (chunk: Buffer) => { if (errText.length < 600) errText += chunk.toString('utf8'); };
+    spare.onStdout = onStdout;
+    child.stdout.on('data', onStdout);
+    child.stderr.on('data', onStderr);
     child.on('error', () => { /* surfaced by alive() */ });
     child.stdin.on('error', () => { /* surfaced by alive() */ });
     // Spares must not keep the gateway alive or block shutdown.
@@ -91,6 +187,10 @@ function startSpare(exe: string, env: NodeJS.ProcessEnv, cwd: string): Spare | n
     child.once('exit', () => {
       const i = spares.indexOf(spare);
       if (i >= 0) spares.splice(i, 1);
+      if (!spare.ready && !spare.settled) {
+        stats.startupFailures += 1;
+        lastStartupError = errText.trim().slice(0, 300);
+      }
     });
     return spare;
   } catch {
@@ -98,7 +198,7 @@ function startSpare(exe: string, env: NodeJS.ProcessEnv, cwd: string): Spare | n
   }
 }
 
-let lastSpawnArgs: { exe: string; env: NodeJS.ProcessEnv; cwd: string } | null = null;
+let lastSpawnArgs: { exe: string; env: NodeJS.ProcessEnv } | null = null;
 
 function scheduleRefill(): void {
   if (refillScheduled || !lastSpawnArgs) return;
@@ -108,7 +208,7 @@ function scheduleRefill(): void {
     refillScheduled = false;
     if (!lastSpawnArgs || !isWarmShellEnabled()) return;
     while (spares.length < POOL_SIZE) {
-      const spare = startSpare(lastSpawnArgs.exe, lastSpawnArgs.env, lastSpawnArgs.cwd);
+      const spare = startSpare(lastSpawnArgs.exe, lastSpawnArgs.env);
       if (!spare) break;
       spares.push(spare);
     }
@@ -119,9 +219,9 @@ function scheduleRefill(): void {
  * Claim a ready process for `exe` with the given env. Returns null when none is
  * ready (caller spawns cold). Always schedules the pool to be topped up.
  */
-export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, cwd: string): ChildProcessWithoutNullStreams | null {
+export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, _cwd: string): ChildProcessWithoutNullStreams | null {
   if (!isWarmShellEnabled()) return null;
-  lastSpawnArgs = { exe, env, cwd };
+  lastSpawnArgs = { exe, env };
   const wantPath = pathOf(env);
   const now = Date.now();
   let claimed: Spare | null = null;
@@ -133,7 +233,7 @@ export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, cwd: st
       discard(spare);
       continue;
     }
-    if (!claimed) {
+    if (!claimed && spare.ready) {
       spares.splice(i, 1);
       claimed = spare;
     }
@@ -144,7 +244,12 @@ export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, cwd: st
     return null;
   }
   stats.claimed += 1;
+  claimed.settled = true;
   const child = claimed.child;
+  // The ready marker has been consumed; the caller's own stdout listener sees
+  // only the command's output. Stop the startup-error capture too.
+  if (claimed.onStdout) child.stdout.off('data', claimed.onStdout);
+  child.stderr.removeAllListeners('data');
   // Claimed processes are real runs again: they should hold the event loop.
   (child as any).ref?.();
   (child.stdout as any).ref?.();
@@ -153,29 +258,70 @@ export function claimWarmPowerShell(exe: string, env: NodeJS.ProcessEnv, cwd: st
   return child;
 }
 
-/** Hand the script to a claimed process. Sets cwd for both PowerShell and .NET. */
+/**
+ * Hand the script to a claimed process: write it to a private temp .ps1 and
+ * send the file name. Sets cwd for both PowerShell and .NET. Throws when the
+ * file can't be written; the caller then abandons the child and runs cold.
+ */
 export function sendWarmScript(child: ChildProcessWithoutNullStreams, cwd: string, script: string): void {
   const quotedCwd = `'${cwd.replace(/'/g, "''")}'`;
-  const full = `Set-Location -LiteralPath ${quotedCwd}; [System.Environment]::CurrentDirectory = ${quotedCwd}\n${script}`;
-  child.stdin.end(`${Buffer.from(full, 'utf8').toString('base64')}\n`);
+  const full = `Set-Location -LiteralPath ${quotedCwd}; [System.Environment]::CurrentDirectory = ${quotedCwd}\r\n${script}\r\n`;
+  const name = `${crypto.randomBytes(16).toString('hex')}.ps1`;
+  if (!SCRIPT_NAME_RE.test(name)) throw new Error('warm shell: bad script name');
+  const file = path.join(ensureScriptDir(), name);
+  fs.writeFileSync(file, UTF8_BOM + full, 'utf8');
+  child.once('exit', () => { fs.rm(file, { force: true }, () => {}); });
+  child.stdin.end(`${name}\n`);
+}
+
+/** Give up on a claimed child (script could not be handed over). */
+export function abandonWarmPowerShell(child: ChildProcessWithoutNullStreams): void {
+  try { child.stdin.end(); } catch {}
+  try { child.kill(); } catch {}
 }
 
 /** Start spares ahead of the first command (fire-and-forget). */
-export function prewarmPowerShell(exe: string, env: NodeJS.ProcessEnv, cwd: string): void {
+export function prewarmPowerShell(exe: string, env: NodeJS.ProcessEnv, _cwd: string): void {
   if (!isWarmShellEnabled()) return;
-  lastSpawnArgs = { exe, env, cwd };
+  lastSpawnArgs = { exe, env };
   scheduleRefill();
 }
 
 export function disposeWarmPowerShell(): void {
   while (spares.length) discard(spares.pop()!);
   lastSpawnArgs = null;
+  if (scriptDirPath) {
+    const dir = scriptDirPath;
+    scriptDirPath = null;
+    // Spares were just killed; give Windows a moment to release the runner.
+    // Skip if a new pool re-created the same dir in the meantime.
+    setTimeout(() => {
+      if (scriptDirPath === dir) return;
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }, 250).unref?.();
+  }
 }
 
-export function getWarmPowerShellStats(): { spares: number; claimed: number; cold: number; spawned: number } {
-  return { spares: spares.length, ...stats };
+export function getWarmPowerShellStats(): { spares: number; ready: number; claimed: number; cold: number; spawned: number; startupFailures: number; disabled: boolean; lastStartupError: string } {
+  return {
+    spares: spares.length,
+    ready: spares.filter((s) => s.ready).length,
+    ...stats,
+    disabled: process.platform === 'win32' && stats.startupFailures >= MAX_STARTUP_FAILURES,
+    lastStartupError,
+  };
+}
+
+export function getWarmScriptDirForTest(): string | null {
+  return scriptDirPath;
+}
+
+/** Test hook: replace the runner text (null restores the real one). */
+export function setWarmRunnerScriptForTest(text: string | null): void {
+  runnerOverrideForTest = text;
 }
 
 export function resetWarmPowerShellStatsForTest(): void {
-  stats = { claimed: 0, cold: 0, spawned: 0 };
+  stats = { claimed: 0, cold: 0, spawned: 0, startupFailures: 0 };
+  lastStartupError = '';
 }
