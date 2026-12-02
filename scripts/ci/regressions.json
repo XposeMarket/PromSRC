@@ -557,7 +557,7 @@
     },
     {
       "name": "Verify mobile voice/media contract",
-      "run": "node scripts/test-mobile-voice-media-contract.mjs",
+      "run": ["node scripts/test-mobile-voice-media-contract.mjs", "node scripts/test-mobile-page-bindings.mjs"],
       "seconds": 1
     },
     {
