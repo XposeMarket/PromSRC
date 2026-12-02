@@ -6,6 +6,7 @@
 // second tab row inside the browser). Desktop only: the phone keeps its own Canvas sheet.
 import { api } from '../../api.js';
 import { escHtml as E, showToast } from '../../utils.js';
+import { attachTabOverflow } from '../tab-overflow.js';
 
 const STORE_KEY = 'prom.rightPanelTabs.v1';
 const MAX_SESSIONS = 40;
@@ -697,6 +698,14 @@ export function createRightPanelTabs(deps) {
     if (stripEl === tabsEl) return;
     stripEl = tabsEl;
     tabsEl.setAttribute('role', 'tablist');
+    // Tabs past the edge: a +N button with a menu of every tab.
+    attachTabOverflow(tabsEl, {
+      itemSelector: '.rp-tab', className: 'rp-tab-overflow',
+      labelOf: (el) => el.querySelector('.t')?.textContent || el.getAttribute('title') || 'Tab',
+      isDim: (el) => el.classList.contains('is-asleep'),
+      // The in-app browser page is a native view drawn above this menu.
+      onOpenChange: (open) => window.promObscureNativeBrowser?.(open),
+    });
     tabsEl.addEventListener('click', (event) => {
       if (event.target.closest('[data-rp-new]')) { openLauncher(); return; }
       const close = event.target.closest('[data-rp-close]');

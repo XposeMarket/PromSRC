@@ -11,8 +11,10 @@ const { uploadNativeFiles } = require('../electron/browser-upload.cjs');
  try {
   const page = await browser.newPage();
   await page.setContent('<input id="file" type="file" hidden><div data-prometheus-native-ref="2"><input type="file" multiple></div><button id="wrong">Wrong</button>');
-  const emitter=fs.readFileSync(path.join(__dirname,'../electron/main.js'),'utf8');
+  // The snapshot script (electron/native-browser-frames.js) tags elements with this attribute.
+  const emitter=require('../electron/native-browser-frames.js').buildNativeSnapshotScript();
   assert(emitter.includes("el.setAttribute('data-prometheus-native-ref'"),'fixture must match native snapshot');
+
   const cdp = await page.context().newCDPSession(page);
   let attached = true;
   const wc = {debugger:{isAttached:()=>attached, attach:()=>{attached=true},detach:()=>{attached=false},sendCommand:(m,p)=>cdp.send(m,p)}};

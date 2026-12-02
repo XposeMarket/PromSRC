@@ -748,6 +748,11 @@
       "name": "Verify in-app browser tabs sleep and close by plan, ad blocking is third-party only, and settings and run-end cleanup reach the desktop app",
       "run": ["node scripts/test-native-browser-memory.cjs", "npx tsx src/gateway/browser/inhouse-memory.regression.ts"],
       "seconds": 8
+    },
+    {
+      "name": "Verify in-app browser frames and shadow DOM targeting, modifier chords, drag and viewport plans, and their gateway tools",
+      "run": ["node scripts/test-native-browser-abilities.cjs", "npx tsx src/gateway/browser/inhouse-abilities.regression.ts"],
+      "seconds": 8
     }
   ]
 }

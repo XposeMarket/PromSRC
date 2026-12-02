@@ -29,6 +29,29 @@ body:not(.pm-mobile-active) .prom-multi-chat-tabs[hidden] {
   display: none;
 }
 
+/* Tabs past the edge (features/tab-overflow.js): the +N button stays pinned to
+   the strip's right end while the tabs scroll under it. */
+body:not(.pm-mobile-active) .prom-multi-chat-tabs > .prom-multi-chat-overflow {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  margin: 0 0 0 auto;
+  box-shadow: -12px 0 12px color-mix(in srgb, var(--panel) 96%, transparent);
+  background: color-mix(in srgb, var(--panel) 96%, var(--text) 8%);
+}
+
+/* Covers the strip's end padding so no tab shows through to the right of the button. */
+body:not(.pm-mobile-active) .prom-multi-chat-tabs > .prom-multi-chat-overflow::after {
+  content: "";
+  position: absolute;
+  top: -8px;
+  bottom: -8px;
+  left: calc(100% + 1px);
+  width: 320px;
+  background: var(--panel);
+  pointer-events: none;
+}
+
 body:not(.pm-mobile-active) .prom-multi-chat-tab {
   position: relative;
   display: flex;

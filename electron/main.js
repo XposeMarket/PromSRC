@@ -46,7 +46,13 @@ const {
   parseWindowsListeningPids,
 } = require('./security');
 const { getNativeBrowserViewImplementations } = require('./native-browser-view');
-const { normalizeSteps, runSteps } = require('./native-browser-input');
+const { normalizeSteps, runSteps, nativeKeyEventParams } = require('./native-browser-input');
+const {
+  nativeDeepTarget, buildNativeSnapshotScript, buildNativeLocateScript, collectNativeFrameElements,
+  formatNativeSnapshot, locateNativeFrameElement, runInFrame,
+} = require('./native-browser-frames');
+const { DRAG_PROBE_ARM, DRAG_PROBE_READ, nativeDragEnd, dragWithCdp, describeNativeDrag } = require('./native-browser-drag');
+const { READ_VIEWPORT_SCRIPT, planNativeViewport, applyNativeViewport, reapplyNativeViewport, describeNativeViewport } = require('./native-browser-viewport');
 const { installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs } = require('./native-browser-dialogs');
 const { buildNativeFillScript, buildNativeReadbackScript, verifyTypedFill } = require('./native-browser-forms');
 const { createNativeBrowserLeaseManager } = require('./native-browser-leases');
@@ -925,6 +931,14 @@ const nativeBrowserProfileSessions = new Map(); // imported profile id -> Electr
 const nativeBrowserAutomationHosts = new Map(); // tab registry key -> hidden, non-focusable host
 const nativeBrowserActiveInputs = new Map(); // tab key -> AbortController; reject concurrent input
 const NATIVE_BROWSER_AUTOMATION_SIZE = { width: 1280, height: 800 };
+// Hidden tabs lay out at the size of the user's browser panel (the last one
+// shown), so a page an agent worked on looks the same when the user opens it.
+// A panel narrower than this keeps the desktop default instead of forcing
+// phone layouts on every agent tab; browser_session(action:"viewport") sets
+// an exact size.
+const NATIVE_BROWSER_PANEL_SYNC_MIN = { width: 800, height: 500 };
+let nativeLastPanelSize = null;
+const nativeBrowserViewportOverrides = new Map(); // tab key -> { metrics, zoom } (native-browser-viewport.js)
 // Activity leases (native-browser-leases.js): a hidden tab renders while an
 // action runs plus a warm grace period. Up to MAX tabs at once; more wait in
 // a queue for LEASE_WAIT_MS instead of failing.
@@ -2330,7 +2344,7 @@ function detachNativeBrowserView(view) {
 // activity lease, then hide again. Presentation reparents the same view.
 function nativeAutomationSize(view) {
   const meta = nativeViewMeta(view);
-  const last = meta.automationSize || NATIVE_BROWSER_AUTOMATION_SIZE;
+  const last = meta.automationSize || nativeLastPanelSize || NATIVE_BROWSER_AUTOMATION_SIZE;
   return { width: Math.max(320, Math.min(1920, last.width || 1280)), height: Math.max(240, Math.min(1080, last.height || 800)) };
 }
 function parkNativeBrowserView(view) {
@@ -2748,6 +2762,7 @@ function forgetNativeTabFromRegistry(sessionId, partition, tabId) {
 
 // Closes one tab (awake or asleep) and removes it from its chat's tab list.
 function closeNativeTabByKey(key, reason = '') {
+  nativeBrowserViewportOverrides.delete(key);
   const asleep = nativeBrowserSleepingTabs.get(key);
   let sid = '';
   let tabId = '';
@@ -2819,6 +2834,9 @@ function wakeSleepingNativeTab(view, partition, tabId, options = {}) {
   meta.url = asleep.url;
   meta.title = asleep.title;
   if (!meta.openerTabId) meta.openerTabId = asleep.openerTabId || '';
+  // A woken tab is a new webContents: give it back its viewport override.
+  const viewport = nativeBrowserViewportOverrides.get(key);
+  if (viewport) reapplyNativeViewport(view.webContents, viewport).catch(() => {});
   if (options.replaceUrl === true || !asleep.url || asleep.url === 'about:blank') return;
   noteNativeTab(asleep.sessionId, `Woke "${String(asleep.title || asleep.url).slice(0, 80)}": it was asleep to save memory, so the page reloaded.`);
   meta.waking = loadNativeUrlWithBudget(view.webContents, asleep.url, NATIVE_BROWSER_LOAD_BUDGET_MS)
@@ -3301,7 +3319,7 @@ function ensureNativeBrowserView(sessionId = '', profileId = '', requestedTabId 
   }
   if (!view) throw creationError || new Error('Electron native browser surface could not be created.');
 
-  view.setBounds({ x: 0, y: 0, ...NATIVE_BROWSER_AUTOMATION_SIZE });
+  view.setBounds({ x: 0, y: 0, ...(nativeLastPanelSize || NATIVE_BROWSER_AUTOMATION_SIZE) });
   applyNativeBrowserUserAgent(view);
   const meta = nativeViewMeta(view);
   meta.sessionId = sid;
@@ -3410,6 +3428,9 @@ function setNativeBrowserBounds(bounds = {}, sessionId = '', tabId = '') {
     try {
       if (nativeBrowserState.visible) {
         nativeViewMeta(view).automationSize = { width: next.width, height: next.height };
+        if (next.width >= NATIVE_BROWSER_PANEL_SYNC_MIN.width && next.height >= NATIVE_BROWSER_PANEL_SYNC_MIN.height) {
+          nativeLastPanelSize = { width: next.width, height: next.height };
+        }
         view.setBounds(next);
       } else parkNativeBrowserView(view);
     } catch (err) {
@@ -3767,46 +3788,6 @@ function stateNativeBrowserSurface({ sessionId = '' } = {}) {
   return broadcastNativeBrowserState();
 }
 
-function buildNativeSnapshotScript() {
-  return `(() => {
-    const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"],summary';
-    const visible = (el) => {
-      const rect = el.getBoundingClientRect && el.getBoundingClientRect();
-      if (!rect || (rect.width <= 0 && rect.height <= 0)) return false;
-      const style = getComputedStyle(el);
-      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) !== 0;
-    };
-    const textOf = (el) => String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || ((el.type === 'password' || /password|one-time-code/i.test(el.autocomplete || '') || el.hasAttribute('data-prom-secret')) ? '' : el.value) || el.href || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 140);
-    const roleOf = (el) => String(el.getAttribute('role') || el.tagName || '').toLowerCase();
-    const inputish = (el) => {
-      const tag = String(el.tagName || '').toLowerCase();
-      const role = roleOf(el);
-      return ['input','textarea','select'].includes(tag) || el.isContentEditable || ['textbox','searchbox','combobox'].includes(role);
-    };
-    const elements = Array.from(document.querySelectorAll(selector)).filter(visible).slice(0, 240).map((el, index) => {
-      const ref = index + 1;
-      try { el.setAttribute('data-prometheus-native-ref', String(ref)); } catch {}
-      const rect = el.getBoundingClientRect();
-      return {
-        ref,
-        role: roleOf(el),
-        tag: String(el.tagName || '').toLowerCase(),
-        name: textOf(el),
-        isInput: inputish(el),
-        selector: el.id ? '#' + CSS.escape(el.id) : '',
-        bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
-      };
-    });
-    const lines = [
-      'Page: ' + (document.title || location.href),
-      'URL: ' + location.href,
-      'Elements (' + elements.length + '):',
-      ...elements.map((el) => '@' + el.ref + ' [' + (el.isInput ? 'INPUT ' : '') + (el.role || el.tag || 'element') + '] ' + (el.name || el.selector || el.tag))
-    ];
-    return { url: location.href, title: document.title || '', viewportWidth: innerWidth, viewportHeight: innerHeight, elements, snapshot: lines.join('\\n') };
-  })()`;
-}
-
 // Resolves once no scroll event has fired for 120 ms (capture phase, so inner
 // scrollers count too), or after maxMs. Cheap: no layout walks per tick.
 async function waitForNativeScrollSettle(wc, maxMs = 900) {
@@ -3866,42 +3847,55 @@ function extractRunJsUserSource(envelope) {
   try { return JSON.parse(m[1]); } catch { return null; }
 }
 
+// Snapshot = the page's controls, including open shadow roots and iframes
+// (same- and cross-origin; native-browser-frames.js). Frame elements are
+// numbered after the page's own and remembered in meta.frameRefs.
 async function snapshotNativeBrowserSurface(sessionId = '') {
   const { view, wc, partition } = requireNativeViewForSession(sessionId);
   const meta = nativeViewMeta(view);
   assertNativeTabUsable(meta);
   const result = await withNativePageTimeout(wc.executeJavaScript(buildNativeSnapshotScript(), true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the snapshot');
+  let framed = { elements: [], refs: new Map(), scanned: 0 };
+  try { framed = await collectNativeFrameElements(wc, result); } catch (error) {
+    writeGatewayLog(`[main][native-browser-snapshot] frame scan failed: ${error?.message || error}\n`);
+  }
+  meta.frameRefs = framed.refs;
   meta.url = String(result?.url || meta.url || '');
   meta.title = String(result?.title || meta.title || '');
   if (partition === presentedNativePartition) broadcastNativeBrowserState();
-  return result;
+  const { frames: _frames, ...rest } = result || {};
+  return { ...rest, elements: [...(result?.elements || []), ...framed.elements], framesScanned: framed.scanned, snapshot: formatNativeSnapshot(result, framed.elements) };
 }
 
+// Kept for main-frame scripts (fill helpers): a ref or selector, searched
+// through open shadow roots.
 function nativeTargetSelector(payload = {}) {
-  return payload.selector
-    ? `document.querySelector(${JSON.stringify(String(payload.selector))})`
-    : `document.querySelector('[data-prometheus-native-ref="${Number(payload.ref || 0)}"]')`;
+  return nativeDeepTarget(payload);
 }
 
 // Locate an element, scroll it into view, and return its viewport-center click
-// point plus metadata. Used so clicks/fills dispatch REAL OS input events at the
-// correct pixel (trusted, isTrusted=true) instead of synthetic el.click().
-async function locateNativeElement(payload = {}, sessionId = '') {
-  return executeNativeBrowserJavaScript(`(() => {
-    const el = ${nativeTargetSelector(payload)};
-    if (!el) return { ok: false, error: 'Target element not found.' };
-    el.scrollIntoView?.({ block: 'center', inline: 'center' });
-    const rect = el.getBoundingClientRect();
-    const cx = Math.round(Math.max(1, Math.min(window.innerWidth - 1, rect.left + rect.width / 2)));
-    const cy = Math.round(Math.max(1, Math.min(window.innerHeight - 1, rect.top + rect.height / 2)));
-    const tag = String(el.tagName || '').toLowerCase();
-    const name = String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || ((el.type === 'password' || /password|one-time-code/i.test(el.autocomplete || '') || el.hasAttribute('data-prom-secret')) ? '' : el.value) || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
-    const role = String(el.getAttribute('role') || el.tagName || '').toLowerCase();
-    const editable = tag === 'input' || tag === 'textarea' || el.isContentEditable === true;
-    return { ok: true, x: cx, y: cy, tag, role, name, editable,
-      bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) } };
-  })()`, sessionId);
+// point plus metadata, so clicks/fills dispatch REAL input (isTrusted=true) at
+// the correct pixel. An element inside an iframe gets top-level coordinates.
+// Returns { located, run, target }: run(code) executes in the element's frame
+// and target is the element expression valid there.
+async function locateNativeTarget(payload = {}, sessionId = '', { scroll = 'center' } = {}) {
+  const { view, wc } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  const entry = !payload.selector && Number(payload.ref) > 0 ? meta.frameRefs?.get(Number(payload.ref)) : null;
+  if (entry) {
+    const { located, frame } = await locateNativeFrameElement(wc, entry, { scroll, timeoutMs: NATIVE_BROWSER_PAGE_TIMEOUT_MS });
+    const run = (code, ms = NATIVE_BROWSER_PAGE_TIMEOUT_MS) => runInFrame(frame, code, ms);
+    return { located, run, target: nativeDeepTarget({ ref: entry.localRef }) };
+  }
+  const target = nativeDeepTarget(payload);
+  const run = (code) => executeNativeBrowserJavaScript(code, sessionId);
+  return { located: await run(buildNativeLocateScript(target, { scroll })), run, target };
 }
+
+async function locateNativeElement(payload = {}, sessionId = '') {
+  return (await locateNativeTarget(payload, sessionId)).located;
+}
+
 
 async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true) {
   const dbg = wc.debugger;
@@ -4012,13 +4006,15 @@ const CONTEXT_MENU_PROBE_READ = `(() => {
   return seen;
 })()`;
 
-async function clickNativeAt(view, wc, x, y, button) {
+// probeRun runs the contextmenu probe in the frame that holds the target.
+async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
   const meta = nativeViewMeta(view);
   const right = button === 'right';
-  if (right) await withNativePageTimeout(wc.executeJavaScript(CONTEXT_MENU_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the right-click').catch(() => null);
+  const probe = (code, what) => (probeRun ? probeRun(code) : withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what));
+  if (right) await probe(CONTEXT_MENU_PROBE_ARM, 'the right-click').catch(() => null);
   await withNativePageTimeout(sendNativeMouseClick(wc, x, y, right ? 'right' : 'left', meta.visible), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the click');
   if (!right) return {};
-  const seen = await withNativePageTimeout(wc.executeJavaScript(CONTEXT_MENU_PROBE_READ, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the right-click check').catch(() => null);
+  const seen = await probe(CONTEXT_MENU_PROBE_READ, 'the right-click check').catch(() => null);
   if (Number(seen) > 0) return { contextMenu: true };
   return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
 }
@@ -4027,7 +4023,7 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   const sessionId = payload.sessionId || '';
   await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
-  const located = await locateNativeElement(payload, sessionId);
+  const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
   await leaseNativeBrowserActivity(view);
   await ensureNativeHiddenSurfacePaint(view);
@@ -4036,7 +4032,7 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   }
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
-  const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left');
+  const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
   return { ...located, ...checked };
 }
 
@@ -4048,11 +4044,11 @@ async function fillNativeBrowserSurface(payload = {}) {
   await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const text = String(payload.text ?? '');
   const { view, wc } = requireNativeViewForSession(sessionId);
-  const located = await locateNativeElement(payload, sessionId);
+  // run/target point at the element's own frame (an iframe field works too).
+  const { located, run, target } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
   await leaseNativeBrowserActivity(view);
-  const target = nativeTargetSelector(payload);
-  const prepared = await executeNativeBrowserJavaScript(buildNativeFillScript(target, text), sessionId);
+  const prepared = await run(buildNativeFillScript(target, text));
   if (!prepared || prepared.ok === false) throw new Error(prepared?.error || 'Could not fill the field.');
   const base = { ok: true, role: located.role, name: located.name, bounds: located.bounds, kind: prepared.kind };
   if (prepared.mode === 'native') {
@@ -4064,8 +4060,8 @@ async function fillNativeBrowserSurface(payload = {}) {
   // Draft.js composer (a contenteditable) that ignore programmatic textContent,
   // and it keeps isTrusted=true so anti-bot checks accept it.
   await clickNativeAt(view, wc, located.x, located.y, 'left');
-  await executeNativeBrowserJavaScript(`(() => {
-    const el = ${nativeTargetSelector(payload)};
+  await run(`(() => {
+    const el = ${target};
     if (!el) return false;
     el.focus?.();
     try {
@@ -4074,7 +4070,7 @@ async function fillNativeBrowserSurface(payload = {}) {
       else { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
     } catch {}
     return true;
-  })()`, sessionId);
+  })()`);
   // Replace the selection with the new text via the real input pipeline.
   if (text) {
     await withNativePageTimeout(Promise.resolve(wc.insertText(text)), NATIVE_BROWSER_PAGE_TIMEOUT_MS, nativeViewMeta(view), 'typing');
@@ -4086,14 +4082,14 @@ async function fillNativeBrowserSurface(payload = {}) {
   }
   // For plain input/textarea, also fire change so frameworks that only listen on
   // blur/change settle their state.
-  await executeNativeBrowserJavaScript(`(() => {
-    const el = ${nativeTargetSelector(payload)};
+  await run(`(() => {
+    const el = ${target};
     if (!el) return false;
     const tag = String(el.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
-  })()`, sessionId).catch(() => null);
-  const readback = await executeNativeBrowserJavaScript(buildNativeReadbackScript(target), sessionId).catch(() => null);
+  })()`).catch(() => null);
+  const readback = await run(buildNativeReadbackScript(target)).catch(() => null);
   const check = verifyTypedFill({ requested: text, prepared, readback }); // throws when the fill had no effect
   return {
     ...base,
@@ -4141,10 +4137,10 @@ async function inputNativeBrowserSurface(payload = {}) {
       await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
       timeout = setTimeout(abort, 10500);
       timeout.unref?.();
-      const count = await runSteps(steps, (type, key) => dbg.sendCommand('Input.dispatchKeyEvent', {
-        type, key: key.key, code: key.code, windowsVirtualKeyCode: key.vk,
-        nativeVirtualKeyCode: key.vk, text: type === 'keyDown' && key.key.length === 1 ? key.key : undefined,
-      }), controller.signal);
+      // Modifiers follow the keys held in the chord, so Ctrl+A or Ctrl+Shift+K
+      // reach the page as shortcuts (no typed text).
+      const count = await runSteps(steps, (type, key, held) => dbg.sendCommand('Input.dispatchKeyEvent',
+        nativeKeyEventParams(type, key, held)), controller.signal);
       // Page/Home/End keys start a smooth scroll; wait for it to settle so the
       // next screenshot shows the final position instead of a mid-animation frame.
       if (steps.some((s) => !s.holdMs && s.keys.some((k) => ['PageUp', 'PageDown', 'Home', 'End'].includes(k.key)))) {
@@ -4231,6 +4227,70 @@ async function inputNativeBrowserSurface(payload = {}) {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);
   }
   return { ok: true };
+}
+
+// Drag (browser_act action:"drag"): each end is a ref, a selector or x/y in
+// page pixels. Both ends are found before any input, the start is re-read
+// without scrolling, then one trusted press-move-release gesture runs
+// (HTML5 drag-and-drop is completed through CDP drag interception).
+async function dragNativeBrowserSurface(payload = {}) {
+  const sessionId = payload.sessionId || '';
+  const fromSpec = nativeDragEnd(payload.from, 'start');
+  const toSpec = nativeDragEnd(payload.to, 'end');
+  if (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  const { view, wc } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  const point = async (spec, scroll) => {
+    if (spec.x !== undefined) return { x: spec.x, y: spec.y, label: `(${spec.x}, ${spec.y})` };
+    const { located } = await locateNativeTarget(spec, sessionId, { scroll });
+    if (!located?.ok) throw new Error(`${located?.error || 'Target element not found.'} (${spec.ref ? `@${spec.ref}` : spec.selector})`);
+    return { x: located.x, y: located.y, label: spec.ref ? `@${spec.ref}` : spec.selector, name: located.name };
+  };
+  await point(fromSpec, 'nearest');
+  const to = await point(toSpec, 'nearest');
+  const from = await point(fromSpec, 'none');
+  await leaseNativeBrowserActivity(view);
+  await ensureNativeHiddenSurfacePaint(view);
+  await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag').catch(() => null);
+  const dbg = wc.debugger;
+  if (!dbg.isAttached()) dbg.attach('1.3');
+  await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  let gesture;
+  try {
+    gesture = await withNativePageTimeout(dragWithCdp(dbg, from, to, { steps: payload.steps }), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag');
+  } finally {
+    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+  }
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  // The probe sees the main page only; a drag inside an iframe reports no check.
+  const probe = await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_READ, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag check').catch(() => null);
+  return { ok: true, from, to, ...describeNativeDrag(gesture.method, probe) };
+}
+
+// Page size / phone emulation / zoom for the session's tab
+// (browser_session action:"viewport"). With no size or zoom it only reports.
+async function viewportNativeBrowserSurface(payload = {}) {
+  const sessionId = payload.sessionId || '';
+  const { view, wc, tabId } = requireNativeViewForSession(sessionId);
+  const meta = nativeViewMeta(view);
+  assertNativeTabUsable(meta);
+  if (loginPhoneViews.has(wc.id)) throw new Error('This tab is showing the phone sign-in view. Finish or cancel the sign-in first.');
+  const key = nativeTabKey(meta.partition, meta.tabId);
+  const plan = planNativeViewport(payload, nativeBrowserViewportOverrides.get(key) || null);
+  if (plan.change) {
+    await applyNativeViewport(wc, plan);
+    if (plan.state) nativeBrowserViewportOverrides.set(key, plan.state);
+    else nativeBrowserViewportOverrides.delete(key);
+  }
+  const page = await withNativePageTimeout(wc.executeJavaScript(READ_VIEWPORT_SCRIPT, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the viewport check').catch(() => null);
+  const shown = meta.presented && nativeBrowserState.visible && nativeBrowserState.bounds?.width;
+  const panel = shown ? { width: nativeBrowserState.bounds.width, height: nativeBrowserState.bounds.height } : null;
+  const hiddenSize = shown ? null : nativeAutomationSize(view);
+  const state = nativeBrowserViewportOverrides.get(key) || null;
+  const zoom = typeof wc.getZoomFactor === 'function' ? wc.getZoomFactor() : 1;
+  return { ok: true, tabId, page, panel, hiddenSize, override: state, zoom,
+    summary: describeNativeViewport({ page, panel, hiddenSize, state, zoom }) };
 }
 
 // webContents ids currently in login phone mode (sharp CDP frames).
@@ -4327,6 +4387,22 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
           mimeType: 'image/jpeg', url: meta.url, title: meta.title,
           profile: nativeProfileFromPartition(partition),
         };
+      }
+    } catch {}
+  }
+  // A fixed viewport (browser_session action:"viewport") renders at its own
+  // size, which the view's own capture does not show; CDP captures the page.
+  const sized = nativeBrowserViewportOverrides.get(nativeTabKey(nativeViewMeta(view).partition, nativeViewMeta(view).tabId));
+  if (sized?.metrics && wc.debugger.isAttached()) {
+    try {
+      const shot = await wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+      const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
+      const vp = await wc.executeJavaScript('({ width: window.innerWidth, height: window.innerHeight })', true).catch(() => null);
+      const size = image.getSize();
+      const meta = nativeViewMeta(view);
+      if (size.width > 0 && vp?.width) {
+        return { base64: shot.data, width: size.width, height: size.height, viewportWidth: vp.width, viewportHeight: vp.height,
+          mimeType: 'image/png', url: meta.url, title: meta.title, profile: nativeProfileFromPartition(partition) };
       }
     } catch {}
   }
@@ -4638,6 +4714,8 @@ async function routeNativeBrowserRpc(pathName, payload) {
       return require('./browser-upload.cjs').uploadNativeFiles(wc, payload);
     }
     case '/input': return inputNativeBrowserSurface(payload);
+    case '/drag': return dragNativeBrowserSurface(payload);
+    case '/viewport': return viewportNativeBrowserSurface(payload);
     case '/screenshot': return screenshotNativeBrowserSurface(payload.sessionId);
     case '/console': return nativeBrowserConsole(payload);
     case '/network': return nativeBrowserNetwork(payload);

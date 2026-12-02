@@ -46,20 +46,51 @@ function sleepOrCancel(ms, signal) {
   });
 }
 // release is attempted even when dispatch/down, sleep, navigation or cancellation throws.
+// dispatch(type, key, held) gets the keys held at that moment (a keyDown
+// includes its own key, a keyUp does not), so modifiers stay correct.
 async function runSteps(steps, dispatch, signal) {
   let count = 0;
   for (const step of steps) {
     if (signal?.aborted) throw new Error('Browser input cancelled.');
     const held = [];
     try {
-      for (const key of step.keys) { held.push(key); await dispatch('keyDown', key); }
+      for (const key of step.keys) { held.push(key); await dispatch('keyDown', key, held.slice()); }
       await sleepOrCancel(step.holdMs, signal);
     } finally {
-      for (const key of held.reverse()) { try { await dispatch('keyUp', key); } catch {} }
+      while (held.length) { const key = held.pop(); try { await dispatch('keyUp', key, held.slice()); } catch {} }
     }
     count++;
     await sleepOrCancel(step.delayMs, signal);
   }
   return count;
 }
-module.exports = { normalizeKey, normalizeSteps, runSteps };
+
+// CDP modifier bits.
+const MODIFIER_BITS = Object.freeze({ Alt: 1, Control: 2, Meta: 4, Shift: 8 });
+function nativeKeyModifiers(held = []) {
+  let bits = 0;
+  for (const key of held) bits |= MODIFIER_BITS[key.accelerator] || 0;
+  return bits;
+}
+// macOS runs Cmd shortcuts as editing commands, not from the key event alone.
+const MAC_EDIT_COMMANDS = Object.freeze({ a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: 'undo' });
+
+/**
+ * Input.dispatchKeyEvent params for one key of a chord. With Ctrl, Alt or Cmd
+ * held a printable key is a shortcut (Ctrl+A, Ctrl+Shift+K), so it carries no
+ * text; Shift alone upper-cases a letter.
+ */
+function nativeKeyEventParams(type, key, held = [], platform = process.platform) {
+  const modifiers = nativeKeyModifiers(held);
+  const shortcut = (modifiers & (MODIFIER_BITS.Alt | MODIFIER_BITS.Control | MODIFIER_BITS.Meta)) !== 0;
+  const printable = key.key.length === 1;
+  const shown = printable && (modifiers & MODIFIER_BITS.Shift) && /^[a-z]$/.test(key.key) ? key.key.toUpperCase() : key.key;
+  const params = { type, modifiers, key: shown, code: key.code, windowsVirtualKeyCode: key.vk, nativeVirtualKeyCode: key.vk };
+  if (type === 'keyDown' && printable && !shortcut) params.text = shown;
+  if (type === 'keyDown' && platform === 'darwin' && (modifiers & MODIFIER_BITS.Meta) && printable) {
+    const command = MAC_EDIT_COMMANDS[key.key.toLowerCase()];
+    if (command) params.commands = [command === 'undo' && (modifiers & MODIFIER_BITS.Shift) ? 'redo' : command];
+  }
+  return params;
+}
+module.exports = { normalizeKey, normalizeSteps, runSteps, nativeKeyModifiers, nativeKeyEventParams };

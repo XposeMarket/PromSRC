@@ -3431,6 +3431,7 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       // Browser + desktop automation handlers live in handlers/browser-desktop.ts.
       case 'browser_chrome_accounts':
       case 'browser_ad_blocking':
+      case 'browser_viewport':
       case 'browser_doctor':
       case 'browser_set_profile_target':
       case 'browser_open':
