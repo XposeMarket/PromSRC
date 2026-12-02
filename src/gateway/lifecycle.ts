@@ -93,20 +93,47 @@ export function restartNeedsAppRelaunch(ctx: Pick<RestartContext, 'restartScope'
 export function queuedAppRelaunchStillPending(
   pending: { createdAt: number; ctx: Pick<RestartContext, 'restartScope' | 'affectedFiles'> },
   env: NodeJS.ProcessEnv = process.env,
+  root?: string,
 ): boolean {
-  if (!restartNeedsAppRelaunch(pending.ctx)) return false;
   if (!env.PROMETHEUS_ELECTRON_PID && !env.PROMETHEUS_ELECTRON_STARTED_AT) return false;
   const startedAt = electronAppStartedAtMs(env);
-  return startedAt > 0 && startedAt < pending.createdAt;
+  if (!(startedAt > 0)) return false;
+  if (restartNeedsAppRelaunch(pending.ctx) && startedAt < pending.createdAt) return true;
+  // A pull or deploy restart that named no electron/ files still owes the app a
+  // relaunch when electron/ code on disk is newer than the running app.
+  return electronCodeChangedSinceAppStart(env, root);
 }
 
-/** True when electron/main.js was modified after the running Electron app started. */
-export function electronMainChangedSinceAppStart(): boolean {
+/** Newest mtime of the Electron main-process code under dir (tests and node_modules skipped). */
+function newestElectronCodeMs(dir: string, depth = 0): number {
+  let newest = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (depth < 2) newest = Math.max(newest, newestElectronCodeMs(full, depth + 1));
+    } else if (/\.[cm]?js$/i.test(entry.name) && !/\.test\.[cm]?js$/i.test(entry.name)) {
+      newest = Math.max(newest, fs.statSync(full).mtimeMs);
+    }
+  }
+  return newest;
+}
+
+/**
+ * True when any electron/ code file changed after the running desktop app
+ * started, so only an app relaunch loads it. A pull or deploy restart often
+ * names no electron/ files, so this checks the files on disk, not the request.
+ */
+export function electronCodeChangedSinceAppStart(
+  env: NodeJS.ProcessEnv = process.env,
+  root: string = repoRootForElectron(),
+): boolean {
   try {
-    const startedAt = electronAppStartedAtMs();
+    if (!env.PROMETHEUS_ELECTRON_PID && !env.PROMETHEUS_ELECTRON_STARTED_AT) return false;
+    const startedAt = electronAppStartedAtMs(env);
     if (!startedAt) return false;
-    const mainJs = path.join(repoRootForElectron(), 'electron', 'main.js');
-    return fs.existsSync(mainJs) && fs.statSync(mainJs).mtimeMs > startedAt + 1000;
+    const dir = path.join(root, 'electron');
+    return fs.existsSync(dir) && newestElectronCodeMs(dir) > startedAt + 1000;
   } catch { return false; }
 }
 
@@ -895,8 +922,13 @@ export function planGatewayHandoff(ctx: RestartContext): GatewayHandoffPlan {
   if (process.env.PROMETHEUS_GATEWAY_HANDOFF === '0') return none('disabled_by_env');
   if (ctx.handoffPolicy === 'never') return none('policy_never');
   if (ctx.restartScope === 'supervisor') return none('supervisor_replacement');
-  // A warm handoff keeps the same Electron main process; electron/ edits need a relaunch.
-  if ((ctx.electronManaged || ctx.restartLauncher === 'electron') && requiresElectronRelaunchForFiles(ctx.affectedFiles)) {
+  // A warm handoff keeps the same Electron main process; electron/ edits need a
+  // relaunch, whether the request lists them or a pull brought them. Recovery
+  // restarts (stall, memory: reason 'repair') keep their warm handoff; a
+  // still-owed relaunch is adopted from the restart queue afterwards.
+  if ((ctx.electronManaged || ctx.restartLauncher === 'electron')
+    && (requiresElectronRelaunchForFiles(ctx.affectedFiles)
+      || (ctx.reason !== 'repair' && electronCodeChangedSinceAppStart()))) {
     return none('electron_main_changed');
   }
   let launcher: HandoffLauncher;
@@ -1318,7 +1350,7 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     // for a relaunch when this Electron advertises support for it.
     const wantsRelaunch = restartCtx.restartScope === 'supervisor'
       || requiresElectronRelaunchForFiles(restartCtx.affectedFiles)
-      || electronMainChangedSinceAppStart();
+      || electronCodeChangedSinceAppStart();
     const relaunchApp = wantsRelaunch && process.env.PROMETHEUS_ELECTRON_SUPPORTS_RELAUNCH === '1';
     if (wantsRelaunch && !relaunchApp) {
       // Never kill an Electron that cannot relaunch itself: fall back to a
