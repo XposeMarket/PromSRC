@@ -42,10 +42,11 @@ const budget = {
   inputBudgetTokens: AUTO_BUDGET_TRIGGER, compactionTriggerTokens: AUTO_BUDGET_TRIGGER, toolContextBudgetTokens: 152_501, summaryBudgetTokens: 76_250,
 };
 const incidentUsage = { inputTokens: 80, cacheReadTokens: 431_113, cacheWriteTokens: 5_687, outputTokens: 2_400, source: 'provider' as const };
-// A turn that has reached the selected input budget (what now starts a compaction).
-const fullUsage = { ...incidentUsage, cacheReadTokens: 951_113 };
+// A turn that has reached the capped 1M trigger (what starts a compaction).
+const fullUsage = { ...incidentUsage, cacheReadTokens: 916_848 };
 const CLEARING_1M = 967_232; // 1M minus the 32,768 output reserve
-const MID_TRIGGER_1M = AUTO_BUDGET_TRIGGER; // selected budget remains below clearing
+const CLEARING_MARGIN_1M = 48_361; // 5% of the clearing trigger
+const MID_TRIGGER_1M = 918_871; // clearing minus the proportional 5% margin
 const clearedEdit = { type: 'clear_tool_uses_20250919', cleared_tool_uses: 30, cleared_input_tokens: 181_000 };
 
 function toolTurn(rounds: number): Msg[] {
@@ -84,21 +85,27 @@ async function main() {
 
   // --- Compaction's in-turn trigger sits below the backstop.
   const midTrigger = compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, opus, {});
-  assert.equal(midTrigger, MID_TRIGGER_1M, 'the selected budget keeps its existing headroom before clearing');
+  assert.equal(midTrigger, MID_TRIGGER_1M, '1M budget retains a proportional 5% margin before clearing');
+  assert.equal(CLEARING_1M - midTrigger, CLEARING_MARGIN_1M, '1M margin is exactly 5% of the clearing trigger');
   assert.ok(midTrigger > 0.9 * 1_000_000, 'a 1M chat compacts past 90%, not at 427.5k (the Dec 1 regression)');
-  // The memory size the user chose is honored, including small custom windows.
+  // Small selected budgets already leave more than a 5% clearing margin.
   const { buildContextBudget } = require('../../../context/model-context') as typeof import('../../../context/model-context');
   const expectedSmallAutoTriggers = new Map([[32_000, 22_464], [64_000, 48_000]]);
-  for (const window of [32_000, 64_000, 200_000, 1_000_000]) {
+  for (const window of [32_000, 64_000]) {
     const profile = { ...opus, contextWindowTokens: window, reasoningBudgetTokens: 10_000 } as unknown as Profile;
     const auto = buildContextBudget(profile, { compactionThreshold: 'auto' }).compactionTriggerTokens;
     const trigger = compaction.midWorkflowTriggerTokens(auto, profile, {});
-    const expectedAuto = expectedSmallAutoTriggers.get(window);
-    if (expectedAuto !== undefined) assert.equal(auto, expectedAuto, `${window}: fixture base budget`);
-    assert.equal(trigger, auto, `${window}: clearing must not force compaction below the selected budget`);
-    assert.ok(trigger >= 0.84 * window || window < 100_000, `${window}: compaction at ${trigger} honors the chosen window (was 45% - headroom)`);
-    assert.ok(trigger < editing.anthropicToolClearingTriggerTokens(opus.model, window), `${window}: compaction still fires before the backstop`);
+    assert.equal(auto, expectedSmallAutoTriggers.get(window), `${window}: fixture base budget`);
+    assert.equal(trigger, auto, `${window}: selected budget remains honored when its existing margin is safe`);
   }
+  // A 1M profile whose advertised output budget is just 8k otherwise collides
+  // with clearing. It must retain the same relative 5% margin, not a one-token gap.
+  const shortOutputProfile = { ...opus, maxOutputTokens: 8_192 } as unknown as Profile;
+  const shortOutputBudget = buildContextBudget(shortOutputProfile, { compactionThreshold: 'auto' }).compactionTriggerTokens;
+  const shortOutputTrigger = compaction.midWorkflowTriggerTokens(shortOutputBudget, shortOutputProfile, {});
+  assert.ok(shortOutputBudget > MID_TRIGGER_1M, '8k-output 1M profile needs a clearing cap');
+  assert.equal(shortOutputTrigger, MID_TRIGGER_1M, '8k-output 1M profile keeps the exact relative-margin cap');
+  assert.ok(shortOutputTrigger <= CLEARING_1M - 16_000, '8k-output 1M profile stays at least 16k below clearing');
   assert.equal(compaction.midWorkflowTriggerTokens(400_000, opus, {}), 400_000, 'a lower user threshold still wins');
   assert.equal(compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, opus, { context: { tool_result_elision: false } }), AUTO_BUDGET_TRIGGER, 'no backstop, no cap');
   assert.equal(compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, { ...opus, providerId: 'openai_codex', model: 'gpt-6.1-sol' }, {}), AUTO_BUDGET_TRIGGER);

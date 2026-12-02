@@ -319,21 +319,17 @@ export function observedContextTokens(
 /**
  * Mid-workflow compaction owns long-turn context. Where Prometheus enables
  * Claude's server-side tool-result clearing (a backstop at the window's real
- * limit), compaction must fire first while retaining the selected budget's
- * output, reasoning, and safety headroom. A colliding caller budget is capped
- * strictly below clearing.
+ * limit), compaction must fire first. Keep a selected budget unchanged when
+ * it already leaves the clearing margin; otherwise cap it with a proportional
+ * margin so a long turn has room for estimation error before the backstop.
  */
 export function midWorkflowTriggerTokens(budgetTriggerTokens: number, profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>, config: unknown = getConfig().getConfig()): number {
   const clearing = /^anthropic$/i.test(String(profile.providerId || ''))
     ? anthropicToolClearingTriggerTokens(profile.model, profile.contextWindowTokens, config)
     : 0;
   if (!clearing) return budgetTriggerTokens;
-  // The selected budget already reserves output, reasoning, and safety margin.
-  // Do not spend that margin a second time on small windows, but remain below
-  // the clearing backstop if a caller supplies a colliding budget.
-  const requestedHeadroom = Math.max(16_000, Math.floor(clearing * 0.05));
-  const availableHeadroom = Math.max(1, clearing - budgetTriggerTokens);
-  return Math.max(1, Math.min(budgetTriggerTokens, clearing - Math.min(requestedHeadroom, availableHeadroom)));
+  const clearingMargin = Math.floor(clearing * 0.05);
+  return Math.max(1, Math.min(budgetTriggerTokens, clearing - clearingMargin));
 }
 
 /** Request-pressure route key. The compaction pipeline records under it and the
