@@ -47,7 +47,7 @@ import { BrowserLiveStreamFocus, buildBrowserSessionRestoreRecord, isRestorableB
 import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extractStructuredFromPage, buildAdvisorPacketForSession, BrowserSelectorPack, buildBrowserSelectorPack } from './browser/extraction.js';
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
-import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse } from './browser/inhouse-actions.js';
+import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
 import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
@@ -1620,7 +1620,10 @@ export async function browserDrag(
   } = {},
 ): Promise<string> {
   if (getInHouseSession(sessionId)) {
-    return inHouseUnsupportedToolMessage('browser_drag', 'Use browser_act(action:"click"/"fill"/"scroll") for in-house browser interactions.');
+    return browserDragInHouse(sessionId,
+      { ref: options.from_ref, x: options.from_x, y: options.from_y },
+      { ref: options.to_ref, x: options.to_x, y: options.to_y },
+      { steps: options.steps, observe: options.observe });
   }
   const session = sessions.get(resolveSessionId(sessionId));
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';

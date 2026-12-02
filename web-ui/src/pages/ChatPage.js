@@ -3743,6 +3743,14 @@ function announceNativeBrowserStateToGateway(nativeState, state = getBrowserCanv
   else nativeBrowserGatewaySyncTimers.set(sid, setTimeout(send, 80));
 }
 
+// A DOM menu over the browser stage (tab-overflow.js) hides the native view,
+// which is composited above the page, until the menu closes.
+let nativeBrowserObscured = 0;
+window.promObscureNativeBrowser = (on) => {
+  nativeBrowserObscured = Math.max(0, nativeBrowserObscured + (on ? 1 : -1));
+  queueNativeBrowserSurfaceSync({ force: true });
+};
+
 function getNativeBrowserBoundsElement() {
   return document.getElementById('browser-canvas-frame-stage') || document.getElementById('browser-canvas-frame-wrap');
 }
@@ -3770,6 +3778,7 @@ async function syncNativeBrowserSurface(options = {}) {
      && sessionId
      && isBrowserCanvasInHouseProvider(state)
      && !isSettingsSurfaceVisible()
+     && !nativeBrowserObscured
    );
   if (!shouldShow) {
     nativeBrowserLastBoundsKey = '';

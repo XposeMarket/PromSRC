@@ -27,6 +27,10 @@ function normalizeSteps(payload = {}) {
     if (!Array.isArray(keys) || keys.length > 4 || (!keys.length && !waitOnly)) throw new Error('Input chord needs 1–4 keys or a waitMs-only step.');
     const normalized = keys.map(normalizeKey);
     if (new Set(normalized.map(k => k.accelerator)).size !== normalized.length) throw new Error('Duplicate key in chord.');
+    // Defense in depth: never send a paste chord (Ctrl/Cmd+V, Shift+Insert).
+    const accelerators = normalized.map(k => k.accelerator);
+    if ((accelerators.includes('V') && (accelerators.includes('Control') || accelerators.includes('Meta')))
+      || (accelerators.includes('Insert') && accelerators.includes('Shift'))) throw new Error(PASTE_REFUSAL);
     const holdMs = boundedMs(step.holdMs, 5000);
     const delayMs = boundedMs(step.waitMs ?? step.delayMs, 5000);
     total += holdMs + delayMs;
@@ -46,20 +50,53 @@ function sleepOrCancel(ms, signal) {
   });
 }
 // release is attempted even when dispatch/down, sleep, navigation or cancellation throws.
+// dispatch(type, key, held) gets the keys held at that moment (a keyDown
+// includes its own key, a keyUp does not), so modifiers stay correct.
 async function runSteps(steps, dispatch, signal) {
   let count = 0;
   for (const step of steps) {
     if (signal?.aborted) throw new Error('Browser input cancelled.');
     const held = [];
     try {
-      for (const key of step.keys) { held.push(key); await dispatch('keyDown', key); }
+      for (const key of step.keys) { held.push(key); await dispatch('keyDown', key, held.slice()); }
       await sleepOrCancel(step.holdMs, signal);
     } finally {
-      for (const key of held.reverse()) { try { await dispatch('keyUp', key); } catch {} }
+      while (held.length) { const key = held.pop(); try { await dispatch('keyUp', key, held.slice()); } catch {} }
     }
     count++;
     await sleepOrCancel(step.delayMs, signal);
   }
   return count;
 }
-module.exports = { normalizeKey, normalizeSteps, runSteps };
+
+// CDP modifier bits.
+const MODIFIER_BITS = Object.freeze({ Alt: 1, Control: 2, Meta: 4, Shift: 8 });
+function nativeKeyModifiers(held = []) {
+  let bits = 0;
+  for (const key of held) bits |= MODIFIER_BITS[key.accelerator] || 0;
+  return bits;
+}
+// macOS runs Cmd shortcuts as editing commands, not from the key event alone.
+// Paste is deliberately absent: it would paste the user's clipboard into the page.
+const MAC_EDIT_COMMANDS = Object.freeze({ a: 'selectAll', c: 'copy', x: 'cut', z: 'undo' });
+const PASTE_REFUSAL = 'paste shortcuts (Ctrl+V, Cmd+V, Shift+Insert) are not sent: they would paste the user\'s clipboard into the page.';
+
+/**
+ * Input.dispatchKeyEvent params for one key of a chord. With Ctrl, Alt or Cmd
+ * held a printable key is a shortcut (Ctrl+A, Ctrl+Shift+K), so it carries no
+ * text; Shift alone upper-cases a letter.
+ */
+function nativeKeyEventParams(type, key, held = [], platform = process.platform) {
+  const modifiers = nativeKeyModifiers(held);
+  const shortcut = (modifiers & (MODIFIER_BITS.Alt | MODIFIER_BITS.Control | MODIFIER_BITS.Meta)) !== 0;
+  const printable = key.key.length === 1;
+  const shown = printable && (modifiers & MODIFIER_BITS.Shift) && /^[a-z]$/.test(key.key) ? key.key.toUpperCase() : key.key;
+  const params = { type, modifiers, key: shown, code: key.code, windowsVirtualKeyCode: key.vk, nativeVirtualKeyCode: key.vk };
+  if (type === 'keyDown' && printable && !shortcut) params.text = shown;
+  if (type === 'keyDown' && platform === 'darwin' && (modifiers & MODIFIER_BITS.Meta) && printable) {
+    const command = MAC_EDIT_COMMANDS[key.key.toLowerCase()];
+    if (command) params.commands = [command === 'undo' && (modifiers & MODIFIER_BITS.Shift) ? 'redo' : command];
+  }
+  return params;
+}
+module.exports = { normalizeKey, normalizeSteps, runSteps, nativeKeyModifiers, nativeKeyEventParams };

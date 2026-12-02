@@ -73,6 +73,8 @@
   <div style="display:flex;gap:12px;align-items:center"><div id="drag" draggable="true" ondragstart="event.dataTransfer.setData('text','x')">drag me</div>
   <div id="drop" ondragover="event.preventDefault()" ondrop="event.preventDefault(); log('dropped')">drop zone</div></div>
   <div id="keys" tabindex="0" style="padding:4px;background:#def" onkeydown="log('key=' + (event.ctrlKey ? 'Ctrl+' : '') + (event.shiftKey ? 'Shift+' : '') + event.key)">Focus me and press keys</div>
+  <input id="chord-input" value="hello world" aria-label="chord input">
+  <div id="slider-track" style="position:relative;width:240px;height:18px;background:#ddd;touch-action:none"><div id="slider-knob" style="position:absolute;left:0;top:0;width:18px;height:18px;background:#36c"></div></div>
 </section>
 
 <section id="shadow-host-section"><div id="shadow-host"></div></section>
@@ -102,6 +104,16 @@
   const host = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
   host.innerHTML = '<button id="shadow-btn">Shadow DOM button</button><input id="shadow-input" placeholder="shadow input">';
   host.getElementById('shadow-btn').onclick = () => log('shadow clicked');
+  // Pointer-driven slider (like sortable lists and range widgets built on pointer events).
+  const knob = document.getElementById('slider-knob');
+  knob.addEventListener('pointerdown', (e) => {
+    knob.setPointerCapture(e.pointerId);
+    const grab = e.clientX - knob.offsetLeft;
+    const move = (ev) => { knob.style.left = Math.max(0, Math.min(222, ev.clientX - grab)) + 'px'; };
+    const up = () => { knob.removeEventListener('pointermove', move); knob.removeEventListener('pointerup', up); log('slider at ' + parseInt(knob.style.left || '0', 10)); };
+    knob.addEventListener('pointermove', move);
+    knob.addEventListener('pointerup', up);
+  });
   // WebGL spinner (keeps the GPU busy while visible)
   const gl = document.getElementById('gl').getContext('webgl');
   let frames = 0;
