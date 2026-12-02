@@ -696,7 +696,7 @@
     },
     {
       "name": "Verify desktop reasoning summary streaming",
-      "run": "node scripts/test-desktop-reasoning-summary-stream.mjs",
+      "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs"],
       "seconds": 1
     },
     {
