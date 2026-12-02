@@ -2253,7 +2253,7 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
 .chat-message-nav-marker::before {
   content: '';
   display: block;
-  width: 9px;
+  width: var(--chat-nav-mark-w, 9px);
   height: 3px;
   flex: 0 0 auto;
   border-radius: 999px;
