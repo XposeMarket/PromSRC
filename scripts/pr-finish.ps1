@@ -7,10 +7,16 @@
 .NOTES
   Run with workspace_run action:"start" + "wait". Never pass -SkipTsc
   except when the repository owner explicitly waives it; the waiver is printed into the PR body.
-  Gates: location, spec, clean tree, rebased, forbidden paths, spec scope, size, web-ui sync (once,
-  before the tests), test exists+passes, tsc, parity, open-PR conflicts, PR body.
-  Speed: tsc --noEmit runs in the background from the start (incremental, .pr\tsc.tsbuildinfo seeded
-  from dist\.tsbuildinfo), overlapping the web-ui and test gates; open-PR conflict helpers run in
+  Gates: location, spec, clean tree, up to date with origin/main, forbidden paths, spec scope, size,
+  Test line, parity (the PREFLIGHT, a few seconds), then web-ui sync (once, before the tests), test
+  passes, CI parity, tsc, open-PR conflicts, PR body.
+  Fail fast: when any preflight gate fails, every preflight failure is printed at once and the script
+  exits before tsc, web-ui sync or any test starts (it used to run them all first, ~1.5 min per rerun).
+  Self-fixing paperwork: a branch behind origin/main with a clean tree is caught up with a plain
+  `git merge origin/main` (conflicts abort the merge and FAIL; -NoCatchUp skips it), and changed files
+  missing from the spec's Files section are appended to .pr\SPEC.md and reported as WARN.
+  Speed: tsc --noEmit runs in the background right after the preflight (incremental, .pr\tsc.tsbuildinfo
+  seeded from dist\.tsbuildinfo), overlapping the web-ui and test gates; open-PR conflict helpers run in
   parallel. Writes .pr\PR_BODY.md and .pr\GATES.md (with a TIMING line).
 .PARAMETER Live
   Windows local developer convention: defaults to PromSRC under the current user's home.
@@ -23,6 +29,7 @@ param(
   [int]$MaxFiles = 8,
   [switch]$NoPush,
   [switch]$SkipTsc,
+  [switch]$NoCatchUp,
   [string]$Live = (Join-Path $HOME 'PromSRC')
 )
 $ErrorActionPreference = 'Continue'
@@ -83,6 +90,7 @@ function StartCaptured($file, $argLine) {
 $script:clock = [Diagnostics.Stopwatch]::StartNew()
 $script:timing = [ordered]@{}
 function Mark($label, $sw) { $script:timing[$label] = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
+function Get-GateTable { return ($script:results | % { "| $($_.Gate) | $($_.Status) | $(($_.Detail -replace '\|', '/' -replace "`n", ' ').Substring(0, [Math]::Min(160, $_.Detail.Length))) |" }) -join "`n" }
 
 $wt = (Resolve-Path $Worktree).Path.TrimEnd('\')
 Set-Location $wt
@@ -103,7 +111,8 @@ $spec = @()
 if (-not (Test-Path $specPath)) { Gate 'spec' 'FAIL' '.pr\SPEC.md missing (pr-start.ps1 creates it; the task owner fills it before code).' }
 else {
   $spec = Get-Content $specPath
-  $missing = @('Problem', 'Chosen approach', 'Acceptance', 'Files') | ? { -not ((Section $spec $_) -join '').Trim() }
+  # Files is not required here: the scope gate fills it from the diff when it is empty.
+  $missing = @('Problem', 'Chosen approach', 'Acceptance') | ? { -not ((Section $spec $_) -join '').Trim() }
   if ($spec -match '<fill') { $missing += 'unfilled <fill> placeholders' }
   if ($missing.Count) { Gate 'spec' 'FAIL' ("incomplete: " + ($missing -join ', ')) } else { Gate 'spec' 'PASS' 'required sections filled' }
 }
@@ -120,12 +129,26 @@ if ($dirty.Count) { Gate 'clean-tree' 'FAIL' ("uncommitted tracked changes: " + 
 else { Gate 'clean-tree' 'PASS' 'no uncommitted tracked changes' }
 if ($untracked.Count) { Gate 'untracked' 'WARN' ("untracked files not in PR (forgot to add?): " + (($untracked | Select -First 8) -join ', ')) }
 
-# ---------- 4. rebased on current origin/main ----------
+# ---------- 4. up to date with origin/main (catches up by itself when the merge is clean) ----------
 git fetch origin -q 2>&1 | Out-Null
 git merge-base --is-ancestor origin/main HEAD
 if ($LASTEXITCODE -ne 0) {
   $behind = (git rev-list --count HEAD..origin/main).Trim()
-  Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main. Fix: git merge origin/main (no rebase: force-push is blocked for agents), then rerun."
+  $mainShort = (git rev-parse --short origin/main).Trim()
+  if ($NoCatchUp) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main. Fix: git merge origin/main (no rebase: force-push is blocked for agents), then rerun." }
+  elseif (@($script:results | ? { $_.Gate -eq 'location' -and $_.Status -eq 'FAIL' }).Count) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main; not catching up because the location gate failed (pr-finish only merges inside a PR worktree)." }
+  elseif ($dirty.Count) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main; not catching up over uncommitted changes. Commit first, then rerun." }
+  else {
+    # The fix this gate used to print, done here: a plain merge (agents may not force-push; squash-merge flattens it).
+    $mergeOut = @(git merge --no-edit origin/main 2>&1)
+    if ($LASTEXITCODE -eq 0) { Gate 'rebased' 'PASS' "caught up: merged $behind commits from origin/main $mainShort" }
+    else {
+      $conflictFiles = @(git -c core.quotepath=off diff --name-only --diff-filter=U)
+      git merge --abort 2>&1 | Out-Null
+      $why = if ($conflictFiles.Count) { 'conflicts on: ' + (($conflictFiles | Select -First 8) -join ', ') } else { 'failed: ' + (($mergeOut | Select -Last 3) -join ' ') }
+      Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main and merging it $why. The merge was aborted. Run git merge origin/main, resolve, commit, then rerun."
+    }
+  }
 } else { Gate 'rebased' 'PASS' ('on origin/main ' + (git rev-parse --short origin/main).Trim()) }
 $ahead = [int](git rev-list --count origin/main..HEAD).Trim()
 if ($ahead -eq 0) { Gate 'commits' 'FAIL' 'no commits ahead of origin/main' }
@@ -137,6 +160,94 @@ $gen = @($changed | ? { $_ -like 'generated/public-web-ui/*' })
 $src = @($changed | ? { $_ -notlike 'generated/public-web-ui/*' })
 $webTouched = @($src | ? { $_ -like 'web-ui/*' }).Count -gt 0
 $tsTouched = @($src | ? { $_ -match '\.(ts|tsx)$' -or $_ -like 'tsconfig*' -or $_ -eq 'package.json' }).Count -gt 0
+
+$specFiles = @((Section $spec 'Files') | ? { $_ -match '^\s*-\s+`?([^`\s]+)`?' } | % { $Matches[1] })
+$scopeNotes = ((Section $spec 'Scope notes') -join "`n")
+function InSpec($f) {
+  foreach ($p in $specFiles) { if ($f -like $p -or $f -eq $p) { return $true } }
+  return $scopeNotes.Contains($f)
+}
+
+# ---------- 5. forbidden / generated paths ----------
+$forbidden = @($changed | ? { $_ -match '^(dist|node_modules|artifacts|\.cache|captures|videos)/' -or $_ -match '(^|/)\.cache/' -or $_ -match '\.(log|tmp)$' })
+$risky = @($changed | ? { ($_ -like 'workspace/*' -or $_ -like 'generated/bundled-skills/*') -and -not (InSpec $_) })
+if ($forbidden.Count) { Gate 'forbidden-paths' 'FAIL' ("never commit: " + (($forbidden | Select -First 8) -join ', ')) }
+elseif ($risky.Count) { Gate 'forbidden-paths' 'FAIL' ("workspace/ or generated/bundled-skills changes not listed in spec Files: " + (($risky | Select -First 8) -join ', ')) }
+else { Gate 'forbidden-paths' 'PASS' 'no dist/cache/artifact/log churn' }
+if ($gen.Count -and -not $webTouched) { Gate 'generated-web' 'FAIL' 'generated/public-web-ui changed but no web-ui source change: stray sync churn, drop it' }
+
+# ---------- 6. spec scope (missing paths are added to the spec: WARN, not FAIL) ----------
+# Listing files was the most common reason to rerun this script (Nov 25 - Dec 2 2026). The reviewer reads
+# the diff either way, so a changed file the spec doesn't list is appended under Files and reported.
+# workspace/ and generated/bundled-skills stay a hard FAIL in forbidden-paths above.
+$outOfScope = @($src | ? { -not (InSpec $_) -and $_ -notlike 'generated/*' -and $_ -ne 'package.json' -and $_ -notlike 'workspace/*' })
+if ($outOfScope.Count -and (Test-Path $specPath)) {
+  $add = @($outOfScope | % { '- `' + $_ + '` (auto-added by pr-finish)' })
+  $specLines = @(Get-Content $specPath)
+  $at = -1
+  for ($i = 0; $i -lt $specLines.Count; $i++) { if ($specLines[$i] -match '^##\s+Files\s*$') { $at = $i; break } }
+  if ($at -lt 0) { $specLines += @('', '## Files') + $add }
+  else {
+    $stop = $specLines.Count
+    for ($i = $at + 1; $i -lt $specLines.Count; $i++) { if ($specLines[$i] -match '^##\s') { $stop = $i; break } }
+    $last = $stop - 1
+    while ($last -gt $at -and -not "$($specLines[$last])".Trim()) { $last-- }
+    $tail = if ($stop -lt $specLines.Count) { @('') + @($specLines[$stop..($specLines.Count - 1)]) } else { @() }
+    $specLines = @($specLines[0..$last]) + $add + $tail
+  }
+  $specLines | Set-Content -Path $specPath -Encoding UTF8
+  $spec = $specLines
+  $specFiles = @((Section $spec 'Files') | ? { $_ -match '^\s*-\s+`?([^`\s]+)`?' } | % { $Matches[1] })
+  Gate 'scope' 'WARN' ("not in spec Files, added to .pr\SPEC.md (reviewer: confirm they belong): " + (($outOfScope | Select -First 8) -join ', '))
+}
+elseif ($outOfScope.Count) { Gate 'scope' 'FAIL' ("files not in spec Files: " + (($outOfScope | Select -First 8) -join ', ')) }
+else { Gate 'scope' 'PASS' "$($src.Count) source files, all in spec" }
+
+# ---------- 7. size ----------
+$lines = 0
+git -c core.quotepath=off diff --numstat origin/main...HEAD | % {
+  $p = $_ -split "`t"
+  if ($p.Count -ge 3 -and $p[2] -notlike 'generated/*' -and $p[0] -ne '-') { $lines += [int]$p[0] + [int]$p[1] }
+}
+$sizeWhy = Field $spec 'Size justification'
+if (($lines -gt $MaxLines -or $src.Count -gt $MaxFiles) -and -not $sizeWhy) { Gate 'size' 'FAIL' "$lines lines / $($src.Count) files exceeds $MaxLines/$MaxFiles. Split the PR or add 'Size justification:' to the spec." }
+elseif ($lines -gt $MaxLines -or $src.Count -gt $MaxFiles) { Gate 'size' 'WARN' "$lines lines / $($src.Count) files (justified: $sizeWhy)" }
+else { Gate 'size' 'PASS' "$lines lines / $($src.Count) files" }
+
+# ---------- 7c. Test line (the test itself runs in gate 9) ----------
+$testCmd = Field $spec 'Test'
+$kind = ($branch -split '/')[0]
+if (-not $testCmd -or $testCmd -match '^none') {
+  if ($kind -in @('docs', 'chore')) { Gate 'test' 'WARN' "no test ($kind branch): $testCmd" }
+  else { Gate 'test' 'FAIL' "spec needs 'Test: <command>' that runs a regression test added/extended in this PR (got '$testCmd')" }
+} else {
+  $testFile = ([regex]::Matches($testCmd, '[\w./-]+\.(regression\.ts|test\.(ts|js|mjs)|mjs|ts|js)') | % Value | Select -Last 1)
+  if ($testFile -and -not ($changed -contains $testFile)) { Gate 'test-in-diff' 'FAIL' "$testFile is not added/changed in this PR. The test must exercise THIS change (both should-fire and should-not-fire)." }
+}
+
+# ---------- 7d. parity (spec + diff only, so it runs before anything slow) ----------
+$mob = @($src | ? { $_ -like 'web-ui/src/mobile/*' -or $_ -eq 'web-ui/mobile.html' -or $_ -match '^web-ui/src/features/chat/.*mobile-' })
+$desk = @($src | ? { ($_ -like 'web-ui/src/pages/*' -or $_ -like 'web-ui/src/features/chat/*' -or $_ -eq 'web-ui/src/desktop-entry.js' -or $_ -eq 'web-ui/index.html') -and $_ -notmatch 'mobile-' })
+$oneSided = ($mob.Count -and -not $desk.Count) -or ($desk.Count -and -not $mob.Count)
+if ($surface -eq 'both' -and $oneSided) { Gate 'parity' 'FAIL' ("Surface=both but only " + $(if ($mob.Count) { 'mobile' } else { 'desktop' }) + " files changed. Build the other side, or the shared module must be the one both surfaces import (say so in Parity:).") }
+if ($oneSided -and -not $parity) { Gate 'parity' 'FAIL' "one-surface UI diff needs 'Parity:' in the spec: 'fixed both: ...' | 'not affected: <file:line evidence>' | 'follow-up #N' | 'single-surface: <reason>'" }
+elseif ($surface -eq 'sibling-check' -and $parity -notmatch '^(fixed both|not affected|follow-up)') { Gate 'parity' 'FAIL' "sibling-check needs Parity: fixed both | not affected: <evidence> | follow-up #N (got '$parity')" }
+elseif ($surface -eq 'sibling-check' -and $parity -match '^not affected' -and $parity -notmatch '[\w-]+\.(js|ts|css|html):\d+|screenshot|\.png') { Gate 'parity' 'FAIL' "'not affected' needs evidence: a file:line of the other surface's code path or a screenshot path" }
+elseif (-not ($results | ? { $_.Gate -eq 'parity' })) { Gate 'parity' 'PASS' $(if ($parity) { $parity } else { "$surface (no one-sided UI diff)" }) }
+if ($surface -eq 'both') { Gate 'parity-evidence' 'WARN' 'Surface=both: review requires desktop (?desktop=1) AND mobile (390x844) screenshots before approve' }
+
+# ---------- PREFLIGHT: stop before anything slow when a cheap gate already failed ----------
+# Every failure above is reported together, so one fix pass clears them all.
+$script:timing['preflight'] = [Math]::Round($script:clock.Elapsed.TotalSeconds, 1)
+$preFails = @($results | ? Status -eq 'FAIL')
+if ($preFails.Count) {
+  $preLine = "TIMING preflight $($script:timing['preflight'])s"
+  "# pr-finish $(Get-Date -Format o) on $branch (preflight)`n`n| Gate | Status | Detail |`n|---|---|---|`n$(Get-GateTable)`n`n$preLine" | Set-Content (Join-Path $prDir 'GATES.md') -Encoding UTF8
+  Write-Output ''
+  Write-Output $preLine
+  Write-Output "PREFLIGHT BLOCKED: $($preFails.Count) gate(s) failed before any build or test ran ($((@($preFails | % Gate) | Select -Unique) -join ', ')). Fix them all, then rerun. Nothing was pushed."
+  exit 1
+}
 
 # ---------- typecheck starts now, in the background ----------
 # It reads src/ only and keeps its own .pr\tsc.tsbuildinfo, so it never races a test's build:backend
@@ -174,37 +285,6 @@ foreach ($ob in @($OpenPrBranches -split ',' | % { $_.Trim() } | ? { $_ -and $_ 
   $conflictJobs += @{ Branch = $ob; Job = (StartCaptured 'powershell.exe' $argLine) }
 }
 
-$specFiles = @((Section $spec 'Files') | ? { $_ -match '^\s*-\s+`?([^`\s]+)`?' } | % { $Matches[1] })
-$scopeNotes = ((Section $spec 'Scope notes') -join "`n")
-function InSpec($f) {
-  foreach ($p in $specFiles) { if ($f -like $p -or $f -eq $p) { return $true } }
-  return $scopeNotes.Contains($f)
-}
-
-# ---------- 5. forbidden / generated paths ----------
-$forbidden = @($changed | ? { $_ -match '^(dist|node_modules|artifacts|\.cache|captures|videos)/' -or $_ -match '(^|/)\.cache/' -or $_ -match '\.(log|tmp)$' })
-$risky = @($changed | ? { ($_ -like 'workspace/*' -or $_ -like 'generated/bundled-skills/*') -and -not (InSpec $_) })
-if ($forbidden.Count) { Gate 'forbidden-paths' 'FAIL' ("never commit: " + (($forbidden | Select -First 8) -join ', ')) }
-elseif ($risky.Count) { Gate 'forbidden-paths' 'FAIL' ("workspace/ or generated/bundled-skills changes not listed in spec Files: " + (($risky | Select -First 8) -join ', ')) }
-else { Gate 'forbidden-paths' 'PASS' 'no dist/cache/artifact/log churn' }
-if ($gen.Count -and -not $webTouched) { Gate 'generated-web' 'FAIL' 'generated/public-web-ui changed but no web-ui source change: stray sync churn, drop it' }
-
-# ---------- 6. spec scope ----------
-$outOfScope = @($src | ? { -not (InSpec $_) -and $_ -notlike 'generated/*' -and $_ -ne 'package.json' })
-if (-not $specFiles.Count) { Gate 'scope' 'FAIL' 'spec Files section lists no paths' }
-elseif ($outOfScope.Count) { Gate 'scope' 'FAIL' ("files not in spec Files (add with a reason under '## Scope notes' or drop): " + (($outOfScope | Select -First 8) -join ', ')) }
-else { Gate 'scope' 'PASS' "$($src.Count) source files, all in spec" }
-
-# ---------- 7. size ----------
-$lines = 0
-git -c core.quotepath=off diff --numstat origin/main...HEAD | % {
-  $p = $_ -split "`t"
-  if ($p.Count -ge 3 -and $p[2] -notlike 'generated/*' -and $p[0] -ne '-') { $lines += [int]$p[0] + [int]$p[1] }
-}
-$sizeWhy = Field $spec 'Size justification'
-if (($lines -gt $MaxLines -or $src.Count -gt $MaxFiles) -and -not $sizeWhy) { Gate 'size' 'FAIL' "$lines lines / $($src.Count) files exceeds $MaxLines/$MaxFiles. Split the PR or add 'Size justification:' to the spec." }
-elseif ($lines -gt $MaxLines -or $src.Count -gt $MaxFiles) { Gate 'size' 'WARN' "$lines lines / $($src.Count) files (justified: $sizeWhy)" }
-else { Gate 'size' 'PASS' "$lines lines / $($src.Count) files" }
 
 # ---------- 8. web-ui: regenerate ONCE, before the tests ----------
 # Tests read generated/public-web-ui and sync wipes it first, so it must finish before the test gate.
@@ -229,15 +309,8 @@ if ($webTouched) {
   Mark 'web-ui' $webSw
 }
 
-# ---------- 9. regression test exists + passes ----------
-$testCmd = Field $spec 'Test'
-$kind = ($branch -split '/')[0]
-if (-not $testCmd -or $testCmd -match '^none') {
-  if ($kind -in @('docs', 'chore')) { Gate 'test' 'WARN' "no test ($kind branch): $testCmd" }
-  else { Gate 'test' 'FAIL' "spec needs 'Test: <command>' that runs a regression test added/extended in this PR (got '$testCmd')" }
-} else {
-  $testFile = ([regex]::Matches($testCmd, '[\w./-]+\.(regression\.ts|test\.(ts|js|mjs)|mjs|ts|js)') | % Value | Select -Last 1)
-  if ($testFile -and -not ($changed -contains $testFile)) { Gate 'test-in-diff' 'FAIL' "$testFile is not added/changed in this PR. The test must exercise THIS change (both should-fire and should-not-fire)." }
+# ---------- 9. regression test passes (the Test line was checked in the preflight) ----------
+if ($testCmd -and $testCmd -notmatch '^none') {
   $testSw = [Diagnostics.Stopwatch]::StartNew()
   $r = Run 'test' $testCmd (Join-Path $prDir 'test.log')
   Mark 'test' $testSw
@@ -274,16 +347,6 @@ elseif ($tscProc) {
   if ($r.Code -eq 0) { Gate 'tsc' 'PASS' 'tsc --noEmit clean (incremental, .pr\tsc.tsbuildinfo)' } else { Gate 'tsc' 'FAIL' ("errors (see .pr\tsc.log): " + $r.Tail) }
 } else { Gate 'tsc' 'PASS' 'no .ts/package/tsconfig changes (n/a)' }
 
-# ---------- 11. parity ----------
-$mob = @($src | ? { $_ -like 'web-ui/src/mobile/*' -or $_ -eq 'web-ui/mobile.html' -or $_ -match '^web-ui/src/features/chat/.*mobile-' })
-$desk = @($src | ? { ($_ -like 'web-ui/src/pages/*' -or $_ -like 'web-ui/src/features/chat/*' -or $_ -eq 'web-ui/src/desktop-entry.js' -or $_ -eq 'web-ui/index.html') -and $_ -notmatch 'mobile-' })
-$oneSided = ($mob.Count -and -not $desk.Count) -or ($desk.Count -and -not $mob.Count)
-if ($surface -eq 'both' -and $oneSided) { Gate 'parity' 'FAIL' ("Surface=both but only " + $(if ($mob.Count) { 'mobile' } else { 'desktop' }) + " files changed. Build the other side, or the shared module must be the one both surfaces import (say so in Parity:).") }
-if ($oneSided -and -not $parity) { Gate 'parity' 'FAIL' "one-surface UI diff needs 'Parity:' in the spec: 'fixed both: ...' | 'not affected: <file:line evidence>' | 'follow-up #N' | 'single-surface: <reason>'" }
-elseif ($surface -eq 'sibling-check' -and $parity -notmatch '^(fixed both|not affected|follow-up)') { Gate 'parity' 'FAIL' "sibling-check needs Parity: fixed both | not affected: <evidence> | follow-up #N (got '$parity')" }
-elseif ($surface -eq 'sibling-check' -and $parity -match '^not affected' -and $parity -notmatch '[\w-]+\.(js|ts|css|html):\d+|screenshot|\.png') { Gate 'parity' 'FAIL' "'not affected' needs evidence: a file:line of the other surface's code path or a screenshot path" }
-elseif (-not ($results | ? { $_.Gate -eq 'parity' })) { Gate 'parity' 'PASS' $(if ($parity) { $parity } else { "$surface (no one-sided UI diff)" }) }
-if ($surface -eq 'both') { Gate 'parity-evidence' 'WARN' 'Surface=both: review requires desktop (?desktop=1) AND mobile (390x844) screenshots before approve' }
 
 # ---------- 12. conflicts with other open PRs ----------
 # Delegates to scripts/pr-open-conflicts.ps1 (merge-tree stage records, baseline vs task, regression-tested).
@@ -349,5 +412,5 @@ if ($NoPush) { Write-Output 'ALL GATES PASS (dry run, -NoPush). PR body: .pr\PR_
 # If a branch was already rebased locally: `git merge -s ours --no-edit origin/<branch>` makes it fast-forward without changing the tree.
 git push -u origin $branch 2>&1 | Select -Last 3
 if ($LASTEXITCODE) { Write-Output 'PUSH FAILED'; exit 1 }
-Write-Output "PUSHED $branch. Next: connector_github_create_pr {owner:'<repo-owner>', repo:'PromSRC', head:'$branch', base:'main', title:<imperative>, body:<contents of .pr\PR_BODY.md>} then hand to review (pr-pipeline stage 4)."
+Write-Output "PUSHED $branch. Next: connector_github_create_pr {owner:'<repo-owner>', repo:'PromSRC', head:'$branch', base:'main', title:<imperative>, body:<contents of .pr\PR_BODY.md>} then hand it to the PR Steward right away (pr-pipeline: Handoff)."
 exit 0
