@@ -491,7 +491,7 @@ function _renderCronCard(job) {
           style="border:1px solid ${isQueued ? 'rgba(245,158,11,.5)' : 'var(--line)'};background:${isQueued ? 'rgba(245,158,11,.10)' : 'var(--panel-2)'};color:${isQueued ? '#92400e' : 'var(--muted)'};
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;
                  cursor:pointer;white-space:nowrap"
-          title="${isQueued ? 'Force run now — bypasses queue' : 'Run now'}">${isQueued ? 'Force Run' : 'Run Now'}</button>
+          ${isQueued ? 'disabled' : ''} title="${isQueued ? 'Already waiting for this agent' : 'Run now'}">${isQueued ? 'Queued' : 'Run Now'}</button>
         <button onclick="event.stopPropagation(); deleteSchedule('${job.id}')"
           style="border:1px solid #ff6b6b;background:#ffe0e0;color:#8b0000;
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;
@@ -656,7 +656,7 @@ function _renderTeamScheduleCard(job) {
           style="border:1px solid ${isQueued ? 'rgba(245,158,11,.5)' : 'rgba(20,184,166,.35)'};background:${isQueued ? 'rgba(245,158,11,.10)' : 'rgba(20,184,166,.10)'};color:${isQueued ? '#92400e' : '#0f766e'};
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;
                  cursor:pointer;white-space:nowrap"
-          title="${isQueued ? 'Force run now — bypasses queue' : 'Start team run now'}">${isQueued ? 'Force Run' : 'Run Team'}</button>
+          ${isQueued ? 'disabled' : ''} title="${isQueued ? 'Already waiting' : 'Start team run now'}">${isQueued ? 'Queued' : 'Run Team'}</button>
         <button onclick="event.stopPropagation(); deleteSchedule('${job.id}')"
           style="border:1px solid #ff6b6b;background:#ffe0e0;color:#8b0000;
                  border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;

@@ -39,7 +39,8 @@ async function main(): Promise<void> {
   const { ensureScheduleOwnerAgent } = await import('./schedule-agent');
   const { loadRunLog } = await import('./schedule-memory');
   const { SchedulerAdmission } = await import('./scheduler-admission');
-  const live = await import('../live-runtime-registry');
+  // Match the scheduler's CommonJS singleton under tsx (dynamic ESM can duplicate it).
+  const live: typeof import('../live-runtime-registry') = require('../live-runtime-registry');
   const config = getConfig();
   assert.equal(path.resolve(config.getWorkspacePath()), path.resolve(process.env.PROMETHEUS_WORKSPACE_DIR!));
   // An isolated test user opts into Lite for the one local precheck command.
@@ -61,8 +62,11 @@ async function main(): Promise<void> {
   const newScheduler = (storePath = path.join(root, `store-${++sequence}`, 'jobs.json')): Scheduler => {
     const scheduler = new CronScheduler({
       storePath, broadcast: () => {},
-      handleChat: async (prompt: string, _session: string, _sse: any, _unused: any, signal: any) => {
-        const id = /QUEUE_FIXTURE\[([^\]]+)\]/.exec(prompt)?.[1];
+      handleChat: async (prompt: string, _session: string, _sse: any, _unused: any, signal: any, callerContext?: string) => {
+        // Prior owner history/precheck context may also contain fixture markers.
+        // The current caller contract names the schedule unambiguously.
+        const id = /^Schedule name: (.+)$/m.exec(callerContext || '')?.[1]
+          || /QUEUE_FIXTURE\[([^\]]+)\]/.exec(prompt)?.[1];
         assert.ok(id, 'handleChat received an identifiable fixture prompt');
         let release!: () => void;
         const hold = new Promise<void>(resolve => { release = resolve; });

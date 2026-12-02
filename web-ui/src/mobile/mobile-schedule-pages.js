@@ -54,7 +54,7 @@ function scheduleCardHtml(s) {
           ${footLeft ? `<strong>${escapeHtml(footLeft)}</strong>` : ''}
           ${footRight ? `<small>${escapeHtml(footRight)}</small>` : ''}
         </span>
-        <button class="pm-run-btn" data-run${isQueued ? ' title="Force run now — bypasses queue"' : ''}>${isQueued ? 'Force Run' : 'Run Now'}</button>
+        <button class="pm-run-btn" data-run${isQueued ? ' disabled title="Already waiting for this agent"' : ''}>${isQueued ? 'Queued' : 'Run Now'}</button>
       </div>
     </article>
   `;
