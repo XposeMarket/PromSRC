@@ -7,8 +7,11 @@
  */
 
 import { api } from '../api.js';
+import { applyRoomFrame } from '../features/chat/agent-room-prose.js';
+import { createRoomToolObserver, joinRoomToolSnapshots } from '../features/chat/agent-room-live-tools.js';
+const roomTools = createRoomToolObserver('agents', api);
 import { escHtml, renderMd, bgtToast, timeAgo, showToast } from '../utils.js';
-import { appendFinalResponseDelta, beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
+import { beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
 import { wsEventBus } from '../ws.js';
 import { formatModelWithReasoning } from '../model-display.js';
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
@@ -17,7 +20,6 @@ import { renderAgentPet, renderAgentPetPickerHtml, agentPetStateFromRun, remembe
 import { renderAgentVoicePicker as _renderAgentVoicePicker, agentVoicePickerHydrate, registerAgentVoicePickerOnSaved } from '../components/agent-voice-picker.js';
 import { SOURCE_PANEL_SURFACE, subagentChatSessionId } from '../source-panel-context.js';
 import { takePastedFiles } from '../features/chat/clipboard-files.js';
-import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
 import { bindWorkspaceFileTree, renderWorkspaceFileTree } from '../components/workspace-file-tree.js';
 import {
   applyToolActivityEvent,
@@ -1858,7 +1860,8 @@ function subagentUnifiedDesktopHistory(agent) {
   const stream = getSubagentStreamingState(agent.id);
   if (stream) {
     liveMessages.push({
-      id: `subagent_live_${agent.id}`,
+      roomProse: stream.roomProse, roomTail: stream.roomTail,
+      id: `subagent_live_${agent.id}`, roomRunId: stream.taskId || stream.streamId, roomDirect: !stream.taskId, localSse: stream.source === 'localSse',
       role: 'assistant',
       content: String(stream.content || stream.finalReply || ''),
       timestamp: Number(stream.startedAt || Date.now()) || Date.now(),
@@ -1872,6 +1875,13 @@ function subagentUnifiedDesktopHistory(agent) {
       workflowAvatarHtml: renderSubagentWorkflowAvatar(agent),
     });
   }
+  const host = () => document.getElementById('subagent-chat-messages');
+  const runs = roomTools.observe(agent.id, () => activeSubagentId === agent.id && subagentDetailTab === 'chat' && host()?.getClientRects().length, () => {
+    const scroll = getSubagentChatScrollSnapshot();
+    host().innerHTML = subagentUnifiedDesktopHistory(agent);
+    restoreSubagentChatScroll(scroll);
+  });
+  joinRoomToolSnapshots(liveMessages, history, runs, () => ({ workflowLabel: agentLabel, workflowAvatarHtml: renderSubagentWorkflowAvatar(agent) }));
   const historyHtml = renderer.renderHistory(history, {
     sessionId: getSubagentChatSessionId(agent.id),
     readonly: true,
@@ -2027,6 +2037,7 @@ function renderSubagentTabContent(agent) {
 }
 
 async function switchSubagentTab(tab, agentId) {
+  roomTools.reset();
   subagentDetailTab = tab;
   syncSubagentSourcePanelContext(agentId);
   if (!subagentsData.find(a => a.id === agentId)) return;
@@ -2971,6 +2982,7 @@ async function sendSubagentChat(agentId, queuedMessage = null) {
 
         if (getSubagentStreamingState(agentId) !== streamState) continue;
 
+        if (applyRoomFrame(streamState, event.type, event)) { refreshSubagentStreamingUI(agentId); continue; }
         switch (event.type) {
           case 'runtime_registered': {
             streamState.runtimeId = String(event.runtimeId || event.run?.id || '').trim();
@@ -2979,56 +2991,6 @@ async function sendSubagentChat(agentId, queuedMessage = null) {
           case 'final_response_start': {
             beginFinalResponse(streamState);
             refreshSubagentStreamingUI(agentId);
-            break;
-          }
-          case 'token': {
-            const chunk = String(event.text || '');
-            if (!chunk) break;
-            beginFinalResponse(streamState);
-            streamState.content = appendFinalResponseDelta(streamState.content, chunk);
-            refreshSubagentStreamingUI(agentId);
-            break;
-          }
-
-          case 'thinking_delta': {
-            const chunk = String(event.thinking || event.text || '');
-            if (!chunk) break;
-            streamState.thinking = `${streamState.thinking || ''}${chunk}`;
-            if (String(event.source || '').toLowerCase() === 'reasoning_summary') {
-              appendSubagentLiveTrace(streamState, 'think', chunk, {
-                append: true,
-                extra: { source: 'reasoning_summary', visibility: 'user' },
-              });
-            }
-            if (!streamState.progressLines?.some((line) => /^Thinking/i.test(String(line)))) {
-              pushSubagentProgressLine('Thinking...', streamState);
-            }
-            refreshSubagentStreamingUI(agentId);
-            break;
-          }
-
-          case 'reasoning_summary_delta':
-          case 'reasoning_delta':
-          case 'reasoning_summary': {
-            const chunk = String(event.text || event.summary || event.thinking || '');
-            if (!chunk) break;
-            appendSubagentLiveTrace(streamState, 'think', chunk, {
-              append: true,
-              extra: { source: 'reasoning_summary', visibility: 'user' },
-            });
-            refreshSubagentStreamingUI(agentId);
-            break;
-          }
-
-          case 'thinking':
-          case 'agent_thought': {
-            const thought = String(event.thinking || event.text || '').trim();
-            if (!thought || chatProgressVisibility(event) === 'private') break;
-            streamState.thinking = streamState.thinking
-              ? `${streamState.thinking}\n\n${thought}`
-              : thought;
-            addSubagentProcessEntry('think', thought, event.actor ? { actor: event.actor } : undefined, streamState);
-            refreshSubagentStreamingUI(agentId, true);
             break;
           }
 
@@ -3731,39 +3693,15 @@ function applySubagentExternalStreamEvent(agentId, rawEvent, meta = {}) {
   if (!agentId || !rawEvent) return;
   const event = { type: rawEvent.type || meta.event, ...rawEvent };
   const streamState = ensureSubagentExternalStream(agentId, meta);
+  streamState.streamId = meta.streamId || streamState.streamId;
+  if (applyRoomFrame(streamState, event.type, event, meta.seq, meta.at)) { refreshSubagentStreamingUI(agentId); return; }
 
   switch (event.type) {
     case 'final_response_start': {
       beginFinalResponse(streamState);
       break;
     }
-    case 'token': {
-      const chunk = String(event.text || '');
-      if (chunk) {
-        beginFinalResponse(streamState);
-        streamState.content = appendFinalResponseDelta(streamState.content, chunk);
-      }
-      break;
-    }
-    case 'thinking_delta': {
-      const chunk = String(event.thinking || event.text || '');
-      if (chunk) {
-        streamState.thinking = `${streamState.thinking || ''}${chunk}`;
-        if (!streamState.progressLines?.some((line) => /^Thinking/i.test(String(line)))) {
-          pushSubagentProgressLine('Thinking...', streamState);
-        }
-      }
-      break;
-    }
-    case 'thinking':
-    case 'agent_thought': {
-      const thought = String(event.thinking || event.text || '').trim();
-      if (thought && chatProgressVisibility(event) !== 'private') {
-        streamState.thinking = streamState.thinking ? `${streamState.thinking}\n\n${thought}` : thought;
-        addSubagentProcessEntry('think', thought, event.actor ? { actor: event.actor } : undefined, streamState);
-      }
-      break;
-    }
+
     case 'info': {
       const info = String(event.message || '').trim();
       if (info) {
@@ -3875,37 +3813,6 @@ function applySubagentExternalStreamEvent(agentId, rawEvent, meta = {}) {
   }
 }
 
-async function replaySubagentChatStream(agentId, afterSeq = 0) {
-  if (!agentId) return;
-  try {
-    const data = await api(`/api/agents/${encodeURIComponent(agentId)}/chat/stream?after=${Math.max(0, Number(afterSeq) || 0)}`);
-    const frames = Array.isArray(data?.events) ? data.events : [];
-    for (const frame of frames) {
-      applySubagentExternalStreamEvent(agentId, {
-        type: frame.type || frame.event,
-        ...(frame.data || {}),
-      }, {
-        event: frame.type || frame.event,
-        streamId: frame.streamId,
-        seq: frame.seq,
-        retainedReplay: true,
-      });
-    }
-    const streamState = getSubagentStreamingState(agentId);
-    if (!data?.active && streamState?.completed === true) {
-      setTimeout(async () => {
-        if (getSubagentStreamingState(agentId) !== streamState || streamState.completed !== true) return;
-        const reconciled = await reconcileSubagentChatFromServer(agentId, streamState, 0);
-        if (!reconciled && getSubagentStreamingState(agentId) === streamState) {
-          setSubagentStreamingState(agentId, null);
-          if (activeSubagentId === agentId && subagentDetailTab === 'chat') renderSubagentBoard(agentId);
-        }
-      }, 900);
-    }
-  } catch {}
-}
-
-// ── Module init ───────────────────────────────────────────────────────────────
 console.log('[SubagentsPage] module loaded');
 
 // ── WS events ─────────────────────────────────────────────────────────────────
@@ -3916,7 +3823,15 @@ wsEventBus.on('agent_run_complete', (data) => {
 
 wsEventBus.on('ws:open', () => {
   if (activeSubagentId && subagentDetailTab === 'chat') {
-    replaySubagentChatStream(activeSubagentId).catch(() => {});
+    const id = activeSubagentId;
+    refreshSubagentSourcePanelFromEvent(id);
+    if (getSubagentStreamingState(id)?.source !== 'localSse') setSubagentStreamingState(id, null);
+    roomTools.refresh();
+    api(`/api/agents/${encodeURIComponent(id)}/chat?limit=100`).then(d => {
+      if (activeSubagentId !== id || subagentDetailTab !== 'chat' || !Array.isArray(d.messages)) return;
+      subagentChatHistory = preserveSubagentProcessMetadata(normalizeSubagentChatMessages(d.messages));
+      renderSubagentBoard(id);
+    }).catch(()=>{});
   }
 });
 
@@ -3959,6 +3874,7 @@ wsEventBus.on('subagent_chat_message', (data) => {
   }
 });
 
+wsEventBus.on('task_stream_event', msg => roomTools.taskFrame(msg));
 wsEventBus.on('subagent_chat_stream_event', (data) => {
   const agentId = String(data.agentId || '').trim();
   if (!agentId) return;
@@ -3969,7 +3885,7 @@ wsEventBus.on('subagent_chat_stream_event', (data) => {
     type: data.event,
     ...(data.data || {}),
   }, {
-    event: data.event,
+    event: data.event, streamId: data.streamId, seq: data.seq, at: data.at,
     taskId: data.taskId,
     scheduleId: data.scheduleId,
     scheduleName: data.scheduleName,

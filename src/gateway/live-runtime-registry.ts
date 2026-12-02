@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../config/config';
 import { buildDurableChatTraceFromProcessEntries } from './durable-chat-trace';
+import { readRoomProse, recordRoomProse, roomProseFor } from './chat/room-prose';
 import {
   finishRuntimeProgressLease,
   registerRuntimeProgressLease,
@@ -1016,6 +1017,15 @@ export function getLiveRuntime(id: string): LiveRuntimeSnapshot | null {
   const record = activeRuntimes.get(String(id || ''));
   return record ? toSnapshot(record) : null;
 }
+
+// Public transcript preview is held only by the active in-memory runtime, never the durable ledger.
+export function captureRoomRuntimeProse(runtimeId: string | undefined, streamId: string, event: string, data: any) {
+  const owner = runtimeId && activeRuntimes.get(runtimeId);
+  if (!owner) return;
+  const seq = recordRoomProse(roomProseFor(owner, streamId || owner.id), event, data);
+  if (seq) data.roomProseSeq = seq;
+}
+export function runtimeRoomProse(id: string) { return readRoomProse(activeRuntimes.get(id)); }
 
 export function listLiveRuntimes(): LiveRuntimeSnapshot[] {
   pruneTerminalActiveRuntimes();

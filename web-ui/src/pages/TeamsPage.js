@@ -15,12 +15,14 @@ import { renderContentReview } from '../components/ContentReview.js';
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 import { renderAgentVoicePicker as _renderAgentVoicePicker, agentVoicePickerHydrate, registerAgentVoicePickerOnSaved } from '../components/agent-voice-picker.js';
 import { api } from '../api.js';
+import { applyRoomFrame } from '../features/chat/agent-room-prose.js';
+import { createRoomToolObserver, joinRoomToolSnapshots } from '../features/chat/agent-room-live-tools.js';
+const roomTools = createRoomToolObserver('teams', api);
 import { renderAgentPet, renderAgentPetStack, rememberAgentPets } from '../components/agent-pets.js';
 import { escHtml, renderMd, bgtToast, timeAgo, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { applyToolActivityEvent } from '../tool-activity.js';
 import { takePastedFiles } from '../features/chat/clipboard-files.js';
-import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
 import { bindWorkspaceFileTree, renderWorkspaceFileTree } from '../components/workspace-file-tree.js';
 
 // ── Stubs for cross-module globals not yet migrated ──────────────
@@ -1150,78 +1152,10 @@ function newTeamChatProcessEntry(type, content, extra = undefined) {
   };
 }
 
-function appendTeamDesktopLiveTrace(stream, type, text, { append = false, extra = null } = {}) {
-  if (!stream) return;
-  const rawContent = String(text || '');
-  const content = rawContent.trim();
-  if (!content) return;
-  if (!Array.isArray(stream.liveTraceEntries)) stream.liveTraceEntries = [];
-  const normalizedType = String(type || 'info').toLowerCase() === 'reasoning_summary' ? 'think' : String(type || 'info').toLowerCase();
-  const incomingExtra = extra && typeof extra === 'object' ? extra : {};
-  const isSummary = normalizedType === 'think' && (
-    String(type || '').toLowerCase() === 'reasoning_summary'
-    || String(incomingExtra.source || '').toLowerCase() === 'reasoning_summary'
-    || String(incomingExtra.reasoningKind || '').toLowerCase() === 'summary'
-    || String(incomingExtra.visibility || '').toLowerCase() === 'summary'
-  );
-  const safeExtra = normalizedType === 'think'
-    ? {
-      source: isSummary ? 'agent_progress' : 'agent_thought',
-      visibility: 'user',
-      ...(isSummary ? { reasoningKind: 'summary' } : {}),
-      ...incomingExtra,
-      ...(isSummary ? { source: 'agent_progress', visibility: 'user', reasoningKind: 'summary' } : {}),
-    }
-    : (extra && typeof extra === 'object' ? extra : null);
-  const last = stream.liveTraceEntries[stream.liveTraceEntries.length - 1];
-  const incomingSource = String(safeExtra?.source || '').toLowerCase();
-  const lastSource = String(last?.extra?.source || '').toLowerCase();
-  if (append && last && String(last.type || '').toLowerCase() === normalizedType
-    && (!incomingSource || incomingSource === lastSource)) {
-    const previousText = String(last.text || '');
-    const previousTrimmed = previousText.trim();
-    if (content.length > previousTrimmed.length && content.startsWith(previousTrimmed)) {
-      last.text = content;
-    } else if (!previousTrimmed.endsWith(content)) {
-      last.text = `${previousText}${rawContent}`;
-    }
-    if (safeExtra) last.extra = { ...(last.extra || {}), ...safeExtra };
-    return;
-  }
-  if (last && String(last.type || '').toLowerCase() === normalizedType && String(last.text || '').trim() === content) return;
-  stream.liveTraceEntries.push({
-    id: `team_trace_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    type: normalizedType,
-    text: content,
-    ts: new Date().toLocaleTimeString(),
-    ...(safeExtra ? { extra: safeExtra } : {}),
-  });
-}
-
-function teamEventSource(event) {
-  return String(event?.source || event?.extra?.source || '').trim().toLowerCase();
-}
-
 function applyTeamDesktopToolActivity(stream, phase, event) {
   if (!stream) return;
   if (!Array.isArray(stream.liveTraceEntries)) stream.liveTraceEntries = [];
   applyToolActivityEvent(stream.liveTraceEntries, phase, event);
-}
-
-function appendTeamVisibleThought(stream, thought, event = {}) {
-  const source = String(event?.source || event?.extra?.source || '').trim().toLowerCase();
-  const reasoningKind = String(event?.reasoningKind || event?.presentationKind || event?.extra?.reasoningKind || '').trim().toLowerCase();
-  const visibility = String(event?.visibility || event?.extra?.visibility || '').trim().toLowerCase();
-  const isSummary = source === 'reasoning_summary' || reasoningKind === 'summary' || visibility === 'summary';
-  appendTeamDesktopLiveTrace(stream, isSummary ? 'reasoning_summary' : 'think', thought, {
-    append: isSummary,
-    extra: {
-      source: isSummary ? 'agent_progress' : 'agent_thought',
-      visibility: 'user',
-      ...(event?.actor ? { actor: event.actor } : {}),
-      ...(isSummary ? { reasoningKind: 'summary' } : {}),
-    },
-  });
 }
 
 function pushTeamChatProgressLine(line) {
@@ -1432,43 +1366,8 @@ function applyTeamManagerStreamEvent(msg) {
   });
   if (!stream) return null;
 
+  if (applyRoomFrame(stream, eventType, event)) return stream;
   switch (eventType) {
-    case 'token': {
-      const chunk = String(event.text || '');
-      if (chunk) stream.content = `${stream.content || ''}${chunk}`;
-      break;
-    }
-    case 'thinking_delta': {
-      const chunk = String(event.thinking || event.text || '');
-      if (chunk) {
-        stream.thinking = `${stream.thinking || ''}${chunk}`;
-        if (teamEventSource(event) === 'reasoning_summary') {
-          appendTeamDesktopLiveTrace(stream, 'reasoning_summary', chunk, { append: true });
-        }
-        pushTeamDispatchProgressLine(stream, 'Thinking...');
-      }
-      break;
-    }
-    case 'reasoning_summary_delta':
-    case 'reasoning_delta':
-    case 'reasoning_summary': {
-      const chunk = String(event.text || event.summary || event.thinking || '');
-      if (chunk) appendTeamDesktopLiveTrace(stream, 'reasoning_summary', chunk, { append: true });
-      break;
-    }
-    case 'thinking':
-    case 'agent_thought': {
-      const thought = String(event.thinking || event.text || '').trim();
-      if (!thought || chatProgressVisibility(event) === 'private') break;
-      stream.thinking = stream.thinking ? `${stream.thinking}\n\n${thought}` : thought;
-      addTeamDispatchProcessEntry(stream, 'think', thought, {
-        ...(event.actor ? { actor: event.actor } : {}),
-        source: String(event.source || '').trim() || 'agent_thought',
-        visibility: 'user',
-      });
-      appendTeamVisibleThought(stream, thought, event);
-      break;
-    }
     case 'info': {
       const info = String(event.message || '').trim();
       if (!info) break;
@@ -1624,43 +1523,8 @@ function applyTeamMemberStreamEvent(msg) {
   });
   if (!stream) return null;
 
+  if (applyRoomFrame(stream, eventType, event)) return stream;
   switch (eventType) {
-    case 'token': {
-      const chunk = String(event.text || '');
-      if (chunk) stream.content = `${stream.content || ''}${chunk}`;
-      break;
-    }
-    case 'thinking_delta': {
-      const chunk = String(event.thinking || event.text || '');
-      if (chunk) {
-        stream.thinking = `${stream.thinking || ''}${chunk}`;
-        if (teamEventSource(event) === 'reasoning_summary') {
-          appendTeamDesktopLiveTrace(stream, 'reasoning_summary', chunk, { append: true });
-        }
-        pushTeamDispatchProgressLine(stream, 'Thinking...');
-      }
-      break;
-    }
-    case 'reasoning_summary_delta':
-    case 'reasoning_delta':
-    case 'reasoning_summary': {
-      const chunk = String(event.text || event.summary || event.thinking || '');
-      if (chunk) appendTeamDesktopLiveTrace(stream, 'reasoning_summary', chunk, { append: true });
-      break;
-    }
-    case 'thinking':
-    case 'agent_thought': {
-      const thought = String(event.thinking || event.text || '').trim();
-      if (!thought || chatProgressVisibility(event) === 'private') break;
-      stream.thinking = stream.thinking ? `${stream.thinking}\n\n${thought}` : thought;
-      addTeamDispatchProcessEntry(stream, 'think', thought, {
-        ...(event.actor ? { actor: event.actor } : {}),
-        source: String(event.source || '').trim() || 'agent_thought',
-        visibility: 'user',
-      });
-      appendTeamVisibleThought(stream, thought, event);
-      break;
-    }
     case 'info': {
       const info = String(event.message || '').trim();
       if (!info) break;
@@ -2175,48 +2039,12 @@ function applyTeamChatStreamFrame(teamId, frame) {
       fallbackTimer: null,
     };
   }
+  teamChatStreamingState.streamId = frame.streamId || teamChatStreamingState.streamId;
+  if (applyRoomFrame(teamChatStreamingState, eventType, event, frame.seq, frame.at)) {
+    if (teamChatStreamingState.roomProse) refreshTeamChatStreamingUI(teamId, markTeamChatManagerStarted(teamId));
+    return true;
+  }
   switch (eventType) {
-    case 'token': {
-      const chunk = String(event.text || '');
-      if (chunk) {
-        markTeamChatManagerStarted(teamId);
-        teamChatStreamingState.content = `${teamChatStreamingState.content || ''}${chunk}`;
-      }
-      break;
-    }
-    case 'thinking_delta': {
-      const chunk = String(event.thinking || event.text || '');
-      if (chunk) {
-        markTeamChatManagerStarted(teamId);
-        teamChatStreamingState.thinking = `${teamChatStreamingState.thinking || ''}${chunk}`;
-        if (teamEventSource(event) === 'reasoning_summary') {
-          appendTeamDesktopLiveTrace(teamChatStreamingState, 'reasoning_summary', chunk, { append: true });
-        }
-        pushTeamChatProgressLine('Thinking...');
-      }
-      break;
-    }
-    case 'reasoning_summary_delta':
-    case 'reasoning_delta':
-    case 'reasoning_summary': {
-      const chunk = String(event.text || event.summary || event.thinking || '');
-      if (chunk) {
-        markTeamChatManagerStarted(teamId);
-        appendTeamDesktopLiveTrace(teamChatStreamingState, 'reasoning_summary', chunk, { append: true });
-      }
-      break;
-    }
-    case 'thinking':
-    case 'agent_thought': {
-      const thought = String(event.thinking || event.text || '').trim();
-      if (thought && chatProgressVisibility(event) !== 'private') {
-        markTeamChatManagerStarted(teamId);
-        teamChatStreamingState.thinking = teamChatStreamingState.thinking ? `${teamChatStreamingState.thinking}\n\n${thought}` : thought;
-        addTeamChatProcessEntry('think', thought, event.actor ? { actor: event.actor } : undefined);
-        appendTeamVisibleThought(teamChatStreamingState, thought, event);
-      }
-      break;
-    }
     case 'info':
     case 'heartbeat': {
       const info = String(event.message || event.current_step || event.state || '').trim();
@@ -2313,22 +2141,6 @@ function applyTeamChatStreamFrame(teamId, frame) {
   return true;
 }
 
-async function replayTeamChatStream(teamId, afterSeq = 0) {
-  if (!teamId) return;
-  try {
-    const data = await api(`/api/teams/${encodeURIComponent(teamId)}/chat/stream?after=${Math.max(0, Number(afterSeq) || 0)}`);
-    const frames = Array.isArray(data?.events) ? data.events : [];
-    frames.forEach((frame) => applyTeamChatStreamFrame(teamId, frame));
-    if (!data?.active && teamChatStreamingState?.teamId === teamId && teamChatStreamingState.completed === true) {
-      setTimeout(() => {
-        if (teamChatStreamingState?.teamId !== teamId || teamChatStreamingState.completed !== true) return;
-        teamChatStreamingState = null;
-        refreshVisibleTeamChat(teamId, false);
-      }, 900);
-    }
-  } catch {}
-}
-
 function toggleTeamDispatchBubble(teamId, taskId) {
   const key = `${teamId}::${taskId}`;
   teamDispatchExpanded[key] = !teamDispatchExpanded[key];
@@ -2349,43 +2161,8 @@ function applyTeamDispatchStreamEvent(msg) {
   });
   if (!stream) return null;
 
+  if (applyRoomFrame(stream, eventType, event)) return stream;
   switch (eventType) {
-    case 'token': {
-      const chunk = String(event.text || '');
-      if (chunk) stream.content = `${stream.content || ''}${chunk}`;
-      break;
-    }
-    case 'thinking_delta': {
-      const chunk = String(event.thinking || event.text || '');
-      if (chunk) {
-        stream.thinking = `${stream.thinking || ''}${chunk}`;
-        if (teamEventSource(event) === 'reasoning_summary') {
-          appendTeamDesktopLiveTrace(stream, 'reasoning_summary', chunk, { append: true });
-        }
-        pushTeamDispatchProgressLine(stream, 'Thinking...');
-      }
-      break;
-    }
-    case 'reasoning_summary_delta':
-    case 'reasoning_delta':
-    case 'reasoning_summary': {
-      const chunk = String(event.text || event.summary || event.thinking || '');
-      if (chunk) appendTeamDesktopLiveTrace(stream, 'reasoning_summary', chunk, { append: true });
-      break;
-    }
-    case 'thinking':
-    case 'agent_thought': {
-      const thought = String(event.thinking || event.text || '').trim();
-      if (!thought || chatProgressVisibility(event) === 'private') break;
-      stream.thinking = stream.thinking ? `${stream.thinking}\n\n${thought}` : thought;
-      addTeamDispatchProcessEntry(stream, 'think', thought, {
-        ...(event.actor ? { actor: event.actor } : {}),
-        source: String(event.source || '').trim() || 'agent_thought',
-        visibility: 'user',
-      });
-      appendTeamVisibleThought(stream, thought, event);
-      break;
-    }
     case 'info': {
       const info = String(event.message || '').trim();
       if (!info) break;
@@ -2536,6 +2313,8 @@ function teamDesktopStreamMessage(stream, label, idPrefix) {
   const durationMs = Number(stream?.durationMs || (finishedAt ? finishedAt - startedAt : 0)) || 0;
   return {
     id: `${idPrefix}_${String(stream?.streamId || stream?.taskId || startedAt)}`,
+    roomProse: stream?.roomProse, roomTail: stream?.roomTail,
+    roomRunId: stream?.taskId || stream?.streamId, roomDirect: idPrefix === 'team_chat_live', localSse: stream?.source === 'localSse',
     role: 'assistant',
     content: String(stream?.content || stream?.finalReply || '').trim(),
     timestamp: startedAt,
@@ -2577,6 +2356,12 @@ function renderTeamUnifiedDesktopChatMessages(team) {
     liveMessages.push(teamDesktopStreamMessage(stream, String(stream.agentName || stream.agentId || 'Subagent'), 'team_dispatch_live'));
   });
 
+  const runs = roomTools.observe(team.id, () => activeTeamId === team.id && teamBoardTab === 'chat' && document.getElementById('team-chat-messages')?.getClientRects().length,
+    () => renderActiveTeamChat(team.id));
+  joinRoomToolSnapshots(liveMessages, history, runs, run => {
+    const label = run.manager || run.direct ? 'Manager' : _findAgentInTeam(run.agentId)?.name || run.agentId || 'Team member';
+    return { workflowLabel: label, workflowAvatarHtml: renderTeamWorkflowAvatar(run.agentId, label) };
+  });
   const historyHtml = renderer.renderHistory(history, {
     sessionId: `team_chat_${team.id}`,
     readonly: true,
@@ -3461,6 +3246,7 @@ function renderTeamBoard(teamId) {
 }
 
 async function switchTeamTab(tab, teamId) {
+  roomTools.reset();
   teamBoardTab = tab;
   if (tab === 'chat') await ensureUnifiedDesktopChatRenderer();
   if (activeTeamId !== teamId || teamBoardTab !== tab) return;
@@ -5057,52 +4843,11 @@ async function sendTeamChat(teamId, queuedMessage = null) {
         try { event = JSON.parse(line.slice(6)); } catch { continue; }
         if (teamChatStreamingState !== streamState) continue;
 
+        if (applyRoomFrame(streamState, event.type, event)) {
+          if (streamState.roomProse) refreshTeamChatStreamingUI(teamId, markTeamChatManagerStarted(teamId));
+          continue;
+        }
         switch (event.type) {
-          case 'token': {
-            const chunk = String(event.text || '');
-            if (chunk) {
-              const becameVisible = markTeamChatManagerStarted(teamId);
-              streamState.content = `${streamState.content || ''}${chunk}`;
-              refreshTeamChatStreamingUI(teamId, becameVisible);
-            }
-            break;
-          }
-          case 'thinking_delta': {
-            const chunk = String(event.thinking || event.text || '');
-            if (chunk) {
-              const becameVisible = markTeamChatManagerStarted(teamId);
-              streamState.thinking = `${streamState.thinking || ''}${chunk}`;
-              if (teamEventSource(event) === 'reasoning_summary') {
-                appendTeamDesktopLiveTrace(streamState, 'reasoning_summary', chunk, { append: true });
-              }
-              pushTeamChatProgressLine('Thinking...');
-              refreshTeamChatStreamingUI(teamId, becameVisible);
-            }
-            break;
-          }
-          case 'reasoning_summary_delta':
-          case 'reasoning_delta':
-          case 'reasoning_summary': {
-            const chunk = String(event.text || event.summary || event.thinking || '');
-            if (chunk) {
-              const becameVisible = markTeamChatManagerStarted(teamId);
-              appendTeamDesktopLiveTrace(streamState, 'reasoning_summary', chunk, { append: true });
-              refreshTeamChatStreamingUI(teamId, becameVisible);
-            }
-            break;
-          }
-          case 'thinking':
-          case 'agent_thought': {
-            const thought = String(event.thinking || event.text || '').trim();
-            if (thought && chatProgressVisibility(event) !== 'private') {
-              markTeamChatManagerStarted(teamId);
-              streamState.thinking = streamState.thinking ? `${streamState.thinking}\n\n${thought}` : thought;
-              addTeamChatProcessEntry('think', thought, event.actor ? { actor: event.actor } : undefined);
-              appendTeamVisibleThought(streamState, thought, event);
-              refreshTeamChatStreamingUI(teamId, true);
-            }
-            break;
-          }
           case 'info': {
             const info = String(event.message || '').trim();
             if (info) {
@@ -6559,7 +6304,16 @@ wsEventBus.on('team_*', (msg) => {
 
 wsEventBus.on('ws:open', () => {
   if (activeTeamId && teamBoardTab === 'chat') {
-    replayTeamChatStream(activeTeamId).catch(() => {});
+    const id = activeTeamId;
+    if (teamChatStreamingState?.teamId === id && teamChatStreamingState.source !== 'localSse') teamChatStreamingState = null;
+    for (const map of [teamDispatchStreamsByTeam,teamMemberStreamsByTeam,teamManagerStreamsByTeam]) delete map[id];
+    roomTools.refresh();
+    api(`/api/teams/${encodeURIComponent(id)}/chat?limit=100`).then(d=>{
+      if (activeTeamId !== id || teamBoardTab !== 'chat' || !Array.isArray(d.messages)) return;
+      teamChatMessages = preserveTeamChatProcessMetadata(mergeDispatchMetadataIntoMessages(id,d.messages),teamChatMessages);
+      activeTeamChatSignature = getTeamChatSignature(teamChatMessages);
+      refreshVisibleTeamChat(id);
+    }).catch(()=>{});
   }
 });
 

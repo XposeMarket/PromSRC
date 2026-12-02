@@ -34,6 +34,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { appendManagerNote, getTeamMemberAgentIds } from '../teams/managed-teams';
 import { type TaskStatus } from '../tasks/task-store';
+import { recordRoomProse, roomProseFor } from '../chat/room-prose';
+import { agentChatLiveTools } from './agent-chat-live-tools';
 import { abortLiveRuntime, listLiveRuntimes } from '../live-runtime-registry';
 import { deleteTeamCompletely } from '../agents-runtime/entity-delete';
 import { teamExecutionQueue } from '../teams/team-execution-queue';
@@ -222,6 +224,8 @@ function appendTeamChatStreamEvent(teamId: string, teamName: string, streamId: s
     at: Date.now(),
     data: data && typeof data === 'object' ? { ...data } : {},
   };
+  const prose = roomProseFor(stream, streamId);
+  if (recordRoomProse(prose, type, frame.data, frame.at)) prose.seq = frame.seq;
   stream.events.push(frame);
   if (stream.events.length > TEAM_CHAT_STREAM_MAX_EVENTS) {
     stream.events.splice(0, stream.events.length - TEAM_CHAT_STREAM_MAX_EVENTS);
@@ -2333,6 +2337,7 @@ router.get('/api/teams/:id/chat/stream', (req, res) => {
     pruneTeamChatStreams();
     const after = Math.max(0, Math.floor(Number(req.query.after || 0)) || 0);
     const stream = getTeamChatStream(req.params.id);
+    if (req.query.view === 'live-tools') return res.json(agentChatLiveTools(stream, listLiveRuntimes(), r => r.teamId === team.id));
     const events = stream
       ? stream.events
         .filter((frame) => Number(frame.seq || 0) > after)

@@ -29,7 +29,7 @@ import { sweepTeamEscalations } from './team-escalation-delivery';
 import { getAgentById, getConfig } from '../../config/config';
 import { setWorkspace } from '../session';
 import { getTeamWorkspacePath } from './team-workspace';
-import { registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
+import { captureRoomRuntimeProse, registerLiveRuntime, finishLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
 import { readAgentPromptFile, stripLegacyGeneratedAgentPromptLines } from '../../agents/agent-prompt-file.js';
 import { parseProviderModelRef } from '../../agents/model-routing.js';
 import { setRuntimeActorContext } from '../runtime-actor.js';
@@ -393,6 +393,7 @@ function persistTeamManagerRuntimeCheckpoint(
   force = false,
 ): void {
   if (!runtimeId) return;
+  captureRoomRuntimeProse(runtimeId, tracker.streamId, event, data);
   const processEntries = tracker.processEntries.slice(-320);
   const liveTraceEntries = tracker.liveTraceEntries.slice(-320);
   updateLiveRuntimeCheckpoint(runtimeId, {
