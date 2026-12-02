@@ -727,6 +727,7 @@
     {
       "name": "Verify gateway boot speed (build freshness stamps, planned-restart fast path, dist prune ownership, module pack + code cache)",
       "run": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-prune-dist.mjs && npx tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts && node scripts/test-module-pack.mjs",
+      "needs": ["backend"],
       "seconds": 5
     },
     {
