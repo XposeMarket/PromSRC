@@ -29,6 +29,7 @@ const ownerStyles = [
   ['styles/mobile-settings.css', 'route'],
   ['styles/mobile-voice.css', 'route'],
   ['styles/mobile-plugins.css', 'route'],
+  ['styles/mobile-schedule.css', 'route'],
 ];
 
 for (const relative of ownerModules) {
@@ -60,6 +61,7 @@ for (const [owner, file, layer] of [
   ['voice', 'mobile-voice.css', 'route'],
   ['settings', 'mobile-settings.css', 'route'],
   ['plugins', 'mobile-plugins.css', 'route'],
+  ['schedule', 'mobile-schedule.css', 'route'],
 ]) {
   assert.match(owners, new RegExp(`${owner}:\\s*Object\\.freeze\\(\\[[\\s\\S]*?${file}`), `${owner} must name its owned stylesheet`);
   assert.match(owners, new RegExp(`layer: '${layer}'`), `${owner} must be assigned to the ${layer} layer`);

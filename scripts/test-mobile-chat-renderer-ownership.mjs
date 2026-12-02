@@ -190,6 +190,12 @@ const measurements = {
 // #1022 shared Sources data/Git modules +144; #1019 steer user-row identity +134; #1017 +2.
 // Lazy-loading the photo/Canvas viewer (gallery-touch, phone-photo-layout,
 // mobile-canvas-markdown) is the follow-up that should win most of this back. Retain ~0.1% allowance.
-assert(measurements.gzipBytes <= 310190, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
+// feat/schedule-editor-polish (Dec 2 2026): main measured 310129, branch 310395 (+266). No schedule
+// code ships in this slice (editor, Repeat rules and model choices live in the schedule route chunk).
+// +209 is esbuild splitting the shared chunk that held model-provider-credentials.js and the agent
+// voice picker (2989 -> 2461 + 737), because the schedule route now needs the connected-provider
+// filter for its "Runs on" picker; +57 is the schedule style-owner entry, the #mobile/schedule/new
+// route and create-through-updateMobileSchedule. Retain ~0.1% allowance.
+assert(measurements.gzipBytes <= 310706, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
 console.log(JSON.stringify({ buildId: manifest.buildId, measurements, rendererOutput }, null, 2));
 console.log('Mobile Chat renderer ownership contract passed.');

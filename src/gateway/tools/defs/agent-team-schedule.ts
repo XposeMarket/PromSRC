@@ -1006,6 +1006,7 @@ export function getAgentTeamScheduleTools(): any[] {
               },
             },
             model_override: { type: 'string', description: 'Optional model override for this scheduled job' },
+            reasoning_effort: { type: 'string', description: 'Optional reasoning level for the model_override model: one of the levels that model offers (low, medium, high, xhigh, max, ultra or none). Needs a model_override. Empty string clears.' },
 	            subagent_id: { type: 'string', description: 'Optional configured subagent owner. Omit on update to preserve existing owner; pass "" to return ownership to Prometheus.' },
             team_id: { type: 'string', description: 'Optional: managed team ID. When set, the scheduled run wakes that team manager first; the manager derives the run from team goal/memory and dispatches agents accordingly.' },
             skillIds: {
@@ -1181,7 +1182,8 @@ export function getAgentTeamScheduleTools(): any[] {
             },
             timezone: { type: 'string', description: 'IANA timezone such as America/New_York.' },
             delivery: { type: 'object', description: 'Delivery patch. Currently supports channel:web. session_target is legacy; use subagent_id/team_id to change ownership, or clear subagent_id to return ownership to Prometheus itself.' },
-            model_override: { type: 'string', description: 'Optional model override; empty string clears.' },
+            model_override: { type: 'string', description: 'Optional model override; empty string clears (and clears reasoning_effort).' },
+            reasoning_effort: { type: 'string', description: 'Optional reasoning level for the job model (a level that model offers); empty string clears.' },
             enabled: { type: 'boolean', description: 'Enable or pause the job.' },
             precheck: schedulePrecheckSchema,
             preview_only: { type: 'boolean', description: 'Run this schedule as a fail-closed read-only dry run. Mutations and external actions are not exposed.' },

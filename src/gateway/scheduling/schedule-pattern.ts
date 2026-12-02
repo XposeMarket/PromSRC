@@ -74,6 +74,21 @@ export function validateCronExpression(cron: string, timezone?: string): void {
   if (!next || !Number.isFinite(next.getTime())) throw new Error(`Cron expression has no next run: ${expr}`);
 }
 
+// Every field normalizeScheduleSpec reads. A schedule object with none of them set (e.g. a typo such as
+// `{ patern: ... }`, or `{}`) is refused instead of silently becoming daily at 09:00.
+export const SCHEDULE_SPEC_FIELDS = [
+  'run_at', 'runAt', 'at', 'cron', 'pattern', 'text', 'natural_language', 'naturalLanguage',
+  'time', 'at_time', 'atTime', 'every_hours', 'everyHours', 'interval_hours', 'every_days', 'everyDays',
+  'interval_days', 'days_of_week', 'daysOfWeek', 'weekdays', 'repeat', 'recurrence', 'preset',
+] as const;
+
+export function scheduleSpecHasFields(spec: any): boolean {
+  return !!spec && typeof spec === 'object' && SCHEDULE_SPEC_FIELDS.some((key) => {
+    const value = spec[key];
+    return Array.isArray(value) ? value.length > 0 : String(value ?? '').trim() !== '';
+  });
+}
+
 export function normalizeScheduleSpec(input: any, timezone?: string): NormalizedSchedule {
   const schedule = input && typeof input === 'object' ? input : {};
   const tz = String(timezone || schedule.timezone || schedule.tz || '').trim() || undefined;
@@ -88,12 +103,19 @@ export function normalizeScheduleSpec(input: any, timezone?: string): Normalized
 
   const cron = String(schedule.cron || schedule.pattern || '').trim();
   if (cron) {
+    // croner accepts an ISO date (any case, with or without a time) as a one-time pattern, which would
+    // store a one-shot as "recurring". No cron field starts with YYYY-MM-DD.
+    if (/^\d{4}-\d{2}-\d{2}/.test(cron)) throw new Error(`Use run_at for a one-time schedule, not a cron pattern: "${cron}"`);
     validateCronExpression(cron, tz);
     return { kind: 'recurring', cron, preview: `Cron: ${cron}`, timezone: tz };
   }
 
   const text = String(schedule.text || schedule.natural_language || schedule.naturalLanguage || '').trim();
   if (text) return parseSchedulePattern(text, tz);
+  // Shared by the route and every schedule tool: no recognised field means no schedule, not 09:00 daily.
+  if (!scheduleSpecHasFields(schedule)) {
+    throw new Error('The schedule has no time or pattern. Send a cron, plain-English text, a one-time run_at, or a time/repeat.');
+  }
 
   const time = parseTime(schedule.time || schedule.at_time || schedule.atTime || '09:00') || { hour: 9, minute: 0 };
   const minute = time.minute;
@@ -127,7 +149,9 @@ export function normalizeScheduleSpec(input: any, timezone?: string): Normalized
 export function parseSchedulePattern(text: string, timezone?: string): NormalizedSchedule {
   const t = String(text || '').trim().toLowerCase();
   if (!t) throw new Error('text is required');
-  if (/^\S+\s+\S+\s+\S+\s+\S+\s+\S+(?:\s+\S+)?$/.test(t) && /^[\d*/,\-?a-z]+ /i.test(t)) {
+  // Cron by field syntax: the first field (minute, or second for 6-field cron) never contains
+  // letters, so five-word English like "every day at 9 am" is not mistaken for cron.
+  if (/^\S+\s+\S+\s+\S+\s+\S+\s+\S+(?:\s+\S+)?$/.test(t) && /^[\d*/,\-?]+ /.test(t)) {
     validateCronExpression(t, timezone);
     return { kind: 'recurring', cron: t, preview: `Cron: ${t}`, timezone };
   }

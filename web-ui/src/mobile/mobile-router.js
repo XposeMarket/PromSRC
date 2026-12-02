@@ -543,6 +543,9 @@ function render() {
           navigate: mobileNavigate,
         });
       }
+      if (String(arg || '').toLowerCase() === 'new') {
+        return owner.renderScheduleEditorPage(slot, { create: true, navigate: mobileNavigate });
+      }
       return owner.renderSchedulePage(slot, { navigate: mobileNavigate });
     case 'teams':
       if (arg && String(extra?.[0] || '').toLowerCase() === 'chat') return owner.renderTeamChatPage(slot, { teamId: decodeURIComponent(arg), navigate: mobileNavigate });

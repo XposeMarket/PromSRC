@@ -869,10 +869,11 @@ export async function runScheduleNow(item) {
   return api(`/api/schedules/${encodeURIComponent(item.id)}/run`, { method: 'POST' });
 }
 
+// item null = create (POST); otherwise update that cron schedule (PUT).
 export async function updateMobileSchedule(item, fields) {
-  if (!item || item.kind !== 'cron') throw new Error('This schedule cannot be edited here');
-  const result = await api(`/api/schedules/${encodeURIComponent(item.id)}`, {
-    method: 'PUT',
+  if (item && item.kind !== 'cron') throw new Error('This schedule cannot be edited here');
+  const result = await api(item ? `/api/schedules/${encodeURIComponent(item.id)}` : '/api/schedules', {
+    method: item ? 'PUT' : 'POST',
     body: JSON.stringify(fields || {}),
   });
   _invalidateMobilePageData('schedules');
