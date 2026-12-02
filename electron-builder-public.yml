@@ -36,6 +36,8 @@ files:
   - "!web-ui/**/*"
   - "!workspace/**/*"
   - "!.prometheus/**/*"
+  # Machine-local V8 code cache (src/boot/module-pack.ts); each install builds its own.
+  - "!dist/boot/module-pack.v8cache"
   - "!teams/**/*"
   - "!scripts/**/*"
   - "!bin/**/*"

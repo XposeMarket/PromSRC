@@ -24,6 +24,8 @@ export const BACKEND_BUILD_STEPS = [
   ['scripts/copy-creative-renderers.js'],
   ['scripts/copy-runtime-prompt-assets.js'],
   ['scripts/copy-extension-descriptors.js'],
+  // Last: packs the final dist/ modules for fast gateway startup (src/boot/module-pack.ts).
+  ['scripts/build-module-pack.js'],
 ];
 
 /** Runs the steps while holding the build lock. Returns the process exit code. */

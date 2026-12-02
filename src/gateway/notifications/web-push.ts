@@ -1,7 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import webpush from 'web-push';
+// web-push (and its asn1/jws crypto stack) loads on first use, not at gateway startup.
+let webpushModule: typeof import('web-push') | null = null;
+const webpush = (): typeof import('web-push') => {
+  if (!webpushModule) { const mod: any = require('web-push'); webpushModule = (mod?.default || mod) as typeof import('web-push'); }
+  return webpushModule;
+};
 import { getConfig } from '../../config/config';
 
 type WebPushKeys = {
@@ -82,7 +87,7 @@ function writeStore(store: WebPushStore): void {
 function getOrCreateKeys(): WebPushKeys {
   const store = readStore();
   if (store.keys?.publicKey && store.keys?.privateKey) return store.keys;
-  const generated = webpush.generateVAPIDKeys();
+  const generated = webpush().generateVAPIDKeys();
   const keys = {
     publicKey: generated.publicKey,
     privateKey: generated.privateKey,
@@ -109,7 +114,7 @@ function configureWebPush(): WebPushKeys {
   const subject = /^(?:mailto:|https:\/\/)/i.test(configuredSubject)
     ? configuredSubject
     : 'mailto:prometheus@localhost';
-  webpush.setVapidDetails(subject.includes(':') ? subject : `mailto:${subject}`, keys.publicKey, keys.privateKey);
+  webpush().setVapidDetails(subject.includes(':') ? subject : `mailto:${subject}`, keys.publicKey, keys.privateKey);
   return keys;
 }
 
@@ -214,7 +219,7 @@ export async function sendWebPushToAll(
   });
   return Promise.all(subscriptions.map(async (item): Promise<WebPushDeliveryResult> => {
     try {
-      const response = await webpush.sendNotification(item.subscription, body);
+      const response = await webpush().sendNotification(item.subscription, body);
       markSubscription(item.id, { lastSuccessAt: Date.now(), lastError: undefined });
       return { id: item.id, endpoint: item.endpoint, ok: true, statusCode: Number((response as any)?.statusCode || 0) || undefined };
     } catch (err: any) {

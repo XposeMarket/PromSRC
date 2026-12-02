@@ -297,15 +297,20 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
   catch (err: any) { console.warn('[SelfRepair] Could not archive legacy patch records:', err?.message || err); }
 
   // Detect GPU hardware once — caches result for /api/system-stats, no repeated probes.
-  setImmediate(() => {
+  // detectGpu() shells out synchronously (nvidia-smi / rocminfo). A setImmediate
+  // still ran it before the listener bound, because startup awaits yield to it;
+  // run it once the gateway has been answering for a few seconds instead. The
+  // settings route detects (and caches) on demand if it is asked first.
+  const gpuTimer = setTimeout(() => {
     try {
       logGpuStatus();
       detectGpu();
-      startupMark('gpu detected asynchronously');
+      startupMark('gpu detected after listen');
     } catch (err: any) {
       console.warn('[GPU] Deferred detection failed:', err?.message || err);
     }
-  });
+  }, 5_000);
+  if (typeof (gpuTimer as any).unref === 'function') (gpuTimer as any).unref();
   startupMark('gpu detection deferred');
 
   // Auto-apply the designated default template so agent_model_defaults is always consistent
@@ -334,12 +339,16 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
       }
       const reasoning = template.reasoning && typeof template.reasoning === 'object' ? template.reasoning : {};
       const mainRoute = parseMainChatRoute(defaults.main_chat);
-      cm2.updateConfig({
+      const patch: Record<string, unknown> = {
         agent_model_defaults: defaults,
         agent_model_default_reasoning: reasoning,
         active_agent_model_default_template: template.id,
         ...(mainRoute ? mainChatRoutePatch(cfg2, { ...mainRoute, reasoningEffort: String(reasoning.main_chat || '').trim() }) : {}),
-      } as any);
+      };
+      // Usually already applied: skip the config rewrite (and its vault
+      // secret-migration pass) that otherwise ran on every boot.
+      const changed = Object.entries(patch).some(([key, value]) => JSON.stringify(value) !== JSON.stringify(cfg2[key]));
+      if (changed) cm2.updateConfig(patch as any);
     } catch (err: any) {
       console.warn('[startup] Failed to apply default model template:', err?.message || err);
     }
@@ -422,7 +431,11 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
     }
     if (!skipInPreview('runtime-recovery')) {
     const { recoverBackgroundExecutions } = require('../tasks/task-runner') as typeof import('../tasks/task-runner');
-    recoverBackgroundExecutions({ isHostedElsewhere: isRuntimeHostedByLiveHandoffHost });
+    // Snapshots were read on the libuv pool since early boot; only parse here.
+    await (require('../tasks/background-execution-store') as typeof import('../tasks/background-execution-store')).awaitBackgroundExecutionPrefetch();
+    // Terminal results retry delivery right after the listener binds
+    // (server-v2 drainRecoveredBackgroundResults), not before it.
+    recoverBackgroundExecutions({ isHostedElsewhere: isRuntimeHostedByLiveHandoffHost, deferTerminalDelivery: true });
     const recovery = recoverInterruptedRuntimes({
       launchBackgroundTaskRunner,
       completePlainGatewayRestartTask,

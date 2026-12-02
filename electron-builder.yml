@@ -22,6 +22,8 @@ files:
   # Exclude runtime/private/local state and release artifacts.
   - "!workspace/**/*"
   - "!.prometheus/**/*"
+  # Machine-local V8 code cache (src/boot/module-pack.ts); each install builds its own.
+  - "!dist/boot/module-pack.v8cache"
   - "!teams/**/*"
   - "!.claude/**/*"
   - "!.cursor/**/*"

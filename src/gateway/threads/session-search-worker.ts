@@ -1,3 +1,6 @@
+// First: compiled module graph from dist/boot/module-pack.bin (no-op under tsx).
+import '../../boot/module-pack.js';
+
 import fs from 'fs';
 import path from 'path';
 import {

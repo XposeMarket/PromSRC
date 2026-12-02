@@ -8,7 +8,7 @@ import {
   assertSafeStorageId,
   isStorageBoundaryError,
 } from '../storage/storage-paths';
-import sharpModule from 'sharp';
+import { loadSharp } from '../../image-generation/sharp-loader';
 import {
   browserGetPageText,
   browserHandleUserInput,
@@ -26,7 +26,7 @@ import { pushInHouseBrowserPolicy, readInHouseBrowserMemory } from '../browser/i
 import { answerSitePermission, forgetSitePermission, listSitePermissions } from '../browser/inapp-site-permissions';
 import { requireGatewayAuth } from '../gateway-auth';
 
-const sharp: any = (sharpModule as any)?.default || sharpModule;
+const sharp: any = (...args: any[]) => (loadSharp() as any)(...args);
 import {
   getResourceStore,
   redactResourceText,

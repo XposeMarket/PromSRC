@@ -723,9 +723,24 @@
       "seconds": 1
     },
     {
-      "name": "Verify gateway boot speed (build freshness stamps, planned-restart fast path, dist prune ownership)",
-      "run": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-prune-dist.mjs && npx tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts",
-      "seconds": 3
+      "name": "Verify gateway boot speed (build freshness stamps, planned-restart fast path, dist prune ownership, module pack + code cache)",
+      "run": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-prune-dist.mjs && npx tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts && node scripts/test-module-pack.mjs",
+      "seconds": 5
+    },
+    {
+      "name": "Verify boot defers recovered background-result delivery past listen without rewriting snapshots",
+      "run": "npx tsx src/gateway/tasks/background-recovery-deferred.regression.ts",
+      "seconds": 8
+    },
+    {
+      "name": "Verify boot skill seeding skips unchanged inputs and re-runs on any input change or failed run",
+      "run": "npx tsx src/config/skill-seed-stamp.regression.ts",
+      "seconds": 2
+    },
+    {
+      "name": "Verify supervised restart exits once its output flushes (60-250ms, exactly once)",
+      "run": "npx tsx src/gateway/lifecycle-exit-flush.regression.ts",
+      "seconds": 2
     },
     {
       "name": "Verify directory snapshot restore keeps excluded paths and terminal baselines skip managed skills",

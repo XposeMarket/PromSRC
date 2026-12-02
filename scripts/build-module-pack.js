@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+/**
+ * Writes dist/boot/module-pack.bin: every runtime .js module under dist/ in one
+ * file, so the gateway (src/boot/module-pack.ts) can load ~900 modules without
+ * per-file stat/open/read on startup. Run by `npm run build:backend` after tsc
+ * and the copy steps.
+ *
+ * Format: 8-byte magic "PMPACK01", uint32 LE header length, UTF-8 JSON header
+ * { version: 1, createdAt, entries: { "<posix path rel. to dist>": [offset, length, size, mtimeMs] } },
+ * then the concatenated module bytes. size/mtimeMs are each file's stat at pack
+ * time; the runtime serves a module from the pack only while they still match.
+ *
+ *   node scripts/build-module-pack.js [--root <repo>] [--quiet]
+ */
+const fs = require('fs');
+const path = require('path');
+
+const MAGIC = 'PMPACK01';
+const PACK_REL = path.join('boot', 'module-pack.bin');
+// Tests and the regression harnesses are never imported by the gateway.
+const EXCLUDED = /\.(regression|test|spec|integration)\.js$/;
+
+function parseArgs(argv) {
+  const opts = { root: path.resolve(__dirname, '..'), quiet: false };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--root') opts.root = path.resolve(argv[++i]);
+    else if (argv[i] === '--quiet') opts.quiet = true;
+    else throw new Error(`build-module-pack: unknown argument ${argv[i]}`);
+  }
+  return opts;
+}
+
+function isFile(p) {
+  try { return fs.lstatSync(p).isFile(); } catch { return false; }
+}
+
+/** Real files only: never follow symlinks or junctions out of dist/. */
+function listModules(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) listModules(full, out);
+    else if (entry.isFile() && entry.name.endsWith('.js') && !EXCLUDED.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+
+/**
+ * Skip entries whose bare request Node would resolve somewhere else:
+ *  - "<x>.js" when an extensionless file "<x>" exists (Node tries X first);
+ *  - "<dir>/index.js" when "<dir>.json", "<dir>.node" or "<dir>/package.json" exists.
+ * The runtime then falls back to Node's resolver for those requests.
+ */
+function shadowed(file) {
+  const base = file.slice(0, -3);
+  if (isFile(base)) return true;
+  if (path.basename(file) === 'index.js') {
+    const dir = path.dirname(file);
+    if (isFile(`${dir}.json`) || isFile(`${dir}.node`) || isFile(path.join(dir, 'package.json'))) return true;
+  }
+  return false;
+}
+
+function buildModulePack(root) {
+  const dist = path.join(root, 'dist');
+  const target = path.join(dist, PACK_REL);
+  const entries = {};
+  const chunks = [];
+  let offset = 0;
+  let skipped = 0;
+  for (const file of listModules(dist).sort()) {
+    if (shadowed(file)) { skipped++; continue; }
+    const before = fs.statSync(file);
+    const bytes = fs.readFileSync(file);
+    const after = fs.statSync(file);
+    // Changed while reading: leave it out; the runtime loads it from disk.
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.length !== after.size) { skipped++; continue; }
+    const rel = path.relative(dist, file).split(path.sep).join('/');
+    entries[rel] = [offset, bytes.length, after.size, after.mtimeMs];
+    chunks.push(bytes);
+    offset += bytes.length;
+  }
+  const header = Buffer.from(JSON.stringify({ version: 1, createdAt: Date.now(), entries }), 'utf8');
+  const prefix = Buffer.alloc(12);
+  prefix.write(MAGIC, 0, 'latin1');
+  prefix.writeUInt32LE(header.length, 8);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, Buffer.concat([prefix, header, ...chunks]));
+  fs.renameSync(temp, target);
+  return { target, modules: Object.keys(entries).length, bytes: offset, skipped };
+}
+
+if (require.main === module) {
+  const opts = parseArgs(process.argv.slice(2));
+  const result = buildModulePack(opts.root);
+  if (!opts.quiet) console.log(`[build] Module pack: ${result.modules} modules, ${(result.bytes / 1048576).toFixed(1)} MB${result.skipped ? `, ${result.skipped} left on disk` : ''} -> ${path.relative(opts.root, result.target)}`);
+}
+
+module.exports = { buildModulePack, MAGIC, PACK_REL };

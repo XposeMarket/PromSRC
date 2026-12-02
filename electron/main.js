@@ -1917,7 +1917,10 @@ function resolveGatewayLauncherCommand() {
   writeGatewayLog(`[main] Gateway launcher: ${freshness.fresh ? 'compiled dist/' : 'src/ via tsx'} (${freshness.reason}; checked in ${freshness.checkMs}ms)\n`);
   if (freshness.fresh) {
     const compiledCliEntry = path.join(APP_ROOT, 'dist', 'cli', 'index.js');
-    return { command: resolveSourceGatewayNode(), args: [compiledCliEntry, ...cliArgs], electronRunAsNode: false, cliEntry: compiledCliEntry };
+    // The supervisor's first gateway launch reuses this check instead of
+    // walking src/ again (~150ms); every relaunch still re-checks.
+    const env = { PROMETHEUS_GATEWAY_COMPILED_PRECHECK: String(Date.now()) };
+    return { command: resolveSourceGatewayNode(), args: [compiledCliEntry, ...cliArgs], electronRunAsNode: false, cliEntry: compiledCliEntry, env };
   }
   // Source runs load tsx as a loader in the CLI process. The CLI forwards its
   // execArgv to the gateway child, so the child gets the same loader.
@@ -2017,6 +2020,7 @@ async function startGateway() {
     cwd: getGatewayWorkingDirectory(),
     env: {
       ...buildGatewayEnvironment(),
+      ...(launcher.env || {}),
       ...(launcher.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     },
     stdio: ['pipe', 'pipe', 'pipe'],

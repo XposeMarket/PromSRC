@@ -25,7 +25,8 @@ import { Router } from 'express';
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
-import * as QRCode from 'qrcode';
+// qrcode loads on the first pairing QR request, not at gateway startup.
+const loadQRCode = (): typeof import('qrcode') => require('qrcode');
 import { getConfig, getAgents } from '../../config/config';
 import {
   createPairingChallenge, getChallengeByCode,
@@ -315,7 +316,7 @@ router.post('/api/pairing/qr', requirePairingAdmin, async (req, res) => {
     });
     const pairUrl = `${origin}/?pair=${encodeURIComponent(pairingPayload)}#mobile/pair`;
 
-    const svg = await QRCode.toString(pairUrl, {
+    const svg = await loadQRCode().toString(pairUrl, {
       type: 'svg',
       errorCorrectionLevel: 'M',
       // Keep a full quiet zone and fit the 320px pairing card's 288px content

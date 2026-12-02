@@ -226,6 +226,37 @@ export interface RestartContext {
 
 // ─── Paths ────────────────────────────────────────────────────────────────────
 
+/**
+ * Exit for a supervisor/Electron-owned restart once our log lines are out.
+ * Pipe writes are asynchronous on Windows, so exiting at once could drop the
+ * last lines; a fixed 250ms sleep used to cover that on every restart. Wait for
+ * stdout and stderr to drain, but at least 60ms (so restart notices already
+ * written to client sockets go out) and at most 250ms.
+ */
+const RESTART_EXIT_MIN_MS = 60;
+const RESTART_EXIT_MAX_MS = 250;
+export function exitAfterOutputFlush(code: number, exit: (code: number) => void = (c) => process.exit(c)): void {
+  const startedAt = Date.now();
+  let exited = false;
+  let pending = 2;
+  const finish = (): void => {
+    if (exited) return;
+    exited = true;
+    exit(code);
+  };
+  const flushed = (): void => {
+    if (--pending > 0) return;
+    const wait = RESTART_EXIT_MIN_MS - (Date.now() - startedAt);
+    if (wait > 0) setTimeout(finish, wait); else finish();
+  };
+  setTimeout(finish, RESTART_EXIT_MAX_MS);
+  for (const stream of [process.stdout, process.stderr]) {
+    // The write callback runs once everything written before it has flushed.
+    if (!stream || (stream as any).destroyed || (stream as any).writable === false) { flushed(); continue; }
+    try { stream.write('', () => flushed()); } catch { flushed(); }
+  }
+}
+
 function getProjectRoot(): string {
   // In packaged Electron, __dirname resolves to inside app.asar (a file, not a dir).
   // PROMETHEUS_DATA_DIR is set by main.js to %APPDATA%\Prometheus — use that so
@@ -1360,9 +1391,7 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     console.log(relaunchApp
       ? '[lifecycle] Electron-managed gateway: electron/ changed or full restart requested. Asking Electron to relaunch the app...'
       : '[lifecycle] Electron-managed gateway detected. Handing restart to Electron...');
-    setTimeout(() => {
-      process.exit(relaunchApp ? 43 : 42);
-    }, 250);
+    exitAfterOutputFlush(relaunchApp ? 43 : 42);
     return 'exiting';
   }
 
@@ -1372,9 +1401,7 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
   // replacement and silently disabling supervision.
   if (externallySupervised) {
     console.log('[lifecycle] Externally supervised gateway detected. Handing restart to the supervisor...');
-    setTimeout(() => {
-      process.exit(42);
-    }, 250);
+    exitAfterOutputFlush(42);
     return 'exiting';
   }
 

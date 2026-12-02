@@ -1,3 +1,6 @@
+// First: compiled module graph from dist/boot/module-pack.bin (no-op under tsx).
+import '../../boot/module-pack.js';
+
 import {
   DEFAULT_MODEL_CALL_MAX_EVENT_BATCH_BYTES,
   DEFAULT_MODEL_CALL_MAX_MESSAGE_BYTES,
