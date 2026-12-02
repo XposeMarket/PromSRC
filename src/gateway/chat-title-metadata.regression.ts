@@ -17,11 +17,28 @@ async function main() {
       ['[[prom-ti', '', ''], ['[[prom-title:unterminated', '', ''],
       ['[[prom-title:' + 'x'.repeat(130) + '\nReal answer', 'Real answer', ''],
       ['[[prom-title:Do not expose a@b.com]]\nHello', 'Hello', ''],
+      ['[[prom-title:Kyoto Trip]] Sure, the answer is 42.', 'Sure, the answer is 42.', 'Kyoto Trip'],
+      ['[[prom-title:Kyoto Trip]] Para one.\n\nPara two.', 'Para one.\n\nPara two.', 'Kyoto Trip'],
+      ['[[prom-title:Kyoto Trip]]Hello there', 'Hello there', 'Kyoto Trip'],
+      ['**[[prom-title:Kyoto Trip]]** Sure', 'Sure', 'Kyoto Trip'],
+      [' [[prom-title:Kyoto Trip]]\nHello', 'Hello', 'Kyoto Trip'],
+      ['\n[[prom-title:Kyoto Trip]]\nHello', 'Hello', 'Kyoto Trip'],
+      ['  **[[prom-title:Kyoto Trip]]**\nHello', 'Hello', 'Kyoto Trip'],
+      ['**[[prom-title:Kyoto Trip]]**\nHello', 'Hello', 'Kyoto Trip'],
+      ['[[prom-title:Kyoto Trip]]\n\nHello', 'Hello', 'Kyoto Trip'],
+      ['[[prom-title:Kyoto Trip]]\r\n\r\nHello', 'Hello', 'Kyoto Trip'],
+      ['[[prom-title:CI/CD Pipeline]]\nHello', 'Hello', 'CI/CD Pipeline'],
+      [' Hello there', ' Hello there', ''],
+      ['\n*emphasis* stays', '\n*emphasis* stays', ''],
     ]) {
       for (let split = 0; split <= raw.length; split++) {
         const p = new TitlePass();
         assert.equal(p.push(raw.slice(0, split)) + p.push(raw.slice(split)) + p.endItem(), visible);
         assert.deepEqual(p.finish(raw), { text: visible, title: name, markerOnly: !visible });
+        const chars = new TitlePass();
+        let streamed = '';
+        for (const ch of raw) streamed += chars.push(ch);
+        assert.equal(streamed + chars.endItem(), visible, `char-by-char: ${JSON.stringify(raw)}`);
       }
     }
     const multi = new TitlePass();

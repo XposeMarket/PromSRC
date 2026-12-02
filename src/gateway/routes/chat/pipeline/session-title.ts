@@ -6,53 +6,124 @@ const PREFIX = '[[prom-title:';
 const MAX_HEADER = 100;
 export const TITLE_HINT = `Optional sidebar name: when the topic is clear, you may start your normal response with one line [[prom-title:Short Specific Topic]] then a newline. Use 3–7 words, no secrets or personal details. Skip for greetings, uncertainty, or exact-format output. Never send just a name or call a tool for it.`;
 
+const MAX_LEAD = 16;
+
 function titleValue(line: string): string {
   if (!line.endsWith(']]') || line.length > MAX_HEADER) return '';
   const title = line.slice(PREFIX.length, -2).trim().replace(/ +/g, ' ');
-  if (!title || title.length > 60 || /[\p{C}\p{Zl}\p{Zp}<>\[\]@/\\]/u.test(title) || !/[\p{L}\p{N}]/u.test(title)) return '';
+  if (!title || title.length > 60 || /[\p{C}\p{Zl}\p{Zp}<>\[\]@\\]/u.test(title) || !/[\p{L}\p{N}]/u.test(title)) return '';
   if (/^(?:short specific topic|new chat|untitled|greeting|hello|hey|hi|conversation)$/i.test(title) || /\b(?:sk-|gh[pousr]_|AKIA)[\w-]{8,}/i.test(title)) return '';
   return title;
 }
 
-// Only the first line of an assistant item has authority. Ordinary tokens pass
-// immediately on mismatch. Once the reserved prefix matches, consume its line
-// even if malformed/truncated; never accumulate an unbounded invalid value.
+type Phase = 'lead' | 'header' | 'trail' | 'drop' | 'body';
+
+// Before the reserved prefix only a short whitespace run and one optional ** may
+// appear. Anything else that cannot become the prefix is released at once.
+function leadInfo(s: string): { state: 'need' | 'miss' | 'match'; start: number; bold: boolean } {
+  const ws = /^\s*/.exec(s)![0].length;
+  if (ws > MAX_LEAD) return { state: 'miss', start: 0, bold: false };
+  let start = ws, bold = false;
+  if (s.startsWith('**', start)) { bold = true; start += 2; }
+  else if (s.slice(start) === '*') return { state: 'need', start, bold };
+  const rest = s.slice(start);
+  if (rest.length < PREFIX.length) return { state: PREFIX.startsWith(rest) ? 'need' : 'miss', start, bold };
+  return { state: rest.startsWith(PREFIX) ? 'match' : 'miss', start, bold };
+}
+
+// One assistant item. A header ends at the first ]] within MAX_HEADER; only when
+// no such ]] arrives before a newline (or MAX_HEADER passes) is the rest of that
+// line dropped. Text after a valid header is ordinary text and streams at once.
 class ItemHeader {
-  private state: 'prefix' | 'header' | 'body' = 'prefix';
+  private phase: Phase = 'lead';
   private held = '';
-  private oversized = false;
+  private start = 0;
+  private bold = false;
   reserved = false;
   title = '';
   push(text: string): string {
-    if (!text || this.state === 'body') return text;
-    if (this.state === 'prefix') {
-      const need = PREFIX.length - this.held.length;
-      const start = this.held + text.slice(0, need);
-      if (!PREFIX.startsWith(start)) {
-        this.state = 'body';
-        return this.held + text;
-      }
-      this.held = start;
-      if (start !== PREFIX) return '';
-      this.state = 'header';
+    if (!text || this.phase === 'body') return text;
+    if (this.phase === 'drop') return this.dropTo(text);
+    this.held += text;
+    if (this.phase === 'lead') {
+      const info = leadInfo(this.held);
+      if (info.state === 'need') return '';
+      if (info.state === 'miss') return this.release();
+      this.phase = 'header';
       this.reserved = true;
-      text = text.slice(need);
+      this.start = info.start;
+      this.bold = info.bold;
     }
-    const end = text.indexOf('\n');
-    const length = end < 0 ? text.length : end;
-    if (this.held.length + length > MAX_HEADER + 1) this.oversized = true;
-    if (!this.oversized) this.held += text.slice(0, length);
-    if (end < 0) return '';
-    this.close();
-    return text.slice(end + 1);
+    return this.phase === 'header' ? this.header() : this.trail();
   }
   close(): string {
-    if (this.state === 'prefix' && this.held.startsWith('[[prom-')) this.reserved = true;
-    const tail = this.state === 'prefix' && !this.reserved ? this.held : '';
-    if (this.state === 'header' && !this.oversized) this.title = titleValue(this.held.replace(/\r$/, ''));
-    this.state = 'body';
+    let tail = '';
+    if (this.phase === 'lead') {
+      const reserved = /^\s*(?:\*\*)?\[\[prom-/.test(this.held);
+      this.reserved ||= reserved;
+      if (!reserved) tail = this.held;
+    }
+    this.phase = 'body';
     this.held = '';
     return tail;
+  }
+  private release(): string {
+    const text = this.held;
+    this.held = '';
+    this.phase = 'body';
+    return text;
+  }
+  private dropTo(text: string): string {
+    const nl = text.indexOf('\n');
+    if (nl < 0) return '';
+    this.phase = 'body';
+    return text.slice(nl + 1);
+  }
+  private header(): string {
+    const limit = this.start + MAX_HEADER;
+    const close = this.held.indexOf(']]', this.start);
+    const nl = this.held.indexOf('\n', this.start);
+    if (close >= 0 && close + 2 <= limit && (nl < 0 || close < nl)) {
+      this.title = titleValue(this.held.slice(this.start, close + 2));
+      this.held = this.held.slice(close + 2);
+      this.phase = 'trail';
+      return this.trail();
+    }
+    if (nl >= 0) {
+      const rest = this.held.slice(nl + 1);
+      this.held = '';
+      this.phase = 'body';
+      return rest;
+    }
+    if (this.held.length >= limit) {
+      this.held = '';
+      this.phase = 'drop';
+    }
+    return '';
+  }
+  // After a valid header: an optional closing ** (bold form), then one space, or
+  // one line break plus one blank line. Waits only for the few chars that decide.
+  private trail(): string {
+    const s = this.held;
+    let i = 0;
+    if (this.bold) {
+      if (s.startsWith('**')) i = 2;
+      else if ('**'.startsWith(s)) return '';
+    }
+    const rest = s.slice(i);
+    let skip = 0;
+    if (rest.startsWith(' ')) skip = 1;
+    else if (rest === '' || rest === '\r') return '';
+    else if (rest.startsWith('\n') || rest.startsWith('\r\n')) {
+      skip = rest[0] === '\n' ? 1 : 2;
+      const after = rest.slice(skip);
+      if (after === '' || after === '\r') return '';
+      if (after.startsWith('\n')) skip += 1;
+      else if (after.startsWith('\r\n')) skip += 2;
+    }
+    this.phase = 'body';
+    this.held = '';
+    return rest.slice(skip);
   }
 }
 
