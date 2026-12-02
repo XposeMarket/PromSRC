@@ -337,7 +337,11 @@ function buildProvider(id: ProviderID, providers: any, accountId?: string): LLMP
 
     case 'providers/anthropic-adapter': {
       if (id === 'anthropic') {
-        return new AnthropicAdapter({ configDir: getConfigDir(), accountId: resolvedAccountId });
+        return new AnthropicAdapter({
+          configDir: getConfigDir(),
+          accountId: resolvedAccountId,
+          accountIds: getOrderedProviderAccountIds(id, providers, resolvedAccountId),
+        });
       }
       return new AnthropicAdapter({
         providerId: id,

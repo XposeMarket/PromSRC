@@ -51,7 +51,7 @@ const ROLES = [
   ['verifier', 'Verifier', 'Checks finished work'],
 ].map(([role, label, desc]) => ({ kind: 'amd', key: `subagent-${role}`, label, desc, inherit: 'Same as New agents' }));
 const SYSTEM = [
-  { kind: 'goal', key: 'compactor', label: 'Summaries', desc: 'Shortens long goal runs so they fit' },
+  { kind: 'goal', key: 'compactor', label: 'Compaction Model', desc: 'Shortens long goal runs so they fit' },
   { kind: 'amd', key: 'proposal-high', label: 'Approved proposals · higher risk', desc: 'Carries out a proposal after you approve it' },
   { kind: 'amd', key: 'proposal-low', label: 'Approved proposals · lower risk', desc: 'For small, easily undone changes' },
   { kind: 'brain', key: 'thought', label: 'Brain Thought', desc: 'Thinks on its own between chats', toggle: true },
@@ -80,6 +80,11 @@ export function providerName(id) {
 export function providerLogo(id, size = 16) {
   const html = id === 'gemini' || id === 'ollama' ? hubProviderLogo(id) : renderProviderLogo(id, '', 'sk-logo');
   return html.replace('<svg ', `<svg width="${size}" height="${size}" `).replace('class="hu-logo"', 'class="sk-logo"');
+}
+
+/** "Voice" -> "Voice model"; a label that already says model ("Compaction Model") stays as is. */
+function withModel(label) {
+  return /\bmodel$/i.test(String(label || '')) ? label : `${label} model`;
 }
 
 function modelLabel(provider, model) {
@@ -289,7 +294,7 @@ function pickTrigger({ id, provider, model, inherit = 'Same as main chat', label
   const list = provider ? modelCache.get(provider)?.list || null : null;
   const { state, reason } = modelSlotState({ provider, model, connected: connectedProviders(), available: list });
   const chev = skIcon('down', 'sk-ico sk-chev');
-  const aria = `aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label ? `${label} model` : 'Model')}"`;
+  const aria = `aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label ? withModel(label) : 'Model')}"`;
   if (state === 'same') return `<button type="button" class="sk-pick same" data-pick="${esc(id)}" ${aria}><span class="m">${esc(inherit)}</span>${chev}</button>`;
   if (state === 'unavailable') {
     const why = reason === 'not-connected' ? `${providerName(provider)} is not connected` : `${providerName(provider)} no longer lists this model`;
@@ -409,7 +414,7 @@ function renderJobs() {
   const jobs = JOBS.map((def) => slotRow(def)).join('');
   const roles = skFold({ id: 'roles', label: 'By role', desc: `Planner, Researcher, Builder and 4 more · ${roleSet ? `${roleSet} ${roleSet === 1 ? 'has its' : 'have their'} own model` : 'all follow New agents'}`, open: foldState.roles, cls: 'inset' })
     + skFoldBody('roles', ROLES.map((def) => slotRow(def, { inset: true })).join(''), { open: foldState.roles });
-  const system = skFold({ id: 'system', label: 'System', desc: `Summaries, approved proposals and Brain · Brain is ${brainOn ? 'on' : 'off'}`, icon: skIcon('cog'), open: foldState.system })
+  const system = skFold({ id: 'system', label: 'System', desc: `Compaction, approved proposals and Brain · Brain is ${brainOn ? 'on' : 'off'}`, icon: skIcon('cog'), open: foldState.system })
     + skFoldBody('system', SYSTEM.map((def) => slotRow(def)).join('') + skNote('Brain runs use your model allowance and are off by default. The Brain switches take effect right away.'), { open: foldState.system, cls: 'sys' });
   return skSection({ title: 'Other jobs', hint: 'Leave on "Same as main chat" unless you want something different.', right: presetButton() })
     + skCard(head + jobs + roles + system, { cls: 'sk-jobs' });
@@ -585,7 +590,7 @@ function openPicker(id, anchor) {
   const groups = buildPickerGroups(pickerGroups(), saved);
   openModelPicker({
     anchor,
-    title: `${def.label} model`,
+    title: withModel(def.label),
     groups,
     value: current,
     same,

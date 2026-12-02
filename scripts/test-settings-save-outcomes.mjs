@@ -276,7 +276,7 @@ try {
       if (process.env.DEBUG_SETTINGS) console.log(after);
       assert.equal(after.hidden, false, 'partial: bar stays for what did not save');
       assert.equal(after.state, 'error');
-      assert.match(after.text, /Part saved: Accounts, Main chat and Summaries, Job models/, 'partial: names what saved');
+      assert.match(after.text, /Part saved: Accounts, Main chat and Compaction Model, Job models/, 'partial: names what saved');
       assert.match(after.text, /Not saved: Brain models \(Brain runner not initialized\)/, 'partial: names what did not save and why');
       assert.doesNotMatch(after.text, /^Not saved\./, 'partial: does not claim nothing saved');
       assert.match(after.text, /\d unsaved changes/, 'partial: every change stays on the bar');

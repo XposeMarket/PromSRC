@@ -13,6 +13,7 @@ const roomTools = createRoomToolObserver('agents', api);
 import { escHtml, renderMd, bgtToast, timeAgo, showToast } from '../utils.js';
 import { beginFinalResponse, reconcileFinalResponse } from '../chat-final-response.js';
 import { wsEventBus } from '../ws.js';
+import { createAdaptiveStreamScheduler } from '../features/chat/timeline/adaptive-stream-scheduler.js';
 import { formatModelWithReasoning } from '../model-display.js';
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 import { renderReasoningSelector, wireReasoningSelector } from '../components/reasoning-selector.js';
@@ -233,7 +234,7 @@ function upsertSubagentChatApproval(agentId, approvalInput = {}) {
   if (idx >= 0) list[idx] = { ...list[idx], ...approval };
   else list.push(approval);
   subagentChatApprovalsByAgent[agentId] = list.slice(-8);
-  if (activeSubagentId === agentId && subagentDetailTab === 'chat') renderSubagentBoard(agentId);
+  if (activeSubagentId === agentId && subagentDetailTab === 'chat') requestSubagentBoardRender(agentId);
   return true;
 }
 
@@ -247,7 +248,7 @@ function updateSubagentChatApprovalStatus(id, status, event = {}) {
     list[idx] = normalizeSubagentChatApproval({ ...list[idx], ...(event.approval || event), id: approvalId, status });
     subagentChatApprovalsByAgent[agentId] = list;
     changed = true;
-    if (activeSubagentId === agentId && subagentDetailTab === 'chat') renderSubagentBoard(agentId);
+    if (activeSubagentId === agentId && subagentDetailTab === 'chat') requestSubagentBoardRender(agentId);
   });
   return changed;
 }
@@ -1492,7 +1493,7 @@ function commitSubagentStreamingReply(agentId, streamState, content, startTs, ex
     subagentDesktopVoiceTargetAgentId = '';
   }
   setSubagentStreamingState(agentId, null);
-  if (activeSubagentId === agentId && subagentDetailTab === 'chat') renderSubagentBoard(agentId);
+  if (activeSubagentId === agentId && subagentDetailTab === 'chat') requestSubagentBoardRender(agentId);
   return true;
 }
 
@@ -1511,7 +1512,7 @@ async function reconcileSubagentChatFromServer(agentId, streamState, sinceTs = 0
     if (streamState && getSubagentStreamingState(agentId) === streamState) {
       setSubagentStreamingState(agentId, null);
     }
-    if (activeSubagentId === agentId && subagentDetailTab === 'chat') renderSubagentBoard(agentId);
+    if (activeSubagentId === agentId && subagentDetailTab === 'chat') requestSubagentBoardRender(agentId);
     return true;
   } catch {
     return false;
@@ -1546,31 +1547,79 @@ function renderSubagentStreamingBubble(agent) {
   `;
 }
 
+// Passive (stream/WS-driven) board renders. The unified agent chat re-renders the
+// whole board (history, composer, header) and re-mounts the canonical composer, so
+// a full render costs tens of ms. A board that is not on screen (the user is back in
+// main chat with an agent chat still selected) must not render on every frame of a
+// background agent run; it renders once when it is shown again. A visible board
+// paints at the adaptive stream cadence instead of once per WS event.
+// Explicit user actions keep calling renderSubagentBoard() directly.
+const subagentBoardScheduler = createAdaptiveStreamScheduler({ floorMs: 120, ceilingMs: 480, hiddenMs: 480, inputIdleMs: 140, maxInputDeferMs: 600 });
+let subagentBoardDeferredAgentId = '';
+let subagentBoardForceBottom = false;
+let subagentBoardVisibilityObserver = null;
+let subagentBoardObservedHost = null;
+
+function subagentBoardShown(host = document.getElementById('subagent-board-body')) {
+  return !!(host && host.isConnected && host.getClientRects().length > 0);
+}
+
+function deferSubagentBoardRender(agentId, host) {
+  subagentBoardDeferredAgentId = agentId;
+  if (!host || typeof ResizeObserver !== 'function' || subagentBoardObservedHost === host) return;
+  subagentBoardVisibilityObserver?.disconnect();
+  subagentBoardObservedHost = host;
+  // Fires after layout and before paint when the board gains a box, so the deferred
+  // render lands before the first visible frame.
+  subagentBoardVisibilityObserver = new ResizeObserver(() => {
+    const pendingId = subagentBoardDeferredAgentId;
+    if (!pendingId || !subagentBoardShown(host)) return;
+    subagentBoardDeferredAgentId = '';
+    if (activeSubagentId === pendingId) renderSubagentBoard(pendingId);
+  });
+  subagentBoardVisibilityObserver.observe(host);
+}
+
+function requestSubagentBoardRender(agentId, { forceBottom = false } = {}) {
+  if (!agentId || activeSubagentId !== agentId) return;
+  const host = document.getElementById('subagent-board-body');
+  if (!host) return;
+  if (forceBottom) subagentBoardForceBottom = true;
+  if (!subagentBoardShown(host)) {
+    subagentBoardScheduler.cancel('board');
+    deferSubagentBoardRender(agentId, host);
+    return;
+  }
+  subagentBoardScheduler.schedule('board', () => {
+    if (activeSubagentId !== agentId) return;
+    const current = document.getElementById('subagent-board-body');
+    if (subagentBoardShown(current)) renderSubagentBoard(agentId);
+    else deferSubagentBoardRender(agentId, current);
+  });
+}
+
 function refreshSubagentStreamingUI(agentId, force = false) {
   if (!activeSubagentId || activeSubagentId !== agentId || subagentDetailTab !== 'chat') return;
   const streamState = syncActiveSubagentStreamingState();
   if (!streamState || streamState.agentId !== agentId) return;
-  const chatScrollSnapshot = getSubagentChatScrollSnapshot();
-  if (force) {
-    renderSubagentBoard(agentId);
-  } else {
-    const streamEl = document.getElementById('subagent-streaming-text-content');
-    if (streamEl) {
-      streamEl.textContent = String(streamState.content || streamState.finalReply || '');
-    } else {
-      renderSubagentBoard(agentId);
-    }
-    const progressEl = document.getElementById('subagent-streaming-progress-lines');
-    if (progressEl) {
-      const lines = Array.isArray(streamState.progressLines) ? streamState.progressLines : [];
-      progressEl.innerHTML = lines.map((line) => `<div>&bull; ${escHtml(line)}</div>`).join('');
-    }
-    const processEl = document.getElementById('subagent-streaming-process-wrapper');
-    if (processEl) {
-      processEl.innerHTML = renderSubagentProcessPill(streamState.processEntries || [], 'sa_stream_proc');
-    }
+  const streamEl = document.getElementById('subagent-streaming-text-content');
+  if (force || !streamEl) {
+    // The unified chat has no in-place stream node, so this is a full board render.
+    requestSubagentBoardRender(agentId, { forceBottom: force });
+    return;
   }
-  restoreSubagentChatScroll(chatScrollSnapshot, { forceBottom: force });
+  const chatScrollSnapshot = getSubagentChatScrollSnapshot();
+  streamEl.textContent = String(streamState.content || streamState.finalReply || '');
+  const progressEl = document.getElementById('subagent-streaming-progress-lines');
+  if (progressEl) {
+    const lines = Array.isArray(streamState.progressLines) ? streamState.progressLines : [];
+    progressEl.innerHTML = lines.map((line) => `<div>&bull; ${escHtml(line)}</div>`).join('');
+  }
+  const processEl = document.getElementById('subagent-streaming-process-wrapper');
+  if (processEl) {
+    processEl.innerHTML = renderSubagentProcessPill(streamState.processEntries || [], 'sa_stream_proc');
+  }
+  restoreSubagentChatScroll(chatScrollSnapshot, { forceBottom: false });
 }
 
 function getSubagentChatScrollSnapshot() {
@@ -1899,7 +1948,7 @@ function renderSubagentUnifiedDesktopChat(agent) {
   const renderer = window.__PROM_UNIFIED_DESKTOP_CHAT;
   if (!renderer) {
     ensureUnifiedDesktopChatRenderer().then(() => {
-      if (activeSubagentId === agent.id && subagentDetailTab === 'chat') renderSubagentBoard(agent.id);
+      if (activeSubagentId === agent.id && subagentDetailTab === 'chat') requestSubagentBoardRender(agent.id);
     });
     return '<section class="unified-agent-chat-shell"><div class="side-chat-empty">Loading the unified chat surface...</div></section>';
   }
@@ -1957,6 +2006,11 @@ function renderSubagentBoard(agentId) {
   const body = document.getElementById('subagent-board-body');
   if (!header || !body) return;
 
+  // This render satisfies any queued passive render.
+  subagentBoardDeferredAgentId = '';
+  subagentBoardScheduler.cancel('board');
+  const forceBottom = subagentBoardForceBottom;
+  subagentBoardForceBottom = false;
   const chatDraftSelection = captureSubagentChatDraft();
   const chatScrollSnapshot = getSubagentChatScrollSnapshot();
   closeSubagentReasoningPopover({ restoreFocus: false });
@@ -2015,7 +2069,7 @@ function renderSubagentBoard(agentId) {
   if (subagentDetailTab === 'chat') {
     document.getElementById(subagentReasoningDomId(agentId))?.addEventListener('click', () => openSubagentReasoningPopover(agentId));
   }
-  restoreSubagentChatScroll(chatScrollSnapshot);
+  restoreSubagentChatScroll(chatScrollSnapshot, { forceBottom });
   hydrateSubagentChatComposer(agentId, { selection: chatDraftSelection });
   requestAnimationFrame(() => {
     body.querySelectorAll('[data-subagent-run-composer]').forEach((composer) => {
@@ -3830,7 +3884,7 @@ wsEventBus.on('ws:open', () => {
     api(`/api/agents/${encodeURIComponent(id)}/chat?limit=100`).then(d => {
       if (activeSubagentId !== id || subagentDetailTab !== 'chat' || !Array.isArray(d.messages)) return;
       subagentChatHistory = preserveSubagentProcessMetadata(normalizeSubagentChatMessages(d.messages));
-      renderSubagentBoard(id);
+      requestSubagentBoardRender(id);
     }).catch(()=>{});
   }
 });
@@ -3865,13 +3919,7 @@ wsEventBus.on('subagent_chat_message', (data) => {
     subagentChatHistory.push(message);
     subagentChatHistory = dedupeSubagentChatMessages(subagentChatHistory);
   }
-  if (subagentDetailTab === 'chat') {
-    renderSubagentBoard(activeSubagentId);
-    requestAnimationFrame(() => {
-      const msgs = document.getElementById('subagent-chat-messages');
-      if (msgs) msgs.scrollTop = msgs.scrollHeight;
-    });
-  }
+  if (subagentDetailTab === 'chat') requestSubagentBoardRender(activeSubagentId, { forceBottom: true });
 });
 
 wsEventBus.on('task_stream_event', msg => roomTools.taskFrame(msg));

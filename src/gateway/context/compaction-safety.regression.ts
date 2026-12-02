@@ -55,6 +55,41 @@ assert.equal(compactionSummaryRejection(summary, 20, false), '');
 assert.equal(compactionSummaryRejection(summary, 100, true), 'unchanged');
 assert.equal(compactionSummaryRejection('', 100, false), 'empty');
 
+// Dec 1 2026: Opus summaries (~1,300 words) were rejected as "sections_or_content"
+// three times in one chat, so compaction never ran. Short sections were written
+// inline on the heading line. Those headings must normalize, not fail.
+const withSection = (index: number, line: string) => headings.map((heading, i) => i === index ? line : `${i + 1}. ${heading}:\n- ${heading} retained.`).join('\n');
+const inline = withSection(3, '4. Errors, Fixes, and Test Results: None yet, no tests have run.');
+assert.equal(isUsableCompactionSummary(inline, 100), false, 'raw inline heading is not canonical');
+assert.equal(isUsableCompactionSummary(normalizeCompactionSummary(inline), 100), true, 'inline content moves under its heading');
+assert.match(normalizeCompactionSummary(inline), /^4\. Errors, Fixes, and Test Results:\nNone yet, no tests have run\.$/m);
+for (const variant of [
+  '**6. Recent User Messages:** "Build the NASCAR game for the Vita."',
+  '### 6 — Recent User Messages',
+  '6) Recent User Messages - "Build the NASCAR game for the Vita."',
+  '6. RECENT USER MESSAGES:',
+]) {
+  const text = normalizeCompactionSummary(withSection(5, `${variant}\n- "Continue with race.gd next."`));
+  assert.equal(compactionSummaryRejection(text, 100, false), '', `heading variant normalizes: ${variant}`);
+}
+assert.equal(isUsableCompactionSummary(normalizeCompactionSummary(withSection(2, '3. Files & Code Sections:')), 100), true, '"&" reads as "and"');
+// Unnumbered titles fill in only for a section that has no numbered heading.
+assert.equal(isUsableCompactionSummary(normalizeCompactionSummary(withSection(6, 'Pending Tasks:')), 100), true, 'unnumbered title stands in');
+assert.equal(isUsableCompactionSummary(normalizeCompactionSummary(withSection(6, 'Pending Tasks: write race.gd and hud.gd')), 100), true);
+// Nested list items and bullets are content, never headings.
+const nested = summary.replace('- Pending Tasks retained.', '- Pending Tasks retained.\n  8. Current Work: also draft menu.gd');
+assert.equal(normalizeCompactionSummary(nested), nested, 'an indented numbered item stays a list item');
+assert.equal(isUsableCompactionSummary(normalizeCompactionSummary(nested), 100), true, 'and does not duplicate the real heading');
+const bulletOnly = summary.replace('8. Current Work:\n- Current Work retained.', '- Current Work: writing menu.gd');
+assert.equal(compactionSummaryRejection(normalizeCompactionSummary(bulletOnly), 100, false), 'sections_or_content:missing_heading_8', 'a bullet is not a heading');
+assert.equal(normalizeCompactionSummary('3. Pending Tasks: wrong number'), '3. Pending Tasks: wrong number', 'wrong-number headings are still not renumbered');
+// Rejections name the exact problem, so the next failure is diagnosable from the log.
+assert.equal(compactionSummaryRejection(summary.replace('10. Continue From Here:', ''), 100, false), 'sections_or_content:missing_heading_10');
+assert.equal(compactionSummaryRejection(summary.replace('Current Work retained.', 'Unknown'), 100, false), 'sections_or_content:empty_section_8');
+assert.equal(compactionSummaryRejection(`${summary}\n2. Key Technical Concepts:\n- again`, 100, false), 'sections_or_content:duplicate_heading_2');
+const swapped = summary.replace('1. Primary Request and Intent:', '1. PLACEHOLDER').replace('2. Key Technical Concepts:', '1. Primary Request and Intent:').replace('1. PLACEHOLDER', '2. Key Technical Concepts:');
+assert.equal(compactionSummaryRejection(swapped, 100, false), 'sections_or_content:heading_order_2');
+
 const budget = compactionInputBudgetTokens(8_192, 1_500);
 assert.ok(budget > 0 && budget < 8_192 - 1_500);
 assert.equal(compactionPromptFits('Short prompt', budget), true);
@@ -171,6 +206,19 @@ async function testTransaction(): Promise<void> {
   assert.deepEqual(unchanged, { compacted: false, reason: 'invalid_summary' });
   assert.equal(unchangedCalls, 2);
   assert.deepEqual(diagnostics, ['unchanged', 'unchanged']);
+
+  // A structural rejection reports which section failed and the line near it.
+  const structural: Array<{ reason: string; near?: string }> = [];
+  const bulletSummary = summary.replace('8. Current Work:\n- Current Work retained.', '- Current Work: writing menu.gd');
+  await runCompactionTransaction({
+    ...input, messages: ['small source'], numCtx: 8_192, previousSummary: '',
+    renderPrompt: () => 'small prompt',
+    summarize: async () => bulletSummary,
+    onInvalidSummary: (details) => { structural.push({ reason: details.reason, near: details.near }); },
+    commit: () => { throw new Error('structurally invalid summary must not commit'); },
+  });
+  assert.deepEqual(structural.map((entry) => entry.reason), ['sections_or_content:missing_heading_8', 'sections_or_content:missing_heading_8']);
+  assert.equal(structural[0].near, '- Current Work: writing menu.gd');
 
   const budgetDiagnostics: number[] = [];
   let budgetCalls = 0;

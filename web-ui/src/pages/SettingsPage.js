@@ -5213,7 +5213,7 @@ const SETTINGS_SAVE_CANCELLED = Object.freeze({ cancelled: true });
 // An earlier design skipped requests it believed were already saved; a preset
 // applied in between or a re-edit made that record wrong (review of PR #973).
 const MODELS_SAVE_STAGES = {
-  bulk: 'Accounts, Main chat and Summaries',
+  bulk: 'Accounts, Main chat and Compaction Model',
   defaults: 'Job models',
   brain: 'Brain models',
 };

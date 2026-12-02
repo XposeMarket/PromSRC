@@ -125,6 +125,11 @@ export function loadTokens(configDir: string, accountId?: string): AnthropicToke
   }
 }
 
+/** True when a token is stored for this account, without decrypting it or writing a vault GET audit entry. */
+export function hasStoredTokens(configDir: string, accountId?: string): boolean {
+  return getVault(configDir).has(accountVaultKey(accountId));
+}
+
 /**
  * Save Anthropic tokens to the encrypted vault.
  */

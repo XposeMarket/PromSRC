@@ -331,5 +331,44 @@ if (!/body:not\(\.pm-mobile-active\):not\(\.side-chat-split-active\) #chat-view\
   throw new Error('empty-chat composer must track the Directed chat shelf width (shelf + 12px)');
 }
 
+// One rail width (Dec 2 2026): the collapsed rail, the automatic Canvas rail,
+// page-view offsets and the JS slide destination all follow --sidebar-rail-w.
+const surfacesPolish = read('web-ui/src/styles/surfaces-polish.css');
+const browserLayout = read('web-ui/src/styles/desktop-browser-layout.css');
+const appJs = read('web-ui/src/app.js');
+const railVar = sourceBase.match(/--sidebar-rail-w:\s*(\d+)px/)?.[1];
+const railJs = appJs.match(/const SIDEBAR_RAIL_W = (\d+);/)?.[1];
+if (!railVar || railVar !== railJs) {
+  throw new Error(`--sidebar-rail-w (${railVar}) and app.js SIDEBAR_RAIL_W (${railJs}) must match`);
+}
+const railBlock = surfacesPolish.match(/body:not\(\.pm-mobile-active\) \.sidebar\.collapsed \{([\s\S]*?)\}/)?.[1] || '';
+const autoRailBlock = browserLayout.match(/\.right-panel\.open\.canvas-open\) \.sidebar:not\(\.collapsed\) \{([\s\S]*?)\}/)?.[1] || '';
+if (!/width:\s*var\(--sidebar-rail-w\)/.test(railBlock) || !/width:\s*var\(--sidebar-rail-w\)\s*!important/.test(autoRailBlock)) {
+  throw new Error('collapsed and automatic Canvas rails must both use --sidebar-rail-w');
+}
+if (/\b64px\b|\b74px\b/.test(surfacesPolish.match(/Desktop pass 2: compact navigation rail[\s\S]*?One menu surface contract/)?.[0] || '64px')) {
+  throw new Error('compact rail rules must not hardcode the old 64px rail or its 74px flyout offset');
+}
+// The automatic rail hides the expanded header controls like the collapsed rail.
+if (!/#sidebar:not\(\.collapsed\) :is\(\.sidebar-top-actions, \.new-chat > span\)\s*\{\s*display:\s*none !important;/.test(browserLayout)) {
+  throw new Error('automatic Canvas rail must hide the expanded header actions and the New chat label');
+}
 
-console.log('desktop chat layout contract: browser-style tabs, native split reuse, no iframe runtime, native pane headers, split-scoped Sources, and composer parity ok');
+// Narrow chat (<=620px, e.g. Canvas at max width): the message column shares
+// the composer's calc(100% - 24px) track, so text lines up with the composer's
+// edges, and the message navigator moves into that 12px gutter.
+const narrowChat = browserLayout.match(/@container desktop-chat \(max-width: 620px\) \{([\s\S]*)\}\s*$/)?.[1] || '';
+if (!/#chat-view > \.chat-input-area \{[\s\S]*?width:\s*calc\(100% - 24px\)\s*!important/.test(narrowChat)
+  || !/#chat-view:not\(\.chat-empty\) \{\s*--chat-surface-gutter:\s*0px !important;\s*--chat-column-width:\s*calc\(100cqw - 24px\) !important;/.test(narrowChat)) {
+  throw new Error('narrow chat: messages must share the composer track (100% - 24px) with no surface gutter');
+}
+const narrowNavLeft = Number(narrowChat.match(/\.chat-message-navigator \{\s*left:\s*(\d+)px;/)?.[1] ?? NaN);
+const narrowMarkerW = Number(narrowChat.match(/\.chat-message-nav-marker \{\s*width:\s*(\d+)px;/)?.[1] ?? NaN);
+if (!(narrowNavLeft + narrowMarkerW <= 14) || !/--chat-nav-mark-w:\s*\d+px/.test(narrowChat)) {
+  throw new Error('narrow chat: the message navigator must stay in the 12px gutter beside the text');
+}
+if (!/width:\s*var\(--chat-nav-mark-w, 9px\)/.test(sourceComponents) || !/calc\(var\(--chat-nav-mark-w, 9px\) \+ 17px \* var\(--wave\)\)/.test(surfacesPolish)) {
+  throw new Error('navigator stripe width must come from --chat-nav-mark-w (rest and hover wave)');
+}
+
+console.log('desktop chat layout contract: browser-style tabs, native split reuse, no iframe runtime, native pane headers, split-scoped Sources, composer parity, one rail width, and narrow-chat text/composer alignment ok');
