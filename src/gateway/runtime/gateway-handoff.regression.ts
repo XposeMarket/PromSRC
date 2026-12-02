@@ -12,6 +12,16 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+// An emptied event loop ends the process with code 0 in the middle of main();
+// without this guard that reads as a pass in CI.
+let finished = false;
+process.on('exit', (code) => {
+  if (code === 0 && !finished) {
+    console.error('gateway handoff regression: exited before finishing');
+    process.exitCode = 1;
+  }
+});
+
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-gateway-handoff-'));
   process.env.PROMETHEUS_DATA_DIR = root;
@@ -245,6 +255,25 @@ async function main(): Promise<void> {
     await silent.close();
     protocol.removeGatewayHandoffManifest(stateDir, hostPid);
 
+    // A live pid with no handoff listener (stale manifest, reused pid) owns nothing.
+    const stalePid = 6868;
+    protocol.writeGatewayHandoffManifest(stateDir, {
+      version: 1, hostPid: stalePid, processStartedAt: 1, socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, stalePid), startedAt: Date.now(), reason: 'stale', runtimeIds: [],
+    });
+    const stale = await adoptGatewayHandoffHosts({ stateDir, adapter: unusedAdapter(), isPidAlive: (pid: number) => pid === stalePid, connectTimeoutMs: 600 });
+    assert.deepEqual(stale.unreachableLive, [], 'no listener at the socket path: the pid is not hosting anything');
+    protocol.removeGatewayHandoffManifest(stateDir, stalePid);
+
+    // Frames from a superseded attempt never count, the hello included.
+    const superseded = new GatewayHandoffClient({
+      manifest: { version: 1, hostPid: 2, processStartedAt: 1, socketPath: 'unused', startedAt: 1, reason: 'x', runtimeIds: [] },
+      adapter: unusedAdapter(),
+    });
+    (superseded as any).latestSocket = { id: 'newer' };
+    (superseded as any).handleHostMessage({ protocolVersion: 1, type: 'hello', hostPid: 2, processStartedAt: 1, runtimes: [{ id: 'z', kind: 'x', label: 'x', startedAt: 1 }] }, { id: 'older' });
+    assert.equal(superseded.currentState, 'connecting', 'an old socket\'s hello never replaces a newer running set');
+    superseded.close();
+
     const closed = new GatewayHandoffClient({
       manifest: { version: 1, hostPid: 1, processStartedAt: 1, socketPath: 'unused', startedAt: 1, reason: 'x', runtimeIds: [] },
       adapter: unusedAdapter(),
@@ -263,11 +292,13 @@ async function main(): Promise<void> {
     // Import the registry first: under tsx, importing the bridge first loads the
     // registry through require() and a later import() gets a second instance.
     const registry = await import('../live-runtime-registry');
+    const runtimeRecovery = await import('../runtime-recovery');
     const bridge = await import('./gateway-handoff-bridge');
     const alive = new Set<number>();
     bridge.setHandoffPidAliveCheckForTest((pid) => alive.has(pid));
     let recoveries = 0;
-    bridge.setHandoffRecoveryHandler(() => { recoveries += 1; });
+    const releasedIds: string[] = [];
+    bridge.setHandoffRecoveryHandler((ids) => { recoveries += 1; releasedIds.push(...(ids || [])); });
     try {
       // A fresh (cold) process: the ledger says gateway 6464 runs a turn, 6464 is
       // alive, and its handshake never arrives.
@@ -285,6 +316,12 @@ async function main(): Promise<void> {
       assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(ledgerEntry), true, 'a cold boot does not re-run a live host\'s turn');
       assert.equal(registry.getLiveRuntime('rt-carried')?.remoteHostPid, oldPid, 'its turn shows as busy here meanwhile');
       assert.equal(recoveries, 0);
+      assert.equal(runtimeRecovery.deferredMainChatRecoveryOwnedHere('rt-carried', bridge.isRuntimeHostedByLiveHandoffHost), false, 'the deferred boot drain never starts a held turn');
+      // Control that cannot reach the owner is reported, not faked.
+      const stop = registry.abortLiveRuntime('rt-carried', 'operator_abort');
+      assert.equal(stop.ok, false, 'stopping a turn whose host is unreachable is reported as unavailable');
+      assert.equal(registry.getLiveRuntime('rt-carried')?.abortRequestedAt, undefined, 'so its mirror keeps blocking a queued restart');
+      assert.equal(registry.addPendingRuntimeSteer('rt-carried', { sessionId: 'carried-session', message: 'hurry' } as any).ok, false, 'a steer is not silently dropped');
 
       // The host exits without ever answering: its turn is recovered once.
       alive.delete(oldPid);
@@ -294,6 +331,8 @@ async function main(): Promise<void> {
       assert.equal(registry.getLiveRuntime('rt-carried'), null, 'the mirror is gone with its host');
       assert.equal(registry.listDurableRuntimes().find((r) => r.id === 'rt-carried')?.status, 'interrupted');
       await waitFor(() => recoveries === 1, 2_000, 'recovery runs once the host is gone');
+      assert.deepEqual(releasedIds, ['rt-carried'], 'the late pass is scoped to what the host released');
+      assert.equal(runtimeRecovery.deferredMainChatRecoveryOwnedHere('rt-carried', bridge.isRuntimeHostedByLiveHandoffHost), true, 'once released, it is recoverable here');
       assert.equal(protocol.readGatewayHandoffManifests(stateDir).some((m) => m.hostPid === oldPid), false, 'its manifest is cleared');
       assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'nothing is recovered twice');
 
@@ -301,6 +340,31 @@ async function main(): Promise<void> {
       registry.upsertRemoteLiveRuntime(6565, { id: 'rt-orphan-mirror', kind: 'main_chat', label: 'orphan', startedAt: 1, status: 'running', sessionId: 'orphan-session' });
       assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [6565]);
       assert.equal(registry.getLiveRuntime('rt-orphan-mirror'), null);
+
+      // A live pid whose handoff listener stays gone (reused pid, finished host)
+      // is released, but only after two checks, and an unreadable manifest is
+      // never the reason.
+      const reusedPid = 6767;
+      alive.add(reusedPid);
+      registry.upsertRemoteLiveRuntime(reusedPid, { id: 'rt-reused-pid', kind: 'main_chat', label: 'reused', startedAt: 1, status: 'running', sessionId: 'reused-session' });
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'one missing-listener check never releases a live pid');
+      assert.equal(registry.getLiveRuntime('rt-reused-pid')?.remoteHostPid, reusedPid);
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [reusedPid], 'a second one does');
+      assert.equal(registry.getLiveRuntime('rt-reused-pid'), null);
+      alive.delete(reusedPid);
+
+      // A compact hello never erases the detail recovery needs.
+      registry.upsertRemoteLiveRuntime(8181, {
+        id: 'rt-detail', kind: 'main_chat', label: 'detail', startedAt: 1, status: 'running', sessionId: 'detail-session',
+        recoveryData: { message: 'finish the deploy' }, checkpoint: { event: 'working', message: 'step 3' },
+      });
+      registry.syncRemoteLiveRuntimes(8181, [protocol.minimalGatewayHandoffRuntimeSnapshot({
+        id: 'rt-detail', kind: 'main_chat', label: 'detail', startedAt: 1, status: 'running', sessionId: 'detail-session',
+      } as any) as any]);
+      assert.equal((registry.getLiveRuntime('rt-detail') as any)?.recoveryData?.message, 'finish the deploy', 'the mirror keeps its detail');
+      const releasedDetail = registry.markRemoteHostRuntimesInterrupted(8181, 'test');
+      assert.equal((releasedDetail.find((r) => r.id === 'rt-detail') as any)?.recoveryData?.message, 'finish the deploy', 'the interrupted record keeps the original request');
+      assert.equal((releasedDetail.find((r) => r.id === 'rt-detail') as any)?.handoffCompact, undefined, 'the compact marker is never stored');
 
       // A live host that answers later is adopted on retry and mirrored normally.
       const latePid = 6666;
@@ -490,6 +554,7 @@ async function main(): Promise<void> {
     }
   }
 
+  finished = true;
   console.log('gateway handoff regression: ok');
   try { await (await import('../gateway-progress-lease')).flushRuntimeProgressLease(); } catch {}
   fs.rmSync(root, { recursive: true, force: true });

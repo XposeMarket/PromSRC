@@ -186,6 +186,8 @@ export function minimalGatewayHandoffRuntimeSnapshot(runtime: GatewayHandoffRunt
     if (value === undefined || value === null) continue;
     out[key] = typeof value === 'string' ? value.slice(0, 512) : value;
   }
+  // Tells the replacement to keep the detail it already holds for this runtime.
+  out.handoffCompact = true;
   return out as GatewayHandoffRuntimeSnapshot;
 }
 

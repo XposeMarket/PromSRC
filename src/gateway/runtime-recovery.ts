@@ -1005,6 +1005,19 @@ function deferredMainChatRecoveryPending(runtimeId: string): boolean {
 }
 
 /**
+ * The post-listener drain re-checks ownership right before it starts a turn:
+ * a previous gateway that answered since boot now runs it, and starting it
+ * here as well would run it twice.
+ */
+export function deferredMainChatRecoveryOwnedHere(
+  runtimeId: string,
+  isHostedElsewhere?: (runtime: LiveRuntimeSnapshot) => boolean,
+): boolean {
+  const current = listInterruptedRuntimes().find((runtime) => runtime.id === runtimeId);
+  return !!current && !(isHostedElsewhere?.(current) === true);
+}
+
+/**
  * One step of the post-listener deferred main-chat recovery drain.
  *
  * The drain used to re-queue every failed attempt forever. A stale recovery
@@ -1039,6 +1052,8 @@ export function recoverInterruptedRuntimes(opts: {
   deferMainChatRetrigger?: boolean;
   /** Warm handoff: a live previous gateway still runs this runtime; do not recover it. */
   isHostedElsewhere?: (runtime: LiveRuntimeSnapshot) => boolean;
+  /** Late passes: recover only these runtimes (the ones a previous gateway released). */
+  onlyRuntimeIds?: ReadonlySet<string>;
   notify?: (message: string) => void;
 } = {}): {
   inspected: number;
@@ -1052,6 +1067,7 @@ export function recoverInterruptedRuntimes(opts: {
 } {
   const runtimes = listInterruptedRuntimes()
     .filter((runtime) => Number(runtime.pid || 0) !== process.pid)
+    .filter((runtime) => !opts.onlyRuntimeIds || opts.onlyRuntimeIds.has(runtime.id))
     .filter((runtime) => !(opts.isHostedElsewhere?.(runtime) === true));
   const resumedTasks: string[] = [];
   const retriggeredChats: string[] = [];

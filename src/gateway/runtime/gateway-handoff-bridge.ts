@@ -44,11 +44,13 @@ import {
   type GatewayHandoffClientState,
 } from './gateway-handoff-client';
 import {
+  GATEWAY_HANDOFF_MANIFEST_VERSION,
   GATEWAY_HANDOFF_MAX_FRAME_BYTES,
   gatewayHandoffFrameBytes,
   isGatewayHandoffPidAlive,
   readGatewayHandoffManifests,
   removeGatewayHandoffManifest,
+  resolveGatewayHandoffSocketPath,
   type GatewayHandoffManifest,
   type GatewayHandoffRuntimeSnapshot,
 } from './gateway-handoff-protocol';
@@ -57,15 +59,19 @@ import {
 
 const adoptedHosts = new Map<number, GatewayHandoffClient>();
 /**
- * Live previous gateways this process could not adopt: their listener accepted
- * a connection but the handshake never finished (a busy host, or the oversized
- * hello of 2026-12-02), or an adopted host stopped answering. They still own
- * their turns, so recovery must not re-run them while the process lives. The
- * host watch adopts them once they answer and recovers their turns once they exit.
+ * Live previous gateways this process could not adopt: no hello arrived (a
+ * busy host, or the oversized hello of 2026-12-02), or an adopted host stopped
+ * answering. They still own their turns, so recovery must not re-run them while
+ * the process lives. The host watch adopts them once they answer and releases
+ * them once the process exits or its handoff listener stays gone.
  */
 const unadoptedHosts = new Map<number, GatewayHandoffManifest>();
-let recoveryHandler: (() => void) | null = null;
+/** Consecutive watch attempts that found no handoff listener at a live pid. */
+const listenerMissingStrikes = new Map<number, number>();
+const LISTENER_MISSING_STRIKES_TO_RELEASE = 2;
+let recoveryHandler: ((runtimeIds?: string[]) => void) | null = null;
 let recoveryPassScheduled = false;
+const pendingRecoveryRuntimeIds = new Set<string>();
 let hostWatchTimer: NodeJS.Timeout | null = null;
 let hostWatchRunning = false;
 const defaultPidAlive = (pid: number): boolean => isGatewayHandoffPidAlive(pid);
@@ -79,26 +85,31 @@ export function setHandoffPidAliveCheckForTest(check: ((pid: number) => boolean)
 /**
  * startup.ts registers the same interrupted-runtime recovery pass it runs at
  * boot, so runtimes a host interrupts (drain timeout / host crash) get the
- * normal task-pause + main-chat checkpoint handling.
+ * normal task-pause + main-chat checkpoint handling. The handler receives the
+ * ids a previous gateway released; it must not touch anything else.
  */
-export function setHandoffRecoveryHandler(handler: (() => void) | null): void {
+export function setHandoffRecoveryHandler(handler: ((runtimeIds?: string[]) => void) | null): void {
   recoveryHandler = handler;
 }
 
-function scheduleRecoveryPass(reason: string): void {
-  if (!recoveryHandler || recoveryPassScheduled) return;
+function scheduleRecoveryPass(reason: string, runtimeIds: string[]): void {
+  if (!recoveryHandler || !runtimeIds.length) return;
   // A gateway that is itself draining is no longer the owner of new work; the
   // newest replacement (which also adopted this host) runs recovery instead.
   if (isGatewayDraining()) {
     console.log(`[gateway-handoff] skipped interrupted-runtime recovery (${reason}): this gateway is draining`);
     return;
   }
+  for (const id of runtimeIds) pendingRecoveryRuntimeIds.add(id);
+  if (recoveryPassScheduled) return;
   recoveryPassScheduled = true;
   setTimeout(() => {
     recoveryPassScheduled = false;
+    const ids = Array.from(pendingRecoveryRuntimeIds);
+    pendingRecoveryRuntimeIds.clear();
     try {
-      console.log(`[gateway-handoff] running interrupted-runtime recovery (${reason})`);
-      recoveryHandler?.();
+      console.log(`[gateway-handoff] running interrupted-runtime recovery for ${ids.length} runtime(s) (${reason})`);
+      recoveryHandler?.(ids);
     } catch (error: any) {
       console.warn('[gateway-handoff] recovery pass failed:', error?.message || error);
     }
@@ -119,6 +130,34 @@ function handoffStateDir(): string {
   return getConfig().getConfigDir();
 }
 
+/**
+ * The manifest a host published, or one rebuilt from its pid: the socket path
+ * is derived from the state dir and pid, so a host can be retried even when
+ * its manifest cannot be read.
+ */
+function handoffManifestFor(hostPid: number): GatewayHandoffManifest {
+  const stateDir = handoffStateDir();
+  const published = readGatewayHandoffManifests(stateDir).find((manifest) => manifest.hostPid === hostPid);
+  return published || {
+    version: GATEWAY_HANDOFF_MANIFEST_VERSION,
+    hostPid,
+    processStartedAt: 0,
+    socketPath: resolveGatewayHandoffSocketPath(stateDir, hostPid),
+    startedAt: 0,
+    reason: 'unknown',
+    runtimeIds: [],
+  };
+}
+
+/** Control requests reach a mirror's owner only through a connected client. */
+function isHostControlReachable(hostPid: number): boolean {
+  return adoptedHosts.get(hostPid)?.connected === true;
+}
+
+function installControlForwarder(): void {
+  setRemoteRuntimeControlForwarder(forwardControl, isHostControlReachable);
+}
+
 /** The host is gone: drop its mirrors and send its still-running turns to crash recovery. */
 function routeHostRuntimesToRecovery(hostPid: number, reason: string): LiveRuntimeSnapshot[] {
   for (const runtime of dropRemoteLiveRuntimesForHost(hostPid)) forgetSessionState(runtime);
@@ -127,7 +166,8 @@ function routeHostRuntimesToRecovery(hostPid: number, reason: string): LiveRunti
   invalidateTaskIndexCaches();
   adoptedHosts.delete(hostPid);
   unadoptedHosts.delete(hostPid);
-  if (interrupted.length) scheduleRecoveryPass(`host ${hostPid} lost`);
+  listenerMissingStrikes.delete(hostPid);
+  scheduleRecoveryPass(`host ${hostPid} lost`, interrupted.map((runtime) => runtime.id));
   broadcastWS({ type: 'gateway_handoff_lost', hostPid, reason, interruptedRuntimeIds: interrupted.map((runtime) => runtime.id) });
   return interrupted;
 }
@@ -144,7 +184,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
       const snapshot = upsertRemoteLiveRuntime(hostPid, runtime as Record<string, any>, eventType, extra);
       if (snapshot?.status === 'interrupted') {
         forgetSessionState(snapshot);
-        scheduleRecoveryPass(`host ${hostPid} interrupted runtime ${snapshot.id}`);
+        scheduleRecoveryPass(`host ${hostPid} interrupted runtime ${snapshot.id}`, [snapshot.id]);
       } else if (snapshot && (!before || before.status !== snapshot.status) && snapshot.status !== 'running') {
         forgetSessionState(snapshot);
       }
@@ -166,18 +206,21 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
       invalidateTaskIndexCaches();
       adoptedHosts.delete(hostPid);
       unadoptedHosts.delete(hostPid);
+      listenerMissingStrikes.delete(hostPid);
       console.log(`[gateway-handoff] host ${hostPid} finished draining${interruptedRuntimeIds.length ? ` (${interruptedRuntimeIds.length} runtime(s) interrupted at the drain deadline)` : ''}`);
-      if (interruptedRuntimeIds.length) scheduleRecoveryPass(`host ${hostPid} drain deadline`);
+      scheduleRecoveryPass(`host ${hostPid} drain deadline`, interruptedRuntimeIds);
       broadcastWS({ type: 'gateway_handoff_complete', hostPid, interruptedRuntimeIds });
     },
     hostLost(hostPid, reason) {
-      const manifest = adoptedHosts.get(hostPid)?.manifest || unadoptedHosts.get(hostPid);
+      const known = adoptedHosts.get(hostPid)?.manifest || unadoptedHosts.get(hostPid);
       adoptedHosts.delete(hostPid);
-      if (manifest && handoffPidAlive(hostPid)) {
+      if (handoffPidAlive(hostPid)) {
         // Alive but silent (busy event loop, dropped socket). Re-running its
         // turns now would run each one twice, so they stay owned there; the
-        // host watch re-adopts it or recovers them once the process exits.
-        unadoptedHosts.set(hostPid, manifest);
+        // host watch re-adopts it, or releases them once the process exits or
+        // its handoff listener stays gone.
+        unadoptedHosts.set(hostPid, known || handoffManifestFor(hostPid));
+        installControlForwarder();
         startHostWatch();
         console.warn(`[gateway-handoff] host ${hostPid} stopped answering (${reason}) but is still running; its runtimes stay owned there until it answers or exits`);
         return;
@@ -223,15 +266,32 @@ export async function adoptGatewayHandoffHostsAtBoot(): Promise<{ hosts: number;
     adapter: createRegistryAdapter(),
     connectTimeoutMs: Math.max(1_000, Number(process.env.PROMETHEUS_GATEWAY_HANDOFF_CONNECT_TIMEOUT_MS || 8_000)),
     isPidAlive: handoffPidAlive,
+    // Register each host the moment it is adopted: if its connection drops
+    // while later hosts are still being tried, its callbacks must find it.
+    onAdopted: (client) => {
+      adoptedHosts.set(client.hostPid, client);
+      installControlForwarder();
+    },
   });
-  for (const client of result.hosts) adoptedHosts.set(client.hostPid, client);
+  const held: GatewayHandoffManifest[] = [];
   for (const manifest of result.unreachableLive) {
-    const held = holdUnadoptedHost(manifest);
-    console.warn(`[gateway-handoff] host ${manifest.hostPid} is running but sent no handshake; its ${held} running runtime(s) stay owned there until it answers or exits`);
+    if (adoptedHosts.has(manifest.hostPid) || unadoptedHosts.has(manifest.hostPid)) continue;
+    const count = holdUnadoptedHost(manifest);
+    held.push(manifest);
+    console.warn(`[gateway-handoff] host ${manifest.hostPid} is running but sent no handshake; its ${count} running runtime(s) stay owned there until it answers or exits`);
   }
-  if (adoptedHosts.size || unadoptedHosts.size) setRemoteRuntimeControlForwarder(forwardControl);
+  // A hot restart names its predecessor. Enroll it even without a usable
+  // manifest so its exit is noticed and its turns are released then.
+  const expectedHostPid = process.env.PROMETHEUS_HOT_RESTART === '1' ? Number(process.env.PROMETHEUS_HANDOFF_HOST_PID || 0) : 0;
+  if (expectedHostPid > 0 && expectedHostPid !== process.pid && !adoptedHosts.has(expectedHostPid)
+    && !unadoptedHosts.has(expectedHostPid) && handoffPidAlive(expectedHostPid)) {
+    const manifest = handoffManifestFor(expectedHostPid);
+    holdUnadoptedHost(manifest);
+    held.push(manifest);
+  }
+  if (adoptedHosts.size || unadoptedHosts.size) installControlForwarder();
   startHostWatch();
-  return { hosts: result.hosts.length, staleManifests: result.staleManifests, unreachable: result.unreachable, unadopted: result.unreachableLive.length };
+  return { hosts: result.hosts.length, staleManifests: result.staleManifests, unreachable: result.unreachable, unadopted: held.length };
 }
 
 function startHostWatch(): void {
@@ -241,15 +301,23 @@ function startHostWatch(): void {
   hostWatchTimer.unref?.();
 }
 
+function releaseGoneHost(hostPid: number, reason: string): void {
+  removeGatewayHandoffManifest(handoffStateDir(), hostPid);
+  const interrupted = routeHostRuntimesToRecovery(hostPid, reason);
+  console.warn(`[gateway-handoff] host ${hostPid} is gone without finishing its handoff (${reason}); ${interrupted.length} runtime(s) routed to crash recovery`);
+}
+
 /**
  * Ownership check for previous gateways, run every few seconds. Mirrors and
- * held turns must never outlive their host: a host whose process exited, or
- * that stopped hosting (its drain ended and removed its manifest) while
- * nothing here was connected to it, has its mirrors dropped and its
- * still-running ledger entries routed to crash recovery. On 2026-12-02 four
- * mirrors of a dead host blocked a queued restart, and with it every scheduled
- * run, for 218 minutes. Live hosts that never finished the handshake are
- * retried and adopted as soon as they answer.
+ * held turns must never outlive their host. On 2026-12-02 four mirrors of a
+ * dead host blocked a queued restart, and every scheduled run behind it, for
+ * 218 minutes. A host is released (mirrors dropped, still-running ledger
+ * entries routed to crash recovery once) only when its process is gone, or
+ * when two attempts in a row find no handoff listener at its socket path (it
+ * stopped hosting, or its pid now belongs to another process). Neither an
+ * unreadable manifest nor a slow or busy listener releases a live host. Live
+ * hosts that never finished the handshake are retried and adopted once they
+ * answer.
  */
 export async function runGatewayHandoffHostWatch(): Promise<{ recovered: number[]; adopted: number[] }> {
   const outcome = { recovered: [] as number[], adopted: [] as number[] };
@@ -259,26 +327,18 @@ export async function runGatewayHandoffHostWatch(): Promise<{ recovered: number[
   if (!watched.size) return outcome;
   hostWatchRunning = true;
   try {
-    const manifests = new Map(readGatewayHandoffManifests(handoffStateDir()).map((manifest) => [manifest.hostPid, manifest] as const));
     for (const hostPid of watched) {
-      const client = adoptedHosts.get(hostPid);
+      if (isGatewayDraining()) break;
+      const owner = adoptedHosts.get(hostPid);
       // A connected client already reports its host's exit (hostLost/hostDrained).
-      if (client && isActiveClientState(client.currentState)) continue;
-      const manifest = manifests.get(hostPid);
-      if (manifest && handoffPidAlive(hostPid)) {
-        if (!unadoptedHosts.has(hostPid)) unadoptedHosts.set(hostPid, manifest);
+      if (owner && isActiveClientState(owner.currentState)) continue;
+      if (!handoffPidAlive(hostPid)) {
+        releaseGoneHost(hostPid, 'host_exited');
+        outcome.recovered.push(hostPid);
         continue;
       }
-      removeGatewayHandoffManifest(handoffStateDir(), hostPid);
-      const interrupted = routeHostRuntimesToRecovery(hostPid, 'host_exited_unadopted');
-      console.warn(`[gateway-handoff] host ${hostPid} is gone without finishing its handoff; ${interrupted.length} runtime(s) routed to crash recovery`);
-      outcome.recovered.push(hostPid);
-    }
-    for (const [hostPid, manifest] of Array.from(unadoptedHosts.entries())) {
-      if (adoptedHosts.has(hostPid)) {
-        unadoptedHosts.delete(hostPid);
-        continue;
-      }
+      const manifest = unadoptedHosts.get(hostPid) || handoffManifestFor(hostPid);
+      unadoptedHosts.set(hostPid, manifest);
       const client = new GatewayHandoffClient({
         manifest,
         adapter: createRegistryAdapter(),
@@ -286,14 +346,38 @@ export async function runGatewayHandoffHostWatch(): Promise<{ recovered: number[
         isPidAlive: handoffPidAlive,
         stateDir: handoffStateDir(),
       });
-      if (await client.connect()) {
+      const answered = await client.connect();
+      if (isGatewayDraining()) {
+        // This process started handing off while the attempt ran: the newest
+        // replacement owns every upstream host now.
+        client.close();
+        break;
+      }
+      if (answered) {
+        listenerMissingStrikes.delete(hostPid);
         unadoptedHosts.delete(hostPid);
         adoptedHosts.set(hostPid, client);
-        setRemoteRuntimeControlForwarder(forwardControl);
+        installControlForwarder();
         console.log(`[gateway-handoff] adopted host ${hostPid} on retry`);
         outcome.adopted.push(hostPid);
-      } else if (client.currentState !== 'lost') {
-        client.close();
+        continue;
+      }
+      if (client.currentState === 'lost') {
+        // The process exited during the attempt; hostLost already released it.
+        outcome.recovered.push(hostPid);
+        continue;
+      }
+      const listenerMissing = client.lastAttemptOutcome === 'listener_missing';
+      client.close();
+      if (!listenerMissing) {
+        listenerMissingStrikes.delete(hostPid);
+        continue;
+      }
+      const strikes = (listenerMissingStrikes.get(hostPid) || 0) + 1;
+      listenerMissingStrikes.set(hostPid, strikes);
+      if (strikes >= LISTENER_MISSING_STRIKES_TO_RELEASE) {
+        releaseGoneHost(hostPid, 'host_listener_gone');
+        outcome.recovered.push(hostPid);
       }
     }
   } finally {
@@ -344,6 +428,7 @@ export function closeAdoptedHandoffHosts(): void {
   for (const client of adoptedHosts.values()) client.close();
   adoptedHosts.clear();
   unadoptedHosts.clear();
+  listenerMissingStrikes.clear();
   setRemoteRuntimeControlForwarder(null);
 }
 
@@ -408,6 +493,10 @@ export async function prepareGatewayHandoffHost(input: { reason: string; restart
 
 /** Phase 2: route ledger writes, broadcasts, and drain mode to a prepared host. */
 export function activateGatewayHandoffHost(host: GatewayHandoffHost): void {
+  // This process stops being the replacement. Hand every upstream host to the
+  // newest gateway: a client kept here would reconnect, evict the newest
+  // replacement's connection, and keep writing that host's mirrors.
+  closeAdoptedHandoffHosts();
   activeHost = host;
   suspendRuntimeProgressLeaseWrites();
   setLiveRuntimePersistenceSink({

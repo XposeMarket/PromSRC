@@ -984,11 +984,15 @@ async function runSupervisedGateway(): Promise<void> {
     await sleep(15_000);
     if (stopping) break;
     const now = Date.now();
-    const probe = await probeGatewayHealth();
-    // launch() assigns through a nested closure, which TypeScript's control-flow
-    // analysis does not model after the initial null assignment.
+    // Sample the child before probing. launch() assigns through a nested
+    // closure, which TypeScript's control-flow analysis does not model after
+    // the initial null assignment.
     const observedChild = child as ChildProcess | null;
     const childPid = observedChild?.pid;
+    const probe = await probeGatewayHealth();
+    // A handoff or relaunch during the probe: the result belongs to neither
+    // child, so it must not count against the new one.
+    if ((child as ChildProcess | null) !== observedChild) continue;
     consecutiveFailures = nextGatewayHealthFailureCount({
       previousCount: consecutiveFailures,
       previousChildPid: failureChildPid,
