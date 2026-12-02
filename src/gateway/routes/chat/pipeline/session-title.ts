@@ -1,86 +1,172 @@
-import { getOllamaClient } from '../../../../agents/ollama-client';
-import { getSession, autoNameSession } from '../../../session';
+// Opt-in metadata on an already necessary assistant response. This module has
+// no provider client, tools, timers or access to any session other than its owner.
+import { autoNameSession, getLoadedSession } from '../../../session';
 
+const PREFIX = '[[prom-title:';
+const MAX_HEADER = 100;
+export const TITLE_HINT = `Optional sidebar name: when the topic is clear, you may start your normal response with one line [[prom-title:Short Specific Topic]] then a newline. Use 3–7 words, no secrets or personal details. Skip for greetings, uncertainty, or exact-format output. Never send just a name or call a tool for it.`;
 
+const MAX_LEAD = 16;
 
-export function cleanGeneratedSessionTitle(raw: unknown): string {
-  let title = String(raw || '').trim();
-  const match = title.match(/\[\s*Title\s*:\s*([^\]]+)\]/i) || title.match(/^Title\s*:\s*(.+)$/i);
-  if (match) title = match[1] || '';
-  title = title
-    .split(/\r?\n/)[0]
-    .replace(/^["'`*_ \t]+|["'`*_ \t]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[.!?;:,\-]+$/g, '')
-    .trim();
-  if (!title) return '';
-  if (/^(?:new chat|untitled|greeting|hello|hey|hi)$/i.test(title)) return '';
-  if (/^(?:name this|chat thread|conversation|short helpful title)$/i.test(title)) return '';
-  const words = title.split(/\s+/).filter(Boolean);
-  if (words.length > 8) title = words.slice(0, 8).join(' ');
-  return title.slice(0, 60).trim();
+function titleValue(line: string): string {
+  if (!line.endsWith(']]') || line.length > MAX_HEADER) return '';
+  const title = line.slice(PREFIX.length, -2).trim().replace(/ +/g, ' ');
+  if (!title || title.length > 60 || /[\p{C}\p{Zl}\p{Zp}<>\[\]@\\]/u.test(title) || !/[\p{L}\p{N}]/u.test(title)) return '';
+  if (/^(?:short specific topic|new chat|untitled|greeting|hello|hey|hi|conversation)$/i.test(title) || /\b(?:sk-|gh[pousr]_|AKIA)[\w-]{8,}/i.test(title)) return '';
+  return title;
 }
 
-export function sessionTitleTranscript(session: ReturnType<typeof getSession>): { transcript: string; userCount: number; hasSubstantiveUserText: boolean } {
-  const messages = Array.isArray(session?.history) ? session.history : [];
-  const visible = messages
-    .filter((msg: any) => {
-      const role = String(msg?.role || '').toLowerCase();
-      if (role !== 'user' && role !== 'assistant' && role !== 'ai') return false;
-      const content = String(msg?.content || '').trim();
-      if (!content) return false;
-      if (/^\s*(?:\[Title:|Title:)/i.test(content)) return false;
-      return true;
-    })
-    .slice(0, 6);
-  const userMessages = visible.filter((msg: any) => String(msg?.role || '').toLowerCase() === 'user');
-  const hasSubstantiveUserText = userMessages.some((msg: any) => {
-    const text = String(msg?.content || '').trim();
-    return text.length >= 8 && !/^(?:hi|hey|hello|yo|good morning|good afternoon|good evening|what'?s up|sup)[.!?\s]*$/i.test(text);
-  });
-  const transcript = visible
-    .map((msg: any) => {
-      const role = String(msg?.role || '').toLowerCase() === 'user' ? 'User' : 'Prometheus';
-      const content = String(msg?.content || '').replace(/\s+/g, ' ').trim().slice(0, 500);
-      return `${role}: ${content}`;
-    })
-    .join('\n')
-    .slice(0, 2200);
-  return { transcript, userCount: userMessages.length, hasSubstantiveUserText };
+type Phase = 'lead' | 'header' | 'trail' | 'drop' | 'body';
+
+// Before the reserved prefix only a short whitespace run and one optional ** may
+// appear. Anything else that cannot become the prefix is released at once.
+function leadInfo(s: string): { state: 'need' | 'miss' | 'match'; start: number; bold: boolean } {
+  const ws = /^\s*/.exec(s)![0].length;
+  if (ws > MAX_LEAD) return { state: 'miss', start: 0, bold: false };
+  let start = ws, bold = false;
+  if (s.startsWith('**', start)) { bold = true; start += 2; }
+  else if (s.slice(start) === '*') return { state: 'need', start, bold };
+  const rest = s.slice(start);
+  if (rest.length < PREFIX.length) return { state: PREFIX.startsWith(rest) ? 'need' : 'miss', start, bold };
+  return { state: rest.startsWith(PREFIX) ? 'match' : 'miss', start, bold };
 }
 
-export async function maybeAutoNameChatSession(sessionId: string): Promise<string | null> {
-  const session = getSession(sessionId);
-  if (!session || session.autoTitleLocked === true) return null;
-  const { transcript, userCount, hasSubstantiveUserText } = sessionTitleTranscript(session);
-  if (!transcript || !hasSubstantiveUserText || userCount < 1 || userCount > 3) return null;
-
-  const prompt = [
-    'Name this Prometheus chat thread based on the context so far.',
-    'Return ONLY this exact shape: [Title:Short Helpful Title]',
-    'Rules: 3-7 words, specific to the task, no quotes, no markdown, no trailing punctuation, never use "New chat".',
-    '',
-    'Transcript:',
-    transcript,
-  ].join('\n');
-
-  let title = '';
-  try {
-    const generated = await Promise.race([
-      getOllamaClient().generate(prompt, 'executor', {
-        temperature: 0,
-        num_predict: 32,
-        think: 'none',
-        usageContext: { sessionId },
-      } as any),
-      new Promise<string>((resolve) => setTimeout(() => resolve(''), 3000)),
-    ]);
-    title = cleanGeneratedSessionTitle(generated);
-  } catch (err: any) {
-    console.warn('[chat-title] failed to generate session title:', err?.message || err);
+// One assistant item. A header ends at the first ]] within MAX_HEADER; only when
+// no such ]] arrives before a newline (or MAX_HEADER passes) is the rest of that
+// line dropped. Text after a valid header is ordinary text and streams at once.
+class ItemHeader {
+  private phase: Phase = 'lead';
+  private held = '';
+  private start = 0;
+  private bold = false;
+  reserved = false;
+  title = '';
+  push(text: string): string {
+    if (!text || this.phase === 'body') return text;
+    if (this.phase === 'drop') return this.dropTo(text);
+    this.held += text;
+    if (this.phase === 'lead') {
+      const info = leadInfo(this.held);
+      if (info.state === 'need') return '';
+      if (info.state === 'miss') return this.release();
+      this.phase = 'header';
+      this.reserved = true;
+      this.start = info.start;
+      this.bold = info.bold;
+    }
+    return this.phase === 'header' ? this.header() : this.trail();
   }
+  close(): string {
+    let tail = '';
+    if (this.phase === 'lead') {
+      const reserved = /^\s*(?:\*\*)?\[\[prom-/.test(this.held);
+      this.reserved ||= reserved;
+      if (!reserved) tail = this.held;
+    }
+    this.phase = 'body';
+    this.held = '';
+    return tail;
+  }
+  private release(): string {
+    const text = this.held;
+    this.held = '';
+    this.phase = 'body';
+    return text;
+  }
+  private dropTo(text: string): string {
+    const nl = text.indexOf('\n');
+    if (nl < 0) return '';
+    this.phase = 'body';
+    return text.slice(nl + 1);
+  }
+  private header(): string {
+    const limit = this.start + MAX_HEADER;
+    const close = this.held.indexOf(']]', this.start);
+    const nl = this.held.indexOf('\n', this.start);
+    if (close >= 0 && close + 2 <= limit && (nl < 0 || close < nl)) {
+      this.title = titleValue(this.held.slice(this.start, close + 2));
+      this.held = this.held.slice(close + 2);
+      this.phase = 'trail';
+      return this.trail();
+    }
+    if (nl >= 0) {
+      const rest = this.held.slice(nl + 1);
+      this.held = '';
+      this.phase = 'body';
+      return rest;
+    }
+    if (this.held.length >= limit) {
+      this.held = '';
+      this.phase = 'drop';
+    }
+    return '';
+  }
+  // After a valid header: an optional closing ** (bold form), then one space, or
+  // one line break plus one blank line. Waits only for the few chars that decide.
+  private trail(): string {
+    const s = this.held;
+    let i = 0;
+    if (this.bold) {
+      if (s.startsWith('**')) i = 2;
+      else if ('**'.startsWith(s)) return '';
+    }
+    const rest = s.slice(i);
+    let skip = 0;
+    if (rest.startsWith(' ')) skip = 1;
+    else if (rest === '' || rest === '\r') return '';
+    else if (rest.startsWith('\n') || rest.startsWith('\r\n')) {
+      skip = rest[0] === '\n' ? 1 : 2;
+      const after = rest.slice(skip);
+      if (after === '' || after === '\r') return '';
+      if (after.startsWith('\n')) skip += 1;
+      else if (after.startsWith('\r\n')) skip += 2;
+    }
+    this.phase = 'body';
+    this.held = '';
+    return rest.slice(skip);
+  }
+}
 
-  if (!title) return null;
-  const summary = autoNameSession(sessionId, title);
-  return summary?.title || null;
+export class TitlePass {
+  private item = new ItemHeader();
+  private offsets: number[] = [];
+  private length = 0;
+  private streamedTitle = '';
+  push(delta: string): string { this.length += delta.length; return this.item.push(delta); }
+  endItem(): string {
+    const tail = this.item.close();
+    this.streamedTitle ||= this.item.title;
+    return tail;
+  }
+  startItem(): string {
+    const tail = this.endItem();
+    if (this.length && this.offsets.at(-1) !== this.length) this.offsets.push(this.length);
+    this.item = new ItemHeader();
+    return tail;
+  }
+  finish(raw: string): { text: string; title: string; markerOnly: boolean } {
+    // Some adapters return just the final item instead of all streamed items.
+    // In that case it is its own item; never scan arbitrary body text for tags.
+    const starts = raw.length === this.length ? [0, ...this.offsets] : [0];
+    let text = '', title = '', reserved = false;
+    for (let i = 0; i < starts.length; i++) {
+      const item = new ItemHeader();
+      text += item.push(raw.slice(starts[i], starts[i + 1])) + item.close();
+      reserved ||= item.reserved;
+      title ||= item.title;
+    }
+    return { text, title: title || this.streamedTitle, markerOnly: reserved && !text.trim() };
+  }
+}
+
+export function beginChatTitle(sessionId: string, message: string) {
+  const owner = getLoadedSession(sessionId);
+  if (!owner || owner.autoTitleLocked || owner.externalAgent || owner.externalImport || message.includes(PREFIX)) return undefined;
+  let candidate = '';
+  return {
+    offer(title: string) { candidate ||= title; },
+    commit(): string | undefined {
+      return candidate && autoNameSession(sessionId, candidate, owner) ? candidate : undefined;
+    },
+  };
 }
