@@ -7,6 +7,11 @@
 // 12 tool results instead. This pins: compaction anchors on the provider's own
 // count, actually starts below the clearing trigger, the pressure router reads
 // what compaction records, and any clearing is reported (stream + non-stream).
+//
+// Same day, follow-up: the 45% backstop pulled every Claude 5.5 compaction down
+// to 427.5k on a 1M window (Raul: "why is this compacting already"). The
+// backstop now sits at the window's real limit, so compaction honors the memory
+// size the user chose.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,6 +42,11 @@ const budget = {
   inputBudgetTokens: AUTO_BUDGET_TRIGGER, compactionTriggerTokens: AUTO_BUDGET_TRIGGER, toolContextBudgetTokens: 152_501, summaryBudgetTokens: 76_250,
 };
 const incidentUsage = { inputTokens: 80, cacheReadTokens: 431_113, cacheWriteTokens: 5_687, outputTokens: 2_400, source: 'provider' as const };
+// A turn that has reached the capped 1M trigger (what starts a compaction).
+const fullUsage = { ...incidentUsage, cacheReadTokens: 916_848 };
+const CLEARING_1M = 967_232; // 1M minus the 32,768 output reserve
+const CLEARING_MARGIN_1M = 48_361; // 5% of the clearing trigger
+const MID_TRIGGER_1M = 918_871; // clearing minus the proportional 5% margin
 const clearedEdit = { type: 'clear_tool_uses_20250919', cleared_tool_uses: 30, cleared_input_tokens: 181_000 };
 
 function toolTurn(rounds: number): Msg[] {
@@ -59,9 +69,10 @@ async function main() {
   const { AnthropicAdapter } = require('../../../../providers/anthropic-adapter') as typeof import('../../../../providers/anthropic-adapter');
 
   // --- Clearing trigger: one definition shared by the adapter and compaction.
-  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 1_000_000), 450_000);
-  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-haiku-5-5', 1_000_000), 450_000);
-  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 100_000), 50_000, 'floor for small custom budgets');
+  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 1_000_000), CLEARING_1M, 'backstop at the real limit, not 45%');
+  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-haiku-5-5', 1_000_000), CLEARING_1M);
+  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 200_000), 184_000, '200k keeps its 16k output reserve free');
+  assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 100_000), 92_000, 'small custom budgets keep an 8% reserve');
   assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-4-8', 1_000_000), 0, 'not enabled outside the 5.5 family');
   assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 1_000_000, { context: { tool_result_elision: false } }), 0);
   assert.equal(editing.anthropicToolClearingTriggerTokens('claude-opus-5-5', 0), 0);
@@ -74,7 +85,32 @@ async function main() {
 
   // --- Compaction's in-turn trigger sits below the backstop.
   const midTrigger = compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, opus, {});
-  assert.equal(midTrigger, 427_500, '450k clearing trigger minus 22.5k headroom');
+  assert.equal(midTrigger, MID_TRIGGER_1M, '1M budget retains a proportional 5% margin before clearing');
+  assert.equal(CLEARING_1M - midTrigger, CLEARING_MARGIN_1M, '1M margin is exactly 5% of the clearing trigger');
+  assert.ok(midTrigger > 0.9 * 1_000_000, 'a 1M chat compacts past 90%, not at 427.5k (the Dec 1 regression)');
+  // Small selected budgets already leave more than a 5% clearing margin.
+  const { buildContextBudget } = require('../../../context/model-context') as typeof import('../../../context/model-context');
+  const expectedSmallAutoTriggers = new Map([[32_000, 22_464], [64_000, 48_000]]);
+  for (const window of [32_000, 64_000]) {
+    const profile = { ...opus, contextWindowTokens: window, reasoningBudgetTokens: 10_000 } as unknown as Profile;
+    const auto = buildContextBudget(profile, { compactionThreshold: 'auto' }).compactionTriggerTokens;
+    const trigger = compaction.midWorkflowTriggerTokens(auto, profile, {});
+    assert.equal(auto, expectedSmallAutoTriggers.get(window), `${window}: fixture base budget`);
+    assert.equal(trigger, auto, `${window}: selected budget remains honored when its existing margin is safe`);
+  }
+  // A 1M profile whose advertised output budget is just 8k otherwise collides
+  // with clearing. It must retain the same relative 5% margin, not a one-token gap.
+  const shortOutputProfile = { ...opus, maxOutputTokens: 8_192 } as unknown as Profile;
+  const shortOutputBudget = buildContextBudget(shortOutputProfile, { compactionThreshold: 'auto' }).compactionTriggerTokens;
+  const shortOutputTrigger = compaction.midWorkflowTriggerTokens(shortOutputBudget, shortOutputProfile, {});
+  assert.ok(shortOutputBudget > MID_TRIGGER_1M, '8k-output 1M profile needs a clearing cap');
+  assert.equal(shortOutputTrigger, MID_TRIGGER_1M, '8k-output 1M profile keeps the exact relative-margin cap');
+  assert.ok(shortOutputTrigger <= CLEARING_1M - 16_000, '8k-output 1M profile stays at least 16k below clearing');
+  const shortOutput200kProfile = { ...opus, contextWindowTokens: 200_000, maxOutputTokens: 8_192 } as unknown as Profile;
+  const shortOutput200kBudget = buildContextBudget(shortOutput200kProfile, { compactionThreshold: 'auto' }).compactionTriggerTokens;
+  const shortOutput200kTrigger = compaction.midWorkflowTriggerTokens(shortOutput200kBudget, shortOutput200kProfile, {});
+  assert.equal(shortOutput200kTrigger, 168_000, '8k-output 200k profile keeps the 16k absolute clearing margin');
+  assert.ok(184_000 - shortOutput200kTrigger >= 16_000, '8k-output 200k profile stays at least 16k below clearing');
   assert.equal(compaction.midWorkflowTriggerTokens(400_000, opus, {}), 400_000, 'a lower user threshold still wins');
   assert.equal(compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, opus, { context: { tool_result_elision: false } }), AUTO_BUDGET_TRIGGER, 'no backstop, no cap');
   assert.equal(compaction.midWorkflowTriggerTokens(AUTO_BUDGET_TRIGGER, { ...opus, providerId: 'openai_codex', model: 'gpt-6.1-sol' }, {}), AUTO_BUDGET_TRIGGER);
@@ -123,20 +159,23 @@ async function main() {
   const before = messages.length;
   const estimateOnly = await run();
   assert.equal(estimateOnly.compacted, false);
-  assert.equal(estimateOnly.triggerTokens, 427_500);
+  assert.equal(estimateOnly.triggerTokens, MID_TRIGGER_1M);
   assert.equal(started.length, 0, 'text estimate alone (the old behavior) never starts a compaction here');
-  const anchored = await run(observed);
+  assert.equal((await run(observed)).compacted, false);
+  assert.equal(started.length, 0, 'the 437k incident turn no longer compacts a 1M chat early');
+  const full = compaction.observeProviderContext({ usage: fullUsage }, messages.length, opus);
+  const anchored = await run(full);
   assert.equal(started.length, 1, 'provider-observed size starts a compaction');
-  assert.equal(started[0].trigger_tokens, 427_500);
-  assert.ok(Number(started[0].projected_tokens) >= 427_500);
+  assert.equal(started[0].trigger_tokens, MID_TRIGGER_1M);
+  assert.ok(Number(started[0].projected_tokens) >= MID_TRIGGER_1M);
   assert.equal(anchored.projectedTokens, started[0].projected_tokens);
   assert.equal(messages.length, before, 'an aborted attempt leaves the transcript untouched');
 
   // --- The pressure router reads with the same route key compaction recorded under.
   const route = compaction.midWorkflowPressureRoute(opus, budget);
-  assert.equal(route.compactionTriggerTokens, 427_500);
+  assert.equal(route.compactionTriggerTokens, MID_TRIGGER_1M);
   assert.equal(getCompactionRequestPressure(sessionId, getSession(sessionId), route), anchored.projectedTokens, 'router key matches the recorded pressure');
-  assert.equal(getCompactionRequestPressure(sessionId, getSession(sessionId), { ...route, compactionTriggerTokens: AUTO_BUDGET_TRIGGER }), undefined, 'the uncapped key would miss');
+  assert.equal(getCompactionRequestPressure(sessionId, getSession(sessionId), { ...route, compactionTriggerTokens: AUTO_BUDGET_TRIGGER - 1 }), undefined, 'a different trigger key misses');
 
   // --- Applied edits are parsed, and only reported when something was cleared.
   assert.deepEqual(editing.parseAppliedContextEdits({ applied_edits: [clearedEdit] }), { clearedToolUses: 30, clearedInputTokens: 181_000 });
@@ -175,8 +214,8 @@ async function main() {
     const result = await adapter.chat([{ role: 'user', content: 'go' }], 'claude-opus-5-5', options());
     const sentEdit = request?.context_management?.edits?.[0];
     assert.equal(sentEdit?.type, 'clear_tool_uses_20250919');
-    assert.equal(sentEdit?.trigger?.value, 450_000);
-    assert.equal(sentEdit?.clear_at_least?.value, 45_000);
+    assert.equal(sentEdit?.trigger?.value, CLEARING_1M);
+    assert.equal(sentEdit?.clear_at_least?.value, 96_723);
     assert.deepEqual(result.contextEdits, { clearedToolUses: 30, clearedInputTokens: 181_000 }, 'non-stream report');
 
     for (const where of ['top', 'delta'] as const) {
