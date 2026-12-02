@@ -20,7 +20,30 @@ import {
   onForegroundUserSteer,
 } from '../../../live-runtime-registry';
 import { getModelCallWorkerPoolStatus } from '../../../process/model-call-worker-pool';
-import { stripExplicitThinkTags } from '../../../comms/reply-processor';
+
+// Public text of an interrupted attempt's raw token stream, by the same rule as
+// the main-chat stream buffer: once inside a think block, further openers are
+// ignored until a closer arrives, so a quoted opener inside unfinished thinking
+// cannot re-expose private text. Tags match on the original string (no
+// lowercased copy, so Unicode case expansion cannot shift offsets); stray
+// closers and a trailing half-streamed opener the user never saw are dropped.
+export function publicPartialText(raw: string): string {
+  let out = '';
+  let rest = String(raw || '');
+  while (rest) {
+    const open = rest.search(/<think>/i);
+    if (open < 0) { out += rest; break; }
+    out += rest.slice(0, open);
+    const after = rest.slice(open + '<think>'.length);
+    const close = after.search(/<\/think>/i);
+    if (close < 0) break;
+    rest = after.slice(close + '</think>'.length);
+  }
+  out = out.replace(/<\/think>/gi, '');
+  const halfTag = out.match(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i);
+  if (halfTag && halfTag.index !== undefined) out = out.slice(0, halfTag.index);
+  return out.trim();
+}
 
 export type SteerPreemptionRoute = 'anthropic_messages' | 'codex_responses';
 
@@ -291,10 +314,8 @@ export class SteerPreemptionTurn {
     this.replacementRound = true;
     // The replacement model sees only what the user saw: inline think blocks in
     // raw token text (including one still open at the preempt) are dropped.
-    // A preempt can also land mid-tag: drop a trailing, half-streamed opening tag.
-    const text = stripExplicitThinkTags(String(visibleText || '')).cleaned
-      .replace(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '')
-      .trim();
+    // A preempt can also land mid-tag: publicPartialText drops a half-streamed opener.
+    const text = publicPartialText(String(visibleText || ''));
     this.pendingPartial = text ? { index: messageCount, text } : null;
   }
 

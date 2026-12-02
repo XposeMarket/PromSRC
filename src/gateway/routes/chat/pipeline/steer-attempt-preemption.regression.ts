@@ -311,6 +311,11 @@ async function attemptChecks(m: Mod) {
     assert.equal(partialOf(`${wide} visible <THINK>SECRET`), `${wide} visible`, 'only the public prefix reaches the replacement request');
     assert.equal(partialOf('a <think>SECRET_B</think> b </think> c <thi'), 'a  b  c');
     assert.equal(partialOf('plain text'), 'plain text');
+    // A quoted opener inside still-open thinking never re-exposes private text
+    // (same rule as the main-chat stream buffer).
+    assert.equal(partialOf('Public. <think> PRIVATE_MARKER: document <think>'), 'Public.');
+    assert.equal(partialOf('Public. <think>x</think> more <think> PRIVATE_Q <think> PRIVATE_R'), 'Public.  more');
+    assert.equal(m.publicPartialText('Public. <think> PRIVATE_MARKER: document <think>'), 'Public.');
   }
 }
 

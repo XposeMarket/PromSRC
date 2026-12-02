@@ -113,6 +113,14 @@ async function main() {
   steer('second preemption');
   assert.equal((beforeRows().at(-1) as any).content, 'Replacement text', 'fresh provider attempt starts outside any think block');
 
+  // A quoted opener inside still-open thinking never re-exposes private text
+  // (same input the replacement-history regression uses for publicPartialText).
+  frame('provider_attempt_superseded', { attemptId: 'a2', beforeDispatch: false, visibleChars: 16 });
+  frame('token', { text: 'Public. <think> PRIVATE_MARKER: document <think>' });
+  steer('quoted opener');
+  assert.equal((beforeRows().at(-1) as any).content, 'Public.', 'only the public prefix persists');
+  frame('provider_attempt_superseded', { attemptId: 'a3', beforeDispatch: false, visibleChars: 7 });
+
   // Replacement final stream is not part of the split: text after the boundary stays out of before rows.
   frame('token', { text: 'Final answer' });
   assert.equal(beforeRows().every((e: any) => !String(e.content).includes('Final answer')), true);
