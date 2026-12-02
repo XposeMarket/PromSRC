@@ -1642,7 +1642,10 @@ function isStaleIndexedSummary(summary: SessionSummary): boolean {
   if (isCommandTitleText(summary.title)) return true;
   if (!(summary.messageCount > 0)) return false;
   const preview = String(summary.preview || '').trim();
-  return summary.lastModel === undefined
+  // A chat with no assistant turn has no model to record, so `lastModel` stays
+  // undefined for it forever. Treating that as stale re-read every user-only
+  // transcript on every boot. Only a row that has an answer but no model is stale.
+  return (summary.lastModel === undefined && summary.lastAssistantAt !== undefined)
     || !summary.lastMessageAt
     || !preview
     // Legacy rows copied the title into the preview. A one-message chat
@@ -1763,10 +1766,13 @@ function getSortedSessionSummaries(
   scope?: SessionListOptions['scope'],
   state: SessionListOptions['state'] = 'active',
   pinnedOnly = false,
+  scheduleRepair = true,
 ): SessionSummary[] {
   ensureSessionDir();
   let index = loadSessionIndex();
-  if (!sessionIndexRepairCheckAttempted) {
+  // Callers that only need the in-memory index (sidebar reorder) pass
+  // scheduleRepair=false so they never start the transcript-wide repair.
+  if (!sessionIndexRepairCheckAttempted && scheduleRepair) {
     const hasSessionFiles = fs.readdirSync(SESSION_DIR).some((f) => f.endsWith('.json') && f !== '_index.json');
     if (hasSessionFiles) {
       sessionIndexRepairCheckAttempted = true;
@@ -4138,14 +4144,19 @@ export function reorderSessionSidebar(
     .filter((id) => isSafeStorageId(id)))];
   if (!requestedIds.length) return [];
 
+  // Index-only listing: a reorder must not start the transcript-wide repair.
   const available = getSortedSessionSummaries(
     options.channel || 'web',
     true,
     'all',
     options.state || 'all',
+    false,
+    false,
   );
   const availableIds = available.map((summary) => summary.id);
   const availableSet = new Set(availableIds);
+  // Unknown-only request: nothing to move, so the stored order is left alone.
+  if (!requestedIds.some((id) => availableSet.has(id))) return [];
   const orderedIds = [
     ...requestedIds.filter((id) => availableSet.has(id)),
     ...availableIds.filter((id) => !requestedIds.includes(id)),
@@ -4163,10 +4174,10 @@ export function reorderSessionSidebar(
     const summary = index.summaries[id];
     if (summary) {
       // Older compact indexes may have been written before import provenance
-      // (or sidebar ordering) was added. Hydrate only the rows being moved so
-      // drag/drop does not turn into a full transcript-corpus scan, while an
-      // import promotion still restores the metadata needed by the sidebar.
-      const hydrated = (!summary.externalImport || summary.sidebarOrder === undefined)
+      // or sidebar ordering was added. A row that already has an order was
+      // written by a reorder (which hydrated it), so only never-ordered moved
+      // rows are read; a normal chat moved again costs no transcript read.
+      const hydrated = summary.sidebarOrder === undefined
         ? buildSessionSummaryFromFile(id)
         : null;
       index.summaries[id] = {
