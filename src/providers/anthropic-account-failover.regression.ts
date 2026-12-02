@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AnthropicAdapter, ANTHROPIC_OVERLOAD_MAX_RETRIES } from './anthropic-adapter';
+import { saveTokens } from '../auth/anthropic-oauth';
 import {
   anthropicAccountCooldownUntil,
   isAnthropicAccountFailure,
@@ -56,6 +57,44 @@ noteAnthropicAccountFailure('acct-a', 429, {}, now);
 assert.deepEqual(orderAnthropicAccountCandidates(['acct-a', 'acct-b'], now + 1), ['acct-b', 'acct-a']);
 assert.deepEqual(orderAnthropicAccountCandidates(['acct-a', 'acct-b'], now + 61_000), ['acct-a', 'acct-b']);
 resetAnthropicAccountCooldowns();
+
+function storedAccountCandidatesUseVaultPresenceWithoutReads(): void {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-anthropic-account-candidates-'));
+  try {
+    const tokens = (accountId: string) => ({
+      access_token: `sk-ant-oat-${accountId}`,
+      stored_at: Date.now(),
+      auth_type: 'setup_token' as const,
+    });
+    saveTokens(configDir, tokens('acct-a'), 'acct-a');
+    saveTokens(configDir, tokens('acct-b'), 'acct-b');
+
+    const auditPath = path.join(configDir, 'vault', 'vault-audit.log');
+    const auditBeforeSelection = fs.readFileSync(auditPath, 'utf8');
+    const realAdapter: any = new AnthropicAdapter({
+      configDir,
+      accountId: 'acct-a',
+      accountIds: ['acct-a', 'acct-missing', 'acct-b'],
+    });
+
+    assert.deepEqual(
+      realAdapter.accountCandidates(),
+      ['acct-a', 'acct-b'],
+      'real vault-backed candidate selection includes stored accounts and excludes missing ones',
+    );
+
+    const selectionAudit = fs.readFileSync(auditPath, 'utf8').slice(auditBeforeSelection.length);
+    assert.equal(
+      /\|\s*GET(?:_FAIL)?\s*\|/.test(selectionAudit),
+      false,
+      'vault presence checks must not decrypt tokens or emit GET audit entries',
+    );
+  } finally {
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+}
+
+storedAccountCandidatesUseVaultPresenceWithoutReads();
 
 function adapter(accounts: string[], configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-anthropic-failover-'))): any {
   const instance: any = new AnthropicAdapter({ configDir, accountId: accounts[0], accountIds: accounts });
