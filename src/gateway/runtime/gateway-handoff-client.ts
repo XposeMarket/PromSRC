@@ -71,6 +71,8 @@ export class GatewayHandoffClient {
   private drainedRuntimeIds: string[] = [];
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectStartedAt = 0;
+  /** True once a socket reached the host's listener, even if no hello followed. */
+  private reachedHost = false;
   private readonly stateWaiters = new Set<() => void>();
 
   constructor(private readonly options: GatewayHandoffClientOptions) {
@@ -93,10 +95,23 @@ export class GatewayHandoffClient {
     return this.lastHeartbeatAt;
   }
 
+  /** The host's listener accepted a connection at least once, so it is a live handoff host. */
+  get reachedHostSocket(): boolean {
+    return this.reachedHost;
+  }
+
+  get manifest(): GatewayHandoffManifest {
+    return this.options.manifest;
+  }
+
   private setState(next: GatewayHandoffClientState): void {
     if (this.state === next) return;
     this.state = next;
     for (const waiter of this.stateWaiters) waiter();
+  }
+
+  private isFinished(): boolean {
+    return this.state === 'closed' || this.state === 'drained' || this.state === 'lost';
   }
 
   /** Resolves once the host has sent its hello, or false on timeout/failure. */
@@ -151,6 +166,12 @@ export class GatewayHandoffClient {
       );
       socket.setNoDelay?.(true);
       socket.once('connect', () => {
+        // A closed or finished client must never come back and mirror again.
+        if (this.isFinished()) {
+          try { socket.destroy(); } catch {}
+          return;
+        }
+        this.reachedHost = true;
         this.socket = socket;
         this.helloReceived = false;
         this.writeFrame({ protocolVersion: GATEWAY_HANDOFF_PROTOCOL_VERSION, type: 'hello_ack', clientPid: this.options.clientPid || process.pid });
@@ -218,7 +239,9 @@ export class GatewayHandoffClient {
     if (this.state === 'closed' || this.state === 'drained' || this.state === 'lost') return;
     this.log(`host lost (${reason})`);
     this.setState('lost');
-    this.cleanupManifest();
+    // A host that is still running keeps its manifest: it still owns its
+    // turns, and the next adoption attempt has to be able to find it.
+    if (!this.pidAlive()) this.cleanupManifest();
     try { this.options.adapter.hostLost(this.hostPid, reason); } catch (error: any) {
       this.log(`hostLost handler failed: ${error?.message || error}`);
     }
@@ -229,7 +252,11 @@ export class GatewayHandoffClient {
   }
 
   private handleHostMessage(message: GatewayHandoffHostMessage, socket: net.Socket): void {
-    if (socket !== this.socket && message.type !== 'hello') return;
+    if (this.isFinished()) return;
+    // Only the hello is authoritative. Anything a host sends before it (or on
+    // a stale socket) would become a mirror no adoption owns: on 2026-12-02 a
+    // dropped hello left four such mirrors holding a queued restart for hours.
+    if (message.type !== 'hello' && (socket !== this.socket || !this.helloReceived)) return;
     const adapter = this.options.adapter;
     switch (message.type) {
       case 'hello': {
@@ -387,17 +414,23 @@ export interface GatewayHandoffAdoptionResult {
   hosts: GatewayHandoffClient[];
   staleManifests: number;
   unreachable: number;
+  /** Live hosts whose listener accepted a connection but sent no hello. They still own their turns. */
+  unreachableLive: GatewayHandoffManifest[];
 }
 
 /**
  * Connect to every live draining host. Manifests for dead pids are removed and
- * their ledger entries fall through to the normal crash-recovery path.
+ * their ledger entries fall through to the normal crash-recovery path. A live
+ * host that accepts the connection but never says hello is reported in
+ * `unreachableLive`: it is still running its turns, so the caller must not
+ * recover them.
  */
 export async function adoptGatewayHandoffHosts(options: GatewayHandoffAdoptionOptions): Promise<GatewayHandoffAdoptionResult> {
   const manifests = readGatewayHandoffManifests(options.stateDir);
   const hosts: GatewayHandoffClient[] = [];
   let staleManifests = 0;
   let unreachable = 0;
+  const unreachableLive: GatewayHandoffManifest[] = [];
   const isPidAlive = options.isPidAlive || isGatewayHandoffPidAlive;
   for (const manifest of manifests) {
     if (manifest.hostPid === process.pid) continue;
@@ -416,10 +449,11 @@ export async function adoptGatewayHandoffHosts(options: GatewayHandoffAdoptionOp
     const ok = await client.connect();
     if (!ok) {
       unreachable += 1;
+      if (client.currentState !== 'lost' && client.reachedHostSocket && isPidAlive(manifest.hostPid)) unreachableLive.push(manifest);
       if (client.currentState !== 'lost') client.close();
       continue;
     }
     hosts.push(client);
   }
-  return { hosts, staleManifests, unreachable };
+  return { hosts, staleManifests, unreachable, unreachableLive };
 }

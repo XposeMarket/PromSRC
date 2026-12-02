@@ -64,6 +64,8 @@ type RestartRuntime = {
   kind?: string;
   recoveryData?: Record<string, any> | null;
   checkpoint?: Record<string, any> | null;
+  /** Set on a mirror of a turn that a previous (draining) gateway process runs. */
+  remoteHostPid?: number;
 };
 
 const FILE_NAME = 'pending-gateway-restart.json';
@@ -210,9 +212,28 @@ export function isParkedSupervisorRuntime(runtime: RestartRuntime): boolean {
     && runtime.checkpoint?.toolAction === 'supervision_wait';
 }
 
-export function activeRestartBlockers(runtimes: RestartRuntime[]): RestartRuntime[] {
+function hostProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: any) {
+    // EPERM: the process exists but belongs to another user.
+    return error?.code === 'EPERM';
+  }
+}
+
+/**
+ * A mirror of a previous gateway's turn blocks only while that process is
+ * alive. On 2026-12-02 four mirrors of a dead gateway held a queued restart
+ * (and every scheduled run behind it) for 218 minutes.
+ */
+export function activeRestartBlockers(
+  runtimes: RestartRuntime[],
+  isHostAlive: (pid: number) => boolean = hostProcessAlive,
+): RestartRuntime[] {
   return runtimes.filter((runtime) => runtime.status === 'running' && !runtime.abortRequestedAt && !runtime.completedAt
-    && !isParkedSupervisorRuntime(runtime));
+    && !isParkedSupervisorRuntime(runtime)
+    && !(Number(runtime.remoteHostPid || 0) > 0 && !isHostAlive(Number(runtime.remoteHostPid))));
 }
 
 const describeRuntime = (runtime: RestartRuntime): string =>

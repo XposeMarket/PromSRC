@@ -28,6 +28,7 @@ import {
   appendGatewaySupervisorEvidence,
   buildGatewaySupervisorEvidence,
   classifyGatewaySupervisorObservation,
+  nextGatewayHealthFailureCount,
   readGatewayProgressLease,
   type GatewayRuntimeStatusSnapshot,
 } from './gateway-supervisor-policy.js';
@@ -978,21 +979,28 @@ async function runSupervisedGateway(): Promise<void> {
   await sleep(20_000);
 
   let consecutiveFailures = 0;
+  let failureChildPid: number | undefined;
   while (!stopping) {
     await sleep(15_000);
     if (stopping) break;
     const now = Date.now();
     const probe = await probeGatewayHealth();
-    consecutiveFailures = probe.healthy ? 0 : consecutiveFailures + 1;
+    // launch() assigns through a nested closure, which TypeScript's control-flow
+    // analysis does not model after the initial null assignment.
+    const observedChild = child as ChildProcess | null;
+    const childPid = observedChild?.pid;
+    consecutiveFailures = nextGatewayHealthFailureCount({
+      previousCount: consecutiveFailures,
+      previousChildPid: failureChildPid,
+      childPid,
+      healthy: probe.healthy,
+    });
+    failureChildPid = childPid;
     const runtimeStatus = readGatewayRuntimeStatus();
     const progressLease = readGatewayProgressLease(getGatewayStateRoot());
     // PID inspection shells out on supported platforms. Keep the healthy path
     // cheap; ownership is required only before a failed probe may cause a kill.
     const portOwnerPids = probe.healthy ? [] : getGatewayPortOwnerPids();
-    // launch() assigns through a nested closure, which TypeScript's control-flow
-    // analysis does not model after the initial null assignment.
-    const observedChild = child as ChildProcess | null;
-    const childPid = observedChild?.pid;
     const childExited = !observedChild || observedChild.exitCode !== null || observedChild.signalCode !== null;
     const decision = classifyGatewaySupervisorObservation({
       now,

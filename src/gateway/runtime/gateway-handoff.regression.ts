@@ -8,6 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -176,6 +177,159 @@ async function main(): Promise<void> {
     assert.equal(client.currentState, 'lost');
     assert.equal(protocol.readGatewayHandoffManifests(stateDir).length, 0, 'lost host manifest cleared');
     client.close();
+  }
+
+  // ── A hello larger than one frame still adopts (2026-12-02 incident) ───────
+  {
+    const hostPid = 6262;
+    const tail = 'n'.repeat(200_000);
+    const running = Array.from({ length: 8 }, (_, i) => ({
+      id: `rt-big-${i}`, kind: 'main_chat', label: `chat ${i}`, startedAt: i + 1, status: 'running', sessionId: `big-${i}`, checkpoint: { narrationTail: tail },
+    }));
+    const fitted = protocol.fitGatewayHandoffHello({ protocolVersion: 1, type: 'hello', hostPid, processStartedAt: 1, runtimes: running });
+    assert.equal(fitted.compacted, true, '8 busy turns overflow one frame');
+    assert.equal(fitted.fits, true);
+    assert.equal(fitted.hello.runtimes[0].sessionId, 'big-0', 'compact snapshots keep identity and ownership');
+    assert.equal('checkpoint' in fitted.hello.runtimes[0], false, 'compact snapshots drop the heavy detail');
+    assert.equal(protocol.fitGatewayHandoffHello(fitted.hello, 300).fits, false, 'a set that cannot fit at all is reported, not truncated');
+    const host = new GatewayHandoffHost({
+      stateDir,
+      hostPid,
+      reason: 'big hello',
+      socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, hostPid),
+      listRunningRuntimes: () => running,
+      onControl: () => ({ ok: true }),
+      log: () => undefined,
+    });
+    await host.start();
+    const synced: string[] = [];
+    const detail = new Map<string, any>();
+    const adoption = await adoptGatewayHandoffHosts({
+      stateDir,
+      adapter: {
+        ...unusedAdapter(),
+        syncHostRuntimes: (_pid: number, runtimes: any[]) => { synced.push(...runtimes.map((r) => r.id)); },
+        upsertHostRuntime: (_pid: number, runtime: any) => { detail.set(runtime.id, runtime); },
+      },
+      isPidAlive: () => true,
+      connectTimeoutMs: 3_000,
+    });
+    assert.equal(adoption.hosts.length, 1, 'a host carrying more than one frame of state can still be adopted');
+    assert.equal(synced.length, 8, 'the compact hello carries the whole running set');
+    await waitFor(() => detail.size === 8, 2_000, 'per-runtime detail follows the compact hello');
+    assert.equal(detail.get('rt-big-3')?.checkpoint?.narrationTail?.length, 200_000);
+    adoption.hosts[0].close();
+    host.stop();
+  }
+
+  // ── A host that never says hello (2026-12-02 incident) ─────────────────────
+  {
+    const hostPid = 6363;
+    const preHello = protocol.encodeGatewayHandoffFrame({
+      protocolVersion: 1, type: 'runtime_upsert', eventType: 'checkpoint',
+      runtime: { id: 'rt-pre-hello', kind: 'main_chat', label: 'x', startedAt: 1, status: 'running' },
+    })!;
+    const silent = await startSilentHost(stateDir, protocol, hostPid, preHello);
+    const upserts: string[] = [];
+    const adoption = await adoptGatewayHandoffHosts({
+      stateDir,
+      adapter: { ...unusedAdapter(), upsertHostRuntime: (_pid: number, runtime: any) => { upserts.push(runtime.id); } },
+      isPidAlive: (pid: number) => pid === hostPid,
+      connectTimeoutMs: 1_000,
+    });
+    assert.equal(adoption.hosts.length, 0);
+    assert.ok(silent.accepted() >= 1, 'the host listener accepted the connection');
+    assert.deepEqual(adoption.unreachableLive.map((m) => m.hostPid), [hostPid], 'a live host with no hello still owns its turns');
+    assert.deepEqual(upserts, [], 'frames sent before the hello never become mirrors');
+    assert.ok(protocol.readGatewayHandoffManifests(stateDir).some((m) => m.hostPid === hostPid), 'the live host keeps its manifest');
+    await silent.close();
+    protocol.removeGatewayHandoffManifest(stateDir, hostPid);
+
+    const closed = new GatewayHandoffClient({
+      manifest: { version: 1, hostPid: 1, processStartedAt: 1, socketPath: 'unused', startedAt: 1, reason: 'x', runtimeIds: [] },
+      adapter: unusedAdapter(),
+    });
+    closed.close();
+    (closed as any).handleHostMessage({ protocolVersion: 1, type: 'hello', hostPid: 1, processStartedAt: 1, runtimes: [{ id: 'z', kind: 'x', label: 'x', startedAt: 1 }] }, null);
+    assert.equal(closed.currentState, 'closed', 'a closed client never comes back to life');
+  }
+
+  // ── Bridge: a live host owns its turns on a cold boot; mirrors never outlive it ─
+  {
+    delete process.env.PROMETHEUS_HOT_RESTART;
+    process.env.PROMETHEUS_GATEWAY_HANDOFF_CONNECT_TIMEOUT_MS = '1000';
+    process.env.PROMETHEUS_GATEWAY_HANDOFF_RETRY_TIMEOUT_MS = '1000';
+    process.env.PROMETHEUS_GATEWAY_HANDOFF_WATCH_MS = '600000';
+    // Import the registry first: under tsx, importing the bridge first loads the
+    // registry through require() and a later import() gets a second instance.
+    const registry = await import('../live-runtime-registry');
+    const bridge = await import('./gateway-handoff-bridge');
+    const alive = new Set<number>();
+    bridge.setHandoffPidAliveCheckForTest((pid) => alive.has(pid));
+    let recoveries = 0;
+    bridge.setHandoffRecoveryHandler(() => { recoveries += 1; });
+    try {
+      // A fresh (cold) process: the ledger says gateway 6464 runs a turn, 6464 is
+      // alive, and its handshake never arrives.
+      const oldPid = 6464;
+      alive.add(oldPid);
+      registry.upsertRemoteLiveRuntime(oldPid, { id: 'rt-carried', kind: 'main_chat', label: 'carried', startedAt: 1, status: 'running', sessionId: 'carried-session' });
+      registry.dropRemoteLiveRuntimesForHost(oldPid);
+      assert.equal(registry.getLiveRuntime('rt-carried'), null, 'only the ledger entry exists at boot');
+      const silent = await startSilentHost(stateDir, protocol, oldPid);
+      const boot = await bridge.adoptGatewayHandoffHostsAtBoot();
+      assert.equal(boot.hosts, 0);
+      assert.equal(boot.unadopted, 1, 'the silent live host is kept as the owner');
+      const ledgerEntry = registry.listDurableRuntimes().find((r) => r.id === 'rt-carried');
+      assert.ok(ledgerEntry);
+      assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(ledgerEntry), true, 'a cold boot does not re-run a live host\'s turn');
+      assert.equal(registry.getLiveRuntime('rt-carried')?.remoteHostPid, oldPid, 'its turn shows as busy here meanwhile');
+      assert.equal(recoveries, 0);
+
+      // The host exits without ever answering: its turn is recovered once.
+      alive.delete(oldPid);
+      await silent.close();
+      const watch = await bridge.runGatewayHandoffHostWatch();
+      assert.deepEqual(watch.recovered, [oldPid]);
+      assert.equal(registry.getLiveRuntime('rt-carried'), null, 'the mirror is gone with its host');
+      assert.equal(registry.listDurableRuntimes().find((r) => r.id === 'rt-carried')?.status, 'interrupted');
+      await waitFor(() => recoveries === 1, 2_000, 'recovery runs once the host is gone');
+      assert.equal(protocol.readGatewayHandoffManifests(stateDir).some((m) => m.hostPid === oldPid), false, 'its manifest is cleared');
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [], 'nothing is recovered twice');
+
+      // A mirror whose host process is gone never outlives it.
+      registry.upsertRemoteLiveRuntime(6565, { id: 'rt-orphan-mirror', kind: 'main_chat', label: 'orphan', startedAt: 1, status: 'running', sessionId: 'orphan-session' });
+      assert.deepEqual((await bridge.runGatewayHandoffHostWatch()).recovered, [6565]);
+      assert.equal(registry.getLiveRuntime('rt-orphan-mirror'), null);
+
+      // A live host that answers later is adopted on retry and mirrored normally.
+      const latePid = 6666;
+      alive.add(latePid);
+      const lateSilent = await startSilentHost(stateDir, protocol, latePid);
+      assert.equal((await bridge.adoptGatewayHandoffHostsAtBoot()).unadopted, 1);
+      await lateSilent.close();
+      const host = new GatewayHandoffHost({
+        stateDir,
+        hostPid: latePid,
+        reason: 'late answer',
+        socketPath: protocol.resolveGatewayHandoffSocketPath(stateDir, latePid),
+        listRunningRuntimes: () => [{ id: 'rt-late', kind: 'subagent', label: 'late', startedAt: 1, status: 'running' }],
+        onControl: () => ({ ok: true }),
+        log: () => undefined,
+      });
+      await host.start();
+      const retry = await bridge.runGatewayHandoffHostWatch();
+      assert.deepEqual(retry.adopted, [latePid]);
+      assert.equal(registry.getLiveRuntime('rt-late')?.remoteHostPid, latePid);
+      assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(registry.getLiveRuntime('rt-late')), true);
+      await host.complete([]);
+      await waitFor(() => registry.getLiveRuntime('rt-late') === null, 3_000, 'a drained host\'s mirrors are dropped');
+      alive.delete(latePid);
+    } finally {
+      bridge.closeAdoptedHandoffHosts();
+      bridge.setHandoffPidAliveCheckForTest(null);
+      bridge.setHandoffRecoveryHandler(null);
+    }
   }
 
   // ── Registry: remote mirrors, forwarding, sink freeze ──────────────────────
@@ -351,6 +505,42 @@ function unusedAdapter() {
     hostDrained: () => undefined,
     hostLost: () => undefined,
     log: () => undefined,
+  };
+}
+
+/** A host listener that accepts connections but never sends its hello (the 2026-12-02 failure mode). */
+async function startSilentHost(
+  stateDir: string,
+  protocol: typeof import('./gateway-handoff-protocol'),
+  hostPid: number,
+  preHelloFrame?: string,
+): Promise<{ accepted: () => number; close: () => Promise<void> }> {
+  const socketPath = protocol.resolveGatewayHandoffSocketPath(stateDir, hostPid);
+  const sockets = new Set<net.Socket>();
+  let acceptedCount = 0;
+  const server = net.createServer((socket) => {
+    acceptedCount += 1;
+    sockets.add(socket);
+    socket.on('error', () => undefined);
+    socket.on('close', () => sockets.delete(socket));
+    if (preHelloFrame) socket.write(preHelloFrame);
+  });
+  if (process.platform !== 'win32') {
+    try { fs.rmSync(socketPath, { force: true }); } catch {}
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => resolve());
+  });
+  protocol.writeGatewayHandoffManifest(stateDir, {
+    version: 1, hostPid, processStartedAt: 1, socketPath, startedAt: Date.now(), reason: 'silent host', runtimeIds: [],
+  });
+  return {
+    accepted: () => acceptedCount,
+    close: () => new Promise<void>((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => resolve());
+    }),
   };
 }
 

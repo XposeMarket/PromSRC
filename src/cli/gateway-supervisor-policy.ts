@@ -142,6 +142,23 @@ type SharedPolicyImplementation = {
 
 const sharedPolicyRuntime = require('../../electron/gateway-supervisor-policy.js') as SharedPolicyImplementation;
 
+/**
+ * Failed health probes count against the child that produced them, so a new
+ * child starts from zero. On 2026-12-02 a replacement inherited its
+ * predecessor's failures (4, 5, 6 against a limit of 2) and was killed after
+ * one slow probe, which pushed the next launch into a cold restart.
+ */
+export function nextGatewayHealthFailureCount(input: {
+  previousCount: number;
+  previousChildPid?: number;
+  childPid?: number;
+  healthy: boolean;
+}): number {
+  if (input.healthy) return 0;
+  const sameChild = input.childPid === input.previousChildPid;
+  return (sameChild ? Math.max(0, Math.floor(input.previousCount) || 0) : 0) + 1;
+}
+
 export const classifyGatewaySupervisorObservation = sharedPolicyRuntime.classifyGatewaySupervisorObservation;
 export const readGatewayProgressLease = sharedPolicyRuntime.readGatewayProgressLease;
 export const buildGatewaySupervisorEvidence = sharedPolicyRuntime.buildGatewaySupervisorEvidence;

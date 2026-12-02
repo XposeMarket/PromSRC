@@ -49,6 +49,14 @@ function log(message) {
   console.log(`[handoff-e2e] ${message}`);
 }
 
+// Run from inside Prometheus (an agent's shell), this process inherits the live
+// gateway's PROMETHEUS_* variables: Electron-managed mode refuses the warm
+// handoff under test, and PROMETHEUS_SUPERVISOR_STATE_DIR would point the test
+// supervisor at the live supervisor's state. Start from a clean slate.
+function inheritedEnvWithoutPrometheus() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PROMETHEUS_')));
+}
+
 function findFreePort() {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -137,7 +145,7 @@ try {
   supervisor = spawn(process.execPath, [cliEntry, 'gateway', 'start'], {
     cwd: root,
     env: {
-      ...process.env,
+      ...inheritedEnvWithoutPrometheus(),
       PROMETHEUS_DATA_DIR: dataDir,
       PROMETHEUS_WORKSPACE_DIR: workspaceDir,
       PROMETHEUS_GATEWAY_PORT: String(port),

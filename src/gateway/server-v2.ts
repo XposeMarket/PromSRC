@@ -1381,7 +1381,7 @@ async function startGatewayListeners(): Promise<void> {
   try {
     const adoption = await adoptGatewayHandoffHostsAtBoot();
     if (adoption.hosts || adoption.staleManifests || adoption.unreachable) {
-      console.log(`[gateway-handoff] Adopted ${adoption.hosts} draining gateway(s)${adoption.staleManifests ? `, cleared ${adoption.staleManifests} stale manifest(s)` : ''}${adoption.unreachable ? `, ${adoption.unreachable} unreachable` : ''}.`);
+      console.log(`[gateway-handoff] Adopted ${adoption.hosts} draining gateway(s)${adoption.staleManifests ? `, cleared ${adoption.staleManifests} stale manifest(s)` : ''}${adoption.unreachable ? `, ${adoption.unreachable} unreachable` : ''}${adoption.unadopted ? ` (${adoption.unadopted} still running and kept as the owner of its turns)` : ''}.`);
     }
     startupMark('handoff hosts adopted');
   } catch (err: any) {

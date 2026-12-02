@@ -10,6 +10,7 @@ import {
   isPendingRestartOwnedByThisProcess,
   clearPendingGatewayRestart,
   evaluateQueuedRestart,
+  activeRestartBlockers,
   queuedRestartMessage,
   describePendingGatewayRestart,
   scheduleQueuedRestartContinuations,
@@ -155,6 +156,14 @@ const sup = (toolAction: string) => ({ ...running('sup', 'Prometheus active supe
 assert.equal(evaluateQueuedRestart({ runtimes: [sup('supervision_wait')], quietSince: 0, now: 20, quietMs: 10 }).fire, true);
 assert.equal(evaluateQueuedRestart({ runtimes: [sup('send')], quietSince: 0, now: 20, quietMs: 10 }).fire, false);
 assert.equal(evaluateQueuedRestart({ runtimes: [{ ...sup('supervision_wait'), checkpoint: { event: 'tool_result', toolAction: 'supervision_wait' } }], quietSince: 0, now: 20, quietMs: 10 }).fire, false);
+
+// 6d. A mirror of a previous gateway's turn blocks only while that process lives
+// (2026-12-02: four mirrors of a dead gateway held a restart for 218 minutes).
+const mirror = { ...running('chat_m', 'Main chat'), remoteHostPid: 4242 };
+assert.equal(activeRestartBlockers([mirror], () => true).length, 1, 'a live host\'s carried turn still blocks');
+assert.equal(activeRestartBlockers([mirror], () => false).length, 0, 'a dead host\'s mirror never holds a restart');
+assert.equal(activeRestartBlockers([running('chat_l')], () => false).length, 1, 'local runtimes are not host-checked');
+assert.equal(evaluateQueuedRestart({ runtimes: [{ ...mirror, remoteHostPid: process.pid }], quietSince: 0, now: 20, quietMs: 10 }).fire, false, 'the default liveness check keeps a live host\'s mirror blocking');
 
 // 7. Cancel clears the drain.
 queueGatewayRestart({ ctx: baseCtx as any, requester: { sessionId: 'chat_c', reason: 'c', requestedAt: 4 } });
