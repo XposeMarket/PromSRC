@@ -7,7 +7,16 @@ import os from 'os';
 import path from 'path';
 import { ProcessSupervisor } from './supervisor';
 import { ProcessRunStore } from './store';
-import { disposeWarmPowerShell, getWarmPowerShellStats, prewarmPowerShell } from './warm-powershell';
+import {
+  WARM_RUNNER_SCRIPT,
+  disposeWarmPowerShell,
+  getWarmPowerShellStats,
+  getWarmScriptDirForTest,
+  prewarmPowerShell,
+  resetWarmPowerShellStatsForTest,
+  setWarmRunnerScriptForTest,
+  warmSpareArgs,
+} from './warm-powershell';
 
 if (process.platform !== 'win32') {
   console.log('warm powershell regression: skipped (not Windows)');
@@ -17,6 +26,8 @@ if (process.platform !== 'win32') {
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-warm-ps-'));
 const cwdA = path.join(root, 'a b');
 fs.mkdirSync(cwdA, { recursive: true });
+const cwdU = path.join(root, 'caf\u00e9 \u2713');
+fs.mkdirSync(cwdU, { recursive: true });
 const sup = new ProcessSupervisor(new ProcessRunStore(path.join(root, 'runs')));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -35,8 +46,19 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
   delete process.env.PROMETHEUS_DISABLE_WARM_SHELL;
 
   prewarmPowerShell('powershell.exe', process.env, cwdA);
-  await sleep(1500);
-  assert(getWarmPowerShellStats().spares >= 1, 'prewarm should create spares');
+  for (let i = 0; i < 40 && getWarmPowerShellStats().ready < 1; i += 1) await sleep(150);
+  assert(getWarmPowerShellStats().ready >= 1, `prewarm should create ready spares: ${JSON.stringify(getWarmPowerShellStats())}`);
+
+  // Defender (Trojan:Win32/Commando.B!ml) flagged the old base64 + Invoke-Expression
+  // bootstrap. Spares now run a fixed runner file with -File; no decode-and-run anywhere.
+  const dir = getWarmScriptDirForTest();
+  assert(dir && fs.existsSync(path.join(dir, 'runner.ps1')), 'runner.ps1 should exist in the private dir');
+  const argLine = warmSpareArgs(path.join(dir!, 'runner.ps1')).join(' ');
+  assert(argLine.includes('-File'), argLine);
+  for (const bad of [/invoke-expression/i, /frombase64string/i, /encodedcommand/i, /\biex\b/i, /-Command/]) {
+    assert(!bad.test(argLine), `spare argv must not match ${bad}: ${argLine}`);
+    assert(!bad.test(WARM_RUNNER_SCRIPT), `runner must not match ${bad}`);
+  }
 
   // Output, pipelines and variables.
   let r = await run('$n = 2 + 3; "sum=$n" | Select-Object -First 1');
@@ -50,6 +72,19 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
   // UTF-8 round trip (script text and output).
   r = await run('"caf\u00e9 \u2014 \u2713"');
   assert.equal(r.exit.stdout, 'caf\u00e9 \u2014 \u2713');
+
+  // Non-ASCII working directory.
+  await sleep(700);
+  const claimedBefore = getWarmPowerShellStats().claimed;
+  r = await run('(Get-Location).Path', { cwd: cwdU });
+  assert.equal(r.exit.exitCode, 0);
+  assert.equal(r.exit.stdout.trim(), cwdU);
+  assert(getWarmPowerShellStats().claimed > claimedBefore, 'non-ASCII cwd run should use a warm spare');
+
+  // Per-command script files are removed once the process exits.
+  await sleep(400);
+  const leftovers = fs.readdirSync(dir!).filter((n) => n !== 'runner.ps1');
+  assert.deepEqual(leftovers, [], `temp scripts should be deleted: ${leftovers.join(',')}`);
 
   // Exit codes: explicit exit, native nonzero, cmdlet error, stderr-only native success.
   assert.equal((await run('exit 7')).exit.exitCode, 7);
@@ -77,13 +112,33 @@ async function run(command: string, extra: Record<string, unknown> = {}) {
   // Speed: steady-state warm runs vs cold.
   const warm: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    await sleep(700); // let the refill finish, as between real tool calls
+    await sleep(900); // let the refill finish, as between real tool calls
     warm.push((await run('$x = 1; "warm $x" | Select-Object -First 1')).ms);
   }
   const med = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
   const stats = getWarmPowerShellStats();
   assert(stats.claimed >= 5, `expected warm claims, got ${JSON.stringify(stats)}`);
   assert(med(warm) < med(cold), `warm ${med(warm).toFixed(0)}ms should beat cold ${med(cold).toFixed(0)}ms`);
+
+  // A runner that cannot start (Group Policy execution policy blocking -File,
+  // say) must never break commands: they run cold, and after 3 early deaths the
+  // pool turns itself off.
+  disposeWarmPowerShell();
+  resetWarmPowerShellStatsForTest();
+  setWarmRunnerScriptForTest('[Console]::Error.WriteLine("blocked by policy"); exit 5\r\n');
+  prewarmPowerShell('powershell.exe', process.env, cwdA);
+  for (let i = 0; i < 30 && !getWarmPowerShellStats().disabled; i += 1) {
+    r = await run('"still works"');
+    assert.equal(r.exit.exitCode, 0, 'a broken runner must not fail commands');
+    assert.equal(r.exit.stdout, 'still works');
+    await sleep(700);
+  }
+  const broken = getWarmPowerShellStats();
+  assert.equal(broken.disabled, true, `pool should disable itself: ${JSON.stringify(broken)}`);
+  assert.equal(broken.claimed, 0, 'never claim a spare that did not report ready');
+  assert.match(broken.lastStartupError, /blocked by policy/);
+  setWarmRunnerScriptForTest(null);
+  resetWarmPowerShellStatsForTest();
 
   disposeWarmPowerShell();
   fs.rmSync(root, { recursive: true, force: true });
