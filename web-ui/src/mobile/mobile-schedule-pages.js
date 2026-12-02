@@ -3,13 +3,25 @@ import { ICONS, escapeHtml, renderMobileHeader, wireHeaderActions } from './mobi
 import { pmHaptic } from './mobile-model-badge.js';
 import { pmToast } from './mobile-feedback.js';
 import {
+  createMobileSchedule,
   deleteMobileSchedule,
   getCachedMobilePageData,
   loadMobileSchedules,
+  loadMobileSkillChoices,
+  loadMobileSubagents,
   runScheduleNow,
   toggleSchedule,
   updateMobileSchedule,
 } from './mobile-api.js';
+import { formatModelRouteLabel, loadModelRouteChoices, modelRouteOptionsHtml } from '../components/agent-model-picker.js';
+import {
+  SCHEDULE_REPEAT_OPTIONS,
+  SCHEDULE_WEEKDAYS,
+  scheduleRepeatBody,
+  scheduleRepeatNeeds,
+  scheduleRepeatStateFromJob,
+  scheduleTimezoneHint,
+} from '../components/schedule-repeat.js';
 
 /* ---------------- SCHEDULE ---------------- */
 function _mobileScheduleStatusLabel(s) {
@@ -33,7 +45,8 @@ function scheduleCardHtml(s) {
     ? `<div class="pm-schedule-meta-item">${ICONS.clock}<span><small>Last</small><b>${escapeHtml(s.last)}</b></span></div>`
     : '';
   const footLeft = s.assignedTo ? `Assigned to ${s.assignedTo}` : (s.footLeft || '');
-  const footRight = s.footRight || '';
+  const footRight = s.footRight || (s.model ? `Runs on ${formatModelRouteLabel(s.model) || s.model}` : '');
+  const description = s.description || (s.jobKind === 'script' ? 'Runs a script on this schedule.' : '');
   return `
     <article class="pm-schedule-card ${sessionId ? 'pm-schedule-card-linked' : ''}" data-id="${escapeHtml(s.id)}" data-session-id="${escapeHtml(sessionId)}" data-linked-chat="${sessionId ? 'true' : 'false'}" role="button" tabindex="0" aria-label="${escapeHtml(s.name || 'Schedule')}${sessionId ? ': open scheduled task chat' : ': no chat session available'}">
       <div class="pm-schedule-card-kicker">
@@ -46,7 +59,7 @@ function scheduleCardHtml(s) {
         <h3>${escapeHtml(s.name)}</h3>
         <button class="pm-toggle ${s.enabled ? 'on' : ''}" data-toggle aria-label="${s.enabled ? 'Pause' : 'Resume'} schedule"></button>
       </div>
-      <p class="pm-schedule-desc">${escapeHtml(s.description)}</p>
+      <p class="pm-schedule-desc">${escapeHtml(description)}</p>
       ${queueReason ? `<p class="pm-schedule-queue-reason">${escapeHtml(queueReason)}</p>` : ''}
       ${next || last ? `<div class="pm-schedule-meta">${next}${last}</div>` : ''}
       <div class="pm-schedule-foot">
@@ -60,18 +73,11 @@ function scheduleCardHtml(s) {
   `;
 }
 
-const MOBILE_SCHEDULE_REPEAT_OPTIONS = [
-  ['manual', 'Never (manual only)'],
-  ['0 * * * *', 'Every hour'],
-  ['0 */3 * * *', 'Every 3 hours'],
-  ['0 */6 * * *', 'Every 6 hours'],
-  ['0 */8 * * *', 'Every 8 hours'],
-  ['0 */12 * * *', 'Every 12 hours'],
-  ['daily', 'Daily (at a specific time)'],
-  ['weekday', 'Weekdays (at a specific time)'],
-  ['every48', 'Every 48 hours (at a specific time)'],
-  ['custom', 'Custom cron expression'],
-];
+/* ---------------- SCHEDULE EDITOR (create + edit) ----------------
+ * Same fields and save rules as the desktop modal; the Repeat rules live in
+ * components/schedule-repeat.js and the model list in agent-model-picker.js. */
+const MOBILE_SCHEDULE_OWNER_MAIN = '__main__';
+const MOBILE_SCHEDULE_PROMPT_MAX = 20000; // matches the /api/schedules limit
 
 function _mobileScheduleLocalTimezone() {
   try {
@@ -81,220 +87,228 @@ function _mobileScheduleLocalTimezone() {
   }
 }
 
-function _mobileScheduleRepeatState(s) {
-  const cron = String(s?.cron || '').trim();
-  const state = { repeat: cron || '0 * * * *', time: '09:00', pattern: cron };
-  if (!cron) return state;
-  const fixed = new Set(MOBILE_SCHEDULE_REPEAT_OPTIONS.map(([value]) => value));
-  if (fixed.has(cron)) return state;
-  const every48 = cron.match(/^(\d{1,2})\s+(\d{1,2})\s+\*\/2\s+\*\s+\*$/);
-  if (every48) {
-    state.repeat = 'every48';
-    state.time = `${String(every48[2]).padStart(2, '0')}:${String(every48[1]).padStart(2, '0')}`;
-    return state;
+function _mobileScheduleOwnerValue(raw) {
+  const subagentId = String(raw?.subagent_id || raw?.subagentId || '').trim();
+  if (String(raw?.assignment_target || '') === 'main' || raw?.deliver_to_main_channel === true || !subagentId) {
+    return MOBILE_SCHEDULE_OWNER_MAIN;
   }
-  const timed = cron.match(/^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(1-5|\*)$/);
-  if (timed) {
-    state.repeat = timed[3] === '1-5' ? 'weekday' : 'daily';
-    state.time = `${String(timed[2]).padStart(2, '0')}:${String(timed[1]).padStart(2, '0')}`;
-    return state;
-  }
-  state.repeat = 'custom';
-  return state;
+  return subagentId;
 }
 
-function _mobileSchedulePatternFromEditor(editor, item) {
-  const field = name => String(editor.querySelector(`[data-field="${name}"]`)?.value || '').trim();
-  const repeat = field('repeat');
-  const time = field('time') || '09:00';
-  const [hour, minute] = time.split(':').map(value => Number(value));
-  const safeHour = Number.isFinite(hour) ? Math.max(0, Math.min(23, hour)) : 9;
-  const safeMinute = Number.isFinite(minute) ? Math.max(0, Math.min(59, minute)) : 0;
-  const daily = `${safeMinute} ${safeHour} * * *`;
-  if (repeat === 'daily') return daily;
-  if (repeat === 'weekday') return `${safeMinute} ${safeHour} * * 1-5`;
-  if (repeat === 'every48') return `${safeMinute} ${safeHour} */2 * *`;
-  if (repeat === 'custom') return field('pattern');
-  if (repeat === 'manual') return String(item?.cron || '').trim() || daily;
-  return repeat || daily;
-}
+const _mobileModelDefaultLabel = (owner) => (owner === MOBILE_SCHEDULE_OWNER_MAIN ? 'Same as main chat' : "Agent's own model");
 
-function _mobileScheduleEditorHtml(s) {
-  const raw = s.raw || {};
-  const skillIds = Array.isArray(s.skillIds) ? s.skillIds.join(', ') : '';
-  const ownerValue = String(s.assignedTo || raw.subagent_id || raw.subagentId || raw.team_id || '').trim();
-  const repeatState = _mobileScheduleRepeatState(s);
-  const optionHtml = ([value, label]) => `<option value="${escapeHtml(value)}"${value === repeatState.repeat ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+function _mobileScheduleEditorHtml(item, { agents = [], modelChoices = [] } = {}) {
+  const raw = item?.raw || {};
+  const isScript = raw.kind === 'script';
+  const teamId = String(raw.team_id || '').trim();
+  const owner = _mobileScheduleOwnerValue(raw);
+  const repeat = scheduleRepeatStateFromJob(item ? raw : null);
+  const opt = (value, label, selected) => `<option value="${escapeHtml(value)}"${selected ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+  const agentOptions = [opt(MOBILE_SCHEDULE_OWNER_MAIN, 'Main agent (Prometheus)', owner === MOBILE_SCHEDULE_OWNER_MAIN)]
+    .concat(agents.map((a) => opt(a.id, a.name || a.id, a.id === owner)));
+  if (owner !== MOBILE_SCHEDULE_OWNER_MAIN && !agents.some((a) => a.id === owner)) agentOptions.push(opt(owner, `${owner} (not found)`, true));
+  const timezone = String(raw.timezone || '').trim() || _mobileScheduleLocalTimezone();
   return `
-    <section class="pm-schedule-editor" data-schedule-editor="${escapeHtml(s.id)}">
-      <label class="pm-schedule-title-field">Title<input type="text" data-field="name" value="${escapeHtml(s.name || '')}"></label>
-      <label class="pm-schedule-prompt-field">Prompt<textarea data-field="prompt" rows="22" placeholder="What should happen when this schedule runs?">${escapeHtml(s.prompt || s.description || '')}</textarea></label>
-      <label class="pm-schedule-skills-field">Attached skill<input type="text" data-field="skills" value="${escapeHtml(skillIds)}" placeholder="skill-id, skill-id"></label>
-      <label class="pm-schedule-agent-field">Assigned agent<input type="text" data-field="subagent" value="${escapeHtml(ownerValue)}" placeholder="Main agent"></label>
-      <label class="pm-schedule-repeat-field">Repeat
-        <select data-field="repeat">${MOBILE_SCHEDULE_REPEAT_OPTIONS.map(optionHtml).join('')}</select>
-        <span data-repeat-time-wrap><input type="time" data-field="time" value="${escapeHtml(repeatState.time)}"></span>
-        <span data-repeat-custom-wrap><input type="text" data-field="pattern" value="${escapeHtml(repeatState.pattern)}" placeholder="0 9 * * *"></span>
+    <section class="pm-schedule-editor" data-schedule-editor="${escapeHtml(item?.id || '')}" data-timezone="${escapeHtml(timezone)}">
+      <label><span class="pm-schedule-label">Name</span><input type="text" data-field="name" maxlength="100" value="${escapeHtml(item?.name || '')}" placeholder="e.g., Morning market brief"></label>
+      <div class="pm-schedule-field">
+        <label><span class="pm-schedule-label">Repeat</span>
+          <select data-field="repeat">${SCHEDULE_REPEAT_OPTIONS.map(([value, label]) => opt(value, label, value === repeat.repeat)).join('')}</select>
+        </label>
+        <div class="pm-schedule-inline" data-repeat-time-wrap>
+          <select data-field="day" data-repeat-day aria-label="Day of the week">${SCHEDULE_WEEKDAYS.map(([value, label]) => opt(value, label, value === repeat.day)).join('')}</select>
+          <input type="time" data-field="time" value="${escapeHtml(repeat.time)}" aria-label="Time of day">
+        </div>
+        <input type="datetime-local" data-field="runAt" data-repeat-once-wrap value="${escapeHtml(repeat.runAtLocal)}" aria-label="Run date and time">
+        <input type="text" data-field="pattern" data-repeat-custom-wrap value="${escapeHtml(repeat.pattern)}" placeholder="0 9 * * 1-5  or  weekdays at 9am" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p class="pm-schedule-hint" data-repeat-hint></p>
+      </div>
+      ${teamId
+        ? `<div class="pm-schedule-field"><span class="pm-schedule-label">Assigned to</span><p class="pm-schedule-hint">Team run: ${escapeHtml(teamId)}. The team manager picks who works on it.</p></div>`
+        : `<label><span class="pm-schedule-label">Assigned to</span><select data-field="owner">${agentOptions.join('')}</select></label>`}
+      ${teamId || isScript ? '' : `
+      <label><span class="pm-schedule-label">Runs on</span>
+        <select data-field="model">${modelRouteOptionsHtml(modelChoices, raw.model || '', _mobileModelDefaultLabel(owner))}</select>
+        <span class="pm-schedule-hint">Only this job switches model. It still gets your memory, files and tools.</span>
+      </label>`}
+      <label class="pm-schedule-prompt-field"><span class="pm-schedule-label">Prompt <small data-prompt-count></small></span>
+        <textarea data-field="prompt"${isScript ? ' disabled' : ''} placeholder="${isScript ? 'This job runs a script, not a prompt. Ask Prom to change its command.' : 'What should happen each time this runs?'}">${escapeHtml(item?.prompt || '')}</textarea>
       </label>
+      <div class="pm-schedule-field">
+        <span class="pm-schedule-label">Skills <small>Loaded at the start of every run</small></span>
+        <div class="pm-schedule-chips" data-skill-chips></div>
+        <select data-field="addSkill" aria-label="Add a skill"></select>
+      </div>
+      <div class="pm-schedule-field">
+        <span class="pm-schedule-label">Context references <small>Notes the job reads every run</small></span>
+        <div class="pm-schedule-refs" data-ref-list></div>
+        <button type="button" class="pm-run-btn pm-schedule-ref-add" data-ref-add>Add reference</button>
+      </div>
       <div class="pm-schedule-editor-actions">
         <button type="button" class="pm-run-btn" data-schedule-close>Cancel</button>
-        <button type="button" class="pm-run-btn primary" data-schedule-save>Save Changes</button>
+        <button type="button" class="pm-run-btn primary" data-schedule-save>${item ? 'Save Changes' : 'Create Schedule'}</button>
       </div>
     </section>
   `;
 }
 
-function _splitMobileScheduleList(value) {
-  return String(value || '')
-    .split(/[\n,]+/)
-    .map(v => v.trim())
-    .filter(Boolean);
-}
+function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelChoices = [] } = {}) {
+  if (!editor) return;
+  const raw = item?.raw || {};
+  const isScript = raw.kind === 'script';
+  const teamId = String(raw.team_id || '').trim();
+  const timezone = editor.getAttribute('data-timezone') || _mobileScheduleLocalTimezone();
+  const original = item ? scheduleRepeatStateFromJob(raw) : null;
+  const q = (selector) => editor.querySelector(selector);
+  const field = (name) => q(`[data-field="${name}"]`);
+  const value = (name) => String(field(name)?.value || '').trim();
+  const show = (el, visible) => { if (el) el.style.display = visible ? '' : 'none'; };
+  let skillIds = Array.isArray(item?.skillIds) ? [...item.skillIds] : [];
+  let refs = (Array.isArray(item?.contextRefs) ? item.contextRefs : [])
+    .map((ref) => ({ ...ref, title: String(ref?.title || ''), content: String(ref?.content || '') }));
 
-function _formatMobileScheduleContextRefs(refs) {
-  return (Array.isArray(refs) ? refs : [])
-    .map((ref) => {
-      const title = String(ref?.title || '').trim();
-      const content = String(ref?.content || '').trim();
-      return title && content ? `${title}: ${content}` : '';
-    })
-    .filter(Boolean)
-    .join('\n\n');
-}
-
-function _parseMobileScheduleContextRefs(value, item) {
-  const existing = new Map((Array.isArray(item?.contextRefs) ? item.contextRefs : [])
-    .map((ref) => [String(ref?.title || '').trim().toLowerCase(), ref]));
-  return String(value || '')
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter(Boolean)
-    .map((block) => {
-      const match = block.match(/^([^:\n]{1,160}):\s*([\s\S]+)$/);
-      const title = (match ? match[1] : block.split(/\n/)[0]).trim();
-      const content = (match ? match[2] : block.split(/\n/).slice(1).join('\n')).trim();
-      if (!title || !content) return null;
-      const prior = existing.get(title.toLowerCase()) || {};
-      return {
-        id: prior.id || `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        title,
-        content,
-        createdAt: prior.createdAt || Date.now(),
-        updatedAt: Date.now(),
-      };
-    })
-    .filter(Boolean);
-}
-
-function _collectMobileSchedulePayload(editor, item) {
-  const field = name => String(editor.querySelector(`[data-field="${name}"]`)?.value || '').trim();
-  const raw = item.raw || {};
-  const name = field('name');
-  const pattern = _mobileSchedulePatternFromEditor(editor, item);
-  const prompt = field('prompt');
-  const subagentId = field('subagent');
-  const skillIds = _splitMobileScheduleList(field('skills'));
-  if (!name) throw new Error('Name required');
-  if (!pattern) throw new Error('Cron expression required');
-  if (!prompt) throw new Error('Prompt/action required');
-  return {
-    name,
-    pattern,
-    prompt,
-    timezone: _mobileScheduleLocalTimezone(),
-    delivery_channel: 'web',
-    confirm: true,
-    ...(String(raw.team_id || '').trim() && !subagentId ? { team_id: String(raw.team_id).trim() } : {}),
-    ...(!String(raw.team_id || '').trim() || subagentId ? { subagent_id: subagentId } : {}),
-    skillIds,
-  };
-}
-
-function _toggleMobileScheduleEditor({ body, card, item, page, navigate }) {
-  if (!body || !card || !item) return;
-  const open = card.nextElementSibling?.matches?.('.pm-schedule-editor');
-  body.querySelectorAll('.pm-schedule-editor').forEach(el => el.remove());
-  body.querySelectorAll('.pm-schedule-card.open').forEach(el => el.classList.remove('open'));
-  if (open) return;
-  if (item.kind !== 'cron') {
-    pmToast('Built-in schedules can be toggled or run from this card.', 'info');
-    return;
-  }
-  card.classList.add('open');
-  card.insertAdjacentHTML('afterend', _mobileScheduleEditorHtml(item));
-  const editor = card.nextElementSibling;
-  const repeat = editor.querySelector('[data-field="repeat"]');
-  const timeWrap = editor.querySelector('[data-repeat-time-wrap]');
-  const customWrap = editor.querySelector('[data-repeat-custom-wrap]');
-  const syncRepeatFields = () => {
-    const value = repeat?.value || '';
-    if (timeWrap) timeWrap.style.display = ['daily', 'weekday', 'every48'].includes(value) ? '' : 'none';
-    if (customWrap) customWrap.style.display = value === 'custom' ? '' : 'none';
-  };
-  repeat?.addEventListener('change', syncRepeatFields);
-  syncRepeatFields();
-  editor.querySelector('[data-schedule-close]')?.addEventListener('click', () => {
-    editor.remove();
-    card.classList.remove('open');
-  });
-  editor.querySelector('[data-schedule-save]')?.addEventListener('click', async (event) => {
-    const btn = event.currentTarget;
-    const prev = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Saving...';
-    try {
-      const payload = _collectMobileSchedulePayload(editor, item);
-      const result = await updateMobileSchedule(item, payload);
-      if (!result || result.success === false) throw new Error(result?.error || 'Save failed');
-      pmToast('Schedule saved', 'success');
-      await renderSchedulePage(page, { navigate });
-    } catch (err) {
-      pmToast(err.message || 'Save failed', 'error');
-      btn.disabled = false;
-      btn.textContent = prev;
+  const readRepeat = () => ({ repeat: value('repeat'), time: value('time'), day: value('day'), runAtLocal: value('runAt'), pattern: value('pattern') });
+  const syncRepeat = () => {
+    const state = readRepeat();
+    const needs = scheduleRepeatNeeds(state.repeat);
+    show(q('[data-repeat-time-wrap]'), needs.time);
+    show(q('[data-repeat-day]'), needs.day);
+    show(q('[data-repeat-once-wrap]'), needs.once);
+    show(q('[data-repeat-custom-wrap]'), needs.custom);
+    const hint = q('[data-repeat-hint]');
+    if (hint) {
+      hint.textContent = [scheduleTimezoneHint(state, timezone), item ? '' : 'To run only when you press Run Now, pause the schedule.'].filter(Boolean).join(' ');
     }
-  });
-}
-
-function _wireMobileScheduleEditor(editor, { item, navigate, onCancel } = {}) {
-  if (!editor || !item) return;
-  const repeat = editor.querySelector('[data-field="repeat"]');
-  const timeWrap = editor.querySelector('[data-repeat-time-wrap]');
-  const customWrap = editor.querySelector('[data-repeat-custom-wrap]');
-  const syncRepeatFields = () => {
-    const value = repeat?.value || '';
-    if (timeWrap) timeWrap.style.display = ['daily', 'weekday', 'every48'].includes(value) ? '' : 'none';
-    if (customWrap) customWrap.style.display = value === 'custom' ? '' : 'none';
   };
-  repeat?.addEventListener('change', syncRepeatFields);
-  syncRepeatFields();
-  editor.querySelector('[data-schedule-close]')?.addEventListener('click', () => {
-    if (typeof onCancel === 'function') onCancel();
-    else navigate?.('#mobile/schedule');
+  const syncPromptCount = () => {
+    const el = q('[data-prompt-count]');
+    const len = String(field('prompt')?.value || '').length;
+    if (!el) return;
+    el.textContent = len ? `${len.toLocaleString()} / ${MOBILE_SCHEDULE_PROMPT_MAX.toLocaleString()}` : '';
+    el.classList.toggle('over', len > MOBILE_SCHEDULE_PROMPT_MAX);
+  };
+  const skillName = (id) => skills.find((s) => s.id === id)?.name || id;
+  const renderSkills = () => {
+    const chips = q('[data-skill-chips]');
+    if (chips) {
+      chips.innerHTML = skillIds.length
+        ? skillIds.map((id) => `<span class="pm-schedule-chip"><span>${escapeHtml(skillName(id))}</span><button type="button" data-skill-remove="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(skillName(id))}">&times;</button></span>`).join('')
+        : '<span class="pm-schedule-hint">No skills attached.</span>';
+    }
+    const select = field('addSkill');
+    if (select) {
+      select.innerHTML = '<option value="">Add a skill…</option>' + skills
+        .filter((s) => !skillIds.includes(s.id))
+        .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name || s.id)}</option>`).join('');
+    }
+  };
+  const renderRefs = () => {
+    const list = q('[data-ref-list]');
+    if (!list) return;
+    list.innerHTML = refs.length
+      ? refs.map((ref, i) => `
+        <div class="pm-schedule-ref" data-ref-index="${i}">
+          <input type="text" data-ref-title maxlength="160" value="${escapeHtml(ref.title)}" placeholder="Title" aria-label="Reference title">
+          <textarea data-ref-content rows="3" placeholder="What the job should know" aria-label="Reference text">${escapeHtml(ref.content)}</textarea>
+          <button type="button" class="pm-schedule-ref-remove" data-ref-remove>Remove</button>
+        </div>`).join('')
+      : '<span class="pm-schedule-hint">No context references attached.</span>';
+  };
+
+  field('repeat')?.addEventListener('change', syncRepeat);
+  field('prompt')?.addEventListener('input', syncPromptCount);
+  field('owner')?.addEventListener('change', () => {
+    const model = field('model');
+    if (model) model.innerHTML = modelRouteOptionsHtml(modelChoices, model.value, _mobileModelDefaultLabel(value('owner')));
   });
-  editor.querySelector('[data-schedule-save]')?.addEventListener('click', async (event) => {
+  field('addSkill')?.addEventListener('change', (event) => {
+    const id = String(event.target.value || '').trim();
+    if (id && !skillIds.includes(id)) skillIds.push(id);
+    renderSkills();
+  });
+  q('[data-skill-chips]')?.addEventListener('click', (event) => {
+    const id = event.target?.closest?.('[data-skill-remove]')?.getAttribute('data-skill-remove');
+    if (!id) return;
+    skillIds = skillIds.filter((existing) => existing !== id);
+    renderSkills();
+  });
+  const refList = q('[data-ref-list]');
+  refList?.addEventListener('input', (event) => {
+    const row = event.target?.closest?.('[data-ref-index]');
+    const ref = row ? refs[Number(row.getAttribute('data-ref-index'))] : null;
+    if (!ref) return;
+    if (event.target.matches('[data-ref-title]')) ref.title = event.target.value;
+    if (event.target.matches('[data-ref-content]')) ref.content = event.target.value;
+  });
+  refList?.addEventListener('click', (event) => {
+    const row = event.target?.closest?.('[data-ref-remove]')?.closest('[data-ref-index]');
+    if (!row) return;
+    refs.splice(Number(row.getAttribute('data-ref-index')), 1);
+    renderRefs();
+  });
+  q('[data-ref-add]')?.addEventListener('click', () => {
+    refs.push({ title: '', content: '' });
+    renderRefs();
+    refList?.querySelector('.pm-schedule-ref:last-child [data-ref-title]')?.focus();
+  });
+  q('[data-schedule-close]')?.addEventListener('click', () => navigate?.('#mobile/schedule'));
+
+  const collectPayload = () => {
+    const name = value('name');
+    const prompt = value('prompt');
+    if (!name) throw new Error('Give this schedule a name.');
+    if (!isScript && !prompt) throw new Error('Say what should happen when it runs.');
+    if (prompt.length > MOBILE_SCHEDULE_PROMPT_MAX) throw new Error(`The prompt limit is ${MOBILE_SCHEDULE_PROMPT_MAX.toLocaleString()} characters.`);
+    const repeat = scheduleRepeatBody(readRepeat(), { original });
+    if (!repeat.ok) throw new Error(repeat.error);
+    const contextRefs = refs
+      .map((ref) => ({ ...ref, title: ref.title.trim(), content: ref.content.trim() }))
+      .filter((ref) => ref.title || ref.content);
+    if (contextRefs.some((ref) => !ref.title || !ref.content)) throw new Error('Each context reference needs a title and some text.');
+    const owner = value('owner') || MOBILE_SCHEDULE_OWNER_MAIN;
+    return {
+      name,
+      ...(isScript ? {} : { prompt }),
+      ...repeat.fields,
+      // A changed schedule keeps the job's own timezone; an unchanged one sends none.
+      ...(Object.keys(repeat.fields).length ? { timezone } : {}),
+      delivery_channel: 'web',
+      confirm: true,
+      ...(teamId ? {} : { subagent_id: owner === MOBILE_SCHEDULE_OWNER_MAIN ? '' : owner }),
+      ...(teamId || isScript ? {} : { model: value('model') }),
+      skillIds,
+      context_refs: contextRefs,
+    };
+  };
+
+  q('[data-schedule-save]')?.addEventListener('click', async (event) => {
     const btn = event.currentTarget;
     const prev = btn.textContent;
     btn.disabled = true;
-    btn.textContent = 'Saving...';
+    btn.textContent = 'Saving…';
     try {
-      const payload = _collectMobileSchedulePayload(editor, item);
-      const result = await updateMobileSchedule(item, payload);
+      const payload = collectPayload();
+      const result = item ? await updateMobileSchedule(item, payload) : await createMobileSchedule(payload);
       if (!result || result.success === false) throw new Error(result?.error || 'Save failed');
-      pmToast('Schedule saved', 'success');
+      pmToast(item ? 'Schedule saved' : 'Schedule created', 'success');
       navigate?.('#mobile/schedule');
     } catch (err) {
-      pmToast(err.message || 'Save failed', 'error');
+      pmToast(String(err?.message || 'Save failed').replace(/^API \d+:\s*/, ''), 'error');
       btn.disabled = false;
       btn.textContent = prev;
     }
   });
+
+  syncRepeat();
+  syncPromptCount();
+  renderSkills();
+  renderRefs();
 }
 
-export async function renderScheduleEditorPage(page, { scheduleId, navigate } = {}) {
+export async function renderScheduleEditorPage(page, { scheduleId, navigate, create = false } = {}) {
   try { page.__pmScheduleCleanup?.(); } catch {}
   _closeMobileScheduleActionPopover();
-  const header = renderMobileHeader({ title: 'Edit Schedule', online: true, leftIcon: 'back' });
+  const header = renderMobileHeader({ title: create ? 'New Schedule' : 'Edit Schedule', online: true, leftIcon: 'back' });
   page.innerHTML = `
     ${header}
     <div class="pm-body pm-schedule-editor-page" id="pm-schedule-editor-body">
@@ -304,28 +318,31 @@ export async function renderScheduleEditorPage(page, { scheduleId, navigate } = 
   wireHeaderActions(page, { onBack: () => navigate?.('#mobile/schedule') });
 
   const body = page.querySelector('#pm-schedule-editor-body');
-  let items = [];
-  try {
-    items = await loadMobileSchedules({ force: true });
-  } catch (err) {
-    body.innerHTML = `<div class="pm-empty"><div class="pm-empty-icon">${ICONS.calendar}</div><h2>Couldn’t load schedule</h2><p>${escapeHtml(err.message || 'Network error')}</p></div>`;
+  const empty = (title, text) => `<div class="pm-empty"><div class="pm-empty-icon">${ICONS.calendar}</div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p></div>`;
+  // Agents, skills and models only fill pickers; a failure there must not block editing.
+  const [itemsResult, agents, skills, modelChoices] = await Promise.all([
+    create ? Promise.resolve([]) : loadMobileSchedules({ force: true }).then((v) => v, (err) => err),
+    loadMobileSubagents().catch(() => []),
+    loadMobileSkillChoices().catch(() => []),
+    loadModelRouteChoices().catch(() => []),
+  ]);
+  if (!page.isConnected || !body.isConnected) return;
+  if (itemsResult instanceof Error) {
+    body.innerHTML = empty('Couldn’t load schedule', itemsResult.message || 'Network error');
     return;
   }
-  const item = items.find((candidate) => String(candidate?.id || '') === String(scheduleId || ''));
-  if (!item) {
-    body.innerHTML = `<div class="pm-empty"><div class="pm-empty-icon">${ICONS.calendar}</div><h2>Schedule not found</h2><p>This schedule isn’t available right now.</p></div>`;
+  const item = create ? null : itemsResult.find((candidate) => String(candidate?.id || '') === String(scheduleId || ''));
+  if (!create && !item) {
+    body.innerHTML = empty('Schedule not found', 'This schedule isn’t available right now.');
     return;
   }
-  if (item.kind !== 'cron') {
-    body.innerHTML = `<div class="pm-empty"><div class="pm-empty-icon">${ICONS.calendar}</div><h2>This schedule cannot be edited</h2><p>Built-in schedules can be toggled or run from the schedule card.</p></div>`;
+  if (item && item.kind !== 'cron') {
+    body.innerHTML = empty('This schedule cannot be edited', 'Built-in schedules can be toggled or run from the schedule card.');
     return;
   }
-  body.innerHTML = _mobileScheduleEditorHtml(item);
-  _wireMobileScheduleEditor(body.querySelector('[data-schedule-editor]'), {
-    item,
-    navigate,
-    onCancel: () => navigate?.('#mobile/schedule'),
-  });
+  const agentList = (Array.isArray(agents) ? agents : []).filter((a) => a?.id);
+  body.innerHTML = _mobileScheduleEditorHtml(item, { agents: agentList, modelChoices });
+  _wireMobileScheduleEditor(body.querySelector('[data-schedule-editor]'), { item, navigate, skills, modelChoices });
 }
 
 function _closeMobileScheduleActionPopover() {
@@ -463,6 +480,10 @@ export async function renderSchedulePage(page, { revalidate = true, navigate } =
     <div class="pm-body" id="pm-sched-body">${scheduleSkeletonHtml()}</div>
   `;
   wireHeaderActions(page, {});
+  page.querySelector('.pm-cta')?.addEventListener('click', () => {
+    pmHaptic?.(10);
+    navigate?.('#mobile/schedule/new');
+  });
 
   const body = page.querySelector('#pm-sched-body');
   const count = page.querySelector('#pm-sched-count');

@@ -164,6 +164,47 @@ function _reasoningRowHtml(prefix, agentId, provider, model, currentEffort = '',
     <div style="font-size:10px;color:var(--muted);margin-top:3px">${cur ? 'Explicit per-agent override.' : 'Inherited from Settings; choose provider default to clear the override.'}</div>`;
 }
 
+// ── Flat "provider/model" choices for single-field forms (schedule editors) ──
+
+/**
+ * Model choices grouped by connected provider, for forms that store one
+ * "provider/model" string (desktop + mobile schedule editors). Uses the same
+ * catalog, credential filter and model lists as the agent picker above.
+ */
+export async function loadModelRouteChoices() {
+  await Promise.all([_fetchCatalog(false), fetchCredentialedModelProviderIds()]);
+  return filterCredentialedProviderCatalogItems(_catalogCache || [])
+    .map((p) => ({
+      providerId: p.id,
+      label: p.name || BUILTIN_LABELS[p.id] || p.id,
+      models: _getModelsForProvider(p.id).map((m) => ({ value: `${p.id}/${m}`, label: formatModelDisplayName(m, p.id) })),
+    }))
+    .filter((group) => group.models.length);
+}
+
+/** "xai/grok-4.6" -> "Grok 4.6"; '' -> ''. */
+export function formatModelRouteLabel(value) {
+  const { provider, model } = _parseAgentModel(value);
+  return model ? formatModelDisplayName(model, provider) : '';
+}
+
+/**
+ * <option> list: a default ("Same as main chat") first, then one optgroup per
+ * provider. A saved value that is not in the list (provider disconnected, or a
+ * model missing from the static list) stays selectable so saving never drops it.
+ */
+export function modelRouteOptionsHtml(groups, current = '', defaultLabel = 'Same as main chat') {
+  const value = String(current || '').trim();
+  const known = (groups || []).some((group) => group.models.some((m) => m.value === value));
+  const option = (v, label, selected) => `<option value="${escHtml(v)}"${selected ? ' selected' : ''}>${escHtml(label)}</option>`;
+  let html = option('', defaultLabel, !value);
+  if (value && !known) html += option(value, `${formatModelRouteLabel(value) || value} (current)`, true);
+  for (const group of groups || []) {
+    html += `<optgroup label="${escHtml(group.label)}">${group.models.map((m) => option(m.value, m.label, m.value === value)).join('')}</optgroup>`;
+  }
+  return html;
+}
+
 // ── Public render ───────────────────────────────────────────────────────────
 
 export function renderAgentModelPicker(agent, prefix) {

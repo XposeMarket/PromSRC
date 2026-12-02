@@ -146,6 +146,7 @@
       "run": "npm run test:schedule-result-text",
       "seconds": 3
     },
+    { "name": "Verify desktop and mobile schedule editors keep schedules, timezones, prompts and models intact", "run": "npm run test:schedule-editor", "seconds": 1 },
     {
       "name": "Verify proxied loopback requests (Tailscale Funnel) are not trusted",
       "run": "npm run test:gateway-auth-proxy",

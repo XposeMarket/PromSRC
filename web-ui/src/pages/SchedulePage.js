@@ -4,12 +4,10 @@
  * Schedule management page: CRUD for cron jobs, pattern parsing, run history.
  * Brain Thought + Brain Dream cards are rendered as built-in system jobs.
  *
- * Functions extracted verbatim from index.html:
- *   refreshSchedules, renderScheduleList, _resolveSchedulePattern,
- *   onScheduleOccurrenceChange, addScheduleSkill, removeScheduleSkill,
- *   _loadScheduleModalData, _resetScheduleModalFields, openScheduleCreateModal,
- *   editSchedule, closeScheduleModal, parseSchedulePattern, saveSchedule,
- *   deleteSchedule, toggleJobEnabled, toggleBrainJob, runScheduleNow, runBrainNow
+ * Editor modal markup lives in web-ui/index.html (#schedule-modal). The Repeat
+ * field's mapping and save rules are shared with the mobile editor through
+ * components/schedule-repeat.js; the "Runs on" model list comes from
+ * components/agent-model-picker.js (loadModelRouteChoices).
  *
  * Dependencies: api() from api.js, escHtml/showToast/showConfirm from utils.js
  * Cross-page: openAgentSettings, _updateHeartbeatMdPreview (window.* during migration)
@@ -18,6 +16,15 @@
 import { api } from '../api.js';
 import { escHtml, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
+import { loadModelRouteChoices, modelRouteOptionsHtml, formatModelRouteLabel } from '../components/agent-model-picker.js';
+import {
+  SCHEDULE_REPEAT_OPTIONS,
+  SCHEDULE_WEEKDAYS,
+  scheduleRepeatNeeds,
+  scheduleRepeatStateFromJob,
+  scheduleRepeatBody,
+  scheduleTimezoneHint,
+} from '../components/schedule-repeat.js';
 
 // --- STATE ------------------------------------------------------------------
 
@@ -31,8 +38,13 @@ let _scheduleSkillIds = [];
 let _scheduleContextRefs = [];
 let _scheduleCtxRefEditId = null;
 const scheduleRunStates = new Map();
+let _scheduleRepeatOriginal = null;   // Repeat state the editor opened with (edits only)
+let _scheduleEditorTimezone = '';     // the edited job's own timezone (browser zone for new jobs)
+let _scheduleModelChoices = null;
+let _scheduleModalLoadToken = 0;
 
 const SCHEDULE_OWNER_MAIN = '__main__';
+const SCHEDULE_PROMPT_MAX_CHARS = 20000; // matches the /api/schedules limit
 
 function _scheduleLocalTimezone() {
   try {
@@ -457,8 +469,8 @@ function _renderCronCard(job) {
           <span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:6px;
                        background:${statusBg};color:${statusTxt}">${statusLabel}</span>
         </div>
-        <div style="font-size:12px;color:var(--muted);line-height:1.4;margin-bottom:6px">
-          ${escHtml((job.prompt || '').slice(0, 60))}${(job.prompt || '').length > 60 ? '…' : ''}
+        <div style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">
+          ${job.kind === 'script' ? 'Runs a script on this schedule.' : escHtml(String(job.prompt || '').slice(0, 240))}
         </div>
         <div style="font-size:11px;color:var(--muted);font-weight:600;margin-bottom:5px">${escHtml(scheduleText)}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:11px;color:var(--muted);margin-bottom:6px">
@@ -466,7 +478,7 @@ function _renderCronCard(job) {
           <div><strong>Last:</strong> ${lastRun}</div>
         </div>
         ${_scheduleHealthHtml(job)}
-        <div style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-top:2px">
+        <div style="font-size:11px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px">
           <strong>Assigned to:</strong>
           ${ownerValue === SCHEDULE_OWNER_MAIN
             ? `<span style="display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);
@@ -482,6 +494,9 @@ function _renderCronCard(job) {
                  🤖 ${escHtml(subagentId)}</button>`
             : `<span style="font-size:10px;color:var(--muted);font-style:italic">No owner selected</span>`
           }
+          ${job.model ? `<strong style="margin-left:6px">Runs on:</strong>
+            <span title="${escHtml(job.model)}" style="display:inline-flex;align-items:center;border:1px solid var(--line);background:var(--panel-2);color:var(--text);
+                   border-radius:999px;padding:2px 9px;font-size:10px;font-weight:700;white-space:nowrap">${escHtml(formatModelRouteLabel(job.model) || job.model)}</span>` : ''}
         </div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:center;gap:8px;flex-shrink:0;padding-top:2px">
@@ -535,17 +550,6 @@ function _scheduleHealthHtml(job) {
   return `<div style="font-size:11px;line-height:1.45;color:#9b1c1c;background:rgba(239,68,68,.08);
               border:1px solid rgba(239,68,68,.25);border-radius:7px;padding:5px 8px;margin-bottom:6px;min-width:0">
       ${parts.join('')}</div>`;
-}
-
-// Mirror of the server cron validation so obvious mistakes are caught before Save.
-function _validateCronClient(pattern) {
-  const value = String(pattern || '').trim();
-  if (!value) return null;
-  const fields = value.split(/\s+/);
-  if (fields.length < 5 || fields.length > 6) return `Cron needs 5 fields (minute hour day month weekday), got ${fields.length}.`;
-  const ok = /^[\d*\/,\-?LW#A-Za-z]+$/;
-  const bad = fields.find((f) => !ok.test(f));
-  return bad ? `Invalid cron field "${bad}".` : null;
 }
 
 function _formatScheduleSummary(job) {
@@ -718,36 +722,32 @@ async function runBrainNow(type) {
   }
 }
 
-function _resolveSchedulePattern() {
-  const occ = document.getElementById('schedule-occurrence').value;
-  if (occ === 'manual') return null;
-  if (occ === 'daily') {
-    const t = document.getElementById('schedule-time').value || '09:00';
-    const [hh, mm] = t.split(':');
-    return `${parseInt(mm||0)} ${parseInt(hh||9)} * * *`;
-  }
-  if (occ === 'weekday') {
-    const t = document.getElementById('schedule-time').value || '09:00';
-    const [hh, mm] = t.split(':');
-    return `${parseInt(mm||0)} ${parseInt(hh||9)} * * 1-5`;
-  }
-  if (occ === 'every48') {
-    const t = document.getElementById('schedule-time').value || '09:00';
-    const [hh, mm] = t.split(':');
-    return `${parseInt(mm||0)} ${parseInt(hh||9)} */2 * *`;
-  }
-  if (occ === 'custom') {
-    return document.getElementById('schedule-pattern').value.trim() || null;
-  }
-  return occ;
+// --- REPEAT FIELD (rules live in components/schedule-repeat.js) ---------------
+
+function _readScheduleRepeatState() {
+  const val = (id) => String(document.getElementById(id)?.value || '').trim();
+  return {
+    repeat: val('schedule-occurrence'),
+    time: val('schedule-time'),
+    day: val('schedule-day'),
+    runAtLocal: val('schedule-run-at'),
+    pattern: val('schedule-pattern'),
+  };
 }
 
 function onScheduleOccurrenceChange() {
-  const occ = document.getElementById('schedule-occurrence').value;
-  const needsTime = occ === 'daily' || occ === 'weekday' || occ === 'every48';
-  const isCustom = occ === 'custom';
-  document.getElementById('schedule-time-row').style.display = needsTime ? '' : 'none';
-  document.getElementById('schedule-custom-cron-row').style.display = isCustom ? '' : 'none';
+  const state = _readScheduleRepeatState();
+  const needs = scheduleRepeatNeeds(state.repeat);
+  const show = (id, visible) => { const el = document.getElementById(id); if (el) el.style.display = visible ? '' : 'none'; };
+  show('schedule-time-row', needs.time);
+  show('schedule-day', needs.day);
+  show('schedule-once-row', needs.once);
+  show('schedule-custom-cron-row', needs.custom);
+  const hint = document.getElementById('schedule-tz-hint');
+  if (hint) {
+    const pausedNote = 'To run only when you press Run Now, pause the schedule.';
+    hint.textContent = [scheduleTimezoneHint(state, _scheduleEditorTimezone), editingScheduleId ? '' : pausedNote].filter(Boolean).join(' ');
+  }
 }
 
 // --- CONTEXT + SKILLS -------------------------------------------------------
@@ -793,7 +793,7 @@ function _renderScheduleSkills() {
       }).join('')
     : '<span style="font-size:11px;color:var(--muted)">No skills attached.</span>';
   const available = scheduleSkillsCache.filter(skill => skill?.id && !_scheduleSkillIds.includes(String(skill.id)));
-  select.innerHTML = '<option value="">Attach skill...</option>' + available.map(skill => {
+  select.innerHTML = '<option value="">Add a skill…</option>' + available.map(skill => {
     const id = String(skill.id || '');
     const label = skill.name && skill.name !== id ? `${skill.name} (${id})` : id;
     return `<option value="${escHtml(id)}">${escHtml(label)}</option>`;
@@ -902,184 +902,227 @@ function deleteScheduleCtxRef() {
 // --- MODAL: LOAD DATA -------------------------------------------------------
 
 async function _loadScheduleModalData() {
-  try {
-    const agentsResult = await api('/api/agents');
-    const sel = document.getElementById('schedule-subagent');
+  const token = ++_scheduleModalLoadToken;
+  const [agentsResult, skillsResult, modelChoices] = await Promise.all([
+    api('/api/agents').catch(() => null),
+    api('/api/skills').catch(() => ({ skills: [] })),
+    loadModelRouteChoices().catch(() => []),
+  ]);
+  // The modal may have been closed or reopened for another job while loading.
+  if (token !== _scheduleModalLoadToken) return;
+
+  const job = editingScheduleId ? schedules.find(j => j.id === editingScheduleId) : null;
+  const sel = document.getElementById('schedule-subagent');
+  if (sel) {
     sel.innerHTML = '<option value="__main__">Main agent (Prometheus)</option>';
     window._agentsCache = window._agentsCache || {};
-    if (agentsResult.agents && Array.isArray(agentsResult.agents)) {
-      for (const a of agentsResult.agents) {
-        window._agentsCache[a.id] = a.name || a.id;
-        const opt = document.createElement('option');
-        opt.value = a.id;
-        opt.textContent = a.name ? `${a.name} (${a.id})` : a.id;
-        sel.appendChild(opt);
-      }
+    for (const a of (Array.isArray(agentsResult?.agents) ? agentsResult.agents : [])) {
+      window._agentsCache[a.id] = a.name || a.id;
+      const opt = document.createElement('option');
+      opt.value = a.id;
+      opt.textContent = a.name ? `${a.name} (${a.id})` : a.id;
+      sel.appendChild(opt);
     }
-    if (editingScheduleId) {
-      const job = schedules.find(j => j.id === editingScheduleId);
-      const sid = _scheduleOwnerValue(job);
-      if (sid) {
-        sel.value = sid;
-        if (typeof window._updateHeartbeatMdPreview === 'function') window._updateHeartbeatMdPreview(sid);
-      }
+    const sid = job ? _scheduleOwnerValue(job) : SCHEDULE_OWNER_MAIN;
+    if (sid) {
+      if (![...sel.options].some(o => o.value === sid)) sel.add(new Option(`${sid} (not found)`, sid));
+      sel.value = sid;
+      if (typeof window._updateHeartbeatMdPreview === 'function') window._updateHeartbeatMdPreview(sid);
     }
-  } catch {}
-
-  try {
-    const skillsResult = await api('/api/skills').catch(() => ({ skills: [] }));
-    scheduleSkillsCache = Array.isArray(skillsResult?.skills) ? skillsResult.skills : [];
-  } catch {
-    scheduleSkillsCache = [];
   }
+
+  scheduleSkillsCache = Array.isArray(skillsResult?.skills) ? skillsResult.skills : [];
+  _scheduleModelChoices = Array.isArray(modelChoices) ? modelChoices : [];
+  _renderScheduleModelSelect(job?.model || '');
   _renderScheduleSkills();
   _renderScheduleContextRefs();
 }
 
-function _resetScheduleModalFields() {
-  document.getElementById('schedule-name').value = '';
-  document.getElementById('schedule-occurrence').value = '0 * * * *';
-  document.getElementById('schedule-time').value = '09:00';
-  document.getElementById('schedule-pattern').value = '';
-  document.getElementById('schedule-prompt').value = '';
-  document.getElementById('schedule-subagent').value = SCHEDULE_OWNER_MAIN;
-  document.getElementById('schedule-pattern-preview').style.display = 'none';
-  document.getElementById('schedule-time-row').style.display = 'none';
-  document.getElementById('schedule-custom-cron-row').style.display = 'none';
-  _scheduleSkillIds = [];
-  _scheduleContextRefs = [];
-  _scheduleCtxRefEditId = null;
-  _renderScheduleSkills();
-  _renderScheduleContextRefs();
+// --- MODAL: FIELDS ------------------------------------------------------------
+
+function _scheduleModelDefaultLabel() {
+  const owner = document.getElementById('schedule-subagent')?.value || SCHEDULE_OWNER_MAIN;
+  return owner === SCHEDULE_OWNER_MAIN ? 'Same as main chat' : "Agent's own model";
+}
+
+function _renderScheduleModelSelect(current) {
+  const sel = document.getElementById('schedule-model');
+  if (!sel) return;
+  const value = current !== undefined ? current : sel.value;
+  sel.innerHTML = modelRouteOptionsHtml(_scheduleModelChoices || [], value, _scheduleModelDefaultLabel());
+}
+
+function onScheduleOwnerChange() {
+  _renderScheduleModelSelect();
+}
+
+function updateSchedulePromptCount() {
+  const el = document.getElementById('schedule-prompt-count');
+  const len = String(document.getElementById('schedule-prompt')?.value || '').length;
+  if (!el) return;
+  el.textContent = len ? `${len.toLocaleString()} / ${SCHEDULE_PROMPT_MAX_CHARS.toLocaleString()} characters` : '';
+  el.style.color = len > SCHEDULE_PROMPT_MAX_CHARS ? '#dc2626' : '';
+}
+
+function _ensureScheduleRepeatOptions() {
+  const occ = document.getElementById('schedule-occurrence');
+  if (occ && !occ.options.length) {
+    occ.innerHTML = SCHEDULE_REPEAT_OPTIONS.map(([value, label]) => `<option value="${escHtml(value)}">${escHtml(label)}</option>`).join('');
+  }
+  const day = document.getElementById('schedule-day');
+  if (day && !day.options.length) {
+    day.innerHTML = SCHEDULE_WEEKDAYS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+  }
+}
+
+/** Fill every field for a job (or a blank new schedule when job is null). */
+function _fillScheduleModal(job) {
+  _ensureScheduleRepeatOptions();
+  const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value; };
+  const show = (id, visible) => { const el = document.getElementById(id); if (el) el.style.display = visible ? '' : 'none'; };
+  const isScript = job?.kind === 'script';
+  const teamId = String(job?.team_id || '').trim();
+  _scheduleEditorTimezone = String(job?.timezone || '').trim() || _scheduleLocalTimezone();
+
+  set('schedule-name', job?.name || '');
+  const repeat = scheduleRepeatStateFromJob(job);
+  _scheduleRepeatOriginal = job ? repeat : null;
+  set('schedule-occurrence', repeat.repeat);
+  set('schedule-time', repeat.time);
+  set('schedule-day', repeat.day);
+  set('schedule-run-at', repeat.runAtLocal);
+  set('schedule-pattern', repeat.pattern);
+  show('schedule-pattern-preview', false);
+
+  const prompt = document.getElementById('schedule-prompt');
+  if (prompt) {
+    prompt.value = job?.prompt || '';
+    prompt.disabled = isScript;
+    prompt.placeholder = isScript
+      ? 'This job runs a script, not a prompt. Ask Prom to change its command.'
+      : 'What should happen each time this runs?';
+  }
+  updateSchedulePromptCount();
+
+  // Team runs are owned by the team (its manager picks the agents and models).
+  const owner = document.getElementById('schedule-subagent');
+  if (owner) owner.style.display = teamId ? 'none' : '';
+  const teamOwner = document.getElementById('schedule-team-owner');
+  if (teamOwner) {
+    teamOwner.style.display = teamId ? '' : 'none';
+    teamOwner.textContent = teamId ? `Team run: ${teamsById[teamId]?.name || teamId}. The team manager picks who works on it.` : '';
+  }
+  show('schedule-model-field', !teamId && !isScript);
+  _renderScheduleModelSelect(job?.model || '');
+  onScheduleOccurrenceChange();
 }
 
 // --- MODAL: CREATE / EDIT ---------------------------------------------------
 
-function openScheduleCreateModal() {
-  editingScheduleId = null;
-  document.getElementById('schedule-modal-title').textContent = 'Create Schedule';
-  document.getElementById('schedule-save-btn').textContent = 'Create Schedule';
-  _resetScheduleModalFields();
-  _setScheduleAttachmentsFromJob(null);
+function _openScheduleModal(job) {
+  editingScheduleId = job ? job.id : null;
+  document.getElementById('schedule-modal-title').textContent = job ? 'Edit Schedule' : 'New Schedule';
+  document.getElementById('schedule-save-btn').textContent = job ? 'Save Changes' : 'Create Schedule';
+  _setScheduleAttachmentsFromJob(job);
+  _fillScheduleModal(job);
+  _renderScheduleSkills();
+  _renderScheduleContextRefs();
   document.getElementById('schedule-modal').style.display = 'flex';
+  const form = document.querySelector('#schedule-modal .schedule-modal-form');
+  if (form) form.scrollTop = 0; // do not reopen at the previous job's scroll position
   _loadScheduleModalData();
+}
+
+function openScheduleCreateModal() {
+  _openScheduleModal(null);
 }
 
 function editSchedule(jobId) {
   const job = schedules.find(j => j.id === jobId);
-  if (!job) return;
-
-  editingScheduleId = jobId;
-  document.getElementById('schedule-modal-title').textContent = 'Edit Schedule';
-  document.getElementById('schedule-save-btn').textContent = 'Save Changes';
-  _resetScheduleModalFields();
-  _setScheduleAttachmentsFromJob(job);
-  document.getElementById('schedule-name').value = job.name || '';
-
-  const cron = job.cron || job.run_at || '';
-  const occSel = document.getElementById('schedule-occurrence');
-  const knownCrons = ['0 * * * *','0 */3 * * *','0 */6 * * *','0 */8 * * *','0 */12 * * *'];
-  if (!cron) { occSel.value = 'manual'; }
-  else if (knownCrons.includes(cron)) { occSel.value = cron; }
-  else if (/^\d+ \d+ \* \* 1-5$/.test(cron)) {
-    occSel.value = 'weekday';
-    const parts = cron.split(' ');
-    document.getElementById('schedule-time').value = `${String(parts[1]).padStart(2,'0')}:${String(parts[0]).padStart(2,'0')}`;
-    document.getElementById('schedule-time-row').style.display = '';
-  } else if (/^\d+ \d+ \* \* \*$/.test(cron)) {
-    occSel.value = 'daily';
-    const parts = cron.split(' ');
-    document.getElementById('schedule-time').value = `${String(parts[1]).padStart(2,'0')}:${String(parts[0]).padStart(2,'0')}`;
-    document.getElementById('schedule-time-row').style.display = '';
-  } else if (/^\d+ \d+ \*\/2 \* \*$/.test(cron)) {
-    occSel.value = 'every48';
-    const parts = cron.split(' ');
-    document.getElementById('schedule-time').value = `${String(parts[1]).padStart(2,'0')}:${String(parts[0]).padStart(2,'0')}`;
-    document.getElementById('schedule-time-row').style.display = '';
-  } else {
-    occSel.value = 'custom';
-    document.getElementById('schedule-pattern').value = cron;
-    document.getElementById('schedule-custom-cron-row').style.display = '';
-  }
-  document.getElementById('schedule-prompt').value = job.prompt || '';
-  document.getElementById('schedule-pattern-preview').style.display = 'none';
-  document.getElementById('schedule-modal').style.display = 'flex';
-  _loadScheduleModalData();
+  if (job) _openScheduleModal(job);
 }
 
 function closeScheduleModal() {
   document.getElementById('schedule-modal').style.display = 'none';
+  closeScheduleCtxRefModal();
   editingScheduleId = null;
+  _scheduleRepeatOriginal = null;
+  _scheduleModalLoadToken++;
 }
 
-// --- PATTERN PARSE ----------------------------------------------------------
+// --- PATTERN CHECK ----------------------------------------------------------
 
 async function parseSchedulePattern() {
   const pattern  = document.getElementById('schedule-pattern').value.trim();
-  const timezone = _scheduleLocalTimezone();
+  const preview = document.getElementById('schedule-pattern-preview');
+  const showPreview = (text, ok) => {
+    preview.textContent = text;
+    preview.style.display = 'block';
+    preview.style.color = ok ? 'var(--muted)' : '#dc2626';
+  };
   if (!pattern) {
-    alert('Enter a schedule pattern (e.g., "daily at 09:00" or "0 9 * * *")');
+    showPreview('Enter a cron expression like "0 9 * * 1-5" or plain English like "weekdays at 9am".', false);
     return;
   }
   try {
     const result = await api('/api/schedules/parse', {
       method: 'POST',
-      body: JSON.stringify({ text: pattern, timezone }),
+      body: JSON.stringify({ text: pattern, timezone: _scheduleEditorTimezone || _scheduleLocalTimezone() }),
     });
-    const preview = document.getElementById('schedule-pattern-preview');
-    if (result.success) {
-      preview.textContent = `✓ ${result.preview || result.human_text || 'Valid pattern'}`;
-      preview.style.display = 'block';
-      preview.style.color = 'var(--muted)';
-    } else {
-      preview.textContent = `✗ ${result.error || 'Invalid pattern'}`;
-      preview.style.display = 'block';
-      preview.style.color = '#ff6b6b';
-    }
+    if (result.success) showPreview(`✓ ${result.preview || result.human_text || 'Valid pattern'}${result.cron ? ` (${result.cron})` : ''}`, true);
+    else showPreview(`✗ ${result.error || 'Invalid pattern'}`, false);
   } catch (err) {
-    document.getElementById('schedule-pattern-preview').textContent = '✗ Parse failed';
-    document.getElementById('schedule-pattern-preview').style.display = 'block';
-    document.getElementById('schedule-pattern-preview').style.color = '#ff6b6b';
+    showPreview(`✗ ${_scheduleErrorText(err) || 'Check failed'}`, false);
   }
 }
 
 // --- SAVE / DELETE ----------------------------------------------------------
 
+function _scheduleErrorText(err) {
+  return String(err?.message || err || '').replace(/^API \d+:\s*/, '');
+}
+
 async function saveSchedule() {
-  const name      = document.getElementById('schedule-name').value.trim();
-  const prompt    = document.getElementById('schedule-prompt').value.trim();
-  const timezone  = _scheduleLocalTimezone();
+  const job = editingScheduleId ? schedules.find(j => j.id === editingScheduleId) : null;
+  const isScript = job?.kind === 'script';
+  const name = document.getElementById('schedule-name').value.trim();
+  const prompt = document.getElementById('schedule-prompt').value.trim();
   const ownerValue = document.getElementById('schedule-subagent').value.trim() || SCHEDULE_OWNER_MAIN;
   const subagentId = ownerValue === SCHEDULE_OWNER_MAIN ? '' : ownerValue;
-  const pattern   = _resolveSchedulePattern();
-  const currentJob = editingScheduleId ? schedules.find(j => j.id === editingScheduleId) : null;
-  const currentTeamId = String(currentJob?.team_id || '').trim();
+  const currentTeamId = String(job?.team_id || '').trim();
 
-  if (!name)    { showToast('Name required',    'Schedule name is required',    'warning'); return; }
-  if (!pattern && document.getElementById('schedule-occurrence').value !== 'manual') {
-    showToast('Pattern required', 'Schedule pattern is required', 'warning'); return;
+  if (!name) { showToast('Name required', 'Give this schedule a name.', 'warning'); return; }
+  if (!isScript && !prompt) { showToast('Prompt required', 'Say what should happen when it runs.', 'warning'); return; }
+  if (prompt.length > SCHEDULE_PROMPT_MAX_CHARS) {
+    showToast('Prompt too long', `The limit is ${SCHEDULE_PROMPT_MAX_CHARS.toLocaleString()} characters.`, 'warning');
+    return;
   }
-  if (!prompt)  { showToast('Prompt required',  'Prompt/action is required',    'warning'); return; }
-  const cronProblem = /^[\d*]/.test(String(pattern || '').trim()) ? _validateCronClient(pattern) : null;
-  if (cronProblem) { showToast('Invalid schedule', cronProblem, 'warning'); return; }
+  const repeat = scheduleRepeatBody(_readScheduleRepeatState(), { original: _scheduleRepeatOriginal });
+  if (!repeat.ok) { showToast('Check the schedule', repeat.error, 'warning'); return; }
+  const scheduleChanged = Object.keys(repeat.fields).length > 0;
 
-  const method  = editingScheduleId ? 'PUT'  : 'POST';
-  const apiPath = editingScheduleId ? `/api/schedules/${editingScheduleId}` : '/api/schedules';
+  const body = {
+    name,
+    ...(isScript ? {} : { prompt }),
+    ...repeat.fields,
+    // Only a changed schedule carries a timezone, and it is the job's own zone,
+    // so editing from a browser in another zone never moves the job's run time.
+    ...(scheduleChanged ? { timezone: _scheduleEditorTimezone || _scheduleLocalTimezone() } : {}),
+    delivery_channel: 'web',
+    confirm: true,
+    ...(currentTeamId ? {} : { subagent_id: subagentId }),
+    ...(currentTeamId || isScript ? {} : { model: document.getElementById('schedule-model')?.value || '' }),
+    skillIds: _scheduleSkillIds,
+    context_refs: _scheduleContextRefs,
+  };
 
+  const btn = document.getElementById('schedule-save-btn');
+  if (btn) btn.disabled = true;
   try {
-    const body = {
-      name,
-      pattern: pattern || '0 9 * * *',
-      prompt,
-      timezone,
-      delivery_channel: 'web',
-      confirm: true,
-      ...(currentTeamId && !subagentId ? { team_id: currentTeamId } : {}),
-      ...(!currentTeamId || subagentId ? { subagent_id: subagentId } : {}),
-      skillIds: _scheduleSkillIds,
-      context_refs: _scheduleContextRefs,
-    };
-    const result = await api(apiPath, { method, body: JSON.stringify(body) });
+    const result = await api(job ? `/api/schedules/${job.id}` : '/api/schedules', {
+      method: job ? 'PUT' : 'POST',
+      body: JSON.stringify(body),
+    });
     if (result.success) {
       closeScheduleModal();
       await refreshSchedules();
@@ -1087,7 +1130,9 @@ async function saveSchedule() {
       showToast('Save failed', result.error || 'Unknown error', 'error');
     }
   } catch (err) {
-    showToast('Save failed', err.message, 'error');
+    showToast('Save failed', _scheduleErrorText(err), 'error');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1212,6 +1257,8 @@ window.runBrainNow             = runBrainNow;
 window.runScheduleNow          = runScheduleNow;
 window.openScheduleRunChat     = openScheduleRunChat;
 window.onScheduleOccurrenceChange = onScheduleOccurrenceChange;
+window.onScheduleOwnerChange   = onScheduleOwnerChange;
+window.updateSchedulePromptCount = updateSchedulePromptCount;
 window.addScheduleSkill        = addScheduleSkill;
 window.removeScheduleSkill     = removeScheduleSkill;
 window.reloadScheduleSkills    = reloadScheduleSkills;

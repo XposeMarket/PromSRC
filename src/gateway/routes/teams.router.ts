@@ -1779,6 +1779,34 @@ function normalizeScheduleContextRefs(value: any, existing: any[] = []): any[] {
   }).filter(Boolean);
 }
 
+// The schedule_job tool stores prompts uncut. This route used to slice them to
+// 2,000 chars, so saving a long job from the desktop or mobile editor silently
+// truncated its prompt. Over-limit prompts are now refused, never cut.
+const SCHEDULE_PROMPT_MAX_CHARS = 20000;
+
+function scheduleInputError(message: string): Error & { status: number } {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+function readSchedulePrompt(value: any): string {
+  const text = String(value ?? '');
+  if (text.length > SCHEDULE_PROMPT_MAX_CHARS) {
+    throw scheduleInputError(`Prompt is ${text.length} characters; the limit is ${SCHEDULE_PROMPT_MAX_CHARS}.`);
+  }
+  return text;
+}
+
+// Per-job model route ("provider/model"). Empty = the owner's normal model:
+// main chat's model for main-owned jobs, the agent's model for agent jobs.
+function readScheduleModel(value: any): string {
+  const model = String(value ?? '').trim();
+  if (!model) return '';
+  if (model.length > 200 || !/^[a-z0-9][a-z0-9_.-]*\/\S+$/i.test(model)) {
+    throw scheduleInputError('Model must look like provider/model, for example xai/grok-4.6.');
+  }
+  return model;
+}
+
 function serializeSchedule(job: any): any {
   const isEnabled = job.enabled !== false;
   const isPaused  = job.status === 'paused';
@@ -1788,6 +1816,8 @@ function serializeSchedule(job: any): any {
     id: job.id,
     name: job.name,
     prompt: job.prompt,
+    kind: job.kind === 'script' ? 'script' : 'agent',
+    model: String(job.model || '').trim(),
     cron: job.schedule,
     run_at: job.runAt,
     timezone: job.tz,
@@ -1841,7 +1871,8 @@ router.post('/api/schedules', (req: any, res: any) => {
   
   try {
     const scheduleName = String(name).slice(0, 100);
-    const promptText = String(prompt).slice(0, 2000);
+    const promptText = readSchedulePrompt(prompt);
+    const scheduleModel = readScheduleModel(req.body?.model);
     const selectedTeamId = String(team_id || '').trim();
     if (selectedTeamId && !getManagedTeam(selectedTeamId)) {
       return res.status(404).json({ success: false, error: `Team not found: ${selectedTeamId}` });
@@ -1858,6 +1889,7 @@ router.post('/api/schedules', (req: any, res: any) => {
       runAt: normalizedSchedule.kind === 'one-shot' ? normalizedSchedule.runAt : null,
       tz: timezone || 'UTC',
       delivery: 'web',
+      ...(scheduleModel ? { model: scheduleModel } : {}),
       ...(selectedSubagentId ? { subagent_id: selectedSubagentId } : {}),
       ...(selectedTeamId ? { team_id: selectedTeamId } : {}),
       assignmentTarget: selectedTeamId ? 'team' : (selectedSubagentId ? 'subagent' : 'main'),
@@ -1906,7 +1938,7 @@ router.post('/api/schedules', (req: any, res: any) => {
       },
     });
   } catch (err: any) {
-    res.json({ success: false, error: err.message });
+    res.status(err?.status === 400 ? 400 : 200).json({ success: false, error: err.message });
   }
 });
 
@@ -1923,6 +1955,10 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
   
 	  try {
       const existing = _cronScheduler.getJobStatus(req.params.id)?.job;
+      // Validate before any side effect (owner runtime creation below).
+      const promptText = prompt ? readSchedulePrompt(prompt) : '';
+      const hasModel = Object.prototype.hasOwnProperty.call(req.body || {}, 'model');
+      const scheduleModel = hasModel ? readScheduleModel(req.body.model) : '';
       const hasIncomingTeam = Object.prototype.hasOwnProperty.call(req.body || {}, 'team_id');
       const incomingTeamId = hasIncomingTeam ? String(team_id || '').trim() : String(existing?.team_id || '').trim();
       if (incomingTeamId && !getManagedTeam(incomingTeamId)) {
@@ -1942,7 +1978,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         : hasIncomingSubagent
         ? !incomingSubagentId
         : existing?.deliverToMainChannel === true;
-      const effectivePrompt = prompt ? String(prompt).slice(0, 2000) : String(existing?.prompt || '');
+      const effectivePrompt = promptText || String(existing?.prompt || '');
       const effectiveName = name ? String(name).slice(0, 100) : String(existing?.name || 'Scheduled Job');
       const ownerAgent = incomingTeamId
         ? { agentId: '', created: false }
@@ -1969,7 +2005,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
 
 	    const updates: any = {
 	      name: name ? String(name).slice(0, 100) : undefined,
-	      prompt: prompt ? String(prompt).slice(0, 2000) : undefined,
+	      prompt: promptText || undefined,
         type: normalizedSchedule ? (normalizedSchedule.kind === 'one-shot' ? 'one-shot' : 'recurring') : undefined,
 	      // Only an actual pattern edit touches schedule/runAt; a switch clears the other kind explicitly.
 	      schedule: hasPattern ? (normalizedSchedule?.kind === 'recurring' ? normalizedSchedule.cron : null) : undefined,
@@ -1991,11 +2027,14 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
 	      updates.enabled = req.body.enabled === true;
 	      if (updates.enabled) updates.status = 'scheduled';
 	    }
-	    const job = _cronScheduler.updateJob(req.params.id, Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined)));
+	    const partial: any = Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined));
+	    // An explicit empty model clears the override (updateJob deletes keys set to undefined).
+	    if (hasModel) partial.model = scheduleModel || undefined;
+	    const job = _cronScheduler.updateJob(req.params.id, partial);
     
     res.json({ success: true, job });
   } catch (err: any) {
-    res.status(/invalid (cron|timezone)|never fires/i.test(String(err?.message || '')) ? 400 : 200)
+    res.status(err?.status === 400 || /invalid (cron|timezone)|never fires/i.test(String(err?.message || '')) ? 400 : 200)
       .json({ success: false, error: err.message });
   }
 });

@@ -755,6 +755,8 @@ function _normalizeCronJob(job) {
     last: fmtDate(job.last_run || job.lastRun) || 'Never',
     assignedTo: subagentId,
     cron,
+    model: String(job.model || '').trim(),
+    jobKind: job.kind === 'script' ? 'script' : 'agent',
     timezone: job.timezone || 'UTC',
     prompt: String(job.prompt || ''),
     deliveryChannel: job.delivery_channel || job.deliveryChannel || 'web',
@@ -877,6 +879,23 @@ export async function updateMobileSchedule(item, fields) {
   });
   _invalidateMobilePageData('schedules');
   return result;
+}
+
+export async function createMobileSchedule(fields) {
+  const result = await api('/api/schedules', {
+    method: 'POST',
+    body: JSON.stringify(fields || {}),
+  });
+  _invalidateMobilePageData('schedules');
+  return result;
+}
+
+/** Installed skills as { id, name } for the schedule editor's skill picker. */
+export async function loadMobileSkillChoices() {
+  const r = await api('/api/skills', { timeoutMs: 8000 }).catch(() => null);
+  return (Array.isArray(r?.skills) ? r.skills : [])
+    .map((s) => ({ id: String(s?.id || '').trim(), name: String(s?.name || s?.id || '').trim() }))
+    .filter((s) => s.id);
 }
 
 export async function deleteMobileSchedule(item) {

@@ -2986,130 +2986,125 @@
   </div>
 </div>
 
-<!-- Schedule Create/Edit Modal -->
+<!-- Schedule Create/Edit Modal (logic: src/pages/SchedulePage.js; Repeat rules: src/components/schedule-repeat.js) -->
 <style>
-  #schedule-modal .schedule-modal-dialog {
-    width: min(620px, 96vw);
-  }
-  #schedule-modal .schedule-modal-form {
-    display: flex !important;
-    flex-direction: column;
-    gap: 14px !important;
-  }
-  #schedule-modal #schedule-prompt {
-    min-height: 180px !important;
-    line-height: 1.5;
-  }
-  #schedule-modal .schedule-modal-form > div > label,
-  #schedule-modal .schedule-repeat-field > label {
-    display: block;
-    margin-bottom: 6px;
-    color: var(--text);
-    font-size: 12px;
-    font-weight: 700;
-  }
-  #schedule-modal .schedule-modal-form input,
-  #schedule-modal .schedule-modal-form select,
-  #schedule-modal .schedule-modal-form textarea {
-    box-sizing: border-box;
-    width: 100%;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 8px 10px;
-    color: var(--text);
-    background: var(--panel-2);
-    font-size: 13px;
-  }
-  #schedule-modal .schedule-skills-picker {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-  }
-  #schedule-modal .schedule-repeat-field {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-  }
-  #schedule-modal .schedule-basic-field { order: 1; }
-  #schedule-modal .schedule-prompt-field { order: 2; }
-  #schedule-modal .schedule-skills-field { order: 3; }
-  #schedule-modal .schedule-agent-field { order: 4; }
-  #schedule-modal .schedule-repeat-field { order: 5; }
+  #schedule-modal .schedule-modal-dialog { width: min(720px, 96vw); max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-md); }
+  #schedule-modal .schedule-modal-head, #schedule-modal .schedule-modal-foot { display: flex; align-items: center; gap: 8px; padding: 12px 16px; flex-shrink: 0; }
+  #schedule-modal .schedule-modal-head { justify-content: space-between; border-bottom: 1px solid var(--line); }
+  #schedule-modal .schedule-modal-foot { justify-content: flex-end; border-top: 1px solid var(--line); }
+  #schedule-modal .schedule-modal-form { display: flex; flex-direction: column; gap: 16px; padding: 18px 20px; overflow-y: auto; min-height: 0; }
+  #schedule-modal .schedule-label, #schedule-ctx-modal .schedule-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--text); font-size: 12px; font-weight: 700; }
+  #schedule-modal .schedule-label small { color: var(--muted); font-size: 11px; font-weight: 500; }
+  #schedule-modal .schedule-hint { margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+  #schedule-modal input, #schedule-modal select, #schedule-modal textarea, #schedule-ctx-modal input, #schedule-ctx-modal textarea { box-sizing: border-box; width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); background: var(--panel-2); font: inherit; font-size: 13px; }
+  #schedule-modal textarea, #schedule-ctx-modal textarea { resize: vertical; line-height: 1.5; }
+  #schedule-modal #schedule-prompt { min-height: 260px; font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; }
+  #schedule-modal #schedule-prompt:disabled { min-height: 70px; opacity: .7; }
+  #schedule-modal .schedule-row-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  #schedule-modal .schedule-inline { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  #schedule-modal .schedule-inline > input, #schedule-modal .schedule-inline > select { flex: 1; width: auto; min-width: 0; }
+  #schedule-modal .schedule-btn, #schedule-ctx-modal .schedule-btn { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+  #schedule-modal .schedule-ctx-add { margin-top: 8px; display: grid; gap: 6px; }
+  @media (max-width: 640px) { #schedule-modal .schedule-row-2 { grid-template-columns: 1fr; } }
 </style>
 <div id="schedule-modal" style="display:none;position:fixed;inset:0;background:rgba(10,20,40,0.35);z-index:9999;align-items:center;justify-content:center;padding:18px">
-  <div class="schedule-modal-dialog" style="max-height:92vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-md)">
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line);flex-shrink:0;position:sticky;top:0;background:var(--panel);z-index:1">
-      <div id="schedule-modal-title" style="font-weight:800">Create Schedule</div>
-      <button onclick="closeScheduleModal()" style="border:0;background:none;font-size:18px;cursor:pointer;color:var(--muted);line-height:1">&#x2715;</button>
+  <div class="schedule-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title">
+    <div class="schedule-modal-head">
+      <div id="schedule-modal-title" style="font-weight:800">New Schedule</div>
+      <button type="button" onclick="closeScheduleModal()" aria-label="Close" style="border:0;background:none;font-size:18px;cursor:pointer;color:var(--muted);line-height:1">&#x2715;</button>
     </div>
-    <div class="schedule-modal-form" style="padding:18px 20px;display:flex;flex-direction:column;gap:14px">
-      <!-- Title -->
-      <div class="schedule-basic-field">
-        <label>Title</label>
-        <input id="schedule-name" type="text" placeholder="e.g., Daily standup" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2)" />
+    <div class="schedule-modal-form">
+      <div>
+        <label class="schedule-label" for="schedule-name">Name</label>
+        <input id="schedule-name" type="text" maxlength="100" placeholder="e.g., Morning market brief" />
       </div>
 
-      <!-- Repeat -->
-      <div class="schedule-repeat-field">
-        <label>Repeat</label>
-        <select id="schedule-occurrence" onchange="onScheduleOccurrenceChange()" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2)">
-          <option value="manual">Never (manual only)</option>
-          <option value="0 * * * *">Every hour</option>
-          <option value="0 */3 * * *">Every 3 hours</option>
-          <option value="0 */6 * * *">Every 6 hours</option>
-          <option value="0 */8 * * *">Every 8 hours</option>
-          <option value="0 */12 * * *">Every 12 hours</option>
-          <option value="daily">Daily (at a specific time)</option>
-          <option value="weekday">Weekdays (at a specific time)</option>
-          <option value="every48">Every 48 hours (at a specific time)</option>
-          <option value="custom">Custom cron expression</option>
-        </select>
-        <div id="schedule-time-row" class="schedule-repeat-time" style="display:none;margin-top:8px">
-          <input id="schedule-time" type="time" value="09:00" style="width:160px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2)" />
+      <div>
+        <label class="schedule-label" for="schedule-occurrence">Repeat</label>
+        <select id="schedule-occurrence" onchange="onScheduleOccurrenceChange()"></select>
+        <div id="schedule-time-row" class="schedule-inline" style="display:none">
+          <select id="schedule-day" aria-label="Day of the week" style="display:none"></select>
+          <input id="schedule-time" type="time" value="09:00" aria-label="Time of day" />
         </div>
-        <div id="schedule-custom-cron-row" class="schedule-repeat-custom" style="display:none;margin-top:8px">
-          <div style="display:flex;gap:8px">
-            <input id="schedule-pattern" type="text" placeholder="0 9 * * *" style="flex:1;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2);font-family:'IBM Plex Mono',monospace" />
-            <button onclick="parseSchedulePattern()" style="border:1px solid var(--brand);background:var(--brand);color:white;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap">Parse</button>
+        <div id="schedule-once-row" class="schedule-inline" style="display:none">
+          <input id="schedule-run-at" type="datetime-local" aria-label="Run date and time" />
+        </div>
+        <div id="schedule-custom-cron-row" style="display:none">
+          <div class="schedule-inline">
+            <input id="schedule-pattern" type="text" placeholder="0 9 * * 1-5  or  weekdays at 9am" style="font-family:'IBM Plex Mono',monospace" />
+            <button type="button" class="schedule-btn" onclick="parseSchedulePattern()">Check</button>
           </div>
-          <div id="schedule-pattern-preview" style="font-size:11px;color:var(--muted);padding:6px 8px;background:var(--panel-2);border-radius:6px;margin-top:6px;display:none"></div>
+          <div id="schedule-pattern-preview" class="schedule-hint" style="display:none"></div>
         </div>
+        <div id="schedule-tz-hint" class="schedule-hint"></div>
       </div>
 
-      <!-- Prompt -->
-      <div class="schedule-prompt-field">
-        <label>Prompt</label>
-        <textarea id="schedule-prompt" placeholder="What should happen when this schedule runs?" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2);resize:vertical;min-height:80px;font-family:'IBM Plex Mono',monospace"></textarea>
-      </div>
-
-      <!-- Assigned agent -->
-      <div class="schedule-agent-field">
-        <label>Assigned agent</label>
-        <select id="schedule-subagent" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2)">
-          <option value="__main__">Main agent (Prometheus)</option>
-        </select>
-      </div>
-
-      <!-- Attached skill -->
-      <div id="schedule-skills-row" class="schedule-skills-field">
-        <label>Attached skill</label>
-        <div id="schedule-skill-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-          <span style="font-size:11px;color:var(--muted)">No skills attached.</span>
-        </div>
-        <div class="schedule-skills-picker" style="display:flex;gap:8px">
-          <select id="schedule-skill-select" style="flex:1;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2)">
-            <option value="">Attach skill...</option>
+      <div class="schedule-row-2">
+        <div>
+          <label class="schedule-label" for="schedule-subagent">Assigned to</label>
+          <select id="schedule-subagent" onchange="onScheduleOwnerChange()">
+            <option value="__main__">Main agent (Prometheus)</option>
           </select>
-          <button type="button" onclick="addScheduleSkill()" style="border:1px solid var(--brand);background:transparent;color:var(--brand);border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer">Attach</button>
+          <div id="schedule-team-owner" class="schedule-hint" style="display:none"></div>
         </div>
+        <div id="schedule-model-field">
+          <label class="schedule-label" for="schedule-model">Runs on</label>
+          <select id="schedule-model"><option value="">Same as main chat</option></select>
+          <div class="schedule-hint">Only this job switches model. It still gets your memory, files and tools.</div>
+        </div>
+      </div>
+
+      <div>
+        <label class="schedule-label" for="schedule-prompt">Prompt <small id="schedule-prompt-count"></small></label>
+        <textarea id="schedule-prompt" placeholder="What should happen each time this runs?" oninput="updateSchedulePromptCount()"></textarea>
+      </div>
+
+      <div>
+        <div class="schedule-label">Skills <small>Loaded at the start of every run</small></div>
+        <div id="schedule-skill-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
+        <div class="schedule-inline" style="margin-top:0">
+          <select id="schedule-skill-select" aria-label="Skill to attach"><option value="">Add a skill…</option></select>
+          <button type="button" class="schedule-btn" onclick="addScheduleSkill()">Attach</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="schedule-label">Context references <small>Notes the job reads every run</small></div>
+        <div id="schedule-context-ref-list" style="display:flex;flex-direction:column;gap:6px"></div>
+        <details class="schedule-ctx-add-wrap">
+          <summary style="cursor:pointer;margin-top:8px;font-size:12px;font-weight:700;color:var(--brand)">Add a reference</summary>
+          <div class="schedule-ctx-add">
+            <input id="schedule-ctx-title" type="text" maxlength="160" placeholder="Title" />
+            <textarea id="schedule-ctx-content" rows="4" placeholder="What the job should know"></textarea>
+            <div><button type="button" class="schedule-btn" onclick="saveScheduleCtxRef()">Add reference</button></div>
+          </div>
+        </details>
       </div>
     </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line);flex-shrink:0;position:sticky;bottom:0;background:var(--panel)">
+    <div class="schedule-modal-foot">
       <button class="btn btn-sm" style="background:var(--panel-2);color:var(--muted);border:1px solid var(--line)" onclick="closeScheduleModal()">Cancel</button>
       <button class="btn btn-sm" id="schedule-save-btn" onclick="saveSchedule()">Create Schedule</button>
     </div>
   </div>
 </div>
+
+<!-- Context reference editor (opened from a reference in the schedule modal) -->
+<div id="schedule-ctx-modal" style="display:none;position:fixed;inset:0;background:rgba(10,20,40,0.35);z-index:10000;align-items:center;justify-content:center;padding:18px">
+  <div role="dialog" aria-modal="true" aria-label="Edit context reference" style="width:min(560px,94vw);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-md);padding:16px;display:grid;gap:10px">
+    <label class="schedule-label" for="schedule-ctx-modal-title">Title</label>
+    <input id="schedule-ctx-modal-title" type="text" maxlength="160" />
+    <label class="schedule-label" for="schedule-ctx-modal-content">Content</label>
+    <textarea id="schedule-ctx-modal-content" rows="8"></textarea>
+    <div style="display:flex;gap:8px;justify-content:space-between">
+      <button type="button" class="schedule-btn" style="color:#b42318" onclick="deleteScheduleCtxRef()">Remove</button>
+      <span style="display:flex;gap:8px">
+        <button type="button" class="schedule-btn" onclick="closeScheduleCtxRefModal()">Cancel</button>
+        <button type="button" class="btn btn-sm" onclick="updateScheduleCtxRef()">Save</button>
+      </span>
+    </div>
+  </div>
+</div>
+
 
 <!-- RIGHT INLINE PANEL (drawer) -->
 <div class="right-panel" id="right-panel" style="">
