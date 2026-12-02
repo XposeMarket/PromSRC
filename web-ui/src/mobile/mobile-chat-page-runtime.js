@@ -7,6 +7,8 @@ import {
   isManualCompactRow,
 } from '../features/chat/core/manual-compact.js';
 import { clearMobileQueueDraftReceipt, createMobileDurableQueue } from './mobile-durable-queue.js';
+import { chatProgressVisibility } from '../features/chat/trace-visibility.js';
+import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
 import { noteMobilePendingEvent } from './mobile-ttft-state.js';
 
 import { createAdaptiveStreamScheduler } from '../features/chat/timeline/adaptive-stream-scheduler.js';
@@ -157,6 +159,8 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _flushMobileTraceThoughtProbe,
       _flushThreadRender,
       _formatBytes,
+      _mobileVisionPreviewKey,
+      _setMobileChatSteerContinuationTurn,
       _generateMobileSideChatId,
       _getMobilePromptVariantActiveIndex,
       _getMobileQueuedPrompts,
@@ -2101,7 +2105,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     requestAnimationFrame(() => updateChatComposerSpace());
   }
 
-  const VOICE_PHOTO_FILE_MAX_BYTES = 15 * 1024 * 1024;
 
   function _isVoicePhotoFile(file) {
     const type = String(file?.type || '').toLowerCase();

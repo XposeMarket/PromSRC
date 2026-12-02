@@ -3871,7 +3871,7 @@ function _renderMobileMarkdown(text, message = null) {
     Promise.resolve(window.__PROM_EXTERNAL_LIBS_READY || null)
       .then(() => {
         if (window.marked && typeof window.marked.parse === 'function') {
-          try { renderThreadNow(); } catch {}
+          _scheduleThreadRender(document.getElementById('pm-chat-thread'), document.getElementById('pm-chat-body'), __pmChat.activeSessionId);
         }
       })
       .catch(() => {});
@@ -6748,7 +6748,7 @@ async function _applyMobileHotRestartNotification(msg = {}) {
       if (spoke) {
         __pmRealtimeAgent.lastHotRestartSummaryKey = notificationKey;
         _setOrbState('speaking');
-        _setStatus('Speaking response', 'Realtime agent is summarizing the restart result');
+        __pmVoice.setStatus?.('Speaking response', 'Realtime agent is summarizing the restart result');
       }
     }
   }
@@ -10983,6 +10983,8 @@ function loadMobileChatPageRenderer() {
   _flushMobileTraceThoughtProbe,
   _flushThreadRender,
   _formatBytes,
+  _mobileVisionPreviewKey,
+  _setMobileChatSteerContinuationTurn,
   _generateMobileSideChatId,
   _getMobilePromptVariantActiveIndex,
   _getMobileQueuedPrompts,
