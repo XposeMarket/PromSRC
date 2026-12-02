@@ -178,7 +178,10 @@ assert.match(mainSource, /case '\/memory': return describeNativeBrowserMemory\(\
 assert.match(mainSource, /String\(payload\.policy\.stamp \|\| ''\) !== nativeBrowserPolicyStamp/);
 assert.match(mainSource, /if \(keepPresented === true && sid\)/);
 assert.match(mainSource, /nativeAdBlocker\.decide\(\{ url: details\.url, topUrl, resourceType: details\.resourceType \}\)/);
-assert.match(mainSource, /return tabNotes\.length \? \{ \.\.\.out, tabNotes \} : out;/);
+// Tab notes (and waiting site-permission requests) ride on every RPC reply.
+assert.match(mainSource, /const withNotes = tabNotes\.length \? \{ \.\.\.out, tabNotes \} : out;/);
+assert.match(mainSource, /return permissionRequests\.length \? \{ \.\.\.withNotes, permissionRequests \} : withNotes;/);
+
 assert.match(mainSource, /nativeViewMeta\(view\)\.lastActivityAt = Date\.now\(\)/);
 assert.match(mainSource, /shouldLogNativeBrowserResource\(\{/);
 
