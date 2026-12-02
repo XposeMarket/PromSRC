@@ -7,7 +7,7 @@
  * Editor modal markup lives in web-ui/index.html (#schedule-modal). The Repeat
  * field's mapping and save rules are shared with the mobile editor through
  * components/schedule-repeat.js; the "Runs on" model list comes from
- * components/agent-model-picker.js (loadModelRouteChoices).
+ * components/model-route-choices.js (loadModelRouteChoices).
  *
  * Dependencies: api() from api.js, escHtml/showToast/showConfirm from utils.js
  * Cross-page: openAgentSettings, _updateHeartbeatMdPreview (window.* during migration)
@@ -16,7 +16,7 @@
 import { api } from '../api.js';
 import { escHtml, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
-import { loadModelRouteChoices, modelRouteOptionsHtml, formatModelRouteLabel } from '../components/agent-model-picker.js';
+import { loadModelRouteChoices, modelRouteOptionsHtml, formatModelRouteLabel } from '../components/model-route-choices.js';
 import {
   SCHEDULE_REPEAT_OPTIONS,
   SCHEDULE_WEEKDAYS,

@@ -2,18 +2,18 @@
 import { ICONS, escapeHtml, renderMobileHeader, wireHeaderActions } from './mobile-shell.js';
 import { pmHaptic } from './mobile-model-badge.js';
 import { pmToast } from './mobile-feedback.js';
+import { api } from '../api.js';
 import {
-  createMobileSchedule,
   deleteMobileSchedule,
   getCachedMobilePageData,
   loadMobileSchedules,
-  loadMobileSkillChoices,
   loadMobileSubagents,
   runScheduleNow,
   toggleSchedule,
   updateMobileSchedule,
 } from './mobile-api.js';
-import { formatModelRouteLabel, loadModelRouteChoices, modelRouteOptionsHtml } from '../components/agent-model-picker.js';
+import { formatModelRouteLabel, loadModelRouteChoices, modelRouteOptionsHtml } from '../components/model-route-choices.js';
+import { ensureMobileStyleOwner } from './mobile-style-owners.js';
 import {
   SCHEDULE_REPEAT_OPTIONS,
   SCHEDULE_WEEKDAYS,
@@ -45,8 +45,9 @@ function scheduleCardHtml(s) {
     ? `<div class="pm-schedule-meta-item">${ICONS.clock}<span><small>Last</small><b>${escapeHtml(s.last)}</b></span></div>`
     : '';
   const footLeft = s.assignedTo ? `Assigned to ${s.assignedTo}` : (s.footLeft || '');
-  const footRight = s.footRight || (s.model ? `Runs on ${formatModelRouteLabel(s.model) || s.model}` : '');
-  const description = s.description || (s.jobKind === 'script' ? 'Runs a script on this schedule.' : '');
+  const model = String(s.raw?.model || '').trim();
+  const footRight = s.footRight || (model ? `Runs on ${formatModelRouteLabel(model) || model}` : '');
+  const description = s.description || (s.raw?.kind === 'script' ? 'Runs a script on this schedule.' : '');
   return `
     <article class="pm-schedule-card ${sessionId ? 'pm-schedule-card-linked' : ''}" data-id="${escapeHtml(s.id)}" data-session-id="${escapeHtml(sessionId)}" data-linked-chat="${sessionId ? 'true' : 'false'}" role="button" tabindex="0" aria-label="${escapeHtml(s.name || 'Schedule')}${sessionId ? ': open scheduled task chat' : ': no chat session available'}">
       <div class="pm-schedule-card-kicker">
@@ -75,7 +76,8 @@ function scheduleCardHtml(s) {
 
 /* ---------------- SCHEDULE EDITOR (create + edit) ----------------
  * Same fields and save rules as the desktop modal; the Repeat rules live in
- * components/schedule-repeat.js and the model list in agent-model-picker.js. */
+ * components/schedule-repeat.js, the model list in model-route-choices.js and
+ * the styles in styles/mobile-schedule.css (route-owned, 'schedule'). */
 const MOBILE_SCHEDULE_OWNER_MAIN = '__main__';
 const MOBILE_SCHEDULE_PROMPT_MAX = 20000; // matches the /api/schedules limit
 
@@ -96,6 +98,14 @@ function _mobileScheduleOwnerValue(raw) {
 }
 
 const _mobileModelDefaultLabel = (owner) => (owner === MOBILE_SCHEDULE_OWNER_MAIN ? 'Same as main chat' : "Agent's own model");
+
+/** Installed skills as { id, name } for the skill picker. */
+async function _loadMobileSkillChoices() {
+  const r = await api('/api/skills', { timeoutMs: 8000 }).catch(() => null);
+  return (Array.isArray(r?.skills) ? r.skills : [])
+    .map((s) => ({ id: String(s?.id || '').trim(), name: String(s?.name || s?.id || '').trim() }))
+    .filter((s) => s.id);
+}
 
 function _mobileScheduleEditorHtml(item, { agents = [], modelChoices = [] } = {}) {
   const raw = item?.raw || {};
@@ -288,7 +298,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
     btn.textContent = 'Saving…';
     try {
       const payload = collectPayload();
-      const result = item ? await updateMobileSchedule(item, payload) : await createMobileSchedule(payload);
+      const result = await updateMobileSchedule(item, payload); // item null = create
       if (!result || result.success === false) throw new Error(result?.error || 'Save failed');
       pmToast(item ? 'Schedule saved' : 'Schedule created', 'success');
       navigate?.('#mobile/schedule');
@@ -307,6 +317,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
 
 export async function renderScheduleEditorPage(page, { scheduleId, navigate, create = false } = {}) {
   try { page.__pmScheduleCleanup?.(); } catch {}
+  ensureMobileStyleOwner('schedule');
   _closeMobileScheduleActionPopover();
   const header = renderMobileHeader({ title: create ? 'New Schedule' : 'Edit Schedule', online: true, leftIcon: 'back' });
   page.innerHTML = `
@@ -323,7 +334,7 @@ export async function renderScheduleEditorPage(page, { scheduleId, navigate, cre
   const [itemsResult, agents, skills, modelChoices] = await Promise.all([
     create ? Promise.resolve([]) : loadMobileSchedules({ force: true }).then((v) => v, (err) => err),
     loadMobileSubagents().catch(() => []),
-    loadMobileSkillChoices().catch(() => []),
+    _loadMobileSkillChoices(),
     loadModelRouteChoices().catch(() => []),
   ]);
   if (!page.isConnected || !body.isConnected) return;

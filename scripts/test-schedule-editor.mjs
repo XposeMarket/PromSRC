@@ -105,6 +105,11 @@ assert.match(mobile, /scheduleRepeatBody\(readRepeat\(\), \{ original \}\)/);
 assert.doesNotMatch(mobile, /data-field="subagent"/, 'mobile owner is a picker, not free text');
 assert.match(mobile, /context_refs: contextRefs/, 'mobile edits context references');
 assert.match(read('web-ui/src/mobile/mobile-router.js'), /=== 'new'\) \{\s*return owner\.renderScheduleEditorPage\(slot, \{ create: true/);
-assert.match(read('web-ui/src/styles/mobile.css'), /\.pm-schedule-editor \*, [^{]*\{ box-sizing: border-box; \}/, 'mobile inputs stay inside the card');
+assert.match(read('web-ui/src/styles/mobile-schedule.css'), /\.pm-schedule-editor \*, [^{]*\{ box-sizing: border-box; \}/, 'mobile inputs stay inside the card');
+assert.doesNotMatch(read('web-ui/src/styles/mobile.css'), /\.pm-schedule-editor\b/, 'editor styles are route-owned, not in the shared mobile.css');
+assert.match(mobile, /ensureMobileStyleOwner\('schedule'\)/, 'the editor installs its route stylesheet');
+assert.match(read('web-ui/src/mobile/mobile-style-owners.js'), /schedule: Object\.freeze\(\[[\s\S]*?mobile-schedule\.css/);
+// The Runs on helpers stay out of agent-model-picker.js, which ships in the mobile chat bundle.
+assert.doesNotMatch(read('web-ui/src/components/agent-model-picker.js'), /function modelRouteOptionsHtml|function loadModelRouteChoices/);
 
 console.log('schedule editor regressions passed');
