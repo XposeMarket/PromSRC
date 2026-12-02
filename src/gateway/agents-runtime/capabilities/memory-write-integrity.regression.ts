@@ -75,6 +75,15 @@ async function main(): Promise<void> {
   }
   const legacyInvalid = await legacy({ file: 'memories', category: 'misroute', content: 'legacy probe delta' });
   assert.equal(legacyInvalid.error, true, `legacy memory_write with invalid file must error: ${legacyInvalid.result}`);
+  // Non-string file values never coerce to the default (String([]) === "" used to target USER.md).
+  for (const file of [[], {}, 1, true] as unknown[]) {
+    const result = await exec('memory_write', { file, category: 'misroute', content: 'non-string file probe' });
+    assert.equal(result.error, true, `memory_write with file ${JSON.stringify(file)} must error: ${result.result}`);
+    assert.match(result.result, /file must be one of "user", "soul", or "memory"/);
+    const legacyResult = await legacy({ file, category: 'misroute', content: 'legacy non-string file probe' });
+    assert.equal(legacyResult.error, true, `legacy memory_write with file ${JSON.stringify(file)} must error: ${legacyResult.result}`);
+    assert.match(legacyResult.result, /file must be one of "user", "soul", or "memory"/);
+  }
   assert.deepEqual(snapshot(workspace), before, 'invalid file must not change or create any memory file');
 
   // Documented default and valid values still work.
@@ -187,6 +196,30 @@ async function main(): Promise<void> {
   assert.equal(legacyCrlfNew.error, false, legacyCrlfNew.result);
   text = read('USER.md');
   assert.equal(bareLf(text), false, `legacy CRLF new-category write has bare LF: ${JSON.stringify(text)}`);
+  assert.equal(text.includes('\r\r'), false, 'legacy CRLF new-category write has a double CR');
+
+  // CRLF file whose matched heading is the last line with no terminator: stays CRLF.
+  const crlfEof = '# USER.md\r\n\r\n## prefs';
+  const eofPure = writeMemoryFact(crlfEof, 'prefs', 'Eof pref', '2026-12-02');
+  assert.equal(bareLf(eofPure.content), false, `CRLF unterminated-heading pure write has bare LF: ${JSON.stringify(eofPure.content)}`);
+  assert.equal(eofPure.content.includes('\r\r'), false, 'CRLF unterminated-heading pure write has a double CR');
+  assert.ok(/^## prefs\r\n- Eof pref /m.test(eofPure.content), `heading and bullet on separate CRLF lines: ${JSON.stringify(eofPure.content)}`);
+  fs.writeFileSync(path.join(workspace, 'USER.md'), crlfEof, 'utf8');
+  const eofWrite = await exec('memory_write', { file: 'user', category: 'prefs', content: 'Eof pref' });
+  assert.equal(eofWrite.error, false, eofWrite.result);
+  text = read('USER.md');
+  assert.equal(bareLf(text), false, `executor CRLF unterminated-heading write has bare LF: ${JSON.stringify(text)}`);
+  assert.equal(text.includes('\r\r'), false, 'executor CRLF unterminated-heading write has a double CR');
+  assert.ok(/^## prefs\r\n- Eof pref /m.test(text), `executor: heading and bullet on separate CRLF lines: ${JSON.stringify(text)}`);
+
+  // Legacy new-category write on an LF file is byte-identical to the pre-PR (base) formula.
+  const lfFixture = '# USER.md\n\n---\n';
+  fs.writeFileSync(path.join(workspace, 'USER.md'), lfFixture, 'utf8');
+  const legacyLfNew = await legacy({ file: 'user', category: 'fresh', content: 'Legacy fresh' });
+  assert.equal(legacyLfNew.error, false, legacyLfNew.result);
+  const baseInsertAt = lfFixture.lastIndexOf('\n---');
+  const baseExpected = lfFixture.slice(0, baseInsertAt) + '\n\n' + '## fresh' + '\n' + '- Legacy fresh [DATE]' + lfFixture.slice(baseInsertAt);
+  assert.equal(normalize(read('USER.md')), baseExpected, 'legacy LF new-category output must match the base formula');
 
   console.log('memory-write-integrity regression: ok');
 }

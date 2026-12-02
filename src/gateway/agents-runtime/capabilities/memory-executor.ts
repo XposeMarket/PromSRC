@@ -214,7 +214,10 @@ type MemoryFileKey = 'user' | 'memory' | 'soul';
  * an error, never a silent fallback to USER.md.
  */
 function resolveMemoryFileArg(file: unknown): { key: MemoryFileKey; filename: string } | { error: string } {
-  const text = file === undefined || file === null ? '' : String(file).trim();
+  if (file !== undefined && file !== null && typeof file !== 'string') {
+    return { error: `file must be one of "user", "soul", or "memory" (got ${Array.isArray(file) ? 'array' : typeof file})` };
+  }
+  const text = file === undefined || file === null ? '' : file.trim();
   const raw = text.toLowerCase();
   const key: MemoryFileKey | '' = raw === '' ? 'user' : (raw === 'user' || raw === 'memory' || raw === 'soul' ? raw : '');
   if (!key) return { error: `file must be one of "user", "soul", or "memory" (got "${text.slice(0, 80)}")` };

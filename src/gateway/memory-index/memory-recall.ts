@@ -103,7 +103,10 @@ function categoryRange(fileContent: string, category: string): { bodyStart: numb
     }
   }
   if (bodyStart === -1) return null;
-  const eol: '\r\n' | '\n' = fileContent.startsWith('\r\n', bodyStart) ? '\r\n' : '\n';
+  // A heading at EOF has no terminator of its own; use the file's EOL so a CRLF file stays CRLF.
+  const eol: '\r\n' | '\n' = fileContent.startsWith('\r\n', bodyStart)
+    ? '\r\n'
+    : (bodyStart >= fileContent.length && fileContent.includes('\r\n') ? '\r\n' : '\n');
   // A boundary is a LF; for CRLF the section ends at the CR before it, so the blank line's CR is never
   // treated as body text (that is what produced the stray "\r" and bare "\n" before "---").
   const lineEnd = (index: number) => (index > bodyStart && fileContent[index - 1] === '\r' ? index - 1 : index);

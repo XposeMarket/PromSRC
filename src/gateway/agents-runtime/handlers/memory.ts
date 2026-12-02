@@ -72,6 +72,9 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
       case 'memory_write': {
         // Validate every argument before any path resolution or file side effect. An explicit file
         // outside user|soul|memory is an error; only an omitted/empty file defaults to user.
+        if (args.file !== undefined && args.file !== null && typeof args.file !== 'string') {
+          return { name, args, result: `memory_write: file must be one of "user", "soul", or "memory" (got ${Array.isArray(args.file) ? 'array' : typeof args.file})`, error: true };
+        }
         const mwFileText = args.file === undefined || args.file === null ? '' : String(args.file).trim();
         const mwFileRaw = mwFileText.toLowerCase();
         if (mwFileRaw && mwFileRaw !== 'user' && mwFileRaw !== 'memory' && mwFileRaw !== 'soul') {
@@ -116,7 +119,7 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
           const closingComment = mwFileContent.lastIndexOf('\n---');
           let insertAt = closingComment !== -1 ? closingComment : mwFileContent.length;
           if (closingComment !== -1 && mwFileContent[insertAt - 1] === '\r') insertAt -= 1;
-          mwFileContent = mwFileContent.slice(0, insertAt) + mwEol + mwEol + mwSectionHeader + mwEol + mwEntry + mwEol + mwFileContent.slice(insertAt);
+          mwFileContent = mwFileContent.slice(0, insertAt) + mwEol + mwEol + mwSectionHeader + mwEol + mwEntry + mwFileContent.slice(insertAt);
         }
         fs.writeFileSync(mwPath, mwFileContent, 'utf-8');
         return { name, args, result: `Written to ${mwFilename} [${mwCategory}]: ${mwContent}`, error: false };
