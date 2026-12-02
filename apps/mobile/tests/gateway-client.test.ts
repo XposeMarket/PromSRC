@@ -127,3 +127,37 @@ test('gateway credentials persist independently by gateway id', () => {
   assert.equal(credentials.get('home'), null);
   assert.equal(credentials.get('office')?.token, 'office-token');
 });
+
+test('session reads retain the deadline and caller signal while consuming the body', async () => {
+  for (const abortByCaller of [true, false]) {
+    const parent = new AbortController();
+    let notifyReading!: () => void;
+    const reading = new Promise<void>((resolve) => { notifyReading = resolve; });
+    const gateway = new GatewayClient({
+      id: 'gw', origin: 'https://gateway.example', name: 'Test', defaultTimeoutMs: abortByCaller ? 2000 : 30,
+      fetch: async (_url, init) => new Response(new ReadableStream({
+        start(body) {
+          init!.signal!.addEventListener('abort', () => body.error(init!.signal!.reason), { once: true });
+        },
+        pull() { notifyReading(); },
+      }, { highWaterMark: 0 })),
+    });
+    const sessions = gateway.sessions.list({ signal: parent.signal });
+    await reading;
+    if (abortByCaller) parent.abort();
+    await assert.rejects(sessions, { name: abortByCaller ? 'AbortError' : 'TimeoutError' });
+  }
+});
+
+test('a terminal stream error cancels the unfinished mobile response body', async () => {
+  let cancelled = false;
+  const gateway = new GatewayClient({
+    id: 'gw', origin: 'https://gateway.example', name: 'Test',
+    fetch: async () => new Response(new ReadableStream({
+      start(body) { body.enqueue(new TextEncoder().encode('data: {"type":"error","message":"Stopped"}\n\n')); },
+      cancel() { cancelled = true; },
+    })),
+  });
+  await assert.rejects(gateway.chat.stream({ message: 'Hello', sessionId: 'test' }), /Stopped/);
+  assert.equal(cancelled, true);
+});
