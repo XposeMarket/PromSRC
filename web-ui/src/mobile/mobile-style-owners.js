@@ -33,7 +33,7 @@ const STYLE_DEFINITIONS = Object.freeze({
       id: 'pm-mobile-composer-stack-style',
       file: 'mobile-composer-stack.css',
       layer: 'components',
-      version: 'pm-v310-2026-11-02-question-card-keyboard',
+      version: 'pm-v311-2026-12-01-question-step-arrows',
       attribute: 'data-prom-mobile-composer-stack-style',
     }),
     Object.freeze({

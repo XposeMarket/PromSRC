@@ -63,8 +63,11 @@ function syncDesktopComposerLayout(composer) {
   const composerRect = composer.getBoundingClientRect();
   const shelf = composer.querySelector('#desktop-composer-shelf');
   const dock = shelf && document.getElementById('background-spawn-dock');
+  // The pending question card floats above the composer, outside its box.
+  const question = composer.querySelector('#chat-question-popover');
   const edge = Math.min(composerRect.top,
     shelf?.offsetHeight ? shelf.getBoundingClientRect().top : Infinity,
+    question?.offsetHeight ? question.getBoundingClientRect().top : Infinity,
     dock?.offsetHeight ? dock.getBoundingClientRect().top : Infinity);
   const overlap = Math.max(0, messagesRect.bottom - edge);
   // Keep the original breathing room for short composers, then grow the
@@ -97,7 +100,8 @@ function observeDesktopComposer(composer) {
       window.updateBackgroundSpawnDockOffset?.();
       queueDesktopComposerLayoutSync();
     });
-    [composer, shelf, dock].filter(Boolean).forEach(node => observer.observe(node));
+    const question = composer.querySelector('#chat-question-popover');
+    [composer, shelf, question, dock].filter(Boolean).forEach(node => observer.observe(node));
   }
   syncDesktopComposerLayout(composer);
 }

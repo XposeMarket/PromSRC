@@ -1086,6 +1086,9 @@ export function createMobileChatRendererRuntime(context = {}) {
       : 0;
     const currentQuestion = q.questions[currentIndex];
     const isLastQuestion = currentIndex === questionCount - 1;
+    // Furthest step reached; the forward arrow never skips past it.
+    const maxIndex = Math.max(currentIndex, Math.min(questionCount - 1, Math.floor(Number(item?.maxIndex) || 0)));
+    const chevron = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
     // Escape the inline JS id arg for use inside a double-quoted onclick
     // attribute. escapeHtml turns the quotes into entities that decode back to
     // a valid JS string literal in the browser.
@@ -1116,8 +1119,8 @@ export function createMobileChatRendererRuntime(context = {}) {
         ${otherArea}
       </div>`;
     }).join('');
-    return `<div class="pm-question-card pm-question-${escapeHtml(q.status)}" data-pm-q-card="${escapeHtml(q.id)}" data-pm-q-index="${currentIndex}" data-pm-q-total="${questionCount}">
-      ${pending && questionCount > 1 ? `<div class="pm-q-head"><span class="pm-q-progress" aria-label="Question ${currentIndex + 1} of ${questionCount}"><span class="pm-q-progress-current">${currentIndex + 1}</span><span class="pm-q-progress-total">/${questionCount}</span></span></div>` : ''}
+    return `<div class="pm-question-card pm-question-${escapeHtml(q.status)}" data-pm-q-card="${escapeHtml(q.id)}" data-pm-q-index="${currentIndex}" data-pm-q-max="${maxIndex}" data-pm-q-total="${questionCount}">
+      ${pending && questionCount > 1 ? `<div class="pm-q-head"><button type="button" class="pm-q-nav" data-pm-q-nav="-1" aria-label="Previous question" onclick="_mobileQuestionNav(this, -1)"${currentIndex > 0 ? '' : ' disabled'}>${chevron('m15 18-6-6 6-6')}</button><span class="pm-q-progress" aria-label="Question ${currentIndex + 1} of ${questionCount}"><span class="pm-q-progress-current">${currentIndex + 1}</span><span class="pm-q-progress-total">/${questionCount}</span></span><button type="button" class="pm-q-nav" data-pm-q-nav="1" aria-label="Next question" onclick="_mobileQuestionNav(this, 1)"${currentIndex < maxIndex ? '' : ' disabled'}>${chevron('m9 18 6-6-6-6')}</button></div>` : ''}
       ${blocks}
       ${pending && q.loginHandoff
         ? `<div class="pm-q-login"><span class="pm-q-login-origin">${escapeHtml(String(q.loginHandoff.url || ''))}</span><button type="button" class="pm-q-login-open" onclick="_pmOpenLoginHandoff(${idJson}, ${escapeHtml(JSON.stringify(String(q.loginHandoff.browserSessionId || q.sessionId || '')))}, ${escapeHtml(JSON.stringify(String(q.loginHandoff.site || '')))})">Open &amp; log in</button><span class="pm-q-login-note">You log in yourself. Prometheus never sees your password.</span></div>`

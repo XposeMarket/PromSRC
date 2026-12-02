@@ -7,7 +7,7 @@
   scrollbar-width: thin;
   font-family: var(--t-font-ui, system-ui); color: var(--text);
 }
-#desktop-composer-shelf > :is(.queued-prompts-panel, .chat-question-popover, .chat-slash-command-popover) {
+#desktop-composer-shelf > :is(.queued-prompts-panel, .chat-slash-command-popover) {
   position: relative; inset: auto; width: 100%; max-width: none; margin: 0; transform: none;
   border: none; background: transparent; clip-path: none; border-radius: 0; box-shadow: none;
 }
