@@ -1,5 +1,5 @@
 import { installGallerySave } from './gallery-save.js';
-import { imageActions, handleImageAction } from '../desktop-image-actions.js';
+import { imageActions } from '../image-actions-markup.js';
 import { installGalleryTouch } from './gallery-touch.js';
 
 export function openLightbox(items, start = 0) {
@@ -40,8 +40,12 @@ dialog.pc-lightbox{box-sizing:border-box;margin:0;border:0;width:100%;height:100
     zoom = installGalleryTouch(stage, image, box.querySelector('.pc-lb-save'), d => { if (multi) step(d); }, 64);
     box.addEventListener('close', () => zoom.dispose(), {once:true});
   } else {
-    box.querySelector('figure').insertAdjacentHTML('beforeend', imageActions);
-    box.querySelector('.prom-image-actions').addEventListener('click', handleImageAction);
+    // Desktop only: the bar is wired (and shown) only after the handlers load, so it is never half-wired.
+    import('../desktop-image-actions.js').then(({ handleImageAction }) => {
+      if (!box.isConnected || box.querySelector('.prom-image-actions')) return;
+      box.querySelector('figure').insertAdjacentHTML('beforeend', imageActions);
+      box.querySelector('.prom-image-actions').addEventListener('click', handleImageAction);
+    });
   }
   const paint = () => {
     zoom?.reset();
@@ -50,7 +54,8 @@ dialog.pc-lightbox{box-sizing:border-box;margin:0;border:0;width:100%;height:100
     image.alt = it.title || '';
     if (!zoom) {
       image.dataset.workspacePath = it.path || '';
-      box.querySelector('.prom-image-actions [role=status]').textContent = '';
+      const status = box.querySelector('.prom-image-actions [role=status]');
+      if (status) status.textContent = '';
     }
     prepareSave?.(image.src, image.alt);
     caption.textContent = it.title || '';

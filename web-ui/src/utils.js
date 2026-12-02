@@ -10,7 +10,7 @@
 
 import { installGameProjectCards } from './components/game-project-card.js';
 import { extractCardFences, hasCardFence, installPromCards, renderDataCard, citeChips, extractInlineCards, withoutInlineCards, INLINE_CARD_RE } from './cards/index.js';
-import { imageActions, handleImageAction, imageContextMenu } from './desktop-image-actions.js';
+import { imageActions } from './image-actions-markup.js';
 import { resolveWorkspaceFileLinks } from './workspace-file-links.js';
 export { withoutInlineCards };
 
@@ -1401,8 +1401,15 @@ if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {
     if (document.body.classList.contains('pm-mobile-active')) openInlineMediaLightbox(detail);
     else import('./cards/gallery-lightbox.js').then(({ openLightbox }) => openLightbox([{ src:detail.src, title:detail.name, path }]));
   };
-  document.addEventListener('contextmenu', imageContextMenu);
-  document.addEventListener('click', handleImageAction);
+  // Desktop-only Save/Copy image handlers (and the Electron context menu) load on demand,
+  // keeping them out of the shared mobile chat slice. Mobile never renders the bar.
+  if (!document.body?.classList.contains('pm-mobile-active')) {
+    import('./desktop-image-actions.js').then(({ handleImageAction, imageContextMenu }) => {
+      document.addEventListener('contextmenu', imageContextMenu);
+      document.addEventListener('click', handleImageAction);
+      window.__promImageActionsReady = true;
+    });
+  }
   document.addEventListener('click', activate);
   document.addEventListener('keydown', activate);
 

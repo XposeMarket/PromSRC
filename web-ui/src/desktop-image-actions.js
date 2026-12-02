@@ -5,7 +5,8 @@ const originalFiles = createShareFileCache({ max:0, fetchImpl:src => fetch(src, 
 
 
 // Renderer only: an explicit click, no clipboard reads, preload bridge or eager image fetches.
-export const imageActions = '<span class="prom-image-actions" role="group" aria-label="Image actions"><button type="button" data-image-action="save">Save image</button><button type="button" data-image-action="copy">Copy image</button><span role="status"></span></span>';
+import { imageActions } from './image-actions-markup.js';
+export { imageActions };
 
 const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/x-icon': 'ico', 'image/tiff': 'tif' };
 function fileName(img, url, type) {
@@ -58,7 +59,7 @@ export async function handleImageAction(event, targetImage) {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': original(img, src).then(png) })]);
     } else {
       const file = await original(img, src);
-      if (!current()) return true;
+      // Always start the download the user asked for; `current()` only gates the status text.
       downloadFileObject(file);
     }
     if (current()) status.textContent = copy ? 'Image copied' : 'Download started';
