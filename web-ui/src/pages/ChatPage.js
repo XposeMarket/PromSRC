@@ -4002,7 +4002,16 @@ function ensureNativeBrowserBoundsObserver() {
     try { nativeBrowserBoundsObserver.observe(element); } catch {}
   });
   window.addEventListener('resize', () => queueNativeBrowserSurfaceSync({ force: true }), { passive: true });
-  window.addEventListener('scroll', () => queueNativeBrowserSurfaceSync({ force: true }), { passive: true, capture: true });
+  // Only a scroll of the page or of an ancestor can move the browser stage. The
+  // chat scroller fires every frame while a reply streams, and forcing a native
+  // setBounds for each one cost a main-process round trip per frame (re-present
+  // every tab view, then broadcast state back). Unchanged bounds dedupe by key.
+  window.addEventListener('scroll', (event) => {
+    const target = event.target;
+    const stage = getNativeBrowserBoundsElement();
+    if (stage && target && target !== document && typeof target.contains === 'function' && !target.contains(stage)) return;
+    queueNativeBrowserSurfaceSync();
+  }, { passive: true, capture: true });
   window.visualViewport?.addEventListener('resize', () => queueNativeBrowserSurfaceSync({ force: true }), { passive: true });
 }
 

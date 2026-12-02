@@ -399,6 +399,29 @@ if (!/width:\s*var\(--chat-nav-mark-w, 9px\)/.test(sourceComponents) || !/calc\(
   if (/addEventListener\('scroll', reveal/.test(fade) || !/performance\.now\(\) - intentAt/.test(fade)) {
     throw new Error('the chat scrollbar may only appear for reader scroll intent, not stream-follow or scroll-anchoring scrolls');
   }
+  // Sidebar slide: the click knows its destination (no apply/measure/revert), and
+  // nothing restyles the transcript or measures per frame while the edge moves.
+  const autoRailQuery = browserLayout.match(/@media (\([^)]*\)) \{\s*body\.right-canvas-docked:not\(\.pm-mobile-active\) \.sidebar:not\(\.collapsed\) \{/)?.[1];
+  const autoRailJs = appJs.match(/const CANVAS_AUTO_RAIL_QUERY = '([^']+)';/)?.[1];
+  if (!autoRailQuery || autoRailQuery !== autoRailJs) {
+    throw new Error(`app.js CANVAS_AUTO_RAIL_QUERY (${autoRailJs}) must match the automatic Canvas rail media query (${autoRailQuery})`);
+  }
+  if (/canvas-open'\)\) return null/.test(appJs) || !/if \(_isCanvasAutoRail\(\)\) return SIDEBAR_RAIL_W;/.test(appJs)) {
+    throw new Error('the sidebar slide must know its destination beside a docked Canvas (no forced layout in the click)');
+  }
+  if (!/_syncPageViewPositions\(\{ rightPanelW, centerColumn: false \}\);/.test(appJs)) {
+    throw new Error('setSidebarCollapsed must not measure the right panel or the center column after the state flips');
+  }
+  const siblingShellVar = /\.sidebar(?:\.collapsed|:not\(\.collapsed\)) ~ \.workspace (?:\.main-shell-wrap|\.main-shell|#chat-view|\.center-col) \{[^}]*--[\w-]+\s*:/;
+  for (const [name, css] of desktopSheets) {
+    if (siblingShellVar.test(css)) throw new Error(`${name}.css sets a custom property on a shell container from the sidebar state (inherited: restyles the transcript per toggle; declare it on its consumer)`);
+  }
+  if (!/if \(isAnyPanelInMotion\(\)\)/.test(read('web-ui/src/features/chat/canonical-desktop-composer.js'))) {
+    throw new Error('the composer clearance sync must wait for a panel slide to settle (it measured on every frame)');
+  }
+  if (/addEventListener\('scroll', \(\) => queueNativeBrowserSurfaceSync\(\{ force: true \}\)/.test(sourceChat)) {
+    throw new Error('chat scrolls must not force a native browser setBounds (a main-process round trip per streamed frame)');
+  }
 }
 
-console.log('desktop chat layout contract: browser-style tabs, native split reuse, no iframe runtime, native pane headers, split-scoped Sources, composer parity, one rail width, narrow-chat text/composer alignment, and no chat-ancestor :has() ok');
+console.log('desktop chat layout contract: browser-style tabs, native split reuse, no iframe runtime, native pane headers, split-scoped Sources, composer parity, one rail width, narrow-chat text/composer alignment, no chat-ancestor :has(), and a measure-free sidebar slide ok');

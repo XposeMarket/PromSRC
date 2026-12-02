@@ -698,6 +698,9 @@ export function updateAppearanceBackgroundOpacity(value) {
 const RIGHT_PANEL_W = 380;
 const SIDEBAR_DEFAULT_W = 280; // matches --sidebar-w
 const SIDEBAR_RAIL_W = 48; // matches --sidebar-rail-w (base.css), the collapsed desktop rail
+// desktop-browser-layout.css pins an expanded sidebar to the rail beside a docked
+// Canvas at this width; the slide destination follows it without measuring.
+const CANVAS_AUTO_RAIL_QUERY = '(max-width: 1400px)';
 const SIDEBAR_MIN_W = 180;
 const SIDEBAR_MAX_W = 400;
 const SIDEBAR_PAGES_COLLAPSED_KEY = 'sidebar_pages_collapsed';
@@ -742,23 +745,29 @@ function _applySidebarWidth(width) {
   return nextWidth;
 }
 
-function _syncPageViewPositions() {
+// options.rightPanelW: a right-panel width the caller read while layout was clean.
+// options.centerColumn: false skips the immersive center-column check (it measures).
+function _syncPageViewPositions({ rightPanelW = null, centerColumn = true } = {}) {
   const sidebar = document.getElementById('sidebar');
-  const collapsed = sidebar && sidebar.classList.contains('collapsed');
-  const sidebarRight = collapsed
-    ? Math.round(sidebar?.getBoundingClientRect().width || SIDEBAR_RAIL_W)
-    : sidebar
-      ? Math.round(_sidebarDragW || sidebar.getBoundingClientRect().width || SIDEBAR_DEFAULT_W)
-      : SIDEBAR_DEFAULT_W;
   // Single source of truth: the rendered sidebar width. This follows the rail
   // (automatic browser rail or collapsed state) and the dragged width, so pages never
   // keep a stale full-width offset after the rail appears or disappears.
   // While the sidebar slides, use its destination width: measuring here would read
-  // the start of the motion and leave page views with a stale offset.
+  // the start of the motion, leave page views with a stale offset, and force a
+  // layout inside the click that started the slide.
   const motionTargetW = getPanelMotionTarget(sidebar);
   const renderedSidebarW = Math.round(motionTargetW ?? (sidebar?.getBoundingClientRect().width || 0));
-  const left = `${renderedSidebarW > 0 ? renderedSidebarW : sidebarRight}px`;
-  const rightW = _getRightPanelWidth() + _getSourcesMinimizedLayoutWidth();
+  let leftW = renderedSidebarW;
+  if (!(leftW > 0)) {
+    const collapsed = sidebar && sidebar.classList.contains('collapsed');
+    leftW = collapsed
+      ? Math.round(sidebar?.getBoundingClientRect().width || SIDEBAR_RAIL_W)
+      : sidebar
+        ? Math.round(_sidebarDragW || sidebar.getBoundingClientRect().width || SIDEBAR_DEFAULT_W)
+        : SIDEBAR_DEFAULT_W;
+  }
+  const left = `${leftW}px`;
+  const rightW = (rightPanelW ?? _getRightPanelWidth()) + _getSourcesMinimizedLayoutWidth();
   const right = rightW > 0 ? `${rightW}px` : '0';
   // Page views glide with a sliding panel (same timing); otherwise they snap.
   const motion = getPanelMotionTiming(sidebar) || getPanelMotionTiming(document.getElementById('right-panel'));
@@ -774,7 +783,7 @@ function _syncPageViewPositions() {
     if (cv.style.left !== left) cv.style.left = left;
     if (cv.style.right !== right) cv.style.right = right;
   }
-  if (typeof window.syncCenterColumnVisibility === 'function') {
+  if (centerColumn && typeof window.syncCenterColumnVisibility === 'function') {
     window.syncCenterColumnVisibility();
   }
 }
@@ -824,8 +833,10 @@ function updateSidebarToggleControls(collapsed) {
     const label = item.querySelector('span:not(.nav-badge)')?.textContent?.trim()
       || item.getAttribute('aria-label') || item.textContent.trim();
     if (!label) return;
-    item.title = label;
-    item.setAttribute('aria-label', label);
+    // The names don't change with the rail state: rewriting them on every toggle
+    // only queued attribute invalidations into the slide's first frame.
+    if (item.title !== label) item.title = label;
+    if (item.getAttribute('aria-label') !== label) item.setAttribute('aria-label', label);
   });
   syncSidebarEdgeReveal(false);
 }
@@ -836,12 +847,21 @@ function _isSidebarCollapsedIntent(sidebar) {
   return sidebar.classList.contains('collapsed') || sidebar.classList.contains('pm-panel-motion--closing');
 }
 
+function _isCanvasAutoRail() {
+  const body = document.body;
+  return Boolean(body?.classList.contains('right-canvas-docked') && !body.classList.contains('pm-mobile-active')
+    && window.matchMedia?.(CANVAS_AUTO_RAIL_QUERY)?.matches);
+}
+
 export function setSidebarCollapsed(nextCollapsed) {
   const sidebar = document.getElementById('sidebar');
   if (!sidebar) return;
   const collapsed = Boolean(nextCollapsed);
   if (_isSidebarCollapsedIntent(sidebar) === collapsed) return;
   try { localStorage.setItem('sidebar_collapsed', collapsed ? '1' : '0'); } catch {}
+  // Read before the state flips, while layout is still clean (free). After the flip
+  // it would force a full layout of the new state inside this click.
+  const rightPanelW = _getRightPanelWidth();
   updateSidebarToggleControls(collapsed);
   animatePanelWidth(sidebar, {
     apply: () => sidebar.classList.toggle('collapsed', collapsed),
@@ -851,10 +871,11 @@ export function setSidebarCollapsed(nextCollapsed) {
     // The session list fades out as the rail closes in. Expanding is a clip reveal of
     // the frozen content: no fade, so the long list is not repainted per frame.
     fade: collapsed ? () => sidebar.querySelectorAll(':scope > .sidebar-scroll') : null,
-    // Known destinations (the desktop rail, or the dragged/default width) skip a forced
-    // layout. Canvas mode resizes the sidebar through its own rules: measure there.
+    // Known destinations skip the forced layout (apply, measure, revert) in the click:
+    // the rail, the dragged/default width, or the automatic Canvas rail, which holds
+    // an expanded sidebar at the rail width too.
     measureTo: () => {
-      if (document.querySelector('.right-panel.open.canvas-open')) return null;
+      if (_isCanvasAutoRail()) return SIDEBAR_RAIL_W;
       return collapsed
         ? SIDEBAR_RAIL_W
         : (_sidebarDragW || Number.parseFloat(document.documentElement.style.getPropertyValue('--sidebar-w')) || SIDEBAR_DEFAULT_W);
@@ -864,7 +885,9 @@ export function setSidebarCollapsed(nextCollapsed) {
       _syncPageViewPositions();
     },
   });
-  _syncPageViewPositions();
+  // Page views glide to the destination now. The immersive center-column check
+  // measures, and mid-click it could only see the pre-slide layout: onSettle runs it.
+  _syncPageViewPositions({ rightPanelW, centerColumn: false });
 }
 
 export function toggleSidebar() {
