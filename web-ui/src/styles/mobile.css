@@ -11511,7 +11511,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 .pm-schedule-state.active { color: var(--pm-accent); }
 .pm-schedule-state.running { color: var(--pm-purple); }
 .pm-schedule-state.paused { color: var(--pm-muted); }
-.pm-schedule-state.queued, .pm-schedule-queue-reason { color: var(--pm-amber, #b45309); }
+.pm-schedule-state.queued, .pm-schedule-queue-reason { color: var(--pm-amber, #f59e0b); }:root:not([data-theme=dark]){--pm-amber:#b45309}
 .pm-schedule-kind { opacity: .72; }
 .pm-schedule-linked-label {
   display: inline-flex;

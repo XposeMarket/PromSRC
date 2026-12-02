@@ -15,12 +15,47 @@ export interface WaitingRun {
   reason: string;
 }
 
+// Windows antivirus or another process can briefly hold a queue file open.
+const UNLINK_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const UNLINK_ATTEMPTS = 5;
+const UNLINK_BACKOFF_MS = 30;
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Returns true when the file is gone (removed now or already absent). Never throws. */
+function unlinkWithRetrySync(file: string): boolean {
+  for (let attempt = 1; ; attempt++) {
+    try { fs.unlinkSync(file); return true; }
+    catch (err: any) {
+      if (err?.code === 'ENOENT') return true;
+      if (!UNLINK_RETRY_CODES.has(err?.code) || attempt >= UNLINK_ATTEMPTS) return false;
+      sleepSync(UNLINK_BACKOFF_MS);
+    }
+  }
+}
+
 /** Independent of jobs.json: a draining gateway saving its own job cannot erase a wait. */
 export class AgentScheduleQueue {
   private readonly dir: string;
+  /**
+   * File name -> token of rows whose removal failed. Those rows are hidden from list() in this
+   * process (never drained or projected twice) and their unlink is retried on each list().
+   */
+  private readonly pendingRemoval = new Map<string, string>();
   constructor(storePath: string) { this.dir = `${storePath}.agent-queue`; }
   private file(id: string) { return path.join(this.dir, createHash('sha256').update(id).digest('hex') + '.json'); }
+  private retryPendingRemovals(): void {
+    for (const [name, token] of this.pendingRemoval) {
+      const file = path.join(this.dir, name);
+      let replaced = false;
+      try { replaced = !!token && (JSON.parse(fs.readFileSync(file, 'utf8')) as WaitingRun).token !== token; }
+      catch (err: any) { if (err?.code === 'ENOENT') { this.pendingRemoval.delete(name); continue; } }
+      // A newer assignment took this file name: it is not ours to remove.
+      if (replaced) { this.pendingRemoval.delete(name); continue; }
+      if (unlinkWithRetrySync(file)) this.pendingRemoval.delete(name);
+    }
+  }
   list(): WaitingRun[] {
+    this.retryPendingRemovals();
     let names: string[];
     try { names = fs.readdirSync(this.dir); } catch (e: any) { if (e.code === 'ENOENT') return []; throw e; }
     const rows: WaitingRun[] = [];
@@ -28,7 +63,8 @@ export class AgentScheduleQueue {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
       try {
         const row = JSON.parse(fs.readFileSync(path.join(this.dir, name), 'utf8')) as WaitingRun;
-        if (typeof row.jobId === 'string' && path.basename(this.file(row.jobId)) === name && Number.isFinite(row.at) && row.owner && row.token) rows.push(row);
+        if (typeof row.jobId === 'string' && path.basename(this.file(row.jobId)) === name && Number.isFinite(row.at) && row.owner && row.token
+          && this.pendingRemoval.get(name) !== row.token) rows.push(row);
       } catch (err: any) { if (err.code !== 'ENOENT') console.warn('[CronScheduler] Unreadable waiting assignment:', name, err.message); }
     }
     return rows.sort((a, b) => a.at - b.at || a.jobId.localeCompare(b.jobId));
@@ -38,8 +74,16 @@ export class AgentScheduleQueue {
     const row: WaitingRun = { jobId, owner, at: performance.timeOrigin + performance.now(), token: randomUUID(), reason, slot };
     return publishExclusive(this.file(jobId), JSON.stringify(row));
   }
+  /** Never throws: a locked file is hidden and removed by a later list() once unlink succeeds. */
   cancel(id: string) {
-    try { fs.unlinkSync(this.file(id)); } catch (err: any) { if (err.code !== 'ENOENT') throw err; }
+    const file = this.file(id);
+    const name = path.basename(file);
+    let token = '';
+    try { token = (JSON.parse(fs.readFileSync(file, 'utf8')) as WaitingRun).token || ''; }
+    catch (err: any) { if (err?.code === 'ENOENT') { this.pendingRemoval.delete(name); return; } }
+    if (unlinkWithRetrySync(file)) { this.pendingRemoval.delete(name); return; }
+    this.pendingRemoval.set(name, token);
+    console.warn(`[CronScheduler] Waiting assignment ${id} is locked and could not be removed; hidden and retried on the next queue read.`);
   }
   project(jobs: CronJob[]): CronJob[] {
     const waiting = new Map(this.list().map(r => [r.jobId, r]));

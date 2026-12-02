@@ -279,6 +279,47 @@ async function main(): Promise<void> {
       } finally { fs.unlinkSync(agentsDir); fs.renameSync(agentsDir + '.saved', agentsDir); }
       console.log('PASS owner creation failure pauses with configuration error without retry spam or main fallthrough');
     }
+    {
+      // Windows antivirus or another process can hold a queue file. cancel must not throw, the
+      // entry must stay hidden in this process, and removal must complete once unlink works.
+      const { AgentScheduleQueue } = await import('./agent-schedule-queue');
+      const queue = new AgentScheduleQueue(path.join(root, 'unlink-retry', 'jobs.json'));
+      const fileOf = (id: string): string => (queue as any).file(id);
+      const realUnlink = fs.unlinkSync;
+      const realWarn = console.warn;
+      const eperm = (): never => { const e: any = new Error('EPERM: operation not permitted'); e.code = 'EPERM'; throw e; };
+      const enqueueFixture = (id: string) => {
+        assert.equal(queue.enqueue(id, owners[0], 'unlink fixture'), true);
+        assert.ok(queue.list().some(r => r.jobId === id), 'fixture is queued');
+      };
+      let warnings = 0;
+      console.warn = () => { warnings++; };
+      try {
+        // Transient lock: three EPERM attempts, then success on the fourth.
+        enqueueFixture('unlink-transient');
+        let transientFailures = 3;
+        (fs as any).unlinkSync = (file: string) => { if (transientFailures-- > 0) eperm(); return realUnlink(file); };
+        assert.doesNotThrow(() => queue.cancel('unlink-transient'));
+        assert.equal(queue.list().some(r => r.jobId === 'unlink-transient'), false, 'cancelled row is not listed');
+        assert.equal(fs.existsSync(fileOf('unlink-transient')), false, 'transient lock still removes the file');
+        assert.equal(transientFailures, -1, 'unlink was retried through the transient failures');
+        // Persistent lock: cancel warns and hides the row; later list() calls retry until unlink works.
+        enqueueFixture('unlink-stuck');
+        (fs as any).unlinkSync = () => eperm();
+        assert.doesNotThrow(() => queue.cancel('unlink-stuck'));
+        assert.equal(warnings, 1, 'a persistent lock is reported once');
+        assert.equal(queue.list().some(r => r.jobId === 'unlink-stuck'), false, 'locked row is hidden, never drained');
+        assert.equal(fs.existsSync(fileOf('unlink-stuck')), true, 'file is still locked');
+        (fs as any).unlinkSync = realUnlink;
+        assert.equal(queue.list().some(r => r.jobId === 'unlink-stuck'), false, 'row stays hidden after removal');
+        assert.equal(fs.existsSync(fileOf('unlink-stuck')), false, 'list retry removes the file once unlink works');
+        assert.equal((queue as any).pendingRemoval.size, 0, 'pending removal map is drained');
+      } finally {
+        (fs as any).unlinkSync = realUnlink;
+        console.warn = realWarn;
+      }
+      console.log('PASS locked queue file: cancel never throws, entry hidden, removal retried until unlink succeeds');
+    }
     await bounded(Promise.all(submitted), 'all Run Now callers settle');
     assert.deepEqual(errors, [], 'coalesced Run Now requests must not reject');
   } finally {
