@@ -39,14 +39,25 @@ function extractFunctionBody(name: string): string {
   throw new Error(`unbalanced braces after ${name}`);
 }
 
+// backgroundStatus is now a thin delegate: live records go through
+// backgroundPublicStatus and the receipt fallback through backgroundStatusFromReceipt.
+// Guard that delegation, then check the serializers that actually build the payload.
 const statusBody = extractFunctionBody('export function backgroundStatus(');
+assert(/backgroundPublicStatus\(rec\)/.test(statusBody), 'backgroundStatus must serialize live records via backgroundPublicStatus');
+assert(/backgroundStatusFromReceipt\(backgroundId\)/.test(statusBody), 'backgroundStatus must fall back to backgroundStatusFromReceipt');
+const publicStatusBody = extractFunctionBody('function backgroundPublicStatus(');
+const receiptStatusBody = extractFunctionBody('export function backgroundStatusFromReceipt(');
 const recordBody = extractFunctionBody('function statusFromRecord(');
 const spawnBody = extractFunctionBody('export function backgroundSpawn(');
 
-for (const [label, body] of [['backgroundStatus', statusBody], ['statusFromRecord', recordBody]] as const) {
-  assert(!/\bprompt: rec\.prompt\b/.test(body), `${label} must not serialize the full prompt on polls`);
+for (const [label, body, previewRef] of [
+  ['backgroundPublicStatus', publicStatusBody, 'rec'],
+  ['backgroundStatusFromReceipt', receiptStatusBody, 'receipt'],
+  ['statusFromRecord', recordBody, 'rec'],
+] as const) {
+  assert(!/\bprompt: (rec|receipt)\.prompt\b/.test(body), `${label} must not serialize the full prompt on polls`);
   assert(!/^\s*prompt,\s*$/m.test(body), `${label} must not serialize the full prompt on polls`);
-  assert(/promptPreview: rec\.promptPreview/.test(body), `${label} must keep promptPreview`);
+  assert(new RegExp(`promptPreview: ${previewRef}\\.promptPreview`).test(body), `${label} must keep promptPreview`);
 }
 
 // The spawn response is the one place the full prompt is returned.

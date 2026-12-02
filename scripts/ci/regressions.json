@@ -770,6 +770,11 @@
       "seconds": 6
     },
     {
+      "name": "Verify background poll responses carry prompt previews, not the full spawn prompt",
+      "run": "npx tsx src/gateway/tasks/background-poll-payload.regression.ts",
+      "seconds": 1
+    },
+    {
       "name": "Verify in-app browser leases queue concurrent tabs, dialogs answer once, fills verify, and page failures are named",
       "run": ["node scripts/test-native-browser-helpers.cjs", "npx tsx src/gateway/browser/inhouse-correctness.regression.ts"],
       "seconds": 6
