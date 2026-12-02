@@ -318,8 +318,10 @@ export function observedContextTokens(
 
 /**
  * Mid-workflow compaction owns long-turn context. Where Prometheus enables
- * Claude's server-side tool-result clearing (a backstop), compaction must fire
- * first, with headroom for one more round of estimation error.
+ * Claude's server-side tool-result clearing (a backstop at the window's real
+ * limit), compaction must fire first, with headroom for one more round of
+ * estimation error. On a 1M window that is ~919k; the user's own lower
+ * threshold still wins.
  */
 export function midWorkflowTriggerTokens(budgetTriggerTokens: number, profile: Pick<ModelContextProfile, 'providerId' | 'model' | 'contextWindowTokens'>, config: unknown = getConfig().getConfig()): number {
   const clearing = /^anthropic$/i.test(String(profile.providerId || ''))
