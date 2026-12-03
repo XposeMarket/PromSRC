@@ -38,7 +38,8 @@ import {
   completeGatewayHandoffHost,
   waitForGatewayHandoffDrain,
 } from './runtime/gateway-handoff-bridge';
-import { GATEWAY_HANDOFF_IPC_MESSAGE_TYPE, type GatewayHandoffLauncherNotice } from './runtime/gateway-handoff-protocol';
+import { GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE, GATEWAY_HANDOFF_IPC_MESSAGE_TYPE, isGatewayHandoffDrainBeatRequest, type GatewayHandoffLauncherNotice } from './runtime/gateway-handoff-protocol';
+import { setLongTimeout } from './runtime/long-timeout';
 import {
   HANDOFF_RESTART_REQUEST, HANDOFF_RESTART_RESULT, acceptHandoffRestart, isHandoffRestartRequest,
   isHandoffRestartResult, shouldForwardHandoffRestart, type HandoffRestartRequest,
@@ -927,6 +928,118 @@ function handoffMaxDrainMs(): number {
   return 12 * 60 * 60 * 1000;
 }
 
+/** Past its drain cap, a draining gateway force-exits after this much extra time. */
+const HANDOFF_FORCE_EXIT_GRACE_MS = 15 * 60 * 1000;
+
+function handoffDrainBeatMs(): number {
+  const raw = Number(process.env.PROMETHEUS_GATEWAY_HANDOFF_DRAIN_BEAT_MS);
+  // Capped well below the supervisor's stall limit (and the 32-bit timer limit).
+  if (Number.isFinite(raw) && raw > 0) return Math.min(5 * 60_000, Math.max(250, Math.floor(raw)));
+  return 30_000;
+}
+
+/**
+ * Tell the launcher (CLI supervisor) every few seconds that this draining
+ * process still runs its event loop. The supervisor kills a draining child
+ * whose beats stop, because a hung loop never reaches the drain cap below.
+ */
+function startHandoffDrainBeat(): void {
+  if (!hasLauncherIpcChannel()) return;
+  const send = (probeId?: string) => {
+    if (!hasLauncherIpcChannel()) return;
+    try {
+      process.send!({
+        type: GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE,
+        hostPid: process.pid,
+        at: Date.now(),
+        running: listLocalRunningRuntimes().length,
+        ...(probeId ? { probeId } : {}),
+      }, () => undefined);
+    } catch {}
+  };
+  send();
+  const timer = setInterval(() => send(), handoffDrainBeatMs());
+  timer.unref?.();
+  // The supervisor probes right before it exits for the desktop app: an
+  // immediate answer echoing its probe id proves this loop runs, so it is left
+  // to its own force exit.
+  process.on('message', (message: unknown) => {
+    if (isGatewayHandoffDrainBeatRequest(message)) send(typeof message.probeId === 'string' ? message.probeId : undefined);
+  });
+}
+
+/**
+ * In-process backstop once the listener is closed: the drain loop retries
+ * (replacement never connected, or disconnected) restart their own clock, so
+ * the drain cap alone does not bound how long this process lingers. Past the
+ * cap plus grace, checkpoint whatever still runs and exit. Unref'd: it never
+ * keeps the process alive. A hung event loop cannot run it; the supervisor's
+ * drain guard covers that case from outside.
+ */
+function armHandoffForceExit(maxDrainMs: number): void {
+  // setLongTimeout: a configured cap above ~24.8 days must not overflow
+  // Node's 32-bit timer and fire after 1 ms.
+  setLongTimeout(() => {
+    console.error(`[lifecycle] Draining gateway is still alive ${Math.round((maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS) / 60_000)} min after its listener closed (drain cap ${Math.round(maxDrainMs / 60_000)} min); checkpointing remaining runtimes and forcing exit.`);
+    // Hard deadline: finalization below must not keep this process alive.
+    const hardExit = setTimeout(() => process.exit(0), HANDOFF_FORCE_EXIT_HARD_MS);
+    hardExit.unref?.();
+    if (handoffFinalization) {
+      console.error('[lifecycle] Handoff drain finalization is already running; waiting for it (bounded) instead of finalizing twice.');
+      return;
+    }
+    const finalization = claimHandoffFinalization(async () => {
+      let interruptedIds: string[] = [];
+      try {
+        interruptedIds = prepareActiveRuntimesForGatewayShutdown('handoff_force_exit').map((runtime) => runtime.id);
+      } catch (e: any) {
+        console.warn('[lifecycle] Handoff force-exit checkpoint error:', e?.message || e);
+      }
+      await finalizeHandoffDrain(interruptedIds);
+    });
+    void finalization?.finally(() => setTimeout(() => process.exit(0), 250));
+  }, maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS, { unref: true });
+}
+
+/** Force exit: the process exits this long after the force-exit fires, finalized or not. */
+const HANDOFF_FORCE_EXIT_HARD_MS = 10_000;
+/**
+ * The one finalization of this handoff host, claimed by whichever path gets
+ * there first (normal drain end, force exit, or failed-handoff recovery). The
+ * others wait for it instead of completing the host a second time or exiting
+ * before it finished.
+ */
+let handoffFinalization: Promise<void> | null = null;
+
+/** Claim and start the finalization; null when another path already owns it. */
+function claimHandoffFinalization(run: () => Promise<void>): Promise<void> | null {
+  if (handoffFinalization) return null;
+  handoffFinalization = run().catch((e: any) => {
+    console.warn('[lifecycle] Handoff finalization error:', e?.message || e);
+  });
+  return handoffFinalization;
+}
+
+/**
+ * The shared end of a handoff drain: stop runtime workers and desktop
+ * background work, flush sessions, then tell the replacement the host is done.
+ * Each step is isolated so one failure does not skip the rest.
+ */
+async function finalizeHandoffDrain(interruptedIds: string[]): Promise<void> {
+  try { await _lifecycleState.shutdownHooks.stopRuntimeWorkers?.(); } catch (e: any) {
+    console.warn('[lifecycle] Handoff worker stop error:', e.message);
+  }
+  try { await desktopBackgroundShutdown(); } catch (e: any) {
+    console.warn('[lifecycle] Handoff desktop stop error:', e.message);
+  }
+  try { await _lifecycleState.shutdownHooks.flushSessions?.(); } catch (e: any) {
+    console.warn('[lifecycle] Handoff session flush error:', e.message);
+  }
+  try { await completeGatewayHandoffHost(interruptedIds); } catch (e: any) {
+    console.warn('[lifecycle] Handoff completion error:', e.message);
+  }
+}
+
 /** The runtime that owns the restart request must not keep running on the old code. */
 export function isRestartInitiatingRuntime(runtime: LiveRuntimeSnapshot, ctx: RestartContext): boolean {
   const toolName = String(runtime.checkpoint?.toolName || '').trim();
@@ -1134,6 +1247,7 @@ async function beginGatewayHandoff(restartCtx: RestartContext, plan: GatewayHand
     socketPath: host.socketPath,
     reason: label,
     runtimeCount: carriedRuntimeIds.length,
+    maxDrainMs: handoffMaxDrainMs(),
   };
   if (plan.launcher === 'supervisor_ipc' || plan.launcher === 'electron_ipc') {
     const launcherName = plan.launcher === 'electron_ipc' ? 'Electron' : 'the supervisor';
@@ -1150,6 +1264,10 @@ async function beginGatewayHandoff(restartCtx: RestartContext, plan: GatewayHand
     }
   }
 
+  // The supervisor bounds a hung drain from outside; these bound a live one.
+  if (plan.launcher === 'supervisor_ipc' || plan.launcher === 'electron_ipc') startHandoffDrainBeat();
+  armHandoffForceExit(handoffMaxDrainMs());
+
   // Drain in the background. Callers (the restart tool, /restart routes)
   // must return promptly; the process exits on its own when done.
   void runGatewayHandoffDrain(host, carriedRuntimeIds.length);
@@ -1158,13 +1276,26 @@ async function beginGatewayHandoff(restartCtx: RestartContext, plan: GatewayHand
 
 
 async function restartAfterFailedHandoff(): Promise<boolean> {
+  // The force exit (or a normal drain end) already owns this host's
+  // finalization: wait for it to finish instead of completing the host under
+  // it; that path exits the process when it is done.
+  if (handoffFinalization) {
+    console.error('[lifecycle] Failed replacement: handoff finalization is already running; waiting for it instead of completing the host twice.');
+    await handoffFinalization;
+    return true;
+  }
   const listening = _lifecycleState.shutdownHooks.hasListeningGateway?.() ?? true;
   const running = listLocalRunningRuntimes().length;
   if (!canExitAfterFailedHandoff(listening, running)) {
     console.error(`[lifecycle] Failed replacement: retaining predecessor (listening=${listening}, runtimes=${running}). No agents interrupted; handoff channel remains available.`);
     return false;
   }
-  await completeGatewayHandoffHost([]);
+  const finalization = claimHandoffFinalization(() => completeGatewayHandoffHost([]));
+  if (!finalization) {
+    await handoffFinalization;
+    return true;
+  }
+  await finalization;
   const restartContext = readRestartContext();
   if (restartContext?.handoff) {
     const { handoff: _handoff, ...withoutHandoff } = restartContext;
@@ -1224,29 +1355,23 @@ async function runGatewayHandoffDrain(host: { waitForClient(ms: number): Promise
     }
     return;
   }
-  let interruptedIds: string[] = [];
-  if (drain.timedOut) {
-    console.warn(`[lifecycle] Handoff drain deadline (${Math.round(maxMs / 60_000)} min) reached; checkpointing remaining runtimes for recovery.`);
-    try {
-      interruptedIds = prepareActiveRuntimesForGatewayShutdown('handoff_drain_timeout').map((runtime) => runtime.id);
-    } catch (e: any) {
-      console.warn('[lifecycle] Handoff timeout checkpoint error:', e.message);
+  // The force exit already finalized (or is finalizing) this host.
+  const finalization = claimHandoffFinalization(async () => {
+    let interruptedIds: string[] = [];
+    if (drain.timedOut) {
+      console.warn(`[lifecycle] Handoff drain deadline (${Math.round(maxMs / 60_000)} min) reached; checkpointing remaining runtimes for recovery.`);
+      try {
+        interruptedIds = prepareActiveRuntimesForGatewayShutdown('handoff_drain_timeout').map((runtime) => runtime.id);
+      } catch (e: any) {
+        console.warn('[lifecycle] Handoff timeout checkpoint error:', e.message);
+      }
+    } else {
+      console.log(`[lifecycle] Handoff drain complete: all ${carriedCount} carried runtime(s) finished in ${Math.round(drain.waitedMs / 1000)}s.`);
     }
-  } else {
-    console.log(`[lifecycle] Handoff drain complete: all ${carriedCount} carried runtime(s) finished in ${Math.round(drain.waitedMs / 1000)}s.`);
-  }
-  try { await _lifecycleState.shutdownHooks.stopRuntimeWorkers?.(); } catch (e: any) {
-    console.warn('[lifecycle] Handoff worker stop error:', e.message);
-  }
-  try { await desktopBackgroundShutdown(); } catch (e: any) {
-    console.warn('[lifecycle] Handoff desktop stop error:', e.message);
-  }
-  try { await _lifecycleState.shutdownHooks.flushSessions?.(); } catch (e: any) {
-    console.warn('[lifecycle] Handoff session flush error:', e.message);
-  }
-  try { await completeGatewayHandoffHost(interruptedIds); } catch (e: any) {
-    console.warn('[lifecycle] Handoff completion error:', e.message);
-  }
+    await finalizeHandoffDrain(interruptedIds);
+  });
+  if (!finalization) return;
+  await finalization;
   console.log('[lifecycle] Drained gateway exiting.');
   setTimeout(() => process.exit(0), 250);
 }

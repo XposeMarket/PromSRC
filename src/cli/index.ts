@@ -38,7 +38,17 @@ import {
   takeSupervisorRestartRequest,
   type SupervisorRestartRequest,
 } from '../runtime/supervisor-restart-request.js';
-import { isGatewayHandoffLauncherNotice } from '../gateway/runtime/gateway-handoff-protocol.js';
+import { GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, isGatewayHandoffDrainBeat, isGatewayHandoffLauncherNotice } from '../gateway/runtime/gateway-handoff-protocol.js';
+import {
+  DrainingGatewayGuard,
+  awaitPendingKillEscalations,
+  exitSupervisorForDesktop,
+  killGatewayProcessTree,
+  killGatewayProcessTreeAndWait,
+  resolveDrainingGatewayLimits,
+  retireDrainingGateways,
+  type DrainingGatewayRetirement,
+} from './draining-gateway-guard.js';
 import { getInjectedMasterKey } from '../security/vault-key-bootstrap.js';
 import { HANDOFF_RESTART_RESULT, handoffRestartTarget, isHandoffRestartRequest, isHandoffRestartResult } from '../gateway/runtime/handoff-restart-forward.js';
 import { gatewayNodeFlagExtras } from '../gateway/runtime/gateway-node-flags.js';
@@ -293,21 +303,18 @@ function sourceLoaderExecArgv(): string[] {
   ];
 }
 
-function killGatewayChild(child: ChildProcess): void {
-  if (!child.pid || child.killed) return;
-  if (process.platform === 'win32') {
-    try {
-      execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: 'ignore', timeout: 5000 });
-      return;
-    } catch {}
-  }
-  try { child.kill('SIGTERM'); } catch {}
-  setTimeout(() => {
-    try {
-      if (!child.killed) child.kill('SIGKILL');
-    } catch {}
-  }, 2500).unref?.();
+function killGatewayChild(child: ChildProcess, deadlineAt?: number): Promise<void> {
+  // Tree kill; on POSIX the SIGKILL follow-up checks the real exit state
+  // (child.killed is already true once SIGTERM is sent, so a hung child that
+  // ignored SIGTERM used to be left running), SIGKILLs only pids whose start
+  // time still matches (never a reused pid), fits its SIGTERM grace before
+  // `deadlineAt` (the supervisor's exit budget), and is tracked so a supervisor
+  // exit waits for it (awaitPendingKillEscalations) instead of cancelling it.
+  return killGatewayProcessTree(child, undefined, { log: (line) => console.error(line), deadlineAt });
 }
+
+/** How long a failed startup attempt waits for its tree kill before retrying and clearing the port. */
+const STARTUP_FAILURE_KILL_WAIT_MS = 5_000;
 
 interface GatewayHealthProbe {
   healthy: boolean;
@@ -680,8 +687,97 @@ async function runSupervisedGateway(): Promise<void> {
   let launchInFlight = false;
   // Warm handoff: a gateway that released its listeners but is still finishing
   // the turns it owns. It is no longer the supervised child; it exits on its
-  // own and must never trigger a relaunch or be killed as "stale".
+  // own and must never trigger a relaunch or be killed as "stale" (only the
+  // drain guard below kills it: past its cap, or once its event loop hangs).
   const drainingChildren = new Map<number, ChildProcess>();
+  // A draining child's own drain cap runs inside it, so a hung event loop never
+  // reaches it. The supervisor enforces it from outside: past the cap (plus
+  // grace), or once its drain beats stop, its process tree is killed and the
+  // replacement recovers the turns it held (2026-12-02, pid 24980).
+  const drainLimits = resolveDrainingGatewayLimits();
+  const drainGuard = new DrainingGatewayGuard({
+    limits: drainLimits,
+    log: (line) => console.error(line),
+    kill: (pid, killOptions) => {
+      const draining = drainingChildren.get(pid);
+      if (draining) void killGatewayChild(draining, killOptions?.deadlineAt);
+      else drainGuard.untrack(pid);
+    },
+  });
+  // Keeps sweeping while `stopping` is set: only stop() (which kills every
+  // draining child itself) or a retirement below clears it.
+  const drainGuardSweepMs = Math.max(500, Math.min(15_000, Math.floor(drainLimits.stallMs / 4)));
+  const drainGuardTimer = setInterval(() => {
+    if (!drainGuard.size) return;
+    drainGuard.sweep();
+  }, drainGuardSweepMs);
+  drainGuardTimer.unref?.();
+  let drainRetirement: DrainingGatewayRetirement | null = null;
+  // This supervisor stops supervising but its process may stay alive (a
+  // replacement supervisor took over, or another gateway already serves). The
+  // draining children it tracks were announced only to it, so it keeps guarding
+  // them (stalled ones are killed at once) until they exit or reach their
+  // deadline, then exits with `exitCode` (null: leave the process to end on its
+  // own). It holds no listener, lock or pid file, so it never blocks a successor.
+  const retireSupervisor = (exitCode: number | null) => {
+    stopping = true;
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    clearInterval(drainGuardTimer);
+    // Pending SIGKILL follow-ups (from this retirement or an earlier sweep)
+    // run before the process exits; their timers are ref'd, so a natural end
+    // (exitCode null) waits for them too.
+    const exit = (delayMs: number) => {
+      if (exitCode === null) return;
+      void awaitPendingKillEscalations(undefined, (line) => console.error(line))
+        .then(() => { setTimeout(() => process.exit(exitCode), delayMs); });
+    };
+    if (!drainGuard.size) return exit(250);
+    drainRetirement = retireDrainingGateways(drainGuard, { sweepMs: drainGuardSweepMs, log: (line) => console.error(line) });
+    void drainRetirement.done.then((outcome) => {
+      if (outcome === 'cancelled') return;
+      console.error(`[GatewaySupervisor] Retiring supervisor's draining gateways are ${outcome === 'drained' ? 'gone' : 'past their deadline and killed'}; exiting.`);
+      exit(50);
+    });
+  };
+  // The desktop app relaunches (43) or finishes quitting/updating (0) only
+  // when this process exits, so it cannot outlive the gateway to keep guarding.
+  // Exit-time stall probe: every draining child is asked over IPC for a beat
+  // echoing a fresh probe id (periodic or earlier beats do not count); one that
+  // does not answer is hung and its tree is killed now (async taskkill/ps, all
+  // drainers in parallel), one that answers keeps its in-process drain cap and
+  // force exit. One shared budget covers probe, kills and pending SIGKILL
+  // follow-ups: quit (0) probes min(PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS, 8 s)
+  // within 10 s, relaunch/update (43) 15 s within 25 s; past it the supervisor
+  // exits anyway and logs the drainers left. A drainer that hangs only after
+  // this exit is bounded by the replacement's 20 min unanswered-host
+  // restart-blocker release.
+  let desktopExitStarted = false;
+  const exitDesktopSupervisor = (exitCode: number) => {
+    stopping = true;
+    clearInterval(drainGuardTimer);
+    if (desktopExitStarted) return;
+    desktopExitStarted = true;
+    void exitSupervisorForDesktop(drainGuard, {
+      exitCode,
+      log: (line) => console.error(line),
+      requestBeat: (pid, probeId) => {
+        const draining = drainingChildren.get(pid);
+        if (!draining || !draining.connected) return false;
+        try {
+          draining.send({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: Date.now(), probeId }, () => undefined);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      // At the budget boundary, no extra delay: the exit code (43 relaunch /
+      // 0 quit) must reach Electron within its own wait.
+      exit: (code) => process.exit(code),
+    });
+  };
   const pendingHandoffRestarts = new Map<string, { source: ChildProcess; target: ChildProcess }>();
   let restartTimer: NodeJS.Timeout | null = null;
   let fastLaunchPending = false;
@@ -851,9 +947,14 @@ async function runSupervisedGateway(): Promise<void> {
         });
         return;
       }
+      if (isGatewayHandoffDrainBeat(message)) {
+        if (launched.pid && drainingChildren.get(launched.pid) === launched) drainGuard.beat(launched.pid, typeof message.probeId === 'string' ? message.probeId : undefined);
+        return;
+      }
       if (!isGatewayHandoffLauncherNotice(message) || child !== launched || stopping) return;
       const pid = Number(launched.pid || message.hostPid);
       drainingChildren.set(pid, launched);
+      drainGuard.track(pid, { maxDrainMs: Number(message.maxDrainMs) || undefined });
       child = null;
       activeGatewayProcessStartedAt = null;
       console.error(`[GatewaySupervisor] Gateway ${pid} is handing off (${message.reason}); it keeps ${message.runtimeCount} runtime(s) running while the replacement starts.`);
@@ -861,6 +962,7 @@ async function runSupervisedGateway(): Promise<void> {
     });
     launched.once('exit', (code, signal) => {
       void (async () => {
+      if (launched.pid) drainGuard.untrack(launched.pid);
       if (stopping) return;
       if (launched.pid && drainingChildren.delete(launched.pid)) {
         console.error(`[GatewaySupervisor] Drained gateway ${launched.pid} exited (${signal || (code ?? 'unknown')}).`);
@@ -885,16 +987,14 @@ async function runSupervisedGateway(): Promise<void> {
         // electron/ changed or a full restart was requested: the desktop app
         // relaunches itself and starts a fresh supervisor.
         console.error('[GatewaySupervisor] Gateway asked the desktop app to relaunch; handing off to Electron.');
-        stopping = true;
-        setTimeout(() => process.exit(GATEWAY_APP_RELAUNCH_EXIT_CODE), 50).unref?.();
+        exitDesktopSupervisor(GATEWAY_APP_RELAUNCH_EXIT_CODE);
         return;
       }
       if (desktopManaged && code === 0) {
         // A clean exit (quit, update install, /api/internal/shutdown) is an
         // intentional stop, not a crash. Never resurrect it behind the app.
         console.error('[GatewaySupervisor] Gateway shut down cleanly; stopping the desktop supervisor.');
-        stopping = true;
-        setTimeout(() => process.exit(0), 50).unref?.();
+        exitDesktopSupervisor(0);
         return;
       }
       // A planned restart exit released its own listener; the netstat owner scan
@@ -947,12 +1047,7 @@ async function runSupervisedGateway(): Promise<void> {
       if (supervisorRequest.request) {
         console.error(`[GatewaySupervisor] Gateway requested full supervisor replacement (${supervisorRequest.request.reason}).`);
         if (await launchReplacementSupervisor(supervisorRequest.request)) {
-          stopping = true;
-          if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-          }
-          setTimeout(() => process.exit(0), 250).unref?.();
+          retireSupervisor(0);
           return;
         }
         console.error('[GatewaySupervisor] Full replacement failed; falling back to relaunching the gateway child under the current supervisor.');
@@ -961,11 +1056,7 @@ async function runSupervisedGateway(): Promise<void> {
       }
       if (probe.healthy) {
         console.error(`[GatewaySupervisor] Child exited, but a healthy gateway is already serving port ${getGatewayPort()}. Stopping this supervisor instead of relaunching a duplicate.`);
-        stopping = true;
-        if (restartTimer) {
-          clearTimeout(restartTimer);
-          restartTimer = null;
-        }
+        retireSupervisor(null);
         return;
       }
       scheduleLaunch(hasExplicitQuickRestartContext(supervisorStateDir), plannedRestart);
@@ -981,8 +1072,12 @@ async function runSupervisedGateway(): Promise<void> {
   };
 
   const stop = () => {
-    if (stopping) return;
+    // A retiring supervisor still owns its draining children: a signal kills them.
+    if (stopping && !drainRetirement) return;
     stopping = true;
+    drainRetirement?.cancel();
+    drainRetirement = null;
+    clearInterval(drainGuardTimer);
     if (restartTimer) {
       clearTimeout(restartTimer);
       restartTimer = null;
@@ -1381,7 +1476,9 @@ gateway
           break;
         }
         captureStartupLog(`[Gateway] Startup attempt ${attempt} failed: ${err?.message || err}`);
-        killGatewayChild(child);
+        // Bounded: the retry and port cleanup run only after the tree kill (and
+        // its SIGKILL follow-up, grace fitted inside the wait) finished.
+        await killGatewayProcessTreeAndWait(child, STARTUP_FAILURE_KILL_WAIT_MS, { log: (line) => captureStartupLog(line) });
         await clearUnhealthyGatewayPort(child.pid ? [child.pid] : []);
         if (attempt < GATEWAY_START_ATTEMPTS) {
           await sleep(Math.min(5_000, 1000 + attempt * 750));

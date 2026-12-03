@@ -297,6 +297,7 @@ async function main(): Promise<void> {
     // registry through require() and a later import() gets a second instance.
     const registry = await import('../live-runtime-registry');
     const runtimeRecovery = await import('../runtime-recovery');
+    const restartQueue = await import('./gateway-restart-queue');
     const bridge = await import('./gateway-handoff-bridge');
     const alive = new Set<number>();
     bridge.setHandoffPidAliveCheckForTest((pid) => alive.has(pid));
@@ -333,6 +334,22 @@ async function main(): Promise<void> {
       assert.equal(stop.ok, false, 'stopping a turn whose host is unreachable is reported as unavailable');
       assert.equal(registry.getLiveRuntime('rt-carried')?.abortRequestedAt, undefined, 'so its mirror keeps blocking a queued restart');
       assert.equal(registry.addPendingRuntimeSteer('rt-carried', { sessionId: 'carried-session', message: 'hurry' } as any).ok, false, 'a steer is not silently dropped');
+
+      // A held host that never answers blocks a queued restart only for a
+      // bounded window (a hung host's pipe can stay open forever on Windows).
+      // Past it, its turn still stays owned there: holding beats re-running.
+      const heldMirror = registry.getLiveRuntime('rt-carried') as any;
+      assert.equal(restartQueue.activeRestartBlockers([heldMirror], () => true).length, 1, 'a freshly held host still blocks a queued restart');
+      assert.equal(bridge.handoffHostStillBlocksRestart(oldPid), true);
+      process.env.PROMETHEUS_GATEWAY_HANDOFF_UNANSWERED_BLOCK_MS = '60';
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.equal(bridge.handoffHostStillBlocksRestart(oldPid), false, 'a host silent past the window stops blocking');
+      assert.equal(restartQueue.activeRestartBlockers([heldMirror], () => true).length, 0, 'so its mirror no longer holds the restart queue');
+      assert.equal(restartQueue.activeRestartBlockers([{ ...heldMirror, remoteHostPid: undefined, pid: oldPid }], () => true).length, 1, 'local runtimes are unaffected by the window');
+      assert.equal(bridge.isRuntimeHostedByLiveHandoffHost(ledgerEntry), true, 'its turn still stays owned by the live host (never re-run)');
+      assert.equal(registry.getLiveRuntime('rt-carried')?.remoteHostPid, oldPid, 'and still shows as busy here');
+      delete process.env.PROMETHEUS_GATEWAY_HANDOFF_UNANSWERED_BLOCK_MS;
+      assert.equal(bridge.handoffHostStillBlocksRestart(oldPid), true, 'the window comes from config (default 20 min)');
 
       // The host exits without ever answering: its turn is recovered once.
       alive.delete(oldPid);

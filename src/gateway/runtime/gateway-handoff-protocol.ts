@@ -139,6 +139,53 @@ export interface GatewayHandoffLauncherNotice {
   socketPath: string;
   reason: string;
   runtimeCount: number;
+  /** The host's own drain cap; the supervisor kills it a grace period after this. */
+  maxDrainMs?: number;
+}
+
+/**
+ * Sent by a draining gateway over the launcher IPC channel every few seconds.
+ * It proves the event loop still runs: the supervisor kills a draining child
+ * whose beats stop (see src/cli/draining-gateway-guard.ts).
+ */
+export const GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE = 'gateway_handoff_drain_beat';
+
+export interface GatewayHandoffDrainBeat {
+  type: typeof GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE;
+  hostPid: number;
+  at: number;
+  running: number;
+  /** Set only on a beat that answers an exit probe: echoes the request's probeId. */
+  probeId?: string;
+}
+
+export function isGatewayHandoffDrainBeat(value: unknown): value is GatewayHandoffDrainBeat {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return record.type === GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE
+    && Number.isInteger(record.hostPid)
+    && Number(record.hostPid) > 0;
+}
+
+/**
+ * Sent by the supervisor to a draining gateway right before the supervisor
+ * itself exits for the desktop app (relaunch / quit / update). The gateway
+ * answers with an immediate drain beat; one that does not answer within the
+ * exit probe window has a hung event loop and is killed before the supervisor
+ * leaves it unowned. The answer must echo `probeId`: a periodic beat, or one
+ * queued before the request, does not count as an answer.
+ */
+export const GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE = 'gateway_handoff_drain_beat_request';
+
+export interface GatewayHandoffDrainBeatRequest {
+  type: typeof GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE;
+  at: number;
+  probeId?: string;
+}
+
+export function isGatewayHandoffDrainBeatRequest(value: unknown): value is GatewayHandoffDrainBeatRequest {
+  return !!value && typeof value === 'object'
+    && (value as Record<string, unknown>).type === GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE;
 }
 
 export function isGatewayHandoffMessage(value: unknown): value is GatewayHandoffMessage {
