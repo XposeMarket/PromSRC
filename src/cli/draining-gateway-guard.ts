@@ -668,12 +668,21 @@ async function killPosixProcessTree(child: KillableProcess, pid: number, graceMs
     const endAt = () => Math.min(capAt, limitAt());
     if (endAt() <= Date.now()) return { rows: null, timedOut: true };
     let rows: ProcessTableRow[] | null = null;
+    let answered = false;
     let finished = false;
-    const read = Promise.resolve().then(() => list(endAt() - Date.now())).then((result) => { if (!finished) rows = result ?? null; }, () => undefined);
+    // An answer counts only if it settles strictly before the CURRENT cutoff
+    // (the deadline may be hastened mid-read). One that settles later, even
+    // before the overdue wait timer has fired, is treated as a timeout.
+    const accept = (result: ProcessTableRow[] | null) => {
+      if (finished || Date.now() >= endAt()) return;
+      rows = result;
+      answered = true;
+    };
+    const read = Promise.resolve().then(() => list(endAt() - Date.now())).then((result) => accept(result ?? null), () => accept(null));
     await waitUntil(endAt, read);
-    const timedOut = endAt() <= Date.now() && rows === null;
     finished = true;
-    return { rows, timedOut };
+    // A read that failed or returned null before the cutoff is "ps unavailable", not a timeout.
+    return answered ? { rows, timedOut: false } : { rows: null, timedOut: true };
   };
   killHasteners.add(hasten);
   try {

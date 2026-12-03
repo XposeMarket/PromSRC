@@ -491,7 +491,8 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
       child.kill = (signal?: NodeJS.Signals | number) => { child.signals.push(String(signal)); at.set(String(signal), Date.now()); return true; };
       return { child, at };
     };
-    // (a) ps answers only after the deadline.
+    // (a) ps answers only after the deadline. The table is resolved by hand once
+    // the kill is over, so the test proves the late table itself is ignored.
     const root = 999_999_971;
     const late = 999_999_973;
     const slow = timed(root);
@@ -500,18 +501,46 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     const startedAt = Date.now();
     const deadlineAt = startedAt + 800;
     const lateTable: ProcessTableRow[] = [{ pid: root, ppid: 1, start: 'a' }, { pid: late, ppid: root, start: 'b' }];
+    let resolveLate!: (rows: ProcessTableRow[]) => void;
+    const lateRead = new Promise<ProcessTableRow[]>((r) => { resolveLate = r; });
     await killGatewayProcessTree(slow.child, undefined, {
       platform: 'linux',
       deadlineAt,
-      listProcesses: () => sleep(2_000).then(() => lateTable),
+      listProcesses: () => lateRead,
       signal: (pid, signal) => sent.push([pid, signal]),
       log: (line) => logs.push(line),
     });
     assert.deepEqual(slow.child.signals, ['SIGTERM', 'SIGKILL'], 'the gateway handle gets SIGTERM and SIGKILL although ps never answered');
     assert.ok((slow.at.get('SIGKILL') ?? Infinity) < deadlineAt, `its SIGKILL lands inside the deadline (at +${(slow.at.get('SIGKILL') ?? 0) - startedAt}ms of 800ms)`);
     assert.ok((slow.at.get('SIGTERM') ?? Infinity) <= deadlineAt - KILL_DEADLINE_MARGIN_MS + 100, 'the first read is cut off KILL_DEADLINE_MARGIN_MS before the deadline');
+    resolveLate(lateTable);
+    await sleep(20);
     assert.deepEqual(sent, [], 'a table that arrives late is ignored (nothing from it is signalled)');
+    assert.deepEqual(slow.child.signals, ['SIGTERM', 'SIGKILL'], 'the late table adds no signal to the gateway handle');
     assert.match(logs.join('\n'), new RegExp(`gateway ${root}'s tree \\(ps did not answer before the kill deadline\\); killing only the gateway itself through its own handle`));
+    // (a2) Astra #1087 r1 P2: ps settles just AFTER its cutoff but before the
+    // overdue wait timer runs. The fake blocks synchronously past the cutoff and
+    // then answers, so the answer always lands in that window (deterministic,
+    // no timer race). The rows must not be used.
+    const edge = timed(999_999_977);
+    const edgeChild = 999_999_979;
+    const edgeSent: Array<[number, string]> = [];
+    const edgeLogs: string[] = [];
+    const edgeDeadline = Date.now() + KILL_DEADLINE_MARGIN_MS + 150;
+    await killGatewayProcessTree(edge.child, undefined, {
+      platform: 'linux',
+      deadlineAt: edgeDeadline,
+      listProcesses: () => {
+        while (Date.now() <= edgeDeadline - KILL_DEADLINE_MARGIN_MS) { /* ps busy until past the first read's cutoff */ }
+        return [{ pid: edge.child.pid!, ppid: 1, start: 'a' }, { pid: edgeChild, ppid: edge.child.pid!, start: 'b' }];
+      },
+      signal: (pid, signal) => edgeSent.push([pid, signal]),
+      log: (line) => edgeLogs.push(line),
+    });
+    await sleep(20);
+    assert.deepEqual(edgeSent, [], 'a table that settles after the cutoff is not used, even before the wait timer fires');
+    assert.deepEqual(edge.child.signals, ['SIGTERM', 'SIGKILL'], 'the gateway handle is still signalled');
+    assert.match(edgeLogs.join('\n'), /ps did not answer before the kill deadline/);
     // (b) No deadline when the kill starts; the supervisor begins exiting while
     // the first ps is still running: the read is cut short too.
     const hastened = timed(999_999_975);
