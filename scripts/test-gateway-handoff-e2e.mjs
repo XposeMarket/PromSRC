@@ -10,7 +10,13 @@
  *   - the carried runtime finishes, the old gateway exits with code 0 (not 42);
  *   - the supervisor keeps exactly one healthy gateway.
  *
+ * With --hung, A freezes its event loop for good a few seconds into the drain
+ * (test fixture). Its in-process drain cap can never fire, so this asserts the
+ * supervisor's drain guard kills A from outside once its drain beats stop, and
+ * B releases the turn A held instead of holding it forever.
+ *
  *   npm run test:gateway-handoff-e2e
+ *   npm run test:gateway-handoff-hung-e2e
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -39,7 +45,10 @@ const stateDir = path.join(dataDir, '.prometheus');
 const ledgerPath = path.join(stateDir, 'runtimes', 'active-runtimes.json');
 const exitDiagnosticsPath = path.join(root, '.prometheus', 'logs', 'gateway-exit-diagnostics.ndjson');
 
-const SYNTHETIC_MS = 45_000;
+const HUNG = process.argv.includes('--hung') || process.env.PROMETHEUS_HANDOFF_E2E_SCENARIO === 'hung';
+const HUNG_AFTER_DRAIN_TICKS = 20;
+const HUNG_STALL_MS = 8_000;
+const SYNTHETIC_MS = HUNG ? 600_000 : 45_000;
 const port = await findFreePort();
 const base = `http://127.0.0.1:${port}`;
 const logLines = [];
@@ -157,6 +166,11 @@ try {
       PROMETHEUS_GATEWAY_STALL_AUTORESTART: '0',
       PROMETHEUS_GATEWAY_MEMORY_AUTORESTART: '0',
       PROMETHEUS_STARTUP_MEMORY_REFRESH: '0',
+      ...(HUNG ? {
+        PROMETHEUS_HANDOFF_SYNTHETIC_HANG_AFTER_DRAIN_TICKS: String(HUNG_AFTER_DRAIN_TICKS),
+        PROMETHEUS_GATEWAY_HANDOFF_DRAIN_BEAT_MS: '1000',
+        PROMETHEUS_SUPERVISOR_DRAIN_STALL_MS: String(HUNG_STALL_MS),
+      } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -218,6 +232,24 @@ try {
   log('B ledger shows the synthetic runtime carried under pid A');
   assert.equal(fs.existsSync(path.join(stateDir, 'runtimes', 'handoff-hosts', `${pidA}.json`)), true, 'host manifest present during drain');
 
+  if (HUNG) {
+    await waitFor('A hangs its event loop', () => logLines.some((line) => /hanging this draining gateway's event loop/.test(line)) || null, 60_000, 500).catch(() => null);
+    await waitFor('the supervisor kills hung A from outside', () => logLines.find((line) => new RegExp(`Draining gateway ${pidA} has sent no drain progress`).test(line)) || null, HUNG_AFTER_DRAIN_TICKS * 1_000 + HUNG_STALL_MS + 60_000, 500);
+    log('supervisor logged the hung-drain kill');
+    await waitFor('A is dead', () => (!pidAlive(pidA) ? true : null), 20_000, 250);
+    await waitFor('supervisor saw the drained child exit', () => logLines.some((line) => new RegExp(`Drained gateway ${pidA} exited`).test(line)) || null, 10_000, 250);
+    await waitFor('B releases the turn A held', () => {
+      const entry = readLedger()?.runtimes?.[syntheticId];
+      return !(entry && entry.status === 'running' && Number(entry.pid) === pidA) ? true : null;
+    }, 60_000, 1_000);
+    log(`B released A's turn (ledger now: ${JSON.stringify(readLedger()?.runtimes?.[syntheticId]?.status ?? 'gone')})`);
+    const stillB = await health();
+    assert.equal(Number(stillB?.pid), pidB, 'B remains the serving gateway after A is killed');
+    assert.ok(!logLines.some((line) => /Draining host exited without a live replacement/.test(line)), 'no relaunch: B was serving');
+    console.log('gateway handoff hung-host e2e: ok');
+    process.exitCode = 0;
+  } else {
+
   const wsB = await openWs();
   const relayed = await waitFor('A\'s ticks relayed through B', () => {
     const ticks = wsB.received.filter((m) => m.type === 'handoff_synthetic_tick' && Number(m.pid) === pidA);
@@ -253,6 +285,7 @@ try {
 
   wsB.ws.close();
   console.log('gateway handoff e2e: ok');
+  }
 } finally {
   if (supervisor?.pid) killTree(supervisor.pid);
   await sleep(500);

@@ -37,6 +37,7 @@ import { evictSessionFromCache, setSessionWriteObserver } from '../session';
 import { invalidateTaskIndexCaches } from '../tasks/task-store';
 import { GatewayHandoffHost, type GatewayHandoffControlResult } from './gateway-handoff-host';
 import { runtimeBelongsToLiveHandoffHost } from './handoff-replacement-bind';
+import { setHandoffHostRestartBlockCheck } from './gateway-restart-queue';
 import {
   GatewayHandoffClient,
   adoptGatewayHandoffHosts,
@@ -69,6 +70,10 @@ const adoptedHosts = new Map<number, GatewayHandoffClient>();
 const unadoptedHosts = new Map<number, GatewayHandoffManifest>();
 /** Consecutive watch attempts that found no handoff listener at a live pid. */
 const listenerMissingStrikes = new Map<number, number>();
+/** When each unadopted host was first seen not answering (held, never greeted, or went silent). */
+const unansweredSince = new Map<number, number>();
+const unansweredBlockReleaseLogged = new Set<number>();
+const DEFAULT_UNANSWERED_RESTART_BLOCK_MS = 20 * 60 * 1000;
 const LISTENER_MISSING_STRIKES_TO_RELEASE = 2;
 let recoveryHandler: ((runtimeIds?: string[], hostPids?: number[]) => void) | null = null;
 let recoveryPassScheduled = false;
@@ -147,6 +152,46 @@ function handoffStateDir(): string {
   return getConfig().getConfigDir();
 }
 
+function unansweredRestartBlockMs(): number {
+  const raw = Number(process.env.PROMETHEUS_GATEWAY_HANDOFF_UNANSWERED_BLOCK_MS);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_UNANSWERED_RESTART_BLOCK_MS;
+}
+
+function markHostUnanswered(hostPid: number): void {
+  if (!unansweredSince.has(hostPid)) unansweredSince.set(hostPid, Date.now());
+}
+
+function forgetHostUnanswered(hostPid: number): void {
+  unansweredSince.delete(hostPid);
+  unansweredBlockReleaseLogged.delete(hostPid);
+}
+
+/**
+ * Whether a live previous gateway's mirrors still hold a queued restart open.
+ * An answering host blocks (its turns are really running). One that has not
+ * answered for the bounded window (a never-greeted host, or one whose event
+ * loop hung) stops blocking: on Windows its pipe can stay open forever, so
+ * without this bound a hung host held queued restarts until someone killed the
+ * pid by hand. Its turns still stay owned there (never re-run while it lives);
+ * the supervisor's drain guard kills a hung host from outside.
+ */
+export function handoffHostStillBlocksRestart(hostPid: number): boolean {
+  const client = adoptedHosts.get(hostPid);
+  if (client && client.currentState === 'connected') return true;
+  const since = unansweredSince.get(hostPid);
+  if (!since) return true;
+  const silentMs = Date.now() - since;
+  const limitMs = unansweredRestartBlockMs();
+  if (silentMs < limitMs) return true;
+  if (!unansweredBlockReleaseLogged.has(hostPid)) {
+    unansweredBlockReleaseLogged.add(hostPid);
+    console.warn(`[gateway-handoff] host ${hostPid} has not answered for ${Math.round(silentMs / 60_000)} min (limit ${Math.round(limitMs / 60_000)} min); its held turns no longer block a queued restart. They stay owned there until it answers or exits.`);
+  }
+  return false;
+}
+
+setHandoffHostRestartBlockCheck(handoffHostStillBlocksRestart);
+
 /**
  * The manifest a host published, or one rebuilt from its pid: the socket path
  * is derived from the state dir and pid, so a host can be retried even when
@@ -184,6 +229,7 @@ function routeHostRuntimesToRecovery(hostPid: number, reason: string): LiveRunti
   adoptedHosts.delete(hostPid);
   unadoptedHosts.delete(hostPid);
   listenerMissingStrikes.delete(hostPid);
+  forgetHostUnanswered(hostPid);
   scheduleRecoveryPass(`host ${hostPid} lost`, interrupted.map((runtime) => runtime.id), hostPid);
   broadcastWS({ type: 'gateway_handoff_lost', hostPid, reason, interruptedRuntimeIds: interrupted.map((runtime) => runtime.id) });
   return interrupted;
@@ -224,6 +270,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
       adoptedHosts.delete(hostPid);
       unadoptedHosts.delete(hostPid);
       listenerMissingStrikes.delete(hostPid);
+      forgetHostUnanswered(hostPid);
       console.log(`[gateway-handoff] host ${hostPid} finished draining${interruptedRuntimeIds.length ? ` (${interruptedRuntimeIds.length} runtime(s) interrupted at the drain deadline)` : ''}`);
       scheduleRecoveryPass(`host ${hostPid} drain deadline`, interruptedRuntimeIds, hostPid);
       broadcastWS({ type: 'gateway_handoff_complete', hostPid, interruptedRuntimeIds });
@@ -237,6 +284,7 @@ function createRegistryAdapter(): GatewayHandoffClientAdapter {
         // host watch re-adopts it, or releases them once the process exits or
         // its handoff listener stays gone.
         unadoptedHosts.set(hostPid, known || handoffManifestFor(hostPid));
+        markHostUnanswered(hostPid);
         installControlForwarder();
         startHostWatch();
         console.warn(`[gateway-handoff] host ${hostPid} stopped answering (${reason}) but is still running; its runtimes stay owned there until it answers or exits`);
@@ -264,6 +312,7 @@ async function forwardControl(hostPid: number, op: RemoteRuntimeControlOp, args:
  */
 function holdUnadoptedHost(manifest: GatewayHandoffManifest): number {
   unadoptedHosts.set(manifest.hostPid, manifest);
+  markHostUnanswered(manifest.hostPid);
   let held = 0;
   for (const runtime of listDurableRuntimes()) {
     if (runtime.status !== 'running' || Number(runtime.pid || 0) !== manifest.hostPid) continue;
@@ -287,6 +336,7 @@ export async function adoptGatewayHandoffHostsAtBoot(): Promise<{ hosts: number;
     // while later hosts are still being tried, its callbacks must find it.
     onAdopted: (client) => {
       adoptedHosts.set(client.hostPid, client);
+      forgetHostUnanswered(client.hostPid);
       installControlForwarder();
     },
   });
@@ -392,6 +442,7 @@ export async function runGatewayHandoffHostWatch(): Promise<{ recovered: number[
       }
       const manifest = unadoptedHosts.get(hostPid) || handoffManifestFor(hostPid);
       unadoptedHosts.set(hostPid, manifest);
+      markHostUnanswered(hostPid);
       const client = new GatewayHandoffClient({
         manifest,
         adapter: createRegistryAdapter(),
@@ -415,6 +466,7 @@ export async function runGatewayHandoffHostWatch(): Promise<{ recovered: number[
       if (answered && client.currentState === 'connected') {
         listenerMissingStrikes.delete(hostPid);
         unadoptedHosts.delete(hostPid);
+        forgetHostUnanswered(hostPid);
         adoptedHosts.set(hostPid, client);
         installControlForwarder();
         console.log(`[gateway-handoff] adopted host ${hostPid} on retry`);
@@ -496,6 +548,8 @@ export function closeAdoptedHandoffHosts(): void {
   adoptedHosts.clear();
   unadoptedHosts.clear();
   listenerMissingStrikes.clear();
+  unansweredSince.clear();
+  unansweredBlockReleaseLogged.clear();
   setRemoteRuntimeControlForwarder(null);
 }
 
@@ -641,9 +695,18 @@ export function startHandoffSyntheticRuntimeFixture(): void {
     recoveryPolicy: 'resume',
     abortSignal,
   });
+  // Hung-host e2e: once draining, freeze this process's event loop for good
+  // after N ticks, so the supervisor's drain guard has to kill it from outside.
+  const hangAfterDrainTicks = Number(process.env.PROMETHEUS_HANDOFF_SYNTHETIC_HANG_AFTER_DRAIN_TICKS || 0);
+  let drainingTicks = 0;
   let tick = 0;
   const timer = setInterval(() => {
     tick += 1;
+    if (hangAfterDrainTicks > 0 && isGatewayDraining() && ++drainingTicks >= hangAfterDrainTicks) {
+      console.log(`[gateway-handoff] synthetic runtime ${runtimeId}: hanging this draining gateway's event loop (test fixture)`);
+      const until = Number.POSITIVE_INFINITY;
+      while (Date.now() < until) { /* intentionally hung */ }
+    }
     const elapsed = Date.now() - startedAt;
     if (abortSignal.aborted || elapsed >= durationMs) {
       clearInterval(timer);

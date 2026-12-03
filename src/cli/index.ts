@@ -38,7 +38,8 @@ import {
   takeSupervisorRestartRequest,
   type SupervisorRestartRequest,
 } from '../runtime/supervisor-restart-request.js';
-import { isGatewayHandoffLauncherNotice } from '../gateway/runtime/gateway-handoff-protocol.js';
+import { isGatewayHandoffDrainBeat, isGatewayHandoffLauncherNotice } from '../gateway/runtime/gateway-handoff-protocol.js';
+import { DrainingGatewayGuard, killGatewayProcessTree, resolveDrainingGatewayLimits } from './draining-gateway-guard.js';
 import { getInjectedMasterKey } from '../security/vault-key-bootstrap.js';
 import { HANDOFF_RESTART_RESULT, handoffRestartTarget, isHandoffRestartRequest, isHandoffRestartResult } from '../gateway/runtime/handoff-restart-forward.js';
 import { gatewayNodeFlagExtras } from '../gateway/runtime/gateway-node-flags.js';
@@ -294,19 +295,10 @@ function sourceLoaderExecArgv(): string[] {
 }
 
 function killGatewayChild(child: ChildProcess): void {
-  if (!child.pid || child.killed) return;
-  if (process.platform === 'win32') {
-    try {
-      execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: 'ignore', timeout: 5000 });
-      return;
-    } catch {}
-  }
-  try { child.kill('SIGTERM'); } catch {}
-  setTimeout(() => {
-    try {
-      if (!child.killed) child.kill('SIGKILL');
-    } catch {}
-  }, 2500).unref?.();
+  // Tree kill; on POSIX the SIGKILL follow-up checks the real exit state
+  // (child.killed is already true once SIGTERM is sent, so a hung child that
+  // ignored SIGTERM used to be left running).
+  killGatewayProcessTree(child);
 }
 
 interface GatewayHealthProbe {
@@ -680,8 +672,28 @@ async function runSupervisedGateway(): Promise<void> {
   let launchInFlight = false;
   // Warm handoff: a gateway that released its listeners but is still finishing
   // the turns it owns. It is no longer the supervised child; it exits on its
-  // own and must never trigger a relaunch or be killed as "stale".
+  // own and must never trigger a relaunch or be killed as "stale" (only the
+  // drain guard below kills it: past its cap, or once its event loop hangs).
   const drainingChildren = new Map<number, ChildProcess>();
+  // A draining child's own drain cap runs inside it, so a hung event loop never
+  // reaches it. The supervisor enforces it from outside: past the cap (plus
+  // grace), or once its drain beats stop, its process tree is killed and the
+  // replacement recovers the turns it held (2026-12-02, pid 24980).
+  const drainLimits = resolveDrainingGatewayLimits();
+  const drainGuard = new DrainingGatewayGuard({
+    limits: drainLimits,
+    log: (line) => console.error(line),
+    kill: (pid) => {
+      const draining = drainingChildren.get(pid);
+      if (draining) killGatewayChild(draining);
+      else drainGuard.untrack(pid);
+    },
+  });
+  const drainGuardTimer = setInterval(() => {
+    if (stopping || !drainGuard.size) return;
+    drainGuard.sweep();
+  }, Math.max(500, Math.min(15_000, Math.floor(drainLimits.stallMs / 4))));
+  drainGuardTimer.unref?.();
   const pendingHandoffRestarts = new Map<string, { source: ChildProcess; target: ChildProcess }>();
   let restartTimer: NodeJS.Timeout | null = null;
   let fastLaunchPending = false;
@@ -851,9 +863,14 @@ async function runSupervisedGateway(): Promise<void> {
         });
         return;
       }
+      if (isGatewayHandoffDrainBeat(message)) {
+        if (launched.pid && drainingChildren.get(launched.pid) === launched) drainGuard.beat(launched.pid);
+        return;
+      }
       if (!isGatewayHandoffLauncherNotice(message) || child !== launched || stopping) return;
       const pid = Number(launched.pid || message.hostPid);
       drainingChildren.set(pid, launched);
+      drainGuard.track(pid, { maxDrainMs: Number(message.maxDrainMs) || undefined });
       child = null;
       activeGatewayProcessStartedAt = null;
       console.error(`[GatewaySupervisor] Gateway ${pid} is handing off (${message.reason}); it keeps ${message.runtimeCount} runtime(s) running while the replacement starts.`);
@@ -861,6 +878,7 @@ async function runSupervisedGateway(): Promise<void> {
     });
     launched.once('exit', (code, signal) => {
       void (async () => {
+      if (launched.pid) drainGuard.untrack(launched.pid);
       if (stopping) return;
       if (launched.pid && drainingChildren.delete(launched.pid)) {
         console.error(`[GatewaySupervisor] Drained gateway ${launched.pid} exited (${signal || (code ?? 'unknown')}).`);
@@ -983,6 +1001,7 @@ async function runSupervisedGateway(): Promise<void> {
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    clearInterval(drainGuardTimer);
     if (restartTimer) {
       clearTimeout(restartTimer);
       restartTimer = null;

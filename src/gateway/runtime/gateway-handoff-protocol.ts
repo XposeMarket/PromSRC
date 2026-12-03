@@ -139,6 +139,30 @@ export interface GatewayHandoffLauncherNotice {
   socketPath: string;
   reason: string;
   runtimeCount: number;
+  /** The host's own drain cap; the supervisor kills it a grace period after this. */
+  maxDrainMs?: number;
+}
+
+/**
+ * Sent by a draining gateway over the launcher IPC channel every few seconds.
+ * It proves the event loop still runs: the supervisor kills a draining child
+ * whose beats stop (see src/cli/draining-gateway-guard.ts).
+ */
+export const GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE = 'gateway_handoff_drain_beat';
+
+export interface GatewayHandoffDrainBeat {
+  type: typeof GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE;
+  hostPid: number;
+  at: number;
+  running: number;
+}
+
+export function isGatewayHandoffDrainBeat(value: unknown): value is GatewayHandoffDrainBeat {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return record.type === GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE
+    && Number.isInteger(record.hostPid)
+    && Number(record.hostPid) > 0;
 }
 
 export function isGatewayHandoffMessage(value: unknown): value is GatewayHandoffMessage {

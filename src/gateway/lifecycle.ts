@@ -38,7 +38,7 @@ import {
   completeGatewayHandoffHost,
   waitForGatewayHandoffDrain,
 } from './runtime/gateway-handoff-bridge';
-import { GATEWAY_HANDOFF_IPC_MESSAGE_TYPE, type GatewayHandoffLauncherNotice } from './runtime/gateway-handoff-protocol';
+import { GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE, GATEWAY_HANDOFF_IPC_MESSAGE_TYPE, type GatewayHandoffLauncherNotice } from './runtime/gateway-handoff-protocol';
 import {
   HANDOFF_RESTART_REQUEST, HANDOFF_RESTART_RESULT, acceptHandoffRestart, isHandoffRestartRequest,
   isHandoffRestartResult, shouldForwardHandoffRestart, type HandoffRestartRequest,
@@ -927,6 +927,65 @@ function handoffMaxDrainMs(): number {
   return 12 * 60 * 60 * 1000;
 }
 
+/** Past its drain cap, a draining gateway force-exits after this much extra time. */
+const HANDOFF_FORCE_EXIT_GRACE_MS = 15 * 60 * 1000;
+
+function handoffDrainBeatMs(): number {
+  const raw = Number(process.env.PROMETHEUS_GATEWAY_HANDOFF_DRAIN_BEAT_MS);
+  if (Number.isFinite(raw) && raw > 0) return Math.max(250, Math.floor(raw));
+  return 30_000;
+}
+
+/**
+ * Tell the launcher (CLI supervisor) every few seconds that this draining
+ * process still runs its event loop. The supervisor kills a draining child
+ * whose beats stop, because a hung loop never reaches the drain cap below.
+ */
+function startHandoffDrainBeat(): void {
+  if (!hasLauncherIpcChannel()) return;
+  const send = () => {
+    if (!hasLauncherIpcChannel()) return;
+    try {
+      process.send!({
+        type: GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE,
+        hostPid: process.pid,
+        at: Date.now(),
+        running: listLocalRunningRuntimes().length,
+      }, () => undefined);
+    } catch {}
+  };
+  send();
+  const timer = setInterval(send, handoffDrainBeatMs());
+  timer.unref?.();
+}
+
+/**
+ * In-process backstop once the listener is closed: the drain loop retries
+ * (replacement never connected, or disconnected) restart their own clock, so
+ * the drain cap alone does not bound how long this process lingers. Past the
+ * cap plus grace, checkpoint whatever still runs and exit. Unref'd: it never
+ * keeps the process alive. A hung event loop cannot run it; the supervisor's
+ * drain guard covers that case from outside.
+ */
+function armHandoffForceExit(maxDrainMs: number): void {
+  const timer = setTimeout(() => {
+    console.error(`[lifecycle] Draining gateway is still alive ${Math.round((maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS) / 60_000)} min after its listener closed (drain cap ${Math.round(maxDrainMs / 60_000)} min); checkpointing remaining runtimes and forcing exit.`);
+    let interruptedIds: string[] = [];
+    try {
+      interruptedIds = prepareActiveRuntimesForGatewayShutdown('handoff_force_exit').map((runtime) => runtime.id);
+    } catch (e: any) {
+      console.warn('[lifecycle] Handoff force-exit checkpoint error:', e?.message || e);
+    }
+    const hardExit = setTimeout(() => process.exit(0), 6_000);
+    hardExit.unref?.();
+    void Promise.race([
+      completeGatewayHandoffHost(interruptedIds).catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref?.()),
+    ]).finally(() => setTimeout(() => process.exit(0), 250));
+  }, maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS);
+  timer.unref?.();
+}
+
 /** The runtime that owns the restart request must not keep running on the old code. */
 export function isRestartInitiatingRuntime(runtime: LiveRuntimeSnapshot, ctx: RestartContext): boolean {
   const toolName = String(runtime.checkpoint?.toolName || '').trim();
@@ -1134,6 +1193,7 @@ async function beginGatewayHandoff(restartCtx: RestartContext, plan: GatewayHand
     socketPath: host.socketPath,
     reason: label,
     runtimeCount: carriedRuntimeIds.length,
+    maxDrainMs: handoffMaxDrainMs(),
   };
   if (plan.launcher === 'supervisor_ipc' || plan.launcher === 'electron_ipc') {
     const launcherName = plan.launcher === 'electron_ipc' ? 'Electron' : 'the supervisor';
@@ -1149,6 +1209,10 @@ async function beginGatewayHandoff(restartCtx: RestartContext, plan: GatewayHand
       console.error(`[lifecycle] Failed to spawn the replacement gateway: ${err.message}`);
     }
   }
+
+  // The supervisor bounds a hung drain from outside; these bound a live one.
+  if (plan.launcher === 'supervisor_ipc' || plan.launcher === 'electron_ipc') startHandoffDrainBeat();
+  armHandoffForceExit(handoffMaxDrainMs());
 
   // Drain in the background. Callers (the restart tool, /restart routes)
   // must return promptly; the process exits on its own when done.

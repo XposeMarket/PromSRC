@@ -223,9 +223,31 @@ function hostProcessAlive(pid: number): boolean {
 }
 
 /**
+ * Registered by the handoff bridge: false once a live previous gateway has not
+ * answered for longer than the bounded window. Its turns stay owned there (a
+ * restart never re-runs them; the next boot holds them again), they just stop
+ * holding the restart queue open. Unset (tests, early boot): every live host blocks.
+ */
+let handoffHostRestartBlockCheck: ((pid: number) => boolean) | null = null;
+
+export function setHandoffHostRestartBlockCheck(check: ((pid: number) => boolean) | null): void {
+  handoffHostRestartBlockCheck = check;
+}
+
+function remoteHostBlocks(pid: number, isHostAlive: (pid: number) => boolean): boolean {
+  if (!isHostAlive(pid)) return false;
+  try {
+    return handoffHostRestartBlockCheck ? handoffHostRestartBlockCheck(pid) !== false : true;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * A mirror of a previous gateway's turn blocks only while that process is
- * alive. On 2026-12-02 four mirrors of a dead gateway held a queued restart
- * (and every scheduled run behind it) for 218 minutes.
+ * alive and answering (or only briefly silent). On 2026-12-02 four mirrors of
+ * a dead gateway held a queued restart (and every scheduled run behind it) for
+ * 218 minutes; a live but hung host would have held it forever.
  */
 export function activeRestartBlockers(
   runtimes: RestartRuntime[],
@@ -233,7 +255,7 @@ export function activeRestartBlockers(
 ): RestartRuntime[] {
   return runtimes.filter((runtime) => runtime.status === 'running' && !runtime.abortRequestedAt && !runtime.completedAt
     && !isParkedSupervisorRuntime(runtime)
-    && !(Number(runtime.remoteHostPid || 0) > 0 && !isHostAlive(Number(runtime.remoteHostPid))));
+    && !(Number(runtime.remoteHostPid || 0) > 0 && !remoteHostBlocks(Number(runtime.remoteHostPid), isHostAlive)));
 }
 
 const describeRuntime = (runtime: RestartRuntime): string =>
