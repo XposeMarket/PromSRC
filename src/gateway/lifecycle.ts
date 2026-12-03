@@ -945,7 +945,7 @@ function handoffDrainBeatMs(): number {
  */
 function startHandoffDrainBeat(): void {
   if (!hasLauncherIpcChannel()) return;
-  const send = () => {
+  const send = (probeId?: string) => {
     if (!hasLauncherIpcChannel()) return;
     try {
       process.send!({
@@ -953,16 +953,18 @@ function startHandoffDrainBeat(): void {
         hostPid: process.pid,
         at: Date.now(),
         running: listLocalRunningRuntimes().length,
+        ...(probeId ? { probeId } : {}),
       }, () => undefined);
     } catch {}
   };
   send();
-  const timer = setInterval(send, handoffDrainBeatMs());
+  const timer = setInterval(() => send(), handoffDrainBeatMs());
   timer.unref?.();
   // The supervisor probes right before it exits for the desktop app: an
-  // immediate answer proves this loop runs, so it is left to its own force exit.
+  // immediate answer echoing its probe id proves this loop runs, so it is left
+  // to its own force exit.
   process.on('message', (message: unknown) => {
-    if (isGatewayHandoffDrainBeatRequest(message)) send();
+    if (isGatewayHandoffDrainBeatRequest(message)) send(typeof message.probeId === 'string' ? message.probeId : undefined);
   });
 }
 

@@ -25,7 +25,9 @@ import {
   parsePsPidPpid,
   parsePsProcessTable,
   pendingKillEscalationCount,
+  probeDrainingGatewaysBeforeExit,
   resolveDrainingGatewayLimits,
+  resolveSupervisorExitBudget,
   resolveSupervisorExitProbeMs,
   retireDrainingGateways,
   type KillableProcess,
@@ -100,7 +102,7 @@ function fakeChild(pid: number) {
 const answeringChildSource = `
   process.on('message', (message) => {
     if (message && message.type === '${GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE}') {
-      process.send({ type: '${GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE}', hostPid: process.pid, at: Date.now(), running: 1 });
+      process.send({ type: '${GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE}', hostPid: process.pid, at: Date.now(), running: 1, probeId: message.probeId });
     }
   });
   process.send({ ready: true });
@@ -169,6 +171,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
       signal: (pid, signal) => sent.push([pid, signal]),
       log: (line) => logs.push(line),
     });
+    await sleep(20); // the ps capture is async now
     assert.deepEqual(sent.filter(([, s]) => s === 'SIGTERM').map(([pid]) => pid).sort(), [reused, same, gone].sort(), 'the whole captured tree gets SIGTERM');
     assert.deepEqual(child.signals, ['SIGTERM']);
     await escalation;
@@ -209,7 +212,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     const logs: string[] = [];
     const startedAt = Date.now();
     let boundedExit: number | null = null;
-    await exitSupervisorForDesktop(guard, { exitCode: 0, probeMs: 100, requestBeat: () => false, log: (line) => logs.push(line), exit: (code) => { boundedExit = code; }, escalationWaitMs: 200 });
+    await exitSupervisorForDesktop(guard, { exitCode: 0, probeMs: 100, requestBeat: () => false, log: (line) => logs.push(line), exit: (code) => { boundedExit = code; }, budgetMs: 300 });
     assert.equal(boundedExit, 0);
     assert.ok(Date.now() - startedAt < 1_200, 'the wait for SIGKILL follow-ups is bounded');
     assert.match(logs.join('\n'), /SIGKILL follow-up\(s\) still pending/);
@@ -241,7 +244,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
       const pid = child.pid!;
       children.set(pid, child);
       child.on('message', (message: any) => {
-        if (isGatewayHandoffDrainBeat(message)) guard.beat(pid);
+        if (isGatewayHandoffDrainBeat(message)) guard.beat(pid, message.probeId);
         if (message?.ready) ready.add(pid);
         if (message?.grandchild) grandchild = Number(message.grandchild);
       });
@@ -260,10 +263,10 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
         exitCode: 43,
         probeMs: 2_000,
         log: (line) => logs.push(line),
-        requestBeat: (pid) => {
+        requestBeat: (pid, probeId) => {
           const child = children.get(pid);
           if (!child || !child.connected) return false;
-          child.send({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: Date.now() }, () => undefined);
+          child.send({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: Date.now(), probeId }, () => undefined);
           return true;
         },
         exit: (code) => { exitCode = code; },
@@ -288,10 +291,141 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
       try { if (grandchild && pidAlive(grandchild)) process.kill(grandchild, 'SIGKILL'); } catch {}
     }
   }
+
+  // ── Only a beat echoing the request's probe id answers the exit probe ──────
+  if (want('stale-beat')) {
+    const killed: number[] = [];
+    const logs: string[] = [];
+    const guard = new DrainingGatewayGuard({ limits: { graceMs: 60 * 60 * 1000, stallMs: 60 * 60 * 1000 }, kill: (pid) => killed.push(pid), log: (line) => logs.push(line) });
+    const hung = 999_999_921;
+    const answering = 999_999_923;
+    guard.track(hung);
+    guard.track(answering);
+    guard.beat(hung);
+    guard.beat(answering);
+    const requests: string[] = [];
+    const result = await probeDrainingGatewaysBeforeExit(guard, {
+      probeMs: 600,
+      pollMs: 20,
+      log: (line) => logs.push(line),
+      requestBeat: (pid, probeId) => {
+        requests.push(String(probeId));
+        // A periodic beat and one answering an earlier probe, both queued before
+        // this request, are delivered after it: neither is an answer.
+        setTimeout(() => { guard.beat(pid); guard.beat(pid, 'an-earlier-probe'); }, 30);
+        if (pid === answering) setTimeout(() => guard.beat(pid, probeId), 60);
+        return true;
+      },
+    });
+    assert.deepEqual(result.killed, [hung], 'a stale beat delivered after the request does not keep a hung drainer alive');
+    assert.deepEqual(killed, [hung], 'the hung drainer still gets killed');
+    assert.deepEqual(result.kept, [answering], 'the drainer echoing the probe id is kept');
+    assert.equal(new Set(requests).size, 2, 'every request carries its own probe id');
+    console.log('  stale beat: only a beat echoing the probe id answers');
+  }
+
+  // ── One shared exit budget, async tree kills in parallel ───────────────────
+  if (want('exit-budget')) {
+    const pids = [999_999_931, 999_999_933, 999_999_935];
+    const stuck = pids[2];
+    const started = new Map<number, number>();
+    const ended = new Map<number, number>();
+    const logs: string[] = [];
+    const guard: DrainingGatewayGuard = new DrainingGatewayGuard({
+      limits: { graceMs: 60 * 60 * 1000, stallMs: 60 * 60 * 1000 },
+      log: (line) => logs.push(line),
+      kill: (pid) => {
+        void killGatewayProcessTree(fakeChild(pid), undefined, {
+          platform: 'win32',
+          // A slow taskkill for two drainers, one that outlives the budget.
+          taskkill: async (target) => {
+            started.set(target, Date.now());
+            await sleep(target === stuck ? 2_000 : 400);
+            ended.set(target, Date.now());
+            return true;
+          },
+        }).then(() => guard.untrack(pid));
+      },
+    });
+    for (const pid of pids) guard.track(pid);
+    const startedAt = Date.now();
+    let exitedAt = 0;
+    const result = await exitSupervisorForDesktop(guard, {
+      exitCode: 43,
+      probeMs: 300,
+      budgetMs: 1_500,
+      pollMs: 20,
+      requestBeat: () => true,
+      log: (line) => logs.push(line),
+      exit: () => { exitedAt = Date.now(); },
+    });
+    const totalMs = exitedAt - startedAt;
+    assert.equal(started.size, 3, 'all three tree kills ran through the async taskkill');
+    assert.ok(Math.max(...started.values()) - Math.min(...started.values()) < 100, 'the three tree kills run in parallel, not one after another');
+    assert.ok(exitedAt > 0 && totalMs < 1_500 + 250, `total exit time ${totalMs}ms stays under the 1.5 s budget with 3 hung drainers`);
+    assert.deepEqual([...result.killed].sort(), [...pids].sort());
+    assert.ok(ended.has(pids[0]) && ended.has(pids[1]), 'the quick kills finished before the exit');
+    assert.deepEqual(result.left, [stuck], 'the drainer whose kill outlived the budget is reported');
+    assert.match(logs.join('\n'), new RegExp(`budget \\(1\\.5s\\) ran out .*exiting anyway\\. Draining gateway\\(s\\) left: ${stuck}\\.`));
+    await waitFor(() => pendingKillEscalationCount() === 0, 5_000, 'the stuck kill settles');
+    console.log(`  exit budget: 3 hung drainers, exited after ${totalMs}ms (budget 1500ms), left drainer logged`);
+  }
+
+  // ── Quit (0) uses the short probe window; relaunch (43) the long one ───────
+  if (want('quit-window')) {
+    const env = { PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: '60000' } as NodeJS.ProcessEnv;
+    for (const [code, probe, total] of [[0, 8_000, 10_000], [43, 15_000, 25_000]]) {
+      const pid = 999_999_941;
+      const guard = new DrainingGatewayGuard({ kill: () => undefined, log: () => undefined });
+      guard.track(pid);
+      const logs: string[] = [];
+      const result = await exitSupervisorForDesktop(guard, {
+        exitCode: code,
+        env,
+        pollMs: 20,
+        requestBeat: (target, probeId) => { setTimeout(() => guard.beat(target, probeId), 10); return true; },
+        log: (line) => logs.push(line),
+        exit: () => undefined,
+      });
+      assert.equal(result.probeMs, probe, `exit ${code}: probe window ${probe} ms`);
+      assert.equal(result.budgetMs, total, `exit ${code}: cleanup budget ${total} ms`);
+      assert.deepEqual(result.kept, [pid]);
+      assert.match(logs[0] || '', new RegExp(`for ${probe / 1000}s within a ${total / 1000}s cleanup budget`));
+    }
+    assert.deepEqual(resolveSupervisorExitBudget(0, {}), { probeMs: 8_000, totalMs: 10_000 }, 'quit: 8 s probe inside 10 s');
+    assert.equal(resolveSupervisorExitBudget(0, { PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: '2500' } as any).probeMs, 2_500, 'quit: a shorter env window wins');
+    assert.deepEqual(resolveSupervisorExitBudget(43, {}), { probeMs: 15_000, totalMs: 25_000 }, 'relaunch: 15 s probe inside 25 s');
+    assert.deepEqual(resolveSupervisorExitBudget(43, env), { probeMs: 15_000, totalMs: 25_000 }, 'relaunch caps the env window at 15 s');
+    console.log('  quit window: exit 0 probes 8 s within 10 s, exit 43 15 s within 25 s');
+  }
+
+  // ── An unknown DRAIN_GUARD_ONLY value is rejected, not silently "ok" ───────
+  if (want('only-selector')) {
+    const child = spawn(process.execPath, [...process.execArgv, process.argv[1]], {
+      env: { ...process.env, DRAIN_GUARD_ONLY: 'no-such-block' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let output = '';
+    child.stdout?.on('data', (chunk) => { output += chunk; });
+    child.stderr?.on('data', (chunk) => { output += chunk; });
+    const code = await new Promise<number | null>((resolve) => child.once('exit', (exitCode) => resolve(exitCode)));
+    assert.notEqual(code, 0, `an unknown DRAIN_GUARD_ONLY exits non-zero (${output.trim()})`);
+    assert.match(output, /unknown DRAIN_GUARD_ONLY="no-such-block"; expected one of: deadline, /);
+    assert.doesNotMatch(output, /regression \(no-such-block\): ok/);
+    console.log('  DRAIN_GUARD_ONLY: unknown value rejected');
+  }
 }
+
+const DRAIN_GUARD_BLOCKS = ['deadline', 'pid-reuse', 'sigkill-survives-exit', 'exit-probe', 'stale-beat', 'exit-budget', 'quit-window', 'only-selector'];
 
 async function main(): Promise<void> {
   const only = process.env.DRAIN_GUARD_ONLY || undefined;
+  if (only !== undefined && !DRAIN_GUARD_BLOCKS.includes(only)) {
+    finished = true;
+    console.error(`draining gateway guard regression: unknown DRAIN_GUARD_ONLY=${JSON.stringify(only)}; expected one of: ${DRAIN_GUARD_BLOCKS.join(', ')}.`);
+    process.exit(2);
+  }
   await exitProbeAndKillIdentityRegressions(only);
   if (only) {
     finished = true;

@@ -155,6 +155,8 @@ export interface GatewayHandoffDrainBeat {
   hostPid: number;
   at: number;
   running: number;
+  /** Set only on a beat that answers an exit probe: echoes the request's probeId. */
+  probeId?: string;
 }
 
 export function isGatewayHandoffDrainBeat(value: unknown): value is GatewayHandoffDrainBeat {
@@ -170,13 +172,15 @@ export function isGatewayHandoffDrainBeat(value: unknown): value is GatewayHando
  * itself exits for the desktop app (relaunch / quit / update). The gateway
  * answers with an immediate drain beat; one that does not answer within the
  * exit probe window has a hung event loop and is killed before the supervisor
- * leaves it unowned.
+ * leaves it unowned. The answer must echo `probeId`: a periodic beat, or one
+ * queued before the request, does not count as an answer.
  */
 export const GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE = 'gateway_handoff_drain_beat_request';
 
 export interface GatewayHandoffDrainBeatRequest {
   type: typeof GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE;
   at: number;
+  probeId?: string;
 }
 
 export function isGatewayHandoffDrainBeatRequest(value: unknown): value is GatewayHandoffDrainBeatRequest {

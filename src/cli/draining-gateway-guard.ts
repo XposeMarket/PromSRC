@@ -18,7 +18,8 @@
  * Holding stays better than double-running a live turn, so nothing here kills
  * a draining child that is still making progress before its cap.
  */
-import { execFileSync } from 'child_process';
+import { execFile } from 'child_process';
+import { randomUUID } from 'crypto';
 
 /** The gateway's own default drain cap; mirrors lifecycle.ts handoffMaxDrainMs. */
 export const DEFAULT_GATEWAY_HANDOFF_MAX_DRAIN_MS = 12 * 60 * 60 * 1000;
@@ -42,6 +43,26 @@ export const DEFAULT_SUPERVISOR_EXIT_PROBE_MS = 15_000;
 /** Exit probe window from env (PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS), 100 ms .. 5 min. */
 export function resolveSupervisorExitProbeMs(env: NodeJS.ProcessEnv = process.env): number {
   return Math.min(5 * 60_000, positiveMs(env.PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS, DEFAULT_SUPERVISOR_EXIT_PROBE_MS, 100));
+}
+
+export interface SupervisorExitBudget {
+  /** How long drainers get to answer the exit probe. */
+  probeMs: number;
+  /** Wall clock for probe + tree kills + pending SIGKILL waits together. */
+  totalMs: number;
+}
+
+/**
+ * Exit budget per desktop exit code, sized to fit Electron's existing waits on
+ * the supervisor: quit (0) probes at most 8 s and cleans up in at most 10 s;
+ * relaunch/update (43) probes 15 s and cleans up in at most 25 s.
+ */
+export function resolveSupervisorExitBudget(exitCode: number, env: NodeJS.ProcessEnv = process.env): SupervisorExitBudget {
+  const quit = exitCode === 0;
+  return {
+    probeMs: Math.min(quit ? 8_000 : 15_000, resolveSupervisorExitProbeMs(env)),
+    totalMs: quit ? 10_000 : 25_000,
+  };
 }
 
 export interface DrainingGatewayLimits {
@@ -69,8 +90,10 @@ interface DrainingEntry {
   maxDrainMs: number;
   lastBeatAt: number;
   lastKillAt: number;
-  /** Beats received (never rewound by the sleep clause); the exit probe compares it. */
+  /** Beats received (never rewound by the sleep clause). */
   beats: number;
+  /** Probe id echoed by the latest beat that answered an exit probe. */
+  probeAnswer: string | null;
 }
 
 export type DrainingGatewayKillReason = 'drain_cap' | 'stalled' | 'exit_probe';
@@ -114,15 +137,24 @@ export class DrainingGatewayGuard {
   track(pid: number, input: { maxDrainMs?: number } = {}): void {
     if (!Number.isInteger(pid) || pid <= 0) return;
     const maxDrainMs = positiveMs(input.maxDrainMs, DEFAULT_GATEWAY_HANDOFF_MAX_DRAIN_MS, 1);
-    this.entries.set(pid, { pid, startedAt: this.now(), maxDrainMs, lastBeatAt: 0, lastKillAt: 0, beats: 0 });
+    this.entries.set(pid, { pid, startedAt: this.now(), maxDrainMs, lastBeatAt: 0, lastKillAt: 0, beats: 0, probeAnswer: null });
   }
 
-  /** The draining child's event loop is alive and reported progress. */
-  beat(pid: number): void {
+  /**
+   * The draining child's event loop is alive and reported progress. A beat
+   * that echoes an exit probe id answers that probe (and only that one).
+   */
+  beat(pid: number, probeId?: string): void {
     const entry = this.entries.get(pid);
     if (!entry) return;
     entry.lastBeatAt = this.now();
     entry.beats += 1;
+    if (typeof probeId === 'string' && probeId) entry.probeAnswer = probeId;
+  }
+
+  /** Whether this child sent a beat echoing `probeId`. */
+  answeredProbe(pid: number, probeId: string): boolean {
+    return !!probeId && this.entries.get(pid)?.probeAnswer === probeId;
   }
 
   /** How many beats this child sent so far (0 when untracked). */
@@ -274,35 +306,45 @@ export interface DrainingGatewayExitProbeResult {
   killed: number[];
   /** Exited on its own while the probe was waiting. */
   exited: number[];
+  /** Probe window used (exitSupervisorForDesktop only). */
+  probeMs?: number;
+  /** Shared cleanup budget used (exitSupervisorForDesktop only). */
+  budgetMs?: number;
+  /** Drainers whose kill had not finished when the budget ran out. */
+  left?: number[];
 }
 
 /**
  * The supervisor is about to exit for the desktop app (relaunch, quit, update)
  * and nobody will guard its draining children afterwards. Ask each one for an
- * immediate drain beat and wait up to `probeMs`: a child that answers has a
- * running event loop and keeps its in-process drain cap and force exit; one
- * that does not answer is hung (or unreachable) and its tree is killed now,
- * because after this exit nothing outside it ever could. One log line per
- * child decision.
+ * immediate drain beat carrying a fresh probe id and wait up to `probeMs`: only
+ * a beat echoing that id is an answer (a periodic beat, or one queued before
+ * the request, proves nothing about the loop now). A child that answers keeps
+ * its in-process drain cap and force exit; one that does not is hung (or
+ * unreachable) and its tree is killed now (asynchronously: the kills of all
+ * drainers run in parallel), because after this exit nothing outside it ever
+ * could. One log line per child decision.
  */
 export async function probeDrainingGatewaysBeforeExit(
   guard: DrainingGatewayGuard,
-  options: { probeMs: number; requestBeat: (pid: number) => boolean; log: (line: string) => void; pollMs?: number },
+  options: { probeMs: number; requestBeat: (pid: number, probeId: string) => boolean; log: (line: string) => void; pollMs?: number },
 ): Promise<DrainingGatewayExitProbeResult> {
   const result: DrainingGatewayExitProbeResult = { kept: [], killed: [], exited: [] };
   const pids = guard.pids();
   if (!pids.length) return result;
-  const beatsBefore = new Map<number, number>();
+  const run = randomUUID();
+  const probeIds = new Map<number, string>();
   for (const pid of pids) {
-    beatsBefore.set(pid, guard.beatCount(pid));
-    try { options.requestBeat(pid); } catch {}
+    const probeId = `${run}:${pid}`;
+    probeIds.set(pid, probeId);
+    try { options.requestBeat(pid, probeId); } catch {}
   }
-  const answered = (pid: number) => guard.beatCount(pid) > (beatsBefore.get(pid) ?? 0);
+  const answered = (pid: number) => guard.answeredProbe(pid, probeIds.get(pid) || '');
   const probeMs = Math.max(0, Math.floor(options.probeMs));
   const pollMs = Math.max(10, Math.floor(options.pollMs ?? 100));
   const deadline = Date.now() + probeMs;
   while (pids.some((pid) => guard.has(pid) && !answered(pid)) && Date.now() < deadline) {
-    await new Promise<void>((resolve) => setTimeout(resolve, pollMs));
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.max(1, Math.min(pollMs, deadline - Date.now()))));
   }
   const seconds = Math.round(probeMs / 100) / 10;
   for (const pid of pids) {
@@ -321,32 +363,54 @@ export async function probeDrainingGatewaysBeforeExit(
 }
 
 /**
- * Bounded desktop exit of the supervisor: probe the draining children, then
- * wait for every pending SIGKILL escalation (from this probe or an earlier
- * sweep) before calling `exit(exitCode)`, so the exit never cancels a kill.
+ * Bounded desktop exit of the supervisor. One wall-clock budget covers the
+ * probe, the (async, parallel) tree kills and every pending SIGKILL follow-up
+ * (from this probe or an earlier sweep): quit (0) probes min(env, 8 s) within
+ * 10 s, relaunch/update (43) probes 15 s within 25 s (resolveSupervisorExitBudget),
+ * which fits Electron's own waits. When the budget runs out the supervisor
+ * exits anyway and logs which drainers were left.
  */
 export async function exitSupervisorForDesktop(
   guard: DrainingGatewayGuard,
   options: {
     exitCode: number;
-    probeMs: number;
-    requestBeat: (pid: number) => boolean;
+    requestBeat: (pid: number, probeId: string) => boolean;
     log: (line: string) => void;
     exit: (code: number) => void;
-    escalationWaitMs?: number;
+    /** Overrides for tests; defaults come from resolveSupervisorExitBudget(exitCode, env). */
+    probeMs?: number;
+    budgetMs?: number;
+    env?: NodeJS.ProcessEnv;
     pollMs?: number;
   },
 ): Promise<DrainingGatewayExitProbeResult> {
+  const startedAt = Date.now();
+  const budget = resolveSupervisorExitBudget(options.exitCode, options.env);
+  const budgetMs = Math.max(0, Math.floor(options.budgetMs ?? budget.totalMs));
+  const probeMs = Math.min(budgetMs, Math.max(0, Math.floor(options.probeMs ?? budget.probeMs)));
+  const deadline = startedAt + budgetMs;
+  if (guard.size || pendingKillEscalations.size) {
+    options.log(`[GatewaySupervisor] Supervisor exits (code ${options.exitCode}): probing ${guard.size} draining gateway(s) for ${Math.round(probeMs / 100) / 10}s within a ${Math.round(budgetMs / 100) / 10}s cleanup budget.`);
+  }
   let result: DrainingGatewayExitProbeResult = { kept: [], killed: [], exited: [] };
   try {
-    result = await probeDrainingGatewaysBeforeExit(guard, options);
+    result = await probeDrainingGatewaysBeforeExit(guard, { ...options, probeMs });
   } catch (error: any) {
     options.log(`[GatewaySupervisor] Exit probe failed: ${error?.message || error}`);
   }
-  await awaitPendingKillEscalations(options.escalationWaitMs ?? DEFAULT_KILL_ESCALATION_WAIT_MS, options.log);
+  result.probeMs = probeMs;
+  result.budgetMs = budgetMs;
+  result.left = [];
+  if (!(await awaitPendingKillEscalations(Math.max(0, deadline - Date.now())))) {
+    const left = new Set<number>(pendingKillEscalationPids());
+    for (const pid of result.killed) if (guard.has(pid)) left.add(pid);
+    result.left = Array.from(left);
+    options.log(`[GatewaySupervisor] Exit cleanup budget (${Math.round(budgetMs / 100) / 10}s) ran out with ${pendingKillEscalations.size} kill/SIGKILL follow-up(s) still pending; exiting anyway. Draining gateway(s) left: ${result.left.join(', ') || 'none tracked'}.`);
+  }
   options.exit(options.exitCode);
   return result;
 }
+
 
 
 export interface KillableProcess {
@@ -415,20 +479,31 @@ export function parsePsProcessTable(output: string): ProcessTableRow[] {
   return rows;
 }
 
-/** The POSIX process table with start times, or null when `ps` cannot provide it. */
-function readPosixProcessTable(): ProcessTableRow[] | null {
-  try {
-    const output = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,lstart='], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-      maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
-    });
-    return parsePsProcessTable(output);
-  } catch {
-    return null;
-  }
+/** The POSIX process table with start times, or null when `ps` cannot provide it (async: never blocks the loop). */
+function readPosixProcessTable(): Promise<ProcessTableRow[] | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile('ps', ['-A', '-o', 'pid=,ppid=,lstart='], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
+      }, (error, stdout) => resolve(error ? null : parsePsProcessTable(String(stdout || ''))));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/** `taskkill /T /F` without blocking the loop; true when it succeeded. */
+function runTaskkill(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 5_000, windowsHide: true }, (error) => resolve(!error));
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 function signalPid(pid: number, signal: NodeJS.Signals): void {
@@ -462,43 +537,86 @@ export function descendantsSafeToKill(
 /** Injectable process primitives (tests drive the POSIX path on any platform). */
 export interface ProcessTreeKillDeps {
   platform?: NodeJS.Platform;
-  listProcesses?: () => ProcessTableRow[] | null;
+  listProcesses?: () => ProcessTableRow[] | null | Promise<ProcessTableRow[] | null>;
+  /** Windows tree kill; resolves true on success (default: async taskkill /T /F). */
+  taskkill?: (pid: number) => Promise<boolean>;
   signal?: (pid: number, signal: NodeJS.Signals) => void;
   log?: (line: string) => void;
 }
 
-/** How long a supervisor exit waits (at most) for pending SIGKILL escalations. */
+/** How long a supervisor retirement waits (at most) for pending SIGKILL escalations. */
 export const DEFAULT_KILL_ESCALATION_WAIT_MS = 10_000;
-const pendingKillEscalations = new Set<Promise<void>>();
+/** Every unfinished tree kill (taskkill, ps capture, SIGKILL follow-up) -> the pid it kills. */
+const pendingKillEscalations = new Map<Promise<void>, number>();
 
 export function pendingKillEscalationCount(): number {
   return pendingKillEscalations.size;
 }
 
+/** Pids whose tree kill has not finished yet. */
+export function pendingKillEscalationPids(): number[] {
+  return Array.from(new Set(pendingKillEscalations.values()));
+}
+
 /**
- * Wait (bounded) until every scheduled SIGKILL escalation has run, so an exit
- * right after a tree kill never cancels its follow-up. True when none is left.
+ * Wait (bounded) until every pending tree kill and SIGKILL escalation has run,
+ * so an exit right after a tree kill never cancels its follow-up. True when
+ * none is left.
  */
 export async function awaitPendingKillEscalations(timeoutMs = DEFAULT_KILL_ESCALATION_WAIT_MS, log?: (line: string) => void): Promise<boolean> {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   while (pendingKillEscalations.size && Date.now() < deadline) {
     let timer: NodeJS.Timeout | null = null;
     await Promise.race([
-      Promise.all(Array.from(pendingKillEscalations)),
+      Promise.all(Array.from(pendingKillEscalations.keys())),
       new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(1, deadline - Date.now())); }),
     ]);
     if (timer) clearTimeout(timer);
   }
   if (pendingKillEscalations.size) {
-    log?.(`[GatewaySupervisor] ${pendingKillEscalations.size} SIGKILL follow-up(s) still pending after ${Math.round(timeoutMs / 1000)}s; exiting anyway.`);
+    log?.(`[GatewaySupervisor] ${pendingKillEscalations.size} SIGKILL follow-up(s) still pending after ${Math.round(timeoutMs / 1000)}s (pid(s) ${pendingKillEscalationPids().join(', ')}); exiting anyway.`);
     return false;
   }
   return true;
 }
 
+async function killPosixProcessTree(child: KillableProcess, pid: number, graceMs: number, deps: ProcessTreeKillDeps): Promise<void> {
+  const list = deps.listProcesses ?? readPosixProcessTable;
+  const listProcesses = async (): Promise<ProcessTableRow[] | null> => {
+    try { return await list(); } catch { return null; }
+  };
+  const signal = deps.signal ?? signalPid;
+  const table = (await listProcesses()) || [];
+  const startOf = new Map(table.map((row) => [row.pid, row.start] as const));
+  const captured: ProcessTableRow[] = collectDescendantPids(pid, table.map((row) => [row.pid, row.ppid] as [number, number]))
+    .map((descendant) => ({ pid: descendant, ppid: 0, start: startOf.get(descendant) || '' }));
+  for (const row of captured) signal(row.pid, 'SIGTERM');
+  try { child.kill('SIGTERM'); } catch {}
+  // Ref'd on purpose: the follow-up must run before the process exits.
+  await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, graceMs)));
+  try {
+    if (captured.length) {
+      const plan = descendantsSafeToKill(captured, await listProcesses());
+      for (const descendant of plan.kill) signal(descendant, 'SIGKILL');
+      if (plan.reused.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.reused.join(', ')} from gateway ${pid}'s tree: the pid now belongs to a different process (start time changed).`);
+      if (plan.unverified.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.unverified.join(', ')} from gateway ${pid}'s tree: their identity could not be verified (process table unavailable).`);
+    }
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  } catch {}
+}
+
+async function killWindowsProcessTree(child: KillableProcess, pid: number, deps: ProcessTreeKillDeps): Promise<void> {
+  const killed = await (deps.taskkill ?? runTaskkill)(pid).catch(() => false);
+  if (!killed) {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+}
+
 /**
- * Force-kill a gateway child and everything it started. Windows: taskkill /T /F
- * (a plain kill leaves its tool children running). POSIX: the whole descendant
+ * Force-kill a gateway child and everything it started, without blocking the
+ * event loop (every taskkill / ps call is async, so the kills of several
+ * drainers run in parallel). Windows: taskkill /T /F (a plain kill leaves its
+ * tool children running). POSIX: the whole descendant
  * tree is captured first with each pid's start time (once the gateway dies they
  * are re-parented and no longer findable), all of it gets SIGTERM, and after
  * `graceMs` every captured pid that is still the *same* process (same start
@@ -506,45 +624,17 @@ export async function awaitPendingKillEscalations(timeoutMs = DEFAULT_KILL_ESCAL
  * itself already exited. The gateway itself gets SIGKILL only through our own
  * child handle while it has not exited. A hung event loop never runs a SIGTERM
  * handler, and `child.killed` turns true as soon as SIGTERM is *sent*, so the
- * follow-up checks real state. The returned promise settles once the follow-up
- * ran; it is tracked so a supervisor exit can wait for it
+ * follow-up checks real state. The returned promise settles once the kill and
+ * its follow-up ran; it is tracked so a supervisor exit can wait for it
  * (awaitPendingKillEscalations), and its timer is ref'd for the same reason.
  */
 export function killGatewayProcessTree(child: KillableProcess, graceMs = 2_500, deps: ProcessTreeKillDeps = {}): Promise<void> {
   const pid = Number(child.pid || 0);
   if (!pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   const platform = deps.platform ?? process.platform;
-  if (platform === 'win32') {
-    try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 5_000, windowsHide: true });
-      return Promise.resolve();
-    } catch {}
-    try { child.kill('SIGKILL'); } catch {}
-    return Promise.resolve();
-  }
-  const listProcesses = deps.listProcesses ?? readPosixProcessTable;
-  const signal = deps.signal ?? signalPid;
-  const table = listProcesses() || [];
-  const startOf = new Map(table.map((row) => [row.pid, row.start] as const));
-  const captured: ProcessTableRow[] = collectDescendantPids(pid, table.map((row) => [row.pid, row.ppid] as [number, number]))
-    .map((descendant) => ({ pid: descendant, ppid: 0, start: startOf.get(descendant) || '' }));
-  for (const row of captured) signal(row.pid, 'SIGTERM');
-  try { child.kill('SIGTERM'); } catch {}
-  const escalation = new Promise<void>((resolve) => {
-    setTimeout(() => {
-      try {
-        if (captured.length) {
-          const plan = descendantsSafeToKill(captured, listProcesses());
-          for (const descendant of plan.kill) signal(descendant, 'SIGKILL');
-          if (plan.reused.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.reused.join(', ')} from gateway ${pid}'s tree: the pid now belongs to a different process (start time changed).`);
-          if (plan.unverified.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.unverified.join(', ')} from gateway ${pid}'s tree: their identity could not be verified (process table unavailable).`);
-        }
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      } catch {}
-      resolve();
-    }, Math.max(0, graceMs));
-  });
-  pendingKillEscalations.add(escalation);
+  const work = platform === 'win32' ? killWindowsProcessTree(child, pid, deps) : killPosixProcessTree(child, pid, graceMs, deps);
+  const escalation = work.then(() => undefined, () => undefined);
+  pendingKillEscalations.set(escalation, pid);
   void escalation.then(() => { pendingKillEscalations.delete(escalation); });
   return escalation;
 }

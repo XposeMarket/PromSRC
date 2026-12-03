@@ -45,7 +45,6 @@ import {
   exitSupervisorForDesktop,
   killGatewayProcessTree,
   resolveDrainingGatewayLimits,
-  resolveSupervisorExitProbeMs,
   retireDrainingGateways,
   type DrainingGatewayRetirement,
 } from './draining-gateway-guard.js';
@@ -740,12 +739,16 @@ async function runSupervisedGateway(): Promise<void> {
   };
   // The desktop app relaunches (43) or finishes quitting/updating (0) only
   // when this process exits, so it cannot outlive the gateway to keep guarding.
-  // Exit-time stall probe: every draining child is asked for a beat over IPC
-  // and given up to PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS (15 s); one that does
-  // not answer is hung and its tree is killed now, one that answers keeps its
-  // in-process drain cap and force exit. Pending SIGKILL follow-ups run before
-  // the exit. A drainer that hangs only after this exit is bounded by the
-  // replacement's 20 min unanswered-host restart-blocker release.
+  // Exit-time stall probe: every draining child is asked over IPC for a beat
+  // echoing a fresh probe id (periodic or earlier beats do not count); one that
+  // does not answer is hung and its tree is killed now (async taskkill/ps, all
+  // drainers in parallel), one that answers keeps its in-process drain cap and
+  // force exit. One shared budget covers probe, kills and pending SIGKILL
+  // follow-ups: quit (0) probes min(PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS, 8 s)
+  // within 10 s, relaunch/update (43) 15 s within 25 s; past it the supervisor
+  // exits anyway and logs the drainers left. A drainer that hangs only after
+  // this exit is bounded by the replacement's 20 min unanswered-host
+  // restart-blocker release.
   let desktopExitStarted = false;
   const exitDesktopSupervisor = (exitCode: number) => {
     stopping = true;
@@ -754,13 +757,12 @@ async function runSupervisedGateway(): Promise<void> {
     desktopExitStarted = true;
     void exitSupervisorForDesktop(drainGuard, {
       exitCode,
-      probeMs: resolveSupervisorExitProbeMs(),
       log: (line) => console.error(line),
-      requestBeat: (pid) => {
+      requestBeat: (pid, probeId) => {
         const draining = drainingChildren.get(pid);
         if (!draining || !draining.connected) return false;
         try {
-          draining.send({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: Date.now() }, () => undefined);
+          draining.send({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: Date.now(), probeId }, () => undefined);
           return true;
         } catch {
           return false;
@@ -940,7 +942,7 @@ async function runSupervisedGateway(): Promise<void> {
         return;
       }
       if (isGatewayHandoffDrainBeat(message)) {
-        if (launched.pid && drainingChildren.get(launched.pid) === launched) drainGuard.beat(launched.pid);
+        if (launched.pid && drainingChildren.get(launched.pid) === launched) drainGuard.beat(launched.pid, typeof message.probeId === 'string' ? message.probeId : undefined);
         return;
       }
       if (!isGatewayHandoffLauncherNotice(message) || child !== launched || stopping) return;
