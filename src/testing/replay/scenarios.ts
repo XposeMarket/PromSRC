@@ -239,6 +239,68 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'reordered-poll-twin-waits-for-earlier-twin',
+    kind: 'contract',
+    contract: 'A poll repeating an earlier poll of its batch under another key order never launches early, so it is never reported as blocked after it ran.',
+    input: {
+      message: 'Check on the background agent.',
+      tools: { background_ops: () => ({ result: 'Agent bg-1 is still running.' }) },
+      script: [
+        // 19 unchanged polls leave the stale-poll gate one call short for the batch below.
+        { toolCalls: Array.from({ length: 19 }, () => ({ name: 'background_ops', args: { action: 'status', id: 'bg-1' } })) },
+        { toolCalls: [
+          { id: 'call_poll_a', name: 'background_ops', args: { action: 'status', id: 'bg-1' } },
+          { id: 'call_poll_b', name: 'background_ops', args: { id: 'bg-1', action: 'status' } },
+        ] },
+        { text: 'Still running.' },
+      ],
+    },
+    check(run) {
+      assert.equal(run.dispatched.filter((name) => name === 'background_ops').length, 20, 'the gated twin never runs');
+      const fed = new Map(run.provider.requests.flatMap((request) => toolMessagesIn(request)).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_poll_a') || '', /still running/);
+      assert.match(fed.get('call_poll_b') || '', /Loop detector/);
+      assert.equal(run.result?.text, 'Still running.');
+    },
+  },
+  {
+    id: 'loop-blocked-reads-hold-fresh-range-of-same-file',
+    kind: 'contract',
+    contract: 'Loop-blocked reads count toward the equivalent-read guard in the lazy-group preflight, so a read it launches is never reported as blocked.',
+    input: {
+      message: 'Read notes.txt and fetch the reference page.',
+      tools: {
+        web_fetch: (args) => ({ result: `body of ${args.url}` }),
+        read_file: (args) => ({ result: `notes.txt from line ${args.start_line}` }),
+      },
+      script: [
+        // Two ranges, each read 7 times in two key orders: under the duplicate
+        // guard, one short of the loop gate.
+        ...[1, 11].map((start_line) => ({ toolCalls: [
+          ...Array.from({ length: 4 }, () => ({ name: 'read_file', args: { filename: 'notes.txt', start_line, num_lines: 10 } })),
+          ...Array.from({ length: 3 }, () => ({ name: 'read_file', args: { num_lines: 10, start_line, filename: 'notes.txt' } })),
+        ] })),
+        // One lazy group: the fetch leads; both repeats are loop-blocked.
+        { toolCalls: [
+          { id: 'call_fetch', name: 'web_fetch', args: { url: 'https://a.test' } },
+          { id: 'call_range_1', name: 'read_file', args: { filename: 'notes.txt', start_line: 1, num_lines: 10 } },
+          { id: 'call_range_11', name: 'read_file', args: { filename: 'notes.txt', start_line: 11, num_lines: 10 } },
+          { id: 'call_range_21', name: 'read_file', args: { filename: 'notes.txt', start_line: 21, num_lines: 10 } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      const fed = new Map(run.provider.requests.flatMap((request) => toolMessagesIn(request)).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_fetch') || '', /body of https:\/\/a\.test/);
+      assert.match(fed.get('call_range_1') || '', /Loop detector/);
+      assert.match(fed.get('call_range_11') || '', /Loop detector/);
+      assert.match(fed.get('call_range_21') || '', /READ RETRY BLOCKED/);
+      assert.equal(run.dispatchedCalls.filter((call) => call.args?.start_line === 21).length, 0, 'a blocked read was never launched');
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
     id: 'tool-crash-is-reported',
     kind: 'contract',
     contract: 'A tool that throws becomes an error result the model can see; the turn continues.',

@@ -5,6 +5,7 @@ import {
   type ParallelToolCall,
   canExecuteToolCallsInParallel,
   executeToolCallsInParallel,
+  findRepeatedToolCalls,
   getParallelToolCallLimit,
   isParallelSafeToolCall,
   isReadOnlyShellCommand,
@@ -280,6 +281,16 @@ async function main(): Promise<void> {
       { parallel: true, calls: repeated.slice(2) },
     ]);
   }
+
+  // Only a later twin is held back; the first of each identity keeps overlapping.
+  const polls = [
+    { name: 'background_ops', args: { action: 'status', id: 'bg-1' } },
+    { name: 'background_ops', args: { action: 'status', id: 'bg-2' } },
+    { name: 'background_ops', args: { id: 'bg-1', action: 'status' } },
+  ];
+  const sortedIdentity = (call: { name: string; args: Record<string, unknown> }) =>
+    `${call.name}:${JSON.stringify(Object.keys(call.args).sort().map((key) => [key, call.args[key]]))}`;
+  assert.deepEqual([...findRepeatedToolCalls(polls, sortedIdentity)], [polls[2]]);
 
   console.log('parallel tool call regression checks passed');
 }

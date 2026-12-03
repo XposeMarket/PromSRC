@@ -352,6 +352,21 @@ export function canExecuteToolCallsInParallel(calls: readonly ParallelToolCall[]
   return calls.length >= 2 && calls.every(call => group.admit(call));
 }
 
+/**
+ * Calls whose identity repeats an earlier call of the same batch. A repeat must
+ * not start early: it waits for its earlier twin to settle and be recorded.
+ */
+export function findRepeatedToolCalls<T>(calls: readonly T[], identity: (call: T) => string): Set<T> {
+  const seen = new Set<string>();
+  const repeated = new Set<T>();
+  for (const call of calls) {
+    const key = identity(call);
+    if (seen.has(key)) repeated.add(call);
+    else seen.add(key);
+  }
+  return repeated;
+}
+
 /** Split in input order. No group starts until the preceding group settles. */
 export function partitionToolCallsForParallelExecution(
   calls: readonly ParallelToolCall[],

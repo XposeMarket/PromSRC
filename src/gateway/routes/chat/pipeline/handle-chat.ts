@@ -78,7 +78,7 @@ import { decidePostActionObservation, summarizeBrowserObservationState, summariz
 import { blockMainChatGoalFromOwner, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner } from '../../../main-chat-goals';
 import { listManagedTeams } from '../../../teams/managed-teams';
 import { setCurrentInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
-import { canExecuteToolCallsInParallel, executeToolCallsInParallel, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
+import { canExecuteToolCallsInParallel, executeToolCallsInParallel, findRepeatedToolCalls, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
 import { buildTools as _buildTools, getToolCategory, isSchemaHiddenCompatToolName, type ToolResult, normalizeToolArgsForTool } from '../../../tool-builder';
 import { countEquivalentFailedReads, equivalentFailedReadSignature } from '../../../tool-failure-guard';
 import { broadcastWS } from '../../../comms/broadcaster';
@@ -5099,19 +5099,26 @@ Do not produce prose. Use the canonical thread tool now.` });
     // key-order-independent digest, so consult it read-only on a copy of its
     // window that also records calls admitted earlier in this batch.
     // `alreadyRecorded` is a leader that already passed checkLoopDetection.
+    // A repeat of an earlier call in this batch (loop identity, so key order is
+    // ignored) waits on the ordered path until its twin settles and is recorded:
+    // polls carry no loop record, so the window copy cannot see that twin.
+    const batchTwins = findRepeatedToolCalls(parallelCallEntries, (entry) => `${entry.toolName}:${hashArgs(entry.toolArgs)}`);
     const createDispatchPreflight = (alreadyRecorded?: ParallelCallEntry) => {
       const repeatCounts = new Map<string, number>();
       const pendingReads = new Map<string, number>();
       const loopWindow = recentToolCalls.slice();
       return (entry: ParallelCallEntry): boolean => {
+        let held = false;
         if (entry !== alreadyRecorded) {
           const loopCheck = peekLoopDetection(entry.toolName, entry.toolArgs, loopWindow);
           if (loopCheck.record !== undefined) recordLoopCall(loopWindow, entry.toolName, loopCheck.record);
-          if (loopCheck.state === 'block') return true;
+          held = loopCheck.state === 'block' || batchTwins.has(entry);
         }
+        // A loop block or held read still lands as an error before later reads are checked.
         const readSignature = equivalentFailedReadSignature(entry.toolName, entry.toolArgs);
         const pendingReadFailures = readSignature ? pendingReads.get(readSignature) ?? 0 : 0;
         if (readSignature) pendingReads.set(readSignature, pendingReadFailures + 1);
+        if (held) return true;
         if (countEquivalentFailedReads(entry.toolName, entry.toolArgs, allToolResults) + pendingReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) return true;
         if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
         const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
