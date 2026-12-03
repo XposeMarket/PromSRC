@@ -12,7 +12,7 @@ import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions
 import { pruneHistoryImages } from './history-image-prune';
 import { contentToString, stripCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
-import { normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
+import { hasReasoningCapabilityPolicy, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
 import { recoverLocalToolCalls } from './local-tool-calls';
 
 // Remove the prompt-cache sentinel from any string message content. OpenAI/xAI
@@ -344,9 +344,11 @@ export class OpenAICompatAdapter implements LLMProvider {
 	        }
 	      }
 	      if (rawEffort) {
-	        // Explicit none: 'none' where the model lists it, else the lowest supported effort (falls through for unknown models).
-	        const effort = (rawEffort.trim().toLowerCase() === 'none' && normalizeReasoningEffort(this.id, model, 'none')) || normalizeReasoningEffortForProvider(this.id, rawEffort, model);
-	        if (shouldSendReasoningEffort(this.id, effort, model)) body.reasoning_effort = effort;
+	        // Explicit none: 'none' where the model lists it, else the lowest effort the model lists.
+	        // Unlisted models get no effort field.
+	        const explicitNone = rawEffort.trim().toLowerCase() === 'none' && hasReasoningCapabilityPolicy(this.id);
+	        const effort = explicitNone ? lowestReasoningEffort(this.id, model) : normalizeReasoningEffortForProvider(this.id, rawEffort, model);
+	        if (effort && shouldSendReasoningEffort(this.id, effort, model)) body.reasoning_effort = effort;
 	      }
 	    }
     const cappedTools = capProviderTools(this.id, options?.tools);
@@ -598,15 +600,17 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    if (auth) headers['Authorization'] = auth;
 	    const { instructions, input } = this.buildResponsesInput(messages);
 	    const requestedEffort = String(chatBody.reasoning_effort || options?.think || 'medium');
-	    // Explicit none stays 'none' where this model lists it; otherwise the lowest supported level.
-	    const effort = (requestedEffort.trim().toLowerCase() === 'none' && normalizeReasoningEffort(this.id, model, 'none')) || EFFORT_MAP[requestedEffort] || 'medium';
+	    // Explicit none uses only the model's lowest listed effort; unlisted models get no effort.
+	    const effort = requestedEffort.trim().toLowerCase() === 'none'
+	      ? lowestReasoningEffort(this.id, model)
+	      : (EFFORT_MAP[requestedEffort] || 'medium');
 	    const body: any = {
 	      model,
 	      input,
 	      stream: true,
 	      store: false,
 	      max_output_tokens: chatBody.max_tokens,
-	      reasoning: { effort, summary: 'auto' },
+	      reasoning: effort ? { effort, summary: 'auto' } : { summary: 'auto' },
 	    };
 	    if (instructions) body.instructions = instructions;
     if (chatBody.service_tier) body.service_tier = chatBody.service_tier;

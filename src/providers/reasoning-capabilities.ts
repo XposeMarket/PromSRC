@@ -62,6 +62,8 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (/^gpt-5\.6(?:-luna)?(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-5\.5(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'medium' };
     if (/^gpt-5\.(?:[234])(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'low' };
+    // gpt-5-pro accepts only high effort; must precede the generic gpt-5 rule.
+    if (/^gpt-5-pro(?:-|$)/.test(name)) return { efforts: ['high'], defaultEffort: 'high' };
     if (/^gpt-5(?:-(?:mini|nano|pro))?(?:-|$)/.test(name)) return { efforts: [...OPENAI_GPT5], defaultEffort: 'medium' };
     if (/^o(?:1|3|4-mini)(?:-|$)/.test(name)) return { efforts: [...OPENAI_O_SERIES], defaultEffort: 'medium' };
     return { efforts: [] };
@@ -72,6 +74,8 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (/^gpt-5\.6(?:-(?:sol|terra|luna))?(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-5\.5(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'medium' };
     if (/^gpt-5\.(?:[234])(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'low' };
+    // gpt-5-pro accepts only high effort; must precede the generic gpt-5 rule.
+    if (/^gpt-5-pro(?:-|$)/.test(name)) return { efforts: ['high'], defaultEffort: 'high' };
     if (/^gpt-5(?:-(?:mini|nano|pro))?(?:-|$)/.test(name)) return { efforts: [...OPENAI_GPT5], defaultEffort: 'medium' };
     if (/^o(?:1|3|4-mini)(?:-|$)/.test(name)) return { efforts: [...OPENAI_O_SERIES], defaultEffort: 'medium' };
     return { efforts: [] };
@@ -129,7 +133,9 @@ export function normalizeReasoningEffort(provider: string, model: string, value:
   return capability.efforts.includes(raw) ? raw : undefined;
 }
 
-const EXPLICIT_NONE_PROVIDERS = new Set(['openai', 'openai_codex', 'xai', 'perplexity']);
+// Perplexity is deliberately absent: its capability rule lists efforts for every
+// slug, so an explicit none there keeps meaning think=false.
+const EXPLICIT_NONE_PROVIDERS = new Set(['openai', 'openai_codex', 'xai']);
 
 /**
  * Providers whose adapters turn an explicit effort "none" into the model's own
@@ -138,6 +144,28 @@ const EXPLICIT_NONE_PROVIDERS = new Set(['openai', 'openai_codex', 'xai', 'perpl
  */
 export function acceptsExplicitNoneEffort(provider: string): boolean {
   return EXPLICIT_NONE_PROVIDERS.has(String(provider || '').trim().toLowerCase());
+}
+
+/**
+ * Resolve a requested think mode against the provider of one specific call.
+ * A requested 'none' becomes 'none' only for providers that accept it, else
+ * think=false. Re-run this per attempt: a fallback to another provider must
+ * not inherit the decision made for the first one.
+ */
+export function resolveThinkForProvider<T>(requested: T, provider: string): T | 'none' | false {
+  if (requested !== 'none') return requested;
+  return acceptsExplicitNoneEffort(provider) ? 'none' : false;
+}
+
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+/**
+ * Lowest effort this model actually lists (`'none'` when listed). Undefined for
+ * unknown/unlisted models, which must then receive no effort field at all.
+ */
+export function lowestReasoningEffort(provider: string, model: string): ReasoningEffort | undefined {
+  const efforts: string[] = getReasoningCapability(provider, model).efforts;
+  return EFFORT_ORDER.find((effort) => efforts.includes(effort)) as ReasoningEffort | undefined;
 }
 
 export function supportsFastSpeed(provider: string, model: string): boolean {
