@@ -13,6 +13,9 @@ const stage = process.env.BG_DEFER_STAGE;
 const root = process.env.BG_DEFER_ROOT || fs.mkdtempSync(path.join(os.tmpdir(), 'bg-defer-'));
 const source = process.env.BG_RECOVERY_SOURCE || process.cwd();
 const resultFor = (n: number) => `DEFERRED_RESULT_${n}:` + 'd'.repeat(9_000);
+function sqliteDriverLoads(): boolean {
+  try { new (require('better-sqlite3'))(':memory:').close(); return true; } catch { return false; }
+}
 
 async function child() {
   const { getConfig } = require(path.join(source, 'src/config/config.ts'));
@@ -84,6 +87,19 @@ async function child() {
   fs.writeFileSync(snapshot(raceId), envelopeFor({ state: 'completed', result: 'HANDOFF_COMPLETED_RESULT', completedAt: Date.now() }));
   assert.deepEqual(runner.recoverBackgroundExecutions({ deferTerminalDelivery: true }), [], 'a finished execution is never resumed');
   assert.equal(calls, 0, 'no model turn ran from the stale prefetched snapshot');
+  // The claim is a better-sqlite3 lock. CI installs with --ignore-scripts, so on
+  // Linux runners the native driver is absent and the claim fails closed: the
+  // dead owner's snapshot is neither resumed nor delivered, and stays intact for
+  // the next boot. That is the production contract without the driver, so check it.
+  if (!sqliteDriverLoads()) {
+    assert.equal(await runner.drainRecoveredBackgroundResults(), 0, 'an unclaimed execution is never delivered');
+    assert.equal(runtime.consumePendingRuntimeSteersForSession(parent, 20).length, 0);
+    const untouched = store.readBackgroundExecution(raceId);
+    assert.equal(untouched.ownerToken, 'previous-gateway', 'an unclaimed snapshot is not rewritten');
+    assert.equal(untouched.record.result, 'HANDOFF_COMPLETED_RESULT');
+    console.log('note: better-sqlite3 native driver unavailable; checked the fail-closed claim path');
+    process.exit(0);
+  }
   assert.equal(await runner.drainRecoveredBackgroundResults(), 1);
   const raceEvents = runtime.consumePendingRuntimeSteersForSession(parent, 20);
   assert.equal(raceEvents.length, 1);
