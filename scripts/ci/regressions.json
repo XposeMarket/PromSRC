@@ -542,7 +542,7 @@
     {
       "name": "Verify the supervisor kills a hung draining gateway's process tree",
       "run": "npm run test:gateway-drain-guard",
-      "seconds": 12
+      "seconds": 25
     },
     {
       "name": "Verify queued gateway restart blockers and handoff bind",

@@ -14,15 +14,30 @@ import { spawn } from 'node:child_process';
 import {
   DEFAULT_DRAINING_GATEWAY_KILL_GRACE_MS,
   DEFAULT_DRAINING_GATEWAY_STALL_MS,
+  DEFAULT_SUPERVISOR_EXIT_PROBE_MS,
   DrainingGatewayGuard,
+  awaitPendingKillEscalations,
   collectDescendantPids,
+  descendantsSafeToKill,
+  exitSupervisorForDesktop,
+  formatDeadline,
   killGatewayProcessTree,
   parsePsPidPpid,
+  parsePsProcessTable,
+  pendingKillEscalationCount,
   resolveDrainingGatewayLimits,
+  resolveSupervisorExitProbeMs,
   retireDrainingGateways,
+  type KillableProcess,
+  type ProcessTableRow,
 } from './draining-gateway-guard';
 import { MAX_TIMER_DELAY_MS, setLongTimeout } from '../gateway/runtime/long-timeout';
-import { GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE, isGatewayHandoffDrainBeat } from '../gateway/runtime/gateway-handoff-protocol';
+import {
+  GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE,
+  GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE,
+  isGatewayHandoffDrainBeat,
+  isGatewayHandoffDrainBeatRequest,
+} from '../gateway/runtime/gateway-handoff-protocol';
 
 let finished = false;
 process.on('exit', (code) => {
@@ -68,7 +83,222 @@ function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | 'pending
   return Promise.race([promise, sleep(ms).then(() => 'pending' as const)]);
 }
 
+/** A fake child handle; pids are huge non-multiples of 4 so no real process can match. */
+function fakeChild(pid: number) {
+  const signals: string[] = [];
+  const child: KillableProcess & { signals: string[] } = {
+    pid,
+    exitCode: null,
+    signalCode: null,
+    signals,
+    kill(signal?: NodeJS.Signals | number) { signals.push(String(signal)); return true; },
+  };
+  return child;
+}
+
+// Answers the supervisor's exit-time beat request like lifecycle.ts startHandoffDrainBeat.
+const answeringChildSource = `
+  process.on('message', (message) => {
+    if (message && message.type === '${GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE}') {
+      process.send({ type: '${GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE}', hostPid: process.pid, at: Date.now(), running: 1 });
+    }
+  });
+  process.send({ ready: true });
+  setInterval(() => {}, 1000);
+`;
+// Beat once (so it is a current build), then its event loop hangs for good.
+const hungAtExitChildSource = `
+  const { spawn } = require('node:child_process');
+  const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  process.send({ type: '${GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE}', hostPid: process.pid, at: Date.now(), running: 1 });
+  process.send({ ready: true, grandchild: grandchild.pid }, () => { for (;;) {} });
+`;
+
+/**
+ * Round-3 regressions (exit-time stall probe, SIGKILL survives exit, identity
+ * before SIGKILL, clamped deadline). Each block fails on 2700059df.
+ * DRAIN_GUARD_ONLY=<name> runs just that block.
+ */
+async function exitProbeAndKillIdentityRegressions(only: string | undefined): Promise<void> {
+  const want = (name: string) => !only || only === name;
+
+  // ── P3: a huge deadline never throws from toISOString ─────────────────────
+  if (want('deadline')) {
+    assert.equal(formatDeadline(1e20), '+275760-09-13T00:00:00.000Z', 'clamped to the largest Date');
+    assert.doesNotThrow(() => formatDeadline(Number.POSITIVE_INFINITY));
+    assert.equal(formatDeadline(Number.NaN), 'an unknown time');
+    const t = fakeClockGuard({ graceMs: 1_000, stallMs: 60_000 });
+    t.guard.track(999_999_811, { maxDrainMs: 1e300 });
+    let retirement: ReturnType<typeof retireDrainingGateways> | null = null;
+    assert.doesNotThrow(() => { retirement = retireDrainingGateways(t.guard, { sweepMs: 50, now: t.now, log: (line) => t.logs.push(line) }); }, 'retiring with an out-of-range deadline does not throw');
+    (retirement as ReturnType<typeof retireDrainingGateways> | null)?.cancel();
+    assert.match(t.logs.find((line) => /Supervisor is retiring/.test(line)) || '', /at most until \+275760-09-13T00:00:00\.000Z/);
+    console.log('  huge deadline: clamped, no RangeError');
+  }
+
+  // ── Delayed SIGKILL only hits the same process (pid + start time) ──────────
+  if (want('pid-reuse')) {
+    assert.deepEqual(
+      parsePsProcessTable('  101     1 Wed Dec  2 10:00:00 2026\n  202   101 Wed Dec  2 10:00:05 2026\nbad\n'),
+      [{ pid: 101, ppid: 1, start: 'Wed Dec 2 10:00:00 2026' }, { pid: 202, ppid: 101, start: 'Wed Dec 2 10:00:05 2026' }],
+    );
+    assert.deepEqual(descendantsSafeToKill([{ pid: 5, ppid: 0, start: 'a' }], null), { kill: [], reused: [], unverified: [5] }, 'no table: identity unverifiable, nothing killed');
+    const root = 999_999_901;
+    const reused = 999_999_903;
+    const same = 999_999_905;
+    const gone = 999_999_907;
+    const capture: ProcessTableRow[] = [
+      { pid: root, ppid: 1, start: 'Wed Dec 2 10:00:00 2026' },
+      { pid: reused, ppid: root, start: 'Wed Dec 2 10:00:01 2026' },
+      { pid: same, ppid: root, start: 'Wed Dec 2 10:00:02 2026' },
+      { pid: gone, ppid: reused, start: 'Wed Dec 2 10:00:03 2026' },
+    ];
+    // At SIGKILL time `reused` is a different process (new start time), `gone` exited.
+    const later: ProcessTableRow[] = [
+      { pid: root, ppid: 1, start: 'Wed Dec 2 10:00:00 2026' },
+      { pid: reused, ppid: 1, start: 'Wed Dec 2 10:05:00 2026' },
+      { pid: same, ppid: 1, start: 'Wed Dec 2 10:00:02 2026' },
+    ];
+    let tables = 0;
+    const sent: Array<[number, string]> = [];
+    const logs: string[] = [];
+    const child = fakeChild(root);
+    const escalation = killGatewayProcessTree(child, 150, {
+      platform: 'linux',
+      listProcesses: () => (tables++ === 0 ? capture : later),
+      signal: (pid, signal) => sent.push([pid, signal]),
+      log: (line) => logs.push(line),
+    });
+    assert.deepEqual(sent.filter(([, s]) => s === 'SIGTERM').map(([pid]) => pid).sort(), [reused, same, gone].sort(), 'the whole captured tree gets SIGTERM');
+    assert.deepEqual(child.signals, ['SIGTERM']);
+    await escalation;
+    const sigkilled = sent.filter(([, s]) => s === 'SIGKILL').map(([pid]) => pid);
+    assert.deepEqual(sigkilled, [same], 'only the pid with the same start time is SIGKILLed; a reused pid is not');
+    assert.deepEqual(child.signals, ['SIGTERM', 'SIGKILL'], 'our own child handle that has not exited is SIGKILLed');
+    assert.match(logs.join('\n'), new RegExp(`Not SIGKILLing pid\\(s\\) ${reused} .*different process`));
+    // Our own handle already exited: the root is not SIGKILLed by pid either.
+    const exited = fakeChild(999_999_909);
+    const pending = killGatewayProcessTree(exited, 50, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    exited.exitCode = 0;
+    await pending;
+    assert.deepEqual(exited.signals, ['SIGTERM'], 'an exited child handle gets no SIGKILL');
+    console.log('  pid reuse: different start time is not SIGKILLed');
+  }
+
+  // ── A pending SIGKILL escalation survives the supervisor's desktop exit ────
+  if (want('sigkill-survives-exit')) {
+    const child = fakeChild(999_999_913);
+    void killGatewayProcessTree(child, 400, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    assert.equal(pendingKillEscalationCount(), 1, 'the SIGKILL follow-up is tracked');
+    const guard = new DrainingGatewayGuard({ kill: () => undefined, log: () => undefined });
+    let exitCode: number | null = null;
+    let sigkillBeforeExit = false;
+    await exitSupervisorForDesktop(guard, {
+      exitCode: 43,
+      probeMs: 100,
+      requestBeat: () => false,
+      log: () => undefined,
+      exit: (code) => { exitCode = code; sigkillBeforeExit = child.signals.includes('SIGKILL'); },
+    });
+    assert.equal(exitCode, 43);
+    assert.equal(sigkillBeforeExit, true, 'the supervisor exits only after the pending SIGKILL ran');
+    assert.equal(pendingKillEscalationCount(), 0);
+    // Bounded: a follow-up that is still far away does not hold the exit forever.
+    const slow = fakeChild(999_999_917);
+    const slowEscalation = killGatewayProcessTree(slow, 1_500, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    const logs: string[] = [];
+    const startedAt = Date.now();
+    let boundedExit: number | null = null;
+    await exitSupervisorForDesktop(guard, { exitCode: 0, probeMs: 100, requestBeat: () => false, log: (line) => logs.push(line), exit: (code) => { boundedExit = code; }, escalationWaitMs: 200 });
+    assert.equal(boundedExit, 0);
+    assert.ok(Date.now() - startedAt < 1_200, 'the wait for SIGKILL follow-ups is bounded');
+    assert.match(logs.join('\n'), /SIGKILL follow-up\(s\) still pending/);
+    await slowEscalation;
+    assert.equal(await awaitPendingKillEscalations(100), true);
+    console.log('  pending SIGKILL: runs before the supervisor exits (bounded)');
+  }
+
+  // ── Exit-43 probe: a hung drainer is killed, an answering one is kept ──────
+  if (want('exit-probe')) {
+    assert.equal(isGatewayHandoffDrainBeatRequest({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: 1 }), true);
+    assert.equal(resolveSupervisorExitProbeMs({}), DEFAULT_SUPERVISOR_EXIT_PROBE_MS);
+    assert.equal(DEFAULT_SUPERVISOR_EXIT_PROBE_MS, 15_000, 'production probe window is 15 s');
+    assert.equal(resolveSupervisorExitProbeMs({ PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: '2500' } as any), 2_500);
+    assert.equal(resolveSupervisorExitProbeMs({ PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: 'junk' } as any), DEFAULT_SUPERVISOR_EXIT_PROBE_MS);
+    const logs: string[] = [];
+    const children = new Map<number, ReturnType<typeof spawn>>();
+    const exited = new Set<number>();
+    // Stall limits far away: only the exit probe may kill here.
+    const guard = new DrainingGatewayGuard({
+      limits: { graceMs: 60 * 60 * 1000, stallMs: 60 * 60 * 1000 },
+      log: (line) => logs.push(line),
+      kill: (pid) => { const child = children.get(pid); if (child) void killGatewayProcessTree(child); },
+    });
+    let grandchild = 0;
+    const ready = new Set<number>();
+    const start = (source: string) => {
+      const child = spawn(process.execPath, ['-e', source], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true });
+      const pid = child.pid!;
+      children.set(pid, child);
+      child.on('message', (message: any) => {
+        if (isGatewayHandoffDrainBeat(message)) guard.beat(pid);
+        if (message?.ready) ready.add(pid);
+        if (message?.grandchild) grandchild = Number(message.grandchild);
+      });
+      child.once('exit', () => { exited.add(pid); guard.untrack(pid); });
+      guard.track(pid, { maxDrainMs: 12 * 60 * 60 * 1000 });
+      return pid;
+    };
+    const answering = start(answeringChildSource);
+    const hung = start(hungAtExitChildSource);
+    try {
+      await waitFor(() => ready.has(answering) && ready.has(hung) && grandchild > 0, 10_000, 'both drainers ready');
+      await sleep(200);
+      assert.equal(pidAlive(grandchild), true);
+      let exitCode: number | null = null;
+      const result = await exitSupervisorForDesktop(guard, {
+        exitCode: 43,
+        probeMs: 2_000,
+        log: (line) => logs.push(line),
+        requestBeat: (pid) => {
+          const child = children.get(pid);
+          if (!child || !child.connected) return false;
+          child.send({ type: GATEWAY_HANDOFF_DRAIN_BEAT_REQUEST_IPC_TYPE, at: Date.now() }, () => undefined);
+          return true;
+        },
+        exit: (code) => { exitCode = code; },
+      });
+      assert.equal(exitCode, 43, 'the supervisor exits with the relaunch code after the probe');
+      assert.deepEqual(result.killed, [hung], 'the drainer that did not answer is killed');
+      assert.deepEqual(result.kept, [answering], 'the drainer that answered is kept');
+      await waitFor(() => exited.has(hung), 10_000, 'hung drainer is dead');
+      await waitFor(() => !pidAlive(grandchild), 10_000, 'its process tree is dead too');
+      await sleep(300);
+      assert.equal(exited.has(answering), false, 'the answering drainer keeps running');
+      assert.equal(pidAlive(answering), true);
+      const decisions = logs.filter((line) => /^\[GatewaySupervisor\] Exit probe: /.test(line));
+      assert.equal(decisions.length, 2, `one [GatewaySupervisor] line per decision (${decisions.join(' | ')})`);
+      assert.match(decisions.find((line) => line.includes(String(hung))) || '', /did not answer within 2s; .*Killing its process tree/);
+      assert.match(decisions.find((line) => line.includes(String(answering))) || '', /answered; .*left running/);
+      console.log('  exit-43 probe: hung drainer killed, answering drainer kept');
+    } finally {
+      for (const [pid, child] of children) {
+        try { if (!exited.has(pid)) killGatewayProcessTree(child); } catch {}
+      }
+      try { if (grandchild && pidAlive(grandchild)) process.kill(grandchild, 'SIGKILL'); } catch {}
+    }
+  }
+}
+
 async function main(): Promise<void> {
+  const only = process.env.DRAIN_GUARD_ONLY || undefined;
+  await exitProbeAndKillIdentityRegressions(only);
+  if (only) {
+    finished = true;
+    console.log(`draining gateway guard regression (${only}): ok`);
+    return;
+  }
+
   // ── Limits ──────────────────────────────────────────────────────────────────
   assert.deepEqual(resolveDrainingGatewayLimits({}), { graceMs: DEFAULT_DRAINING_GATEWAY_KILL_GRACE_MS, stallMs: DEFAULT_DRAINING_GATEWAY_STALL_MS });
   assert.equal(DEFAULT_DRAINING_GATEWAY_STALL_MS, 10 * 60 * 1000, 'production stall limit is 10 min');
