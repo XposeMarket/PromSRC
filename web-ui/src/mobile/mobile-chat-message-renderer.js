@@ -1,5 +1,5 @@
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
-import { parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
 import { renderConnectionChatCards } from '../features/connectors/connection-chat-card.js';
 import { pendingStatusMarkup } from './mobile-ttft-state.js';
 import { highlightMobileVoiceMarkdown } from './mobile-voice-markdown-highlight.js';
@@ -248,7 +248,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     // final render, but do not surface the card while work is still running.
     // Parent rows show only their own edits (older clients saved worker groups
     // here); a worker's own sheet row renders its payload as-is.
-    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(sheet?.agentId ? m.fileChanges : parentOwnedFileChanges(m.fileChanges));
+    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(sheet?.agentId ? m.fileChanges : transcriptFileChanges(m.fileChanges, __pmChat.activeSessionId));
     inner += _renderMobileThreadLinkArtifacts(m);
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);

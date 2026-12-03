@@ -14,6 +14,8 @@ globalThis.localStorage = {
 const {
   parentOwnedFileChanges,
   isParentOwnedFileChangeGroup,
+  isAgentOwnedChatSession,
+  transcriptFileChanges,
 } = await import('../web-ui/src/features/chat/core/file-change-ownership.js');
 const { createBackgroundFileChangesLoader, backgroundRecordWithOwnFileChanges, cardFileChanges } = await import('../web-ui/src/features/chat/core/background-file-changes.js');
 const { archiveBackgroundAgentRound, backgroundAgentRecordToMessage } = await import('../web-ui/src/features/chat/core/background-agent-work.js');
@@ -183,8 +185,24 @@ assert.doesNotMatch(doneHandler, /updateMobileChatSessionHistory|fileChanges/, '
 // Parent filter only at the parent boundary; other callers (owner rounds, worker sheet) render as-is.
 assert.match(desktop, /function renderFileChanges\(fileChanges, options = \{\}\) \{[\s\S]{0,400}const payload = options\.parentTurn \? parentOwnedFileChanges\(fileChanges\) : fileChanges;/);
 assert.doesNotMatch(mobilePages, /parentOwnedFileChanges/, 'the general mobile renderer stays unfiltered (owner rounds, worker sheet)');
-assert.match(desktop, /renderFileChanges\(msg\.fileChanges, \{ parentTurn: !String\(options\.sessionId \|\| ''\)\.startsWith\('background:'\) \}\)/, 'desktop parent transcript filters; worker pane does not');
-assert.match(read('web-ui/src/mobile/mobile-chat-message-renderer.js'), /_renderMobileFileChanges\(sheet\?\.agentId \? m\.fileChanges : parentOwnedFileChanges\(m\.fileChanges\)\)/, 'mobile parent transcript filters; worker sheet does not');
+assert.match(desktop, /renderFileChanges\(msg\.fileChanges, \{ parentTurn: !isAgentOwnedChatSession\(options\.sessionId\) \}\)/, 'desktop parent transcript filters; agent transcripts do not');
+
+// Transcript scope: named subagent / team / worker transcripts keep owner Round groups; parent sessions filter.
+for (const sid of ['subagent_chat_agent_1', 'team_chat_t1', 'background:bg_1', 'prom_bot_group_g1']) assert.equal(isAgentOwnedChatSession(sid), true, sid);
+for (const sid of ['mobile_mx7ntquj_14jzd2', 'chat_123', '', undefined, 'x_subagent_chat_1', 'Subagent_chat_spoof']) assert.equal(isAgentOwnedChatSession(sid), false, String(sid));
+const namedRounds = { groups: [
+  { id: 'turn_round_1', label: 'Round 1', fileChanges: changes('src/a.ts', 'turn_round_1') },
+  { id: 'turn_round_2', label: 'Round 2', fileChanges: changes('src/b.ts', 'turn_round_2') },
+] };
+assert.equal(transcriptFileChanges(namedRounds, 'subagent_chat_agent_1'), namedRounds, 'named subagent Round groups render as-is');
+assert.equal(transcriptFileChanges(namedRounds, 'team_chat_t1'), namedRounds);
+assert.equal(transcriptFileChanges(namedRounds, 'mobile_parent'), null, 'unknown groups on a parent row: no card, no Restore');
+const legacyWorkerOnly = { checkpoint: { id: 'turn_top' }, groups: [workerGroup('a', 'Hermes', 'src/w1.ts'), workerGroup('b', 'Nyx', 'src/w2.ts')] };
+assert.equal(transcriptFileChanges(legacyWorkerOnly, 'mobile_parent'), null, 'legacy worker-only parent row stays hidden');
+const legacyMixed = { checkpoint: { id: 'turn_main' }, groups: [workerGroup('a', 'Hermes', 'src/w1.ts'), { id: 'main', source: 'main', label: 'Main', fileChanges: changes('src/main.ts') }] };
+assert.deepEqual(transcriptFileChanges(legacyMixed, 'chat_123').files.map((f) => f.path), ['src/main.ts']);
+assert.equal(transcriptFileChanges(legacyMixed, 'chat_123').checkpoint.id, 'turn_main');
+assert.match(read('web-ui/src/mobile/mobile-chat-message-renderer.js'), /_renderMobileFileChanges\(sheet\?\.agentId \? m\.fileChanges : transcriptFileChanges\(m\.fileChanges, __pmChat\.activeSessionId\)\)/, 'mobile parent transcript filters; worker sheet does not');
 assert.doesNotMatch(mobileRenderer, /_renderMobileFileChanges\(parentOwned/, 'worker bubble never applies the parent filter');
 for (const source of [desktop, mobilePages]) assert.match(source, /checkpoint: group\.id === 'main' \? checkpoint : null/, 'top-level checkpoint only for main');
 assert.match(desktop, /backgroundRecordWithOwnFileChanges\(sourceRecord, desktopBackgroundFileChanges\)/);

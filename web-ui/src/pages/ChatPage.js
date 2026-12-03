@@ -116,7 +116,7 @@ import {
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
 import { backgroundAgentFollowUpThreadHistory, createDesktopBackgroundAgentWork } from '../features/chat/core/desktop-background-agent-work.js';
-import { parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/chat/core/file-change-ownership.js';
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
@@ -14490,7 +14490,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderAssistantGeneratedImages(msg, originalIndex) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderAssistantGeneratedVideos(msg) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFilePills(msg.canvasFiles) : ''}
-                ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFileChanges(msg.fileChanges, { parentTurn: !String(options.sessionId || '').startsWith('background:') }) : ''}
+                ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFileChanges(msg.fileChanges, { parentTurn: !isAgentOwnedChatSession(options.sessionId) }) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderArtifacts(msg.artifacts) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderReactSteps(msg.steps) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderThreadLinkArtifacts(msg) : ''}

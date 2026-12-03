@@ -15,6 +15,20 @@ export function isParentOwnedFileChangeGroup(group) {
   return source ? source === 'main' && (!id || id === 'main') : id === 'main';
 }
 
+// Product-owned agent transcripts (background worker panes, named subagent
+// chats, team rooms, Prom Bot groups) never aggregated worker lanes; their
+// grouped payloads (e.g. owner `Round N` groups) are the agent's own.
+const AGENT_OWNED_SESSION = /^(background:|subagent_chat_|team_chat_|prom_bot_group_)/;
+
+export function isAgentOwnedChatSession(sessionId) {
+  return AGENT_OWNED_SESSION.test(String(sessionId || ''));
+}
+
+/** Transcript row payload: parent sessions get the parent filter, agent sessions render as-is. */
+export function transcriptFileChanges(fileChanges, sessionId) {
+  return isAgentOwnedChatSession(sessionId) ? fileChanges : parentOwnedFileChanges(fileChanges);
+}
+
 /**
  * Parent-turn boundary only (finalize and the parent transcript): the turn's
  * own file changes. Flat payloads pass through untouched; grouped payloads keep
