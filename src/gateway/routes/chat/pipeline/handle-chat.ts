@@ -5099,11 +5099,12 @@ Do not produce prose. Use the canonical thread tool now.` });
     // key-order-independent digest, so consult it read-only on a copy of its
     // window that also records calls admitted earlier in this batch.
     // `alreadyRecorded` is a leader that already passed checkLoopDetection.
-    // A repeat of an earlier call in this batch (loop identity, so key order is
-    // ignored) waits on the ordered path until its twin settles and is recorded:
-    // polls carry no loop record, so the window copy cannot see that twin.
-    const batchTwins = findRepeatedToolCalls(parallelCallEntries, (entry) => `${entry.toolName}:${hashArgs(entry.toolArgs)}`);
-    const createDispatchPreflight = (alreadyRecorded?: ParallelCallEntry) => {
+    // `scope` is the group being dispatched. A repeat of an earlier call in that
+    // group (loop identity, so key order is ignored) waits on the ordered path
+    // until its twin settles and is recorded: polls carry no loop record, so the
+    // window copy cannot see that twin. Earlier groups have already settled.
+    const createDispatchPreflight = (scope: ParallelCallEntry[], alreadyRecorded?: ParallelCallEntry) => {
+      const scopeTwins = findRepeatedToolCalls(scope, (entry) => `${entry.toolName}:${hashArgs(entry.toolArgs)}`);
       const repeatCounts = new Map<string, number>();
       const pendingReads = new Map<string, number>();
       const loopWindow = recentToolCalls.slice();
@@ -5112,7 +5113,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (entry !== alreadyRecorded) {
           const loopCheck = peekLoopDetection(entry.toolName, entry.toolArgs, loopWindow);
           if (loopCheck.record !== undefined) recordLoopCall(loopWindow, entry.toolName, loopCheck.record);
-          held = loopCheck.state === 'block' || batchTwins.has(entry);
+          held = loopCheck.state === 'block' || scopeTwins.has(entry);
         }
         // A loop block or held read still lands as an error before later reads are checked.
         const readSignature = equivalentFailedReadSignature(entry.toolName, entry.toolArgs);
@@ -5127,7 +5128,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         return count > DUPLICATE_SKIP_THRESHOLD;
       };
     };
-    const batchPreflight = createDispatchPreflight();
+    const batchPreflight = createDispatchPreflight(parallelCallEntries);
     const canRunParallelBatch =
       parallelCallEntries.length > 1
       && !parallelBatchHasRefusal
@@ -5179,7 +5180,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     const prepareLazyParallelGroupFor = (call: any): void => {
       const entries = lazyParallelGroupByCall.get(call);
       if (!entries) return;
-      const preflight = createDispatchPreflight(entries[0]);
+      const preflight = createDispatchPreflight(entries, entries[0]);
       const launchable = entries.filter((entry, index) => !preflight(entry) || index === 0);
       if (launchable.length < 2) {
         lazyParallelGroupByCall.delete(call);

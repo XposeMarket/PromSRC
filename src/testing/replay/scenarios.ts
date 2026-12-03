@@ -301,6 +301,57 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'repeat-of-settled-group-call-runs-in-later-group',
+    kind: 'contract',
+    contract: 'A call repeating a call from an earlier, already settled group of its batch still runs concurrently in its own group.',
+    input: (() => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      return {
+        message: 'Read notes.txt, update it, then read todo.txt and notes.txt again.',
+        tools: {
+          read_file: async (args: any) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            inFlight -= 1;
+            return { result: `${args.filename} (max in flight ${maxInFlight})` };
+          },
+          write_file: (args: any) => ({ result: `wrote ${args.filename}` }),
+        },
+        script: [
+          // Groups: [read notes] [write notes] [read todo, read notes].
+          { toolCalls: [
+            { id: 'call_read_a1', name: 'read_file', args: { filename: 'notes.txt' } },
+            { id: 'call_write_a', name: 'write_file', args: { filename: 'notes.txt', content: 'updated' } },
+            { id: 'call_read_b', name: 'read_file', args: { filename: 'todo.txt' } },
+            { id: 'call_read_a2', name: 'read_file', args: { filename: 'notes.txt' } },
+          ] },
+          { text: 'Done.' },
+        ],
+      };
+    })(),
+    check(run) {
+      assert.deepEqual(run.dispatchedCalls.map((call) => `${call.name} ${call.args?.filename}`), [
+        'read_file notes.txt',
+        'write_file notes.txt',
+        'read_file todo.txt',
+        'read_file notes.txt',
+      ]);
+      const toolCallEvent = (id: string) => run.events.find((entry) => entry.event === 'tool_call' && entry.data?.toolCallId === id)?.data;
+      assert.equal(toolCallEvent('call_read_a1')?.parallelGroupId, undefined);
+      assert.equal(toolCallEvent('call_write_a')?.parallelGroupId, undefined);
+      const lastGroup = toolCallEvent('call_read_b')?.parallelGroupId;
+      assert.ok(lastGroup, 'the last two reads launch as a parallel group');
+      assert.equal(toolCallEvent('call_read_a2')?.parallelGroupId, lastGroup);
+      assert.equal(toolCallEvent('call_read_a2')?.parallelSize, 2);
+      const fed = new Map(run.provider.requests.flatMap((request) => toolMessagesIn(request)).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_write_a') || '', /wrote notes\.txt/);
+      assert.match(fed.get('call_read_a2') || '', /max in flight 2/, 'the two reads overlapped');
+      assert.equal(run.result?.text, 'Done.');
+    },
+  },
+  {
     id: 'tool-crash-is-reported',
     kind: 'contract',
     contract: 'A tool that throws becomes an error result the model can see; the turn continues.',
