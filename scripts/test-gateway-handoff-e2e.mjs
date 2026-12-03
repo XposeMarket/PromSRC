@@ -233,13 +233,17 @@ try {
   assert.equal(fs.existsSync(path.join(stateDir, 'runtimes', 'handoff-hosts', `${pidA}.json`)), true, 'host manifest present during drain');
 
   if (HUNG) {
-    await waitFor('A hangs its event loop', () => logLines.some((line) => /hanging this draining gateway's event loop/.test(line)) || null, 60_000, 500).catch(() => null);
+    await waitFor('A hangs its event loop', () => logLines.some((line) => /hanging this draining gateway's event loop/.test(line)) || null, 60_000, 500);
     await waitFor('the supervisor kills hung A from outside', () => logLines.find((line) => new RegExp(`Draining gateway ${pidA} has sent no drain progress`).test(line)) || null, HUNG_AFTER_DRAIN_TICKS * 1_000 + HUNG_STALL_MS + 60_000, 500);
     log('supervisor logged the hung-drain kill');
     await waitFor('A is dead', () => (!pidAlive(pidA) ? true : null), 20_000, 250);
     await waitFor('supervisor saw the drained child exit', () => logLines.some((line) => new RegExp(`Drained gateway ${pidA} exited`).test(line)) || null, 10_000, 250);
     await waitFor('B releases the turn A held', () => {
-      const entry = readLedger()?.runtimes?.[syntheticId];
+      // An unreadable or partially written ledger proves nothing: only a parsed
+      // ledger with a runtimes map that no longer shows A running it counts.
+      const ledger = readLedger();
+      if (!ledger || typeof ledger.runtimes !== 'object' || ledger.runtimes === null) return null;
+      const entry = ledger.runtimes[syntheticId];
       return !(entry && entry.status === 'running' && Number(entry.pid) === pidA) ? true : null;
     }, 60_000, 1_000);
     log(`B released A's turn (ledger now: ${JSON.stringify(readLedger()?.runtimes?.[syntheticId]?.status ?? 'gone')})`);
