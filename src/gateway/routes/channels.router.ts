@@ -16,6 +16,7 @@ import {
 import { addMessage, getActiveHistoryForPersistence, getSession, replaceHistory, restoreSessionContextState, setActivatedToolCategories, setWorkspace } from '../session';
 import { handleTaskRecoveryMessage } from '../tasks/task-router';
 import { getEvidenceBusSnapshot, listTaskSummaries, loadTask, type TaskRecord, type TaskSummary } from '../tasks/task-store';
+import { hydrateAgentChatTaskFileChanges, ownedTaskFileChanges } from '../agents-runtime/agent-chat-task-file-changes';
 import { listLiveRuntimes, finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1565,6 +1566,8 @@ router.get('/api/agents/:id/runs/:taskId', (req, res) => {
       run: summarizeAgentRunTask(agentId, task),
       task,
       evidenceBus: getEvidenceBusSnapshot(task.id) || null,
+      // This run's own recorded edits (exact task_<id> session), loaded only for the selected run.
+      fileChanges: ownedTaskFileChanges(agentId, task.id, { loadTask, ownsTask: agentOwnsTask as any }),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
@@ -1614,7 +1617,10 @@ router.get('/api/agents/:id/chat', (req, res) => {
   const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 100));
   const messages = getSubagentChatHistory(agentId, limit);
   const lite = ['1', 'true', 'yes'].includes(String(req.query.lite || '').toLowerCase());
-  res.json({ success: true, messages: lite ? messages.map(toLiteChatMessage) : messages });
+  if (lite) return res.json({ success: true, messages: messages.map(toLiteChatMessage) });
+  // Read-only, bounded: a delegated run's completion row shows that run's own
+  // recorded end-of-turn card (exact task id, owned by this agent). Nothing is persisted.
+  res.json({ success: true, messages: hydrateAgentChatTaskFileChanges(agentId, messages, { loadTask, ownsTask: agentOwnsTask as any }) });
 });
 
 router.post('/api/agents/:id/chat/voice-log', (req, res) => {

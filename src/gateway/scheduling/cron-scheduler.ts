@@ -1701,6 +1701,7 @@ export class CronScheduler {
     };
 
     let resultText = '';
+    let scheduledFileChanges: any;
     let duration = 0;
     let scheduledSubagentTaskId: string | undefined;
     let activeCronTaskId: string | undefined;
@@ -2114,6 +2115,8 @@ export class CronScheduler {
               resultText = abortSignal.aborted
                 ? 'ERROR: Run aborted by operator.'
                 : String(ownerResult?.text || '').trim();
+              // This exact turn's recorded edits + checkpoint (none when aborted).
+              scheduledFileChanges = abortSignal.aborted ? undefined : ((ownerResult as any)?.fileChanges || undefined);
             } finally {
               finishLiveRuntime(runtimeId);
             }
@@ -2144,6 +2147,9 @@ export class CronScheduler {
                 taskId: cronTask.id,
                 runId,
                 success: finalStatus === 'complete',
+                ...(scheduledFileChanges && Array.isArray(scheduledFileChanges.files) && scheduledFileChanges.files.length
+                  ? { fileChanges: scheduledFileChanges }
+                  : {}),
               },
             });
             this.deps.broadcast({

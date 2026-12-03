@@ -95,6 +95,7 @@ import {
 	} from '../comms/telegram-tool-log';
 import { buildObsoleteBrandBlockMessage, containsObsoleteProductBrand } from '../scheduled-output-guard';
 import { appendSubagentChatMessage } from '../agents-runtime/subagent-chat-store';
+import { readTaskSessionFileChanges } from '../agents-runtime/agent-chat-task-file-changes';
 import { buildSubagentAssignmentBlock } from '../agents-runtime/subagent-context';
 import { appendBackgroundSseTrace } from './background-agent-trace';
 import { clampRoundBaseMs, createRoundActivityWindow } from './round-activity-window';
@@ -2593,6 +2594,8 @@ export class BackgroundTaskRunner {
       sendSSE('done', {
         reply: String(result.text || ''),
         thinking: String(result.thinking || ''),
+        // This round's own recorded edits (same shape as main chat); undefined when none.
+        fileChanges: (result as any).fileChanges || undefined,
       });
 
       // ── Clarification check ───────────────────────────────────────────────
@@ -3085,6 +3088,8 @@ export class BackgroundTaskRunner {
       const isScheduledSubagentDelivery = String(task.originatingSessionId || '').startsWith('schedule_');
       try {
         if (!isScheduledSubagentDelivery) {
+          // End-of-turn card: only this task's own recorded rounds (exact task_<id> session).
+          const fileChanges = readTaskSessionFileChanges(task.id);
           const chatMessage = appendSubagentChatMessage(agentId, {
             role: 'agent',
             content: clipped || '(No response text returned.)',
@@ -3093,6 +3098,7 @@ export class BackgroundTaskRunner {
               taskId: task.id,
               success: task.status === 'complete',
               originatingSessionId: task.originatingSessionId,
+              ...(fileChanges ? { fileChanges } : {}),
             },
           });
           this._broadcast('subagent_chat_message', {
