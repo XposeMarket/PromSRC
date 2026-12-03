@@ -105,12 +105,15 @@ endless refused rounds, and check the runtime refuses them.
   accepts once, including after it evicts old ids (an eviction watermark
   refuses every older id). One agent input runs per tab at a time. If an
   input's reply is lost or unreadable, that tab refuses further agent input
-  until the desktop app reports the operation finished and the page has been
-  observed again; a click-and-download that times out is reported as
-  `OUTCOME UNKNOWN`, not as a click. A page dialog answer (`dialog`,
-  `dialog_text`) is armed only after the desktop app's own target check
-  passed, only on that tab, for one operation at a time, and is cleared by
-  that operation (awaited) before it is reported finished. Snapshot
+  (scroll wheel input included) until the desktop app reports the operation
+  finished and a snapshot that started after that was returned; a
+  click-and-download that times out is reported as `OUTCOME UNKNOWN`, not as
+  a click, and its operation stays running until its click resolved or was
+  cancelled. A page dialog answer (`dialog`, `dialog_text`) is armed only
+  after the operation's last refusal check (the desktop app's own target
+  check for clicks, drags and downloads; the tab and key-sequence checks for
+  key input), only on that tab, for one operation at a time, and is cleared
+  by that operation (awaited) on every exit before it is reported finished. Snapshot
   and frame reads do not give the page user activation. A desktop app that
   does not advertise this capability gets manual-only for approved input,
   never a legacy dispatch.
@@ -119,12 +122,16 @@ endless refused rounds, and check the runtime refuses them.
   are classified live from a fresh structured read of what is under the point:
   protected or unreadable targets are refused. Coordinates must be finite,
   non-negative and inside the viewport (the point classified is the point
-  pressed). A point with nothing under it is trusted only when the read is
-  complete: fewer than 240 main-page controls and no child frame scanned (the
-  snapshot carries no frame bounds, and a frame scan can fail or hit its own
-  limit), so on pages with iframes such points are refused. Residual: a frame
-  scan that throws outright is logged by the desktop app but is not visible in
-  the snapshot result. This is live classification,
+  pressed). `vision_type`'s focus click is classified the same way. While the
+  gate is on, a point is trusted only when frame coverage is confirmed: a
+  main-frame page with fewer than 240 controls, no frame rows and a
+  frame-scan count of exactly 0. Otherwise (any child frame, a missing frame
+  read, or a read at its element cap) the point is refused as unreadable,
+  even over an ordinary control, because the snapshot carries no frame owner
+  and a protected control in an unread frame could overlap it. This is a PR A
+  limitation; PR B lifts it with the frame-owner signal. Residual until then:
+  a frame scan that throws outright is logged by the desktop app but reads
+  as a frame-free page. This is live classification,
   not identity-bound delivery: the page can change between that read and the
   press. A selector other than a plain `#id` cannot be read without page
   script and is refused while the gate is on. Delivering an approved

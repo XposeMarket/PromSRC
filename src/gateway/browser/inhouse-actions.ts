@@ -24,7 +24,7 @@ import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './d
 import { setLastBrowserScreenshot } from './state.js';
 import { isPasteChord, pasteKeyRefusal, PASTE_REFUSAL } from './key-chords.js';
 import { buildInAppDispatchExpectation, rememberInAppSnapshotElements } from './sessions.js';
-import { callInAppInput, describeInAppDownloadFailure, describeInAppInputFailure, inAppRefRowRefusal, inAppTargetRefusal, noteInAppObservation } from './inapp-final-action.js';
+import { callInAppInput, describeInAppDownloadFailure, describeInAppInputFailure, inAppRefRowRefusal, inAppTargetRefusal, noteInAppObservation, beginInAppObservation } from './inapp-final-action.js';
 import { ensureBrowserOutputDir, persistBrowserDownload } from './downloads.js';
 import { assertCanonicalPathInsideSync } from '../../tools/workspace-boundary.js';
 import fs from 'fs';
@@ -90,6 +90,9 @@ export async function browserSnapshotInHouse(sessionId: string, options: { publi
   if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
   const publish = options.publish !== false;
   try {
+    // Stamped at the START: a snapshot already running when a lost op was
+    // reported done may show the page from before it ended (no unlock).
+    const startedSeq = beginInAppObservation();
     const result: any = await callInHouseBrowser('snapshot', { sessionId: resolved });
     if (typeof result?.snapshot !== 'string' || !result.snapshot.trim()) {
       return `ERROR: In-house browser snapshot returned no observation evidence; session=${resolved}. Retry browser_observe(action:"snapshot") once the page is ready.`;
@@ -104,7 +107,7 @@ export async function browserSnapshotInHouse(sessionId: string, options: { publi
       : { text: boundedBrowserSnapshot(result.snapshot.trim()), elements: [] };
     if (publish) {
       rememberInAppSnapshotElements(resolved, { tabId: inHouse.activeTabId, url: String(result.url || ''), elements: rendered.elements });
-      noteInAppObservation(resolved, inHouse.activeTabId);
+      noteInAppObservation(resolved, inHouse.activeTabId, startedSeq);
       inHouse.lastSnapshot = rendered.text;
       inHouse.lastSnapshotAt = Date.now();
     }

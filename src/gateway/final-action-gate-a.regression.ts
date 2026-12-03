@@ -52,6 +52,8 @@ let snapshotElements: any[] = SMALL_ELEMENTS;
 // Completeness facts Electron's snapshot returns (viewport, frames scanned).
 const FULL_READ = { viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 };
 let snapshotFacts: any = FULL_READ;
+let snapshotDelayMs = 0;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const INPUT_ROUTES = new Set(['click', 'input', 'drag', 'click-download', 'fill', 'upload-file']);
 const routesOf = (from = 0) => requests.slice(from).map((r) => r.route);
 
@@ -70,7 +72,9 @@ const server = http.createServer((req, res) => {
       return reply({ state: state === 'fenced' ? 'unseen' : state });
     }
     if (route === 'snapshot') {
-      return reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts });
+      const send = () => reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts });
+      if (snapshotDelayMs > 0) { setTimeout(send, snapshotDelayMs); return; }
+      return send();
     }
     if (INPUT_ROUTES.has(route)) {
       if (body.opId) {
@@ -364,7 +368,7 @@ async function main() {
     // Electron reserves it inside the op and clears it (awaited) on every exit before the op is marked done.
     const op = mainSrc.slice(mainSrc.indexOf('async function runNativeOperation('), mainSrc.indexOf('async function routeNativeBrowserRpc('));
     assert.match(op, /dialogScope = nativeOperationDialogs\.reserve\(payload\);/);
-    assert.match(op, /\} finally \{\s+try \{ await clearNativeOperationDialog\(dialogScope\); \} finally \{ nativeOperationGate\.end\(payload\.opId\); \}/);
+    assert.match(op, /\} finally \{\s+await settleNativeOperationInputs\(payload\);\s+try \{ await clearNativeOperationDialog\(dialogScope\); \} finally \{ nativeOperationGate\.end\(payload\.opId\); \}/);
     // A peer without scoped dialogs gets no answer at all (default answers), with a note.
     resetCaps({ finalAction: { ...FULL_CAPS.finalAction, scopedDialogs: false } });
     const noted = await run('browser_click', { ref: 1, dialog: 'accept', observe: 'none' });
@@ -415,8 +419,8 @@ async function main() {
     const di = (s: string) => drag.indexOf(s);
     assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await armNativeOperationDialog(payload);') && di('await armNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, arm, then drag');
     const op = mainSrc.slice(mainSrc.indexOf('async function runNativeOperation('), mainSrc.indexOf('async function routeNativeBrowserRpc('));
-    assert.match(op, /if \(!NATIVE_TARGET_CHECKED_ROUTES\.has\(pathName\)\) await armNativeOperationDialog\(payload\);/);
-    assert.match(mainSrc, /const NATIVE_TARGET_CHECKED_ROUTES = new Set\(\['\/click', '\/click-download', '\/drag'\]\);/);
+    assert.match(op, /if \(!NATIVE_SELF_ARMING_ROUTES\.has\(pathName\)\) await armNativeOperationDialog\(payload\);/);
+    assert.match(mainSrc, /const NATIVE_SELF_ARMING_ROUTES = new Set\(\['\/click', '\/click-download', '\/drag', '\/input'\]\);/);
   });
 
   await check('finding 8: click-and-download re-checks the download waiter right before the click; a timeout is OUTCOME UNKNOWN', async () => {
@@ -668,7 +672,9 @@ async function main() {
     // Frame rows at their limit (and a scan count) elsewhere on the page: still unreadable.
     snapshotFacts = { ...FULL_READ, framesScanned: 1 };
     snapshotElements = [...SMALL_ELEMENTS, ...Array.from({ length: 120 }, (_, i) => ({ ref: 8 + i, role: 'a', tag: 'a', name: `Ad ${i}`, isInput: false, selector: '', frame: 'ads.example', bounds: box(900, 5000 + i * 40) }))];
-    assert.match(await run('browser_drag', { from_x: 250, from_y: 15, to_x: 500, to_y: 500 }), /UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/, 'drag drop point too');
+    // (Round 2: coverage is checked before any hit, so the ordinary start (250, 15) is already unreadable here.)
+    assert.match(await run('browser_drag', { from_x: 250, from_y: 15, to_x: 500, to_y: 500 }), /UNSUPPORTED FORM: Prometheus could not read what is at \(250, 15\)/, 'drag ends too');
+    assert.match(await run('browser_drag', { from_x: 500, from_y: 500, to_x: 250, to_y: 15 }), /UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/, 'drag empty end');
     // A read without the completeness facts (older peer / unknown) is not trusted either.
     snapshotElements = SMALL_ELEMENTS;
     snapshotFacts = { viewportWidth: 1280, viewportHeight: 800 };
@@ -755,6 +761,177 @@ async function main() {
     assert.match(mainSrc, /case '\/capabilities': return \{ finalAction: NATIVE_FINAL_ACTION_CAPABILITY \};/);
     assert.match(mainSrc, /runNativeOperation\(pathName, payload, \(\) => routeNativeBrowserRpc\(pathName, payload\)\)/, 'every RPC passes the op envelope');
   });
+
+  // --- review round 2 (Astra): one check per finding ---------------------------------------------
+  const lostClick = async () => {
+    inputMode = 'reset';
+    await run('browser_click', { ref: 1, observe: 'none' });
+    inputMode = 'ok';
+    assert.equal(inapp.inAppTabSlotState(SID, 't1'), 'lost');
+    return [...requests].reverse().find((r) => r.route === 'click')?.body.opId as string;
+  };
+
+  await check('round 2 item 1: frame coverage is checked before an ordinary hit is trusted (framed, unconfirmed or capped reads refuse)', async () => {
+    await publish();
+    const from = requests.length;
+    // An ordinary main-page row (Continue) is under the point, but a child frame was scanned:
+    // a protected control in an unread or partly read frame could overlap it.
+    snapshotFacts = { ...FULL_READ, framesScanned: 1 };
+    assert.match(await run('browser_vision_click', { x: 50, y: 15 }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(50, 15\)/);
+    // Frame coverage cannot be confirmed (frame read missing): same.
+    snapshotFacts = { viewportWidth: 1280, viewportHeight: 800 };
+    assert.match(await run('browser_vision_click', { x: 50, y: 15 }), /could not read what is at \(50, 15\)/);
+    // Frame rows on the page (scan count 0 does not hide them).
+    snapshotFacts = FULL_READ;
+    snapshotElements = [...SMALL_ELEMENTS, { ref: 8, role: 'a', tag: 'a', name: 'Ad', isInput: false, selector: '', frame: 'ads.example', bounds: box(900, 700) }];
+    assert.match(await run('browser_drag', { from_x: 50, from_y: 15, to_x: 250, to_y: 15 }), /could not read what is at \(50, 15\)/, 'drag ends too');
+    // Main page at its element cap, ordinary row under the point.
+    snapshotElements = [SMALL_ELEMENTS[0], ...Array.from({ length: 239 }, (_, i) => ({ ref: i + 2, role: 'a', tag: 'a', name: `Link ${i}`, isInput: false, selector: '', bounds: box(0, 5000 + i * 40) }))];
+    assert.match(await run('browser_vision_click', { x: 50, y: 15 }), /could not read what is at \(50, 15\)/);
+    // A protected hit on an unconfirmed read still gets the manual handoff.
+    snapshotElements = SMALL_ELEMENTS;
+    snapshotFacts = { ...FULL_READ, framesScanned: 1 };
+    assert.match(await run('browser_vision_click', { x: 50, y: 55 }), /BLOCKED \(manual only\): Prometheus stopped at button "Send"/);
+    snapshotFacts = FULL_READ;
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no input');
+    // A main-frame page with full coverage keeps working (hits and empty points).
+    assert.match(await run('browser_vision_click', { x: 50, y: 15, observe: 'none' }), /^Vision-clicked \(50, 15\)/);
+    assert.match(await run('browser_vision_click', { x: 500, y: 500, observe: 'none' }), /^Vision-clicked \(500, 500\)/);
+  });
+
+  await check('round 2 item 2: browser_vision_type classifies its focus click live, like the vision click', async () => {
+    const from = requests.length;
+    assert.match(await run('browser_vision_type', { x: 50, y: 55, text: 'hi' }), /^ERROR: BLOCKED \(manual only\): Prometheus stopped at button "Send"/);
+    snapshotFacts = { ...FULL_READ, framesScanned: 1 };
+    assert.match(await run('browser_vision_type', { x: 500, y: 500, text: 'hi' }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    snapshotFacts = FULL_READ;
+    assert.match(await run('browser_vision_type', { x: -5, y: 10, text: 'hi' }), /^ERROR: UNSUPPORTED FORM: coordinates must be finite, non-negative/);
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no focus click, no text');
+    const before = requests.length;
+    assert.match(await run('browser_vision_type', { x: 50, y: 135, text: 'hi', observe: 'none' }), /^Typed at \(50, 135\)/, 'an ordinary field still works');
+    assert.deepEqual(requests.slice(before).filter((r) => r.route === 'input').map((r) => r.body.action), ['click', 'text']);
+  });
+
+  await check('round 2 item 3: a click-and-download op stays running until its click settles, not when the download waiter does', async () => {
+    assert.match(mainSrc, /captureClickedDownload\(wc, payload,\s+active => trackNativeOperationInput\(payload, clickNativeBrowserSurface\(payload, wc, active\)\)\)/, 'the click callback is tracked by the op');
+    const env = electronEnvelope({ wc: { isDestroyed: () => false, executeJavaScript: async () => {} }, meta: {} });
+    assert.equal(typeof env.track, 'function', 'the envelope tracks route input');
+    let finishClick!: () => void;
+    const click = new Promise<void>((r) => { finishClick = r; });
+    const opId = inapp.newInAppOperationId();
+    const payload = { opId, sessionId: 's', ref: 3 };
+    let replied = false;
+    // The download waiter times out while the click is still running.
+    const reply = env.runNativeOperation('/click-download', payload, async () => {
+      env.track(payload, click);
+      throw new Error('Timed out waiting for this tab to finish downloading.');
+    }).catch((e: any) => e).finally(() => { replied = true; });
+    await sleep(30);
+    assert.equal(env.gate.status(opId).state, 'running', 'not done while the click can still send input');
+    assert.equal(replied, false);
+    finishClick();
+    assert.match(String((await reply)?.message), /^Timed out waiting/);
+    assert.equal(env.gate.status(opId).state, 'done');
+    // A cancelled click (it refused itself) also ends the op.
+    const op2 = inapp.newInAppOperationId();
+    const p2 = { opId: op2, sessionId: 's', ref: 3 };
+    await assert.rejects(env.runNativeOperation('/click-download', p2, async () => {
+      env.track(p2, Promise.reject(new Error('Download tab changed before the click.')));
+      throw new Error('Timed out waiting for this tab to finish downloading.');
+    }), /Timed out/);
+    assert.equal(env.gate.status(op2).state, 'done');
+  });
+
+  await check('round 2 item 4: a download or key op arms its dialog answer only after its last refusal check, and clears it on every exit', async () => {
+    const calls: string[] = [];
+    const meta: any = {};
+    const env = electronEnvelope({ wc: { isDestroyed: () => false, executeJavaScript: async (code: string) => { calls.push(code); } }, meta });
+    // A key op refused by its own pre-input check: nothing armed, the slot freed, the op done.
+    const opId = inapp.newInAppOperationId();
+    await assert.rejects(env.runNativeOperation('/input', { opId, sessionId: 's', action: 'key', key: 'Enter', dialog: { accept: true } }, async () => {
+      throw new Error('Browser tab already has an active input sequence.');
+    }), /active input sequence/);
+    assert.deepEqual(calls, [], 'no dialog answer armed for a refused key op');
+    assert.equal(meta.dialogArm, undefined);
+    assert.equal(meta.dialogOwner, null, 'dialog slot freed');
+    assert.equal(env.gate.status(opId).state, 'done');
+    // A key op that passed its checks arms through the route and is cleared even when it then fails.
+    const op2 = inapp.newInAppOperationId();
+    const p2: any = { opId: op2, sessionId: 's', action: 'key', key: 'Enter', dialog: { accept: true } };
+    await assert.rejects(env.runNativeOperation('/input', p2, async () => { await env.arm(p2); throw new Error('Page crashed during input.'); }), /Page crashed/);
+    assert.equal(calls.length, 2, calls.join(' | '));
+    assert.match(calls[1], /__prometheusPromptAnswer = undefined/);
+    assert.equal(meta.dialogArm, null);
+    // Source order: the key branch arms after its active-sequence refusal; the download click arms after its last refusal, and none follows.
+    const input = mainSrc.slice(mainSrc.indexOf('async function inputNativeBrowserSurface('), mainSrc.indexOf('async function dragNativeBrowserSurface('));
+    const busyAt = input.indexOf("throw new Error('Browser tab already has an active input sequence.');");
+    assert.ok(busyAt > 0 && input.indexOf('await armNativeOperationDialog(payload);', busyAt) > busyAt && input.indexOf('await armNativeOperationDialog(payload);', busyAt) < input.indexOf("dbg.sendCommand('Input.dispatchKeyEvent'"), 'key: refusal check, arm, then keys');
+    const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
+    const armAt = click.indexOf('await armNativeOperationDialog(payload);');
+    assert.ok(armAt > click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');"), 'download: armed after its last refusal check');
+    assert.doesNotMatch(click.slice(armAt, click.indexOf('clickNativeAt(')), /throw /, 'no refusal between the arm and the click');
+  });
+
+  await check('round 2 item 5: a snapshot that started before the lost op was reported done does not unlock the tab', async () => {
+    await publish();
+    const lostOp = await lostClick();
+    snapshotDelayMs = 200;
+    const snaps = () => requests.filter((r) => r.route === 'snapshot').length;
+    const started = snaps();
+    const early = inhouseActions.browserSnapshotInHouse(SID);
+    for (let i = 0; i < 100 && snaps() === started; i += 1) await sleep(5);
+    // The early snapshot is in flight; now the lost op is reported done.
+    opStates.set(lostOp, 'done');
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^ERROR: STALE \(observe again\): an earlier click on this tab finished without a reply/);
+    snapshotDelayMs = 0;
+    assert.doesNotMatch(await early, /^ERROR/, 'the early snapshot returned (after the op was reported done)');
+    const from = requests.length;
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, 'it started before: still locked');
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), []);
+    await publish();
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'a snapshot started after it unlocks');
+  });
+
+  await check('round 2 item 6: scroll and scroll-collect wheel input take the per-tab op slot', async () => {
+    await publish();
+    const lostOp = await lostClick();
+    const from = requests.length;
+    assert.match(await browserTools.browserScroll(SID, 'down', 1, { observe: 'none' }), /^ERROR: OUTCOME UNKNOWN: an earlier click on this tab got no reply/);
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no wheel while the old op may still run');
+    const tools = fs.readFileSync(path.join(repoRoot, 'src/gateway/browser-tools.ts'), 'utf8');
+    assert.doesNotMatch(tools, /callInHouseBrowser\('input', \{ sessionId: resolved, action: 'wheel'/, 'no raw wheel RPC left (scroll, scroll-collect, scroll-collect v2)');
+    assert.equal((tools.match(/callInAppInput\('input', \{ sessionId: resolved, action: 'wheel'/g) || []).length, 3);
+    opStates.set(lostOp, 'done');
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/);
+    await publish();
+    const before = requests.length;
+    assert.match(await browserTools.browserScroll(SID, 'down', 1, { observe: 'none' }), /^Scrolled down/);
+    const wheel = requests.slice(before).find((r) => r.route === 'input');
+    assert.equal(wheel?.body.action, 'wheel');
+    assert.ok(wheel?.body.opId, 'the wheel carries an op id');
+  });
+}
+
+/**
+ * The Electron op envelope (electron/main.js, from the dialog-scope map to
+ * routeNativeBrowserRpc) with the real op gate and dialog scopes, against one
+ * fake tab. Route bodies are supplied by the test as run().
+ */
+function electronEnvelope(tab: { wc: any; meta: any }): any {
+  const fn = (sig: string) => { const s = mainSrc.indexOf(sig); assert.ok(s >= 0, sig); return mainSrc.slice(s, mainSrc.indexOf('\n}\n', s) + 2); };
+  const routes = /const NATIVE_INPUT_ROUTES = new Set\([^)]*\);/.exec(mainSrc)?.[0] || '';
+  assert.ok(routes, 'NATIVE_INPUT_ROUTES');
+  const start = mainSrc.indexOf('const nativeOperationDialogScopes = new WeakMap();');
+  const end = mainSrc.indexOf('async function routeNativeBrowserRpc(');
+  assert.ok(start > 0 && end > start, 'op envelope region');
+  const body = [
+    fn('function createNativeOperationGate('), fn('function createNativeOperationDialogs('), fn('function nativeInputRefError('), routes,
+    'const nativeOperationGate = createNativeOperationGate();',
+    'const nativeOperationDialogs = createNativeOperationDialogs({ resolveTab: () => tab, waitMs: 200 });',
+    mainSrc.slice(start, end),
+    'return { runNativeOperation, gate: nativeOperationGate, arm: armNativeOperationDialog, track: typeof trackNativeOperationInput === "function" ? trackNativeOperationInput : null };',
+  ].join('\n');
+  return new Function('tab', body)(tab);
 }
 
 const mainSrc = fs.readFileSync(path.join(repoRoot, 'electron/main.js'), 'utf8');

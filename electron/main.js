@@ -4250,14 +4250,13 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   }
   await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
     points: [{ ref: payload.ref, x: located.x, y: located.y }] });
-  // The download waiter can time out during the awaited checks above (and the
-  // dialog arm below): re-check right before input, so no click goes out after
-  // the waiter (and with it this operation) already ended.
+  // The download waiter can time out during the awaited checks above: re-check
+  // after them. This is the last refusal check; the operation itself stays
+  // running until this click settles (trackNativeOperationInput).
   const downloadTabChanged = () => !!expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc);
   if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
-  // A page-dialog answer is armed only for a click that passed every check.
+  // A page-dialog answer is armed only after the last refusal check (no refusal follows).
   await armNativeOperationDialog(payload);
-  if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
@@ -4340,6 +4339,7 @@ async function inputNativeBrowserSurface(payload = {}) {
   const pageEval = (code, what) => withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what);
   const action = String(payload.action || '').trim().toLowerCase();
   if (action === 'text') {
+    await armNativeOperationDialog(payload);
     await leaseNativeBrowserActivity(view);
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach('1.3');
@@ -4358,6 +4358,8 @@ async function inputNativeBrowserSurface(payload = {}) {
     wc.once('destroyed', abort);
     let timeout;
     try {
+      // Dialog answer: armed only after the key op's last refusal check above.
+      await armNativeOperationDialog(payload);
       // CDP delivers to this specific renderer without activating another OS window.
       // The same debugger is already used for client-hints; never detach it here.
       const dbg = wc.debugger;
@@ -4391,6 +4393,7 @@ async function inputNativeBrowserSurface(payload = {}) {
     const deltaX = Number(payload.deltaX || 0);
     const deltaY = Number(payload.deltaY || 0);
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) throw new Error('Invalid wheel delta.');
+    await armNativeOperationDialog(payload);
     const readScroll = `(() => { const s = document.scrollingElement || document.documentElement; return { y: Math.round(s.scrollTop || window.scrollY || 0), x: Math.round(s.scrollLeft || window.scrollX || 0), w: innerWidth, h: innerHeight }; })()`;
     let before = await pageEval(readScroll, 'the scroll').catch(() => null);
     // Default to the viewport centre: a fixed (60,180) point lands on sidebars
@@ -4445,6 +4448,7 @@ async function inputNativeBrowserSurface(payload = {}) {
     const moved = !!(before && after && (before.y !== after.y || before.x !== after.x));
     return { ok: true, moved, method, before, after };
   } else if (action === 'click') {
+    await armNativeOperationDialog(payload);
     await leaseNativeBrowserActivity(view);
     await ensureNativeHiddenSurfacePaint(view);
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
@@ -5041,12 +5045,14 @@ const nativeOperationDialogs = createNativeOperationDialogs({
 });
 // The payload object of a running operation -> its dialog scope.
 const nativeOperationDialogScopes = new WeakMap();
-// Routes whose executor runs assertNativeDispatchTarget: they arm the answer
-// right after that check passes (armNativeOperationDialog), never before.
-const NATIVE_TARGET_CHECKED_ROUTES = new Set(['/click', '/click-download', '/drag']);
+// Routes that arm the answer themselves, after their last refusal check
+// (armNativeOperationDialog): click, click-download and drag right after
+// assertNativeDispatchTarget (and the download re-check); /input after its
+// tab and active-sequence checks. Never before.
+const NATIVE_SELF_ARMING_ROUTES = new Set(['/click', '/click-download', '/drag', '/input']);
 
-// Arm this operation's dialog answer (no-op without one). Click and drag call
-// it right after their dispatch check; other input routes right before they run.
+// Arm this operation's dialog answer (no-op without one). Self-arming routes
+// call it after their last refusal check; other input routes right before they run.
 async function armNativeOperationDialog(payload = {}) {
   await nativeOperationDialogs.arm(nativeOperationDialogScopes.get(payload));
 }
@@ -5055,8 +5061,24 @@ async function clearNativeOperationDialog(scope) {
   await nativeOperationDialogs.clear(scope);
 }
 
+// Input a route started that can outlive the route's own promise (the
+// click-and-download click: the download waiter may settle first). The op is
+// not done until every tracked input resolved or was cancelled.
+const nativeOperationInputs = new WeakMap();
+function trackNativeOperationInput(payload, input) {
+  const list = nativeOperationInputs.get(payload);
+  if (list) list.push(input); else nativeOperationInputs.set(payload, [input]);
+  return input;
+}
+async function settleNativeOperationInputs(payload) {
+  const list = nativeOperationInputs.get(payload) || [];
+  for (let i = 0; i < list.length; i += 1) await Promise.resolve(list[i]).catch(() => {});
+  nativeOperationInputs.delete(payload);
+}
+
 // Every input route: strict refs first; an op id is accepted once and marked
-// done when the route settles, after its dialog answer (if any) is cleared.
+// done when the route AND any input it started settled, after its dialog
+// answer (if any) is cleared.
 async function runNativeOperation(pathName, payload, run) {
   if (!NATIVE_INPUT_ROUTES.has(pathName)) return run();
   const refError = nativeInputRefError(payload || {});
@@ -5068,10 +5090,11 @@ async function runNativeOperation(pathName, payload, run) {
     dialogScope = nativeOperationDialogs.reserve(payload);
     if (dialogScope) {
       nativeOperationDialogScopes.set(payload, dialogScope);
-      if (!NATIVE_TARGET_CHECKED_ROUTES.has(pathName)) await armNativeOperationDialog(payload);
+      if (!NATIVE_SELF_ARMING_ROUTES.has(pathName)) await armNativeOperationDialog(payload);
     }
     return await run();
   } finally {
+    await settleNativeOperationInputs(payload);
     try { await clearNativeOperationDialog(dialogScope); } finally { nativeOperationGate.end(payload.opId); }
   }
 }
@@ -5108,7 +5131,7 @@ async function routeNativeBrowserRpc(pathName, payload) {
     case '/click-download': {
       const { wc } = requireNativeViewForSession(payload.sessionId);
       return require('./browser-download.cjs').captureClickedDownload(wc, payload,
-        active => clickNativeBrowserSurface(payload, wc, active));
+        active => trackNativeOperationInput(payload, clickNativeBrowserSurface(payload, wc, active)));
     }
     case '/fill': return fillNativeBrowserSurface(payload);
     case '/upload-file': {

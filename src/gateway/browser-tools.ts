@@ -1440,7 +1440,10 @@ export async function browserScroll(
     const resolved = resolveSessionId(sessionId);
     const amount = Math.min(Math.max(Number(multiplier || 1) || 1, 0.25), 5);
     const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * amount);
-    const wheel: any = await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
+    // Wheel input takes the tab's op slot like every other agent input.
+    let wheel: any;
+    try { wheel = await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 }); }
+    catch (err: any) { return describeInAppInputFailure('scroll', err); }
     // Older Electron builds return only { ok }; treat unknown as moved.
     const moved = wheel?.moved !== false;
     const where = wheel?.after && typeof wheel.after.y === 'number' ? ` (scrollY ${wheel.before?.y ?? '?'} -> ${wheel.after.y})` : '';
@@ -1753,7 +1756,7 @@ async function browserScrollCollectInHouse(
       const previousScrollY = Number(previousState?.scrollY || 0);
       if (!isInitialPass) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * mult);
-        await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
+        await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
       const state = await readInHouseScrollCollectionPage(resolved, Math.max(0, maxChars - totalChars));
@@ -1846,7 +1849,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
       const previousScrollY = Number(before?.scrollY || 0);
       if (pass > 0) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * multiplier);
-        await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
+        await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
       const state = await readInHouseScrollCollectionPage(resolved, 200);
@@ -3146,14 +3149,18 @@ export async function browserVisionType(
   const recovery = await recoverInHouseSessionMapping(resolvedVType);
   if (recovery?.error) return recovery.error;
   if (getInHouseSession(resolvedVType)) {
-    let px = Math.round(Number(x) || 0);
-    let py = Math.round(Number(y) || 0);
-    if (!Number.isFinite(px) || !Number.isFinite(py)) return 'ERROR: x and y must be valid numbers.';
+    // Same path as browser_vision_click: never coerce a bad point to 0, and
+    // classify what is under the focus click live before any input.
+    if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y)) || x == null || y == null) return 'ERROR: x and y must be valid numbers.';
+    let px = Math.round(Number(x));
+    let py = Math.round(Number(y));
     const lastShot = getLastBrowserScreenshot(resolvedVType);
     if (lastShot?.normalized === true && lastShot.coordinateScale) {
       px = Math.round(px * lastShot.coordinateScale.x);
       py = Math.round(py * lastShot.coordinateScale.y);
     }
+    const refused = await inAppTargetRefusal(resolvedVType, 'browser_vision_click', [{ x: px, y: py }]);
+    if (refused) return `ERROR: ${refused}`;
     try {
       await callInAppInput('input', { sessionId: resolvedVType, action: 'click', x: px, y: py });
       await new Promise((r) => setTimeout(r, 200));

@@ -15,8 +15,8 @@
  *    that the desktop app accepts at most once. One input runs per tab at a
  *    time (the slot is taken synchronously). A lost, unreadable or unknown
  *    reply locks that tab until the desktop app reports the operation finished
- *    (/op-status) AND a snapshot is returned after that; an observe taken while
- *    the operation may still run does not unlock it.
+ *    (/op-status) AND a snapshot that STARTED after that is returned; an
+ *    observe started while the operation may still run does not unlock it.
  *  - Dialog answers (dialog / dialog_text) ride on the op itself, so they are
  *    armed only for an action the gate allowed, only on that tab, and cleared
  *    when that operation ends. Gate refusals never reach the desktop app.
@@ -142,7 +142,7 @@ export function newInAppOperationId(now = Date.now()): string {
  */
 type TabSlot = { state: 'inflight' | 'checking' | 'lost' | 'ended'; opId: string; route: string; since: number; endedSeq?: number };
 const tabSlots = new Map<string, TabSlot>();
-// Monotonic order of "lost op found finished" vs "the agent observed this tab".
+// Monotonic order of "lost op found finished" vs "a returned snapshot of this tab started".
 let observationSeq = 0;
 const lastObservedSeq = new Map<string, number>();
 
@@ -150,9 +150,19 @@ function tabKey(sessionId: string, tabId: string): string {
   return `${resolveSessionId(sessionId)}::${tabId || '-'}`;
 }
 
-/** A snapshot whose rows were returned to the agent for this tab (unlocks an ended slot). */
-export function noteInAppObservation(sessionId: string, tabId: string): void {
-  lastObservedSeq.set(tabKey(sessionId, tabId), ++observationSeq);
+/**
+ * Stamp taken right before a snapshot is requested. Only a snapshot that
+ * STARTED after a lost operation was reported done can unlock its tab: one
+ * that was already running may show the page from before that op finished.
+ */
+export function beginInAppObservation(): number {
+  return ++observationSeq;
+}
+
+/** A snapshot whose rows were returned to the agent for this tab (unlocks an ended slot), stamped with its start. */
+export function noteInAppObservation(sessionId: string, tabId: string, startedSeq: number): void {
+  const key = tabKey(sessionId, tabId);
+  if (startedSeq > (lastObservedSeq.get(key) || 0)) lastObservedSeq.set(key, startedSeq);
 }
 
 /** Ask the desktop app whether a lost operation can still send input. */
@@ -345,7 +355,7 @@ const MAIN_ELEMENT_LIMIT = 240;
  * outside = the point is not inside the page's viewport (refused: the desktop
  * app would dispatch a different point than the one classified).
  */
-async function readLiveOwners(sessionId: string, target: InAppTarget): Promise<{ labels: string[] | null; outside?: boolean }> {
+async function readLiveOwners(sessionId: string, target: InAppTarget): Promise<{ labels: string[] | null; outside?: boolean; unconfirmed?: boolean }> {
   let read: LiveRead | null = null;
   try { read = await callInHouseBrowser('snapshot', { sessionId }, 15_000); } catch { return { labels: null }; }
   const elements = (Array.isArray(read?.elements) ? read!.elements : null) as LiveElement[] | null;
@@ -369,16 +379,19 @@ async function readLiveOwners(sessionId: string, target: InAppTarget): Promise<{
     return !!b && [b.x, b.y, b.width, b.height].every((v) => typeof v === 'number' && Number.isFinite(v))
       && x >= b.x! && x <= b.x! + b.width! && y >= b.y! && y <= b.y! + b.height!;
   });
-  if (hits.length) return { labels: hits.map(label) };
-  // Nothing found under the point: trust that only when the read is known
-  // complete. The main page must be under its element cap, and no child frame
-  // may have been scanned: a frame's scan can fail or stop at its own limit,
-  // and the snapshot carries no frame bounds, so a protected control inside
-  // any frame could hide under an "empty" point.
+  // Completeness first (before any hit is trusted): the read covers the point
+  // only on a main-frame page under its element cap. Any child frame (frame
+  // rows, frames scanned) or unconfirmed frame coverage (framesScanned missing
+  // or not 0) means a protected control inside an unread or partly read frame
+  // could sit under the point, under an ordinary row too. PR A limitation: PR B
+  // lifts it with the frame-owner signal.
   const mainCount = elements.filter((el) => !el.frame).length;
   const frameRows = elements.length - mainCount;
-  if (mainCount >= MAIN_ELEMENT_LIMIT || frameRows > 0 || read?.framesScanned !== 0) return { labels: null };
-  return { labels: [] };
+  const confirmed = mainCount < MAIN_ELEMENT_LIMIT && frameRows === 0 && read?.framesScanned === 0;
+  if (!hits.length) return { labels: confirmed ? [] : null };
+  // Hits are still classified (a protected one gets the manual handoff); an
+  // unconfirmed read then refuses the ordinary rest as unreadable.
+  return { labels: hits.map(label), unconfirmed: !confirmed };
 }
 
 function describeTarget(target: InAppTarget): string {
@@ -421,6 +434,7 @@ export async function inAppTargetRefusal(
     if (badPoint) return badPoint;
     if (mode === 'off') continue;
     let labels: string[];
+    let unconfirmed = false;
     if (parsed.kind === 'ref') {
       const row = getInAppRefTarget(resolved, parsed.ref);
       if (!row) return finalActionOutcomeLine('stale', `@${parsed.ref} is not in the browser snapshot rows you were shown. Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`);
@@ -430,10 +444,9 @@ export async function inAppTargetRefusal(
       if (live.outside) {
         return finalActionOutcomeLine('unsupported', `${describeTarget(target)} is outside the page's visible area. Nothing was sent. Take a fresh screenshot or snapshot and use a point inside the page, or a ref.`);
       }
-      if (live.labels === null) {
-        return finalActionOutcomeLine('unsupported', `Prometheus could not read what is at ${describeTarget(target)} without running page script, so it cannot tell whether it is a final action. Nothing was sent. Take browser_observe(action:"snapshot") and use a ref from it.`);
-      }
+      if (live.labels === null) return unreadableTarget(target);
       labels = live.labels;
+      unconfirmed = live.unconfirmed === true;
     } else {
       continue;
     }
@@ -443,8 +456,13 @@ export async function inAppTargetRefusal(
       const cls = classifyFinalActionTarget({ surface: 'browser', toolName, intent });
       if (cls.level !== 'ordinary') return finalActionManualHandoff(label || intent, verb);
     }
+    if (unconfirmed) return unreadableTarget(target);
   }
   return '';
+}
+
+function unreadableTarget(target: InAppTarget): string {
+  return finalActionOutcomeLine('unsupported', `Prometheus could not read what is at ${describeTarget(target)} without running page script, so it cannot tell whether it is a final action. Nothing was sent. Take browser_observe(action:"snapshot") and use a ref from it.`);
 }
 
 /**
