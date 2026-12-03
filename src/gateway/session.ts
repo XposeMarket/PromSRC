@@ -53,6 +53,7 @@ import {
   storageFilePath,
 } from './storage/storage-paths';
 import type { ExternalImportBinding, ImportedHistoricalEvent } from './imports/import-types';
+import { normalizeExternalImport, normalizeExternalImportSummary } from './session-external-import';
 import {
   isExternalAgentId,
   normalizeExternalAgentBinding,
@@ -1193,12 +1194,15 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
       ? input.canvasProjectLabel
       : null,
     canvasProjectLink: normalizeCanvasProjectLink(input?.canvasProjectLink),
+    // The index writers emit the goal and import provenance; dropping them here
+    // erased both from every row on the next whole-index save.
+    mainChatGoal: normalizeMainChatGoal(input?.mainChatGoal, id),
     chatModelRoute: normalizeChatModelRoute(input?.chatModelRoute),
     // Rows from an older derivation read as not computed so the index rehydrates them once.
     lastModel: Number(input?.lastModelVersion) === SESSION_LAST_MODEL_VERSION ? normalizeSessionModelRef(input?.lastModel) : undefined,
     lastModelVersion: SESSION_LAST_MODEL_VERSION,
     voiceRoom: input?.voiceRoom && typeof input.voiceRoom === 'object' ? input.voiceRoom as VoiceRoomMetadata : null,
-    externalImport: normalizeExternalImport(input?.externalImport),
+    externalImport: normalizeExternalImportSummary(input?.externalImport),
     externalAgent: normalizeExternalAgentSummary(input?.externalAgent),
   };
 }
@@ -1271,40 +1275,6 @@ function normalizeSidebarOrder(input: any): number | undefined {
   const value = Number(input);
   if (!Number.isFinite(value)) return undefined;
   return Math.max(Number.MIN_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(value)));
-}
-
-function normalizeExternalImport(input: any): ExternalImportBinding | undefined {
-  if (!input || typeof input !== 'object') return undefined;
-  const source = input.source && typeof input.source === 'object' ? input.source : {};
-  const provider = String(source.provider || '').trim().slice(0, 120);
-  const adapter = String(source.adapter || '').trim().slice(0, 120);
-  const sourceLabel = String(source.sourceLabel || provider || 'Imported source').trim().slice(0, 240);
-  const jobId = String(input.jobId || '').trim().slice(0, 160);
-  const dedupeKey = String(input.dedupeKey || '').trim().slice(0, 160);
-  if (!provider || !adapter || !jobId || !dedupeKey) return undefined;
-  const sourceIdentity = {
-    provider,
-    adapter: adapter as any,
-    sourceLabel,
-    ...(String(source.sourceAccountId || '').trim() ? { sourceAccountId: String(source.sourceAccountId).trim().slice(0, 240) } : {}),
-    ...(String(source.sourceConversationId || '').trim() ? { sourceConversationId: String(source.sourceConversationId).trim().slice(0, 300) } : {}),
-    ...(String(source.sourceSessionKey || '').trim() ? { sourceSessionKey: String(source.sourceSessionKey).trim().slice(0, 300) } : {}),
-    ...(String(source.sourceFile || '').trim() ? { sourceFile: String(source.sourceFile).trim().slice(0, 500) } : {}),
-    inputDigest: String(source.inputDigest || '').trim().slice(0, 160),
-    importedAt: String(source.importedAt || input.importedAt || '').trim().slice(0, 80) || new Date().toISOString(),
-  };
-  return {
-    version: 1,
-    jobId,
-    dedupeKey,
-    source: sourceIdentity,
-    continuation: 'prometheus',
-    sourceResume: 'unsupported',
-    importedMessageCount: Math.max(0, Math.floor(Number(input.importedMessageCount) || 0)),
-    importedEventCount: Math.max(0, Math.floor(Number(input.importedEventCount) || 0)),
-    importedResourceCount: Math.max(0, Math.floor(Number(input.importedResourceCount) || 0)),
-    importedAt: String(input.importedAt || source.importedAt || '').trim() || new Date().toISOString(),
-  };
 }
 
 function normalizeExternalAgentSummary(input: any): ExternalAgentSummary | undefined {

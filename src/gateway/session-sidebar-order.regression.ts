@@ -152,6 +152,125 @@ async function legacyScenario(): Promise<void> {
   console.log('session sidebar order legacy cold+cached: ok');
 }
 
+const PROVENANCE_CHILD_ENV = 'SIDEBAR_ORDER_PROVENANCE_CHILD';
+const PROV_PLAIN = 'prov_plain_a';
+const PROV_LIVE = 'prov_live_b';
+const PROV_REBUILT = 'prov_rebuilt_d';
+const PROV_FRESH = 'prov_fresh_c';
+
+/** Full binding exactly as a transcript-rebuilt index row stores it. */
+function rebuiltImport(id: string) {
+  return {
+    version: 1,
+    jobId: `job_${id}`,
+    dedupeKey: `dk_${id}`,
+    source: { provider: 'chatgpt', adapter: 'chatgpt-export', sourceLabel: 'ChatGPT export', inputDigest: `digest_${id}`, importedAt: LEGACY_IMPORT_AT },
+    continuation: 'prometheus',
+    sourceResume: 'unsupported',
+    importedMessageCount: 3,
+    importedEventCount: 1,
+    importedResourceCount: 0,
+    importedAt: LEGACY_IMPORT_AT,
+  };
+}
+
+function readIndexRows(root: string): Record<string, any> {
+  return JSON.parse(fs.readFileSync(path.join(root, '.prometheus', 'sessions', '_index.json'), 'utf-8')).summaries;
+}
+
+/** Child processes for the index round-trip: write rows via the real writer, then cold-load them. */
+async function provenanceScenario(mode: string): Promise<void> {
+  const sessionApi = await import('./session');
+  const root = String(process.env.PROMETHEUS_DATA_DIR);
+  if (mode === 'write') {
+    sessionApi.addMessage(PROV_PLAIN, { role: 'user', content: 'plain chat', timestamp: Date.now() });
+    sessionApi.flushSession(PROV_PLAIN);
+    sessionApi.addMessage(PROV_LIVE, { role: 'user', content: 'imported chat with a goal', timestamp: Date.now() + 1 });
+    sessionApi.setMainChatGoal(PROV_LIVE, { goal: 'Keep provenance on reorder', status: 'active' } as any);
+    (sessionApi.getSession(PROV_LIVE) as any).externalImport = rebuiltImport(PROV_LIVE);
+    sessionApi.flushSession(PROV_LIVE);
+    await sessionApi.waitForSessionIndexRepair();
+    return;
+  }
+  const expected = JSON.parse(String(process.env.SIDEBAR_ORDER_PROVENANCE_EXPECTED));
+  if (mode === 'save') {
+    // An ordinary save of an unrelated chat rewrites the whole loaded index.
+    sessionApi.addMessage(PROV_FRESH, { role: 'user', content: 'unrelated chat', timestamp: Date.now() });
+    sessionApi.flushSession(PROV_FRESH);
+  } else {
+    // Cold boot, reorder only the plain chat; the provenance rows are omitted.
+    const out = sessionApi.reorderSessionSidebar([PROV_PLAIN], { channel: 'web', state: 'all' });
+    assert.equal(out[0]?.id, PROV_PLAIN);
+  }
+  await sessionApi.waitForSessionIndexRepair();
+  const rows = readIndexRows(root);
+  assert.ok(rows[mode === 'save' ? PROV_FRESH : PROV_PLAIN], `${mode}: index was not rewritten`);
+  for (const id of [PROV_LIVE, PROV_REBUILT]) {
+    assert.deepEqual(rows[id]?.mainChatGoal, expected[id].mainChatGoal, `${mode}: ${id} lost mainChatGoal`);
+    assert.deepEqual(rows[id]?.externalImport, expected[id].externalImport, `${mode}: ${id} lost externalImport`);
+  }
+  console.log(`session index provenance round-trip (${mode}): ok`);
+}
+
+function runProvenanceChild(root: string, mode: string, expected?: Record<string, any>): void {
+  const child = spawnSync(process.execPath, [...process.execArgv, __filename], {
+    env: {
+      ...process.env,
+      PROMETHEUS_DATA_DIR: root,
+      PROMETHEUS_WORKSPACE_DIR: root,
+      [PROVENANCE_CHILD_ENV]: mode,
+      SIDEBAR_ORDER_PROVENANCE_EXPECTED: JSON.stringify(expected || {}),
+    },
+    stdio: 'inherit',
+  });
+  assert.equal(child.status, 0, `index provenance scenario failed: ${mode}`);
+}
+
+/**
+ * The index loader must keep what the index writers emit: mainChatGoal, the
+ * compact live-session externalImport, and the full transcript-rebuilt one.
+ * Provenance rows have no transcript, so nothing can re-heal them from disk.
+ */
+function provenanceRoundTrip(): void {
+  const seedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-session-index-prov-'));
+  const roots: string[] = [seedRoot];
+  try {
+    runProvenanceChild(seedRoot, 'write');
+    const sessionsDir = path.join(seedRoot, '.prometheus', 'sessions');
+    const indexPath = path.join(sessionsDir, '_index.json');
+    const index = JSON.parse(fs.readFileSync(indexPath, 'utf-8'));
+    const live = index.summaries[PROV_LIVE];
+    assert.equal(live?.mainChatGoal?.goal, 'Keep provenance on reorder', 'writer did not emit mainChatGoal');
+    assert.equal(live?.externalImport?.source?.provider, 'chatgpt', 'writer did not emit externalImport');
+    index.summaries[PROV_REBUILT] = {
+      ...live,
+      id: PROV_REBUILT,
+      mainChatGoal: { ...live.mainChatGoal, sessionId: PROV_REBUILT },
+      externalImport: rebuiltImport(PROV_REBUILT),
+    };
+    fs.writeFileSync(indexPath, JSON.stringify(index));
+    fs.rmSync(path.join(sessionsDir, `${PROV_LIVE}.json`), { force: true });
+    const expected = {
+      [PROV_LIVE]: index.summaries[PROV_LIVE],
+      [PROV_REBUILT]: index.summaries[PROV_REBUILT],
+    };
+    const failures: string[] = [];
+    for (const mode of ['save', 'reorder']) {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `prom-session-index-prov-${mode}-`));
+      roots.push(root);
+      fs.cpSync(path.join(seedRoot, '.prometheus', 'sessions'), path.join(root, '.prometheus', 'sessions'), { recursive: true });
+      try {
+        runProvenanceChild(root, mode, expected);
+      } catch (error) {
+        failures.push(String((error as Error)?.message || error));
+      }
+    }
+    assert.deepEqual(failures, [], 'session index lost provenance on a cold save or reorder');
+  } finally {
+    for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-session-sidebar-order-'));
   process.env.PROMETHEUS_DATA_DIR = root;
@@ -262,12 +381,17 @@ async function main(): Promise<void> {
     } finally {
       fs.rmSync(legacyRoot, { recursive: true, force: true });
     }
+
+    provenanceRoundTrip();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
 
-const entry = process.env[LEGACY_CHILD_ENV] === '1' ? legacyScenario : main;
+const provenanceMode = process.env[PROVENANCE_CHILD_ENV];
+const entry = provenanceMode
+  ? () => provenanceScenario(provenanceMode)
+  : process.env[LEGACY_CHILD_ENV] === '1' ? legacyScenario : main;
 entry().catch((error) => {
   console.error(error);
   process.exitCode = 1;
