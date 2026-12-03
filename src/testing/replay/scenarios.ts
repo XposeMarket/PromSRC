@@ -107,6 +107,251 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'skipped-parallel-group-leader',
+    kind: 'contract',
+    contract: 'Repeated calls skipped by the ordered loop stay skipped in mixed and fully parallel batches.',
+    input: {
+      message: 'Inspect the skill catalog and fetch two reference pages.',
+      tools: { web_fetch: (args) => ({ result: String(args.url) }) },
+      script: [
+        ...Array.from({ length: 5 }, () => ({ toolCalls: [{ name: 'skill_list', args: { query: 'catalog' } }] })),
+        { toolCalls: [
+          { name: 'skill_list', args: { query: 'catalog' } },
+          { name: 'web_fetch', args: { url: 'https://a.test' } },
+          { name: 'web_fetch', args: { url: 'https://a.test' } },
+        ] },
+        { toolCalls: [
+          { name: 'web_fetch', args: { url: 'https://b.test' } },
+          { name: 'skill_list', args: { query: 'catalog' } },
+        ] },
+        { text: 'Checked.' },
+      ],
+    },
+    check(run) {
+      assert.equal(run.dispatched.filter(name => name === 'skill_list').length, 5);
+      assert.equal(run.dispatched.filter(name => name === 'web_fetch').length, 3);
+      assert.equal(run.result?.text, 'Checked.');
+    },
+  },
+  {
+    id: 'blocked-read-stays-out-of-parallel-group',
+    kind: 'contract',
+    contract: 'A read the equivalent-failure guard blocks is never dispatched as a member of a parallel group.',
+    input: {
+      message: 'Read missing.txt and fetch the reference page.',
+      tools: {
+        web_fetch: (args) => ({ result: `body of ${args.url}` }),
+        read_file: () => ({ result: 'File not found: missing.txt', error: true }),
+      },
+      script: [
+        { toolCalls: [{ id: 'call_miss_1', name: 'read_file', args: { filename: 'missing.txt' } }] },
+        { toolCalls: [{ id: 'call_miss_2', name: 'read_file', args: { filename: 'missing.txt' } }] },
+        { toolCalls: [
+          { id: 'call_fetch_1', name: 'web_fetch', args: { url: 'https://a.test' } },
+          { id: 'call_miss_3', name: 'read_file', args: { filename: 'missing.txt' } },
+          { id: 'call_fetch_2', name: 'web_fetch', args: { url: 'https://a.test' } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      assert.deepEqual(run.dispatchedCalls.map(call => `${call.name} ${call.args?.url ?? call.args?.filename}`), [
+        'read_file missing.txt',
+        'read_file missing.txt',
+        'web_fetch https://a.test',
+        'web_fetch https://a.test',
+      ]);
+      const fed = new Map(toolMessagesIn(run.provider.requests[3]).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_miss_3') || '', /READ RETRY BLOCKED/);
+      assert.match(fed.get('call_fetch_1') || '', /body of https:\/\/a\.test/);
+      assert.match(fed.get('call_fetch_2') || '', /body of https:\/\/a\.test/);
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
+    id: 'skipped-lazy-group-leader-runs-members-serially',
+    kind: 'contract',
+    contract: 'When the ordered loop blocks a lazy group leader, the group never launches and its members run once, serially, without group metadata.',
+    input: {
+      message: 'Read missing.txt and fetch two reference pages.',
+      tools: {
+        web_fetch: (args) => ({ result: `body of ${args.url}` }),
+        read_file: () => ({ result: 'File not found: missing.txt', error: true }),
+      },
+      script: [
+        { toolCalls: [{ id: 'call_miss_1', name: 'read_file', args: { filename: 'missing.txt' } }] },
+        // Groups: [read, fetch a] then [read, fetch b]. The second leader passes
+        // preflight but fails the guard once the first read fails again.
+        { toolCalls: [
+          { id: 'call_miss_2', name: 'read_file', args: { filename: 'missing.txt' } },
+          { id: 'call_fetch_a', name: 'web_fetch', args: { url: 'https://a.test' } },
+          { id: 'call_miss_3', name: 'read_file', args: { filename: 'missing.txt' } },
+          { id: 'call_fetch_b', name: 'web_fetch', args: { url: 'https://b.test' } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      assert.deepEqual(run.dispatchedCalls.map(call => `${call.name} ${call.args?.url ?? call.args?.filename}`).sort(), [
+        'read_file missing.txt',
+        'read_file missing.txt',
+        'web_fetch https://a.test',
+        'web_fetch https://b.test',
+      ]);
+      const fed = new Map(toolMessagesIn(run.provider.requests[2]).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_miss_3') || '', /READ RETRY BLOCKED/);
+      assert.match(fed.get('call_fetch_b') || '', /body of https:\/\/b\.test/);
+      const toolCallEvent = (id: string) => run.events.find((entry) => entry.event === 'tool_call' && entry.data?.toolCallId === id)?.data;
+      assert.equal(toolCallEvent('call_fetch_a')?.parallelSize, 2, 'the launched group carries its metadata');
+      assert.equal(toolCallEvent('call_fetch_b')?.parallelGroupId, undefined, 'a member of a skipped group runs without group metadata');
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
+    id: 'loop-blocked-reordered-twin-stays-out-of-parallel-group',
+    kind: 'contract',
+    contract: 'A call the loop detector blocks under its key-order-independent identity is held before launch, even when its args key order differs from earlier repeats.',
+    input: {
+      message: 'Fetch the reference page.',
+      tools: { web_fetch: (args) => ({ result: `body of ${args.url}` }) },
+      script: [
+        // 4 + 3 calls with the same args in two key orders: the duplicate guard
+        // sees 4 and 3, the loop detector sees 7 of one call.
+        ...Array.from({ length: 4 }, () => ({ toolCalls: [{ name: 'web_fetch', args: { url: 'https://a.test', max_chars: 100 } }] })),
+        ...Array.from({ length: 3 }, () => ({ toolCalls: [{ name: 'web_fetch', args: { max_chars: 100, url: 'https://a.test' } }] })),
+        // Groups: [fetch c, twin] then [fetch c]. The twin is the 8th repeat.
+        { toolCalls: [
+          { id: 'call_fetch_c1', name: 'web_fetch', args: { url: 'https://c.test' } },
+          { id: 'call_twin', name: 'web_fetch', args: { max_chars: 100, url: 'https://a.test' } },
+          { id: 'call_fetch_c2', name: 'web_fetch', args: { url: 'https://c.test' } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      const urls = run.dispatchedCalls.map((call) => String(call.args?.url));
+      assert.equal(urls.filter((url) => url === 'https://a.test').length, 7, 'the loop-blocked twin never launches');
+      assert.equal(urls.filter((url) => url === 'https://c.test').length, 2);
+      const fed = new Map(toolMessagesIn(run.provider.requests[8]).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_twin') || '', /Loop detector/);
+      assert.match(fed.get('call_fetch_c1') || '', /body of https:\/\/c\.test/);
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
+    id: 'reordered-poll-twin-waits-for-earlier-twin',
+    kind: 'contract',
+    contract: 'A poll repeating an earlier poll of its batch under another key order never launches early, so it is never reported as blocked after it ran.',
+    input: {
+      message: 'Check on the background agent.',
+      tools: { background_ops: () => ({ result: 'Agent bg-1 is still running.' }) },
+      script: [
+        // 19 unchanged polls leave the stale-poll gate one call short for the batch below.
+        { toolCalls: Array.from({ length: 19 }, () => ({ name: 'background_ops', args: { action: 'status', id: 'bg-1' } })) },
+        { toolCalls: [
+          { id: 'call_poll_a', name: 'background_ops', args: { action: 'status', id: 'bg-1' } },
+          { id: 'call_poll_b', name: 'background_ops', args: { id: 'bg-1', action: 'status' } },
+        ] },
+        { text: 'Still running.' },
+      ],
+    },
+    check(run) {
+      assert.equal(run.dispatched.filter((name) => name === 'background_ops').length, 20, 'the gated twin never runs');
+      const fed = new Map(run.provider.requests.flatMap((request) => toolMessagesIn(request)).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_poll_a') || '', /still running/);
+      assert.match(fed.get('call_poll_b') || '', /Loop detector/);
+      assert.equal(run.result?.text, 'Still running.');
+    },
+  },
+  {
+    id: 'loop-blocked-reads-hold-fresh-range-of-same-file',
+    kind: 'contract',
+    contract: 'Loop-blocked reads count toward the equivalent-read guard in the lazy-group preflight, so a read it launches is never reported as blocked.',
+    input: {
+      message: 'Read notes.txt and fetch the reference page.',
+      tools: {
+        web_fetch: (args) => ({ result: `body of ${args.url}` }),
+        read_file: (args) => ({ result: `notes.txt from line ${args.start_line}` }),
+      },
+      script: [
+        // Two ranges, each read 7 times in two key orders: under the duplicate
+        // guard, one short of the loop gate.
+        ...[1, 11].map((start_line) => ({ toolCalls: [
+          ...Array.from({ length: 4 }, () => ({ name: 'read_file', args: { filename: 'notes.txt', start_line, num_lines: 10 } })),
+          ...Array.from({ length: 3 }, () => ({ name: 'read_file', args: { num_lines: 10, start_line, filename: 'notes.txt' } })),
+        ] })),
+        // One lazy group: the fetch leads; both repeats are loop-blocked.
+        { toolCalls: [
+          { id: 'call_fetch', name: 'web_fetch', args: { url: 'https://a.test' } },
+          { id: 'call_range_1', name: 'read_file', args: { filename: 'notes.txt', start_line: 1, num_lines: 10 } },
+          { id: 'call_range_11', name: 'read_file', args: { filename: 'notes.txt', start_line: 11, num_lines: 10 } },
+          { id: 'call_range_21', name: 'read_file', args: { filename: 'notes.txt', start_line: 21, num_lines: 10 } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      const fed = new Map(run.provider.requests.flatMap((request) => toolMessagesIn(request)).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_fetch') || '', /body of https:\/\/a\.test/);
+      assert.match(fed.get('call_range_1') || '', /Loop detector/);
+      assert.match(fed.get('call_range_11') || '', /Loop detector/);
+      assert.match(fed.get('call_range_21') || '', /READ RETRY BLOCKED/);
+      assert.equal(run.dispatchedCalls.filter((call) => call.args?.start_line === 21).length, 0, 'a blocked read was never launched');
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
+    id: 'repeat-of-settled-group-call-runs-in-later-group',
+    kind: 'contract',
+    contract: 'A call repeating a call from an earlier, already settled group of its batch still runs concurrently in its own group.',
+    input: (() => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      return {
+        message: 'Read notes.txt, update it, then read todo.txt and notes.txt again.',
+        tools: {
+          read_file: async (args: any) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            inFlight -= 1;
+            return { result: `${args.filename} (max in flight ${maxInFlight})` };
+          },
+          write_file: (args: any) => ({ result: `wrote ${args.filename}` }),
+        },
+        script: [
+          // Groups: [read notes] [write notes] [read todo, read notes].
+          { toolCalls: [
+            { id: 'call_read_a1', name: 'read_file', args: { filename: 'notes.txt' } },
+            { id: 'call_write_a', name: 'write_file', args: { filename: 'notes.txt', content: 'updated' } },
+            { id: 'call_read_b', name: 'read_file', args: { filename: 'todo.txt' } },
+            { id: 'call_read_a2', name: 'read_file', args: { filename: 'notes.txt' } },
+          ] },
+          { text: 'Done.' },
+        ],
+      };
+    })(),
+    check(run) {
+      assert.deepEqual(run.dispatchedCalls.map((call) => `${call.name} ${call.args?.filename}`), [
+        'read_file notes.txt',
+        'write_file notes.txt',
+        'read_file todo.txt',
+        'read_file notes.txt',
+      ]);
+      const toolCallEvent = (id: string) => run.events.find((entry) => entry.event === 'tool_call' && entry.data?.toolCallId === id)?.data;
+      assert.equal(toolCallEvent('call_read_a1')?.parallelGroupId, undefined);
+      assert.equal(toolCallEvent('call_write_a')?.parallelGroupId, undefined);
+      const lastGroup = toolCallEvent('call_read_b')?.parallelGroupId;
+      assert.ok(lastGroup, 'the last two reads launch as a parallel group');
+      assert.equal(toolCallEvent('call_read_a2')?.parallelGroupId, lastGroup);
+      assert.equal(toolCallEvent('call_read_a2')?.parallelSize, 2);
+      const fed = new Map(run.provider.requests.flatMap((request) => toolMessagesIn(request)).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_write_a') || '', /wrote notes\.txt/);
+      assert.match(fed.get('call_read_a2') || '', /max in flight 2/, 'the two reads overlapped');
+      assert.equal(run.result?.text, 'Done.');
+    },
+  },
+  {
     id: 'tool-crash-is-reported',
     kind: 'contract',
     contract: 'A tool that throws becomes an error result the model can see; the turn continues.',

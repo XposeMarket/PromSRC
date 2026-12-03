@@ -75,6 +75,8 @@ export interface ReplayTurnRun {
   toolNames: string[];
   /** Every tool name that reached executeTool (dispatch), in order. */
   dispatched: string[];
+  /** Every call (name + args) that reached executeTool, in order. */
+  dispatchedCalls: Array<{ name: string; args: any }>;
   /** Side-effect tools that reached dispatch without a stub and were blocked. */
   blockedTools: string[];
   /** Terminal SSE events that carry the final answer. */
@@ -132,11 +134,13 @@ export async function bootReplayHarness(options: { quiet?: boolean } = {}): Prom
     const provider = new ScriptedProvider(input.script, input.providerOptions);
     factory.setProviderOverrideForTesting(provider);
     const dispatched: string[] = [];
+    const dispatchedCalls: ReplayTurnRun['dispatchedCalls'] = [];
     const blockedTools: string[] = [];
     const stubCalls = new Map<string, number>();
     executor.setToolExecutionOverrideForTesting(async (name, args, toolSessionId) => {
       if (toolSessionId !== sessionId) return null;
       dispatched.push(name);
+      dispatchedCalls.push({ name, args });
       const stub = input.tools?.[name];
       if (stub) {
         const index = stubCalls.get(name) ?? 0;
@@ -235,6 +239,7 @@ export async function bootReplayHarness(options: { quiet?: boolean } = {}): Prom
       aborted,
       toolNames,
       dispatched,
+      dispatchedCalls,
       blockedTools,
       finalEvents: events.filter((entry) => entry.event === 'final_response_start').length,
       eventNames: () => events.map((entry) => entry.event),

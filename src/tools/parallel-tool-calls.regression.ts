@@ -5,6 +5,7 @@ import {
   type ParallelToolCall,
   canExecuteToolCallsInParallel,
   executeToolCallsInParallel,
+  findRepeatedToolCalls,
   getParallelToolCallLimit,
   isParallelSafeToolCall,
   isReadOnlyShellCommand,
@@ -257,6 +258,39 @@ async function main(): Promise<void> {
     [false, [3]],
     [false, [4]],
   ]);
+
+  const mixed = [
+    ...independentReads.slice(0, 2),
+    ...independentStarts,
+    { name: 'workspace_run', args: { action: 'wait', runId: 'run-a' } },
+    { name: 'workspace_run', args: { action: 'wait', runId: 'run-b' } },
+  ];
+  assert.equal(canExecuteToolCallsInParallel(mixed), false);
+  assert.deepEqual(partitionToolCallsForParallelExecution(mixed), [
+    { parallel: true, calls: mixed.slice(0, 2) },
+    { parallel: true, calls: mixed.slice(2, 4) },
+    { parallel: true, calls: mixed.slice(4) },
+  ]);
+
+  // Repeated reads and same-resource starts cannot overlap, but they do not
+  // invalidate the useful group before or after the conflict.
+  for (const pair of [independentReads.slice(0, 2), independentStarts]) {
+    const repeated = [pair[0], pair[1], pair[1], pair[0]];
+    assert.deepEqual(partitionToolCallsForParallelExecution(repeated), [
+      { parallel: true, calls: repeated.slice(0, 2) },
+      { parallel: true, calls: repeated.slice(2) },
+    ]);
+  }
+
+  // Only a later twin is held back; the first of each identity keeps overlapping.
+  const polls = [
+    { name: 'background_ops', args: { action: 'status', id: 'bg-1' } },
+    { name: 'background_ops', args: { action: 'status', id: 'bg-2' } },
+    { name: 'background_ops', args: { id: 'bg-1', action: 'status' } },
+  ];
+  const sortedIdentity = (call: { name: string; args: Record<string, unknown> }) =>
+    `${call.name}:${JSON.stringify(Object.keys(call.args).sort().map((key) => [key, call.args[key]]))}`;
+  assert.deepEqual([...findRepeatedToolCalls(polls, sortedIdentity)], [polls[2]]);
 
   console.log('parallel tool call regression checks passed');
 }

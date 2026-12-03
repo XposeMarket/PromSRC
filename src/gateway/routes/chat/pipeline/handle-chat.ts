@@ -78,9 +78,9 @@ import { decidePostActionObservation, summarizeBrowserObservationState, summariz
 import { blockMainChatGoalFromOwner, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner } from '../../../main-chat-goals';
 import { listManagedTeams } from '../../../teams/managed-teams';
 import { setCurrentInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
-import { canExecuteToolCallsInParallel, executeToolCallsInParallel, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
+import { canExecuteToolCallsInParallel, executeToolCallsInParallel, findRepeatedToolCalls, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
 import { buildTools as _buildTools, getToolCategory, isSchemaHiddenCompatToolName, type ToolResult, normalizeToolArgsForTool } from '../../../tool-builder';
-import { countEquivalentFailedReads } from '../../../tool-failure-guard';
+import { countEquivalentFailedReads, equivalentFailedReadSignature } from '../../../tool-failure-guard';
 import { broadcastWS } from '../../../comms/broadcaster';
 import { isOrchestrationSkillEnabled } from '../../../skills-runtime/skill-windows';
 import { getPrimaryModel } from '../../../../providers/factory';
@@ -1965,8 +1965,11 @@ export async function handleChatUntraced(
   // Tools are only skipped once they hit DUPLICATE_SKIP_THRESHOLD identical calls.
   // desktop_* and browser_* tools are always exempt — the screen/page changes each call.
   const DUPLICATE_SKIP_THRESHOLD = 5;
+  const EQUIVALENT_READ_FAILURE_LIMIT = 2;
   const seenToolCalls = new Map<string, number>();
   const cachedReadOnlyToolResults = new Map<string, ToolResult>();
+  const allowsRepeatedCall = (name: string, args: any): boolean =>
+    name.startsWith('browser_') || name.startsWith('desktop_') || isPollingToolCall(name, args);
   // Only list_files is safe to replay from cache — read_file must always re-execute
   // because a write tool (replace_lines, edit, write_file, etc.) may have changed
   // the file between the first read and the verification read.
@@ -2014,7 +2017,13 @@ export async function handleChatUntraced(
       pollStaleCounts.set(sig, 0);
     }
   };
-  const checkLoopDetection = (toolName: string, args: any): { state: 'ok' | 'warn' | 'block'; repeats: number } => {
+  // Read-only evaluation against `recent` (the live window or a preflight copy).
+  // `record` is the digest checkLoopDetection appends to the window, if any.
+  const peekLoopDetection = (
+    toolName: string,
+    args: any,
+    recent: ReadonlyArray<{ name: string; argsDigest: string }> = recentToolCalls,
+  ): { state: 'ok' | 'warn' | 'block'; repeats: number; record?: string } => {
     if (!loopDetectionEnabled) return { state: 'ok', repeats: 1 };
     const argsDigest = hashArgs(args);
     const loopSig = `${toolName}:${argsDigest}`;
@@ -2029,12 +2038,19 @@ export async function handleChatUntraced(
     }
     // Count includes this current attempt so thresholds are exact:
     // warning at 5th identical call, gate at 8th.
-    const repeats = recentToolCalls.filter((t) => t.name === toolName && t.argsDigest === argsDigest).length + 1;
-    recentToolCalls.push({ name: toolName, argsDigest });
-    if (recentToolCalls.length > 20) recentToolCalls.shift();
-    if (repeats >= loopCriticalThreshold) return { state: 'block', repeats };
-    if (repeats >= loopWarningThreshold) return { state: 'warn', repeats };
-    return { state: 'ok', repeats };
+    const repeats = recent.filter((t) => t.name === toolName && t.argsDigest === argsDigest).length + 1;
+    if (repeats >= loopCriticalThreshold) return { state: 'block', repeats, record: argsDigest };
+    if (repeats >= loopWarningThreshold) return { state: 'warn', repeats, record: argsDigest };
+    return { state: 'ok', repeats, record: argsDigest };
+  };
+  const recordLoopCall = (recent: Array<{ name: string; argsDigest: string }>, toolName: string, argsDigest: string): void => {
+    recent.push({ name: toolName, argsDigest });
+    if (recent.length > 20) recent.shift();
+  };
+  const checkLoopDetection = (toolName: string, args: any): { state: 'ok' | 'warn' | 'block'; repeats: number } => {
+    const { state, repeats, record } = peekLoopDetection(toolName, args);
+    if (record !== undefined) recordLoopCall(recentToolCalls, toolName, record);
+    return { state, repeats };
   };
   const attachUniversalToolTelemetry = (toolResult: ToolResult, toolName: string, toolArgs: any, startedAt: number, finishedAt = Date.now()): ToolResult => {
     const argsText = (() => { try { return JSON.stringify(toolArgs || {}); } catch { return String(toolArgs || ''); } })();
@@ -5075,9 +5091,48 @@ Do not produce prose. Use the canonical thread tool now.` });
         const decision = evaluateTurnToolDispatch(entry.toolName, entry.sourceCall?.function?.arguments);
         return !decision.ok || Boolean(decision.activateCategory);
       });
+    // The ordered loop skips, replays or blocks some calls (duplicate threshold,
+    // equivalent read failures). A call it would not dispatch must never start
+    // early. Check calls in dispatch order: earlier launched calls count as
+    // repeats, and an earlier equivalent read may fail before this one is reached.
+    // The loop detector runs first in the ordered loop and blocks on its own
+    // key-order-independent digest, so consult it read-only on a copy of its
+    // window that also records calls admitted earlier in this batch.
+    // `alreadyRecorded` is a leader that already passed checkLoopDetection.
+    // `scope` is the group being dispatched. A repeat of an earlier call in that
+    // group (loop identity, so key order is ignored) waits on the ordered path
+    // until its twin settles and is recorded: polls carry no loop record, so the
+    // window copy cannot see that twin. Earlier groups have already settled.
+    const createDispatchPreflight = (scope: ParallelCallEntry[], alreadyRecorded?: ParallelCallEntry) => {
+      const scopeTwins = findRepeatedToolCalls(scope, (entry) => `${entry.toolName}:${hashArgs(entry.toolArgs)}`);
+      const repeatCounts = new Map<string, number>();
+      const pendingReads = new Map<string, number>();
+      const loopWindow = recentToolCalls.slice();
+      return (entry: ParallelCallEntry): boolean => {
+        let held = false;
+        if (entry !== alreadyRecorded) {
+          const loopCheck = peekLoopDetection(entry.toolName, entry.toolArgs, loopWindow);
+          if (loopCheck.record !== undefined) recordLoopCall(loopWindow, entry.toolName, loopCheck.record);
+          held = loopCheck.state === 'block' || scopeTwins.has(entry);
+        }
+        // A loop block or held read still lands as an error before later reads are checked.
+        const readSignature = equivalentFailedReadSignature(entry.toolName, entry.toolArgs);
+        const pendingReadFailures = readSignature ? pendingReads.get(readSignature) ?? 0 : 0;
+        if (readSignature) pendingReads.set(readSignature, pendingReadFailures + 1);
+        if (held) return true;
+        if (countEquivalentFailedReads(entry.toolName, entry.toolArgs, allToolResults) + pendingReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) return true;
+        if (allowsRepeatedCall(entry.toolName, entry.toolArgs)) return false;
+        const key = `${entry.toolName}:${JSON.stringify(entry.toolArgs)}`;
+        const count = (repeatCounts.get(key) ?? seenToolCalls.get(key) ?? 0) + 1;
+        repeatCounts.set(key, count);
+        return count > DUPLICATE_SKIP_THRESHOLD;
+      };
+    };
+    const batchPreflight = createDispatchPreflight(parallelCallEntries);
     const canRunParallelBatch =
       parallelCallEntries.length > 1
       && !parallelBatchHasRefusal
+      && !parallelCallEntries.some((entry: ParallelCallEntry) => batchPreflight(entry))
       && parallelCallEntries.every((entry: ParallelCallEntry) => Boolean(entry.toolCallId))
       && !isBootStartupTurn
       && !isHotRestartTurn
@@ -5091,7 +5146,6 @@ Do not produce prose. Use the canonical thread tool now.` });
     // earlier reads and a read after a write still sees the write. Telemetry showed
     // only 168 of 1,057 multi-call batches overlapping under all-or-nothing.
     const lazyParallelGroupByCall = new Map<any, ParallelCallEntry[]>();
-    const lazyParallelGroupsRun = new Set<ParallelCallEntry[]>();
     // Explicit dispatch identity, not inferred from neighbouring timestamps.
     const parallelMetaByCall = new Map<ParallelCallEntry['sourceCall'], { parallelGroupId: string; parallelIndex: number; parallelSize: number }>();
     let parallelGroupOrdinal = 0;
@@ -5116,14 +5170,28 @@ Do not produce prose. Use the canonical thread tool now.` });
       for (const group of partitionToolCallsForParallelExecution(parallelCallEntries.map((entry: ParallelCallEntry) => entry.parallelCall))) {
         if (!group.parallel || group.calls.length < 2) continue;
         const entries = group.calls.map((parallelCall) => entryByParallelCall.get(parallelCall)!).filter(Boolean);
-        registerParallelGroup(entries);
-        for (const entry of entries) lazyParallelGroupByCall.set(entry.sourceCall, entries);
+        // If the ordered loop skips the leader, later members must run normally.
+        lazyParallelGroupByCall.set(entries[0].sourceCall, entries);
       }
     }
+    // Called once the leader has passed the ordered loop's guards. Members the
+    // loop would skip or block run on the ordered path; metadata is published
+    // only for a group that will launch.
+    const prepareLazyParallelGroupFor = (call: any): void => {
+      const entries = lazyParallelGroupByCall.get(call);
+      if (!entries) return;
+      const preflight = createDispatchPreflight(entries, entries[0]);
+      const launchable = entries.filter((entry, index) => !preflight(entry) || index === 0);
+      if (launchable.length < 2) {
+        lazyParallelGroupByCall.delete(call);
+        return;
+      }
+      lazyParallelGroupByCall.set(call, launchable);
+      registerParallelGroup(launchable);
+    };
     const runLazyParallelGroupFor = async (call: any): Promise<void> => {
       const entries = lazyParallelGroupByCall.get(call);
-      if (!entries || lazyParallelGroupsRun.has(entries)) return;
-      lazyParallelGroupsRun.add(entries);
+      if (!entries) return;
       console.log(`[v2] TOOL[${round + 1}] parallel group: ${entries.map((entry) => entry.toolName).join(', ')}`);
       const outcomes = await executeToolCallsInParallel(
         entries.map((entry) => entry.parallelCall),
@@ -5409,7 +5477,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       const equivalentReadFailures = countEquivalentFailedReads(toolName, toolArgs, allToolResults);
-      if (equivalentReadFailures >= 2) {
+      if (equivalentReadFailures >= EQUIVALENT_READ_FAILURE_LIMIT) {
         const blockMsg = [
           `READ RETRY BLOCKED: ${equivalentReadFailures} equivalent attempts already failed for this read target.`,
           'Do not try another wrapper, slash style, absolute path, or nearby spelling for the same target.',
@@ -5520,8 +5588,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
       // browser_* and desktop_* tools are always allowed to repeat — the browser page
       // and the desktop screen change on every call so caching/blocking makes no sense.
-      const allowRepeatedTool =
-        toolName.startsWith('browser_') || toolName.startsWith('desktop_') || isPollingToolCall(toolName, toolArgs);
+      const allowRepeatedTool = allowsRepeatedCall(toolName, toolArgs);
       const callKey = `${toolName}:${JSON.stringify(toolArgs)}`;
       if (!allowRepeatedTool) {
         const callCount = (seenToolCalls.get(callKey) ?? 0) + 1;
@@ -5575,6 +5642,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
 
       if (!preDispatchedCalls.has(call)) {
+        prepareLazyParallelGroupFor(call);
         console.log(`[v2] TOOL[${round + 1}]: ${toolName}(${JSON.stringify(toolArgs).slice(0, 150)})`);
         if (!PROGRESS_LIFECYCLE_TOOLS.has(toolName)) {
           markProgressStepStart(toolName);
