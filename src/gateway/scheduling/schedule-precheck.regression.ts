@@ -299,6 +299,23 @@ async function main() {
     const midOutcome = await executeFilesPrecheck({ kind: 'files', glob: 'midread/*.json', when: 'changed_since_last_run', match: openJson }, ws, 'midread-test');
     assert.ok(midOutcome.status === 'failed' && /moved, replaced or relinked/.test(String(midOutcome.error)) && !fs.existsSync(path.join(stateDir, 'midread-test.json')), `a file swapped mid-read fails closed: ${JSON.stringify(midOutcome)}`);
   } finally { unpatch(); }
+  // 12. The path relinked mid-read to another in-workspace hard link of the same file (same dev+ino): no fingerprint.
+  // Windows cannot move a folder holding an open file, so the relink is injected at the post-read realpath.
+  fs.mkdirSync(path.join(ws, 'relink', 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'relink', 'other'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'relink', 'sub', 'x.json'), '{"status":"open"}');
+  fs.linkSync(path.join(ws, 'relink', 'sub', 'x.json'), path.join(ws, 'relink', 'other', 'x.json'));
+  const realRealpath = fs.promises.realpath;
+  let relinkCalls = 0;
+  (fs.promises as any).realpath = async (p: any, ...rest: any[]) => {
+    const real = await (realRealpath as any)(p, ...rest);
+    if (!String(p).includes(`relink${path.sep}sub${path.sep}x.json`) || ++relinkCalls < 2) return real;
+    return path.join(path.dirname(path.dirname(real)), 'other', 'x.json'); // the post-read check sees the other link
+  };
+  try {
+    const relinkOutcome = await executeFilesPrecheck({ kind: 'files', glob: 'relink/sub/*.json', when: 'changed_since_last_run', match: openJson }, ws, 'relink-test');
+    assert.ok(relinkCalls === 2 && relinkOutcome.status === 'failed' && !fs.existsSync(path.join(stateDir, 'relink-test.json')), `a path relinked mid-read to another hard link saves no fingerprint: ${JSON.stringify(relinkOutcome)}`);
+  } finally { (fs.promises as any).realpath = realRealpath; }
 
   // 6. Web UI editor: switching the filter JSON <-> text drops the other mode's predicate.
   (globalThis as any).CSS ||= { escape: (s: string) => s };

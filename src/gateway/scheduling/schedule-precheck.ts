@@ -398,11 +398,13 @@ async function checkFile(rootAbs: string, realRoot: string, rel: string, gate: F
     // again after the read, so content from a file swapped mid-read is discarded (FAILED, no fingerprint saved).
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) throw new Error(`files gate path "${rel}" is not a regular file`);
+    let realBefore = ''; // the post-read real path must equal the pre-read one (a relink to another hard link keeps dev+ino)
     const sameFile = async (after: boolean): Promise<boolean> => {
       const swapped = `files gate path "${rel}" ${after ? 'was moved, replaced or relinked while it was read' : 'resolves outside the workspace'}; run gates never follow links`;
       let real: string;
       try { real = await fs.promises.realpath(abs); } catch (err) { if (vanished(err) && !after) return false; throw after ? new Error(swapped) : err; }
-      if (outsideRoot(realRoot, real)) throw new Error(swapped);
+      if (outsideRoot(realRoot, real) || (after && real !== realBefore)) throw new Error(swapped);
+      realBefore = real;
       let atReal: fs.BigIntStats;
       try { atReal = await fs.promises.lstat(real, { bigint: true }); } catch (err) { if (vanished(err) && !after) return false; throw after ? new Error(swapped) : err; }
       if (atReal.dev !== opened.dev || atReal.ino !== opened.ino) throw new Error(swapped);
