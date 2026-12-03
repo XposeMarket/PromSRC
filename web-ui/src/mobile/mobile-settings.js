@@ -7,6 +7,7 @@ import { mountAgentsImports } from '../settings/agents-imports.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
 import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
+import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 
 
 // Fallback model lists when /api/extensions/catalog is unavailable.
@@ -655,18 +656,22 @@ async function renderHeartbeat(content, page) {
     ${field('Model override', input('pm-hb-model', hb.model || '', 'placeholder="Optional"'))}
     ${toggleRow('pm-hb-review', 'Review teams after run', hb.review_teams_after_run === true)}
     ${field('Instructions', textarea('pm-hb-instructions', hb.instructions || '', 'rows="10"'))}
+    <div id="pm-hb-gate-wrap" style="margin:6px 0 12px">${runGateFieldsHtml('pm-hb-gate', hb.precheck || null, { status: runGateStatusText({ stats: hb.gate_stats, lastGate: hb.last_gate }) || 'A skipped tick costs no model call.' })}</div>
     <button class="pm-btn primary" id="pm-save-heartbeat">${ICONS.check} Save heartbeat</button>
     <div id="pm-settings-live-status"></div>
   `, 'clock', 'pm-card-strong');
   wireToggles(page);
   page.querySelector('#pm-save-heartbeat')?.addEventListener('click', async () => {
     try {
+      const gateRead = readRunGateFields(page, 'pm-hb-gate');
+      if (gateRead.error) throw new Error(gateRead.error);
       await mobileGatewayFetch('/api/settings/heartbeat', { method: 'POST', body: JSON.stringify({
         enabled: boolValue(page, 'pm-hb-enabled'),
         interval_minutes: Number(val(page, 'pm-hb-interval')),
         model: val(page, 'pm-hb-model'),
         review_teams_after_run: boolValue(page, 'pm-hb-review'),
         instructions: page.querySelector('#pm-hb-instructions')?.value || '',
+        ...(gateRead.gate !== undefined ? { precheck: gateRead.gate } : {}),
       }) });
       setSectionStatus(page, 'Heartbeat settings saved.', 'ok');
     } catch (err) { setSectionStatus(page, err.message, 'error'); }

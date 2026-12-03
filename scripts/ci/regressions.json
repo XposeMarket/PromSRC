@@ -810,6 +810,11 @@
       "run": ["node scripts/test-native-browser-permissions.cjs", "npx tsx src/gateway/browser/inapp-site-permissions.regression.ts"],
       "seconds": 10
     },
-    { "name": "Verify pr-finish fails fast on paperwork, catches up with origin/main and lists unlisted files (Windows only)", "run": "node scripts/test-pr-finish-gates.mjs", "seconds": 1 }
+    { "name": "Verify pr-finish fails fast on paperwork, catches up with origin/main and lists unlisted files (Windows only)", "run": "node scripts/test-pr-finish-gates.mjs", "seconds": 1 },
+    {
+      "name": "Verify run gates skip the model for idle schedule and heartbeat ticks (command and files gates)",
+      "run": ["npm run test:schedule-precheck", "npm run test:heartbeat-run-gate"],
+      "seconds": 30
+    }
   ]
 }

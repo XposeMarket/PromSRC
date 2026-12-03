@@ -14,6 +14,7 @@ import {
 } from './mobile-api.js';
 import { bindModelRoutePicker, formatModelRouteSummary, loadModelRouteChoices } from '../components/model-route-choices.js';
 import { ensureMobileStyleOwner } from './mobile-style-owners.js';
+import { readRunGateFields, runGateFieldsHtml, runGateKey, runGateStatusText } from '../components/run-gate-editor.js';
 import {
   SCHEDULE_REPEAT_OPTIONS,
   SCHEDULE_WEEKDAYS,
@@ -149,6 +150,7 @@ function _mobileScheduleEditorHtml(item, { agents = [] } = {}) {
       <label class="pm-schedule-prompt-field"><span class="pm-schedule-label">Prompt <small data-prompt-count></small></span>
         <textarea data-field="prompt"${isScript ? ' disabled' : ''} placeholder="${isScript ? 'This job runs a script, not a prompt. Ask Prom to change its command.' : 'What should happen each time this runs?'}">${escapeHtml(item?.prompt || '')}</textarea>
       </label>
+      ${isScript ? '' : `<div class="pm-schedule-field">${runGateFieldsHtml('pm-schedule-gate', raw.precheck || null, { labelClass: 'pm-schedule-label', hintClass: 'pm-schedule-hint', status: runGateStatusText({ stats: raw.gate_stats }) || 'A skipped tick costs no model call.' })}</div>`}
       <div class="pm-schedule-field">
         <span class="pm-schedule-label">Skills <small>Loaded at the start of every run</small></span>
         <div class="pm-schedule-chips" data-skill-chips></div>
@@ -197,6 +199,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
     reasoning: route.reasoning(),
     skills: JSON.stringify(skillIds),
     refs: refsKey(refs),
+    gate: runGateKey(readRunGateFields(editor, 'pm-schedule-gate').gate),
   } : null;
 
   const readRepeat = () => ({ repeat: value('repeat'), time: value('time'), day: value('day'), runAtLocal: value('runAt'), pattern: value('pattern') });
@@ -298,6 +301,8 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
       .map((ref) => ({ ...ref, title: ref.title.trim(), content: ref.content.trim() }))
       .filter((ref) => ref.title || ref.content);
     if (contextRefs.some((ref) => !ref.title || !ref.content)) throw new Error('Each context reference needs a title and some text.');
+    const gateRead = isScript ? { gate: undefined } : readRunGateFields(editor, 'pm-schedule-gate');
+    if (gateRead.error) throw new Error(gateRead.error);
     const owner = value('owner') || MOBILE_SCHEDULE_OWNER_MAIN;
     const model = route.route();
     const reasoning = route.reasoning();
@@ -313,6 +318,7 @@ function _wireMobileScheduleEditor(editor, { item, navigate, skills = [], modelC
     if (!teamId && !isScript && (snapshot ? reasoning !== snapshot.reasoning : reasoning)) body.reasoning_effort = reasoning;
     if (!snapshot || JSON.stringify(skillIds) !== snapshot.skills) body.skillIds = skillIds;
     if (!snapshot || refsKey(contextRefs) !== snapshot.refs) body.context_refs = contextRefs;
+    if (gateRead.gate !== undefined && (snapshot ? runGateKey(gateRead.gate) !== snapshot.gate : gateRead.gate)) body.precheck = gateRead.gate; // null = Always
     return body;
   };
 

@@ -3067,6 +3067,8 @@
         <textarea id="schedule-prompt" placeholder="What should happen each time this runs?" oninput="updateSchedulePromptCount()"></textarea>
       </div>
 
+      <div id="schedule-gate-field"></div>
+
       <div>
         <div class="schedule-label">Skills <small>Loaded at the start of every run</small></div>
         <div id="schedule-skill-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
@@ -4084,6 +4086,7 @@
           </div>
           <div id="settings-hb-path" class="sk-note sk-mono">HEARTBEAT.md path: -</div>
         </div>
+        <div class="sk-row sk-row-stack"><div id="settings-hb-gate" style="width:100%"></div></div>
         <div class="sk-row" data-sk-instant>
           <div id="settings-hb-status" class="sk-desc"></div>
           <div class="sk-ctl"><button class="sk-btn ghost" type="button" onclick="loadHeartbeatSettings(true)">Reload from disk</button></div>

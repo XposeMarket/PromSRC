@@ -431,6 +431,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           }
           if (typeof args.model === 'string') partial.model = args.model.trim();
           if (typeof args.instructions === 'string') partial.instructions = args.instructions;
+          if (Object.prototype.hasOwnProperty.call(args, 'precheck')) partial.precheck = args.precheck ?? null; // null removes the gate
 
           try {
             // Call the per-agent heartbeat API so config, timer, and

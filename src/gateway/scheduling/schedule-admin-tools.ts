@@ -139,6 +139,7 @@ function summarizeJob(job: CronJob): Record<string, any> {
     lastRunStartedAt: (job as any).lastRunStartedAt || null,
     lastDuration: job.lastDuration,
     precheck: job.precheck || null,
+    gateStats: job.gateStats || null,
     lastQueueDurationMs: job.lastQueueDurationMs ?? null,
     lastRunnerDurationMs: job.lastRunnerDurationMs ?? job.lastDuration ?? null,
     lastOrchestrationDurationMs: job.lastOrchestrationDurationMs ?? job.lastDuration ?? null,

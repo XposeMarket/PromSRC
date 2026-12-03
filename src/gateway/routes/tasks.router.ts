@@ -248,9 +248,14 @@ function buildHeartbeatSettingsPayload(): {
   review_teams_after_run: boolean;
   instructions: string;
   path: string;
+  precheck: any;
+  last_result: string | null;
+  last_gate: any;
+  gate_stats: any;
 } {
   const cfg = _heartbeatRunner.getConfig();
   const instructions = readHeartbeatInstructions();
+  const gateStatus = _heartbeatRunner.getAgentGateStatus?.('main') || null;
   return {
     enabled: cfg.enabled,
     interval_minutes: cfg.intervalMinutes,
@@ -258,7 +263,16 @@ function buildHeartbeatSettingsPayload(): {
     review_teams_after_run: cfg.reviewTeamsAfterRun === true,
     instructions,
     path: getHeartbeatFilePath(),
+    precheck: _heartbeatRunner.getAgentConfig('main').precheck || null,
+    last_result: gateStatus?.lastResult ?? null,
+    last_gate: gateStatus?.lastGate ?? null,
+    gate_stats: gateStatus?.gateStats ?? null,
   };
+}
+
+/** A bad run gate is the caller's input error (400), not a server fault. */
+function runGateErrorStatus(err: any): number {
+  return /^(precheck|Invalid precheck)/.test(String(err?.message || '')) ? 400 : 500;
 }
 
 router.get('/api/settings/heartbeat', (_req, res) => {
@@ -268,13 +282,15 @@ router.get('/api/settings/heartbeat', (_req, res) => {
 router.post('/api/settings/heartbeat', (req, res) => {
   try {
     const update = normalizeHeartbeatUpdate(req.body || {});
+    // The gate is validated first, so an invalid gate saves nothing (400).
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'precheck')) _heartbeatRunner.updateAgentConfig('main', { precheck: req.body.precheck });
     _heartbeatRunner.updateConfig(update);
     if (typeof req.body?.instructions === 'string') {
       writeHeartbeatInstructions(req.body.instructions);
     }
     res.json({ success: true, heartbeat: buildHeartbeatSettingsPayload() });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to save heartbeat settings' });
+    res.status(runGateErrorStatus(err)).json({ success: false, error: err?.message || 'Failed to save heartbeat settings' });
   }
 });
 
@@ -350,7 +366,8 @@ router.get('/api/heartbeat/agents/:agentId', (req, res) => {
 	    const agentId = String(req.params.agentId || '').trim();
 	    if (!agentId) { res.status(400).json({ success: false, error: 'agentId required' }); return; }
 	    const config = _heartbeatRunner.getAgentConfig(agentId);
-	    res.json({ success: true, agentId, config });
+	    const gateStatus = _heartbeatRunner.getAgentGateStatus?.(agentId) || null;
+	    res.json({ success: true, agentId, config, lastResult: gateStatus?.lastResult ?? null, lastRunAt: gateStatus?.lastRunAt ?? null, lastGate: gateStatus?.lastGate ?? null, gateStats: gateStatus?.gateStats ?? null });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message });
   }
@@ -366,6 +383,7 @@ router.put('/api/heartbeat/agents/:agentId', (req, res) => {
     const rawInterval = Number(body.interval_minutes ?? body.intervalMinutes);
     if (Number.isFinite(rawInterval)) partial.intervalMinutes = Math.max(1, Math.min(1440, Math.floor(rawInterval)));
     if (typeof body.model === 'string') partial.model = body.model.trim();
+    if (Object.prototype.hasOwnProperty.call(body, 'precheck')) partial.precheck = body.precheck; // null removes it
     const config = _heartbeatRunner.updateAgentConfig(agentId, partial);
     const heartbeatPath = typeof body.instructions === 'string'
       ? writeAgentHeartbeatInstructions(agentId, body.instructions)
@@ -385,7 +403,7 @@ router.put('/api/heartbeat/agents/:agentId', (req, res) => {
     broadcastWS({ type: 'heartbeat_agent_config_updated', agentId, config });
     res.json({ success: true, agentId, config, path: heartbeatPath });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message });
+    res.status(runGateErrorStatus(err)).json({ success: false, error: err?.message });
   }
 });
 
@@ -393,8 +411,9 @@ router.post('/api/heartbeat/agents/:agentId/tick', async (req, res) => {
 	try {
 	    const agentId = String(req.params.agentId || '').trim();
 	    if (!agentId) { res.status(400).json({ success: false, error: 'agentId required' }); return; }
-	    res.json({ success: true, message: `Heartbeat tick queued for "${agentId}"` });
-    _heartbeatRunner.tick(agentId).catch((err: any) =>
+	    const force = req.body?.force === true; // "Run anyway": skip the run gate for this one tick
+	    res.json({ success: true, message: `Heartbeat tick queued for "${agentId}"${force ? ' (run gate skipped)' : ''}` });
+    _heartbeatRunner.tick(agentId, { force }).catch((err: any) =>
       console.warn(`[HeartbeatRunner] Manual tick failed for "${agentId}":`, err?.message)
     );
   } catch (err: any) {

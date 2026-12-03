@@ -17,6 +17,7 @@ import { createAdaptiveStreamScheduler } from '../features/chat/timeline/adaptiv
 import { formatModelWithReasoning } from '../model-display.js';
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 import { renderReasoningSelector, wireReasoningSelector } from '../components/reasoning-selector.js';
+import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 import { renderAgentPet, renderAgentPetPickerHtml, agentPetStateFromRun, rememberAgentPets, wireAgentPetPicker } from '../components/agent-pets.js';
 import { renderAgentVoicePicker as _renderAgentVoicePicker, agentVoicePickerHydrate, registerAgentVoicePickerOnSaved } from '../components/agent-voice-picker.js';
 import { SOURCE_PANEL_SURFACE, subagentChatSessionId } from '../source-panel-context.js';
@@ -650,7 +651,8 @@ let subagentContextRefs = [];
 let subagentSkillsCache = [];
 let subagentMemoryNotes = '';
 let subagentMemoryExists = false;
-let subagentHbConfig = { enabled: false, intervalMinutes: 30 };
+let subagentHbConfig = { enabled: false, intervalMinutes: 30, precheck: null, gateStatus: '' };
+const subagentHbConfigFrom = (d) => ({ enabled: d?.config?.enabled === true, intervalMinutes: d?.config?.intervalMinutes || 30, precheck: d?.config?.precheck || null, gateStatus: runGateStatusText({ stats: d?.gateStats, lastGate: d?.lastGate }) });
 let subagentHbMd = '';
 let _subagentCtxRefEditId = null;   // ref id currently in edit modal
 
@@ -2108,8 +2110,7 @@ async function switchSubagentTab(tab, agentId) {
         api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}`).catch(() => ({})),
         api(`/api/agents/${encodeURIComponent(agentId)}/heartbeat-md`).catch(() => ({})),
       ]);
-      const cfg = cfgD?.config || {};
-      subagentHbConfig = { enabled: cfg.enabled === true, intervalMinutes: cfg.intervalMinutes || 30 };
+      subagentHbConfig = subagentHbConfigFrom(cfgD);
       subagentHbMd = mdD?.content || '';
     } catch {}
   }
@@ -2502,6 +2503,7 @@ function renderSubagentHeartbeatTab(agent) {
         </div>
         <button onclick="saveSubagentHbConfig('${escHtml(agent.id)}')" style="margin-left:auto;border:1px solid var(--brand);background:transparent;color:var(--brand);border-radius:7px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer">Save Config</button>
       </div>
+      <div id="sa-hb-gate-wrap-${escHtml(agent.id)}" style="background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12px">${runGateFieldsHtml(`sa-hb-gate-${agent.id}`, subagentHbConfig.precheck, { status: subagentHbConfig.gateStatus || 'Saved with Save Config. A skipped tick costs no model call; Run Now always runs.' })}</div>
 
       <div>
         <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px">HEARTBEAT.md — what this agent does when woken</div>
@@ -3459,12 +3461,14 @@ async function saveSubagentHbConfig(agentId) {
   const enabled = enabledEl?.checked === true;
   const interval_minutes = Math.max(1, Math.min(1440, Number(intervalEl?.value) || 30));
   const statusEl = document.getElementById(`sa-hb-status-${agentId}`);
+  const gateRead = readRunGateFields(document.getElementById(`sa-hb-gate-wrap-${agentId}`), `sa-hb-gate-${agentId}`);
+  if (gateRead.error) { if (statusEl) statusEl.textContent = gateRead.error; return; }
   try {
-    await api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}`, {
+    const saved = await api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}`, {
       method: 'PUT',
-      body: JSON.stringify({ enabled, interval_minutes }),
+      body: JSON.stringify({ enabled, interval_minutes, ...(gateRead.gate !== undefined ? { precheck: gateRead.gate } : {}) }),
     });
-    subagentHbConfig = { enabled, intervalMinutes: interval_minutes };
+    subagentHbConfig = { ...subagentHbConfig, enabled, intervalMinutes: interval_minutes, precheck: saved?.config?.precheck || null };
     if (statusEl) { statusEl.textContent = 'Config saved.'; setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 2000); }
   } catch (err) {
     if (statusEl) statusEl.textContent = `Save failed: ${err.message}`;
@@ -3495,8 +3499,7 @@ async function reloadSubagentHb(agentId) {
       api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}`).catch(() => ({})),
       api(`/api/agents/${encodeURIComponent(agentId)}/heartbeat-md`).catch(() => ({})),
     ]);
-    const cfg = cfgD?.config || {};
-    subagentHbConfig = { enabled: cfg.enabled === true, intervalMinutes: cfg.intervalMinutes || 30 };
+    subagentHbConfig = subagentHbConfigFrom(cfgD);
     subagentHbMd = mdD?.content || '';
     renderSubagentBoard(agentId);
   } catch (err) {
@@ -3507,7 +3510,8 @@ async function reloadSubagentHb(agentId) {
 async function tickSubagentHbFromDetail(agentId) {
   const statusEl = document.getElementById(`sa-hb-status-${agentId}`);
   try {
-    await api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}/tick`, { method: 'POST' });
+    // An explicit Run Now always runs; only timer ticks wait for the run gate.
+    await api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}/tick`, { method: 'POST', body: JSON.stringify({ force: true }) });
     if (statusEl) { statusEl.textContent = 'Heartbeat triggered.'; setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 3000); }
   } catch (err) {
     if (statusEl) statusEl.textContent = `Failed: ${err.message}`;

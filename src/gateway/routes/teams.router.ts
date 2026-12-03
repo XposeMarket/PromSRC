@@ -32,6 +32,7 @@ import { ensureScheduleRuntimeForAgent } from '../scheduling/schedule-agent';
 import { normalizeScheduleSpec, parseSchedulePattern, scheduleSpecHasFields } from '../scheduling/schedule-pattern';
 import { validateScheduleTimezone } from '../scheduling/cron-scheduler';
 import { checkScheduleReasoning } from '../scheduling/schedule-reasoning';
+import { normalizeSchedulePrecheck, type SchedulePrecheck } from '../scheduling/schedule-precheck';
 import * as fs from 'fs';
 import * as path from 'path';
 import { appendManagerNote, getTeamMemberAgentIds } from '../teams/managed-teams';
@@ -1874,6 +1875,16 @@ function readScheduleModel(value: any): string {
   return model;
 }
 
+/** Run gate from a create/edit body. Absent = unchanged; null = remove; invalid = 400 before any side effect. */
+function readSchedulePrecheck(body: any, kind = 'agent'): { supplied: boolean; value: SchedulePrecheck | undefined } {
+  if (!Object.prototype.hasOwnProperty.call(body || {}, 'precheck')) return { supplied: false, value: undefined };
+  try {
+    return { supplied: true, value: normalizeSchedulePrecheck(body.precheck, kind) };
+  } catch (err: any) {
+    throw scheduleInputError(String(err?.message || err));
+  }
+}
+
 function serializeSchedule(job: any): any {
   const isEnabled = job.enabled !== false;
   const isPaused  = job.status === 'paused';
@@ -1886,6 +1897,8 @@ function serializeSchedule(job: any): any {
     kind: job.kind === 'script' ? 'script' : 'agent',
     model: String(job.model || '').trim(),
     reasoning_effort: String(job.reasoningEffort || '').trim(),
+    precheck: job.precheck || null,
+    gate_stats: job.gateStats || null,
     cron: job.schedule,
     run_at: job.runAt,
     timezone: job.tz,
@@ -1956,6 +1969,7 @@ router.post('/api/schedules', (req: any, res: any) => {
 
     const normalizedSchedule = normalizeScheduleInput(scheduleSpec, timezone || 'UTC');
     checkScheduleRunAt(normalizedSchedule);
+    const schedulePrecheck = readSchedulePrecheck(req.body);
 
     const job = _cronScheduler.createJob({
       name: scheduleName,
@@ -1975,6 +1989,7 @@ router.post('/api/schedules', (req: any, res: any) => {
       skillIds: normalizeScheduleSkillIds(req.body?.skillIds),
       context_refs: normalizeScheduleContextRefs(contextRefsInput.value, [], { sanitizeIds: true }),
       previewOnly: req.body?.previewOnly === true || req.body?.preview_only === true,
+      ...(schedulePrecheck.value ? { precheck: schedulePrecheck.value } : {}),
     } as any);
 
     const ownerAgent = selectedTeamId
@@ -2046,6 +2061,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
         : '';
       checkScheduleTimezone(timezone);
       const contextRefsInput = readScheduleContextRefsInput(req.body);
+      const schedulePrecheck = readSchedulePrecheck(req.body, existing.kind || 'agent');
       const scheduleSpec = readScheduleSpecInput(req.body);
       const hasPattern = scheduleSpec !== null;
       const normalizedSchedule = hasPattern
@@ -2125,6 +2141,7 @@ router.put('/api/schedules/:id', (req: any, res: any) => {
 	    // An explicit empty model clears the override (updateJob deletes keys set to undefined).
 	    if (hasModel) partial.model = scheduleModel || undefined;
 	    if (hasReasoning) partial.reasoningEffort = scheduleReasoning || undefined;
+	    if (schedulePrecheck.supplied) partial.precheck = schedulePrecheck.value || null; // null removes the gate
 	    const job = _cronScheduler.updateJob(req.params.id, partial);
     
     res.json({ success: true, job });
