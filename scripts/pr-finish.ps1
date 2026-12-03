@@ -220,6 +220,8 @@ $kind = ($branch -split '/')[0]
 if (-not $testCmd -or $testCmd -match '^none') {
   if ($kind -in @('docs', 'chore')) { Gate 'test' 'WARN' "no test ($kind branch): $testCmd" }
   else { Gate 'test' 'FAIL' "spec needs 'Test: <command>' that runs a regression test added/extended in this PR (got '$testCmd')" }
+} elseif ($testCmd -match '^"?[\w./\\-]+\.(?:[cm]?[jt]sx?)"?\s*(?:,|\()') {
+  Gate 'test' 'FAIL' "Test: contains an annotated filename or file list. Supply the command to execute, e.g. npm run test:foo or npx tsx src/foo.regression.ts."
 } else {
   $testFile = ([regex]::Matches($testCmd, '[\w./-]+\.(regression\.ts|test\.(ts|js|mjs)|mjs|ts|js)') | % Value | Select -Last 1)
   if ($testFile -and -not ($changed -contains $testFile)) { Gate 'test-in-diff' 'FAIL' "$testFile is not added/changed in this PR. The test must exercise THIS change (both should-fire and should-not-fire)." }

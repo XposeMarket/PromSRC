@@ -86,6 +86,16 @@ try {
     console.log('ok 1 - paperwork fails fast with every preflight failure listed');
   }
 
+  // An annotated list can reference changed files and still be impossible to execute.
+  {
+    const spec = SPEC_OK(['check-x.mjs']).replace('Test: node check-x.mjs', 'Test: check-x.mjs (cases added), check-x.mjs (new)');
+    const { code, out } = finish(lane(spec));
+    assert.equal(code, 1, out);
+    assert.match(out, /\[FAIL\] test: Test: contains an annotated filename or file list/, out);
+    assert.match(out, /PREFLIGHT BLOCKED/, out);
+    assert.doesNotMatch(out, /file-budgets|ci-related|\(background\) node/, out);
+  }
+
   // 2. Behind origin/main, clean merge: caught up automatically, full gates run.
   {
     const dir = lane(SPEC_OK(['check-x.mjs']));
