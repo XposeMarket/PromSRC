@@ -9,7 +9,8 @@
 - Telegram updates can flow into chat/tasks/teams; preserve channel/account/peer/topic identity and originating conversation context through handoffs.
 - Inbound webhook security and message normalization are separate from outbound delivery. Verify permissions/allowlists before enabling a route.
 - The core `delivery_send` tool provides Prometheus reply/delivery by origin channel; it is not interchangeable with direct Telegram bot API code or an arbitrary connector send.
-- Phone chat is a PWA/websocket client. No browser `PushManager`/web-push service registration was found in the inspected mobile source; do not promise background push on iOS/Android as implemented without locating a live subscription/sender path.
+- `delivery_send` with an explicit `target:"mobile"` or `target:"all"` also sends a web push to every subscribed phone (`deliverMobilePush` in `src/gateway/delivery-router.ts`). It opens the sending session through `mobileRouteForSession`. Before this, mobile only got a websocket event plus a bubble in the sending session, so a scheduled job's "ping Raul" never reached a closed PWA. `origin` and `web` never push, and only the first item of a multi-file batch does. No subscribed device counts as delivered; every device rejecting it is an error. Regression: `src/gateway/delivery-router.regression.ts`.
+- Phone chat is a PWA/websocket client with web push. Subscriptions are stored and sent by `src/gateway/notifications/web-push.ts` (`sendWebPushToAll`). Senders include completed chat turns, task events, session wakes, timers and `delivery_send` to mobile/all. A phone only gets pushes after it subscribes in the PWA.
 - Task/team notices may be sent through explicit bridges (for example Telegram); a status update alone is not guaranteed to notify the origin channel.
 - Don't copy credentials into URLs, logs, or generated docs. Respect channel allowlists and user/room/topic routing.
 

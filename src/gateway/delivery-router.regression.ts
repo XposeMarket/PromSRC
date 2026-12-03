@@ -116,6 +116,46 @@ async function main(): Promise<void> {
     });
     assert.equal(telegramResult.ok, true, JSON.stringify(telegramResult));
     assert.deepEqual(telegramMessages, [{ chatId: 424242, text: 'Durable origin routing works.' }]);
+
+    // target "all"/"mobile" must reach the phone with a web push that opens the
+    // sending session (Dec 2026: the escalation desk's needs_raul question went
+    // to a job session over websocket only and never reached Raul's phone).
+    const { mobileRouteForSession } = await import('./notifications/session-route');
+    const pushes: any[] = [];
+    const webPush = async (push: any) => { pushes.push(push); return [{ ok: true }]; };
+    const jobSession = 'auto_job_delivery_push_regression';
+    const allResult = await deliverToTargets({
+      sessionId: jobSession,
+      target: 'all',
+      text: 'PR #1094 needs you: merge with a follow-up, or rework?',
+    }, { broadcastWS: () => {}, telegramChannel: { sendToAllowed: async () => {} }, webPush });
+    assert.equal(pushes.length, 1, JSON.stringify(allResult));
+    assert.equal(pushes[0].body, 'PR #1094 needs you: merge with a follow-up, or rework?');
+    assert.equal(pushes[0].url, `/?source=pwa#${mobileRouteForSession(jobSession)}`);
+    assert.equal(pushes[0].data.sessionId, jobSession);
+    assert.ok(allResult.delivered.includes('mobile push (1/1 devices)'), JSON.stringify(allResult));
+
+    await deliverToTargets({ sessionId: jobSession, target: 'mobile', text: 'x'.repeat(400) }, { broadcastWS: () => {}, webPush });
+    assert.equal(pushes.length, 2);
+    assert.ok(pushes[1].body.length <= 240 && pushes[1].body.endsWith('...'));
+
+    // Only the first item of a multi-file batch pushes.
+    await deliverToTargets({ sessionId: jobSession, target: 'mobile', text: 'Two files ready', batchId: 'b1', batchIndex: 1, batchCount: 2 }, { broadcastWS: () => {}, webPush });
+    assert.equal(pushes.length, 2);
+
+    // web and origin never push: the user is at a desk or already in that chat.
+    await deliverToTargets({ sessionId: jobSession, target: 'web', text: 'FYI only' }, { broadcastWS: () => {}, webPush });
+    await deliverToTargets({ sessionId: 'mobile_origin_no_push', target: 'origin', text: 'Mid-turn update' }, { broadcastWS: () => {}, webPush });
+    assert.equal(pushes.length, 2);
+
+    // No subscribed phone is not a failure; every device rejecting it is.
+    const none = await deliverToTargets({ sessionId: jobSession, target: 'mobile', text: 'hi' }, { broadcastWS: () => {}, webPush: async () => [] });
+    assert.equal(none.ok, true, JSON.stringify(none));
+    assert.ok(none.delivered.includes('mobile push skipped (no subscribed devices)'));
+    const rejected = await deliverToTargets({ sessionId: jobSession, target: 'mobile', text: 'hi' }, { broadcastWS: () => {}, webPush: async () => [{ ok: false }] });
+    assert.equal(rejected.ok, false);
+    assert.ok(rejected.errors.some((e) => e.startsWith('mobile push: 0/1')), JSON.stringify(rejected));
+
     console.log('delivery router reconnect regression passed');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
