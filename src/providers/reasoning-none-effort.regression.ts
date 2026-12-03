@@ -45,6 +45,9 @@ async function main(): Promise<void> {
   assert.equal(lowestReasoningEffort('openai', 'gpt-5-pro'), 'high');
   assert.equal(lowestReasoningEffort('openai_codex', 'gpt-5-pro'), 'high');
   assert.equal(lowestReasoningEffort('openai', 'gpt-5-mini'), 'low');
+  assert.equal(lowestReasoningEffort('openai', 'gpt-5.4-pro'), 'medium');
+  assert.equal(lowestReasoningEffort('openai_codex', 'gpt-5.4-pro-2026-03-05'), 'medium');
+  assert.equal(lowestReasoningEffort('openai', 'gpt-5.4'), 'low');
   assert.equal(lowestReasoningEffort('openai', 'o2'), undefined);
 
   const originalFetch = globalThis.fetch;
@@ -70,6 +73,12 @@ async function main(): Promise<void> {
     assert.equal(lastBody.reasoning?.effort, 'low', 'codex gpt-5.6-luna (no none level): explicit none must send the lowest effort, low');
     await codex.chat(MESSAGES, 'gpt-5-pro', { think: 'none' });
     assert.equal(lastBody.reasoning?.effort, 'high', 'codex gpt-5-pro lists only high: explicit none must send high');
+    for (const model of ['gpt-5.4-pro', 'gpt-5.4-pro-2026-03-05']) {
+      await codex.chat(MESSAGES, model, { think: 'none' });
+      assert.equal(lastBody.reasoning?.effort, 'medium', `codex ${model} lists medium/high/xhigh: explicit none must send medium`);
+    }
+    await codex.chat(MESSAGES, 'gpt-5.4', { think: 'none' });
+    assert.equal(lastBody.reasoning?.effort, 'low', 'codex gpt-5.4: explicit none must still send low');
 
     // OpenAI API (compat adapter). Terra uses chat completions and lists 'none'.
     const openai = new OpenAICompatAdapter({ providerId: 'openai', endpoint: 'https://api.openai.com', apiKey: 'test' });
@@ -96,6 +105,19 @@ async function main(): Promise<void> {
     await openai.chat(MESSAGES, 'gpt-5-pro', streaming);
     assert.ok(lastUrl.endsWith('/v1/responses'), lastUrl);
     assert.equal(lastBody.reasoning?.effort, 'high', 'openai gpt-5-pro (Responses): explicit none must send high');
+
+    // gpt-5.4-pro lists only medium/high/xhigh: explicit none sends medium on Responses, never low.
+    for (const model of ['gpt-5.4-pro', 'gpt-5.4-pro-2026-03-05']) {
+      await openai.chat(MESSAGES, model, streaming);
+      assert.ok(lastUrl.endsWith('/v1/responses'), lastUrl);
+      assert.equal(lastBody.reasoning?.effort, 'medium', `openai ${model} (Responses): explicit none must send medium`);
+    }
+    // Plain gpt-5.4 and non-pro variants keep the generic gpt-5.4 rule (lowest effort low).
+    for (const model of ['gpt-5.4', 'gpt-5.4-2026-03-05', 'gpt-5.4-mini']) {
+      await openai.chat(MESSAGES, model, streaming);
+      assert.ok(lastUrl.endsWith('/v1/responses'), lastUrl);
+      assert.equal(lastBody.reasoning?.effort, 'low', `openai ${model} (Responses): explicit none must still send low`);
+    }
 
     // Unlisted Responses-routed slug, streaming with onThinking: no effort field at all.
     await openai.chat(MESSAGES, 'o2', streaming);

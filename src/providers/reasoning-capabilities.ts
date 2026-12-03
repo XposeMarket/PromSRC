@@ -21,6 +21,7 @@ const OPENAI_MODERN: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh'];
 const OPENAI_56: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CODEX_ULTRA: ReasoningEffort[] = [...OPENAI_56, 'ultra'];
 const OPENAI_GPT5: ReasoningEffort[] = ['low', 'medium', 'high'];
+const OPENAI_54_PRO: ReasoningEffort[] = ['medium', 'high', 'xhigh'];
 const OPENAI_O_SERIES: ReasoningEffort[] = ['low', 'medium', 'high'];
 const CLAUDE_BASE: ReasoningEffort[] = ['low', 'medium', 'high'];
 
@@ -61,6 +62,8 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (/^gpt-5\.6-(?:sol|terra)(?:-|$)/.test(name)) return { efforts: [...CODEX_ULTRA], defaultEffort: 'medium' };
     if (/^gpt-5\.6(?:-luna)?(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-5\.5(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'medium' };
+    // gpt-5.4-pro accepts only medium/high/xhigh; must precede the generic gpt-5.4 rule.
+    if (/^gpt-5\.4-pro(?:-|$)/.test(name)) return { efforts: [...OPENAI_54_PRO], defaultEffort: 'medium' };
     if (/^gpt-5\.(?:[234])(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'low' };
     // gpt-5-pro accepts only high effort; must precede the generic gpt-5 rule.
     if (/^gpt-5-pro(?:-|$)/.test(name)) return { efforts: ['high'], defaultEffort: 'high' };
@@ -73,6 +76,8 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (/^gpt-6(?:\.[12])?-(?:astra|sol|luna)(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: /^gpt-6-astra/.test(name) ? 'low' : 'medium' };
     if (/^gpt-5\.6(?:-(?:sol|terra|luna))?(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-5\.5(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'medium' };
+    // gpt-5.4-pro accepts only medium/high/xhigh; must precede the generic gpt-5.4 rule.
+    if (/^gpt-5\.4-pro(?:-|$)/.test(name)) return { efforts: [...OPENAI_54_PRO], defaultEffort: 'medium' };
     if (/^gpt-5\.(?:[234])(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'low' };
     // gpt-5-pro accepts only high effort; must precede the generic gpt-5 rule.
     if (/^gpt-5-pro(?:-|$)/.test(name)) return { efforts: ['high'], defaultEffort: 'high' };
