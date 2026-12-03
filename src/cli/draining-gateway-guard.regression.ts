@@ -11,6 +11,8 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   DEFAULT_DRAINING_GATEWAY_KILL_GRACE_MS,
   DEFAULT_DRAINING_GATEWAY_STALL_MS,
@@ -22,6 +24,7 @@ import {
   exitSupervisorForDesktop,
   formatDeadline,
   killGatewayProcessTree,
+  killGatewayProcessTreeAndWait,
   parsePsPidPpid,
   parsePsProcessTable,
   pendingKillEscalationCount,
@@ -206,9 +209,10 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.equal(exitCode, 43);
     assert.equal(sigkillBeforeExit, true, 'the supervisor exits only after the pending SIGKILL ran');
     assert.equal(pendingKillEscalationCount(), 0);
-    // Bounded: a follow-up that is still far away does not hold the exit forever.
+    // Bounded: a kill that cannot finish in time (a stuck taskkill; a POSIX
+    // grace would be shortened to fit the budget) does not hold the exit forever.
     const slow = fakeChild(999_999_917);
-    const slowEscalation = killGatewayProcessTree(slow, 1_500, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    const slowEscalation = killGatewayProcessTree(slow, undefined, { platform: 'win32', taskkill: async () => { await sleep(1_500); return true; } });
     const logs: string[] = [];
     const startedAt = Date.now();
     let boundedExit: number | null = null;
@@ -285,9 +289,11 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
       assert.match(decisions.find((line) => line.includes(String(answering))) || '', /answered; .*left running/);
       console.log('  exit-43 probe: hung drainer killed, answering drainer kept');
     } finally {
-      for (const [pid, child] of children) {
-        try { if (!exited.has(pid)) killGatewayProcessTree(child); } catch {}
-      }
+      // Awaited: on POSIX a tree kill stays pending through its SIGTERM grace,
+      // and a leftover one would count against the next block's exit budget.
+      await Promise.all(Array.from(children)
+        .filter(([pid]) => !exited.has(pid))
+        .map(([, child]) => killGatewayProcessTreeAndWait(child, 5_000).catch(() => false)));
       try { if (grandchild && pidAlive(grandchild)) process.kill(grandchild, 'SIGKILL'); } catch {}
     }
   }
@@ -326,6 +332,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
 
   // ── One shared exit budget, async tree kills in parallel ───────────────────
   if (want('exit-budget')) {
+    assert.equal(await awaitPendingKillEscalations(5_000), true, 'no tree kill from an earlier block is still pending');
     const pids = [999_999_931, 999_999_933, 999_999_935];
     const stuck = pids[2];
     const started = new Map<number, number>();
@@ -396,7 +403,85 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.equal(resolveSupervisorExitBudget(0, { PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: '2500' } as any).probeMs, 2_500, 'quit: a shorter env window wins');
     assert.deepEqual(resolveSupervisorExitBudget(43, {}), { probeMs: 15_000, totalMs: 25_000 }, 'relaunch: 15 s probe inside 25 s');
     assert.deepEqual(resolveSupervisorExitBudget(43, env), { probeMs: 15_000, totalMs: 25_000 }, 'relaunch caps the env window at 15 s');
+    // Astra r4 P2: the env override (and its 100 ms minimum) is a quit-only knob.
+    for (const raw of ['2500', '5']) {
+      assert.equal(resolveSupervisorExitBudget(43, { PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: raw } as any).probeMs, 15_000, `relaunch keeps its 15 s window with PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS=${raw}`);
+    }
+    assert.equal(resolveSupervisorExitBudget(0, { PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS: '5' } as any).probeMs, 100, 'quit: the env minimum still applies');
     console.log('  quit window: exit 0 probes 8 s within 10 s, exit 43 15 s within 25 s');
+  }
+
+  // ── POSIX quit: a SIGTERM-deaf hung drainer is SIGKILLed inside the budget ─
+  // Astra r4 P2: the fixed 2.5 s SIGTERM grace outlived what was left of the
+  // quit budget after the probe (8 s of 10 s), so the SIGKILL never ran.
+  if (want('quit-sigkill-in-budget')) {
+    assert.equal(await awaitPendingKillEscalations(5_000), true, 'no tree kill from an earlier block is still pending');
+    const deaf = (pid: number) => {
+      const child = fakeChild(pid);
+      const at = new Map<string, number>();
+      child.kill = (signal?: NodeJS.Signals | number) => { child.signals.push(String(signal)); at.set(String(signal), Date.now()); return true; };
+      return { child, at };
+    };
+    const hung = deaf(999_999_951);
+    // Killed by a sweep just before the exit started; still in its SIGTERM grace.
+    const earlier = deaf(999_999_953);
+    void killGatewayProcessTree(earlier.child, undefined, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    const guard = new DrainingGatewayGuard({
+      limits: { graceMs: 60 * 60 * 1000, stallMs: 60 * 60 * 1000 },
+      log: () => undefined,
+      kill: (pid, killOptions) => {
+        void killGatewayProcessTree(hung.child, undefined, { platform: 'linux', listProcesses: () => [], signal: () => undefined, deadlineAt: killOptions?.deadlineAt });
+      },
+    });
+    guard.track(hung.child.pid!);
+    const budgetMs = 1_600;
+    const startedAt = Date.now();
+    let atExit: string[] = [];
+    let earlierAtExit: string[] = [];
+    const result = await exitSupervisorForDesktop(guard, {
+      exitCode: 0,
+      probeMs: 1_000, // the probe eats most of the budget, like 8 s of 10 s
+      budgetMs,
+      pollMs: 20,
+      requestBeat: () => true,
+      log: () => undefined,
+      exit: () => { atExit = [...hung.child.signals]; earlierAtExit = [...earlier.child.signals]; },
+    });
+    assert.deepEqual(result.killed, [hung.child.pid]);
+    assert.deepEqual(atExit, ['SIGTERM', 'SIGKILL'], 'the SIGTERM-deaf hung drainer got SIGKILL before the supervisor exited');
+    assert.ok((hung.at.get('SIGKILL') || Infinity) <= startedAt + budgetMs, 'its SIGKILL landed inside the quit budget');
+    assert.deepEqual(earlierAtExit, ['SIGTERM', 'SIGKILL'], 'a kill already in its SIGTERM grace was hastened to SIGKILL inside the budget too');
+    assert.deepEqual(result.left, [], 'nothing was left pending at the budget boundary');
+    console.log('  quit budget: SIGTERM-deaf drainer SIGKILLed inside the budget');
+  }
+
+  // ── Startup failure: retry and port cleanup wait for the tree kill ─────────
+  // Astra r4 P2: the startup-failure path fired the async tree kill and went
+  // straight to the retry and port cleanup.
+  if (want('startup-failure-kill')) {
+    const deafChild = fakeChild(999_999_961);
+    const startedAt = Date.now();
+    const inTime = await killGatewayProcessTreeAndWait(deafChild, 1_000, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    assert.equal(inTime, true, 'the bounded wait covers the SIGTERM grace and the SIGKILL');
+    assert.deepEqual(deafChild.signals, ['SIGTERM', 'SIGKILL'], 'a SIGTERM-deaf child is SIGKILLed before the wait returns');
+    assert.ok(Date.now() - startedAt < 1_500, 'the wait is bounded');
+    const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
+    assert.match(
+      source,
+      /await killGatewayProcessTreeAndWait\(child, [A-Z_]+[^;]*\);\s*\n\s*await clearUnhealthyGatewayPort\(child\.pid/,
+      'the startup-failure path awaits the bounded tree kill before the port cleanup and retry',
+    );
+    console.log('  startup failure: bounded tree kill awaited before retry');
+  }
+
+  // ── Desktop exit happens at the budget boundary, with no extra delay ──────
+  if (want('exit-boundary')) {
+    const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
+    const call = source.slice(source.indexOf('void exitSupervisorForDesktop(drainGuard'));
+    const exitLine = (call.match(/\n\s*exit: \(code\) =>[^\n]*/) || [''])[0];
+    assert.match(exitLine, /process\.exit\(code\)/, 'the desktop exit callback exits the process');
+    assert.doesNotMatch(exitLine, /setTimeout/, 'no delay is added outside the exit budget');
+    console.log('  exit boundary: no delay outside the budget');
   }
 
   // ── An unknown DRAIN_GUARD_ONLY value is rejected, not silently "ok" ───────
@@ -417,7 +502,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
   }
 }
 
-const DRAIN_GUARD_BLOCKS = ['deadline', 'pid-reuse', 'sigkill-survives-exit', 'exit-probe', 'stale-beat', 'exit-budget', 'quit-window', 'only-selector'];
+const DRAIN_GUARD_BLOCKS = ['deadline', 'pid-reuse', 'sigkill-survives-exit', 'exit-probe', 'stale-beat', 'exit-budget', 'quit-window', 'quit-sigkill-in-budget', 'startup-failure-kill', 'exit-boundary', 'only-selector'];
 
 async function main(): Promise<void> {
   const only = process.env.DRAIN_GUARD_ONLY || undefined;

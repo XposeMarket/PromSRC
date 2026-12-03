@@ -54,13 +54,14 @@ export interface SupervisorExitBudget {
 
 /**
  * Exit budget per desktop exit code, sized to fit Electron's existing waits on
- * the supervisor: quit (0) probes at most 8 s and cleans up in at most 10 s;
- * relaunch/update (43) probes 15 s and cleans up in at most 25 s.
+ * the supervisor: quit (0) probes min(PROMETHEUS_SUPERVISOR_EXIT_PROBE_MS, 8 s)
+ * and cleans up in at most 10 s; relaunch/update (43) always probes 15 s (the
+ * env override and its 100 ms minimum never shorten it) within 25 s.
  */
 export function resolveSupervisorExitBudget(exitCode: number, env: NodeJS.ProcessEnv = process.env): SupervisorExitBudget {
   const quit = exitCode === 0;
   return {
-    probeMs: Math.min(quit ? 8_000 : 15_000, resolveSupervisorExitProbeMs(env)),
+    probeMs: quit ? Math.min(8_000, resolveSupervisorExitProbeMs(env)) : 15_000,
     totalMs: quit ? 10_000 : 25_000,
   };
 }
@@ -104,8 +105,13 @@ export interface DrainingGatewayKill {
   message: string;
 }
 
+export interface DrainingGatewayKillOptions {
+  /** Epoch ms by which the kill (SIGTERM grace included) must have sent its SIGKILL. */
+  deadlineAt?: number;
+}
+
 export interface DrainingGatewayGuardOptions {
-  kill: (pid: number) => void;
+  kill: (pid: number, options?: DrainingGatewayKillOptions) => void;
   log: (line: string) => void;
   now?: () => number;
   limits?: Partial<DrainingGatewayLimits>;
@@ -163,13 +169,13 @@ export class DrainingGatewayGuard {
   }
 
   /** Kill one tracked child now (logged); false when it is not tracked. */
-  killNow(pid: number, message: string): boolean {
+  killNow(pid: number, message: string, killOptions?: DrainingGatewayKillOptions): boolean {
     const entry = this.entries.get(pid);
     if (!entry) return false;
     entry.lastKillAt = this.now();
     this.options.log(message);
     try {
-      this.options.kill(pid);
+      this.options.kill(pid, killOptions);
     } catch (error: any) {
       this.options.log(`[GatewaySupervisor] Killing draining gateway ${pid} failed: ${error?.message || error}`);
     }
@@ -327,7 +333,14 @@ export interface DrainingGatewayExitProbeResult {
  */
 export async function probeDrainingGatewaysBeforeExit(
   guard: DrainingGatewayGuard,
-  options: { probeMs: number; requestBeat: (pid: number, probeId: string) => boolean; log: (line: string) => void; pollMs?: number },
+  options: {
+    probeMs: number;
+    requestBeat: (pid: number, probeId: string) => boolean;
+    log: (line: string) => void;
+    pollMs?: number;
+    /** Shutdown deadline handed to every tree kill so its SIGTERM grace fits before it. */
+    killDeadlineAt?: number;
+  },
 ): Promise<DrainingGatewayExitProbeResult> {
   const result: DrainingGatewayExitProbeResult = { kept: [], killed: [], exited: [] };
   const pids = guard.pids();
@@ -356,7 +369,7 @@ export async function probeDrainingGatewaysBeforeExit(
       options.log(`[GatewaySupervisor] Exit probe: draining gateway ${pid} answered; its event loop runs, so it is left running with its own drain cap and force exit.`);
     } else {
       result.killed.push(pid);
-      guard.killNow(pid, `[GatewaySupervisor] Exit probe: draining gateway ${pid} did not answer within ${seconds}s; its event loop is hung and nothing will guard it after this supervisor exits. Killing its process tree.`);
+      guard.killNow(pid, `[GatewaySupervisor] Exit probe: draining gateway ${pid} did not answer within ${seconds}s; its event loop is hung and nothing will guard it after this supervisor exits. Killing its process tree.`, { deadlineAt: options.killDeadlineAt });
     }
   }
   return result;
@@ -367,8 +380,11 @@ export async function probeDrainingGatewaysBeforeExit(
  * probe, the (async, parallel) tree kills and every pending SIGKILL follow-up
  * (from this probe or an earlier sweep): quit (0) probes min(env, 8 s) within
  * 10 s, relaunch/update (43) probes 15 s within 25 s (resolveSupervisorExitBudget),
- * which fits Electron's own waits. When the budget runs out the supervisor
- * exits anyway and logs which drainers were left.
+ * which fits Electron's own waits. Every tree kill (new ones and SIGKILL
+ * follow-ups already pending) fits its SIGTERM grace inside the budget, so a
+ * SIGTERM-deaf hung drainer still gets SIGKILL before it ends. When the budget
+ * runs out the supervisor exits right at its boundary and logs which drainers
+ * were left.
  */
 export async function exitSupervisorForDesktop(
   guard: DrainingGatewayGuard,
@@ -389,12 +405,14 @@ export async function exitSupervisorForDesktop(
   const budgetMs = Math.max(0, Math.floor(options.budgetMs ?? budget.totalMs));
   const probeMs = Math.min(budgetMs, Math.max(0, Math.floor(options.probeMs ?? budget.probeMs)));
   const deadline = startedAt + budgetMs;
+  // Kills from an earlier sweep still in their SIGTERM grace must SIGKILL in time too.
+  hastenPendingKillEscalations(deadline);
   if (guard.size || pendingKillEscalations.size) {
     options.log(`[GatewaySupervisor] Supervisor exits (code ${options.exitCode}): probing ${guard.size} draining gateway(s) for ${Math.round(probeMs / 100) / 10}s within a ${Math.round(budgetMs / 100) / 10}s cleanup budget.`);
   }
   let result: DrainingGatewayExitProbeResult = { kept: [], killed: [], exited: [] };
   try {
-    result = await probeDrainingGatewaysBeforeExit(guard, { ...options, probeMs });
+    result = await probeDrainingGatewaysBeforeExit(guard, { ...options, probeMs, killDeadlineAt: deadline });
   } catch (error: any) {
     options.log(`[GatewaySupervisor] Exit probe failed: ${error?.message || error}`);
   }
@@ -480,12 +498,12 @@ export function parsePsProcessTable(output: string): ProcessTableRow[] {
 }
 
 /** The POSIX process table with start times, or null when `ps` cannot provide it (async: never blocks the loop). */
-function readPosixProcessTable(): Promise<ProcessTableRow[] | null> {
+function readPosixProcessTable(timeoutMs = 5_000): Promise<ProcessTableRow[] | null> {
   return new Promise((resolve) => {
     try {
       execFile('ps', ['-A', '-o', 'pid=,ppid=,lstart='], {
         encoding: 'utf8',
-        timeout: 5_000,
+        timeout: Math.max(1, Math.floor(timeoutMs)),
         maxBuffer: 8 * 1024 * 1024,
         env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
       }, (error, stdout) => resolve(error ? null : parsePsProcessTable(String(stdout || ''))));
@@ -542,6 +560,34 @@ export interface ProcessTreeKillDeps {
   taskkill?: (pid: number) => Promise<boolean>;
   signal?: (pid: number, signal: NodeJS.Signals) => void;
   log?: (line: string) => void;
+  /**
+   * Epoch ms (a shutdown deadline) by which the SIGKILL follow-up must have
+   * run: the SIGTERM grace and both ps calls are shortened to fit before it.
+   */
+  deadlineAt?: number;
+}
+
+/** SIGKILL this long before a kill's deadline (time for the identity ps call). */
+export const KILL_DEADLINE_MARGIN_MS = 500;
+/** Pending POSIX kills that can still be told about a (sooner) shutdown deadline. */
+const killHasteners = new Set<(deadlineAt: number) => void>();
+
+/**
+ * The supervisor is exiting at `deadlineAt`: every pending tree kill still in
+ * its SIGTERM grace shortens it so its SIGKILL runs before that deadline.
+ */
+export function hastenPendingKillEscalations(deadlineAt: number): void {
+  if (!Number.isFinite(deadlineAt)) return;
+  for (const hasten of Array.from(killHasteners)) hasten(deadlineAt);
+}
+
+/** `promise`, or `fallback` once `ms` passed (never rejects). */
+function settleWithin<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | null = null;
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), Math.max(0, ms)); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
 }
 
 /** How long a supervisor retirement waits (at most) for pending SIGKILL escalations. */
@@ -581,28 +627,54 @@ export async function awaitPendingKillEscalations(timeoutMs = DEFAULT_KILL_ESCAL
 }
 
 async function killPosixProcessTree(child: KillableProcess, pid: number, graceMs: number, deps: ProcessTreeKillDeps): Promise<void> {
-  const list = deps.listProcesses ?? readPosixProcessTable;
-  const listProcesses = async (): Promise<ProcessTableRow[] | null> => {
-    try { return await list(); } catch { return null; }
+  let deadlineAt = Number.isFinite(deps.deadlineAt) ? Number(deps.deadlineAt) : Number.POSITIVE_INFINITY;
+  let wake: (() => void) | null = null;
+  const hasten = (at: number) => {
+    if (at >= deadlineAt) return;
+    deadlineAt = at;
+    wake?.();
   };
-  const signal = deps.signal ?? signalPid;
-  const table = (await listProcesses()) || [];
-  const startOf = new Map(table.map((row) => [row.pid, row.start] as const));
-  const captured: ProcessTableRow[] = collectDescendantPids(pid, table.map((row) => [row.pid, row.ppid] as [number, number]))
-    .map((descendant) => ({ pid: descendant, ppid: 0, start: startOf.get(descendant) || '' }));
-  for (const row of captured) signal(row.pid, 'SIGTERM');
-  try { child.kill('SIGTERM'); } catch {}
-  // Ref'd on purpose: the follow-up must run before the process exits.
-  await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, graceMs)));
+  killHasteners.add(hasten);
   try {
+    const list = deps.listProcesses ?? (() => readPosixProcessTable(Math.min(5_000, deadlineAt - Date.now())));
+    // Bounded by the deadline too: a slow ps never pushes the SIGKILL past it.
+    const listProcesses = (): Promise<ProcessTableRow[] | null> => {
+      const leftMs = Math.min(5_000, deadlineAt - Date.now());
+      if (leftMs <= 0) return Promise.resolve(null);
+      return settleWithin(Promise.resolve().then(list), leftMs, null);
+    };
+    const signal = deps.signal ?? signalPid;
+    const table = (await listProcesses()) || [];
+    const startOf = new Map(table.map((row) => [row.pid, row.start] as const));
+    const captured: ProcessTableRow[] = collectDescendantPids(pid, table.map((row) => [row.pid, row.ppid] as [number, number]))
+      .map((descendant) => ({ pid: descendant, ppid: 0, start: startOf.get(descendant) || '' }));
+    for (const row of captured) signal(row.pid, 'SIGTERM');
+    try { child.kill('SIGTERM'); } catch {}
+    // SIGTERM grace, cut short so the SIGKILL lands KILL_DEADLINE_MARGIN_MS
+    // before the deadline (also when one is set mid-grace). Ref'd on purpose:
+    // the follow-up must run before the process exits.
+    const graceEnd = Date.now() + Math.max(0, graceMs);
+    for (;;) {
+      const waitMs = Math.min(graceEnd, deadlineAt - KILL_DEADLINE_MARGIN_MS) - Date.now();
+      if (waitMs <= 0) break;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => { wake = null; resolve(); }, waitMs);
+        wake = () => { clearTimeout(timer); wake = null; resolve(); };
+      });
+    }
+    // Our own handle first: it needs no identity check, so a SIGTERM-deaf hung
+    // gateway is SIGKILLed even when the identity ps below is slow.
+    try { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); } catch {}
     if (captured.length) {
       const plan = descendantsSafeToKill(captured, await listProcesses());
       for (const descendant of plan.kill) signal(descendant, 'SIGKILL');
       if (plan.reused.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.reused.join(', ')} from gateway ${pid}'s tree: the pid now belongs to a different process (start time changed).`);
       if (plan.unverified.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.unverified.join(', ')} from gateway ${pid}'s tree: their identity could not be verified (process table unavailable).`);
     }
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  } catch {}
+  } catch {
+  } finally {
+    killHasteners.delete(hasten);
+  }
 }
 
 async function killWindowsProcessTree(child: KillableProcess, pid: number, deps: ProcessTreeKillDeps): Promise<void> {
@@ -637,4 +709,17 @@ export function killGatewayProcessTree(child: KillableProcess, graceMs = 2_500, 
   pendingKillEscalations.set(escalation, pid);
   void escalation.then(() => { pendingKillEscalations.delete(escalation); });
   return escalation;
+}
+
+/**
+ * Tree-kill and wait (at most `waitMs`) until the kill and its SIGKILL
+ * follow-up ran; the SIGTERM grace fits inside the wait. True when it finished
+ * in time. For callers that reuse the port or retry right after the kill (the
+ * supervisor's startup-failure path).
+ */
+export async function killGatewayProcessTreeAndWait(child: KillableProcess, waitMs: number, deps: ProcessTreeKillDeps = {}): Promise<boolean> {
+  const boundMs = Math.max(0, Math.floor(waitMs));
+  const deadlineAt = Math.min(Date.now() + boundMs, Number.isFinite(deps.deadlineAt) ? Number(deps.deadlineAt) : Number.POSITIVE_INFINITY);
+  const work = killGatewayProcessTree(child, undefined, { ...deps, deadlineAt });
+  return settleWithin(work.then(() => true), Math.max(0, deadlineAt - Date.now()), false);
 }

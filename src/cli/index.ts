@@ -44,6 +44,7 @@ import {
   awaitPendingKillEscalations,
   exitSupervisorForDesktop,
   killGatewayProcessTree,
+  killGatewayProcessTreeAndWait,
   resolveDrainingGatewayLimits,
   retireDrainingGateways,
   type DrainingGatewayRetirement,
@@ -302,14 +303,18 @@ function sourceLoaderExecArgv(): string[] {
   ];
 }
 
-function killGatewayChild(child: ChildProcess): void {
+function killGatewayChild(child: ChildProcess, deadlineAt?: number): Promise<void> {
   // Tree kill; on POSIX the SIGKILL follow-up checks the real exit state
   // (child.killed is already true once SIGTERM is sent, so a hung child that
   // ignored SIGTERM used to be left running), SIGKILLs only pids whose start
-  // time still matches (never a reused pid), and is tracked so a supervisor
+  // time still matches (never a reused pid), fits its SIGTERM grace before
+  // `deadlineAt` (the supervisor's exit budget), and is tracked so a supervisor
   // exit waits for it (awaitPendingKillEscalations) instead of cancelling it.
-  void killGatewayProcessTree(child, undefined, { log: (line) => console.error(line) });
+  return killGatewayProcessTree(child, undefined, { log: (line) => console.error(line), deadlineAt });
 }
+
+/** How long a failed startup attempt waits for its tree kill before retrying and clearing the port. */
+const STARTUP_FAILURE_KILL_WAIT_MS = 5_000;
 
 interface GatewayHealthProbe {
   healthy: boolean;
@@ -693,9 +698,9 @@ async function runSupervisedGateway(): Promise<void> {
   const drainGuard = new DrainingGatewayGuard({
     limits: drainLimits,
     log: (line) => console.error(line),
-    kill: (pid) => {
+    kill: (pid, killOptions) => {
       const draining = drainingChildren.get(pid);
-      if (draining) killGatewayChild(draining);
+      if (draining) void killGatewayChild(draining, killOptions?.deadlineAt);
       else drainGuard.untrack(pid);
     },
   });
@@ -768,8 +773,9 @@ async function runSupervisedGateway(): Promise<void> {
           return false;
         }
       },
-      // Ref'd: the exit code (43 relaunch / 0 quit) must reach Electron.
-      exit: (code) => { setTimeout(() => process.exit(code), 50); },
+      // At the budget boundary, no extra delay: the exit code (43 relaunch /
+      // 0 quit) must reach Electron within its own wait.
+      exit: (code) => process.exit(code),
     });
   };
   const pendingHandoffRestarts = new Map<string, { source: ChildProcess; target: ChildProcess }>();
@@ -1470,7 +1476,9 @@ gateway
           break;
         }
         captureStartupLog(`[Gateway] Startup attempt ${attempt} failed: ${err?.message || err}`);
-        killGatewayChild(child);
+        // Bounded: the retry and port cleanup run only after the tree kill (and
+        // its SIGKILL follow-up, grace fitted inside the wait) finished.
+        await killGatewayProcessTreeAndWait(child, STARTUP_FAILURE_KILL_WAIT_MS, { log: (line) => captureStartupLog(line) });
         await clearUnhealthyGatewayPort(child.pid ? [child.pid] : []);
         if (attempt < GATEWAY_START_ATTEMPTS) {
           await sleep(Math.min(5_000, 1000 + attempt * 750));
