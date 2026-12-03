@@ -2,12 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import { addOrMergeDeliveryMessage, getSession } from './session';
 import { broadcastWS, getSessionChannelHint, linkTelegramSession, sendDiscordNotification, sendWhatsAppNotification } from './comms/broadcaster';
+import { mobileRouteForSession } from './notifications/session-route';
 
 export type DeliveryTarget = 'origin' | 'telegram' | 'mobile' | 'web' | 'discord' | 'whatsapp' | 'cli' | 'terminal' | 'all';
+
+export interface DeliveryPushMessage {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+  data: Record<string, any>;
+}
+
+/** Sends one phone notification; resolves with one result per subscribed device. */
+export type DeliveryPushSender = (push: DeliveryPushMessage) => Promise<Array<{ ok: boolean }>>;
 
 export interface DeliveryDeps {
   telegramChannel?: any;
   broadcastWS?: (data: any) => void;
+  /** Phone push sender. Defaults to web push to every subscribed device. */
+  webPush?: DeliveryPushSender;
 }
 
 export interface DeliveryPayload {
@@ -228,6 +242,43 @@ async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Pr
   return 'telegram allowed users';
 }
 
+/**
+ * An explicit target of "mobile" or "all" means "reach the user's phone". The
+ * websocket only reaches an app that is open, and the bubble is saved in the
+ * sending session, which is often a scheduled job's session that nobody has
+ * open. So also send a web push that opens that session. "origin" never
+ * pushes, because the user is already in that chat.
+ */
+async function deliverMobilePush(
+  payload: DeliveryPayload,
+  sessionId: string,
+  deps: DeliveryDeps,
+): Promise<{ line: string; error?: string }> {
+  if (Number(payload.batchIndex) > 0) return { line: 'mobile push skipped (batch follow-up)' };
+  const hasFile = !!(payload.attachmentPath || payload.imageBuffer || payload.imageBase64);
+  const text = String(payload.text || payload.caption || '').trim()
+    || (hasFile ? `File ready: ${payload.fileName || (payload.attachmentPath ? path.basename(payload.attachmentPath) : 'image')}` : '');
+  if (!text) return { line: 'mobile push skipped empty text' };
+  const send: DeliveryPushSender = deps.webPush
+    || (async (push) => (await import('./notifications/web-push')).sendWebPushToAll(push));
+  const results = await send({
+    title: 'Prometheus',
+    body: text.length > 240 ? `${text.slice(0, 237).trimEnd()}...` : text,
+    url: `/?source=pwa#${mobileRouteForSession(sessionId)}`,
+    tag: `delivery_${payload.batchId || sessionId}`,
+    data: { sessionId, kind: 'delivery' },
+  });
+  if (!results.length) return { line: 'mobile push skipped (no subscribed devices)' };
+  const accepted = results.filter((result) => result?.ok).length;
+  if (!accepted) {
+    return {
+      line: `mobile push failed (0/${results.length} devices)`,
+      error: `mobile push: 0/${results.length} devices accepted the notification`,
+    };
+  }
+  return { line: `mobile push (${accepted}/${results.length} devices)` };
+}
+
 export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryDeps = {}): Promise<{ ok: boolean; delivered: string[]; errors: string[] }> {
   const sessionId = String(payload.sessionId || '').trim() || 'default';
   const target = normalizeTarget(payload.target);
@@ -265,6 +316,16 @@ export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryD
       }
     } catch (err: any) {
       errors.push(`${t}: ${err?.message || err}`);
+    }
+  }
+
+  if (target === 'mobile' || target === 'all') {
+    try {
+      const push = await deliverMobilePush(payload, sessionId, deps);
+      delivered.push(push.line);
+      if (push.error) errors.push(push.error);
+    } catch (err: any) {
+      errors.push(`mobile push: ${err?.message || err}`);
     }
   }
 
