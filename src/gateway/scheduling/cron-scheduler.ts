@@ -1207,10 +1207,12 @@ export class CronScheduler {
       if (normalizedPartial.type === 'one-shot' && partial.schedule === undefined) normalizedPartial.schedule = null;
     }
     const current = this.store.jobs[idx];
+    // A new or removed gate starts with a clean memory (changed_since_last_run compares against it),
+    // cleared only once the whole edit is validated and saved.
+    let gateChanged = false;
     if ('precheck' in partial) {
       normalizedPartial.precheck = normalizeSchedulePrecheck(partial.precheck, partial.kind || current.kind || 'agent');
-      // A new or removed gate starts with a clean memory (changed_since_last_run compares against it).
-      if (JSON.stringify(normalizedPartial.precheck || null) !== JSON.stringify(current.precheck || null)) clearRunGateState(`schedule-${current.id}`);
+      gateChanged = JSON.stringify(normalizedPartial.precheck || null) !== JSON.stringify(current.precheck || null);
     }
     else normalizeSchedulePrecheck(current.precheck, partial.kind || current.kind || 'agent');
     validateScheduledExecution({ ...current, ...normalizedPartial });
@@ -1281,6 +1283,7 @@ export class CronScheduler {
           );
     }
     this.saveStore();
+    if (gateChanged) clearRunGateState(`schedule-${current.id}`);
     this.broadcastUpdate();
     return this.store.jobs[idx];
   }

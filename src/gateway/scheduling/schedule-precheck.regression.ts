@@ -55,7 +55,7 @@ async function main() {
   assert.equal((await evaluateSchedulePrecheck({ ...gate, skipWhen: 'exit_nonzero' } as any, result('', 1, 'spawn_error'))).status, 'failed');
 
   // ── files gates (no shell, every OS) ────────────────────────────────────────
-  const { normalizeSchedulePrecheck, executeFilesPrecheck, globToRegExp } = await import('./schedule-precheck');
+  const { normalizeSchedulePrecheck, executeFilesPrecheck, globMatch, RunGateConfigError } = await import('./schedule-precheck');
   // Command gates keep their stored shape byte-for-byte (no `kind` added).
   assert.deepEqual(normalizeSchedulePrecheck(gate), { command: gate.command, timeoutMs: 15000, skipWhen: 'stdout_match', pattern: '^NOOP$' });
   assert.deepEqual(normalizeSchedulePrecheck({ kind: 'files', glob: './inbox\\*.json' }), { kind: 'files', glob: 'inbox/*.json', when: 'any_match', timeoutMs: 10000 });
@@ -64,8 +64,19 @@ async function main() {
     { kind: 'files', glob: 'a/*.json', match: { json: { status: { nested: true } } } }, { kind: 'shell', command: 'x' }]) {
     assert.throws(() => normalizeSchedulePrecheck(bad), `${JSON.stringify(bad)} must be rejected`);
   }
-  assert.ok(globToRegExp('a/**/*.json').test('a/b/c/d.json') && globToRegExp('a/**/*.json').test('a/d.json'));
-  assert.ok(!globToRegExp('a/*.json').test('a/b/d.json') && globToRegExp('a/?.md').test('a/x.md'));
+  assert.ok(globMatch('a/**/*.json', 'a/b/c/d.json') && globMatch('a/**/*.json', 'a/d.json'));
+  assert.ok(!globMatch('a/*.json', 'a/b/d.json') && globMatch('a/?.md', 'a/x.md'));
+  assert.ok(globMatch('A/*.JSON', 'a/x.json') && globMatch('a/**', 'a/b/c') && !globMatch('a/?.md', 'a/xy.md'));
+  // A pathological glob is matched in linear-ish time (no regex backtracking stall).
+  const t0 = Date.now();
+  assert.equal(globMatch('a/' + '*x'.repeat(40) + '*y', 'a/' + 'x'.repeat(250)), false);
+  assert.ok(Date.now() - t0 < 200, `pathological glob took ${Date.now() - t0}ms`);
+  // Prototype keys cannot sneak an empty (match-everything) JSON filter through.
+  for (const key of ['__proto__', 'a.constructor', 'prototype']) {
+    assert.throws(() => normalizeSchedulePrecheck({ kind: 'files', glob: 'a/*.json', match: { json: JSON.parse(`{"${key}":1}`) } }), /__proto__, constructor or prototype/);
+  }
+  // A bad regex is a config error (HTTP 400), not a native SyntaxError.
+  assert.throws(() => normalizeSchedulePrecheck({ ...gate, pattern: '[' }), (err: any) => err instanceof RunGateConfigError && /not a valid regex/.test(err.message));
 
   const ws = process.env.PROMETHEUS_WORKSPACE_DIR!;
   const inbox = path.join(ws, 'inbox');
@@ -135,9 +146,58 @@ async function main() {
   assert.equal(tooWide.status, 'failed');
   assert.match(String(tooWide.error), /narrow the glob/);
 
-  // Deleting the job forgets its gate memory.
+  // An unfiltered gate ignores 0-byte placeholders.
+  fs.mkdirSync(path.join(ws, 'empties'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'empties', 'placeholder.txt'), '');
+  assert.equal((await executeFilesPrecheck({ kind: 'files', glob: 'empties/*.txt', when: 'any_match' }, ws)).status, 'skipped');
+
+  // One case policy on every OS: folders and extensions match case-insensitively.
+  fs.mkdirSync(path.join(ws, 'MixedCase', 'Sub'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'MixedCase', 'Sub', 'Report.JSON'), '{"status":"open"}');
+  for (const glob of ['mixedcase/sub/*.json', 'MIXEDCASE/SUB/report.json', 'MixedCase/*/*.Json', 'mixedCASE/**/*.JSON']) {
+    const caseOutcome = await executeFilesPrecheck({ kind: 'files', glob, when: 'any_match', match: { json: { status: 'open' } } }, ws);
+    assert.equal(caseOutcome.status, 'go', `${glob} must match on every OS`);
+  }
+
+  // Links in the glob's literal folders are refused, never followed out of the workspace.
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, 'secret.json'), '{"status":"open"}');
+  fs.mkdirSync(path.join(ws, 'real'), { recursive: true });
+  const linkCases: Array<[string, string]> = [[path.join(ws, 'linkdir'), 'linkdir/*.json'], [path.join(ws, 'real', 'nested'), 'real/nested/*.json']];
+  for (const [link, glob] of linkCases) {
+    try { fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir'); } catch (err: any) {
+      if (err?.code === 'EPERM') { console.log(`[note] cannot create links here (${err.code}); skipping the link check for ${glob}`); continue; }
+      throw err;
+    }
+    const linked = await executeFilesPrecheck({ kind: 'files', glob, when: 'any_match' }, ws);
+    assert.equal(linked.status, 'failed', `${glob} through a link must fail`);
+    assert.match(String(linked.error), /symbolic link or junction/);
+    if (glob.startsWith('linkdir')) assert.equal((await executeFilesPrecheck({ kind: 'files', glob: 'LINKDIR/*.json', when: 'any_match' }, ws)).status, 'failed', 'other-case spelling of a link is refused too');
+  }
+  // Below the literal folders, links are skipped.
+  assert.equal((await executeFilesPrecheck({ kind: 'files', glob: 'real/**/*.json', when: 'any_match' }, ws)).status, 'skipped');
+
+  // Unusable gate state never turns into a model call on every tick.
   const stateDir = path.join(getConfig().getConfigDir(), 'run-gates');
-  assert.ok(fs.existsSync(path.join(stateDir, `schedule-${changed.id}.json`)));
+  const blocked = create({ kind: 'files', glob: 'inbox/**/*.md', when: 'changed_since_last_run' });
+  fs.mkdirSync(path.join(stateDir, `schedule-${blocked.id}.json`), { recursive: true }); // a folder where the state file goes
+  const callsBeforeBlocked = calls;
+  await scheduler.runJobNow(blocked.id);
+  await scheduler.runJobNow(blocked.id);
+  assert.equal(calls, callsBeforeBlocked, 'unusable gate state must not start the model');
+  assert.equal(loadRunLog(blocked.id).runs.at(-1)?.status, 'failed');
+  assert.match(String(loadRunLog(blocked.id).runs.at(-1)?.summary), /run gate state/);
+  // Corrupt state counts as first use once, then is valid again.
+  fs.writeFileSync(path.join(stateDir, 'corrupt-test.json'), '{not json');
+  const corruptGate: any = { kind: 'files', glob: 'inbox/**/*.md', when: 'changed_since_last_run' };
+  assert.equal((await executeFilesPrecheck(corruptGate, ws, 'corrupt-test')).status, 'go');
+  assert.equal((await executeFilesPrecheck(corruptGate, ws, 'corrupt-test')).status, 'skipped');
+
+  // A rejected edit keeps the gate memory; only a saved gate change clears it.
+  assert.throws(() => scheduler.updateJob(changed.id, { precheck: { kind: 'files', glob: 'inbox/**/*.txt' }, tz: 'Not/A_Zone' } as any));
+  // Deleting the job forgets its gate memory.
+  assert.ok(fs.existsSync(path.join(stateDir, `schedule-${changed.id}.json`)), 'a rejected edit keeps the gate memory');
   scheduler.deleteJob(changed.id);
   assert.ok(!fs.existsSync(path.join(stateDir, `schedule-${changed.id}.json`)));
 }
