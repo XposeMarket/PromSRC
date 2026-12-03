@@ -125,6 +125,12 @@ export interface ProcessSpawnInput {
   interactive?: ProcessInteractiveShell;
   cols?: number;
   rows?: number;
+  /**
+   * Checked again immediately before the child starts (after any awaited
+   * workspace baseline). Once launched, the run ignores it: callers only stop
+   * observing, they never terminate the process.
+   */
+  cancellation?: { aborted?: boolean; signal?: { aborted?: boolean } };
   /** Live output is advisory; the supervisor's saved log remains authoritative. */
   onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void;
 }

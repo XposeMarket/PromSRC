@@ -109,11 +109,15 @@ export async function* readSseJson(response: Response, signal?: AbortSignal): As
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let finished = false;
+  const cancelReader = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener('abort', cancelReader, { once: true });
   try {
     while (true) {
       if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
       const { value, done } = await reader.read();
-      if (done) break;
+      if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+      if (done) { finished = true; break; }
       buffer += decoder.decode(value, { stream: true });
       let boundary: RegExpExecArray | null;
       const delimiter = /\r\n\r\n|\n\n|\r\r/g;
@@ -123,6 +127,7 @@ export async function* readSseJson(response: Response, signal?: AbortSignal): As
         delimiter.lastIndex = 0;
         const frame = parseSseFrame(block);
         const json = frame && parseSseJson(frame);
+        if (signal?.aborted) throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
         if (json) yield json;
       }
     }
@@ -133,6 +138,8 @@ export async function* readSseJson(response: Response, signal?: AbortSignal): As
       if (json) yield json;
     }
   } finally {
+    signal?.removeEventListener('abort', cancelReader);
+    if (!finished) cancelReader();
     reader.releaseLock();
   }
 }

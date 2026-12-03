@@ -214,7 +214,8 @@ export async function scanRecentUsage(file: string, cutoff: number, visit: (even
       const first = start ? data.indexOf(10) : -1;
       const complete = start && first < 0 ? Buffer.alloc(0) : data.subarray(first + 1);
       const lines = complete.toString('utf8').split('\n');
-      if (trailing && complete.length) { lines.pop(); trailing = false; }
+      // The last newline ends a row even if there are zero bytes after it in this chunk.
+      if (trailing && (first >= 0 || start === 0)) { lines.pop(); trailing = false; }
       let older = false;
       for (let i = lines.length - 1; i >= 0; i--) {
         try {

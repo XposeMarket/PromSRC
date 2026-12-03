@@ -400,7 +400,7 @@ export class ProcessSupervisor {
       state: 'starting',
       startedAt,
       updatedAt: startedAt,
-      stdinOpen: input.stdinMode === 'pipe' || input.input != null || input.pty === true,
+      stdinOpen: input.pty === true || (input.stdinMode === 'pipe' && input.input == null),
       ...(input.owner === 'user' ? { owner: 'user' as const } : {}),
       ...(input.interactive && input.pty === true ? { interactive: true } : {}),
       ...(input.pty === true ? { cols: input.cols || 120, rows: input.rows || 30 } : {}),
@@ -421,6 +421,17 @@ export class ProcessSupervisor {
         })
       : null;
     if (workspaceTracker) record.workspacePath = workspaceTracker.workspacePath;
+    if (input.cancellation?.aborted || input.cancellation?.signal?.aborted) {
+      // Stop arrived while the baseline was pending: never start the child.
+      if (workspaceTracker) await workspaceTracker.finalize().catch(() => null);
+      Object.assign(record, {
+        state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), durationMs: Date.now() - Date.parse(startedAt),
+        exitCode: null, exitSignal: null, terminationReason: 'manual_cancel', stdinOpen: false,
+        failureSummary: 'Command cancelled before launch',
+      } satisfies Partial<ProcessRunRecord>);
+      this.persistAndBroadcast(record, 'process_run_exited');
+      throw new Error('Command cancelled before launch');
+    }
 
     if (input.pty === true) {
       return this.spawnPty(input, record, invocation, workspaceTracker);
@@ -482,8 +493,7 @@ export class ProcessSupervisor {
       }
     };
 
-    const onChunk = (kind: 'stdout' | 'stderr', chunk: Buffer | string) => {
-      const text = String(chunk);
+    const onChunk = (kind: 'stdout' | 'stderr', text: string) => {
       if (captureOutput) {
         (kind === 'stdout' ? stdoutCapture : stderrCapture).append(text);
       }
@@ -499,8 +509,8 @@ export class ProcessSupervisor {
       outputBatch.push(kind, text, record.outputSeq);
     };
 
-    child.stdout.on('data', (chunk) => onChunk('stdout', chunk));
-    child.stderr.on('data', (chunk) => onChunk('stderr', chunk));
+    child.stdout.setEncoding('utf8').on('data', (text) => onChunk('stdout', text));
+    child.stderr.setEncoding('utf8').on('data', (text) => onChunk('stderr', text));
     child.on('error', (err) => {
       stderrCapture.append(String(err?.message || err));
       forcedReason = 'spawn_error';
@@ -508,10 +518,7 @@ export class ProcessSupervisor {
 
     updateRecord({ pid: child.pid, state: 'running' });
 
-    if (input.input && child.stdin) {
-      child.stdin.write(input.input);
-      child.stdin.end();
-    }
+    if (input.input != null && child.stdin) child.stdin.end(input.input);
 
     if (input.timeoutMs && input.timeoutMs > 0) {
       timeoutTimer = setTimeout(() => {
@@ -632,12 +639,12 @@ export class ProcessSupervisor {
         }
       },
       write: (data: string) => {
-        if (!child.stdin || child.stdin.destroyed) return false;
+        if (!child.stdin?.writable) return false;
         child.stdin.write(String(data));
         return true;
       },
       closeStdin: () => {
-        if (!child.stdin || child.stdin.destroyed) return false;
+        if (!child.stdin?.writable) return false;
         child.stdin.end();
         updateRecord({ stdinOpen: false, waitingForInputHint: false });
         return true;

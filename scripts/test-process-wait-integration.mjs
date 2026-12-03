@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
 import { ProcessSupervisor } from '../src/gateway/process/supervisor.ts';
+import { agentProcessAccessError } from '../src/gateway/process/user-terminal.ts';
 import { ProcessRunStore } from '../src/gateway/process/store.ts';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from '../src/gateway/process/bounded-wait.ts';
 import { classifyCommandTermination } from '../src/gateway/process/command-outcome.ts';
@@ -13,8 +14,8 @@ const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-wait-test-'));
 const supervisor = new ProcessSupervisor(new ProcessRunStore(path.join(fixture, 'records')));
 const source = fs.readFileSync('src/gateway/agents-runtime/handlers/misc.ts', 'utf8');
 const body = source.slice(source.indexOf("      case 'process_wait': {") + "      case 'process_wait': {".length, source.indexOf("      case 'process_kill': {")).trim().replace(/}\s*$/, '');
-const compiled = ts.transpile(`async function invoke(args: any, deps: any) { const name='process_wait'; ${body} }`, { target: ts.ScriptTarget.ES2022 });
-const invoke = new Function('getProcessSupervisor', 'boundedProcessWait', 'processWaitBudget', 'classifyCommandTermination', 'capCommandOutput', 'formatWaitClock', compiled + ';return invoke;')(() => supervisor, boundedProcessWait, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock);
+const compiled = ts.transpile(`async function invoke(args: any, deps: any) { const name='process_wait', sessionId='wait-fixture'; ${body} }`, { target: ts.ScriptTarget.ES2022 });
+const invoke = new Function('getProcessSupervisor', 'boundedProcessWait', 'processWaitBudget', 'classifyCommandTermination', 'capCommandOutput', 'formatWaitClock', 'agentProcessAccessError', compiled + ';return invoke;')(() => supervisor, boundedProcessWait, processWaitBudget, classifyCommandTermination, capCommandOutput, formatWaitClock, agentProcessAccessError);
 assert.equal(formatWaitClock(75_000), '1:15'); assert.equal(formatWaitClock(180_000), '3:00');
 const runs = [];
 try {

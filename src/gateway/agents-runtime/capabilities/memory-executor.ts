@@ -206,13 +206,30 @@ function findMemoryCategorySection(content: string, category: string): MemoryCat
   return null;
 }
 
-function resolveMemoryFile(file: any): { key: 'user' | 'memory' | 'soul'; filename: string } {
-  const raw = String(file || 'user').toLowerCase().trim();
-  const key = raw === 'memory' ? 'memory' : (raw === 'soul' ? 'soul' : 'user');
+type MemoryFileKey = 'user' | 'memory' | 'soul';
+
+/**
+ * Validates the `file` argument before any side effect. Omitted/empty means the documented
+ * default (user). Any other value must be one of the enum (user|soul|memory); anything else is
+ * an error, never a silent fallback to USER.md.
+ */
+function resolveMemoryFileArg(file: unknown): { key: MemoryFileKey; filename: string } | { error: string } {
+  if (file !== undefined && file !== null && typeof file !== 'string') {
+    return { error: `file must be one of "user", "soul", or "memory" (got ${Array.isArray(file) ? 'array' : typeof file})` };
+  }
+  const text = file === undefined || file === null ? '' : file.trim();
+  const raw = text.toLowerCase();
+  const key: MemoryFileKey | '' = raw === '' ? 'user' : (raw === 'user' || raw === 'memory' || raw === 'soul' ? raw : '');
+  if (!key) return { error: `file must be one of "user", "soul", or "memory" (got "${text.slice(0, 80)}")` };
   return {
     key,
     filename: key === 'soul' ? 'SOUL.md' : (key === 'memory' ? 'MEMORY.md' : 'USER.md'),
   };
+}
+
+/** A bullet is one physical line. Any CR or LF in a value that lands in a bullet or heading is rejected. */
+function hasLineBreak(value: unknown): boolean {
+  return /[\r\n]/.test(String(value ?? ''));
 }
 
 function resolveMemoryPath(workspacePath: string, filename: string, sessionId?: string): string {
@@ -567,12 +584,15 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'memory_write': {
-        const { filename } = resolveMemoryFile(args.file);
+        const fileArg = resolveMemoryFileArg(args.file);
+        if ('error' in fileArg) return { name, args, result: `memory_write: ${fileArg.error}`, error: true };
+        const { filename } = fileArg;
+        if (hasLineBreak(args.category)) return { name, args, result: 'memory_write: category must be one line; newlines are not allowed', error: true };
         const category = normalizeMemoryCategory(args.category);
         const content = String(args.content || '').trim();
         if (!category) return { name, args, result: 'memory_write: category is required', error: true };
         if (!content) return { name, args, result: 'memory_write: content is required', error: true };
-        if (/\r?\n\s*-\s+/.test(content)) return { name, args, result: 'memory_write: content must be one bullet; multiline bullet injection is not allowed', error: true };
+        if (hasLineBreak(content)) return { name, args, result: 'memory_write: content must be one line (one bullet); newlines are not allowed', error: true };
         let memoryPath = '';
         try { memoryPath = resolveMemoryPath(workspacePath, filename, sessionId); }
         catch (err: any) { return { name, args, result: `memory_write blocked: ${String(err?.message || err)}`, error: true }; }
@@ -607,7 +627,10 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'memory_update': {
-        const { filename } = resolveMemoryFile(args.file);
+        const fileArg = resolveMemoryFileArg(args.file);
+        if ('error' in fileArg) return { name, args, result: `memory_update: ${fileArg.error}`, error: true };
+        const { filename } = fileArg;
+        if (hasLineBreak(args.category)) return { name, args, result: 'memory_update: category must be one line; newlines are not allowed', error: true };
         const idArg = normalizeBulletIdArg(String(args.id || ''));
         const category = normalizeMemoryCategory(args.category);
         const previousContent = String(args.previous_content || '').trim();
@@ -615,7 +638,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         if (!idArg && !category) return { name, args, result: 'memory_update: category is required (or pass id)', error: true };
         if (!idArg && !previousContent) return { name, args, result: 'memory_update: previous_content is required (or pass id)', error: true };
         if (!content) return { name, args, result: 'memory_update: content is required', error: true };
-        if (/\r?\n\s*-\s+/.test(content)) return { name, args, result: 'memory_update: content must be one bullet; multiline bullet injection is not allowed', error: true };
+        if (hasLineBreak(content)) return { name, args, result: 'memory_update: content must be one line (one bullet); newlines are not allowed', error: true };
         let memoryPath = '';
         try { memoryPath = resolveMemoryPath(workspacePath, filename, sessionId); }
         catch (err: any) { return { name, args, result: `memory_update blocked: ${String(err?.message || err)}`, error: true }; }
@@ -673,7 +696,9 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: ${found.text} -> ${content}.`, error: false };
       }
       case 'memory_delete': {
-        const { filename } = resolveMemoryFile(args.file);
+        const fileArg = resolveMemoryFileArg(args.file);
+        if ('error' in fileArg) return { name, args, result: `memory_delete: ${fileArg.error}`, error: true };
+        const { filename } = fileArg;
         const idArg = normalizeBulletIdArg(String(args.id || ''));
         const category = normalizeMemoryCategory(args.category);
         const content = String(args.content || args.previous_content || '').trim();
@@ -710,7 +735,9 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'memory_read': {
-        const { filename } = resolveMemoryFile(args.file);
+        const fileArg = resolveMemoryFileArg(args.file);
+        if ('error' in fileArg) return { name, args, result: `memory_read: ${fileArg.error}`, error: true };
+        const { filename } = fileArg;
         let memoryPath = '';
         try { memoryPath = resolveMemoryPath(workspacePath, filename, sessionId); }
         catch (err: any) { return { name, args, result: `memory_read blocked: ${String(err?.message || err)}`, error: true }; }

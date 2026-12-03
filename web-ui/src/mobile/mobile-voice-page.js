@@ -1,3 +1,4 @@
+import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
 import { presentRealtimeVoiceError } from '../voice/realtime-error-presentation.js';
 
 // Standalone and inline Voice UI owner. Loaded only when Voice is entered.

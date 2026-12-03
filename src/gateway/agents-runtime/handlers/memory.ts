@@ -70,12 +70,23 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
       }
 
       case 'memory_write': {
-        const mwFileRaw = String(args.file || 'user').toLowerCase().trim();
+        // Validate every argument before any path resolution or file side effect. An explicit file
+        // outside user|soul|memory is an error; only an omitted/empty file defaults to user.
+        if (args.file !== undefined && args.file !== null && typeof args.file !== 'string') {
+          return { name, args, result: `memory_write: file must be one of "user", "soul", or "memory" (got ${Array.isArray(args.file) ? 'array' : typeof args.file})`, error: true };
+        }
+        const mwFileText = args.file === undefined || args.file === null ? '' : String(args.file).trim();
+        const mwFileRaw = mwFileText.toLowerCase();
+        if (mwFileRaw && mwFileRaw !== 'user' && mwFileRaw !== 'memory' && mwFileRaw !== 'soul') {
+          return { name, args, result: `memory_write: file must be one of "user", "soul", or "memory" (got "${mwFileText.slice(0, 80)}")`, error: true };
+        }
         const mwFile = mwFileRaw === 'memory' ? 'memory' : (mwFileRaw === 'soul' ? 'soul' : 'user');
+        if (/[\r\n]/.test(String(args.category ?? ''))) return { name, args, result: 'memory_write: category must be one line; newlines are not allowed', error: true };
         const mwCategory = String(args.category || '').trim().toLowerCase().replace(/\s+/g, '_');
         const mwContent = String(args.content || '').trim();
         if (!mwCategory) return { name, args, result: 'memory_write: category is required', error: true };
         if (!mwContent) return { name, args, result: 'memory_write: content is required', error: true };
+        if (/[\r\n]/.test(mwContent)) return { name, args, result: 'memory_write: content must be one line (one bullet); newlines are not allowed', error: true };
         const mwFilename = mwFile === 'soul' ? 'SOUL.md' : (mwFile === 'memory' ? 'MEMORY.md' : 'USER.md');
         let mwPath = path.join(workspacePath, mwFilename);
         if (!fs.existsSync(mwPath)) {
@@ -93,18 +104,22 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
         const mwDate = new Date().toISOString().split('T')[0];
         const mwEntry = `- ${mwContent} [${mwDate}]`;
         const mwSectionHeader = `## ${mwCategory}`;
+        // Insert with the file's own line ending; for CRLF, slice before the CR that precedes a LF boundary.
+        const mwEol = mwFileContent.includes('\r\n') ? '\r\n' : '\n';
         const mwSectionIdx = mwFileContent.indexOf(`\n${mwSectionHeader}`);
         if (mwSectionIdx !== -1) {
           // Section exists — find end of section, insert before next ## or EOF
           const afterHeader = mwSectionIdx + mwSectionHeader.length + 1;
           const nextSection = mwFileContent.indexOf('\n## ', afterHeader);
-          const insertAt = nextSection !== -1 ? nextSection : mwFileContent.length;
-          mwFileContent = mwFileContent.slice(0, insertAt) + '\n' + mwEntry + mwFileContent.slice(insertAt);
+          let insertAt = nextSection !== -1 ? nextSection : mwFileContent.length;
+          if (nextSection !== -1 && mwFileContent[insertAt - 1] === '\r') insertAt -= 1;
+          mwFileContent = mwFileContent.slice(0, insertAt) + mwEol + mwEntry + mwFileContent.slice(insertAt);
         } else {
           // New category — append before closing --- or at end
           const closingComment = mwFileContent.lastIndexOf('\n---');
-          const insertAt = closingComment !== -1 ? closingComment : mwFileContent.length;
-          mwFileContent = mwFileContent.slice(0, insertAt) + '\n\n' + mwSectionHeader + '\n' + mwEntry + mwFileContent.slice(insertAt);
+          let insertAt = closingComment !== -1 ? closingComment : mwFileContent.length;
+          if (closingComment !== -1 && mwFileContent[insertAt - 1] === '\r') insertAt -= 1;
+          mwFileContent = mwFileContent.slice(0, insertAt) + mwEol + mwEol + mwSectionHeader + mwEol + mwEntry + mwFileContent.slice(insertAt);
         }
         fs.writeFileSync(mwPath, mwFileContent, 'utf-8');
         return { name, args, result: `Written to ${mwFilename} [${mwCategory}]: ${mwContent}`, error: false };

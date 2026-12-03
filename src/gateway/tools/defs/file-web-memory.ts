@@ -134,6 +134,7 @@ export function getFileWebMemoryTools(): any[] {
             elevated: { type: 'boolean', description: 'Windows only. Run this bounded command through the administrator broker. Always requires a fresh one-shot user approval; Lite mode, goals, and saved permissions cannot bypass it. Broker installation may require UAC once; later commands do not. Not supported with action=start.' },
             pty: { type: 'boolean' },
             timeout_ms: { type: 'number', description: 'Timeout in milliseconds for run; for wait: default 10000, range 1000–300000, returns early on completion. Prefer one longer wait over repeated polling. Wait timeout/cancellation ends observation, not the process; use kill to terminate it.' },
+            yield_time_ms: { type: 'number', minimum: 1000, maximum: 300000, description: 'Captured run only: initial wait for exit (default 30000, range 1000–300000 ms). For a test or build whose result you need next, set this to its expected duration plus margin. Returns early on exit or a runId on yield. timeout_ms limits process lifetime separately.' },
             timeoutMs: { type: 'number', description: 'Legacy camelCase timeout alias.' },
             noOutputTimeoutMs: { type: 'number' },
             title: { type: 'string' },
