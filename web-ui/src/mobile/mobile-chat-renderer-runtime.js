@@ -20,6 +20,7 @@ import { mergeMobileBackgroundTraceEntries } from './mobile-background-trace-mer
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle, renderMobileReasoningLiveGroup } from './mobile-reasoning-summary-fold.js';
 import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
 import { isSteerFrozenRow } from './mobile-restart-continuity.js';
+import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { agentModelLabel, agentAvatarHtml } from '../components/provider-logo.js';
 import { buildMobileAttachmentInlineUrl as _aSrc } from './mobile-api.js';
 import { MOBILE_TOOL_PROGRESS_STALE_MS, clearMobileToolProgressState, readMobileToolProgressState, setMobileToolProgressState } from './mobile-tool-progress-state.js';
@@ -4004,6 +4005,12 @@ function _mobileBackgroundStoredDetailRecord(stored, id, sessionId, normalizeTra
   return record;
 }
 
+let _mobileBackgroundFileChangesRepaint = null;
+const _mobileBackgroundFileChanges = createBackgroundFileChangesLoader({
+  fetchStatus: (executionId) => loadMobileBackgroundStatus(executionId),
+  onLoaded: () => _mobileBackgroundFileChangesRepaint?.(),
+});
+
 function _mobileBackgroundAgentDetailRecord(id, requestedSession, normalizeTrace, buildMessage) {
   const lane = _mobileBackgroundSpawnLanes()[id];
   const stored = findBackgroundAgentWork(id, requestedSession)
@@ -5075,7 +5082,11 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
     _mobileBackgroundSpawnClearedIds,
     _mobileBackgroundSpawnId,
     compactFileChanges: _compactMobileThreadCacheFileChanges,
-    backgroundDetailRecord: _mobileBackgroundAgentDetailRecord,
+    // Each round shows only its own execution's card (read-only status lookup).
+    backgroundDetailRecord: (id, sessionId, normalizeTrace, buildMessage, onFileChanges) => {
+      _mobileBackgroundFileChangesRepaint = onFileChanges;
+      return backgroundRecordWithOwnFileChanges(_mobileBackgroundAgentDetailRecord(id, sessionId, normalizeTrace, buildMessage), _mobileBackgroundFileChanges);
+    },
     hydrateBackgroundLane: _hydrateMobileBackgroundSpawnLane,
     _mobileBackgroundSpawnPromptFromMessage,
     _mobileParseBackgroundStatus,

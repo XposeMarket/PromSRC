@@ -116,7 +116,8 @@ import {
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
 import { backgroundAgentFollowUpThreadHistory, createDesktopBackgroundAgentWork } from '../features/chat/core/desktop-background-agent-work.js';
-import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader, parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
 installToolActivityExpansionPersistence();
@@ -12564,7 +12565,7 @@ function normalizeFileChangeGroups(fileChanges) {
     if (!data) return null;
     return {
       id: String(group?.id || group?.source || `group_${index + 1}`),
-      label: String(group?.label || (String(group?.source || group?.id || '') === 'main' ? 'Main agent edits' : 'Agent edits')).trim(),
+      label: String(group?.label || (index === 0 ? 'Main agent edits' : 'Background agent edits')).trim(),
       data,
     };
   }).filter(Boolean);
@@ -12630,15 +12631,17 @@ function renderFileChangesGroup(data, options = {}) {
   `;
 }
 
-function renderFileChanges(fileChanges) {
-  // Saved rows from older clients may hold worker groups: show only this turn's
-  // own edits, each group with its own checkpoint (never one picked by position).
-  const owned = parentOwnedFileChanges(fileChanges);
-  const groups = normalizeFileChangeGroups(owned);
+function renderFileChanges(fileChanges, options = {}) {
+  // Parent turns: saved rows from older clients may hold worker groups, so show
+  // only the turn's own edits. Other callers (worker sheet, owner rounds) render
+  // their payload as-is. A top-level checkpoint only ever belongs to `main`.
+  const payload = options.parentTurn ? parentOwnedFileChanges(fileChanges) : fileChanges;
+  const groups = normalizeFileChangeGroups(payload);
+  const checkpoint = normalizeWorkspaceCheckpoint(payload?.checkpoint);
   if (groups.length) {
-    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { label: group.label })).join('')}</div>`;
+    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return renderFileChangesGroup(normalizeFileChangesPayload(owned));
+  return renderFileChangesGroup(normalizeFileChangesPayload(payload));
 }
 
 function confirmWorkspaceCheckpointRestore(checkpointId) {
@@ -14487,7 +14490,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderAssistantGeneratedImages(msg, originalIndex) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderAssistantGeneratedVideos(msg) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFilePills(msg.canvasFiles) : ''}
-                ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFileChanges(msg.fileChanges) : ''}
+                ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFileChanges(msg.fileChanges, { parentTurn: !String(options.sessionId || '').startsWith('background:') }) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderArtifacts(msg.artifacts) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderReactSteps(msg.steps) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderThreadLinkArtifacts(msg) : ''}

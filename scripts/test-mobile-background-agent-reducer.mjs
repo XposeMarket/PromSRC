@@ -161,7 +161,8 @@ const runtime = createMobileChatRendererRuntime({
   mobileSourceState: {},
   persistBackgroundAgentWork,
   findBackgroundAgentWork,
-  loadMobileBackgroundStatus: noop,
+  // Read-only execution records (GET /api/background/<id>/status) for per-round cards.
+  loadMobileBackgroundStatus: async (id) => (globalThis.__bgStatusFixture?.[id] ? { success: true, status: globalThis.__bgStatusFixture[id] } : null),
   resolveBackgroundAgentIdentity,
   appendFinalResponseDelta: (existing, chunk) => `${existing || ''}${chunk || ''}`,
   beginFinalResponse: (message) => { message.finalResponseStarted = true; },
@@ -319,20 +320,29 @@ assert.ok(!String(followLane.message.content || '').includes('Root answer'), 'th
 assert.equal(runtime._pushMobileBackgroundSpawnEvent(rootEvent('tool_result', 9, { name: 'Read', result: 'late' }), sessionId), false);
 assert.equal(chat.backgroundSpawnLanes[ROOT].executionId, ROUND);
 
-assert.equal(followLane.rounds[0].fileChanges?.checkpoint?.id, `turn_background_${ROOT}_${ROOT}`, 'the archived root round keeps its own checkpoint');
-assert.equal(followLane.rounds[0].fileChanges.files[0].diffPreview, undefined, 'archived rounds keep a card-sized copy, not diff bodies');
+assert.equal(followLane.rounds[0].fileChanges, undefined, 'archived rounds keep no diff copy client-side');
 assert.equal(runtime.backgroundDetailRecord(ROOT, sessionId, (entry) => entry, (record) => record.message).fileChanges, null, 'a running follow-up never borrows the root round\'s edits');
 runtime._completeMobileBackgroundSpawnLane(roundDone(ROUND, 1, 'Round answer: scope.ts.', FOLLOW_UP, ownChanges(ROUND, 'round.ts')), sessionId);
 followLane = chat.backgroundSpawnLanes[ROOT];
 assert.equal(followLane.status, 'completed');
 assert.match(followLane.result, /Round answer: scope\.ts/);
 assert.equal(followLane.rounds.length, 1, 'completing the round does not duplicate the archive');
-const followDetail = runtime.backgroundDetailRecord(ROOT, sessionId, (entry) => entry, (record) => record.message);
+// The root execution's own record (same worker session, its own checkpoint),
+// fetched by that round's execution id; owner/id refusal is covered in
+// test-background-file-change-ownership.mjs.
+globalThis.__bgStatusFixture = { [ROOT]: { id: ROOT, spawnerSessionId: sessionId, fileChanges: ownChanges(ROOT, 'root.ts') } };
+let repaints = 0;
+runtime.backgroundDetailRecord(ROOT, sessionId, (entry) => entry, (record) => record.message, () => { repaints += 1; });
+await new Promise((resolve) => setTimeout(resolve, 0));
+assert.equal(repaints, 1, 'the sheet repaints once the round record arrives');
+const followDetail = runtime.backgroundDetailRecord(ROOT, sessionId, (entry) => entry, (record) => record.message, () => {});
 assert.equal(followDetail.roundPrompt, FOLLOW_UP);
 assert.equal(followDetail.rounds.length, 1);
 assert.match(followDetail.result, /Round answer/);
 assert.equal(followDetail.fileChanges?.checkpoint?.id, `turn_background_${ROOT}_${ROUND}`, 'the follow-up round shows its own checkpoint');
-assert.equal(followDetail.rounds[0].fileChanges?.files?.[0]?.path, 'root.ts', 'the root round keeps its own files');
+assert.equal(followDetail.rounds[0].fileChanges?.files?.[0]?.path, 'root.ts', 'the root round shows its own files');
+assert.equal(followDetail.rounds[0].fileChanges?.checkpoint?.id, `turn_background_${ROOT}_${ROOT}`, 'the root round shows its own checkpoint, not the follow-up\'s');
+assert.equal(followDetail.rounds[0].fileChanges.files[0].diffPreview, undefined, 'card-sized cache, no diff bodies');
 
 // Durable work is one record per agent conversation, at its latest round.
 runtime._queueMobileBackgroundWorkPersistence?.(followLane, { immediate: true });

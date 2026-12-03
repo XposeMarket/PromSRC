@@ -25,7 +25,6 @@ import {
   setMobileSubagentReasoningContext,
 } from './mobile-model-badge.js';
 import { formatModelWithReasoning } from '../model-display.js';
-import { parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
 import {
   SOURCE_PANEL_SURFACE,
   sourcePanelResourceBelongsToContext,
@@ -8038,7 +8037,7 @@ function _normalizeMobileFileChangeGroups(fileChanges) {
     if (!data) return null;
     return {
       id: String(group?.id || group?.source || `group_${index + 1}`),
-      label: String(group?.label || (String(group?.source || group?.id || '') === 'main' ? 'Main agent edits' : 'Agent edits')).trim(),
+      label: String(group?.label || (index === 0 ? 'Main agent edits' : 'Background agent edits')).trim(),
       data,
     };
   }).filter(Boolean);
@@ -8097,15 +8096,15 @@ function _renderMobileFileChangesGroup(data, options = {}) {
   `;
 }
 
+// Parent rows filter legacy worker groups before calling this.
 function _renderMobileFileChanges(fileChanges) {
-  // Saved rows from older clients may hold worker groups: show only this turn's
-  // own edits, each group with its own checkpoint (never one picked by position).
-  const owned = parentOwnedFileChanges(fileChanges);
-  const groups = _normalizeMobileFileChangeGroups(owned);
+  const groups = _normalizeMobileFileChangeGroups(fileChanges);
+  const checkpoint = _normalizeMobileWorkspaceCheckpoint(fileChanges?.checkpoint);
   if (groups.length) {
-    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { label: group.label })).join('')}</div>`;
+    // A top-level checkpoint only ever belongs to `main`, never to a position.
+    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(owned));
+  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
 }
 
 // Local copy via the authenticated gateway URL (origin + pairing token), with

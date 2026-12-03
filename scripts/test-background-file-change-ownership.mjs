@@ -14,10 +14,8 @@ globalThis.localStorage = {
 const {
   parentOwnedFileChanges,
   isParentOwnedFileChangeGroup,
-  createBackgroundFileChangesLoader,
-  backgroundRecordWithOwnFileChanges,
-  compactFileChangesForCard,
 } = await import('../web-ui/src/features/chat/core/file-change-ownership.js');
+const { createBackgroundFileChangesLoader, backgroundRecordWithOwnFileChanges, cardFileChanges } = await import('../web-ui/src/features/chat/core/background-file-changes.js');
 const { archiveBackgroundAgentRound, backgroundAgentRecordToMessage } = await import('../web-ui/src/features/chat/core/background-agent-work.js');
 const { backgroundAgentFollowUpThreadHistory } = await import('../web-ui/src/features/chat/core/desktop-background-agent-work.js');
 
@@ -90,12 +88,21 @@ assert.equal(backgroundAgentRecordToMessage(workerRecord).fileChanges, workerRec
 assert.equal(backgroundAgentRecordToMessage({ ...workerRecord, status: 'running' }).fileChanges, null, 'no card while running');
 
 // 8. Follow-up rounds keep their own execution's changes (card-sized, bounded).
+// Archived rounds keep no diff copy in client storage (looked up per execution, see 9).
 const rounds = archiveBackgroundAgentRound({ id: 'bg_a', status: 'completed', result: 'root', fileChanges: changes('root.ts', 'turn_root') });
-assert.equal(rounds[0].fileChanges.checkpoint.id, 'turn_root');
-assert.equal(rounds[0].fileChanges.files[0].diffPreview, undefined);
-const history = backgroundAgentFollowUpThreadHistory({ id: 'bg_a', rounds, followUpRound: 1, executionId: 'bg_r1', roundPrompt: 'next?' });
+assert.equal(rounds[0].fileChanges, undefined, 'no diff payload persisted in the round archive');
+const history = backgroundAgentFollowUpThreadHistory({ id: 'bg_a', rounds: [{ ...rounds[0], fileChanges: cardFileChanges(changes('root.ts', 'turn_root')) }], followUpRound: 1, executionId: 'bg_r1', roundPrompt: 'next?' });
 assert.equal(history.find((row) => row.role === 'ai')?.fileChanges?.checkpoint?.id, 'turn_root', 'desktop renders the root round card in the root round');
-assert.equal(compactFileChangesForCard({ files: Array.from({ length: 500 }, (_, i) => ({ path: `f${i}` })) }).files.length, 200);
+assert.equal(cardFileChanges({ files: Array.from({ length: 500 }, (_, i) => ({ path: `f${i}` })) }).files.length, 200);
+
+// 8b. Owner-round grouped payloads (named-agent run UI: groups keyed by checkpoint id,
+// 'Round N' labels) are NOT parent rows: the parent filter rejects them, so the
+// general renderers must only apply it at the parent-turn boundary.
+const ownerRounds = { groups: [
+  { id: 'turn_round_1', label: 'Round 1', fileChanges: changes('r1.ts', 'turn_round_1') },
+  { id: 'turn_round_2', label: 'Round 2', fileChanges: changes('r2.ts', 'turn_round_2') },
+] };
+assert.equal(parentOwnedFileChanges(ownerRounds), null, 'as a legacy parent row it would show nothing');
 
 // 9. Cold/legacy loader: exact execution + owner, bounded, single-flight, retry after transient failure.
 {
@@ -173,11 +180,17 @@ assert.equal((desktopSend.match(/fileChanges: parentOwnedFileChanges\(finalFileC
 assert.match(mobilePage, /targetAiTurn\.fileChanges = parentOwnedFileChanges\(targetAiTurn\.fileChanges\)/);
 const doneHandler = mobilePage.slice(mobilePage.indexOf('const onBackgroundSpawnDone'), mobilePage.indexOf('const onAppHide'));
 assert.doesNotMatch(doneHandler, /updateMobileChatSessionHistory|fileChanges/, 'late worker done never writes parent history');
-assert.match(desktop, /function renderFileChanges\(fileChanges\) \{[\s\S]{0,300}parentOwnedFileChanges\(fileChanges\)/);
-assert.match(mobilePages, /function _renderMobileFileChanges\(fileChanges\) \{[\s\S]{0,300}parentOwnedFileChanges\(fileChanges\)/);
+// Parent filter only at the parent boundary; other callers (owner rounds, worker sheet) render as-is.
+assert.match(desktop, /function renderFileChanges\(fileChanges, options = \{\}\) \{[\s\S]{0,400}const payload = options\.parentTurn \? parentOwnedFileChanges\(fileChanges\) : fileChanges;/);
+assert.doesNotMatch(mobilePages, /parentOwnedFileChanges/, 'the general mobile renderer stays unfiltered (owner rounds, worker sheet)');
+assert.match(desktop, /renderFileChanges\(msg\.fileChanges, \{ parentTurn: !String\(options\.sessionId \|\| ''\)\.startsWith\('background:'\) \}\)/, 'desktop parent transcript filters; worker pane does not');
+assert.match(read('web-ui/src/mobile/mobile-chat-message-renderer.js'), /_renderMobileFileChanges\(sheet\?\.agentId \? m\.fileChanges : parentOwnedFileChanges\(m\.fileChanges\)\)/, 'mobile parent transcript filters; worker sheet does not');
+assert.doesNotMatch(mobileRenderer, /_renderMobileFileChanges\(parentOwned/, 'worker bubble never applies the parent filter');
+for (const source of [desktop, mobilePages]) assert.match(source, /checkpoint: group\.id === 'main' \? checkpoint : null/, 'top-level checkpoint only for main');
 assert.match(desktop, /backgroundRecordWithOwnFileChanges\(sourceRecord, desktopBackgroundFileChanges\)/);
 assert.match(desktop, /\/api\/background\/\$\{encodeURIComponent\(executionId\)\}\/status/);
-assert.match(mobilePage, /fetchStatus: \(executionId\) => loadMobileBackgroundStatus\(executionId\)/);
+assert.match(mobileRenderer, /fetchStatus: \(executionId\) => loadMobileBackgroundStatus\(executionId\)/);
+assert.match(mobileRenderer, /backgroundRecordWithOwnFileChanges\(_mobileBackgroundAgentDetailRecord\(id, sessionId, normalizeTrace, buildMessage\), _mobileBackgroundFileChanges\)/);
 assert.match(mobilePage, /fileChanges: round\.fileChanges \|\| null/, 'mobile follow-up rounds render their own card');
 assert.match(mobilePage, /fileChanges: running \? null : \(record\?\.fileChanges \|\| null\)/);
 

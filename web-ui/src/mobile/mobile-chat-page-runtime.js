@@ -17,7 +17,7 @@ import { backgroundAgentFollowUpPromptMessage, backgroundAgentLaneExecutionId, b
 import { formatModelWithReasoning } from '../model-display.js';
 import { pinRuntimeChrome as pinChrome, restorableBackgroundStatuses as restorableBg, agentTitleHtml, alignBottomAbove as alignAbove } from './mobile-runtime-chrome.js';
 import { splitBackgroundAgentTimeline } from '../features/chat/core/background-agent-timeline.js';
-import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader, parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
+import { parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
@@ -3967,21 +3967,17 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     requestAnimationFrame(syncMobileSideSheetViewport);
   }
 
-  // A worker's own card comes from its own execution record (read-only lookup).
-  const mobileBackgroundFileChanges = createBackgroundFileChangesLoader({
-    fetchStatus: (executionId) => loadMobileBackgroundStatus(executionId),
-    onLoaded: () => { if (sideState.backgroundAgentId) renderMobileSideSheet(); },
-  });
-
   function _mobileBackgroundAgentDetailRecord(id) {
     const cleanId = String(id || '').trim();
     if (!cleanId) return null;
-    return backgroundRecordWithOwnFileChanges(_mobileChatRendererInvoke('backgroundDetailRecord', [
+    return _mobileChatRendererInvoke('backgroundDetailRecord', [
       cleanId,
       requestedSession,
       _normalizeMobileRecoveredTraceEntry,
       _mobileBackgroundAgentDetailMessage,
-    ]), mobileBackgroundFileChanges);
+      // The worker's own card may arrive from its execution record: repaint.
+      () => { if (sideState.backgroundAgentId) renderMobileSideSheet(); },
+    ]);
   }
 
   function _mobileBackgroundAgentDetailEvents(record) {
