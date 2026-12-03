@@ -47,10 +47,12 @@ import { BrowserLiveStreamFocus, buildBrowserSessionRestoreRecord, isRestorableB
 import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extractStructuredFromPage, buildAdvisorPacketForSession, BrowserSelectorPack, buildBrowserSelectorPack } from './browser/extraction.js';
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
+import { pasteKeyRefusal } from './browser/key-chords.js';
 import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
-import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
+import { buildBrowserSessionMetadataPayload, buildInAppDispatchExpectation, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
+import { playwrightRefDragRefusal } from './final-action-gate.js';
 import { normalizeBrowserProfileKind, getBrowserProfileLabel, terminateLaunchedChrome, findChromeProcessesByProfilePrefix, killProcessTree } from './browser/chrome.js';
 import { getPersistentBrowserProfileRoot } from './browser/profiles.js';
 import { inHouseProfilePreferences, inHouseOptOutSessions, inHouseTargetSessions, sessions, browserLinkNavigationInFlight, browserSessionMetadata, browserSessionInitInFlight, setLastBrowserScreenshot, getLastBrowserScreenshot, inHouseSessions, browserTeachSessions, browserInteractionStates } from './browser/state.js';
@@ -615,7 +617,7 @@ export async function browserNavigateControl(
 export async function browserClick(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
-  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right' },
+  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right'; snapshotGeneration?: number },
 ): Promise<string> {
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
@@ -1072,9 +1074,12 @@ export async function browserClickAndDownload(
       const { workspaceRoot, absDir } = ensureBrowserOutputDir(options?.output_dir);
       assertCanonicalPathInsideSync(workspaceRoot, absDir, 'Download directory');
       const timeoutMs = Math.min(120000, Math.max(1000, Number(options?.timeout_ms) || 15000));
+      // Electron refuses a ref click without a complete target binding.
+      const bound = buildInAppDispatchExpectation(resolved, [Number(ref)]);
+      if (bound.error) return `ERROR: Click refused: ${bound.error}. No click was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`;
       spool = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-download-'));
       const result = await callInHouseBrowser<{filename: string}>('click-download', {
-        sessionId: resolved, ref, spool: path.basename(spool), timeoutMs,
+        sessionId: resolved, ref, spool: path.basename(spool), timeoutMs, ...(bound.expect ? { expect: bound.expect } : {}),
       }, timeoutMs + 5000);
       const saved = await persistBrowserDownload(sessionId, {
         suggestedFilename: () => result.filename,
@@ -1146,6 +1151,9 @@ export async function browserPressKey(
   key: string,
   options?: BrowserKeyOptions,
 ): Promise<string> {
+  // Paste chords are refused on every backend before anything is dispatched.
+  const pasteRefused = pasteKeyRefusal(key);
+  if (pasteRefused) return `ERROR: key: ${pasteRefused} No input sent.`;
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
   if (getInHouseSession(sessionId)) return browserPressKeyInHouse(sessionId, key, options);
@@ -1617,16 +1625,20 @@ export async function browserDrag(
     to_y?: number;
     steps?: number;
     observe?: BrowserObserveMode;
+    /** In-app snapshot generation the final-action gate checked (refs are bound to it). */
+    snapshotGeneration?: number;
   } = {},
 ): Promise<string> {
   if (getInHouseSession(sessionId)) {
     return browserDragInHouse(sessionId,
       { ref: options.from_ref, x: options.from_x, y: options.from_y },
       { ref: options.to_ref, x: options.to_x, y: options.to_y },
-      { steps: options.steps, observe: options.observe });
+      { steps: options.steps, observe: options.observe, snapshotGeneration: options.snapshotGeneration });
   }
   const session = sessions.get(resolveSessionId(sessionId));
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
+  const refDragRefused = playwrightRefDragRefusal([options.from_ref, options.to_ref]);
+  if (refDragRefused) return `ERROR: ${refDragRefused}`;
 
   try {
     const observeMode = options.observe || resolveBrowserObserveMode('browser_drag');
@@ -1655,8 +1667,9 @@ export async function browserDrag(
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);
       const elementCount = parseSnapshotElementCount(snapshot);
+      // The post-drag observation itself, so an approved drop can be verified.
       return attachShortcutsContext(
-        `Dragged from ${start.label} to ${end.label} in ${steps} step(s). Snapshot refreshed (${elementCount} elements).`,
+        `Dragged from ${start.label} to ${end.label} in ${steps} step(s). Snapshot refreshed (${elementCount} elements):\n\n${snapshot}`,
         session.page.url(),
         sessionId,
       );

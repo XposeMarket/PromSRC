@@ -646,8 +646,8 @@ export function getCisSystemTools(): any[] {
             target_label: { type: 'string', description: 'Visible button/menu label or concise target name, e.g. "Post", "Send", "Publish", "Delete repository".' },
             summary: { type: 'string', description: 'User-facing summary of exactly what will happen if approved, including content/account/recipient when relevant.' },
             surface: { type: 'string', description: 'App/site/window/account context, e.g. "X in Chrome" or "Slack desktop".' },
-            next_tool_name: { type: 'string', enum: ['browser_click', 'browser_press_key', 'desktop_click', 'desktop_press_key'], description: 'Exact next tool that will consume the one-shot approval.' },
-            next_tool_args: { type: 'object', description: 'Optional subset of the exact next tool args to bind this approval to, excluding final_action_approval_id.' },
+            next_tool_name: { type: 'string', enum: ['browser_click', 'browser_press_key', 'browser_drag', 'desktop_click', 'desktop_press_key'], description: 'Exact next tool that will consume the one-shot approval.' },
+            next_tool_args: { type: 'object', description: 'Optional subset of the exact next tool args to bind this approval to, excluding final_action_approval_id. browser_drag needs both ends (from_ref/to_ref or x/y).' },
             content_review: { type: 'object', description: 'Show the exact prepared content in the approval card. Attach workspace-relative media paths, full text, destination and settings. This preview does not verify browser state; inspect the composer again before executing. Changes require a fresh request.', required: ['kind', 'text'], properties: {
               kind: { type: 'string', enum: ['post', 'generation', 'proposal'] },
               text: { type: 'string', description: 'Full caption/body or generation prompt, never a filename.' },

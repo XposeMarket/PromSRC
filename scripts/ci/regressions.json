@@ -160,7 +160,7 @@
       "seconds": 1
     },
     {
-      "name": "Verify mandatory final-action gate and subagent tool ceiling",
+      "name": "Verify mandatory final-action gate (in-app and Playwright ref labels, browser_drag) and subagent tool ceiling",
       "run": "npm run test:final-action-gate",
       "seconds": 1
     },
@@ -808,7 +808,7 @@
       "seconds": 8
     },
     {
-      "name": "Verify in-app browser frames and shadow DOM targeting, modifier chords, drag and viewport plans, and their gateway tools",
+      "name": "Verify in-app browser frames and shadow DOM targeting, modifier chords, paste-chord refusal on both key paths, drag and viewport plans, and their gateway tools",
       "run": ["node scripts/test-native-browser-abilities.cjs", "npx tsx src/gateway/browser/inhouse-abilities.regression.ts"],
       "seconds": 8
     },

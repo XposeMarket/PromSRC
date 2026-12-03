@@ -499,6 +499,7 @@ export function getBrowserToolDefinitions(): any[] {
             steps: { type: 'number', description: 'Interpolation steps for smoother dragging (default 20).' },
             observe: { type: 'string', enum: OBSERVE_MODE_ENUM, description: 'Observation mode after this action. Overrides system default. Use "compact" for a small orientation summary. Default: delta for drag interactions.' },
             capture_after: { type: 'boolean', description: 'Shortcut for observe="snapshot" after dragging when you need fresh refs immediately.' },
+            final_action_approval_id: { type: 'string', description: 'One-shot approval id from request_final_action_approval when this drag drops onto a final send/post/publish/purchase/delete/submit target. Forces a post-action observation that must be inspected before reporting completion.' },
           },
         },
       },
