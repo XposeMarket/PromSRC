@@ -67,6 +67,12 @@ function listedFileCount(card: any): number {
   return card.groups.reduce((sum: number, group: any) => sum + listedFileCount(group?.fileChanges), 0);
 }
 
+/** An omitted count already recorded on a card (0 when absent/invalid). */
+function priorCount(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 /**
  * Compact card for persistence/serving: no diff bodies, at most maxFiles files
  * in total (summary + checkpoint kept), per-round groups compacted the same way
@@ -80,13 +86,14 @@ export function compactFileChangesCard(fileChanges: unknown, maxFiles = FILE_CAR
       // One file budget shared by all groups, in order: each kept group keeps its
       // own checkpoint/fields and omittedFileCount; groups past the budget are
       // dropped and counted at the top level (omittedGroupCount + their files).
+      // Counts already on an earlier compacted card are kept (added to).
       let left = Math.max(0, maxFiles);
-      let omittedGroupCount = 0;
-      let omittedFileCount = 0;
+      let omittedGroupCount = priorCount(source.omittedGroupCount);
+      let omittedFileCount = priorCount(source.omittedFileCount);
       const groups: AnyRecord[] = [];
       for (const group of source.groups) {
         if (left <= 0) {
-          const dropped = listedFileCount(group?.fileChanges);
+          const dropped = listedFileCount(group?.fileChanges) + priorCount(group?.fileChanges?.omittedFileCount);
           if (dropped > 0) { omittedGroupCount += 1; omittedFileCount += dropped; }
           continue;
         }
@@ -96,12 +103,13 @@ export function compactFileChangesCard(fileChanges: unknown, maxFiles = FILE_CAR
         left -= listedFileCount(inner);
       }
       if (!groups.length) return null;
-      return omittedGroupCount ? { groups, omittedGroupCount, omittedFileCount } : { groups };
+      return omittedGroupCount || omittedFileCount ? { groups, omittedGroupCount, omittedFileCount } : { groups };
     }
     if (!hasFiles(source)) return null;
     const card = withoutDiffPreview(source);
     if (card.files.length <= maxFiles) return card;
-    return { ...card, files: card.files.slice(0, maxFiles), omittedFileCount: card.files.length - maxFiles };
+    const omittedFileCount = card.files.length - maxFiles + priorCount(card.omittedFileCount);
+    return { ...card, files: card.files.slice(0, maxFiles), omittedFileCount };
   } catch {
     return null;
   }
@@ -117,22 +125,23 @@ export function taskFileChangesFromHistory(history: unknown): AnyRecord | null {
   // (edited or not), so its ordinal is the real round number.
   const assistantRounds = history.filter((entry: any) => entry && entry.role === 'assistant');
   const rounds = assistantRounds
-    .map((entry: any, index: number) => ({ ordinal: index + 1, fileChanges: compactFileChangesCard(entry.fileChanges) }))
+    .map((entry: any, index: number) => ({ ordinal: index + 1, fileChanges: entry.fileChanges }))
     .filter(({ fileChanges }) => hasFiles(fileChanges)) as Array<{ ordinal: number; fileChanges: AnyRecord }>;
   if (!rounds.length) return null;
-  if (rounds.length === 1) return rounds[0].fileChanges;
+  if (rounds.length === 1) return compactFileChangesCard(rounds[0].fileChanges);
   // Several recorded rounds with edits: one group per recorded round, labeled
   // with its real round number, each with its own files and its own
   // checkpoint. Nothing is merged into a combined file list or a top-level
-  // checkpoint.
-  return {
+  // checkpoint. The raw rounds are compacted once, as one grouped card, so all
+  // rounds share the single FILE_CARD_MAX_FILES budget.
+  return compactFileChangesCard({
     groups: rounds.map(({ ordinal, fileChanges }) => ({
       id: String(fileChanges.checkpoint?.id || `task_round_${ordinal}`),
       label: `Round ${ordinal} of ${assistantRounds.length}`,
       round: ordinal,
       fileChanges,
     })),
-  };
+  });
 }
 
 /**
@@ -190,12 +199,18 @@ export function boundedTaskLoader(pathOf: (taskId: string) => string | null): Ta
   };
 }
 
+/** Windows has no O_NONBLOCK; on POSIX a FIFO must not block the open. */
+const READ_BOUNDED_FLAGS = process.platform === 'win32'
+  ? 'r'
+  : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
+
 /**
  * Bounded read on ONE descriptor: open once, fstat that descriptor, refuse a
  * non-file or a size over cap / the shared budget (text null), else read at
  * most min(size, cap) bytes from the same descriptor. Null when the file
  * cannot be opened. `reuse` lets a caller skip the read for a cached stat.
- * Never throws.
+ * On POSIX the open is non-blocking, so a FIFO at the path cannot hang it
+ * (it is then refused by the fstat isFile check). Never throws.
  */
 function readFileBounded(
   filePath: string,
@@ -204,7 +219,7 @@ function readFileBounded(
   reuse?: (stat: fs.Stats) => boolean,
 ): { stat: fs.Stats | null; text: string | null } | null {
   let fd: number;
-  try { fd = fs.openSync(filePath, 'r'); } catch { return null; }
+  try { fd = fs.openSync(filePath, READ_BOUNDED_FLAGS); } catch { return null; }
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || reuse?.(stat) || stat.size > cap) return { stat, text: null };
@@ -317,7 +332,8 @@ export function peekAgentChatRows(agentId: string): AnyRecord[] {
       const messages = parsed && typeof parsed === 'object' && Array.isArray(parsed.messages) ? parsed.messages : [];
       for (const message of messages) {
         if (!message || typeof message !== 'object') continue;
-        const key = String(message.id || `${message.role}:${message.ts}:${message.content}`).slice(0, 500);
+        const taskId = String(message.metadata?.taskId ?? message.taskId ?? '');
+        const key = String(message.id || `${message.role}:${taskId}:${message.ts}:${message.content}`).slice(0, 500);
         if (seen.has(key)) continue;
         seen.add(key);
         rows.push(message);

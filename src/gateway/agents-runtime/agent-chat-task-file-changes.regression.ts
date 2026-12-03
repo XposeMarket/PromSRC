@@ -367,6 +367,95 @@ async function main(): Promise<void> {
     assert.deepEqual(peekAgentChatRows('agent_big'), [], 'oversized chat file is never parsed');
   }
 
+  const manyFiles = (tag: string, count: number) => {
+    const c: any = card(`${tag}.ts`, `ckpt_${tag}`, { summary: { fileCount: count, insertions: count, deletions: 0 } });
+    c.files = Array.from({ length: count }, (_, i) => ({ path: `C:/ws/${tag}_${i}.ts`, displayPath: `${tag}_${i}.ts`, status: 'modified', insertions: 1, deletions: 0, diffPreview: 'd' }));
+    return c;
+  };
+
+  // 18. Real task session with two 150-file rounds: ONE shared 200-file budget
+  // across the rounds (not 200 per round), both round checkpoints kept, the
+  // 100 omitted files counted.
+  {
+    const sessions = path.join(dir, 'config', 'sessions');
+    fs.writeFileSync(path.join(sessions, 'task_WIDE.json'), JSON.stringify({ id: 'task_WIDE', history: [
+      { role: 'user', content: 'go', timestamp: 1 }, round(manyFiles('w1', 150)), round(manyFiles('w2', 150)),
+    ] }));
+    const fc = readTaskSessionFileChanges('WIDE')!;
+    const listed = fc.groups.reduce((sum: number, g: any) => sum + g.fileChanges.files.length, 0);
+    assert.ok(listed <= FILE_CARD_MAX_FILES, `at most ${FILE_CARD_MAX_FILES} files listed across rounds (got ${listed})`);
+    assert.deepEqual(fc.groups.map((g: any) => [g.round, g.label, g.id, g.fileChanges.checkpoint.id]), [
+      [1, 'Round 1 of 2', 'ckpt_w1', 'ckpt_w1'],
+      [2, 'Round 2 of 2', 'ckpt_w2', 'ckpt_w2'],
+    ]);
+    const omitted = Number(fc.omittedFileCount || 0) + fc.groups.reduce((sum: number, g: any) => sum + Number(g.fileChanges.omittedFileCount || 0), 0);
+    assert.equal(listed + omitted, 300);
+    assert.equal(omitted, 100, 'omitted counts add up to 100');
+    fs.unlinkSync(path.join(sessions, 'task_WIDE.json'));
+  }
+
+  // 19. Bounded reads refuse non-files without throwing or blocking: a directory
+  // at the session path, and (POSIX) a FIFO that has no writer.
+  {
+    const sessions = path.join(dir, 'config', 'sessions');
+    const dirPath = path.join(sessions, 'task_DIRX.json');
+    fs.mkdirSync(dirPath);
+    assert.equal(readTaskSessionFileChanges('DIRX'), null, 'directory session path: null');
+    assert.equal(boundedTaskLoader(() => dirPath)('DIRX'), null, 'directory task path: null');
+    fs.rmdirSync(dirPath);
+    if (process.platform === 'win32') {
+      console.log('  FIFO case skipped on win32');
+    } else {
+      const { execFileSync, spawn } = await import('node:child_process');
+      const fifo = path.join(sessions, 'task_FIFO.json');
+      execFileSync('mkfifo', [fifo]);
+      // A late writer unblocks a blocking open after 3 s, so the old blocking
+      // open fails the timing assert instead of hanging the suite forever.
+      const writer = spawn('sh', ['-c', `sleep 3; echo x > '${fifo}'`], { stdio: 'ignore' });
+      try {
+        const started = Date.now();
+        assert.equal(readTaskSessionFileChanges('FIFO'), null, 'FIFO session path: null');
+        assert.equal(boundedTaskLoader(() => fifo)('FIFO'), null, 'FIFO task path: null');
+        assert.ok(Date.now() - started < 2000, 'a FIFO never blocks the open');
+      } finally {
+        writer.kill('SIGKILL');
+        fs.unlinkSync(fifo);
+      }
+    }
+  }
+
+  // 20. Re-compacting an already compacted card keeps its earlier omitted totals.
+  {
+    const flat = compactFileChangesCard(manyFiles('flat', 250))!;
+    assert.equal(flat.omittedFileCount, 50);
+    assert.equal(compactFileChangesCard(flat)!.omittedFileCount, 50, 'flat: unchanged on a no-op re-compaction');
+    const tighter = compactFileChangesCard(flat, 100)!;
+    assert.equal(tighter.files.length, 100);
+    assert.equal(tighter.omittedFileCount, 150, 'flat: earlier 50 + newly omitted 100');
+    const grouped = compactFileChangesCard({ groups: [
+      { id: 'g1', fileChanges: manyFiles('x1', 150) },
+      { id: 'g2', fileChanges: manyFiles('x2', 150) },
+      { id: 'g3', fileChanges: manyFiles('x3', 30) },
+    ] })!;
+    assert.deepEqual([grouped.omittedGroupCount, grouped.omittedFileCount], [1, 30]);
+    const again = compactFileChangesCard(grouped)!;
+    assert.deepEqual([again.omittedGroupCount, again.omittedFileCount], [1, 30], 'grouped: earlier totals survive re-compaction');
+    const tight = compactFileChangesCard(grouped, 100)!;
+    assert.deepEqual(tight.groups.map((g: any) => [g.id, g.fileChanges.files.length, g.fileChanges.omittedFileCount]), [['g1', 100, 50]]);
+    assert.equal(tight.omittedGroupCount, 2, 'grouped: earlier dropped round + newly dropped round');
+    assert.equal(tight.omittedFileCount, 30 + 150, 'grouped: earlier 30 + dropped round (50 listed + 100 already omitted)');
+  }
+
+  // 21. ID-less legacy chat rows from different tasks never collapse into one.
+  {
+    const { peekAgentChatRows } = mod;
+    const primaryDir = path.join(dir, 'config', 'agent-chats');
+    const idless = (taskId: string) => ({ agentId: 'agent_n', role: 'agent', content: 'done', ts: 40, metadata: { source: 'schedule', taskId, success: true } });
+    fs.writeFileSync(path.join(primaryDir, 'agent_n.json'), JSON.stringify({ agentId: 'agent_n', messages: [idless('N1'), idless('N2'), idless('N1')] }));
+    const rows = peekAgentChatRows('agent_n');
+    assert.deepEqual(rows.map((r: any) => r.metadata.taskId), ['N1', 'N2'], 'different task ids both survive; same task still deduped');
+  }
+
   console.log('agent-chat-task-file-changes regression: ok');
 }
 
