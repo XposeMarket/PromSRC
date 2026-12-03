@@ -616,7 +616,7 @@ export async function browserNavigateControl(
 export async function browserClick(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
-  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right' },
+  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right'; snapshotGeneration?: number },
 ): Promise<string> {
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
@@ -1621,13 +1621,15 @@ export async function browserDrag(
     to_y?: number;
     steps?: number;
     observe?: BrowserObserveMode;
+    /** In-app snapshot generation the final-action gate checked (refs are bound to it). */
+    snapshotGeneration?: number;
   } = {},
 ): Promise<string> {
   if (getInHouseSession(sessionId)) {
     return browserDragInHouse(sessionId,
       { ref: options.from_ref, x: options.from_x, y: options.from_y },
       { ref: options.to_ref, x: options.to_x, y: options.to_y },
-      { steps: options.steps, observe: options.observe });
+      { steps: options.steps, observe: options.observe, snapshotGeneration: options.snapshotGeneration });
   }
   const session = sessions.get(resolveSessionId(sessionId));
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
@@ -1659,8 +1661,9 @@ export async function browserDrag(
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);
       const elementCount = parseSnapshotElementCount(snapshot);
+      // The post-drag observation itself, so an approved drop can be verified.
       return attachShortcutsContext(
-        `Dragged from ${start.label} to ${end.label} in ${steps} step(s). Snapshot refreshed (${elementCount} elements).`,
+        `Dragged from ${start.label} to ${end.label} in ${steps} step(s). Snapshot refreshed (${elementCount} elements):\n\n${snapshot}`,
         session.page.url(),
         sessionId,
       );

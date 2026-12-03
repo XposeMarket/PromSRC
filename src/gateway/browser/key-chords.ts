@@ -16,9 +16,25 @@ const SHIFT_KEY = /^shift$/i;
 
 export const PASTE_REFUSAL = 'paste shortcuts (Ctrl+V, Cmd+V, Shift+Insert) are not sent: they would paste the user\'s clipboard into the page. Type the text with browser_act(action:"type") instead.';
 
+// Physical/alias modifier spellings (KeyboardEvent.code and OS names) that
+// Playwright and CDP also accept: ControlLeft, MetaRight, OSLeft, ShiftLeft...
+const PHYSICAL_MODIFIER: Array<[RegExp, string]> = [
+  [/^(control|ctrl)(left|right)$/i, 'Control'],
+  [/^(meta|os|super|win|windows|command|cmd)(left|right)?$/i, 'Meta'],
+  [/^shift(left|right)$/i, 'Shift'],
+  [/^(alt|option)(left|right)$/i, 'Alt'],
+];
+
+/** Canonical key name for the paste check: physical modifier spellings map to Control/Meta/Shift/Alt. */
+export function canonicalKeyName(key: string): string {
+  const name = String(key || '').trim();
+  for (const [re, canonical] of PHYSICAL_MODIFIER) if (re.test(name)) return canonical;
+  return name;
+}
+
 /** True when the held keys form a paste shortcut (Ctrl/Cmd+V, Shift+Insert). */
 export function isPasteChord(keys: string[]): boolean {
-  const names = (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim());
+  const names = (Array.isArray(keys) ? keys : []).map((k) => canonicalKeyName(String(k || '')));
   if (names.some((k) => PASTE_KEY.test(k)) && names.some((k) => PASTE_MODIFIER_KEY.test(k))) return true;
   if (names.some((k) => INSERT_KEY.test(k)) && names.some((k) => SHIFT_KEY.test(k))) return true;
   return false;

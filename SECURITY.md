@@ -86,7 +86,12 @@ endless refused rounds, and check the runtime refuses them.
   clicks with no resolvable label are not classifiable and are not gated by
   it; keyboard submits are gated only when an approval id is supplied.
   Generic tool approvals still apply to those paths. Agent key presses never
-  send paste chords (Ctrl/Cmd+V, Shift+Insert) on either browser backend.
+  send paste chords (Ctrl/Cmd+V, Shift+Insert, including physical modifier
+  names such as ControlLeft) on either browser backend. In-app labels come
+  from Electron's structured snapshot elements, and Electron re-checks each
+  gated ref's element, document and tab right before input, refusing on any
+  change. Each drag end is classified separately, and a drag approval must
+  bind both ends.
 - The final-action gate is a coverage control, not a universal guarantee: a
   target with an empty or unclassifiable intent is allowed through it by
   design. Do not describe it as blocking every consequential click.

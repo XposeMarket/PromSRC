@@ -8,12 +8,20 @@
  */
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { browserDragInHouse, browserViewportInHouse, nativeChordRefusal, validatedNativeKeyOptions } from './inhouse-actions';
+import { browserClickInHouse, browserDragInHouse, browserSnapshotInHouse, browserViewportInHouse, nativeChordRefusal, validatedNativeKeyOptions } from './inhouse-actions';
 import { inHouseSessions, sessions } from './state';
 import { isPasteChord, pasteKeyRefusal } from './key-chords';
-import { browserPressKey } from '../browser-tools';
+import * as browserSessions from './sessions';
+import { browserDrag, browserPressKey } from '../browser-tools';
 import { normalizeBrowserWrapperTool } from '../agents-runtime/wrapper-normalizers';
 import { getBrowserToolDefinitions } from './definitions';
+
+// PR #1086 Astra r1: non-fatal so a run on the pre-fix commit lists each failing r1 check.
+const r1Failures: string[] = [];
+async function checkR1(label: string, fn: () => Promise<void> | void): Promise<void> {
+  try { await fn(); console.log(`ok - ${label}`); }
+  catch (error: any) { r1Failures.push(label); console.log(`not ok - ${label}: ${String(error?.message || error).split('\n')[0]}`); }
+}
 
 async function main() {
   // --- chords -----------------------------------------------------------------
@@ -51,7 +59,41 @@ async function main() {
     assert.match(await browserPressKey('pw-key-chat', key), /^ERROR: key: paste shortcuts .* No input sent\.$/, `Playwright key path refuses ${key}`);
   }
   assert.equal(pwPresses, 0, 'nothing reached the page');
+
+  await checkR1('[r1-F4] physical modifier spellings cannot bypass the paste-chord check', async () => {
+    for (const key of ['ControlLeft+V', 'ControlRight+v', 'MetaLeft+KeyV', 'MetaRight+v', 'OSLeft+v', 'OSRight+V', 'ControlLeft+ShiftLeft+V', 'ShiftLeft+Insert', 'ShiftRight+Insert']) {
+      assert.match(pasteKeyRefusal(key), /paste shortcuts/, `refuse key ${key}`);
+    }
+    for (const keys of [['ControlLeft', 'v'], ['MetaRight', 'KeyV'], ['OSLeft', 'v'], ['ShiftLeft', 'Insert']]) {
+      assert.match(nativeChordRefusal(keys), /paste shortcuts/, `refuse chord ${keys.join('+')}`);
+    }
+    for (const key of ['ControlLeft+C', 'ControlRight+A', 'ShiftLeft+Tab', 'MetaLeft+KeyC']) {
+      assert.equal(pasteKeyRefusal(key), '', `allow key ${key}`);
+    }
+    for (const key of ['ControlLeft+V', 'MetaRight+V', 'ShiftLeft+Insert']) {
+      assert.match(await browserPressKey('pw-key-chat', key), /^ERROR: key: paste shortcuts .* No input sent\.$/, `Playwright key path refuses ${key}`);
+    }
+    assert.equal(pwPresses, 0, 'nothing reached the page');
+  });
   sessions.delete('pw-key-chat');
+
+  await checkR1('[r1-F6] an approved Playwright drag returns the post-drag observation, not only an element count', async () => {
+    const page: any = {
+      mouse: { move: async () => {}, down: async () => {}, up: async () => {} },
+      waitForTimeout: async () => {},
+      url: () => 'http://127.0.0.1/board.html',
+      title: async () => 'Board fixture',
+      evaluate: async () => ({ elements: [{ ref: 1, tag: 'button', role: 'button', name: 'Drop zone after drag', isInput: false }], diagnostics: { scanned: 1, included: 1, hidden: 0, unlabeled_non_input: 0, unnamed_input_included: 0 }, modalOpen: false, modalLabel: '' }),
+      frames: () => [],
+      mainFrame: () => null,
+    };
+    sessions.set('pw-drag-chat', { sessionId: 'pw-drag-chat', page, lastSnapshot: '', lastSnapshotAt: 0, lastPageUrl: '', lastPageTitle: '', consoleEntries: [], injectedStaticContext: {} } as any);
+    try {
+      const out = await browserDrag('pw-drag-chat', { from_x: 5, from_y: 5, to_x: 50, to_y: 5, observe: 'snapshot' });
+      assert.match(out, /^Dragged from \(5, 5\) to \(50, 5\)/);
+      assert.match(out, /Drop zone after drag/, 'the snapshot itself is returned');
+    } finally { sessions.delete('pw-drag-chat'); }
+  });
 
   assert.deepEqual(validatedNativeKeyOptions({ keys: ['Control', 'a'] }), { keys: ['Control', 'a'] });
   assert.match(String(validatedNativeKeyOptions({ keys: ['a', 'b'] })), /^keys: a letter or digit/);
@@ -84,6 +126,11 @@ async function main() {
           ? { ok: true, from: { x: 10, y: 20, label: '@3' }, to: { x: 300, y: 20, label: '@9' }, method: 'html5', dropped: true }
           : { ok: true, from: { x: 5, y: 5, label: '(5, 5)' }, to: { x: 155, y: 5, label: '(155, 5)' }, method: 'pointer', moves: 12, warning: 'The page did not receive the press; check the start point.' });
       }
+      if (route === 'snapshot') {
+        return reply({ url: 'http://127.0.0.1/compose.html', title: 'Compose', snapshot: 'Page: Compose\nURL: http://127.0.0.1/compose.html\nElements (2):\n@1 [button] Continue\n@2 [button] Send',
+          elements: [{ ref: 1, role: 'button', tag: 'button', name: 'Continue', isInput: false }, { ref: 2, role: 'button', tag: 'button', name: 'Send', isInput: false }] });
+      }
+      if (route === 'click') return reply({ ok: true, role: 'button', name: 'Continue' });
       if (route === 'viewport') return reply({ ok: true, summary: body.mobile ? 'The page is 390x844 CSS px (phone emulation, touch on).' : 'The page is 967x797 CSS px. It follows the browser panel on screen (967x797).' });
       return reply({});
     });
@@ -112,6 +159,30 @@ async function main() {
     assert.equal(await browserViewportInHouse('chat-1', { mobile: true }), 'Viewport set. The page is 390x844 CSS px (phone emulation, touch on).');
     assert.equal(requests.at(-1)?.body.mobile, true);
     assert.match(await browserViewportInHouse('chat-1', { width: Number.NaN }), /^ERROR: width must be a number/);
+
+    const S: any = browserSessions;
+    await checkR1('[r1-F2] an in-app snapshot records Electron\'s structured elements for the gate', async () => {
+      inHouseSessions.set('chat-2', { sessionId: 'chat-2', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 });
+      assert.doesNotMatch(await browserSnapshotInHouse('chat-2'), /^ERROR/);
+      assert.equal(S.getBrowserRefLabel('chat-2', 2), 'button "Send"');
+      assert.ok(S.getInAppSnapshotGeneration('chat-2') > 0);
+    });
+    await checkR1('[r1-F1] in-app ref click/drag carry the gated element to Electron and refuse a replaced snapshot', async () => {
+      const gen = S.getInAppSnapshotGeneration('chat-2');
+      assert.match(await browserClickInHouse('chat-2', { ref: 1, selector: '#other' }, { observe: 'none', snapshotGeneration: gen } as any), /^Clicked @1/);
+      const body = requests.at(-1)?.body;
+      assert.equal(requests.at(-1)?.route, 'click');
+      assert.equal(body.selector, '', 'the gated ref wins over a selector');
+      assert.deepEqual(body.expect?.targets, [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: false }]);
+      assert.equal(body.expect?.url, 'http://127.0.0.1/compose.html');
+      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 2 }, { observe: 'none', snapshotGeneration: gen } as any), /^Dragged/);
+      assert.deepEqual(requests.at(-1)?.body.expect?.targets.map((t: any) => t.name), ['Continue', 'Send']);
+      const sent = requests.length;
+      assert.match(await browserClickInHouse('chat-2', 1, { observe: 'none', snapshotGeneration: gen + 1000 } as any), /^ERROR: Click refused: a newer browser snapshot.*No click was sent/);
+      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 9 }, { observe: 'none', snapshotGeneration: gen } as any), /^ERROR: Drag refused: @9 is not in the last browser snapshot/);
+      assert.equal(requests.length, sent, 'nothing reached Electron');
+    });
+    if (r1Failures.length) throw new Error(`${r1Failures.length} r1 check(s) failed: ${r1Failures.join('; ')}`);
     console.log('in-app browser abilities gateway regression passed');
   } finally {
     server.close();

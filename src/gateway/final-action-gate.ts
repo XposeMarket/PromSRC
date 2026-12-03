@@ -75,7 +75,7 @@ export function somLabelFromSourceNote(sourceNote: unknown): string {
 
 export type FinalActionGateResult =
   | { ok: true; approved: boolean; actionKind?: string }
-  | { ok: false; actionKind: string; message: string };
+  | { ok: false; actionKind: string; message: string; handoff?: boolean };
 
 export function enforceFinalActionGate(input: {
   sessionId: string;
@@ -89,7 +89,7 @@ export function enforceFinalActionGate(input: {
   mode?: FinalActionGateMode;
 }): FinalActionGateResult {
   const args = input.args || {};
-  const approvalId = String(args.final_action_approval_id || args.finalActionApprovalId || '').trim();
+  const approvalId = finalActionApprovalId(args);
   if (approvalId) {
     const grant = consumeFinalActionApproval({
       sessionId: input.sessionId,
@@ -98,6 +98,10 @@ export function enforceFinalActionGate(input: {
       toolArgs: args,
     });
     if (!grant.ok) return { ok: false, actionKind: 'final_action_grant', message: grant.message };
+    if (input.toolName === 'browser_drag') {
+      const endpointError = dragGrantEndpointError(grant.grant.nextToolArgs, args);
+      if (endpointError) return { ok: false, actionKind: 'final_action_grant', message: endpointError };
+    }
     return { ok: true, approved: true };
   }
 
@@ -126,6 +130,7 @@ export function enforceFinalActionGate(input: {
     return {
       ok: false,
       actionKind: decision.actionKind,
+      handoff: true,
       message: `Blocked by final-action gate (${decision.actionKind}) on target "${target}": ${decision.reason} Hand this step to the user instead of automating it.`,
     };
   }
@@ -140,8 +145,10 @@ export function enforceFinalActionGate(input: {
  * Gate for browser actions that target snapshot refs (browser_click ref,
  * browser_drag from_ref/to_ref) on either browser backend. Every ref's label
  * comes from runtime snapshot state (labelForRef, normally getBrowserRefLabel,
- * which reads the in-app or the Playwright snapshot the action dispatches to),
- * and is classified together with any model descriptors.
+ * which reads the in-app or the Playwright snapshot the action dispatches to).
+ * Each ref is classified on its own (with any model descriptors), so one
+ * endpoint can never exempt another (an input source does not make a
+ * "Confirm email" drop target an input); the strictest result wins.
  *
  * Fail safe: when no grant was used, the gate is enforcing and the target did
  * not classify as a final action, a ref whose label cannot be resolved is
@@ -168,15 +175,22 @@ export function enforceBrowserRefFinalActionGate(input: {
     if (label) labels.push(label);
     else unresolved.push(ref);
   }
-  const gate = enforceFinalActionGate({
-    sessionId: input.sessionId,
-    toolName: input.toolName,
-    args: input.args,
-    surface: 'browser',
-    intent: buildUiActionIntent([...labels, ...(input.descriptors || [])]),
-    mode: input.mode,
-  });
-  if (!gate.ok || gate.approved || !unresolved.length) return gate;
+  const base = { sessionId: input.sessionId, toolName: input.toolName, args: input.args, surface: 'browser' as const, mode: input.mode };
+  // A supplied grant is validated and consumed once, whatever the targets are.
+  if (finalActionApprovalId(input.args)) return enforceFinalActionGate({ ...base, intent: '' });
+  const descriptors = input.descriptors || [];
+  const intents = labels.length
+    ? labels.map((label) => buildUiActionIntent([label, ...descriptors]))
+    : [buildUiActionIntent(descriptors)];
+  let blocked: Extract<FinalActionGateResult, { ok: false }> | null = null;
+  let gate: FinalActionGateResult = { ok: true, approved: false };
+  for (const intent of intents) {
+    const result = enforceFinalActionGate({ ...base, intent });
+    if (result.ok) { if (!blocked) gate = result; continue; }
+    if (!blocked || (result.handoff && !blocked.handoff)) blocked = result;
+  }
+  if (blocked) return blocked;
+  if (!unresolved.length) return gate;
   const mode = input.mode || resolveFinalActionGateMode();
   if (mode === 'off') return gate;
   const refsText = unresolved.map((ref) => `@${ref}`).join(', ');
@@ -185,4 +199,34 @@ export function enforceBrowserRefFinalActionGate(input: {
     actionKind: 'unresolved_target',
     message: `Blocked by final-action gate (unresolved_target): ${refsText} is not in the last browser snapshot, so the runtime cannot tell whether this ${input.toolName} is a send/post/purchase. Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`,
   };
+}
+
+function finalActionApprovalId(args: Record<string, any> | undefined): string {
+  return String(args?.final_action_approval_id || args?.finalActionApprovalId || '').trim();
+}
+
+const DRAG_ENDPOINT_KEYS = ['from_ref', 'from_x', 'from_y', 'to_ref', 'to_x', 'to_y'] as const;
+
+/**
+ * A browser_drag grant must name both ends (from_ref or from_x+from_y, and
+ * to_ref or to_x+to_y), and the call must use exactly those ends; otherwise a
+ * grant for one drop could authorize another. '' = the grant binds this drag.
+ */
+export function dragGrantEndpointError(grantArgs: Record<string, any> | undefined, actualArgs: Record<string, any> | undefined): string {
+  const value = (obj: Record<string, any> | undefined, key: string): string => {
+    const raw = obj && typeof obj === 'object' ? obj[key] : undefined;
+    if (raw == null || raw === '') return '';
+    const n = Number(String(raw).replace(/^@/, ''));
+    return Number.isFinite(n) ? String(n) : `invalid:${String(raw)}`;
+  };
+  const bindsEnd = (end: 'from' | 'to') => !!value(grantArgs, `${end}_ref`) || (!!value(grantArgs, `${end}_x`) && !!value(grantArgs, `${end}_y`));
+  if (!bindsEnd('from') || !bindsEnd('to')) {
+    return 'Final-action approval for browser_drag must bind both ends of the drag. Nothing was sent. Request a new approval with next_tool_args naming from_ref and to_ref (or from_x/from_y and to_x/to_y).';
+  }
+  for (const key of DRAG_ENDPOINT_KEYS) {
+    if (value(grantArgs, key) !== value(actualArgs, key)) {
+      return `Final-action approval does not match this drag (${key} differs from the approved drag). Nothing was sent.`;
+    }
+  }
+  return '';
 }

@@ -4131,10 +4131,30 @@ async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
   return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
 }
 
+// Final-action gate binding (payload.expect, sent for gated ref clicks/drags):
+// the gateway checked each ref against the element it saw in its snapshot.
+// The snapshot just taken here renumbers refs, so right before input the
+// document, the tab and the element now at each ref (role, name, input, frame)
+// must still be the gated ones. Any change refuses; no input is sent.
+function assertNativeDispatchTarget(expect, fresh, sessionId, wc) {
+  if (!expect || typeof expect !== 'object') return;
+  const refuse = (why) => { throw new Error(`target_changed: ${why}. No input was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`); };
+  if (!fresh || !Array.isArray(fresh.elements)) refuse('the page could not be re-read right before input');
+  if (requireNativeViewForSession(sessionId).wc !== wc) refuse('the tab changed');
+  if (String(fresh.url || '') !== String(expect.url || '') || String(wc.getURL() || '') !== String(fresh.urlAtSnapshot || '')) refuse('the page navigated');
+  for (const t of Array.isArray(expect.targets) ? expect.targets : []) {
+    const el = fresh.elements.find((e) => Number(e?.ref) === Number(t?.ref));
+    const same = !!el && String(el.role || '') === String(t.role || '') && String(el.name || '') === String(t.name || '')
+      && (el.isInput === true) === (t.isInput === true) && !!el.frame === !!t.frame;
+    if (!same) refuse(`@${Number(t?.ref)} is no longer ${String(t?.role || 'element')} "${String(t?.name || '').slice(0, 60)}"`);
+  }
+}
+
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
   const sessionId = payload.sessionId || '';
-  await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  const fresh = await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
+  if (fresh) fresh.urlAtSnapshot = wc.getURL();
   const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
   await leaseNativeBrowserActivity(view);
@@ -4142,6 +4162,7 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   if (expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc)) {
     throw new Error('Download tab changed before the click.');
   }
+  assertNativeDispatchTarget(payload.expect, fresh, sessionId, wc);
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
@@ -4349,8 +4370,9 @@ async function dragNativeBrowserSurface(payload = {}) {
   const sessionId = payload.sessionId || '';
   const fromSpec = nativeDragEnd(payload.from, 'start');
   const toSpec = nativeDragEnd(payload.to, 'end');
-  if (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  const fresh = (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) ? await snapshotNativeBrowserSurface(sessionId).catch(() => null) : null;
   const { view, wc } = requireNativeViewForSession(sessionId);
+  if (fresh) fresh.urlAtSnapshot = wc.getURL();
   const meta = nativeViewMeta(view);
   assertNativeTabUsable(meta);
   const point = async (spec, scroll) => {
@@ -4365,6 +4387,7 @@ async function dragNativeBrowserSurface(payload = {}) {
   await leaseNativeBrowserActivity(view);
   await ensureNativeHiddenSurfacePaint(view);
   await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag').catch(() => null);
+  assertNativeDispatchTarget(payload.expect, fresh, sessionId, wc);
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });

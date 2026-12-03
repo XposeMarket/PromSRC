@@ -11,6 +11,7 @@ import { browserClick, browserClickAndDownload, browserClose, browserCloseTab, b
 import { buildToolBenchmarkAggregate } from '../../tool-observations';
 import { buildUiActionIntent, enforceBrowserRefFinalActionGate, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
 import { getBrowserRefLabel } from '../../browser-tools';
+import { getInAppSnapshotGeneration } from '../../browser/sessions';
 import { desktopAccessibilityAction, desktopAccessibilityFindAndAct, desktopBackgroundCommand, desktopBackgroundPrepareSandbox, desktopBackgroundStatus, desktopClick, desktopClickText, desktopCloseApp, desktopDiffScreenshot, desktopDoctor, desktopDrag, desktopFindInstalledApp, desktopFindWindow, desktopFocusWindowCanonical, desktopFocusWindowVerified, desktopGetAccessibilityState, desktopGetAccessibilityTree, desktopGetClipboard, desktopGetMonitorsSummary, desktopGetProcessList, desktopGetWindowState, desktopGetWindowText, desktopLaunchApp, desktopListApps, desktopListInstalledApps, desktopListMacros, desktopListWindowsCanonical, desktopLocateText, desktopPixelWatch, desktopPressKey, desktopRecordMacro, desktopReplayMacro, desktopScreenshotWithHistory, desktopScroll, desktopSetClipboard, desktopStopMacro, desktopType, desktopTypeRaw, desktopWait, desktopWaitForChange, desktopWindowClick, desktopWindowControl, desktopWindowDrag, desktopWindowPressKey, desktopWindowScreenshot, desktopWindowScroll, desktopWindowType, getDesktopAdvisorPacketById, parseDesktopPointerMonitorArgs, parseDesktopScreenshotToolArgs, resolveCanonicalWindow, resolveDesktopActionPoint } from '../../desktop-tools';
 import { desktopOcrChoiceFromArgs } from '../../desktop/ocr-policy';
 import { desktopGetActiveMonitorIndex } from '../../desktop/interaction-context';
@@ -165,7 +166,9 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
       }
       case 'browser_click': {
         // Ref labels come from the snapshot of the backend the click dispatches
-        // to (in-app or Playwright); an unresolvable ref fails safe.
+        // to (in-app or Playwright); an unresolvable ref fails safe. In-app refs
+        // stay bound to the snapshot generation the gate read (checked again in Electron).
+        const snapshotGeneration = getInAppSnapshotGeneration(sessionId);
         const gate = enforceBrowserRefFinalActionGate({
           sessionId,
           toolName: name,
@@ -184,6 +187,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
         }, {
           observe: observeMode,
           button: String(args.button || '').toLowerCase() === 'right' ? 'right' : undefined,
+          snapshotGeneration,
         });
         await maybeBroadcastBrowserStatus('browser_click', observeMode);
         return { name, args, result, error: result.startsWith('ERROR') };
@@ -252,6 +256,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
       case 'browser_drag': {
         // A drop onto "Send"/"Delete"/"Pay" is a final action like a click on it.
         // Coordinate-only drags have no runtime label (see SECURITY.md).
+        const snapshotGeneration = getInAppSnapshotGeneration(sessionId);
         const gate = enforceBrowserRefFinalActionGate({
           sessionId,
           toolName: name,
@@ -269,6 +274,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           to_y: args.to_y != null ? Number(args.to_y) : undefined,
           steps: args.steps != null ? Number(args.steps) : undefined,
           observe: resolveBrowserObserveMode('browser_drag', (gate.approved || args.capture_after === true) ? 'snapshot' : args.observe),
+          snapshotGeneration,
         });
         await broadcastBrowserStatus('browser_drag');
         return { name, args, result, error: result.startsWith('ERROR') };

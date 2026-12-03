@@ -173,13 +173,18 @@ export function registerBrowserSessionMetadata(sessionId: string, input: Partial
  * The snapshot read is the one the action will dispatch to, with the same
  * precedence as browserClick/browserDrag: the in-app (Electron) browser when
  * this session has one, otherwise the Playwright/CDP lane. '' = unresolved.
+ * In-app labels come from Electron's structured element list, never from the
+ * snapshot text (page text could forge ref lines; the text is also capped).
  */
 export function getBrowserRefLabel(sessionId: string, ref: number | undefined): string {
   if (ref == null || !Number.isFinite(ref) || ref <= 0) return '';
   try {
     const resolved = resolveSessionId(sessionId);
     const inHouse = inHouseSessions.get(resolved);
-    if (inHouse) return inAppSnapshotRefLabel(String(inHouse.lastSnapshot || ''), ref);
+    if (inHouse) {
+      const target = getInAppRefTarget(resolved, ref);
+      return target ? inAppTargetLabel(target) : '';
+    }
     const session = sessions.get(resolved);
     const snapshot = String(session?.lastSnapshot || '');
     if (!snapshot) return '';
@@ -190,22 +195,80 @@ export function getBrowserRefLabel(sessionId: string, ref: number | undefined): 
   }
 }
 
+/** One element of an in-app snapshot, as Electron returned it (structured). */
+export type InAppRefTarget = { ref: number; role: string; name: string; isInput: boolean; frame: boolean };
+
 /**
- * Label for a ref in an in-app snapshot (electron/native-browser-frames.js
- * formatNativeSnapshot: `@12 [button] Send`, `@3 [INPUT textbox] Postal code`,
- * `@40 [button] Pay (in frame 2)`), normalised to the Playwright label shape
- * (`button "Send"`, `input textbox "Postal code"`) so ui-action-policy reads
- * both backends the same way.
+ * The structured elements of the last in-app snapshot per session, bound to
+ * the tab, document URL and a snapshot generation. The gate reads labels from
+ * here, and each in-app ref click/drag sends the element it was gated on to
+ * Electron, which refuses before any input if that ref now names another
+ * element, the document changed, or a newer snapshot replaced this one.
  */
-export function inAppSnapshotRefLabel(snapshot: string, ref: number): string {
-  if (!snapshot || !Number.isFinite(ref) || ref <= 0) return '';
-  const match = snapshot.match(new RegExp(`^\\s*@${Math.floor(ref)}\\s+\\[(INPUT\\s+)?([^\\]]*)\\]\\s*([^\\n]*)$`, 'm'));
-  if (!match) return '';
-  const role = match[2].trim() || 'element';
-  const name = match[3].replace(/\s*\(in frame [^)]*\)\s*$/, '').trim();
-  const label = `${match[1] ? `input ${role}` : role}${name ? ` "${name}"` : ''}`;
-  return label.slice(0, 300);
+type InAppSnapshotTargets = { generation: number; tabId: string; url: string; byRef: Map<number, InAppRefTarget> };
+const inAppSnapshotTargets = new Map<string, InAppSnapshotTargets>();
+let inAppSnapshotGenerationCounter = 0;
+
+export function rememberInAppSnapshotElements(sessionId: string, input: { tabId?: string; url?: string; elements?: unknown }): number {
+  const byRef = new Map<number, InAppRefTarget>();
+  for (const raw of Array.isArray(input.elements) ? input.elements : []) {
+    const ref = Number((raw as any)?.ref);
+    if (!Number.isInteger(ref) || ref <= 0 || byRef.has(ref)) continue;
+    byRef.set(ref, {
+      ref,
+      role: String((raw as any)?.role || ''),
+      name: String((raw as any)?.name || ''),
+      isInput: (raw as any)?.isInput === true,
+      frame: !!(raw as any)?.frame,
+    });
+  }
+  const generation = ++inAppSnapshotGenerationCounter;
+  inAppSnapshotTargets.set(resolveSessionId(sessionId), { generation, tabId: String(input.tabId || ''), url: String(input.url || ''), byRef });
+  return generation;
 }
+
+/** Generation of the session's last in-app snapshot (0 = none). */
+export function getInAppSnapshotGeneration(sessionId: string): number {
+  return inAppSnapshotTargets.get(resolveSessionId(sessionId))?.generation || 0;
+}
+
+export function getInAppRefTarget(sessionId: string, ref: number): (InAppRefTarget & { generation: number; tabId: string; url: string }) | null {
+  const state = inAppSnapshotTargets.get(resolveSessionId(sessionId));
+  const target = state?.byRef.get(Math.floor(Number(ref)));
+  return state && target ? { ...target, generation: state.generation, tabId: state.tabId, url: state.url } : null;
+}
+
+/** Playwright-shaped label (`button "Send"`, `input textbox "Postal code"`) so ui-action-policy reads both backends alike. */
+export function inAppTargetLabel(target: Pick<InAppRefTarget, 'role' | 'name' | 'isInput'>): string {
+  const role = String(target.role || '').replace(/\s+/g, ' ').trim() || 'element';
+  const name = String(target.name || '').replace(/\s+/g, ' ').trim();
+  return `${target.isInput ? `input ${role}` : role}${name ? ` "${name}"` : ''}`.slice(0, 300);
+}
+
+/**
+ * Dispatch expectation for in-app ref targets: the document and the exact
+ * element each ref was gated on. `error` when a newer snapshot replaced the
+ * gated one or a gated ref is not in it (the caller sends nothing).
+ */
+export function buildInAppDispatchExpectation(sessionId: string, refs: number[], gatedGeneration?: number):
+  { expect?: { url: string; tabId: string; generation: number; targets: InAppRefTarget[] }; error?: string } {
+  const wanted = refs.filter((ref) => Number.isFinite(ref) && ref > 0);
+  if (!wanted.length) return {};
+  const state = inAppSnapshotTargets.get(resolveSessionId(sessionId));
+  if (!state) return {};
+  // 0/undefined = the caller was not gated on an in-app snapshot (gate off, or no gate).
+  if (gatedGeneration && gatedGeneration !== state.generation) {
+    return { error: 'a newer browser snapshot replaced the one this action was checked against' };
+  }
+  const targets: InAppRefTarget[] = [];
+  for (const ref of wanted) {
+    const target = state.byRef.get(Math.floor(ref));
+    if (!target) return gatedGeneration ? { error: `@${ref} is not in the last browser snapshot` } : {};
+    targets.push({ ...target });
+  }
+  return { expect: { url: state.url, tabId: state.tabId, generation: state.generation, targets } };
+}
+
 
 export function getBrowserSessionMetadata(sessionId: string): BrowserSessionMetadata {
   const resolved = resolveSessionId(sessionId);
