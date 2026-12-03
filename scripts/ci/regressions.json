@@ -39,7 +39,7 @@
     { "name": "Verify mobile Sources popover and shared desktop tabs", "run": "node scripts/test-mobile-sources-popover.mjs", "seconds": 4 },
     {
       "name": "Verify the File Canvas tree and launcher file search stay bounded and never hold the event loop",
-      "run": "npx tsx src/gateway/workspace-tree.regression.ts",
+      "run": ["npx tsx src/gateway/workspace-tree.regression.ts", "npx tsx src/gateway/agents-runtime/workspace-listing-limits.regression.ts"],
       "seconds": 5
     },
     {

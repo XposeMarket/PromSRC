@@ -446,14 +446,14 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
     }
     if (action === 'tree') {
       const treeArgs: Record<string, any> = { path: pathArg };
-      copyIfPresent(treeArgs, args, ['glob', 'exclude', 'max_result_tokens', 'hard_max_result_tokens']);
+      copyIfPresent(treeArgs, args, ['glob', 'exclude', 'max_depth', 'max_entries', 'max_result_tokens', 'hard_max_result_tokens']);
       if (!hasProvidedArg(treeArgs, 'max_depth')) treeArgs.max_depth = FILE_TOOL_DEFAULT_TREE_DEPTH;
       if (!hasProvidedArg(treeArgs, 'max_entries')) treeArgs.max_entries = FILE_TOOL_DEFAULT_TREE_ENTRIES;
       return { name: 'file_tree', args: treeArgs };
     }
     if (action === 'list') {
       const listArgs: Record<string, any> = { path: pathArg };
-      copyIfPresent(listArgs, args, ['glob', 'exclude']);
+      copyIfPresent(listArgs, args, ['glob', 'exclude', 'max_depth', 'max_entries']);
       if (!hasProvidedArg(listArgs, 'max_depth')) listArgs.max_depth = 1;
       if (!hasProvidedArg(listArgs, 'max_entries')) listArgs.max_entries = 250;
       return { name: 'list_directory', args: listArgs };
