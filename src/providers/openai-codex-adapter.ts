@@ -22,7 +22,7 @@ import { loadTokens, getValidToken, refreshTokens, buildCodexCloudflareHeaders }
 import { isRetryableAccountFailure } from '../auth/provider-account-pool';
 import { contentToString, stripCacheMarker, splitOnCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
-import { normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
+import { lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
 import { ChatGPTWebAdapter } from './chatgpt-web/chatgpt-web-adapter';
 import { isChatGPTWebModel, CHATGPT_WEB_MODEL, resolveChatGPTWebMode } from './chatgpt-web/chatgpt-web-models';
 import { getChatGPTBridgeSource, logBridgeEvent } from './chatgpt-web/chatgpt-bridge-registry';
@@ -605,8 +605,10 @@ export class OpenAICodexAdapter implements LLMProvider {
         const rawEffort = options?.think
           ? (typeof options.think === 'string' ? options.think : 'medium')
           : configuredEffort;
-        const mappedEffort = CODEX_EFFORT_MAP[rawEffort] || rawEffort;
-        const effort = normalizeReasoningEffort('openai_codex', requestedModel, mappedEffort);
+        // Explicit none is sent as 'none' where the model lists it, else as the lowest effort it lists.
+        const effort = rawEffort.trim().toLowerCase() === 'none'
+          ? lowestReasoningEffort('openai_codex', requestedModel)
+          : normalizeReasoningEffort('openai_codex', requestedModel, CODEX_EFFORT_MAP[rawEffort] || rawEffort);
         if (effort) {
           body.reasoning = { effort, summary: 'auto' };
         }
