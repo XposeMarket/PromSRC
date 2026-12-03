@@ -53,7 +53,7 @@ import {
   storageFilePath,
 } from './storage/storage-paths';
 import type { ExternalImportBinding, ImportedHistoricalEvent } from './imports/import-types';
-import { normalizeExternalImport, normalizeExternalImportSummary } from './session-external-import';
+import { normalizeExternalImport, normalizeExternalImportSummary, normalizeOptionalIndexField } from './session-external-import';
 import {
   isExternalAgentId,
   normalizeExternalAgentBinding,
@@ -1196,13 +1196,13 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     canvasProjectLink: normalizeCanvasProjectLink(input?.canvasProjectLink),
     // The index writers emit the goal and import provenance; dropping them here
     // erased both from every row on the next whole-index save.
-    mainChatGoal: normalizeMainChatGoal(input?.mainChatGoal, id),
+    mainChatGoal: normalizeOptionalIndexField(() => normalizeMainChatGoal(input?.mainChatGoal, id), null),
     chatModelRoute: normalizeChatModelRoute(input?.chatModelRoute),
     // Rows from an older derivation read as not computed so the index rehydrates them once.
     lastModel: Number(input?.lastModelVersion) === SESSION_LAST_MODEL_VERSION ? normalizeSessionModelRef(input?.lastModel) : undefined,
     lastModelVersion: SESSION_LAST_MODEL_VERSION,
     voiceRoom: input?.voiceRoom && typeof input.voiceRoom === 'object' ? input.voiceRoom as VoiceRoomMetadata : null,
-    externalImport: normalizeExternalImportSummary(input?.externalImport),
+    externalImport: normalizeOptionalIndexField(() => normalizeExternalImportSummary(input?.externalImport), undefined),
     externalAgent: normalizeExternalAgentSummary(input?.externalAgent),
   };
 }

@@ -271,6 +271,65 @@ function provenanceRoundTrip(): void {
   }
 }
 
+const MALFORMED_CHILD_ENV = 'SIDEBAR_ORDER_MALFORMED_CHILD';
+const BAD_GOAL = 'malformed_goal_b';
+const GOOD_ROW = 'malformed_plain_c';
+const BAD_IMPORT = 'malformed_import_d';
+const OBJECT_PROVIDER = 'malformed_provider_e';
+const MALFORMED_FRESH = 'malformed_fresh_f';
+
+/** Valid JSON whose optional fields are malformed; rows have no transcript to re-heal from. */
+function writeMalformedFixture(root: string): void {
+  const dir = path.join(root, '.prometheus', 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  const at = Date.parse(LEGACY_IMPORT_AT);
+  const row = (id: string, sidebarOrder: number, extra: Record<string, any> = {}) => ({
+    id, channel: 'web', createdAt: at, lastActiveAt: at, lastMessageAt: at,
+    title: `row ${id}`, preview: `row ${id}`, messageCount: 1, settled: false, sidebarOrder, ...extra,
+  });
+  const summaries = {
+    [BAD_GOAL]: row(BAD_GOAL, 4000, { mainChatGoal: { goal: { toString: null }, status: 'active' } }),
+    [GOOD_ROW]: row(GOOD_ROW, 3000),
+    // Damaged full record: a job id without its dedupe key is not a compact import.
+    [BAD_IMPORT]: row(BAD_IMPORT, 2000, { externalImport: { jobId: 'job_d', source: { provider: 'chatgpt', adapter: 'chatgpt-export' } } }),
+    [OBJECT_PROVIDER]: row(OBJECT_PROVIDER, 1000, { externalImport: { source: { provider: { x: 1 }, adapter: 'chatgpt-export' } } }),
+  };
+  fs.writeFileSync(path.join(dir, '_index.json'), JSON.stringify({ summaries, updatedAt: Date.now() }));
+}
+
+/** Child: cold load the malformed index, then save an unrelated chat. */
+async function malformedScenario(): Promise<void> {
+  const sessionApi = await import('./session');
+  sessionApi.addMessage(MALFORMED_FRESH, { role: 'user', content: 'unrelated chat', timestamp: Date.now() });
+  sessionApi.flushSession(MALFORMED_FRESH);
+  await sessionApi.waitForSessionIndexRepair();
+  const rows = readIndexRows(String(process.env.PROMETHEUS_DATA_DIR));
+  assert.ok(rows[MALFORMED_FRESH], 'index was not rewritten');
+  const ranks: Record<string, number> = { [BAD_GOAL]: 4000, [GOOD_ROW]: 3000, [BAD_IMPORT]: 2000, [OBJECT_PROVIDER]: 1000 };
+  for (const [id, rank] of Object.entries(ranks)) {
+    assert.ok(rows[id], `malformed field dropped the whole index: ${id} missing`);
+    assert.equal(rows[id].sidebarOrder, rank, `${id} lost its sidebar rank`);
+  }
+  assert.ok(!rows[BAD_GOAL].mainChatGoal, 'malformed mainChatGoal was kept');
+  assert.equal(rows[BAD_IMPORT].externalImport, undefined, 'damaged full import was kept as compact');
+  assert.equal(rows[OBJECT_PROVIDER].externalImport, undefined, 'object provider was coerced to a string');
+  console.log('session index malformed optional field: ok');
+}
+
+function malformedFieldKeepsIndex(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-session-index-malformed-'));
+  try {
+    writeMalformedFixture(root);
+    const child = spawnSync(process.execPath, [...process.execArgv, __filename], {
+      env: { ...process.env, PROMETHEUS_DATA_DIR: root, PROMETHEUS_WORKSPACE_DIR: root, [MALFORMED_CHILD_ENV]: '1' },
+      stdio: 'inherit',
+    });
+    assert.equal(child.status, 0, 'malformed optional field scenario failed');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-session-sidebar-order-'));
   process.env.PROMETHEUS_DATA_DIR = root;
@@ -383,6 +442,7 @@ async function main(): Promise<void> {
     }
 
     provenanceRoundTrip();
+    malformedFieldKeepsIndex();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -391,6 +451,7 @@ async function main(): Promise<void> {
 const provenanceMode = process.env[PROVENANCE_CHILD_ENV];
 const entry = provenanceMode
   ? () => provenanceScenario(provenanceMode)
+  : process.env[MALFORMED_CHILD_ENV] === '1' ? malformedScenario
   : process.env[LEGACY_CHILD_ENV] === '1' ? legacyScenario : main;
 entry().catch((error) => {
   console.error(error);
