@@ -114,6 +114,20 @@ export class DrainingGatewayGuard {
     return entry ? entry.startedAt + entry.maxDrainMs + this.limits.graceMs : null;
   }
 
+  /** The latest deadline over every tracked child, or null when none is tracked. */
+  latestDeadline(): number | null {
+    let latest: number | null = null;
+    for (const pid of this.entries.keys()) {
+      const deadline = this.deadlineFor(pid);
+      if (deadline !== null && (latest === null || deadline > latest)) latest = deadline;
+    }
+    return latest;
+  }
+
+  pids(): number[] {
+    return Array.from(this.entries.keys());
+  }
+
   /**
    * Kill every tracked child that is past its cap or provably hung. Returns
    * what it killed (and logged). Call it on a timer from the supervisor.
@@ -161,6 +175,58 @@ export class DrainingGatewayGuard {
   }
 }
 
+export type DrainingGatewayRetirementOutcome = 'drained' | 'deadline' | 'cancelled';
+
+export interface DrainingGatewayRetirement {
+  done: Promise<DrainingGatewayRetirementOutcome>;
+  cancel(): void;
+}
+
+/**
+ * The supervisor is retiring (a replacement supervisor took over, or another
+ * gateway already serves) while draining children only it guards are alive.
+ * No other process saw their handoff notices or gets their drain beats, so it
+ * keeps sweeping (a stalled or past-cap child is killed right away) until every
+ * tracked child has exited, and never past the latest tracked deadline, where
+ * the sweep has killed whatever is left. After any kill it waits `settleMs` so
+ * the tree kill's SIGKILL follow-up still runs before the caller exits. The
+ * interval is ref'd on purpose: it keeps the retiring process alive.
+ */
+export function retireDrainingGateways(
+  guard: DrainingGatewayGuard,
+  options: { sweepMs: number; settleMs?: number; now?: () => number; log?: (line: string) => void },
+): DrainingGatewayRetirement {
+  const now = options.now || Date.now;
+  const settleMs = Math.max(0, Math.min(60_000, options.settleMs ?? 3_000));
+  const bound = guard.latestDeadline();
+  let resolveDone!: (outcome: DrainingGatewayRetirementOutcome) => void;
+  const done = new Promise<DrainingGatewayRetirementOutcome>((resolve) => { resolveDone = resolve; });
+  let settled = false;
+  let killedAny = false;
+  let timer: NodeJS.Timeout | null = null;
+  const finish = (outcome: DrainingGatewayRetirementOutcome) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearInterval(timer);
+    timer = null;
+    if (outcome !== 'cancelled' && killedAny && settleMs > 0) setTimeout(() => resolveDone(outcome), settleMs);
+    else resolveDone(outcome);
+  };
+  const tick = () => {
+    if (settled) return;
+    if (!guard.size) return finish('drained');
+    if (guard.sweep().length) killedAny = true;
+    if (!guard.size) return finish('drained');
+    if (bound !== null && now() >= bound) finish('deadline');
+  };
+  if (guard.size && bound !== null) {
+    options.log?.(`[GatewaySupervisor] Supervisor is retiring with ${guard.size} draining gateway(s) (${guard.pids().join(', ')}); it keeps guarding them until they exit, at most until ${new Date(bound).toISOString()}.`);
+  }
+  tick();
+  if (!settled) timer = setInterval(tick, Math.max(50, Math.min(15_000, Math.floor(options.sweepMs))));
+  return { done, cancel: () => finish('cancelled') };
+}
+
 export interface KillableProcess {
   pid?: number;
   exitCode: number | null;
@@ -168,12 +234,71 @@ export interface KillableProcess {
   kill(signal?: NodeJS.Signals | number): boolean;
 }
 
+/** `ps -A -o pid=,ppid=` output -> [pid, ppid] rows; malformed lines are skipped. */
+export function parsePsPidPpid(output: string): Array<[number, number]> {
+  const rows: Array<[number, number]> = [];
+  for (const line of String(output || '').split(/\r?\n/)) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    if (pid > 0) rows.push([pid, ppid]);
+  }
+  return rows;
+}
+
+/**
+ * Every descendant of `rootPid` (children, grandchildren, ...), breadth first,
+ * root excluded. Bounded so a corrupt or cyclic table cannot loop or explode.
+ */
+export function collectDescendantPids(rootPid: number, rows: Array<[number, number]>, limit = 4_096): number[] {
+  const childrenOf = new Map<number, number[]>();
+  for (const [pid, ppid] of rows) {
+    if (pid === ppid) continue;
+    const list = childrenOf.get(ppid);
+    if (list) list.push(pid);
+    else childrenOf.set(ppid, [pid]);
+  }
+  const seen = new Set<number>([rootPid]);
+  const out: number[] = [];
+  const queue = [rootPid];
+  while (queue.length && out.length < limit) {
+    for (const pid of childrenOf.get(queue.shift()!) || []) {
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      out.push(pid);
+      queue.push(pid);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
+}
+
+function posixDescendantPids(rootPid: number): number[] {
+  try {
+    const output = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: 8 * 1024 * 1024 });
+    return collectDescendantPids(rootPid, parsePsPidPpid(output));
+  } catch {
+    return [];
+  }
+}
+
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  try { process.kill(pid, signal); } catch {}
+}
+
+function pidIsAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error: any) { return error?.code === 'EPERM'; }
+}
+
 /**
  * Force-kill a gateway child and everything it started. Windows: taskkill /T /F
- * (a plain kill leaves its tool children running). POSIX: SIGTERM to its
- * children and itself, then SIGKILL after `graceMs` if it has not exited.
- * A hung event loop never runs a SIGTERM handler, and `child.killed` turns true
- * as soon as SIGTERM is *sent*, so the follow-up checks the real exit state.
+ * (a plain kill leaves its tool children running). POSIX: the whole descendant
+ * tree is captured first (once the gateway dies they are re-parented and no
+ * longer findable), all of it gets SIGTERM, and after `graceMs` every captured
+ * pid that is still alive gets SIGKILL, even when the gateway itself already
+ * exited. A hung event loop never runs a SIGTERM handler, and `child.killed`
+ * turns true as soon as SIGTERM is *sent*, so the follow-up checks real state.
  */
 export function killGatewayProcessTree(child: KillableProcess, graceMs = 2_500): void {
   const pid = Number(child.pid || 0);
@@ -186,15 +311,14 @@ export function killGatewayProcessTree(child: KillableProcess, graceMs = 2_500):
     try { child.kill('SIGKILL'); } catch {}
     return;
   }
-  const killChildren = (signal: 'TERM' | 'KILL') => {
-    // Children first: once the gateway dies they are re-parented and no longer findable by -P.
-    try { execFileSync('pkill', [`-${signal}`, '-P', String(pid)], { stdio: 'ignore', timeout: 5_000 }); } catch {}
-  };
-  killChildren('TERM');
+  const descendants = posixDescendantPids(pid);
+  for (const descendant of descendants) signalPid(descendant, 'SIGTERM');
   try { child.kill('SIGTERM'); } catch {}
   const timer = setTimeout(() => {
+    for (const descendant of descendants) {
+      if (pidIsAlive(descendant)) signalPid(descendant, 'SIGKILL');
+    }
     if (child.exitCode !== null || child.signalCode !== null) return;
-    killChildren('KILL');
     try { child.kill('SIGKILL'); } catch {}
   }, graceMs);
   timer.unref?.();

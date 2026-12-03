@@ -39,7 +39,7 @@ import {
   type SupervisorRestartRequest,
 } from '../runtime/supervisor-restart-request.js';
 import { isGatewayHandoffDrainBeat, isGatewayHandoffLauncherNotice } from '../gateway/runtime/gateway-handoff-protocol.js';
-import { DrainingGatewayGuard, killGatewayProcessTree, resolveDrainingGatewayLimits } from './draining-gateway-guard.js';
+import { DrainingGatewayGuard, killGatewayProcessTree, resolveDrainingGatewayLimits, retireDrainingGateways, type DrainingGatewayRetirement } from './draining-gateway-guard.js';
 import { getInjectedMasterKey } from '../security/vault-key-bootstrap.js';
 import { HANDOFF_RESTART_RESULT, handoffRestartTarget, isHandoffRestartRequest, isHandoffRestartResult } from '../gateway/runtime/handoff-restart-forward.js';
 import { gatewayNodeFlagExtras } from '../gateway/runtime/gateway-node-flags.js';
@@ -689,11 +689,54 @@ async function runSupervisedGateway(): Promise<void> {
       else drainGuard.untrack(pid);
     },
   });
+  // Keeps sweeping while `stopping` is set: only stop() (which kills every
+  // draining child itself) or a retirement below clears it.
+  const drainGuardSweepMs = Math.max(500, Math.min(15_000, Math.floor(drainLimits.stallMs / 4)));
   const drainGuardTimer = setInterval(() => {
-    if (stopping || !drainGuard.size) return;
+    if (!drainGuard.size) return;
     drainGuard.sweep();
-  }, Math.max(500, Math.min(15_000, Math.floor(drainLimits.stallMs / 4))));
+  }, drainGuardSweepMs);
   drainGuardTimer.unref?.();
+  let drainRetirement: DrainingGatewayRetirement | null = null;
+  // This supervisor stops supervising but its process may stay alive (a
+  // replacement supervisor took over, or another gateway already serves). The
+  // draining children it tracks were announced only to it, so it keeps guarding
+  // them (stalled ones are killed at once) until they exit or reach their
+  // deadline, then exits with `exitCode` (null: leave the process to end on its
+  // own). It holds no listener, lock or pid file, so it never blocks a successor.
+  const retireSupervisor = (exitCode: number | null) => {
+    stopping = true;
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    clearInterval(drainGuardTimer);
+    const exit = (delayMs: number) => {
+      if (exitCode !== null) setTimeout(() => process.exit(exitCode), delayMs).unref?.();
+    };
+    if (!drainGuard.size) return exit(250);
+    drainRetirement = retireDrainingGateways(drainGuard, { sweepMs: drainGuardSweepMs, log: (line) => console.error(line) });
+    void drainRetirement.done.then((outcome) => {
+      if (outcome === 'cancelled') return;
+      console.error(`[GatewaySupervisor] Retiring supervisor's draining gateways are ${outcome === 'drained' ? 'gone' : 'past their deadline and killed'}; exiting.`);
+      exit(50);
+    });
+  };
+  // The desktop app relaunches or finishes quitting only when this process
+  // exits, so it cannot outlive the gateway to keep guarding. Kill the draining
+  // children that are already hung or past their cap; the ones still beating
+  // are left to their own in-process drain cap and force exit.
+  const exitDesktopSupervisor = (exitCode: number) => {
+    stopping = true;
+    clearInterval(drainGuardTimer);
+    const killed = drainGuard.size ? drainGuard.sweep() : [];
+    const live = drainGuard.pids().filter((pid) => !killed.some((kill) => kill.pid === pid));
+    if (live.length) {
+      console.error(`[GatewaySupervisor] Exiting for the desktop app with ${live.length} draining gateway(s) still making progress (${live.join(', ')}); they keep their own drain cap and force exit.`);
+    }
+    // Leave the POSIX SIGKILL follow-up of a tree kill time to run.
+    setTimeout(() => process.exit(exitCode), killed.length ? 3_000 : 50).unref?.();
+  };
   const pendingHandoffRestarts = new Map<string, { source: ChildProcess; target: ChildProcess }>();
   let restartTimer: NodeJS.Timeout | null = null;
   let fastLaunchPending = false;
@@ -903,16 +946,14 @@ async function runSupervisedGateway(): Promise<void> {
         // electron/ changed or a full restart was requested: the desktop app
         // relaunches itself and starts a fresh supervisor.
         console.error('[GatewaySupervisor] Gateway asked the desktop app to relaunch; handing off to Electron.');
-        stopping = true;
-        setTimeout(() => process.exit(GATEWAY_APP_RELAUNCH_EXIT_CODE), 50).unref?.();
+        exitDesktopSupervisor(GATEWAY_APP_RELAUNCH_EXIT_CODE);
         return;
       }
       if (desktopManaged && code === 0) {
         // A clean exit (quit, update install, /api/internal/shutdown) is an
         // intentional stop, not a crash. Never resurrect it behind the app.
         console.error('[GatewaySupervisor] Gateway shut down cleanly; stopping the desktop supervisor.');
-        stopping = true;
-        setTimeout(() => process.exit(0), 50).unref?.();
+        exitDesktopSupervisor(0);
         return;
       }
       // A planned restart exit released its own listener; the netstat owner scan
@@ -965,12 +1006,7 @@ async function runSupervisedGateway(): Promise<void> {
       if (supervisorRequest.request) {
         console.error(`[GatewaySupervisor] Gateway requested full supervisor replacement (${supervisorRequest.request.reason}).`);
         if (await launchReplacementSupervisor(supervisorRequest.request)) {
-          stopping = true;
-          if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-          }
-          setTimeout(() => process.exit(0), 250).unref?.();
+          retireSupervisor(0);
           return;
         }
         console.error('[GatewaySupervisor] Full replacement failed; falling back to relaunching the gateway child under the current supervisor.');
@@ -979,11 +1015,7 @@ async function runSupervisedGateway(): Promise<void> {
       }
       if (probe.healthy) {
         console.error(`[GatewaySupervisor] Child exited, but a healthy gateway is already serving port ${getGatewayPort()}. Stopping this supervisor instead of relaunching a duplicate.`);
-        stopping = true;
-        if (restartTimer) {
-          clearTimeout(restartTimer);
-          restartTimer = null;
-        }
+        retireSupervisor(null);
         return;
       }
       scheduleLaunch(hasExplicitQuickRestartContext(supervisorStateDir), plannedRestart);
@@ -999,8 +1031,11 @@ async function runSupervisedGateway(): Promise<void> {
   };
 
   const stop = () => {
-    if (stopping) return;
+    // A retiring supervisor still owns its draining children: a signal kills them.
+    if (stopping && !drainRetirement) return;
     stopping = true;
+    drainRetirement?.cancel();
+    drainRetirement = null;
     clearInterval(drainGuardTimer);
     if (restartTimer) {
       clearTimeout(restartTimer);

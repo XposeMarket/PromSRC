@@ -15,9 +15,13 @@ import {
   DEFAULT_DRAINING_GATEWAY_KILL_GRACE_MS,
   DEFAULT_DRAINING_GATEWAY_STALL_MS,
   DrainingGatewayGuard,
+  collectDescendantPids,
   killGatewayProcessTree,
+  parsePsPidPpid,
   resolveDrainingGatewayLimits,
+  retireDrainingGateways,
 } from './draining-gateway-guard';
+import { MAX_TIMER_DELAY_MS, setLongTimeout } from '../gateway/runtime/long-timeout';
 import { GATEWAY_HANDOFF_DRAIN_BEAT_IPC_TYPE, isGatewayHandoffDrainBeat } from '../gateway/runtime/gateway-handoff-protocol';
 
 let finished = false;
@@ -43,11 +47,11 @@ async function waitFor(predicate: () => boolean, timeoutMs: number, label: strin
   throw new Error(`timed out after ${timeoutMs}ms: ${label}`);
 }
 
-function fakeClockGuard(limits: { graceMs: number; stallMs: number }) {
+function fakeClockGuard(limits: { graceMs: number; stallMs: number }, onKill?: (pid: number, guard: DrainingGatewayGuard) => void) {
   let now = 1_000_000;
   const killed: number[] = [];
   const logs: string[] = [];
-  const guard = new DrainingGatewayGuard({ now: () => now, kill: (pid) => killed.push(pid), log: (line) => logs.push(line), limits });
+  const guard: DrainingGatewayGuard = new DrainingGatewayGuard({ now: () => now, kill: (pid) => { killed.push(pid); onKill?.(pid, guard); }, log: (line) => logs.push(line), limits });
   /** Advance in small steps, sweeping each step like the supervisor timer does. */
   const advance = (ms: number, step = 200) => {
     const kills = [] as ReturnType<DrainingGatewayGuard['sweep']>;
@@ -57,7 +61,11 @@ function fakeClockGuard(limits: { graceMs: number; stallMs: number }) {
     }
     return kills;
   };
-  return { guard, killed, logs, advance, jump: (ms: number) => { now += ms; return guard.sweep(); }, now: () => now };
+  return { guard, killed, logs, advance, jump: (ms: number) => { now += ms; return guard.sweep(); }, tick: (ms: number) => { now += ms; }, now: () => now };
+}
+
+function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | 'pending'> {
+  return Promise.race([promise, sleep(ms).then(() => 'pending' as const)]);
 }
 
 async function main(): Promise<void> {
@@ -117,6 +125,91 @@ async function main(): Promise<void> {
     assert.deepEqual(t.advance(2_000).map((k) => k.reason), ['stalled'], 'still silent after waking: killed');
   }
 
+  // ── POSIX tree kill: the descendant tree is captured from ps before signalling ─
+  {
+    const rows = parsePsPidPpid('    1     0\n  100     1\n  200   100\n  201   100\n  300   200\n  301   300\n  999     1\n garbage line\n\n  400   400\n');
+    assert.deepEqual(rows.find((row) => row[0] === 300), [300, 200]);
+    assert.equal(rows.some((row) => Number.isNaN(row[0])), false, 'malformed lines are skipped');
+    assert.deepEqual(collectDescendantPids(100, rows), [200, 201, 300, 301], 'grandchildren and deeper are included, root and unrelated pids are not');
+    assert.deepEqual(collectDescendantPids(301, rows), [], 'a leaf has no descendants');
+    assert.deepEqual(collectDescendantPids(400, rows), [], 'a self-parented row cannot loop');
+    const cyclic: Array<[number, number]> = [[2, 1], [3, 2], [1, 3]];
+    assert.deepEqual(collectDescendantPids(1, cyclic), [2, 3], 'a cyclic table terminates');
+    const wide: Array<[number, number]> = Array.from({ length: 10_000 }, (_, i) => [i + 2, 1] as [number, number]);
+    assert.equal(collectDescendantPids(1, wide, 50).length, 50, 'the walk is bounded');
+  }
+
+  // ── Long timeouts never overflow Node's 32-bit timer ───────────────────────
+  {
+    let fired = 0;
+    const overflowing = setLongTimeout(() => { fired += 1; }, MAX_TIMER_DELAY_MS + 15 * 60 * 1000);
+    const plain = setLongTimeout(() => { fired += 10; }, 5);
+    await sleep(150);
+    assert.equal(fired, 10, 'a delay above 2^31-1 ms does not fire after 1 ms; a short one fires');
+    overflowing.cancel();
+    plain.cancel();
+    let fakeNow = 0;
+    let rearmed = 0;
+    const chunked = setLongTimeout(() => { rearmed += 1; }, 100_000, { now: () => fakeNow, maxStepMs: 20 });
+    await sleep(120);
+    assert.equal(rearmed, 0, 're-armed in bounded steps until the absolute deadline');
+    fakeNow = 100_000;
+    await waitFor(() => rearmed === 1, 2_000, 'fires once the absolute deadline is reached');
+    chunked.cancel();
+    let cancelled = 0;
+    setLongTimeout(() => { cancelled += 1; }, 30).cancel();
+    await sleep(80);
+    assert.equal(cancelled, 0, 'cancel stops it');
+  }
+
+  // ── Supervisor retirement: draining children stay guarded until they exit ──
+  {
+    const t = fakeClockGuard({ graceMs: 1_000, stallMs: 4_000 }, (pid, guard) => guard.untrack(pid));
+    t.guard.track(41, { maxDrainMs: 12 * 60 * 60 * 1000 });
+    t.guard.track(42, { maxDrainMs: 12 * 60 * 60 * 1000 });
+    t.guard.beat(41);
+    t.guard.beat(42);
+    t.tick(4_100);
+    t.guard.beat(41);
+    // 42 beat once and has been silent for >= stallMs: killed the moment the supervisor retires.
+    const retirement = retireDrainingGateways(t.guard, { sweepMs: 50, settleMs: 0, now: t.now, log: (line) => t.logs.push(line) });
+    assert.deepEqual(t.killed, [42], 'an already stalled child is killed when the supervisor retires');
+    assert.match(t.logs.find((line) => /Supervisor is retiring/.test(line)) || '', /2 draining gateway\(s\) \(41, 42\)/);
+    for (let i = 0; i < 10; i += 1) {
+      await sleep(40);
+      t.tick(250);
+      t.guard.beat(41);
+    }
+    assert.equal(await settledWithin(retirement.done, 0), 'pending', 'the retiring supervisor stays alive while a beating child drains');
+    assert.deepEqual(t.killed, [42], 'a child still making progress is not killed during retirement');
+    // 41's event loop hangs after the supervisor began retiring: still swept and killed.
+    for (let i = 0; i < 40 && t.guard.has(41); i += 1) {
+      await sleep(40);
+      t.tick(250);
+    }
+    assert.deepEqual(t.killed, [42, 41], 'a child that hangs during retirement is still killed');
+    assert.equal(await settledWithin(retirement.done, 1_000), 'drained');
+  }
+  {
+    // A child that will not die: the retiring supervisor gives up at its deadline.
+    const t = fakeClockGuard({ graceMs: 1_000, stallMs: 60_000 });
+    t.guard.track(51, { maxDrainMs: 2_000 });
+    const retirement = retireDrainingGateways(t.guard, { sweepMs: 50, settleMs: 0, now: t.now });
+    await sleep(120);
+    assert.equal(await settledWithin(retirement.done, 0), 'pending', 'held until its deadline');
+    t.tick(3_000);
+    assert.equal(await settledWithin(retirement.done, 1_000), 'deadline');
+    assert.deepEqual(t.killed, [51], 'killed at the deadline before the supervisor exits');
+  }
+  {
+    const t = fakeClockGuard({ graceMs: 0, stallMs: 2_000 });
+    assert.equal(await settledWithin(retireDrainingGateways(t.guard, { sweepMs: 50 }).done, 500), 'drained', 'nothing tracked: retires at once');
+    t.guard.track(61, { maxDrainMs: 60_000 });
+    const retirement = retireDrainingGateways(t.guard, { sweepMs: 50, now: t.now });
+    retirement.cancel();
+    assert.equal(await settledWithin(retirement.done, 500), 'cancelled', 'stop() during retirement cancels it');
+  }
+
   // ── Real hung children: killed with their process tree ─────────────────────
   const hungChildSource = (beats: number) => `
     const { spawn } = require('node:child_process');
@@ -134,7 +227,7 @@ async function main(): Promise<void> {
     // A SIGTERM handler never runs on a hung loop; the guard must not rely on it.
     process.on('SIGTERM', () => {});
   `;
-  async function runHungChild(label: string, beats: number, track: { maxDrainMs: number }, limits: { graceMs: number; stallMs: number }, expected: 'stalled' | 'drain_cap') {
+  async function runHungChild(label: string, beats: number, track: { maxDrainMs: number }, limits: { graceMs: number; stallMs: number }, expected: 'stalled' | 'drain_cap', retire = false) {
     const child = spawn(process.execPath, ['-e', hungChildSource(beats)], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true });
     const kills: string[] = [];
     let grandchild = 0;
@@ -151,23 +244,29 @@ async function main(): Promise<void> {
     child.once('exit', () => { exited = true; if (child.pid) guard.untrack(child.pid); });
     guard.track(child.pid!, track);
     const startedAt = Date.now();
-    const timer = setInterval(() => guard.sweep(), 250);
+    // retire: the supervisor stops its own sweep timer and retires right away,
+    // while the child is still beating; the retirement must keep guarding it.
+    const timer = retire ? null : setInterval(() => guard.sweep(), 250);
+    const retirement = retire ? retireDrainingGateways(guard, { sweepMs: 250, settleMs: 0 }) : null;
     try {
       await waitFor(() => grandchild > 0, 10_000, `${label}: child reports its grandchild then hangs`);
       assert.equal(pidAlive(grandchild), true);
       await waitFor(() => exited, 20_000, `${label}: hung child is killed`);
+      if (retirement) assert.equal(await settledWithin(retirement.done, 5_000), 'drained', `${label}: retirement ends once the child is gone`);
       const tookMs = Date.now() - startedAt;
       assert.ok(kills.some((line) => (expected === 'stalled' ? /no drain progress/ : /past its drain cap/).test(line)), `${label}: logged the ${expected} kill (${kills.join(' | ')})`);
       await waitFor(() => !pidAlive(grandchild), 10_000, `${label}: its process tree is killed too`);
       console.log(`  ${label}: killed after ${tookMs}ms`);
     } finally {
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
+      retirement?.cancel();
       try { if (!exited) child.kill('SIGKILL'); } catch {}
       try { if (grandchild && pidAlive(grandchild)) process.kill(grandchild, 'SIGKILL'); } catch {}
     }
   }
   await runHungChild('beats then hangs', 3, { maxDrainMs: 60 * 60 * 1000 }, { graceMs: 0, stallMs: 1_500 }, 'stalled');
   await runHungChild('never beats, past its cap', 0, { maxDrainMs: 1 }, { graceMs: 2_000, stallMs: 60_000 }, 'drain_cap');
+  await runHungChild('hangs after its supervisor began retiring', 3, { maxDrainMs: 60 * 60 * 1000 }, { graceMs: 0, stallMs: 1_500 }, 'stalled', true);
 
   finished = true;
   console.log('draining gateway guard regression: ok');
