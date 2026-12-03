@@ -63,7 +63,7 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (/^gpt-5\.6(?:-luna)?(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-5\.5(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'medium' };
     // gpt-5.4-pro accepts only medium/high/xhigh; must precede the generic gpt-5.4 rule.
-    if (/^gpt-5\.4-pro(?:-|$)/.test(name)) return { efforts: [...OPENAI_54_PRO], defaultEffort: 'medium' };
+    if (/^gpt-5\.4-pro(?:-\d{4}-\d{2}-\d{2})?$/.test(name)) return { efforts: [...OPENAI_54_PRO], defaultEffort: 'medium' };
     if (/^gpt-5\.(?:[234])(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'low' };
     // gpt-5-pro accepts only high effort; must precede the generic gpt-5 rule.
     if (/^gpt-5-pro(?:-|$)/.test(name)) return { efforts: ['high'], defaultEffort: 'high' };
@@ -77,7 +77,7 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (/^gpt-5\.6(?:-(?:sol|terra|luna))?(?:-|$)/.test(name)) return { efforts: [...OPENAI_56], defaultEffort: 'medium' };
     if (/^gpt-5\.5(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'medium' };
     // gpt-5.4-pro accepts only medium/high/xhigh; must precede the generic gpt-5.4 rule.
-    if (/^gpt-5\.4-pro(?:-|$)/.test(name)) return { efforts: [...OPENAI_54_PRO], defaultEffort: 'medium' };
+    if (/^gpt-5\.4-pro(?:-\d{4}-\d{2}-\d{2})?$/.test(name)) return { efforts: [...OPENAI_54_PRO], defaultEffort: 'medium' };
     if (/^gpt-5\.(?:[234])(?:-|$)/.test(name)) return { efforts: [...OPENAI_MODERN], defaultEffort: 'low' };
     // gpt-5-pro accepts only high effort; must precede the generic gpt-5 rule.
     if (/^gpt-5-pro(?:-|$)/.test(name)) return { efforts: ['high'], defaultEffort: 'high' };
