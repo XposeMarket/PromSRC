@@ -9527,7 +9527,14 @@ function _clearMobileToolProgress(...args) { return _mobileChatRendererInvoke('_
 function _renderMobileToolProgressDock(...args) { return _mobileChatRendererInvoke('_renderMobileToolProgressDock', args); }
 function _syncMobileRuntimePillPair(...args) { return _mobileChatRendererInvoke('_syncMobileRuntimePillPair', args); }
 function _renderMobileMainPlanDock(...args) { return _mobileChatRendererInvoke('_renderMobileMainPlanDock', args); }
-function _mobileBackgroundSpawnLanes(...args) { return _mobileChatRendererInvoke('_mobileBackgroundSpawnLanes', args); }
+// Approval reconcile runs before the lazy renderer loads (Slow 3G), so never
+// hand callers undefined: fall back to the shared lanes object the renderer adopts.
+function _mobileBackgroundSpawnLanes(...args) {
+  const lanes = _mobileChatRendererInvoke('_mobileBackgroundSpawnLanes', args);
+  if (lanes && typeof lanes === 'object') return lanes;
+  if (!__pmChat.backgroundSpawnLanes || typeof __pmChat.backgroundSpawnLanes !== 'object') __pmChat.backgroundSpawnLanes = {};
+  return __pmChat.backgroundSpawnLanes;
+}
 function _mobileBackgroundSpawnDockOpen(...args) { return _mobileChatRendererInvoke('_mobileBackgroundSpawnDockOpen', args); }
 function _setMobileBackgroundSpawnDockOpen(...args) { return _mobileChatRendererInvoke('_setMobileBackgroundSpawnDockOpen', args); }
 function _mobileBackgroundSpawnClearedIds(...args) { return _mobileChatRendererInvoke('_mobileBackgroundSpawnClearedIds', args); }

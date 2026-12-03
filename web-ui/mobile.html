@@ -44,7 +44,47 @@
 
     // This runs before the module graph. An installed PWA can otherwise stay
     // completely black if an old service worker stalls a script request.
+    // Repair only when the load has STOPPED making progress (or the app module
+    // failed): a slow network keeps completing resources (Slow 3G cold load is
+    // ~55 s) and must never have its caches wiped and reloaded mid-download.
     const mobileBootRoot = document.getElementById('mobile-root');
+    const PM_BOOT_WATCHDOG = { floorMs: 12000, stallMs: 20000, ceilingMs: 120000, pollMs: 2000 };
+    // Pure decision, also driven by scripts/test-mobile-boot-watchdog-progress.mjs.
+    // 'done' app rendered | 'wait' keep watching | 'repair' self-repair | 'offer' manual button only.
+    function pmMobileBootWatchdogDecision(s) {
+      if (s.rendered) return 'done';
+      if (s.elapsedMs < PM_BOOT_WATCHDOG.floorMs) return 'wait';
+      if (s.online !== false && (s.failed || s.sinceProgressMs >= PM_BOOT_WATCHDOG.stallMs)) return 'repair';
+      if (s.elapsedMs >= PM_BOOT_WATCHDOG.ceilingMs) return 'offer';
+      return 'wait';
+    }
+    const pmBootClock = () => (window.performance && performance.now ? performance.now() : Date.now());
+    const pmBoot = { start: pmBootClock(), lastProgressAt: pmBootClock(), signature: '', failed: false, seen: 0, bytes: 0 };
+    // The default resource-timing buffer stops at 250 entries; a cold load makes ~400 requests.
+    try { performance.setResourceTimingBufferSize(2000); } catch {}
+    try {
+      new PerformanceObserver((list) => {
+        list.getEntries().forEach((entry) => { pmBoot.seen += 1; pmBoot.bytes += entry.transferSize || entry.encodedBodySize || 0; });
+      }).observe({ type: 'resource', buffered: true });
+    } catch {}
+    // A top-level module that fails to load (404, SW error) will never render.
+    window.addEventListener('error', (event) => {
+      const el = event && event.target;
+      if (el && el.tagName === 'SCRIPT' && el.type === 'module') pmBoot.failed = true;
+    }, true);
+    function pmBootProgressSignature() {
+      let count = pmBoot.seen;
+      let bytes = pmBoot.bytes;
+      try {
+        const entries = performance.getEntriesByType('resource') || [];
+        if (entries.length > count) {
+          count = entries.length;
+          bytes = entries.reduce((sum, entry) => sum + (entry.transferSize || entry.encodedBodySize || 0), 0);
+        }
+      } catch {}
+      const first = mobileBootRoot.firstElementChild;
+      return [count, bytes, document.readyState, first ? first.className : ''].join('|');
+    }
     async function repairMobileBoot() {
       const briefly = (promise) => Promise.race([
         Promise.resolve(promise),
@@ -62,8 +102,24 @@
       url.searchParams.set('pm_recover', String(Date.now()));
       location.replace(url.href);
     }
-    setTimeout(() => {
-      if (mobileBootRoot.querySelector('.pm-app, .pm-mobile-boot-error')) return;
+    function offerMobileBootRepair() {
+      mobileBootRoot.innerHTML = '<div class="pm-mobile-startup"><div>Prometheus could not finish loading.<br><button type="button" id="pm-mobile-startup-repair">Repair app cache</button></div></div>';
+      document.getElementById('pm-mobile-startup-repair')?.addEventListener('click', repairMobileBoot);
+    }
+    function checkMobileBoot() {
+      const now = pmBootClock();
+      const signature = pmBootProgressSignature();
+      if (signature !== pmBoot.signature) { pmBoot.signature = signature; pmBoot.lastProgressAt = now; }
+      const decision = pmMobileBootWatchdogDecision({
+        rendered: !!mobileBootRoot.querySelector('.pm-app, .pm-mobile-boot-error'),
+        elapsedMs: now - pmBoot.start,
+        sinceProgressMs: now - pmBoot.lastProgressAt,
+        failed: pmBoot.failed,
+        online: navigator.onLine,
+      });
+      if (decision === 'done') return;
+      if (decision === 'wait') { setTimeout(checkMobileBoot, PM_BOOT_WATCHDOG.pollMs); return; }
+      if (decision === 'offer') { offerMobileBootRepair(); return; }
       let retried = false;
       try {
         const lastRetry = Number(sessionStorage.getItem('pm_mobile_boot_repair_at') || 0);
@@ -75,9 +131,10 @@
         repairMobileBoot();
         return;
       }
-      mobileBootRoot.innerHTML = '<div class="pm-mobile-startup"><div>Prometheus could not finish loading.<br><button type="button" id="pm-mobile-startup-repair">Repair app cache</button></div></div>';
-      document.getElementById('pm-mobile-startup-repair')?.addEventListener('click', repairMobileBoot);
-    }, 12000);
+      offerMobileBootRepair();
+    }
+    pmBoot.signature = pmBootProgressSignature();
+    setTimeout(checkMobileBoot, PM_BOOT_WATCHDOG.pollMs);
   </script>
   <script type="module" src="/src/mobile/mobile-entry.js"></script>
 </body>
