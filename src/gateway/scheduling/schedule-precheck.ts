@@ -80,6 +80,8 @@ function normalizeFilesPrecheck(v: any): FilesPrecheck {
   if (glob.startsWith('/') || /^[a-zA-Z]:/.test(glob) || glob.split('/').some((seg) => seg === '..')) {
     throw bad('precheck.glob must stay inside the workspace (no absolute paths and no "..")');
   }
+  const literalFolders = globBase(glob).prefix.length;
+  if (literalFolders > FILES_MAX_DEPTH) throw bad(`precheck.glob has ${literalFolders} literal folders; the limit is ${FILES_MAX_DEPTH}, use a shorter path`);
   const when = v.when === undefined || v.when === null || v.when === '' ? 'any_match' : v.when;
   if (when !== 'any_match' && when !== 'changed_since_last_run') throw bad('precheck.when must be "any_match" or "changed_since_last_run"');
   const out: FilesPrecheck = { kind: 'files', glob, when, timeoutMs: normalizeTimeout(v.timeoutMs) };
@@ -334,7 +336,7 @@ async function listGlobMatches(rootAbs: string, realRoot: string, glob: string, 
   const base = globBase(glob);
   const { prefix } = base;
   // The literal folders count toward the depth cap too.
-  if (prefix.length >= FILES_MAX_DEPTH) throw new Error(`precheck.glob is deeper than ${FILES_MAX_DEPTH} folders; narrow the glob`);
+  if (prefix.length > FILES_MAX_DEPTH) throw new Error(`precheck.glob is deeper than ${FILES_MAX_DEPTH} folders; narrow the glob`);
   const depth = Math.min(base.depth, FILES_MAX_DEPTH - prefix.length);
   const baseAbs = await resolvePrefix(rootAbs, prefix, scan);
   if (!baseAbs) return [];
@@ -392,18 +394,27 @@ async function checkFile(rootAbs: string, realRoot: string, rel: string, gate: F
   let text: string;
   try {
     // An ancestor folder may have been swapped for a link since the listing: confirm the opened file is the one
-    // inside the workspace (real path inside the root, same device and inode) before reading a byte of it.
+    // inside the workspace (real path inside the root, same device and inode) before reading a byte of it, and
+    // again after the read, so content from a file swapped mid-read is discarded (FAILED, no fingerprint saved).
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) throw new Error(`files gate path "${rel}" is not a regular file`);
-    let real: string;
-    try { real = await fs.promises.realpath(abs); } catch (err) { if (vanished(err)) return null; throw err; }
-    if (outsideRoot(realRoot, real)) throw new Error(`files gate path "${rel}" resolves outside the workspace; run gates never follow links`);
-    let atReal: fs.BigIntStats;
-    try { atReal = await fs.promises.lstat(real, { bigint: true }); } catch (err) { if (vanished(err)) return null; throw err; }
-    if (atReal.dev !== opened.dev || atReal.ino !== opened.ino) throw new Error(`files gate path "${rel}" resolves outside the workspace; run gates never follow links`);
+    const sameFile = async (after: boolean): Promise<boolean> => {
+      const swapped = `files gate path "${rel}" ${after ? 'was moved, replaced or relinked while it was read' : 'resolves outside the workspace'}; run gates never follow links`;
+      let real: string;
+      try { real = await fs.promises.realpath(abs); } catch (err) { if (vanished(err) && !after) return false; throw after ? new Error(swapped) : err; }
+      if (outsideRoot(realRoot, real)) throw new Error(swapped);
+      let atReal: fs.BigIntStats;
+      try { atReal = await fs.promises.lstat(real, { bigint: true }); } catch (err) { if (vanished(err) && !after) return false; throw after ? new Error(swapped) : err; }
+      if (atReal.dev !== opened.dev || atReal.ino !== opened.ino) throw new Error(swapped);
+      return true;
+    };
+    if (!(await sameFile(false))) return null;
     if (opened.size > BigInt(FILES_READ_LIMIT_BYTES)) return { path: rel, fp, state: 'too_large' };
-    fp = `${Math.round(Number(opened.mtimeMs))}:${opened.size}`;
-    text = (await handle.readFile({ encoding: 'utf-8', signal })).replace(/^\uFEFF/, '');
+    // Number (not bigint) mtimeMs keeps the sub-millisecond fraction, so Math.round matches fingerprints saved before.
+    const openedNum = await handle.stat();
+    fp = `${Math.round(openedNum.mtimeMs)}:${openedNum.size}`;
+    try { text = (await handle.readFile({ encoding: 'utf-8', signal })).replace(/^\uFEFF/, ''); } catch (err) { if (vanished(err)) return null; throw err; }
+    await sameFile(true);
   } finally {
     await handle.close().catch(() => { /* best effort */ });
   }

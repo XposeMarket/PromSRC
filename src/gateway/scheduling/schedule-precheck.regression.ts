@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -264,6 +265,40 @@ async function main() {
   const protoGate: any = { kind: 'files', glob: '__proto__', when: 'changed_since_last_run' };
   assert.equal((await executeFilesPrecheck(protoGate, ws, 'proto-test')).status, 'go');
   assert.equal((await executeFilesPrecheck(protoGate, ws, 'proto-test')).status, 'skipped', '__proto__ is stable across ticks');
+
+  // Round-3 fixes. The fault/swap is injected on the file handle the gate opened (handle.readFile), not at open.
+  const onHandle = (wrap: (h: any) => void) => { (fs.promises as any).open = async (...a: any[]) => { const h = await (realOpen as any)(...a); wrap(h); return h; }; };
+  const openJson: any = { json: { status: 'open' } };
+  // 8. ENOENT from handle.readFile (removed after open) is a missing file, not FAILED.
+  fs.mkdirSync(path.join(ws, 'gone'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'gone', 'a.json'), '{"status":"open"}');
+  onHandle((h) => { h.readFile = async () => { throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' }); }; });
+  try {
+    assert.equal((await executeFilesPrecheck({ kind: 'files', glob: 'gone/*.json', when: 'any_match', match: openJson }, ws)).status, 'skipped', 'ENOENT after open counts as missing');
+  } finally { unpatch(); }
+  // 9. A fingerprint saved by the earlier code (Math.round of the fractional mtimeMs) still matches: no spurious go.
+  fs.mkdirSync(path.join(ws, 'oldfp'), { recursive: true });
+  const oldFile = path.join(ws, 'oldfp', 'a.json');
+  fs.writeFileSync(oldFile, '{"status":"open"}');
+  fs.utimesSync(oldFile, 1700000000.7777, 1700000000.7777); // fraction above .5: floor and round differ
+  const oldStat = fs.statSync(oldFile);
+  if (oldStat.mtimeMs % 1 < 0.5) console.log('[note] this filesystem drops sub-millisecond mtimes; the old-fingerprint check is trivially true');
+  const oldHash = crypto.createHash('sha1').update(fs.readFileSync(oldFile, 'utf-8')).digest('hex').slice(0, 12);
+  fs.writeFileSync(path.join(stateDir, 'oldfp-test.json'), JSON.stringify({ files: { 'oldfp/a.json': `${Math.round(oldStat.mtimeMs)}:${oldStat.size}:${oldHash}` } }));
+  assert.equal((await executeFilesPrecheck({ kind: 'files', glob: 'oldfp/*.json', when: 'changed_since_last_run', match: openJson }, ws, 'oldfp-test')).status, 'skipped', 'an old-format fingerprint of an unchanged file is not a change');
+  // 10. Globs deeper than 12 literal folders are rejected when the gate is saved; 11 and 12 are accepted and run.
+  const dGlob = (n: number) => `${Array.from({ length: n }, () => 'd').join('/')}/*.json`;
+  for (const n of [11, 12]) assert.equal((await executeFilesPrecheck(normalizeSchedulePrecheck({ kind: 'files', glob: dGlob(n) }) as any, ws)).status, 'skipped', `${n} literal folders are accepted`);
+  assert.throws(() => normalizeSchedulePrecheck({ kind: 'files', glob: dGlob(13) }), (err: any) => err instanceof RunGateConfigError && /13 literal folders; the limit is 12/.test(err.message));
+  // 11. The file swapped between open and the post-read check: content discarded, FAILED, no fingerprint commit.
+  fs.mkdirSync(path.join(ws, 'midread'), { recursive: true });
+  const midFile = path.join(ws, 'midread', 'x.json');
+  fs.writeFileSync(midFile, '{"status":"open"}');
+  onHandle((h) => { const read = h.readFile.bind(h); h.readFile = async (...a: any[]) => { const out = await read(...a); fs.renameSync(midFile, `${midFile}.moved`); fs.writeFileSync(midFile, '{"status":"open"}'); return out; }; });
+  try {
+    const midOutcome = await executeFilesPrecheck({ kind: 'files', glob: 'midread/*.json', when: 'changed_since_last_run', match: openJson }, ws, 'midread-test');
+    assert.ok(midOutcome.status === 'failed' && /moved, replaced or relinked/.test(String(midOutcome.error)) && !fs.existsSync(path.join(stateDir, 'midread-test.json')), `a file swapped mid-read fails closed: ${JSON.stringify(midOutcome)}`);
+  } finally { unpatch(); }
 
   // 6. Web UI editor: switching the filter JSON <-> text drops the other mode's predicate.
   (globalThis as any).CSS ||= { escape: (s: string) => s };
