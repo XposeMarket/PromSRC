@@ -366,3 +366,38 @@ body:not(.pm-mobile-active) .chat-paint-paused .thinking-dot { animation-play-st
   .chat-message-navigator .chat-message-nav-marker::before,
   .chat-message-navigator .chat-message-nav-preview { transition: none; }
 }
+
+/* Sidebar search is an inline field, not a floating menu, so it never glows
+   (Raul, Dec 2026). The collapsed-rail flyout (.sidebar.collapsed
+   .sidebar-search-open) floats over content and keeps the menu shadow above.
+   Regression: scripts/test-desktop-composer-polish.mjs. */
+body:not(.pm-mobile-active) .sidebar:not(.collapsed) .sidebar-search,
+body:not(.pm-mobile-active) .sidebar:not(.collapsed) .sidebar-search:focus-within {
+  box-shadow: none !important;
+}
+
+/* Attach button: a bare paperclip in the send button's accent, with no panel
+   behind it (Raul, Dec 2026). Every skin builds its send fill from --t-accent
+   except blue/purple, which use the gold palette. The impossible
+   #pm-attach-pin#pm-attach-pin arm never matches; it only lifts specificity
+   above the `#chat-view … :is(.chat-attach-btn, #send-btn)` !important
+   shadow rules in themes.css. */
+:root body:not(.pm-mobile-active) .chat-input-area :is(.chat-attach-btn, #pm-attach-pin#pm-attach-pin) {
+  --pm-attach-accent: var(--t-accent);
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  animation: none !important;
+  color: var(--pm-attach-accent) !important;
+}
+:root:is([data-skin="blue"], [data-skin="purple"]) body:not(.pm-mobile-active) .chat-input-area :is(.chat-attach-btn, #pm-attach-pin#pm-attach-pin) {
+  --pm-attach-accent: var(--theme-palette-gold);
+}
+:root body:not(.pm-mobile-active) .chat-input-area :is(.chat-attach-btn, #pm-attach-pin#pm-attach-pin):is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--pm-attach-accent) 14%, transparent) !important;
+  box-shadow: none !important;
+  color: var(--pm-attach-accent) !important;
+}
+:root body:not(.pm-mobile-active) .chat-input-area :is(.chat-attach-btn, #pm-attach-pin#pm-attach-pin) :is(svg, iconify-icon) {
+  color: inherit !important;
+}

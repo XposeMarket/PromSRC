@@ -366,6 +366,7 @@
         "node web-ui/src/features/shell/shell-state.regression.mjs",
         "node scripts/test-desktop-right-panel-width.mjs",
         "node scripts/test-desktop-narrow-composer-row.mjs",
+        "node scripts/test-desktop-composer-polish.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs",
         "node scripts/test-desktop-busy-sidebar-paint.mjs",

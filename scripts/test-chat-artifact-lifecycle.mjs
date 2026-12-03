@@ -48,7 +48,8 @@ assert.equal(groupedOnly.files, undefined, 'groups-only payloads must not invent
 assert.equal(groupedOnly.groups.length, 1, 'groups-only payloads survive compaction');
 assert.equal(mobileFileChangesHasEntries(groupedOnly), true, 'groups-only payloads are retained by cache cleanup');
 assert.equal(mobileFileChangesHasEntries({ groups: [{ fileChanges: { files: [] } }] }), false, 'empty groups are still removed');
-assert.match(css, /\.file-changes-card \{[\s\S]{0,180}width: min\(100%, 640px\)/, 'desktop diff cards must have a bounded responsive width');
+// Dec 2026 (Raul): the end-of-turn diff spans the message width, matching the reply text.
+assert.match(css, /\.file-changes-card \{[\s\S]{0,180}width: 100%;[\s\S]{0,40}max-width: 100%/, 'desktop diff cards must span the message width without overflowing it');
 assert.match(css, /\.file-changes-card \{[\s\S]{0,180}box-sizing: border-box/, 'desktop diff cards must include their border in the width contract');
 
 console.log('[chat-artifact-lifecycle] abort persistence, mobile cache retention, and bounded diff-card contracts passed');
