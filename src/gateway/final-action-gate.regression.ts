@@ -10,6 +10,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { enforceBrowserRefFinalActionGate, enforceFinalActionGate, somLabelFromSourceNote, buildUiActionIntent } from './final-action-gate';
 import * as browserSessions from './browser/sessions';
+import * as finalActionGate from './final-action-gate';
 import { inHouseSessions, sessions } from './browser/state';
 import { grantFinalActionApproval } from './final-action-approvals.js';
 import {
@@ -300,7 +301,7 @@ checkR1('[r1-F2] in-app labels come from structured elements, not forged or capp
 
 checkR1('[r1-F1] gated in-app refs are bound to the snapshot generation and carry the gated element', () => {
   const bound = S.buildInAppDispatchExpectation('inapp-chat', [5, 6], inAppGeneration);
-  assert.deepEqual(bound.expect.targets.map((t: any) => [t.ref, t.role, t.name, t.isInput, t.frame]), [[5, 'div', 'Card A', false, false], [6, 'div', 'Permanently delete', false, false]]);
+  assert.deepEqual(bound.expect.targets.map((t: any) => [t.ref, t.role, t.name, t.isInput, t.frame]), [[5, 'div', 'Card A', false, ''], [6, 'div', 'Permanently delete', false, '']]);
   assert.equal(bound.expect.url, inAppUrl);
   assert.equal(bound.expect.generation, inAppGeneration);
   assert.match(String(S.buildInAppDispatchExpectation('inapp-chat', [4], inAppGeneration + 1000).error), /newer browser snapshot/);
@@ -315,39 +316,39 @@ checkR1('[r1-F1] gated in-app refs are bound to the snapshot generation and carr
   }
 });
 
-// The Electron side: extract assertNativeDispatchTarget from electron/main.js and
-// run it against a fake tab, then check it runs right before input on both paths.
+// The Electron side: extract the pure dispatch check from electron/main.js and
+// run it against facts read right before input, then check where it runs.
 const mainSrc = fs.readFileSync(path.join(repoRoot, 'electron/main.js'), 'utf8');
+const electronCheckFn = (): ((expect: any, refs: unknown[], at: any) => string) => {
+  const fnStart = mainSrc.indexOf('function nativeDispatchTargetError(');
+  assert.ok(fnStart >= 0, 'pure dispatch-time target check exists in electron/main.js');
+  return new Function(`${mainSrc.slice(fnStart, mainSrc.indexOf('\n}\n', fnStart) + 2)}; return nativeDispatchTargetError;`)();
+};
+const eExpect = { url: inAppUrl, generation: 7, tabId: 't1', targets: [{ ref: 3, role: 'button', name: 'Continue', isInput: false, frame: '' }] };
+const eHit = { role: 'button', name: 'Continue', isInput: false };
+const eAt = (over: Record<string, any> = {}) => ({ tabId: 't1', sameTab: true, seenGeneration: 0, url: inAppUrl, urlAtSnapshot: inAppUrl,
+  fresh: { url: inAppUrl, elements: inAppMain }, hits: [eHit], ...over });
+
 checkR1('[r1-F1] Electron refuses dispatch when the ref now names another element, the page navigated or the tab changed', () => {
-  const fnStart = mainSrc.indexOf('function assertNativeDispatchTarget(');
-  assert.ok(fnStart >= 0, 'dispatch-time target check exists in electron/main.js');
-  const fnSrc = mainSrc.slice(fnStart, mainSrc.indexOf('\n}\n', fnStart) + 2);
-  let activeWc: any;
-  const assertTarget = new Function('requireNativeViewForSession', `${fnSrc}; return assertNativeDispatchTarget;`)(() => ({ wc: activeWc }));
-  const wc = { getURL: () => inAppUrl };
-  activeWc = wc;
-  const expect = { url: inAppUrl, targets: [{ ref: 3, role: 'button', name: 'Continue', isInput: false, frame: false }] };
-  const fresh = (elements: any[], url = inAppUrl) => ({ url, urlAtSnapshot: url, elements });
-  assert.doesNotThrow(() => assertTarget(expect, fresh(inAppMain), 's', wc), 'unchanged target passes');
-  assert.doesNotThrow(() => assertTarget(undefined, null, 's', wc), 'no expectation (selector/coordinate) is unchanged');
-  // Reordered page: ref 3 is now Send.
+  const check = electronCheckFn();
+  assert.equal(check(eExpect, [3], eAt()), '', 'unchanged target passes');
+  assert.equal(check(undefined, [], eAt({ fresh: null })), '', 'selector/coordinate actions carry no ref binding');
   const reordered = inAppMain.map((el) => (el.ref === 3 ? { ...el, name: 'Send' } : el.ref === 4 ? { ...el, name: 'Continue' } : el));
-  assert.throws(() => assertTarget(expect, fresh(reordered), 's', wc), /target_changed: @3 is no longer button "Continue".*No input was sent/);
-  assert.throws(() => assertTarget(expect, fresh(inAppMain, 'http://127.0.0.1/other.html'), 's', wc), /target_changed: the page navigated/);
-  assert.throws(() => assertTarget(expect, { ...fresh(inAppMain), urlAtSnapshot: 'http://127.0.0.1/before.html' }, 's', wc), /the page navigated/);
-  assert.throws(() => assertTarget(expect, null, 's', wc), /could not be re-read/);
-  assert.throws(() => assertTarget({ ...expect, targets: [{ ...expect.targets[0], frame: true }] }, fresh(inAppMain), 's', wc), /target_changed/);
-  activeWc = { getURL: () => inAppUrl };
-  assert.throws(() => assertTarget(expect, fresh(inAppMain), 's', wc), /the tab changed/);
+  assert.match(check(eExpect, [3], eAt({ fresh: { url: inAppUrl, elements: reordered } })), /^@3 is no longer button "Continue"/);
+  assert.match(check(eExpect, [3], eAt({ fresh: { url: 'http://127.0.0.1/other.html', elements: inAppMain } })), /the page navigated/);
+  assert.match(check(eExpect, [3], eAt({ urlAtSnapshot: 'http://127.0.0.1/before.html' })), /the page navigated/);
+  assert.match(check(eExpect, [3], eAt({ fresh: null })), /could not be re-read/);
+  assert.match(check({ ...eExpect, targets: [{ ...eExpect.targets[0], frame: 'pay.example' }] }, [3], eAt()), /no longer/, 'frame identity is compared, not a boolean');
+  assert.match(check(eExpect, [3], eAt({ sameTab: false })), /the tab changed/);
 });
 
 checkR1('[r1-F1] the Electron check runs after the re-snapshot and right before click and drag input', () => {
   const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
   assert.match(click, /const fresh = await snapshotNativeBrowserSurface\(sessionId\)/);
-  const checkAt = click.indexOf('assertNativeDispatchTarget(payload.expect, fresh, sessionId, wc)');
+  const checkAt = click.indexOf('await assertNativeDispatchTarget(payload.expect,');
   assert.ok(checkAt > click.indexOf('ensureNativeHiddenSurfacePaint(view)') && checkAt < click.indexOf('clickNativeAt('), 'click: check is the last step before input');
   const drag = mainSrc.slice(mainSrc.indexOf('async function dragNativeBrowserSurface('), mainSrc.indexOf('async function viewportNativeBrowserSurface('));
-  const dragCheckAt = drag.indexOf('assertNativeDispatchTarget(payload.expect, fresh, sessionId, wc)');
+  const dragCheckAt = drag.indexOf('await assertNativeDispatchTarget(payload.expect,');
   assert.ok(dragCheckAt > drag.indexOf('DRAG_PROBE_ARM') && dragCheckAt < drag.indexOf('dragWithCdp('), 'drag: check is the last step before input');
 });
 
@@ -374,6 +375,96 @@ checkR1('[r1-F5] drag endpoints are classified separately: an input source canno
   if (!r.ok) assert.match(r.message, /Confirm email/);
   assert.equal(refGate('inapp-chat', 'browser_drag', [9, 8]).ok, false, 'either direction');
   assert.equal(refGate('inapp-chat', 'browser_drag', [8, 2]).ok, true, 'input to input stays allowed');
+});
+
+// --- PR #1086 Astra r2 ----------------------------------------------------------
+checkR1('[r2-F4] a mismatched drag sends nothing and keeps the grant; the exact retry succeeds once; a replay fails', () => {
+  grantFinalActionApproval('inapp-chat', 'fa-drag-r2', {
+    actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'x', nextToolName: 'browser_drag', nextToolArgs: { from_ref: 5, to_ref: 6 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  let sent = 0;
+  const drag = (args: Record<string, any>) => { const r = refGate('inapp-chat', 'browser_drag', [args.from_ref, args.to_ref], { args }); if (r.ok) sent += 1; return r; };
+  const wrong = drag({ from_ref: 5, to_ref: 6, to_x: 900, to_y: 40, final_action_approval_id: 'fa-drag-r2' });
+  assert.equal(wrong.ok, false, 'an extra drop point is refused');
+  if (!wrong.ok) assert.match(wrong.message, /does not match this drag/);
+  assert.equal(sent, 0, 'nothing was sent');
+  assert.deepEqual(drag({ from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-r2' }), { ok: true, approved: true }, 'the grant survived the refused drag');
+  assert.equal(sent, 1);
+  const replay = drag({ from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-r2' });
+  assert.equal(replay.ok, false);
+  if (!replay.ok) assert.match(replay.message, /already used/);
+  assert.equal(sent, 1, 'one grant, one drag');
+});
+
+checkR1('[r2-F1] the gateway refuses an in-app ref click/drag (approved or not) without a complete binding', () => {
+  // In-app session with no structured snapshot: an approved click has no label to gate, and must still be refused.
+  inHouseSessions.set('inapp-bare', { sessionId: 'inapp-bare', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 } as any);
+  assert.match(String(S.buildInAppDispatchExpectation('inapp-bare', [4]).error), /no structured browser snapshot/);
+  assert.match(String(S.inAppRefBindingRefusal('inapp-bare', [4], 0)), /^Refused: .*Nothing was sent/);
+  // Incomplete binding (no tab id) is refused, not sent without one.
+  inHouseSessions.set('inapp-notab', { sessionId: 'inapp-notab', profileId: 'main', url: '', title: '', activeTabId: '', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 } as any);
+  const gen = rememberInApp('inapp-notab', { tabId: '', url: inAppUrl, elements: inAppMain });
+  assert.match(String(S.buildInAppDispatchExpectation('inapp-notab', [4], gen).error), /no complete page\/tab binding/);
+  // A complete binding carries url, generation, tab id and each ref's role, name, input flag and frame.
+  const bound = S.buildInAppDispatchExpectation('inapp-chat', [7], inAppGeneration);
+  assert.deepEqual(bound.expect, { url: inAppUrl, tabId: 't1', generation: inAppGeneration, targets: [{ ref: 7, role: 'button', name: 'Pay now', isInput: false, frame: '1' }] });
+  assert.equal(S.inAppRefBindingRefusal('pw-chat', [3], 0), '', 'Playwright sessions are not in-app');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/gateway/agents-runtime/handlers/browser-desktop.ts'), 'utf8');
+  for (const tool of ['browser_click', 'browser_drag']) {
+    const start = src.indexOf(`case '${tool}': {`);
+    const body = src.slice(start, src.indexOf('\n      case ', start + 10));
+    const at = body.indexOf('inAppRefBindingRefusal(sessionId,');
+    assert.ok(at >= 0 && at < body.indexOf('enforceBrowserRefFinalActionGate('), `${tool}: the binding is checked before the gate can spend a grant`);
+  }
+});
+
+checkR1('[r2-F1] Electron refuses a ref action whose binding is missing or incomplete', () => {
+  const check = electronCheckFn();
+  assert.match(check(undefined, [3], eAt()), /no complete target binding/, 'missing expect');
+  for (const key of ['url', 'generation', 'tabId']) {
+    const partial: any = { ...eExpect };
+    delete partial[key];
+    assert.match(check(partial, [3], eAt()), /no complete target binding/, `missing ${key}`);
+  }
+  for (const key of ['role', 'name', 'frame', 'isInput']) {
+    const t: any = { ...eExpect.targets[0] };
+    delete t[key];
+    assert.match(check({ ...eExpect, targets: [t] }, [3], eAt()), /no complete target binding/, `missing target ${key}`);
+  }
+  assert.match(check(eExpect, [3, 4], eAt({ hits: [eHit, eHit] })), /no complete target binding/, 'a drop ref with no bound target');
+});
+
+checkR1('[r2-F2] Electron binds the tab id and generation, and hit-tests the element under each click/drop point', () => {
+  const check = electronCheckFn();
+  assert.match(check(eExpect, [3], eAt({ tabId: 't2' })), /the tab changed/, 'another tab');
+  assert.match(check(eExpect, [3], eAt({ seenGeneration: 8 })), /newer snapshot/, 'an older generation than one already dispatched');
+  assert.equal(check(eExpect, [3], eAt({ seenGeneration: 7 })), '', 'the same snapshot may drive several actions');
+  assert.match(check(eExpect, [3], eAt({ hits: [{ role: 'button', name: 'Send', isInput: false }] })), /element under the point for @3 is not button "Continue"/, 'same ref, other node under the point');
+  assert.match(check(eExpect, [3], eAt({ hits: [{ role: 'a', name: 'Continue', isInput: false }] })), /under the point/, 'role mismatch');
+  assert.match(check(eExpect, [3], eAt({ hits: [null] })), /under the point/, 'nothing hit-testable under the point');
+  const dragExpect = { ...eExpect, targets: [eExpect.targets[0], { ref: 5, role: 'div', name: 'Card A', isInput: false, frame: '' }] };
+  assert.equal(check(dragExpect, [3, 5], eAt({ hits: [eHit, { role: 'div', name: 'Card A', isInput: false }] })), '');
+  assert.match(check(dragExpect, [3, 5], eAt({ hits: [eHit, { role: 'div', name: 'Permanently delete', isInput: false }] })), /under the point for @5/, 'drop point');
+  assert.match(check(dragExpect, [3, 5], eAt({ hits: [{ role: 'div', name: 'Card A', isInput: false }, { role: 'div', name: 'Card A', isInput: false }] })), /under the point for @3/, 'source point');
+  const hitTest = mainSrc.slice(mainSrc.indexOf('function nativeHitScript('), mainSrc.indexOf('async function clickNativeBrowserSurface('));
+  assert.match(hitTest, /document\.elementFromPoint\(/);
+  assert.match(hitTest, /runInFrame\(frame, nativeHitScript\(px, py\)\)/, 'the hit-test runs in the target frame');
+  const drag = mainSrc.slice(mainSrc.indexOf('async function dragNativeBrowserSurface('), mainSrc.indexOf('async function viewportNativeBrowserSurface('));
+  assert.match(drag, /points: \[\{ ref: fromSpec\.ref, x: from\.x, y: from\.y \}, \{ ref: toSpec\.ref, x: to\.x, y: to\.y \}\]/, 'drag hit-tests source and drop');
+});
+
+checkR1('[r2-F3] a gated Playwright ref drag is refused (no snapshot-text authorization)', () => {
+  const refusal = (finalActionGate as any).playwrightRefDragRefusal;
+  assert.equal(typeof refusal, 'function');
+  assert.match(refusal([4, 3], 'enforce'), /refused .*Nothing was sent\. Use the in-app browser/);
+  assert.match(refusal([undefined, '@3'], 'enforce'), /refused/);
+  assert.equal(refusal([undefined, undefined], 'enforce'), '', 'coordinate drags unchanged');
+  assert.equal(refusal([4, 3], 'off'), '', 'owner off switch');
+  const src = fs.readFileSync(path.join(repoRoot, 'src/gateway/agents-runtime/handlers/browser-desktop.ts'), 'utf8');
+  const start = src.indexOf(`case 'browser_drag': {`);
+  const body = src.slice(start, src.indexOf('\n      case ', start + 10));
+  const at = body.indexOf('playwrightRefDragRefusal(dragRefs)');
+  assert.ok(at >= 0 && at < body.indexOf('enforceBrowserRefFinalActionGate('), 'refused before the gate (no grant is spent)');
 });
 
 if (r1Failures.length) {

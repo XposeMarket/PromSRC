@@ -100,7 +100,13 @@ export function enforceFinalActionGate(input: {
     if (!grant.ok) return { ok: false, actionKind: 'final_action_grant', message: grant.message };
     if (input.toolName === 'browser_drag') {
       const endpointError = dragGrantEndpointError(grant.grant.nextToolArgs, args);
-      if (endpointError) return { ok: false, actionKind: 'final_action_grant', message: endpointError };
+      if (endpointError) {
+        // A refused drag must not spend the grant. final-action-approvals has
+        // no read-only lookup, so the one-shot mark is undone in the same
+        // synchronous step (no await between): nothing can observe or use it.
+        grant.grant.consumedAt = undefined;
+        return { ok: false, actionKind: 'final_action_grant', message: endpointError };
+      }
     }
     return { ok: true, approved: true };
   }
@@ -199,6 +205,17 @@ export function enforceBrowserRefFinalActionGate(input: {
     actionKind: 'unresolved_target',
     message: `Blocked by final-action gate (unresolved_target): ${refsText} is not in the last browser snapshot, so the runtime cannot tell whether this ${input.toolName} is a send/post/purchase. Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`,
   };
+}
+
+/**
+ * Playwright snapshot refs carry only snapshot text, which page content can
+ * forge, so a Playwright ref drag cannot be authorized while the gate is on
+ * (approved or not) until structured endpoint metadata exists. '' = allowed.
+ */
+export function playwrightRefDragRefusal(refs: unknown[], mode?: FinalActionGateMode): string {
+  if (!refs.some((r) => r != null && r !== '' && Number(String(r).replace(/^@/, '')) > 0)) return '';
+  if ((mode || resolveFinalActionGateMode()) === 'off') return '';
+  return 'browser_drag by from_ref/to_ref is refused in this browser while the final-action gate is on (its refs cannot be bound to a verified element). Nothing was sent. Use the in-app browser for ref drags, or ask the user to do this drag.';
 }
 
 function finalActionApprovalId(args: Record<string, any> | undefined): string {

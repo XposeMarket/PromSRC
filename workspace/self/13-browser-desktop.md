@@ -196,7 +196,8 @@ A fresh in-app tab inherits the desktop-selected profile only in a matching inte
 
 ## Final-action gate and paste refusal on both browser backends (fix/final-action-gate-inapp, 2026-12-02)
 - `browser_click` by ref and `browser_drag` by from_ref/to_ref are classified from the runtime label in the snapshot of the backend the action dispatches to (in-app Electron or Playwright), not only from the model's description. A drop onto a Send/Delete/Pay target needs `request_final_action_approval` with `next_tool_name:"browser_drag"` and both ends in `next_tool_args`; each drag end is classified on its own. Coordinate-only drags and vision clicks still have no label.
-- In-app ref clicks/drags are checked again in Electron right before input: if the ref now names a different element, the page navigated or the tab changed, nothing is sent (`target_changed`).
+- In-app ref clicks/drags are checked again in Electron right before input: if the ref now names a different element, the element under the click/drop point is not that role and name, the page navigated or the tab changed, nothing is sent (`target_changed`). With no structured snapshot (e.g. after a gateway restart) in-app ref actions are refused: take a snapshot first.
+- Playwright `browser_drag` by from_ref/to_ref is refused while the final-action gate is on; use the in-app browser for ref drags.
 - `browser_act(action:"press_key")` refuses paste chords (`Control+V`, `Meta+V`, `Shift+Insert`) on both backends; type text with `browser_act(action:"type")`. Shared helper: `src/gateway/browser/key-chords.ts`. Details in self/21.
 
 Desktop OCR follows the effective generation route across a tool call, including window focus and post-action captures. Explicit OCR and operator overrides keep precedence. Text-only turns receive OCR text instead of image-only evidence. Coordinate scroll captures cover every monitor, not just the foreground screen.

@@ -195,19 +195,21 @@ export function getBrowserRefLabel(sessionId: string, ref: number | undefined): 
   }
 }
 
-/** One element of an in-app snapshot, as Electron returned it (structured). */
-export type InAppRefTarget = { ref: number; role: string; name: string; isInput: boolean; frame: boolean };
+/** One element of an in-app snapshot, as Electron returned it (structured). frame = Electron's frame label ('' = main page). */
+export type InAppRefTarget = { ref: number; role: string; name: string; isInput: boolean; frame: string };
 
 /**
  * The structured elements of the last in-app snapshot per session, bound to
  * the tab, document URL and a snapshot generation. The gate reads labels from
- * here, and each in-app ref click/drag sends the element it was gated on to
- * Electron, which refuses before any input if that ref now names another
- * element, the document changed, or a newer snapshot replaced this one.
+ * here, and every in-app ref click/drag sends the element it targets to
+ * Electron, which refuses before any input unless that binding is complete
+ * and the element under the click/drop point is still that role and name.
  */
 type InAppSnapshotTargets = { generation: number; tabId: string; url: string; byRef: Map<number, InAppRefTarget> };
 const inAppSnapshotTargets = new Map<string, InAppSnapshotTargets>();
-let inAppSnapshotGenerationCounter = 0;
+// Seeded from the clock so generations keep rising across gateway restarts
+// (Electron refuses a generation older than one it already dispatched on that tab).
+let inAppSnapshotGenerationCounter = Date.now();
 
 export function rememberInAppSnapshotElements(sessionId: string, input: { tabId?: string; url?: string; elements?: unknown }): number {
   const byRef = new Map<number, InAppRefTarget>();
@@ -219,7 +221,7 @@ export function rememberInAppSnapshotElements(sessionId: string, input: { tabId?
       role: String((raw as any)?.role || ''),
       name: String((raw as any)?.name || ''),
       isInput: (raw as any)?.isInput === true,
-      frame: !!(raw as any)?.frame,
+      frame: (raw as any)?.frame ? String((raw as any).frame) : '',
     });
   }
   const generation = ++inAppSnapshotGenerationCounter;
@@ -246,27 +248,42 @@ export function inAppTargetLabel(target: Pick<InAppRefTarget, 'role' | 'name' | 
 }
 
 /**
- * Dispatch expectation for in-app ref targets: the document and the exact
- * element each ref was gated on. `error` when a newer snapshot replaced the
- * gated one or a gated ref is not in it (the caller sends nothing).
+ * Dispatch expectation for in-app ref targets: the document, tab, snapshot
+ * generation and the exact element (role, name, input, frame) of each ref.
+ * Fail closed: `error` (the caller sends nothing) when there is no structured
+ * snapshot, the binding is incomplete, a newer snapshot replaced the gated
+ * one (gatedGeneration given), or a ref is not in it.
  */
 export function buildInAppDispatchExpectation(sessionId: string, refs: number[], gatedGeneration?: number):
   { expect?: { url: string; tabId: string; generation: number; targets: InAppRefTarget[] }; error?: string } {
   const wanted = refs.filter((ref) => Number.isFinite(ref) && ref > 0);
   if (!wanted.length) return {};
   const state = inAppSnapshotTargets.get(resolveSessionId(sessionId));
-  if (!state) return {};
-  // 0/undefined = the caller was not gated on an in-app snapshot (gate off, or no gate).
-  if (gatedGeneration && gatedGeneration !== state.generation) {
+  if (!state) return { error: 'there is no structured browser snapshot to bind this ref to' };
+  if (gatedGeneration !== undefined && gatedGeneration !== state.generation) {
     return { error: 'a newer browser snapshot replaced the one this action was checked against' };
   }
+  if (!state.url || !state.tabId || !(state.generation > 0)) return { error: 'the last browser snapshot has no complete page/tab binding' };
   const targets: InAppRefTarget[] = [];
   for (const ref of wanted) {
     const target = state.byRef.get(Math.floor(ref));
-    if (!target) return gatedGeneration ? { error: `@${ref} is not in the last browser snapshot` } : {};
+    if (!target) return { error: `@${ref} is not in the last browser snapshot` };
+    if (!target.role) return { error: `@${ref} has no role in the last browser snapshot` };
     targets.push({ ...target });
   }
   return { expect: { url: state.url, tabId: state.tabId, generation: state.generation, targets } };
+}
+
+/**
+ * Pre-gate refusal for an in-app ref click/drag that cannot carry a complete
+ * binding ('' = bindable, or not an in-app session). Runs before the
+ * final-action gate so a call that would be refused never spends a grant.
+ */
+export function inAppRefBindingRefusal(sessionId: string, refs: unknown[], gatedGeneration?: number): string {
+  if (!inHouseSessions.get(resolveSessionId(sessionId))) return '';
+  const nums = refs.filter((r) => r != null && r !== '').map((r) => Number(String(r).replace(/^@/, '')));
+  const bound = buildInAppDispatchExpectation(sessionId, nums, gatedGeneration);
+  return bound.error ? `Refused: ${bound.error}. Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.` : '';
 }
 
 

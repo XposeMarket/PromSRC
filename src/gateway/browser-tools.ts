@@ -51,7 +51,8 @@ import { pasteKeyRefusal } from './browser/key-chords.js';
 import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
-import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
+import { buildBrowserSessionMetadataPayload, buildInAppDispatchExpectation, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
+import { playwrightRefDragRefusal } from './final-action-gate.js';
 import { normalizeBrowserProfileKind, getBrowserProfileLabel, terminateLaunchedChrome, findChromeProcessesByProfilePrefix, killProcessTree } from './browser/chrome.js';
 import { getPersistentBrowserProfileRoot } from './browser/profiles.js';
 import { inHouseProfilePreferences, inHouseOptOutSessions, inHouseTargetSessions, sessions, browserLinkNavigationInFlight, browserSessionMetadata, browserSessionInitInFlight, setLastBrowserScreenshot, getLastBrowserScreenshot, inHouseSessions, browserTeachSessions, browserInteractionStates } from './browser/state.js';
@@ -1073,9 +1074,12 @@ export async function browserClickAndDownload(
       const { workspaceRoot, absDir } = ensureBrowserOutputDir(options?.output_dir);
       assertCanonicalPathInsideSync(workspaceRoot, absDir, 'Download directory');
       const timeoutMs = Math.min(120000, Math.max(1000, Number(options?.timeout_ms) || 15000));
+      // Electron refuses a ref click without a complete target binding.
+      const bound = buildInAppDispatchExpectation(resolved, [Number(ref)]);
+      if (bound.error) return `ERROR: Click refused: ${bound.error}. No click was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`;
       spool = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-download-'));
       const result = await callInHouseBrowser<{filename: string}>('click-download', {
-        sessionId: resolved, ref, spool: path.basename(spool), timeoutMs,
+        sessionId: resolved, ref, spool: path.basename(spool), timeoutMs, ...(bound.expect ? { expect: bound.expect } : {}),
       }, timeoutMs + 5000);
       const saved = await persistBrowserDownload(sessionId, {
         suggestedFilename: () => result.filename,
@@ -1633,6 +1637,8 @@ export async function browserDrag(
   }
   const session = sessions.get(resolveSessionId(sessionId));
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
+  const refDragRefused = playwrightRefDragRefusal([options.from_ref, options.to_ref]);
+  if (refDragRefused) return `ERROR: ${refDragRefused}`;
 
   try {
     const observeMode = options.observe || resolveBrowserObserveMode('browser_drag');

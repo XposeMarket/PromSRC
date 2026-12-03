@@ -4131,30 +4131,109 @@ async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
   return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
 }
 
-// Final-action gate binding (payload.expect, sent for gated ref clicks/drags):
-// the gateway checked each ref against the element it saw in its snapshot.
-// The snapshot just taken here renumbers refs, so right before input the
-// document, the tab and the element now at each ref (role, name, input, frame)
-// must still be the gated ones. Any change refuses; no input is sent.
-function assertNativeDispatchTarget(expect, fresh, sessionId, wc) {
-  if (!expect || typeof expect !== 'object') return;
-  const refuse = (why) => { throw new Error(`target_changed: ${why}. No input was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`); };
-  if (!fresh || !Array.isArray(fresh.elements)) refuse('the page could not be re-read right before input');
-  if (requireNativeViewForSession(sessionId).wc !== wc) refuse('the tab changed');
-  if (String(fresh.url || '') !== String(expect.url || '') || String(wc.getURL() || '') !== String(fresh.urlAtSnapshot || '')) refuse('the page navigated');
-  for (const t of Array.isArray(expect.targets) ? expect.targets : []) {
-    const el = fresh.elements.find((e) => Number(e?.ref) === Number(t?.ref));
-    const same = !!el && String(el.role || '') === String(t.role || '') && String(el.name || '') === String(t.name || '')
-      && (el.isInput === true) === (t.isInput === true) && !!el.frame === !!t.frame;
-    if (!same) refuse(`@${Number(t?.ref)} is no longer ${String(t?.role || 'element')} "${String(t?.name || '').slice(0, 60)}"`);
+// Final-action gate binding (payload.expect). Every ref click/drag carries the
+// element the gateway bound it to: { url, generation, tabId, targets: [{ ref,
+// role, name, isInput, frame }] }. Right before input (after lease, paint and
+// probe setup) the tab and document must still be the bound ones, the
+// re-snapshot must still name each ref the same, and the element actually
+// under each click/drop point (hit-tested in its frame) must be the bound
+// role and name. A missing or incomplete binding, or any change, refuses.
+const NATIVE_HIT_SELECTOR = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"],summary';
+const nativeDispatchGenerations = new WeakMap(); // webContents -> newest generation dispatched
+
+// Pure check: '' = dispatch, otherwise why not. at = facts read right before input.
+function nativeDispatchTargetError(expect, refs, at = {}) {
+  const wanted = (refs || []).map(Number).filter((r) => Number.isInteger(r) && r > 0);
+  if (!wanted.length) return '';
+  const e = expect && typeof expect === 'object' ? expect : {};
+  const complete = (t) => !!t && Number.isInteger(t.ref) && t.ref > 0 && typeof t.role === 'string' && t.role !== ''
+    && typeof t.name === 'string' && typeof t.isInput === 'boolean' && typeof t.frame === 'string';
+  const targets = wanted.map((r) => (Array.isArray(e.targets) ? e.targets : []).find((t) => complete(t) && t.ref === r));
+  if (typeof e.url !== 'string' || !e.url || !Number.isSafeInteger(e.generation) || e.generation <= 0
+    || typeof e.tabId !== 'string' || !e.tabId || targets.some((t) => !t)) return 'the action carried no complete target binding';
+  if (at.tabId !== e.tabId || at.sameTab !== true) return 'the tab changed';
+  if (Number(at.seenGeneration || 0) > e.generation) return 'a newer snapshot already drove this tab';
+  const fresh = at.fresh;
+  if (!fresh || !Array.isArray(fresh.elements)) return 'the page could not be re-read right before input';
+  if (String(fresh.url || '') !== e.url || String(at.url || '') !== String(at.urlAtSnapshot || '')) return 'the page navigated';
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    const label = `${t.role} "${t.name.slice(0, 60)}"`;
+    const el = fresh.elements.find((x) => Number(x?.ref) === t.ref);
+    if (!el || String(el.role || '') !== t.role || String(el.name || '') !== t.name
+      || (el.isInput === true) !== t.isInput || String(el.frame || '') !== t.frame) return `@${t.ref} is no longer ${label}`;
+    const hit = (at.hits || [])[i];
+    if (!hit || String(hit.role || '') !== t.role || String(hit.name || '') !== t.name || (hit.isInput === true) !== t.isInput) {
+      return `the element under the point for @${t.ref} is not ${label}`;
+    }
   }
+  return '';
+}
+
+// In one frame: the iframe `frameIdx` must be what is under (x, y) (returns its
+// content-box offset), or (no frameIdx) the nearest snapshot-style control
+// under (x, y), described as the snapshot describes it.
+function nativeHitScript(x, y, frameIdx = null) {
+  const { FRAME_ATTR } = require('./native-browser-frames');
+  return `(() => {
+    let el = document.elementFromPoint(${Number(x)}, ${Number(y)});
+    while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(${Number(x)}, ${Number(y)}); if (!inner || inner === el) break; el = inner; }
+    ${frameIdx != null ? `if (!el || el.getAttribute('${FRAME_ATTR}') !== ${JSON.stringify(String(frameIdx))}) return { ok: false };
+    const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    return { ok: true, x: Math.round(r.left + el.clientLeft + (parseFloat(cs.paddingLeft) || 0)), y: Math.round(r.top + el.clientTop + (parseFloat(cs.paddingTop) || 0)) };` : `
+    const up = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+    while (el && !(el.matches && el.matches(${JSON.stringify(NATIVE_HIT_SELECTOR)}))) el = up(el);
+    if (!el) return { ok: true, hit: null };
+    const textOf = (el) => String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || ((el.type === 'password' || /password|one-time-code/i.test(el.autocomplete || '') || el.hasAttribute('data-prom-secret')) ? '' : el.value) || el.href || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 140);
+    const roleOf = (el) => String(el.getAttribute('role') || el.tagName || '').toLowerCase();
+    const tag = String(el.tagName || '').toLowerCase();
+    const role = roleOf(el);
+    const isInput = ['input','textarea','select'].includes(tag) || el.isContentEditable || ['textbox','searchbox','combobox'].includes(role);
+    return { ok: true, hit: { role, name: textOf(el), isInput: !!isInput } };`}
+  })()`;
+}
+
+// Hit-test a top-level point inside the frame chain of a frame ref (main page when entry is empty).
+async function nativeHitTest(wc, entry, x, y) {
+  const { findFrameByKey } = require('./native-browser-frames');
+  let frame = wc.mainFrame;
+  let px = x;
+  let py = y;
+  for (const link of entry?.chain || []) {
+    const hop = await runInFrame(frame, nativeHitScript(px, py, link.idx));
+    const next = findFrameByKey(wc, link.key);
+    if (!hop?.ok || !next) return null;
+    frame = next;
+    px -= hop.x;
+    py -= hop.y;
+  }
+  const result = await runInFrame(frame, nativeHitScript(px, py));
+  return result?.ok ? result.hit : null;
+}
+
+// ctx: { sessionId, view, wc, startWC, fresh, urlAtSnapshot, points: [{ ref, x, y }] }.
+async function assertNativeDispatchTarget(expect, ctx) {
+  const points = (ctx.points || []).filter((p) => Number(p?.ref) > 0);
+  if (!points.length) return;
+  const now = requireNativeViewForSession(ctx.sessionId);
+  const frameRefs = nativeViewMeta(ctx.view).frameRefs;
+  const hits = [];
+  for (const p of points) hits.push(await nativeHitTest(ctx.wc, frameRefs?.get(Number(p.ref)), p.x, p.y).catch(() => null));
+  const why = nativeDispatchTargetError(expect, points.map((p) => p.ref), {
+    tabId: now.tabId, sameTab: now.wc === ctx.wc && ctx.wc === ctx.startWC && !ctx.wc.isDestroyed(),
+    seenGeneration: nativeDispatchGenerations.get(ctx.wc) || 0, fresh: ctx.fresh,
+    url: ctx.wc.getURL(), urlAtSnapshot: ctx.urlAtSnapshot, hits,
+  });
+  if (why) throw new Error(`target_changed: ${why}. No input was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`);
+  nativeDispatchGenerations.set(ctx.wc, expect.generation);
 }
 
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
   const sessionId = payload.sessionId || '';
+  const startWC = requireNativeViewForSession(sessionId).wc;
   const fresh = await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
-  if (fresh) fresh.urlAtSnapshot = wc.getURL();
+  const urlAtSnapshot = wc.getURL();
   const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
   await leaseNativeBrowserActivity(view);
@@ -4162,7 +4241,8 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   if (expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc)) {
     throw new Error('Download tab changed before the click.');
   }
-  assertNativeDispatchTarget(payload.expect, fresh, sessionId, wc);
+  await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
+    points: [{ ref: payload.ref, x: located.x, y: located.y }] });
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
@@ -4370,9 +4450,10 @@ async function dragNativeBrowserSurface(payload = {}) {
   const sessionId = payload.sessionId || '';
   const fromSpec = nativeDragEnd(payload.from, 'start');
   const toSpec = nativeDragEnd(payload.to, 'end');
+  const startWC = requireNativeViewForSession(sessionId).wc;
   const fresh = (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) ? await snapshotNativeBrowserSurface(sessionId).catch(() => null) : null;
   const { view, wc } = requireNativeViewForSession(sessionId);
-  if (fresh) fresh.urlAtSnapshot = wc.getURL();
+  const urlAtSnapshot = wc.getURL();
   const meta = nativeViewMeta(view);
   assertNativeTabUsable(meta);
   const point = async (spec, scroll) => {
@@ -4387,7 +4468,9 @@ async function dragNativeBrowserSurface(payload = {}) {
   await leaseNativeBrowserActivity(view);
   await ensureNativeHiddenSurfacePaint(view);
   await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag').catch(() => null);
-  assertNativeDispatchTarget(payload.expect, fresh, sessionId, wc);
+  // Both the press (source) point and the drop point are hit-tested.
+  await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
+    points: [{ ref: fromSpec.ref, x: from.x, y: from.y }, { ref: toSpec.ref, x: to.x, y: to.y }] });
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });

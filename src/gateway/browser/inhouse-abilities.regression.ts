@@ -141,7 +141,9 @@ async function main() {
     process.env.PROMETHEUS_ELECTRON_BROWSER_RPC_TOKEN = 'test-token';
     inHouseSessions.set('chat-1', { sessionId: 'chat-1', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 });
 
-    // Drag: refs, then coordinates.
+    // Drag: refs (bound to a structured snapshot), then coordinates.
+    browserSessions.rememberInAppSnapshotElements('chat-1', { tabId: 't1', url: 'http://127.0.0.1/board.html',
+      elements: [{ ref: 3, role: 'div', name: 'Card' }, { ref: 9, role: 'div', name: 'Done' }] });
     assert.equal(await browserDragInHouse('chat-1', { ref: 3 }, { ref: 9 }, { observe: 'none' }),
       'Dragged from @3 to @9 (HTML5 drag-and-drop; the page accepted the drop).');
     assert.deepEqual(requests.at(-1)?.body.from, { ref: 3 });
@@ -173,7 +175,7 @@ async function main() {
       const body = requests.at(-1)?.body;
       assert.equal(requests.at(-1)?.route, 'click');
       assert.equal(body.selector, '', 'the gated ref wins over a selector');
-      assert.deepEqual(body.expect?.targets, [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: false }]);
+      assert.deepEqual(body.expect?.targets, [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: '' }]);
       assert.equal(body.expect?.url, 'http://127.0.0.1/compose.html');
       assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 2 }, { observe: 'none', snapshotGeneration: gen } as any), /^Dragged/);
       assert.deepEqual(requests.at(-1)?.body.expect?.targets.map((t: any) => t.name), ['Continue', 'Send']);
@@ -181,6 +183,34 @@ async function main() {
       assert.match(await browserClickInHouse('chat-2', 1, { observe: 'none', snapshotGeneration: gen + 1000 } as any), /^ERROR: Click refused: a newer browser snapshot.*No click was sent/);
       assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 9 }, { observe: 'none', snapshotGeneration: gen } as any), /^ERROR: Drag refused: @9 is not in the last browser snapshot/);
       assert.equal(requests.length, sent, 'nothing reached Electron');
+    });
+    await checkR1('[r2-F1] every in-app ref click/drag sends a complete binding, or nothing at all', async () => {
+      const gen = S.getInAppSnapshotGeneration('chat-2');
+      assert.match(await browserClickInHouse('chat-2', 1, { observe: 'none', snapshotGeneration: gen } as any), /^Clicked @1/);
+      assert.deepEqual(requests.at(-1)?.body.expect, { url: 'http://127.0.0.1/compose.html', tabId: 't1', generation: gen, targets: [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: '' }] });
+      assert.match(await browserClickInHouse('chat-2', 2, { observe: 'none' } as any), /^Clicked @2/, 'ungated callers bind to the latest snapshot');
+      assert.equal(requests.at(-1)?.body.expect?.generation, gen);
+      // No structured snapshot for this session (e.g. after a gateway restart): refused, even when approved.
+      inHouseSessions.set('chat-3', { sessionId: 'chat-3', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '@1 [button] Send', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 });
+      const sent = requests.length;
+      assert.match(await browserClickInHouse('chat-3', 1, { observe: 'none' } as any), /^ERROR: Click refused: there is no structured browser snapshot.*No click was sent/);
+      assert.match(await browserDragInHouse('chat-3', { ref: 1 }, { x: 5, y: 5 }, { observe: 'none' } as any), /^ERROR: Drag refused: there is no structured browser snapshot/);
+      assert.equal(requests.length, sent, 'nothing reached Electron');
+    });
+    await checkR1('[r2-F3] a Playwright ref drag is refused while the gate is on; nothing reaches the page', async () => {
+      let moves = 0;
+      const page: any = { mouse: { move: async () => { moves += 1; }, down: async () => { moves += 1; }, up: async () => { moves += 1; } }, waitForTimeout: async () => {}, url: () => 'http://127.0.0.1/' };
+      sessions.set('pw-refdrag-chat', { sessionId: 'pw-refdrag-chat', page, lastSnapshot: '[@3] button "Card"\n[@4] button "Send"' } as any);
+      const prior = process.env.PROMETHEUS_FINAL_ACTION_GATE;
+      process.env.PROMETHEUS_FINAL_ACTION_GATE = 'enforce';
+      try {
+        assert.match(await browserDrag('pw-refdrag-chat', { from_ref: 3, to_ref: 4, observe: 'none' } as any), /^ERROR: browser_drag by from_ref\/to_ref is refused.*Nothing was sent/);
+        assert.match(await browserDrag('pw-refdrag-chat', { from_x: 1, from_y: 1, to_ref: 4, observe: 'none' } as any), /^ERROR: browser_drag by from_ref/);
+        assert.equal(moves, 0, 'no pointer input');
+      } finally {
+        if (prior === undefined) delete process.env.PROMETHEUS_FINAL_ACTION_GATE; else process.env.PROMETHEUS_FINAL_ACTION_GATE = prior;
+        sessions.delete('pw-refdrag-chat');
+      }
     });
     if (r1Failures.length) throw new Error(`${r1Failures.length} r1 check(s) failed: ${r1Failures.join('; ')}`);
     console.log('in-app browser abilities gateway regression passed');
