@@ -45,6 +45,7 @@ try {
     "const util = require('../shared/util');",
     "module.exports = {",
     "  lib: lib.name, dir: dir.name, shadow: shadow.name, slash: require('./foo/'), plain: require('./foo'),",
+    "  dot: require('./foo/.'), dotdot: require('./foo/sub/..'),",
     "  sameUtil: lib.util === util && dir.util === util, hits: util.hits,",
     "  utilDir: util.dir, utilFile: util.file, mainDir: __dirname,",
     "  cacheKeys: Object.keys(require.cache).filter((k) => k.includes('prom-module-pack-')).map((k) => require('path').relative(require('path').join(__dirname, '..'), k).split(require('path').sep).join('/')).sort(),",
@@ -93,6 +94,9 @@ try {
   assert.deepEqual(packed.out, disk.out, 'packed and disk loading must be indistinguishable');
   assert.equal(packed.out.shadow, 'shadow-json', 'Node resolution order (X.json before X/index.js) preserved');
   assert.equal(packed.out.slash, 'foo-dir', "require('./foo/') is a directory request, never the sibling foo.js");
+  assert.equal(disk.out.dot, 'foo-dir');
+  assert.equal(packed.out.dot, 'foo-dir', "require('./foo/.') is a directory request, never the sibling foo.js");
+  assert.equal(packed.out.dotdot, 'foo-dir', "require('./foo/sub/..') is a directory request, never the sibling foo.js");
   assert.equal(packed.out.sameUtil, true, 'one module instance per file');
   assert.equal(packed.out.hits, 1);
   assert.equal(packed.out.utilDir, path.join(dist, 'shared'), '__dirname is the real module folder');
@@ -174,6 +178,23 @@ try {
     `out = { abs: require(resolved), rel: r.load() };`,
   ].join('\n'));
   assert.deepEqual(rebuilt.out, { abs: 'late-v2', rel: 'late-v2' }, 'resolve-then-rebuild-then-require serves the new file');
+  // A standalone require.resolve() never vouches for a later direct Module.load():
+  // the file changed (same size, same mtime) or was deleted in between.
+  write('app/late.js', "module.exports = 'late-v1';\n");
+  const directLoad = (change) => runScript([
+    `const Module = require('module');`,
+    `const resolved = require(${JSON.stringify(resolverPath)}).resolve();`,
+    change,
+    // No require() between the resolve and the load: any require resets the mark.
+    `const m = new Module(resolved, null); m.load(resolved); out = m.exports;`,
+  ].join('\n'));
+  const changed = directLoad(`fs.writeFileSync(${JSON.stringify(lateFile)}, "module.exports = 'late-v4';\\n"); fs.utimesSync(${JSON.stringify(lateFile)}, ${T}, ${T});`);
+  assert.equal(changed.out, 'late-v4', 'resolve, change, direct load: the file on disk runs, not the packed bytes');
+  write('app/late.js', "module.exports = 'late-v1';\n");
+  const deleted = directLoad(`fs.rmSync(${JSON.stringify(lateFile)});`);
+  assert.equal(deleted.out, undefined, 'resolve, delete, direct load: never served from the pack');
+  assert.equal(deleted.error, 'ENOENT');
+  write('app/late.js', "module.exports = 'late-v1';\n");
   // A require.cache eviction re-checks the file too.
   write('app/late.js', "module.exports = 'late-v1';\n");
   const evicted = runScript([
@@ -239,7 +260,7 @@ try {
   const corrupt = run();
   assert.equal(corrupt.stats.active, false);
   assert.equal(corrupt.out.lib, 'lib-v2-edited');
-  console.log(`Module pack PASS: ${packed.stats.packedLoads} packed loads match disk loading; digest-keyed code cache; same-size/same-mtime rewrites, resolve-then-rebuild, cache eviction and corrupt payloads served from disk; trailing-slash/X.json/extensionless resolution follows Node; source maps bypass the code cache; MODULE_NOT_FOUND and corrupt-pack fallbacks intact.`);
+  console.log(`Module pack PASS: ${packed.stats.packedLoads} packed loads match disk loading; digest-keyed code cache; same-size/same-mtime rewrites, resolve-then-rebuild, cache eviction and corrupt payloads served from disk; trailing-slash, '/.' and '/..', X.json and extensionless resolution follow Node; resolve-then-direct-load re-checks the file; source maps bypass the code cache; MODULE_NOT_FOUND and corrupt-pack fallbacks intact.`);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

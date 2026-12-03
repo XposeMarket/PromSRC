@@ -382,16 +382,29 @@ function install(): void {
   }
 
   // The file a resolve just matched; its load (which follows immediately inside
-  // require()) skips a second stat. Any other load re-stats.
+  // the same require()) skips a second stat. Only the first resolve of a
+  // Module._load call may set it, and that call clears it on return, so a
+  // standalone require.resolve() or a cache hit never vouches for a later
+  // direct Module.load(): any other load re-stats.
   let fresh: string | null = null;
+  let loadResolvePending = false;
   const M = Module as any;
+  const originalLoad = M._load;
+  M._load = function loadWithModulePack(this: any) {
+    loadResolvePending = true;
+    try { return originalLoad.apply(this, arguments as any); } finally { loadResolvePending = false; fresh = null; }
+  };
   const originalResolve = M._resolveFilename;
   M._resolveFilename = function resolveFromModulePack(request: unknown, parent: any, isMain: boolean, options?: any) {
+    const fromLoad = loadResolvePending;
+    loadResolvePending = false;
     fresh = null;
+    // Like Node, a request ending in '/', '/.' or '/..' (or '.', '..') names a
+    // directory only: never a sibling X.js. Leave those to Node.
     if (fd !== null && typeof request === 'string' && parent && typeof parent.filename === 'string' && !options?.paths
-      && (request.startsWith('./') || request.startsWith('../')) && !/[\\/]$/.test(request)) {
+      && (request.startsWith('./') || request.startsWith('../')) && !/(?:[\\/]|(?:^|[\\/])\.\.?)$/.test(request)) {
       const hit = packedTarget(path.resolve(path.dirname(parent.filename), request));
-      if (hit) { fresh = hit; return hit; }
+      if (hit) { if (fromLoad) fresh = hit; return hit; }
     }
     return originalResolve.apply(this, arguments as any);
   };
