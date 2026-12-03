@@ -268,6 +268,105 @@ async function main(): Promise<void> {
     assert.equal(cardOf(single[0]).checkpoint.id, 'ckpt_A1');
   }
 
+  // 15. Grouped cards share ONE file budget across rounds; each kept round keeps
+  // its checkpoint and its own omittedFileCount; later rounds are dropped and counted.
+  {
+    const roundCard = (n: number, count: number) => {
+      const c: any = card(`r${n}.ts`, `ckpt_round${n}`, { summary: { fileCount: count, insertions: count, deletions: 0 } });
+      c.files = Array.from({ length: count }, (_, i) => ({ path: `C:/ws/r${n}_${i}.ts`, displayPath: `r${n}_${i}.ts`, status: 'modified', insertions: 1, deletions: 0 }));
+      return c;
+    };
+    const two = compactFileChangesCard({ groups: [
+      { id: 'g1', label: 'Round 1 of 2', round: 1, fileChanges: roundCard(1, 150) },
+      { id: 'g2', label: 'Round 2 of 2', round: 2, fileChanges: roundCard(2, 150) },
+    ] })!;
+    const listed = two.groups.reduce((sum: number, g: any) => sum + g.fileChanges.files.length, 0);
+    assert.equal(listed, FILE_CARD_MAX_FILES, 'one shared budget across all round groups');
+    assert.deepEqual(two.groups.map((g: any) => [g.id, g.label, g.fileChanges.checkpoint.id, g.fileChanges.files.length, g.fileChanges.omittedFileCount]), [
+      ['g1', 'Round 1 of 2', 'ckpt_round1', 150, undefined],
+      ['g2', 'Round 2 of 2', 'ckpt_round2', 50, 100],
+    ]);
+    assert.equal(two.groups[1].fileChanges.summary.fileCount, 150, 'round summary preserved');
+    assert.equal(two.omittedGroupCount, undefined, 'no round dropped');
+    const three = compactFileChangesCard({ groups: [
+      { id: 'g1', fileChanges: roundCard(1, 150) },
+      { id: 'g2', fileChanges: roundCard(2, 150) },
+      { id: 'g3', fileChanges: roundCard(3, 30) },
+    ] })!;
+    assert.deepEqual(three.groups.map((g: any) => g.id), ['g1', 'g2']);
+    assert.equal(three.omittedGroupCount, 1, 'rounds past the budget are dropped and counted');
+    assert.equal(three.omittedFileCount, 30, 'files of dropped rounds are counted at the top level');
+  }
+
+  // 16. Bounded reads use ONE descriptor: content that grows past the cap after
+  // the size check is never read in full / parsed (no stat-then-reopen).
+  {
+    const sessions = path.join(dir, 'config', 'sessions');
+    const tasksDir = path.join(dir, 'config', 'tasks');
+    const realStat = fs.statSync;
+    const realFstat = fs.fstatSync;
+    let grow: { file: string; text: string } | null = null;
+    const growAfterCheck = () => { if (grow) { const g = grow; grow = null; fs.writeFileSync(g.file, g.text); } };
+    (fs as any).statSync = (...args: any[]) => { const out = (realStat as any)(...args); growAfterCheck(); return out; };
+    (fs as any).fstatSync = (...args: any[]) => { const out = (realFstat as any)(...args); growAfterCheck(); return out; };
+    try {
+      const raceSession = path.join(sessions, 'task_RACE.json');
+      fs.writeFileSync(raceSession, JSON.stringify({ history: [] }));
+      grow = { file: raceSession, text: JSON.stringify({ history: histories.task_A2, pad: 'x'.repeat(mod.TASK_SESSION_PEEK_MAX_BYTES) }) };
+      assert.equal(readTaskSessionFileChanges('RACE'), null, 'session grown over the cap after the size check is never parsed');
+      const raceTask = path.join(tasksDir, 'RACE.json');
+      fs.writeFileSync(raceTask, JSON.stringify({}));
+      grow = { file: raceTask, text: JSON.stringify({ subagentProfile: 'agent_a', pad: 'x'.repeat(mod.TASK_RECORD_PEEK_MAX_BYTES) }) };
+      assert.equal(boundedTaskLoader(() => raceTask)('RACE'), null, 'record grown over the cap after the size check is never parsed');
+      fs.unlinkSync(raceSession);
+      fs.unlinkSync(raceTask);
+    } finally {
+      (fs as any).statSync = realStat;
+      (fs as any).fstatSync = realFstat;
+    }
+    // Over-cap valid JSON is refused outright.
+    const fat = path.join(tasksDir, 'FAT2.json');
+    fs.writeFileSync(fat, JSON.stringify({ subagentProfile: 'agent_a', pad: 'x'.repeat(mod.TASK_RECORD_PEEK_MAX_BYTES) }));
+    assert.equal(boundedTaskLoader(() => fat)('FAT2'), null, 'over-cap record is never parsed');
+    fs.unlinkSync(fat);
+  }
+
+  // 17. Runs detail chat peek is read-only: a legacy (pre trace-compaction,
+  // unversioned) chat file, in both the primary and the legacy workspace dir,
+  // is byte-identical after a Runs detail read, and no file is created.
+  {
+    const { peekAgentChatRows } = mod;
+    const primaryDir = path.join(dir, 'config', 'agent-chats');
+    const legacyDir = path.join(dir, 'workspace', '.prometheus', 'agent-chats');
+    fs.mkdirSync(primaryDir, { recursive: true });
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const trace = [{ type: 'tool', content: 'x'.repeat(5000), image: `data:image/png;base64,${'A'.repeat(4000)}` }];
+    const legacyRow = (id: string, taskId: string, ckpt: string) => ({
+      id, agentId: 'agent_l', role: 'agent', content: `scheduled ${taskId}`, ts: 30, processEntries: trace,
+      metadata: { source: 'schedule', taskId, success: true, processEntries: trace, fileChanges: card(`${taskId}.ts`, ckpt) },
+    });
+    const primaryFile = path.join(primaryDir, 'agent_l.json');
+    const legacyFile = path.join(legacyDir, 'agent_l.json');
+    fs.writeFileSync(primaryFile, JSON.stringify({ agentId: 'agent_l', messages: [legacyRow('l1', 'L1', 'ckpt_L1')] }, null, 2));
+    fs.writeFileSync(legacyFile, JSON.stringify({ agentId: 'agent_l', messages: [legacyRow('l1', 'L1', 'ckpt_L1'), legacyRow('l2', 'L2', 'ckpt_L2')] }, null, 2));
+    const beforePrimary = fs.readFileSync(primaryFile);
+    const beforeLegacy = fs.readFileSync(legacyFile);
+    const beforeEntries = fs.readdirSync(primaryDir).sort();
+    // Same provider the GET /api/agents/:id/runs/:taskId route uses.
+    const runsRead = (taskId: string) => runDetailFileChanges('agent_l', { id: taskId }, { chatHistory: () => peekAgentChatRows('agent_l') });
+    assert.equal(runsRead('L1')!.checkpoint.id, 'ckpt_L1', 'row in both files counts once (deduped by id)');
+    assert.equal(runsRead('L2')!.checkpoint.id, 'ckpt_L2', 'legacy-dir-only row is found');
+    assert.ok(fs.readFileSync(primaryFile).equals(beforePrimary), 'legacy-format primary chat file is byte-identical after a Runs read');
+    assert.ok(fs.readFileSync(legacyFile).equals(beforeLegacy), 'legacy workspace chat file is byte-identical after a Runs read');
+    assert.deepEqual(fs.readdirSync(primaryDir).sort(), beforeEntries, 'no backup/tmp/migrated file is created');
+    // Missing, unparseable and oversized chat files give no rows.
+    assert.deepEqual(peekAgentChatRows('agent_missing'), []);
+    fs.writeFileSync(path.join(primaryDir, 'agent_bad.json'), '{not json');
+    assert.deepEqual(peekAgentChatRows('agent_bad'), []);
+    fs.writeFileSync(path.join(primaryDir, 'agent_big.json'), JSON.stringify({ messages: [legacyRow('b1', 'B9', 'ckpt_B9')], pad: 'x'.repeat(mod.HYDRATE_MAX_BYTES) }));
+    assert.deepEqual(peekAgentChatRows('agent_big'), [], 'oversized chat file is never parsed');
+  }
+
   console.log('agent-chat-task-file-changes regression: ok');
 }
 

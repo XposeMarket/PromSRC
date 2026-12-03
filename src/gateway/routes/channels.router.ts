@@ -16,7 +16,7 @@ import {
 import { addMessage, getActiveHistoryForPersistence, getSession, replaceHistory, restoreSessionContextState, setActivatedToolCategories, setWorkspace } from '../session';
 import { handleTaskRecoveryMessage } from '../tasks/task-router';
 import { getEvidenceBusSnapshot, listTaskSummaries, loadTask, peekTaskFilePath, type TaskRecord, type TaskSummary } from '../tasks/task-store';
-import { boundedTaskLoader, countTaskCompletions, hydrateAgentChatTaskFileChanges, runDetailFileChanges } from '../agents-runtime/agent-chat-task-file-changes';
+import { boundedTaskLoader, countTaskCompletions, hydrateAgentChatTaskFileChanges, peekAgentChatRows, runDetailFileChanges } from '../agents-runtime/agent-chat-task-file-changes';
 import { listLiveRuntimes, finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1569,7 +1569,8 @@ router.get('/api/agents/:id/runs/:taskId', (req, res) => {
       // This run's own recorded edits, loaded only for the selected, already owner-checked
       // run: its task_<id> session, else the single completion row of exactly this task id
       // in this agent's chat (scheduled runs execute in the agent chat session).
-      fileChanges: runDetailFileChanges(agentId, task, { chatHistory: () => getSubagentChatHistory(agentId, Number.MAX_SAFE_INTEGER) }),
+      // Read-only, bounded chat peek: a Runs read never migrates or rewrites the chat file.
+      fileChanges: runDetailFileChanges(agentId, task, { chatHistory: () => peekAgentChatRows(agentId) }),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });

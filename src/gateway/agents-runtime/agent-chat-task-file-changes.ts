@@ -17,6 +17,7 @@
 import fs from 'fs';
 import { isSafeStorageId } from '../storage/storage-paths';
 import { getLoadedSession, getSessionPath } from '../session';
+import { subagentChatFilePaths } from './subagent-chat-store';
 
 type AnyRecord = Record<string, any>;
 
@@ -58,23 +59,44 @@ export function withoutDiffPreview(fileChanges: AnyRecord): AnyRecord {
   return { ...rest, files };
 }
 
+/** Files listed by a card (its own files, or the sum over its groups). */
+function listedFileCount(card: any): number {
+  if (!card || typeof card !== 'object') return 0;
+  if (Array.isArray(card.files) && card.files.length) return card.files.length;
+  if (!Array.isArray(card.groups)) return 0;
+  return card.groups.reduce((sum: number, group: any) => sum + listedFileCount(group?.fileChanges), 0);
+}
+
 /**
  * Compact card for persistence/serving: no diff bodies, at most maxFiles files
- * (summary + checkpoint kept), per-round groups compacted the same way. Null
- * when nothing changed. Never throws.
+ * in total (summary + checkpoint kept), per-round groups compacted the same way
+ * under that one shared budget. Null when nothing changed. Never throws.
  */
 export function compactFileChangesCard(fileChanges: unknown, maxFiles = FILE_CARD_MAX_FILES): AnyRecord | null {
   try {
     if (!fileChanges || typeof fileChanges !== 'object') return null;
     const source = fileChanges as AnyRecord;
     if (Array.isArray(source.groups) && !hasFiles(source)) {
-      const groups = source.groups.slice(0, maxFiles)
-        .map((group: any) => {
-          const inner = compactFileChangesCard(group?.fileChanges, maxFiles);
-          return inner ? { ...group, fileChanges: inner } : null;
-        })
-        .filter(Boolean);
-      return groups.length ? { groups } : null;
+      // One file budget shared by all groups, in order: each kept group keeps its
+      // own checkpoint/fields and omittedFileCount; groups past the budget are
+      // dropped and counted at the top level (omittedGroupCount + their files).
+      let left = Math.max(0, maxFiles);
+      let omittedGroupCount = 0;
+      let omittedFileCount = 0;
+      const groups: AnyRecord[] = [];
+      for (const group of source.groups) {
+        if (left <= 0) {
+          const dropped = listedFileCount(group?.fileChanges);
+          if (dropped > 0) { omittedGroupCount += 1; omittedFileCount += dropped; }
+          continue;
+        }
+        const inner = compactFileChangesCard(group?.fileChanges, left);
+        if (!inner) continue;
+        groups.push({ ...group, fileChanges: inner });
+        left -= listedFileCount(inner);
+      }
+      if (!groups.length) return null;
+      return omittedGroupCount ? { groups, omittedGroupCount, omittedFileCount } : { groups };
     }
     if (!hasFiles(source)) return null;
     const card = withoutDiffPreview(source);
@@ -148,8 +170,8 @@ export const TASK_SESSION_PEEK_MAX_BYTES = 4 * 1024 * 1024;
 export const TASK_RECORD_PEEK_MAX_BYTES = 2 * 1024 * 1024;
 
 /**
- * Bounded, non-creating task loader for the chat path: stats the path given by
- * pathOf (which must not create directories), skips missing files, files over
+ * Bounded, non-creating task loader for the chat path: opens the path given by
+ * pathOf (which must not create directories) once (readFileBounded), skips missing files, files over
  * TASK_RECORD_PEEK_MAX_BYTES and files over the shared budget, and charges the
  * bytes it parses to that budget.
  */
@@ -158,18 +180,51 @@ export function boundedTaskLoader(pathOf: (taskId: string) => string | null): Ta
     try {
       const filePath = pathOf(taskId);
       if (!filePath) return null;
-      const stat = fs.statSync(filePath);
-      if (!stat.isFile() || stat.size > TASK_RECORD_PEEK_MAX_BYTES) return null;
-      if (budget) {
-        if (stat.size > budget.bytesLeft) return null;
-        budget.bytesLeft -= stat.size;
-      }
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      const text = readFileBounded(filePath, TASK_RECORD_PEEK_MAX_BYTES, budget)?.text;
+      if (text == null) return null;
+      const parsed = JSON.parse(text);
       return parsed && typeof parsed === 'object' ? { ...parsed, id: taskId } : null;
     } catch {
       return null;
     }
   };
+}
+
+/**
+ * Bounded read on ONE descriptor: open once, fstat that descriptor, refuse a
+ * non-file or a size over cap / the shared budget (text null), else read at
+ * most min(size, cap) bytes from the same descriptor. Null when the file
+ * cannot be opened. `reuse` lets a caller skip the read for a cached stat.
+ * Never throws.
+ */
+function readFileBounded(
+  filePath: string,
+  cap: number,
+  budget?: PeekBudget,
+  reuse?: (stat: fs.Stats) => boolean,
+): { stat: fs.Stats | null; text: string | null } | null {
+  let fd: number;
+  try { fd = fs.openSync(filePath, 'r'); } catch { return null; }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || reuse?.(stat) || stat.size > cap) return { stat, text: null };
+    if (budget) {
+      if (stat.size > budget.bytesLeft) return { stat, text: null };
+      budget.bytesLeft -= stat.size;
+    }
+    const buffer = Buffer.alloc(Math.min(stat.size, cap));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const n = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { stat, text: buffer.toString('utf-8', 0, offset) };
+  } catch {
+    return { stat: null, text: null };
+  } finally {
+    try { fs.closeSync(fd); } catch {}
+  }
 }
 
 /** Read-only peek at a session's history: loaded session first, else the file. Never loads it into the session cache. */
@@ -178,26 +233,27 @@ function peekFileChangesForSession(sessionId: string, budget?: PeekBudget): AnyR
   const loaded = getLoadedSession(sessionId);
   if (loaded) return taskFileChangesFromHistory((loaded as any).history);
   let filePath: string;
-  let stat: fs.Stats;
   try {
     filePath = getSessionPath(sessionId);
-    stat = fs.statSync(filePath);
   } catch {
     historyMemo.delete(sessionId);
     return null;
   }
   const memo = historyMemo.get(sessionId);
-  if (memo && memo.mtimeMs === stat.mtimeMs && memo.size === stat.size) return memo.fileChanges;
-  // Always bounded: one file never exceeds the per-file cap, and callers that
-  // read several (chat history) share one byte budget.
-  if (stat.size > TASK_SESSION_PEEK_MAX_BYTES) return null;
-  if (budget) {
-    if (stat.size > budget.bytesLeft) return null;
-    budget.bytesLeft -= stat.size;
+  const memoHit = (stat: fs.Stats) => !!memo && memo.mtimeMs === stat.mtimeMs && memo.size === stat.size;
+  // Always bounded, on one descriptor: one file never exceeds the per-file cap,
+  // and callers that read several (chat history) share one byte budget.
+  const read = readFileBounded(filePath, TASK_SESSION_PEEK_MAX_BYTES, budget, memoHit);
+  if (!read || !read.stat) {
+    historyMemo.delete(sessionId);
+    return null;
   }
+  const stat = read.stat;
+  if (memoHit(stat)) return memo!.fileChanges;
+  if (read.text === null) return null;
   let fileChanges: AnyRecord | null = null;
   try {
-    fileChanges = taskFileChangesFromHistory(JSON.parse(fs.readFileSync(filePath, 'utf-8'))?.history);
+    fileChanges = taskFileChangesFromHistory(JSON.parse(read.text)?.history);
   } catch {
     fileChanges = null;
   }
@@ -239,6 +295,38 @@ export function ownedTaskFileChanges(agentId: string, taskId: string, deps: Task
   try { task = deps.loadTask(id, budget); } catch { task = null; }
   if (!task || String(task.id || '') !== id || !deps.ownsTask(owner, task)) return null;
   return readTaskSessionFileChanges(id, deps.readHistory, budget);
+}
+
+/**
+ * Read-only rows of an agent's chat for the Runs detail: peeks the store's own
+ * files (agent-chats/<id>.json, plus the legacy workspace copy) in their
+ * current or legacy (pre trace-compaction) shape. Never writes, never runs the
+ * store's migration/upgrade, bounded by HYDRATE_MAX_BYTES in total; [] when a
+ * file is oversized or unparseable. Rows are de-duplicated by id across files.
+ */
+export function peekAgentChatRows(agentId: string): AnyRecord[] {
+  try {
+    const budget: PeekBudget = { bytesLeft: HYDRATE_MAX_BYTES };
+    const seen = new Set<string>();
+    const rows: AnyRecord[] = [];
+    for (const filePath of subagentChatFilePaths(agentId)) {
+      const read = readFileBounded(filePath, HYDRATE_MAX_BYTES, budget);
+      if (!read) continue; // missing
+      if (read.text === null) return [];
+      const parsed = JSON.parse(read.text);
+      const messages = parsed && typeof parsed === 'object' && Array.isArray(parsed.messages) ? parsed.messages : [];
+      for (const message of messages) {
+        if (!message || typeof message !== 'object') continue;
+        const key = String(message.id || `${message.role}:${message.ts}:${message.content}`).slice(0, 500);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push(message);
+      }
+    }
+    return rows;
+  } catch {
+    return [];
+  }
 }
 
 /**
