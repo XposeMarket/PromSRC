@@ -211,7 +211,7 @@ import {
   isContinuationCue, hasPendingExecutionIntent, isHardBlockerReply, hasConcreteCompletion,
   isHighStakesFile, requestedFullTemplate, resolveWorkspaceFilePath, collectFileSnapshots,
   goalIsInteractiveAction, isBrowserHeavyResearchPage, goalLikelyNeedsTextInput,
-  parseSnapshotDiagnostics, evaluateBrowserSnapshotQuality,
+  parseSnapshotDiagnostics, evaluateBrowserSnapshotQuality, setRecoveredBackgroundResultsGate,
 } from './chat/chat-helpers';
 import { createApp } from './core/app';
 import { createServer } from './core/server';
@@ -1473,6 +1473,8 @@ async function startGatewayListeners(): Promise<void> {
       : drainRecoveredBackgroundResults()
         .then((count) => { if (count) startupMark(`recovered background results delivered after listen (${count})`); })
         .catch((error) => console.warn('[runtime-recovery] Recovered background result delivery failed:', error?.message || error));
+    // Post-BOOT resumes (planned restart, goals) wait on the same gate.
+    setRecoveredBackgroundResultsGate(recoveredResultsQueued);
     // GPU probing shells out synchronously (nvidia-smi); run it once the gateway has been answering for a bit.
     scheduleGpuProbeAfterListen();
     // Pending approvals from turns that died long ago never resolve on their own.

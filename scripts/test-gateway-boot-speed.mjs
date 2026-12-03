@@ -272,6 +272,17 @@ assert.match(server, /const onMainListenerReady = \(\): void => \{\s*\n\s*startu
 // Foreground recovery (detached-turn resume, main-chat recovery) waits for the recovered-result drain.
 assert.match(server, /void recoveredResultsQueued\.then\(\(\) => \{\s*\n\s*try \{\s*\n\s*const resumed = [^\n]*resumeDurableDetachedTurns\(/, 'detached turns resume after recovered results are queued');
 assert.match(server, /void recoveredResultsQueued\.then\(\(\) => scheduleRecoveryDrain\(firstDelayMs\)\);/, 'main-chat recovery starts after recovered results are queued');
+// Post-BOOT resumes (planned-restart foreground turns, goals) wait on the same gate.
+assert.match(server, /const recoveredResultsQueued[\s\S]{0,600}\n\s*setRecoveredBackgroundResultsGate\(recoveredResultsQueued\);/, 'the listener hands its drain gate to the BOOT hook');
+{
+  const helpers = read('src/gateway/chat/chat-helpers.ts');
+  const hook = helpers.slice(helpers.indexOf("hookBus.register('gateway:startup'"), helpers.indexOf("hookBus.register('command:new'"));
+  const gate = hook.indexOf('await recoveredBackgroundResultsQueued;');
+  assert.ok(gate > 0, 'the BOOT hook awaits the recovered-result gate');
+  for (const resume of ['_resumeMainChatGoalsAfterBoot?.(', '_resumePlannedRestartMainChats?.(']) {
+    assert.ok(hook.indexOf(resume) > gate, `${resume} runs only after recovered background results are queued`);
+  }
+}
 // Synchronous GPU probing (nvidia-smi) and the stall sampler start after the listener, not before it.
 assert.doesNotMatch(startup, /setImmediate\(\(\) => \{\s*\n\s*try \{\s*\n\s*logGpuStatus\(\);/, 'GPU probe must not run in a pre-listen setImmediate');
 assert.doesNotMatch(startup.slice(startup.indexOf('export async function runStartup')), /logGpuStatus\(\)|detectGpu\(\)/, 'runStartup never probes the GPU (it can still be before listen)');
