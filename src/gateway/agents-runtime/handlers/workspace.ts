@@ -570,7 +570,6 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         }
       }
 
-      case 'show_diff':
       case 'preview_patch':
       case 'apply_patch': {
         const patchText = String(args.patch || '');
@@ -1623,13 +1622,14 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
       }
 
       case 'git_status':
+      case 'show_diff':
       case 'git_diff':
       case 'git_log': {
         try {
           const cwd = args.cwd ? resolveAllowedWorkspacePath(String(args.cwd), { requireDirectory: true }).absPath : workspacePath;
           if (name === 'git_status') return runCapturedToolCommand('git status --short --branch', cwd, 120000);
           const parts: string[] = [];
-          if (name === 'git_diff') {
+          if (name === 'git_diff' || name === 'show_diff') {
             parts.push('git diff');
             if (args.staged === true) parts.push('--cached');
             if (args.stat === true) parts.push('--stat');

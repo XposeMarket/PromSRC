@@ -46,6 +46,9 @@ async function main(): Promise<void> {
       const badCwd = await inspect(action, { cwd: 'absent' });
       assert.equal(badCwd.error, true, badCwd.result);
     }
+    const showDiff = await executeTool('show_diff', { path: 'target file.txt' }, workspace, {}, 'git-inspect-test');
+    assert.equal(showDiff.error, false, showDiff.result);
+    assert.ok(showDiff.result.includes('outer-edit'), showDiff.result);
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
