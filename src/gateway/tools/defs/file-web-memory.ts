@@ -102,7 +102,7 @@ export function getFileWebMemoryTools(): any[] {
             end_line: { type: 'number' },
             new_content: { type: 'string', description: 'Replacement content for replace_lines.' },
             after_line: { type: 'number' },
-            edits: { type: 'array', items: { type: 'object' }, description: 'Patchset edit list.' },
+            edits: { type: 'array', items: { type: 'object' }, description: 'Ordered edits, e.g. {filename,op:"find_replace",find,replace}. Successful edits persist on partial failure. Check per-edit results before retrying.' },
             patch: { type: 'string', description: 'Unified diff text for preview_patch/apply_patch.' },
             check: { type: 'boolean', description: 'Validate only for apply_patch.' },
             overwrite: { type: 'boolean' },
@@ -510,7 +510,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'apply_workspace_patchset',
-        description: 'Apply multiple file edits to workspace files in one atomic call. Supports find_replace, replace_lines, insert_after, delete_lines, write_file, and create_file ops. Returns per-edit results with success/error per entry. Use instead of repeated find_replace/replace_lines calls when editing multiple files or applying multiple hunks.',
+        description: 'Apply ordered edits to workspace files in one call. Each edit has its own result. Successful edits persist if another fails. Check per-edit results before retrying.',
         parameters: {
           type: 'object', required: ['edits'],
           properties: {
