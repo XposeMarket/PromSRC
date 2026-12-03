@@ -77,11 +77,16 @@ endless refused rounds, and check the runtime refuses them.
   proxy (Funnel/Serve, tunnels, nginx; detected by forwarding headers) never
   receive loopback trust and must carry a paired-device token or the gateway
   token. Unauthenticated callers get only a liveness stub from `/api/status`.
-- The final-action gate classifies targets it can label (DOM snapshot refs,
-  accessibility names, OCR text, set-of-marks labels). Raw pixel clicks and
-  selector-only clicks with no resolvable label are not classifiable and are
-  not gated by it; keyboard submits are gated only when an approval id is
-  supplied. Generic tool approvals still apply to those paths.
+- The final-action gate classifies targets it can label (DOM snapshot refs
+  from the in-app Electron browser or the Playwright lane, accessibility
+  names, OCR text, set-of-marks labels). Ref clicks and ref drags
+  (`browser_click`, `browser_drag`) whose ref has no label in the last
+  snapshot are refused until a fresh snapshot is taken, rather than treated
+  as harmless. Raw pixel clicks, coordinate-only drags and selector-only
+  clicks with no resolvable label are not classifiable and are not gated by
+  it; keyboard submits are gated only when an approval id is supplied.
+  Generic tool approvals still apply to those paths. Agent key presses never
+  send paste chords (Ctrl/Cmd+V, Shift+Insert) on either browser backend.
 - The final-action gate is a coverage control, not a universal guarantee: a
   target with an empty or unclassifiable intent is allowed through it by
   design. Do not describe it as blocking every consequential click.

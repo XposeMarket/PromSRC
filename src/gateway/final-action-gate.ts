@@ -135,3 +135,54 @@ export function enforceFinalActionGate(input: {
     message: `Blocked by final-action gate (${decision.actionKind}) on target "${target}": ${decision.reason} Call request_final_action_approval with next_tool_name:"${input.toolName}", then retry this exact call with final_action_approval_id.`,
   };
 }
+
+/**
+ * Gate for browser actions that target snapshot refs (browser_click ref,
+ * browser_drag from_ref/to_ref) on either browser backend. Every ref's label
+ * comes from runtime snapshot state (labelForRef, normally getBrowserRefLabel,
+ * which reads the in-app or the Playwright snapshot the action dispatches to),
+ * and is classified together with any model descriptors.
+ *
+ * Fail safe: when no grant was used, the gate is enforcing and the target did
+ * not classify as a final action, a ref whose label cannot be resolved is
+ * refused (nothing is sent) instead of being treated as harmless. A fresh
+ * snapshot fixes it. Selector-only and coordinate-only actions are unchanged.
+ */
+export function enforceBrowserRefFinalActionGate(input: {
+  sessionId: string;
+  toolName: string;
+  args: Record<string, any>;
+  refs: unknown[];
+  descriptors?: unknown[];
+  labelForRef: (ref: number) => string;
+  mode?: FinalActionGateMode;
+}): FinalActionGateResult {
+  const labels: string[] = [];
+  const unresolved: number[] = [];
+  for (const raw of input.refs || []) {
+    if (raw == null || raw === '') continue;
+    const ref = Number(String(raw).replace(/^@/, ''));
+    if (!Number.isFinite(ref) || ref <= 0) continue;
+    let label = '';
+    try { label = String(input.labelForRef(ref) || '').trim(); } catch { label = ''; }
+    if (label) labels.push(label);
+    else unresolved.push(ref);
+  }
+  const gate = enforceFinalActionGate({
+    sessionId: input.sessionId,
+    toolName: input.toolName,
+    args: input.args,
+    surface: 'browser',
+    intent: buildUiActionIntent([...labels, ...(input.descriptors || [])]),
+    mode: input.mode,
+  });
+  if (!gate.ok || gate.approved || !unresolved.length) return gate;
+  const mode = input.mode || resolveFinalActionGateMode();
+  if (mode === 'off') return gate;
+  const refsText = unresolved.map((ref) => `@${ref}`).join(', ');
+  return {
+    ok: false,
+    actionKind: 'unresolved_target',
+    message: `Blocked by final-action gate (unresolved_target): ${refsText} is not in the last browser snapshot, so the runtime cannot tell whether this ${input.toolName} is a send/post/purchase. Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`,
+  };
+}

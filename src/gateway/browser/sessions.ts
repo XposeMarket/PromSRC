@@ -19,7 +19,7 @@ import { getActiveWorkspace } from '../../tools/workspace-context.js';
 
 import { UserChromePage } from '../user-chrome-transport.js';
 
-import { userChromeTabLocks, userChromeRelayUnsubscribers, browserConsolePageSessions, browserConsoleAttachedPages, browserSessionMetadata, sessions } from './state.js';
+import { userChromeTabLocks, userChromeRelayUnsubscribers, browserConsolePageSessions, browserConsoleAttachedPages, browserSessionMetadata, sessions, inHouseSessions } from './state.js';
 import { BrowserSession, BrowserConsoleEntry, BrowserSessionMetadata, BrowserProfileKind } from './types.js';
 import { resolveSessionId } from './extraction.js';
 import { getMainBrowserTarget } from './target.js';
@@ -169,11 +169,18 @@ export function registerBrowserSessionMetadata(sessionId: string, input: Partial
  * Runtime-owned label for a snapshot ref ("button \"Post\""), read from the last DOM
  * snapshot the gateway captured. Used by the final-action gate so classification
  * never depends on model-written descriptions of the target.
+ *
+ * The snapshot read is the one the action will dispatch to, with the same
+ * precedence as browserClick/browserDrag: the in-app (Electron) browser when
+ * this session has one, otherwise the Playwright/CDP lane. '' = unresolved.
  */
 export function getBrowserRefLabel(sessionId: string, ref: number | undefined): string {
-  if (ref == null || !Number.isFinite(ref)) return '';
+  if (ref == null || !Number.isFinite(ref) || ref <= 0) return '';
   try {
-    const session = sessions.get(resolveSessionId(sessionId));
+    const resolved = resolveSessionId(sessionId);
+    const inHouse = inHouseSessions.get(resolved);
+    if (inHouse) return inAppSnapshotRefLabel(String(inHouse.lastSnapshot || ''), ref);
+    const session = sessions.get(resolved);
     const snapshot = String(session?.lastSnapshot || '');
     if (!snapshot) return '';
     const match = snapshot.match(new RegExp(`^\\s*\\[@${Math.floor(ref)}\\]\\s*([^\\n]*)$`, 'm'));
@@ -181,6 +188,23 @@ export function getBrowserRefLabel(sessionId: string, ref: number | undefined): 
   } catch {
     return '';
   }
+}
+
+/**
+ * Label for a ref in an in-app snapshot (electron/native-browser-frames.js
+ * formatNativeSnapshot: `@12 [button] Send`, `@3 [INPUT textbox] Postal code`,
+ * `@40 [button] Pay (in frame 2)`), normalised to the Playwright label shape
+ * (`button "Send"`, `input textbox "Postal code"`) so ui-action-policy reads
+ * both backends the same way.
+ */
+export function inAppSnapshotRefLabel(snapshot: string, ref: number): string {
+  if (!snapshot || !Number.isFinite(ref) || ref <= 0) return '';
+  const match = snapshot.match(new RegExp(`^\\s*@${Math.floor(ref)}\\s+\\[(INPUT\\s+)?([^\\]]*)\\]\\s*([^\\n]*)$`, 'm'));
+  if (!match) return '';
+  const role = match[2].trim() || 'element';
+  const name = match[3].replace(/\s*\(in frame [^)]*\)\s*$/, '').trim();
+  const label = `${match[1] ? `input ${role}` : role}${name ? ` "${name}"` : ''}`;
+  return label.slice(0, 300);
 }
 
 export function getBrowserSessionMetadata(sessionId: string): BrowserSessionMetadata {

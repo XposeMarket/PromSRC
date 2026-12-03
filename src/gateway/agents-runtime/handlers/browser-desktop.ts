@@ -9,7 +9,7 @@ import { saveScreenshotToWorkspace } from './screenshot-save';
 import { browserCaptureImage } from '../../browser-tools';
 import { browserClick, browserClickAndDownload, browserClose, browserCloseTab, browserDoctor, browserDrag, browserElementWatch, browserExtractStructured, browserFill, browserGetFocusedItem, browserGetPageText, browserInspectConsole, browserInterceptNetwork, browserListTabs, browserNewTab, browserOpen, browserPressKey, browserRunJs, browserRunSmokeSteps, browserScroll, browserScrollCollect, browserScrollCollectV2, browserSelectTab, browserSetProfileTarget, browserSnapshot, browserSnapshotDelta, browserTeachVerify, browserType, browserUploadFile, browserVisionClick, browserVisionScreenshot, browserVisionType, browserWait, resolveBrowserObserveMode } from '../../browser-tools';
 import { buildToolBenchmarkAggregate } from '../../tool-observations';
-import { buildUiActionIntent, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
+import { buildUiActionIntent, enforceBrowserRefFinalActionGate, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
 import { getBrowserRefLabel } from '../../browser-tools';
 import { desktopAccessibilityAction, desktopAccessibilityFindAndAct, desktopBackgroundCommand, desktopBackgroundPrepareSandbox, desktopBackgroundStatus, desktopClick, desktopClickText, desktopCloseApp, desktopDiffScreenshot, desktopDoctor, desktopDrag, desktopFindInstalledApp, desktopFindWindow, desktopFocusWindowCanonical, desktopFocusWindowVerified, desktopGetAccessibilityState, desktopGetAccessibilityTree, desktopGetClipboard, desktopGetMonitorsSummary, desktopGetProcessList, desktopGetWindowState, desktopGetWindowText, desktopLaunchApp, desktopListApps, desktopListInstalledApps, desktopListMacros, desktopListWindowsCanonical, desktopLocateText, desktopPixelWatch, desktopPressKey, desktopRecordMacro, desktopReplayMacro, desktopScreenshotWithHistory, desktopScroll, desktopSetClipboard, desktopStopMacro, desktopType, desktopTypeRaw, desktopWait, desktopWaitForChange, desktopWindowClick, desktopWindowControl, desktopWindowDrag, desktopWindowPressKey, desktopWindowScreenshot, desktopWindowScroll, desktopWindowType, getDesktopAdvisorPacketById, parseDesktopPointerMonitorArgs, parseDesktopScreenshotToolArgs, resolveCanonicalWindow, resolveDesktopActionPoint } from '../../desktop-tools';
 import { desktopOcrChoiceFromArgs } from '../../desktop/ocr-policy';
@@ -164,17 +164,15 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_click': {
-        const gate = enforceFinalActionGate({
+        // Ref labels come from the snapshot of the backend the click dispatches
+        // to (in-app or Playwright); an unresolvable ref fails safe.
+        const gate = enforceBrowserRefFinalActionGate({
           sessionId,
           toolName: name,
           args,
-          surface: 'browser',
-          intent: buildUiActionIntent([
-            getBrowserRefLabel(sessionId, args.ref != null ? Number(args.ref) : undefined),
-            args.element,
-            args.element_name,
-            args.selector,
-          ]),
+          refs: [args.ref],
+          descriptors: [args.element, args.element_name, args.selector],
+          labelForRef: (ref) => getBrowserRefLabel(sessionId, ref),
         });
         if (!gate.ok) return { name, args, result: `ERROR: ${gate.message}`, error: true };
         const hasFinalActionApproval = gate.approved;
@@ -252,6 +250,16 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_drag': {
+        // A drop onto "Send"/"Delete"/"Pay" is a final action like a click on it.
+        // Coordinate-only drags have no runtime label (see SECURITY.md).
+        const gate = enforceBrowserRefFinalActionGate({
+          sessionId,
+          toolName: name,
+          args,
+          refs: [args.from_ref, args.to_ref],
+          labelForRef: (ref) => getBrowserRefLabel(sessionId, ref),
+        });
+        if (!gate.ok) return { name, args, result: `ERROR: ${gate.message}`, error: true };
         const result = await browserDrag(sessionId, {
           from_ref: args.from_ref != null ? Number(args.from_ref) : undefined,
           to_ref: args.to_ref != null ? Number(args.to_ref) : undefined,
@@ -260,7 +268,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           to_x: args.to_x != null ? Number(args.to_x) : undefined,
           to_y: args.to_y != null ? Number(args.to_y) : undefined,
           steps: args.steps != null ? Number(args.steps) : undefined,
-          observe: resolveBrowserObserveMode('browser_drag', args.capture_after === true ? 'snapshot' : args.observe),
+          observe: resolveBrowserObserveMode('browser_drag', (gate.approved || args.capture_after === true) ? 'snapshot' : args.observe),
         });
         await broadcastBrowserStatus('browser_drag');
         return { name, args, result, error: result.startsWith('ERROR') };

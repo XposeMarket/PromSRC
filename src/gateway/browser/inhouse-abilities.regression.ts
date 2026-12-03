@@ -9,7 +9,9 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { browserDragInHouse, browserViewportInHouse, nativeChordRefusal, validatedNativeKeyOptions } from './inhouse-actions';
-import { inHouseSessions } from './state';
+import { inHouseSessions, sessions } from './state';
+import { isPasteChord, pasteKeyRefusal } from './key-chords';
+import { browserPressKey } from '../browser-tools';
 import { normalizeBrowserWrapperTool } from '../agents-runtime/wrapper-normalizers';
 import { getBrowserToolDefinitions } from './definitions';
 
@@ -34,6 +36,22 @@ async function main() {
   for (const keys of [['Control', 'a'], ['Control', 'c'], ['Control', 'x'], ['Control', 'z'], ['Control', 'Insert']]) {
     assert.equal(nativeChordRefusal(keys), '', `allow ${keys.join('+')}`);
   }
+
+  // One shared paste helper: the Playwright `key` string path refuses the same chords.
+  for (const key of ['Control+V', 'Meta+v', 'ctrl+v', 'Control+Shift+V', 'ControlOrMeta+V', 'Shift+Insert']) {
+    assert.match(pasteKeyRefusal(key), /paste shortcuts/, `refuse key ${key}`);
+  }
+  for (const key of ['Control+A', 'Control+C', 'Enter', 'v', 'Control+Insert', 'Shift+Tab']) {
+    assert.equal(pasteKeyRefusal(key), '', `allow key ${key}`);
+  }
+  assert.equal(isPasteChord(['Meta', 'KeyV']), true);
+  let pwPresses = 0;
+  sessions.set('pw-key-chat', { page: { keyboard: { press: async () => { pwPresses += 1; } }, url: () => 'http://127.0.0.1/' } } as any);
+  for (const key of ['Control+V', 'Meta+V', 'Shift+Insert']) {
+    assert.match(await browserPressKey('pw-key-chat', key), /^ERROR: key: paste shortcuts .* No input sent\.$/, `Playwright key path refuses ${key}`);
+  }
+  assert.equal(pwPresses, 0, 'nothing reached the page');
+  sessions.delete('pw-key-chat');
 
   assert.deepEqual(validatedNativeKeyOptions({ keys: ['Control', 'a'] }), { keys: ['Control', 'a'] });
   assert.match(String(validatedNativeKeyOptions({ keys: ['a', 'b'] })), /^keys: a letter or digit/);

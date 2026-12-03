@@ -5,7 +5,12 @@
  * full main-chat tool surface (subagent privilege expansion).
  */
 import assert from 'node:assert/strict';
-import { enforceFinalActionGate, somLabelFromSourceNote, buildUiActionIntent } from './final-action-gate';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { enforceBrowserRefFinalActionGate, enforceFinalActionGate, somLabelFromSourceNote, buildUiActionIntent } from './final-action-gate';
+import { getBrowserRefLabel, inAppSnapshotRefLabel } from './browser/sessions';
+import { inHouseSessions, sessions } from './browser/state';
 import { grantFinalActionApproval } from './final-action-approvals.js';
 import {
   DENY_ALL_TOOLS,
@@ -161,6 +166,109 @@ check('worker ceiling is recorded per session and propagates', () => {
   assert.equal(getSessionToolCeiling('parent-2'), undefined);
   clearSessionToolCeiling('parent-1');
   assert.equal(getSessionToolCeiling('parent-1'), undefined);
+});
+
+// PR #1060 review: the gate read only the Playwright ref map, so an in-app
+// (Electron) click on "Send" was gated only if the model described it as Send;
+// browser_drag had no gate at all.
+const repoRoot = process.cwd();
+const { formatNativeSnapshot } = createRequire(path.join(repoRoot, 'package.json'))('./electron/native-browser-frames.js');
+const inAppFixture = formatNativeSnapshot({
+  title: 'Compose fixture', url: 'http://127.0.0.1/fixture/compose.html',
+  elements: [
+    { ref: 1, role: 'a', tag: 'a', name: 'Docs', isInput: false },
+    { ref: 2, role: 'textarea', tag: 'textarea', name: 'Message', isInput: true },
+    { ref: 3, role: 'button', tag: 'button', name: 'Continue', isInput: false },
+    { ref: 4, role: 'button', tag: 'button', name: 'Send', isInput: false },
+    { ref: 5, role: 'div', tag: 'div', name: 'Card A', isInput: false },
+    { ref: 6, role: 'div', tag: 'div', name: 'Permanently delete', isInput: false },
+  ],
+}, [{ ref: 7, role: 'button', tag: 'button', name: 'Pay now', isInput: false, frame: 1 }]);
+inHouseSessions.set('inapp-chat', { sessionId: 'inapp-chat', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: inAppFixture, lastSnapshotAt: Date.now(), createdAt: 0, updatedAt: 0 } as any);
+sessions.set('pw-chat', { lastSnapshot: 'Page: Fixture\nURL: http://127.0.0.1/\nElements (2):\n[@3] button "Send"\n[@4] link "Docs"' } as any);
+const refGate = (sessionId: string, toolName: string, refs: unknown[], extra: Record<string, any> = {}) => enforceBrowserRefFinalActionGate({
+  sessionId, toolName, args: extra.args || {}, refs, descriptors: extra.descriptors || [], mode: extra.mode || 'enforce',
+  labelForRef: (ref) => getBrowserRefLabel(sessionId, ref),
+});
+
+check('in-app snapshot refs resolve to runtime labels (Electron format)', () => {
+  assert.equal(getBrowserRefLabel('inapp-chat', 4), 'button "Send"');
+  assert.equal(getBrowserRefLabel('inapp-chat', 2), 'input textarea "Message"');
+  assert.equal(getBrowserRefLabel('inapp-chat', 7), 'button "Pay now"', 'frame refs drop the frame note');
+  assert.equal(getBrowserRefLabel('inapp-chat', 99), '');
+  assert.equal(getBrowserRefLabel('pw-chat', 3), 'button "Send"', 'Playwright lane unchanged');
+  assert.equal(inAppSnapshotRefLabel('@12 [INPUT textbox] Postal code', 12), 'input textbox "Postal code"');
+});
+
+check('in-app ref click on a Send button is gated with a neutral model description', () => {
+  const r = refGate('inapp-chat', 'browser_click', [4], { descriptors: ['the next button'] });
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.equal(r.actionKind, 'final_submit');
+    assert.match(r.message, /button "Send"/);
+    assert.match(r.message, /request_final_action_approval/);
+  }
+  assert.equal(refGate('inapp-chat', 'browser_click', [7]).ok, false, 'Pay in a frame');
+  assert.equal(refGate('pw-chat', 'browser_click', [3]).ok, false, 'Playwright Send still gated');
+});
+
+check('in-app and Playwright neutral ref clicks are not over-gated', () => {
+  for (const ref of [1, 2, 3]) assert.equal(refGate('inapp-chat', 'browser_click', [ref]).ok, true, `@${ref}`);
+  assert.equal(refGate('pw-chat', 'browser_click', [4]).ok, true);
+  assert.equal(refGate('inapp-chat', 'browser_click', [], { descriptors: ['#continue'] }).ok, true, 'selector-only click unchanged');
+});
+
+check('an unresolvable ref fails safe; off switch and grants still work', () => {
+  const r = refGate('inapp-chat', 'browser_click', [99], { descriptors: ['Continue'] });
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.equal(r.actionKind, 'unresolved_target');
+    assert.match(r.message, /@99 .*browser_observe\(action:"snapshot"\)/);
+  }
+  assert.equal(refGate('no-browser-chat', 'browser_click', [3]).ok, false, 'no snapshot at all');
+  assert.equal(refGate('inapp-chat', 'browser_click', [99], { mode: 'off' }).ok, true);
+  const risky = refGate('inapp-chat', 'browser_click', [99], { descriptors: ['button "Send"'] });
+  assert.equal(!risky.ok && risky.actionKind, 'final_submit', 'a risky description still asks for approval');
+  grantFinalActionApproval('inapp-chat', 'fa-inapp-1', {
+    actionKind: 'submit', targetLabel: 'Send', summary: 'Send the reply',
+    nextToolName: 'browser_click', nextToolArgs: { ref: 4 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.deepEqual(refGate('inapp-chat', 'browser_click', [4], { args: { ref: 4, final_action_approval_id: 'fa-inapp-1' } }), { ok: true, approved: true });
+});
+
+check('browser_drag onto a risky target is gated on both backends', () => {
+  const r = refGate('inapp-chat', 'browser_drag', [5, 6]);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.actionKind, 'delete_data');
+  assert.equal(refGate('inapp-chat', 'browser_drag', [5, 4]).ok, false, 'drop on Send');
+  assert.equal(refGate('pw-chat', 'browser_drag', [4, 3]).ok, false, 'Playwright drop on Send');
+  assert.equal(refGate('inapp-chat', 'browser_drag', [5, 3]).ok, true, 'neutral drag');
+  assert.equal(refGate('inapp-chat', 'browser_drag', [undefined, undefined]).ok, true, 'coordinate-only drag');
+  assert.equal(refGate('inapp-chat', 'browser_drag', [5, 99]).ok, false, 'unresolved drop target');
+  grantFinalActionApproval('inapp-chat', 'fa-drag-1', {
+    actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'Drop the card on Delete',
+    nextToolName: 'browser_drag', nextToolArgs: { from_ref: 5, to_ref: 6 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.deepEqual(refGate('inapp-chat', 'browser_drag', [5, 6], { args: { from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-1' } }), { ok: true, approved: true });
+  grantFinalActionApproval('inapp-chat', 'fa-drag-2', {
+    actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'x',
+    nextToolName: 'browser_drag', nextToolArgs: { from_ref: 5, to_ref: 6 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.equal(refGate('inapp-chat', 'browser_click', [6], { args: { ref: 6, final_action_approval_id: 'fa-drag-2' } }).ok, false, 'a drag grant is not a click');
+});
+
+check('the browser handler routes click and drag through the ref gate', () => {
+  const src = fs.readFileSync(path.join(repoRoot, 'src/gateway/agents-runtime/handlers/browser-desktop.ts'), 'utf8');
+  for (const tool of ['browser_click', 'browser_drag']) {
+    const start = src.indexOf(`case '${tool}': {`);
+    assert.ok(start >= 0, tool);
+    const body = src.slice(start, src.indexOf('\n      case ', start + 10));
+    const gateAt = body.indexOf('enforceBrowserRefFinalActionGate(');
+    const actAt = body.indexOf(tool === 'browser_click' ? 'browserClick(' : 'browserDrag(');
+    assert.ok(gateAt >= 0 && actAt > gateAt, `${tool} is gated before it dispatches`);
+    assert.match(body, /getBrowserRefLabel\(sessionId, ref\)/);
+    assert.match(body, /if \(!gate\.ok\) return/);
+  }
 });
 
 console.log(`final-action-gate regression: ${passed} passed`);

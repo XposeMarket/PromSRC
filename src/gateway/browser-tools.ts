@@ -47,6 +47,7 @@ import { BrowserLiveStreamFocus, buildBrowserSessionRestoreRecord, isRestorableB
 import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extractStructuredFromPage, buildAdvisorPacketForSession, BrowserSelectorPack, buildBrowserSelectorPack } from './browser/extraction.js';
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
+import { pasteKeyRefusal } from './browser/key-chords.js';
 import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
@@ -1146,6 +1147,9 @@ export async function browserPressKey(
   key: string,
   options?: BrowserKeyOptions,
 ): Promise<string> {
+  // Paste chords are refused on every backend before anything is dispatched.
+  const pasteRefused = pasteKeyRefusal(key);
+  if (pasteRefused) return `ERROR: key: ${pasteRefused} No input sent.`;
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
   if (getInHouseSession(sessionId)) return browserPressKeyInHouse(sessionId, key, options);

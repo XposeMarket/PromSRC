@@ -122,6 +122,7 @@ Use `browser_extract` for page content, not for actions. Use a screenshot when e
 | Symptom | Likely cause | First check |
 |---|---|---|
 | Target ref cannot be found | Page re-rendered, wrong tab or stale snapshot | Fresh observe + screenshot; rebuild target references. |
+| Click/drag refused as `final-action gate (unresolved_target)` | The ref is not in the last snapshot of this browser (in-app or Playwright), so the gate cannot read its label | Take `browser_observe(action:"snapshot")` and use a ref from it. A `final_submit`/`delete_data` refusal instead means the target really is a Send/Post/Pay/Delete: prepare the UI and call `request_final_action_approval`. |
 | Click appears to do nothing | Overlay, disabled control, hidden page state | Check screenshot and actual visible/enabled state; wait for app response. |
 | Login repeats after handoff | User entered credentials into a different tab/profile, or site still needs a step | Reopen correct in-app browser session and inspect current login state. |
 | Extraction conflicts with screenshot | Stale DOM/text snapshot or canvas-rendered UI | Prefer fresh screenshot evidence and re-extract after re-anchoring. |
@@ -191,5 +192,9 @@ A fresh in-app tab inherits the desktop-selected profile only in a matching inte
 - `browser_observe screenshot` accepts `save_path` (+ `full_page`); `desktop_screen` screenshot/region_screenshot/window_screenshot accept `save_path`. Files go inside the workspace only (never `.prometheus`), extension matched to the real format (`agents-runtime/handlers/screenshot-save.ts`). Agents used to shell out to headless Chrome or a PowerShell screen grab for proof images.
 - Snapshots add up to 40 `clickable` elements: the outermost element with onclick/tabindex/cursor:pointer that is not inside a link/button. JS card UIs (product cards as divs) were invisible, so agents fell back to coordinate clicks.
 - `element_name` that matches no saved element falls back to a unique exact visible label (innermost element). Ambiguous labels still error and point to snapshot refs.
+
+## Final-action gate and paste refusal on both browser backends (fix/final-action-gate-inapp, 2026-12-02)
+- `browser_click` by ref and `browser_drag` by from_ref/to_ref are classified from the runtime label in the snapshot of the backend the action dispatches to (in-app Electron or Playwright), not only from the model's description. A drop onto a Send/Delete/Pay target needs `request_final_action_approval` with `next_tool_name:"browser_drag"`. Coordinate-only drags and vision clicks still have no label.
+- `browser_act(action:"press_key")` refuses paste chords (`Control+V`, `Meta+V`, `Shift+Insert`) on both backends; type text with `browser_act(action:"type")`. Shared helper: `src/gateway/browser/key-chords.ts`. Details in self/21.
 
 Desktop OCR follows the effective generation route across a tool call, including window focus and post-action captures. Explicit OCR and operator overrides keep precedence. Text-only turns receive OCR text instead of image-only evidence. Coordinate scroll captures cover every monitor, not just the foreground screen.
