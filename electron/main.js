@@ -4144,8 +4144,9 @@ const nativeDispatchGenerations = new WeakMap(); // webContents -> newest genera
 
 // Pure check: '' = dispatch, otherwise why not. at = facts read right before input.
 function nativeDispatchTargetError(expect, refs, at = {}) {
-  // A ref action's refs must all be whole numbers: anything else refuses (never a skip).
-  const given = (refs || []).filter((r) => r !== undefined && r !== null && r !== '' && r !== 0);
+  // A ref action's refs must all be whole numbers: anything else (including an
+  // explicit "") refuses, never a skip. Only an omitted ref (or the documented 0) means "no ref".
+  const given = (refs || []).filter((r) => r !== undefined && r !== null && r !== 0);
   if (given.some((r) => typeof r !== 'number' || !Number.isSafeInteger(r) || r <= 0)) {
     return 'a ref is not a whole number (use a whole-number ref from the latest snapshot)';
   }
@@ -4219,7 +4220,7 @@ async function nativeHitTest(wc, entry, x, y) {
 
 // ctx: { sessionId, view, wc, startWC, fresh, urlAtSnapshot, points: [{ ref, x, y }] }.
 async function assertNativeDispatchTarget(expect, ctx) {
-  const points = (ctx.points || []).filter((p) => p && p.ref !== undefined && p.ref !== null && p.ref !== '' && p.ref !== 0);
+  const points = (ctx.points || []).filter((p) => p && p.ref !== undefined && p.ref !== null && p.ref !== 0);
   if (!points.length) return;
   const now = requireNativeViewForSession(ctx.sessionId);
   const frameRefs = nativeViewMeta(ctx.view).frameRefs;
@@ -4249,6 +4250,14 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   }
   await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
     points: [{ ref: payload.ref, x: located.x, y: located.y }] });
+  // The download waiter can time out during the awaited checks above (and the
+  // dialog arm below): re-check right before input, so no click goes out after
+  // the waiter (and with it this operation) already ended.
+  const downloadTabChanged = () => !!expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc);
+  if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
+  // A page-dialog answer is armed only for a click that passed every check.
+  await armNativeOperationDialog(payload);
+  if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
@@ -4477,6 +4486,8 @@ async function dragNativeBrowserSurface(payload = {}) {
   // Both the press (source) point and the drop point are hit-tested.
   await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
     points: [{ ref: fromSpec.ref, x: from.x, y: from.y }, { ref: toSpec.ref, x: to.x, y: to.y }] });
+  // A page-dialog answer is armed only for a drag that passed every check.
+  await armNativeOperationDialog(payload);
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -4915,35 +4926,52 @@ const NATIVE_FINAL_ACTION_CAPABILITY = Object.freeze({ version: 1, strictRefs: t
 const NATIVE_INPUT_ROUTES = new Set(['/click', '/click-download', '/fill', '/input', '/drag', '/upload-file']);
 
 // Self-contained (regressions extract it from this file): op id -> state.
+// Ids are op_<sequence>-<uuid>; the gateway's sequence is a monotonic
+// millisecond count. Bounded memory: finished/fenced ids are evicted oldest
+// first, and the eviction watermark (highest evicted sequence) keeps refusing
+// every id at or below it, so an evicted id can never be accepted again.
 function createNativeOperationGate({ now = () => Date.now(), max = 2000 } = {}) {
   const ops = new Map();
-  const valid = (id) => typeof id === 'string' && /^op_[A-Za-z0-9-]{8,80}$/.test(id);
+  let watermark = 0;
+  const seqOf = (id) => {
+    const m = typeof id === 'string' ? /^op_(\d{1,16})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.exec(id) : null;
+    return m && Number.isSafeInteger(Number(m[1])) ? Number(m[1]) : null;
+  };
   const prune = () => {
     if (ops.size <= max) return;
     for (const [id, entry] of ops) {
-      if (entry.state !== 'running') ops.delete(id);
+      if (entry.state === 'running') continue;
+      ops.delete(id);
+      if (entry.seq > watermark) watermark = entry.seq;
       if (ops.size <= max) break;
     }
   };
   return {
-    // Accept an op id once. Reuse, a fenced id or a malformed id refuses before any input.
+    // Accept an op id once. Reuse, a fenced or evicted id, or a malformed id refuses before any input.
     begin(opId) {
-      if (!valid(opId)) throw new Error('op_refused: the operation id is malformed. No input was sent.');
-      if (ops.has(opId)) throw new Error('op_refused: this operation id was already used. No input was sent.');
-      ops.set(opId, { state: 'running', at: now() });
+      const seq = seqOf(opId);
+      if (seq === null) throw new Error('op_refused: the operation id is malformed. No input was sent.');
+      if (ops.has(opId) || seq <= watermark) throw new Error('op_refused: this operation id was already used. No input was sent.');
+      ops.set(opId, { state: 'running', seq, at: now() });
       prune();
     },
     end(opId) {
       const entry = ops.get(opId);
       if (entry && entry.state === 'running') { entry.state = 'done'; entry.at = now(); }
     },
-    // 'running' | 'done' | 'unseen'. An unseen id is fenced so a late arrival is refused.
+    // 'running' | 'done' | 'unseen'. An unseen id is fenced so a late arrival is
+    // refused; an id at or below the watermark is already fenced for good.
     status(opId) {
-      if (!valid(opId)) return { state: 'invalid' };
+      const seq = seqOf(opId);
+      if (seq === null) return { state: 'invalid' };
       const entry = ops.get(opId);
-      if (!entry) { ops.set(opId, { state: 'fenced', at: now() }); prune(); return { state: 'unseen' }; }
+      if (!entry) {
+        if (seq > watermark) { ops.set(opId, { state: 'fenced', seq, at: now() }); prune(); }
+        return { state: 'unseen' };
+      }
       return { state: entry.state === 'fenced' ? 'unseen' : entry.state };
     },
+    watermark: () => watermark,
   };
 }
 const nativeOperationGate = createNativeOperationGate();
@@ -4955,34 +4983,80 @@ function nativeInputRefError(payload = {}) {
   return bad === undefined ? '' : `ref_refused: ref ${JSON.stringify(bad)} is not a whole number. No input was sent. Use a whole-number ref from the latest snapshot.`;
 }
 
-// A dialog answer that belongs to one operation: armed on that tab, cleared when it ends.
+// Self-contained (regressions extract it from this file): page-dialog answers
+// owned by one operation. reserve() takes the tab's single dialog slot before
+// any input (a second dialog-bearing operation on that tab refuses) but arms
+// nothing; arm() sets the answer only once the action passed its dispatch
+// checks; clear() undoes only its own answer, waiting (bounded) for the page
+// side, and frees the slot. resolveTab(payload) -> { wc, meta } | null.
+function createNativeOperationDialogs({ resolveTab, waitMs = 1500, ttlMs = 60_000, now = () => Date.now() } = {}) {
+  const bounded = (work) => {
+    let timer;
+    return Promise.race([
+      Promise.resolve().then(work).catch(() => {}),
+      new Promise((resolve) => { timer = setTimeout(resolve, waitMs); }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  const alive = (wc) => { try { return !!wc && !wc.isDestroyed(); } catch { return false; } };
+  return {
+    reserve(payload) {
+      const d = payload && payload.dialog;
+      if (!d || typeof d !== 'object' || payload.opId == null) return null;
+      // No tab (closed, asleep): the dialog keeps its default answer; the action reports it.
+      const tab = resolveTab(payload);
+      if (!tab || !tab.meta) return null;
+      if (tab.meta.dialogOwner && tab.meta.dialogOwner !== payload.opId) {
+        throw new Error('op_refused: another action on this tab still holds a page-dialog answer. No input was sent. Wait for it to finish, then retry.');
+      }
+      tab.meta.dialogOwner = payload.opId;
+      return { opId: payload.opId, wc: tab.wc, meta: tab.meta, answer: { accept: d.accept === true, text: d.text == null ? undefined : String(d.text).slice(0, 4000) }, armed: null };
+    },
+    async arm(scope) {
+      if (!scope || scope.armed || scope.meta.dialogOwner !== scope.opId) return;
+      const armed = { accept: scope.answer.accept, text: scope.answer.text, expiresAt: now() + ttlMs };
+      scope.armed = armed;
+      scope.meta.dialogArm = armed;
+      if (alive(scope.wc)) await bounded(() => scope.wc.executeJavaScript(`window.__prometheusPromptAnswer = ${JSON.stringify({ accept: armed.accept, text: armed.text })};`, false));
+    },
+    async clear(scope) {
+      if (!scope || scope.meta.dialogOwner !== scope.opId) return;
+      try {
+        if (scope.armed) {
+          if (scope.meta.dialogArm === scope.armed) scope.meta.dialogArm = null;
+          if (alive(scope.wc)) await bounded(() => scope.wc.executeJavaScript('window.__prometheusPromptAnswer = undefined;', false));
+        }
+      } finally {
+        if (scope.meta.dialogOwner === scope.opId) scope.meta.dialogOwner = null;
+      }
+    },
+  };
+}
+const nativeOperationDialogs = createNativeOperationDialogs({
+  resolveTab: (payload) => {
+    try {
+      const { view, wc } = requireNativeViewForSession(String(payload.sessionId || ''), '', String(payload.tabId || ''));
+      return { wc, meta: nativeViewMeta(view) };
+    } catch { return null; }
+  },
+});
+// The payload object of a running operation -> its dialog scope.
+const nativeOperationDialogScopes = new WeakMap();
+// Routes whose executor runs assertNativeDispatchTarget: they arm the answer
+// right after that check passes (armNativeOperationDialog), never before.
+const NATIVE_TARGET_CHECKED_ROUTES = new Set(['/click', '/click-download', '/drag']);
+
+// Arm this operation's dialog answer (no-op without one). Click and drag call
+// it right after their dispatch check; other input routes right before they run.
 async function armNativeOperationDialog(payload = {}) {
-  const d = payload.dialog;
-  if (!d || typeof d !== 'object' || payload.opId == null) return null;
-  let view;
-  let wc;
-  // No tab to arm (closed, asleep): the dialog keeps its default answer; the action reports it.
-  try { ({ view, wc } = requireNativeViewForSession(String(payload.sessionId || ''), '', String(payload.tabId || ''))); } catch { return null; }
-  const meta = nativeViewMeta(view);
-  const armed = { accept: d.accept === true, text: d.text == null ? undefined : String(d.text).slice(0, 4000), expiresAt: Date.now() + 60_000 };
-  meta.dialogArm = armed;
-  let timer;
-  await Promise.race([
-    wc.executeJavaScript(`window.__prometheusPromptAnswer = ${JSON.stringify({ accept: armed.accept, text: armed.text })};`, false).catch(() => {}),
-    new Promise((resolve) => { timer = setTimeout(resolve, 1500); }),
-  ]);
-  clearTimeout(timer);
-  return { wc, meta, armed };
+  await nativeOperationDialogs.arm(nativeOperationDialogScopes.get(payload));
 }
 
-function clearNativeOperationDialog(scope) {
-  if (!scope) return;
-  if (scope.meta.dialogArm === scope.armed) scope.meta.dialogArm = null;
-  try { if (!scope.wc.isDestroyed()) scope.wc.executeJavaScript('window.__prometheusPromptAnswer = undefined;', false).catch(() => {}); } catch {}
+async function clearNativeOperationDialog(scope) {
+  await nativeOperationDialogs.clear(scope);
 }
 
 // Every input route: strict refs first; an op id is accepted once and marked
-// done when the route settles; a dialog answer lives only for that operation.
+// done when the route settles, after its dialog answer (if any) is cleared.
 async function runNativeOperation(pathName, payload, run) {
   if (!NATIVE_INPUT_ROUTES.has(pathName)) return run();
   const refError = nativeInputRefError(payload || {});
@@ -4991,11 +5065,14 @@ async function runNativeOperation(pathName, payload, run) {
   nativeOperationGate.begin(payload.opId);
   let dialogScope = null;
   try {
-    dialogScope = await armNativeOperationDialog(payload);
+    dialogScope = nativeOperationDialogs.reserve(payload);
+    if (dialogScope) {
+      nativeOperationDialogScopes.set(payload, dialogScope);
+      if (!NATIVE_TARGET_CHECKED_ROUTES.has(pathName)) await armNativeOperationDialog(payload);
+    }
     return await run();
   } finally {
-    clearNativeOperationDialog(dialogScope);
-    nativeOperationGate.end(payload.opId);
+    try { await clearNativeOperationDialog(dialogScope); } finally { nativeOperationGate.end(payload.opId); }
   }
 }
 

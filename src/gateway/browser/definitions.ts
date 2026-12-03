@@ -420,7 +420,7 @@ export function getBrowserToolDefinitions(): any[] {
         name: 'browser_click_and_download',
         description:
           'Click an element by @ref and wait for the resulting browser download, then save it into the workspace. ' +
-          'Use this for visible download buttons, image save links, and export controls when the download starts directly from a click. Gated like a click: a final-action control needs request_final_action_approval with next_tool_name:"browser_click_and_download" (in the in-app browser it is left for the user). The result says "File saved" or "Click done, no file". Returns a compact ack unless observe="snapshot".',
+          'Use this for visible download buttons, image save links, and export controls when the download starts directly from a click. Gated like a click: a final-action control needs request_final_action_approval with next_tool_name:"browser_click_and_download" (in the in-app browser it is left for the user). The result says "File saved", "Click done, no file", or OUTCOME UNKNOWN when it cannot tell whether the click was sent (observe before retrying). Returns a compact ack unless observe="snapshot".',
         parameters: {
           type: 'object',
           required: ['ref'],

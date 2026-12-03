@@ -48,7 +48,7 @@ import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extr
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
 import { pasteKeyRefusal } from './browser/key-chords.js';
-import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse, browserClickAndDownloadInHouse } from './browser/inhouse-actions.js';
+import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse, browserClickAndDownloadInHouse, browserUploadFileInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
 import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, getPlaywrightRefLabel, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
@@ -966,15 +966,9 @@ export async function browserUploadFile(
 ): Promise<string> {
   const resolved = resolveSessionId(sessionId);
   if (getInHouseSession(resolved)) {
-    try {
-      const uploadPaths = toUploadPaths(options.file_path, options.file_paths);
-      const result = await callInHouseBrowser<{ count: number; names: string[] }>('upload-file', {
-        sessionId: resolved, ref: options.ref, selector: options.selector, file_paths: uploadPaths,
-      });
-      return `Selected ${result.count} file(s): ${result.names.join(', ')}. Check the page to confirm processing; nothing was published.`;
-    } catch (err: any) {
-      return `ERROR: In-house browser upload failed: ${err.message}`;
-    }
+    let uploadPaths: string[];
+    try { uploadPaths = toUploadPaths(options.file_path, options.file_paths); } catch (err: any) { return `ERROR: In-house browser upload failed: ${err.message}`; }
+    return browserUploadFileInHouse(resolved, { ref: options.ref, selector: options.selector }, uploadPaths);
   }
   const session = sessions.get(resolved);
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
@@ -1751,7 +1745,8 @@ async function browserScrollCollectInHouse(
   const startedAt = Date.now();
   try {
     const totalPasses = includeInitial ? scrolls + 1 : scrolls;
-    let previousSnapshot = includeSnapshots ? await browserSnapshotInHouse(resolved).catch(() => '') : '';
+    // Internal reads: only deltas reach the agent, so they never publish rows (refs to act on).
+    let previousSnapshot = includeSnapshots ? await browserSnapshotInHouse(resolved, { publish: false }).catch(() => '') : '';
     for (let pass = 0; pass < totalPasses; pass++) {
       const isInitialPass = includeInitial && pass === 0;
       const previousState = pass > 0 ? await readInHouseScrollCollectionPage(resolved, 200).catch(() => ({})) : null;
@@ -1771,7 +1766,7 @@ async function browserScrollCollectInHouse(
         textBlockAdded = appendUniqueTextBlocks(structuredTextBlocks, seenTextBlocks, Array.isArray(state?.textBlocks) ? state.textBlocks : [], 300);
       }
       if (includeSnapshots) {
-        const nextSnapshot = await browserSnapshotInHouse(resolved).catch(() => '');
+        const nextSnapshot = await browserSnapshotInHouse(resolved, { publish: false }).catch(() => '');
         if (nextSnapshot) {
           if (previousSnapshot) snapshotDeltas.push(buildBrowserSnapshotDelta(previousSnapshot, nextSnapshot, pass + 1, currentScrollY));
           previousSnapshot = nextSnapshot;
@@ -3071,9 +3066,10 @@ export async function browserVisionClick(
   const recovery = await recoverInHouseSessionMapping(resolvedVision);
   if (recovery?.error) return recovery.error;
   if (getInHouseSession(resolvedVision)) {
-    let px = Math.round(Number(x) || 0);
-    let py = Math.round(Number(y) || 0);
-    if (!Number.isFinite(px) || !Number.isFinite(py)) return 'ERROR: x and y must be valid numbers.';
+    // Never coerce a bad coordinate to 0: the point classified must be the point pressed.
+    if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y)) || x == null || y == null) return 'ERROR: x and y must be valid numbers.';
+    let px = Math.round(Number(x));
+    let py = Math.round(Number(y));
     const lastShot = getLastBrowserScreenshot(resolvedVision);
     if (lastShot?.normalized === true && lastShot.coordinateScale) {
       px = Math.round(px * lastShot.coordinateScale.x);

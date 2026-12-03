@@ -36,7 +36,7 @@ type Req = { route: string; body: any };
 const requests: Req[] = [];
 const FULL_CAPS = { finalAction: { version: 1, strictRefs: true, opOnce: true, opStatus: true, scopedDialogs: true, identity: false } };
 let caps: any = FULL_CAPS;
-let inputMode: 'ok' | 'refuse' | 'reset' | 'slow' | 'error' = 'ok';
+let inputMode: 'ok' | 'refuse' | 'reset' | 'slow' | 'error' | 'envelope' | 'tab-gone' | 'key-busy' | 'dl-timeout' | 'dl-cancelled' = 'ok';
 const opStates = new Map<string, string>();
 const box = (x: number, y: number) => ({ x, y, width: 100, height: 30 });
 const SMALL_ELEMENTS = [
@@ -49,6 +49,9 @@ const SMALL_ELEMENTS = [
   { ref: 7, role: 'button', tag: 'button', name: 'Buy and download', isInput: false, selector: '', bounds: box(200, 80) },
 ];
 let snapshotElements: any[] = SMALL_ELEMENTS;
+// Completeness facts Electron's snapshot returns (viewport, frames scanned).
+const FULL_READ = { viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 };
+let snapshotFacts: any = FULL_READ;
 const INPUT_ROUTES = new Set(['click', 'input', 'drag', 'click-download', 'fill', 'upload-file']);
 const routesOf = (from = 0) => requests.slice(from).map((r) => r.route);
 
@@ -67,7 +70,7 @@ const server = http.createServer((req, res) => {
       return reply({ state: state === 'fenced' ? 'unseen' : state });
     }
     if (route === 'snapshot') {
-      return reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements });
+      return reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts });
     }
     if (INPUT_ROUTES.has(route)) {
       if (body.opId) {
@@ -77,6 +80,13 @@ const server = http.createServer((req, res) => {
       const done = () => { if (body.opId) opStates.set(body.opId, 'done'); };
       if (inputMode === 'refuse') { done(); return reply('target_changed: the element under the point is not button "Continue". No input was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.', 500); }
       if (inputMode === 'error') { done(); return reply('Page crashed during input.', 500); }
+      // Real pre-input refusals from electron/main.js inputNativeBrowserSurface.
+      if (inputMode === 'tab-gone') { done(); return reply('Browser tab does not belong to this session.', 500); }
+      if (inputMode === 'key-busy') { done(); return reply('Browser tab already has an active input sequence.', 500); }
+      // Valid JSON without the success envelope: no usable reply (the op may still run).
+      if (inputMode === 'envelope') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true })); return; }
+      if (inputMode === 'dl-timeout') { done(); return reply('Timed out waiting for this tab to finish downloading.', 500); }
+      if (inputMode === 'dl-cancelled') { done(); return reply('Download cancelled.', 500); }
       if (inputMode === 'reset') { req.socket.destroy(); return; }
       const ok = () => { done(); reply(route === 'click-download' ? { filename: 'report.txt' } : { ok: true, role: 'button', name: 'Continue' }); };
       if (inputMode === 'slow') { setTimeout(ok, 150); return; }
@@ -147,7 +157,8 @@ async function main() {
     const clicks = requests.slice(from).filter((r) => r.route === 'click');
     assert.equal(clicks.length, 1);
     assert.equal(clicks[0].body.ref, 1);
-    assert.match(String(clicks[0].body.opId), /^op_[0-9a-f-]{36}$/);
+    assert.match(String(clicks[0].body.opId), /^op_\d{13,16}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'op_<monotonic ms>-<uuid>');
+    assert.equal('selector' in clicks[0].body, false, 'no unused selector sentinel');
     assert.deepEqual(clicks[0].body.expect.targets, [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: '' }]);
   });
 
@@ -215,7 +226,8 @@ async function main() {
     assert.equal(inputs.length, 1, `exactly one input reached the desktop app: ${a} | ${b}`);
     const winners = [a, b].filter((r) => !r.startsWith('ERROR'));
     assert.equal(winners.length, 1, `${a} | ${b}`);
-    assert.match([a, b].find((r) => r.startsWith('ERROR')) || '', /NEEDS APPROVAL: Final-action approval is (in use by another action|already used)/);
+    // The loser is stopped by the tab's input slot (taken synchronously) or by the grant reservation.
+    assert.match([a, b].find((r) => r.startsWith('ERROR')) || '', /NEEDS APPROVAL: Final-action approval is (in use by another action|already used)|STALE \(observe again\): another input on this tab is still running/);
     assert.equal(approvals.finalActionGrantState(id), 'used');
     // The pure reservation is atomic too.
     const id2 = grant('browser_press_key', { key: 'Enter' });
@@ -256,7 +268,77 @@ async function main() {
     assert.match(await run('browser_press_key', { key: 'Tab', observe: 'none' }), /OUTCOME UNKNOWN/);
     assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no input while the old op may still run');
     opStates.set(lostOp, 'done');
-    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'terminal old op unlocks the tab');
+    // Finding 3: terminal is not enough; a snapshot taken after it is (PLAN "Failure and reverse states").
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^ERROR: STALE \(observe again\): an earlier input on this tab finished without a reply/, 'terminal but unobserved: still locked');
+    assert.match(await run('browser_press_key', { key: 'Tab', observe: 'none' }), /finished without a reply/);
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'still no input');
+    await publish(); // the observe after the old op is terminal unlocks the tab
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'terminal + fresh observe unlocks the tab');
+    assert.equal(inapp.inAppTabSlotState(SID, 't1'), '');
+  });
+
+  await check('finding 3: the per-tab input slot is taken atomically: two concurrent inputs, exactly one is sent', async () => {
+    inputMode = 'slow';
+    const from = requests.length;
+    const [a, b] = await Promise.all([
+      run('browser_click', { ref: 1, observe: 'none' }),
+      run('browser_click', { ref: 1, observe: 'none' }),
+    ]);
+    inputMode = 'ok';
+    assert.equal(requests.slice(from).filter((r) => r.route === 'click').length, 1, `${a} | ${b}`);
+    assert.equal([a, b].filter((r) => /^Clicked @1/.test(r)).length, 1, `${a} | ${b}`);
+    assert.match([a, b].find((r) => r.startsWith('ERROR')) || '', /^ERROR: STALE \(observe again\): another input on this tab is still running\. Nothing new was sent/);
+    // A lost op being checked: concurrent callers both stay out while /op-status is asked.
+    inputMode = 'reset';
+    await run('browser_click', { ref: 1, observe: 'none' });
+    inputMode = 'ok';
+    const lostOp = [...requests].reverse().find((r) => r.route === 'click')?.body.opId;
+    const before = requests.length;
+    const send = () => inapp.callInAppInput('input', { sessionId: SID, action: 'key', key: 'Tab' }, { tabId: 't1' }).then(() => 'sent', (e: any) => String(e?.message || e));
+    const [c, d] = await Promise.all([send(), send()]);
+    assert.match(c, /OUTCOME UNKNOWN: an earlier click on this tab got no reply/);
+    assert.match(d, /OUTCOME UNKNOWN: an earlier click on this tab got no reply/);
+    assert.equal(requests.slice(before).filter((r) => INPUT_ROUTES.has(r.route)).length, 0);
+    assert.equal(requests.slice(before).filter((r) => r.route === 'op-status').length, 1, 'one status check at a time');
+    opStates.set(lostOp, 'done');
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/);
+    await publish();
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/);
+  });
+
+  await check('finding 9: a valid-JSON reply without the success envelope is a lost reply (tab stays locked, grant burned)', async () => {
+    const id = grant('browser_press_key', { key: 'Enter' });
+    inputMode = 'envelope';
+    const out = await run('browser_press_key', { key: 'Enter', final_action_approval_id: id, observe: 'none' });
+    inputMode = 'ok';
+    assert.match(out, /^ERROR: OUTCOME UNKNOWN: the desktop app did not answer the key press \(Invalid response from in-house browser \(input\).*missing success result/);
+    assert.equal(approvals.finalActionGrantState(id), 'used');
+    assert.equal(inapp.inAppTabSlotState(SID, 't1'), 'lost');
+    const lostOp = [...requests].reverse().find((r) => r.route === 'input')?.body.opId;
+    await publish();
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /OUTCOME UNKNOWN: an earlier input on this tab got no reply/);
+    opStates.set(lostOp, 'done');
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/);
+    await publish();
+    assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/);
+  });
+
+  await check('finding 10: the desktop app\'s real pre-input key refusals release the grant (tab closed, key sequence already active)', async () => {
+    // The exact strings electron/main.js throws before any key event is dispatched.
+    assert.ok(mainSrc.includes("throw new Error('Browser tab does not belong to this session.');"));
+    assert.ok(mainSrc.includes("throw new Error('Browser tab already has an active input sequence.');"));
+    for (const mode of ['tab-gone', 'key-busy'] as const) {
+      const id = grant('browser_press_key', { key: 'Enter' });
+      inputMode = mode;
+      const out = await run('browser_press_key', { key: 'Enter', final_action_approval_id: id, observe: 'none' });
+      inputMode = 'ok';
+      assert.match(out, /^ERROR: STALE \(observe again\): Browser tab (does not belong to this session|already has an active input sequence)\. Nothing was sent\./, mode);
+      assert.doesNotMatch(out, /approval was used up/);
+      assert.equal(approvals.finalActionGrantState(id), 'available', `${mode}: released, not burned`);
+      assert.equal(inapp.inAppTabSlotState(SID, 't1'), '', `${mode}: tab not locked`);
+    }
+    assert.equal(inapp.isDefinitiveInAppRefusal('input', 'Page crashed during input.'), false, 'other errors stay ambiguous');
+    assert.equal(inapp.isDefinitiveInAppRefusal('click', 'Browser tab does not belong to this session.'), false, 'only on the route that throws it');
   });
 
   await check('a reply error (not a definitive refusal) burns the grant: input may have happened', async () => {
@@ -279,15 +361,77 @@ async function main() {
     assert.deepEqual(click?.body.dialog, { accept: true });
     assert.ok(click?.body.opId, 'answer is tied to the op id');
     assert.equal(requests.some((r) => r.route === 'dialog-arm'), false, 'the old pre-gate dialog-arm RPC is never used');
-    // Electron arms it inside the op and clears it on every exit.
+    // Electron reserves it inside the op and clears it (awaited) on every exit before the op is marked done.
     const op = mainSrc.slice(mainSrc.indexOf('async function runNativeOperation('), mainSrc.indexOf('async function routeNativeBrowserRpc('));
-    assert.match(op, /dialogScope = await armNativeOperationDialog\(payload\);\s+return await run\(\);\s+\} finally \{\s+clearNativeOperationDialog\(dialogScope\);/);
+    assert.match(op, /dialogScope = nativeOperationDialogs\.reserve\(payload\);/);
+    assert.match(op, /\} finally \{\s+try \{ await clearNativeOperationDialog\(dialogScope\); \} finally \{ nativeOperationGate\.end\(payload\.opId\); \}/);
     // A peer without scoped dialogs gets no answer at all (default answers), with a note.
     resetCaps({ finalAction: { ...FULL_CAPS.finalAction, scopedDialogs: false } });
     const noted = await run('browser_click', { ref: 1, dialog: 'accept', observe: 'none' });
     resetCaps(FULL_CAPS);
     assert.match(noted, /dialog\/dialog_text were not applied/);
     assert.equal(requests.filter((r) => r.route === 'click').at(-1)?.body.dialog, undefined);
+  });
+
+  await check('finding 5: Electron arms a dialog answer only after the dispatch check, owned by one op per tab, cleared only by its owner (awaited)', async () => {
+    const make = electronFn<(o: any) => any>('function createNativeOperationDialogs(');
+    const calls: string[] = [];
+    const meta: any = {};
+    const wc = { isDestroyed: () => false, executeJavaScript: async (code: string, gesture: unknown) => { calls.push(`${gesture}:${code}`); await new Promise((r) => setTimeout(r, 20)); } };
+    const dialogs = make({ resolveTab: () => ({ wc, meta }), waitMs: 500 });
+    const a = dialogs.reserve({ opId: 'op_a', dialog: { accept: true, text: 'yes' } });
+    // Reserving arms nothing: a refused action (dispatch check failed) never armed a dialog.
+    assert.equal(meta.dialogArm, undefined);
+    assert.deepEqual(calls, []);
+    assert.equal(meta.dialogOwner, 'op_a');
+    // A second dialog-bearing op on the same tab is refused before any input.
+    assert.throws(() => dialogs.reserve({ opId: 'op_b', dialog: { accept: false } }), /^Error: op_refused: another action on this tab still holds a page-dialog answer/);
+    assert.equal(dialogs.reserve({ opId: 'op_c' }), null, 'an op without a dialog answer is unaffected');
+    await dialogs.arm(a);
+    assert.equal(meta.dialogArm?.accept, true);
+    assert.match(calls[0], /^false:window\.__prometheusPromptAnswer = \{"accept":true,"text":"yes"\};$/, 'armed without user activation');
+    // A non-owner scope cannot clear or arm the owner's answer.
+    await dialogs.clear({ opId: 'op_b', wc, meta, armed: meta.dialogArm });
+    assert.equal(meta.dialogArm?.accept, true);
+    assert.equal(calls.length, 1);
+    // The owner's clear is awaited (the page-side reset finished when clear resolves) and frees the slot.
+    await dialogs.clear(a);
+    assert.equal(meta.dialogArm, null);
+    assert.equal(calls.length, 2);
+    assert.match(calls[1], /^false:window\.__prometheusPromptAnswer = undefined;$/);
+    assert.equal(meta.dialogOwner, null);
+    // An answer consumed by the page is not re-cleared on the main side; a fresh op may take the slot.
+    const b = dialogs.reserve({ opId: 'op_b', dialog: { accept: false } });
+    await dialogs.arm(b);
+    meta.dialogArm = null; // the dialog used it
+    await dialogs.clear(b);
+    assert.equal(meta.dialogOwner, null);
+    // Source order: click/drag arm right after assertNativeDispatchTarget, before any input;
+    // other input routes arm right before they run; the op is marked done after the awaited clear.
+    const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
+    const ci = (s: string) => click.indexOf(s);
+    assert.ok(ci('await assertNativeDispatchTarget(') > 0 && ci('await assertNativeDispatchTarget(') < ci('await armNativeOperationDialog(payload);') && ci('await armNativeOperationDialog(payload);') < ci('clickNativeAt('), 'click: check, arm, then click');
+    const drag = mainSrc.slice(mainSrc.indexOf('async function dragNativeBrowserSurface('));
+    const di = (s: string) => drag.indexOf(s);
+    assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await armNativeOperationDialog(payload);') && di('await armNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, arm, then drag');
+    const op = mainSrc.slice(mainSrc.indexOf('async function runNativeOperation('), mainSrc.indexOf('async function routeNativeBrowserRpc('));
+    assert.match(op, /if \(!NATIVE_TARGET_CHECKED_ROUTES\.has\(pathName\)\) await armNativeOperationDialog\(payload\);/);
+    assert.match(mainSrc, /const NATIVE_TARGET_CHECKED_ROUTES = new Set\(\['\/click', '\/click-download', '\/drag'\]\);/);
+  });
+
+  await check('finding 8: click-and-download re-checks the download waiter right before the click; a timeout is OUTCOME UNKNOWN', async () => {
+    const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
+    const assertAt = click.indexOf('await assertNativeDispatchTarget(');
+    const recheckAt = click.indexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');", assertAt);
+    const lastRecheck = click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');");
+    assert.ok(assertAt > 0 && recheckAt > assertAt && lastRecheck < click.indexOf('clickNativeAt('), 'active() re-checked after the awaited target check and right before input');
+    assert.match(click, /const downloadTabChanged = \(\) => !!expectedWC && \(!active\(\) \|\| wc !== expectedWC/);
+    // Gateway: a timeout or a closed tab does not prove the click was sent.
+    const E = inapp.InAppInputError;
+    assert.match(inapp.describeInAppDownloadFailure(new E('Timed out waiting for this tab to finish downloading.', 'reply', 'op_x')), /^ERROR: OUTCOME UNKNOWN: Timed out waiting/);
+    assert.match(inapp.describeInAppDownloadFailure(new E('The download tab closed.', 'reply', 'op_x')), /^ERROR: OUTCOME UNKNOWN:/);
+    assert.match(inapp.describeInAppDownloadFailure(new E('Download cancelled.', 'reply', 'op_x')), /^ERROR: Click done, no file: Download cancelled\./, 'a download item that started proves the click');
+    assert.match(inapp.describeInAppDownloadFailure(new E('Download tab changed before the click.', 'reply', 'op_x')), /^ERROR: STALE \(observe again\): .*No click was sent/);
   });
 
   await check('a protected drag sends no input (refs or live coordinates); an ordinary drag still runs', async () => {
@@ -389,6 +533,100 @@ async function main() {
     assert.ok(refusalAt > 0 && refusalAt < block.indexOf('isGoalAutonomousApprovalBypass') && refusalAt < block.indexOf('approvalQueue.create('), 'checked before the goal-policy grant and the card');
   });
 
+  await check('finding 6: a grant must name its operation\'s target, and the call must match every action-defining argument', async () => {
+    // A modifier alone names no control.
+    assert.match(approvals.finalActionScopeError('browser_click', { button: 'left' }), /does not name the control/);
+    assert.match(inapp.finalActionRequestRefusal(SID, 'browser_click', { button: 'left' }), /^UNSUPPORTED FORM: This approval does not name the control/);
+    assert.match(approvals.finalActionScopeError('browser_press_key', { tab_id: 't1' }), /does not name/);
+    assert.match(approvals.finalActionScopeError('browser_fill', { ref: 4 }), /field and text/);
+    assert.match(approvals.finalActionScopeError('browser_drag', { from_ref: 5 }), /both ends/);
+    assert.match(approvals.finalActionScopeError('desktop_click', { button: 'left' }), /does not name its target/);
+    assert.equal(approvals.finalActionScopeError('browser_click', { ref: 3 }), '');
+    assert.equal(approvals.finalActionScopeError('browser_press_key', { key: 'Enter' }), '');
+    assert.equal(approvals.finalActionScopeError('browser_fill', { ref: 4, text: '' }), '', 'clearing a field names its text');
+    state.sessions.set('pw-chat-3', { sessionId: 'pw-chat-3', lastSnapshot: '[@3] button "Send"' } as any);
+    try {
+      // The reported case: a {button:"left"} grant on a protected Playwright left click. Refused, nothing spent.
+      const loose = grant('browser_click', { button: 'left' }, 'pw-chat-3');
+      const r = gate.enforceBrowserRefFinalActionGate({ sessionId: 'pw-chat-3', toolName: 'browser_click', args: { ref: 3, button: 'left', final_action_approval_id: loose }, refs: [3], labelForRef: (x) => sessionsMod.getPlaywrightRefLabel('pw-chat-3', x), backend: 'playwright', opId: 'op_f6a' });
+      assert.equal(r.ok, false);
+      assert.match(!r.ok ? r.message : '', /^NEEDS APPROVAL: This approval does not name the control/);
+      assert.equal(approvals.finalActionGrantState(loose), 'available');
+      // A call that adds an argument the grant does not carry does not match.
+      const exact = grant('browser_click', { ref: 3 }, 'pw-chat-3');
+      const extra = approvals.checkFinalActionApproval({ sessionId: 'pw-chat-3', approvalId: exact, toolName: 'browser_click', toolArgs: { ref: 3, selector: '#other' } });
+      assert.equal(extra.ok, false);
+      assert.match(!extra.ok ? extra.message : '', /selector differs from the approved call/);
+      assert.equal(approvals.checkFinalActionApproval({ sessionId: 'pw-chat-3', approvalId: exact, toolName: 'browser_click', toolArgs: { ref: 3, button: 'right' } }).ok, false, 'a right click is not the approved click');
+      assert.equal(approvals.checkFinalActionApproval({ sessionId: 'pw-chat-3', approvalId: exact, toolName: 'browser_click', toolArgs: { ref: 3, dialog: 'accept' } }).ok, false, 'a dialog answer is part of the action');
+      assert.equal(approvals.checkFinalActionApproval({ sessionId: 'pw-chat-3', approvalId: exact, toolName: 'browser_click', toolArgs: { ref: 3, observe: 'none', final_action_approval_id: exact } }).ok, true, 'observation options are not');
+      assert.equal(approvals.checkFinalActionApproval({ sessionId: 'pw-chat-3', approvalId: exact, toolName: 'browser_act', toolArgs: { action: 'click', ref: 3 } }).ok, true, 'the wrapper action is the same operation');
+    } finally { state.sessions.delete('pw-chat-3'); }
+    const key = grant('browser_press_key', { key: 'Enter' });
+    assert.equal(approvals.checkFinalActionApproval({ sessionId: SID, approvalId: key, toolName: 'browser_press_key', toolArgs: { key: 'Enter', tab_id: 't9' } }).ok, false, 'another tab is another action');
+    assert.equal(approvals.checkFinalActionApproval({ sessionId: SID, approvalId: key, toolName: 'browser_press_key', toolArgs: { key: 'Enter' } }).ok, true);
+  });
+
+  await check('finding 7: every in-app ref must be in the rows returned to the agent (fill, upload, approval requests); internal reads publish nothing', async () => {
+    const many = Array.from({ length: 420 }, (_, i) => ({ ref: i + 1, role: 'textbox', tag: 'input', name: `Field ${i + 1} ${'x'.repeat(360)}`, isInput: true, selector: '', bounds: box(0, 2000 + i * 40) }));
+    const text = await publish(many);
+    const shown = [...text.matchAll(/^@(\d+) /gm)].map((m) => Number(m[1]));
+    const omitted = Math.max(...shown) + 1;
+    const from = requests.length;
+    assert.match(await run('browser_fill', { ref: omitted, text: 'hi' }), new RegExp(`^ERROR: STALE \\(observe again\\): @${omitted} is not in the browser snapshot rows you were shown`));
+    assert.match(await inhouseActions.browserUploadFileInHouse(SID, { ref: omitted }, [path.join(tmp, 'a.txt')]), /^ERROR: STALE \(observe again\): @\d+ is not in the browser snapshot rows/);
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'no fill/upload request');
+    // request_final_action_approval checks row authority for every in-app browser operation.
+    assert.match(inapp.finalActionRequestRefusal(SID, 'browser_fill', { ref: omitted, text: 'hi' }), /^STALE \(observe again\): .*cannot be approved/);
+    assert.match(inapp.finalActionRequestRefusal(SID, 'browser_upload_file', { ref: omitted, file_path: 'a.txt' }), /^STALE \(observe again\): .*cannot be approved/);
+    assert.equal(inapp.finalActionRequestRefusal(SID, 'browser_fill', { ref: shown[0], text: 'hi' }), '');
+    // An internal read (scroll-collect deltas) neither widens nor replaces the published rows.
+    const generation = sessionsMod.getInAppSnapshotGeneration(SID);
+    snapshotElements = SMALL_ELEMENTS;
+    await inhouseActions.browserSnapshotInHouse(SID, { publish: false });
+    assert.equal(sessionsMod.getInAppSnapshotGeneration(SID), generation, 'no new publication');
+    assert.equal(sessionsMod.getInAppRefTarget(SID, 2)?.name.startsWith('Field 2'), true, 'rows unchanged');
+    const tools = fs.readFileSync(path.join(repoRoot, 'src/gateway/browser-tools.ts'), 'utf8');
+    const collect = tools.slice(tools.indexOf('let previousSnapshot = includeSnapshots'), tools.indexOf('const isStructuredTweets'));
+    assert.equal((collect.match(/browserSnapshotInHouse\(resolved, \{ publish: false \}\)/g) || []).length, 2, 'scroll-collect reads are internal');
+    assert.doesNotMatch(collect, /browserSnapshotInHouse\(resolved\)/);
+    // A shown ref fills, with only the target used.
+    await publish();
+    const before = requests.length;
+    assert.match(await run('browser_fill', { ref: 4, text: 'hi', observe: 'none' }), /^(?!ERROR)/);
+    const fill = requests.slice(before).find((r) => r.route === 'fill');
+    assert.equal(fill?.body.ref, 4);
+    assert.equal('selector' in (fill?.body || {}), false);
+  });
+
+  await check('finding 11: an explicitly supplied empty-string ref is refused at every boundary (never dropped for a selector)', async () => {
+    const from = requests.length;
+    assert.match(await run('browser_click', { ref: '', selector: '#continue' }), /^ERROR: UNSUPPORTED FORM: ref must be a whole number/);
+    assert.match(await run('browser_drag', { from_ref: '', to_ref: 5 }), /^ERROR: UNSUPPORTED FORM: from_ref must be a whole number/);
+    assert.match(await run('browser_click_and_download', { ref: '' }), /^ERROR: UNSUPPORTED FORM: ref must be a whole number/);
+    assert.match(await run('browser_fill', { ref: '', selector: '#continue', text: 'a' }), /^ERROR: UNSUPPORTED FORM: ref must be a whole number/);
+    assert.match(await inhouseActions.browserClickInHouse(SID, { ref: '' as any, selector: '#continue' }, { observe: 'none' }), /UNSUPPORTED FORM/);
+    assert.match(await inhouseActions.browserFillInHouse(SID, { ref: '' as any, selector: '#continue' }, 'a', { observe: 'none' }), /UNSUPPORTED FORM/);
+    assert.match(await inapp.inAppTargetRefusal(SID, 'browser_click', [{ ref: '' }]), /^UNSUPPORTED FORM: ref must be a whole number/);
+    assert.deepEqual(routesOf(from).filter((r) => INPUT_ROUTES.has(r)), [], 'nothing reached the desktop app');
+    assert.equal(gate.parseStrictRef('').kind, 'invalid');
+    assert.match(String(sessionsMod.buildInAppDispatchExpectation(SID, ['']).error), /not a whole number/);
+    assert.match(sessionsMod.inAppRefBindingRefusal(SID, ['']), /not a whole number/);
+    assert.match(inapp.finalActionRequestRefusal(SID, 'browser_click', { ref: '', selector: '#continue' }), /^UNSUPPORTED FORM: next_tool_args\.ref must be a whole number/);
+    const dispatch = electronFn<(e: any, refs: unknown[], at: any) => string>('function nativeDispatchTargetError(');
+    assert.match(dispatch(undefined, [''], {}), /not a whole number/, 'Electron dispatch check');
+    const refError = electronFn<(p: any) => string>('function nativeInputRefError(');
+    assert.match(refError({ ref: '' }), /^ref_refused: /, 'Electron RPC boundary');
+    const assertSrc = mainSrc.slice(mainSrc.indexOf('async function assertNativeDispatchTarget('), mainSrc.indexOf('async function clickNativeBrowserSurface('));
+    assert.doesNotMatch(assertSrc, /p\.ref !== ''/, 'an explicit "" ref is not filtered out before the check');
+    // A selector click sends no ref sentinel.
+    const before = requests.length;
+    assert.match(await run('browser_click', { selector: '#continue', observe: 'none' }), /^Clicked #continue/);
+    const click = requests.slice(before).find((r) => r.route === 'click');
+    assert.equal(click?.body.selector, '#continue');
+    assert.equal('ref' in (click?.body || {}), false);
+  });
+
   // --- composite paths and live classification ------------------------------------------------
   await check('the smoke runner and other composite clicks pass the same gate (live classification for selectors)', async () => {
     const from = requests.length;
@@ -422,6 +660,43 @@ async function main() {
     assert.equal(requests.slice(before).filter((r) => r.route === 'input').length, 0);
   });
 
+  await check('finding 1: an empty point is trusted only when the read is complete (no child frame scanned, no frame rows)', async () => {
+    const before = requests.length;
+    // Same empty point (500, 500), but a child frame was scanned: its scan may have failed or hit its own limit.
+    snapshotFacts = { ...FULL_READ, framesScanned: 1 };
+    assert.match(await run('browser_vision_click', { x: 500, y: 500 }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    // Frame rows at their limit (and a scan count) elsewhere on the page: still unreadable.
+    snapshotFacts = { ...FULL_READ, framesScanned: 1 };
+    snapshotElements = [...SMALL_ELEMENTS, ...Array.from({ length: 120 }, (_, i) => ({ ref: 8 + i, role: 'a', tag: 'a', name: `Ad ${i}`, isInput: false, selector: '', frame: 'ads.example', bounds: box(900, 5000 + i * 40) }))];
+    assert.match(await run('browser_drag', { from_x: 250, from_y: 15, to_x: 500, to_y: 500 }), /UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/, 'drag drop point too');
+    // A read without the completeness facts (older peer / unknown) is not trusted either.
+    snapshotElements = SMALL_ELEMENTS;
+    snapshotFacts = { viewportWidth: 1280, viewportHeight: 800 };
+    assert.match(await run('browser_vision_click', { x: 500, y: 500 }), /could not read what is at \(500, 500\)/);
+    snapshotFacts = FULL_READ;
+    assert.equal(requests.slice(before).filter((r) => INPUT_ROUTES.has(r.route)).length, 0, 'no input');
+    // The complete read: the empty point is ordinary.
+    assert.match(await run('browser_vision_click', { x: 500, y: 500, observe: 'none' }), /^Vision-clicked \(500, 500\)/);
+  });
+
+  await check('finding 2: in-app coordinates must be finite, non-negative and inside the viewport (classified point = dispatched point)', async () => {
+    const before = requests.length;
+    // Electron clamps a negative x/y to 0: classifying (-30, 55) would check a different point than the one pressed.
+    for (const [x, y] of [[-30, 55], [50, -1], [1280, 10], [10, 800], [5000, 5000]] as const) {
+      assert.match(await run('browser_vision_click', { x, y }), /^ERROR: UNSUPPORTED FORM: (coordinates must be finite, non-negative|\(-?\d+, -?\d+\) is outside the page's visible area)/, `${x},${y}`);
+    }
+    assert.match(await run('browser_vision_click', { x: 'abc', y: 10 } as any), /^ERROR: x and y must be valid numbers/, 'never coerced to 0');
+    assert.match(await run('browser_drag', { from_x: 250, from_y: 15, to_x: -50, to_y: 55 }), /^ERROR: UNSUPPORTED FORM: coordinates must be finite, non-negative/, 'drag end');
+    assert.match(await run('browser_drag', { from_x: 250, from_y: 15, to_x: 50, to_y: 9000 }), /outside the page's visible area/, 'drag end off-page');
+    assert.match(await inapp.inAppTargetRefusal(SID, 'browser_vision_click', [{ x: Number.NaN, y: 1 }]), /^UNSUPPORTED FORM: coordinates must be finite/);
+    assert.equal(requests.slice(before).filter((r) => INPUT_ROUTES.has(r.route)).length, 0, 'no input');
+    // Drag ends are sent as the whole pixels that were classified.
+    const from = requests.length;
+    assert.match(await run('browser_drag', { from_x: 250.4, from_y: 15.2, to_x: 520.6, to_y: 300.4, observe: 'none' }), /^Dragged/);
+    const sent = requests.slice(from).find((r) => r.route === 'drag');
+    assert.deepEqual([sent?.body.from, sent?.body.to], [{ x: 250, y: 15 }, { x: 521, y: 300 }]);
+  });
+
   // --- outcomes and the Electron op gate --------------------------------------------------------
   await check('six distinct outcomes, none suggesting the gate be turned off', async () => {
     const lines = (['blocked', 'needs_approval', 'stale', 'unsupported', 'unknown'] as const).map((o) => gate.finalActionOutcomeLine(o, 'x'));
@@ -435,17 +710,46 @@ async function main() {
   await check('Electron accepts an op id at most once, fences unseen ids, and reports status', async () => {
     const make = electronFn<(o?: any) => any>('function createNativeOperationGate(');
     const g = make();
-    const id = 'op_12345678-aaaa';
+    const opId = (seq: number, tail = '11111111-2222-4333-8444-555555555555') => `op_${seq}-${tail}`;
+    const id = opId(1_796_000_000_001);
     g.begin(id);
     assert.equal(g.status(id).state, 'running');
     assert.throws(() => g.begin(id), /^Error: op_refused: this operation id was already used/);
     g.end(id);
     assert.equal(g.status(id).state, 'done');
     assert.throws(() => g.begin(id), /op_refused/, 'still once after it finished');
-    const late = 'op_87654321-bbbb';
+    const late = opId(1_796_000_000_002);
     assert.equal(g.status(late).state, 'unseen');
     assert.throws(() => g.begin(late), /op_refused/, 'a fenced id cannot start later');
-    assert.throws(() => g.begin('not-an-op'), /malformed/);
+    for (const bad of ['not-an-op', 'op_12345678-aaaa', 'op_abc-11111111-2222-4333-8444-555555555555', `${opId(5)}x`]) assert.throws(() => g.begin(bad), /malformed/, bad);
+  });
+
+  await check('finding 4: an op id evicted from the bounded gate is never accepted again (eviction watermark)', async () => {
+    const make = electronFn<(o?: any) => any>('function createNativeOperationGate(');
+    const g = make({ max: 2 });
+    const opId = (seq: number, tail = '11111111-2222-4333-8444-555555555555') => `op_${seq}-${tail}`;
+    const [a, b, c] = [opId(1000), opId(1001), opId(1002)];
+    for (const id of [a, b, c]) { g.begin(id); g.end(id); }
+    // a was evicted to keep the gate bounded; it stays refused.
+    assert.throws(() => g.begin(a), /^Error: op_refused: this operation id was already used/, 'evicted done id');
+    assert.equal(g.status(a).state, 'unseen', 'an evicted id reports as fenced (finished for the gateway)');
+    assert.throws(() => g.begin(opId(999, 'aaaaaaaa-2222-4333-8444-555555555555')), /op_refused/, 'any id at or below the watermark');
+    // Fenced ids are evicted under the same rule.
+    const fenced = opId(1003);
+    assert.equal(g.status(fenced).state, 'unseen');
+    for (const id of [opId(1004), opId(1005), opId(1006)]) { g.begin(id); g.end(id); }
+    assert.throws(() => g.begin(fenced), /op_refused/, 'evicted fenced id');
+    g.begin(opId(5000));
+    assert.equal(g.status(opId(5000)).state, 'running', 'newer ids still work');
+    // Gateway ids are op_<monotonic ms>-<uuid>, strictly increasing even within one millisecond.
+    const ids = [inapp.newInAppOperationId(1_796_000_000_000), inapp.newInAppOperationId(1_796_000_000_000), inapp.newInAppOperationId(1)];
+    const seqs = ids.map((s) => Number(/^op_(\d+)-/.exec(s)?.[1]));
+    assert.ok(seqs[0] < seqs[1] && seqs[1] < seqs[2], seqs.join(','));
+    const real = make();
+    for (const s of ids) real.begin(s);
+  });
+
+  await check('Electron gate wiring: capability, op envelope', async () => {
     const capsSrc = mainSrc.slice(mainSrc.indexOf('const NATIVE_FINAL_ACTION_CAPABILITY'), mainSrc.indexOf('const NATIVE_INPUT_ROUTES'));
     assert.match(capsSrc, /identity: false/, 'PR A desktop app does not advertise identity delivery');
     assert.match(mainSrc, /case '\/capabilities': return \{ finalAction: NATIVE_FINAL_ACTION_CAPABILITY \};/);

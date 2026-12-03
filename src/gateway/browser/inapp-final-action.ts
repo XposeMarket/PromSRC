@@ -11,10 +11,12 @@
  *    enforces (/capabilities). A peer without the delivery capability gets
  *    manual-only for anything that needs it, never a legacy dispatch. PR A's
  *    desktop app does not advertise `identity`, so protected clicks stay manual.
- *  - Operation ids: each input carries a fresh op id that the desktop app
- *    accepts at most once. A lost or unreadable reply locks that tab until the
- *    desktop app reports the operation finished (/op-status); a fresh observe
- *    does not unlock it.
+ *  - Operation ids: each input carries a fresh op id (op_<monotonic ms>-<uuid>)
+ *    that the desktop app accepts at most once. One input runs per tab at a
+ *    time (the slot is taken synchronously). A lost, unreadable or unknown
+ *    reply locks that tab until the desktop app reports the operation finished
+ *    (/op-status) AND a snapshot is returned after that; an observe taken while
+ *    the operation may still run does not unlock it.
  *  - Dialog answers (dialog / dialog_text) ride on the op itself, so they are
  *    armed only for an action the gate allowed, only on that tab, and cleared
  *    when that operation ends. Gate refusals never reach the desktop app.
@@ -115,13 +117,42 @@ export function inAppDialogScopeNote(): string {
   return scope ? scope.notes.join('\n') : '';
 }
 
-// --- operations and the per-tab lock ---------------------------------------------------
+// --- operations and the per-tab slot -----------------------------------------------------
 
-type PendingOp = { opId: string; since: number; route: string };
-const pendingByTab = new Map<string, PendingOp>();
+let lastOpSeq = 0;
+
+/**
+ * A fresh in-app operation id: op_<monotonic ms>-<uuid>. The desktop app
+ * accepts an id once and refuses any id at or below its eviction watermark,
+ * so an id it has forgotten can never start again.
+ */
+export function newInAppOperationId(now = Date.now()): string {
+  lastOpSeq = Math.max(Math.floor(now), lastOpSeq + 1);
+  return `op_${lastOpSeq}-${randomUUID()}`;
+}
+
+/**
+ * One input operation per tab at a time. The slot is taken synchronously
+ * (before any await), so two concurrent calls can never both pass.
+ *   inflight - an operation is running and will report its own outcome
+ *   checking - a lost operation's status is being asked right now
+ *   lost     - no usable reply: it may still be sending input
+ *   ended    - the lost operation is now known to be finished, but nobody has
+ *              observed the page since: new input waits for a fresh snapshot
+ */
+type TabSlot = { state: 'inflight' | 'checking' | 'lost' | 'ended'; opId: string; route: string; since: number; endedSeq?: number };
+const tabSlots = new Map<string, TabSlot>();
+// Monotonic order of "lost op found finished" vs "the agent observed this tab".
+let observationSeq = 0;
+const lastObservedSeq = new Map<string, number>();
 
 function tabKey(sessionId: string, tabId: string): string {
   return `${resolveSessionId(sessionId)}::${tabId || '-'}`;
+}
+
+/** A snapshot whose rows were returned to the agent for this tab (unlocks an ended slot). */
+export function noteInAppObservation(sessionId: string, tabId: string): void {
+  lastObservedSeq.set(tabKey(sessionId, tabId), ++observationSeq);
 }
 
 /** Ask the desktop app whether a lost operation can still send input. */
@@ -136,18 +167,6 @@ async function operationFinished(opId: string): Promise<boolean> {
   }
 }
 
-/** '' = the tab is free. Otherwise the OUTCOME UNKNOWN line (nothing was sent). */
-export async function inAppTabLockRefusal(sessionId: string, tabId: string): Promise<string> {
-  const key = tabKey(sessionId, tabId);
-  const pending = pendingByTab.get(key);
-  if (!pending) return '';
-  if (await operationFinished(pending.opId)) {
-    if (pendingByTab.get(key) === pending) pendingByTab.delete(key);
-    return '';
-  }
-  return finalActionOutcomeLine('unknown', `an earlier ${pending.route} on this tab got no reply and may still be sending input. Nothing new was sent. Wait a few seconds, observe the page, and do not repeat that action until you have checked it.`);
-}
-
 export type InAppInputFailure = 'refused' | 'locked' | 'manual' | 'gate' | 'reply' | 'lost';
 
 export class InAppInputError extends Error {
@@ -157,8 +176,59 @@ export class InAppInputError extends Error {
   }
 }
 
+const lostLine = (route: string) => finalActionOutcomeLine('unknown', `an earlier ${route} on this tab got no reply and may still be sending input. Nothing new was sent. Wait a few seconds, observe the page, and do not repeat that action until you have checked it.`);
+const endedLine = (route: string) => finalActionOutcomeLine('stale', `an earlier ${route} on this tab finished without a reply Prometheus could read. Nothing new was sent. Take browser_observe(action:"snapshot") to see what it did before sending more input on this tab.`);
+const BUSY_LINE = finalActionOutcomeLine('stale', 'another input on this tab is still running. Nothing new was sent. Wait for it to finish, observe the page, and retry.');
+
+/**
+ * Take this tab's input slot or throw a 'locked' InAppInputError (nothing
+ * sent). The check-and-take is synchronous; a lost operation is resolved
+ * through /op-status while its slot is marked "checking", and the slot is
+ * re-read after that await.
+ */
+async function acquireTabSlot(key: string, route: string): Promise<TabSlot> {
+  const slot = tabSlots.get(key);
+  if (slot?.state === 'ended' && (lastObservedSeq.get(key) || 0) > (slot.endedSeq || 0)) tabSlots.delete(key);
+  const current = tabSlots.get(key);
+  if (!current) {
+    const mine: TabSlot = { state: 'inflight', opId: '', route, since: Date.now() };
+    tabSlots.set(key, mine);
+    return mine;
+  }
+  if (current.state === 'inflight') throw new InAppInputError(BUSY_LINE, 'locked', '');
+  if (current.state === 'checking') throw new InAppInputError(lostLine(current.route), 'locked', '');
+  if (current.state === 'ended') throw new InAppInputError(endedLine(current.route), 'locked', '');
+  // Lost: ask whether it finished. Others see "checking" meanwhile.
+  current.state = 'checking';
+  const finished = await operationFinished(current.opId);
+  if (tabSlots.get(key) !== current) throw new InAppInputError(BUSY_LINE, 'locked', '');
+  if (!finished) {
+    current.state = 'lost';
+    throw new InAppInputError(lostLine(current.route), 'locked', '');
+  }
+  // Finished, but its effect is unknown: require a snapshot taken after this point.
+  current.state = 'ended';
+  current.endedSeq = ++observationSeq;
+  throw new InAppInputError(endedLine(current.route), 'locked', '');
+}
+
+/** '' = the tab is free (diagnostics/regressions; does not take the slot). */
+export function inAppTabSlotState(sessionId: string, tabId: string): '' | TabSlot['state'] {
+  return tabSlots.get(tabKey(sessionId, tabId))?.state || '';
+}
+
 /** Definitive refusals the desktop app reports before any input (see electron/main.js). */
 const DEFINITIVE_REFUSAL = /^(target_changed|op_refused|ref_refused):/;
+// Route-specific errors electron/main.js throws before any input of that
+// operation is dispatched (inputNativeBrowserSurface: the tab left this
+// session's registry, e.g. it closed; another key sequence already owns the tab).
+const PRE_INPUT_REFUSALS: Record<string, RegExp> = {
+  input: /^(Browser tab does not belong to this session\.|Browser tab already has an active input sequence\.)$/,
+};
+
+export function isDefinitiveInAppRefusal(route: string, message: string): boolean {
+  return DEFINITIVE_REFUSAL.test(message) || !!PRE_INPUT_REFUSALS[route]?.test(message);
+}
 
 export type InAppInputOptions = {
   tabId?: string;
@@ -174,56 +244,60 @@ export type InAppInputOptions = {
 /**
  * Send one input operation to the desktop app. Throws InAppInputError:
  *   refused  - the desktop app refused before any input (terminal)
- *   locked   - an earlier operation on this tab is still unresolved (nothing sent)
+ *   locked   - another operation on this tab is running, lost, or ended unobserved (nothing sent)
  *   manual   - this peer lacks the capability the action needs (nothing sent)
  *   gate     - beforeSend refused, e.g. the grant could not be reserved (nothing sent)
  *   reply    - the desktop app answered with an error (terminal; input may have happened)
- *   lost     - no usable reply (the tab stays locked until the op is reported finished)
+ *   lost     - no usable reply, or an unknown reply envelope (the tab stays locked
+ *              until the op is reported finished and the page is observed again)
  */
 export async function callInAppInput<T = any>(route: string, payload: Record<string, any>, options: InAppInputOptions = {}): Promise<T> {
   const sessionId = resolveSessionId(String(payload.sessionId || ''));
   const tabId = String(options.tabId || payload.tabId || getInHouseSession(sessionId)?.activeTabId || '');
-  const locked = await inAppTabLockRefusal(sessionId, tabId);
-  if (locked) throw new InAppInputError(locked, 'locked', '');
-  const caps = await getInAppFinalActionCapabilities();
-  if (options.requireDelivery && !hasInAppDeliveryCapability(caps)) {
-    throw new InAppInputError(finalActionOutcomeLine('blocked', 'this desktop app version cannot run approved in-app browser actions safely. Do this step yourself, or update Prometheus. Nothing was sent; the approval was not used.'), 'manual', '');
-  }
-  const opId = caps.opOnce ? `op_${randomUUID()}` : '';
-  if (options.beforeSend) {
-    const refused = options.beforeSend(opId);
-    if (refused) throw new InAppInputError(refused, 'gate', opId);
-  }
-  const scope = dialogScope.getStore();
-  const body: Record<string, any> = { ...payload, sessionId, ...(opId ? { opId } : {}) };
-  if (scope?.answer) {
-    if (opId && caps.scopedDialogs) body.dialog = scope.answer;
-    else if (!scope.notes.length) scope.notes.push('NOTE: dialog/dialog_text were not applied: this desktop app cannot scope a dialog answer to one action. Page dialogs keep their default answer.');
-  }
   const key = tabKey(sessionId, tabId);
-  const pending: PendingOp = { opId, since: Date.now(), route };
-  if (opId) pendingByTab.set(key, pending);
-  const finish = () => { if (pendingByTab.get(key) === pending) pendingByTab.delete(key); };
+  const slot = await acquireTabSlot(key, route);
+  const release = () => { if (tabSlots.get(key) === slot) tabSlots.delete(key); };
+  let opId = '';
   try {
-    const value = await callInHouseBrowser<T>(route, body, options.timeoutMs);
-    finish();
+    const caps = await getInAppFinalActionCapabilities();
+    if (options.requireDelivery && !hasInAppDeliveryCapability(caps)) {
+      throw new InAppInputError(finalActionOutcomeLine('blocked', 'this desktop app version cannot run approved in-app browser actions safely. Do this step yourself, or update Prometheus. Nothing was sent; the approval was not used.'), 'manual', '');
+    }
+    opId = caps.opOnce ? newInAppOperationId() : '';
+    if (options.beforeSend) {
+      const refused = options.beforeSend(opId);
+      if (refused) throw new InAppInputError(refused, 'gate', opId);
+    }
+    const scope = dialogScope.getStore();
+    const body: Record<string, any> = { ...payload, sessionId, ...(opId ? { opId } : {}) };
+    if (scope?.answer) {
+      if (opId && caps.scopedDialogs) body.dialog = scope.answer;
+      else if (!scope.notes.length) scope.notes.push('NOTE: dialog/dialog_text were not applied: this desktop app cannot scope a dialog answer to one action. Page dialogs keep their default answer.');
+    }
+    slot.opId = opId;
+    let value: T;
+    try {
+      value = await callInHouseBrowser<T>(route, body, options.timeoutMs);
+    } catch (err: any) {
+      const message = String(err?.message || err || '');
+      if (err?.inHouseReply !== true) {
+        // No usable reply (transport loss, timeout, unreadable or unknown
+        // envelope): the operation may still be running. Keep the tab locked.
+        if (opId && tabSlots.get(key) === slot) slot.state = 'lost';
+        options.onSettled?.(opId, 'ambiguous');
+        throw new InAppInputError(message, 'lost', opId);
+      }
+      if (isDefinitiveInAppRefusal(route, message)) {
+        options.onSettled?.(opId, 'refused');
+        throw new InAppInputError(message.replace(DEFINITIVE_REFUSAL, '').trim(), 'refused', opId);
+      }
+      options.onSettled?.(opId, 'ambiguous');
+      throw new InAppInputError(message, 'reply', opId);
+    }
     options.onSettled?.(opId, 'done');
     return value;
-  } catch (err: any) {
-    const message = String(err?.message || err || '');
-    if (err?.inHouseTransport === true) {
-      // No usable reply: the operation may still be running. Keep the tab locked.
-      if (!opId) finish();
-      options.onSettled?.(opId, 'ambiguous');
-      throw new InAppInputError(message, 'lost', opId);
-    }
-    finish();
-    if (DEFINITIVE_REFUSAL.test(message)) {
-      options.onSettled?.(opId, 'refused');
-      throw new InAppInputError(message.replace(DEFINITIVE_REFUSAL, '').trim(), 'refused', opId);
-    }
-    options.onSettled?.(opId, 'ambiguous');
-    throw new InAppInputError(message, 'reply', opId);
+  } finally {
+    if (slot.state !== 'lost') release();
   }
 }
 
@@ -234,12 +308,14 @@ export function describeInAppInputFailure(verb: string, err: unknown): string {
   if (!e) return `ERROR: In-house browser ${verb} failed: ${message}`;
   if (e.kind === 'locked' || e.kind === 'manual' || e.kind === 'gate') return `ERROR: ${message}`;
   if (e.kind === 'refused') return `ERROR: ${finalActionOutcomeLine('stale', `${message.replace(/\s*Take browser_observe\(action:"snapshot"\) and retry with a ref from it\.?$/, '')} Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`)}`;
-  if (e.kind === 'lost') return `ERROR: ${finalActionOutcomeLine('unknown', `the desktop app did not answer the ${verb} (${message}). It may have been sent. Observe the page before doing anything else; this tab is locked until that ${verb} finishes.`)}`;
+  if (e.kind === 'lost') return `ERROR: ${finalActionOutcomeLine('unknown', `the desktop app did not answer the ${verb} (${message}). It may have been sent. Observe the page before doing anything else; this tab is locked until that ${verb} finishes and the page is observed again.`)}`;
   return `ERROR: In-house browser ${verb} failed: ${message}`;
 }
 
 // Errors the desktop app raises around a click-and-download (electron/browser-download.cjs, main.js click).
-const DOWNLOAD_AFTER_CLICK = /^(Timed out waiting for this tab to finish downloading|Download (cancelled|interrupted)|The download tab closed)/;
+// Only a download item that started and then ended proves the click was sent. A
+// timeout or a closed tab can happen before the click, so it is outcome unknown.
+const DOWNLOAD_AFTER_CLICK = /^Download (cancelled|interrupted)\./;
 const DOWNLOAD_BEFORE_CLICK = /^(Invalid download spool|Download spool unavailable|A download is already pending on this tab|Target element not found|Download tab changed before the click)/;
 
 /** Receipt line for a failed click-and-download: "Click done, no file", nothing sent, or outcome unknown. */
@@ -249,7 +325,7 @@ export function describeInAppDownloadFailure(err: unknown): string {
   if (err.kind !== 'reply') return describeInAppInputFailure('download click', err);
   if (DOWNLOAD_AFTER_CLICK.test(message)) return `ERROR: Click done, no file: ${message} Check the page before clicking again.`;
   if (DOWNLOAD_BEFORE_CLICK.test(message)) return `ERROR: ${finalActionOutcomeLine('stale', `${message} No click was sent. Take browser_observe(action:"snapshot") and retry.`)}`;
-  return `ERROR: ${finalActionOutcomeLine('unknown', `${message} The click may have happened and no file was saved. Observe the page before clicking again.`)}`;
+  return `ERROR: ${finalActionOutcomeLine('unknown', `${message} The click may or may not have been sent, and no file was saved. Observe the page before clicking again.`)}`;
 }
 
 // --- target classification -------------------------------------------------------------
@@ -257,6 +333,7 @@ export function describeInAppDownloadFailure(err: unknown): string {
 export type InAppTarget = { ref?: unknown; selector?: string; x?: number; y?: number };
 
 type LiveElement = { ref?: unknown; role?: unknown; name?: unknown; isInput?: unknown; selector?: unknown; frame?: unknown; bounds?: { x?: number; y?: number; width?: number; height?: number } };
+type LiveRead = { elements?: unknown; framesScanned?: unknown; viewportWidth?: unknown; viewportHeight?: unknown };
 
 // Electron's snapshot covers at most 240 main-page controls (native-browser-frames.js).
 const MAIN_ELEMENT_LIMIT = 240;
@@ -264,32 +341,44 @@ const MAIN_ELEMENT_LIMIT = 240;
 /**
  * Live owner(s) of an unresolved target, from a fresh structured read of the
  * page (no user activation, not published as the session's ref table).
- * null = unreadable. [] = nothing actionable there (an ordinary point).
+ * labels null = unreadable, [] = nothing actionable there (an ordinary point).
+ * outside = the point is not inside the page's viewport (refused: the desktop
+ * app would dispatch a different point than the one classified).
  */
-async function readLiveOwners(sessionId: string, target: InAppTarget): Promise<string[] | null> {
-  let read: { elements?: unknown } | null = null;
-  try { read = await callInHouseBrowser('snapshot', { sessionId }, 15_000); } catch { return null; }
+async function readLiveOwners(sessionId: string, target: InAppTarget): Promise<{ labels: string[] | null; outside?: boolean }> {
+  let read: LiveRead | null = null;
+  try { read = await callInHouseBrowser('snapshot', { sessionId }, 15_000); } catch { return { labels: null }; }
   const elements = (Array.isArray(read?.elements) ? read!.elements : null) as LiveElement[] | null;
-  if (!elements) return null;
+  if (!elements) return { labels: null };
   const label = (el: LiveElement) => inAppTargetLabel({ role: String(el.role || ''), name: String(el.name || ''), isInput: el.isInput === true });
   if (target.selector !== undefined) {
     const selector = String(target.selector || '').trim();
     // Only an exact id selector can be tied to a structured element without running page script.
     const owner = /^#[A-Za-z_][\w-]*$/.test(selector) ? elements.find((el) => !el.frame && String(el.selector || '') === selector) : undefined;
-    return owner ? [label(owner)] : null;
+    return { labels: owner ? [label(owner)] : null };
   }
   const x = Number(target.x);
   const y = Number(target.y);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { labels: null };
+  const vw = Number(read?.viewportWidth);
+  const vh = Number(read?.viewportHeight);
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return { labels: null };
+  if (x < 0 || y < 0 || x >= vw || y >= vh) return { labels: null, outside: true };
   const hits = elements.filter((el) => {
     const b = el.bounds;
     return !!b && [b.x, b.y, b.width, b.height].every((v) => typeof v === 'number' && Number.isFinite(v))
       && x >= b.x! && x <= b.x! + b.width! && y >= b.y! && y <= b.y! + b.height!;
   });
-  if (hits.length) return hits.map(label);
-  // Nothing found under the point: only trust that if the read was complete.
+  if (hits.length) return { labels: hits.map(label) };
+  // Nothing found under the point: trust that only when the read is known
+  // complete. The main page must be under its element cap, and no child frame
+  // may have been scanned: a frame's scan can fail or stop at its own limit,
+  // and the snapshot carries no frame bounds, so a protected control inside
+  // any frame could hide under an "empty" point.
   const mainCount = elements.filter((el) => !el.frame).length;
-  return mainCount >= MAIN_ELEMENT_LIMIT ? null : [];
+  const frameRows = elements.length - mainCount;
+  if (mainCount >= MAIN_ELEMENT_LIMIT || frameRows > 0 || read?.framesScanned !== 0) return { labels: null };
+  return { labels: [] };
 }
 
 function describeTarget(target: InAppTarget): string {
@@ -297,11 +386,24 @@ function describeTarget(target: InAppTarget): string {
   return `(${Number(target.x)}, ${Number(target.y)})`;
 }
 
+/** '' = an x/y pair the desktop app will dispatch unchanged (finite, not negative). */
+function coordinateRefusal(target: InAppTarget): string {
+  if (target.x === undefined && target.y === undefined) return '';
+  const x = target.x as unknown;
+  const y = target.y as unknown;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+    return finalActionOutcomeLine('unsupported', `coordinates must be finite, non-negative numbers inside the page (got ${describeTarget(target)}). Nothing was sent. Take a fresh screenshot or snapshot and use a point inside the page, or a ref.`);
+  }
+  return '';
+}
+
 /**
  * Executor-level gate for in-app pointer actions ('' = allowed). Refs must be
  * whole numbers in the rows the caller was shown; selectors and coordinates
- * are classified live by what is there. Protected or unreadable targets are
- * refused before input. Protected targets are always manual in PR A.
+ * are classified live by what is there. Coordinates must be finite and inside
+ * the viewport, so the point classified is the point dispatched. Protected or
+ * unreadable targets are refused before input. Protected targets are always
+ * manual in PR A.
  */
 export async function inAppTargetRefusal(
   sessionId: string,
@@ -315,6 +417,8 @@ export async function inAppTargetRefusal(
   for (const target of targets) {
     const parsed = parseStrictRef(target.ref);
     if (parsed.kind === 'invalid') return strictRefRefusal('ref', parsed.raw);
+    const badPoint = parsed.kind === 'ref' ? '' : coordinateRefusal(target);
+    if (badPoint) return badPoint;
     if (mode === 'off') continue;
     let labels: string[];
     if (parsed.kind === 'ref') {
@@ -323,10 +427,13 @@ export async function inAppTargetRefusal(
       labels = [inAppTargetLabel(row)];
     } else if (target.selector !== undefined || target.x !== undefined || target.y !== undefined) {
       const live = await readLiveOwners(resolved, target);
-      if (live === null) {
+      if (live.outside) {
+        return finalActionOutcomeLine('unsupported', `${describeTarget(target)} is outside the page's visible area. Nothing was sent. Take a fresh screenshot or snapshot and use a point inside the page, or a ref.`);
+      }
+      if (live.labels === null) {
         return finalActionOutcomeLine('unsupported', `Prometheus could not read what is at ${describeTarget(target)} without running page script, so it cannot tell whether it is a final action. Nothing was sent. Take browser_observe(action:"snapshot") and use a ref from it.`);
       }
-      labels = live;
+      labels = live.labels;
     } else {
       continue;
     }
@@ -338,6 +445,18 @@ export async function inAppTargetRefusal(
     }
   }
   return '';
+}
+
+/**
+ * Row authority for in-app refs that are not pointer actions (fill, upload):
+ * '' = absent or a ref in the rows the caller was shown; otherwise the refusal.
+ */
+export function inAppRefRowRefusal(sessionId: string, name: string, ref: unknown): string {
+  const parsed = parseStrictRef(ref);
+  if (parsed.kind === 'invalid') return strictRefRefusal(name, parsed.raw);
+  if (parsed.kind === 'absent') return '';
+  if (getInAppRefTarget(resolveSessionId(sessionId), parsed.ref)) return '';
+  return finalActionOutcomeLine('stale', `@${parsed.ref} is not in the browser snapshot rows you were shown. Nothing was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`);
 }
 
 // --- backend pinning (click-and-download) ------------------------------------------------
@@ -356,9 +475,10 @@ const POINTER_OPS = new Set(['browser:click', 'browser:click_and_download', 'bro
 /**
  * Checks for request_final_action_approval before any card is shown or any
  * goal-policy grant is issued ('' = proceed). The scope must name a tool and
- * a target; browser refs must be whole numbers; an in-app ref must be in the
- * rows the caller was shown; and a protected in-app click or drag is manual
- * only in this version, so no approval is requested for it.
+ * the target its operation needs; browser refs must be whole numbers; for any
+ * in-app browser operation every ref must be in the rows the caller was
+ * shown; and a protected in-app click or drag is manual only in this version,
+ * so no approval is requested for it.
  */
 export function finalActionRequestRefusal(sessionId: string, nextToolName: unknown, nextToolArgs: unknown): string {
   const args = nextToolArgs && typeof nextToolArgs === 'object' && !Array.isArray(nextToolArgs) ? (nextToolArgs as Record<string, any>) : undefined;
@@ -373,12 +493,13 @@ export function finalActionRequestRefusal(sessionId: string, nextToolName: unkno
     if (parsed.kind === 'invalid') return strictRefRefusal(`next_tool_args.${name}`, parsed.raw).replace('Nothing was sent.', 'No approval was requested.');
   }
   const resolved = resolveSessionId(sessionId);
-  if (!POINTER_OPS.has(op) || !getInHouseSession(resolved)) return '';
+  if (!getInHouseSession(resolved)) return '';
   for (const name of BROWSER_REF_ARGS) {
     const parsed = parseStrictRef(args?.[name]);
     if (parsed.kind !== 'ref') continue;
     const row = getInAppRefTarget(resolved, parsed.ref);
     if (!row) return finalActionOutcomeLine('stale', `@${parsed.ref} is not in the browser snapshot rows you were shown, so it cannot be approved. No approval was requested. Take browser_observe(action:"snapshot") and use a ref from it.`);
+    if (!POINTER_OPS.has(op)) continue;
     const label = inAppTargetLabel(row);
     const cls = classifyFinalActionTarget({ surface: 'browser', toolName: op === 'browser:drag' ? 'browser_drag' : 'browser_click', intent: label });
     if (cls.level !== 'ordinary') return finalActionManualHandoff(label, op === 'browser:drag' ? 'Drag' : 'Press').replace('Nothing was sent.', 'No approval was requested.');

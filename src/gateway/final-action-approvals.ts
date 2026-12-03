@@ -94,6 +94,16 @@ const NON_TARGET_KEYS = new Set([
   'action', 'final_action_approval_id', 'finalActionApprovalId', 'observe', 'capture_after', 'fast',
   'dialog', 'dialog_text', 'timeout_ms', 'filename_hint', 'output_dir', 'steps', 'verify', 'hold_ms', 'tab_id',
 ]);
+// Modifiers of an action that do not name what it acts on ({button:"left"} binds no control).
+const MODIFIER_KEYS = new Set([
+  'button', 'clicks', 'click_count', 'double', 'double_click', 'modifiers', 'delay_ms', 'wait_ms', 'text_mode',
+]);
+// Keys that do not change what the action does, so they are not compared between the grant and the call.
+// `action` is compared through the canonical operation (and directly when both sides carry it).
+const MATCH_IGNORED_KEYS = new Set([
+  'final_action_approval_id', 'finalActionApprovalId', 'observe', 'capture_after', 'fast', 'timeout_ms', 'verify',
+  'filename_hint', 'output_dir',
+]);
 
 const DRAG_ENDPOINT_KEYS = ['from_ref', 'from_x', 'from_y', 'to_ref', 'to_x', 'to_y'] as const;
 
@@ -120,33 +130,84 @@ export function dragGrantEndpointError(grantArgs: Record<string, any> | undefine
   return '';
 }
 
+function present(args: Record<string, any>, key: string): boolean {
+  const v = args[key];
+  return v != null && v !== '' && !(Array.isArray(v) && !v.length);
+}
+
+/**
+ * What a scope must name for its operation ('' = it names one). A wrapper or
+ * modifier alone ({button:"left"}, {action:"click"}) never names a target.
+ */
+function operationTargetError(nextToolName: unknown, args: Record<string, any>): string {
+  const op = canonicalOperation(nextToolName, args);
+  const has = (key: string) => present(args, key);
+  const point = (prefix = '') => has(`${prefix}x`) && has(`${prefix}y`);
+  const control = has('ref') || has('selector') || has('element') || has('element_name');
+  const text = typeof args.text === 'string';
+  const raw = normalizeToolName(nextToolName).toLowerCase();
+  const isFill = raw === 'browser_fill' || (raw === 'browser_act' && String(args.action || '').trim().toLowerCase() === 'fill');
+  switch (op) {
+    case 'browser:click':
+    case 'browser:click_and_download':
+      return control || point() ? '' : 'This approval does not name the control it is for (next_tool_args needs ref, selector or element, or x and y).';
+    case 'browser:vision_click':
+      return point() ? '' : 'This approval does not name the point it is for (next_tool_args needs x and y).';
+    case 'browser:vision_type':
+      return point() && text ? '' : 'This approval does not name the point and text it is for (next_tool_args needs x, y and text).';
+    case 'browser:drag':
+      return (has('from_ref') || point('from_')) && (has('to_ref') || point('to_')) ? '' : 'This approval for browser_drag must bind both ends of the drag (next_tool_args needs from_ref or from_x/from_y, and to_ref or to_x/to_y).';
+    case 'browser:key':
+      return has('key') || has('keys') || has('sequence') ? '' : 'This approval does not name the key it is for (next_tool_args needs key, keys or sequence).';
+    case 'browser:type':
+      if (isFill) return control && text ? '' : 'This approval does not name the field and text it is for (next_tool_args needs ref or selector, and text).';
+      return text ? '' : 'This approval does not name the text it is for (next_tool_args needs text).';
+    case 'browser:upload_file':
+      return (has('ref') || has('selector')) && (has('file_path') || has('file_paths')) ? '' : 'This approval does not name the file input and files it is for (next_tool_args needs ref or selector, and file_path or file_paths).';
+    default: {
+      const targetKeys = Object.keys(args).filter((key) => !NON_TARGET_KEYS.has(key) && !MODIFIER_KEYS.has(key) && present(args, key));
+      return targetKeys.length ? '' : 'This approval does not name its target (next_tool_args is empty).';
+    }
+  }
+}
+
 /**
  * Why a grant scope cannot authorize anything ('' = it binds a target). An
  * empty or legacy scope (no next_tool_name, or next_tool_args naming no
- * target) never matches a protected operation: it is the "approve whatever
- * comes next" grant the gate must not honour.
+ * target for its operation) never matches a protected operation: it is the
+ * "approve whatever comes next" grant the gate must not honour.
  */
 export function finalActionScopeError(nextToolName: unknown, nextToolArgs: Record<string, any> | undefined): string {
   if (!normalizeToolName(nextToolName)) return 'This approval does not name the tool it is for (next_tool_name).';
   const args = nextToolArgs && typeof nextToolArgs === 'object' ? nextToolArgs : {};
-  const targetKeys = Object.keys(args).filter((key) => !NON_TARGET_KEYS.has(key) && args[key] != null && args[key] !== '');
-  if (!targetKeys.length) return 'This approval does not name its target (next_tool_args is empty).';
+  if (!Object.keys(args).some((key) => !NON_TARGET_KEYS.has(key) && present(args, key))) return 'This approval does not name its target (next_tool_args is empty).';
+  return operationTargetError(nextToolName, args);
+}
+
+/**
+ * The call must do exactly what was approved: every action-defining argument
+ * of either side is compared, so an argument the call adds (another ref, a
+ * selector, a dialog answer) that the grant does not carry is a mismatch.
+ * '' = match, otherwise the first differing key.
+ */
+function argsMismatch(expected: Record<string, any> | undefined, actual: Record<string, any> | undefined): string {
+  if (!expected || typeof expected !== 'object' || !Object.keys(expected).length) return '(no bound arguments)';
+  const actualObj = actual && typeof actual === 'object' ? actual : {};
+  const keys = new Set([...Object.keys(expected), ...Object.keys(actualObj)]);
+  for (const key of keys) {
+    if (MATCH_IGNORED_KEYS.has(key)) continue;
+    const left = (expected as any)[key];
+    const right = (actualObj as any)[key];
+    const leftAbsent = left === undefined || left === null;
+    const rightAbsent = right === undefined || right === null;
+    if (leftAbsent && rightAbsent) continue;
+    // A wrapper `action` on one side only was already compared via canonicalOperation.
+    if (key === 'action' && (leftAbsent || rightAbsent)) continue;
+    if (JSON.stringify(normalizeComparableValue(left)) !== JSON.stringify(normalizeComparableValue(right))) return key;
+  }
   return '';
 }
 
-function expectedArgsMatch(expected: Record<string, any> | undefined, actual: Record<string, any> | undefined): boolean {
-  if (!expected || typeof expected !== 'object' || !Object.keys(expected).length) return false;
-  const actualObj = actual && typeof actual === 'object' ? actual : {};
-  for (const [key, expectedValue] of Object.entries(expected)) {
-    if (key === 'final_action_approval_id') continue;
-    // Wrapper `action` is consumed by the wrapper; canonicalOperation already compared it.
-    if (key === 'action' && !(key in actualObj)) continue;
-    const left = normalizeComparableValue(expectedValue);
-    const right = normalizeComparableValue((actualObj as any)[key]);
-    if (JSON.stringify(left) !== JSON.stringify(right)) return false;
-  }
-  return true;
-}
 
 
 export function createFinalActionApprovalScope(input: {
@@ -229,8 +290,9 @@ export function checkFinalActionApproval(input: GrantCheckInput, opId = ''): Fin
     const endpointError = dragGrantEndpointError(grant.nextToolArgs, input.toolArgs);
     if (endpointError) return { ok: false, code: 'mismatch', message: endpointError };
   }
-  if (!expectedArgsMatch(grant.nextToolArgs, input.toolArgs)) {
-    return { ok: false, code: 'mismatch', message: 'Final-action approval does not match this tool call.' };
+  const differs = argsMismatch(grant.nextToolArgs, input.toolArgs);
+  if (differs) {
+    return { ok: false, code: 'mismatch', message: `Final-action approval does not match this tool call (${differs} differs from the approved call; the call must use exactly the approved arguments).` };
   }
   return { ok: true, grant };
 }

@@ -272,7 +272,8 @@ export function inAppTargetLabel(target: Pick<InAppRefTarget, 'role' | 'name' | 
  */
 export function buildInAppDispatchExpectation(sessionId: string, refs: unknown[], gatedGeneration?: number):
   { expect?: { url: string; tabId: string; generation: number; targets: InAppRefTarget[] }; error?: string } {
-  const given = refs.filter((ref) => ref !== undefined && ref !== null && ref !== '');
+  // Only an omitted ref is absent: an explicit "" (or 0, "1", 1.5) is refused, never dropped.
+  const given = refs.filter((ref) => ref !== undefined && ref !== null);
   const bad = given.find((ref) => !isWholeRef(ref));
   if (bad !== undefined) return { error: `ref ${JSON.stringify(bad)} is not a whole number (use a whole-number ref from the latest snapshot)` };
   const wanted = given as number[];

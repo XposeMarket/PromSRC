@@ -118,11 +118,12 @@ export function finalActionManualHandoff(label: string, verb: 'Press' | 'Drag' =
 export type StrictRef = { kind: 'absent' } | { kind: 'ref'; ref: number } | { kind: 'invalid'; raw: unknown };
 
 /**
- * Snapshot refs are whole JSON numbers >= 1. Strings ("12", "@12"), fractions
- * and zero are refused, never coerced or floored.
+ * Snapshot refs are whole JSON numbers >= 1. Strings ("12", "@12", and an
+ * explicitly supplied ""), fractions and zero are refused, never coerced,
+ * floored or treated as "no ref". Only an omitted (undefined/null) ref is absent.
  */
 export function parseStrictRef(raw: unknown): StrictRef {
-  if (raw === undefined || raw === null || raw === '') return { kind: 'absent' };
+  if (raw === undefined || raw === null) return { kind: 'absent' };
   if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) return { kind: 'ref', ref: raw };
   return { kind: 'invalid', raw };
 }

@@ -82,9 +82,13 @@ endless refused rounds, and check the runtime refuses them.
   names, OCR text, set-of-marks labels). The target is classified before any
   approval is looked at; an approval is reserved for one operation and spent
   only when input may have been sent, so a refused or mismatched call spends
-  nothing. An approval must name its exact next call (tool and target); an
-  empty scope never authorizes anything. Click and click-and-download are
-  separate operations. Hand-off targets (CAPTCHA, password change, safety
+  nothing. An approval must name its exact next call: the tool and the target
+  that operation needs (a click names a ref, selector/element or x+y; a drag
+  both ends; a key press the key; a fill the field and text). A modifier alone
+  (`{button:"left"}`) or an empty scope never authorizes anything, and the
+  call must match every action-defining argument of the grant (an extra ref,
+  selector, tab or dialog answer is a mismatch). Click and click-and-download
+  are separate operations. Hand-off targets (CAPTCHA, password change, safety
   bypass) are refused even with an approval.
 - **In-app (Electron) browser, current guarantees.** A click, right-click or
   click-and-download on a target that classifies as a final action
@@ -95,18 +99,32 @@ endless refused rounds, and check the runtime refuses them.
   element under the click point right before input. Refs are whole numbers,
   checked at the tool schema, the gateway and the desktop-app RPC; a ref that
   was cut from (or never in) the snapshot rows returned to the agent can
-  neither act nor be approved. Every in-app input carries an operation id the
-  desktop app accepts once; if its reply is lost, that tab refuses further
-  agent input until the desktop app reports the operation finished. A page
-  dialog answer (`dialog`, `dialog_text`) is armed only for an input the gate
-  allowed, only on that tab, and cleared when that operation ends. Snapshot
+  neither act nor be approved; this holds for fill and upload refs too, and
+  internal reads (scroll-collect deltas) never add refs. Every in-app input
+  carries an operation id (`op_<monotonic ms>-<uuid>`) the desktop app
+  accepts once, including after it evicts old ids (an eviction watermark
+  refuses every older id). One agent input runs per tab at a time. If an
+  input's reply is lost or unreadable, that tab refuses further agent input
+  until the desktop app reports the operation finished and the page has been
+  observed again; a click-and-download that times out is reported as
+  `OUTCOME UNKNOWN`, not as a click. A page dialog answer (`dialog`,
+  `dialog_text`) is armed only after the desktop app's own target check
+  passed, only on that tab, for one operation at a time, and is cleared by
+  that operation (awaited) before it is reported finished. Snapshot
   and frame reads do not give the page user activation. A desktop app that
   does not advertise this capability gets manual-only for approved input,
   never a legacy dispatch.
 - **In-app, not covered yet.** Selector and coordinate targets
   (`vision_click`, coordinate drags, selector clicks such as the smoke runner)
   are classified live from a fresh structured read of what is under the point:
-  protected or unreadable targets are refused. This is live classification,
+  protected or unreadable targets are refused. Coordinates must be finite,
+  non-negative and inside the viewport (the point classified is the point
+  pressed). A point with nothing under it is trusted only when the read is
+  complete: fewer than 240 main-page controls and no child frame scanned (the
+  snapshot carries no frame bounds, and a frame scan can fail or hit its own
+  limit), so on pages with iframes such points are refused. Residual: a frame
+  scan that throws outright is logged by the desktop app but is not visible in
+  the snapshot result. This is live classification,
   not identity-bound delivery: the page can change between that read and the
   press. A selector other than a plain `#id` cannot be read without page
   script and is refused while the gate is on. Delivering an approved

@@ -24,7 +24,7 @@ import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './d
 import { setLastBrowserScreenshot } from './state.js';
 import { isPasteChord, pasteKeyRefusal, PASTE_REFUSAL } from './key-chords.js';
 import { buildInAppDispatchExpectation, rememberInAppSnapshotElements } from './sessions.js';
-import { callInAppInput, describeInAppDownloadFailure, describeInAppInputFailure, inAppTargetRefusal } from './inapp-final-action.js';
+import { callInAppInput, describeInAppDownloadFailure, describeInAppInputFailure, inAppRefRowRefusal, inAppTargetRefusal, noteInAppObservation } from './inapp-final-action.js';
 import { ensureBrowserOutputDir, persistBrowserDownload } from './downloads.js';
 import { assertCanonicalPathInsideSync } from '../../tools/workspace-boundary.js';
 import fs from 'fs';
@@ -77,11 +77,18 @@ export async function browserOpenInHouse(
   }
 }
 
-export async function browserSnapshotInHouse(sessionId: string): Promise<string> {
+/**
+ * In-app snapshot. publish (default true) = this text is returned to the agent:
+ * its rows become the refs the agent may act on, and it counts as observing
+ * the tab. publish:false is an internal read (e.g. scroll-collect, which
+ * returns only deltas): it never widens or replaces the published rows.
+ */
+export async function browserSnapshotInHouse(sessionId: string, options: { publish?: boolean } = {}): Promise<string> {
   const resolved = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolved);
   if (recovery?.error) return recovery.error;
   if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
+  const publish = options.publish !== false;
   try {
     const result: any = await callInHouseBrowser('snapshot', { sessionId: resolved });
     if (typeof result?.snapshot !== 'string' || !result.snapshot.trim()) {
@@ -95,9 +102,12 @@ export async function browserSnapshotInHouse(sessionId: string): Promise<string>
     const rendered = Array.isArray(result.elements)
       ? renderInAppSnapshotRows(result)
       : { text: boundedBrowserSnapshot(result.snapshot.trim()), elements: [] };
-    rememberInAppSnapshotElements(resolved, { tabId: inHouse.activeTabId, url: String(result.url || ''), elements: rendered.elements });
-    inHouse.lastSnapshot = rendered.text;
-    inHouse.lastSnapshotAt = Date.now();
+    if (publish) {
+      rememberInAppSnapshotElements(resolved, { tabId: inHouse.activeTabId, url: String(result.url || ''), elements: rendered.elements });
+      noteInAppObservation(resolved, inHouse.activeTabId);
+      inHouse.lastSnapshot = rendered.text;
+      inHouse.lastSnapshotAt = Date.now();
+    }
     const snapshot = rendered.text;
     broadcastInHouseBrowserStatus(resolved, 'browser_snapshot', 'Snapshot captured from Prometheus in-house browser.', {
       active: true,
@@ -182,7 +192,8 @@ export async function browserClickInHouse(
   const right = options?.button === 'right';
   const verb = right ? 'Right-clicked' : 'Clicked';
   try {
-    const clicked: any = await callInAppInput('click', { sessionId: resolved, ref: hasRef ? requestedRef : 0, selector: requestedSelector, ...(right ? { button: 'right' } : {}), ...(bound.expect ? { expect: bound.expect } : {}) });
+    // Only the target actually used is sent (never a 0/"" sentinel for the other).
+    const clicked: any = await callInAppInput('click', { sessionId: resolved, ...(hasRef ? { ref: requestedRef } : { selector: requestedSelector }), ...(right ? { button: 'right' } : {}), ...(bound.expect ? { expect: bound.expect } : {}) });
     nativeRpcMs = performance.now() - startedAt;
     const clickNote = clicked?.warning ? `\nWARNING: ${clicked.warning}` : '';
     if (shouldReturnSnapshot(observeMode)) {
@@ -218,15 +229,19 @@ export async function browserFillInHouse(
   const resolved = resolveSessionId(sessionId);
   const inHouse = getInHouseSession(resolved);
   if (!inHouse) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
-  const requestedSelector = typeof target === 'object' && target !== null ? String(target.selector || '').trim() : '';
   const parsedRef = parseStrictRef(typeof target === 'object' && target !== null ? target.ref : target);
   if (parsedRef.kind === 'invalid') return `ERROR: ${strictRefRefusal('ref', parsedRef.raw)}`;
   const requestedRef = parsedRef.kind === 'ref' ? parsedRef.ref : 0;
+  // A ref wins over a selector (as for clicks), and only the target used is sent.
+  const requestedSelector = !requestedRef && typeof target === 'object' && target !== null ? String(target.selector || '').trim() : '';
   if (!requestedSelector && !requestedRef) {
     return 'ERROR: In-house browser fill currently requires ref or selector.';
   }
+  // Ref authority: only a ref in the snapshot rows the caller was shown.
+  const unshown = requestedRef ? inAppRefRowRefusal(resolved, 'ref', requestedRef) : '';
+  if (unshown) return `ERROR: ${unshown}`;
   try {
-    const filled: any = await callInAppInput('fill', { sessionId: resolved, ref: requestedRef, selector: requestedSelector, text: String(text || '') });
+    const filled: any = await callInAppInput('fill', { sessionId: resolved, ...(requestedRef ? { ref: requestedRef } : { selector: requestedSelector }), text: String(text || '') });
     const summary = describeInHouseFill(requestedSelector || `@${requestedRef}`, filled, String(text || ''));
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_fill');
     if (shouldReturnSnapshot(observeMode)) {
@@ -240,6 +255,28 @@ export async function browserFillInHouse(
     return summary;
   } catch (err: any) {
     return describeInAppInputFailure('fill', err);
+  }
+}
+
+/**
+ * File upload into an in-app file input. Same input path as other actions
+ * (op id, per-tab slot), and a ref must be in the rows the caller was shown.
+ */
+export async function browserUploadFileInHouse(sessionId: string, target: { ref?: unknown; selector?: string }, filePaths: string[]): Promise<string> {
+  const resolved = resolveSessionId(sessionId);
+  if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
+  const parsed = parseStrictRef(target.ref);
+  if (parsed.kind === 'invalid') return `ERROR: ${strictRefRefusal('ref', parsed.raw)}`;
+  const unshown = parsed.kind === 'ref' ? inAppRefRowRefusal(resolved, 'ref', parsed.ref) : '';
+  if (unshown) return `ERROR: ${unshown}`;
+  const selector = parsed.kind === 'ref' ? '' : String(target.selector || '').trim();
+  try {
+    const result = await callInAppInput<{ count: number; names: string[] }>('upload-file', {
+      sessionId: resolved, ...(parsed.kind === 'ref' ? { ref: parsed.ref } : selector ? { selector } : {}), file_paths: filePaths,
+    });
+    return `Selected ${result.count} file(s): ${result.names.join(', ')}. Check the page to confirm processing; nothing was published.`;
+  } catch (err: any) {
+    return describeInAppInputFailure('upload', err);
   }
 }
 
@@ -419,7 +456,9 @@ function dragEndPayload(end: InHouseDragEnd, label: string): InHouseDragEnd | st
   if (parsed.kind === 'invalid') return strictRefRefusal(label === 'start' ? 'from_ref' : 'to_ref', parsed.raw);
   if (parsed.kind === 'ref') return { ref: parsed.ref };
   if (end.selector) return { selector: String(end.selector) };
-  if (Number.isFinite(Number(end.x)) && Number.isFinite(Number(end.y)) && end.x !== undefined && end.y !== undefined) return { x: Number(end.x), y: Number(end.y) };
+  // Whole pixels, as the desktop app dispatches them, so the point the gate
+  // classifies is the point that is pressed (negative or off-page points are refused by the gate).
+  if (Number.isFinite(Number(end.x)) && Number.isFinite(Number(end.y)) && end.x !== undefined && end.y !== undefined) return { x: Math.round(Number(end.x)), y: Math.round(Number(end.y)) };
   return `the drag ${label} needs a ref (from_ref/to_ref) or x and y (from_x/from_y, to_x/to_y).`;
 }
 
