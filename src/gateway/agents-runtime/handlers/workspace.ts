@@ -1797,6 +1797,10 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         // accidentally, and the `/k` launcher below left every such shell
         // open indefinitely.
         const wantVisible = args.visible === true;
+        const yieldOnOutput = args.yield_on_output ?? args.yieldOnOutput;
+        if (yieldOnOutput != null && (typeof yieldOnOutput !== 'string' || !yieldOnOutput.trim() || yieldOnOutput.length > 256 || wantVisible || args.elevated)) {
+          return { name, args, result: 'yield_on_output requires a non-elevated captured command and 1 to 256 characters of nonblank text.', error: true };
+        }
         let commandCwd: { cwd: string; displayCwd: string };
         try {
           commandCwd = resolveRunCommandCwd(args.cwd);
@@ -1862,13 +1866,19 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             toolCallId: deps.toolCallId,
           });
         };
-        const yieldedCommandResult = (captured: { runId?: string; stdout: string }) => ({
-          name,
-          args,
-          result: `${normalizedCmd} [still running] run=${captured.runId || 'n/a'} cwd=${commandCwd.displayCwd}\n${capCommandOutput(captured.stdout, { maxChars: args.maxChars ?? args.max_chars, runId: captured.runId }) || '(no output yet)'}\nFor the exit result, call workspace_run(action:"wait", runId:"${captured.runId}", timeout_ms:120000).`,
-          error: false,
-          extra: { runId: captured.runId, stillRunning: true },
-        });
+        const yieldedCommandResult = (captured: { runId?: string; stdout: string; outputMatched?: boolean }) => {
+          const status = captured.outputMatched ? 'output matched; exit pending' : 'still running';
+          const output = capCommandOutput(captured.stdout, { maxChars: args.maxChars ?? args.max_chars, runId: captured.runId });
+          const next = captured.outputMatched
+            ? 'Continue work that depends on this output.'
+            : `For the exit result, call workspace_run(action:"wait", runId:"${captured.runId}", timeout_ms:120000).`;
+          return {
+            name, args,
+            result: `${normalizedCmd} [${status}] run=${captured.runId || 'n/a'} cwd=${commandCwd.displayCwd}\n${output || '(no output yet)'}\n${next}`,
+            error: false,
+            extra: { runId: captured.runId, stillRunning: true, ...(captured.outputMatched ? { outputMatched: true } : {}) },
+          };
+        };
         let execCmd = '';
 
         // 1. Check allowlist (exact match)
@@ -1920,6 +1930,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
                 toolCallId: deps.toolCallId,
                 workspacePath,
                 yieldTimeMs,
+                yieldOnOutput,
                 cancellation: deps.abortSignal,
                 onOutput: onCommandOutput,
               });
@@ -1971,6 +1982,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
                 toolCallId: deps.toolCallId,
                 workspacePath,
                 yieldTimeMs,
+                yieldOnOutput,
                 cancellation: deps.abortSignal,
                 onOutput: onCommandOutput,
               });
@@ -2007,6 +2019,9 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
           }
         }
 
+        if (yieldOnOutput != null) {
+          return { name, args, result: 'yield_on_output is only available for captured commands.', error: true };
+        }
         if (!execCmd) {
           return {
             name,
