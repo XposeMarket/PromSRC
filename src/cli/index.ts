@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+// First: compiled module graph from dist/boot/module-pack.bin (no-op under tsx).
+import '../boot/module-pack.js';
 import { Command } from 'commander';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -474,6 +476,16 @@ function resolveGatewayEntryForTerminal(): string {
   if (!fs.existsSync(sourceEntry)) return compiledEntry;
   if (!fs.existsSync(compiledEntry) || process.env.PROMETHEUS_GATEWAY_USE_SOURCE === '1') return sourceEntry;
   if (process.env.PROMETHEUS_GATEWAY_USE_COMPILED === '1') return compiledEntry;
+  // Electron ran this same check moments before starting the supervisor. Reuse
+  // it for the first launch only; children never inherit it, and every later
+  // relaunch checks again so an edit since then still switches to src/.
+  const precheckAt = Number(process.env.PROMETHEUS_GATEWAY_COMPILED_PRECHECK || 0);
+  delete process.env.PROMETHEUS_GATEWAY_COMPILED_PRECHECK;
+  const precheckAgeMs = Date.now() - precheckAt;
+  if (precheckAt > 0 && precheckAgeMs >= 0 && precheckAgeMs < 15_000 && fs.existsSync(compiledEntry)) {
+    console.error(`[GatewaySupervisor] Gateway entry: compiled dist/ (desktop launcher checked it ${precheckAgeMs}ms ago).`);
+    return compiledEntry;
+  }
   // A source checkout runs dist/ only while the last completed backend build is
   // newer than every source file; after an edit without a build it runs src/
   // through tsx so the edit is live. Checked on every launch and relaunch.

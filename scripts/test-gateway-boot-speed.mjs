@@ -255,7 +255,41 @@ const attachments = read('src/gateway/chat/attachment-context.ts');
 assert.doesNotMatch(attachments, /^const \w+: any = require\('(?:xlsx|mammoth|pdf-parse)'\);/m, 'document parsers load on first use');
 const server = read('src/gateway/server-v2.ts');
 assert.match(server, /seenFolders\.has\(folderKey\(dir\)\)/, 'each real skills folder is seeded once');
-assert.match(server, /seedBundledSkillsIntoDir\(dir, bundledSkillsDir, triggerBaseline\)/);
+assert.match(server, /seedBundledSkillsIntoDir\(dir, bundledSkillsDir, triggerBaseline, \{ stampFile \}\)/, 'boot seeding skips unchanged inputs (stamp)');
+// Compiled module pack: imported first by the gateway, the CLI supervisor and every worker entry.
+assert.match(server, /^\/\/[^\n]*\n\/\/[^\n]*\nimport '\.\.\/boot\/module-pack\.js';/m, 'module pack is the first gateway import');
+assert.ok(server.indexOf("import '../boot/module-pack.js'") < server.indexOf("import '../security/secure-access-owner-boot.js'"));
+assert.match(read('src/cli/index.ts'), /^#!\/usr\/bin\/env node\n\n\/\/[^\n]*\nimport '\.\.\/boot\/module-pack\.js';/, 'module pack is the first CLI import');
+for (const worker of ['process/context-build-worker', 'process/memory-search-worker', 'process/memory-index-worker', 'process/model-call-worker',
+  'process/terminal-workspace-worker', 'audit/audit-ops-worker', 'brain/activity-package-worker', 'threads/session-search-worker']) {
+  assert.match(read(`src/gateway/${worker}.ts`), /^\/\/[^\n]*\nimport '\.\.\/\.\.\/boot\/module-pack\.js';/, `${worker} imports the module pack first`);
+}
+assert.match(read('scripts/build-backend.mjs'), /\['scripts\/build-module-pack\.js'\],\n\];/, 'the module pack is the last build step');
+// Recovered background results are delivered after the listener binds, without rewriting snapshots.
+assert.match(startup, /recoverBackgroundExecutions\(\{ isHostedElsewhere: isRuntimeHostedByLiveHandoffHost, deferTerminalDelivery: true \}\)/);
+assert.match(startup, /awaitBackgroundExecutionPrefetch\(\)/);
+assert.match(server, /const onMainListenerReady = \(\): void => \{\s*\n\s*startupMark\('server listen callback'\);[\s\S]{0,400}const recoveredResultsQueued[^\n]*\n\s*: drainRecoveredBackgroundResults\(\)/);
+// Foreground recovery (detached-turn resume, main-chat recovery) waits for the recovered-result drain.
+assert.match(server, /void recoveredResultsQueued\.then\(\(\) => \{\s*\n\s*try \{\s*\n\s*const resumed = [^\n]*resumeDurableDetachedTurns\(/, 'detached turns resume after recovered results are queued');
+assert.match(server, /void recoveredResultsQueued\.then\(\(\) => scheduleRecoveryDrain\(firstDelayMs\)\);/, 'main-chat recovery starts after recovered results are queued');
+// Post-BOOT resumes (planned-restart foreground turns, goals) wait on the same gate.
+assert.match(server, /const recoveredResultsQueued[\s\S]{0,600}\n\s*setRecoveredBackgroundResultsGate\(recoveredResultsQueued\);/, 'the listener hands its drain gate to the BOOT hook');
+{
+  const helpers = read('src/gateway/chat/chat-helpers.ts');
+  const hook = helpers.slice(helpers.indexOf("hookBus.register('gateway:startup'"), helpers.indexOf("hookBus.register('command:new'"));
+  const gate = hook.indexOf('await recoveredBackgroundResultsQueued;');
+  assert.ok(gate > 0, 'the BOOT hook awaits the recovered-result gate');
+  for (const resume of ['_resumeMainChatGoalsAfterBoot?.(', '_resumePlannedRestartMainChats?.(']) {
+    assert.ok(hook.indexOf(resume) > gate, `${resume} runs only after recovered background results are queued`);
+  }
+}
+// Synchronous GPU probing (nvidia-smi) and the stall sampler start after the listener, not before it.
+assert.doesNotMatch(startup, /setImmediate\(\(\) => \{\s*\n\s*try \{\s*\n\s*logGpuStatus\(\);/, 'GPU probe must not run in a pre-listen setImmediate');
+assert.doesNotMatch(startup.slice(startup.indexOf('export async function runStartup')), /logGpuStatus\(\)|detectGpu\(\)/, 'runStartup never probes the GPU (it can still be before listen)');
+assert.match(server, /const onMainListenerReady = \(\): void => \{[\s\S]{0,1200}scheduleGpuProbeAfterListen\(\);/, 'GPU probe is scheduled from the listener-ready path');
+assert.match(read('src/gateway/comms/broadcaster.ts'), /setTimeout\(startStallProfiler, STALL_PROFILER_START_DELAY_MS\)/);
+// The default model template rewrites config.json only when it changes something.
+assert.match(startup, /if \(changed\) cm2\.updateConfig\(patch as any\);/);
 // The empty-catalog recovery reads the catalog, so a fixed timer that fired mid-warm forced the
 // whole skill scan synchronously (~1.3 s event-loop stall right after every restart).
 assert.doesNotMatch(server, /setTimeout\(\(\) => \{ try \{ recoverSkillsIfEmpty\(\); \} catch \{\} \}, \d/, 'no fixed-delay skill recovery that can fire mid-warm');

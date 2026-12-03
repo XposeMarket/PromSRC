@@ -1,7 +1,7 @@
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
-import sharp from 'sharp';
+import { loadSharp } from './sharp-loader';
 import { getConfig } from '../config/config.js';
 import { getActiveWorkspace } from '../tools/workspace-context.js';
 import { resolveMediaReadPath } from '../tools/media-read-path.js';
@@ -55,7 +55,7 @@ export function resolveOpenAIImageSize(size: string, aspectRatio: ImageAspectRat
 /** Cover-resize with a centered crop only when the provider returned other dimensions. */
 export async function cropImageToRequestedSize(bytes: Buffer, target?: { width: number; height: number }, mimeType = 'image/png'): Promise<Buffer> {
   if (!target) return bytes;
-  const source = sharp(bytes);
+  const source = loadSharp()(bytes);
   const metadata = await source.metadata();
   if (metadata.width === target.width && metadata.height === target.height) return bytes;
   const resized = source.resize(target.width, target.height, { fit: 'cover', position: 'centre' });

@@ -9,7 +9,10 @@
  * B6 Refactor: handleChat + /api/chat + /api/status extracted to routes/chat.router.ts
  */
 
-// MUST be first: synchronously consumes the master key handed over stdin by the
+// First: serves the rest of the compiled module graph from dist/boot/module-pack.bin
+// (no vault/config access, no stdin; a no-op under tsx).
+import '../boot/module-pack.js';
+// MUST precede everything else: synchronously consumes the master key handed over stdin by the
 // Electron main process, before any vault access or config side effects run.
 import '../security/secure-access-owner-boot.js';
 import '../security/vault-key-bootstrap.js';
@@ -103,6 +106,8 @@ import {
   loadScheduleMemory, loadRunLog, startRunLogEntry, completeScheduledRun, formatScheduleMemoryForPrompt,
 } from './scheduling/schedule-memory';
 import { BackgroundTaskRunner, setStandaloneSubagentCompletionTurn } from './tasks/background-task-runner';
+import { drainRecoveredBackgroundResults } from './tasks/task-runner';
+import { prefetchBackgroundExecutions } from './tasks/background-execution-store';
 import { analyzeRunForImprovement, applyPromptMutation } from './scheduling/prompt-mutation';
 import { processTaskFailure, buildSelfRepairTriggerPrompt } from './errors/error-watchdog';
 import { goalDecomposeTool, executeGoalDecompose, approveGoal, loadGoal, listGoals } from './goal-decomposer';
@@ -206,11 +211,11 @@ import {
   isContinuationCue, hasPendingExecutionIntent, isHardBlockerReply, hasConcreteCompletion,
   isHighStakesFile, requestedFullTemplate, resolveWorkspaceFilePath, collectFileSnapshots,
   goalIsInteractiveAction, isBrowserHeavyResearchPage, goalLikelyNeedsTextInput,
-  parseSnapshotDiagnostics, evaluateBrowserSnapshotQuality,
+  parseSnapshotDiagnostics, evaluateBrowserSnapshotQuality, setRecoveredBackgroundResultsGate,
 } from './chat/chat-helpers';
 import { createApp } from './core/app';
 import { createServer } from './core/server';
-import { runStartup, setStartupMarkSink, startPostReadyWorkspaceStartup } from './core/startup';
+import { runStartup, scheduleGpuProbeAfterListen, setStartupMarkSink, startPostReadyWorkspaceStartup } from './core/startup';
 import { getMemoryIndexRefreshWorkerStatus, scheduleMemoryIndexRefresh, shutdownMemoryIndexRefreshWorker } from './memory-index/index';
 import { warmMemoryAtomSnapshot } from './memory-index/memory-atoms.js';
 import {
@@ -438,6 +443,9 @@ startupMark('config directories ensured');
 // overlap the synchronous skill scan and chat-router import below instead of
 // adding ~0.7s serially right before listen. The pre-listen await further down
 // reuses these same in-flight promises (the warm functions are idempotent).
+// Background-agent snapshots are read here on the libuv pool (tens of MB on a
+// busy workspace) so startup recovery only parses them.
+try { prefetchBackgroundExecutions(); } catch {}
 const earlyWorkerWarmups = (() => {
   try {
     const workspacePath = getConfig().getWorkspacePath();
@@ -482,7 +490,10 @@ if (process.env.PROMETHEUS_BUNDLED_SKILLS_DIR) {
     // across distinct physical targets, but only construct it on a mismatch.
     let sharedBaseline: unknown;
     const triggerBaseline = () => (sharedBaseline ??= (require('../config/skill-trigger-migration.js') as typeof import('../config/skill-trigger-migration')).deriveTriggerBaseline(bundledSkillsDir).baseline);
-    for (const dir of seedTargets) seedBundledSkillsIntoDir(dir, bundledSkillsDir, triggerBaseline);
+    // Unchanged inputs since the last clean run skip the whole pass (~0.4 s on a
+    // customized 200-skill folder, where the migration re-preserved every skill).
+    const stampFile = path.join(CONFIG_DIR_PATH, 'cache', 'skill-seed-stamps.json');
+    for (const dir of seedTargets) seedBundledSkillsIntoDir(dir, bundledSkillsDir, triggerBaseline, { stampFile });
   } catch (e: any) {
     console.warn('[Skills] Could not seed bundled skills:', e?.message);
   }
@@ -1455,6 +1466,17 @@ async function startGatewayListeners(): Promise<void> {
 
   const onMainListenerReady = (): void => {
     startupMark('server listen callback');
+    // Recovered background results retry delivery now. Foreground recovery below
+    // (detached-turn resume, main-chat recovery) waits for this drain, so no parent
+    // turn resumes before its recovered completion is queued; the listener does not.
+    const recoveredResultsQueued: Promise<void> = skipInPreview('runtime-recovery') ? Promise.resolve()
+      : drainRecoveredBackgroundResults()
+        .then((count) => { if (count) startupMark(`recovered background results delivered after listen (${count})`); })
+        .catch((error) => console.warn('[runtime-recovery] Recovered background result delivery failed:', error?.message || error));
+    // Post-BOOT resumes (planned restart, goals) wait on the same gate.
+    setRecoveredBackgroundResultsGate(recoveredResultsQueued);
+    // GPU probing shells out synchronously (nvidia-smi); run it once the gateway has been answering for a bit.
+    scheduleGpuProbeAfterListen();
     // Pending approvals from turns that died long ago never resolve on their own.
     // Expire them at startup and hourly (unref'd so it never holds the process open).
     try {
@@ -1508,10 +1530,12 @@ async function startGatewayListeners(): Promise<void> {
     try { startHandoffSyntheticRuntimeFixture(); } catch {}
     // Accepted peer turns can die before the chat runtime registers. Drain
     // their durable queue independently of the interrupted-runtime ledger.
-    try {
-      const resumed = skipInPreview('detached-turn-resume') ? 0 : resumeDurableDetachedTurns({ runInteractiveTurn, broadcastWS });
-      if (resumed) console.info(`[runtime-recovery] Resumed ${resumed} queued detached thread turn(s).`);
-    } catch (error) { console.warn('[runtime-recovery] Queued detached turn recovery failed:', error); }
+    void recoveredResultsQueued.then(() => {
+      try {
+        const resumed = skipInPreview('detached-turn-resume') ? 0 : resumeDurableDetachedTurns({ runInteractiveTurn, broadcastWS });
+        if (resumed) console.info(`[runtime-recovery] Resumed ${resumed} queued detached thread turn(s).`);
+      } catch (error) { console.warn('[runtime-recovery] Queued detached turn recovery failed:', error); }
+    });
     // Foreground recovery checkpoints are durable before the listener binds,
     // but their model turns are deliberately drained only after readiness.
     // Stagger admissions briefly to avoid a CPU-bound context backlog, but
@@ -1572,7 +1596,8 @@ async function startGatewayListeners(): Promise<void> {
           ? plannedDelayMs : crashDelayMs);
       };
       const firstDelayMs = delayForRuntime(recoveryQueue[0]);
-      scheduleRecoveryDrain(firstDelayMs);
+      // After recovered background results are queued (see recoveredResultsQueued).
+      void recoveredResultsQueued.then(() => scheduleRecoveryDrain(firstDelayMs));
       startupMark(`foreground recovery deferred ${firstDelayMs}ms (${recoveryQueue.length} turn(s))`);
 
     }

@@ -47,13 +47,43 @@ export function deleteBackgroundExecution(id: string): void {
   try { fs.unlinkSync(target(id)); } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
 }
 
-export function readBackgroundExecutions(): BackgroundExecutionEnvelope[] {
-  let files: string[];
-  try { files = fs.readdirSync(root()); } catch { return []; }
-  const records: BackgroundExecutionEnvelope[] = [];
-  for (const file of files.filter((name) => /^bg_[a-zA-Z0-9-]+\.json$/.test(name))) {
-    try {
-      const item = JSON.parse(fs.readFileSync(path.join(root(), file), 'utf8'));
+const EXECUTION_FILE = /^bg_[a-zA-Z0-9-]+\.json$/;
+
+// Boot prefetch: the gateway starts reading every snapshot on the libuv pool
+// while its module graph and skills load, so startup recovery only parses.
+// Consumed once, by the next readBackgroundExecutions() for the same folder.
+let prefetch: { dir: string; promise: Promise<Map<string, string>> } | null = null;
+let prefetched: { dir: string; raw: Map<string, string> } | null = null;
+
+/** Start reading every snapshot asynchronously (idempotent). Never throws. */
+export function prefetchBackgroundExecutions(): void {
+  let dir: string;
+  try { dir = root(); } catch { return; }
+  if (prefetch?.dir === dir) return;
+  prefetch = {
+    dir,
+    promise: (async () => {
+      const raw = new Map<string, string>();
+      const files = (await fs.promises.readdir(dir)).filter((name) => EXECUTION_FILE.test(name));
+      await Promise.all(files.map(async (file) => {
+        try { raw.set(file, await fs.promises.readFile(path.join(dir, file), 'utf8')); } catch { /* read again synchronously */ }
+      }));
+      return raw;
+    })().catch(() => new Map<string, string>()),
+  };
+}
+
+/** Wait for a started prefetch so the next read can use it. No-op without one. */
+export async function awaitBackgroundExecutionPrefetch(): Promise<void> {
+  const pending = prefetch;
+  if (!pending) return;
+  const raw = await pending.promise;
+  if (prefetch === pending) prefetched = { dir: pending.dir, raw };
+}
+
+function parseExecutionEnvelope(file: string, raw: string): BackgroundExecutionEnvelope | null {
+  try {
+      const item = JSON.parse(raw);
       const r = item?.record;
       if (item.version !== 1 || item.id !== file.slice(0, -5) || r?.id !== item.id
         || !['queued', 'in_progress', 'completed', 'failed', 'timed_out'].includes(r.state)
@@ -69,14 +99,48 @@ export function readBackgroundExecutions(): BackgroundExecutionEnvelope[] {
         || ['providerId', 'model', 'modelSource', 'reasoningEffort'].some((key) => r[key] !== undefined && typeof r[key] !== 'string')
         || (r.speed !== undefined && !['fast', 'standard'].includes(r.speed))
         || (r.continuationHistory !== undefined && (!Array.isArray(r.continuationHistory) || !r.continuationHistory.every((v: any) => v && typeof v.role === 'string')))
-        || !r.outstandingTools.every((v: any) => v && typeof v.id === 'string' && typeof v.name === 'string')) continue;
-      records.push(item);
-    } catch { /* Corrupt/unsupported state is never executable. */ }
+        || !r.outstandingTools.every((v: any) => v && typeof v.id === 'string' && typeof v.name === 'string')) return null;
+      return item as BackgroundExecutionEnvelope;
+  } catch { return null; } /* Corrupt/unsupported state is never executable. */
+}
+
+export function readBackgroundExecutions(): BackgroundExecutionEnvelope[] {
+  const dir = root();
+  let files: string[];
+  try { files = fs.readdirSync(dir); } catch { return []; }
+  const cached = prefetched?.dir === dir ? prefetched.raw : null;
+  prefetched = null;
+  prefetch = null;
+  const records: BackgroundExecutionEnvelope[] = [];
+  for (const file of files.filter((name) => EXECUTION_FILE.test(name))) {
+    let raw = cached?.get(file);
+    if (raw === undefined) {
+      try { raw = fs.readFileSync(path.join(dir, file), 'utf8'); } catch { continue; }
+    }
+    const item = parseExecutionEnvelope(file, raw);
+    if (item) records.push(item);
   }
   return records;
 }
+
+/** The authoritative on-disk snapshot of one execution, or null when absent/invalid. */
+export function readBackgroundExecution(id: string): BackgroundExecutionEnvelope | null {
+  let file: string;
+  try { file = target(id); } catch { return null; }
+  let raw: string;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  return parseExecutionEnvelope(path.basename(file), raw);
+}
 /** SQLite's process lock is automatically released even when a claimant dies. */
 export function claimBackgroundExecution(item: BackgroundExecutionEnvelope): boolean {
+  return !!claimBackgroundExecutionRecord(item);
+}
+/**
+ * Claim a dead owner's execution and return the authoritative snapshot read
+ * under the claim (null when not claimed). Callers must act on this record, not
+ * on `item`: a boot prefetch can predate the previous owner's final save.
+ */
+export function claimBackgroundExecutionRecord(item: BackgroundExecutionEnvelope): BackgroundExecutionEnvelope | null {
   let db: import('better-sqlite3').Database | undefined;
   try {
     const Database = require('better-sqlite3') as typeof import('better-sqlite3');
@@ -84,13 +148,13 @@ export function claimBackgroundExecution(item: BackgroundExecutionEnvelope): boo
     db.exec('BEGIN IMMEDIATE');
     // The JSON envelope remains authoritative. Serialize the complete re-read,
     // owner-liveness check and atomic owner rewrite across replacement processes.
-    const current = readBackgroundExecutions().find((entry) => entry.id === item.id);
+    const current = readBackgroundExecution(item.id);
     if (!current || current.ownerToken !== item.ownerToken || current.ownerPid !== item.ownerPid
-      || alive(current.ownerPid)) return false;
+      || alive(current.ownerPid)) return null;
     saveBackgroundExecution(current.record);
     db.exec('COMMIT');
-    return true;
-  } catch { return false; } // unknown/busy ownership is never permission to execute
+    return current;
+  } catch { return null; } // unknown/busy ownership is never permission to execute
   finally {
     if (db) {
       try { if (db.inTransaction) db.exec('ROLLBACK'); } catch { /* close still releases the OS lock */ }

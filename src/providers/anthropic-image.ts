@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import { loadSharp } from '../image-generation/sharp-loader';
 import { createHash } from 'crypto';
 
 // Bound retained encoded output; promises also deduplicate concurrent history replays.
@@ -78,6 +78,7 @@ async function encodeAnthropicImage(encoded: string): Promise<NormalizedAnthropi
     const input = Buffer.from(encoded, 'base64');
     if (!input.length || input.length > MAX_INPUT_BYTES || input.toString('base64') !== encoded || !hasSupportedImageSignature(input)) return null;
 
+    const sharp = loadSharp();
     const metadata = await sharp(input, { failOn: 'error', limitInputPixels: 100_000_000 }).metadata();
     if (!metadata.width || !metadata.height || !['jpeg', 'png', 'webp', 'gif'].includes(String(metadata.format || ''))) return null;
 

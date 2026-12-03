@@ -547,6 +547,15 @@ export function initChatHelpers(deps: {
   _retriggerInterruptedMainChat = deps.retriggerInterruptedMainChat;
 }
 
+// Recovered background results are queued for their parents after the listener
+// binds (server-v2 recoveredResultsQueued). Post-BOOT resumes wait for that same
+// gate, like the other foreground recovery paths, so a resumed parent turn never
+// starts before its children's recovered results are queued.
+let recoveredBackgroundResultsQueued: Promise<unknown> = Promise.resolve();
+export function setRecoveredBackgroundResultsGate(gate: Promise<unknown>): void {
+  recoveredBackgroundResultsQueued = gate.catch(() => undefined);
+}
+
 // --- Hook: gateway:startup -> run BOOT.md ------------------------------------
 // buildBootStartupSnapshot is imported from prompt-context.ts.
 function buildBootStartupSnapshot(workspacePath: string): string {
@@ -625,6 +634,7 @@ hookBus.register('gateway:startup', async ({ workspacePath }) => {
   // BOOT owns restart finalization. Only after it has persisted restart status
   // and completed any dev-edit continuation may the durable goal runner reclaim
   // the session and continue the interrupted iteration.
+  await recoveredBackgroundResultsQueued;
   try {
     const plannedRestartSessionIds = bootResult?.status === 'ran'
       ? (bootResult.resumableGoalSessionIds || [])

@@ -81,6 +81,8 @@ function isOwned(rel, root) {
   if (rel === 'config/build-identity.json') return true;
   // Build lock + completion stamp (scripts/build-backend.mjs); launchers read them to decide dist/ vs tsx.
   if (rel === '.build-complete.json' || rel === '.build-in-progress.json') return true;
+  // Startup module pack (scripts/build-module-pack.js); self-validating per module.
+  if (rel === 'boot/module-pack.bin' || rel === 'boot/module-pack.v8cache' || rel === 'boot/module-pack.local.json') return true;
   for (const [distDir, srcDir] of MIRRORS) {
     if (rel === distDir || rel.startsWith(distDir + '/')) {
       return exists(path.join(root, srcDir, rel.slice(distDir.length + 1)));

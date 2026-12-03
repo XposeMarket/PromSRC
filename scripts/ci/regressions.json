@@ -737,6 +737,27 @@
       "seconds": 3
     },
     {
+      "name": "Verify module pack + code cache follow Node resolution and re-check changed files",
+      "run": "node scripts/test-module-pack.mjs",
+      "needs": ["backend"],
+      "seconds": 3
+    },
+    {
+      "name": "Verify boot defers recovered background-result delivery past listen without rewriting snapshots",
+      "run": "npx tsx src/gateway/tasks/background-recovery-deferred.regression.ts",
+      "seconds": 8
+    },
+    {
+      "name": "Verify boot skill seeding skips unchanged inputs and re-runs on any input change or failed run",
+      "run": "npx tsx src/config/skill-seed-stamp.regression.ts",
+      "seconds": 2
+    },
+    {
+      "name": "Verify supervised restart exits once its output flushes (60-250ms, exactly once)",
+      "run": "npx tsx src/gateway/lifecycle-exit-flush.regression.ts",
+      "seconds": 2
+    },
+    {
       "name": "Verify directory snapshot restore keeps excluded paths and terminal baselines skip managed skills",
       "run": "npx tsx src/workspace-history-root-restore.regression.ts",
       "seconds": 3

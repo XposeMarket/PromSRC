@@ -151,6 +151,8 @@ function maybeLogMemoryHighWater(configDir: string, memory: NodeJS.MemoryUsage, 
   } catch {}
 }
 
+const STALL_PROFILER_START_DELAY_MS = parseNonNegativeIntEnv('PROMETHEUS_STALL_PROFILER_START_DELAY_MS', 3_000);
+
 function startStallProfiler(): void {
   if (!STALL_PROFILER_ENABLED || _stallProfiler || _gatewayDraining) return;
   try {
@@ -670,7 +672,11 @@ export function setLastMainSessionId(v: string): void {
 export function startRuntimeHeartbeat(): void {
   if (_runtimeHeartbeatTimer) return;
   writeRuntimeStatus('startup');
-  startStallProfiler();
+  // Starting the inspector sampler costs ~0.1 s of main thread; start it once the
+  // listener is up instead of on the startup critical path. Heartbeat drift and
+  // stall detection run from the first heartbeat as before.
+  const stallProfilerTimer = setTimeout(startStallProfiler, STALL_PROFILER_START_DELAY_MS);
+  if (typeof (stallProfilerTimer as any).unref === 'function') (stallProfilerTimer as any).unref();
   _runtimeHeartbeatTimer = setInterval(() => writeRuntimeStatus('heartbeat'), 5000);
   if (typeof (_runtimeHeartbeatTimer as any).unref === 'function') (_runtimeHeartbeatTimer as any).unref();
 }

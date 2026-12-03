@@ -12,9 +12,9 @@
  * re-encode large/oversized payloads as JPEG. Small in-bounds images pass
  * through untouched so screenshots keep pixel-perfect text.
  */
-import sharpModule from 'sharp';
+import { loadSharp } from '../../image-generation/sharp-loader';
 
-const sharp: any = (sharpModule as any)?.default || sharpModule;
+const sharp: any = (...args: any[]) => (loadSharp() as any)(...args);
 
 export const VISION_MAX_EDGE_PX = 2000;
 export const VISION_TARGET_MAX_BYTES = 3_500_000;

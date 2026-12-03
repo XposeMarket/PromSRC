@@ -14,13 +14,13 @@ import crypto from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPreviewMode } from '../runtime/preview-mode';
-import { saveBackgroundExecution, readBackgroundExecutions, claimBackgroundExecution, deleteBackgroundExecution } from './background-execution-store';
+import { saveBackgroundExecution, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
 import { formatResumeEvidence, recordToolCall, recordToolResult, shouldDeleteExecutionSnapshot, shouldScopeBackgroundRun } from './background-tool-ledger';
 import { recomputeFollowUpScope } from './background-follow-up-scope';
 import { followUpAdmissionKey } from './background-follow-up-identity';
 import { getSessionToolCeiling, intersectToolCeiling } from '../agents-runtime/tool-ceiling';
 import { registerBackgroundSpawnWorkerSession } from '../chat/tool-dispatch-policy';
-import { persistBackgroundSpawnReceipt, readBackgroundSpawnReceipts } from './background-spawn-continuity';
+import { persistBackgroundSpawnReceipt, readBackgroundSpawnReceipts, type BackgroundSpawnReceipt } from './background-spawn-continuity';
 import {
   deleteBackgroundConversation,
   findBackgroundConversation,
@@ -333,6 +333,8 @@ function syncBackgroundConversation(record: EphemeralBackgroundRecord): void {
   try {
     withBackgroundConversationLock(() => {
       let conv: BackgroundConversation | null = readBackgroundConversation(rootId);
+      // Boot recovery re-syncs every retained terminal round; most already match.
+      const before = conv ? JSON.stringify(conv) : '';
       if (!conv) {
         if (record.conversationId) return; // follow-up of a deleted/unknown conversation: never resurrect
         conv = {
@@ -371,7 +373,7 @@ function syncBackgroundConversation(record: EphemeralBackgroundRecord): void {
       (round as any).unresolvedTools = Array.isArray(record.outstandingTools) ? record.outstandingTools.length : 0;
       if (record.operatorCancelled) (round as any).operatorCancelled = true;
       conv.evidence = mergeConversationEvidence(conv.evidence, record.completedToolEvidence as any);
-      saveBackgroundConversation(conv);
+      if (JSON.stringify(conv) !== before) saveBackgroundConversation(conv);
     });
   } catch (error: any) {
     console.warn(`[Background Agent] ${record.id} conversation metadata not updated: ${error?.message || error}`);
@@ -405,9 +407,9 @@ function persistBackgroundReceipt(record: EphemeralBackgroundRecord): void {
   });
 }
 
-function queueBackgroundResultForForeground(record: EphemeralBackgroundRecord): boolean {
+function queueBackgroundResultForForeground(record: EphemeralBackgroundRecord, options: { persistReceipt?: boolean } = {}): boolean {
   if (record.parentDeleted) return false;
-  persistBackgroundReceipt(record);
+  if (options.persistReceipt !== false) persistBackgroundReceipt(record);
   const spawnerSessionId = String(record.spawnerSessionId || '').trim();
   if (!spawnerSessionId || (record.state !== 'completed' && record.state !== 'failed')) return false;
   const outcome = record.state === 'completed'
@@ -469,6 +471,94 @@ function queueFollowUpResultForRequestingTurn(record: EphemeralBackgroundRecord,
   });
   if (!queued.ok) console.warn(`[Background Agent] follow-up ${record.id} could not reach its requesting turn: ${queued.error || 'unknown error'}`);
   return queued.ok;
+}
+
+function needsForegroundDelivery(record: EphemeralBackgroundRecord): boolean {
+  return !record.parentDeleted
+    && !!String(record.spawnerSessionId || '').trim()
+    && (record.state === 'completed' || record.state === 'failed')
+    && !record.mergedAt && !record.deliveredAt && !record.operatorCancelled;
+}
+
+/**
+ * A terminal, unmerged record just read back from its own snapshot. Re-running
+ * persistBackgroundReceipt() would rewrite the same snapshot, reload the worker
+ * session and rewrite the receipt file (about 2 s across ~80 retained records on
+ * a real workspace, all before the listener bound). Only repair what a crash
+ * between those writes can leave stale, then retry delivery exactly as before.
+ */
+function recoverTerminalBackgroundRecord(record: EphemeralBackgroundRecord, receipts: Map<string, BackgroundSpawnReceipt>): void {
+  syncBackgroundConversation(record);
+  if (record.spawnerSessionId && !record.parentDeleted) {
+    const receipt = receipts.get(record.id);
+    if (!receipt || receipt.state !== record.state || receipt.completedAt !== record.completedAt) {
+      persistBackgroundSpawnReceipt({
+        id: record.id,
+        spawnerSessionId: record.spawnerSessionId,
+        state: record.state,
+        startedAt: record.startedAt,
+        completedAt: record.completedAt,
+        promptPreview: record.promptPreview,
+        result: record.result,
+        error: record.error,
+      });
+    }
+  }
+  if (needsForegroundDelivery(record)) queueBackgroundResultForForeground(record, { persistReceipt: false });
+}
+
+function readSpawnReceiptIndex(): Map<string, BackgroundSpawnReceipt> {
+  return new Map(readBackgroundSpawnReceipts().map((receipt) => [receipt.id, receipt]));
+}
+
+// Terminal records recovered before the listener binds. Their delivery retry
+// runs right after it binds (drainRecoveredBackgroundResults), ahead of the
+// deferred foreground recoveries, so it no longer holds the port closed.
+const deferredRecoveredTerminalRecords: EphemeralBackgroundRecord[] = [];
+let deferredRecoveredDrainFallback: NodeJS.Timeout | null = null;
+let deferredRecoveredDrain: Promise<number> | null = null;
+
+/**
+ * Deliver the terminal results recovered with deferTerminalDelivery. The
+ * gateway calls this from its listener-ready callback; a fallback timer runs it
+ * if nothing does. Undelivered results go first and each record yields the
+ * event loop. Returns how many records were handled.
+ */
+export function drainRecoveredBackgroundResults(): Promise<number> {
+  if (deferredRecoveredDrainFallback) { clearTimeout(deferredRecoveredDrainFallback); deferredRecoveredDrainFallback = null; }
+  if (deferredRecoveredDrain) return deferredRecoveredDrain;
+  const drain = (async () => {
+    let handled = 0;
+    while (deferredRecoveredTerminalRecords.length) {
+      const queue = deferredRecoveredTerminalRecords.splice(0)
+        .sort((a, b) => Number(needsForegroundDelivery(b)) - Number(needsForegroundDelivery(a)));
+      const receipts = readSpawnReceiptIndex();
+      for (const record of queue) {
+        // Joined, merged or replaced since boot recovery: nothing left to retry.
+        if (_ephemeralBackgroundRuns.get(record.id) !== record || record.mergedAt) continue;
+        try {
+          if (needsForegroundDelivery(record)) {
+            // The snapshot is authoritative. A draining previous gateway may
+            // have delivered, merged or pruned it since this process read it.
+            const current = readBackgroundExecution(record.id)?.record;
+            if (!current || current.mergedAt || current.deliveredAt || current.operatorCancelled) {
+              if (current) Object.assign(record, { mergedAt: current.mergedAt, deliveredAt: current.deliveredAt, operatorCancelled: current.operatorCancelled });
+              continue;
+            }
+          }
+          recoverTerminalBackgroundRecord(record, receipts);
+          handled++;
+        } catch (error: any) {
+          console.warn(`[Background Agent] ${record.id} recovered result delivery failed: ${error?.message || error}`);
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    return handled;
+  })();
+  deferredRecoveredDrain = drain;
+  void drain.finally(() => { if (deferredRecoveredDrain === drain) deferredRecoveredDrain = null; });
+  return drain;
 }
 
 /** Called only after the foreground has durably stored the complete result. */
@@ -1165,15 +1255,21 @@ export function recoverBackgroundExecutions(options: {
   isHostedElsewhere?: (runtime: any) => boolean;
   /** Late passes: only executions owned by these released previous gateways. */
   onlyOwnerPids?: ReadonlySet<number>;
+  /**
+   * Gateway boot: queue terminal-result delivery for drainRecoveredBackgroundResults()
+   * (called once the listener is up) instead of doing it before the port opens.
+   */
+  deferTerminalDelivery?: boolean;
 } = {}): string[] {
   if (!_bgDeps?.handleChat || isPreviewMode()) return [];
   const recovered: string[] = [];
+  let receipts: Map<string, BackgroundSpawnReceipt> | null = null;
   for (const envelope of readBackgroundExecutions()) {
     if (_ephemeralBackgroundRuns.has(envelope.id)) continue;
     if (options.onlyOwnerPids && !options.onlyOwnerPids.has(Number(envelope.ownerPid))) continue;
     if (options.isHostedElsewhere?.({ pid: envelope.ownerPid, status: 'running' })) continue;
-    const saved = envelope.record;
-    const terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
+    let saved = envelope.record;
+    let terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
     if (shouldDeleteExecutionSnapshot(saved, Date.now())) { deleteBackgroundExecution(envelope.id); continue; }
     if (saved.followUp) {
       // A follow-up round exists only while its owner-bound conversation admits
@@ -1182,13 +1278,23 @@ export function recoverBackgroundExecutions(options: {
       const conv = readBackgroundConversation(String(saved.conversationId || ''));
       if (!conv || !conv.rounds.some((round) => round.executionId === envelope.id)) { deleteBackgroundExecution(envelope.id); continue; }
     }
-    if (!terminal && !claimBackgroundExecution(envelope)) continue;
+    if (!terminal) {
+      // The claim re-reads the snapshot under its lock. Act on that record, not
+      // the boot prefetch: a draining previous gateway may have finished it since.
+      const claimed = claimBackgroundExecutionRecord(envelope);
+      if (!claimed) continue;
+      saved = claimed.record;
+      terminal = ['completed', 'failed', 'timed_out'].includes(saved.state);
+    }
     const record = { ...saved, promise: Promise.resolve(), backgroundStream: createBackgroundAgentStream(), resumed: true } as EphemeralBackgroundRecord;
     _ephemeralBackgroundRuns.set(record.id, record);
     if (terminal) {
       // Retry until the parent commits the full result to durable history.
       // Queue identity dedupes pending retries; the parent's ACK survives restart.
-      if (!record.mergedAt) queueBackgroundResultForForeground(record);
+      if (!record.mergedAt) {
+        if (options.deferTerminalDelivery) deferredRecoveredTerminalRecords.push(record);
+        else recoverTerminalBackgroundRecord(record, receipts ??= readSpawnReceiptIndex());
+      }
       continue;
     }
     if (!record.workDir || !path.isAbsolute(record.workDir) || !fs.existsSync(record.workDir)
@@ -1212,6 +1318,10 @@ export function recoverBackgroundExecutions(options: {
     }
     record.promise = startBackgroundExecution(record, record.prompt!);
     recovered.push(record.id);
+  }
+  if (deferredRecoveredTerminalRecords.length && !deferredRecoveredDrain && !deferredRecoveredDrainFallback) {
+    deferredRecoveredDrainFallback = setTimeout(() => { void drainRecoveredBackgroundResults(); }, 15_000);
+    deferredRecoveredDrainFallback.unref?.();
   }
   return recovered;
 }
