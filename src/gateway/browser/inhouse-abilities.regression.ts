@@ -127,8 +127,8 @@ async function main() {
           : { ok: true, from: { x: 5, y: 5, label: '(5, 5)' }, to: { x: 155, y: 5, label: '(155, 5)' }, method: 'pointer', moves: 12, warning: 'The page did not receive the press; check the start point.' });
       }
       if (route === 'snapshot') {
-        return reply({ url: 'http://127.0.0.1/compose.html', title: 'Compose', snapshot: 'Page: Compose\nURL: http://127.0.0.1/compose.html\nElements (2):\n@1 [button] Continue\n@2 [button] Send',
-          elements: [{ ref: 1, role: 'button', tag: 'button', name: 'Continue', isInput: false }, { ref: 2, role: 'button', tag: 'button', name: 'Send', isInput: false }] });
+        return reply({ url: 'http://127.0.0.1/compose.html', title: 'Compose', snapshot: 'Page: Compose\nURL: http://127.0.0.1/compose.html\nElements (3):\n@1 [button] Continue\n@2 [button] Send\n@3 [div] Card B',
+          elements: [{ ref: 1, role: 'button', tag: 'button', name: 'Continue', isInput: false }, { ref: 2, role: 'button', tag: 'button', name: 'Send', isInput: false }, { ref: 3, role: 'div', tag: 'div', name: 'Card B', isInput: false }] });
       }
       if (route === 'click') return reply({ ok: true, role: 'button', name: 'Continue' });
       if (route === 'viewport') return reply({ ok: true, summary: body.mobile ? 'The page is 390x844 CSS px (phone emulation, touch on).' : 'The page is 967x797 CSS px. It follows the browser panel on screen (967x797).' });
@@ -177,24 +177,29 @@ async function main() {
       assert.equal(body.selector, '', 'the gated ref wins over a selector');
       assert.deepEqual(body.expect?.targets, [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: '' }]);
       assert.equal(body.expect?.url, 'http://127.0.0.1/compose.html');
-      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 2 }, { observe: 'none', snapshotGeneration: gen } as any), /^Dragged/);
-      assert.deepEqual(requests.at(-1)?.body.expect?.targets.map((t: any) => t.name), ['Continue', 'Send']);
+      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 3 }, { observe: 'none', snapshotGeneration: gen } as any), /^Dragged/);
+      assert.deepEqual(requests.at(-1)?.body.expect?.targets.map((t: any) => t.name), ['Continue', 'Card B']);
       const sent = requests.length;
-      assert.match(await browserClickInHouse('chat-2', 1, { observe: 'none', snapshotGeneration: gen + 1000 } as any), /^ERROR: Click refused: a newer browser snapshot.*No click was sent/);
-      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 9 }, { observe: 'none', snapshotGeneration: gen } as any), /^ERROR: Drag refused: @9 is not in the last browser snapshot/);
+      assert.match(await browserClickInHouse('chat-2', 1, { observe: 'none', snapshotGeneration: gen + 1000 } as any), /^ERROR: STALE \(observe again\): Click refused: a newer browser snapshot.*No click was sent/);
+      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 9 }, { observe: 'none', snapshotGeneration: gen } as any), /^ERROR: STALE \(observe again\): @9 is not in the browser snapshot rows you were shown/);
+      // PR A: a drag onto a final action (Send) is manual only, before any input.
+      assert.match(await browserDragInHouse('chat-2', { ref: 1 }, { ref: 2 }, { observe: 'none', snapshotGeneration: gen } as any), /^ERROR: BLOCKED \(manual only\): Prometheus stopped at button "Send"\. Drag it yourself/);
       assert.equal(requests.length, sent, 'nothing reached Electron');
     });
     await checkR1('[r2-F1] every in-app ref click/drag sends a complete binding, or nothing at all', async () => {
       const gen = S.getInAppSnapshotGeneration('chat-2');
       assert.match(await browserClickInHouse('chat-2', 1, { observe: 'none', snapshotGeneration: gen } as any), /^Clicked @1/);
       assert.deepEqual(requests.at(-1)?.body.expect, { url: 'http://127.0.0.1/compose.html', tabId: 't1', generation: gen, targets: [{ ref: 1, role: 'button', name: 'Continue', isInput: false, frame: '' }] });
-      assert.match(await browserClickInHouse('chat-2', 2, { observe: 'none' } as any), /^Clicked @2/, 'ungated callers bind to the latest snapshot');
+      assert.match(await browserClickInHouse('chat-2', 3, { observe: 'none' } as any), /^Clicked @3/, 'ungated callers bind to the latest snapshot');
       assert.equal(requests.at(-1)?.body.expect?.generation, gen);
+      const beforeSend = requests.length;
+      assert.match(await browserClickInHouse('chat-2', 2, { observe: 'none' } as any), /^ERROR: BLOCKED \(manual only\): Prometheus stopped at button "Send"/, 'ungated callers pass the same gate');
+      assert.equal(requests.length, beforeSend, 'no press');
       // No structured snapshot for this session (e.g. after a gateway restart): refused, even when approved.
       inHouseSessions.set('chat-3', { sessionId: 'chat-3', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '@1 [button] Send', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 });
       const sent = requests.length;
-      assert.match(await browserClickInHouse('chat-3', 1, { observe: 'none' } as any), /^ERROR: Click refused: there is no structured browser snapshot.*No click was sent/);
-      assert.match(await browserDragInHouse('chat-3', { ref: 1 }, { x: 5, y: 5 }, { observe: 'none' } as any), /^ERROR: Drag refused: there is no structured browser snapshot/);
+      assert.match(await browserClickInHouse('chat-3', 1, { observe: 'none' } as any), /^ERROR: STALE \(observe again\): @1 is not in the browser snapshot rows you were shown.*Nothing was sent/);
+      assert.match(await browserDragInHouse('chat-3', { ref: 1 }, { x: 5, y: 5 }, { observe: 'none' } as any), /^ERROR: STALE \(observe again\): @1 is not in the browser snapshot rows/);
       assert.equal(requests.length, sent, 'nothing reached Electron');
     });
     await checkR1('[r2-F3] a Playwright ref drag is refused while the gate is on; nothing reaches the page', async () => {
@@ -204,8 +209,8 @@ async function main() {
       const prior = process.env.PROMETHEUS_FINAL_ACTION_GATE;
       process.env.PROMETHEUS_FINAL_ACTION_GATE = 'enforce';
       try {
-        assert.match(await browserDrag('pw-refdrag-chat', { from_ref: 3, to_ref: 4, observe: 'none' } as any), /^ERROR: browser_drag by from_ref\/to_ref is refused.*Nothing was sent/);
-        assert.match(await browserDrag('pw-refdrag-chat', { from_x: 1, from_y: 1, to_ref: 4, observe: 'none' } as any), /^ERROR: browser_drag by from_ref/);
+        assert.match(await browserDrag('pw-refdrag-chat', { from_ref: 3, to_ref: 4, observe: 'none' } as any), /^ERROR: BLOCKED \(manual only\): browser_drag by from_ref\/to_ref is refused.*Nothing was sent/);
+        assert.match(await browserDrag('pw-refdrag-chat', { from_x: 1, from_y: 1, to_ref: 4, observe: 'none' } as any), /^ERROR: BLOCKED \(manual only\): browser_drag by from_ref/);
         assert.equal(moves, 0, 'no pointer input');
       } finally {
         if (prior === undefined) delete process.env.PROMETHEUS_FINAL_ACTION_GATE; else process.env.PROMETHEUS_FINAL_ACTION_GATE = prior;

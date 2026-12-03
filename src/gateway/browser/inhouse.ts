@@ -113,6 +113,12 @@ export function setInHousePermissionRequestListener(listener: PermissionRequestL
   permissionRequestListener = listener;
 }
 
+// No usable reply (timeout, dropped connection, unreadable body): the request
+// may still be running in the desktop app. Input callers lock the tab on this.
+function inHouseTransportError(message: string): Error {
+  return Object.assign(new Error(message), { inHouseTransport: true });
+}
+
 export async function callInHouseBrowser<T = any>(route: string, payload: Record<string, any> = {}, timeoutMs?: number): Promise<T> {
   const cfg = getInHouseBrowserRpcConfig();
   if (!cfg) {
@@ -133,7 +139,7 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
       signal: controller?.signal,
     } as any);
   } catch (error: any) {
-    throw new Error(describeInHouseTransportError(route, error, budgetMs));
+    throw inHouseTransportError(describeInHouseTransportError(route, error, budgetMs));
   } finally {
     if (timeout) clearTimeout(timeout);
   }
@@ -141,7 +147,7 @@ export async function callInHouseBrowser<T = any>(route: string, payload: Record
   try {
     data = await resp.json();
   } catch {
-    throw new Error(`Invalid JSON from in-house browser (${route}); session=${String(payload.sessionId || '')}.`);
+    throw inHouseTransportError(`Invalid JSON from in-house browser (${route}); session=${String(payload.sessionId || '')}.`);
   }
   if (payload?.sessionId) {
     rememberInHouseDialogNotes(String(payload.sessionId), inHouseResultNotes(data));

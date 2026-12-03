@@ -165,6 +165,11 @@
       "seconds": 1
     },
     {
+      "name": "Verify final-action gate PR A: protected in-app clicks manual-only, strict refs at schema/handler/RPC, op-scoped grants, lost-reply tab lock, scoped dialogs, gated click-and-download",
+      "run": ["npx tsx src/gateway/final-action-gate-a.regression.ts", "npx tsx scripts/inapp-download-gateway.regression.ts"],
+      "seconds": 8
+    },
+    {
       "name": "Verify external operation ledger, crash deduplication and torn-write repair",
       "run": "npm run test:operation-ledger",
       "seconds": 1

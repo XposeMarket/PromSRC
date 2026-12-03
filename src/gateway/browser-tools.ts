@@ -48,11 +48,12 @@ import { resolveSessionId, parseSnapshotElementCount, pressKey, stableHash, extr
 import { getInHouseSession, normalizeInHouseProfileId, isInHouseBrowserAvailable, callInHouseBrowser, inHouseUnsupportedToolMessage, normalizeInHouseTabs } from './browser/inhouse.js';
 import { shouldUseInHouseBrowser, clearInHouseSession, recoverInHouseSessionMapping, upsertInHouseSession, broadcastInHouseBrowserStatus } from './browser/inhouse-sessions.js';
 import { pasteKeyRefusal } from './browser/key-chords.js';
-import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse } from './browser/inhouse-actions.js';
+import { browserOpenInHouse, browserSnapshotInHouse, browserClickInHouse, browserFillInHouse, BrowserKeyOptions, browserPressKeyInHouse, browserTypeInHouse, browserRunJsInHouse, browserVisionScreenshotInHouse, browserDragInHouse, browserClickAndDownloadInHouse } from './browser/inhouse-actions.js';
 import { browserKnowledgeHostFromUrl, rememberPageMetadata, resolveBrowserObserveMode, BrowserCompactState, shouldUseCompactObservation, captureCompactBrowserState, syncPageMetadata, shouldReturnSnapshot, rememberSnapshot, attachShortcutsContext, buildCompactBrowserObservation, buildMinimalBrowserAck, shouldUseFastBrowserAck } from './browser/observation.js';
 import { getOrCreateSession, isSessionAlive, replaceDetachedBrowserSession } from './browser/profiles.js';
-import { buildBrowserSessionMetadataPayload, buildInAppDispatchExpectation, getBrowserSessionMetadata, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
-import { playwrightRefDragRefusal } from './final-action-gate.js';
+import { buildBrowserSessionMetadataPayload, getBrowserSessionMetadata, getPlaywrightRefLabel, releaseUserChromeTabLocks, registerBrowserSessionMetadata, formatBrowserSessionOriginLabel } from './browser/sessions.js';
+import { enforceBrowserRefFinalActionGate, finalActionOutcomeLine, isStrictRef, playwrightRefDragRefusal, strictRefRefusal } from './final-action-gate.js';
+import { callInAppInput, describeInAppInputFailure, inAppTargetRefusal, pinnedDownloadBackend } from './browser/inapp-final-action.js';
 import { normalizeBrowserProfileKind, getBrowserProfileLabel, terminateLaunchedChrome, findChromeProcessesByProfilePrefix, killProcessTree } from './browser/chrome.js';
 import { getPersistentBrowserProfileRoot } from './browser/profiles.js';
 import { inHouseProfilePreferences, inHouseOptOutSessions, inHouseTargetSessions, sessions, browserLinkNavigationInFlight, browserSessionMetadata, browserSessionInitInFlight, setLastBrowserScreenshot, getLastBrowserScreenshot, inHouseSessions, browserTeachSessions, browserInteractionStates } from './browser/state.js';
@@ -617,7 +618,7 @@ export async function browserNavigateControl(
 export async function browserClick(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
-  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right'; snapshotGeneration?: number },
+  options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right'; snapshotGeneration?: number; gateCleared?: boolean },
 ): Promise<string> {
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
@@ -634,9 +635,12 @@ export async function browserClick(
   }
   const requestedElement = typeof target === 'object' && target !== null ? String(target.element || '').trim() : '';
   const requestedSelector = typeof target === 'object' && target !== null ? String(target.selector || '').trim() : '';
-  const requestedRef = typeof target === 'number'
-    ? Number(target)
-    : Number((target && typeof target === 'object' ? target.ref : 0) || 0);
+  const rawRef = typeof target === 'object' && target !== null ? target.ref : target;
+  // Composite callers (smoke runner, Teach replay) pass the same gate as browser_act; they cannot carry a grant.
+  const gate = options?.gateCleared ? null : enforceBrowserRefFinalActionGate({ sessionId, toolName: 'browser_click', args: {}, refs: [rawRef], backend: 'playwright',
+    descriptors: [requestedElement, requestedSelector], labelForRef: (ref) => getPlaywrightRefLabel(sessionId, ref) });
+  if (gate && !gate.ok) return `ERROR: ${gate.message}`;
+  const requestedRef = isStrictRef(rawRef) ? rawRef : 0;
   try {
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_click');
     const fastAck = shouldUseFastBrowserAck(observeMode);
@@ -1065,53 +1069,28 @@ export async function browserUploadFile(
 export async function browserClickAndDownload(
   sessionId: string,
   ref: number,
-  options?: { timeout_ms?: number; filename_hint?: string; output_dir?: string; observe?: BrowserObserveMode },
+  options?: { timeout_ms?: number; filename_hint?: string; output_dir?: string; observe?: BrowserObserveMode; backend?: 'inapp' | 'playwright'; snapshotGeneration?: number },
 ): Promise<string> {
   const resolved = resolveSessionId(sessionId);
-  if (getInHouseSession(resolved) && shouldUseInHouseBrowser(resolved)) {
-    let spool = '';
-    try {
-      const { workspaceRoot, absDir } = ensureBrowserOutputDir(options?.output_dir);
-      assertCanonicalPathInsideSync(workspaceRoot, absDir, 'Download directory');
-      const timeoutMs = Math.min(120000, Math.max(1000, Number(options?.timeout_ms) || 15000));
-      // Electron refuses a ref click without a complete target binding.
-      const bound = buildInAppDispatchExpectation(resolved, [Number(ref)]);
-      if (bound.error) return `ERROR: Click refused: ${bound.error}. No click was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`;
-      spool = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-download-'));
-      const result = await callInHouseBrowser<{filename: string}>('click-download', {
-        sessionId: resolved, ref, spool: path.basename(spool), timeoutMs, ...(bound.expect ? { expect: bound.expect } : {}),
-      }, timeoutMs + 5000);
-      const saved = await persistBrowserDownload(sessionId, {
-        suggestedFilename: () => result.filename,
-        saveAs: async (dest: string) => {
-          assertCanonicalPathInsideSync(workspaceRoot, dest, 'Download file');
-          if (path.resolve(path.dirname(dest)) !== absDir) throw new Error('Invalid download filename.');
-          await fs.promises.copyFile(path.join(spool, 'payload'), dest, fs.constants.COPYFILE_EXCL);
-        },
-      }, options);
-      return `Saved in-app download to ${saved.relPath} (${saved.sizeBytes} bytes).`;
-    } catch (err: any) {
-      return `ERROR: In-app download failed: ${err.message}`;
-    } finally {
-      if (spool) await fs.promises.rm(spool, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
-    }
-  }
+  // Ref only, checked before any directory, spool or download waiter exists.
+  if (!isStrictRef(ref)) return `ERROR: ${strictRefRefusal('ref', ref)}`;
+  // One pinned backend: the one the gate classified on. A change refuses; there is no fallback.
+  const backend = pinnedDownloadBackend(resolved);
+  if (options?.backend && options.backend !== backend) return `ERROR: ${finalActionOutcomeLine('stale', 'the browser for this chat changed after the download click was checked. Nothing was sent. Observe the page and retry.')}`;
+  if (backend === 'inapp') return browserClickAndDownloadInHouse(resolved, ref, options);
   const session = sessions.get(resolved);
   if (!session) return 'ERROR: No browser session. Use browser_session(action:"open") first.';
   if (session.transport === 'extension') {
     try {
       await clickByRef(session.page, ref);
-      await session.page.waitForTimeout(500);
-      const downloads = await getUserChromeRelay().request('downloads.search', { query: { limit: 1, orderBy: ['-startTime'] } });
-      const download = Array.isArray(downloads) ? downloads[0] : null;
-      return download
-        ? `Download started in Personal Chrome: ${String(download.filename || download.url || 'unknown file')} (state: ${String(download.state || 'unknown')}). Chrome owns the destination file; Prometheus cannot copy it from the real profile.`
-        : 'Click completed in Personal Chrome. No download record appeared yet; inspect Chrome downloads if the site delays it.';
+      // Chrome owns this download; never attribute Chrome's latest download record to this click.
+      return 'Click done, no file saved by Prometheus: Personal Chrome keeps its own downloads. Check Chrome\'s download list.';
     } catch (err: any) {
       return `ERROR: Personal Chrome download click failed: ${String(err?.message || err)}`;
     }
   }
   let downloadPromise: Promise<any> | null = null;
+  let clicked: { role: string; name: string } | null = null;
   try {
     const timeoutMs = Math.min(Math.max(Number(options?.timeout_ms || 15000), 1000), 120000);
     const observeMode = options?.observe || resolveBrowserObserveMode('browser_click_and_download');
@@ -1119,32 +1098,25 @@ export async function browserClickAndDownload(
       ? await captureCompactBrowserState(session.page)
       : null;
     downloadPromise = session.page.waitForEvent('download', { timeout: timeoutMs });
-    const clicked = await clickByRef(session.page, ref);
+    clicked = await clickByRef(session.page, ref);
     const download = await downloadPromise;
     const saved = await persistBrowserDownload(sessionId, download, options);
+    const head = `File saved: ${saved.relPath} (${saved.sizeBytes} bytes) from the click on @${ref} (${clicked.role}: "${clicked.name}").`;
     if (shouldReturnSnapshot(observeMode)) {
       await session.page.waitForTimeout(400).catch(() => {});
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);
-      return attachShortcutsContext(
-        `Clicked @${ref} (${clicked.role}: "${clicked.name}") and saved download to ${saved.relPath} (${saved.sizeBytes} bytes).\n\n${snapshot}`,
-        session.page.url(),
-        sessionId,
-      );
+      return attachShortcutsContext(`${head}\n\n${snapshot}`, session.page.url(), sessionId);
     }
-    if (compactBefore) {
-      return buildCompactBrowserObservation(
-        session,
-        `Clicked @${ref} (${clicked.role}: "${clicked.name}") and saved download to ${saved.relPath} (${saved.sizeBytes} bytes).`,
-        compactBefore,
-      );
-    }
-    return buildMinimalBrowserAck(session, `Clicked @${ref} (${clicked.role}: "${clicked.name}") and saved download to ${saved.relPath} (${saved.sizeBytes} bytes).`);
+    if (compactBefore) return buildCompactBrowserObservation(session, head, compactBefore);
+    return buildMinimalBrowserAck(session, head);
   } catch (err: any) {
     downloadPromise?.catch(() => {});
+    if (clicked) return `ERROR: Click done, no file: ${err.message}`;
     return `ERROR: browser_click_and_download failed: ${err.message}`;
   }
 }
+
 
 export async function browserPressKey(
   sessionId: string,
@@ -3107,8 +3079,11 @@ export async function browserVisionClick(
       px = Math.round(px * lastShot.coordinateScale.x);
       py = Math.round(py * lastShot.coordinateScale.y);
     }
+    // Live classification of what is under the point (not identity-bound): protected or unreadable = no click.
+    const refused = await inAppTargetRefusal(resolvedVision, 'browser_vision_click', [{ x: px, y: py }]);
+    if (refused) return `ERROR: ${refused}`;
     try {
-      const clicked: any = await callInHouseBrowser('input', { sessionId: resolvedVision, action: 'click', x: px, y: py, button });
+      const clicked: any = await callInAppInput('input', { sessionId: resolvedVision, action: 'click', x: px, y: py, button });
       await new Promise((r) => setTimeout(r, 500));
       const verb = button === 'right' ? 'Vision-right-clicked' : 'Vision-clicked';
       const note = clicked?.warning ? `\nWARNING: ${clicked.warning}` : '';
@@ -3119,7 +3094,7 @@ export async function browserVisionClick(
       broadcastInHouseBrowserStatus(resolvedVision, 'browser_vision_click', `${verb} (${px}, ${py}) in Prometheus in-house browser.`, { active: true });
       return `${verb} (${px}, ${py}) in Prometheus in-house browser.${note}`;
     } catch (err: any) {
-      return `ERROR: In-house vision click failed: ${err.message}`;
+      return describeInAppInputFailure('vision click', err);
     }
   }
   const session = sessions.get(resolvedVision);
@@ -3184,9 +3159,9 @@ export async function browserVisionType(
       py = Math.round(py * lastShot.coordinateScale.y);
     }
     try {
-      await callInHouseBrowser('input', { sessionId: resolvedVType, action: 'click', x: px, y: py });
+      await callInAppInput('input', { sessionId: resolvedVType, action: 'click', x: px, y: py });
       await new Promise((r) => setTimeout(r, 200));
-      await callInHouseBrowser('input', { sessionId: resolvedVType, action: 'text', text: String(text || '') });
+      await callInAppInput('input', { sessionId: resolvedVType, action: 'text', text: String(text || '') });
       const observeMode = options?.observe || resolveBrowserObserveMode('browser_vision_type');
       if (shouldReturnSnapshot(observeMode)) {
         return `Typed at (${px}, ${py}) in Prometheus in-house browser.\n\n${await browserSnapshotInHouse(resolvedVType)}`;
@@ -3194,7 +3169,7 @@ export async function browserVisionType(
       broadcastInHouseBrowserStatus(resolvedVType, 'browser_vision_type', `Typed at (${px}, ${py}) in Prometheus in-house browser.`, { active: true });
       return `Typed at (${px}, ${py}) in Prometheus in-house browser.`;
     } catch (err: any) {
-      return `ERROR: In-house vision type failed: ${err.message}`;
+      return describeInAppInputFailure('vision type', err);
     }
   }
   const session = sessions.get(resolvedVType);

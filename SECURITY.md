@@ -62,7 +62,7 @@ endless refused rounds, and check the runtime refuses them.
 
 | Control | Enforced in | Behaviour |
 |---|---|---|
-| **Final-action gate** | `src/gateway/final-action-gate.ts`, called from every consequential handler in `agents-runtime/handlers/browser-desktop.ts` | Before a click / accessibility invoke / click-by-text runs, the runtime classifies the *runtime-derived* target label with `ui-action-policy.ts`. Send/post/publish/purchase/delete/account-creation/financial/permission/install targets fail closed unless the call carries a one-shot grant from `request_final_action_approval` (bound to session, tool and arguments, single use). CAPTCHA, password-change and safety-bypass targets are refused and handed to the user. Lite mode does not disable it; the owner can (`security.final_action_gate: "off"` or `PROMETHEUS_FINAL_ACTION_GATE=off`). |
+| **Final-action gate** | `src/gateway/final-action-gate.ts`, called from every consequential handler in `agents-runtime/handlers/browser-desktop.ts` | Before a click / accessibility invoke / click-by-text runs, the runtime classifies the *runtime-derived* target label with `ui-action-policy.ts`. Send/post/publish/purchase/delete/account-creation/financial/permission/install targets fail closed unless the call carries a one-shot grant from `request_final_action_approval` (bound to session, operation and target, reserved for one operation, spent only once input may have been sent). In the in-app Electron browser such clicks are manual only (see Limitations). CAPTCHA, password-change and safety-bypass targets are refused and handed to the user. Lite mode does not disable it; the owner can (`security.final_action_gate: "off"` or `PROMETHEUS_FINAL_ACTION_GATE=off`). |
 | **Worker tool ceiling** | `src/gateway/agents-runtime/tool-ceiling.ts`, `routes/chat/pipeline/handle-chat.ts`, `tasks/task-runner.ts` | Every restricted session records its effective allowlist. Background workers run under their spawner's allowlist, and the ceiling propagates down spawn chains, so a narrowed agent cannot spawn a worker with tools it lacks. An empty intersection is deny-all, never unrestricted. |
 | **Proxy-aware network auth** | `src/gateway/gateway-auth.ts` (`isProxiedRequest`), `core/server.ts` | Loopback trust applies only to direct local sockets with no forwarding headers. Covers HTTP, WebSocket, voice sockets, pairing admin and the raw status fast path. |
 
@@ -79,28 +79,50 @@ endless refused rounds, and check the runtime refuses them.
   token. Unauthenticated callers get only a liveness stub from `/api/status`.
 - The final-action gate classifies targets it can label (DOM snapshot refs
   from the in-app Electron browser or the Playwright lane, accessibility
-  names, OCR text, set-of-marks labels). Ref clicks and ref drags
-  (`browser_click`, `browser_drag`) whose ref has no label in the last
-  snapshot are refused until a fresh snapshot is taken, rather than treated
-  as harmless. Raw pixel clicks, coordinate-only drags and selector-only
-  clicks with no resolvable label are not classifiable and are not gated by
-  it; keyboard submits are gated only when an approval id is supplied.
-  Generic tool approvals still apply to those paths. Agent key presses never
-  send paste chords (Ctrl/Cmd+V, Shift+Insert, including physical modifier
-  names such as ControlLeft) on either browser backend. In-app labels come
-  from Electron's structured snapshot elements. Every in-app ref click/drag
-  must carry a complete binding (URL, snapshot generation, tab id, and each
-  ref's role, name and frame) or is refused on both the gateway and Electron;
-  right before input Electron checks the tab and generation and hit-tests the
-  element actually under the click point (and, for drags, the press and drop
-  points), refusing on any mismatch. Playwright ref drags are refused while
-  the gate is on (their refs carry only snapshot text). Each drag end is
-  classified separately, a drag approval must bind both ends, and a drag
-  refused for mismatched ends does not spend the approval. Same-URL reloads
-  are detected only through that element hit-test.
+  names, OCR text, set-of-marks labels). The target is classified before any
+  approval is looked at; an approval is reserved for one operation and spent
+  only when input may have been sent, so a refused or mismatched call spends
+  nothing. An approval must name its exact next call (tool and target); an
+  empty scope never authorizes anything. Click and click-and-download are
+  separate operations. Hand-off targets (CAPTCHA, password change, safety
+  bypass) are refused even with an approval.
+- **In-app (Electron) browser, current guarantees.** A click, right-click or
+  click-and-download on a target that classifies as a final action
+  (Send/Post/Buy/Delete...) is never pressed by an agent, approved or not: the
+  result says `BLOCKED (manual only)` and the user presses it. A drag with a
+  final-action start or drop point is refused before any input on both
+  browser backends. Ordinary clicks still run, after Electron re-checks the
+  element under the click point right before input. Refs are whole numbers,
+  checked at the tool schema, the gateway and the desktop-app RPC; a ref that
+  was cut from (or never in) the snapshot rows returned to the agent can
+  neither act nor be approved. Every in-app input carries an operation id the
+  desktop app accepts once; if its reply is lost, that tab refuses further
+  agent input until the desktop app reports the operation finished. A page
+  dialog answer (`dialog`, `dialog_text`) is armed only for an input the gate
+  allowed, only on that tab, and cleared when that operation ends. Snapshot
+  and frame reads do not give the page user activation. A desktop app that
+  does not advertise this capability gets manual-only for approved input,
+  never a legacy dispatch.
+- **In-app, not covered yet.** Selector and coordinate targets
+  (`vision_click`, coordinate drags, selector clicks such as the smoke runner)
+  are classified live from a fresh structured read of what is under the point:
+  protected or unreadable targets are refused. This is live classification,
+  not identity-bound delivery: the page can change between that read and the
+  press. A selector other than a plain `#id` cannot be read without page
+  script and is refused while the gate is on. Delivering an approved
+  final-action click in the in-app browser is not supported in this version.
+- Outside the in-app browser: Playwright ref drags are refused while the gate
+  is on (their refs carry only snapshot text). Playwright raw pixel clicks,
+  coordinate-only drags and selector-only clicks with no resolvable label are
+  not classifiable and are not gated by it; keyboard submits are gated only
+  when an approval id is supplied. Generic tool approvals still apply to those
+  paths. Agent key presses never send paste chords (Ctrl/Cmd+V, Shift+Insert,
+  including physical modifier names such as ControlLeft) on either browser
+  backend.
 - The final-action gate is a coverage control, not a universal guarantee: a
-  target with an empty or unclassifiable intent is allowed through it by
-  design. Do not describe it as blocking every consequential click.
+  target with an empty or unclassifiable intent, or a harmful control with a
+  neutral label, is allowed through it. Do not describe it as blocking every
+  consequential click.
 - Plugin permission manifests fail closed only when present. An extension with
   no `permissions` manifest runs in **legacy unrestricted mode** (allowed, one
   warning per extension per process) for compatibility. Treat an installed

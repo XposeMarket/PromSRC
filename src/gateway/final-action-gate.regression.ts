@@ -13,6 +13,7 @@ import * as browserSessions from './browser/sessions';
 import * as finalActionGate from './final-action-gate';
 import { inHouseSessions, sessions } from './browser/state';
 import { grantFinalActionApproval } from './final-action-approvals.js';
+import * as approvalsModule from './final-action-approvals.js';
 import {
   DENY_ALL_TOOLS,
   getSessionToolCeiling,
@@ -109,9 +110,15 @@ check('coupon/filter Apply and order navigation are not final actions', () => {
 check('a grant named for the wrapper is valid for its internal action, never across surfaces', () => {
   grantFinalActionApproval('s1', 'fa-family-1', {
     actionKind: 'submit', targetLabel: 'Submit', summary: 'Submit form',
+    nextToolName: 'desktop_window', nextToolArgs: { action: 'click', window_handle: 7, x: 10, y: 20 }, expiresAt: Date.now() + 60_000,
+  } as any);
+  assert.deepEqual(enforceFinalActionGate({ ...base, toolName: 'desktop_window_click', surface: 'desktop', args: { window_handle: 7, x: 10, y: 20, final_action_approval_id: 'fa-family-1' }, intent: 'button "Submit"' }), { ok: true, approved: true });
+  // PR A: a scope that names no target (legacy "approve whatever comes next") never matches.
+  grantFinalActionApproval('s1', 'fa-family-0', {
+    actionKind: 'submit', targetLabel: 'Submit', summary: 'Submit form',
     nextToolName: 'desktop_window', expiresAt: Date.now() + 60_000,
   } as any);
-  assert.deepEqual(enforceFinalActionGate({ ...base, toolName: 'desktop_window_click', surface: 'desktop', args: { final_action_approval_id: 'fa-family-1' }, intent: 'button "Submit"' }), { ok: true, approved: true });
+  assert.equal(enforceFinalActionGate({ ...base, toolName: 'desktop_window_click', surface: 'desktop', args: { final_action_approval_id: 'fa-family-0' }, intent: 'button "Submit"' }).ok, false, 'an empty scope is refused');
   grantFinalActionApproval('s1', 'fa-family-2', {
     actionKind: 'purchase', targetLabel: 'Place order', summary: 'Buy',
     nextToolName: 'browser_click', nextToolArgs: { action: 'click', ref: 7 }, expiresAt: Date.now() + 60_000,
@@ -198,7 +205,10 @@ sessions.set('pw-chat', { lastSnapshot: 'Page: Fixture\nURL: http://127.0.0.1/\n
 const refGate = (sessionId: string, toolName: string, refs: unknown[], extra: Record<string, any> = {}) => enforceBrowserRefFinalActionGate({
   sessionId, toolName, args: extra.args || {}, refs, descriptors: extra.descriptors || [], mode: extra.mode || 'enforce',
   labelForRef: (ref) => getBrowserRefLabel(sessionId, ref),
+  backend: inHouseSessions.has(sessionId) ? 'inapp' : 'playwright',
+  opId: `op_test_${Math.random().toString(36).slice(2)}`,
 });
+const grantState = (id: string) => (approvalsModule as any).finalActionGrantState?.(id);
 
 check('in-app snapshot refs resolve to runtime labels (Electron format)', () => {
   assert.equal(getBrowserRefLabel('inapp-chat', 4), 'button "Send"');
@@ -208,16 +218,17 @@ check('in-app snapshot refs resolve to runtime labels (Electron format)', () => 
   assert.equal(getBrowserRefLabel('pw-chat', 3), 'button "Send"', 'Playwright lane unchanged');
 });
 
-check('in-app ref click on a Send button is gated with a neutral model description', () => {
+check('in-app ref click on a Send button is gated with a neutral model description (manual only in PR A)', () => {
   const r = refGate('inapp-chat', 'browser_click', [4], { descriptors: ['the next button'] });
   assert.equal(r.ok, false);
   if (!r.ok) {
     assert.equal(r.actionKind, 'final_submit');
-    assert.match(r.message, /button "Send"/);
-    assert.match(r.message, /request_final_action_approval/);
+    assert.match(r.message, /^BLOCKED \(manual only\): Prometheus stopped at button "Send"\. Press it yourself, or wait for the next update\./);
   }
   assert.equal(refGate('inapp-chat', 'browser_click', [7]).ok, false, 'Pay in a frame');
-  assert.equal(refGate('pw-chat', 'browser_click', [3]).ok, false, 'Playwright Send still gated');
+  const pw = refGate('pw-chat', 'browser_click', [3]);
+  assert.equal(pw.ok, false, 'Playwright Send still gated');
+  if (!pw.ok) assert.match(pw.message, /^NEEDS APPROVAL: .*request_final_action_approval/);
 });
 
 check('in-app and Playwright neutral ref clicks are not over-gated', () => {
@@ -236,12 +247,15 @@ check('an unresolvable ref fails safe; off switch and grants still work', () => 
   assert.equal(refGate('no-browser-chat', 'browser_click', [3]).ok, false, 'no snapshot at all');
   assert.equal(refGate('inapp-chat', 'browser_click', [99], { mode: 'off' }).ok, true);
   const risky = refGate('inapp-chat', 'browser_click', [99], { descriptors: ['button "Send"'] });
-  assert.equal(!risky.ok && risky.actionKind, 'final_submit', 'a risky description still asks for approval');
+  assert.equal(!risky.ok && risky.actionKind, 'unresolved_target', 'an unresolved ref refuses before anything else');
   grantFinalActionApproval('inapp-chat', 'fa-inapp-1', {
     actionKind: 'submit', targetLabel: 'Send', summary: 'Send the reply',
     nextToolName: 'browser_click', nextToolArgs: { ref: 4 }, expiresAt: Date.now() + 60_000,
   } as any);
-  assert.deepEqual(refGate('inapp-chat', 'browser_click', [4], { args: { ref: 4, final_action_approval_id: 'fa-inapp-1' } }), { ok: true, approved: true });
+  const approved = refGate('inapp-chat', 'browser_click', [4], { args: { ref: 4, final_action_approval_id: 'fa-inapp-1' } });
+  assert.equal(approved.ok, false, 'PR A: a protected in-app click is manual even with a valid grant');
+  if (!approved.ok) assert.match(approved.message, /^BLOCKED \(manual only\)/);
+  assert.equal(grantState('fa-inapp-1'), 'available', 'and the grant is not spent');
 });
 
 check('browser_drag onto a risky target is gated on both backends', () => {
@@ -257,7 +271,10 @@ check('browser_drag onto a risky target is gated on both backends', () => {
     actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'Drop the card on Delete',
     nextToolName: 'browser_drag', nextToolArgs: { from_ref: 5, to_ref: 6 }, expiresAt: Date.now() + 60_000,
   } as any);
-  assert.deepEqual(refGate('inapp-chat', 'browser_drag', [5, 6], { args: { from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-1' } }), { ok: true, approved: true });
+  const protectedDrag = refGate('inapp-chat', 'browser_drag', [5, 6], { args: { from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-1' } });
+  assert.equal(protectedDrag.ok, false, 'protected drags are manual only, even with a grant');
+  if (!protectedDrag.ok) assert.match(protectedDrag.message, /Drag it yourself/);
+  assert.equal(grantState('fa-drag-1'), 'available');
   grantFinalActionApproval('inapp-chat', 'fa-drag-2', {
     actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'x',
     nextToolName: 'browser_drag', nextToolArgs: { from_ref: 5, to_ref: 6 }, expiresAt: Date.now() + 60_000,
@@ -356,16 +373,22 @@ checkR1('[r1-F3] a drag grant must bind both endpoints and both are verified on 
   const grant = (id: string, nextToolArgs: Record<string, any>) => grantFinalActionApproval('inapp-chat', id, {
     actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'x', nextToolName: 'browser_drag', nextToolArgs, expiresAt: Date.now() + 60_000,
   } as any);
+  // Grant validation binds both ends (checked read-only, so nothing is spent).
+  const check = (id: string, args: Record<string, any>) => (approvalsModule as any).checkFinalActionApproval({ sessionId: 'inapp-chat', approvalId: id, toolName: 'browser_drag', toolArgs: args });
   grant('fa-drag-only-from', { from_ref: 5 });
-  const onlyFrom = refGate('inapp-chat', 'browser_drag', [5, 6], { args: { from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-only-from' } });
+  const onlyFrom = check('fa-drag-only-from', { from_ref: 5, to_ref: 6 });
   assert.equal(onlyFrom.ok, false, 'a grant naming only the source cannot authorize a drop');
   if (!onlyFrom.ok) assert.match(onlyFrom.message, /must bind both ends/);
   grant('fa-drag-none', {});
-  assert.equal(refGate('inapp-chat', 'browser_drag', [5, 4], { args: { from_ref: 5, to_ref: 4, final_action_approval_id: 'fa-drag-none' } }).ok, false, 'an unbound drag grant is refused');
+  assert.equal(check('fa-drag-none', { from_ref: 5, to_ref: 4 }).ok, false, 'an unbound drag grant is refused');
   grant('fa-drag-coords', { from_x: 10, from_y: 20, to_x: 300, to_y: 20 });
-  assert.deepEqual(refGate('inapp-chat', 'browser_drag', [], { args: { from_x: 10, from_y: 20, to_x: 300, to_y: 20, final_action_approval_id: 'fa-drag-coords' } }), { ok: true, approved: true });
+  assert.equal(check('fa-drag-coords', { from_x: 10, from_y: 20, to_x: 300, to_y: 20 }).ok, true);
+  // An ordinary coordinate drag does not need the grant: it stays unspent.
+  const coords = refGate('inapp-chat', 'browser_drag', [], { args: { from_x: 10, from_y: 20, to_x: 300, to_y: 20, final_action_approval_id: 'fa-drag-coords' } });
+  assert.equal(coords.ok && coords.grantUnused, true);
+  assert.equal(grantState('fa-drag-coords'), 'available');
   grant('fa-drag-coords-2', { from_x: 10, from_y: 20, to_x: 300, to_y: 20 });
-  assert.equal(refGate('inapp-chat', 'browser_drag', [6], { args: { from_x: 10, from_y: 20, to_x: 300, to_y: 20, to_ref: 6, final_action_approval_id: 'fa-drag-coords-2' } }).ok, false, 'an extra endpoint not in the grant is refused');
+  assert.equal(check('fa-drag-coords-2', { from_x: 10, from_y: 20, to_x: 300, to_y: 20, to_ref: 6 }).ok, false, 'an extra endpoint not in the grant is refused');
 });
 
 checkR1('[r1-F5] drag endpoints are classified separately: an input source cannot exempt a "Confirm email" drop', () => {
@@ -378,29 +401,23 @@ checkR1('[r1-F5] drag endpoints are classified separately: an input source canno
 });
 
 // --- PR #1086 Astra r2 ----------------------------------------------------------
-checkR1('[r2-F4] a mismatched drag sends nothing and keeps the grant; the exact retry succeeds once; a replay fails', () => {
+checkR1('[r2-F4] a mismatched or protected drag sends nothing and never spends the grant', () => {
   grantFinalActionApproval('inapp-chat', 'fa-drag-r2', {
     actionKind: 'delete', targetLabel: 'Permanently delete', summary: 'x', nextToolName: 'browser_drag', nextToolArgs: { from_ref: 5, to_ref: 6 }, expiresAt: Date.now() + 60_000,
   } as any);
   let sent = 0;
   const drag = (args: Record<string, any>) => { const r = refGate('inapp-chat', 'browser_drag', [args.from_ref, args.to_ref], { args }); if (r.ok) sent += 1; return r; };
-  const wrong = drag({ from_ref: 5, to_ref: 6, to_x: 900, to_y: 40, final_action_approval_id: 'fa-drag-r2' });
-  assert.equal(wrong.ok, false, 'an extra drop point is refused');
-  if (!wrong.ok) assert.match(wrong.message, /does not match this drag/);
+  assert.equal(drag({ from_ref: 5, to_ref: 6, to_x: 900, to_y: 40, final_action_approval_id: 'fa-drag-r2' }).ok, false, 'an extra drop point is refused');
+  assert.equal(drag({ from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-r2' }).ok, false, 'PR A: a protected drag is manual only');
   assert.equal(sent, 0, 'nothing was sent');
-  assert.deepEqual(drag({ from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-r2' }), { ok: true, approved: true }, 'the grant survived the refused drag');
-  assert.equal(sent, 1);
-  const replay = drag({ from_ref: 5, to_ref: 6, final_action_approval_id: 'fa-drag-r2' });
-  assert.equal(replay.ok, false);
-  if (!replay.ok) assert.match(replay.message, /already used/);
-  assert.equal(sent, 1, 'one grant, one drag');
+  assert.equal(grantState('fa-drag-r2'), 'available', 'the grant was never spent');
 });
 
 checkR1('[r2-F1] the gateway refuses an in-app ref click/drag (approved or not) without a complete binding', () => {
   // In-app session with no structured snapshot: an approved click has no label to gate, and must still be refused.
   inHouseSessions.set('inapp-bare', { sessionId: 'inapp-bare', profileId: 'main', url: '', title: '', activeTabId: 't1', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 } as any);
   assert.match(String(S.buildInAppDispatchExpectation('inapp-bare', [4]).error), /no structured browser snapshot/);
-  assert.match(String(S.inAppRefBindingRefusal('inapp-bare', [4], 0)), /^Refused: .*Nothing was sent/);
+  assert.match(String(S.inAppRefBindingRefusal('inapp-bare', [4], 0)), /^STALE \(observe again\): Refused: .*Nothing was sent/);
   // Incomplete binding (no tab id) is refused, not sent without one.
   inHouseSessions.set('inapp-notab', { sessionId: 'inapp-notab', profileId: 'main', url: '', title: '', activeTabId: '', tabs: [], lastSnapshot: '', lastSnapshotAt: 0, createdAt: 0, updatedAt: 0 } as any);
   const gen = rememberInApp('inapp-notab', { tabId: '', url: inAppUrl, elements: inAppMain });
@@ -456,7 +473,8 @@ checkR1('[r2-F2] Electron binds the tab id and generation, and hit-tests the ele
 checkR1('[r2-F3] a gated Playwright ref drag is refused (no snapshot-text authorization)', () => {
   const refusal = (finalActionGate as any).playwrightRefDragRefusal;
   assert.equal(typeof refusal, 'function');
-  assert.match(refusal([4, 3], 'enforce'), /refused .*Nothing was sent\. Use the in-app browser/);
+  assert.match(refusal([4, 3], 'enforce'), /^BLOCKED \(manual only\): .*refused .*Nothing was sent\. Ask the user to do this drag\.$/);
+  assert.doesNotMatch(refusal([4, 3], 'enforce'), /in-app browser/, 'no advice to switch browsers for drags');
   assert.match(refusal([undefined, '@3'], 'enforce'), /refused/);
   assert.equal(refusal([undefined, undefined], 'enforce'), '', 'coordinate drags unchanged');
   assert.equal(refusal([4, 3], 'off'), '', 'owner off switch');
