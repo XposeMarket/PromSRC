@@ -108,6 +108,7 @@ import { normalizeReasoningSummary } from '../../../context/turn-context-packet'
 import { recordEditLogEntry, recordShellEditLogEntry, formatEditLogForPrompt } from '../../../context/edit-log';
 import { formatUsageAwarenessForPrompt, listCredentialedModelProviderIds, isUsageLimitError, recordProviderUsageExhausted } from '../../../../providers/usage-awareness';
 import { isChatGPTWebModel } from '../../../../providers/chatgpt-web/chatgpt-web-models';
+import { acceptsExplicitNoneEffort } from '../../../../providers/reasoning-capabilities';
 import { getRuntimeToolCategoryIds } from '../../../../runtime/tool-category-manifest';
 import { selectPresentationInstruction } from '../../../../runtime/visual-intent';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../../../providers/chatgpt-web/chatgpt-bridge-sessions';
@@ -3753,8 +3754,8 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        ? (reasoningOptions.level === 'extra_high' ? 'xhigh' : (reasoningOptions.level || 'low'))
         : (reasoningOptions && !reasoningOptions.enabled ? false : configuredReasoning);
       const activeProviderForThinking = String(generationOverride.providerId || providerOverride || '').trim();
-      const primaryThinkMode: boolean | 'ultra' | 'max' | 'xhigh' | 'high' | 'medium' | 'low' | undefined =
-	        requestedThinkMode === 'none' ? false : (requestedThinkMode
+      const primaryThinkMode: boolean | 'none' | 'ultra' | 'max' | 'xhigh' | 'high' | 'medium' | 'low' | undefined =
+	        requestedThinkMode === 'none' ? (acceptsExplicitNoneEffort(activeProviderForThinking) ? 'none' : false) : (requestedThinkMode
 	          || ((multiAgentActive && !isActiveAutomationOp)
 	            ? true
 	            : (activeProviderForThinking === 'openai_codex' && !isActiveAutomationOp ? undefined : false)));

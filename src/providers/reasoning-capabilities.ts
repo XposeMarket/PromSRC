@@ -129,6 +129,17 @@ export function normalizeReasoningEffort(provider: string, model: string, value:
   return capability.efforts.includes(raw) ? raw : undefined;
 }
 
+const EXPLICIT_NONE_PROVIDERS = new Set(['openai', 'openai_codex', 'xai', 'perplexity']);
+
+/**
+ * Providers whose adapters turn an explicit effort "none" into the model's own
+ * effort (`'none'` where the model lists it, else the lowest supported level)
+ * instead of omitting reasoning. Elsewhere "none" keeps meaning think=false.
+ */
+export function acceptsExplicitNoneEffort(provider: string): boolean {
+  return EXPLICIT_NONE_PROVIDERS.has(String(provider || '').trim().toLowerCase());
+}
+
 export function supportsFastSpeed(provider: string, model: string): boolean {
   const id = String(provider || '').trim().toLowerCase();
   const name = slug(model);

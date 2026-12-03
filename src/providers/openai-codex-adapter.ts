@@ -605,7 +605,8 @@ export class OpenAICodexAdapter implements LLMProvider {
         const rawEffort = options?.think
           ? (typeof options.think === 'string' ? options.think : 'medium')
           : configuredEffort;
-        const mappedEffort = CODEX_EFFORT_MAP[rawEffort] || rawEffort;
+        // Explicit none is sent as 'none' where the model lists it, else as the lowest supported effort. Never omitted.
+        const mappedEffort = rawEffort.trim().toLowerCase() === 'none' ? 'none' : (CODEX_EFFORT_MAP[rawEffort] || rawEffort);
         const effort = normalizeReasoningEffort('openai_codex', requestedModel, mappedEffort);
         if (effort) {
           body.reasoning = { effort, summary: 'auto' };

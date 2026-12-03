@@ -299,6 +299,7 @@
     "test:codex-cache": "tsx src/providers/openai-codex-cache.regression.ts",
     "test:brain-provider-diagnostics": "tsx src/gateway/brain/brain-provider-diagnostics.regression.ts && tsx src/providers/openai-codex-adapter.regression.ts",
     "test:openai-compat-reasoning": "tsx src/providers/openai-compat-adapter.regression.ts",
+    "test:reasoning-none-effort": "tsx src/providers/reasoning-none-effort.regression.ts",
     "test:memory-worker-readiness": "tsx src/gateway/memory-index/memory-search-worker-readiness.regression.ts",
     "test:sqlite-memory-maintenance": "tsx src/gateway/memory-index/sqlite-store.maintenance.regression.ts",
     "test:process-hygiene": "tsx src/gateway/process-hygiene.regression.ts",

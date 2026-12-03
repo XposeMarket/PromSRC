@@ -344,7 +344,8 @@ export class OpenAICompatAdapter implements LLMProvider {
 	        }
 	      }
 	      if (rawEffort) {
-	        const effort = normalizeReasoningEffortForProvider(this.id, rawEffort, model);
+	        // Explicit none: 'none' where the model lists it, else the lowest supported effort (falls through for unknown models).
+	        const effort = (rawEffort.trim().toLowerCase() === 'none' && normalizeReasoningEffort(this.id, model, 'none')) || normalizeReasoningEffortForProvider(this.id, rawEffort, model);
 	        if (shouldSendReasoningEffort(this.id, effort, model)) body.reasoning_effort = effort;
 	      }
 	    }
@@ -596,7 +597,9 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 	    if (auth) headers['Authorization'] = auth;
 	    const { instructions, input } = this.buildResponsesInput(messages);
-	    const effort = EFFORT_MAP[String(chatBody.reasoning_effort || options?.think || 'medium')] || 'medium';
+	    const requestedEffort = String(chatBody.reasoning_effort || options?.think || 'medium');
+	    // Explicit none stays 'none' where this model lists it; otherwise the lowest supported level.
+	    const effort = (requestedEffort.trim().toLowerCase() === 'none' && normalizeReasoningEffort(this.id, model, 'none')) || EFFORT_MAP[requestedEffort] || 'medium';
 	    const body: any = {
 	      model,
 	      input,
