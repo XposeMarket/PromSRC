@@ -4,7 +4,9 @@
 // native fileChanges + checkpoint. Before this fix the agent chat never showed
 // them (0 of 119 pr_steward rows had a card). Covers: interleaved A/B agents,
 // two turns of one agent, no-edit run, ownership, assignment rows, duplicates,
-// multi-round labeling, the read budget, and that reads never persist.
+// multi-round labeling, the read budget, and that reads never persist; plus
+// the scheduled-run Runs fallback, compact persisted cards, the non-creating
+// bounded task lookup, and duplicates counted over the full retained history.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -180,6 +182,90 @@ async function main(): Promise<void> {
     assert.equal(cardOf(out[0]).checkpoint.id, 'ckpt_A1');
     assert.equal(fs.readFileSync(real, 'utf-8'), before, 'reading never rewrites the task session');
     assert.deepEqual(fs.readdirSync(sessions).sort(), ['subagent_chat_agent_a.json', 'task_BIG.json', 'task_REAL.json']);
+  }
+
+  const { runDetailFileChanges, compactFileChangesCard, countTaskCompletions, boundedTaskLoader, FILE_CARD_MAX_FILES } = mod;
+
+  // 11. Runs detail of a scheduled run (no task_<id> session): the card persisted
+  // on the single completion row of exactly this task id; never the latest turn.
+  {
+    const sched = (id: string, taskId: string, fc: any, extra: Record<string, any> = {}) => ({
+      id, agentId: 'agent_a', role: 'agent', content: `scheduled ${taskId}`, ts: 20,
+      metadata: { source: 'schedule', taskId, success: true, ...(fc ? { fileChanges: fc } : {}) }, ...extra,
+    });
+    const chat = [
+      sched('s1', 'S1', card('sched.ts', 'ckpt_S1')),
+      { id: 'latest', agentId: 'agent_a', role: 'agent', content: 'latest direct turn', ts: 99, metadata: { source: 'subagent_chat', success: true, fileChanges: card('latest.ts', 'ckpt_latest') } },
+    ];
+    const opts = (rows: any[]) => ({ chatHistory: () => rows, readHistory: deps.readHistory });
+    const fc = runDetailFileChanges('agent_a', { id: 'S1' }, opts(chat))!;
+    assert.equal(fc.checkpoint.id, 'ckpt_S1');
+    assert.equal(fc.files[0].diffPreviewOmitted, true, 'served compact');
+    assert.ok(!JSON.stringify(fc).includes('secret diff body'));
+    assert.equal(runDetailFileChanges('agent_a', { id: 'S2' }, opts(chat)), null, 'no completion row for this task: never the latest turn');
+    assert.equal(runDetailFileChanges('agent_a', { id: 'S1' }, opts([...chat, sched('s1b', 'S1', card('dup.ts', 'ckpt_dup'))])), null, 'two completion rows: ambiguous');
+    assert.equal(runDetailFileChanges('agent_a', { id: 'S1' }, opts([sched('s1', 'S1', card('x.ts', 'ckpt_x'), { agentId: 'agent_b' })])), null, 'row owned by another agent');
+    assert.equal(runDetailFileChanges('agent_a', { id: 'S1' }, opts([{ ...sched('s1', 'S1', card('x.ts', 'ckpt_x')), role: 'user' }])), null, 'not a completion row');
+    // The task session wins when it recorded edits.
+    assert.equal(runDetailFileChanges('agent_a', { id: 'A1' }, opts([sched('a1', 'A1', card('row.ts', 'ckpt_row'))]))!.checkpoint.id, 'ckpt_A1');
+    let chatReads = 0;
+    runDetailFileChanges('agent_a', { id: 'A1' }, { chatHistory: () => { chatReads++; return []; }, readHistory: deps.readHistory });
+    assert.equal(chatReads, 0, 'chat history is only read when the task session gives nothing');
+  }
+
+  // 12. Compaction for persisted completion rows: no diff bodies, capped files,
+  // summary + checkpoint kept, groups compacted, never throws.
+  {
+    const many = card('first.ts', 'ckpt_many', { summary: { fileCount: 250, insertions: 500, deletions: 250 } });
+    many.files = Array.from({ length: 250 }, (_, i) => ({ path: `C:/ws/f${i}.ts`, displayPath: `f${i}.ts`, status: 'modified', insertions: 2, deletions: 1, diffPreview: 'x'.repeat(1000) }));
+    const compact = compactFileChangesCard(many)!;
+    assert.equal(compact.files.length, FILE_CARD_MAX_FILES);
+    assert.equal(compact.omittedFileCount, 250 - FILE_CARD_MAX_FILES);
+    assert.equal(compact.summary.fileCount, 250, 'summary preserved');
+    assert.equal(compact.checkpoint.id, 'ckpt_many', 'checkpoint preserved');
+    assert.ok(compact.files.every((f: any) => f.diffPreviewOmitted === true && !('diffPreview' in f)));
+    const grouped = compactFileChangesCard({ groups: [{ id: 'g1', label: 'Round 1 of 2', fileChanges: card('g.ts', 'ckpt_g') }, { id: 'g2', fileChanges: { files: [] } }] })!;
+    assert.equal(grouped.groups.length, 1);
+    assert.equal(grouped.groups[0].fileChanges.checkpoint.id, 'ckpt_g');
+    assert.equal(grouped.groups[0].fileChanges.files[0].diffPreviewOmitted, true);
+    assert.equal(compactFileChangesCard(null), null);
+    assert.equal(compactFileChangesCard({ files: [] }), null);
+    const hostile = { get files() { throw new Error('boom'); } };
+    assert.equal(compactFileChangesCard(hostile), null, 'never throws into completion delivery');
+  }
+
+  // 13. Chat-path ownership lookup is non-creating and bounded.
+  {
+    const { peekTaskFilePath } = await import('../tasks/task-store');
+    const tasksDir = path.join(dir, 'config', 'tasks');
+    assert.equal(fs.existsSync(tasksDir), false);
+    const loader = boundedTaskLoader(peekTaskFilePath);
+    assert.equal(peekTaskFilePath('REAL'), null, 'no tasks dir: no path');
+    const out = hydrateAgentChatTaskFileChanges('agent_a', [completion('r', 'REAL')], { loadTask: loader, ownsTask: owns });
+    assert.equal(cardOf(out[0]), null, 'missing task file: no card');
+    assert.equal(fs.existsSync(tasksDir), false, 'a chat read never creates the tasks directory');
+    fs.mkdirSync(tasksDir);
+    fs.writeFileSync(path.join(tasksDir, 'REAL.json'), JSON.stringify({ subagentProfile: 'agent_a' }));
+    const ok = hydrateAgentChatTaskFileChanges('agent_a', [completion('r', 'REAL')], { loadTask: loader, ownsTask: owns });
+    assert.equal(cardOf(ok[0]).checkpoint.id, 'ckpt_A1', 'existing owned record: card');
+    const budget = { bytesLeft: 5 };
+    assert.equal(loader('REAL', budget), null, 'record over the shared budget is skipped');
+    const roomy = { bytesLeft: 1_000_000 };
+    assert.equal(loader('REAL', roomy)!.id, 'REAL');
+    assert.ok(roomy.bytesLeft < 1_000_000, 'record bytes are charged to the budget');
+    fs.writeFileSync(path.join(tasksDir, 'FAT.json'), JSON.stringify({ subagentProfile: 'agent_a', pad: 'x'.repeat(mod.TASK_RECORD_PEEK_MAX_BYTES) }));
+    assert.equal(loader('FAT'), null, 'over-cap record is never parsed');
+    assert.equal(loader('../etc'), null);
+  }
+
+  // 14. Duplicate detection spans the full retained history, not the page.
+  {
+    const full = [completion('old', 'A1'), assignment('u', 'A2'), completion('new', 'A1')];
+    const page = full.slice(-1);
+    const out = hydrateAgentChatTaskFileChanges('agent_a', page, { ...deps, completionCounts: countTaskCompletions(full) });
+    assert.equal(cardOf(out[0]), null, 'an older completion of the same task outside the page makes it ambiguous');
+    const single = hydrateAgentChatTaskFileChanges('agent_a', page, { ...deps, completionCounts: countTaskCompletions([completion('new', 'A1')]) });
+    assert.equal(cardOf(single[0]).checkpoint.id, 'ckpt_A1');
   }
 
   console.log('agent-chat-task-file-changes regression: ok');

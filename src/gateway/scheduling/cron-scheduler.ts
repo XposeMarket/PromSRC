@@ -27,6 +27,7 @@ import { checkScheduleReasoning, scheduleReasoningFits, scheduleReasoningOptions
 import { archiveCompletedScheduledJob, deleteArchivedScheduledJob } from './schedule-archive';
 import { readAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { appendSubagentChatMessage, getSubagentChatHistory } from '../agents-runtime/subagent-chat-store';
+import { compactFileChangesCard } from '../agents-runtime/agent-chat-task-file-changes';
 import {
   createTask,
   loadTask,
@@ -1701,7 +1702,7 @@ export class CronScheduler {
     };
 
     let resultText = '';
-    let scheduledFileChanges: any;
+    let scheduledFileChanges: Record<string, unknown> | undefined;
     let duration = 0;
     let scheduledSubagentTaskId: string | undefined;
     let activeCronTaskId: string | undefined;
@@ -2115,8 +2116,13 @@ export class CronScheduler {
               resultText = abortSignal.aborted
                 ? 'ERROR: Run aborted by operator.'
                 : String(ownerResult?.text || '').trim();
-              // This exact turn's recorded edits + checkpoint (none when aborted).
-              scheduledFileChanges = abortSignal.aborted ? undefined : ((ownerResult as any)?.fileChanges || undefined);
+              // This exact turn's recorded edits + checkpoint (none when aborted), as a
+              // compact card (no diff bodies, capped files). Never blocks delivery.
+              try {
+                scheduledFileChanges = abortSignal.aborted ? undefined : (compactFileChangesCard((ownerResult as any)?.fileChanges) || undefined);
+              } catch {
+                scheduledFileChanges = undefined;
+              }
             } finally {
               finishLiveRuntime(runtimeId);
             }
@@ -2147,9 +2153,7 @@ export class CronScheduler {
                 taskId: cronTask.id,
                 runId,
                 success: finalStatus === 'complete',
-                ...(scheduledFileChanges && Array.isArray(scheduledFileChanges.files) && scheduledFileChanges.files.length
-                  ? { fileChanges: scheduledFileChanges }
-                  : {}),
+                ...(scheduledFileChanges ? { fileChanges: scheduledFileChanges } : {}),
               },
             });
             this.deps.broadcast({

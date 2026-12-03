@@ -15,8 +15,8 @@ import {
 } from '../agents-runtime/subagent-chat-store';
 import { addMessage, getActiveHistoryForPersistence, getSession, replaceHistory, restoreSessionContextState, setActivatedToolCategories, setWorkspace } from '../session';
 import { handleTaskRecoveryMessage } from '../tasks/task-router';
-import { getEvidenceBusSnapshot, listTaskSummaries, loadTask, type TaskRecord, type TaskSummary } from '../tasks/task-store';
-import { hydrateAgentChatTaskFileChanges, ownedTaskFileChanges } from '../agents-runtime/agent-chat-task-file-changes';
+import { getEvidenceBusSnapshot, listTaskSummaries, loadTask, peekTaskFilePath, type TaskRecord, type TaskSummary } from '../tasks/task-store';
+import { boundedTaskLoader, countTaskCompletions, hydrateAgentChatTaskFileChanges, runDetailFileChanges } from '../agents-runtime/agent-chat-task-file-changes';
 import { listLiveRuntimes, finishLiveRuntime, registerLiveRuntime, updateLiveRuntimeCheckpoint } from '../live-runtime-registry';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1566,8 +1566,10 @@ router.get('/api/agents/:id/runs/:taskId', (req, res) => {
       run: summarizeAgentRunTask(agentId, task),
       task,
       evidenceBus: getEvidenceBusSnapshot(task.id) || null,
-      // This run's own recorded edits (exact task_<id> session), loaded only for the selected run.
-      fileChanges: ownedTaskFileChanges(agentId, task.id, { loadTask, ownsTask: agentOwnsTask as any }),
+      // This run's own recorded edits, loaded only for the selected, already owner-checked
+      // run: its task_<id> session, else the single completion row of exactly this task id
+      // in this agent's chat (scheduled runs execute in the agent chat session).
+      fileChanges: runDetailFileChanges(agentId, task, { chatHistory: () => getSubagentChatHistory(agentId, Number.MAX_SAFE_INTEGER) }),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
@@ -1615,12 +1617,19 @@ router.get('/api/agents/:id/chat', (req, res) => {
   const agent = getAgentById(agentId);
   if (!agent) return res.status(404).json({ success: false, error: `Agent "${agentId}" not found` });
   const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 100));
-  const messages = getSubagentChatHistory(agentId, limit);
+  // All retained rows (store-capped), so duplicate completions are counted beyond this page.
+  const retained = getSubagentChatHistory(agentId, Number.MAX_SAFE_INTEGER);
+  const messages = retained.slice(-limit);
   const lite = ['1', 'true', 'yes'].includes(String(req.query.lite || '').toLowerCase());
   if (lite) return res.json({ success: true, messages: messages.map(toLiteChatMessage) });
   // Read-only, bounded: a delegated run's completion row shows that run's own
-  // recorded end-of-turn card (exact task id, owned by this agent). Nothing is persisted.
-  res.json({ success: true, messages: hydrateAgentChatTaskFileChanges(agentId, messages, { loadTask, ownsTask: agentOwnsTask as any }) });
+  // recorded end-of-turn card (exact task id, owned by this agent). Nothing is persisted;
+  // task records are read without creating the tasks directory, inside the same byte budget.
+  res.json({ success: true, messages: hydrateAgentChatTaskFileChanges(agentId, messages, {
+    loadTask: boundedTaskLoader(peekTaskFilePath),
+    ownsTask: agentOwnsTask as any,
+    completionCounts: countTaskCompletions(retained),
+  }) });
 });
 
 router.post('/api/agents/:id/chat/voice-log', (req, res) => {

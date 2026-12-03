@@ -3089,7 +3089,9 @@ export class BackgroundTaskRunner {
       try {
         if (!isScheduledSubagentDelivery) {
           // End-of-turn card: only this task's own recorded rounds (exact task_<id> session).
-          const fileChanges = readTaskSessionFileChanges(task.id);
+          // Compact (no diff bodies, capped files); a failure here only drops the card.
+          let fileChanges: ReturnType<typeof readTaskSessionFileChanges> = null;
+          try { fileChanges = readTaskSessionFileChanges(task.id); } catch { fileChanges = null; }
           const chatMessage = appendSubagentChatMessage(agentId, {
             role: 'agent',
             content: clipped || '(No response text returned.)',

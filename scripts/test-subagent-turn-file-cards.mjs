@@ -27,6 +27,8 @@ const tasks = {
   A1: { id: 'A1', title: 'Ledger update run', subagentProfile: 'agent_a', status: 'complete', finalSummary: 'Ledger updated.', journal: [], startedAt: Date.now() - 60000, completedAt: Date.now() - 50000 },
   A3: { id: 'A3', title: 'Read-only check run', subagentProfile: 'agent_a', status: 'complete', finalSummary: 'Nothing changed.', journal: [], startedAt: Date.now() - 40000, completedAt: Date.now() - 30000 },
   B1: { id: 'B1', title: 'B run', subagentProfile: 'agent_b', status: 'complete', journal: [] },
+  // Scheduled run: executes in the agent chat session, so no task_S1 session; its card lives on its completion row.
+  S1: { id: 'S1', title: 'Scheduled sweep run', subagentProfile: 'agent_a', status: 'complete', finalSummary: 'Sweep done.', journal: [], startedAt: Date.now() - 20000, completedAt: Date.now() - 10000 },
 };
 const t0 = Date.now() - 100000;
 const rawRows = [
@@ -36,6 +38,7 @@ const rawRows = [
   { id: 'c2', agentId: 'agent_a', role: 'agent', content: 'Tweaked the notes.', ts: t0 + 3000, metadata: { source: 'subagent_chat', success: true, fileChanges: card('notes/direct.md', 'ckpt_direct') } },
   { id: 'u3', agentId: 'agent_a', role: 'user', content: 'Read-only check.', ts: t0 + 4000, metadata: { source: 'main_agent_dispatch', taskId: 'A3' } },
   { id: 'c3', agentId: 'agent_a', role: 'agent', content: 'Checked; *nothing* needed changing.', ts: t0 + 5000, metadata: { source: 'main_agent_dispatch', taskId: 'A3', success: true } },
+  { id: 's1', agentId: 'agent_a', role: 'agent', content: 'Scheduled sweep finished.', ts: t0 + 5500, metadata: { source: 'schedule', taskId: 'S1', success: true, fileChanges: card('sched/sweep.md', 'ckpt_S1') } },
   { id: 'c4', agentId: 'agent_a', role: 'agent', content: 'Row that points at another agent run.', ts: t0 + 6000, metadata: { source: 'main_agent_dispatch', taskId: 'B1', success: true } },
 ];
 const liveRow = { id: 'c5', agentId: 'agent_a', role: 'agent', content: 'Live completion arrived.', ts: Date.now(), metadata: { source: 'main_agent_dispatch', taskId: 'A9', success: true, fileChanges: card('live/after-ws.md', 'ckpt_live') } };
@@ -102,7 +105,8 @@ async function main() {
               const id = decodeURIComponent(rest.slice(6));
               const task = tasks[id];
               if (!task || task.subagentProfile !== agentId) return route.fulfill({ status: 404, json: { success: false } });
-              data = { success: true, agentId, task, run: { ...task, taskId: id }, evidenceBus: null, fileChanges: helper.ownedTaskFileChanges(agentId, id, deps) };
+              // Same call as the router: the already owner-checked task, then this agent's chat rows.
+              data = { success: true, agentId, task, run: { ...task, taskId: id }, evidenceBus: null, fileChanges: helper.runDetailFileChanges(agentId, task, { chatHistory: () => rows.filter((r) => r.agentId === agentId), readHistory: deps.readHistory }) };
             } else if (rest === '') data.agent = agents.find((a) => a.id === agentId);
           }
           return route.fulfill({ json: data });
@@ -158,9 +162,9 @@ async function main() {
         let host = await openChat();
         await host.locator(cardSel).first().waitFor({ state: 'visible', timeout: 8000 });
         let files = await cardFiles(host);
-        assert.equal(files.length, 2, `exactly two turns changed files: ${JSON.stringify(files)}`);
-        assert.ok(files[0].includes('ledger.md') && files[1].includes('direct.md'), JSON.stringify(files));
-        assert.deepEqual(await undoIds(host), ['ckpt_A1', 'ckpt_direct']);
+        assert.equal(files.length, 3, `exactly three turns changed files: ${JSON.stringify(files)}`);
+        assert.ok(files[0].includes('ledger.md') && files[1].includes('direct.md') && files[2].includes('sweep.md'), JSON.stringify(files));
+        assert.deepEqual(await undoIds(host), ['ckpt_A1', 'ckpt_direct', 'ckpt_S1']);
         const text = await host.innerText();
         assert.ok(!text.includes('secret-b.md'), 'another agent run never shows here');
         assert.ok((await host.locator('strong', { hasText: 'PR 1' }).count()) >= 1, 'markdown still renders');
@@ -190,8 +194,8 @@ async function main() {
         if (mobile) { await page.reload(); host = await openChat(); } else { host = await openChat(); }
         assert.ok(chatGets > before);
         files = await cardFiles(host);
-        assert.equal(files.length, 3, JSON.stringify(files));
-        assert.deepEqual(await undoIds(host), ['ckpt_A1', 'ckpt_direct', 'ckpt_live']);
+        assert.equal(files.length, 4, JSON.stringify(files));
+        assert.deepEqual(await undoIds(host), ['ckpt_A1', 'ckpt_direct', 'ckpt_S1', 'ckpt_live']);
 
         at(`${surface}: Runs detail`);
         if (mobile) {
@@ -206,6 +210,13 @@ async function main() {
         await runCard.first().waitFor({ state: 'visible', timeout: 8000 });
         assert.ok((await runCard.first().innerText()).includes('ledger.md'));
         if (shots) await page.screenshot({ path: path.join(shots, `${surface}-run.png`) });
+
+        at(`${surface}: Runs Restore targets the exact checkpoint`);
+        restores.length = 0;
+        await runCard.first().locator(undoSel).first().click({ timeout: 5000 });
+        if (!mobile) await page.locator('#__sc-confirm-ok').click({ timeout: 4000 });
+        for (let i = 0; i < 40 && !restores.length; i++) await page.waitForTimeout(100);
+        assert.deepEqual(restores.map((r) => r.checkpoint_id), ['ckpt_A1'], 'Runs Restore posts exactly this run checkpoint');
         // No-edit run: open it and expect no card.
         if (mobile) await page.locator('[data-sa-run-id="A3"]').first().click({ timeout: 10000 });
         else await page.getByText('Read-only check run').first().click({ timeout: 10000 });
@@ -213,6 +224,18 @@ async function main() {
         const runText = await page.locator(mobile ? '[data-sa-run-id="A3"]' : 'article', { hasText: 'Read-only check run' }).first().innerText();
         assert.ok(!runText.includes('changed') || runText.includes('Nothing changed.'));
         assert.equal(await page.locator(`${mobile ? '[data-sa-run-id="A3"]' : 'article:has-text("Read-only check run")'} ${mobile ? '.pm-sa-run-file-changes' : '.subagent-run-file-changes'}`).count(), 0);
+
+        at(`${surface}: scheduled run card in Runs`);
+        if (mobile) await page.locator('[data-sa-run-id="S1"]').first().click({ timeout: 10000 });
+        else await page.getByText('Scheduled sweep run').first().click({ timeout: 10000 });
+        const schedCard = page.locator(`${mobile ? '[data-sa-run-id="S1"]' : 'article:has-text("Scheduled sweep run")'} ${mobile ? '.pm-sa-run-file-changes' : '.subagent-run-file-changes'}`);
+        await schedCard.first().waitFor({ state: 'visible', timeout: 8000 });
+        assert.ok((await schedCard.first().innerText()).includes('sweep.md'));
+        restores.length = 0;
+        await schedCard.first().locator(undoSel).first().click({ timeout: 5000 });
+        if (!mobile) await page.locator('#__sc-confirm-ok').click({ timeout: 4000 });
+        for (let i = 0; i < 40 && !restores.length; i++) await page.waitForTimeout(100);
+        assert.deepEqual(restores.map((r) => r.checkpoint_id), ['ckpt_S1']);
       } catch (e) {
         console.error({ surface, errors, restores, url: page.url(), ids: await page.evaluate(() => [...document.querySelectorAll('[id*="chat"]')].map((e) => `${e.id}:${e.children.length}:${e.innerText.length}`).join(' ')).catch(() => ''), body: (await page.evaluate(() => `${document.body.className} | ${document.body.innerText}`).catch(() => '')).slice(0, 1200) });
         if (process.env.SUBAGENT_CARDS_DEBUG && mobile) console.error('PROBE', await page.evaluate(async () => {
@@ -222,7 +245,7 @@ async function main() {
         throw e;
       }
       assert.deepEqual(errors.filter((e) => !/ResizeObserver/.test(e)), [], `${surface} page errors`);
-      console.log(`PASS ${surface}: own completion cards (A1 delegated, direct), none for no-edit/foreign/user rows, Undo -> exact checkpoint, live WS card, reopen, Runs detail card`);
+      console.log(`PASS ${surface}: own completion cards (A1 delegated, direct), none for no-edit/foreign/user rows, Undo -> exact checkpoint, live WS card, reopen, Runs detail card + Restore -> exact checkpoint (delegated + scheduled)`);
       await context.close();
     }
   } finally {

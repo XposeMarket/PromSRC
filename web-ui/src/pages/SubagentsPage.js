@@ -1880,8 +1880,9 @@ function normalizeSubagentDesktopChatMessage(message) {
   const timestamp = Number(message?.timestamp || message?.ts || Date.now()) || Date.now();
   const durationMs = Number(message?.workDurationMs || metadata.durationMs || (Number(message?.duration || 0) * 1000)) || 0;
   // The message's own recorded end-of-turn card (same field mobile reads). Never
-  // for user rows or rows still streaming/pending.
-  const ownsTurnCard = message?.role !== 'user' && !metadata.pending && !metadata.localStreamingFallback && message?.streaming !== true;
+  // for user/system rows or rows still streaming/pending.
+  const ownsTurnCard = (message?.role === 'agent' || message?.role === 'assistant')
+    && !message?.streaming && !metadata.streaming && !metadata.pending && !metadata.localStreamingFallback;
   const fileChanges = ownsTurnCard ? (message?.fileChanges || metadata.fileChanges || undefined) : undefined;
   return {
     ...message,
@@ -2840,7 +2841,8 @@ async function sendSubagentRunRecovery(agentId, taskId, queuedDraft = null) {
       timeoutMs: 300000,
       signal: state.controller.signal,
     });
-    if (data?.task) subagentRunDetails[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null };
+    // The recovery reply carries no card: keep this run's loaded one.
+    if (data?.task) subagentRunDetails[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || subagentRunDetails[id]?.fileChanges || null };
     const runsData = await api(`/api/agents/${encodeURIComponent(agentId)}/runs?limit=50`, { dedupe: false }).catch(() => null);
     if (Array.isArray(runsData?.runs)) subagentRuns = runsData.runs;
     showToast('Recovery updated', data?.resumed ? 'Run resumed' : 'Reply sent', 'success');

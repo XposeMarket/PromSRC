@@ -34,6 +34,7 @@ import {
   _renderMobileGoalPill,
   _renderMobileMarkdown,
   _wireMobileApprovalActionButton,
+  _wireMobileChatEnhancements,
   _uploadMobileChatAttachments,
   _voiceDebug,
   _wireMobileProcessRunActions,
@@ -837,6 +838,8 @@ async function _renderSubagentRunsTab(slot, agentId) {
   }
 
   function wire() {
+    // Same card wiring as the chat (file rows + Restore by exact checkpoint id).
+    _wireMobileChatEnhancements(slot);
     slot.querySelector('#pm-sa-runs-refresh')?.addEventListener('click', async (event) => {
       event.stopPropagation();
       runs = await loadSubagentRuns(agentId, 50);
@@ -908,7 +911,8 @@ async function _renderSubagentRunsTab(slot, agentId) {
             attachmentPreviews,
             { signal: state.controller.signal },
           );
-          if (data?.task) details[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || null };
+          // The recovery reply carries no card: keep this run's loaded one.
+          if (data?.task) details[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || details[id]?.fileChanges || null };
           runs = await loadSubagentRuns(agentId, 50);
           completed = true;
           updateRecoveryComposerStatus(id, data?.resumed ? 'Run resumed.' : 'Reply sent.', 'success');
