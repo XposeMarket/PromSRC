@@ -2017,7 +2017,13 @@ export async function handleChatUntraced(
       pollStaleCounts.set(sig, 0);
     }
   };
-  const checkLoopDetection = (toolName: string, args: any): { state: 'ok' | 'warn' | 'block'; repeats: number } => {
+  // Read-only evaluation against `recent` (the live window or a preflight copy).
+  // `record` is the digest checkLoopDetection appends to the window, if any.
+  const peekLoopDetection = (
+    toolName: string,
+    args: any,
+    recent: ReadonlyArray<{ name: string; argsDigest: string }> = recentToolCalls,
+  ): { state: 'ok' | 'warn' | 'block'; repeats: number; record?: string } => {
     if (!loopDetectionEnabled) return { state: 'ok', repeats: 1 };
     const argsDigest = hashArgs(args);
     const loopSig = `${toolName}:${argsDigest}`;
@@ -2032,12 +2038,19 @@ export async function handleChatUntraced(
     }
     // Count includes this current attempt so thresholds are exact:
     // warning at 5th identical call, gate at 8th.
-    const repeats = recentToolCalls.filter((t) => t.name === toolName && t.argsDigest === argsDigest).length + 1;
-    recentToolCalls.push({ name: toolName, argsDigest });
-    if (recentToolCalls.length > 20) recentToolCalls.shift();
-    if (repeats >= loopCriticalThreshold) return { state: 'block', repeats };
-    if (repeats >= loopWarningThreshold) return { state: 'warn', repeats };
-    return { state: 'ok', repeats };
+    const repeats = recent.filter((t) => t.name === toolName && t.argsDigest === argsDigest).length + 1;
+    if (repeats >= loopCriticalThreshold) return { state: 'block', repeats, record: argsDigest };
+    if (repeats >= loopWarningThreshold) return { state: 'warn', repeats, record: argsDigest };
+    return { state: 'ok', repeats, record: argsDigest };
+  };
+  const recordLoopCall = (recent: Array<{ name: string; argsDigest: string }>, toolName: string, argsDigest: string): void => {
+    recent.push({ name: toolName, argsDigest });
+    if (recent.length > 20) recent.shift();
+  };
+  const checkLoopDetection = (toolName: string, args: any): { state: 'ok' | 'warn' | 'block'; repeats: number } => {
+    const { state, repeats, record } = peekLoopDetection(toolName, args);
+    if (record !== undefined) recordLoopCall(recentToolCalls, toolName, record);
+    return { state, repeats };
   };
   const attachUniversalToolTelemetry = (toolResult: ToolResult, toolName: string, toolArgs: any, startedAt: number, finishedAt = Date.now()): ToolResult => {
     const argsText = (() => { try { return JSON.stringify(toolArgs || {}); } catch { return String(toolArgs || ''); } })();
@@ -5082,10 +5095,20 @@ Do not produce prose. Use the canonical thread tool now.` });
     // equivalent read failures). A call it would not dispatch must never start
     // early. Check calls in dispatch order: earlier launched calls count as
     // repeats, and an earlier equivalent read may fail before this one is reached.
-    const createDispatchPreflight = () => {
+    // The loop detector runs first in the ordered loop and blocks on its own
+    // key-order-independent digest, so consult it read-only on a copy of its
+    // window that also records calls admitted earlier in this batch.
+    // `alreadyRecorded` is a leader that already passed checkLoopDetection.
+    const createDispatchPreflight = (alreadyRecorded?: ParallelCallEntry) => {
       const repeatCounts = new Map<string, number>();
       const pendingReads = new Map<string, number>();
+      const loopWindow = recentToolCalls.slice();
       return (entry: ParallelCallEntry): boolean => {
+        if (entry !== alreadyRecorded) {
+          const loopCheck = peekLoopDetection(entry.toolName, entry.toolArgs, loopWindow);
+          if (loopCheck.record !== undefined) recordLoopCall(loopWindow, entry.toolName, loopCheck.record);
+          if (loopCheck.state === 'block') return true;
+        }
         const readSignature = equivalentFailedReadSignature(entry.toolName, entry.toolArgs);
         const pendingReadFailures = readSignature ? pendingReads.get(readSignature) ?? 0 : 0;
         if (readSignature) pendingReads.set(readSignature, pendingReadFailures + 1);
@@ -5149,7 +5172,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     const prepareLazyParallelGroupFor = (call: any): void => {
       const entries = lazyParallelGroupByCall.get(call);
       if (!entries) return;
-      const preflight = createDispatchPreflight();
+      const preflight = createDispatchPreflight(entries[0]);
       const launchable = entries.filter((entry, index) => !preflight(entry) || index === 0);
       if (launchable.length < 2) {
         lazyParallelGroupByCall.delete(call);

@@ -208,6 +208,37 @@ export const scenarios: ReplayScenario[] = [
     },
   },
   {
+    id: 'loop-blocked-reordered-twin-stays-out-of-parallel-group',
+    kind: 'contract',
+    contract: 'A call the loop detector blocks under its key-order-independent identity is held before launch, even when its args key order differs from earlier repeats.',
+    input: {
+      message: 'Fetch the reference page.',
+      tools: { web_fetch: (args) => ({ result: `body of ${args.url}` }) },
+      script: [
+        // 4 + 3 calls with the same args in two key orders: the duplicate guard
+        // sees 4 and 3, the loop detector sees 7 of one call.
+        ...Array.from({ length: 4 }, () => ({ toolCalls: [{ name: 'web_fetch', args: { url: 'https://a.test', max_chars: 100 } }] })),
+        ...Array.from({ length: 3 }, () => ({ toolCalls: [{ name: 'web_fetch', args: { max_chars: 100, url: 'https://a.test' } }] })),
+        // Groups: [fetch c, twin] then [fetch c]. The twin is the 8th repeat.
+        { toolCalls: [
+          { id: 'call_fetch_c1', name: 'web_fetch', args: { url: 'https://c.test' } },
+          { id: 'call_twin', name: 'web_fetch', args: { max_chars: 100, url: 'https://a.test' } },
+          { id: 'call_fetch_c2', name: 'web_fetch', args: { url: 'https://c.test' } },
+        ] },
+        { text: 'Pivoted.' },
+      ],
+    },
+    check(run) {
+      const urls = run.dispatchedCalls.map((call) => String(call.args?.url));
+      assert.equal(urls.filter((url) => url === 'https://a.test').length, 7, 'the loop-blocked twin never launches');
+      assert.equal(urls.filter((url) => url === 'https://c.test').length, 2);
+      const fed = new Map(toolMessagesIn(run.provider.requests[8]).map((m) => [m.tool_call_id, String(m.content)]));
+      assert.match(fed.get('call_twin') || '', /Loop detector/);
+      assert.match(fed.get('call_fetch_c1') || '', /body of https:\/\/c\.test/);
+      assert.equal(run.result?.text, 'Pivoted.');
+    },
+  },
+  {
     id: 'tool-crash-is-reported',
     kind: 'contract',
     contract: 'A tool that throws becomes an error result the model can see; the turn continues.',
