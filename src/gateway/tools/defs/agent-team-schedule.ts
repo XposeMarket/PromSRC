@@ -816,7 +816,7 @@ export function getAgentTeamScheduleTools(): any[] {
 	      type: 'function',
 	      function: {
 	        name: 'update_heartbeat',
-	        description: 'Update heartbeat configuration or HEARTBEAT.md instructions for main/default or any configured subagent. Managers can use this to adjust a team subagent heartbeat.',
+	        description: 'Update heartbeat configuration or HEARTBEAT.md instructions for main/default or any configured subagent. Managers can use this to adjust a team subagent heartbeat. Set precheck to a run gate so idle ticks cost no model call (same shape as schedule_job precheck; null removes it).',
 	        parameters: {
 	          type: 'object',
 	          required: [],
@@ -826,6 +826,7 @@ export function getAgentTeamScheduleTools(): any[] {
 	            interval_minutes: { type: 'number', description: 'How often the main/default heartbeat fires, in minutes. Min 1, max 1440. Default 30.' },
 	            model: { type: 'string', description: 'Optional model override for heartbeat runs. Leave blank to use the global/default agent model.' },
 	            instructions: { type: 'string', description: 'Full replacement content for this agent HEARTBEAT.md file. Must include the rule: if no action was taken or nothing applies, reply exactly HEARTBEAT_OK and nothing else.' },
+	            precheck: { ...schedulePrecheckSchema, description: `Run gate for this heartbeat, checked before any model call. ${schedulePrecheckSchema.description} For a subagent, globs are relative to that agent's own workspace.` },
 	          },
 	        },
 	      },

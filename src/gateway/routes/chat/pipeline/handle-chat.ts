@@ -108,6 +108,7 @@ import { normalizeReasoningSummary } from '../../../context/turn-context-packet'
 import { recordEditLogEntry, recordShellEditLogEntry, formatEditLogForPrompt } from '../../../context/edit-log';
 import { formatUsageAwarenessForPrompt, listCredentialedModelProviderIds, isUsageLimitError, recordProviderUsageExhausted } from '../../../../providers/usage-awareness';
 import { isChatGPTWebModel } from '../../../../providers/chatgpt-web/chatgpt-web-models';
+import { resolveThinkForProvider } from '../../../../providers/reasoning-capabilities';
 import { getRuntimeToolCategoryIds } from '../../../../runtime/tool-category-manifest';
 import { selectPresentationInstruction } from '../../../../runtime/visual-intent';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../../../providers/chatgpt-web/chatgpt-bridge-sessions';
@@ -3753,8 +3754,8 @@ Do not produce prose. Use the canonical thread tool now.` });
 	        ? (reasoningOptions.level === 'extra_high' ? 'xhigh' : (reasoningOptions.level || 'low'))
         : (reasoningOptions && !reasoningOptions.enabled ? false : configuredReasoning);
       const activeProviderForThinking = String(generationOverride.providerId || providerOverride || '').trim();
-      const primaryThinkMode: boolean | 'ultra' | 'max' | 'xhigh' | 'high' | 'medium' | 'low' | undefined =
-	        requestedThinkMode === 'none' ? false : (requestedThinkMode
+      const primaryThinkMode: boolean | 'none' | 'ultra' | 'max' | 'xhigh' | 'high' | 'medium' | 'low' | undefined =
+	        requestedThinkMode === 'none' ? resolveThinkForProvider('none', activeProviderForThinking) : (requestedThinkMode
 	          || ((multiAgentActive && !isActiveAutomationOp)
 	            ? true
 	            : (activeProviderForThinking === 'openai_codex' && !isActiveAutomationOp ? undefined : false)));
@@ -4211,7 +4212,11 @@ Do not produce prose. Use the canonical thread tool now.` });
             provider: admittedRouteSnapshot.provider,
             speed: admittedRouteSnapshot.speed,
             num_ctx: admittedRouteSnapshot.contextProfile?.contextWindowTokens || generationOptions.num_ctx,
-            think: admittedRouteSnapshot.reasoningEffort || generationOptions.think,
+            // Resolve a requested 'none' against the fallback provider, not the helper's.
+            think: resolveThinkForProvider(
+              admittedRouteSnapshot.reasoningEffort || (requestedThinkMode === 'none' ? 'none' : generationOptions.think),
+              admittedRouteSnapshot.providerId,
+            ),
           });
         } finally {
           endChatGPTBridgeTurn?.();

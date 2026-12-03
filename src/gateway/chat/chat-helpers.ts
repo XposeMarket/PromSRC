@@ -1,4 +1,5 @@
 import { boundedProcessWait, type WaitCancellation } from '../process/bounded-wait';
+import { OutputMarker } from '../process/output-marker';
 import type { ProcessRunExit } from '../process/types';
 import { ARGV_SUFFIX } from '../process/literal-command';
 /**
@@ -377,11 +378,12 @@ async function runCommandCaptured(
   command: string,
   cwd: string,
   timeoutMs = 120000,
-  options: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; cancellation?: WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void } = {},
-): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: ProcessTerminationReason; signal: NodeJS.Signals | number | null; noOutputTimedOut: boolean; runId?: string; yielded?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }> {
+  options: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; yieldOnOutput?: string; cancellation?: WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void } = {},
+): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: ProcessTerminationReason; signal: NodeJS.Signals | number | null; noOutputTimedOut: boolean; runId?: string; yielded?: boolean; outputMatched?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }> {
   const resolvedCwd = path.resolve(String(cwd || getConfig().getWorkspacePath() || process.cwd()));
   if (options.cancellation?.aborted || options.cancellation?.signal?.aborted) throw new Error('Command cancelled before launch');
   const supervisor = getProcessSupervisor();
+  const marker = options.yieldOnOutput === undefined ? undefined : new OutputMarker(options.yieldOnOutput);
   const run = await supervisor.spawn({
     command,
     cwd: resolvedCwd,
@@ -397,15 +399,24 @@ async function runCommandCaptured(
       || (options.trackWorkspaceChanges !== false && shouldTrackTerminalWorkspaceChanges(command)),
     cancellation: options.cancellation,
     onOutput: options.onOutput,
+    onStdoutChunk: marker?.push,
   });
   let exit: ProcessRunExit | undefined;
-  if (options.yieldTimeMs && options.yieldTimeMs > 0) {
-    const observation = await boundedProcessWait<ProcessRunExit>({
+  let outputMatched = false;
+  if (marker || (options.yieldTimeMs && options.yieldTimeMs > 0)) {
+    const observation = await boundedProcessWait<ProcessRunExit | 'output'>({
       timeoutMs: options.yieldTimeMs,
       cancellation: options.cancellation,
-      subscribe: (complete, fail) => supervisor.observeExit(run.runId, complete, fail),
+      subscribe: (complete, fail) => {
+        const stopExit = supervisor.observeExit(run.runId, complete, fail);
+        const stopOutput = marker?.observe(() => complete('output'));
+        return () => { stopExit(); stopOutput?.(); };
+      },
     });
-    if (observation.kind === 'completed') exit = observation.value;
+    if (observation.kind === 'completed') {
+      if (observation.value === 'output') outputMatched = true;
+      else exit = observation.value;
+    }
     if (observation.kind === 'cancelled') throw new Error(`Stopped waiting for ${run.runId}`);
     if (observation.kind === 'unavailable') throw new Error(`Completion unavailable for ${run.runId}`);
   } else {
@@ -422,6 +433,7 @@ async function runCommandCaptured(
       noOutputTimedOut: false,
       runId: run.runId,
       yielded: true,
+      outputMatched,
       workspacePath: run.record.workspacePath,
     };
   }

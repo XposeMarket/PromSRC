@@ -1249,8 +1249,14 @@ export async function loadSubagentHeartbeat(agentId) {
   };
 }
 
-export async function tickSubagentHeartbeat(agentId) {
-  return api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}/tick`, { method: 'POST' });
+/** force: an explicit "Tick now" runs even when the heartbeat's run gate would skip. */
+export async function tickSubagentHeartbeat(agentId, { force = true } = {}) {
+  return api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}/tick`, { method: 'POST', body: JSON.stringify({ force }) });
+}
+
+/** Saves a subagent heartbeat's run gate (null = Always). */
+export async function saveSubagentHeartbeatGate(agentId, precheck) {
+  return api(`/api/heartbeat/agents/${encodeURIComponent(agentId)}`, { method: 'PUT', body: JSON.stringify({ precheck }) });
 }
 
 export async function loadSubagentRuns(agentId, limit = 30) {

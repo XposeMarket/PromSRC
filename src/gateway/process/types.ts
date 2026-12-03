@@ -131,6 +131,8 @@ export interface ProcessSpawnInput {
    * observing, they never terminate the process.
    */
   cancellation?: { aborted?: boolean; signal?: { aborted?: boolean } };
+  /** Untruncated stdout (merged terminal output when using a PTY), before UI batching. */
+  onStdoutChunk?: (chunk: string) => void;
   /** Live output is advisory; the supervisor's saved log remains authoritative. */
   onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void;
 }

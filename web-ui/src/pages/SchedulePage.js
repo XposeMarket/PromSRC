@@ -17,6 +17,7 @@ import { api } from '../api.js';
 import { escHtml, showToast, showConfirm } from '../utils.js';
 import { wsEventBus } from '../ws.js';
 import { loadModelRouteChoices, bindModelRoutePicker, formatModelRouteSummary } from '../components/model-route-choices.js';
+import { readRunGateFields, runGateFieldsHtml, runGateKey, runGateStatusText } from '../components/run-gate-editor.js';
 import {
   SCHEDULE_REPEAT_OPTIONS,
   SCHEDULE_WEEKDAYS,
@@ -1042,6 +1043,14 @@ function _fillScheduleModal(job) {
   show('schedule-model-field', !teamId && !isScript);
   _scheduleRoute().setDefaultLabel(_scheduleModelDefaultLabel());
   _scheduleRoute().set(job?.model || '', job?.reasoning_effort || '');
+  // Run gate: script jobs never call a model, so they have none.
+  const gateField = document.getElementById('schedule-gate-field');
+  if (gateField) {
+    gateField.innerHTML = isScript ? '' : runGateFieldsHtml('schedule-gate', job?.precheck || null, {
+      labelClass: 'schedule-label', hintClass: 'schedule-hint',
+      status: runGateStatusText({ stats: job?.gate_stats }) || 'A skipped tick costs no model call.',
+    });
+  }
   onScheduleOccurrenceChange();
 }
 
@@ -1065,6 +1074,7 @@ function _openScheduleModal(job) {
     reasoning: _scheduleRoute().reasoning(),
     skillsKey: _scheduleSkillsKey(),
     refsKey: _scheduleRefsKey(),
+    gateKey: runGateKey(readRunGateFields(document.getElementById('schedule-gate-field'), 'schedule-gate').gate),
   } : null;
   _renderScheduleSkills();
   _renderScheduleContextRefs();
@@ -1149,6 +1159,8 @@ async function saveSchedule() {
   }
   const repeat = scheduleRepeatBody(_readScheduleRepeatState(), { original: _scheduleRepeatOriginal });
   if (!repeat.ok) { showToast('Check the schedule', repeat.error, 'warning'); return; }
+  const gateRead = isScript ? { gate: undefined } : readRunGateFields(document.getElementById('schedule-gate-field'), 'schedule-gate');
+  if (gateRead.error) { showToast('Check the run gate', gateRead.error, 'warning'); return; }
 
   // An edit sends only what changed since the editor opened, so untouched text is never rewritten
   // and an editor left open cannot undo a change made somewhere else in the meantime.
@@ -1163,6 +1175,7 @@ async function saveSchedule() {
   if (!currentTeamId && !isScript && (job ? reasoning !== job.reasoning : reasoning)) body.reasoning_effort = reasoning;
   if (!job || _scheduleSkillsKey() !== job.skillsKey) body.skillIds = _scheduleSkillIds;
   if (!job || _scheduleRefsKey() !== job.refsKey) body.context_refs = _scheduleContextRefs;
+  if (gateRead.gate !== undefined && (job ? runGateKey(gateRead.gate) !== job.gateKey : gateRead.gate)) body.precheck = gateRead.gate; // null = Always
   if (job && Object.keys(body).length === 2) { closeScheduleModal(); return; } // nothing changed
 
   const btn = document.getElementById('schedule-save-btn');

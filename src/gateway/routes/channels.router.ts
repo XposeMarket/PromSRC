@@ -1119,7 +1119,7 @@ async function runSubagentChatTurn(
         abortSignal,
         callerContext,
         effectiveModel.reasoningEffort
-          ? { enabled: effectiveModel.reasoningEffort !== 'none', level: effectiveModel.reasoningEffort as any }
+          ? { enabled: true, level: effectiveModel.reasoningEffort as any }
           : undefined,
         Array.isArray(visionAttachments) && visionAttachments.length > 0 ? visionAttachments : undefined,
         undefined,
