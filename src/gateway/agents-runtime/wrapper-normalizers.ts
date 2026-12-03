@@ -589,6 +589,11 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
   }
 
   if (name === 'workspace_git') {
+    const cwd = String(args.cwd || '').trim();
+    if (workspacePath && cwd && ['branch', 'commit', 'push', 'open_pr'].includes(action)
+      && path.relative(workspacePath, path.resolve(workspacePath, cwd)) !== '') {
+      return { name, args: rawArgs, error: `workspace_git ${action} runs at the workspace root. The requested cwd is different. Use the project workflow for that checkout.` };
+    }
     if (action === 'status') return { name: 'git_status', args };
     if (action === 'diff') return { name: 'git_diff', args };
     if (action === 'log') return { name: 'git_log', args };
