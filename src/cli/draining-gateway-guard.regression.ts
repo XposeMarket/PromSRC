@@ -518,29 +518,44 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.deepEqual(sent, [], 'a table that arrives late is ignored (nothing from it is signalled)');
     assert.deepEqual(slow.child.signals, ['SIGTERM', 'SIGKILL'], 'the late table adds no signal to the gateway handle');
     assert.match(logs.join('\n'), new RegExp(`gateway ${root}'s tree \\(ps did not answer before the kill deadline\\); killing only the gateway itself through its own handle`));
-    // (a2) Astra #1087 r1 P2: ps settles just AFTER its cutoff but before the
-    // overdue wait timer runs. The fake blocks synchronously past the cutoff and
-    // then answers, so the answer always lands in that window (deterministic,
-    // no timer race). The rows must not be used.
-    const edge = timed(999_999_977);
-    const edgeChild = 999_999_979;
-    const edgeSent: Array<[number, string]> = [];
-    const edgeLogs: string[] = [];
-    const edgeDeadline = Date.now() + KILL_DEADLINE_MARGIN_MS + 150;
-    await killGatewayProcessTree(edge.child, undefined, {
-      platform: 'linux',
-      deadlineAt: edgeDeadline,
-      listProcesses: () => {
-        while (Date.now() <= edgeDeadline - KILL_DEADLINE_MARGIN_MS) { /* ps busy until past the first read's cutoff */ }
-        return [{ pid: edge.child.pid!, ppid: 1, start: 'a' }, { pid: edgeChild, ppid: edge.child.pid!, start: 'b' }];
-      },
-      signal: (pid, signal) => edgeSent.push([pid, signal]),
-      log: (line) => edgeLogs.push(line),
-    });
-    await sleep(20);
-    assert.deepEqual(edgeSent, [], 'a table that settles after the cutoff is not used, even before the wait timer fires');
-    assert.deepEqual(edge.child.signals, ['SIGTERM', 'SIGKILL'], 'the gateway handle is still signalled');
-    assert.match(edgeLogs.join('\n'), /ps did not answer before the kill deadline/);
+    // (a2) Astra #1087 r1 P2: the ps answer settles just AFTER its cutoff but
+    // before the overdue wait timer runs. A fake clock, scoped to this block and
+    // restored in finally, makes that ordering exact: the fake reader advances the
+    // clock past the cutoff synchronously, then answers. No busy-wait, no sleep.
+    // The late rows must not be used, and the reader must really have run.
+    const realNow = Date.now;
+    const FAKE_START = 2_000_000_000_000;
+    let fakeNow = FAKE_START;
+    Date.now = () => fakeNow;
+    try {
+      const edge = timed(999_999_977);
+      const edgeChild = 999_999_979;
+      const edgeSent: Array<[number, string]> = [];
+      const edgeLogs: string[] = [];
+      const edgeDeadline = fakeNow + KILL_DEADLINE_MARGIN_MS + 150;
+      const edgeCutoff = edgeDeadline - KILL_DEADLINE_MARGIN_MS;
+      let edgeReads = 0;
+      await killGatewayProcessTree(edge.child, undefined, {
+        platform: 'linux',
+        deadlineAt: edgeDeadline,
+        listProcesses: () => {
+          edgeReads += 1;
+          fakeNow = edgeCutoff + 1; // the answer settles after the cutoff
+          return [{ pid: edge.child.pid!, ppid: 1, start: 'a' }, { pid: edgeChild, ppid: edge.child.pid!, start: 'b' }];
+        },
+        signal: (pid, signal) => edgeSent.push([pid, signal]),
+        log: (line) => edgeLogs.push(line),
+      });
+      assert.ok(edgeReads >= 1, 'the fake process reader was invoked (the late-result path was reached)');
+      assert.deepEqual(edgeSent, [], 'a table that settles after the cutoff is not used, even before the wait timer fires');
+      assert.deepEqual(edge.child.signals, ['SIGTERM', 'SIGKILL'], 'the gateway handle is still signalled');
+      assert.match(edgeLogs.join('\n'), /ps did not answer before the kill deadline/);
+      assert.equal(edgeReads, 1, 'the late rows caused no second table read');
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(Date.now, realNow, 'the real clock is restored after (a2)');
+
     // (b) No deadline when the kill starts; the supervisor begins exiting while
     // the first ps is still running: the read is cut short too.
     const hastened = timed(999_999_975);
