@@ -507,6 +507,7 @@ export class ProcessSupervisor {
       record.outputSeq = Number(record.outputSeq || 0) + 1;
       touchOutput();
       outputBatch.push(kind, text, record.outputSeq);
+      if (kind === 'stdout') input.onStdoutChunk?.(text);
     };
 
     child.stdout.setEncoding('utf8').on('data', (text) => onChunk('stdout', text));
@@ -713,6 +714,7 @@ export class ProcessSupervisor {
       record.waitingForInputHint = /(?:press any key|password|passphrase|enter .*:|continue\?|y\/n|\[y\/n\]|waiting for input)/i.test(record.outputPreview);
       touchOutput();
       outputBatch.push('stdout', text, record.outputSeq);
+      input.onStdoutChunk?.(text);
     };
 
     ptyProcess.onData(onChunk);
