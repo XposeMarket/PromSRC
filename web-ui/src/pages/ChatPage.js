@@ -250,7 +250,7 @@ function ensureHyperframesFeature() {
         getScene: () => creativeSceneDoc,
         getElementById: (elementId) => getHyperframesElementById(elementId),
         getSelectedId: () => creativeSelectedId,
-        applyExtractionToElement,
+        applyExtractionToElement: applyHyperframesExtractionToElement,
         renderWorkspace: (options) => renderCreativeWorkspace(options),
         persistActiveChat,
         downloadFile: (path, name) => canvasDownloadFile(path, name),

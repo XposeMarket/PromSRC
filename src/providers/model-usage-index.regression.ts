@@ -54,6 +54,13 @@ async function main() {
     await scanRecentUsage(file, Date.now() - 86400000, (event) => { visits++; if (visited.length < 2) visited.push(String(event.sessionId)); });
     assert.equal(visits, 12001, 'the scan visits the same rows without building a list');
     assert.deepEqual(visited, ['target', 'noise'], 'the scan visits newest first');
+    // A final complete record can span several reverse reads (e.g. a long provider error).
+    const oversized = JSON.stringify({ sessionId: 'large', timestamp: new Date().toISOString(), fallbackReason: 'x'.repeat(150000) });
+    const prefix = row('previous', 1);
+    await fs.promises.writeFile(file, prefix + oversized + '\n');
+    assert.deepEqual((await readRecentUsage(file, 0)).map(e => e.sessionId), ['previous', 'large']);
+    await fs.promises.writeFile(file, prefix + oversized);
+    assert.deepEqual((await readRecentUsage(file, 0)).map(e => e.sessionId), ['previous'], 'unfinished tail is excluded');
     console.log('model-usage byte index regressions passed');
   } finally { resetSessionUsageIndexes(); await fs.promises.rm(dir, { recursive: true, force: true }); }
 }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { boundedProcessWait, processWaitBudget, type WaitClock } from './bounded-wait';
+import { getFileWebMemoryTools } from '../tools/defs/file-web-memory';
+import { normalizeWorkspaceWrapperTool } from '../agents-runtime/wrapper-normalizers';
 import { CompletionObservers } from './completion-observers';
 
 class Clock implements WaitClock {
@@ -23,6 +25,16 @@ class Clock implements WaitClock {
 }
 async function main() {
   for (const [raw, expected] of [[undefined, 10000], [NaN, 10000], [Infinity, 10000], [0, 1000], [-1, 1000], [1000, 1000], [300000, 300000], [900000, 300000]]) assert.equal(processWaitBudget(raw), expected);
+  assert.equal(processWaitBudget(undefined, 30000), 30000);
+  assert.equal(processWaitBudget(NaN, 30000), 30000);
+  assert.equal(processWaitBudget(90000, 30000), 90000);
+  assert.equal(processWaitBudget(900000, 30000), 300000);
+  const runSchema = getFileWebMemoryTools().find(tool => tool.function.name === 'workspace_run');
+  assert.equal(runSchema.function.parameters.properties.yield_time_ms.maximum, 300000);
+  const run = normalizeWorkspaceWrapperTool('workspace_run', { action: 'run', command: 'node test.js', yield_time_ms: 90000, timeout_ms: 180000 });
+  assert.equal(run?.name, 'terminal');
+  assert.equal(run?.args.yield_time_ms, 90000);
+  assert.equal(run?.args.timeoutMs, 180000);
   let complete!: (value: string | null) => void;
   let detached = 0; let progress = 0;
   const clock = new Clock();

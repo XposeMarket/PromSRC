@@ -8,10 +8,12 @@
     }
   },
   "regressions": [
-    { "name": "Verify desktop visible-chat read timing", "run": "node scripts/test-desktop-chat-read.mjs", "seconds": 5 },
+    { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 5 },
+    { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
+    { "name": "Verify managed process pipe input and Unicode output", "run": "npx tsx src/gateway/process/supervisor-pipes.regression.ts", "seconds": 3 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 24 },
     {
@@ -74,7 +76,7 @@
     },
     {
       "name": "Verify imported HyperFrames catalog runtime selection",
-      "run": "npx tsx scripts/test-hyperframes-import-runtime.ts",
+      "run": ["npx tsx scripts/test-hyperframes-import-runtime.ts", "node scripts/test-hyperframes-feature-loader.mjs"],
       "seconds": 2
     },
     {
@@ -233,6 +235,11 @@
         "npx tsx src/gateway/agents-runtime/capabilities/memory-wrapper.regression.ts"
       ],
       "seconds": 9
+    },
+    {
+      "name": "Verify memory write integrity (file enum, one-line bullets, CRLF section writes)",
+      "run": "npx tsx src/gateway/agents-runtime/capabilities/memory-write-integrity.regression.ts",
+      "seconds": 25
     },
     {
       "name": "Verify web_fetch batch (urls[]) routing in the capability executor",
@@ -552,7 +559,7 @@
     },
     {
       "name": "Verify mobile voice/media contract",
-      "run": "node scripts/test-mobile-voice-media-contract.mjs",
+      "run": ["node scripts/test-mobile-voice-media-contract.mjs", "node scripts/test-mobile-page-bindings.mjs"],
       "seconds": 1
     },
     {
@@ -691,7 +698,7 @@
     },
     {
       "name": "Verify desktop reasoning summary streaming",
-      "run": "node scripts/test-desktop-reasoning-summary-stream.mjs",
+      "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs"],
       "seconds": 1
     },
     {
@@ -790,10 +797,12 @@
       "run": ["node scripts/test-native-browser-abilities.cjs", "npx tsx src/gateway/browser/inhouse-abilities.regression.ts"],
       "seconds": 8
     },
+    { "name": "Verify native mobile gateway client transport", "run": "npx tsx --test apps/mobile/tests/gateway-client.test.ts", "seconds": 2 },
     {
       "name": "Verify in-app browser site permissions are never granted without an answer, and permission cards post once, resolve to the desktop app and never start a chat turn",
       "run": ["node scripts/test-native-browser-permissions.cjs", "npx tsx src/gateway/browser/inapp-site-permissions.regression.ts"],
       "seconds": 10
-    }
+    },
+    { "name": "Verify pr-finish fails fast on paperwork, catches up with origin/main and lists unlisted files (Windows only)", "run": "node scripts/test-pr-finish-gates.mjs", "seconds": 1 }
   ]
 }

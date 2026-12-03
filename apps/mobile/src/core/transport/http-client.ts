@@ -39,6 +39,10 @@ export class GatewayHttpClient {
   }
 
   async send(path: string, options: HttpRequestOptions = {}): Promise<Response> {
+    return this.withResponse(path, options, (response) => response);
+  }
+
+  private async withResponse<T>(path: string, options: HttpRequestOptions, consume: (response: Response) => T | Promise<T>): Promise<T> {
     const url = new URL(path, `${this.origin}/`);
     const headers = new Headers(options.headers || {});
     if (this.token) headers.set('X-Pairing-Token', this.token);
@@ -48,33 +52,34 @@ export class GatewayHttpClient {
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
     const { timeoutMs: _timeoutMs, body: _body, signal: _signal, ...fetchOptions } = options;
     if (timeoutMs <= 0) {
-      return this.fetcher(url, { ...fetchOptions, headers, body, signal: parentSignal });
+      return consume(await this.fetcher(url, { ...fetchOptions, headers, body, signal: parentSignal }));
     }
     const controller = new AbortController();
     const abortFromParent = () => controller.abort(parentSignal?.reason);
     if (parentSignal?.aborted) abortFromParent();
     else parentSignal?.addEventListener('abort', abortFromParent, { once: true });
-    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(new DOMException('Gateway request timed out.', 'TimeoutError')), timeoutMs) : undefined;
+    const timer = setTimeout(() => controller.abort(new DOMException('Gateway request timed out.', 'TimeoutError')), timeoutMs);
 
     try {
-      return await this.fetcher(url, {
+      const response = await this.fetcher(url, {
         ...fetchOptions,
         headers,
         body,
         signal: controller.signal,
       });
+      return await consume(response);
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       parentSignal?.removeEventListener('abort', abortFromParent);
     }
   }
 
   async request<T>(path: string, options: HttpRequestOptions = {}): Promise<T> {
-    const response = await this.send(path, options);
-    const text = await response.text();
-    const body = parseResponseBody(text);
-    if (!response.ok) throw new GatewayHttpError(response.status, body);
-    return body as T;
+    return this.withResponse(path, options, async (response) => {
+      const body = parseResponseBody(await response.text());
+      if (!response.ok) throw new GatewayHttpError(response.status, body);
+      return body as T;
+    });
   }
 }
 

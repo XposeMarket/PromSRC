@@ -1,3 +1,5 @@
+import { boundedProcessWait, type WaitCancellation } from '../process/bounded-wait';
+import type { ProcessRunExit } from '../process/types';
 import { ARGV_SUFFIX } from '../process/literal-command';
 /**
  * chat/chat-helpers.ts — B5 Refactor
@@ -375,10 +377,12 @@ async function runCommandCaptured(
   command: string,
   cwd: string,
   timeoutMs = 120000,
-  options: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void } = {},
+  options: { shell?: string; pty?: boolean; approvalId?: string; sessionId?: string; toolCallId?: string; workspacePath?: string; trackWorkspaceChanges?: boolean; yieldTimeMs?: number; cancellation?: WaitCancellation; onOutput?: (event: { runId: string; stream: 'stdout' | 'stderr' | 'combined'; chunk: string; sequence: number }) => void } = {},
 ): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; reason?: ProcessTerminationReason; signal: NodeJS.Signals | number | null; noOutputTimedOut: boolean; runId?: string; yielded?: boolean; workspacePath?: string; workspaceChanges?: Array<Record<string, unknown>>; workspaceSnapshots?: Array<Record<string, unknown>>; workspaceChangeSource?: 'terminal'; workspaceChangesTruncated?: boolean }> {
   const resolvedCwd = path.resolve(String(cwd || getConfig().getWorkspacePath() || process.cwd()));
-  const run = await getProcessSupervisor().spawn({
+  if (options.cancellation?.aborted || options.cancellation?.signal?.aborted) throw new Error('Command cancelled before launch');
+  const supervisor = getProcessSupervisor();
+  const run = await supervisor.spawn({
     command,
     cwd: resolvedCwd,
     mode: 'foreground',
@@ -391,20 +395,22 @@ async function runCommandCaptured(
     workspacePath: options.workspacePath || getConfig().getWorkspacePath(),
     trackWorkspaceChanges: options.trackWorkspaceChanges === true
       || (options.trackWorkspaceChanges !== false && shouldTrackTerminalWorkspaceChanges(command)),
+    cancellation: options.cancellation,
     onOutput: options.onOutput,
   });
-  let yieldTimer: NodeJS.Timeout | null = null;
-  const yieldTimeMs = Math.max(0, Number(options.yieldTimeMs || 0));
-  const exit = yieldTimeMs > 0
-    ? await Promise.race([
-        run.wait(),
-        new Promise<null>((resolve) => {
-          yieldTimer = setTimeout(() => resolve(null), yieldTimeMs);
-          yieldTimer.unref?.();
-        }),
-      ])
-    : await run.wait();
-  if (yieldTimer) clearTimeout(yieldTimer);
+  let exit: ProcessRunExit | undefined;
+  if (options.yieldTimeMs && options.yieldTimeMs > 0) {
+    const observation = await boundedProcessWait<ProcessRunExit>({
+      timeoutMs: options.yieldTimeMs,
+      cancellation: options.cancellation,
+      subscribe: (complete, fail) => supervisor.observeExit(run.runId, complete, fail),
+    });
+    if (observation.kind === 'completed') exit = observation.value;
+    if (observation.kind === 'cancelled') throw new Error(`Stopped waiting for ${run.runId}`);
+    if (observation.kind === 'unavailable') throw new Error(`Completion unavailable for ${run.runId}`);
+  } else {
+    exit = await run.wait();
+  }
   if (!exit) {
     return {
       stdout: String(run.record.outputPreview || '').trim(),
