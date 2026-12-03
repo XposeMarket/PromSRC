@@ -13,7 +13,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Cron } from 'croner';
-import { normalizeSchedulePrecheck, executeSchedulePrecheck, type SchedulePrecheck } from './schedule-precheck';
+import { normalizeSchedulePrecheck, executeSchedulePrecheck, isFilesPrecheck, clearRunGateState, type SchedulePrecheck } from './schedule-precheck';
 import { AgentScheduleQueue, liveAgentBlocker, type WaitingRun } from './agent-schedule-queue';
 import { SchedulerAdmission, planDueSlots, validateScheduledExecution, type ScheduledSlot } from './scheduler-admission';
 import { quarantineCorruptStateFile } from '../state-file-quarantine';
@@ -69,6 +69,8 @@ export interface CronJob {
   kind?: 'agent' | 'script';
   command?: string;
   precheck?: SchedulePrecheck | null;
+  /** Today's run-gate decisions (local day); resets each day. Shown in the schedule editor and detail. */
+  gateStats?: { day: string; ticks: number; skipped: number; failed: number; go: number } | null;
   misfire_policy?: 'skip' | 'run_once' | 'run_all';
   timeoutMs?: number;
   skillIds?: string[];
@@ -1205,7 +1207,13 @@ export class CronScheduler {
       if (normalizedPartial.type === 'one-shot' && partial.schedule === undefined) normalizedPartial.schedule = null;
     }
     const current = this.store.jobs[idx];
-    if ('precheck' in partial) normalizedPartial.precheck = normalizeSchedulePrecheck(partial.precheck, partial.kind || current.kind || 'agent');
+    // A new or removed gate starts with a clean memory (changed_since_last_run compares against it),
+    // cleared only once the whole edit is validated and saved.
+    let gateChanged = false;
+    if ('precheck' in partial) {
+      normalizedPartial.precheck = normalizeSchedulePrecheck(partial.precheck, partial.kind || current.kind || 'agent');
+      gateChanged = JSON.stringify(normalizedPartial.precheck || null) !== JSON.stringify(current.precheck || null);
+    }
     else normalizeSchedulePrecheck(current.precheck, partial.kind || current.kind || 'agent');
     validateScheduledExecution({ ...current, ...normalizedPartial });
     // A reasoning level belongs to the job's model: validate a new one against the resulting model,
@@ -1275,6 +1283,7 @@ export class CronScheduler {
           );
     }
     this.saveStore();
+    if (gateChanged) clearRunGateState(`schedule-${current.id}`);
     this.broadcastUpdate();
     return this.store.jobs[idx];
   }
@@ -1286,6 +1295,7 @@ export class CronScheduler {
     this.agentQueue.cancel(id);
     const deletedArchive = deleteArchivedScheduledJob(id);
     if (this.store.jobs.length === before && !deletedArchive) return false;
+    clearRunGateState(`schedule-${id}`);
     const pendingCompaction = this.pendingRunHistoryCompactions.get(id);
     if (pendingCompaction) {
       clearTimeout(pendingCompaction);
@@ -1616,12 +1626,17 @@ export class CronScheduler {
     this.saveStore();
     let outcome: Awaited<ReturnType<typeof executeSchedulePrecheck>>;
     try {
-      if (job.previewOnly) throw new Error('Precheck commands are disabled for preview-only schedules; clear precheck to preview.');
       const config = normalizeSchedulePrecheck(job.precheck, job.kind || 'agent')!;
-      outcome = await executeSchedulePrecheck(config, getConfig().getWorkspacePath(), sessionId);
+      // Files gates only read the workspace, so preview-only schedules may keep them; command gates run a process.
+      if (job.previewOnly && !isFilesPrecheck(config)) throw new Error('Precheck commands are disabled for preview-only schedules; clear precheck to preview.');
+      outcome = await executeSchedulePrecheck(config, getConfig().getWorkspacePath(), sessionId, { stateKey: `schedule-${job.id}` });
     } catch (error: any) { outcome = { status: 'failed', stdout: '', error: String(error?.message || error) }; }
     const duration = Date.now() - start;
     const summary = `Precheck ${outcome.status}: ${outcome.error || outcome.stdout}`.slice(0, 4000);
+    const day = new Date().toLocaleDateString('en-CA');
+    const stats = job.gateStats && job.gateStats.day === day ? { ...job.gateStats } : { day, ticks: 0, skipped: 0, failed: 0, go: 0 };
+    stats.ticks++; stats[outcome.status]++;
+    job.gateStats = stats;
     updateRunLogEntry(job.id, runId, { status: outcome.status === 'go' ? 'complete' : outcome.status, completedAt: Date.now(), summary, output: outcome.stdout, errorIfAny: outcome.error });
     if (outcome.status === 'go') return this.executeJobInner(job, slot, outcome.stdout);
     job.lastRun = new Date().toISOString(); job.lastResult = summary;

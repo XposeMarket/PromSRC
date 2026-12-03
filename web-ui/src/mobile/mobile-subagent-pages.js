@@ -2,6 +2,8 @@ import { renderMobileContextChip, wireMobileContextWindow } from './mobile-conte
 // Subagents route owner. Loaded only when its route or a shared dependent feature is requested.
 import { latestRosterRun, wireRosterSearch } from './mobile-roster.js';
 import { renderAgentPetPickerHtml, wireAgentPetPicker } from '../components/agent-pets.js';
+import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
+import { saveSubagentHeartbeatGate } from './mobile-api.js';
 import {
   ICONS,
   __pmChat,
@@ -959,6 +961,10 @@ async function _renderSubagentHeartbeatTab(slot, agentId) {
       </div>
       <div class="pm-card-body strong">${lastTick ? escapeHtml(_formatTimeAgo(lastTick)) : '<em style="color:var(--pm-muted);">No heartbeat yet</em>'}</div>
     </div>
+    <div class="pm-card" id="pm-hb-gate-card">
+      ${runGateFieldsHtml('pm-sa-hb-gate', status?.config?.precheck || null, { status: runGateStatusText({ stats: status?.gateStats, lastGate: status?.lastGate }) || 'A skipped tick costs no model call. Tick now always runs.' })}
+      <button class="pm-btn" id="pm-hb-gate-save" style="margin-top:10px;padding:6px 12px;font-size:12px;">${ICONS.check || ''} Save run gate</button>
+    </div>
     ${markdown ? `
       <div class="pm-card" style="padding:0;overflow:hidden;">
         <div class="pm-card-head" style="padding:12px 14px;border-bottom:1px solid var(--pm-border);">${ICONS.doc} Heartbeat Notes</div>
@@ -966,6 +972,21 @@ async function _renderSubagentHeartbeatTab(slot, agentId) {
       </div>
     ` : `<div class="pm-empty" style="padding:24px;"><div class="pm-empty-icon">${ICONS.spark}</div><p>No heartbeat notes yet. Tick to refresh.</p></div>`}
   `;
+  slot.querySelector('#pm-hb-gate-save')?.addEventListener('click', async (event) => {
+    const saveBtn = event.currentTarget;
+    const gateRead = readRunGateFields(slot, 'pm-sa-hb-gate');
+    if (gateRead.error) { pmToast(gateRead.error, 'error'); return; }
+    saveBtn.disabled = true;
+    try {
+      const r = await saveSubagentHeartbeatGate(agentId, gateRead.gate ?? null);
+      if (r?.success === false) throw new Error(r?.error || 'Save failed');
+      pmToast('Run gate saved', 'success');
+      await _renderSubagentHeartbeatTab(slot, agentId);
+    } catch (err) {
+      pmToast(String(err?.message || 'Save failed').replace(/^API \d+:\s*/, ''), 'error');
+      saveBtn.disabled = false;
+    }
+  });
   const btn = slot.querySelector('#pm-hb-tick');
   if (btn) {
     btn.addEventListener('click', async () => {

@@ -16,6 +16,7 @@ import { renderContextSelection, wireContextSelection } from '../context-selecti
 
 import { api } from '../api.js';
 import { escHtml, showToast, showConfirm, log } from '../utils.js';
+import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 import { mountSavedAccessSettings } from '../features/secure-access/secure-access-settings.js';
 import { openProtectedPluginCard } from '../features/secure-access/protected-plugin-card.js';
 import { postJson as postJsonConsent } from '../features/secure-access/secure-access-core.js';
@@ -798,6 +799,8 @@ function applyHeartbeatSettingsToForm(heartbeat) {
   if (modelEl) modelEl.value = String(hb.model || '');
   setHeartbeatToggleState(reviewEl, hb.review_teams_after_run === true);
   if (pathEl) pathEl.textContent = `HEARTBEAT.md path: ${String(hb.path || '-')}`;
+  const gateEl = document.getElementById('settings-hb-gate');
+  if (gateEl) gateEl.innerHTML = runGateFieldsHtml('settings-hb-gate-f', hb.precheck || null, { labelClass: 'sk-name', inputClass: 'sk-input', hintClass: 'sk-desc', status: runGateStatusText({ stats: hb.gate_stats, lastGate: hb.last_gate }) || 'A skipped tick costs no model call.' });
   ensureHeartbeatEditor();
   if (window.heartbeatEditor) window.heartbeatEditor.setValue(String(hb.instructions || ''));
 }
@@ -855,6 +858,13 @@ async function saveHeartbeatSettings({ throwOnError = false } = {}) {
     review_teams_after_run: readHeartbeatToggleState(reviewEl),
     instructions: window.heartbeatEditor ? window.heartbeatEditor.getValue() : '',
   };
+  const gateRead = readRunGateFields(document.getElementById('settings-hb-gate'), 'settings-hb-gate-f');
+  if (gateRead.error) {
+    if (statusEl) statusEl.textContent = gateRead.error;
+    if (throwOnError) throw new Error(gateRead.error);
+    return null;
+  }
+  if (gateRead.gate !== undefined) payload.precheck = gateRead.gate; // null = Always
 
   if (statusEl) statusEl.textContent = 'Saving...';
   try {
