@@ -15,6 +15,7 @@ import {
   getEvidenceBusSnapshot, appendJournal,
 } from '../tasks/task-store';
 import { loadScheduleMemory, loadRunLog } from '../scheduling/schedule-memory';
+import { normalizeSchedulePrecheck, RunGateConfigError } from '../scheduling/schedule-precheck';
 import { BackgroundTaskRunner } from '../tasks/background-task-runner';
 import { getCredentialHandler } from '../../security/credential-handler';
 // setupErrorResponseEndpoint import removed (unused)
@@ -272,7 +273,7 @@ function buildHeartbeatSettingsPayload(): {
 
 /** A bad run gate is the caller's input error (400), not a server fault. */
 function runGateErrorStatus(err: any): number {
-  return /^(precheck|Invalid precheck)/.test(String(err?.message || '')) ? 400 : 500;
+  return err instanceof RunGateConfigError ? 400 : 500;
 }
 
 router.get('/api/settings/heartbeat', (_req, res) => {
@@ -282,12 +283,14 @@ router.get('/api/settings/heartbeat', (_req, res) => {
 router.post('/api/settings/heartbeat', (req, res) => {
   try {
     const update = normalizeHeartbeatUpdate(req.body || {});
-    // The gate is validated first, so an invalid gate saves nothing (400).
-    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'precheck')) _heartbeatRunner.updateAgentConfig('main', { precheck: req.body.precheck });
+    // The gate is validated first (an invalid gate saves nothing, 400) and applied last, after the other settings.
+    const hasGate = Object.prototype.hasOwnProperty.call(req.body || {}, 'precheck');
+    const gate = hasGate ? normalizeSchedulePrecheck(req.body.precheck, 'agent') : undefined;
     _heartbeatRunner.updateConfig(update);
     if (typeof req.body?.instructions === 'string') {
       writeHeartbeatInstructions(req.body.instructions);
     }
+    if (hasGate) _heartbeatRunner.updateAgentConfig('main', { precheck: gate ?? null });
     res.json({ success: true, heartbeat: buildHeartbeatSettingsPayload() });
   } catch (err: any) {
     res.status(runGateErrorStatus(err)).json({ success: false, error: err?.message || 'Failed to save heartbeat settings' });

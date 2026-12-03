@@ -143,13 +143,23 @@ export function wireRunGateFields(root, prefix) {
   syncRunGateContainer(root?.querySelector?.(`[data-run-gate="${CSS.escape(prefix)}"]`));
 }
 
+/** True when no rendered field differs from the value it was rendered with. */
+function runGateFieldsUntouched(container) {
+  return [...container.querySelectorAll('input, select')].every((el) => (el.tagName === 'SELECT'
+    ? [...el.options].every((o) => o.selected === o.defaultSelected)
+    : el.value === el.defaultValue));
+}
+
 /** Reads the fields. Returns { gate } (null = Always) or { error } with a plain sentence for the user. */
 export function readRunGateFields(root, prefix) {
   const container = root?.querySelector?.(`[data-run-gate="${CSS.escape(prefix)}"]`);
   if (!container) return { gate: undefined }; // editor not on this page: leave the gate unchanged
   let original = null;
   try { original = JSON.parse(container.getAttribute('data-run-gate-original') || 'null'); } catch { original = null; }
-  const val = (name) => String(part(root, prefix, name)?.value || '').trim();
+  // An untouched form saves the stored gate exactly (it may hold more than the form shows).
+  if (runGateFieldsUntouched(container)) return { gate: original };
+  const raw = (name) => String(part(root, prefix, name)?.value || ''); // whitespace matters in values and patterns
+  const val = (name) => raw(name).trim();
   const mode = val('mode') || 'always';
   if (mode === 'always') return { gate: null };
   if (mode === 'files') {
@@ -164,12 +174,13 @@ export function readRunGateFields(root, prefix) {
       const json = {};
       // Extra fields set by an agent (the form shows one) are kept as they were.
       for (const [k, v] of Object.entries(keep?.match?.json || {})) if (k !== Object.keys(keep.match.json)[0]) json[k] = v;
-      json[key] = parseJsonValue(val('json-value'), keep?.match?.json?.[key]);
+      json[key] = parseJsonValue(raw('json-value'), keep?.match?.json?.[key]);
       gate.match = { json };
+      if (keep?.match?.text !== undefined) gate.match.text = keep.match.text; // a stored text predicate the form does not show
     } else if (filter === 'text') {
       const text = String(part(root, prefix, 'text')?.value || '');
       if (!text) return { error: 'Enter the text a file must contain.' };
-      gate.match = { text };
+      gate.match = keep?.match?.json ? { json: keep.match.json, text } : { text };
     }
     if (keep?.timeoutMs) gate.timeoutMs = keep.timeoutMs;
     return { gate };
@@ -179,7 +190,7 @@ export function readRunGateFields(root, prefix) {
   const skipWhen = val('skip-when') || 'stdout_match';
   const gate = { command, skipWhen };
   if (skipWhen === 'stdout_match') {
-    const pattern = val('pattern');
+    const pattern = raw('pattern');
     if (!pattern) return { error: 'Enter the pattern that means "nothing to do", for example ^SKIP.' };
     gate.pattern = pattern;
   }

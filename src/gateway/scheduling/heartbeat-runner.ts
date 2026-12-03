@@ -84,6 +84,8 @@ export interface AgentHeartbeatEntry extends HeartbeatGateStatus {
   running: boolean;
   lastRunAt: number | null;
   lastResult: 'ok' | 'active' | 'error' | 'skipped' | null;
+  /** Bumped when the gate is edited, the agent is unregistered or the manager stops: an in-flight gate check is then stale. */
+  gateRevision: number;
 }
 
 function heartbeatGateKey(agentId: string): string {
@@ -312,18 +314,21 @@ export class SubagentHeartbeatManager {
         ? clampInterval(partial.intervalMinutes)
         : current.intervalMinutes,
     };
+    let gateChanged = false;
     if (Object.prototype.hasOwnProperty.call(partial, 'precheck')) {
       // Throws on an invalid gate before anything is saved. null/undefined removes the gate.
       const gate = normalizeSchedulePrecheck(partial.precheck, 'agent');
       if (gate) next.precheck = gate; else delete next.precheck;
-      if (JSON.stringify(gate || null) !== JSON.stringify(current.precheck || null)) clearRunGateState(heartbeatGateKey(agentId));
+      gateChanged = JSON.stringify(gate || null) !== JSON.stringify(current.precheck || null);
     }
     this.persisted.agents[agentId] = next;
     savePersistedConfig(this.configPath, this.persisted);
+    if (gateChanged) clearRunGateState(heartbeatGateKey(agentId));
 
     // Restart that agent's timer
     const entry = this.agents.get(agentId);
     if (entry) {
+      if (gateChanged) entry.gateRevision++;
       entry.config = next;
       this._stopTimer(entry);
       this._scheduleNext(entry);
@@ -375,6 +380,7 @@ export class SubagentHeartbeatManager {
       lastResult: null,
       lastGate: null,
       gateStats: { ticks: 0, skipped: 0, failed: 0, modelRuns: 0, since: Date.now() },
+      gateRevision: 0,
     };
     this.agents.set(agentId, entry);
     if (this.started) this._scheduleNext(entry);
@@ -392,6 +398,7 @@ export class SubagentHeartbeatManager {
     const entry = this.agents.get(id);
     if (entry) {
       this._stopTimer(entry);
+      entry.gateRevision++;
       this.agents.delete(id);
     }
     if (Object.prototype.hasOwnProperty.call(this.persisted.agents, id)) {
@@ -417,6 +424,7 @@ export class SubagentHeartbeatManager {
     this.started = false;
     for (const entry of this.agents.values()) {
       this._stopTimer(entry);
+      entry.gateRevision++;
     }
   }
 
@@ -531,11 +539,18 @@ export class SubagentHeartbeatManager {
     const gate = entry.config.precheck;
     if (gate && !options.force) {
       let outcome: PrecheckOutcome;
+      // The gate awaits I/O: an edit, unregister or stop meanwhile makes this evaluation stale.
+      const revision = entry.gateRevision;
+      const isCurrent = () => this.agents.get(entry.agentId) === entry && entry.gateRevision === revision;
       try {
         const config = normalizeSchedulePrecheck(gate, 'agent')!;
-        outcome = await executeSchedulePrecheck(config, entry.workspacePath, `heartbeat_gate_${entry.agentId}_${Date.now()}`, { stateKey: heartbeatGateKey(entry.agentId) });
+        outcome = await executeSchedulePrecheck(config, entry.workspacePath, `heartbeat_gate_${entry.agentId}_${Date.now()}`, { stateKey: heartbeatGateKey(entry.agentId), isCurrent });
       } catch (err: any) {
         outcome = { status: 'failed', stdout: '', error: String(err?.message || err) };
+      }
+      if (!isCurrent()) {
+        entry.running = false; // no model call and no reschedule: whoever changed the entry owns its timer now
+        return;
       }
       entry.lastGate = { status: outcome.status, at: Date.now(), output: String(outcome.stdout || '').slice(0, 2000), ...(outcome.error ? { error: outcome.error.slice(0, 1000) } : {}) };
       if (outcome.status !== 'go') {

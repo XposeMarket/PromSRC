@@ -102,6 +102,29 @@ async function main() {
   assert.equal(listed.gateStats.modelRuns, 1);
   manager.unregisterAgent('scout');
   assert.ok(!fs.existsSync(path.join(getConfig().getConfigDir(), 'run-gates', 'heartbeat-scout.json')));
+
+  // A gate check that goes stale while it awaits I/O never calls the model and never recreates cleared state.
+  const lateWs = path.join(ws, '.prometheus', 'subagents', 'late');
+  fs.mkdirSync(path.join(lateWs, 'queue'), { recursive: true });
+  fs.writeFileSync(path.join(lateWs, 'HEARTBEAT.md'), 'Process queue/*.txt\n');
+  fs.writeFileSync(path.join(lateWs, 'queue', 'job.txt'), 'go');
+  const lateGate: any = { kind: 'files', glob: 'queue/*.txt', when: 'changed_since_last_run' };
+  manager.registerAgent('late', lateWs);
+  manager.updateAgentConfig('late', { precheck: lateGate });
+  const promptsBeforeLate = prompts.length;
+  const editedMidCheck = manager.tick('late');
+  manager.updateAgentConfig('late', { precheck: { ...lateGate, timeoutMs: 9000 } });
+  await editedMidCheck;
+  assert.equal(prompts.length, promptsBeforeLate, 'a gate edited mid-check does not call the model');
+  assert.ok(!fs.existsSync(path.join(getConfig().getConfigDir(), 'run-gates', 'heartbeat-late.json')), 'the stale check does not save state');
+  await manager.tick('late');
+  assert.equal(prompts.length, promptsBeforeLate + 1, 'the next tick runs normally (running flag was reset)');
+  fs.writeFileSync(path.join(lateWs, 'queue', 'job2.txt'), 'more');
+  const removedMidCheck = manager.tick('late');
+  manager.unregisterAgent('late');
+  await removedMidCheck;
+  assert.equal(prompts.length, promptsBeforeLate + 1, 'an agent removed mid-check does not call the model');
+  assert.ok(!fs.existsSync(path.join(getConfig().getConfigDir(), 'run-gates', 'heartbeat-late.json')), 'cleared state is not recreated');
   manager.stop();
 }
 main().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });
