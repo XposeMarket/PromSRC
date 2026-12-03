@@ -567,7 +567,11 @@ export interface ProcessTreeKillDeps {
   deadlineAt?: number;
 }
 
-/** SIGKILL this long before a kill's deadline (time for the identity ps call). */
+/**
+ * SIGKILL this long before a kill's deadline (time for the identity ps call).
+ * The first ps read (the tree capture) is cut off by then as well, so the
+ * gateway's own handle always gets SIGTERM and SIGKILL inside the deadline.
+ */
 export const KILL_DEADLINE_MARGIN_MS = 500;
 /** Pending POSIX kills that can still be told about a (sooner) shutdown deadline. */
 const killHasteners = new Set<(deadlineAt: number) => void>();
@@ -626,6 +630,9 @@ export async function awaitPendingKillEscalations(timeoutMs = DEFAULT_KILL_ESCAL
   return true;
 }
 
+/** Longest a single process-table read may take inside a tree kill. */
+const PROCESS_TABLE_READ_CAP_MS = 5_000;
+
 async function killPosixProcessTree(child: KillableProcess, pid: number, graceMs: number, deps: ProcessTreeKillDeps): Promise<void> {
   let deadlineAt = Number.isFinite(deps.deadlineAt) ? Number(deps.deadlineAt) : Number.POSITIVE_INFINITY;
   let wake: (() => void) | null = null;
@@ -634,39 +641,66 @@ async function killPosixProcessTree(child: KillableProcess, pid: number, graceMs
     deadlineAt = at;
     wake?.();
   };
+  /**
+   * Wait until `endAt()` (re-read whenever the deadline is hastened) or until
+   * `done` settles, whichever comes first. Ref'd on purpose: the follow-up must
+   * run before the process exits.
+   */
+  const waitUntil = async (endAt: () => number, done?: Promise<unknown>): Promise<void> => {
+    let settled = false;
+    if (done) void done.then(() => { settled = true; wake?.(); }, () => { settled = true; wake?.(); });
+    while (!settled) {
+      const waitMs = endAt() - Date.now();
+      if (waitMs <= 0) return;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => { wake = null; resolve(); }, waitMs);
+        wake = () => { clearTimeout(timer); wake = null; resolve(); };
+      });
+    }
+  };
+  const list = (timeoutMs: number) => (deps.listProcesses ? deps.listProcesses() : readPosixProcessTable(timeoutMs));
+  /**
+   * One process-table read, abandoned at `limitAt()` (null then). A late
+   * result is ignored, so a slow `ps` never delays a signal past the deadline.
+   */
+  const readTable = async (limitAt: () => number): Promise<{ rows: ProcessTableRow[] | null; timedOut: boolean }> => {
+    const capAt = Date.now() + PROCESS_TABLE_READ_CAP_MS;
+    const endAt = () => Math.min(capAt, limitAt());
+    if (endAt() <= Date.now()) return { rows: null, timedOut: true };
+    let rows: ProcessTableRow[] | null = null;
+    let finished = false;
+    const read = Promise.resolve().then(() => list(endAt() - Date.now())).then((result) => { if (!finished) rows = result ?? null; }, () => undefined);
+    await waitUntil(endAt, read);
+    const timedOut = endAt() <= Date.now() && rows === null;
+    finished = true;
+    return { rows, timedOut };
+  };
   killHasteners.add(hasten);
   try {
-    const list = deps.listProcesses ?? (() => readPosixProcessTable(Math.min(5_000, deadlineAt - Date.now())));
-    // Bounded by the deadline too: a slow ps never pushes the SIGKILL past it.
-    const listProcesses = (): Promise<ProcessTableRow[] | null> => {
-      const leftMs = Math.min(5_000, deadlineAt - Date.now());
-      if (leftMs <= 0) return Promise.resolve(null);
-      return settleWithin(Promise.resolve().then(list), leftMs, null);
-    };
     const signal = deps.signal ?? signalPid;
-    const table = (await listProcesses()) || [];
+    // The first read (the tree capture) must leave room for both signals to the
+    // gateway itself: it is cut off KILL_DEADLINE_MARGIN_MS before the deadline,
+    // and the gateway's own handle is signalled whatever the read returned.
+    const first = await readTable(() => deadlineAt - KILL_DEADLINE_MARGIN_MS);
+    const table = first.rows || [];
+    if (!first.rows) {
+      deps.log?.(`[GatewaySupervisor] Could not read the process table for gateway ${pid}'s tree (${first.timedOut ? 'ps did not answer before the kill deadline' : 'ps unavailable'}); killing only the gateway itself through its own handle. Its child processes may survive.`);
+    }
     const startOf = new Map(table.map((row) => [row.pid, row.start] as const));
     const captured: ProcessTableRow[] = collectDescendantPids(pid, table.map((row) => [row.pid, row.ppid] as [number, number]))
       .map((descendant) => ({ pid: descendant, ppid: 0, start: startOf.get(descendant) || '' }));
     for (const row of captured) signal(row.pid, 'SIGTERM');
     try { child.kill('SIGTERM'); } catch {}
     // SIGTERM grace, cut short so the SIGKILL lands KILL_DEADLINE_MARGIN_MS
-    // before the deadline (also when one is set mid-grace). Ref'd on purpose:
-    // the follow-up must run before the process exits.
+    // before the deadline (also when one is set mid-grace).
     const graceEnd = Date.now() + Math.max(0, graceMs);
-    for (;;) {
-      const waitMs = Math.min(graceEnd, deadlineAt - KILL_DEADLINE_MARGIN_MS) - Date.now();
-      if (waitMs <= 0) break;
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => { wake = null; resolve(); }, waitMs);
-        wake = () => { clearTimeout(timer); wake = null; resolve(); };
-      });
-    }
+    await waitUntil(() => Math.min(graceEnd, deadlineAt - KILL_DEADLINE_MARGIN_MS));
     // Our own handle first: it needs no identity check, so a SIGTERM-deaf hung
     // gateway is SIGKILLed even when the identity ps below is slow.
     try { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); } catch {}
     if (captured.length) {
-      const plan = descendantsSafeToKill(captured, await listProcesses());
+      // Bounded by the deadline too: a slow ps never pushes the SIGKILL past it.
+      const plan = descendantsSafeToKill(captured, (await readTable(() => deadlineAt)).rows);
       for (const descendant of plan.kill) signal(descendant, 'SIGKILL');
       if (plan.reused.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.reused.join(', ')} from gateway ${pid}'s tree: the pid now belongs to a different process (start time changed).`);
       if (plan.unverified.length) deps.log?.(`[GatewaySupervisor] Not SIGKILLing pid(s) ${plan.unverified.join(', ')} from gateway ${pid}'s tree: their identity could not be verified (process table unavailable).`);
@@ -690,7 +724,9 @@ async function killWindowsProcessTree(child: KillableProcess, pid: number, deps:
  * drainers run in parallel). Windows: taskkill /T /F (a plain kill leaves its
  * tool children running). POSIX: the whole descendant
  * tree is captured first with each pid's start time (once the gateway dies they
- * are re-parented and no longer findable), all of it gets SIGTERM, and after
+ * are re-parented and no longer findable; that read is cut off
+ * KILL_DEADLINE_MARGIN_MS before a deadline, and when it fails only the gateway
+ * itself is signalled, through its own handle), all of it gets SIGTERM, and after
  * `graceMs` every captured pid that is still the *same* process (same start
  * time: a reused pid is never touched) gets SIGKILL, even when the gateway
  * itself already exited. The gateway itself gets SIGKILL only through our own

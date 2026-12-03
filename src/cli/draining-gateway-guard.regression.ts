@@ -18,11 +18,13 @@ import {
   DEFAULT_DRAINING_GATEWAY_STALL_MS,
   DEFAULT_SUPERVISOR_EXIT_PROBE_MS,
   DrainingGatewayGuard,
+  KILL_DEADLINE_MARGIN_MS,
   awaitPendingKillEscalations,
   collectDescendantPids,
   descendantsSafeToKill,
   exitSupervisorForDesktop,
   formatDeadline,
+  hastenPendingKillEscalations,
   killGatewayProcessTree,
   killGatewayProcessTreeAndWait,
   parsePsPidPpid,
@@ -126,6 +128,11 @@ const hungAtExitChildSource = `
  */
 async function exitProbeAndKillIdentityRegressions(only: string | undefined): Promise<void> {
   const want = (name: string) => !only || only === name;
+  // Checked right at each block boundary (no wait): a tree kill one block leaks
+  // would otherwise be hidden by the next block, or eat its exit budget.
+  const assertNoPendingKills = (label: string) => {
+    assert.equal(pendingKillEscalationCount(), 0, `${label}: no tree kill is left pending at the block boundary`);
+  };
 
   // ── P3: a huge deadline never throws from toISOString ─────────────────────
   if (want('deadline')) {
@@ -188,6 +195,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     exited.exitCode = 0;
     await pending;
     assert.deepEqual(exited.signals, ['SIGTERM'], 'an exited child handle gets no SIGKILL');
+    assertNoPendingKills('pid-reuse');
     console.log('  pid reuse: different start time is not SIGKILLed');
   }
 
@@ -222,6 +230,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.match(logs.join('\n'), /SIGKILL follow-up\(s\) still pending/);
     await slowEscalation;
     assert.equal(await awaitPendingKillEscalations(100), true);
+    assertNoPendingKills('sigkill-survives-exit');
     console.log('  pending SIGKILL: runs before the supervisor exits (bounded)');
   }
 
@@ -258,6 +267,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     };
     const answering = start(answeringChildSource);
     const hung = start(hungAtExitChildSource);
+    let cleanup: Array<[number, boolean]> = [];
     try {
       await waitFor(() => ready.has(answering) && ready.has(hung) && grandchild > 0, 10_000, 'both drainers ready');
       await sleep(200);
@@ -291,11 +301,16 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     } finally {
       // Awaited: on POSIX a tree kill stays pending through its SIGTERM grace,
       // and a leftover one would count against the next block's exit budget.
-      await Promise.all(Array.from(children)
+      cleanup = await Promise.all(Array.from(children)
         .filter(([pid]) => !exited.has(pid))
-        .map(([, child]) => killGatewayProcessTreeAndWait(child, 5_000).catch(() => false)));
+        .map(([pid, child]) => killGatewayProcessTreeAndWait(child, 5_000)
+          .catch(() => false)
+          .then((ok): [number, boolean] => [pid, ok])));
       try { if (grandchild && pidAlive(grandchild)) process.kill(grandchild, 'SIGKILL'); } catch {}
     }
+    // Checked after the finally so a failure above is never masked by these.
+    assert.deepEqual(cleanup.filter(([, ok]) => !ok).map(([pid]) => pid), [], 'every bounded cleanup kill finished in time (returned true)');
+    assertNoPendingKills('exit-probe');
   }
 
   // ── Only a beat echoing the request's probe id answers the exit probe ──────
@@ -327,12 +342,13 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.deepEqual(killed, [hung], 'the hung drainer still gets killed');
     assert.deepEqual(result.kept, [answering], 'the drainer echoing the probe id is kept');
     assert.equal(new Set(requests).size, 2, 'every request carries its own probe id');
+    assertNoPendingKills('stale-beat');
     console.log('  stale beat: only a beat echoing the probe id answers');
   }
 
   // ── One shared exit budget, async tree kills in parallel ───────────────────
   if (want('exit-budget')) {
-    assert.equal(await awaitPendingKillEscalations(5_000), true, 'no tree kill from an earlier block is still pending');
+    assertNoPendingKills('before exit-budget');
     const pids = [999_999_931, 999_999_933, 999_999_935];
     const stuck = pids[2];
     const started = new Map<number, number>();
@@ -375,6 +391,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.deepEqual(result.left, [stuck], 'the drainer whose kill outlived the budget is reported');
     assert.match(logs.join('\n'), new RegExp(`budget \\(1\\.5s\\) ran out .*exiting anyway\\. Draining gateway\\(s\\) left: ${stuck}\\.`));
     await waitFor(() => pendingKillEscalationCount() === 0, 5_000, 'the stuck kill settles');
+    assertNoPendingKills('exit-budget');
     console.log(`  exit budget: 3 hung drainers, exited after ${totalMs}ms (budget 1500ms), left drainer logged`);
   }
 
@@ -415,7 +432,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
   // Astra r4 P2: the fixed 2.5 s SIGTERM grace outlived what was left of the
   // quit budget after the probe (8 s of 10 s), so the SIGKILL never ran.
   if (want('quit-sigkill-in-budget')) {
-    assert.equal(await awaitPendingKillEscalations(5_000), true, 'no tree kill from an earlier block is still pending');
+    assertNoPendingKills('before quit-sigkill-in-budget');
     const deaf = (pid: number) => {
       const child = fakeChild(pid);
       const at = new Map<string, number>();
@@ -426,6 +443,13 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     // Killed by a sweep just before the exit started; still in its SIGTERM grace.
     const earlier = deaf(999_999_953);
     void killGatewayProcessTree(earlier.child, undefined, { platform: 'linux', listProcesses: () => [], signal: () => undefined });
+    // Astra r5 P3: the exit must start only once that kill is really IN its
+    // grace (its ps read done, SIGTERM sent, grace timer armed). SIGTERM and the
+    // timer are set in the same synchronous step, so a recorded SIGTERM means
+    // the timer is armed; only the hastener's wake can then cut it short.
+    await waitFor(() => earlier.at.has('SIGTERM'), 2_000, 'the earlier kill sent SIGTERM and armed its grace timer');
+    await sleep(20);
+    assert.deepEqual(earlier.child.signals, ['SIGTERM'], 'the earlier kill is in its SIGTERM grace when the exit starts');
     const guard = new DrainingGatewayGuard({
       limits: { graceMs: 60 * 60 * 1000, stallMs: 60 * 60 * 1000 },
       log: () => undefined,
@@ -452,7 +476,54 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.ok((hung.at.get('SIGKILL') || Infinity) <= startedAt + budgetMs, 'its SIGKILL landed inside the quit budget');
     assert.deepEqual(earlierAtExit, ['SIGTERM', 'SIGKILL'], 'a kill already in its SIGTERM grace was hastened to SIGKILL inside the budget too');
     assert.deepEqual(result.left, [], 'nothing was left pending at the budget boundary');
+    assertNoPendingKills('quit-sigkill-in-budget');
     console.log('  quit budget: SIGTERM-deaf drainer SIGKILLed inside the budget');
+  }
+
+  // ── Astra r5 P2: a slow first ps never delays the gateway's own signals ────
+  // The tree-capture ps could use the whole budget, so the gateway got SIGKILL
+  // only at (or after) the deadline (1,601 ms vs a 1,600 ms budget).
+  if (want('slow-first-read')) {
+    assertNoPendingKills('before slow-first-read');
+    const timed = (pid: number) => {
+      const child = fakeChild(pid);
+      const at = new Map<string, number>();
+      child.kill = (signal?: NodeJS.Signals | number) => { child.signals.push(String(signal)); at.set(String(signal), Date.now()); return true; };
+      return { child, at };
+    };
+    // (a) ps answers only after the deadline.
+    const root = 999_999_971;
+    const late = 999_999_973;
+    const slow = timed(root);
+    const sent: Array<[number, string]> = [];
+    const logs: string[] = [];
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + 800;
+    const lateTable: ProcessTableRow[] = [{ pid: root, ppid: 1, start: 'a' }, { pid: late, ppid: root, start: 'b' }];
+    await killGatewayProcessTree(slow.child, undefined, {
+      platform: 'linux',
+      deadlineAt,
+      listProcesses: () => sleep(2_000).then(() => lateTable),
+      signal: (pid, signal) => sent.push([pid, signal]),
+      log: (line) => logs.push(line),
+    });
+    assert.deepEqual(slow.child.signals, ['SIGTERM', 'SIGKILL'], 'the gateway handle gets SIGTERM and SIGKILL although ps never answered');
+    assert.ok((slow.at.get('SIGKILL') ?? Infinity) < deadlineAt, `its SIGKILL lands inside the deadline (at +${(slow.at.get('SIGKILL') ?? 0) - startedAt}ms of 800ms)`);
+    assert.ok((slow.at.get('SIGTERM') ?? Infinity) <= deadlineAt - KILL_DEADLINE_MARGIN_MS + 100, 'the first read is cut off KILL_DEADLINE_MARGIN_MS before the deadline');
+    assert.deepEqual(sent, [], 'a table that arrives late is ignored (nothing from it is signalled)');
+    assert.match(logs.join('\n'), new RegExp(`gateway ${root}'s tree \\(ps did not answer before the kill deadline\\); killing only the gateway itself through its own handle`));
+    // (b) No deadline when the kill starts; the supervisor begins exiting while
+    // the first ps is still running: the read is cut short too.
+    const hastened = timed(999_999_975);
+    const kill = killGatewayProcessTree(hastened.child, undefined, { platform: 'linux', listProcesses: () => sleep(3_000).then(() => []), signal: () => undefined, log: () => undefined });
+    await sleep(50);
+    const exitAt = Date.now() + 700;
+    hastenPendingKillEscalations(exitAt);
+    await kill;
+    assert.deepEqual(hastened.child.signals, ['SIGTERM', 'SIGKILL']);
+    assert.ok((hastened.at.get('SIGKILL') ?? Infinity) < exitAt, 'a deadline set while the first ps runs still gets the gateway SIGKILLed inside it');
+    assertNoPendingKills('slow-first-read');
+    console.log('  slow first ps: gateway handle signalled inside the deadline, late table ignored');
   }
 
   // ── Startup failure: retry and port cleanup wait for the tree kill ─────────
@@ -465,6 +536,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
     assert.equal(inTime, true, 'the bounded wait covers the SIGTERM grace and the SIGKILL');
     assert.deepEqual(deafChild.signals, ['SIGTERM', 'SIGKILL'], 'a SIGTERM-deaf child is SIGKILLed before the wait returns');
     assert.ok(Date.now() - startedAt < 1_500, 'the wait is bounded');
+    assertNoPendingKills('startup-failure-kill (kill)');
     const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
     assert.match(
       source,
@@ -502,7 +574,7 @@ async function exitProbeAndKillIdentityRegressions(only: string | undefined): Pr
   }
 }
 
-const DRAIN_GUARD_BLOCKS = ['deadline', 'pid-reuse', 'sigkill-survives-exit', 'exit-probe', 'stale-beat', 'exit-budget', 'quit-window', 'quit-sigkill-in-budget', 'startup-failure-kill', 'exit-boundary', 'only-selector'];
+const DRAIN_GUARD_BLOCKS = ['deadline', 'pid-reuse', 'sigkill-survives-exit', 'exit-probe', 'stale-beat', 'exit-budget', 'quit-window', 'quit-sigkill-in-budget', 'slow-first-read', 'startup-failure-kill', 'exit-boundary', 'only-selector'];
 
 async function main(): Promise<void> {
   const only = process.env.DRAIN_GUARD_ONLY || undefined;
