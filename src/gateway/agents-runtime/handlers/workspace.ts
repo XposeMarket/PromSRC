@@ -124,6 +124,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const batchCap = Math.max(1, Math.min(FILE_TOOL_MAX_BATCH_LINES, Math.floor(Number(args.max_lines_per_file) || Number(args.num_lines) || FILE_TOOL_DEFAULT_BATCH_LINES)));
         const resultChunks: string[] = [];
         const batchSummaryLines: string[] = [];
+        const entries = batchFiles.slice(0, maxFiles);
+        let failed = 0;
         const forceSummary = args.summary === true || args.content === false || args.include_content === false || String(args.mode || '').toLowerCase() === 'summary';
         const summarizeFile = (display: string, absPath: string): string => {
           return summarizeFileForTool(display, absPath, {
@@ -131,10 +133,10 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             query: args.query ? String(args.query) : undefined,
           });
         };
-        for (const entry of batchFiles.slice(0, maxFiles)) {
+        for (const entry of entries) {
           const bFilename = entry?.filename || entry?.name;
-          if (!bFilename) { resultChunks.push('--- [missing filename] ---\nERROR: filename is required'); continue; }
           try {
+            if (!bFilename) throw new Error('filename is required');
             const bNorm = String(bFilename).replace(/\\/g, '/');
             let bContent: string;
             let bDisplay: string;
@@ -154,7 +156,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
               }
               const r = await executeTool('read_source', { file: bNorm, ...readArgs }, workspacePath, deps, sessionId);
               resultChunks.push(`--- ${bFilename} ---\n${r.result}`);
-              batchSummaryLines.push(`${bFilename}: content`);
+              if (r.error) failed++;
+              batchSummaryLines.push(`${bFilename}: ${r.error ? 'error' : 'content'}`);
               continue;
             }
             if (bNorm.startsWith('web-ui/')) {
@@ -170,7 +173,8 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
               }
               const r = await executeTool('read_webui_source', { file: bNorm.slice('web-ui/'.length), ...readArgs }, workspacePath, deps, sessionId);
               resultChunks.push(`--- ${bFilename} ---\n${r.result}`);
-              batchSummaryLines.push(`${bFilename}: content`);
+              if (r.error) failed++;
+              batchSummaryLines.push(`${bFilename}: ${r.error ? 'error' : 'content'}`);
               continue;
             }
             const bResolved = resolveAllowedWorkspacePath(String(bFilename), { requireFile: true, readOnlyDiagnostics: true });
@@ -184,23 +188,30 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             resultChunks.push(renderNumberedRead(bDisplay, splitLinesEolSafe(bContent), readArgs, batchCap));
             batchSummaryLines.push(`${bDisplay}: content`);
           } catch (err: any) {
-            resultChunks.push(`--- ${String(bFilename)} ---\nERROR: ${err?.message || String(err)}`);
-            batchSummaryLines.push(`${String(bFilename)}: error`);
+            failed++;
+            const label = String(bFilename || '[missing filename]');
+            resultChunks.push(`--- ${label} ---\nERROR: ${err?.message || String(err)}`);
+            batchSummaryLines.push(`${label}: error`);
           }
         }
         if (batchFiles.length > maxFiles) {
           resultChunks.push(`--- [batch truncated] ---\nOnly first ${maxFiles} files read. Re-run with remaining files if needed.`);
           batchSummaryLines.push(`[batch truncated]: ${batchFiles.length - maxFiles} file(s) omitted`);
         }
+        const succeeded = entries.length - failed;
+        const omitted = batchFiles.length - entries.length;
+        const status = `Read ${succeeded} of ${entries.length} attempted file(s), ${failed} failed.`;
+        if (failed) resultChunks.unshift(status);
         const rendered = resultChunks.join('\n\n');
         return {
           name,
           args,
           result: maybeSpoolToolOutput(name, rendered, resolveResultCharBudget(args, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS), {
             allowInline: args.inline === true || args.no_spool === true,
-            summary: `read_files_batch returned ${Math.min(batchFiles.length, maxFiles)} file entry result(s):\n${batchSummaryLines.join('\n')}`,
+            summary: `${status}\n${batchSummaryLines.join('\n')}`,
           }),
-          error: false,
+          error: succeeded === 0,
+          extra: { batchRead: { succeeded, failed, omitted } },
         };
       }
 
