@@ -8096,11 +8096,13 @@ function _renderMobileFileChangesGroup(data, options = {}) {
   `;
 }
 
+// Parent rows filter legacy worker groups before calling this.
 function _renderMobileFileChanges(fileChanges) {
   const groups = _normalizeMobileFileChangeGroups(fileChanges);
   const checkpoint = _normalizeMobileWorkspaceCheckpoint(fileChanges?.checkpoint);
   if (groups.length) {
-    return `<div class="pm-file-changes-grouped">${groups.map((group, index) => _renderMobileFileChangesGroup(group.data, { label: group.label, checkpoint: index === 0 ? checkpoint : null })).join('')}</div>`;
+    // A top-level checkpoint only ever belongs to `main`, never to a position.
+    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
   return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
 }
@@ -9506,9 +9508,6 @@ function _scheduleThreadRender(...args) { return _mobileChatRendererInvoke('_sch
 function _flushThreadRender(...args) { return _mobileChatRendererInvoke('_flushThreadRender', args); }
 function _renderMobileChatSessionNow(...args) { return _mobileChatRendererInvoke('_renderMobileChatSessionNow', args); }
 function _clearMobileBackgroundSpawnDockForSession(...args) { return _mobileChatRendererInvoke('_clearMobileBackgroundSpawnDockForSession', args); }
-function _collectMobileBackgroundFileChangeGroups(...args) { return _mobileChatRendererInvoke('_collectMobileBackgroundFileChangeGroups', args); }
-function _mergeMobileFileChangesWithBackground(...args) { return _mobileChatRendererInvoke('_mergeMobileFileChangesWithBackground', args); }
-function _mergeMobileLatestAssistantBackgroundFileChanges(...args) { return _mobileChatRendererInvoke('_mergeMobileLatestAssistantBackgroundFileChanges', args); }
 function _pushMobileStreamProcessEntry(...args) { return _mobileChatRendererInvoke('_pushMobileStreamProcessEntry', args); }
 function _moveMobileAgentVisibleAnswerIntoWorkflowTrace(...args) { return _mobileChatRendererInvoke('_moveMobileAgentVisibleAnswerIntoWorkflowTrace', args); }
 function _applyMobileAgentStreamEvent(...args) { return _mobileChatRendererInvoke('_applyMobileAgentStreamEvent', args); }
@@ -11027,8 +11026,6 @@ function loadMobileChatPageRenderer() {
   _mapServerHistoryToMobile,
   _markMobileSessionRunning,
   _maybeFlushMobileThinkingBeforeEvent,
-  _mergeMobileFileChangesWithBackground,
-  _mergeMobileLatestAssistantBackgroundFileChanges,
   _mergeMobileLiveTraceIntoProcess,
   _mergeMobileMediaIntoMessage,
   _mergeMobileProcessEntries,

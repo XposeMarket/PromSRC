@@ -715,5 +715,7 @@ export function backgroundAgentRecordToMessage(record = {}) {
     workDurationMs: Number(record.completedAt || 0) && Number(record.startedAt || 0)
       ? Math.max(0, Number(record.completedAt) - Number(record.startedAt))
       : undefined,
+    // The worker's own edits render on its own answer once it finishes.
+    fileChanges: running ? null : record.fileChanges,
   };
 }

@@ -171,7 +171,7 @@ async function runLoop(reader, timers, { idleMs = MOBILE_STREAM_IDLE_TIMEOUT_MS,
   const start = runtime.indexOf('const finishAiTurn = () => {');
   const finish = runtime.slice(start, runtime.indexOf('const runNextQueuedMobilePrompt', start));
   assert.match(finish, /finalizeMobileLiveAiTurn\(targetAiTurn, \{ sessionId: actualSessionId, commit: false, markRead: !stoppedByUser \}\)/, 'finishAiTurn delegates to the canonical finalize');
-  assert.ok(finish.indexOf('finalizeMobileLiveAiTurn(') < finish.indexOf('_mergeMobileFileChangesWithBackground'), 'finalize runs before send-specific extras');
+  assert.ok(finish.indexOf('finalizeMobileLiveAiTurn(') < finish.indexOf('parentOwnedFileChanges('), 'finalize runs before send-specific extras');
   assert.match(finish, /_saveActiveMobilePromptVariant|updateMobileChatSessionHistory/, 'send-specific extras kept');
   const fz = runtime.slice(runtime.indexOf('function finalizeMobileLiveAiTurn('), runtime.indexOf('function addCommandTurn('));
   assert.match(fz, /if \(!claimMobileFinalize\(aiTurn\)\) return false;/, 'finalize is idempotent');

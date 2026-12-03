@@ -116,6 +116,8 @@ import {
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
 import { backgroundAgentFollowUpThreadHistory, createDesktopBackgroundAgentWork } from '../features/chat/core/desktop-background-agent-work.js';
+import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/chat/core/file-change-ownership.js';
+import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
 installToolActivityExpansionPersistence();
@@ -12629,13 +12631,17 @@ function renderFileChangesGroup(data, options = {}) {
   `;
 }
 
-function renderFileChanges(fileChanges) {
-  const groups = normalizeFileChangeGroups(fileChanges);
-  const checkpoint = normalizeWorkspaceCheckpoint(fileChanges?.checkpoint);
+function renderFileChanges(fileChanges, options = {}) {
+  // Parent turns: saved rows from older clients may hold worker groups, so show
+  // only the turn's own edits. Other callers (worker sheet, owner rounds) render
+  // their payload as-is. A top-level checkpoint only ever belongs to `main`.
+  const payload = options.parentTurn ? parentOwnedFileChanges(fileChanges) : fileChanges;
+  const groups = normalizeFileChangeGroups(payload);
+  const checkpoint = normalizeWorkspaceCheckpoint(payload?.checkpoint);
   if (groups.length) {
-    return `<div class="file-changes-grouped">${groups.map((group, index) => renderFileChangesGroup(group.data, { label: group.label, checkpoint: index === 0 ? checkpoint : null })).join('')}</div>`;
+    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return renderFileChangesGroup(normalizeFileChangesPayload(fileChanges));
+  return renderFileChangesGroup(normalizeFileChangesPayload(payload));
 }
 
 function confirmWorkspaceCheckpointRestore(checkpointId) {
@@ -14484,7 +14490,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderAssistantGeneratedImages(msg, originalIndex) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderAssistantGeneratedVideos(msg) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFilePills(msg.canvasFiles) : ''}
-                ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFileChanges(msg.fileChanges) : ''}
+                ${(msg.role === 'ai' || msg.role === 'assistant') ? renderFileChanges(msg.fileChanges, { parentTurn: !isAgentOwnedChatSession(options.sessionId) }) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderArtifacts(msg.artifacts) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderReactSteps(msg.steps) : ''}
                 ${(msg.role === 'ai' || msg.role === 'assistant') ? renderThreadLinkArtifacts(msg) : ''}
@@ -14784,8 +14790,15 @@ function renderSideChatPaneHtml(timelineBudget = null) {
     </section>`;
 }
 
-function renderBackgroundAgentSidePaneHtml(record, timelineBudget = null) {
-  if (!record) return '';
+// A worker's own card comes from its own execution record (read-only lookup).
+const desktopBackgroundFileChanges = createBackgroundFileChangesLoader({
+  fetchStatus: (executionId) => api(`/api/background/${encodeURIComponent(executionId)}/status`),
+  onLoaded: () => renderBackgroundAgentDetail(),
+});
+
+function renderBackgroundAgentSidePaneHtml(sourceRecord, timelineBudget = null) {
+  if (!sourceRecord) return '';
+  const record = backgroundRecordWithOwnFileChanges(sourceRecord, desktopBackgroundFileChanges);
   const identity = resolveBackgroundAgentIdentity(record.id, {
     existingName: record.agentName,
     existingColor: record.agentColor,
@@ -18248,7 +18261,6 @@ const desktopSendChatRuntime = createDesktopSendChatRuntime(() => ({
   markVoicePendingTurn,
   maybeAutoScrollRightColumn,
   mergeChatMessageMetadata,
-  mergeFileChangesWithBackground,
   mergeLiveTraceProcessEntries,
   mergeSlashCommandSkillIds,
   mergeVoiceAgentProcessEntryLists,
@@ -19069,7 +19081,7 @@ function renderBackgroundAgentDetail() {
     }
     const list = pane.querySelector('#background-agent-side-messages');
     if (!list) return;
-    const signature = `${record.status}:${record.updatedAt}:${record.lastSeq}:${record.events?.length}:${record.result}:${record.steerMessages?.length}:${record.followUpRound || 0}:${record.rounds?.length || 0}`;
+    const signature = `${record.status}:${record.updatedAt}:${record.lastSeq}:${record.events?.length}:${record.result}:${record.steerMessages?.length}:${record.followUpRound || 0}:${record.rounds?.length || 0}:${desktopBackgroundFileChanges.version}`;
     if (list.dataset.streamVersion === signature) return;
     const template = document.createElement('div');
     template.innerHTML = renderBackgroundAgentSidePaneHtml(record);
@@ -19289,36 +19301,6 @@ function clearBackgroundSpawnDockForSession(sessionId = window.activeChatSession
     }
   }
   renderBackgroundSpawnDock();
-}
-
-function collectBackgroundFileChangeGroups(sessionId = window.activeChatSessionId) {
-  const sid = String(sessionId || '').trim();
-  return Array.from(ensureBackgroundSpawnDockMap().values())
-    .filter((lane) => lane && lane.fileChanges && (!sid || !lane.sessionId || lane.sessionId === sid))
-    .map((lane) => ({
-      id: `bg_${lane.id}`,
-      source: `background:${lane.id}`,
-      label: lane.agentName ? `${lane.agentName} edits` : 'Background agent edits',
-      fileChanges: lane.fileChanges,
-    }));
-}
-
-function mergeFileChangesWithBackground(mainFileChanges, sessionId = window.activeChatSessionId) {
-  const existingGroups = Array.isArray(mainFileChanges?.groups) ? mainFileChanges.groups : [];
-  const groups = existingGroups.length ? existingGroups.slice() : [];
-  if (!existingGroups.length && normalizeFileChangesPayload(mainFileChanges)) {
-    groups.push({ id: 'main', source: 'main', label: 'Main agent edits', fileChanges: mainFileChanges });
-  }
-  const seen = new Set(groups.map((group) => String(group?.source || group?.id || '')));
-  for (const group of collectBackgroundFileChangeGroups(sessionId)) {
-    const key = String(group.source || group.id || '');
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    groups.push(group);
-  }
-  if (!groups.length) return mainFileChanges || null;
-  if (groups.length === 1 && groups[0]?.source === 'main' && !Array.isArray(mainFileChanges?.groups)) return mainFileChanges;
-  return { groups };
 }
 
 function openProcessLogFile() {
