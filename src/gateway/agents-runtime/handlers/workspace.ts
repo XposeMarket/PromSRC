@@ -571,23 +571,6 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
       }
 
       case 'show_diff':
-      case 'git_diff': {
-        try {
-          const parts = ['git diff'];
-          if (args.staged === true) parts.push('--cached');
-          if (args.stat === true) parts.push('--stat');
-          if (args.path) {
-            const resolved = resolveAllowedWorkspacePath(String(args.path));
-            parts.push('--', quoteArg(resolved.displayPath));
-          }
-          const result = await runCapturedToolCommand(parts.join(' '), workspacePath, 120000);
-          // Size-limit only after the gateway can offer the complete diff.
-          return result;
-        } catch (err: any) {
-          return { name, args, result: `ERROR: ${err?.message || String(err)}`, error: true };
-        }
-      }
-
       case 'preview_patch':
       case 'apply_patch': {
         const patchText = String(args.patch || '');
@@ -1639,24 +1622,28 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         };
       }
 
-      case 'git_status': {
-        try {
-          const cwd = args.cwd ? resolveAllowedWorkspacePath(String(args.cwd), { requireDirectory: true }).absPath : workspacePath;
-          return runCapturedToolCommand('git status --short --branch', cwd, 120000);
-        } catch (err: any) {
-          return { name, args, result: `ERROR: ${err?.message || String(err)}`, error: true };
-        }
-      }
-
+      case 'git_status':
+      case 'git_diff':
       case 'git_log': {
         try {
-          const limit = Math.max(1, Math.min(50, Number(args.limit || 10)));
-          const parts = [`git log --oneline --decorate -n ${limit}`];
-          if (args.path) {
-            const resolved = resolveAllowedWorkspacePath(String(args.path));
-            parts.push('--', quoteArg(resolved.displayPath));
+          const cwd = args.cwd ? resolveAllowedWorkspacePath(String(args.cwd), { requireDirectory: true }).absPath : workspacePath;
+          if (name === 'git_status') return runCapturedToolCommand('git status --short --branch', cwd, 120000);
+          const parts: string[] = [];
+          if (name === 'git_diff') {
+            parts.push('git diff');
+            if (args.staged === true) parts.push('--cached');
+            if (args.stat === true) parts.push('--stat');
+          } else {
+            const limit = Math.max(1, Math.min(50, Number(args.limit || 10)));
+            parts.push(`git log --oneline --decorate -n ${limit}`);
           }
-          return runCapturedToolCommand(parts.join(' '), workspacePath, 120000);
+          if (args.path) {
+            const target = args.cwd ? path.resolve(cwd, String(args.path)) : String(args.path);
+            const resolved = resolveAllowedWorkspacePath(target);
+            const pathspec = path.relative(cwd, resolved.absPath) || '.';
+            parts.push('--', quoteArg(pathspec.replace(/\\/g, '/')));
+          }
+          return runCapturedToolCommand(parts.join(' '), cwd, 120000);
         } catch (err: any) {
           return { name, args, result: `ERROR: ${err?.message || String(err)}`, error: true };
         }

@@ -164,8 +164,8 @@ export function getFileWebMemoryTools(): any[] {
           required: ['action'],
           properties: {
             action: { type: 'string', enum: ['status', 'diff', 'log', 'branch', 'commit', 'push', 'open_pr'], description: 'Git action.' },
-            cwd: { type: 'string' },
-            path: { type: 'string' },
+            cwd: { type: 'string', description: 'Working directory for status, diff and log. Other actions require the workspace root.' },
+            path: { type: 'string', description: 'Optional diff/log path relative to cwd or an allowed absolute path.' },
             paths: { type: 'array', items: { type: 'string' } },
             staged: { type: 'boolean' },
             stat: { type: 'boolean' },
