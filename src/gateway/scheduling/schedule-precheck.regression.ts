@@ -200,5 +200,88 @@ async function main() {
   assert.ok(fs.existsSync(path.join(stateDir, `schedule-${changed.id}.json`)), 'a rejected edit keeps the gate memory');
   scheduler.deleteJob(changed.id);
   assert.ok(!fs.existsSync(path.join(stateDir, `schedule-${changed.id}.json`)));
+
+  // Round-2 fixes. fs.promises.open/readFile are patched per check to inject faults (the gate calls them at runtime).
+  const realOpen = fs.promises.open;
+  const realReadFile = fs.promises.readFile;
+  const onRead = (hook: (file: string) => void) => {
+    (fs.promises as any).open = async (file: any, ...rest: any[]) => { hook(String(file)); return (realOpen as any)(file, ...rest); };
+    (fs.promises as any).readFile = async (file: any, ...rest: any[]) => { hook(String(file)); return (realReadFile as any)(file, ...rest); };
+  };
+  const unpatch = () => { (fs.promises as any).open = realOpen; (fs.promises as any).readFile = realReadFile; };
+
+  // 1. A read fault other than "missing" (EACCES, EIO, ...) fails the gate every time and saves no fingerprints.
+  fs.mkdirSync(path.join(ws, 'locked'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'locked', 'a.json'), '{"status":"open"}');
+  const lockedGate: any = { kind: 'files', glob: 'locked/*.json', when: 'changed_since_last_run', match: { json: { status: 'open' } } };
+  onRead((file) => { if (file.includes(`${path.sep}locked${path.sep}`)) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); });
+  try {
+    const firstLocked = await executeFilesPrecheck(lockedGate, ws, 'locked-test');
+    const secondLocked = await executeFilesPrecheck(lockedGate, ws, 'locked-test');
+    assert.deepEqual([firstLocked.status, secondLocked.status], ['failed', 'failed'], 'a non-missing read error is FAILED, never go-then-skip');
+    assert.match(String(firstLocked.error), /EACCES/);
+    assert.ok(!fs.existsSync(path.join(stateDir, 'locked-test.json')), 'a failed read commits no fingerprints');
+  } finally { unpatch(); }
+
+  // 2. An ancestor folder swapped for a link after the listing: the opened file is checked before it is read.
+  const swapOutside = path.join(root, 'outside-swap');
+  fs.mkdirSync(swapOutside, { recursive: true });
+  fs.writeFileSync(path.join(swapOutside, 'x.json'), '{"status":"open"}');
+  fs.mkdirSync(path.join(ws, 'swap', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'swap', 'sub', 'x.json'), '{"status":"done"}');
+  let swapped = 'no' as 'no' | 'yes' | 'eperm';
+  onRead((file) => {
+    if (swapped !== 'no' || !file.includes(`${path.sep}swap${path.sep}`)) return;
+    fs.renameSync(path.join(ws, 'swap', 'sub'), path.join(ws, 'swap', 'sub-moved'));
+    try { fs.symlinkSync(swapOutside, path.join(ws, 'swap', 'sub'), process.platform === 'win32' ? 'junction' : 'dir'); swapped = 'yes'; } catch (err: any) {
+      if (err?.code !== 'EPERM') throw err;
+      fs.renameSync(path.join(ws, 'swap', 'sub-moved'), path.join(ws, 'swap', 'sub')); swapped = 'eperm';
+    }
+  });
+  try {
+    const swapOutcome = await executeFilesPrecheck({ kind: 'files', glob: 'swap/sub/*.json', when: 'any_match', match: { json: { status: 'open' } } }, ws);
+    if (swapped === 'eperm') console.log('[note] cannot create links here (EPERM); skipping the ancestor swap check');
+    else {
+      assert.equal(swapped, 'yes');
+      assert.equal(swapOutcome.status, 'failed', 'a file reached through a swapped ancestor is refused, never read');
+      assert.match(String(swapOutcome.error), /outside the workspace/);
+    }
+  } finally { unpatch(); }
+
+  // 3. The glob's literal folders count toward the depth cap (each lookup is also budgeted and cancellable).
+  const deepGlob = `${Array.from({ length: 13 }, () => 'd').join('/')}/*.json`;
+  const deepOutcome = await executeFilesPrecheck({ kind: 'files', glob: deepGlob, when: 'any_match' }, ws);
+  assert.equal(deepOutcome.status, 'failed', 'a glob deeper than the cap fails visibly');
+  assert.match(String(deepOutcome.error), /deeper than 12 folders/);
+
+  // 4. Mixed-case folders resolve by the same directory scan on every OS: results carry the real names.
+  const realCase = await executeFilesPrecheck({ kind: 'files', glob: 'mixedcase/sub/*.json', when: 'any_match' }, ws);
+  assert.equal(realCase.status, 'go');
+  assert.match(realCase.stdout, /MixedCase\/Sub\/Report\.JSON/, 'folders resolve to their on-disk names, not the OS lookup of the glob spelling');
+
+  // 7. A file named __proto__ is an ordinary fingerprint key: unchanged, it does not wake the model again.
+  fs.writeFileSync(path.join(ws, '__proto__'), 'x');
+  const protoGate: any = { kind: 'files', glob: '__proto__', when: 'changed_since_last_run' };
+  assert.equal((await executeFilesPrecheck(protoGate, ws, 'proto-test')).status, 'go');
+  assert.equal((await executeFilesPrecheck(protoGate, ws, 'proto-test')).status, 'skipped', '__proto__ is stable across ticks');
+
+  // 6. Web UI editor: switching the filter JSON <-> text drops the other mode's predicate.
+  (globalThis as any).CSS ||= { escape: (s: string) => s };
+  const { pathToFileURL } = await import('node:url');
+  const editorUrl = pathToFileURL(path.join(__dirname, '..', '..', '..', 'web-ui', 'src', 'components', 'run-gate-editor.js')).href;
+  const { readRunGateFields } = await import(editorUrl);
+  const fakeEditor = (original: any, values: Record<string, string>) => {
+    const els = Object.entries(values).map(([name, value]) => ({ id: `g-${name}`, tagName: 'INPUT', value, defaultValue: '' }));
+    const container = { getAttribute: () => JSON.stringify(original), querySelectorAll: () => els };
+    return { querySelector: (sel: string) => (sel.startsWith('[data-run-gate') ? container : els.find((e) => `#${e.id}` === sel) || null) };
+  };
+  const both = { kind: 'files', glob: 'a/*.json', when: 'any_match', match: { json: { status: 'open' }, text: 'OLD' } };
+  const toText = readRunGateFields(fakeEditor(both, { mode: 'files', glob: 'a/*.json', when: 'any_match', filter: 'text', text: 'TODO' }), 'g');
+  assert.deepEqual(toText.gate.match, { text: 'TODO' }, 'JSON -> text drops the JSON predicate');
+  const textOnly = { kind: 'files', glob: 'a/*.json', when: 'any_match', match: { text: 'TODO' } };
+  const toJson = readRunGateFields(fakeEditor(textOnly, { mode: 'files', glob: 'a/*.json', when: 'any_match', filter: 'json', 'json-key': 'status', 'json-value': 'open' }), 'g');
+  assert.deepEqual(toJson.gate.match, { json: { status: 'open' } }, 'text -> JSON drops the text predicate');
+  const staysJson = readRunGateFields(fakeEditor(both, { mode: 'files', glob: 'a/*.json', when: 'any_match', filter: 'json', 'json-key': 'status', 'json-value': 'closed' }), 'g');
+  assert.deepEqual(staysJson.gate.match, { json: { status: 'closed' }, text: 'OLD' }, 'without a switch a hidden text predicate is kept');
 }
 main().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

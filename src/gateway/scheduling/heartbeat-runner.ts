@@ -328,7 +328,8 @@ export class SubagentHeartbeatManager {
     // Restart that agent's timer
     const entry = this.agents.get(agentId);
     if (entry) {
-      if (gateChanged) entry.gateRevision++;
+      // Disabling also makes an in-flight gate check stale: it must not save state or call the model afterwards.
+      if (gateChanged || (current.enabled && !next.enabled)) entry.gateRevision++;
       entry.config = next;
       this._stopTimer(entry);
       this._scheduleNext(entry);

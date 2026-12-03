@@ -176,11 +176,12 @@ export function readRunGateFields(root, prefix) {
       for (const [k, v] of Object.entries(keep?.match?.json || {})) if (k !== Object.keys(keep.match.json)[0]) json[k] = v;
       json[key] = parseJsonValue(raw('json-value'), keep?.match?.json?.[key]);
       gate.match = { json };
-      if (keep?.match?.text !== undefined) gate.match.text = keep.match.text; // a stored text predicate the form does not show
+      // A stored text predicate the form does not show is kept only while the filter stays JSON (no mode switch).
+      if (keep?.match?.json && keep.match.text !== undefined) gate.match.text = keep.match.text;
     } else if (filter === 'text') {
       const text = String(part(root, prefix, 'text')?.value || '');
       if (!text) return { error: 'Enter the text a file must contain.' };
-      gate.match = keep?.match?.json ? { json: keep.match.json, text } : { text };
+      gate.match = { text }; // switching JSON -> text drops the JSON predicate
     }
     if (keep?.timeoutMs) gate.timeoutMs = keep.timeoutMs;
     return { gate };

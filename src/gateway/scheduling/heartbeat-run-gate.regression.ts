@@ -125,6 +125,20 @@ async function main() {
   await removedMidCheck;
   assert.equal(prompts.length, promptsBeforeLate + 1, 'an agent removed mid-check does not call the model');
   assert.ok(!fs.existsSync(path.join(getConfig().getConfigDir(), 'run-gates', 'heartbeat-late.json')), 'cleared state is not recreated');
+
+  // Disabling a heartbeat mid-check also makes the check stale: no state written, no model call.
+  const offWs = path.join(ws, '.prometheus', 'subagents', 'off');
+  fs.mkdirSync(path.join(offWs, 'queue'), { recursive: true });
+  fs.writeFileSync(path.join(offWs, 'HEARTBEAT.md'), 'Process queue/*.txt\n');
+  fs.writeFileSync(path.join(offWs, 'queue', 'job.txt'), 'go');
+  manager.registerAgent('off', offWs);
+  manager.updateAgentConfig('off', { enabled: true, precheck: lateGate });
+  const promptsBeforeOff = prompts.length;
+  const disabledMidCheck = manager.tick('off');
+  manager.updateAgentConfig('off', { enabled: false });
+  await disabledMidCheck;
+  assert.equal(prompts.length, promptsBeforeOff, 'a heartbeat disabled mid-check does not call the model');
+  assert.ok(!fs.existsSync(path.join(getConfig().getConfigDir(), 'run-gates', 'heartbeat-off.json')), 'the disabled check does not save state');
   manager.stop();
 }
 main().then(() => process.exit(0), (error) => { console.error(error); process.exit(1); });

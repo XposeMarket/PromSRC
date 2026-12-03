@@ -219,6 +219,12 @@ function gateStatePath(key: string): string {
 function isMissing(err: any): boolean {
   return err?.code === 'ENOENT' || err?.code === 'ENOTDIR';
 }
+/** Fingerprint maps never inherit from Object.prototype, so a file named __proto__ is an ordinary key. */
+function fpMap(from?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  if (from) for (const k of Object.keys(from)) out[k] = from[k];
+  return out;
+}
 function readGateState(key: string): FilesGateState {
   const file = gateStatePath(key);
   let raw: string;
@@ -282,31 +288,38 @@ function globBase(glob: string): { prefix: string[]; depth: number } {
   return { prefix: segs.slice(0, firstWild), depth: rest.includes('**') ? FILES_MAX_DEPTH : Math.min(rest.length, FILES_MAX_DEPTH) };
 }
 
-interface FilesScan { scanned: number; aborted: boolean }
+function outsideRoot(realRoot: string, real: string): boolean {
+  const rel = path.relative(realRoot, real);
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+interface FilesScan { scanned: number; aborted: boolean; signal?: AbortSignal }
 function scanStep(scan: FilesScan, where: string): void {
-  if (scan.aborted) throw new Error('files gate timed out');
+  if (scan.aborted || scan.signal?.aborted) throw new Error('files gate timed out');
   if (++scan.scanned > FILES_SCAN_ENTRY_LIMIT) throw new Error(`files gate scanned more than ${FILES_SCAN_ENTRY_LIMIT} entries under "${where}"; narrow the glob`);
 }
 
 /**
  * Resolves the glob's literal folders one at a time from the workspace root: case-insensitive (exact case
- * preferred) and never through a symlink or junction. Returns null when a folder does not exist.
+ * preferred, otherwise the first name in sorted order) and never through a symlink or junction. Always a
+ * budgeted, cancellable directory scan (never the OS's own case rules), so every OS resolves the same way.
+ * Returns null when a folder does not exist.
  */
 async function resolvePrefix(rootAbs: string, prefix: string[], scan: FilesScan): Promise<string | null> {
   let dir = rootAbs;
   for (let i = 0; i < prefix.length; i++) {
     const seg = prefix[i];
-    let name: string | null = null;
-    try { await fs.promises.lstat(path.join(dir, seg)); name = seg; } catch (err) { if (!isMissing(err)) throw err; }
-    if (name === null) {
-      let listing: fs.Dir;
-      try { listing = await fs.promises.opendir(dir); } catch (err) { if (isMissing(err)) return null; throw err; }
-      for await (const entry of listing) { // the iterator closes the Dir on every exit
-        scanStep(scan, prefix.slice(0, i).join('/') || '.');
-        if (entry.name.toLowerCase() === seg.toLowerCase()) { name = entry.name; break; }
-      }
-      if (name === null) return null;
+    const where = prefix.slice(0, i).join('/') || '.';
+    scanStep(scan, where);
+    const found: string[] = [];
+    let listing: fs.Dir;
+    try { listing = await fs.promises.opendir(dir); } catch (err) { if (isMissing(err)) return null; throw err; }
+    for await (const entry of listing) { // the iterator closes the Dir on every exit
+      scanStep(scan, where);
+      if (entry.name.toLowerCase() === seg.toLowerCase()) found.push(entry.name);
     }
+    if (!found.length) return null;
+    const name = found.includes(seg) ? seg : found.sort()[0];
     const next = path.join(dir, name);
     let stat: fs.Stats;
     try { stat = await fs.promises.lstat(next); } catch (err) { if (isMissing(err)) return null; throw err; }
@@ -317,14 +330,15 @@ async function resolvePrefix(rootAbs: string, prefix: string[], scan: FilesScan)
   return dir;
 }
 
-async function listGlobMatches(rootAbs: string, glob: string, scan: FilesScan): Promise<string[]> {
-  const { prefix, depth } = globBase(glob);
-  let realRoot: string;
-  try { realRoot = await fs.promises.realpath(rootAbs); } catch (err) { if (isMissing(err)) return []; throw err; }
+async function listGlobMatches(rootAbs: string, realRoot: string, glob: string, scan: FilesScan): Promise<string[]> {
+  const base = globBase(glob);
+  const { prefix } = base;
+  // The literal folders count toward the depth cap too.
+  if (prefix.length >= FILES_MAX_DEPTH) throw new Error(`precheck.glob is deeper than ${FILES_MAX_DEPTH} folders; narrow the glob`);
+  const depth = Math.min(base.depth, FILES_MAX_DEPTH - prefix.length);
   const baseAbs = await resolvePrefix(rootAbs, prefix, scan);
   if (!baseAbs) return [];
-  const rel = path.relative(realRoot, await fs.promises.realpath(baseAbs));
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('precheck.glob leaves the workspace');
+  if (outsideRoot(realRoot, await fs.promises.realpath(baseAbs))) throw new Error('precheck.glob leaves the workspace');
   const where = prefix.join('/') || '.';
   const out: string[] = [];
   const walk = async (dirAbs: string, level: number): Promise<void> => {
@@ -362,19 +376,36 @@ function readJsonPath(obj: any, dotted: string): unknown {
 type FileCheck = { path: string; fp: string; state: 'match' | 'no_match' | 'unreadable' | 'too_large' | 'empty'; note?: string };
 
 /** null = the file vanished between listing and reading. */
-async function checkFile(rootAbs: string, rel: string, gate: FilesPrecheck): Promise<FileCheck | null> {
+async function checkFile(rootAbs: string, realRoot: string, rel: string, gate: FilesPrecheck, signal?: AbortSignal): Promise<FileCheck | null> {
   const abs = path.join(rootAbs, rel);
   let stat: fs.Stats;
   try { stat = await fs.promises.lstat(abs); } catch (err) { if (isMissing(err)) return null; throw err; }
   if (!stat.isFile()) return null; // replaced by a link or folder since the listing
-  const fp = `${Math.round(stat.mtimeMs)}:${stat.size}`;
+  let fp = `${Math.round(stat.mtimeMs)}:${stat.size}`;
   if (stat.size === 0) return { path: rel, fp, state: 'empty' }; // still being written (or a placeholder): not work yet
   if (!gate.match) return { path: rel, fp, state: 'match' };
   if (stat.size > FILES_READ_LIMIT_BYTES) return { path: rel, fp, state: 'too_large' };
+  // Only a vanished file is benign; any other read fault (EACCES, EIO, EISDIR, ...) fails the whole gate.
+  const vanished = (err: any) => err?.code === 'ENOENT';
+  let handle: fs.promises.FileHandle;
+  try { handle = await fs.promises.open(abs, 'r'); } catch (err) { if (vanished(err)) return null; throw err; }
   let text: string;
-  try { text = (await fs.promises.readFile(abs, 'utf-8')).replace(/^\uFEFF/, ''); } catch (err: any) {
-    if (isMissing(err)) return null;
-    return { path: rel, fp, state: 'unreadable', note: `could not read: ${err?.code || err?.message || err}` };
+  try {
+    // An ancestor folder may have been swapped for a link since the listing: confirm the opened file is the one
+    // inside the workspace (real path inside the root, same device and inode) before reading a byte of it.
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile()) throw new Error(`files gate path "${rel}" is not a regular file`);
+    let real: string;
+    try { real = await fs.promises.realpath(abs); } catch (err) { if (vanished(err)) return null; throw err; }
+    if (outsideRoot(realRoot, real)) throw new Error(`files gate path "${rel}" resolves outside the workspace; run gates never follow links`);
+    let atReal: fs.BigIntStats;
+    try { atReal = await fs.promises.lstat(real, { bigint: true }); } catch (err) { if (vanished(err)) return null; throw err; }
+    if (atReal.dev !== opened.dev || atReal.ino !== opened.ino) throw new Error(`files gate path "${rel}" resolves outside the workspace; run gates never follow links`);
+    if (opened.size > BigInt(FILES_READ_LIMIT_BYTES)) return { path: rel, fp, state: 'too_large' };
+    fp = `${Math.round(Number(opened.mtimeMs))}:${opened.size}`;
+    text = (await handle.readFile({ encoding: 'utf-8', signal })).replace(/^\uFEFF/, '');
+  } finally {
+    await handle.close().catch(() => { /* best effort */ });
   }
   const hash = crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
   const fpFull = `${fp}:${hash}`;
@@ -402,16 +433,19 @@ function listLines(items: string[]): string {
 export async function executeFilesPrecheck(gate: FilesPrecheck, root: string, stateKey?: string, isCurrent?: () => boolean): Promise<PrecheckOutcome> {
   const timeoutMs = gate.timeoutMs ?? 10000;
   let guard: NodeJS.Timeout | undefined;
-  const scan: FilesScan = { scanned: 0, aborted: false };
+  const abort = new AbortController();
+  const scan: FilesScan = { scanned: 0, aborted: false, signal: abort.signal };
   const evaluation = (async (): Promise<PrecheckOutcome> => {
     const rootAbs = path.resolve(root);
-    const paths = await listGlobMatches(rootAbs, gate.glob, scan);
+    let realRoot: string | null = null;
+    try { realRoot = await fs.promises.realpath(rootAbs); } catch (err) { if (!isMissing(err)) throw err; }
+    const paths = realRoot ? await listGlobMatches(rootAbs, realRoot, gate.glob, scan) : [];
     const state = stateKey ? readGateState(stateKey) : {};
-    const unreadableSeen = state.unreadable || {};
+    const unreadableSeen = fpMap(state.unreadable);
     const checks: FileCheck[] = [];
     for (const rel of paths) {
       if (scan.aborted) throw new Error('files gate timed out');
-      const check = await checkFile(rootAbs, rel, gate);
+      const check = await checkFile(rootAbs, realRoot!, rel, gate, abort.signal);
       if (check) checks.push(check);
     }
     // A file the gate cannot check (broken JSON, unreadable, over 2 MB) wakes the model once per version, then stays
@@ -423,7 +457,7 @@ export async function executeFilesPrecheck(gate: FilesPrecheck, root: string, st
     let candidates = [...matched, ...freshUnreadable];
     let header = '';
     if (gate.when === 'changed_since_last_run') {
-      const before = state.files || {};
+      const before = fpMap(state.files);
       candidates = candidates.filter((c) => before[c.path] !== c.fp);
       header = `${candidates.length} of ${matched.length + freshUnreadable.length} matching file(s) for ${gate.glob} changed since the last run`;
     } else {
@@ -436,9 +470,9 @@ export async function executeFilesPrecheck(gate: FilesPrecheck, root: string, st
       return { status: 'skipped', stdout: why };
     }
     const next: FilesGateState = {};
-    for (const c of checks) if (uncheckable(c)) (next.unreadable ||= {})[c.path] = c.fp;
+    for (const c of checks) if (uncheckable(c)) (next.unreadable ||= fpMap())[c.path] = c.fp;
     if (gate.when === 'changed_since_last_run') {
-      next.files = {};
+      next.files = fpMap();
       for (const c of [...matched, ...checks.filter(uncheckable)]) next.files[c.path] = c.fp;
     }
     if (scan.aborted) return { status: 'failed', stdout: '', error: 'files gate timed out' }; // the caller already moved on
@@ -456,7 +490,7 @@ export async function executeFilesPrecheck(gate: FilesPrecheck, root: string, st
     return await Promise.race([
       evaluation,
       new Promise<PrecheckOutcome>((resolve) => {
-        guard = setTimeout(() => { scan.aborted = true; resolve({ status: 'failed', stdout: '', error: `files gate did not finish within ${timeoutMs}ms` }); }, timeoutMs);
+        guard = setTimeout(() => { scan.aborted = true; abort.abort(); resolve({ status: 'failed', stdout: '', error: `files gate did not finish within ${timeoutMs}ms` }); }, timeoutMs);
       }),
     ]);
   } catch (error: any) {
