@@ -4055,7 +4055,9 @@ function _mobileBackgroundAgentDetailRecord(id, requestedSession, normalizeTrace
       messageText,
     ),
     error: _mobileBackgroundText(lane.error, stored?.error),
-    fileChanges: lane.fileChanges || lane.message?.fileChanges || null,
+    // This round's own edits: live lane first, else its durable record of the same round.
+    fileChanges: lane.fileChanges || lane.message?.fileChanges
+      || (backgroundAgentWorkIsLaneRound(stored, lane, lane.id) ? stored.fileChanges : null) || null,
     events: processEntries,
     liveTraceEntries,
     steerMessages: mergeBackgroundAgentSteerMessages(stored?.steerMessages, lane.steerMessages),
@@ -4982,46 +4984,6 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
   try { window.__pmMobileBackgroundSpawnDockChanged?.(); } catch {}
 }
 
-function _collectMobileBackgroundFileChangeGroups(sessionId = __pmChat.activeSessionId) {
-  const sid = String(sessionId || '').trim();
-  return Object.values(_mobileBackgroundSpawnLanes())
-    .filter((lane) => lane && (lane.fileChanges || lane.message?.fileChanges) && (!sid || !lane.sessionId || lane.sessionId === sid))
-    .map((lane) => ({
-      id: `bg_${lane.id}`,
-      source: `background:${lane.id}`,
-      label: lane.agentName ? `${lane.agentName} edits` : 'Background agent edits',
-      fileChanges: lane.fileChanges || lane.message?.fileChanges,
-    }));
-}
-
-function _mergeMobileFileChangesWithBackground(mainFileChanges, sessionId = __pmChat.activeSessionId) {
-  const existingGroups = Array.isArray(mainFileChanges?.groups) ? mainFileChanges.groups : [];
-  const groups = existingGroups.length ? existingGroups.slice() : [];
-  if (!existingGroups.length && _normalizeMobileFileChanges(mainFileChanges)) {
-    groups.push({ id: 'main', source: 'main', label: 'Main agent edits', fileChanges: mainFileChanges });
-  }
-  const seen = new Set(groups.map((group) => String(group?.source || group?.id || '')));
-  for (const group of _collectMobileBackgroundFileChangeGroups(sessionId)) {
-    const key = String(group.source || group.id || '');
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    groups.push(group);
-  }
-  if (!groups.length) return mainFileChanges || null;
-  if (groups.length === 1 && groups[0]?.source === 'main' && !Array.isArray(mainFileChanges?.groups)) return mainFileChanges;
-  return { groups };
-}
-
-function _mergeMobileLatestAssistantBackgroundFileChanges(sessionId = __pmChat.activeSessionId) {
-  const thread = __pmChat.threads?.[sessionId] || [];
-  const latest = latestMobileEditOwner(thread);
-  if (!latest) return false;
-  const merged = _mergeMobileFileChangesWithBackground(latest.fileChanges || null, sessionId);
-  if (!merged || merged === latest.fileChanges) return false;
-  latest.fileChanges = merged;
-  return true;
-}
-
   const runtime = Object.freeze({
     createMobileStreamReceiptLedger,
     _findMobileCompletedTurn,
@@ -5090,9 +5052,6 @@ function _mergeMobileLatestAssistantBackgroundFileChanges(sessionId = __pmChat.a
     _flushThreadRender,
    _renderMobileChatSessionNow,
     _clearMobileBackgroundSpawnDockForSession,
-    _collectMobileBackgroundFileChangeGroups,
-    _mergeMobileFileChangesWithBackground,
-    _mergeMobileLatestAssistantBackgroundFileChanges,
     _applyMobileAgentStreamEvent,
     _pushMobileStreamProcessEntry,
     _moveMobileAgentVisibleAnswerIntoWorkflowTrace,

@@ -25,6 +25,7 @@ import {
   setMobileSubagentReasoningContext,
 } from './mobile-model-badge.js';
 import { formatModelWithReasoning } from '../model-display.js';
+import { parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
 import {
   SOURCE_PANEL_SURFACE,
   sourcePanelResourceBelongsToContext,
@@ -8037,7 +8038,7 @@ function _normalizeMobileFileChangeGroups(fileChanges) {
     if (!data) return null;
     return {
       id: String(group?.id || group?.source || `group_${index + 1}`),
-      label: String(group?.label || (index === 0 ? 'Main agent edits' : 'Background agent edits')).trim(),
+      label: String(group?.label || (String(group?.source || group?.id || '') === 'main' ? 'Main agent edits' : 'Agent edits')).trim(),
       data,
     };
   }).filter(Boolean);
@@ -8097,12 +8098,14 @@ function _renderMobileFileChangesGroup(data, options = {}) {
 }
 
 function _renderMobileFileChanges(fileChanges) {
-  const groups = _normalizeMobileFileChangeGroups(fileChanges);
-  const checkpoint = _normalizeMobileWorkspaceCheckpoint(fileChanges?.checkpoint);
+  // Saved rows from older clients may hold worker groups: show only this turn's
+  // own edits, each group with its own checkpoint (never one picked by position).
+  const owned = parentOwnedFileChanges(fileChanges);
+  const groups = _normalizeMobileFileChangeGroups(owned);
   if (groups.length) {
-    return `<div class="pm-file-changes-grouped">${groups.map((group, index) => _renderMobileFileChangesGroup(group.data, { label: group.label, checkpoint: index === 0 ? checkpoint : null })).join('')}</div>`;
+    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { label: group.label })).join('')}</div>`;
   }
-  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
+  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(owned));
 }
 
 // Local copy via the authenticated gateway URL (origin + pairing token), with
@@ -9506,9 +9509,6 @@ function _scheduleThreadRender(...args) { return _mobileChatRendererInvoke('_sch
 function _flushThreadRender(...args) { return _mobileChatRendererInvoke('_flushThreadRender', args); }
 function _renderMobileChatSessionNow(...args) { return _mobileChatRendererInvoke('_renderMobileChatSessionNow', args); }
 function _clearMobileBackgroundSpawnDockForSession(...args) { return _mobileChatRendererInvoke('_clearMobileBackgroundSpawnDockForSession', args); }
-function _collectMobileBackgroundFileChangeGroups(...args) { return _mobileChatRendererInvoke('_collectMobileBackgroundFileChangeGroups', args); }
-function _mergeMobileFileChangesWithBackground(...args) { return _mobileChatRendererInvoke('_mergeMobileFileChangesWithBackground', args); }
-function _mergeMobileLatestAssistantBackgroundFileChanges(...args) { return _mobileChatRendererInvoke('_mergeMobileLatestAssistantBackgroundFileChanges', args); }
 function _pushMobileStreamProcessEntry(...args) { return _mobileChatRendererInvoke('_pushMobileStreamProcessEntry', args); }
 function _moveMobileAgentVisibleAnswerIntoWorkflowTrace(...args) { return _mobileChatRendererInvoke('_moveMobileAgentVisibleAnswerIntoWorkflowTrace', args); }
 function _applyMobileAgentStreamEvent(...args) { return _mobileChatRendererInvoke('_applyMobileAgentStreamEvent', args); }
@@ -11027,8 +11027,6 @@ function loadMobileChatPageRenderer() {
   _mapServerHistoryToMobile,
   _markMobileSessionRunning,
   _maybeFlushMobileThinkingBeforeEvent,
-  _mergeMobileFileChangesWithBackground,
-  _mergeMobileLatestAssistantBackgroundFileChanges,
   _mergeMobileLiveTraceIntoProcess,
   _mergeMobileMediaIntoMessage,
   _mergeMobileProcessEntries,

@@ -1,5 +1,6 @@
 import { watchDesktopSendControl } from '../desktop-send-control.js';
 import { getCachedBusyComposerMode, loadBusyComposerModeFromServer, normalizeBusySendOverride, shouldAutoSteerBusyTurn } from './busy-composer-mode.js';
+import { parentOwnedFileChanges } from '../core/file-change-ownership.js';
 
 /**
  * Owns the desktop send orchestration boundary.
@@ -101,7 +102,6 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         markVoicePendingTurn,
         maybeAutoScrollRightColumn,
         mergeChatMessageMetadata,
-        mergeFileChangesWithBackground,
         mergeLiveTraceProcessEntries,
         mergeSlashCommandSkillIds,
         mergeVoiceAgentProcessEntryLists,
@@ -928,7 +928,8 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
 	      role: 'ai',
 	      content: finalReply,
 	      artifacts: finalArtifacts,
-	      fileChanges: mergeFileChangesWithBackground(finalFileChanges, thisSessionId) || undefined,
+	      // Only this turn's own edits; background workers keep theirs on their record.
+	      fileChanges: parentOwnedFileChanges(finalFileChanges) || undefined,
 	      productCarousel: finalProductCarousel || undefined,
 	      richArtifacts: (Array.isArray(finalRichArtifacts) && finalRichArtifacts.length) ? finalRichArtifacts : undefined,
 	      goalCompletionReport: finalGoalCompletionReport || undefined,
@@ -976,7 +977,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
                 content,
                 steps: allSteps,
                 artifacts: finalArtifacts.length ? [...finalArtifacts] : undefined,
-                fileChanges: mergeFileChangesWithBackground(finalFileChanges, thisSessionId) || undefined,
+                fileChanges: parentOwnedFileChanges(finalFileChanges) || undefined,
                 productCarousel: finalProductCarousel || undefined,
                 richArtifacts: (Array.isArray(finalRichArtifacts) && finalRichArtifacts.length) ? [...finalRichArtifacts] : undefined,
                 goalCompletionReport: finalGoalCompletionReport || undefined,

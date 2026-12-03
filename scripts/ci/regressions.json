@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify background worker file changes stay with the worker and never surface on the parent turn", "run": "node scripts/test-background-file-change-ownership.mjs", "seconds": 1 },
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 3 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },

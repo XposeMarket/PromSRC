@@ -17,6 +17,7 @@ import { backgroundAgentFollowUpPromptMessage, backgroundAgentLaneExecutionId, b
 import { formatModelWithReasoning } from '../model-display.js';
 import { pinRuntimeChrome as pinChrome, restorableBackgroundStatuses as restorableBg, agentTitleHtml, alignBottomAbove as alignAbove } from './mobile-runtime-chrome.js';
 import { splitBackgroundAgentTimeline } from '../features/chat/core/background-agent-timeline.js';
+import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader, parentOwnedFileChanges } from '../features/chat/core/file-change-ownership.js';
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
@@ -196,8 +197,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _mapServerHistoryToMobile,
       _markMobileSessionRunning,
       _maybeFlushMobileThinkingBeforeEvent,
-      _mergeMobileFileChangesWithBackground,
-      _mergeMobileLatestAssistantBackgroundFileChanges,
       _mergeMobileLiveTraceIntoProcess,
       _mergeMobileMediaIntoMessage,
       _mergeMobileProcessEntries,
@@ -3968,15 +3967,21 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     requestAnimationFrame(syncMobileSideSheetViewport);
   }
 
+  // A worker's own card comes from its own execution record (read-only lookup).
+  const mobileBackgroundFileChanges = createBackgroundFileChangesLoader({
+    fetchStatus: (executionId) => loadMobileBackgroundStatus(executionId),
+    onLoaded: () => { if (sideState.backgroundAgentId) renderMobileSideSheet(); },
+  });
+
   function _mobileBackgroundAgentDetailRecord(id) {
     const cleanId = String(id || '').trim();
     if (!cleanId) return null;
-    return _mobileChatRendererInvoke('backgroundDetailRecord', [
+    return backgroundRecordWithOwnFileChanges(_mobileChatRendererInvoke('backgroundDetailRecord', [
       cleanId,
       requestedSession,
       _normalizeMobileRecoveredTraceEntry,
       _mobileBackgroundAgentDetailMessage,
-    ]);
+    ]), mobileBackgroundFileChanges);
   }
 
   function _mobileBackgroundAgentDetailEvents(record) {
@@ -4141,6 +4146,8 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       processEntries,
       liveTraceEntries,
       _progress: String(source?._progress || emptyLiveStatus).trim(),
+      // This round's own edits, rendered on its answer once it finishes.
+      fileChanges: running ? null : (record?.fileChanges || null),
     };
     // Keep the persisted live trace as the primary source, then add any
     // process-log entries recovered after a gateway restart (tool calls,
@@ -4558,6 +4565,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           createdAt: Number(round.startedAt || 0) || Date.now(),
           workStartedAt: Number(round.startedAt || 0) || undefined,
           workEndedAt: Number(round.completedAt || 0) || undefined,
+          fileChanges: round.fileChanges || null,
           traceExpanded: sideState.backgroundTraceExpandedBySegment[`round:${round.executionId}`] ?? false,
         }, {
           backgroundAgentId: backgroundRecord.id,
@@ -7842,8 +7850,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       finalizeMobileLiveAiTurn(targetAiTurn, { sessionId: actualSessionId, commit: false, markRead: !stoppedByUser });
       targetAiTurn.streaming = false;
       targetAiTurn.content = String(targetAiTurn.body?.text || '');
-      const mergedFileChanges = _mergeMobileFileChangesWithBackground(targetAiTurn.fileChanges || null, actualSessionId);
-      if (mergedFileChanges) targetAiTurn.fileChanges = mergedFileChanges;
+      // Only this turn's own edits; background workers keep theirs on their record.
+      if (targetAiTurn.fileChanges) targetAiTurn.fileChanges = parentOwnedFileChanges(targetAiTurn.fileChanges) || undefined;
       if (Number.isFinite(Number(options.reuseExistingUserIndex)) && !stoppedByUser) {
         const userIndex = Number(options.reuseExistingUserIndex);
         const userMsg = _activeMobileThread()[userIndex];
@@ -8510,14 +8518,11 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   const onBackgroundSpawnDone = (msg = {}) => {
     if (__pmChat.activeSessionId !== requestedSession) return;
     if (!_completeMobileBackgroundSpawnLane(msg, requestedSession)) return;
-    const mergedLateFileChanges = _mergeMobileLatestAssistantBackgroundFileChanges(requestedSession);
+    // The worker's edits stay on its own lane/record and side sheet; a late
+    // done frame never edits or re-saves the parent's history.
     scheduleMobileBackgroundAgentUiUpdate({ immediate: true });
     if (sideState.backgroundAgentId && sideState.backgroundAgentId === _mobileBackgroundSpawnId(msg)) {
       stopMobileBackgroundAgentDetailRefresh();
-    }
-    if (mergedLateFileChanges) {
-      renderThreadNow();
-      updateMobileChatSessionHistory(requestedSession, _mobileHistoryForServer(_activeMobileThread())).catch(() => {});
     }
   };
   // Stamp disconnected:true whenever the app is hidden/closed during an active run.

@@ -1,3 +1,5 @@
+import { compactFileChangesForCard } from './file-change-ownership.js';
+
 const BACKGROUND_AGENT_WORK_KEY = 'prometheus_background_agent_work_v1';
 
 let backgroundAgentWorkCacheRaw = null;
@@ -166,6 +168,8 @@ export function normalizeBackgroundAgentRound(round = {}) {
     liveTraceEntries: entries(round.liveTraceEntries),
     processEntries: entries(round.processEntries),
     steerMessages: mergeBackgroundAgentSteerMessages([], Array.isArray(round.steerMessages) ? round.steerMessages : []),
+    // Each round keeps only its own execution's edits and checkpoint.
+    ...(compactFileChangesForCard(round.fileChanges) ? { fileChanges: compactFileChangesForCard(round.fileChanges) } : {}),
   };
 }
 
@@ -195,6 +199,7 @@ export function archiveBackgroundAgentRound(lane, snapshot = {}) {
       error: lane?.error,
       steerMessages: lane?.steerMessages,
       ...snapshot,
+      fileChanges: snapshot.fileChanges || lane?.fileChanges || lane?.message?.fileChanges || null,
     },
   ]);
 }
@@ -253,6 +258,7 @@ export function backgroundAgentMessageRoundSnapshot(lane, stored, storedProcessE
     steerMessages: (lane.steerMessages?.length ? lane.steerMessages : durable?.steerMessages) || [],
     liveTraceEntries: live?.liveTraceEntries?.length ? live.liveTraceEntries : (durable?.liveTraceEntries || []),
     processEntries: live?.processEntries?.length ? live.processEntries : storedProcessEntries(durable),
+    fileChanges: lane.fileChanges || live?.fileChanges || durable?.fileChanges || null,
   };
 }
 
@@ -715,5 +721,7 @@ export function backgroundAgentRecordToMessage(record = {}) {
     workDurationMs: Number(record.completedAt || 0) && Number(record.startedAt || 0)
       ? Math.max(0, Number(record.completedAt) - Number(record.startedAt))
       : undefined,
+    // The worker's own edits render on its own answer once it finishes.
+    fileChanges: running ? null : (record.fileChanges || null),
   };
 }

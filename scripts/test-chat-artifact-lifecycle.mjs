@@ -11,7 +11,7 @@ const mobile = read('web-ui/src/mobile/mobile-pages.js');
 const renderer = read('web-ui/src/mobile/mobile-chat-renderer-runtime.js');
 const css = read('web-ui/src/styles/components.css');
 
-assert.match(desktop, /saveInterruptedAssistantTurn[\s\S]{0,2600}fileChanges: mergeFileChangesWithBackground\(finalFileChanges, thisSessionId\)/, 'aborted desktop turns must retain file changes');
+assert.match(desktop, /saveInterruptedAssistantTurn[\s\S]{0,2600}fileChanges: parentOwnedFileChanges\(finalFileChanges\)/, 'aborted desktop turns must retain their own file changes');
 assert.match(desktop, /saveInterruptedAssistantTurn[\s\S]{0,2600}richArtifacts: \(Array\.isArray\(finalRichArtifacts\)/, 'aborted desktop turns must retain rich artifacts');
 assert.match(desktop, /saveInterruptedAssistantTurn[\s\S]{0,2600}canvasFiles: canvasPresentedFiles\.length/, 'aborted desktop turns must retain presented files');
 assert.match(mobile, /function _compactMobileThreadCacheFileChanges\(value\)/, 'mobile cold cache must delegate file-change serialization to the chat runtime');
