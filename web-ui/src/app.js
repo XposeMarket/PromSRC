@@ -1099,18 +1099,12 @@ async function loadProjectSidebar() {
 window.loadProjectSidebar = loadProjectSidebar;
 
 export function setSidebarSegTab(tab) {
-  // Projects live in their own section above Sessions; keep old callers
-  // harmless by treating a legacy projects tab request as a Chats request.
-  const selectedTab = tab === 'projects' ? 'chats' : tab;
-  const tabs = ['chats', 'skills'];
-  tabs.forEach(t => {
-    const btn = document.querySelector(`[data-tab="${t}"]`);
-    const content = document.getElementById(t === 'chats' ? 'sidebar-jobs' : `sidebar-${t}`);
-    if (btn) btn.classList.toggle('active', t === selectedTab);
-    if (content) {
-      content.style.display = t === selectedTab ? '' : 'none';
-    }
-  });
+  // Projects live in their own section above Sessions. The sidebar shows chats only: the Chats/Skills toggle was removed (Dec 2026),
+  // so legacy 'skills' / 'projects' requests land on chats and load nothing else.
+  void tab;
+  const selectedTab = 'chats';
+  const chatsList = document.getElementById('sidebar-jobs');
+  if (chatsList) chatsList.style.display = '';
 
   const sessionsEditBar = document.getElementById('sessions-edit-bar');
   if (sessionsEditBar) sessionsEditBar.style.display = selectedTab === 'chats' ? 'flex' : 'none';
@@ -1128,11 +1122,6 @@ export function setSidebarSegTab(tab) {
   if (projectsSection && selectedTab !== 'chats') projectsSection.style.display = 'none';
 
   window.sidebarTab = selectedTab;
-
-  // Load content for the selected tab
-  if (selectedTab === 'skills' && typeof window.loadInstalledSkills === 'function') {
-    window.loadInstalledSkills();
-  }
 }
 
 // ── Page mode ─────────────────────────────────────────────────

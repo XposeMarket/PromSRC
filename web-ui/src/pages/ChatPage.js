@@ -9185,7 +9185,6 @@ function setSidebarTab(tab) {
   if (typeof window.setSidebarSegTab === 'function') {
     window.setSidebarSegTab(newTab);
   }
-  if (tab === 'skills' || newTab === 'skills') window.loadInstalledSkills?.();
 }
 
 // ---- Agent mode toggle ----
@@ -12601,7 +12600,9 @@ function renderWorkspaceCheckpointAction(checkpoint) {
   const title = checkpoint.snapshotCount
     ? `Undo this turn (${checkpoint.snapshotCount} snapshots)`
     : 'Undo this turn';
-  return `<button type="button" class="file-change-restore-btn" title="${escHtml(title)}" onclick="restoreWorkspaceCheckpointFromDiff(${idArg}, this)">Undo</button>`;
+  // Icon-only (Dec 2026): a quiet undo arrow beside the +/- totals, not a tinted text pill.
+  const icon = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+  return `<button type="button" class="file-change-restore-btn" title="${escHtml(title)}" aria-label="${escHtml(title)}" onclick="restoreWorkspaceCheckpointFromDiff(${idArg}, this)">${icon}</button>`;
 }
 
 function renderFileChangesGroup(data, options = {}) {
