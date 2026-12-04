@@ -50,6 +50,15 @@ const STYLE_DEFINITIONS = Object.freeze({
       version: 'pm-v1-2026-11-19-new-chat-glance',
       attribute: 'data-prom-mobile-new-chat-glance-style',
     }),
+    // Last in the chat route on purpose: one left edge + one radius family win
+    // over the older glance/context/composer spacing above.
+    Object.freeze({
+      id: 'pm-mobile-rhythm-style',
+      file: 'mobile-rhythm.css',
+      layer: 'components',
+      version: 'pm-v1-2026-12-03-mobile-rhythm',
+      attribute: 'data-prom-mobile-rhythm-style',
+    }),
   ]),
   voice: Object.freeze([
     Object.freeze({
