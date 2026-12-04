@@ -19,6 +19,9 @@ export function resolveStaticAssetSourceFallback(pathname: string, webUiRoot: st
   if (pathname.includes('\0')) return null;
   const rel = pathname.slice(STATIC_ASSETS_PREFIX.length);
   if (!rel) return null;
+  // Reject backslashes and dot segments before resolving: on Linux '\' is a literal filename
+  // character, so '..\secret.js' would otherwise resolve inside assets instead of being refused.
+  if (rel.includes('\\') || rel.split('/').some((seg) => seg === '..' || seg === '.')) return null;
   const assetsRoot = path.resolve(webUiRoot, 'src', 'assets');
   const file = path.resolve(assetsRoot, rel.replace(/^[/\\]+/, ''));
   if (!file.startsWith(`${assetsRoot}${path.sep}`)) return null;
