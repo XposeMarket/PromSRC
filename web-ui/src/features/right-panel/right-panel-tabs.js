@@ -156,9 +156,11 @@ export function createRightPanelTabs(deps) {
     const user = (record?.owner || tab.owner) === 'user';
     const live = record ? isLiveRun(record) : !!tab.runId;
     const title = record?.title || tab.title || (tab.runId ? 'Terminal' : 'Starting terminal…');
+    // Owner is shown by the icon, not a text badge: your terminals use the plain icon,
+    // Prom's use the accent color (a pulsing dot while running). Tooltip names the owner.
     const icon = !user && live ? '<span class="rp-dot" aria-label="Running"></span>' : rpIcon('term');
-    return tabHtml({ id: tab.id, kind: 'terminal', title, icon, iconCls: `is-term${live ? '' : ' is-ended'}`, active,
-      tip: record?.cwd ? `${title} · ${record.cwd}` : title, extra: user ? '<span class="rp-you">You</span>' : '' });
+    return tabHtml({ id: tab.id, kind: 'terminal', title, icon, iconCls: `is-term${user ? '' : ' is-prom'}${live ? '' : ' is-ended'}`, active,
+      tip: [title, user ? 'Your terminal' : 'Started by Prom', record?.cwd].filter(Boolean).join(' · ') });
   }
   // In-app browser pages ({ tabs, activeId } from deps.browserTabs) each get a
   // tab where the browser entry sits. Without them (stream/remote providers) the

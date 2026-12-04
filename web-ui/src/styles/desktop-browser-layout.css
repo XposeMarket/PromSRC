@@ -164,6 +164,15 @@ body:not(.pm-mobile-active) #chat-model-name {
   body:not(.pm-mobile-active) #chat-view > .chat-input-area .ea-switcher :is(.ea-switcher-folder, .ea-quiet-line) {
     display: none;
   }
+  /* The agent picker drops to its logo (the name stays in its label and tooltip),
+     so the model name keeps the room instead of both being cut mid-word. */
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area .ea-switcher-btn > .ea-switcher-name {
+    display: none;
+  }
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area .ea-switcher-btn {
+    flex: none;
+    gap: 3px;
+  }
 }
 /* Same narrow range, message side. Messages share the composer's track
    (100% - 24px above) instead of keeping the wide-column gutters, so the text
