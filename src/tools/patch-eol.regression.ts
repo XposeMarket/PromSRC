@@ -197,11 +197,49 @@ async function main(): Promise<void> {
     assert.equal(binary.success, true, binary.error);
     assert.deepEqual(fs.readFileSync(path.join(workspace, 'data.bin')), payload);
 
-    const { restorePatchEolStyles } = await import('./patch-eol');
+    const { capturePatchEolStyles, restorePatchEolStyles } = await import('./patch-eol');
+    const patchFile = path.join(root, 'capture.patch');
+    const capture = (patch: string) => {
+      fs.writeFileSync(patchFile, patch);
+      return capturePatchEolStyles(workspace, [patchFile], patch);
+    };
+    const single = PATCH.split('diff --git a/crlf')[0];
+    const nested = path.join(workspace, 'nested'), nestedFile = path.join(nested, 'one');
+    fs.mkdirSync(nested);
+    fs.writeFileSync(nestedFile, 'before\nmid\nend\n');
+    const captured = await capture(single.replaceAll('plain.txt', 'nested/one'));
+    fs.renameSync(nested, nested + '-old');
+    fs.mkdirSync(nested);
+    fs.writeFileSync(nestedFile, 'replacement\r\n');
+    assert.equal(restorePatchEolStyles(captured), 'applied; EOL restore skipped (parent changed)');
+    assert.equal(hex(nestedFile), bytes('replacement\r\n'));
+
+    seed(workspace);
+    const read = fs.readFileSync;
+    fs.readFileSync = ((file, ...args) => {
+      if (typeof file === 'number') throw new Error('injected preimage read failure');
+      return read(file, ...args);
+    }) as typeof read;
+    try {
+      const result = await executeApplyPatch({ patch: single });
+      assert.equal(result.success, true, result.error);
+      assert.match(String(result.stdout), /applied; EOL restore skipped \(discovery failed\)/);
+      assert.equal(hex(path.join(workspace, 'plain.txt')), bytes('after\r\nmid\r\nend\r\n'));
+    } finally { fs.readFileSync = read; }
+
+    if (process.platform === 'win32') console.log('SKIP non-UTF-8 git path (POSIX only)');
+    else {
+      const badName = single.replace(/([ab])\/plain\.txt/g, '"$1/bad\\377"');
+      const result = await capture(badName + single);
+      assert.equal(result.warning, undefined);
+      assert.deepEqual([...result.styles.keys()], [path.join(result.root, 'plain.txt')]);
+    }
+
     for (const bom of ['fffe', 'feff', 'fffe0000', '0000feff']) {
       const file = path.join(workspace, `bom-${bom}`), original = bom + 'face0d0a';
+      const targets = await capture(single.replaceAll('plain.txt', `bom-${bom}`));
       fs.writeFileSync(file, Buffer.from(original, 'hex'));
-      assert.equal(restorePatchEolStyles({ root: workspace, styles: new Map([[file, 'lf']]) }), '');
+      assert.equal(restorePatchEolStyles(targets), '');
       assert.equal(hex(file), original);
     }
 
