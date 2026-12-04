@@ -83,6 +83,15 @@ function waitedFor(ts, now = Date.now()) {
   return `${days} day${days === 1 ? '' : 's'}`;
 }
 
+/** Says WHAT is waiting, not just how long: "X Growth Engine and 2 more · waiting 21 min". */
+export function needsYouDetail(needs = {}, count = Number(needs.count || 0), now = Date.now()) {
+  const label = String(needs.firstLabel || '').trim();
+  const oldest = Number(needs.oldestAt || 0);
+  const what = label ? (count > 1 ? `${label} and ${count - 1} more` : label) : '';
+  const wait = oldest ? `${what ? 'waiting' : 'Oldest waiting'} ${waitedFor(oldest, now)}` : '';
+  return [what, wait].filter(Boolean).join(' · ');
+}
+
 function runningAvatar(item) {
   const logo = agentLogoSrc(PROVIDER_LOGO[item.provider] || '');
   if (logo) return `<span class="pm-glance-av"><img src="${esc(logo)}" alt="" draggable="false"></span>`;
@@ -111,10 +120,9 @@ export function renderNewChatGlanceHtml(glance = cache, { now = new Date() } = {
       <span class="pm-glance-chev">${ICON_CHEV}</span></button>`);
   }
   if (needsCount > 0) {
-    const oldest = Number(needs.oldestAt || 0);
     rows.push(`<button class="pm-glance-row" type="button" data-glance-open="needs-you">
       <span class="pm-glance-lead pm-glance-hand">${ICON_HAND}</span>
-      <span class="pm-glance-copy"><b>${needsCount} ${needsCount === 1 ? 'thing needs' : 'things need'} you</b><small>${oldest ? `Oldest waiting ${waitedFor(oldest, now.getTime())}` : esc(needs.firstLabel || '')}</small></span>
+      <span class="pm-glance-copy"><b>${needsCount} ${needsCount === 1 ? 'thing needs' : 'things need'} you</b><small>${esc(needsYouDetail(needs, needsCount, now.getTime()))}</small></span>
       <span class="pm-glance-chev">${ICON_CHEV}</span></button>`);
   }
   let quiet = '';
