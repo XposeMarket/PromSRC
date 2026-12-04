@@ -51,5 +51,22 @@ check(tb && /padding:\s*0 0 8px/.test(tb.body), 'Prom Bot toolbar: no side inset
 const search = rule('.prom-bot-roster-search {') || rule('.prom-bot-roster-search');
 check(search && /background:\s*transparent/.test(search.body), 'Prom Bot search: theme surface, not a fixed color');
 
+// The dot must keep its shape below 901px, so its rule has to exist outside the desktop media query.
+const outside = (() => {
+  let s = css; let at;
+  while ((at = s.indexOf('@media')) !== -1) {
+    const open = s.indexOf('{', at);
+    let depth = 0, end = -1;
+    for (let i = open; i < s.length; i++) {
+      if (s[i] === '{') depth++;
+      else if (s[i] === '}' && --depth === 0) { end = i + 1; break; }
+    }
+    if (end < 0) break;
+    s = s.slice(0, at) + s.slice(end);
+  }
+  return s;
+})();
+check(/\.priority-chat-unread\.is-dot\s*\{[^}]*width:\s*7px[^}]*border-radius:\s*50%/.test(outside), 'unread dot must keep its shape below 901px (rule outside the desktop media query)');
+
 if (fails.length) { console.error(`[test-sidebar-unread-dot] ${fails.length} problem(s):\n - ${fails.join('\n - ')}`); process.exit(1); }
 console.log('[test-sidebar-unread-dot] passed: unread = plain dot, working keeps its ring without glow, priority + Prom Bot modes included');

@@ -210,3 +210,17 @@
     color: var(--sidebar-text, var(--text));
   }
 }
+
+/* The empty unread status needs its dot shape at every desktop width, not only
+   at 901px and up (below that the label is still empty). Phone excluded. */
+:root[data-skin] body:not(.pm-mobile-active) #sidebar .priority-chat-unread.is-dot {
+  display: inline-block;
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--brand) !important;
+  box-shadow: none !important;
+}
