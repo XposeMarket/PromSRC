@@ -281,7 +281,7 @@ export function getDesktopWrapperToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'desktop_window',
-        description: 'Unified exact-window wrapper for discovery, state, whole-window or native-resolution region screenshots, accessibility, native window control, and window-scoped input. For tiny UI details, use region_screenshot with a window-relative region before clicking.',
+        description: 'Unified exact-window wrapper for discovery, state, whole-window or native-resolution region screenshots, accessibility, native window control, and window-scoped input. For tiny UI details, use region_screenshot with a window-relative region before clicking. Native apps and ordinary Chrome (no debug port or restart needed): for a known, harmless named control, find_and_act (element_name [+ role/automation_id], match_mode contains for truncated labels) does capture+match+act in one call instead of accessibility_state then invoke; it refuses ambiguous matches. To read a large tree, page ONE snapshot with accessibility_state + the state_id and cursor from next_page (cursor alone re-captures). Verify the outcome afterward; consequential actions still go through final-action approval.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -326,9 +326,9 @@ export function getDesktopWrapperToolDefinitions(): any[] {
             max_depth: { type: 'integer' },
             max_nodes: { type: 'integer' },
             limit: { type: 'integer', description: 'Accessibility nodes returned per page.' },
-            cursor: { type: 'integer', description: 'Accessibility node page offset.' },
+            cursor: { type: 'integer', description: 'Accessibility node page offset. To page one stable snapshot, pass it with the state_id from next_page; cursor alone re-captures and element_ids change.' },
             compact: { type: 'boolean' },
-            state_id: { type: 'string', description: 'Fresh state_id returned by accessibility_state.' },
+            state_id: { type: 'string', description: 'state_id returned by accessibility_state. With accessibility_state (+cursor/limit) it pages that same snapshot without re-walking UIA; for invoke/set_value/etc. it scopes element_id. Same session only; STATE_STALE/STALE_WINDOW means capture a fresh accessibility_state.' },
             element_id: { type: 'string', description: 'Snapshot-scoped element_id returned by accessibility_state.' },
             automation_id: { type: 'string' },
             element_name: { type: 'string' },

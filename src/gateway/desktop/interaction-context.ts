@@ -87,6 +87,7 @@ import {
   throwIfDesktopCancelled,
 } from '../desktop-cancellation.js';
 import { captureAllMonitorBuffers, resolveDesktopCaptureBackend, desktopFailure, windowIdForHandle, parseWindowId, createDesktopWindowToken, parseDesktopWindowToken, appIdForProcess, appIdForWindow, launchIdentityForWindow, toDesktopWindowState, desktopListWindowStates, resolveCanonicalWindow } from './window-core.js';
+import { coerceJsonArray, resolveMonitorsFromSources } from './action-latency.js';
 import type { DesktopContextGathered, DesktopCaptureBackend, DesktopWindowState, DesktopFailureCode, DesktopAppState, DesktopWindowTokenParts, DesktopWindowSelector } from './window-core.js';
 import { execFileAsync, parseDesktopScreenshotToolArgs, parseDesktopPointerMonitorArgs, sessions, sessionHistory, DESKTOP_PACKET_TTL_MS, DESKTOP_SESSION_CACHE_LIMIT, DESKTOP_SCREENSHOT_FRESH_MS, desktopPacketIndex, desktopActionVersion, desktopWindowGenerations, DESKTOP_CONTEXT_CACHE_MS, markDesktopPerformance, DESKTOP_WINDOW_FRAME_CACHE_MS, desktopWindowFrameCache, desktopWindowGenerationKey, getDesktopWindowGeneration, getDesktopWindowGenerationByKey, markDesktopWindowChanged, makeDesktopScreenshotId, pruneDesktopPacketIndex, registerDesktopPacket, pruneDesktopSessionCaches, markDesktopStateChanged, validateDesktopPacketGeneration, desktopPacketAgeMs, describeFreshScreenshotRequirement, describeStaleScreenshotRequirement, describeDesktopWindowBounds, pointInsideDesktopWindow, sameDesktopWindowHandle, _activeRecordingName, _recordingBuffer, _recordingStartTime, _macros, _macroRecord, clampInt, OCR_CHILD_SCRIPT, PLATFORM, getPlatformUnsupportedMessage, DELEGATE_TO_BACKEND, ensureWindows, getDesktopPlatformStatus, captureScreenshotMacOS, captureScreenshotLinux, psSingleQuote, runPowerShell, desktopPowerShellWarmupScheduled, scheduleDesktopPowerShellWarmup, win32HelperAtLeast, runPowerShellSpawned, parseJsonMaybe, normalizeWindows, PS_WINAPI_HEADER, PS_INPUTAPI_HEADER, PS_DPI_AWARE_HEADER } from './state.js';
 import type { DesktopWindowInfo, DesktopSomElement, DesktopMonitorInfo, DesktopAdvisorPacket, DesktopFocusWindowVerification, DesktopScreenshotOptions, DesktopPointerMonitorOptions, DesktopCoordinateSpace, DesktopCoordinateTarget, DesktopResolvedActionPoint, DesktopVerificationMode, DesktopVerificationStatus, DesktopVerificationSignal, DesktopActionVerification, DesktopActionVerificationOptions, DesktopSessionState, SessionHistory, DesktopWindowGenerationRecord, DesktopPerformanceObserver, DesktopWindowFrameCacheEntry, MacroAction, PlatformId } from './state.js';
@@ -94,7 +95,7 @@ import type { DesktopWindowInfo, DesktopSomElement, DesktopMonitorInfo, DesktopA
 
 
 export function normalizeMonitors(raw: any): DesktopMonitorInfo[] {
-  const arr = Array.isArray(raw) ? raw : [];
+  const arr = coerceJsonArray(raw);
   return arr
     .map((m: any, i: number) => ({
       index: Number(m?.index ?? i) || i,
@@ -155,7 +156,12 @@ export function normalizeDesktopContext(raw: any): DesktopContextGathered {
 /** Exported for the Win32 DesktopBackend (desktop-platform-win32.ts). */
 export async function gatherDesktopContextInternal(
   signal?: AbortSignal,
-  options?: { includeWindows?: boolean; onPerformanceStage?: DesktopPerformanceObserver },
+  options?: {
+    includeWindows?: boolean;
+    onPerformanceStage?: DesktopPerformanceObserver;
+    /** Skip the short-lived context cache read (result is still cached). Use for post-action evidence. */
+    fresh?: boolean;
+  },
 ): Promise<DesktopContextGathered> {
   const includeWindows = options?.includeWindows !== false;
   const observer = options?.onPerformanceStage;
@@ -163,7 +169,8 @@ export async function gatherDesktopContextInternal(
   markDesktopPerformance(observer, 'context_start', { includeWindows });
   throwIfDesktopCancelled(signal);
   const now = Date.now();
-  if (desktopContextCache
+  if (!options?.fresh
+    && desktopContextCache
     && now - desktopContextCache.capturedAt <= DESKTOP_CONTEXT_CACHE_MS
     && (includeWindows ? desktopContextCache.includeWindows : true)) {
     markDesktopPerformance(observer, 'context_cache_hit', {
@@ -618,6 +625,28 @@ export async function getDesktopActiveWindowInfo(): Promise<DesktopWindowInfo | 
  *  Exported for the Win32 DesktopBackend (desktop-platform-win32.ts). */
 export async function enumerateMonitorsInternal(): Promise<DesktopMonitorInfo[]> {
   if (DELEGATE_TO_BACKEND) return getPlatformDesktopBackend().enumerateMonitors();
+  // Fresh context cache -> native helper -> PowerShell (unchanged fallback).
+  // Helper monitor order is EnumDisplayMonitors == Screen.AllScreens, so
+  // monitor indices match the PowerShell probe and the screenshot path.
+  const { monitors } = await resolveMonitorsFromSources({
+    cached: () => {
+      const cache = desktopContextCache;
+      if (!cache || cache.value.probeFailed) return null;
+      if (Date.now() - cache.capturedAt > DESKTOP_CONTEXT_CACHE_MS) return null;
+      return cache.value.monitors;
+    },
+    helper: async () => {
+      const fastHelper = await win32HelperAtLeast(4);
+      return fastHelper ? normalizeMonitors((await fastHelper.desktopContext(false))?.monitors) : null;
+    },
+    powershell: () => enumerateMonitorsViaPowerShell(),
+    isCancellation: (error: any) => isDesktopCancellationError(error) || error?.name === 'AbortError',
+  });
+  return monitors;
+}
+
+
+async function enumerateMonitorsViaPowerShell(): Promise<DesktopMonitorInfo[]> {
   const script = `
 ${PS_DPI_AWARE_HEADER}
 Add-Type -AssemblyName System.Windows.Forms
@@ -635,7 +664,7 @@ for ($i = 0; $i -lt $screens.Length; $i++) {
     deviceName = [string]$s.DeviceName
   })
 }
-@($out.ToArray()) | ConvertTo-Json -Compress -Depth 4
+ConvertTo-Json -InputObject @($out.ToArray()) -Compress -Depth 4
 `;
   const raw = await runPowerShell(script, { timeoutMs: 8000, sta: true });
   return normalizeMonitors(parseJsonMaybe(raw));
