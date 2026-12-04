@@ -1729,7 +1729,6 @@ async function browserScrollCollectInHouse(
   const direction = options.direction === 'up' ? 'up' : 'down';
   const mult = Math.min(Math.max(Number(options.multiplier || 1.5) || 1.5, 0.5), 4.0);
   const delayPlan = resolveScrollDelayPlan(options.delay_ms, { min: 250, max: 5000, defaultCapMs: 1500 });
-  // Explicit delay_ms is the whole wait; adaptive uses a short floor, then spends only the rest of the 1500ms cap.
   const delayMs = delayPlan.mode === 'explicit' ? delayPlan.delayMs : 250;
   const stopText = String(options.stop_text || '');
   const maxChars = Math.min(Math.max(Number(options.max_chars || 50000) || 50000, 5000), 100000);
@@ -1764,10 +1763,7 @@ async function browserScrollCollectInHouse(
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * mult);
         await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if (delayPlan.mode === 'explicit') {
-          state = await readPassState();
-          settle = { reason: 'explicit', waitedMs: delayMs, rechecked: false };
-        } else {
+        if (delayPlan.mode === 'explicit') { state = await readPassState(); settle = { reason: 'explicit', waitedMs: delayMs, rechecked: false }; } else {
           const settled = await settleScrollPass({
             plan: { mode: 'adaptive', capMs: Math.max(0, delayPlan.capMs - delayMs) },
             motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
@@ -1843,7 +1839,6 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
   const direction: 'down' | 'up' = String(options.direction || 'down').toLowerCase() === 'up' ? 'up' : 'down';
   const multiplier = Math.min(Math.max(Number(options.multiplier || 1.5) || 1.5, 0.5), 4.0);
   const delayPlan = resolveScrollDelayPlan(options.delay_ms, { min: 250, max: 5000, defaultCapMs: 1200 });
-  // Explicit delay_ms is the whole wait; adaptive uses a short floor, then spends only the rest of the 1200ms cap.
   const delayMs = delayPlan.mode === 'explicit' ? delayPlan.delayMs : 250;
   const maxSeconds = Math.min(Math.max(Number(options.max_seconds || 30) || 30, 5), 180);
   const stopText = String(options.stop_text || '').trim();
@@ -1873,10 +1868,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * multiplier);
         await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if (delayPlan.mode === 'explicit') {
-          passRead = await readPass();
-          settle = { reason: 'explicit', waitedMs: delayMs, rechecked: false };
-        } else {
+        if (delayPlan.mode === 'explicit') { passRead = await readPass(); settle = { reason: 'explicit', waitedMs: delayMs, rechecked: false }; } else {
           const settled = await settleScrollPass({
             plan: { mode: 'adaptive', capMs: Math.max(0, delayPlan.capMs - delayMs) },
             motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
