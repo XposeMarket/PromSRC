@@ -28,6 +28,7 @@
 @import './desktop-chat-timeline.css';
 /* Last on purpose: the shared spacing/radius tokens win over older per-theme refinements. */
 @import './desktop-rhythm.css';
+@import './chat-panels-rhythm.css';
 
 @media (min-width: 769px) {
   #chat-messages .chat-paint-paused *,

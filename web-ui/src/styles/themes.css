@@ -1979,8 +1979,11 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
     z-index: 101;
   }
 
+  /* Room for the window controls floating over the strip's right end. The width is
+     measured (multi-chat-workspace-v2.js): beside a docked Canvas the stats hide and
+     only two buttons remain, and a fixed 270px made one tab look overflowing. */
   body.prom-multi-chat-tabs-active:not(.pm-mobile-active):not(.electron-shell) .main-shell-wrap .prom-multi-chat-tabs {
-    padding-right: 270px;
+    padding-right: var(--prom-multi-chat-end-reserve, 270px);
   }
 
   /* Give the jump-to-message rail a real gutter instead of letting it sit on
