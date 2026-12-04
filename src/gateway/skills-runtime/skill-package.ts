@@ -870,6 +870,18 @@ function discoverResources(rootDir: string, entrypoint: string, prompt?: string)
   return resources.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+// Mutations and exports must not mistake corrupt or unreadable metadata for absence.
+export function readOptionalSkillManifest(file: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!isPlainObject(parsed)) throw new Error('expected a JSON object');
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`Cannot read skill manifest ${file}: ${(error as Error).message}`);
+  }
+}
+
 function readManifest(manifestPath: string): Record<string, unknown> | null {
   try {
     if (!fs.existsSync(manifestPath)) return null;
