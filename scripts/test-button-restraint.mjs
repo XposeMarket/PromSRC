@@ -74,6 +74,12 @@ check(!/setSidebarTab[\s\S]{0,400}loadInstalledSkills/.test(/function setSidebar
 const legacy = read('web-ui/src/legacy-desktop-bootstrap.js');
 check(!/setSidebarSegTab\('skills'\)/.test(legacy), 'sidebar search must not list skills');
 check(!/tab === 'skills' && typeof loadInstalledSkills/.test(legacy), 'legacy setSidebarTab must not load skills');
+// Regression (Dec 4 2026): removing the toggle hid Pinned + Projects, because renderSessionsList
+// gated them on a [data-tab="chats"] button that no longer exists (window.sidebarTab boots as 'jobs').
+const renderList = /function renderSessionsList\(\)[\s\S]*?\r?\n}\r?\n/.exec(legacy)?.[0] || '';
+check(renderList, 'renderSessionsList not found');
+check(!/onChatsTab|data-tab="chats"|window\.sidebarTab/.test(renderList), 'renderSessionsList must not gate Pinned/Projects on a chats tab (the toggle is gone)');
+check(/if \(pinned\.length\) \{/.test(renderList) && /if \(projectRows\) \{/.test(renderList), 'Pinned and Projects must show whenever they have rows');
 
 if (fails.length) {
   console.error(`FAIL button-restraint (${fails.length})`);

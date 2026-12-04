@@ -2270,9 +2270,11 @@ function renderSessionsList() {
   // Render pinned chats into the dedicated section above Sessions
   const pinnedSection = document.getElementById('sidebar-pinned-section');
   const pinnedListEl = document.getElementById('pinned-chats-list');
-  const onChatsTab = (window.sidebarTab || 'chats') === 'chats' || document.querySelector('[data-tab="chats"]')?.classList.contains('active');
+  // The sidebar is chats-only (the Chats/Skills toggle was removed in #1103), so Pinned and
+  // Projects always render when they have rows. Never gate them on the old Chats tab state:
+  // the tab button is gone and the tab variable boots as 'jobs', which hid both sections.
   if (pinnedSection && pinnedListEl) {
-    if (pinned.length && onChatsTab) {
+    if (pinned.length) {
       setSidebarHtmlIfChanged(pinnedListEl, pinned.map(renderChatSessionCard).join(''));
       pinnedSection.style.display = '';
     } else {
@@ -2292,7 +2294,7 @@ function renderSessionsList() {
   const projectsSection = document.getElementById('sidebar-projects-section');
   const projectsListEl = document.getElementById('sidebar-projects-list');
   if (projectsSection && projectsListEl) {
-    if (projectRows && onChatsTab) {
+    if (projectRows) {
       setSidebarHtmlIfChanged(projectsListEl, projectRows);
       projectsSection.style.display = '';
     } else {
