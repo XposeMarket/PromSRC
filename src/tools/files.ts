@@ -1217,14 +1217,9 @@ export async function executeApplyPatch(args: ApplyPatchArgs): Promise<ToolResul
       const absPath = path.resolve(workspacePath, relPath);
       return snapshotBeforeMutation(absPath, 'apply_patch', relPath, workspacePath);
     });
-    // git apply honors core.autocrlf (true by default on Git for Windows),
-    // which silently rewrites LF files to CRLF. Restore each file's style.
-    const eolTargets = capturePatchEolStyles(
-      validation.relativePaths.map((relPath) => path.resolve(workspacePath, relPath)),
-      patchText,
-    );
-    const applied = await runGitApply(workspacePath, ['apply', '--whitespace=nowarn', '--recount', '--verbose', tempPatchPath]);
-    restorePatchEolStyles(eolTargets);
+    const applyArgs = ['--whitespace=nowarn', '--recount', '--verbose', tempPatchPath];
+    const eolTargets = await capturePatchEolStyles(workspacePath, applyArgs, patchText);
+    const applied = await runGitApply(workspacePath, ['apply', ...applyArgs]);
     const rawOutput = [applied.stdout, applied.stderr].filter(Boolean).join('\n');
     const skippedOnApply = countSkippedPatches(rawOutput);
     if (skippedOnApply >= validation.relativePaths.length) {
@@ -1239,7 +1234,7 @@ export async function executeApplyPatch(args: ApplyPatchArgs): Promise<ToolResul
         files: validation.relativePaths,
         file_count: validation.relativePaths.length,
       },
-      stdout: output || `Patch applied to ${validation.relativePaths.length} file(s).`,
+      stdout: [output || `Patch applied to ${validation.relativePaths.length} file(s).`, restorePatchEolStyles(eolTargets)].filter(Boolean).join('\n'),
     }, snapshots);
   } catch (err: any) {
     const details = truncateOutput(String(err?.stderr || err?.stdout || err?.message || err || 'unknown error'));

@@ -8,7 +8,7 @@
 // Run: npx tsx src/tools/patch-eol.regression.ts
 
 import assert from 'node:assert/strict';
-import { exec } from 'node:child_process';
+import { exec, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -141,6 +141,88 @@ async function main(): Promise<void> {
     const handled = await run({ action: 'apply_patch', patch: PATCH });
     assert.equal(handled.error, false, handled.result);
     assertApplied(workspace, 'handler apply');
+
+    for (const route of ['direct', 'handler']) {
+      const apply = async (patch: string) => {
+        if (route === 'direct') {
+          const res = await executeApplyPatch({ patch });
+          assert.equal(res.success, true, res.error);
+          return res.stdout;
+        }
+        const res = await run({ action: 'apply_patch', patch });
+        assert.equal(res.error, false, res.result);
+        return res.result;
+      };
+      for (const [kind, hunk] of [['rename', false], ['rename', true], ['copy', false]] as const) {
+        const from = `${route}-${kind}-${hunk}.txt`, to = `new-${from}`;
+        fs.writeFileSync(path.join(workspace, from), 'first\r\nsecond\r\n');
+        // The handler's existing validator needs at least one unified hunk.
+        const companion = PATCH.split('diff --git a/crlf')[0];
+        seed(workspace);
+        await apply([`diff --git a/${from} b/${to}`, `similarity index ${hunk ? 50 : 100}%`, `${kind} from ${from}`, `${kind} to ${to}`,
+          ...(hunk ? [`--- a/${from}`, `+++ b/${to}`, '@@ -1,2 +1,2 @@', ' first', '-second', '+changed'] : []), companion].join('\n'));
+        assert.equal(hex(path.join(workspace, to)), bytes(`first\r\n${hunk ? 'changed' : 'second'}\r\n`));
+      }
+      const spaced = `${route} file.txt`;
+      fs.writeFileSync(path.join(workspace, spaced), 'before\nmid\nend\n');
+      await apply(PATCH.split('diff --git a/crlf')[0].replaceAll('plain.txt', spaced));
+      assert.equal(hex(path.join(workspace, spaced)), bytes('after\nmid\nend\n'));
+
+      // Fail only the atomic install. Git's output must survive the failure.
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (path.basename(String(from)).startsWith('.patch-eol-')) throw new Error('injected rename failure');
+        rename(from, to);
+      };
+      try {
+        seed(workspace);
+        assert.match(String(await apply(PATCH)), /applied; EOL restore failed for .*injected rename failure/);
+        assert.equal(hex(path.join(workspace, 'plain.txt')), bytes('after\r\nmid\r\nend\r\n'));
+        assert.ok(!fs.readdirSync(workspace).some(n => n.startsWith('.patch-eol-')));
+      } finally { fs.renameSync = rename; }
+    }
+
+    // Generate a real binary patch whose payload contains CRLF but no NUL.
+    const fixture = path.join(root, 'fixture');
+    fs.mkdirSync(fixture);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' });
+    git('init', '-q');
+    fs.writeFileSync(path.join(fixture, '.gitattributes'), '*.bin binary\n');
+    const payload = Buffer.from('ff0d0afe', 'hex');
+    fs.writeFileSync(path.join(fixture, 'data.bin'), payload);
+    git('add', 'data.bin');
+    const binaryPatch = git('diff', '--cached', '--binary');
+    assert.match(binaryPatch, /GIT binary patch/);
+    const binary = await executeApplyPatch({ patch: binaryPatch });
+    assert.equal(binary.success, true, binary.error);
+    assert.deepEqual(fs.readFileSync(path.join(workspace, 'data.bin')), payload);
+
+    const { restorePatchEolStyles } = await import('./patch-eol');
+    for (const bom of ['fffe', 'feff', 'fffe0000', '0000feff']) {
+      const file = path.join(workspace, `bom-${bom}`), original = bom + 'face0d0a';
+      fs.writeFileSync(file, Buffer.from(original, 'hex'));
+      assert.equal(restorePatchEolStyles({ root: workspace, styles: new Map([[file, 'lf']]) }), '');
+      assert.equal(hex(file), original);
+    }
+
+    const outside = path.join(root, 'outside.txt'), link = path.join(workspace, 'link');
+    fs.writeFileSync(outside, 'untouched\r\n');
+    let canSymlink = true;
+    try { fs.symlinkSync(outside, link, 'file'); } catch (err: any) {
+      if (!['EPERM', 'EACCES', 'ENOSYS'].includes(err.code)) throw err;
+      console.log(`Skipping symlink regression: ${err.code}`);
+      canSymlink = false;
+    }
+    if (canSymlink) {
+      fs.unlinkSync(link);
+      process.env.GIT_CONFIG_COUNT = '2';
+      process.env.GIT_CONFIG_KEY_1 = 'core.symlinks';
+      process.env.GIT_CONFIG_VALUE_1 = 'true';
+      const appliedLink = await executeApplyPatch({ patch: ['diff --git a/link b/link', 'new file mode 120000', '--- /dev/null', '+++ b/link', '@@ -0,0 +1 @@', '+../outside.txt', '\\ No newline at end of file', ''].join('\n') });
+      assert.equal(appliedLink.success, true, appliedLink.error);
+      assert.ok(fs.lstatSync(link).isSymbolicLink());
+      assert.equal(hex(outside), bytes('untouched\r\n'));
+    }
 
     // find_replace replace_all across two lines reports both lines.
     fs.writeFileSync(path.join(workspace, 'two.txt'), 'foo one\nfoo two\nend\n');

@@ -599,19 +599,16 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             if (name === 'preview_patch' || args.check === true) {
               return { name, args, result: JSON.stringify({ checked_only: true, files: targets, file_count: targets.length }, null, 2), error: false };
             }
-            const targetAbsPaths: string[] = [];
             const snapshots = targets.map((target) => {
               const resolved = resolveAllowedWorkspacePath(String(target), { allowEmpty: true });
-              targetAbsPaths.push(resolved.absPath);
               return snapshotPreMutation(resolved, 'apply_patch');
             });
-            // git apply honors core.autocrlf (true by default on Git for Windows),
-            // which silently rewrites LF files to CRLF. Restore each file's style.
-            const eolTargets = capturePatchEolStyles(targetAbsPaths, patchText);
-            const applied = await deps.runCommandCaptured(`git apply --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
-            if (applied.code === 0) restorePatchEolStyles(eolTargets);
+            const applyOption = '--whitespace=nowarn';
+            const eolTargets = await capturePatchEolStyles(workspacePath, [applyOption, tmpPath], patchText);
+            const applied = await deps.runCommandCaptured(`git apply ${applyOption} ${quoteArg(tmpPath)}`, workspacePath, 120000);
             const appliedOutput = [applied.stdout, applied.stderr].filter(Boolean).join('\n').trim();
-            return withWorkspaceSnapshots({ name, args, result: applied.code === 0 ? `Patch applied to ${targets.length} file(s).` : `Patch apply failed:\n${appliedOutput}`, error: applied.code !== 0 }, applied.code === 0 ? snapshots : []);
+            const result = applied.code === 0 ? restorePatchEolStyles(eolTargets) || `Patch applied to ${targets.length} file(s).` : `Patch apply failed:\n${appliedOutput}`;
+            return withWorkspaceSnapshots({ name, args, result, error: applied.code !== 0 }, applied.code === 0 ? snapshots : []);
           } finally {
             try { fs.unlinkSync(tmpPath); } catch {}
           }
