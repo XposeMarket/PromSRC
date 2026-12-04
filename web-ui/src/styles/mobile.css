@@ -934,7 +934,8 @@
   will-change: transform, opacity;
   z-index: 1;
   display: flex; flex-direction: column;
-  padding: max(env(safe-area-inset-top), 12px) 16px 0 max(18px, env(safe-area-inset-left));
+  /* Same 18px inset on both sides (Dec 2026 drawer rhythm). */
+  padding: max(env(safe-area-inset-top), 12px) max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left));
   box-shadow: none;
   overflow: hidden;
   overscroll-behavior: contain;
@@ -947,7 +948,9 @@
   min-height: 0;
   box-sizing: border-box;
   overflow-y: auto;
-  padding-bottom: calc(82px + env(safe-area-inset-bottom));
+  /* Clears the bottom bar plus its fade (.pm-drawer-bottom-bar::before), so the
+     last chat rests fully readable above it. */
+  padding-bottom: calc(100px + env(safe-area-inset-bottom));
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
@@ -1023,7 +1026,8 @@
 .pm-theme-toggle,
 .pm-drawer-close,
 .pm-drawer-search-toggle {
-  top: calc(max(env(safe-area-inset-top), 18px) + 7px);
+  /* Centered on the 46px brand mark: drawer padding-top + (46 - 40) / 2. */
+  top: calc(max(env(safe-area-inset-top), 12px) + 3px);
 }
 .pm-drawer-close { right: 18px; }
 .pm-theme-toggle { right: calc(18px + 48px); }
@@ -1159,7 +1163,7 @@ html.pm-session-context-open * {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 2px;
+  margin-bottom: 8px;
 }
 .pm-drawer-pinned-section .pm-drawer-section-title {
   padding: 4px 2px 2px;
@@ -1194,7 +1198,7 @@ html.pm-session-context-open * {
   gap: 4px;
 }
 .pm-drawer-pinned-content[hidden] { display: none; }
-.pm-drawer-project-section { display: flex; flex-direction: column; gap: 4px; margin-bottom: 2px; }
+.pm-drawer-project-section { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .pm-drawer-project-section .pm-drawer-section-title { color: var(--pm-orange); }
 .pm-drawer-project-toggle {
   appearance: none;
@@ -9194,12 +9198,6 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   color: var(--p1-gold-light);
 }
 
-:root[data-theme] body.pm-mobile-active .pm-drawer-search {
-  min-height: 50px;
-  margin: 0 0 16px;
-  padding: 0 15px;
-  border-radius: 12px;
-}
 :root[data-theme="dark"] body.pm-mobile-active .pm-drawer-search {
   border-color: rgba(109, 90, 43, .40);
   background: linear-gradient(180deg, rgba(18, 17, 15, .96), rgba(10, 10, 10, .96));
@@ -9320,9 +9318,12 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   background: linear-gradient(180deg, rgba(30, 26, 17, .98), rgba(14, 13, 11, .98));
 }
 
+/* Drawer rhythm: 12px between groups (nav, Pinned, Projects, Sessions), 4px
+   from a heading to its rows. The 12px is margin-top here plus the sections'
+   8px margin-bottom + this 4px gap. */
 :root[data-theme] body.pm-mobile-active .pm-drawer-sessions {
   margin-top: 12px;
-  gap: 9px;
+  gap: 4px;
 }
 :root[data-theme] body.pm-mobile-active .pm-drawer-divider {
   display: none;
@@ -9331,7 +9332,8 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 5px 3px 4px;
+  /* 8px start = the chat rows' text edge (row padding), one left edge. */
+  padding: 5px 8px 4px;
   font-family: Georgia, 'Times New Roman', serif;
   font-size: var(--t-fs-2xs);
   font-weight: 700;
@@ -15568,7 +15570,7 @@ body.pm-mobile-active.pm-chat-voice-active .pm-chat-voice-inline .pm-voice-mode-
 }
 :root[data-theme] body.pm-mobile-active .pm-drawer .pm-drawer-session-list,
 :root[data-theme] body.pm-mobile-active .pm-drawer .pm-drawer-pinned-content {
-  gap: 10px;
+  gap: 4px;
 }
 :root[data-theme] body.pm-mobile-active .pm-drawer .pm-session-title {
   font-weight: 620;
@@ -15650,22 +15652,22 @@ body.pm-mobile-active .pm-drawer-item {
   box-shadow: none !important;
 }
 
-/* Keep the drawer navigation only a touch taller than the session rows. The
-   navigation should remain easy to tap, but it should not dominate the chat
-   list beneath it. */
+/* Drawer rhythm (Dec 2026): nav rows and chat rows share one pitch (50px row +
+   4px gap), and the nav icon starts on the chat rows' 8px text edge. */
 body.pm-mobile-active .pm-drawer-list {
-  gap: 0 !important;
+  gap: 4px !important;
 }
 body.pm-mobile-active .pm-drawer-item {
   box-sizing: border-box;
-  height: 52px !important;
-  min-height: 52px !important;
-  padding: 6px 13px !important;
+  height: 50px !important;
+  min-height: 50px !important;
+  padding: 6px 8px !important;
   gap: 11px !important;
 }
 body.pm-mobile-active .pm-drawer-item .pm-icon {
-  width: 28px !important;
+  width: 18px !important;
   height: 28px !important;
+  justify-content: flex-start !important;
 }
 
 /* Keep message actions easy to scan without letting the copy, voice, and
@@ -15692,8 +15694,8 @@ body.pm-mobile-active .pm-drawer-item:active {
    accessible while removing the large vertical gaps from the old card rhythm. */
 body.pm-mobile-active .pm-drawer-list .pm-drawer-item {
   box-sizing: border-box;
-  height: 52px !important;
-  min-height: 52px !important;
+  height: 50px !important;
+  min-height: 50px !important;
 }
 
 /* Keep the hamburger drawer flat across every mobile skin. The drawer is a
@@ -15751,12 +15753,26 @@ body.pm-mobile-active .pm-drawer .pm-session-row.is-unread::before {
 body.pm-mobile-active .pm-drawer-bottom-bar {
   position: absolute;
   left: max(18px, env(safe-area-inset-left));
-  right: max(16px, env(safe-area-inset-right));
+  right: max(18px, env(safe-area-inset-right));
   bottom: calc(12px + env(safe-area-inset-bottom));
   z-index: 8;
   display: flex;
   align-items: center;
   gap: 8px;
+  pointer-events: none;
+}
+/* The list fades out into the drawer color before it reaches the search pill,
+   so chat titles never run through "Search chats...". Theme-correct: the
+   drawer background is var(--pm-bg) on every skin. */
+body.pm-mobile-active .pm-drawer-bottom-bar::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: calc(-1 * max(18px, env(safe-area-inset-left)));
+  right: calc(-1 * max(18px, env(safe-area-inset-right)));
+  bottom: calc(-12px - env(safe-area-inset-bottom));
+  height: calc(100% + 60px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, var(--pm-bg) calc(35px + env(safe-area-inset-bottom)), transparent);
   pointer-events: none;
 }
 body.pm-mobile-active .pm-drawer-bottom-bar > .pm-drawer-search,
@@ -18942,7 +18958,8 @@ body.pm-mobile-active .pm-msheet.is-reasoning .pm-reasoning-fill::after {
 .pm-drawer-priority-toggle {
   appearance: none;
   position: absolute;
-  top: calc(max(env(safe-area-inset-top), 18px) + 7px);
+  /* Centered on the 46px brand mark: drawer padding-top + (46 - 40) / 2. */
+  top: calc(max(env(safe-area-inset-top), 12px) + 3px);
   right: calc(18px + 48px);
   width: 40px;
   height: 40px;
@@ -18960,7 +18977,8 @@ body.pm-mobile-active .pm-msheet.is-reasoning .pm-reasoning-fill::after {
 .pm-drawer-priority-toggle:active { transform: scale(.94); }
 body.pm-mobile-active .pm-drawer > .pm-haptic-host:has(> .pm-drawer-priority-toggle) {
   position: absolute;
-  top: calc(max(env(safe-area-inset-top), 18px) + 7px);
+  /* Centered on the 46px brand mark: drawer padding-top + (46 - 40) / 2. */
+  top: calc(max(env(safe-area-inset-top), 12px) + 3px);
   right: calc(18px + 48px);
   width: 40px;
   height: 40px;
