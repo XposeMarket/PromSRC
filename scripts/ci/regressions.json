@@ -12,6 +12,7 @@
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 3 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },
+    { "name": "Verify apply_patch keeps LF and CRLF line endings under core.autocrlf and replace_all reports every changed line", "run": "npx tsx src/tools/patch-eol.regression.ts", "seconds": 8 },
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 5 },
     { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },

@@ -38,7 +38,9 @@ import {
   applyLineEndingTolerantFindReplace,
   applyReplaceLinesEolSafe,
   splitLinesEolSafe,
+  tolerantReplaceChangedLines,
 } from '../gateway/dev-source-patchset';
+import { capturePatchEolStyles, restorePatchEolStyles } from './patch-eol.js';
 
 const execFileAsync = promisify(execFile);
 const PATCH_OUTPUT_MAX_CHARS = 8000;
@@ -1215,7 +1217,14 @@ export async function executeApplyPatch(args: ApplyPatchArgs): Promise<ToolResul
       const absPath = path.resolve(workspacePath, relPath);
       return snapshotBeforeMutation(absPath, 'apply_patch', relPath, workspacePath);
     });
+    // git apply honors core.autocrlf (true by default on Git for Windows),
+    // which silently rewrites LF files to CRLF. Restore each file's style.
+    const eolTargets = capturePatchEolStyles(
+      validation.relativePaths.map((relPath) => path.resolve(workspacePath, relPath)),
+      patchText,
+    );
     const applied = await runGitApply(workspacePath, ['apply', '--whitespace=nowarn', '--recount', '--verbose', tempPatchPath]);
+    restorePatchEolStyles(eolTargets);
     const rawOutput = [applied.stdout, applied.stderr].filter(Boolean).join('\n');
     const skippedOnApply = countSkippedPatches(rawOutput);
     if (skippedOnApply >= validation.relativePaths.length) {
@@ -1479,7 +1488,7 @@ export async function executeApplyWorkspacePatchset(args: ApplyWorkspacePatchset
         await fs.writeFile(absPath, newContent, 'utf-8');
         const startLine = lineNumberAtOffset(content, fr.firstIndex);
         const replacementLines = Math.max(1, replaceStr.replace(/\r\n/g, '\n').split('\n').length);
-        results.push({ filename: String(filename), op, ok: true, result: formatPostEditContext(String(filename), newContent, startLine, Math.max(startLine, startLine + replacementLines - 1), `Updated ${filename}: find_replace applied${edit.replace_all === true ? ` (${fr.count} occurrences)` : ''}.`) });
+        results.push({ filename: String(filename), op, ok: true, result: formatPostEditContext(String(filename), newContent, startLine, Math.max(startLine, startLine + replacementLines - 1, tolerantReplaceChangedLines(fr, replaceStr).endLine), `Updated ${filename}: find_replace applied${edit.replace_all === true ? ` (${fr.count} occurrences)` : ''}.`) });
 
       } else if (op === 'replace_lines') {
         const startL = Math.max(1, Number(edit.start_line ?? edit.startLine) || 1);

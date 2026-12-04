@@ -9,7 +9,8 @@ import { DEFAULT_FILE_TOOL_EXCLUDES, buildFileIntelligence, buildNoMatchHints, b
 import { runBoundedWorkspaceSearch } from './../../workspace-search';
 import { runElevatedCommand } from './../../process/elevated-command';
 import { createTerminalWorkspaceTracker } from './../../coding/terminal-change-tracker';
-import { applyDeleteLinesEolSafe, applyInsertAfterEolSafe, applyReplaceLinesEolSafe, splitLinesEolSafe } from './../../dev-source-patchset';
+import { applyDeleteLinesEolSafe, applyInsertAfterEolSafe, applyReplaceLinesEolSafe, splitLinesEolSafe, tolerantReplaceChangedLines } from './../../dev-source-patchset';
+import { capturePatchEolStyles, restorePatchEolStyles } from './../../../tools/patch-eol';
 import { classifyCommandTermination } from './../../process/command-outcome';
 import { isTerminalFirstWorkspaceMode } from './../../../runtime/workspace-tool-mode.js';
 import { FILE_TOOL_DEFAULT_READ_LINES, FILE_TOOL_DEFAULT_BATCH_FILES, FILE_TOOL_MAX_BATCH_FILES, FILE_TOOL_DEFAULT_BATCH_LINES, FILE_TOOL_MAX_BATCH_LINES, FILE_TOOL_DEFAULT_TREE_DEPTH, FILE_TOOL_DEFAULT_TREE_ENTRIES, FILE_TOOL_BATCH_INLINE_LIMIT_CHARS, FILE_TOOL_TREE_INLINE_LIMIT_CHARS, trimReturnedFileLine, getPostSourceEditInstructionForSession, rejectInvalidSourceEdit, coerceBatchFileList, executeTool } from './../subagent-executor';
@@ -441,7 +442,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	              resolved.normalizedRel,
 	              updated,
 	              startLine,
-	              Math.max(startLine, startLine + replacementLineCount - 1),
+	              Math.max(startLine, startLine + replacementLineCount - 1, tolerantReplaceChangedLines(fr, replace).endLine),
 	              `OK ${resolved.normalizedRel}: replaced ${args.replace_all === true ? `all occurrences (${fr.count})` : 'first occurrence'}.`,
 	            ),
 	            error: false,
@@ -598,11 +599,17 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             if (name === 'preview_patch' || args.check === true) {
               return { name, args, result: JSON.stringify({ checked_only: true, files: targets, file_count: targets.length }, null, 2), error: false };
             }
+            const targetAbsPaths: string[] = [];
             const snapshots = targets.map((target) => {
               const resolved = resolveAllowedWorkspacePath(String(target), { allowEmpty: true });
+              targetAbsPaths.push(resolved.absPath);
               return snapshotPreMutation(resolved, 'apply_patch');
             });
+            // git apply honors core.autocrlf (true by default on Git for Windows),
+            // which silently rewrites LF files to CRLF. Restore each file's style.
+            const eolTargets = capturePatchEolStyles(targetAbsPaths, patchText);
             const applied = await deps.runCommandCaptured(`git apply --whitespace=nowarn ${quoteArg(tmpPath)}`, workspacePath, 120000);
+            if (applied.code === 0) restorePatchEolStyles(eolTargets);
             const appliedOutput = [applied.stdout, applied.stderr].filter(Boolean).join('\n').trim();
             return withWorkspaceSnapshots({ name, args, result: applied.code === 0 ? `Patch applied to ${targets.length} file(s).` : `Patch apply failed:\n${appliedOutput}`, error: applied.code !== 0 }, applied.code === 0 ? snapshots : []);
           } finally {
@@ -1110,7 +1117,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	            resolved.normalizedRel,
 	            updated,
 	            startLine,
-	            Math.max(startLine, startLine + replacementLineCount - 1),
+	            Math.max(startLine, startLine + replacementLineCount - 1, tolerantReplaceChangedLines(_frProm, replaceText).endLine),
 	            `OK ${resolved.normalizedRel} updated (${occurrences} occurrence${occurrences !== 1 ? 's' : ''} replaced).`,
 	          )}\n${getPostSourceEditInstructionForSession(sessionId, [resolved.normalizedRel])}`,
 	          error: false,
@@ -1294,7 +1301,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             frs_display,
             frs_updated,
             frs_startLine,
-            Math.max(frs_startLine, frs_startLine + frs_replacementLineCount - 1),
+            Math.max(frs_startLine, frs_startLine + frs_replacementLineCount - 1, tolerantReplaceChangedLines(_frSrc, frs_replace).endLine),
             `✅ ${frs_display} updated (${frs_occurrences} occurrence${frs_occurrences !== 1 ? 's' : ''} replaced).`,
           )}\n${getPostSourceEditInstructionForSession(sessionId, [frs_display])}`,
           error: false,
@@ -1487,7 +1494,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             frwu_display,
             frwu_updated,
             frwu_startLine,
-            Math.max(frwu_startLine, frwu_startLine + frwu_replacementLineCount - 1),
+            Math.max(frwu_startLine, frwu_startLine + frwu_replacementLineCount - 1, tolerantReplaceChangedLines(_frWui, frwu_replace).endLine),
             `OK ${frwu_display} updated (${frwu_occurrences} occurrence${frwu_occurrences !== 1 ? 's' : ''} replaced).`,
           )}\n${getPostSourceEditInstructionForSession(sessionId, [frwu_display])}`,
           error: false,

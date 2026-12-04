@@ -2,7 +2,10 @@ export interface TolerantReplaceResult {
   updated: string;
   count: number;
   variant: string;
+  /** Start of the first replacement (identical in original and updated content). */
   firstIndex: number;
+  /** Start of the last replacement, as an offset into `updated`. */
+  lastIndex: number;
 }
 
 function firstDefined(...values: unknown[]): unknown {
@@ -210,16 +213,23 @@ export function applyLineEndingTolerantFindReplace(
   if (!matches.length) return null;
 
   const globalNewline = detectDominantNewline(content);
-  let updated = content;
-  for (const match of [...matches].reverse()) {
+  const aligned = matches.map((match) => {
     const matchedText = content.slice(match.start, match.end);
     const localCrlfCount = (matchedText.match(/\r\n/g) || []).length;
     const localLfCount = (matchedText.match(/(?<!\r)\n/g) || []).length;
     const newline = localCrlfCount || localLfCount
       ? (localCrlfCount >= localLfCount ? '\r\n' : '\n')
       : globalNewline;
-    const alignedReplace = replace.replace(/\r\n/g, '\n').replace(/\n/g, newline);
-    updated = updated.slice(0, match.start) + alignedReplace + updated.slice(match.end);
+    return replace.replace(/\r\n/g, '\n').replace(/\n/g, newline);
+  });
+  let updated = content;
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const match = matches[index];
+    updated = updated.slice(0, match.start) + aligned[index] + updated.slice(match.end);
+  }
+  let lastIndex = matches[matches.length - 1].start;
+  for (let index = 0; index < matches.length - 1; index += 1) {
+    lastIndex += aligned[index].length - (matches[index].end - matches[index].start);
   }
 
   return {
@@ -227,5 +237,51 @@ export function applyLineEndingTolerantFindReplace(
     count: matches.length,
     variant: normalizedFind,
     firstIndex: matches[0].start,
+    lastIndex,
   };
+}
+
+function lineNumberAtOffset(content: string, offset: number): number {
+  const target = Math.max(0, Math.min(content.length, Math.floor(Number(offset) || 0)));
+  let line = 1;
+  for (let index = 0; index < target; index += 1) {
+    if (content.charCodeAt(index) === 10) line += 1;
+  }
+  return line;
+}
+
+/**
+ * 1-based line range in `result.updated` touched by a find/replace, spanning
+ * from the first replacement to the end of the last one (replace_all included).
+ */
+export function tolerantReplaceChangedLines(
+  result: Pick<TolerantReplaceResult, 'updated' | 'firstIndex' | 'lastIndex'>,
+  replace: string,
+): { startLine: number; endLine: number } {
+  const replacementLineCount = Math.max(1, String(replace ?? '').replace(/\r\n/g, '\n').split('\n').length);
+  const startLine = lineNumberAtOffset(result.updated, result.firstIndex);
+  const lastStartLine = lineNumberAtOffset(result.updated, result.lastIndex ?? result.firstIndex);
+  return { startLine, endLine: Math.max(startLine, lastStartLine + replacementLineCount - 1) };
+}
+
+export type EolStyle = 'lf' | 'crlf' | 'mixed' | 'none';
+
+/** Classify a text's line endings. Bare CR (old Mac) counts as mixed. */
+export function detectEolStyle(content: string): EolStyle {
+  const text = String(content ?? '');
+  const crlf = (text.match(/\r\n/g) || []).length;
+  const lf = (text.match(/(?<!\r)\n/g) || []).length;
+  const bareCr = (text.match(/\r(?!\n)/g) || []).length;
+  if (bareCr || (crlf && lf)) return 'mixed';
+  if (crlf) return 'crlf';
+  if (lf) return 'lf';
+  return 'none';
+}
+
+/** Rewrite every line ending to `style`. 'mixed' and 'none' leave text untouched. */
+export function enforceEolStyle(content: string, style: EolStyle): string {
+  const text = String(content ?? '');
+  if (style === 'lf') return text.replace(/\r\n/g, '\n');
+  if (style === 'crlf') return text.replace(/\r?\n/g, '\r\n');
+  return text;
 }
