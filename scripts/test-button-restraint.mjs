@@ -66,6 +66,7 @@ for (const r of [...rules(css.themes, '.panel-toggle-btn.active'), ...rules(css.
 const html = read('web-ui/index.html');
 check(!/id="segTabs"/.test(html), 'index.html still has the Chats/Skills toggle (#segTabs)');
 check(!/id="sidebar-skills"/.test(html) && !/id="skills-list"/.test(html), 'index.html still has the sidebar skills panel');
+check(!/id="session-search"[^>]*placeholder="[^"]*skills/i.test(html), 'sidebar search placeholder must not mention skills');
 const app = read('web-ui/src/app.js');
 const seg = /export function setSidebarSegTab[\s\S]*?\n}/.exec(app)?.[0] || '';
 check(seg && !/loadInstalledSkills/.test(seg), 'setSidebarSegTab must not load skills');
