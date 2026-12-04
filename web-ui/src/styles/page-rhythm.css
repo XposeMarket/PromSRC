@@ -1,0 +1,125 @@
+/* Page rhythm (Raul, Dec 2026: "do these spacing fixes everywhere else").
+   Extends desktop-rhythm.css from the chat shell to every desktop app page:
+   Tasks, Schedule, Teams, Subagents, Proposals, Hub, Plugins and Settings.
+   Creative Studio, Memory and Audit are out of scope.
+   - One page gutter and top inset: every page title and the first content under
+     it start on the same left edge (they sat at 16, 18, 20 and ~58px before).
+   - One page header: 16px/800 title on a 32px row; header actions are 30px tall
+     with 8px corners (they were 22-30px with 6/8/9px corners).
+   - No filled header band (only Teams and Subagents had one).
+   - Page cards share one corner size.
+   - Sidebar header icons draw one 1.5px stroke (they rendered 1.1-1.6px) and the
+     collapse icon sits centered in its button (it was 7px left).
+   Desktop only; the mobile page rhythm lives at the end of mobile.css.
+   Regression: scripts/test-page-rhythm.mjs. */
+:root {
+  --pm-page-gutter: 24px;
+  --pm-page-top: 20px;
+  --pm-page-btn-h: 30px;
+  --pm-radius-card: 12px;
+}
+
+@media (min-width: 901px) {
+  /* ── Page frame ────────────────────────────────────────────────────────── */
+  body:not(.pm-mobile-active) :is(#bgtasks-view, #schedule-view, #proposals-view) {
+    padding: var(--pm-page-top) var(--pm-page-gutter) var(--pm-space-4, 16px) !important;
+  }
+  body:not(.pm-mobile-active) .hub-shell {
+    padding: var(--pm-page-top) var(--pm-page-gutter) 28px !important;
+  }
+  body:not(.pm-mobile-active) .plugins-page-shell {
+    padding: var(--pm-page-top) var(--pm-page-gutter) 48px !important;
+  }
+  /* Teams and Subagents keep the header inside a full-height canvas column. */
+  body:not(.pm-mobile-active) :is(#teams-canvas-wrap, #subagents-canvas-wrap) > .pm-page-head {
+    margin: 0 !important;
+    padding: var(--pm-page-top) var(--pm-page-gutter) 0 !important;
+  }
+  body:not(.pm-mobile-active) :is(#teams-canvas, #subagents-canvas) {
+    padding: var(--pm-space-4, 16px) var(--pm-page-gutter) var(--pm-space-5, 24px) !important;
+  }
+
+  /* ── One page header ───────────────────────────────────────────────────── */
+  body:not(.pm-mobile-active) .pm-page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pm-space-3, 12px);
+    min-height: 32px;
+    margin: 0 0 var(--pm-space-4, 16px);
+    padding: 0;
+    flex-shrink: 0;
+    background: transparent;
+    border: 0;
+  }
+  body:not(.pm-mobile-active) .hub-header {
+    align-items: center !important;
+    min-height: 32px;
+    padding-bottom: 0 !important;
+    border-bottom: 0 !important;
+  }
+  body:not(.pm-mobile-active) :is(.pm-page-title, .hub-title, .plugins-page-title) {
+    font-size: 16px !important;
+    font-weight: 800 !important;
+    letter-spacing: -0.01em !important;
+    line-height: 1.25 !important;
+    color: var(--text);
+  }
+  body:not(.pm-mobile-active) .plugins-page-title { margin-top: 2px !important; }
+  body:not(.pm-mobile-active) .pm-page-subtitle {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  body:not(.pm-mobile-active) .plugins-page-toolbar {
+    margin: var(--pm-space-5, 24px) 0 var(--pm-space-4, 16px) !important;
+  }
+  /* Header actions: one height, one corner. Padding stays per button so icon-only
+     buttons keep their square shape. */
+  body:not(.pm-mobile-active) :is(.pm-page-head, .plugins-page-actions, .hub-header-right) :is(button, select) {
+    box-sizing: border-box !important;
+    height: var(--pm-page-btn-h) !important;
+    min-height: var(--pm-page-btn-h) !important;
+    border-radius: var(--pm-radius-item, 8px) !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+  }
+  /* The "Review skill routing evidence" entry is injected above the Hub shell with
+     no gutter; put it on the page edge, styled like the other header actions. */
+  body:not(.pm-mobile-active) #hub-view > [data-context-review-entry] {
+    box-sizing: border-box;
+    height: var(--pm-page-btn-h) !important;
+    margin: var(--pm-page-top) var(--pm-page-gutter) 0 !important;
+    padding: 0 12px !important;
+    border-radius: var(--pm-radius-item, 8px) !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+  }
+  body:not(.pm-mobile-active) #hub-view > [data-context-review-entry] + .hub-shell {
+    padding-top: var(--pm-space-3, 12px) !important;
+  }
+  body:not(.pm-mobile-active) .pm-page-head select {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  /* ── One card corner ───────────────────────────────────────────────────── */
+  body:not(.pm-mobile-active) :is(.conn-card.plugin-card, .hu-kpi, .hu-panel) {
+    border-radius: var(--pm-radius-card) !important;
+  }
+
+  /* ── Settings: the search pill starts on the nav rows' edge ───────────── */
+  body:not(.pm-mobile-active) #settings-modal .settings-sidebar-search {
+    margin: 0 8px 12px !important;
+  }
+
+  /* ── Sidebar header icons: one stroke, centered ────────────────────────── */
+  body:not(.pm-mobile-active) .sidebar-top-actions .sidebar-header-btn {
+    align-items: center;
+    justify-content: center;
+  }
+  body:not(.pm-mobile-active) .sidebar-top-actions .sidebar-header-btn svg :is(path, line, circle, rect, polyline, polygon, ellipse) {
+    vector-effect: non-scaling-stroke;
+    stroke-width: 1.5px;
+  }
+}

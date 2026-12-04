@@ -409,7 +409,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   const taskPageSize = 40;
   const extras = `<span class="pm-spacer"></span><button class="pm-icon-btn" id="pm-tasks-refresh" aria-label="Refresh" style="background:var(--pm-surface);border:1px solid var(--pm-border);">${ICONS.refresh}</button>`;
   page.innerHTML = `
-    ${renderMobileHeader({ title: 'Tasks', online: true, extras, hideTitle: true, hideBrand: true })}
+    ${renderMobileHeader({ title: 'Tasks', online: true, extras, hideBrand: true })}
     <div class="pm-body" id="pm-tasks-body">
       <div class="pm-tabs" id="pm-tasks-filter" style="margin-top:4px;overflow-x:auto;justify-content:flex-start;">
         ${PM_TASK_FILTERS.map((f) => `<button class="${f.key === 'running' ? 'active' : ''}" data-filter="${f.key}">${escapeHtml(f.label)}<span data-indicator="${f.key}"></span></button>`).join('')}
