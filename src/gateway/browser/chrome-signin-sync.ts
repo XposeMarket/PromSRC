@@ -10,6 +10,7 @@
  * Dependencies are injected (deps) so the regression test runs without Electron
  * or a live relay.
  */
+import { randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -18,7 +19,7 @@ import { getUserChromeRelay } from '../user-chrome-relay.js';
 import { callInHouseBrowser } from './inhouse.js';
 import { LOGIN_IMPORT_PROVIDER_DOMAINS, LOGIN_IMPORT_SIBLING_DOMAINS, registrableDomain } from './inhouse-actions.js';
 
-export interface ChromeSigninGrant { enabled: boolean; grantedAt?: string }
+export interface ChromeSigninGrant { enabled: boolean; grantedAt?: string; token?: string }
 
 export interface GoogleAccount { email: string; name?: string; signedIn: boolean }
 
@@ -40,7 +41,7 @@ export interface ChromeSigninSyncDeps {
   waitForPeer(ms: number): Promise<boolean>;
   requestRelay(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<any>;
   requestCookies(domains: string[]): Promise<any[]>;
-  importCookies(sessionId: string, cookies: any[], target: ChromeSigninWriteTarget): Promise<number>;
+  importCookies(sessionId: string, cookies: any[], target: ChromeSigninWriteTarget, grantToken: string): Promise<number>;
   reload(sessionId: string, target: ChromeSigninWriteTarget): Promise<void>;
   now(): number;
 }
@@ -60,7 +61,7 @@ export function readChromeSigninGrant(file: string = chromeSigninGrantFile()): C
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (value?.enabled !== true) return { enabled: false };
-    return { enabled: true, grantedAt: typeof value.grantedAt === 'string' ? value.grantedAt : undefined };
+    return { enabled: true, token: value.token || value.grantedAt, grantedAt: typeof value.grantedAt === 'string' ? value.grantedAt : undefined };
   } catch {
     return { enabled: false };
   }
@@ -70,7 +71,7 @@ export function readChromeSigninGrant(file: string = chromeSigninGrantFile()): C
 export function setChromeSigninGrant(enabled: boolean, file: string = chromeSigninGrantFile(), now: number = Date.now()): ChromeSigninGrant {
   grantEpoch += 1; // revokes in-flight auto-sync even if the grant is turned off and on again
   const grant: ChromeSigninGrant = enabled
-    ? { enabled: true, grantedAt: new Date(now).toISOString() }
+    ? { enabled: true, token: randomUUID(), grantedAt: new Date(now).toISOString() }
     : { enabled: false };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(grant, null, 2), { encoding: 'utf8', mode: 0o600 });
@@ -188,6 +189,7 @@ export async function maybeAutoSyncChromeSignins(
     if (!shouldSync(input.profileId, domain, deps.now())) return { synced: false, imported: 0, domain, reason: 'cached' };
     // Grant epoch at start; any change (off, or off then on) or a disabled grant revokes this sync.
     const epoch = grantEpoch;
+    const grantToken = deps.getGrant().token || '';
     const revoked = () => epoch !== grantEpoch || !deps.getGrant().enabled;
     // Identity is the tab and profile the open call itself returned, fixed before any cookie
     // request. The active tab is never re-read here: a tab selected later is a different tab.
@@ -209,10 +211,9 @@ export async function maybeAutoSyncChromeSignins(
     if (revoked()) return { synced: false, imported: 0, domain, reason: 'revoked' };
     if (!Array.isArray(cookies) || !cookies.length) {
       // Nothing to copy: no write and no reload.
-      markSynced(input.profileId, domain, deps.now());
-      return { synced: true, imported: 0, domain };
+      return { synced: false, imported: 0, domain, reason: 'no-cookies' };
     }
-    const imported = await deps.importCookies(input.sessionId, cookies, target);
+    const imported = await deps.importCookies(input.sessionId, cookies, target, grantToken);
     // A transfer that finished after a revoke is not stamped as cached and does not reload.
     if (revoked()) return { synced: false, imported, domain, reason: 'revoked' };
     // Nothing was written: no sync claim, no cache stamp, so the next open retries.
@@ -249,10 +250,10 @@ export function defaultChromeSigninDeps(): ChromeSigninSyncDeps {
       const got: any = await relay().request('cookies.forDomains', { domains }, 20_000);
       return Array.isArray(got?.cookies) ? got.cookies : [];
     },
-    importCookies: async (sessionId: string, cookies: any[], target: ChromeSigninWriteTarget) => {
+    importCookies: async (sessionId, cookies, target, grantToken) => {
       if (!target?.profileId || !target?.tabId) throw new Error('target-unknown');
       // Electron verifies this exact profile/tab before writing; it never opens or activates a view.
-      const res: any = await callInHouseBrowser('import-cookies', { sessionId, cookies, expectedProfileId: target.profileId, expectedTabId: target.tabId });
+      const res: any = await callInHouseBrowser('import-cookies', { sessionId, cookies, grantToken, expectedProfileId: target.profileId, expectedTabId: target.tabId });
       return Number(res?.imported || 0);
     },
     reload: async (sessionId: string, target: ChromeSigninWriteTarget) => {

@@ -2,7 +2,8 @@
 // Run: node --import tsx scripts/test-browser-click-latency.mjs
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { browserClick, browserPressKey, syncInHouseBrowserState } from '../src/gateway/browser-tools.ts';
+import { createRequire } from 'node:module';
+const { browserClick, browserPressKey, syncInHouseBrowserState } = createRequire(import.meta.url)('../src/gateway/browser-tools.ts');
 
 const originalFetch = globalThis.fetch;
 const calls = [];

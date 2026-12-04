@@ -128,60 +128,60 @@ export function escapeRegExp(value: string): string {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Value of `--option=value` in a command line, or ''. The option must start a token
- * (line start, whitespace, or a quote). Windows (Node) quotes an argument with spaces
- * as `"--option=C:\a b\c"`. POSIX `ps` joins args unquoted, so an unquoted value runs
- * up to whitespace before the next `-flag`, or the end of the line.
- */
-export function readCommandLineOption(commandLine: string, option: string): string {
-  const raw = String(commandLine || '');
-  const needle = `${option}=`;
-  let from = 0;
-  for (;;) {
-    const at = raw.indexOf(needle, from);
-    if (at < 0) return '';
-    if (at === 0 || /[\s"]/.test(raw[at - 1])) {
-      const rest = raw.slice(at + needle.length);
-      if (rest.startsWith('"')) {
-        const end = rest.indexOf('"', 1);
-        return (end < 0 ? rest.slice(1) : rest.slice(1, end)).trim();
+// Windows command lines quote entire arguments or parts thereof. Only backslashes
+// immediately before a double quote are escapes. Refuse unbalanced quoting.
+function windowsArgs(line: string): string[] {
+  const args: string[] = [];
+  let i = 0;
+  while (i < line.length) {
+    while (/[ \t]/.test(line.charAt(i))) i++;
+    if (i === line.length) break;
+    let arg = '', quoted = false;
+    while (i < line.length && (quoted || !/[ \t]/.test(line[i]))) {
+      let slashes = 0;
+      while (line[i] === '\\') { slashes++; i++; }
+      if (line[i] === '"') {
+        arg += '\\'.repeat(slashes >> 1);
+        if (slashes % 2) arg += '"';
+        else if (quoted && line[i + 1] === '"') { arg += '"'; i++; }
+        else quoted = !quoted;
+        i++;
+      } else {
+        arg += '\\'.repeat(slashes);
+        if (i < line.length && (quoted || !/[ \t]/.test(line[i]))) arg += line[i++];
       }
-      // Whole argument quoted by the writer: "--opt=value with spaces". The value ends at the closing quote.
-      if (at > 0 && raw[at - 1] === '"') {
-        const end = rest.indexOf('"');
-        return (end < 0 ? rest : rest.slice(0, end)).trim();
-      }
-      return rest.slice(0, rest.search(/\s+-|$/)).trim();
     }
-    from = at + 1;
+    if (quoted) return [];
+    args.push(arg);
   }
+  return args;
 }
 
-/** Case is folded only on Windows, where the file system is case-insensitive by default. */
+type Argv = string | string[];
+export function readCommandLineOption(line: Argv, option: string): string {
+  const args = Array.isArray(line) ? line : windowsArgs(line);
+  if (args.includes('--')) return ''; // switches after the terminator are positional arguments
+  const name = option.slice(2);
+  const matches = args.filter(arg => /^(?:--?|\/)/.test(arg) && arg.replace(/^(?:--?|\/)/, '').split('=', 1)[0].toLowerCase() === name);
+  return matches.length === 1 && matches[0].startsWith(`${option}=`) ? matches[0].slice(option.length + 1) : '';
+}
+
 export function normalizeCommandLinePath(value: string, platform: NodeJS.Platform = process.platform): string {
-  const trimmed = String(value || '').trim().replace(/^["']|["']$/g, '');
-  if (!trimmed) return '';
-  const sep = platform === 'win32' ? '\\' : '/';
-  const normalized = path.resolve(trimmed).replace(/[\\/]+/g, sep).replace(/[\\/]+$/, '');
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  if (!value || !p.isAbsolute(value)) return '';
+  const normalized = p.normalize(value);
   return platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-/** Whether the command line's `--user-data-dir` is exactly this profile (after normalization). */
-export function commandLineHasUserDataDir(commandLine: string, profileDir: string, platform: NodeJS.Platform = process.platform): boolean {
+export function commandLineHasUserDataDir(line: Argv, profileDir: string, platform: NodeJS.Platform = process.platform): boolean {
   const expected = normalizeCommandLinePath(profileDir, platform);
-  const actual = readCommandLineOption(commandLine, '--user-data-dir');
-  return !!expected && !!actual && normalizeCommandLinePath(actual, platform) === expected;
+  return !!expected && normalizeCommandLinePath(readCommandLineOption(line, '--user-data-dir'), platform) === expected;
 }
-
-function commandLineHasDebugPort(commandLine: string, debugPort: number): boolean {
-  return new RegExp(`(?:^|[\\s"])--remote-debugging-port=${Math.trunc(Number(debugPort))}(?=$|[\\s"])`).test(String(commandLine || ''));
+function commandLineHasDebugPort(line: Argv, port: number): boolean {
+  return readCommandLineOption(line, '--remote-debugging-port') === String(port);
 }
-
-
-/** Exact owner check: this command line serves Prometheus' debug port AND this profile. */
-export function isPrometheusDebugProcess(commandLine: string, debugPort: number, profileDir: string, platform: NodeJS.Platform = process.platform): boolean {
-  return commandLineHasDebugPort(commandLine, debugPort) && commandLineHasUserDataDir(commandLine, profileDir, platform);
+export function isPrometheusDebugProcess(line: Argv, port: number, dir: string, platform: NodeJS.Platform = process.platform): boolean {
+  return commandLineHasDebugPort(line, port) && commandLineHasUserDataDir(line, dir, platform);
 }
 
 /**
@@ -194,7 +194,7 @@ export function decideDebugPortOwner(input: {
   debugPort: number;
   profileDir: string;
   listenerPids: number[] | null;
-  listenerCommandLine: string | null;
+  listenerCommandLine: string | string[] | null;
   platform?: NodeJS.Platform;
 }): { ok: true; pid: number } | { ok: false; reason: string } {
   const platform = input.platform ?? process.platform;
@@ -236,6 +236,16 @@ function parsePidLines(text: string): number[] {
   return [...pids];
 }
 
+export function parseSsListeners(text: string): number[] | null {
+  const pids = new Set<number>();
+  for (const row of text.split(/\r?\n/).filter(line => line.trim())) {
+    const owners = [...row.matchAll(/\bpid=(\d+)/g)];
+    if (!owners.length) return null;
+    for (const owner of owners) pids.add(Number(owner[1]));
+  }
+  return [...pids];
+}
+
 const PROBE_OPTIONS = { timeout: 5000, maxBuffer: 256 * 1024 };
 
 /** PIDs holding a LISTEN socket on the debug port, from the OS socket table. null = not determinable. */
@@ -244,9 +254,9 @@ export async function findDebugPortListenerPids(debugPort: number): Promise<numb
   if (!(port > 0 && port < 65536)) return null;
   try {
     if (process.platform === 'win32') {
-      // netstat is native, so no PowerShell startup. Localized state words match nothing and fail closed.
+      // Listening TCP endpoints have an unspecified peer with port zero, independent of locale.
       const result = await execFileCapture('netstat.exe', ['-ano', '-p', 'tcp'], PROBE_OPTIONS);
-      const pids = result.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((cols) => cols.length === 5 && cols[3] === 'LISTENING' && cols[1].endsWith(`:${port}`)).map((cols) => cols[4]);
+      const pids = result.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((cols) => cols.length === 5 && cols[0] === 'TCP' && /^(?:0\.0\.0\.0|\[::\]):0$/.test(cols[2]) && cols[1].endsWith(`:${port}`)).map((cols) => cols[4]);
       return parsePidLines(pids.join('\n'));
     }
     if (process.platform === 'darwin') {
@@ -254,27 +264,15 @@ export async function findDebugPortListenerPids(debugPort: number): Promise<numb
       return parsePidLines(result.stdout.split(/\r?\n/).filter((line) => line.startsWith('p')).map((line) => line.slice(1)).join('\n'));
     }
     const result = await execFileCapture('ss', ['-H', '-ltnp', `sport = :${port}`], PROBE_OPTIONS);
-    const pids: string[] = [];
-    const re = /pid=(\d+)/g;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(result.stdout))) pids.push(match[1]);
-    return parsePidLines(pids.join('\n'));
+    return parseSsListeners(result.stdout);
   } catch {
     return null;
   }
 }
 
-/**
- * Join argv into one line that readCommandLineOption reads exactly: an argument with
- * whitespace is double-quoted. An argument containing a double quote cannot be parsed: null.
- */
-export function joinPosixArgv(args: string[]): string | null {
-  if (args.some((arg) => arg.includes('"'))) return null;
-  return args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(' ');
-}
 
 /** Full command line of one PID (scoped read, never the platform-wide list). null = unreadable. */
-export async function readProcessCommandLine(pid: number): Promise<string | null> {
+export async function readProcessCommandLine(pid: number): Promise<string | string[] | null> {
   const id = Math.trunc(Number(pid));
   if (!(id > 0)) return null;
   try {
@@ -290,14 +288,28 @@ export async function readProcessCommandLine(pid: number): Promise<string | null
       return result.stdout.trim() || null;
     }
     if (process.platform === 'linux') {
-      // Exact argv: NUL-separated and untruncated. Unreadable or quote-bearing argv returns null (refuse).
+      // /proc preserves argument boundaries. Never reinterpret embedded quotes or spaces.
       const raw = fs.readFileSync(`/proc/${id}/cmdline`, 'utf8');
       const args = raw.split('\0').filter((arg) => arg.length > 0);
-      return args.length ? joinPosixArgv(args) : null;
+      return args.length ? args.slice(1) : null;
     }
-    // macOS ps joins argv unquoted; readCommandLineOption stops an unquoted value at the next -flag.
-    const result = await execFileCapture('ps', ['-o', 'args=', '-p', String(id)], PROBE_OPTIONS);
-    return result.stdout.trim() || null;
+    if (process.platform === 'darwin') {
+      // KERN_PROCARGS2 returns argc, executable path + padding, then NUL-delimited argv.
+      // Never use ps's flattened display string as ownership evidence.
+      const probe = [
+        'import ctypes as c, json, struct, sys',
+        'lib = c.CDLL(None); mib = (c.c_int * 3)(1, 49, int(sys.argv[1]))',
+        'size = c.c_size_t(); assert lib.sysctl(mib, 3, None, c.byref(size), None, 0) == 0',
+        'buf = c.create_string_buffer(size.value); assert lib.sysctl(mib, 3, buf, c.byref(size), None, 0) == 0',
+        'raw = buf.raw[:size.value]; argc = struct.unpack_from("=i", raw)[0]',
+        'args = raw[raw.index(b"\\0", 4):].lstrip(b"\\0").split(b"\\0")',
+        'assert 0 < argc <= len(args); print(json.dumps([s.decode() for s in args[1:argc]]))',
+      ].join('\n');
+      const { stdout } = await execFileCapture('/usr/bin/python3', ['-I', '-c', probe, String(id)], PROBE_OPTIONS);
+      return JSON.parse(stdout);
+    }
+    // Other ps implementations flatten argument boundaries.
+    return null;
   } catch {
     return null;
   }
@@ -309,12 +321,13 @@ export async function readProcessCommandLine(pid: number): Promise<string | null
  * user started on the same port). Nothing is cached: every attach re-reads the socket
  * owner, so a PID that was verified earlier is never trusted again on its own.
  */
-export async function assertDebugPortOwnedByProfile(debugPort: number, profileDir: string): Promise<void> {
+export async function assertDebugPortOwnedByProfile(debugPort: number, profileDir: string): Promise<number> {
   const listenerPids = await findDebugPortListenerPids(debugPort);
   const listenerPid = listenerPids?.length === 1 ? listenerPids[0] : 0;
   const listenerCommandLine = listenerPid ? await readProcessCommandLine(listenerPid) : null;
   const decision = decideDebugPortOwner({ debugPort, profileDir, listenerPids, listenerCommandLine });
   if (!decision.ok) throw new Error(decision.reason);
+  return decision.pid;
 }
 
 
@@ -335,32 +348,8 @@ export async function execFileCapture(command: string, args: string[], options: 
 }
 
 /** Find only the browser process that owns Prometheus' exact debugger port and profile. */
-export async function findPrometheusDebugProcesses(debugPort: number, profileDir: string): Promise<Array<{ pid: number; commandLine: string }>> {
-  const portToken = `--remote-debugging-port=${debugPort}`;
-  const profileToken = path.resolve(profileDir);
-  try {
-    if (process.platform === 'win32') {
-      const script = `$port='${escapePowerShellSingleQuoted(portToken)}'; $targetProfile='${escapePowerShellSingleQuoted(profileToken)}'; ` +
-        `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -like ('*' + $port + '*') -and $_.CommandLine -like ('*' + $targetProfile + '*') } | ` +
-        `Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`;
-      const result = await execFileCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
-      if (!result.stdout.trim()) return [];
-      const parsed = JSON.parse(result.stdout.replace(/^\uFEFF/, ''));
-      const rows = Array.isArray(parsed) ? parsed : [parsed];
-      return rows
-        .map((row: any) => ({ pid: Number(row?.ProcessId || 0), commandLine: String(row?.CommandLine || '') }))
-        .filter((row) => row.pid > 0 && row.pid !== process.pid && isPrometheusDebugProcess(row.commandLine, debugPort, profileDir));
-    }
-    const result = await execFileCapture('ps', ['-eo', 'pid=,args='], { timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
-    return result.stdout.split(/\r?\n/).flatMap((line) => {
-      const match = line.match(/^\s*(\d+)\s+(.*)$/);
-      if (!match || !isPrometheusDebugProcess(match[2], debugPort, profileToken)) return [];
-      const pid = Number(match[1]);
-      return pid > 0 && pid !== process.pid ? [{ pid, commandLine: match[2] }] : [];
-    });
-  } catch {
-    return [];
-  }
+export async function findPrometheusDebugProcesses(debugPort: number, profileDir: string) {
+  try { return [{ pid: await assertDebugPortOwnedByProfile(debugPort, profileDir) }]; } catch { return []; }
 }
 
 /**
@@ -410,8 +399,9 @@ export async function findChromeProcessesByProfilePrefix(profileRoot: string, pr
   }
 }
 
-export async function killProcessTree(pid: number): Promise<boolean> {
+export async function killProcessTree(pid: number, debugPort: number, profileDir: string): Promise<boolean> {
   try {
+    if (pid === process.pid || await assertDebugPortOwnedByProfile(debugPort, profileDir) !== pid) return false;
     if (process.platform === 'win32') {
       await execFileCapture('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { timeout: 8000 });
     } else {
@@ -464,23 +454,28 @@ export async function recoverStuckPrometheusChrome(debugPort: number, profileDir
   if (!isPrometheusManagedChromeProfile(profileDir)) return false;
   const processes = await findPrometheusDebugProcesses(debugPort, profileDir);
   if (!processes.length) return false;
-  let terminated = false;
-  for (const processInfo of processes) {
-    try {
-      if (process.platform === 'win32') {
-        await execFileCapture('taskkill.exe', ['/PID', String(processInfo.pid), '/T', '/F'], { timeout: 8000 });
-      } else {
-        process.kill(processInfo.pid, 'SIGTERM');
-      }
-      terminated = true;
-    } catch {}
-  }
-  if (!terminated) return false;
+  if (!await killProcessTree(processes[0].pid, debugPort, profileDir)) return false;
   for (let attempt = 0; attempt < 12; attempt++) {
     if (!(await isPortOpen(debugPort, 500))) return true;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return !(await isPortOpen(debugPort, 500));
+}
+
+export class ChromeOwnershipError extends Error {}
+
+export async function confirmConnectedOwner(browser: any, pid: number, port: number, dir: string) {
+  try {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+      const owners = processInfo.filter((p: { type: string }) => p.type === 'browser');
+      if (owners.length !== 1 || owners[0].id !== pid || await assertDebugPortOwnedByProfile(port, dir) !== pid) throw new Error('listener changed');
+    } finally { await session.detach(); }
+  } catch (error) {
+    await browser.close().catch(() => {}); // disconnect the CDP client, not Browser.close over CDP
+    throw new ChromeOwnershipError(`Cannot confirm connected Chrome owner: ${error}`);
+  }
 }
 
 export async function connectOverCDPWithTimeout(pw: any, debugPort: number, timeoutMs: number = 5000): Promise<any> {

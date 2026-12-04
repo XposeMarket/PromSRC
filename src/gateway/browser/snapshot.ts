@@ -558,7 +558,7 @@ export async function clickByRef(page: PwPage, ref: number, options?: ClickSettl
   if (locator) {
     const meta = await describeLocator(locator);
     await locator.scrollIntoViewIfNeeded().catch(() => {});
-    const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? startNavigationWatch(page) : null;
+    const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? await startNavigationWatch(page) : null;
     try {
       await locator.click();
       await settleAfterClick(page, settleMs, watch, options);
@@ -566,7 +566,15 @@ export async function clickByRef(page: PwPage, ref: number, options?: ClickSettl
     return { role: meta.role, name: meta.name };
   }
 
-  // Fallback: positional scan (legacy path for elements without data-sc-ref)
+  const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? await startNavigationWatch(page) : null;
+  try {
+    const fallback = await clickPositionalRef(page, ref);
+    await settleAfterClick(page, settleMs, watch, options);
+    return fallback;
+  } finally { watch?.dispose(); }
+}
+
+async function clickPositionalRef(page: PwPage, ref: number) {
   const fallback = await page.evaluate((args: { refIdx: number; sel: string }) => {
     const doc = (globalThis as any).document;
     const openModal = (
@@ -600,7 +608,6 @@ export async function clickByRef(page: PwPage, ref: number, options?: ClickSettl
     return null;
   }, { refIdx: ref, sel: INTERACTIVE_SELECTOR });
   if (!fallback) throw new Error(`Element @${ref} not found`);
-  await settleAfterClick(page, settleMs, null, options);
   return fallback;
 }
 
@@ -622,7 +629,7 @@ export async function clickBySelector(page: PwPage, selector: string, options?: 
     return { role, name };
   }).catch(() => null);
   await locator.scrollIntoViewIfNeeded().catch(() => {});
-  const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? startNavigationWatch(page) : null;
+  const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? await startNavigationWatch(page) : null;
   try {
     await locator.click();
     await settleAfterClick(page, settleMs, watch, options);

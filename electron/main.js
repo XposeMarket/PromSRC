@@ -2337,6 +2337,10 @@ function resolveNativeProfileDescriptor(profileId = '') {
   };
 }
 
+function nativeProfileDisplayLabel(profileId) {
+  try { return resolveNativeProfileDescriptor(profileId).label; } catch { return String(profileId || ''); }
+}
+
 function resolveNativePartition(sessionId, profileId) {
   if (profileId) return resolveNativeProfileDescriptor(profileId).key;
   const sid = String(sessionId || '').trim();
@@ -3211,7 +3215,7 @@ function broadcastNativeBrowserState(extra = {}) {
   nativeBrowserState.tabs = nativeTabsForSession(nativeBrowserState.sessionId, partition, tabId);
   nativeBrowserState.profile = partition ? nativeProfileFromPartition(partition) : nativeBrowserState.profile;
   nativeBrowserState.profileLabel = partition
-    ? resolveNativeProfileDescriptor(nativeBrowserState.profile).label
+    ? nativeProfileDisplayLabel(nativeBrowserState.profile)
     : nativeBrowserState.profileLabel;
   nativeBrowserState.partition = partition || nativeBrowserState.partition;
   // The tab on screen's waiting site-permission requests (the bar above the page).
@@ -3228,13 +3232,12 @@ function broadcastNativeBrowserState(extra = {}) {
 function nativeSessionStatePayload(sessionId, view, partition, extra = {}) {
   const meta = view ? refreshNativeViewMeta(view) : { url: 'about:blank', title: '', loading: false, lastError: '', tabId: '' };
   const registry = getNativeTabRegistry(sessionId, partition, false);
-  const activeTabId = String(registry?.activeTabId || meta.tabId || '').trim();
+  const activeTabId = String(view ? meta.tabId || '' : registry?.activeTabId || '').trim();
   const profile = nativeProfileFromPartition(partition);
-  const profileDescriptor = resolveNativeProfileDescriptor(profile);
   return {
     sessionId: String(sessionId || ''),
     profile,
-    profileLabel: profileDescriptor.label,
+    profileLabel: nativeProfileDisplayLabel(profile),
     partition,
     attached: extra.attached !== undefined ? extra.attached : true,
     url: meta.url || 'about:blank',
@@ -3636,9 +3639,10 @@ async function navigateNativeBrowserSurface({ action = '', url = '', sessionId =
   // Expected-target routing (sync/import reloads only): verify the observed tab before
   // resolving, so a newly selected tab is never reloaded or navigated instead.
   const guarded = !!(expectedProfileId || expectedTabId);
-  if (guarded) assertNativeTargetIdentity(sessionId, { profileId: expectedProfileId, tabId: expectedTabId });
-  const { view, wc, partition, tabId: resolvedTabId } = requireNativeViewForSession(sessionId, '', guarded ? expectedTabId : tabId);
-  presentNativeView(partition, resolvedTabId, sessionId);
+  const { view, wc, partition, tabId: resolvedTabId } = guarded
+    ? assertNativeTargetIdentity(sessionId, { profileId: expectedProfileId, tabId: expectedTabId })
+    : requireNativeViewForSession(sessionId, '', tabId);
+  if (!guarded) presentNativeView(partition, resolvedTabId, sessionId);
   const normalized = String(action || '').trim().toLowerCase();
   nativeViewMeta(view).lastError = '';
   let loadNote = '';
@@ -4483,7 +4487,7 @@ async function loginStateNativeBrowserSurface({ sessionId = '' } = {}) {
 
 // Import cookies (from the user's real Chrome via the paired extension) into
 // this chat's browser partition. Values never reach the model.
-async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [], expectedProfileId = '', expectedTabId = '' } = {}) {
+async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [], grantToken, expectedProfileId = '', expectedTabId = '' } = {}) {
   const list = Array.isArray(cookies) ? cookies.slice(0, 3000) : [];
   // Nothing to write: return before any identity or view resolution.
   if (!list.length) return { imported: 0, failedCount: 0, failed: [], byDomain: {}, url: '' };
@@ -4494,6 +4498,12 @@ async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [],
   let imported = 0; let failedCount = 0; const failed = []; const byDomain = {};
   try {
   for (const ck of list) {
+    // One-off explicit imports use their own approval; automatic imports carry a persistent grant generation.
+    if (grantToken !== undefined) {
+      let grant;
+      try { grant = JSON.parse(fs.readFileSync(path.join(RUNTIME_STATE_DIR, 'chrome-signin-sync.json'), 'utf8')); } catch {}
+      if (!grantToken || grant?.enabled !== true || (grant.token || grant.grantedAt) !== grantToken) throw new Error(`Consent revoked after ${imported} cookie writes`);
+    }
     assertNativeTargetIdentity(sessionId, expected);
     try {
       const host = String(ck.domain || '').replace(/^\./, '');

@@ -10,10 +10,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
-import { waitForPageSettle, settlePageWithin, supportsAdaptiveSettle, startNavigationWatch, CHROME_CLICK_SETTLE_MAX_MS } from '../src/gateway/browser/settle.ts';
-import { clickByRef, clickBySelector } from '../src/gateway/browser/snapshot.ts';
-
 const require = createRequire(import.meta.url);
+const { waitForPageSettle, settlePageWithin, supportsAdaptiveSettle, startNavigationWatch, CHROME_CLICK_SETTLE_MAX_MS } = require('../src/gateway/browser/settle.ts');
+const { clickByRef, clickBySelector } = require('../src/gateway/browser/snapshot.ts');
 const frames = require('../electron/native-browser-frames.js');
 const near = (ms) => Math.round(ms);
 
@@ -60,6 +59,8 @@ const near = (ms) => Math.round(ms);
   assert.equal(need({ selector: '#buy', ref: 7 }), false, 'selector wins over ref, so no scan');
   assert.equal(need({ selector: `[${frames.REF_ATTR}="4"]` }), true, 'selector naming ref stamps keeps the scan');
   assert.equal(need({ selector: `[${frames.FRAME_ATTR}]` }), true);
+  assert.equal(need({ selector: `[${frames.REF_ATTR.toUpperCase()}]` }), true);
+  assert.equal(need({ selector: String.raw`[\64 ata-sc-ref]` }), true);
   // Selector resolution is independent of the scan: a plain deep querySelector in
   // the main document, never a ref stamp (iframe content is unchanged: not reachable
   // by selector before or after).
@@ -94,8 +95,10 @@ const base = `http://127.0.0.1:${server.address().port}`;
 let browser = null;
 try {
   const { chromium } = await import('playwright');
-  for (const opts of [{ channel: 'chrome' }, { channel: 'msedge' }, {}]) {
-    try { browser = await chromium.launch({ headless: true, ...opts }); break; } catch {}
+  const linuxPaths = process.platform === 'linux' ? ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'].filter(p => require('node:fs').existsSync(p)).map(executablePath => ({ executablePath })) : [];
+  for (const opts of [{ channel: 'chrome' }, { channel: 'msedge' }, ...linuxPaths, {}]) {
+    try { browser = await chromium.launch({ headless: true, ...opts }); break; }
+    catch (error) { if (!/executable doesn't exist|distribution .* is not found/i.test(String(error))) throw error; }
   }
   if (!browser) {
     console.log('SKIP real-browser half: no launchable Chrome/Chromium (deterministic half passed)');

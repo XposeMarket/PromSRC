@@ -230,6 +230,8 @@ try {
   r = await maybeAutoSyncChromeSignins(empty.deps, { ...onInput, profileId: 'p-empty' });
   assert.equal(r.imported, 0);
   assert.deepEqual([empty.calls.importCookies, empty.calls.reload], [0, 0]);
+  assert.equal(r.synced, false);
+  assert.equal((await maybeAutoSyncChromeSignins(makeDeps().deps, { ...onInput, profileId: 'p-empty' })).synced, true);
 
   // Relay returned cookies but Electron wrote none: not reported as synced, not cached, no reload.
   const nothingWritten = makeDeps({ importCookies: async () => 0 });
@@ -377,6 +379,16 @@ try {
     assert.equal(ctx.resolveNativeProfileDescriptor('fake-profile').key, FAKE_PARTITION);
   }
 
+  // A completed open reports the loaded view even when another tab became active during load.
+  {
+    const env = makeEnv();
+    const { a } = env.seed('fake-tab-b');
+    Object.assign(env.ctx, { refreshNativeViewMeta: () => ({ tabId: 'fake-tab-a', url: 'https://a.invalid/' }) });
+    vm.runInContext([extractFn('nativeProfileDisplayLabel'), extractFn('nativeSessionStatePayload')].join('\n'), env.ctx);
+    const state = env.ctx.nativeSessionStatePayload(FAKE_SID, a, FAKE_PARTITION);
+    assert.deepEqual([state.activeTabId, state.url], ['fake-tab-a', 'https://a.invalid/']);
+  }
+
   // 2. Identity check: rejects unknown, changed and missing targets; never resolves or opens a view.
   {
     const env = makeEnv();
@@ -405,6 +417,14 @@ try {
     const done = await ok.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: twoCookies, ...expected, expectedProfileId: 'fake-profile' });
     assert.equal(done.imported, 2);
     assert.deepEqual([ok.calls.writes, ok.calls.flushes, ok.calls.ensure.length], [['fake-a', 'fake-b'], 1, 0]);
+
+    const revoked = makeEnv();
+    revoked.seed();
+    Object.assign(revoked.ctx, { fs, path, RUNTIME_STATE_DIR: dir });
+    const token = setChromeSigninGrant(true, grantFile).token;
+    revoked.calls.onWrite = () => { setChromeSigninGrant(false, grantFile); setChromeSigninGrant(true, grantFile); };
+    await assert.rejects(revoked.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: twoCookies, ...expected, grantToken: token }), /Consent revoked after 1/);
+    assert.deepEqual(revoked.calls.writes, ['fake-a']);
 
     const switched = makeEnv();
     switched.seed();

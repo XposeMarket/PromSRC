@@ -59,7 +59,7 @@ export interface NavigationWatch {
  * look quiet meanwhile. Pages without an event API (the extension relay shim)
  * get an inert watch.
  */
-export function startNavigationWatch(page: any): NavigationWatch {
+export async function startNavigationWatch(page: any): Promise<NavigationWatch> {
   let requested = false;
   let dcl = false;
   const pending = new Set<any>();
@@ -74,13 +74,31 @@ export function startNavigationWatch(page: any): NavigationWatch {
     } catch {}
   };
   const onRequestDone = (request: any) => { if (pending.delete(request)) wake(); };
-  const onDcl = () => { dcl = true; wake(); };
+  // Page-level DOMContentLoaded has no document identity. Use one ordered CDP
+  // event stream for both the document request and its lifecycle event.
+  let cdp: any;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    await cdp.send('Page.enable');
+    const { frameTree } = await cdp.send('Page.getFrameTree');
+    const frameId = frameTree.frame.id;
+    let loaderId = '';
+    cdp.on('Network.requestWillBeSent', (e: any) => {
+      if (e.type !== 'Document' || e.frameId !== frameId) return;
+      requested = true; dcl = false; loaderId = e.loaderId;
+    });
+    cdp.on('Page.lifecycleEvent', (e: any) => {
+      if (loaderId && e.frameId === frameId && e.loaderId === loaderId && e.name === 'DOMContentLoaded') { dcl = true; wake(); }
+    });
+    await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+    await cdp.send('Network.enable');
+  } catch { /* no correlated lifecycle signal: wait the navigation budget */ }
   const canListen = typeof page?.on === 'function' && typeof page?.off === 'function' && typeof page?.mainFrame === 'function';
   if (canListen) {
     page.on('request', onRequest);
     page.on('requestfinished', onRequestDone);
     page.on('requestfailed', onRequestDone);
-    page.on('domcontentloaded', onDcl);
+
   }
   const waitUntil = (predicate: () => boolean, ms: number) => new Promise<boolean>((resolve) => {
     if (predicate()) return resolve(true);
@@ -98,11 +116,12 @@ export function startNavigationWatch(page: any): NavigationWatch {
     waitForDomContentLoaded: (ms) => waitUntil(() => dcl, ms),
     dispose: () => {
       for (const w of Array.from(waiters)) waiters.delete(w);
+      if (cdp) void cdp.detach().catch(() => {});
       if (!canListen) return;
       try { page.off('request', onRequest); } catch {}
       try { page.off('requestfinished', onRequestDone); } catch {}
       try { page.off('requestfailed', onRequestDone); } catch {}
-      try { page.off('domcontentloaded', onDcl); } catch {}
+
     },
   };
 }

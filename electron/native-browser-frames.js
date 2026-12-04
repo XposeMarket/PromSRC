@@ -267,7 +267,7 @@ async function locateNativeFrameElement(wc, entry, { run = runInFrame, scroll = 
 function nativeTargetNeedsPreScan(payload = {}) {
   const selector = String(payload?.selector || '').trim();
   if (!selector) return true;
-  return selector.includes(REF_ATTR) || selector.includes(FRAME_ATTR);
+  return selector.includes('\\') || selector.toLowerCase().includes(REF_ATTR) || selector.toLowerCase().includes(FRAME_ATTR);
 }
 
 module.exports = {

@@ -4814,7 +4814,7 @@ async function runXScrapeOrphanSweep(): Promise<{ killed: number; removedProfile
   const procs = await findChromeProcessesByProfilePrefix(root, X_SCRAPE_PROFILE_PREFIX);
   for (const proc of procs) {
     if (isLiveXScrapeProfile(proc.profileDir, proc.debugPort, proc.pid)) continue;
-    if (await killProcessTree(proc.pid)) killed += 1;
+    if (await killProcessTree(proc.pid, proc.debugPort, proc.profileDir)) killed += 1;
   }
   let removedProfiles = 0;
   try {
