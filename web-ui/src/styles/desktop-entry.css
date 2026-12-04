@@ -30,6 +30,7 @@
 @import './desktop-rhythm.css';
 @import './page-rhythm.css';
 @import './chat-panels-rhythm.css';
+@import './settings-interior-rhythm.css';
 
 @media (min-width: 769px) {
   #chat-messages .chat-paint-paused *,
