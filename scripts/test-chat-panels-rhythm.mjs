@@ -136,7 +136,8 @@ try {
     assert.equal(Math.round(m.preview.h), 40, `${tag}: preview device bar is 40px (${m.preview.h})`);
     assert.equal(Math.round(m.preview.inset), 12, `${tag}: preview bar controls start 12px in (${m.preview.inset})`);
     for (const h of m.preview.devH) assert.equal(Math.round(h), 28, `${tag}: device buttons are 28px (${m.preview.devH})`);
-    for (const r of m.preview.devR) assert.equal(r, '8px', `${tag}: device buttons use 8px corners`);
+    for (const r of m.preview.devR) assert.equal(r, '0px', `${tag}: device buttons are plain text, no chip corners`);
+    assert.match(m.preview.active, /rgba\(0, 0, 0, 0\)$/, `${tag}: active device button has no tinted fill (${m.preview.active})`);
     assert.doesNotMatch(m.preview.active, SKY, `${tag}: active device button uses the theme accent (${m.preview.active})`);
     assert.doesNotMatch(m.preview.stageBg, SKY, `${tag}: phone-frame stage has no blue glow (${m.preview.stageBg})`);
     assert.equal(m.preview.responsivePad, '12px', `${tag}: responsive preview sits 12px inside the panel`);

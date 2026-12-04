@@ -117,11 +117,13 @@ export async function createTerminalView({ host, runId, onChange, onReopen }) {
     const exit = run.exitCode == null ? '' : ` · exit ${run.exitCode}`;
     const stateLabel = live ? 'Running' : (user ? 'Ended' : `Exited${exit}`);
     const size = run.pty ? `pty ${term.cols}×${term.rows}` : 'output only';
-    const typing = view.approvalMode === 'lite' ? 'Lite mode: types without asking' : 'types with your approval';
+    // The footer stays short: state, size, and an eye icon. Who can read it and how
+    // Prom's typing is approved live in the eye's tooltip, not as standing text.
+    const typing = view.approvalMode === 'lite' ? 'Lite mode: commands it types run without asking.' : 'Commands it types need your approval.';
     const right = user
-      ? `<span class="rp-term-eye" title="Prom can read this terminal from this chat only. Commands it types follow your approval setting."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></svg>Prom can read this · ${typing}</span>`
+      ? `<span class="rp-term-eye" role="img" aria-label="Prom can read this terminal" title="Prom can read this terminal from this chat only. ${typing}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></svg></span>`
       : `<span class="rp-term-eye">Started by Prom${run.pty ? '' : ' · read-only'}</span>`;
-    status.innerHTML = `<span class="rp-term-state${live ? ' is-live' : ''}"><i></i>${E(stateLabel)}</span><span>${E(size)}</span>${user ? '<span>Ended terminals keep their scrollback</span>' : ''}${right}`;
+    status.innerHTML = `<span class="rp-term-state${live ? ' is-live' : ''}"><i></i>${E(stateLabel)}</span><span>${E(size)}</span>${right}`;
     inputForm.hidden = !(live && !run.pty && run.stdinOpen);
     term.options.disableStdin = !interactive();
     if (!live) {

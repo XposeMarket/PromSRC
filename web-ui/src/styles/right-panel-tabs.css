@@ -83,7 +83,7 @@
 #canvas-panel .rp-dot.is-loading { background: #e0b44c; box-shadow: 0 0 0 3px rgba(224,180,76,.16); animation: rp-loading .8s ease-in-out infinite alternate; }
 @keyframes rp-loading { to { opacity: .35; } }
 #canvas-panel .rp-dirty { width: 6px; height: 6px; border-radius: 50%; background: var(--rp-gold); flex: none; }
-#canvas-panel .rp-you { font-size: 9.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--rp-gold); border: 1px solid color-mix(in srgb, var(--rp-gold) 35%, transparent); border-radius: 5px; padding: 2px 5px 1px; line-height: 1; }
+#canvas-panel .is-term.is-prom { color: var(--rp-gold); }
 #canvas-panel #canvas-tabs .rp-tab-add {
   flex: 0 0 40px; width: 40px; display: grid; place-items: center; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--rp-muted); cursor: pointer;
 }
@@ -108,10 +108,10 @@
 }
 #canvas-panel .rp-btn:hover, #canvas-panel .rp-save > button:hover { color: var(--rp-text); background: var(--rp-fill-2); }
 #canvas-panel .rp-btn .rp-i { width: 14px; height: 14px; }
-#canvas-panel .rp-btn-gold, #canvas-panel .rp-design-btn[data-creative-mode-btn] {
+#canvas-panel .rp-btn-gold {
   color: var(--rp-gold) !important; border-color: color-mix(in srgb, var(--rp-gold) 35%, transparent) !important; background: color-mix(in srgb, var(--rp-gold) 8%, transparent) !important;
 }
-#canvas-panel .rp-design-btn[data-active="true"] { background: color-mix(in srgb, var(--rp-gold) 20%, transparent) !important; }
+/* Design is a plain text button (no tinted chip); chat-panels-rhythm.css styles it with the device picker. */
 #canvas-panel .rp-seg { display: inline-flex; align-items: stretch; height: 28px; border: 1px solid var(--rp-line2); border-radius: 8px; overflow: hidden; background: color-mix(in srgb, var(--rp-text) 4%, transparent); }
 #canvas-panel .rp-seg > button { border: 0; background: transparent; padding: 0 11px; color: var(--rp-muted); font: 700 11.5px/1 var(--t-font-ui); cursor: pointer; }
 #canvas-panel .rp-seg > button:hover { color: var(--rp-text); }

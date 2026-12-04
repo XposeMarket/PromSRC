@@ -79,8 +79,8 @@ function render() {
     const snap = agentStatusFor(binding.agentId);
     const off = snap && !snap.enabled;
     host.hidden = false;
-    host.innerHTML = `<button type="button" class="ea-switcher-btn" disabled aria-label="This chat runs on ${esc(agentName(binding.agentId))}">
-        ${agentLogoHtml(binding.agentId)}<span>${esc(agentName(binding.agentId))}</span></button>
+    host.innerHTML = `<button type="button" class="ea-switcher-btn" disabled aria-label="This chat runs on ${esc(agentName(binding.agentId))}" title="This chat runs on ${esc(agentName(binding.agentId))}">
+        ${agentLogoHtml(binding.agentId)}<span class="ea-switcher-name">${esc(agentName(binding.agentId))}</span></button>
       <span class="ea-quiet-line">${off ? `${esc(agentName(binding.agentId))} is turned off. Turn it on in Settings &gt; Agents &amp; imports to continue.` : (binding.agentId === 'openai-dots' ? 'Your dot\'s ongoing chat, same as in ChatGPT' : `${esc(agentName(binding.agentId))} runs this chat${binding.cwd ? ` in ${esc(shortPath(binding.cwd))}` : ''}`)}</span>`;
     setHarnessModel(binding.agentId);
     return;
@@ -94,8 +94,8 @@ function render() {
   const choice = getAgentChoice();
   const chosen = choice.id !== 'prometheus' ? agentStatusFor(choice.id) : null;
   host.hidden = false;
-  host.innerHTML = `<button type="button" class="ea-switcher-btn" data-ea="toggle" aria-haspopup="menu" aria-expanded="${ui.menuOpen}" title="Who runs this chat">
-      ${agentLogoHtml(chosen ? chosen.id : 'prometheus')}<span>${esc(chosen ? chosen.name : 'Prometheus')}</span><span class="ea-caret" aria-hidden="true">▾</span></button>
+  host.innerHTML = `<button type="button" class="ea-switcher-btn" data-ea="toggle" aria-haspopup="menu" aria-expanded="${ui.menuOpen}" aria-label="Who runs this chat: ${esc(chosen ? chosen.name : 'Prometheus')}" title="Who runs this chat: ${esc(chosen ? chosen.name : 'Prometheus')}">
+      ${agentLogoHtml(chosen ? chosen.id : 'prometheus')}<span class="ea-switcher-name">${esc(chosen ? chosen.name : 'Prometheus')}</span><span class="ea-caret" aria-hidden="true">▾</span></button>
     ${ui.menuOpen ? menuHtml(agents, choice) : ''}`;
   setHarnessModel(chosen ? chosen.id : null);
 }
