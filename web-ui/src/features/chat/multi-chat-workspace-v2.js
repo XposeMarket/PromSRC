@@ -605,13 +605,31 @@ function ensureTabStrip() {
   mainShell.insertBefore(strip, mainShell.firstElementChild);
   // Tabs past the edge (a narrow chat column with the right panel open):
   // a +N button pinned to the strip's end with a menu of every open chat.
-  attachTabOverflow(strip, {
+  const overflow = attachTabOverflow(strip, {
     itemSelector: '.prom-multi-chat-tab', className: 'prom-multi-chat-overflow', placement: 'inside',
     labelOf: (el) => el.querySelector('.prom-multi-chat-tab-title')?.textContent || 'Chat',
     clickTarget: (el) => el.querySelector('.prom-multi-chat-tab-open'),
     isActive: (el) => el.classList.contains('is-main'),
   });
+  reserveTopbarControls(strip, overflow, mainShell);
   return strip;
+}
+
+// The window controls (stats, theme, panel toggle) float over the strip's right end.
+// Reserve exactly their width plus the 16px edge and a 16px gap, so a narrow column
+// (Canvas docked: stats hidden, two buttons left) keeps its tabs and "+" visible
+// instead of reserving a fixed 270px and showing the overflow pill on top of "+".
+function reserveTopbarControls(strip, overflow, shell) {
+  const controls = shell?.closest?.('.main-shell-wrap')?.querySelector?.(':scope > .topbar > .topbar-right');
+  if (!controls || typeof ResizeObserver !== 'function') return;
+  const sync = () => {
+    const width = Math.ceil(controls.getBoundingClientRect().width || 0);
+    if (width > 0) strip.style.setProperty('--prom-multi-chat-end-reserve', `${width + 32}px`);
+    else strip.style.removeProperty('--prom-multi-chat-end-reserve');
+    overflow?.update?.();
+  };
+  new ResizeObserver(sync).observe(controls);
+  sync();
 }
 
 function tabViewModel() {

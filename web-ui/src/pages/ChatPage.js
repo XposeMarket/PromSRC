@@ -41443,6 +41443,14 @@ function initCanvasEditor() {
     if (tab.mode === 'preview') canvasUpdatePreview();
     canvasRenderTabs();
   });
+  // CodeMirror loads lazily: a file opened while it was still loading (the first file
+  // opened into a closed Canvas) found no editor and showed an empty page. Load it now.
+  const pendingTab = canvasTabs.find((t) => t.id === activeCanvasTabId);
+  if (pendingTab) {
+    setCanvasEditorValue(pendingTab.content || '');
+    canvasEditor.setOption('mode', pendingTab.language || 'null');
+    setTimeout(() => canvasEditor?.refresh(), 10);
+  }
 }
 
 function canvasNewFile() {

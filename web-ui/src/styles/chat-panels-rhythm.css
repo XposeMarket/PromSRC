@@ -1,0 +1,129 @@
+/* Chat + right panel rhythm pass (Raul, Dec 2026: "do a spacing test with the right and
+   left panels on the chat page ... the right panel itself, browser/terminal/file canvas
+   (code, preview and the phone viewports), video mode"). Measured on the real app at
+   1440x900 with the panel dragged to 420-992px. Loaded after desktop-rhythm.css and uses
+   its scale (--pm-space-*). Desktop only; the phone keeps its own Canvas sheet.
+   - The chat column itself already shares one track (desktop-browser-layout.css), and
+     the chat tab strip now reserves only the real width of the window controls
+     (multi-chat-workspace-v2.js), so one tab beside a docked Canvas no longer shows
+     the overflow pill on top of the "+" button.
+   - Every second toolbar row in the panel (File/Preview bar, preview device bar, browser
+     address bar, terminal bar, Studio header) is 40px tall with a 12px side inset and
+     28px controls with 8px corners (the preview bar was 45px, the browser bar 51px, the
+     device buttons 23px, Export 24px).
+   - Preview device buttons and the phone-frame stage use the theme accent and surface,
+     not a hard-coded sky blue; the gray skin's browser and preview surfaces follow the
+     theme like the other skins.
+   - Terminal text sits 12px from every edge (was 16px left, 6px right).
+   - The Sources card floats 16px from the tab strip and the window edge (was 14/16).
+   Regression: scripts/test-chat-panels-rhythm.mjs. */
+
+@media (min-width: 901px) {
+  /* ── Sources card: 16px from the tab strip and from the window edge ───── */
+  body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open) {
+    top: calc(var(--prom-multi-chat-tabs-height, 40px) + var(--pm-space-4, 16px)) !important;
+  }
+
+  /* ── Panel toolbars: one row height, one inset, one control size ──────── */
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-toolbar {
+    box-sizing: border-box !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    padding: 0 var(--pm-space-3, 12px) !important;
+    gap: var(--pm-space-2, 8px) !important;
+    background: var(--rp-bg) !important;
+    border-bottom: 1px solid var(--rp-line) !important;
+  }
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-toolbar > div:first-child {
+    gap: 6px !important;
+  }
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-toolbar .rp-design-btn { margin-right: 2px; }
+  body:not(.pm-mobile-active) #canvas-panel .canvas-preview-device-btn {
+    box-sizing: border-box;
+    height: 28px;
+    padding: 0 10px;
+    margin: 0;
+    border: 1px solid var(--rp-line2);
+    border-radius: 8px;
+    background: var(--rp-fill);
+    color: var(--rp-muted);
+    font: 700 11.5px/1 var(--t-font-ui);
+  }
+  body:not(.pm-mobile-active) #canvas-panel .canvas-preview-device-btn:hover {
+    border-color: var(--rp-line2);
+    background: var(--rp-fill-2);
+    color: var(--rp-text);
+  }
+  body:not(.pm-mobile-active) #canvas-panel .canvas-preview-device-btn.active {
+    border-color: color-mix(in srgb, var(--rp-gold) 35%, transparent);
+    background: color-mix(in srgb, var(--rp-gold) 12%, transparent);
+    color: var(--rp-gold);
+  }
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-size-label {
+    font-size: 10.5px;
+    color: var(--rp-dim);
+  }
+
+  /* Preview stage: a responsive page sits 12px inside the panel; phone frames sit on
+     the theme surface instead of a blue glow. */
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-shell[data-device="responsive"] #canvas-preview-stage {
+    padding: var(--pm-space-3, 12px) !important;
+  }
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-shell #canvas-preview-stage,
+  body:not(.pm-mobile-active) #canvas-panel #canvas-preview-shell {
+    background: var(--pm-studio-surface, var(--rp-bg-2, var(--bg))) !important;
+    background-image: none !important;
+  }
+
+  /* Browser: address bar is the panel's second row (40px, 12px inset, 28px buttons). */
+  body:not(.pm-mobile-active) #canvas-panel #browser-canvas-live-card > div:first-child {
+    box-sizing: border-box !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    padding: 0 var(--pm-space-3, 12px) !important;
+    gap: 6px !important;
+    border-bottom: 1px solid var(--rp-line) !important;
+  }
+  body:not(.pm-mobile-active) #canvas-panel :is(#browser-canvas-back-btn, #browser-canvas-forward-btn, #browser-canvas-reload-btn) {
+    width: 28px !important;
+    height: 28px !important;
+    border-color: var(--rp-line2) !important;
+    background: var(--rp-fill) !important;
+    color: var(--rp-muted) !important;
+  }
+  body:not(.pm-mobile-active) #canvas-panel #browser-canvas-live-card > div:first-child > div:has(> #browser-canvas-address-input) {
+    height: 28px;
+    box-sizing: border-box;
+    margin-left: 2px !important;
+    border-color: var(--rp-line2) !important;
+    background: var(--rp-bg-2, rgba(0, 0, 0, .2)) !important;
+  }
+  body:not(.pm-mobile-active) #canvas-panel #browser-canvas-address-input { height: 26px !important; color: var(--rp-text) !important; }
+  body:not(.pm-mobile-active) #canvas-panel #browser-canvas-open-btn {
+    border-color: color-mix(in srgb, var(--rp-gold) 35%, transparent) !important;
+    background: color-mix(in srgb, var(--rp-gold) 12%, transparent) !important;
+    color: var(--rp-gold) !important;
+  }
+  /* The gray skin missed the shared studio-surface rules, so its browser kept the
+     legacy sky-blue wash. */
+  :root[data-skin="gray"] body:not(.pm-mobile-active) :is(#canvas-browser-shell, #canvas-browser-shell > div:first-child, #browser-canvas-layout, #browser-canvas-live-card, #browser-canvas-live-card > div:first-child, #browser-canvas-empty, #browser-canvas-side-col > div, #browser-canvas-frame-wrap) {
+    background: var(--pm-studio-surface, var(--rp-bg, var(--bg))) !important;
+    background-image: none !important;
+    border-color: var(--line) !important;
+  }
+
+  /* Terminal: text 12px from every edge. */
+  body:not(.pm-mobile-active) #canvas-panel .rp-term-screen {
+    padding: var(--pm-space-3, 12px) !important;
+  }
+
+  /* Launcher: cards and search share the 12px card corner used across the app. */
+  body:not(.pm-mobile-active) #canvas-panel :is(.rp-card, .rp-search) { border-radius: 12px; }
+
+  /* Video Studio header: Export matches the other 28px header controls. */
+  body:not(.pm-mobile-active) #canvas-panel .ce-editor-header .ce-export-trigger-btn {
+    height: 28px;
+    border-radius: 8px;
+    padding: 0 12px;
+  }
+}
