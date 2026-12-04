@@ -25,7 +25,7 @@ body.pm-mobile-active .pm-mobile-empty-chat .pm-glance :is(.pm-glance-quote, .pm
   margin-left: 0;
   margin-right: 0;
 }
-body.pm-mobile-active #pm-new-chat-context-dock.ea-new-chat-context.pm-new-chat-context-dock .pm-new-chat-context-row {
+body.pm-mobile-active #pm-new-chat-context-dock:is(.ea-new-chat-context, .pm-new-chat-context-dock) .pm-new-chat-context-row {
   padding-left: 0;
   padding-right: 0;
 }

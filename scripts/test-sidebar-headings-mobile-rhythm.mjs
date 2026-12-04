@@ -78,7 +78,12 @@ try {
 
   // ── Mobile ─────────────────────────────────────────────────────────────
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const label of ['p1', 'palette']) {
+  // Both dock states: the plain dock (default app) and the external-agents dock.
+  const mobileCases = ['p1', 'palette'].flatMap((skin) => [
+    { label: `${skin} plain dock`, palette: skin === 'palette', dock: 'pm-new-chat-context-dock' },
+    { label: `${skin} external agents dock`, palette: skin === 'palette', dock: 'pm-new-chat-context-dock ea-new-chat-context' },
+  ]);
+  for (const { label, palette, dock } of mobileCases) {
     await page.setContent(`<!doctype html>
       <link rel="stylesheet" href="http://fixture.test/src/styles/mobile-entry.css">
       <link rel="stylesheet" href="http://fixture.test/src/styles/mobile-composer-stack.css">
@@ -88,7 +93,7 @@ try {
       <style>html,body{margin:0} *,*::before,*::after{transition:none!important;animation:none!important}</style>
       <body class="pm-mobile-active"><div class="pm-app"><div class="pm-page pm-chat-mode-launcher-active">
         <div class="pm-body pm-chat-body"><div class="pm-chat-thread"><div class="pm-mobile-empty-chat" id="busy">${busy}</div><div class="pm-mobile-empty-chat" id="quiet">${quiet}</div></div></div>
-        <div id="pm-new-chat-context-dock" class="pm-new-chat-context-dock ea-new-chat-context">
+        <div id="pm-new-chat-context-dock" class="${dock}">
           <button class="pm-new-chat-context-row" id="ctx" type="button"><span class="pm-new-chat-context-icon" id="ctx-icon" style="display:inline-flex;width:20px;height:20px">${icon}</span><span>Prometheus</span></button>
         </div>
         <div class="pm-composer" id="pm-composer"><div class="pm-composer-row">
@@ -102,7 +107,7 @@ try {
       document.documentElement.setAttribute('data-theme', 'dark');
       document.documentElement.setAttribute('data-skin', palette ? 'poseidon' : 'p1');
       if (palette) document.documentElement.setAttribute('data-skin-kind', 'palette');
-    }, label === 'palette');
+    }, palette);
     await ready();
     await page.waitForTimeout(120);
     const m = await page.evaluate(() => {
