@@ -29,7 +29,8 @@ assert.match(sourceCreate, /api\('\/api\/agents'/, 'Bot creation must use the fi
 assert.match(sourceCreate, /\/agent-md`/, 'Bot creation must persist the identity through the canonical AGENT.md route');
 assert.doesNotMatch(sourceCreate, /spawn_subagent|create_if_missing|\/spawn['"`]/, 'user Bot creation must not depend on the dynamic worker/spawn contract');
 assert.doesNotMatch(sourceCreate, /api\([^\n]*(?:memory-md|heartbeat-md)/, 'Bot creation must not eagerly create memory or heartbeat files');
-assert.match(sourceCreate, /does not become a tool allowlist, success criteria, timeout, or heartbeat policy/, 'UI must explain the identity/runtime-policy boundary');
+assert.match(sourceCreate, /Saved as the Bot's Purpose\. Tools and schedules are set later\./, 'UI must state the identity/runtime-policy boundary in one line');
+assert.doesNotMatch(sourceCreate, /prom-bot-create-(?:copy|note|kicker)"/, 'Bot creator keeps the title alone: no kicker, explainer paragraph or file-policy note (clean-ui-rhythm restraint pass)');
 
 assert.match(sourceBridge, /settings-agents-new-btn/, 'Settings + New must be routed to the shared Bot creator');
 assert.match(sourceBridge, /removeAttribute\('onclick'\)/, 'legacy Settings creation handler must be removed before wiring the new creator');

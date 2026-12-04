@@ -183,3 +183,5 @@ This is a branch-sensitive note. Once #567 merges, update this table against the
 
 
 When implementing account-required behavior in the PR worktree, keep the unauthenticated bootstrap path minimal: allow only the endpoints required to discover public account config/status and establish login, then gate application state behind the authenticated session. Verify gateway-token checks still run before account-session checks on protected APIs. A UI redirect alone is not access control, and enabling account gating must not make logout or password recovery unreachable.
+
+Intro tutorial: the card never covers its target, traps and restores focus, and Replay works even when clicked before lazy Settings loads (index.html shims queue the call); on phones it replays the phone tour with 44px controls inside the viewport, dropping `optional` steps whose target is absent. Test: `node scripts/test-intro-settings-entry.mjs` (`--webkit` for real WebKit).

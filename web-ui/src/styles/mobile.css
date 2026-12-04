@@ -11566,7 +11566,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 .pm-pill.active   { background: rgba(47,174,102,.14); color: var(--pm-green); }
 .pm-pill.running  { background: rgba(125,107,214,.14); color: var(--pm-purple); }
 .pm-pill.builtin  { background: rgba(125,107,214,.12); color: var(--pm-purple); }
-.pm-pill.gray     { background: rgba(80,60,40,.08); color: var(--pm-text-soft); }
+.pm-pill.gray     { background: color-mix(in srgb, var(--pm-text-soft) 12%, transparent); color: var(--pm-text-soft); }
 .pm-pill.orange   { background: var(--pm-orange-soft); color: var(--pm-orange); }
 .pm-schedule-desc { font-size: 14px; color: var(--pm-text-soft); margin: 10px 0 12px; line-height: 1.45; }
 .pm-schedule-meta {

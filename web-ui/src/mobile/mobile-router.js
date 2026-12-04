@@ -26,7 +26,12 @@ import {
   onGatewayCatalogChanged,
 } from './mobile-gateway-catalog.js';
 import { connectWS, ensureWSConnected } from '../ws.js';
-import { buildMobileSettingsHandoffUrl } from '../settings-return.js';
+import {
+  buildMobileSettingsHandoffUrl,
+  consumeMobileTutorialReplay,
+  hasPendingMobileTutorialReplay,
+  settingsHandoffParentUrl,
+} from '../settings-return.js';
 import {
   agentOwnedMobileRoute,
   forgetMobileChatTabRoute,
@@ -247,7 +252,15 @@ function openMobileSettings(section = '') {
   // to the full app document once, then the shared desktop settings modal can
   // remain the single authoritative settings surface.
   if (!modal) {
-    window.location.assign(buildMobileSettingsHandoffUrl(window.location, tab));
+    const handoffUrl = buildMobileSettingsHandoffUrl(window.location, tab);
+    // This entry stays behind the handoff document. If it is a Settings route,
+    // Back to app lands on it and hands off again (loop), so rewrite it to the
+    // Settings parent before leaving.
+    const parentUrl = settingsHandoffParentUrl(window.location);
+    if (parentUrl) {
+      try { window.history.replaceState(window.history.state, '', parentUrl); } catch {}
+    }
+    window.location.assign(handoffUrl);
     return true;
   }
   document.body.classList.add('pm-mobile-overlay-open');
@@ -574,6 +587,7 @@ function render() {
     if (renderGeneration === mobileRenderGeneration && slot.isConnected !== false) {
       slot.dataset.mobileRouteState = 'ready';
       slot.removeAttribute('aria-busy');
+      runPendingPhoneTutorial();
     }
     return result;
   }).catch((error) => {
@@ -584,6 +598,36 @@ function render() {
     slot.removeAttribute('aria-busy');
     throw error;
   });
+}
+
+// Settings > Replay tutorial on a phone sets a one-shot same-tab marker in the
+// handoff document, then returns here. Run the tour on the chat surface with
+// phone targets (the composer, model badge, menu, tab bar and More button).
+let phoneTutorialActive = false;
+function runPendingPhoneTutorial() {
+  if (phoneTutorialActive || window.__pmMobilePairingActive || !hasPendingMobileTutorialReplay()) return;
+  const route = mobileRouteFromLocation();
+  if (route.page !== 'chat') {
+    const path = String(window.location.pathname || '').startsWith('/mobile/') ? '/mobile' : window.location.pathname;
+    try { window.history.replaceState(window.history.state, '', `${path}${window.location.search}#mobile/chat`); } catch {}
+    safeRender();
+    return;
+  }
+  phoneTutorialActive = true;
+  const startedAt = Date.now();
+  const waitForComposer = () => {
+    if (!document.getElementById('pm-composer-input')) {
+      if (Date.now() - startedAt < 5000) { window.setTimeout(waitForComposer, 120); return; }
+      phoneTutorialActive = false;
+      return;
+    }
+    if (!consumeMobileTutorialReplay()) { phoneTutorialActive = false; return; }
+    import('../onboarding/tutorial-overlay.js')
+      .then(({ showTutorial, PHONE_TOUR_STEPS }) => showTutorial({ steps: PHONE_TOUR_STEPS }))
+      .catch((error) => console.warn('[mobile] tutorial replay failed:', error))
+      .finally(() => { phoneTutorialActive = false; });
+  };
+  window.setTimeout(waitForComposer, 300);
 }
 
 function renderMobileBootError(err) {
@@ -703,6 +747,8 @@ window.addEventListener('popstate', safeRender);
 window.addEventListener('pm-device-revoked', safeRender);
 window.addEventListener('online', recoverMobileBootSurface);
 window.addEventListener('pageshow', recoverMobileBootSurface);
+// A bfcache-restored page does not re-render; pick up a pending replay here.
+window.addEventListener('pageshow', () => runPendingPhoneTutorial());
 window.addEventListener('focus', () => {
   const route = mobileRouteFromLocation();
   const focusedDedicatedComposer = isDedicatedAgentChatRoute(route)

@@ -260,32 +260,57 @@ body:not(.pm-mobile-active) #settings-modal .settings-sidebar-top {
 .prom-tour-card[data-place="left"] .prom-tour-arrow { left: 100%; border-bottom: 0; border-left: 0; }
 .prom-tour-card.centered .prom-tour-arrow { display: none; }
 .prom-tour-card {
-  position: absolute; width: min(340px, calc(100vw - 16px)); pointer-events: auto;
+  position: absolute; box-sizing: border-box; width: min(340px, calc(100vw - 16px)); pointer-events: auto;
   background: var(--panel, #fff); color: var(--text, #222);
   border: 1px solid var(--line, #e3e3e3); border-radius: 14px;
   box-shadow: 0 24px 60px rgba(0,0,0,.4);
-  padding: 16px 18px 14px;
+  padding: 16px;
   transition: left 260ms cubic-bezier(.2,.8,.2,1), top 260ms cubic-bezier(.2,.8,.2,1);
 }
 .prom-tour-card.centered { left: 50% !important; top: 50% !important; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 16px)); }
 .prom-tour-card.enter .prom-tour-title, .prom-tour-card.enter .prom-tour-body { animation: prom-tour-in 220ms ease-out; }
 @keyframes prom-tour-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-.prom-tour-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.prom-tour-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .prom-tour-count { font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--brand, var(--t-accent)); }
 .prom-tour-skip {
   border: none; background: none; cursor: pointer; font: inherit; font-size: 12px;
-  color: var(--muted, #777); padding: 2px 4px; border-radius: 6px;
+  color: var(--muted, #777); padding: 4px 8px; margin-right: -8px; border-radius: 8px;
 }
 .prom-tour-skip:hover { color: var(--text, #222); }
-.prom-tour-title { margin: 0 0 6px; font-size: 16px; font-weight: 700; }
+.prom-tour-title { margin: 0 0 8px; font-size: 16px; font-weight: 700; }
 .prom-tour-body { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--muted, #555); }
-.prom-tour-bottom { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; gap: 10px; }
-.prom-tour-dots { display: flex; gap: 5px; }
+.prom-tour-bottom { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; gap: 8px; }
+.prom-tour-dots { display: flex; gap: 4px; }
 .prom-tour-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong, #ccc); transition: all 160ms ease; }
 .prom-tour-dot.active { background: var(--brand, var(--t-accent)); transform: scale(1.35); }
 .prom-tour-dot.done { background: var(--brand, var(--t-accent)); opacity: .45; }
 .prom-tour-actions { display: flex; gap: 8px; }
-.prom-tour-actions .prom-onb-btn { padding: 7px 14px; font-size: 12.5px; }
+.prom-tour-actions .prom-onb-btn { min-height: 32px; padding: 0 12px; font-size: 12.5px; }
+/* Phone app (/mobile): the tour sits on the phone theme tokens and type, not
+   the desktop --panel/--text fallbacks (which painted a white serif card). */
+body.pm-mobile-active #prom-tour-root { font-family: var(--pm-font, system-ui, sans-serif); }
+body.pm-mobile-active #prom-tour-root .prom-tour-card,
+body.pm-mobile-active #prom-tour-root .prom-tour-arrow {
+  background: var(--prom-surface); color: var(--prom-text); border-color: var(--prom-border);
+}
+body.pm-mobile-active #prom-tour-root .prom-tour-body,
+body.pm-mobile-active #prom-tour-root .prom-tour-skip { color: var(--prom-muted); }
+body.pm-mobile-active #prom-tour-root .prom-tour-count { color: var(--prom-accent); }
+body.pm-mobile-active #prom-tour-root .prom-tour-dot { background: var(--prom-border); }
+body.pm-mobile-active #prom-tour-root .prom-tour-dot.active,
+body.pm-mobile-active #prom-tour-root .prom-tour-dot.done { background: var(--prom-accent); }
+body.pm-mobile-active #prom-tour-root .prom-tour-spot { --tour-accent: var(--prom-accent); }
+body.pm-mobile-active #prom-tour-root .prom-onb-btn {
+  font-family: inherit; background: var(--prom-surface-secondary); color: var(--prom-text); border: 1px solid var(--prom-border);
+}
+body.pm-mobile-active #prom-tour-root .prom-onb-btn.primary {
+  background: var(--prom-accent); color: var(--prom-bg); border-color: transparent;
+}
+/* Phones: every tour control is a 44px touch target. */
+@media (pointer: coarse), (max-width: 760px) {
+  .prom-tour-actions .prom-onb-btn { min-height: 44px; min-width: 64px; padding: 0 16px; font-size: 14px; }
+  .prom-tour-skip { min-height: 44px; padding: 0 12px; margin: -8px -12px -8px 0; font-size: 13px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .prom-tour-spot, .prom-tour-card { transition: none; }
   .prom-tour-pulse { animation: none; opacity: 0; }

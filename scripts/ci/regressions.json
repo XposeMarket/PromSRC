@@ -835,6 +835,26 @@
       "name": "Verify run gates skip the model for idle schedule and heartbeat ticks (command and files gates)",
       "run": ["npm run test:schedule-precheck", "npm run test:heartbeat-run-gate"],
       "seconds": 30
+    },
+    {
+      "name": "Verify Settings sidebar filter shows and hides rows (13 to 1 to 0 to 13), the desktop header shares each panel's content edge in every skin, and phone Keyboard shortcuts fit without horizontal overflow",
+      "run": "node scripts/test-settings-rhythm.mjs",
+      "seconds": 20
+    },
+    {
+      "name": "Verify creation dialog rhythm (New Bot, Convert to Team and New Team share one shape; New Team is create-only by default)",
+      "run": "node scripts/test-creation-dialog-rhythm.mjs",
+      "seconds": 30
+    },
+    {
+      "name": "Verify static asset source fallback (no browser)",
+      "run": "node scripts/test-static-asset-source-fallback.mjs",
+      "seconds": 5
+    },
+    {
+      "name": "Verify intro tutorial never covers its target, traps and restores focus, phone replay runs phone steps with 44px controls inside the viewport, and phone Settings entry/exit/redirect guards (More tap, no Back-to-app loop)",
+      "run": "node scripts/test-intro-settings-entry.mjs",
+      "seconds": 15
     }
   ]
 }

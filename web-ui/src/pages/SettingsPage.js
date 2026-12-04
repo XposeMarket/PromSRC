@@ -1,4 +1,4 @@
-import { returnFromMobileSettings } from '../settings-return.js';
+import { requestMobileTutorialReplay, returnFromMobileSettings } from '../settings-return.js';
 import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
 
@@ -714,6 +714,12 @@ async function replayOnboardingTutorial() {
   const statusEl = document.getElementById('settings-onboarding-status');
   setSettingsStatus(statusEl, 'info', 'Opening tutorial...');
   try {
+    // Phone Settings handoff: closing navigates back to the phone app, so the
+    // tour runs there (phone controls) instead of in this leaving document.
+    if (requestMobileTutorialReplay(window.location, window)) {
+      closeSettings();
+      return;
+    }
     closeSettings();
     await showTutorial();
   } catch (err) {

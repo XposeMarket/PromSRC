@@ -49,6 +49,7 @@ import { getSessionStatus } from '../routes/account.router';
 import { handleCreativeCommandAck, handleCreativeCommandResult, markCreativeBridgeReady } from '../creative/command-bus';
 import { isProviderStatusChecking, readProviderStatusCache } from '../provider-status';
 import { readCachedGpuInfo } from '../gpu-detector';
+import { resolveStaticAssetSourceFallback } from './static-asset-source-fallback';
 
 let modelRuntimeStatusCache: any | null = null;
 let modelRuntimeStatusCheckedAt = 0;
@@ -369,6 +370,9 @@ function tryRawWebStaticFastPath(req: http.IncomingMessage, res: http.ServerResp
   } else if (pathname.startsWith('/static/')) {
     push(publicRoot, pathname);
     push(webUiRoot, pathname);
+    // Source mode only: /static/assets/* -> web-ui/src/assets/* (packaged roots above win).
+    const sourceAsset = webUiRoot === publicRoot ? null : resolveStaticAssetSourceFallback(pathname, webUiRoot);
+    if (sourceAsset) candidates.push({ root: webUiRoot, file: sourceAsset });
   } else if (pathname.startsWith('/assets/')) {
     push(path.join(root, 'assets'), pathname.slice('/assets/'.length));
   } else if (pathname.startsWith('/vendor/pretext/')) {
