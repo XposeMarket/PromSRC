@@ -280,3 +280,5 @@ The Creative gallery follows file-list continuation pages and deferred directori
 
 ### Chat menu: Sources
 Main chat’s **More (…) → Sources** opens a phone-sized dialog over the current conversation. Files is a tab in Sources, not a second menu action. Overview, Timeline, Files and Git use the desktop renderers, source classification, and Git inspector. `mobile-sources-panel.js` owns dialog state and uses the current chat's pinned mobile gateway; the separate subagent Sources sheet keeps its narrower scope. `/browse` still opens the workspace file browser.
+
+**Tutorial replay on phones:** Settings → General → Replay tutorial hands off through a one-shot sessionStorage `pm_mobile_tutorial_replay` flag (the Settings entry is rewritten to its parent first, so Back never loops) and runs the phone tour on phone controls; the model-badge step is `optional` and is dropped when no model is connected. Test: `node scripts/test-intro-settings-entry.mjs` (Chromium; `--webkit` for real WebKit).

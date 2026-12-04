@@ -103,15 +103,18 @@ function installStyles() {
     .team-prom-bot-manager-default { color:var(--sidebar-muted,var(--muted)); font-size:9px; }
     .prom-bot-convert-team-btn { border:1px solid var(--line); background:var(--panel-2); color:var(--text); border-radius:8px; padding:6px 9px; font:inherit; font-size:10px; font-weight:750; cursor:pointer; margin-left:auto; margin-right:6px; }
     .prom-bot-convert-team-modal { position:fixed; inset:0; z-index:10040; display:grid; place-items:center; background:rgba(0,0,0,.48); backdrop-filter:blur(8px); }
-    .prom-bot-convert-team-card { width:min(480px,calc(100vw - 32px)); border:1px solid var(--line); border-radius:16px; background:var(--panel); color:var(--text); box-shadow:0 28px 90px rgba(0,0,0,.38); padding:16px; }
-    .prom-bot-convert-team-card h3 { margin:0; font-size:15px; }
-    .prom-bot-convert-team-card p { margin:5px 0 12px; color:var(--muted); font-size:11px; line-height:1.45; }
-    .prom-bot-convert-team-card label { display:block; margin-top:9px; font-size:10px; font-weight:750; color:var(--muted); }
-    .prom-bot-convert-team-card input,.prom-bot-convert-team-card textarea { width:100%; box-sizing:border-box; margin-top:4px; border:1px solid var(--line); border-radius:9px; background:var(--panel-2); color:var(--text); padding:8px 10px; font:inherit; font-size:11px; }
-    .prom-bot-convert-team-card textarea { min-height:90px; resize:vertical; }
-    .prom-bot-convert-team-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
-    .prom-bot-convert-team-actions button { border:1px solid var(--line); border-radius:8px; padding:7px 11px; background:var(--panel-2); color:var(--text); font:inherit; font-size:11px; font-weight:750; cursor:pointer; }
-    .prom-bot-convert-team-actions .primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+    /* Shares the creation dialog rhythm with bot-create.js and the New Team modal (Dec 2026 audit:
+       card 16 / input 9 radii and a 33-word explainer before). Contract: scripts/test-creation-dialog-rhythm.mjs. */
+    .prom-bot-convert-team-card { width:min(480px,calc(100vw - 32px)); box-sizing:border-box; border:1px solid var(--line); border-radius:var(--pm-radius-shell,14px); background:var(--panel); color:var(--text); box-shadow:0 28px 90px rgba(0,0,0,.38); padding:var(--pm-space-5,24px); }
+    .prom-bot-convert-team-card h3 { margin:0; font-size:16px; line-height:1.25; font-weight:800; }
+    .prom-bot-convert-team-card p { margin:var(--pm-space-1,4px) 0 0; color:var(--muted); font-size:11px; line-height:1.4; }
+    .prom-bot-convert-team-card label { display:block; margin-top:var(--pm-space-4,16px); font-size:11px; font-weight:700; color:var(--muted); }
+    .prom-bot-convert-team-card input,.prom-bot-convert-team-card textarea { display:block; width:100%; box-sizing:border-box; margin-top:var(--pm-space-1,4px); border:1px solid var(--line); border-radius:var(--pm-radius-item,8px); background:var(--panel-2); color:var(--text); padding:0 var(--pm-space-3,12px); font:inherit; font-size:13px; }
+    .prom-bot-convert-team-card input { height:var(--pm-control-size,32px); }
+    .prom-bot-convert-team-card textarea { min-height:88px; padding:var(--pm-space-2,8px) var(--pm-space-3,12px); line-height:1.45; resize:vertical; }
+    .prom-bot-convert-team-actions { display:flex; justify-content:flex-end; gap:var(--pm-space-2,8px); margin-top:var(--pm-space-5,24px); }
+    .prom-bot-convert-team-actions button { height:var(--pm-control-size,32px); border:1px solid var(--line); border-radius:var(--pm-radius-item,8px); padding:0 var(--pm-space-4,16px); background:var(--panel-2); color:var(--text); font:inherit; font-size:13px; font-weight:700; cursor:pointer; }
+    .prom-bot-convert-team-actions .primary { background:var(--brand); border-color:var(--brand); color:var(--brand-contrast,#fff); }
   `;
   document.head.appendChild(style);
 }
@@ -176,7 +179,7 @@ function openConvertModal(groupId) {
   const modal = document.createElement('div');
   modal.id = CONVERT_MODAL_ID;
   modal.className = 'prom-bot-convert-team-modal';
-  modal.innerHTML = `<div class="prom-bot-convert-team-card" role="dialog" aria-modal="true" aria-label="Convert Prom Bot group to team"><h3>Convert to Team</h3><p>Keep ${esc(members.join(', '))} together, add a dedicated manager, shared mission/workspace, runs and autonomous coordination. The existing group transcript is imported as Team context.</p><label>Team name<input id="prom-bot-convert-name" maxlength="80" value="${esc(group.title || 'New Team')}"></label><label>Purpose<textarea id="prom-bot-convert-purpose" placeholder="What should this team own or accomplish?"></textarea></label><div class="prom-bot-convert-team-actions"><button type="button" data-action="cancel">Cancel</button><button type="button" class="primary" data-action="convert">Convert to Team</button></div></div>`;
+  modal.innerHTML = `<div class="prom-bot-convert-team-card" role="dialog" aria-modal="true" aria-label="Convert Prom Bot group to team"><h3>Convert to Team</h3><p>${esc(members.join(', '))} join with a manager. The group chat becomes Team context.</p><label>Team name<input id="prom-bot-convert-name" maxlength="80" value="${esc(group.title || 'New Team')}"></label><label>Purpose<textarea id="prom-bot-convert-purpose" placeholder="What should this team own or accomplish?"></textarea></label><div class="prom-bot-convert-team-actions"><button type="button" data-action="cancel">Cancel</button><button type="button" class="primary" data-action="convert">Convert to Team</button></div></div>`;
   modal.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (event.target === modal || target?.closest('[data-action="cancel"]')) closeConvertModal();

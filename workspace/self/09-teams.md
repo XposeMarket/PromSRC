@@ -79,6 +79,7 @@ PR #566 (“Teams simplify: event-driven manager wakes, 2-field goal, remove ~2.
 - **Manager can miss useful progress if event lacks correlation.** Preserve team ID, member ID, dispatch/task ID, source, status/result summary and artifact path through the event router/receipt.
 - **Dispatch may settle stale.** #564 added stale-dispatch settlement; test complete/fail, retry and handoff states when changing event-to-result code.
 - **Do not assume old functions remain.** #566 removed roughly 2.5K obsolete orchestration lines. Prefer live `team-manager-runner`, `team-event-router`, and `team-dispatch-runtime` symbols over archived docs.
+- **UI New Team is create-only by default.** `web-ui/src/pages/TeamsPage.js` posts `kickoffInitialReview:false` unless the user ticks "Start a manager review in 30 seconds · uses model quota" (reset to off on every open, including suggestion prefills); ticked keeps the old `kickoffAfterSeconds:30`. Group → Team conversion (`team-prom-bot-flow.js`) never kicks off. Do not reintroduce a silent default run; regression: `scripts/test-creation-dialog-rhythm.mjs`.
 
 ## How to change it safely
 

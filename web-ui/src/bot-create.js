@@ -47,8 +47,8 @@ function installStyles() {
   style.id = STYLE_ID;
   style.textContent = `
     #${CREATE_BUTTON_ID} {
-      display:inline-flex;align-items:center;justify-content:center;gap:7px;
-      min-height:32px;padding:7px 12px;border:1px solid var(--line);border-radius:9px;
+      display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;
+      height:var(--pm-page-btn-h,30px);padding:0 var(--pm-space-3,12px);border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);
       background:var(--panel-2);color:var(--text);font:inherit;font-size:12px;font-weight:800;
       cursor:pointer;transition:background .14s ease,border-color .14s ease,transform .14s ease;
       margin-left:auto;
@@ -59,7 +59,7 @@ function installStyles() {
 
     #${SIDEBAR_CREATE_BUTTON_ID} {
       position:absolute;right:6px;top:5px;z-index:2;width:26px;height:26px;padding:0;
-      display:grid;place-items:center;border:0;border-radius:7px;background:transparent;
+      display:grid;place-items:center;border:0;border-radius:var(--pm-radius-item,8px);background:transparent;
       color:var(--sidebar-muted,var(--muted));cursor:pointer;
     }
     #${SIDEBAR_CREATE_BUTTON_ID}:hover { background:var(--sidebar-item-hover,var(--panel-2));color:var(--text); }
@@ -71,38 +71,39 @@ function installStyles() {
       padding:24px;background:rgba(8,10,16,.54);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
     }
     #${MODAL_ID}.open { display:flex; }
+    /* Creation dialog rhythm (Dec 2026 audit): shell 14 / item 8 radii, 32px controls,
+       4-8-12-16-24 spacing. Before: card 18, fields 10, buttons 9, input padding 9px 11px.
+       Shared values with the New Team and Convert to Team dialogs.
+       Contract: scripts/test-creation-dialog-rhythm.mjs. */
     .prom-bot-create-card {
-      width:min(520px,calc(100vw - 32px));max-height:min(760px,calc(100vh - 40px));overflow:auto;
-      border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--text);
-      box-shadow:0 24px 80px rgba(0,0,0,.28);padding:22px;
+      width:min(480px,calc(100vw - 32px));max-height:min(760px,calc(100vh - 48px));overflow:auto;box-sizing:border-box;
+      border:1px solid var(--line);border-radius:var(--pm-radius-shell,14px);background:var(--panel);color:var(--text);
+      box-shadow:0 24px 80px rgba(0,0,0,.28);padding:var(--pm-space-5,24px);
     }
-    .prom-bot-create-head { display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:20px; }
-    .prom-bot-create-kicker { font-size:11px;font-weight:850;letter-spacing:.08em;text-transform:uppercase;color:var(--brand); }
-    .prom-bot-create-title { margin-top:4px;font-size:21px;line-height:1.15;font-weight:900;letter-spacing:-.02em; }
-    .prom-bot-create-copy { margin-top:6px;font-size:12px;line-height:1.5;color:var(--muted);max-width:390px; }
-    .prom-bot-create-close { width:32px;height:32px;display:grid;place-items:center;border:0;border-radius:9px;background:var(--panel-2);color:var(--muted);cursor:pointer; }
-    .prom-bot-create-close:hover { color:var(--text); }
-    .prom-bot-create-field { display:flex;flex-direction:column;gap:7px;margin-top:14px; }
-    .prom-bot-create-label { font-size:11px;font-weight:850;color:var(--text);letter-spacing:.01em; }
-    .prom-bot-create-label span { font-weight:600;color:var(--muted); }
+    .prom-bot-create-head { display:flex;align-items:center;justify-content:space-between;gap:var(--pm-space-3,12px);margin-bottom:var(--pm-space-2,8px); }
+    .prom-bot-create-title { font-size:16px;line-height:1.25;font-weight:800; }
+    .prom-bot-create-close { width:var(--pm-control-size,32px);height:var(--pm-control-size,32px);flex:0 0 auto;display:grid;place-items:center;border:0;border-radius:var(--pm-radius-item,8px);background:transparent;color:var(--muted);cursor:pointer; }
+    .prom-bot-create-close:hover { background:var(--panel-2);color:var(--text); }
+    .prom-bot-create-field { display:flex;flex-direction:column;gap:var(--pm-space-1,4px);margin-top:var(--pm-space-4,16px); }
+    .prom-bot-create-label { font-size:11px;font-weight:700;color:var(--muted); }
+    .prom-bot-create-label span { font-weight:600;opacity:.75; }
     .prom-bot-create-input,.prom-bot-create-textarea,.prom-bot-create-select {
-      width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;
+      width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);
       background:var(--panel-2);color:var(--text);font:inherit;font-size:13px;outline:none;
       transition:border-color .14s ease,box-shadow .14s ease;
     }
-    .prom-bot-create-input,.prom-bot-create-select { min-height:40px;padding:9px 11px; }
-    .prom-bot-create-textarea { min-height:92px;resize:vertical;padding:10px 11px;line-height:1.45; }
+    .prom-bot-create-input,.prom-bot-create-select { height:var(--pm-control-size,32px);padding:0 var(--pm-space-3,12px); }
+    .prom-bot-create-textarea { min-height:88px;resize:vertical;padding:var(--pm-space-2,8px) var(--pm-space-3,12px);line-height:1.45; }
     .prom-bot-create-input:focus,.prom-bot-create-textarea:focus,.prom-bot-create-select:focus {
       border-color:color-mix(in srgb,var(--brand) 65%,var(--line));box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 11%,transparent);
     }
-    .prom-bot-create-help { font-size:10px;line-height:1.45;color:var(--muted); }
-    .prom-bot-create-advanced { margin-top:16px;border-top:1px solid var(--line);padding-top:14px; }
-    .prom-bot-create-advanced summary { cursor:pointer;font-size:11px;font-weight:850;color:var(--muted);user-select:none; }
-    .prom-bot-create-note { margin-top:16px;padding:10px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);font-size:10.5px;line-height:1.5;color:var(--muted); }
-    .prom-bot-create-actions { display:flex;justify-content:flex-end;gap:9px;margin-top:20px; }
+    .prom-bot-create-help { font-size:11px;line-height:1.4;color:var(--muted); }
+    .prom-bot-create-advanced { margin-top:var(--pm-space-4,16px);border-top:1px solid var(--line);padding-top:var(--pm-space-3,12px); }
+    .prom-bot-create-advanced summary { cursor:pointer;font-size:11px;font-weight:700;color:var(--muted);user-select:none; }
+    .prom-bot-create-actions { display:flex;justify-content:flex-end;gap:var(--pm-space-2,8px);margin-top:var(--pm-space-5,24px); }
     .prom-bot-create-action {
-      min-height:36px;padding:8px 14px;border-radius:9px;border:1px solid var(--line);
-      background:var(--panel-2);color:var(--text);font:inherit;font-size:12px;font-weight:850;cursor:pointer;
+      height:var(--pm-control-size,32px);padding:0 var(--pm-space-4,16px);border-radius:var(--pm-radius-item,8px);border:1px solid var(--line);
+      background:var(--panel-2);color:var(--text);font:inherit;font-size:13px;font-weight:700;cursor:pointer;
     }
     .prom-bot-create-action.primary { border-color:var(--brand);background:var(--brand);color:var(--brand-contrast,#fff); }
     .prom-bot-create-action:disabled { opacity:.55;cursor:not-allowed; }
@@ -158,11 +159,7 @@ function ensureModal() {
   modal.innerHTML = `
     <div class="prom-bot-create-card" role="document">
       <div class="prom-bot-create-head">
-        <div>
-          <div class="prom-bot-create-kicker">Prom Bot</div>
-          <div class="prom-bot-create-title" id="prom-bot-create-title">Create a Bot</div>
-          <div class="prom-bot-create-copy">Create the identity first. Tools, skills, memory, schedules, and run policy can be configured later without asking Prometheus to architect the Bot.</div>
-        </div>
+        <div class="prom-bot-create-title" id="prom-bot-create-title">Create a Bot</div>
         <button class="prom-bot-create-close" type="button" data-bot-create-close aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
 
@@ -186,7 +183,7 @@ function ensureModal() {
         <div class="prom-bot-create-field">
           <label class="prom-bot-create-label" for="prom-bot-create-purpose">What is this Bot for? <span>optional</span></label>
           <textarea class="prom-bot-create-textarea" id="prom-bot-create-purpose" maxlength="1600" placeholder="Research, analysis, and fact-checking."></textarea>
-          <div class="prom-bot-create-help">This becomes the Bot's persistent <strong>Purpose</strong> in AGENT.md. It does not become a tool allowlist, success criteria, timeout, or heartbeat policy.</div>
+          <div class="prom-bot-create-help">Saved as the Bot's Purpose. Tools and schedules are set later.</div>
         </div>
 
         <details class="prom-bot-create-advanced">
@@ -194,15 +191,13 @@ function ensureModal() {
           <div class="prom-bot-create-field">
             <label class="prom-bot-create-label" for="prom-bot-create-model">Model override <span>optional</span></label>
             <input class="prom-bot-create-input" id="prom-bot-create-model" maxlength="180" autocomplete="off" placeholder="openai_codex/gpt-5.6-sol" />
-            <div class="prom-bot-create-help">Leave blank to inherit Prometheus's configured subagent/default model.</div>
+            <div class="prom-bot-create-help">Blank uses the default subagent model.</div>
           </div>
           <div class="prom-bot-create-field">
             <label class="prom-bot-create-label" for="prom-bot-create-instructions">Persistent identity instructions <span>optional</span></label>
             <textarea class="prom-bot-create-textarea" id="prom-bot-create-instructions" maxlength="4000" placeholder="How this Bot should consistently work or communicate."></textarea>
           </div>
         </details>
-
-        <div class="prom-bot-create-note">Memory and heartbeat files are intentionally not created here. MEMORY.md is created when the Bot first writes durable memory; heartbeat/schedule state is created only when you enable autonomy for this Bot.</div>
 
         <div class="prom-bot-create-actions">
           <button class="prom-bot-create-action" type="button" data-bot-create-close>Cancel</button>

@@ -113,6 +113,26 @@
     margin: 0 8px 12px !important;
   }
 
+  /* ── Settings: the main header shares the content column's left edge ──── */
+  /* Each panel is centred in its own column (980px by default; 820px for the
+     settings-kit panels) behind a clamp() gutter. The toolbar sat on the raw
+     gutter, so its title and the panel content differed by 80-96px on wide
+     panes. The toolbar's left padding now follows the column of the visible
+     panel (setSettingsTab sets display:block on it), never below the gutter. */
+  body:not(.pm-mobile-active) #settings-modal .settings-page-toolbar {
+    --settings-col: 980px;
+    padding-left: max(clamp(24px, 4vw, 58px), calc(50% - var(--settings-col) / 2 + clamp(24px, 4vw, 58px)));
+  }
+
+  body:not(.pm-mobile-active) #settings-modal .settings-page-main:has(> [style*="display: block"]:is(#settings-panel-system, #settings-panel-search, #settings-panel-agents, #settings-panel-shortcuts, #settings-panel-appearance, #settings-panel-models, .sk-page-legacy)) > .settings-page-toolbar {
+    --settings-col: 820px;
+  }
+
+  /* Agents is a 1180px wide column (settings.css), not a 980px one. */
+  body:not(.pm-mobile-active) #settings-modal .settings-page-main:has(> #settings-panel-agents[style*="display: block"]) > .settings-page-toolbar {
+    --settings-col: 1180px;
+  }
+
   /* ── Sidebar header icons: one stroke, centered ────────────────────────── */
   body:not(.pm-mobile-active) .sidebar-top-actions .sidebar-header-btn {
     align-items: center;

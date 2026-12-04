@@ -55,8 +55,10 @@ function sessionStore(windowRef) {
 
 export function resolveMobileSettingsReturnUrl(locationLike = globalThis.location) {
   const url = locationUrl(locationLike);
-  const route = normalizeMobileSettingsReturnRoute(url.searchParams.get(MOBILE_SETTINGS_RETURN_PARAM));
+  let route = normalizeMobileSettingsReturnRoute(url.searchParams.get(MOBILE_SETTINGS_RETURN_PARAM));
   if (!route) return '';
+  // A Settings route as the return target would hand straight back to Settings.
+  if (/^#mobile\/settings(?:[/?#]|$)/.test(route)) route = '#mobile/more';
   if (url.searchParams.get(MOBILE_SETTINGS_SOURCE_PARAM) === 'pwa') {
     return `/?source=pwa${route}`;
   }
@@ -100,6 +102,55 @@ export function returnFromMobileSettings(locationLike = globalThis.location, win
   if (typeof locationLike.replace === 'function') locationLike.replace(target);
   else locationLike.assign(target);
   return true;
+}
+
+// Replay tutorial from the phone Settings handoff: the tour has to run in the
+// phone app (phone controls), not in the desktop handoff document that is
+// about to navigate away. The request is a short-lived same-tab sessionStorage
+// marker, so a crafted URL alone can never start a tour.
+const TUTORIAL_REPLAY_KEY = 'pm_mobile_tutorial_replay';
+const TUTORIAL_REPLAY_TTL_MS = 60_000;
+
+export function isMobileSettingsHandoff(locationLike = globalThis.location, windowRef = globalThis.window) {
+  if (resolveMobileSettingsReturnUrl(locationLike)) return true;
+  try { return isSafeStoredReturnUrl(sessionStore(windowRef)?.getItem(RETURN_STORAGE_KEY)); } catch { return false; }
+}
+
+export function requestMobileTutorialReplay(locationLike = globalThis.location, windowRef = globalThis.window, now = Date.now()) {
+  if (!isMobileSettingsHandoff(locationLike, windowRef)) return false;
+  try { sessionStore(windowRef)?.setItem(TUTORIAL_REPLAY_KEY, String(now)); return true; } catch { return false; }
+}
+
+export function hasPendingMobileTutorialReplay(windowRef = globalThis.window, now = Date.now()) {
+  const store = sessionStore(windowRef);
+  let at = 0;
+  try { at = Number(store?.getItem(TUTORIAL_REPLAY_KEY) || 0); } catch { return false; }
+  if (!at) return false;
+  const age = now - at;
+  if (age >= 0 && age < TUTORIAL_REPLAY_TTL_MS) return true;
+  try { store?.removeItem(TUTORIAL_REPLAY_KEY); } catch {}
+  return false;
+}
+
+export function consumeMobileTutorialReplay(windowRef = globalThis.window, now = Date.now()) {
+  const pending = hasPendingMobileTutorialReplay(windowRef, now);
+  try { sessionStore(windowRef)?.removeItem(TUTORIAL_REPLAY_KEY); } catch {}
+  return pending;
+}
+
+/**
+ * URL for the entry that launches the Settings handoff. That entry stays in
+ * history behind the desktop document, so it must not be a Settings route:
+ * Back to app (history.back / iOS swipe-back) would land on it and hand off
+ * again. Returns '' when the current entry is already a non-Settings route.
+ */
+export function settingsHandoffParentUrl(locationLike = globalThis.location) {
+  const url = locationUrl(locationLike);
+  const onHash = /^#mobile\/settings(?:\/|$)/.test(url.hash);
+  const onPath = !url.hash && /^\/mobile\/settings(?:\/|$)/.test(url.pathname);
+  if (!onHash && !onPath) return '';
+  const pathname = onPath ? '/mobile' : url.pathname;
+  return `${pathname}${url.search}${mobileSettingsReturnRoute(url)}`;
 }
 
 export function installMobileSettingsReturnBridge(windowRef = globalThis.window) {

@@ -439,9 +439,21 @@ export function attachMobileButtonHaptic(btn, activate) {
   sw.setAttribute('aria-hidden', 'true');
   sw.tabIndex = -1;
   host.appendChild(sw);
-  sw.addEventListener('click', () => {
+  let lastActivation = 0;
+  const fire = () => {
+    const now = Date.now();
+    if (now - lastActivation < 350) return;
+    lastActivation = now;
     pmHaptic(10);
     try { typeof activate === 'function' ? activate() : btn.click(); } catch {}
+  };
+  sw.addEventListener('click', fire);
+  // WebKit touch can deliver the synthesized click for the transparent switch
+  // to its host instead (a center tap on the chat header More button logged
+  // touch on INPUT, click on the host SPAN, and nothing opened). Treat a click
+  // aimed at the host itself as the same activation.
+  host.addEventListener('click', (event) => {
+    if (event.target === host) fire();
   });
 }
 

@@ -76,6 +76,7 @@
     "build": "node scripts/build.mjs",
     "build:serial": "npm run build:backend && npm run build:web",
     "test:ci": "node scripts/ci/run-regressions.mjs",
+    "test:settings-rhythm:webkit": "node scripts/test-settings-rhythm.mjs --webkit",
     "test:ci-runner": "node scripts/test-ci-regressions.mjs",
     "test:gateway-boot-speed": "node scripts/test-gateway-boot-speed.mjs && node scripts/test-module-pack.mjs",
     "ci:rebalance": "node scripts/ci/update-estimates.mjs",
