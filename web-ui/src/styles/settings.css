@@ -139,6 +139,30 @@
   transition: background .15s ease, color .15s ease, border-color .15s ease;
 }
 
+/* Sidebar filter (index.html filterSettingsTabs sets .hidden on rows): the
+   .settings-tab-item display:flex rule beat the UA [hidden] rule, so filtered
+   rows kept their 32px height. Hidden rows and group labels stay out of layout. */
+#settings-modal .settings-tab-item[hidden],
+#settings-modal .settings-nav-group-label[hidden] {
+  display: none !important;
+}
+
+/* Keyboard shortcuts panel: its inline 1fr 1fr columns grew to the inputs'
+   min-content, so the phone scroller overflowed by ~26px. Tracks may shrink. */
+#settings-modal #settings-panel-shortcuts > div:first-child {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+}
+
+#settings-modal #settings-panel-shortcuts > div:first-child > div {
+  min-width: 0;
+}
+
+#settings-modal #settings-panel-shortcuts input,
+#settings-modal #settings-panel-shortcuts select {
+  min-width: 0;
+  max-width: 100%;
+}
+
 #settings-modal .settings-tab-item:hover {
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
@@ -1430,6 +1454,16 @@
   #settings-modal .settings-nav-group-label {
     flex: 0 0 auto;
     padding: 6px 4px 6px 8px;
+  }
+
+  /* Phone shortcuts: one column; the site picker keeps a share of the row. */
+  #settings-modal #settings-panel-shortcuts > div:first-child {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  #settings-modal #settings-panel-shortcuts #sc-filter-host {
+    min-width: 0;
+    max-width: 55%;
   }
 
   #settings-modal .settings-tab-item {

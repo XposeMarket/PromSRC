@@ -11,6 +11,13 @@ TasksPage renders planned_chat records as passive cards with authoritative steps
 ### Desktop Send control and delivery
 The compact footer and normal input row share the original `#send-btn`. `watchDesktopSendControl` restores this same node if it is detached from either toolbar; it never resends messages. Desktop Enter dispatch and turn cleanup do not require the button to exist. A user bubble alone is not a gateway receipt: when diagnosing a missing turn, compare the client request ID or message with gateway records.
 
+### Settings sidebar filter, desktop gutter and phone shortcuts (verified 2026-12-04)
+- Sidebar filter: `#settings-modal .settings-tab-item` sets `display:flex`, so a `[hidden]` rule must win over it (`settings.css`). Desktop search runs 13 → 1 → 0 → 13 with the visible row at full width.
+- Desktop header: the Settings toolbar's left padding follows the visible panel's own column (980px default, 820px settings-kit, 1180px Agents), so the title and first content block share one edge (`page-rhythm.css`).
+- Phone Keyboard shortcuts: one column with `minmax(0,1fr)`; the site picker is capped at 55%. No horizontal overflow at 390px.
+- Regression: `node scripts/test-settings-rhythm.mjs` (Chromium desktop + phone, fixture). `npm run test:settings-rhythm:webkit` adds the WebKit phone pass and fails if WebKit is missing. Evidence is written only when `SETTINGS_RHYTHM_EVIDENCE` is set.
+
+
 ## TL;DR
 - `web-ui/` is the editable UI source; the gateway serves `generated/public-web-ui/`. Never edit generated copies to implement a feature.
 - Desktop entry is `web-ui/index.html` + `web-ui/src/desktop-entry.js` and `app.js`; feature pages live in `web-ui/src/pages/`.

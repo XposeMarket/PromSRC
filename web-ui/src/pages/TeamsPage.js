@@ -5519,6 +5519,10 @@ async function openCreateTeamModal(prefill) {
 
   const modal = document.getElementById('create-team-modal');
   if (!modal) return;
+  // Manager kickoff runs a model turn, so it is opt-in and never carried over
+  // from a previous open of this dialog.
+  const kickoff = document.getElementById('cteam-kickoff');
+  if (kickoff) kickoff.checked = false;
   modal.style.display = 'flex';
 
   // Prefill from suggestion
@@ -5531,14 +5535,14 @@ async function openCreateTeamModal(prefill) {
   // Render agent checkboxes
   const agentList = document.getElementById('cteam-agents');
   agentList.innerHTML = _allAgentsForTeam.map(a => `
-    <label style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer;font-size:12px;background:var(--panel-2)">
+    <label style="display:flex;align-items:center;gap:8px;min-height:var(--pm-control-size,32px);box-sizing:border-box;padding:0 12px;border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);cursor:pointer;font-size:13px;background:var(--panel-2)">
       <input type="checkbox" value="${a.id}" ${prefill?.candidateAgentIds?.includes(a.id)?'checked':''}>
       <span style="font-weight:600">${escHtml(a.name||a.id)}</span>
       ${a.cronSchedule ? `<span style="color:var(--muted);font-size:11px">${escHtml(a.cronSchedule)}</span>` : ''}
     </label>`).join('');
 
   if (_allAgentsForTeam.length === 0) {
-    agentList.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:8px">No non-default agents found. Create agents first.</div>';
+    agentList.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px 0">No subagents yet. Create a Bot first.</div>';
   }
 }
 
@@ -5553,6 +5557,9 @@ async function saveCreateTeam() {
   if (!name || !context) { bgtToast('? Error', 'Name and goal are required'); return; }
   const subagentIds = Array.from(document.querySelectorAll('#cteam-agents input[type=checkbox]:checked')).map(cb => cb.value);
   if (subagentIds.length === 0) { bgtToast('? Error', 'Select at least one subagent'); return; }
+  // Default is create-only. The manager's first review (a model run) is sent
+  // only when the user ticked the opt-in, with the original 30 s delay.
+  const kickoff = document.getElementById('cteam-kickoff')?.checked === true;
   const btn = document.getElementById('cteam-save-btn');
   btn.disabled = true; btn.textContent = 'Creating...';
   try {
@@ -5564,13 +5571,13 @@ async function saveCreateTeam() {
         emoji,
         subagentIds,
         teamContext: context,
-        kickoffInitialReview: true,
-        kickoffAfterSeconds: 30,
+        kickoffInitialReview: kickoff,
+        ...(kickoff ? { kickoffAfterSeconds: 30 } : {}),
       }),
     });
     closeCreateTeamModal();
     await refreshTeams();
-    bgtToast('🏠 Team created!', `${name} is ready`);
+    bgtToast('🏠 Team created!', kickoff ? `${name} is ready · manager review in 30s` : `${name} is ready`);
   } catch (err) {
     bgtToast('? Error', 'Could not create team');
   } finally {

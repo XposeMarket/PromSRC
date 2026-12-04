@@ -240,6 +240,21 @@
     };
     window.closeSettings = closeSettingsShim;
 
+    // General's onboarding buttons use inline handlers that the lazy controller
+    // defines. A click before it finishes loading must wait for it, not throw
+    // "replayOnboardingTutorial is not defined".
+    ['replayOnboardingTutorial', 'redoOnboardingFromSettings', 'runOnboardingDevTest'].forEach((name) => {
+      if (typeof window[name] === 'function') return;
+      const shim = function settingsActionShim(...args) {
+        return window.__PROM_LOAD_SETTINGS().then(() => {
+          const loaded = window[name];
+          if (typeof loaded === 'function' && loaded !== shim) return loaded(...args);
+          return undefined;
+        });
+      };
+      window[name] = shim;
+    });
+
     const openSettingsShim = async function openSettingsShim(tab) {
       // The shim resolves a fallback tab before forwarding; remember whether the
       // caller asked for a specific section (phones open on the home list if not).
@@ -5554,36 +5569,42 @@
   </div>
 </div>
 
-<!-- Create Team Modal -->
-<div id="create-team-modal" style="display:none;position:fixed;inset:0;background:rgba(10,20,40,0.35);z-index:9999;align-items:center;justify-content:center;padding:18px">
-  <div style="width:min(500px,96vw);max-height:92vh;overflow-y:auto;background:var(--panel);border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:14px;box-shadow:var(--shadow-md)">
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);z-index:1">
-      <div style="font-weight:800">Create Team</div>
-      <button onclick="closeCreateTeamModal()" style="border:0;background:none;font-size:18px;cursor:pointer;color:var(--muted)">&#x2715;</button>
+<!-- Create Team Modal: creation dialog rhythm (shell 14 / item 8, 32px controls, 4-8-12-16-24 spacing).
+     Before (Dec 2026 audit): emoji 39px beside a 33px name, 31px actions, 14/10/7px gaps.
+     Manager kickoff is opt-in (#cteam-kickoff, reset on every open). Contract: scripts/test-creation-dialog-rhythm.mjs -->
+<div id="create-team-modal" role="dialog" aria-modal="true" aria-labelledby="cteam-title" style="display:none;position:fixed;inset:0;background:rgba(10,20,40,0.35);z-index:9999;align-items:center;justify-content:center;padding:24px">
+  <div class="cteam-card" style="width:min(480px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow-y:auto;box-sizing:border-box;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--pm-radius-shell,14px);box-shadow:var(--shadow-md)">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 12px 12px 24px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);z-index:1">
+      <div id="cteam-title" style="font-size:16px;line-height:1.25;font-weight:800">Create Team</div>
+      <button type="button" onclick="closeCreateTeamModal()" aria-label="Close" title="Close" style="width:var(--pm-control-size,32px);height:var(--pm-control-size,32px);display:grid;place-items:center;padding:0;border:0;border-radius:var(--pm-radius-item,8px);background:transparent;color:var(--muted);cursor:pointer"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <div style="padding:16px;display:flex;flex-direction:column;gap:14px">
-      <div style="display:flex;gap:10px">
-        <div style="flex:0 0 60px">
-          <label style="display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:4px">Emoji</label>
-          <input id="cteam-emoji" type="text" value="🏠" maxlength="4" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:8px;padding:8px;font-size:18px;text-align:center;background:var(--panel-2)">
+    <div style="padding:24px;display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;gap:12px;align-items:flex-end">
+        <div style="flex:0 0 56px;display:flex;flex-direction:column;gap:4px">
+          <label for="cteam-emoji" style="font-size:11px;font-weight:700;color:var(--muted)">Emoji</label>
+          <input id="cteam-emoji" type="text" value="🏠" maxlength="4" style="width:100%;height:var(--pm-control-size,32px);box-sizing:border-box;margin:0;border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);padding:0;font:inherit;font-size:16px;line-height:1;text-align:center;background:var(--panel-2);color:var(--text)">
         </div>
-        <div style="flex:1">
-          <label style="display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:4px">Team Name</label>
-          <input id="cteam-name" type="text" placeholder="X Account Team" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2)">
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+          <label for="cteam-name" style="font-size:11px;font-weight:700;color:var(--muted)">Team Name</label>
+          <input id="cteam-name" type="text" placeholder="X Account Team" style="width:100%;height:var(--pm-control-size,32px);box-sizing:border-box;margin:0;border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);padding:0 12px;font:inherit;font-size:13px;background:var(--panel-2);color:var(--text)">
         </div>
       </div>
-      <div>
-        <label style="display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:4px">Team Goal / Context</label>
-        <textarea id="cteam-context" rows="3" placeholder="What is this team trying to achieve? The manager will use this to review and improve the team." style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:8px;padding:8px 10px;font-size:13px;background:var(--panel-2);resize:vertical;font-family:inherit"></textarea>
+      <div style="display:flex;flex-direction:column;gap:4px">
+        <label for="cteam-context" style="font-size:11px;font-weight:700;color:var(--muted)">Team Goal / Context</label>
+        <textarea id="cteam-context" rows="3" placeholder="What is this team trying to achieve?" style="width:100%;min-height:88px;box-sizing:border-box;margin:0;border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);padding:8px 12px;font:inherit;font-size:13px;line-height:1.45;background:var(--panel-2);color:var(--text);resize:vertical"></textarea>
       </div>
-      <div>
-        <label style="display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:8px">Subagents (select agents to include)</label>
-        <div id="cteam-agents" style="display:flex;flex-direction:column;gap:6px;max-height:200px;overflow-y:auto"></div>
+      <div style="display:flex;flex-direction:column;gap:4px">
+        <div style="font-size:11px;font-weight:700;color:var(--muted)">Subagents</div>
+        <div id="cteam-agents" style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow-y:auto"></div>
       </div>
+      <label for="cteam-kickoff" style="display:flex;align-items:center;gap:8px;min-height:32px;font-size:13px;color:var(--text);cursor:pointer">
+        <input id="cteam-kickoff" type="checkbox" style="margin:0;flex:0 0 auto">
+        <span>Start a manager review in 30 seconds <span style="color:var(--muted)">· uses model quota</span></span>
+      </label>
     </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;padding:14px 16px;border-top:1px solid var(--line);position:sticky;bottom:0;background:var(--panel)">
-      <button onclick="closeCreateTeamModal()" style="background:var(--panel-2);color:var(--muted);border:1px solid color-mix(in srgb, var(--text) 12%, transparent);border-radius:8px;padding:7px 16px;font-size:13px;font-weight:600;cursor:pointer">Cancel</button>
-      <button id="cteam-save-btn" onclick="saveCreateTeam()" style="background:var(--brand);color:#fff;border:none;border-radius:8px;padding:7px 16px;font-size:13px;font-weight:700;cursor:pointer">Create Team</button>
+    <div style="display:flex;justify-content:flex-end;gap:8px;padding:12px 24px;border-top:1px solid var(--line);position:sticky;bottom:0;background:var(--panel)">
+      <button type="button" onclick="closeCreateTeamModal()" style="height:var(--pm-control-size,32px);padding:0 16px;background:var(--panel-2);color:var(--text);border:1px solid var(--line);border-radius:var(--pm-radius-item,8px);font:inherit;font-size:13px;font-weight:700;cursor:pointer">Cancel</button>
+      <button type="button" id="cteam-save-btn" onclick="saveCreateTeam()" style="height:var(--pm-control-size,32px);padding:0 16px;background:var(--brand);color:var(--brand-contrast,#fff);border:1px solid var(--brand);border-radius:var(--pm-radius-item,8px);font:inherit;font-size:13px;font-weight:700;cursor:pointer">Create Team</button>
     </div>
   </div>
 </div>
