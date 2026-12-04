@@ -2310,26 +2310,10 @@
         <span class="sidebar-section-decoration" aria-hidden="true"><span class="sidebar-section-icon">✦</span></span>
       </div>
 
-      <!-- Segmented tabs: Chats / Skills. Projects have their own section above. -->
-      <div class="seg-tabs" id="segTabs">
-        <button class="seg-btn active" data-tab="chats" onclick="setSidebarSegTab('chats')">Chats</button>
-        <button class="seg-btn" data-tab="skills" onclick="setSidebarSegTab('skills')">Skills</button>
-      </div>
-
-      <!-- Chats tab -->
+      <!-- Chats only: the Chats/Skills toggle was removed (Dec 2026); skills live on their own page. -->
       <div id="sidebar-jobs" class="session-list">
         <div id="jobs-list">
           <div class="empty-state" style="font-size:11px">No chats yet.<br>Start a new conversation.</div>
-        </div>
-      </div>
-
-      <!-- Skills tab -->
-      <div id="sidebar-skills" class="session-list" style="display:none">
-        <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 0 6px">
-          <button class="sidebar-action" onclick="openCreateSkillModal()">+ Create</button>
-        </div>
-        <div id="skills-list" style="font-size:11px">
-          <div class="empty-state" style="font-size:11px">Loading skills...</div>
         </div>
       </div>
 
