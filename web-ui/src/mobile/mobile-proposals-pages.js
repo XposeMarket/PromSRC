@@ -31,7 +31,7 @@ export async function renderProposalsPage(page, { proposalId = '', navigate }) {
 
   const extras = `<span class="pm-spacer"></span><select id="pm-proposals-filter" class="pm-select"><option value="pending">Pending</option><option value="executing">In progress</option><option value="approved">Approved</option><option value="denied">Denied</option><option value="executed">Executed</option><option value="all">All</option></select><button class="pm-icon-btn" id="pm-proposals-refresh" aria-label="Refresh" style="background:var(--pm-surface);border:1px solid var(--pm-border);">${ICONS.refresh}</button>`;
   page.innerHTML = `
-    ${renderMobileHeader({ title: 'Proposals', online: true, extras, hideTitle: true, hideBrand: true })}
+    ${renderMobileHeader({ title: 'Proposals', online: true, extras, hideBrand: true })}
     <div class="pm-body pm-proposals-page" id="pm-proposals-body">${_pmMoreSkeleton()}</div>
   `;
   wireHeaderActions(page, {});
