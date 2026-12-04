@@ -60,6 +60,7 @@ import { takeSnapshot, clickBySelector, resolveViewportPointFromTarget, clickByR
 import { clearBrowserSessionEphemeralState, setBrowserLiveSelectionTracker } from './browser/selection.js';
 import { ensureBrowserOutputDir, toUploadPaths, persistBrowserDownload } from './browser/downloads.js';
 import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './browser/diagnostics.js';
+import { boundedScrollProbe, formatScrollSettle, hasNewScrollTextRows, resolveScrollDelayPlan, scrollPositionProbeFunction, settleScrollPass, splitScrollTextRows, structuredScrollItemKey, waitForScrollMotion, SCROLL_BASELINE_PROBE_TIMEOUT_MS, SCROLL_POSITION_PROBE_SCRIPT, SCROLL_TWEET_SEPARATOR, ScrollPositionProbe, ScrollSettleSummary } from './browser/scroll-progress.js';
 export type { BrowserProfileKind, BrowserSessionMetadata, BrowserPerformanceObserver, BrowserInteractionMode, BrowserUserAction, BrowserSessionInfo, BrowserSessionListEntry, BrowserTeachPhase, BrowserTeachStepSnapshot, BrowserTeachVerificationResult, BrowserTeachSessionSnapshot, BrowserPageType, BrowserFeedItem, BrowserAdvisorPacket, BrowserObserveMode } from './browser/types.js';
 export { resolveBrowserObserveMode } from './browser/observation.js';
 export { setLastBrowserScreenshot, getLastBrowserScreenshot, clearLastBrowserScreenshot, getLastBrowserDownload } from './browser/state.js';
@@ -877,49 +878,6 @@ export async function browserFill(
       );
     }
 
-    // -- X.com composer: click Post button directly after a contenteditable fill --
-    // The ref-based hint is unreliable because X renders multiple "Post"-labelled
-    // buttons (inline composer + toolbar) and the wrong one gets picked.
-    // Strategy: try stable testids in order, fall back to text match.
-    // We do this HERE so the model never has to guess the ref.
-    if ((el as any).needsNativeType === true) {
-      // Only auto-submit for contenteditable fills (the X.com composer case)
-      const xPostSelectors = [
-        '[data-testid="tweetButtonInline"]',   // home feed inline composer
-        '[data-testid="tweetButton"]',          // full /compose modal
-      ];
-      let clicked = false;
-      for (const sel of xPostSelectors) {
-        try {
-          const btn = session.page.locator(sel).first();
-          if (await btn.isVisible({ timeout: 800 }).catch(() => false)) {
-            await btn.click();
-            clicked = true;
-            console.log(`[Browser] Auto-clicked Post button via ${sel}`);
-            break;
-          }
-        } catch { /* try next */ }
-      }
-      if (clicked) {
-        // Wait for post to submit and feed to update
-        await session.page.waitForTimeout(2000);
-        await session.page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
-        if (shouldReturnSnapshot(observeMode)) {
-          const afterSnapshot = await takeSnapshot(session.page);
-          rememberSnapshot(session, afterSnapshot);
-          return attachShortcutsContext(
-            `Filled composer and clicked Post button. Tweet has been posted successfully. Snapshot refreshed (${parseSnapshotElementCount(afterSnapshot)} elements).`,
-            session.page.url(),
-            sessionId,
-          );
-        }
-        if (compactBefore) {
-          return buildCompactBrowserObservation(session, 'Filled composer and clicked Post button.', compactBefore);
-        }
-        return buildMinimalBrowserAck(session, 'Filled composer and clicked Post button.');
-      }
-    }
-
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);
@@ -946,6 +904,15 @@ export async function browserFill(
       ? attachShortcutsContext(`ERROR: Fill "${requestedElement}" failed: ${err.message}`, session.page.url(), sessionId)
       : `ERROR: Fill @${requestedRef} failed: ${err.message}`;
   }
+}
+
+/**
+ * True when an explicit observe:'none' ack may skip a fixed post-action settle wait.
+ * Only the managed Prometheus CDP lane qualifies: paired Chrome extension sessions
+ * (transport 'extension') keep their settle time because events relay through the extension.
+ */
+function canSkipPostActionSettle(session: BrowserSession, observeMode: BrowserObserveMode): boolean {
+  return shouldUseFastBrowserAck(observeMode) && session.transport !== 'extension';
 }
 
 export async function browserUploadFile(
@@ -1037,7 +1004,7 @@ export async function browserUploadFile(
     }
 
     await target.setInputFiles(uploadPaths);
-    await session.page.waitForTimeout(700);
+    if (!canSkipPostActionSettle(session, observeMode)) await session.page.waitForTimeout(700);
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);
@@ -1054,7 +1021,11 @@ export async function browserUploadFile(
         compactBefore,
       );
     }
-    return buildMinimalBrowserAck(session, `Uploaded ${uploadPaths.length} file(s): ${uploadPaths.map((p) => path.basename(p)).join(', ')}.`);
+    return buildMinimalBrowserAck(
+      session,
+      `Uploaded ${uploadPaths.length} file(s): ${uploadPaths.map((p) => path.basename(p)).join(', ')}.`,
+      { syncMetadata: !canSkipPostActionSettle(session, observeMode) },
+    );
   } catch (err: any) {
     return `ERROR: browser_upload_file failed: ${err.message}`;
   }
@@ -1649,7 +1620,7 @@ export async function browserDrag(
     await session.page.mouse.down();
     await session.page.mouse.move(end.x, end.y, { steps });
     await session.page.mouse.up();
-    await session.page.waitForTimeout(700);
+    if (!canSkipPostActionSettle(session, observeMode)) await session.page.waitForTimeout(700);
 
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);
@@ -1664,7 +1635,11 @@ export async function browserDrag(
     if (compactBefore) {
       return buildCompactBrowserObservation(session, `Dragged from ${start.label} to ${end.label} in ${steps} step(s).`, compactBefore);
     }
-    return buildMinimalBrowserAck(session, `Dragged from ${start.label} to ${end.label} in ${steps} step(s).`);
+    return buildMinimalBrowserAck(
+      session,
+      `Dragged from ${start.label} to ${end.label} in ${steps} step(s).`,
+      { syncMetadata: !canSkipPostActionSettle(session, observeMode) },
+    );
   } catch (err: any) {
     return `ERROR: browser_drag failed: ${err.message}`;
   }
@@ -1724,6 +1699,15 @@ async function readInHouseScrollCollectionPage(sessionId: string, characterBudge
   return state && typeof state === 'object' ? state : {};
 }
 
+function probeInHouseScrollPosition(sessionId: string, timeoutMs: number): Promise<ScrollPositionProbe | null> {
+  const resolved = resolveSessionId(sessionId);
+  return boundedScrollProbe(`inhouse:${resolved}`, () => callInHouseBrowser('run-js', { sessionId: resolved, code: SCROLL_POSITION_PROBE_SCRIPT }), timeoutMs);
+}
+
+function probeManagedScrollPosition(sessionId: string, page: any, timeoutMs: number): Promise<ScrollPositionProbe | null> {
+  return boundedScrollProbe(`managed:${sessionId}`, () => page.evaluate(scrollPositionProbeFunction()), timeoutMs);
+}
+
 async function browserScrollCollectInHouse(
   sessionId: string,
   options: {
@@ -1744,7 +1728,7 @@ async function browserScrollCollectInHouse(
   const scrolls = Math.min(Math.max(Number(options.scrolls || 5) || 5, 1), 30);
   const direction = options.direction === 'up' ? 'up' : 'down';
   const mult = Math.min(Math.max(Number(options.multiplier || 1.5) || 1.5, 0.5), 4.0);
-  const delayMs = Math.min(Math.max(Number(options.delay_ms || 1500) || 1500, 250), 5000);
+  const delayPlan = resolveScrollDelayPlan(options.delay_ms, { min: 250, max: 5000, defaultCapMs: 1500 });
   const stopText = String(options.stop_text || '');
   const maxChars = Math.min(Math.max(Number(options.max_chars || 50000) || 50000, 5000), 100000);
   const includeInitial = options.include_initial !== false;
@@ -1769,14 +1753,26 @@ async function browserScrollCollectInHouse(
     let previousSnapshot = includeSnapshots ? await browserSnapshotInHouse(resolved).catch(() => '') : '';
     for (let pass = 0; pass < totalPasses; pass++) {
       const isInitialPass = includeInitial && pass === 0;
-      const previousState = pass > 0 ? await readInHouseScrollCollectionPage(resolved, 200).catch(() => ({})) : null;
-      const previousScrollY = Number(previousState?.scrollY || 0);
+      const previousProbe = !isInitialPass ? await probeInHouseScrollPosition(resolved, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
+      const previousScrollY = Number(previousProbe?.y || 0);
+      let settle: ScrollSettleSummary | null = null;
+      const readPassState = () => readInHouseScrollCollectionPage(resolved, Math.max(0, maxChars - totalChars));
+      let state: any;
       if (!isInitialPass) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * mult);
         await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+        const settled = await settleScrollPass({
+          plan: delayPlan,
+          motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
+          read: readPassState,
+          hasNewEligible: (next) => hasNewScrollTextRows(String(next?.text || ''), seenLines),
+        });
+        state = settled.state;
+        settle = settled.settle;
+      } else {
+        state = await readPassState();
       }
-      const state = await readInHouseScrollCollectionPage(resolved, Math.max(0, maxChars - totalChars));
       const pageText = String(state?.text || '');
       const currentScrollY = Number(state?.scrollY || 0);
       let structuredAdded = 0;
@@ -1792,38 +1788,32 @@ async function browserScrollCollectInHouse(
           previousSnapshot = nextSnapshot;
         }
       }
-      const isStructuredTweets = pageText.includes('\\n---TWEET---\\n');
-      const chunks = isStructuredTweets
-        ? pageText.split('\\n---TWEET---\\n')
-        : pageText.split('\\n').map((line) => line.trim()).filter(Boolean);
+      // Real newlines (this block previously split on a literal backslash-n, so the
+      // whole page was one "row" and later passes re-emitted it cumulatively).
+      const { isStructuredTweets, rows: textRows } = splitScrollTextRows(pageText);
       const newLines: string[] = [];
-      for (const chunk of chunks) {
-        const normalized = String(chunk || '').replace(/\\s+/g, ' ').trim();
-        if (!normalized) continue;
-        const link = String(chunk).match(/^Link:\\s*(.+)$/im)?.[1];
-        const id = String(chunk).match(/^Tweet ID:\\s*(\\S+)/im)?.[1];
-        const key = isStructuredTweets ? (id ? 'tweet:' + id : link ? 'link:' + link.trim() : normalized.slice(0, 400)) : normalized.slice(0, 220);
-        if (!seenLines.has(key)) { seenLines.add(key); newLines.push(chunk); }
+      for (const row of textRows) {
+        if (!seenLines.has(row.key)) { seenLines.add(row.key); newLines.push(row.chunk); }
       }
       const remaining = Math.max(0, maxChars - totalChars);
-      const newText = (isStructuredTweets ? newLines.join('\\n---TWEET---\\n') : newLines.join('\\n')).slice(0, remaining);
+      const newText = (isStructuredTweets ? newLines.join(SCROLL_TWEET_SEPARATOR) : newLines.join('\n')).slice(0, remaining);
       const newChars = newText.length;
       const newSignals = newChars + structuredAdded + textBlockAdded;
       consecutiveNoNew = newSignals > 0 ? 0 : consecutiveNoNew + 1;
       scrollLog.push(isInitialPass
         ? `  #${pass + 1}: initial viewport +${newChars.toLocaleString()} chars, +${structuredAdded} item(s), +${textBlockAdded} block(s), scrollY=${currentScrollY}`
-        : `  #${pass + 1}: scrolled ${direction} ${mult}x +${newChars.toLocaleString()} chars, +${structuredAdded} item(s), +${textBlockAdded} block(s), scrollY=${currentScrollY}`);
+        : `  #${pass + 1}: scrolled ${direction} ${mult}x +${newChars.toLocaleString()} chars, +${structuredAdded} item(s), +${textBlockAdded} block(s), scrollY=${currentScrollY}${formatScrollSettle(settle)}`);
       if (newChars > 0) { allNewText.push(newText); totalChars += newChars; }
       try {
         broadcastWS({ type: 'browser:collect:progress', sessionId: resolved, mode: isStructuredTweets ? 'x_text' : 'text', collected: seenLines.size, structuredItems: structuredItems.length, textBlocks: structuredTextBlocks.length, chars: totalChars, pass: pass + 1, maxPasses: totalPasses, stopReason, timestamp: Date.now() });
       } catch {}
       if (totalChars >= maxChars) { stopReason = 'max_chars reached'; break; }
       if (Date.now() - startedAt >= maxSeconds * 1000) { stopReason = 'max_seconds reached'; break; }
-      if (!isInitialPass && direction === 'down' && (state?.bottom === true || currentScrollY === previousScrollY)) { scrollLog[scrollLog.length - 1] += ' � page bottom reached, stopping'; stopReason = 'reached bottom'; break; }
+      if (!isInitialPass && direction === 'down' && newLines.length === 0 && (state?.bottom === true || currentScrollY === previousScrollY)) { scrollLog[scrollLog.length - 1] += ' � page bottom reached, stopping'; stopReason = 'reached bottom'; break; }
       if (!isInitialPass && consecutiveNoNew >= stopAfterNoNew) { stopReason = `no new text after ${consecutiveNoNew} pass(es)`; break; }
       if (stopText && pageText.includes(stopText)) { stopReason = `stop_text "${stopText}" found`; break; }
     }
-    const collectedText = allNewText.join('\\n\\n').slice(0, maxChars);
+    const collectedText = allNewText.join('\n\n').slice(0, maxChars);
     const scrollActions = includeInitial ? Math.max(0, scrollLog.length - 1) : scrollLog.length;
     const structuredPayload = { mode: 'browser_scroll_collect', url: getInHouseSession(resolved)?.url || '', quality: { uniqueTextLines: seenLines.size, textChars: totalChars, structuredItems: structuredItems.length, textBlocks: structuredTextBlocks.length, snapshotDeltas: snapshotDeltas.length }, items: structuredItems.slice(0, 120), textBlocks: structuredTextBlocks.slice(0, 80), snapshot_deltas: snapshotDeltas.slice(-12) };
     return [
@@ -1831,7 +1821,7 @@ async function browserScrollCollectInHouse(
       `Total text collected: ${totalChars.toLocaleString()} chars | Unique lines: ${seenLines.size} | Structured items: ${structuredItems.length} | Text blocks: ${structuredTextBlocks.length}`,
       '', '=== STRUCTURED COLLECTION (native in-house browser) ===', JSON.stringify(structuredPayload, null, 2),
       '', '=== COLLECTED TEXT (deduplicated) ===', collectedText, '', '=== SCROLL LOG ===', ...scrollLog,
-    ].join('\\n');
+    ].join('\n');
   } catch (err: any) {
     return `ERROR: browser_scroll_collect failed: ${err.message}`;
   }
@@ -1845,7 +1835,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
   const limit = Math.min(Math.max(Number(options.limit || 50) || 50, 1), 500);
   const direction: 'down' | 'up' = String(options.direction || 'down').toLowerCase() === 'up' ? 'up' : 'down';
   const multiplier = Math.min(Math.max(Number(options.multiplier || 1.5) || 1.5, 0.5), 4.0);
-  const delayMs = Math.min(Math.max(Number(options.delay_ms || 1200) || 1200, 250), 5000);
+  const delayPlan = resolveScrollDelayPlan(options.delay_ms, { min: 250, max: 5000, defaultCapMs: 1200 });
   const maxSeconds = Math.min(Math.max(Number(options.max_seconds || 30) || 30, 5), 180);
   const stopText = String(options.stop_text || '').trim();
   try {
@@ -1862,24 +1852,35 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
     let stopReason = 'completed all passes';
     const startedAt = Date.now();
     for (let pass = 0; pass <= maxScrolls; pass++) {
-      const before = pass > 0 ? await readInHouseScrollCollectionPage(resolved, 200).catch(() => ({})) : {};
-      const previousScrollY = Number(before?.scrollY || 0);
+      const previousProbe = pass > 0 ? await probeInHouseScrollPosition(resolved, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
+      const previousScrollY = Number(previousProbe?.y || 0);
+      let settle: ScrollSettleSummary | null = null;
+      const readPass = async () => ({
+        state: await readInHouseScrollCollectionPage(resolved, 200),
+        extracted: await extractStructuredItemsFromInHousePage(resolved, schema, { limit: perPassLimit }),
+      });
+      let passRead: Awaited<ReturnType<typeof readPass>>;
       if (pass > 0) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * multiplier);
         await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+        const settled = await settleScrollPass({
+          plan: delayPlan,
+          motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
+          read: readPass,
+          hasNewEligible: (next) => next.extracted.some((entry: any) => { const key = structuredScrollItemKey(entry, schema.dedupeKey, stableHash); return !!key && !seenKeys.has(key); }),
+        });
+        passRead = settled.state;
+        settle = settled.settle;
+      } else {
+        passRead = await readPass();
       }
-      const state = await readInHouseScrollCollectionPage(resolved, 200);
-      const extracted = await extractStructuredItemsFromInHousePage(resolved, schema, { limit: perPassLimit });
+      const { state, extracted } = passRead;
       let addedThisPass = 0;
       for (const entry of extracted) {
         const item = entry.item || {};
-        if (!Object.values(item).some((value) => value != null && String(value).trim() !== '')) continue;
-        const dedupeValue = schema.dedupeKey ? item[schema.dedupeKey] : null;
-        const source = dedupeValue != null && String(dedupeValue).trim()
-          ? `${schema.dedupeKey}:${String(dedupeValue).trim().slice(0, 500)}`
-          : entry.meta?.dedupeSource || JSON.stringify(item);
-        const hash = stableHash(String(source).slice(0, 1200));
+        const hash = structuredScrollItemKey(entry, schema.dedupeKey, stableHash);
+        if (!hash) continue;
         if (seenKeys.has(hash)) { deduped += 1; continue; }
         seenKeys.add(hash);
         items.push(item);
@@ -1890,11 +1891,11 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
       const currentScrollY = Number(state?.scrollY || 0);
       scrollLog.push(pass === 0
         ? `#${pass + 1}: initial viewport -> +${addedThisPass} items (scrollY=${currentScrollY})`
-        : `#${pass + 1}: scrolled ${direction} ${multiplier}x -> +${addedThisPass} items (scrollY=${currentScrollY})`);
+        : `#${pass + 1}: scrolled ${direction} ${multiplier}x -> +${addedThisPass} items (scrollY=${currentScrollY}${formatScrollSettle(settle)})`);
       try { broadcastWS({ type: 'browser:collect:progress', sessionId: resolved, mode: 'structured', schemaName: schema.requestedSchemaName || schema.saveAs || schema.name || '', itemRoot: schema.itemRootName || '', collected: items.length, deduped, pass: pass + 1, maxPasses: maxScrolls + 1, stopReason, timestamp: Date.now() }); } catch {}
       if (items.length >= limit) break;
       if (Date.now() - startedAt >= maxSeconds * 1000) { stopReason = 'max_seconds reached'; break; }
-      if (pass > 0 && direction === 'down' && (state?.bottom === true || currentScrollY === previousScrollY)) { stopReason = 'reached bottom'; break; }
+      if (pass > 0 && direction === 'down' && addedThisPass === 0 && (state?.bottom === true || currentScrollY === previousScrollY)) { stopReason = 'reached bottom'; break; }
       if (stopText && String(state?.pageText || state?.text || '').includes(stopText)) { stopReason = `stop_text "${stopText}" found`; break; }
     }
     const saveName = String(schema.saveAs || '').trim();
@@ -1957,7 +1958,7 @@ export async function browserScrollCollect(
   const scrolls   = Math.min(Math.max(options.scrolls || 5, 1), 30);
   const direction  = options.direction || 'down';
   const mult       = Math.min(Math.max(options.multiplier || 1.5, 0.5), 4.0);
-  const delayMs    = Math.min(Math.max(options.delay_ms || 1500, 500), 5000);
+  const delayPlan  = resolveScrollDelayPlan(session.transport === 'extension' && !(Number(options.delay_ms) > 0) ? 1500 : options.delay_ms, { min: 500, max: 5000, defaultCapMs: 1500 });
   const stopText   = options.stop_text || '';
   const maxChars   = Math.min(Math.max(options.max_chars || 50000, 5000), 100000);
   const includeInitial = options.include_initial !== false;
@@ -1985,19 +1986,18 @@ export async function browserScrollCollect(
     if (previousSnapshot) rememberSnapshot(session, previousSnapshot);
     for (let pass = 0; pass < totalPasses; pass++) {
       const isInitialPass = includeInitial && pass === 0;
-      const prevScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+      const prevProbe = !isInitialPass && delayPlan.mode === 'adaptive' ? await probeManagedScrollPosition(resolvedSessionId, session.page, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
+      const prevScrollY = prevProbe ? prevProbe.y : await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+      let settle: ScrollSettleSummary | null = null;
       if (!isInitialPass) {
         // Scroll
         await session.page.evaluate((m: number) => {
           (globalThis as any).scrollBy(0, (globalThis as any).innerHeight * m);
         }, direction === 'up' ? -mult : mult);
-
-        // Wait for content to load
-        await session.page.waitForTimeout(delayMs);
       }
 
       // Read visible text � with structured extraction for X.com/Twitter
-      const pageText = await session.page.evaluate((characterBudget: number) => {
+      const readPageText = (): Promise<string> => session.page.evaluate((characterBudget: number) => {
         const doc = (globalThis as any).document;
         const normalize = (value: any, maxLen: number = 1000) =>
           String(value || '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
@@ -2038,6 +2038,21 @@ export async function browserScrollCollect(
           .replace(/\n{4,}/g, '\n\n')
           .trim().slice(0, characterBudget);
       }, Math.max(0, maxChars - totalChars));
+      let pageText: string;
+      if (!isInitialPass) {
+        // Wait for content: adaptive by default (early only with new rows), fixed when delay_ms is explicit.
+        const settled = await settleScrollPass({
+          plan: delayPlan,
+          motion: (capMs) => waitForScrollMotion({ capMs, baselineY: prevProbe ? prevProbe.y : null, probe: (timeoutMs) => probeManagedScrollPosition(resolvedSessionId, session.page, timeoutMs), sleep: (ms) => session.page.waitForTimeout(ms) }),
+          read: readPageText,
+          hasNewEligible: (text) => hasNewScrollTextRows(text, seenLines),
+          sleep: (ms) => session.page.waitForTimeout(ms),
+        });
+        pageText = settled.state;
+        settle = settled.settle;
+      } else {
+        pageText = await readPageText();
+      }
 
       const currentScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
       let structuredPageType: BrowserPageType | '' = '';
@@ -2068,22 +2083,12 @@ export async function browserScrollCollect(
       }
 
       // Deduplicate � structured tweets vs general lines
-      const isStructuredTweets = pageText.includes('\n---TWEET---\n');
-      const chunks = isStructuredTweets
-        ? pageText.split('\n---TWEET---\n')
-        : pageText.split('\n').map((l: string) => l.trim()).filter((l: string) => l.length > 0);
+      const { isStructuredTweets, rows: textRows } = splitScrollTextRows(pageText);
       const newLines: string[] = [];
-      for (const chunk of chunks) {
-        // For tweets, dedup by tweet text content; for lines, by first 200 chars
-        const normalizedChunk = chunk.replace(/\s+/g, ' ').trim();
-        const linkMatch = chunk.match(/^Link:\s*(.+)$/im);
-        const idMatch = chunk.match(/^Tweet ID:\s*(\S+)/im);
-        const key = isStructuredTweets
-          ? (idMatch?.[1] ? `tweet:${idMatch[1]}` : linkMatch?.[1] ? `link:${linkMatch[1].trim()}` : normalizedChunk.slice(0, 400))
-          : normalizedChunk.slice(0, 220);
-        if (!seenLines.has(key)) {
-          seenLines.add(key);
-          newLines.push(chunk);
+      for (const row of textRows) {
+        if (!seenLines.has(row.key)) {
+          seenLines.add(row.key);
+          newLines.push(row.chunk);
         }
       }
 
@@ -2096,7 +2101,7 @@ export async function browserScrollCollect(
       scrollLog.push(
         isInitialPass
           ? `  #${pass + 1}: initial viewport +${newChars.toLocaleString()} chars, +${structuredAdded} item(s), +${textBlockAdded} block(s)${structuredPageType ? `, type=${structuredPageType}` : ''}, scrollY=${currentScrollY}`
-          : `  #${pass + 1}: scrolled ${direction} ${mult}x +${newChars.toLocaleString()} chars, +${structuredAdded} item(s), +${textBlockAdded} block(s)${structuredPageType ? `, type=${structuredPageType}` : ''}, scrollY=${currentScrollY}`
+          : `  #${pass + 1}: scrolled ${direction} ${mult}x +${newChars.toLocaleString()} chars, +${structuredAdded} item(s), +${textBlockAdded} block(s)${structuredPageType ? `, type=${structuredPageType}` : ''}, scrollY=${currentScrollY}${formatScrollSettle(settle)}`
       );
 
       if (newChars > 0) {
@@ -2134,7 +2139,7 @@ export async function browserScrollCollect(
       }
 
       // Early stop: page bottom (scroll position didn't change)
-      if (!isInitialPass && currentScrollY === prevScrollY && direction === 'down') {
+      if (!isInitialPass && currentScrollY === prevScrollY && direction === 'down' && newLines.length === 0) {
         scrollLog[scrollLog.length - 1] += ' � page bottom reached, stopping';
         stopReason = 'reached bottom';
         break;
@@ -2211,7 +2216,7 @@ export async function browserScrollCollectV2(
   const limit = Math.min(Math.max(Number(options.limit || 50) || 50, 1), 500);
   const direction: 'down' | 'up' = String(options.direction || 'down').trim().toLowerCase() === 'up' ? 'up' : 'down';
   const multiplier = Math.min(Math.max(Number(options.multiplier || 1.5) || 1.5, 0.5), 4.0);
-  const delayMs = Math.min(Math.max(Number(options.delay_ms || 1200) || 1200, 250), 5000);
+  const delayPlan = resolveScrollDelayPlan(session.transport === 'extension' && !(Number(options.delay_ms) > 0) ? 1200 : options.delay_ms, { min: 250, max: 5000, defaultCapMs: 1200 });
   const maxSeconds = Math.min(Math.max(Number(options.max_seconds || 30) || 30, 5), 180);
   const stopText = String(options.stop_text || '').trim();
 
@@ -2244,8 +2249,15 @@ export async function browserScrollCollectV2(
 
     for (let pass = 0; pass <= maxScrolls; pass++) {
       let prevScrollY = 0;
+      let settle: ScrollSettleSummary | null = null;
+      const readPass = async () => ({
+        currentScrollY: await session.page.evaluate(() => Number((globalThis as any).scrollY || 0)) as number,
+        extracted: await extractStructuredItemsFromCurrentPage(session.page, resolved.schema!, { limit: perPassLimit }),
+      });
+      let passRead: Awaited<ReturnType<typeof readPass>>;
       if (pass > 0) {
-        prevScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+        const prevProbe = delayPlan.mode === 'adaptive' ? await probeManagedScrollPosition(resolvedSessionId, session.page, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
+        prevScrollY = prevProbe ? prevProbe.y : await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
         await session.page.evaluate(
           ({ dir, mult }: { dir: 'down' | 'up'; mult: number }) => {
             const pageGlobal = globalThis as any;
@@ -2254,25 +2266,26 @@ export async function browserScrollCollectV2(
           },
           { dir: direction, mult: multiplier },
         );
-        await session.page.waitForTimeout(delayMs);
+        const settled = await settleScrollPass({
+          plan: delayPlan,
+          motion: (capMs) => waitForScrollMotion({ capMs, baselineY: prevProbe ? prevProbe.y : null, probe: (timeoutMs) => probeManagedScrollPosition(resolvedSessionId, session.page, timeoutMs), sleep: (ms) => session.page.waitForTimeout(ms) }),
+          read: readPass,
+          hasNewEligible: (next) => next.extracted.some((entry: any) => { const key = structuredScrollItemKey(entry, resolved.schema!.dedupeKey, stableHash); return !!key && !seenKeys.has(key); }),
+          sleep: (ms) => session.page.waitForTimeout(ms),
+        });
+        passRead = settled.state;
+        settle = settled.settle;
+      } else {
+        passRead = await readPass();
       }
 
-      const currentScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
-      const extracted = await extractStructuredItemsFromCurrentPage(session.page, resolved.schema, { limit: perPassLimit });
+      const { currentScrollY, extracted } = passRead;
       let addedThisPass = 0;
 
       for (const entry of extracted) {
         const item = entry.item || {};
-        const hasAnyValue = Object.values(item).some((value) => value != null && String(value).trim() !== '');
-        if (!hasAnyValue) continue;
-
-        const dedupeValue = resolved.schema.dedupeKey
-          ? item[resolved.schema.dedupeKey]
-          : null;
-        const dedupeSource = dedupeValue != null && String(dedupeValue).trim() !== ''
-          ? `${resolved.schema.dedupeKey}:${String(dedupeValue).trim().slice(0, 500)}`
-          : entry.meta?.dedupeSource || JSON.stringify(item);
-        const dedupeHash = stableHash(String(dedupeSource || '').slice(0, 1200));
+        const dedupeHash = structuredScrollItemKey(entry, resolved.schema.dedupeKey, stableHash);
+        if (!dedupeHash) continue;
         if (seenKeys.has(dedupeHash)) {
           deduped += 1;
           continue;
@@ -2291,7 +2304,7 @@ export async function browserScrollCollectV2(
       scrollLog.push(
         pass === 0
           ? `#${pass + 1}: initial viewport -> +${addedThisPass} items (scrollY=${currentScrollY})`
-          : `#${pass + 1}: scrolled ${direction} ${multiplier}x -> +${addedThisPass} items (scrollY=${currentScrollY})`,
+          : `#${pass + 1}: scrolled ${direction} ${multiplier}x -> +${addedThisPass} items (scrollY=${currentScrollY}${formatScrollSettle(settle)})`,
       );
 
       try {
@@ -2319,7 +2332,7 @@ export async function browserScrollCollectV2(
         break;
       }
 
-      if (pass > 0 && direction === 'down' && currentScrollY === prevScrollY) {
+      if (pass > 0 && direction === 'down' && currentScrollY === prevScrollY && addedThisPass === 0) {
         stopReason = 'reached bottom';
         break;
       }
@@ -3127,7 +3140,7 @@ export async function browserVisionClick(
       ? await captureCompactBrowserState(session.page)
       : null;
     await session.page.mouse.click(px, py, { button });
-    await session.page.waitForTimeout(600);
+    if (!canSkipPostActionSettle(session, observeMode)) await session.page.waitForTimeout(600);
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);
@@ -3140,7 +3153,7 @@ export async function browserVisionClick(
     if (compactBefore) {
       return buildCompactBrowserObservation(session, `Vision-clicked (${px}, ${py}).`, compactBefore);
     }
-    return buildMinimalBrowserAck(session, `Vision-clicked (${px}, ${py}).`);
+    return buildMinimalBrowserAck(session, `Vision-clicked (${px}, ${py}).`, { syncMetadata: !canSkipPostActionSettle(session, observeMode) });
   } catch (err: any) {
     return `ERROR: Vision click at (${px}, ${py}) failed: ${err.message}`;
   }
@@ -3204,8 +3217,11 @@ export async function browserVisionType(
       : null;
     await session.page.mouse.click(px, py);
     await session.page.waitForTimeout(200);
-    await session.page.keyboard.type(payload, { delay: 25 });
-    await session.page.waitForTimeout(500);
+    // Managed CDP + observe:'none' still sends real per-key events, without the artificial
+    // 25ms pacing or the post-type settle. Observed and extension-lane calls keep both.
+    const fastSettle = canSkipPostActionSettle(session, observeMode);
+    await session.page.keyboard.type(payload, { delay: fastSettle ? 0 : 25 });
+    if (!fastSettle) await session.page.waitForTimeout(500);
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);
       rememberSnapshot(session, snapshot);

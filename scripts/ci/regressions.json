@@ -831,6 +831,11 @@
       "run": ["node scripts/test-native-browser-permissions.cjs", "npx tsx src/gateway/browser/inapp-site-permissions.regression.ts"],
       "seconds": 10
     },
+    { "name": "Verify browser_fill is draft-only: a composer fill never clicks a Post button", "run": "node --import tsx scripts/test-browser-draft-only.mjs", "seconds": 15, "timeoutSeconds": 180 },
+    { "name": "Verify browser action acks skip the fixed settle wait only for observe none on managed CDP (type, upload, drag, vision click); observed and extension calls keep it", "run": "node --import tsx scripts/test-browser-action-ack.mjs", "seconds": 20, "timeoutSeconds": 180 },
+    { "name": "Verify rich-text fill (contenteditable) types real key events into the exact bound editor and fails explicitly on drift (disposable Chromium fixtures; no baseline needed)", "run": "node --import tsx scripts/test-browser-rich-fill.mjs", "seconds": 60, "timeoutSeconds": 300 },
+    { "name": "Verify Windows desktop helper reuses one D3D11 device per process while every capture keeps its own frame (portable source contract)", "run": "node scripts/test-desktop-helper-capture-device.mjs", "seconds": 1, "timeoutSeconds": 60 },
+    { "name": "Verify scroll-and-collect progress: adaptive settle and explicit delay_ms on in-house and managed lanes (v1 and v2) over static, delayed, virtualized and never-loading feeds", "run": "node --import tsx scripts/test-browser-scroll-progress.mjs", "seconds": 60, "timeoutSeconds": 600 },
     { "name": "Verify pr-finish fails fast on paperwork, catches up with origin/main and lists unlisted files (Windows only)", "run": "node scripts/test-pr-finish-gates.mjs", "seconds": 1 },
     {
       "name": "Verify run gates skip the model for idle schedule and heartbeat ticks (command and files gates)",

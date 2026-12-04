@@ -603,170 +603,310 @@ export async function clickBySelector(page: PwPage, selector: string, options?: 
   };
 }
 
-// Fill a page element by its stable data-sc-ref number
-export async function fillByRef(page: PwPage, ref: number, text: string): Promise<{ role: string; name: string; needsNativeType?: boolean }> {
-  const locator = await findLocatorByStableRef(page, ref);
-  const result = locator
-    ? await locator.evaluate((el: any, args: { ref: number; text: string }) => {
+// -- Fill: shared target binding ------------------------------------------------
+// Rich-text editors (React-controlled composers, X's editor) only react to real
+// key events, so the native path keeps that: Ctrl+A to replace, then real
+// keyboard.type with zero per-key delay. The guarded path binds ONE element
+// handle per fill (ref, selector, or positional fallback), runs the focus/click
+// prep on that same handle, and before every keystroke checks that the bound
+// editor is still the deep-active element (through open shadow roots). A focus
+// change, a disconnect, or a readback mismatch throws; nothing is replayed.
+
+type FillResult = { role: string; name: string; needsNativeType?: boolean; verified?: boolean };
+
+const RICH_FILL_LEGACY_KEY_DELAY_MS = 20;
+
+// Relay / personal-Chrome shims expose a reduced page surface. Only pages with the
+// real Playwright handle APIs take the bound, guarded path; the others keep the
+// legacy timed path unchanged.
+function supportsGuardedRichFill(page: PwPage, locator?: any): boolean {
+  const keyboard = page?.keyboard;
+  if (!keyboard || typeof keyboard.press !== 'function' || typeof keyboard.type !== 'function') return false;
+  if (locator) return typeof locator.evaluateHandle === 'function';
+  return typeof page.evaluateHandle === 'function';
+}
+
+// Runs in the page against the bound element. Self-contained: it is serialized and sent to the page.
+function prepareFillTarget(el: any, args: { text: string; label: string }) {
+  if (!el || el.nodeType !== 1) return { error: `Element ${args.label} not found` };
+  const tag = String(el.tagName || '').toLowerCase();
+  const role = String(el.getAttribute('role') || '').toLowerCase();
+  const isContentEditable = el.getAttribute('contenteditable') === 'true';
+  const isInput = ['input', 'textarea', 'select'].includes(tag) || isContentEditable || ['textbox', 'searchbox', 'combobox'].includes(role);
+  const name = String(
+    el.getAttribute('aria-label') || (el.innerText || '').trim() || el.getAttribute('placeholder') || el.getAttribute('data-testid') || '',
+  ).slice(0, 80) || (isContentEditable ? 'editable' : '') || tag || 'element';
+  if (!isInput) return { error: `Element ${args.label} (${role || tag}) is not a text input.` };
+  if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
+  if (typeof el.focus === 'function') el.focus();
+  if (tag === 'select') {
+    el.value = args.text;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { role: role || tag, name };
+  }
+  if (isContentEditable) {
+    if (typeof el.click === 'function') el.click();
+    return { role: role || tag, name, needsNativeType: true };
+  }
+  const valuePrototype = tag === 'textarea'
+    ? (globalThis as any).HTMLTextAreaElement?.prototype
+    : (globalThis as any).HTMLInputElement?.prototype;
+  const nativeSetter = valuePrototype ? Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set : undefined;
+  if (nativeSetter) nativeSetter.call(el, args.text);
+  else el.value = args.text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { role: role || tag, name };
+}
+
+// True only when the bound editor is itself the deep-active element (strict identity, through open shadow roots).
+function isBoundRichEditorFocused(el: any): boolean {
+  let active: any = (globalThis as any).document?.activeElement ?? null;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  return !!el && el.isConnected === true && el.isContentEditable === true && active === el;
+}
+
+function describeDeepActiveElement(): string {
+  let active: any = (globalThis as any).document?.activeElement ?? null;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  if (!active) return 'no element';
+  const label = active.getAttribute?.('aria-label') || active.getAttribute?.('name') || active.id || '';
+  return `${String(active.tagName || 'element').toLowerCase()}${label ? ` "${String(label).slice(0, 40)}"` : ''}`;
+}
+
+// Synchronous DOM read: no timers or promises inside the page, so the evaluate always returns.
+// Mirrors Chrome's contenteditable line model, not innerText (innerText adds layout newlines:
+// "x\n" reads back as "x\n\n"). Each block is a line, BR ends a line, and a placeholder BR
+// inside an otherwise empty block adds no extra line. Probed in Chrome:
+// "a\n\nb" -> a<div><br></div><div>b</div>; "x\n\n" -> <div>x</div><div><br></div><div><br></div>.
+// Iterative on purpose: no nested named functions, which the transpiler would wrap in helpers
+// that do not exist in the page.
+function readRichEditorBack(el: any): { text: string; connected: boolean } {
+  const BLOCK = /^(DIV|P|LI|H[1-6]|BLOCKQUOTE|PRE|SECTION|ARTICLE|HEADER|FOOTER|UL|OL)$/;
+  const lines: string[] = [];
+  const openBlocks: Array<{ hadBr: boolean }> = [];
+  const work: Array<{ node: any; exit: boolean; block: { hadBr: boolean } | null }> = [{ node: el, exit: false, block: null }];
+  let cur = '';
+  while (work.length) {
+    const item = work.pop() as { node: any; exit: boolean; block: { hadBr: boolean } | null };
+    if (item.exit) {
+      openBlocks.pop();
+      if (cur !== '' || !(item.block as { hadBr: boolean }).hadBr) lines.push(cur);
+      cur = '';
+      continue;
+    }
+    const node = item.node;
+    if (node.nodeType === 3) { cur += String(node.data); continue; }
+    if (node.nodeType !== 1) continue;
+    const tag = String(node.tagName || '');
+    if (tag === 'BR') {
+      lines.push(cur);
+      cur = '';
+      if (openBlocks.length) openBlocks[openBlocks.length - 1].hadBr = true;
+      continue;
+    }
+    if (node !== el && BLOCK.test(tag)) {
+      if (cur !== '') { lines.push(cur); cur = ''; }
+      const block = { hadBr: false };
+      openBlocks.push(block);
+      work.push({ node, exit: true, block });
+    }
+    const children = Array.from(node.childNodes) as any[];
+    for (let i = children.length - 1; i >= 0; i--) work.push({ node: children[i], exit: false, block: null });
+  }
+  if (cur !== '') lines.push(cur);
+  return { text: lines.join('\n'), connected: el.isConnected === true };
+}
+
+// Host-side bound on every readback evaluate: a page that does not answer fails the fill
+// instead of leaving it pending forever.
+async function boundedEvaluate<T>(target: any, fn: (arg: any) => any, ms = 4000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      target.evaluate(fn) as Promise<T>,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`page readback did not return within ${ms} ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+
+// Exact comparison. Only CRLF and NBSP are normalized; trailing newlines are NOT stripped.
+function normalizeEditorNewlines(value: string): string {
+  return value.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+}
+
+// Types `text` into the bound, already-focused editor with real key events.
+// Throws on focus loss, disconnect, or readback mismatch. Never retries or replays.
+async function typeIntoBoundRichEditor(page: PwPage, editor: any, text: string): Promise<void> {
+  const focusLost = async (typed: number, total: number) => {
+    const now = await page.evaluate(describeDeepActiveElement).catch(() => 'unknown element');
+    return new Error(
+      `Focus left the rich-text editor (now on ${String(now)}) after ${typed}${total ? ` of ${total}` : ''} characters. `
+      + 'Typing stopped; nothing else was typed and text already entered was not replayed.',
+    );
+  };
+  const stillBound = () => boundedEvaluate<boolean>(editor, isBoundRichEditorFocused).catch(() => false);
+
+  if (!(await stillBound())) throw await focusLost(0, 0);
+  await page.keyboard.press('Control+A');
+
+  // Code points, not UTF-16 units, so an emoji or other surrogate pair is never split.
+  const chars = Array.from(text);
+  if (chars.length === 0) {
+    // Empty replacement: select-all then Delete clears the editor.
+    if (!(await stillBound())) throw await focusLost(0, 0);
+    await page.keyboard.press('Backspace');
+  }
+  for (let typed = 0; typed < chars.length; typed++) {
+    if (!(await stillBound())) throw await focusLost(typed, chars.length);
+    await page.keyboard.type(chars[typed]);
+  }
+
+  const observed = await boundedEvaluate<{ text: string; connected: boolean }>(editor, readRichEditorBack).catch(() => null);
+  if (!observed || observed.connected !== true) {
+    throw new Error('The rich-text readback did not complete (the editor may have been removed, or the page did not respond); the fill is not confirmed. Nothing was retyped.');
+  }
+  const got = normalizeEditorNewlines(observed.text);
+  const want = normalizeEditorNewlines(text);
+  if (got !== want) {
+    throw new Error(
+      `Rich-text readback mismatch: expected ${Array.from(want).length} characters, the editor shows ${Array.from(got).length}`
+      + ` characters. The editor may have discarded or rewritten input, so the fill is reported as failed. Nothing was retyped.`,
+    );
+  }
+}
+
+// Prep + fill for one bound target (a JSHandle on real pages; a Locator only on legacy shims).
+async function fillBoundTarget(page: PwPage, target: any, text: string, label: string, guarded: boolean): Promise<FillResult> {
+  try {
+    const prep = await target.evaluate(prepareFillTarget, { text, label });
+    if (!prep || (prep as any).error) throw new Error((prep as any)?.error || `Element ${label} not found`);
+    const role = String(prep.role || 'element');
+    const name = String(prep.name || label).trim() || label;
+    if (!prep.needsNativeType) return { role, name, needsNativeType: false };
+    if (!guarded) {
+      // Legacy shim path: unchanged fixed timing.
+      await page.waitForTimeout(300);
+      await page.keyboard.press('Control+A');
+      await page.waitForTimeout(100);
+      await page.keyboard.type(text, { delay: RICH_FILL_LEGACY_KEY_DELAY_MS });
+      await page.waitForTimeout(400);
+      return { role, name, needsNativeType: true };
+    }
+    await typeIntoBoundRichEditor(page, target, text);
+    return { role, name, needsNativeType: true, verified: true };
+  } finally {
+    await target.dispose?.().catch(() => {});
+  }
+}
+
+// Page-side positional scan (elements without data-sc-ref). Returns the element only; prep runs on the bound handle.
+function findPositionalCandidate(args: { ref: number; sel: string }): any {
+  const doc = (globalThis as any).document;
+  const openModal = doc.querySelector('[role="dialog"][aria-modal="true"]') || doc.querySelector('[role="dialog"]:not([aria-hidden="true"])') || doc.querySelector('dialog[open]') || doc.querySelector('[role="menu"]') || null;
+  const searchRoot = openModal || doc;
+  let counter = 0;
+  for (const el of Array.from(searchRoot.querySelectorAll(args.sel)) as any[]) {
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const isContentEditable = el.getAttribute('contenteditable') === 'true';
+    const isInput = ['input', 'textarea', 'select'].includes(tag) || isContentEditable || ['textbox', 'searchbox', 'combobox'].includes(role);
+    const name = (el.getAttribute('aria-label') || (el.innerText || '').trim() || el.getAttribute('placeholder') || el.getAttribute('data-testid') || '').slice(0, 80) || (isContentEditable ? 'editable' : '');
+    if (!name && !isInput) continue;
+    const rect = el.getBoundingClientRect?.();
+    if ((el.offsetWidth === 0 && el.offsetHeight === 0) || (rect && rect.width === 0 && rect.height === 0)) continue;
+    const style = (globalThis as any).getComputedStyle?.(el);
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+    counter++;
+    if (counter === args.ref) return el;
+  }
+  return null;
+}
+
+// Shim path only: the original positional scan and fixed timing, unchanged in behavior.
+async function legacyPositionalFill(page: PwPage, ref: number, text: string): Promise<FillResult> {
+  const fallback = await page.evaluate((args: { ref: number; text: string; sel: string }) => {
+    const doc = (globalThis as any).document;
+    const openModal = doc.querySelector('[role="dialog"][aria-modal="true"]') || doc.querySelector('[role="dialog"]:not([aria-hidden="true"])') || doc.querySelector('dialog[open]') || doc.querySelector('[role="menu"]') || null;
+    const searchRoot = openModal || doc;
+    let counter = 0;
+    for (const el of Array.from(searchRoot.querySelectorAll(args.sel)) as any[]) {
       const tag = el.tagName.toLowerCase();
       const role = (el.getAttribute('role') || '').toLowerCase();
       const isContentEditable = el.getAttribute('contenteditable') === 'true';
       const isInput = ['input', 'textarea', 'select'].includes(tag) || isContentEditable || ['textbox', 'searchbox', 'combobox'].includes(role);
       const name = (el.getAttribute('aria-label') || (el.innerText || '').trim() || el.getAttribute('placeholder') || el.getAttribute('data-testid') || '').slice(0, 80) || (isContentEditable ? 'editable' : '');
-      if (!isInput) return { error: `Element @${args.ref} (${el.getAttribute('role') || tag}) is not a text input.` };
-      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
-      if (typeof el.focus === 'function') el.focus();
-      if (tag === 'select') {
-        el.value = args.text;
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      } else if (isContentEditable) {
-        if (typeof el.click === 'function') el.click();
-        return { role: role || tag, name: name || tag, needsNativeType: true };
-      } else {
-        const valuePrototype = tag === 'textarea'
-          ? (globalThis as any).HTMLTextAreaElement?.prototype
-          : (globalThis as any).HTMLInputElement?.prototype;
-        const nativeSetter = valuePrototype
-          ? Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set
-          : undefined;
-        if (nativeSetter) nativeSetter.call(el, args.text);
-        else el.value = args.text;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      return { role: role || tag, name: name || tag };
-    }, { ref, text })
-    : null;
-
-  if (result === null) {
-    // Fallback: positional scan (legacy path for elements without data-sc-ref)
-    const fallback = await page.evaluate((args: { ref: number; text: string; sel: string }) => {
-      const doc = (globalThis as any).document;
-      const openModal = doc.querySelector('[role="dialog"][aria-modal="true"]') || doc.querySelector('[role="dialog"]:not([aria-hidden="true"])') || doc.querySelector('dialog[open]') || doc.querySelector('[role="menu"]') || null;
-      const searchRoot = openModal || doc;
-      let counter = 0;
-      for (const el of Array.from(searchRoot.querySelectorAll(args.sel)) as any[]) {
-        const tag = el.tagName.toLowerCase();
-        const role = (el.getAttribute('role') || '').toLowerCase();
-        const isContentEditable = el.getAttribute('contenteditable') === 'true';
-        const isInput = ['input', 'textarea', 'select'].includes(tag) || isContentEditable || ['textbox', 'searchbox', 'combobox'].includes(role);
-        const name = (el.getAttribute('aria-label') || (el.innerText || '').trim() || el.getAttribute('placeholder') || el.getAttribute('data-testid') || '').slice(0, 80) || (isContentEditable ? 'editable' : '');
-        if (!name && !isInput) continue;
-        const rect = el.getBoundingClientRect?.();
-        if ((el.offsetWidth === 0 && el.offsetHeight === 0) || (rect && rect.width === 0 && rect.height === 0)) continue;
-        const style = (globalThis as any).getComputedStyle?.(el);
-        if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-        counter++;
-        if (counter === args.ref) {
-          if (!isInput) return { error: `Element @${args.ref} (${el.getAttribute('role') || tag}) is not a text input.` };
-          el.scrollIntoView({ block: 'center' }); el.focus();
-          if (tag === 'select') { el.value = args.text; el.dispatchEvent(new Event('change', { bubbles: true })); }
-          else if (isContentEditable) { el.click(); return { role: role || tag, name: name || tag, needsNativeType: true }; }
-          else {
-            const valuePrototype = tag === 'textarea' ? (globalThis as any).HTMLTextAreaElement?.prototype : (globalThis as any).HTMLInputElement?.prototype;
-            const nativeSetter = valuePrototype ? Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set : undefined;
-            if (nativeSetter) nativeSetter.call(el, args.text); else el.value = args.text;
-            el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-          return { role: role || tag, name: name || tag };
+      if (!name && !isInput) continue;
+      const rect = el.getBoundingClientRect?.();
+      if ((el.offsetWidth === 0 && el.offsetHeight === 0) || (rect && rect.width === 0 && rect.height === 0)) continue;
+      const style = (globalThis as any).getComputedStyle?.(el);
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+      counter++;
+      if (counter === args.ref) {
+        if (!isInput) return { error: `Element @${args.ref} (${el.getAttribute('role') || tag}) is not a text input.` };
+        el.scrollIntoView({ block: 'center' }); el.focus();
+        if (tag === 'select') { el.value = args.text; el.dispatchEvent(new Event('change', { bubbles: true })); }
+        else if (isContentEditable) { el.click(); return { role: role || tag, name: name || tag, needsNativeType: true }; }
+        else {
+          const valuePrototype = tag === 'textarea' ? (globalThis as any).HTMLTextAreaElement?.prototype : (globalThis as any).HTMLInputElement?.prototype;
+          const nativeSetter = valuePrototype ? Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set : undefined;
+          if (nativeSetter) nativeSetter.call(el, args.text); else el.value = args.text;
+          el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
         }
+        return { role: role || tag, name: name || tag };
       }
-      return { error: `Element @${args.ref} not found` };
-    }, { ref, text, sel: INTERACTIVE_SELECTOR });
-    if (!fallback || (fallback as any).error) throw new Error((fallback as any)?.error || `Element @${ref} not found`);
-    // contenteditable native-type path for fallback
-    if ((fallback as any).needsNativeType) {
-      await page.waitForTimeout(300);
-      await page.keyboard.press('Control+A');
-      await page.waitForTimeout(100);
-      await page.keyboard.type(text, { delay: 20 });
-      await page.waitForTimeout(400);
-    } else {
-      await page.waitForTimeout(800);
     }
-    return { role: (fallback as any).role, name: (fallback as any).name, needsNativeType: !!(fallback as any).needsNativeType };
-  }
-
-  if (!result || (result as any).error) throw new Error((result as any)?.error || `Element @${ref} not found`);
-
-  // contenteditable elements (e.g. X.com composer) need Playwright-native typing.
-  // The evaluate() click above set DOM focus; now we clear any existing content
-  // with Ctrl+A then type the text through the real CDP keyboard pipeline.
-  if ((result as any).needsNativeType) {
-    // Small wait for React to process the click/focus event
+    return { error: `Element @${args.ref} not found` };
+  }, { ref, text, sel: INTERACTIVE_SELECTOR });
+  if (!fallback || (fallback as any).error) throw new Error((fallback as any)?.error || `Element @${ref} not found`);
+  if ((fallback as any).needsNativeType) {
     await page.waitForTimeout(300);
-    // Select-all to clear any pre-existing text in the composer
     await page.keyboard.press('Control+A');
     await page.waitForTimeout(100);
-    // Type text character by character � this fires real KeyDown/KeyPress/KeyUp/Input
-    // events that React's synthetic event system correctly intercepts.
-    await page.keyboard.type(text, { delay: 20 });
+    await page.keyboard.type(text, { delay: RICH_FILL_LEGACY_KEY_DELAY_MS });
     await page.waitForTimeout(400);
+  } else {
+    await page.waitForTimeout(800);
   }
-
-  return { role: result.role, name: result.name, needsNativeType: !!(result as any).needsNativeType };
+  return { role: (fallback as any).role, name: (fallback as any).name, needsNativeType: !!(fallback as any).needsNativeType };
 }
 
-export async function fillBySelector(
-  page: PwPage,
-  selector: string,
-  text: string,
-): Promise<{ role: string; name: string; needsNativeType?: boolean }> {
+// Fill a page element by its stable data-sc-ref number
+export async function fillByRef(page: PwPage, ref: number, text: string): Promise<FillResult> {
+  const locator = await findLocatorByStableRef(page, ref);
+  if (locator) {
+    const guarded = supportsGuardedRichFill(page, locator);
+    const target = guarded ? await locator.evaluateHandle((el: any) => el) : locator;
+    return fillBoundTarget(page, target, text, `@${ref}`, guarded);
+  }
+  // Positional fallback (no data-sc-ref): bind the candidate before any focus or click.
+  if (!supportsGuardedRichFill(page)) return legacyPositionalFill(page, ref, text);
+  const handle = await page.evaluateHandle(findPositionalCandidate, { ref, sel: INTERACTIVE_SELECTOR });
+  const isNode = await handle.evaluate((el: any) => !!el && el.nodeType === 1).catch(() => false);
+  if (!isNode) {
+    await handle.dispose?.().catch(() => {});
+    throw new Error(`Element @${ref} not found`);
+  }
+  return fillBoundTarget(page, handle, text, `@${ref}`, true);
+}
+
+export async function fillBySelector(page: PwPage, selector: string, text: string): Promise<FillResult> {
   const locator = page.locator(selector).first();
   const count = await locator.count().catch(() => 0);
   if (!count) throw new Error(`No element found for selector "${selector}"`);
-  const result = await locator.evaluate((el: any, nextText: string) => {
-    const tag = String(el?.tagName || '').toLowerCase();
-    const role = String(el?.getAttribute?.('role') || '').toLowerCase();
-    const isContentEditable = el?.getAttribute?.('contenteditable') === 'true';
-    const isInput = ['input', 'textarea', 'select'].includes(tag) || isContentEditable || ['textbox', 'searchbox', 'combobox'].includes(role);
-    const name = String(
-      el?.getAttribute?.('aria-label')
-      || (el?.innerText || '').trim()
-      || el?.getAttribute?.('placeholder')
-      || el?.getAttribute?.('data-testid')
-      || '',
-    ).slice(0, 80) || (isContentEditable ? 'editable' : '') || tag || 'element';
-    if (!isInput) {
-      return { error: `Element "${name}" (${role || tag || 'element'}) is not a text input.` };
-    }
-    if (typeof el?.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
-    if (typeof el?.focus === 'function') el.focus();
-    if (tag === 'select') {
-      el.value = nextText;
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      return { role: role || tag, name };
-    }
-    if (isContentEditable) {
-      if (typeof el?.click === 'function') el.click();
-      return { role: role || tag, name, needsNativeType: true };
-    }
-    const valuePrototype = tag === 'textarea'
-      ? (globalThis as any).HTMLTextAreaElement?.prototype
-      : (globalThis as any).HTMLInputElement?.prototype;
-    const nativeSetter = valuePrototype
-      ? Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set
-      : undefined;
-    if (nativeSetter) nativeSetter.call(el, nextText);
-    else el.value = nextText;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { role: role || tag, name };
-  }, text);
-
-  if (!result || (result as any).error) {
-    throw new Error((result as any)?.error || `Unable to fill selector "${selector}"`);
-  }
-  if ((result as any).needsNativeType) {
-    await page.waitForTimeout(300);
-    await page.keyboard.press('Control+A');
-    await page.waitForTimeout(100);
-    await page.keyboard.type(text, { delay: 20 });
-    await page.waitForTimeout(400);
-  }
+  const guarded = supportsGuardedRichFill(page, locator);
+  // Bind once; the prep click and the typing both use this element.
+  const target = guarded ? await locator.evaluateHandle((el: any) => el) : locator;
+  const result = await fillBoundTarget(page, target, text, `"${selector}"`, guarded);
   return {
-    role: String((result as any).role || 'element'),
-    name: String((result as any).name || selector).trim() || selector,
-    needsNativeType: !!(result as any).needsNativeType,
+    ...result,
+    name: String(result.name || selector).trim() || selector,
   };
 }
+
+

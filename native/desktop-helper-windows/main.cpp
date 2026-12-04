@@ -514,6 +514,26 @@ D3DContext make_d3d() {
   return result;
 }
 
+// One D3D11 device per helper process. D3D11CreateDevice cost 107-313 ms on
+// every window capture (median ~125 ms on the dev PC, 2026-12-04), more than
+// the WGC frame wait plus PNG encode combined, and verified background clicks
+// capture twice. Only the GPU device is reused: every capture still creates its
+// own capture item, frame pool and session, waits for a brand-new frame, and
+// releases its staging texture, so no pixels outlive the request. Captures run
+// only on the main request thread. A removed/reset device (driver update, TDR)
+// is dropped and rebuilt; see capture_window.
+std::unique_ptr<D3DContext> g_capture_d3d;
+
+bool d3d_device_lost(const D3DContext& d3d) {
+  return !d3d.device || d3d.device->GetDeviceRemovedReason() != S_OK;
+}
+
+D3DContext& capture_d3d() {
+  if (g_capture_d3d && d3d_device_lost(*g_capture_d3d)) g_capture_d3d.reset();
+  if (!g_capture_d3d) g_capture_d3d = std::make_unique<D3DContext>(make_d3d());
+  return *g_capture_d3d;
+}
+
 wgc::GraphicsCaptureItem item_for_window(HWND hwnd) {
   auto factory = get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
   wgc::GraphicsCaptureItem item{nullptr};
@@ -584,12 +604,11 @@ void encode_png(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Textur
   winrt::check_hresult(encoder->Commit());
 }
 
-std::string capture_window(HWND hwnd) {
+std::string capture_window_with(HWND hwnd, D3DContext& d3d) {
   if (!IsWindow(hwnd)) throw std::runtime_error("Requested HWND is not a live window");
   RECT rect{};
   if (!GetWindowRect(hwnd, &rect)) throw std::runtime_error("GetWindowRect failed");
 
-  auto d3d = make_d3d();
   const auto item = item_for_window(hwnd);
   const auto size = item.Size();
   if (size.Width <= 0 || size.Height <= 0) throw std::runtime_error("Capture item has invalid dimensions");
@@ -634,6 +653,18 @@ std::string capture_window(HWND hwnd) {
        << ",\"height\":" << height
        << "},\"devicePixelRatio\":1}";
   return json.str();
+}
+
+std::string capture_window(HWND hwnd) {
+  try {
+    return capture_window_with(hwnd, capture_d3d());
+  } catch (...) {
+    // A device lost between captures (or mid-capture) fails once; rebuild it and
+    // take one fresh capture. Any other failure propagates unchanged.
+    if (!g_capture_d3d || !d3d_device_lost(*g_capture_d3d)) throw;
+    g_capture_d3d.reset();
+  }
+  return capture_window_with(hwnd, capture_d3d());
 }
 
 // ── Screen capture (GDI BitBlt -> 24bpp DIB -> WIC PNG) ─────────────────────
