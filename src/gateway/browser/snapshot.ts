@@ -13,6 +13,7 @@
  */
 
 import { PwPage, SnapElement } from './types.js';
+import { waitForPageSettle, startNavigationWatch, supportsAdaptiveSettle, type PageSettleResult, type NavigationWatch } from './settle.js';
 
 // --- DOM-Based Snapshot (works on ALL Playwright versions) ---------------------
 
@@ -527,15 +528,41 @@ export async function resolveViewportPointFromTarget(
   return { x, y, label: `(${x}, ${y})` };
 }
 
-// Click a page element by its stable data-sc-ref number
-export async function clickByRef(page: PwPage, ref: number, options?: { settleMs?: number }): Promise<{ role: string; name: string }> {
+export interface ClickSettleOptions {
+  /** MAX settle budget in ms (old fixed sleep). 0 = no wait. */
+  settleMs?: number;
+  /** false = legacy fixed sleep. Default: bounded readiness on Playwright pages, fixed sleep on the extension relay shim. */
+  adaptive?: boolean;
+  onSettled?: (result: PageSettleResult) => void;
+}
+
+async function settleAfterClick(page: PwPage, settleMs: number, watch: NavigationWatch | null, options?: ClickSettleOptions): Promise<void> {
+  if (settleMs <= 0) return;
+  if (!(options?.adaptive ?? supportsAdaptiveSettle(page))) {
+    const startedAt = Date.now();
+    await page.waitForTimeout(settleMs);
+    options?.onSettled?.({ settledBy: 'timeout', waitedMs: Date.now() - startedAt });
+    return;
+  }
+  // Await first: `cb?.(await x)` would skip the wait entirely when no callback is passed.
+  const settled = await waitForPageSettle(page as any, { maxMs: settleMs, watch });
+  options?.onSettled?.(settled);
+}
+
+// Click a page element by its stable data-sc-ref number.
+// settleMs is a MAX settle budget: the wait returns early once the page is ready
+// (see browser/settle.ts); it never exceeds settleMs.
+export async function clickByRef(page: PwPage, ref: number, options?: ClickSettleOptions): Promise<{ role: string; name: string }> {
   const settleMs = Math.max(0, Number(options?.settleMs ?? 120) || 0);
   const locator = await findLocatorByStableRef(page, ref);
   if (locator) {
     const meta = await describeLocator(locator);
     await locator.scrollIntoViewIfNeeded().catch(() => {});
-    await locator.click();
-    if (settleMs > 0) await page.waitForTimeout(settleMs);
+    const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? startNavigationWatch(page) : null;
+    try {
+      await locator.click();
+      await settleAfterClick(page, settleMs, watch, options);
+    } finally { watch?.dispose(); }
     return { role: meta.role, name: meta.name };
   }
 
@@ -573,11 +600,11 @@ export async function clickByRef(page: PwPage, ref: number, options?: { settleMs
     return null;
   }, { refIdx: ref, sel: INTERACTIVE_SELECTOR });
   if (!fallback) throw new Error(`Element @${ref} not found`);
-  if (settleMs > 0) await page.waitForTimeout(settleMs);
+  await settleAfterClick(page, settleMs, null, options);
   return fallback;
 }
 
-export async function clickBySelector(page: PwPage, selector: string, options?: { settleMs?: number }): Promise<{ role: string; name: string }> {
+export async function clickBySelector(page: PwPage, selector: string, options?: ClickSettleOptions): Promise<{ role: string; name: string }> {
   const settleMs = Math.max(0, Number(options?.settleMs ?? 120) || 0);
   const locator = page.locator(selector).first();
   const count = await locator.count().catch(() => 0);
@@ -595,8 +622,11 @@ export async function clickBySelector(page: PwPage, selector: string, options?: 
     return { role, name };
   }).catch(() => null);
   await locator.scrollIntoViewIfNeeded().catch(() => {});
-  await locator.click();
-  if (settleMs > 0) await page.waitForTimeout(settleMs);
+  const watch = settleMs > 0 && (options?.adaptive ?? supportsAdaptiveSettle(page)) ? startNavigationWatch(page) : null;
+  try {
+    await locator.click();
+    await settleAfterClick(page, settleMs, watch, options);
+  } finally { watch?.dispose(); }
   return {
     role: String(meta?.role || 'element'),
     name: String(meta?.name || selector).trim() || selector,

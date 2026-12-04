@@ -48,7 +48,10 @@ try {
   assert.equal(typeof stages.at(-1)?.fields.observationMs, 'number');
   calls.length = 0;
   assert.match(await browserPressKey(sessionId, 'ArrowUp', { hold_ms: 50, keys: ['ArrowUp', 'Shift'], sequence: [{ key: 'ArrowUp', hold_ms: 20 }, { wait_ms: 10 }], tab_id: tabId }), /^Input sequence acknowledged/);
-  assert.deepEqual(calls.at(-1).payload, { sessionId, tabId, action: 'key', key: 'ArrowUp', holdMs: 50, keys: ['ArrowUp', 'Shift'], sequence: [{ key: 'ArrowUp', holdMs: 20 }, { waitMs: 10 }] });
+  // Every in-app RPC carries the browser policy stamp (inhouse.ts); assert it, then compare the key payload.
+  const { policy: keyPolicy, ...keyPayload } = calls.at(-1).payload;
+  assert.equal(typeof keyPolicy?.stamp, 'string', 'in-app key RPC carries the policy stamp');
+  assert.deepEqual(keyPayload, { sessionId, tabId, action: 'key', key: 'ArrowUp', holdMs: 50, keys: ['ArrowUp', 'Shift'], sequence: [{ key: 'ArrowUp', holdMs: 20 }, { waitMs: 10 }] });
   for (const rejected of [{ hold_ms: 5001 }, { tab_id: 'stale' }, { keys: ['Enter'] }, { keys: ['KeyX'] }, { sequence: [{ key: 'Space' }] }, { sequence: [{ key: 'Digit1' }] }, { sequence: Array.from({ length: 33 }, () => ({ wait_ms: 1 })) }]) {
     calls.length = 0;
     assert.match(await browserPressKey(sessionId, 'ArrowUp', rejected), /^ERROR:/);

@@ -57,6 +57,7 @@ import { inHouseProfilePreferences, inHouseOptOutSessions, inHouseTargetSessions
 import { browserSetProfileTarget } from './browser/tabs.js';
 import { getMainBrowserTarget } from './browser/target.js';
 import { takeSnapshot, clickBySelector, resolveViewportPointFromTarget, clickByRef, fillBySelector, fillByRef, INTERACTIVE_SELECTOR } from './browser/snapshot.js';
+import { settlePageWithin, CHROME_CLICK_SETTLE_MAX_MS } from './browser/settle.js';
 import { clearBrowserSessionEphemeralState, setBrowserLiveSelectionTracker } from './browser/selection.js';
 import { ensureBrowserOutputDir, toUploadPaths, persistBrowserDownload } from './browser/downloads.js';
 import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './browser/diagnostics.js';
@@ -298,7 +299,8 @@ async function browserOpenResolved(
     const needsSettledObservation = observeMode === 'snapshot' || observeMode === 'screenshot';
     if (needsSettledObservation) {
       await session.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-      await session.page.waitForTimeout(1200);
+      // Same 1200 ms cap as the old fixed sleep; returns once the DOM is quiet (browser/settle.ts).
+      await settlePageWithin(session.page, 1200);
     } else if (shouldUseCompactObservation(observeMode)) {
       await session.page.waitForTimeout(100);
     }
@@ -343,7 +345,7 @@ async function browserOpenResolved(
         await session.page.goto(retryUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         if (observeMode === 'snapshot' || observeMode === 'screenshot') {
           await session.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-          await session.page.waitForTimeout(1200);
+          await settlePageWithin(session.page, 1200);
         } else if (shouldUseCompactObservation(observeMode)) {
           await session.page.waitForTimeout(100);
         }
@@ -414,7 +416,7 @@ export async function browserSnapshot(
     // be hydrating after domcontentloaded, leaving querySelectorAll with 0 results.
     // Keep this bounded so routine snapshots don't become a multi-second tax.
     await session.page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
-    await session.page.waitForTimeout(250);
+    await settlePageWithin(session.page, 250);
     const snapshot = await takeSnapshot(session.page);
     rememberSnapshot(session, snapshot);
     markBrowserPerformance(options?.onPerformanceStage, 'snapshot_done', { resultBytes: Buffer.byteLength(snapshot, 'utf8') });
@@ -644,8 +646,8 @@ export async function browserClick(
     if (requestedSelector) {
       const cursorPoint = fastAck ? null : await resolveSelectorViewportCenter(session.page, requestedSelector, `selector "${requestedSelector}"`);
       if (cursorPoint) await emitBrowserAgentCursor(sessionId, { ...cursorPoint, kind: 'click', phase: 'start' });
-      const el = await clickBySelector(session.page, requestedSelector, { settleMs: fastAck ? 0 : 1500 });
-      if (!fastAck) await session.page.waitForTimeout(500);
+      // One bounded settle with the old 1500 + 500 ms total as its cap (browser/settle.ts).
+      const el = await clickBySelector(session.page, requestedSelector, { settleMs: fastAck ? 0 : CHROME_CLICK_SETTLE_MAX_MS });
       if (cursorPoint) await emitBrowserAgentCursor(sessionId, { ...cursorPoint, kind: 'click', phase: 'end', label: cursorPoint?.label || `Clicked selector "${requestedSelector}"` });
       if (shouldReturnSnapshot(observeMode)) {
         const snapshot = await takeSnapshot(session.page);
@@ -680,8 +682,7 @@ export async function browserClick(
       }
       const cursorPoint = fastAck ? null : await resolveSelectorViewportCenter(session.page, resolvedElement.selector, `saved element "${resolvedElement.entry.name}"`);
       if (cursorPoint) await emitBrowserAgentCursor(sessionId, { ...cursorPoint, kind: 'click', phase: 'start' });
-      const el = await clickBySelector(session.page, resolvedElement.selector, { settleMs: fastAck ? 0 : 1500 });
-      if (!fastAck) await session.page.waitForTimeout(500);
+      const el = await clickBySelector(session.page, resolvedElement.selector, { settleMs: fastAck ? 0 : CHROME_CLICK_SETTLE_MAX_MS });
       if (cursorPoint) await emitBrowserAgentCursor(sessionId, { ...cursorPoint, kind: 'click', phase: 'end', label: cursorPoint?.label || `Clicked saved element "${resolvedElement.entry.name}"` });
       if (shouldReturnSnapshot(observeMode)) {
         const snapshot = await takeSnapshot(session.page);
@@ -706,9 +707,9 @@ export async function browserClick(
     }
     const cursorPoint = fastAck ? null : await resolveViewportPointFromTarget(session.page, { ref: requestedRef }, 'browser_click').catch(() => null);
     if (cursorPoint) await emitBrowserAgentCursor(sessionId, { ...cursorPoint, kind: 'click', phase: 'start' });
-    const el = await clickByRef(session.page, requestedRef, { settleMs: fastAck ? 0 : 1500 });
-    // Extra settle before snapshot/delta � dialogs / dropdowns / navigation need time.
-    if (!fastAck) await session.page.waitForTimeout(500);
+    // Dialogs / dropdowns / navigation need time before snapshot/delta: one bounded
+    // settle (cap = old fixed 1500 + 500 ms) that returns once the page is ready.
+    const el = await clickByRef(session.page, requestedRef, { settleMs: fastAck ? 0 : CHROME_CLICK_SETTLE_MAX_MS });
     if (cursorPoint) await emitBrowserAgentCursor(sessionId, { ...cursorPoint, kind: 'click', phase: 'end', label: cursorPoint?.label || `Clicked @${requestedRef}` });
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);

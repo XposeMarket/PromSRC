@@ -21,7 +21,7 @@ import { getUserChromeRelay } from '../user-chrome-relay.js';
 
 import { BrowserSessionMetadata, BrowserPerformanceObserver, BrowserProfileKind, BrowserSession, BrowserSessionRestoreHint, markBrowserPerformance, classifyBrowserLifecycleError } from './types.js';
 import { lookupTaskSummary, releaseUserChromeTabLocks, inferBrowserOwnerType, registerBrowserSessionMetadata, claimUserChromeTab, attachBrowserConsoleCollector } from './sessions.js';
-import { getMainChromeDebugPort, getUserChromeDebugPort, isPortOpen, connectOverCDPWithRetry, getBrowserProfileLabel, recoverStuckPrometheusChrome, findBrowserExecutableForPlaywright, connectOverCDPWithTimeout, getPW } from './chrome.js';
+import { getMainChromeDebugPort, getUserChromeDebugPort, isPortOpen, connectOverCDPWithRetry, getBrowserProfileLabel, recoverStuckPrometheusChrome, findBrowserExecutableForPlaywright, connectOverCDPWithTimeout, getPW, assertDebugPortOwnedByProfile } from './chrome.js';
 import { getMainBrowserTarget } from './target.js';
 import { getUserChromeProfileDirectory, isAgentOwnedBrowserSession } from './inhouse.js';
 import { resolveAgentBrowserProfileSetting } from './inhouse-sessions.js';
@@ -175,6 +175,8 @@ export async function connectOrLaunchPersistentChrome(
   }
 
   if (await isPortOpen(debugPort)) {
+    // Fail closed: never report this profile for a Chrome that serves another one.
+    await assertDebugPortOwnedByProfile(debugPort, profileDir);
     try {
       const browser = await connectOverCDPWithRetry(pw, debugPort, onPerformanceStage);
       console.log(`[Browser] Connected to Chrome on port ${debugPort} (${metadata.ownerType}, ${getBrowserProfileLabel(profileKind)}, profile: ${profileDir})`);
@@ -217,6 +219,9 @@ export async function connectOrLaunchPersistentChrome(
   for (let i = 0; i < 30; i++) {
     await new Promise(r => setTimeout(r, 500));
     if (!await isPortOpen(debugPort)) continue;
+    // Attach-launch race: a foreign Chrome may have taken the port while ours was starting.
+    await assertDebugPortOwnedByProfile(debugPort, profileDir);
+
     try {
       const browser = await connectOverCDPWithTimeout(pw, debugPort);
       console.log(`[Browser] Launched and connected to Chrome on port ${debugPort} (${metadata.ownerType}, ${getBrowserProfileLabel(profileKind)}, profile: ${profileDir})`);

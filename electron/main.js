@@ -2324,6 +2324,9 @@ function resolveNativeProfileDescriptor(profileId = '') {
       };
     }
   }
+  // An explicit imported profile that cannot be resolved fails closed. Falling through would
+  // open a different (blank or prometheus-named) store than the one the caller asked for.
+  if (/^imported[:-]/.test(String(profileId || '').trim())) throw new Error('Imported Chrome profile is not available; refusing to open a different profile.');
   const normalized = String(profileId || '').trim();
   const key = partitionForNativeProfile(normalized || NATIVE_BROWSER_DEFAULT_PROFILE);
   return {
@@ -3485,6 +3488,24 @@ function forgetSelfClosedNativeTab(sessionId, partition, tabId, openerTabId = ''
   }
 }
 
+// Defensive identity check for cookie writes and expected-target reloads. It accepts
+// only the tab the caller already observed: it never opens, creates or activates a
+// view, and never passes a profile to the resolver that would.
+function assertNativeTargetIdentity(sessionId = '', expected = {}) {
+  const profileId = String(expected?.profileId || '').trim();
+  const tabId = String(expected?.tabId || '').trim();
+  if (!profileId || !tabId) throw new Error('Browser target identity is unknown; refusing to act on an unverified tab.');
+  const sid = String(sessionId || '').trim();
+  const partition = resolveNativePartition(sid, '');
+  if (nativeProfileFromPartition(partition) !== profileId) throw new Error('Browser profile changed; refusing to act on a different profile.');
+  const registry = getNativeTabRegistry(sid, partition, false);
+  if (!registry || registry.activeTabId !== tabId || !registry.tabIds.includes(tabId)) throw new Error('Browser tab changed; refusing to act on a different tab.');
+  const view = getNativeViewByPartition(partition, tabId);
+  const wc = view?.webContents;
+  if (!wc || wc.isDestroyed()) throw new Error('Browser tab is not available; refusing to act on an unknown tab.');
+  return { view, wc, partition, tabId };
+}
+
 function requireNativeViewForSession(sessionId, profileId = '', tabId = '') {
   const { view, partition, tabId: resolvedTabId } = ensureNativeBrowserView(sessionId, profileId, tabId);
   const wc = view.webContents;
@@ -3611,8 +3632,12 @@ async function attachNativeBrowserSurface({ sessionId = '', url = '', profile = 
   return broadcastNativeBrowserState();
 }
 
-async function navigateNativeBrowserSurface({ action = '', url = '', sessionId = '', tabId = '', loadBudgetMs = 0 } = {}) {
-  const { view, wc, partition, tabId: resolvedTabId } = requireNativeViewForSession(sessionId, '', tabId);
+async function navigateNativeBrowserSurface({ action = '', url = '', sessionId = '', tabId = '', loadBudgetMs = 0, expectedProfileId = '', expectedTabId = '' } = {}) {
+  // Expected-target routing (sync/import reloads only): verify the observed tab before
+  // resolving, so a newly selected tab is never reloaded or navigated instead.
+  const guarded = !!(expectedProfileId || expectedTabId);
+  if (guarded) assertNativeTargetIdentity(sessionId, { profileId: expectedProfileId, tabId: expectedTabId });
+  const { view, wc, partition, tabId: resolvedTabId } = requireNativeViewForSession(sessionId, '', guarded ? expectedTabId : tabId);
   presentNativeView(partition, resolvedTabId, sessionId);
   const normalized = String(action || '').trim().toLowerCase();
   nativeViewMeta(view).lastError = '';
@@ -4131,9 +4156,13 @@ async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
   return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
 }
 
+// Ref targets need a fresh snapshot (ref stamps + meta.frameRefs); explicit
+// selectors do not (native-browser-frames.js nativeTargetNeedsPreScan).
+const { nativeTargetNeedsPreScan } = require('./native-browser-frames.js');
+
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
   const sessionId = payload.sessionId || '';
-  await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  if (nativeTargetNeedsPreScan(payload)) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
   const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
@@ -4153,7 +4182,7 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
 // editors are typed as trusted input. A fill that did not take is an error.
 async function fillNativeBrowserSurface(payload = {}) {
   const sessionId = payload.sessionId || '';
-  await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  if (nativeTargetNeedsPreScan(payload)) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const text = String(payload.text ?? '');
   const { view, wc } = requireNativeViewForSession(sessionId);
   // run/target point at the element's own frame (an iframe field works too).
@@ -4453,11 +4482,18 @@ async function loginStateNativeBrowserSurface({ sessionId = '' } = {}) {
 
 // Import cookies (from the user's real Chrome via the paired extension) into
 // this chat's browser partition. Values never reach the model.
-async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [] } = {}) {
-  const { wc } = requireNativeViewForSession(sessionId);
+async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [], expectedProfileId = '', expectedTabId = '' } = {}) {
+  const list = Array.isArray(cookies) ? cookies.slice(0, 3000) : [];
+  // Nothing to write: return before any identity or view resolution.
+  if (!list.length) return { imported: 0, failedCount: 0, failed: [], byDomain: {}, url: '' };
+  // Identity is checked BEFORE the first write, and again before every cookie.
+  const expected = { profileId: expectedProfileId, tabId: expectedTabId };
+  const { wc } = assertNativeTargetIdentity(sessionId, expected);
   const ses = wc.session;
   let imported = 0; let failedCount = 0; const failed = []; const byDomain = {};
-  for (const ck of Array.isArray(cookies) ? cookies.slice(0, 3000) : []) {
+  try {
+  for (const ck of list) {
+    assertNativeTargetIdentity(sessionId, expected);
     try {
       const host = String(ck.domain || '').replace(/^\./, '');
       if (!host || !ck.name) continue;
@@ -4475,7 +4511,9 @@ async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [] 
       byDomain[host] = (byDomain[host] || 0) + 1;
     } catch (err) { failedCount += 1; if (failed.length < 5) failed.push(`${ck?.name}@${ck?.domain}: ${err?.message || err}`); }
   }
-  try { await ses.cookies.flushStore(); } catch {}
+  } finally {
+    try { await ses.cookies.flushStore(); } catch {}
+  }
   return { imported, failedCount, failed, byDomain, url: String(wc.getURL?.() || '') };
 }
 
@@ -4770,7 +4808,7 @@ function nativeRunJsTimeoutMs(value) {
 const NATIVE_RPC_NO_WAKE = new Set([
   '/protected-status', '/protected-prepare', '/protected-submit', '/protected-cancel', '/state', '/metrics',
   '/tabs', '/select-tab', '/new-tab', '/close-tab', '/close', '/hide', '/leases', '/policy', '/memory', '/bounds',
-  '/permissions', '/permission-answer', '/permission-forget',
+  '/permissions', '/permission-answer', '/permission-forget', '/import-cookies',
 ]);
 
 // Before a page action on a sleeping tab, give it a renderer and wait for its
@@ -4778,6 +4816,8 @@ const NATIVE_RPC_NO_WAKE = new Set([
 // the old page.
 async function wakeNativeTabForRequest(pathName, payload = {}) {
   if (NATIVE_RPC_NO_WAKE.has(pathName)) return;
+  // Guarded navigation verifies the observed tab in place; a sleeping tab is not woken or replaced first.
+  if (pathName === '/navigate' && (payload.expectedProfileId || payload.expectedTabId)) return;
   const sid = String(payload.sessionId || '').trim();
   const partition = resolveNativePartition(sid, '');
   const registry = getNativeTabRegistry(sid, partition, false);

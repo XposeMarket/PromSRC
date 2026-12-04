@@ -22,7 +22,7 @@ import { resolveBrowserObserveMode, shouldReturnSnapshot, attachShortcutsContext
 import { boundedBrowserSnapshot } from './snapshot-format.js';
 import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './diagnostics.js';
 import { setLastBrowserScreenshot } from './state.js';
-import { defaultChromeSigninDeps, maybeAutoSyncChromeSignins, markSynced } from './chrome-signin-sync.js';
+import { captureInHouseWriteTarget, defaultChromeSigninDeps, maybeAutoSyncChromeSignins, markSynced } from './chrome-signin-sync.js';
 
 
 export async function browserOpenInHouse(
@@ -50,6 +50,7 @@ export async function browserOpenInHouse(
       sessionId: resolved,
       profileId: inHouse.profileId,
       url: String(inHouse.url || targetUrl),
+      openedTarget: { profileId: String(state.profile || ''), tabId: String(state.activeTabId || '') },
     }).catch(() => null);
     const syncNote = sync?.synced && sync.imported > 0 ? `Chrome sign-ins synced for ${sync.domain} (${sync.imported} cookies).` : '';
     // A slow page is not a failure: Electron returns after its load budget
@@ -541,6 +542,10 @@ export async function browserLoginImportFromChrome(sessionId: string, extraDomai
   const resolved = resolveSessionId(sessionId);
   const inHouse: any = getInHouseSession(resolved);
   if (!inHouse) throw new Error('No in-app browser is open for this chat yet.');
+  // Capture the tab and profile before waiting on the Chrome peer or any cookie request.
+  // Electron rejects the write if the selected tab or profile has changed since this point.
+  const target = await captureInHouseWriteTarget(resolved);
+  if (!target) throw new Error('Could not verify the in-app browser tab. Open the site again and retry.');
   const relay = getUserChromeRelay();
   // A suspended MV3 worker reconnects on its next wake; give it a moment
   // instead of failing with a misleading "not paired".
@@ -571,7 +576,7 @@ export async function browserLoginImportFromChrome(sessionId: string, extraDomai
     throw err;
   }
   const cookies = Array.isArray(got?.cookies) ? got.cookies : [];
-  const res: any = await callInHouseBrowser('import-cookies', { sessionId: resolved, cookies });
+  const res: any = await callInHouseBrowser('import-cookies', { sessionId: resolved, cookies, expectedProfileId: target.profileId, expectedTabId: target.tabId });
   const imported = Number(res?.imported || 0);
   // Stamp the sync cache so auto-sync does not re-import the same site right away.
   if (imported > 0 && origin) markSynced(getInHouseSession(resolved)?.profileId || resolveInHouseProfileId(resolved), origin, Date.now());
@@ -585,9 +590,9 @@ export async function browserLoginImportFromChrome(sessionId: string, extraDomai
   let openedUrl = '';
   if (imported > 0 && origin) {
     openedUrl = `https://${origin === 'openai.com' ? 'chatgpt.com' : origin}/`;
-    try { await callInHouseBrowser('navigate', { sessionId: resolved, action: 'open', url: openedUrl }); } catch { openedUrl = ''; }
+    try { await callInHouseBrowser('navigate', { sessionId: resolved, action: 'open', url: openedUrl, expectedProfileId: target.profileId, expectedTabId: target.tabId }); } catch { openedUrl = ''; }
   }
-  if (!openedUrl) { try { await callInHouseBrowser('navigate', { sessionId: resolved, action: 'reload' }); } catch {} }
+  if (!openedUrl) { try { await callInHouseBrowser('navigate', { sessionId: resolved, action: 'reload', expectedProfileId: target.profileId, expectedTabId: target.tabId }); } catch {} }
   return { imported, received: cookies.length, failedCount, domains, byDomain, failed, url: liveUrl || String(inHouse.url || ''), openedUrl };
 }
 

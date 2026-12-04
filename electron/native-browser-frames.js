@@ -259,8 +259,20 @@ async function locateNativeFrameElement(wc, entry, { run = runInFrame, scroll = 
   };
 }
 
+// Click/fill pre-scan policy. A full snapshot + cross-frame scan restamps
+// REF_ATTR refs and rebuilds meta.frameRefs; only ref targets read those.
+// An explicit selector resolves through nativeDeepTarget(payload) alone
+// (deep querySelector in the main document, frameRefs ignored), so the
+// scan is redundant for it, unless the selector itself names REF_ATTR.
+function nativeTargetNeedsPreScan(payload = {}) {
+  const selector = String(payload?.selector || '').trim();
+  if (!selector) return true;
+  return selector.includes(REF_ATTR) || selector.includes(FRAME_ATTR);
+}
+
 module.exports = {
   REF_ATTR,
+  nativeTargetNeedsPreScan,
   FRAME_ATTR,
   MAX_FRAMES,
   FRAME_ELEMENT_LIMIT,

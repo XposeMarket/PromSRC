@@ -128,29 +128,196 @@ export function escapeRegExp(value: string): string {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Value of `--option=value` in a command line, or ''. The option must start a token
+ * (line start, whitespace, or a quote). Windows (Node) quotes an argument with spaces
+ * as `"--option=C:\a b\c"`. POSIX `ps` joins args unquoted, so an unquoted value runs
+ * up to whitespace before the next `-flag`, or the end of the line.
+ */
 export function readCommandLineOption(commandLine: string, option: string): string {
-  const pattern = new RegExp(
-    `(?:^|\\s)${escapeRegExp(option)}(?:=|\\s+)("[^"]*"|'[^']*'|[^\\s]+)`,
-    'i',
-  );
-  const match = String(commandLine || '').match(pattern);
-  return String(match?.[1] || '').replace(/^["']|["']$/g, '').trim();
+  const raw = String(commandLine || '');
+  const needle = `${option}=`;
+  let from = 0;
+  for (;;) {
+    const at = raw.indexOf(needle, from);
+    if (at < 0) return '';
+    if (at === 0 || /[\s"]/.test(raw[at - 1])) {
+      const rest = raw.slice(at + needle.length);
+      if (rest.startsWith('"')) {
+        const end = rest.indexOf('"', 1);
+        return (end < 0 ? rest.slice(1) : rest.slice(1, end)).trim();
+      }
+      // Whole argument quoted by the writer: "--opt=value with spaces". The value ends at the closing quote.
+      if (at > 0 && raw[at - 1] === '"') {
+        const end = rest.indexOf('"');
+        return (end < 0 ? rest : rest.slice(0, end)).trim();
+      }
+      return rest.slice(0, rest.search(/\s+-|$/)).trim();
+    }
+    from = at + 1;
+  }
 }
 
-export function normalizeCommandLinePath(value: string): string {
-  return path.resolve(String(value || '').trim().replace(/^["']|["']$/g, ''))
-    .replace(/[\\/]+/g, '\\')
-    .replace(/[\\]+$/, '')
-    .toLowerCase();
+/** Case is folded only on Windows, where the file system is case-insensitive by default. */
+export function normalizeCommandLinePath(value: string, platform: NodeJS.Platform = process.platform): string {
+  const trimmed = String(value || '').trim().replace(/^["']|["']$/g, '');
+  if (!trimmed) return '';
+  const sep = platform === 'win32' ? '\\' : '/';
+  const normalized = path.resolve(trimmed).replace(/[\\/]+/g, sep).replace(/[\\/]+$/, '');
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-export function isPrometheusDebugProcess(commandLine: string, debugPort: number, profileDir: string): boolean {
-  const port = readCommandLineOption(commandLine, '--remote-debugging-port');
-  const profile = readCommandLineOption(commandLine, '--user-data-dir');
-  return port === String(debugPort)
-    && !!profile
-    && normalizeCommandLinePath(profile) === normalizeCommandLinePath(profileDir);
+/** Whether the command line's `--user-data-dir` is exactly this profile (after normalization). */
+export function commandLineHasUserDataDir(commandLine: string, profileDir: string, platform: NodeJS.Platform = process.platform): boolean {
+  const expected = normalizeCommandLinePath(profileDir, platform);
+  const actual = readCommandLineOption(commandLine, '--user-data-dir');
+  return !!expected && !!actual && normalizeCommandLinePath(actual, platform) === expected;
 }
+
+function commandLineHasDebugPort(commandLine: string, debugPort: number): boolean {
+  return new RegExp(`(?:^|[\\s"])--remote-debugging-port=${Math.trunc(Number(debugPort))}(?=$|[\\s"])`).test(String(commandLine || ''));
+}
+
+
+/** Exact owner check: this command line serves Prometheus' debug port AND this profile. */
+export function isPrometheusDebugProcess(commandLine: string, debugPort: number, profileDir: string, platform: NodeJS.Platform = process.platform): boolean {
+  return commandLineHasDebugPort(commandLine, debugPort) && commandLineHasUserDataDir(commandLine, profileDir, platform);
+}
+
+/**
+ * Pure ownership decision for a debug port that is already listening. Only the OS
+ * socket owner counts: other processes that merely carry matching arguments cannot
+ * vouch for it. Anything uncertain (no listener found, several listeners, argv not
+ * readable) is refused, and nothing is terminated.
+ */
+export function decideDebugPortOwner(input: {
+  debugPort: number;
+  profileDir: string;
+  listenerPids: number[] | null;
+  listenerCommandLine: string | null;
+  platform?: NodeJS.Platform;
+}): { ok: true; pid: number } | { ok: false; reason: string } {
+  const platform = input.platform ?? process.platform;
+  const port = Math.trunc(Number(input.debugPort));
+  const pids = input.listenerPids;
+  if (pids === null) {
+    return { ok: false, reason: `Could not determine which process listens on debug port ${port}. Prometheus will not attach to an unidentified Chrome.` };
+  }
+  if (pids.length === 0) {
+    return { ok: false, reason: `No listening process could be identified on debug port ${port}. Prometheus will not attach to an unidentified Chrome.` };
+  }
+  if (pids.length > 1) {
+    return { ok: false, reason: `Several processes (${pids.join(', ')}) listen on debug port ${port}. Prometheus will not guess which one is Chrome for ${input.profileDir}.` };
+  }
+  const pid = pids[0];
+  if (input.listenerCommandLine === null) {
+    return { ok: false, reason: `Could not read the command line of process ${pid} listening on debug port ${port}. Prometheus will not attach to it.` };
+  }
+  if (isPrometheusDebugProcess(input.listenerCommandLine, port, input.profileDir, platform)) {
+    return { ok: true, pid };
+  }
+  if (!commandLineHasDebugPort(input.listenerCommandLine, port)) {
+    return { ok: false, reason: `Process ${pid} listens on debug port ${port} but was not started with --remote-debugging-port=${port}. Prometheus will not attach to it.` };
+  }
+  const actual = readCommandLineOption(input.listenerCommandLine, '--user-data-dir');
+  const using = actual ? `using ${actual}` : 'with no --user-data-dir (default profile)';
+  return {
+    ok: false,
+    reason: `Chrome debug port ${port} is served by process ${pid}, a Chrome ${using}, not ${input.profileDir}. Prometheus will not attach to it. Close that Chrome window (or restart the browser target) and try again.`,
+  };
+}
+
+function parsePidLines(text: string): number[] {
+  const pids = new Set<number>();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const pid = Number(line.trim());
+    if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
+const PROBE_OPTIONS = { timeout: 5000, maxBuffer: 256 * 1024 };
+
+/** PIDs holding a LISTEN socket on the debug port, from the OS socket table. null = not determinable. */
+export async function findDebugPortListenerPids(debugPort: number): Promise<number[] | null> {
+  const port = Math.trunc(Number(debugPort));
+  if (!(port > 0 && port < 65536)) return null;
+  try {
+    if (process.platform === 'win32') {
+      // netstat is native, so no PowerShell startup. Localized state words match nothing and fail closed.
+      const result = await execFileCapture('netstat.exe', ['-ano', '-p', 'tcp'], PROBE_OPTIONS);
+      const pids = result.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((cols) => cols.length === 5 && cols[3] === 'LISTENING' && cols[1].endsWith(`:${port}`)).map((cols) => cols[4]);
+      return parsePidLines(pids.join('\n'));
+    }
+    if (process.platform === 'darwin') {
+      const result = await execFileCapture('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], PROBE_OPTIONS);
+      return parsePidLines(result.stdout.split(/\r?\n/).filter((line) => line.startsWith('p')).map((line) => line.slice(1)).join('\n'));
+    }
+    const result = await execFileCapture('ss', ['-H', '-ltnp', `sport = :${port}`], PROBE_OPTIONS);
+    const pids: string[] = [];
+    const re = /pid=(\d+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(result.stdout))) pids.push(match[1]);
+    return parsePidLines(pids.join('\n'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Join argv into one line that readCommandLineOption reads exactly: an argument with
+ * whitespace is double-quoted. An argument containing a double quote cannot be parsed: null.
+ */
+export function joinPosixArgv(args: string[]): string | null {
+  if (args.some((arg) => arg.includes('"'))) return null;
+  return args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(' ');
+}
+
+/** Full command line of one PID (scoped read, never the platform-wide list). null = unreadable. */
+export async function readProcessCommandLine(pid: number): Promise<string | null> {
+  const id = Math.trunc(Number(pid));
+  if (!(id > 0)) return null;
+  try {
+    if (process.platform === 'win32') {
+      // wmic is scoped to one PID and starts far faster than PowerShell. CIM is the fallback when wmic is absent.
+      try {
+        const result = await execFileCapture('wmic.exe', ['process', 'where', `ProcessId=${id}`, 'get', 'CommandLine', '/value'], PROBE_OPTIONS);
+        const line = result.stdout.split(/\r?\n/).find((l) => l.startsWith('CommandLine='));
+        if (line !== undefined) return line.slice('CommandLine='.length).trim() || null;
+      } catch { /* wmic missing: fall through to CIM */ }
+      const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${id}").CommandLine`;
+      const result = await execFileCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], PROBE_OPTIONS);
+      return result.stdout.trim() || null;
+    }
+    if (process.platform === 'linux') {
+      // Exact argv: NUL-separated and untruncated. Unreadable or quote-bearing argv returns null (refuse).
+      const raw = fs.readFileSync(`/proc/${id}/cmdline`, 'utf8');
+      const args = raw.split('\0').filter((arg) => arg.length > 0);
+      return args.length ? joinPosixArgv(args) : null;
+    }
+    // macOS ps joins argv unquoted; readCommandLineOption stops an unquoted value at the next -flag.
+    const result = await execFileCapture('ps', ['-o', 'args=', '-p', String(id)], PROBE_OPTIONS);
+    return result.stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fail closed before attaching to a debug port that is already listening. The port
+ * can answer for a Chrome on another profile (an old CHROME_PROFILE, or a Chrome the
+ * user started on the same port). Nothing is cached: every attach re-reads the socket
+ * owner, so a PID that was verified earlier is never trusted again on its own.
+ */
+export async function assertDebugPortOwnedByProfile(debugPort: number, profileDir: string): Promise<void> {
+  const listenerPids = await findDebugPortListenerPids(debugPort);
+  const listenerPid = listenerPids?.length === 1 ? listenerPids[0] : 0;
+  const listenerCommandLine = listenerPid ? await readProcessCommandLine(listenerPid) : null;
+  const decision = decideDebugPortOwner({ debugPort, profileDir, listenerPids, listenerCommandLine });
+  if (!decision.ok) throw new Error(decision.reason);
+}
+
+
 
 export async function execFileCapture(command: string, args: string[], options: Record<string, any> = {}): Promise<{ stdout: string; stderr: string }> {
   const { execFile } = await import('child_process');

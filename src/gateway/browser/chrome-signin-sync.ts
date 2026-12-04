@@ -31,14 +31,17 @@ export interface ChromeSigninSyncResult {
   reason?: string;
 }
 
+/** The tab/profile the operation observed before any cookie write or reload. */
+export interface ChromeSigninWriteTarget { profileId: string; tabId: string }
+
 export interface ChromeSigninSyncDeps {
   getGrant(): ChromeSigninGrant;
   isPaired(): boolean;
   waitForPeer(ms: number): Promise<boolean>;
   requestRelay(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<any>;
   requestCookies(domains: string[]): Promise<any[]>;
-  importCookies(sessionId: string, cookies: any[]): Promise<number>;
-  reload(sessionId: string): Promise<void>;
+  importCookies(sessionId: string, cookies: any[], target: ChromeSigninWriteTarget): Promise<number>;
+  reload(sessionId: string, target: ChromeSigninWriteTarget): Promise<void>;
   now(): number;
 }
 
@@ -65,6 +68,7 @@ export function readChromeSigninGrant(file: string = chromeSigninGrantFile()): C
 
 /** Turning the grant off clears the sync cache so auto-sync stops immediately. */
 export function setChromeSigninGrant(enabled: boolean, file: string = chromeSigninGrantFile(), now: number = Date.now()): ChromeSigninGrant {
+  grantEpoch += 1; // revokes in-flight auto-sync even if the grant is turned off and on again
   const grant: ChromeSigninGrant = enabled
     ? { enabled: true, grantedAt: new Date(now).toISOString() }
     : { enabled: false };
@@ -151,6 +155,8 @@ export function syncDomainsFor(url: string): string[] {
 }
 
 const syncCache = new Map<string, number>();
+// Bumped on every grant set/clear. An in-flight sync compares it across async boundaries.
+let grantEpoch = 0;
 const UNPAIRED_BACKOFF_MS = 2 * 60 * 1000;
 let unpairedRetryAt = 0;
 
@@ -164,13 +170,14 @@ export function markSynced(profileId: string, domain: string, now: number): void
 }
 
 export function clearChromeSigninSyncCache(): void {
+  grantEpoch += 1;
   syncCache.clear();
   unpairedRetryAt = 0;
 }
 
 export async function maybeAutoSyncChromeSignins(
   deps: ChromeSigninSyncDeps,
-  input: { sessionId: string; profileId: string; url: string },
+  input: { sessionId: string; profileId: string; url: string; openedTarget?: ChromeSigninWriteTarget | null },
 ): Promise<ChromeSigninSyncResult> {
   let domain = '';
   try {
@@ -179,10 +186,19 @@ export async function maybeAutoSyncChromeSignins(
     if (!domains.length) return { synced: false, imported: 0, domain, reason: 'not-syncable' };
     domain = domains[0];
     if (!shouldSync(input.profileId, domain, deps.now())) return { synced: false, imported: 0, domain, reason: 'cached' };
+    // Grant epoch at start; any change (off, or off then on) or a disabled grant revokes this sync.
+    const epoch = grantEpoch;
+    const revoked = () => epoch !== grantEpoch || !deps.getGrant().enabled;
+    // Identity is the tab and profile the open call itself returned, fixed before any cookie
+    // request. The active tab is never re-read here: a tab selected later is a different tab.
+    const target = input.openedTarget;
+    if (!target?.profileId || !target?.tabId) return { synced: false, imported: 0, domain, reason: 'target-unknown' };
+    if (revoked()) return { synced: false, imported: 0, domain, reason: 'revoked' };
     if (!deps.isPaired()) {
       // Back off after a failed wait so an unpaired Chrome doesn't add 3s to every open.
       if (deps.now() < unpairedRetryAt) return { synced: false, imported: 0, domain, reason: 'chrome-not-paired' };
       const paired = await deps.waitForPeer(3000);
+      if (revoked()) return { synced: false, imported: 0, domain, reason: 'revoked' };
       if (!paired) {
         unpairedRetryAt = deps.now() + UNPAIRED_BACKOFF_MS;
         return { synced: false, imported: 0, domain, reason: 'chrome-not-paired' };
@@ -190,13 +206,35 @@ export async function maybeAutoSyncChromeSignins(
     }
     unpairedRetryAt = 0;
     const cookies = await deps.requestCookies(domains);
-    const imported = await deps.importCookies(input.sessionId, cookies);
+    if (revoked()) return { synced: false, imported: 0, domain, reason: 'revoked' };
+    if (!Array.isArray(cookies) || !cookies.length) {
+      // Nothing to copy: no write and no reload.
+      markSynced(input.profileId, domain, deps.now());
+      return { synced: true, imported: 0, domain };
+    }
+    const imported = await deps.importCookies(input.sessionId, cookies, target);
+    // A transfer that finished after a revoke is not stamped as cached and does not reload.
+    if (revoked()) return { synced: false, imported, domain, reason: 'revoked' };
+    // Nothing was written: no sync claim, no cache stamp, so the next open retries.
+    if (imported <= 0) return { synced: false, imported: 0, domain, reason: 'no-cookies-written' };
     markSynced(input.profileId, domain, deps.now());
-    if (imported > 0) await deps.reload(input.sessionId);
+    await deps.reload(input.sessionId, target);
     console.log(`[chrome-signin-sync] domain=${domain} imported=${imported}`);
     return { synced: true, imported, domain };
   } catch (err: any) {
     return { synced: false, imported: 0, domain, reason: String(err?.message || err || 'sync-failed').slice(0, 200) };
+  }
+}
+
+/** Read-only: the session's active tab and profile. The tabs route neither opens nor activates a view. */
+export async function captureInHouseWriteTarget(sessionId: string): Promise<ChromeSigninWriteTarget | null> {
+  try {
+    const res: any = await callInHouseBrowser('tabs', { sessionId });
+    const profileId = String(res?.profile || '').trim();
+    const tabId = String(res?.activeTabId || '').trim();
+    return profileId && tabId ? { profileId, tabId } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -211,12 +249,15 @@ export function defaultChromeSigninDeps(): ChromeSigninSyncDeps {
       const got: any = await relay().request('cookies.forDomains', { domains }, 20_000);
       return Array.isArray(got?.cookies) ? got.cookies : [];
     },
-    importCookies: async (sessionId: string, cookies: any[]) => {
-      const res: any = await callInHouseBrowser('import-cookies', { sessionId, cookies });
+    importCookies: async (sessionId: string, cookies: any[], target: ChromeSigninWriteTarget) => {
+      if (!target?.profileId || !target?.tabId) throw new Error('target-unknown');
+      // Electron verifies this exact profile/tab before writing; it never opens or activates a view.
+      const res: any = await callInHouseBrowser('import-cookies', { sessionId, cookies, expectedProfileId: target.profileId, expectedTabId: target.tabId });
       return Number(res?.imported || 0);
     },
-    reload: async (sessionId: string) => {
-      try { await callInHouseBrowser('navigate', { sessionId, action: 'reload' }); } catch {}
+    reload: async (sessionId: string, target: ChromeSigninWriteTarget) => {
+      if (!target?.profileId || !target?.tabId) return;
+      try { await callInHouseBrowser('navigate', { sessionId, action: 'reload', expectedProfileId: target.profileId, expectedTabId: target.tabId }); } catch {}
     },
     now: () => Date.now(),
   };

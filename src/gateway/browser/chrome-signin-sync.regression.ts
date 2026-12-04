@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import {
   clearChromeSigninSyncCache,
   googleAccountsFromEmails,
@@ -64,6 +65,8 @@ try {
 
   // Auto-sync decisions with injected deps. Each scenario uses its own profile id.
   const now = Date.UTC(2026, 9, 20, 12, 0, 0);
+  // Fake opaque markers only: no real profile, tab or cookie data.
+  const FAKE_TARGET = { profileId: 'fake-profile-marker', tabId: 'fake-tab-marker' };
   const makeDeps = (over: Partial<ChromeSigninSyncDeps> = {}) => {
     const calls = { requestCookies: 0, importCookies: 0, reload: 0 };
     const deps: ChromeSigninSyncDeps = {
@@ -88,7 +91,7 @@ try {
   assert.equal(off.calls.requestCookies, 0, 'disabled grant must not request cookies');
 
   const on = makeDeps();
-  const onInput = { sessionId: 's2', profileId: 'p-enabled', url: 'https://mail.google.com/' };
+  const onInput = { sessionId: 's2', profileId: 'p-enabled', url: 'https://mail.google.com/', openedTarget: { ...FAKE_TARGET } };
   r = await maybeAutoSyncChromeSignins(on.deps, onInput);
   assert.deepEqual({ synced: r.synced, imported: r.imported, domain: r.domain }, { synced: true, imported: 3, domain: 'google.com' });
   assert.equal(on.calls.reload, 1, 'imported cookies reload the page once');
@@ -160,6 +163,296 @@ try {
   const notPaired = makeDeps({ isPaired: () => false, waitForPeer: async () => false });
   const missing = await listChromeAccounts(notPaired.deps);
   assert.deepEqual({ paired: missing.paired, reason: missing.reason }, { paired: false, reason: 'chrome-not-paired' });
+
+  // Target identity: only the open-returned target is accepted; an unknown one stops before any relay request or write.
+  for (const openedTarget of [null, undefined, { profileId: '', tabId: 'fake-tab-marker' }, { profileId: 'fake-profile-marker', tabId: '' }]) {
+    const noTarget = makeDeps();
+    r = await maybeAutoSyncChromeSignins(noTarget.deps, { ...onInput, profileId: 'p-no-target', openedTarget: openedTarget as any });
+    assert.equal(r.reason, 'target-unknown');
+    assert.deepEqual([noTarget.calls.requestCookies, noTarget.calls.importCookies, noTarget.calls.reload], [0, 0, 0]);
+  }
+
+  // The observed target is the one handed to the write and to the reload.
+  const seen: any[] = [];
+  const withTarget = makeDeps({
+    importCookies: async (_sid: string, _cookies: any[], target: any) => { seen.push(['import', target]); return 2; },
+    reload: async (_sid: string, target: any) => { seen.push(['reload', target]); },
+  });
+  r = await maybeAutoSyncChromeSignins(withTarget.deps, { ...onInput, profileId: 'p-target' });
+  assert.equal(r.synced, true);
+  assert.deepEqual(seen, [['import', FAKE_TARGET], ['reload', FAKE_TARGET]]);
+
+  // Grant turned off then on while cookies are in flight: revoked before any write, not cached.
+  const offOnFile = path.join(dir, 'chrome-signin-sync-offon.json');
+  const offOn = makeDeps({
+    requestCookies: async () => {
+      setChromeSigninGrant(false, offOnFile);
+      setChromeSigninGrant(true, offOnFile, now);
+      return [{ name: 'sid', domain: '.google.com' }];
+    },
+  });
+  r = await maybeAutoSyncChromeSignins(offOn.deps, { ...onInput, profileId: 'p-offon' });
+  assert.deepEqual({ synced: r.synced, reason: r.reason, imported: r.imported }, { synced: false, reason: 'revoked', imported: 0 });
+  assert.deepEqual([offOn.calls.importCookies, offOn.calls.reload], [0, 0]);
+  const offOnRetry = makeDeps();
+  r = await maybeAutoSyncChromeSignins(offOnRetry.deps, { ...onInput, profileId: 'p-offon' });
+  assert.equal(r.synced, true, 'a revoked transfer must not be stamped as cached');
+
+  // Grant disabled while waiting for the Chrome peer: no cookie request at all.
+  let granted = true;
+  const disabledInWait = makeDeps({
+    getGrant: () => ({ enabled: granted }),
+    isPaired: () => false,
+    waitForPeer: async () => { granted = false; return true; },
+  });
+  r = await maybeAutoSyncChromeSignins(disabledInWait.deps, { ...onInput, profileId: 'p-wait-revoke' });
+  assert.equal(r.reason, 'revoked');
+  assert.equal(disabledInWait.calls.requestCookies, 0);
+
+  // Grant turned off during the write call: the copy is not stamped cached and does not reload.
+  const offAtWrite = makeDeps({
+    importCookies: async () => { setChromeSigninGrant(false, offOnFile); return 2; },
+  });
+  r = await maybeAutoSyncChromeSignins(offAtWrite.deps, { ...onInput, profileId: 'p-offwrite' });
+  assert.equal(r.reason, 'revoked');
+  assert.equal(offAtWrite.calls.reload, 0);
+  assert.equal((await maybeAutoSyncChromeSignins(makeDeps().deps, { ...onInput, profileId: 'p-offwrite' })).synced, true);
+
+  // Electron rejects a changed tab/profile before writing: the error surfaces, nothing is cached.
+  const mismatch = makeDeps({ importCookies: async () => { throw new Error('Browser tab changed; refusing to act on a different tab.'); } });
+  r = await maybeAutoSyncChromeSignins(mismatch.deps, { ...onInput, profileId: 'p-mismatch' });
+  assert.equal(r.synced, false);
+  assert.match(String(r.reason), /tab changed/);
+  assert.equal((await maybeAutoSyncChromeSignins(makeDeps().deps, { ...onInput, profileId: 'p-mismatch' })).synced, true);
+
+  // Empty cookie list: no write and no reload.
+  const empty = makeDeps({ requestCookies: async () => [] });
+  r = await maybeAutoSyncChromeSignins(empty.deps, { ...onInput, profileId: 'p-empty' });
+  assert.equal(r.imported, 0);
+  assert.deepEqual([empty.calls.importCookies, empty.calls.reload], [0, 0]);
+
+  // Relay returned cookies but Electron wrote none: not reported as synced, not cached, no reload.
+  const nothingWritten = makeDeps({ importCookies: async () => 0 });
+  r = await maybeAutoSyncChromeSignins(nothingWritten.deps, { ...onInput, profileId: 'p-nothing-written' });
+  assert.deepEqual({ synced: r.synced, reason: r.reason, imported: r.imported }, { synced: false, reason: 'no-cookies-written', imported: 0 });
+  assert.equal(nothingWritten.calls.reload, 0);
+  assert.equal((await maybeAutoSyncChromeSignins(makeDeps().deps, { ...onInput, profileId: 'p-nothing-written' })).synced, true, 'a write that wrote nothing must not be cached');
+
+  // Electron guard source check: the identity check comes before any write or reload,
+  // and never goes through the view resolver (which can open or activate a tab).
+  const main = fs.readFileSync(path.resolve(process.cwd(), 'electron', 'main.js'), 'utf8');
+  const slice = (head: string, stop: string) => {
+    const a = main.indexOf(head);
+    const b = main.indexOf(stop, a + head.length);
+    assert.ok(a > 0 && b > a, `${head} not found`);
+    return main.slice(a, b);
+  };
+  const helper = slice('function assertNativeTargetIdentity(', 'function requireNativeViewForSession(');
+  assert.equal(/ensureNativeBrowserView|requireNativeViewForSession/.test(helper), false, 'identity check must not open or activate views');
+  const importBody = slice('async function importCookiesNativeBrowserSurface(', 'async function screenshotNativeBrowserSurface(');
+  assert.equal(importBody.includes('requireNativeViewForSession('), false);
+  assert.ok(importBody.indexOf('assertNativeTargetIdentity(') > 0);
+  assert.ok(importBody.indexOf('assertNativeTargetIdentity(') < importBody.indexOf('ses.cookies.set('), 'identity check must precede the first cookie write');
+  const navBody = slice('async function navigateNativeBrowserSurface(', 'function listNativeBrowserTabs(');
+  assert.ok(navBody.indexOf('assertNativeTargetIdentity(') > 0);
+  assert.ok(navBody.indexOf('assertNativeTargetIdentity(') < navBody.indexOf('requireNativeViewForSession('), 'expected-target check must precede view resolution');
+
+  // Source-order checks for the gateway call sites.
+  const chromeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'gateway', 'browser', 'chrome-signin-sync.ts'), 'utf8');
+  assert.equal(chromeSrc.includes('deps.captureTarget'), false, 'auto-sync binds the open-returned target, not a later tab read');
+  const inhouseSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'gateway', 'browser', 'inhouse-actions.ts'), 'utf8');
+  assert.ok(inhouseSrc.includes("openedTarget: { profileId: String(state.profile || ''), tabId: String(state.activeTabId || '') }"), 'auto-sync passes the open-returned target');
+  const explicit = inhouseSrc.slice(inhouseSrc.indexOf('export async function browserLoginImportFromChrome('), inhouseSrc.indexOf('export function browserLoginChromePaired('));
+  const capIdx = explicit.indexOf('captureInHouseWriteTarget(resolved)');
+  assert.ok(capIdx > 0 && capIdx < explicit.indexOf('relay.waitForPeer('), 'explicit import captures the target before waiting for the Chrome peer');
+  assert.ok(capIdx < explicit.indexOf("relay.request('cookies.forDomains'"), 'explicit import captures before any cookie request');
+
+  // Behavioural Electron guard checks. The real helpers are copied out of electron/main.js by
+  // name and run in a vm against fake views, fake cookie stores and fake profile fixtures.
+  // Nothing is opened; no real profile, tab or cookie is touched.
+  const extractFn = (name: string): string => {
+    const head = new RegExp(`(^|\\n)(async )?function ${name}\\(`).exec(main);
+    assert.ok(head, `${name} not found in electron/main.js`);
+    const start = head.index + head[1].length;
+    let p = main.indexOf('(', start);
+    let depth = 0;
+    for (; p < main.length; p++) {
+      if (main[p] === '(') depth++;
+      else if (main[p] === ')' && --depth === 0) break;
+    }
+    let j = main.indexOf('{', p);
+    depth = 0;
+    for (; j < main.length; j++) {
+      const c = main[j];
+      if (c === '/' && main[j + 1] === '/') { j = main.indexOf('\n', j) - 1; continue; }
+      if (c === "'" || c === '"' || c === '`') {
+        for (j++; j < main.length && main[j] !== c; j++) if (main[j] === '\\') j++;
+        continue;
+      }
+      if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) break;
+    }
+    return main.slice(start, j + 1);
+  };
+  const noWake = /const NATIVE_RPC_NO_WAKE = new Set\(\[[\s\S]*?\]\);/.exec(main);
+  assert.ok(noWake, 'NATIVE_RPC_NO_WAKE not found');
+  const guardSource = [noWake[0], ...[
+    'slugifyNativeProfile', 'partitionForNativeProfile', 'nativeProfileFromPartition', 'nativeImportedProfileId',
+    'resolveNativeProfileDescriptor', 'resolveNativePartition', 'nativeSessionKey', 'getNativeTabRegistry', 'nativeTabKey',
+    'nativeViewMeta', 'getNativeViewByPartition', 'assertNativeTargetIdentity', 'requireNativeViewForSession',
+    'importCookiesNativeBrowserSurface', 'navigateNativeBrowserSurface', 'listNativeBrowserTabs', 'wakeNativeTabForRequest',
+  ].map(extractFn)].join('\n');
+  const FAKE_PARTITION = 'persist:prometheus-inhouse-fake-profile';
+  const FAKE_SID = 'fake-session';
+  const makeEnv = () => {
+    const calls = { ensure: [] as any[], writes: [] as string[], flushes: 0, onWrite: null as null | ((n: number) => void) };
+    const ctx: any = vm.createContext({
+      console,
+      NATIVE_BROWSER_DEFAULT_PROFILE: 'main',
+      USER_DATA_DIR: 'fake-user-data',
+      nativeBrowserViews: new Map(),
+      nativeBrowserSessionPartitions: new Map(),
+      nativeBrowserSessionTabs: new Map(),
+      nativeBrowserProfileSessions: new Map(),
+      nativeBrowserSleepingTabs: new Set(),
+      presentedNativePartition: '',
+      presentedNativeTabId: '',
+      getImportedChromeProfile: (_dir: string, id: string) => (id === 'imported-ok' ? { id, name: 'Fake', importedPath: '/fake/imported' } : null),
+      path: { resolve: (p: string) => p },
+      session: { fromPath: (p: string) => ({ fakePath: p }) },
+      nativeTabsForSession: () => [],
+      normalizeBrowserUrlForLoad: (u: string) => u,
+      nativeLoadBudgetMs: () => 1000,
+      loadNativeUrlWithBudget: async () => ({ note: '' }),
+      presentNativeView: () => {},
+      emitNativeSessionState: (_s: string, _v: any, _p: string, extra: any) => ({ ok: true, ...extra }),
+      // Stand-in for the resolver that may open or create a view. Every call is recorded.
+      ensureNativeBrowserView: (s: string, _profileId: string, tabId: string, opts: any) => {
+        calls.ensure.push({ s, tabId, replaceUrl: !!opts?.replaceUrl });
+        const partition = ctx.resolveNativePartition(s, '');
+        return { view: ctx.getNativeViewByPartition(partition, tabId), partition, tabId };
+      },
+    });
+    vm.runInContext(guardSource, ctx);
+    const makeView = (tabId: string) => {
+      const reloads = { n: 0 };
+      const wc: any = {
+        isDestroyed: () => false,
+        getURL: () => 'https://fake.example/',
+        getTitle: () => '',
+        canGoBack: () => false,
+        canGoForward: () => false,
+        reload: () => { reloads.n++; },
+        session: { cookies: {
+          set: async (d: any) => { calls.writes.push(d.name); calls.onWrite?.(calls.writes.length); },
+          flushStore: async () => { calls.flushes++; },
+        } },
+      };
+      const view: any = { webContents: wc, reloads };
+      const meta = ctx.nativeViewMeta(view);
+      meta.partition = FAKE_PARTITION;
+      meta.tabId = tabId;
+      ctx.nativeBrowserViews.set(`${FAKE_PARTITION}::${tabId}`, view);
+      return view;
+    };
+    const seed = (active = 'fake-tab-a') => {
+      ctx.nativeBrowserSessionPartitions.set(FAKE_SID, FAKE_PARTITION);
+      ctx.nativeBrowserSessionTabs.set(ctx.nativeSessionKey(FAKE_SID, FAKE_PARTITION), { sessionId: FAKE_SID, partition: FAKE_PARTITION, tabIds: ['fake-tab-a', 'fake-tab-b'], activeTabId: active });
+      return { a: makeView('fake-tab-a'), b: makeView('fake-tab-b') };
+    };
+    const setActive = (tabId: string) => { ctx.nativeBrowserSessionTabs.get(ctx.nativeSessionKey(FAKE_SID, FAKE_PARTITION)).activeTabId = tabId; };
+    return { ctx, calls, seed, setActive };
+  };
+  const twoCookies = [{ name: 'fake-a', domain: '.fake.example' }, { name: 'fake-b', domain: '.fake.example' }];
+  const expected = { profileId: 'fake-profile', tabId: 'fake-tab-a', expectedProfileId: 'fake-profile', expectedTabId: 'fake-tab-a' };
+
+  // 1. An explicit imported profile that cannot be resolved fails closed; nothing falls through to another store.
+  {
+    const { ctx } = makeEnv();
+    assert.throws(() => ctx.resolveNativeProfileDescriptor('imported-missing'), /refusing to open a different profile/);
+    assert.throws(() => ctx.resolveNativeProfileDescriptor('imported:missing'), /refusing to open a different profile/);
+    assert.throws(() => ctx.resolveNativeProfileDescriptor('imported:'), /refusing to open a different profile/);
+    assert.throws(() => ctx.resolveNativePartition('', 'imported-missing'), /refusing to open a different profile/);
+    assert.equal(ctx.resolveNativeProfileDescriptor('imported-ok').key, 'imported:imported-ok');
+    assert.equal(ctx.resolveNativeProfileDescriptor('fake-profile').key, FAKE_PARTITION);
+  }
+
+  // 2. Identity check: rejects unknown, changed and missing targets; never resolves or opens a view.
+  {
+    const env = makeEnv();
+    const { a } = env.seed();
+    assert.throws(() => env.ctx.assertNativeTargetIdentity(FAKE_SID, {}), /identity is unknown/);
+    assert.throws(() => env.ctx.assertNativeTargetIdentity(FAKE_SID, { profileId: 'fake-profile' }), /identity is unknown/);
+    assert.throws(() => env.ctx.assertNativeTargetIdentity(FAKE_SID, { profileId: 'other-profile', tabId: 'fake-tab-a' }), /refusing/);
+    assert.throws(() => env.ctx.assertNativeTargetIdentity(FAKE_SID, { profileId: 'fake-profile', tabId: 'fake-tab-b' }), /tab changed/);
+    assert.throws(() => env.ctx.assertNativeTargetIdentity('unknown-session', expected), /refusing/);
+    assert.equal(env.ctx.assertNativeTargetIdentity(FAKE_SID, expected).view, a);
+    env.ctx.nativeBrowserViews.delete(`${FAKE_PARTITION}::fake-tab-a`);
+    assert.throws(() => env.ctx.assertNativeTargetIdentity(FAKE_SID, expected), /not available/);
+    assert.equal(env.calls.ensure.length, 0, 'identity check never resolves or opens a view');
+  }
+
+  // 3. Cookie writes: empty list touches nothing; a changed tab is refused before the next write; flush always runs.
+  {
+    const empty = makeEnv();
+    empty.seed('fake-tab-b');
+    const none = await empty.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: [], expectedProfileId: 'other', expectedTabId: 'x' });
+    assert.equal(none.imported, 0);
+    assert.deepEqual([empty.calls.writes.length, empty.calls.flushes, empty.calls.ensure.length], [0, 0, 0]);
+
+    const ok = makeEnv();
+    ok.seed();
+    const done = await ok.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: twoCookies, ...expected, expectedProfileId: 'fake-profile' });
+    assert.equal(done.imported, 2);
+    assert.deepEqual([ok.calls.writes, ok.calls.flushes, ok.calls.ensure.length], [['fake-a', 'fake-b'], 1, 0]);
+
+    const switched = makeEnv();
+    switched.seed();
+    switched.calls.onWrite = (n) => { if (n === 1) switched.setActive('fake-tab-b'); };
+    await assert.rejects(() => switched.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: twoCookies, ...expected, expectedProfileId: 'fake-profile' }), /tab changed/);
+    assert.deepEqual([switched.calls.writes, switched.calls.flushes], [['fake-a'], 1]);
+
+    const wrongFromStart = makeEnv();
+    wrongFromStart.seed('fake-tab-b');
+    await assert.rejects(() => wrongFromStart.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: twoCookies, ...expected, expectedProfileId: 'fake-profile' }), /tab changed/);
+    assert.deepEqual([wrongFromStart.calls.writes.length, wrongFromStart.calls.flushes], [0, 0]);
+    await assert.rejects(() => wrongFromStart.ctx.importCookiesNativeBrowserSurface({ sessionId: FAKE_SID, cookies: twoCookies }), /identity is unknown/);
+    assert.equal(wrongFromStart.calls.writes.length, 0);
+  }
+
+  // 4. Guarded reload: a newly selected tab is never reloaded; the observed tab is reloaded only when still active.
+  {
+    const env = makeEnv();
+    const { a, b } = env.seed('fake-tab-b');
+    await assert.rejects(() => env.ctx.navigateNativeBrowserSurface({ action: 'reload', sessionId: FAKE_SID, ...expected, expectedProfileId: 'fake-profile' }), /tab changed/);
+    assert.deepEqual([a.reloads.n, b.reloads.n, env.calls.ensure.length], [0, 0, 0]);
+    env.setActive('fake-tab-a');
+    await env.ctx.navigateNativeBrowserSurface({ action: 'reload', sessionId: FAKE_SID, ...expected, expectedProfileId: 'fake-profile' });
+    assert.deepEqual([a.reloads.n, b.reloads.n], [1, 0]);
+  }
+
+  // 5. Wake: guarded navigate, cookie import and tabs never wake or replace a sleeping tab; unguarded open still does.
+  {
+    const env = makeEnv();
+    env.seed();
+    env.ctx.nativeBrowserViews.delete(`${FAKE_PARTITION}::fake-tab-a`);
+    env.ctx.nativeBrowserSleepingTabs.add(env.ctx.nativeTabKey(FAKE_PARTITION, 'fake-tab-a'));
+    await env.ctx.wakeNativeTabForRequest('/navigate', { action: 'reload', sessionId: FAKE_SID, ...expected, expectedProfileId: 'fake-profile' });
+    await env.ctx.wakeNativeTabForRequest('/import-cookies', { sessionId: FAKE_SID, cookies: [] });
+    await env.ctx.wakeNativeTabForRequest('/tabs', { sessionId: FAKE_SID });
+    assert.equal(env.calls.ensure.length, 0, 'guarded navigate, import and tabs never wake a sleeping tab');
+    await env.ctx.wakeNativeTabForRequest('/navigate', { action: 'open', url: 'https://fake.example/', sessionId: FAKE_SID });
+    assert.deepEqual(env.calls.ensure.map((c: any) => c.replaceUrl), [true], 'unguarded open keeps the existing wake');
+  }
+
+  // 6. Tabs read never creates a session registry or a view.
+  {
+    const env = makeEnv();
+    const tabsBefore = env.ctx.nativeBrowserSessionTabs.size;
+    const listed = env.ctx.listNativeBrowserTabs({ sessionId: 'fake-unknown-session' });
+    assert.equal(listed.activeTabId, '');
+    assert.deepEqual([env.ctx.nativeBrowserSessionTabs.size, env.ctx.nativeBrowserViews.size, env.calls.ensure.length], [tabsBefore, 0, 0]);
+  }
 
   console.log('chrome-signin-sync regression passed');
 } finally {
