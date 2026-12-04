@@ -19,7 +19,7 @@ import {
 } from '../../skills-runtime/skill-curator';
 import type { CapabilityExecutionContext, CapabilityExecutor } from './types';
 import { rankSkillMatches } from '../../skills-runtime/skills-manager';
-import { validateSkillTriggerPolicy } from '../../skills-runtime/skill-package';
+import { readOptionalSkillManifest, validateSkillTriggerPolicy } from '../../skills-runtime/skill-package';
 import { submitSkillRoutingFeedback, getSkillRoutingEvidence, sha } from '../../learning/turn-recorder';
 import { resolveRoutingOriginal } from '../../skills-runtime/routing-original';
 
@@ -66,16 +66,9 @@ function refreshCatalogForAudit(manager: any): void {
 // otherwise each call silently reverts earlier overlay edits (description,
 // triggerPolicy, import-compat fields). manifest_write keeps raw replace semantics.
 function mergeWithExistingOverlay(skill: any, manifest: Record<string, unknown>): Record<string, unknown> {
-  try {
-    const overlayPath = String(skill?.overlayPath || '');
-    if (!overlayPath || !fs.existsSync(overlayPath)) return manifest;
-    const existing = JSON.parse(fs.readFileSync(overlayPath, 'utf-8'));
-    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return manifest;
-    const { id: _id, ...rest } = existing as Record<string, unknown>;
-    return { ...rest, ...manifest };
-  } catch {
-    return manifest;
-  }
+  const existing = skill.overlayPath ? readOptionalSkillManifest(skill.overlayPath) : null;
+  const { id: _id, ...fields } = existing || {};
+  return { ...fields, ...manifest };
 }
 
 // Read paths pick up out-of-band catalog edits (near-free when the watcher reports a clean tree).
@@ -263,8 +256,7 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
     : [];
   let nextTriggers: string[] | null = null;
   if (args.triggers !== undefined && args.triggers !== null) {
-    const t = splitCsv(args.triggers);
-    if (t.length) nextTriggers = t;
+    nextTriggers = splitCsv(args.triggers);
   }
   if (args.addTriggers !== undefined || args.add_triggers !== undefined) {
     const additions = splitCsv(args.addTriggers ?? args.add_triggers);
@@ -286,7 +278,7 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
       });
     const before = currentTriggers.map((t: string) => t.toLowerCase()).join('\n');
     const after = deduped.map((t: string) => t.toLowerCase()).join('\n');
-    if (deduped.length && before !== after) {
+    if (before !== after) {
       manifest.triggers = deduped;
       changed = true;
     }
@@ -315,12 +307,12 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
     }
   }
   if (args.categories !== undefined && args.categories !== null) {
-    const c = splitCsv(args.categories);
-    if (c.length) { manifest.categories = c; changed = true; }
+    manifest.categories = splitCsv(args.categories);
+    changed = true;
   }
   if (args.requiredTools !== undefined || args.required_tools !== undefined) {
-    const r = splitCsv(args.requiredTools ?? args.required_tools);
-    if (r.length) { manifest.requiredTools = r; changed = true; }
+    manifest.requiredTools = splitCsv(args.requiredTools ?? args.required_tools);
+    changed = true;
   }
   if (args.lifecycle !== undefined && args.lifecycle !== null) {
     const l = String(args.lifecycle).trim();
@@ -963,6 +955,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
             let manifest: Record<string, unknown> | null;
             try {
               manifest = buildMetadataManifest(skill, repair);
+              if (skill.overlayPath) readOptionalSkillManifest(skill.overlayPath); // fail the entire batch before any write
             } catch (buildErr: any) {
               preflightFailures.push({ id: rid, error: buildErr.message });
               continue;

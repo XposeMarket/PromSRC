@@ -73,7 +73,8 @@ async function main(): Promise<void> {
   const sessionDir = path.resolve(getSessionStorageDirectory());
   assert.ok(sessionDir.startsWith(path.resolve(tmpRoot)), `session storage must be isolated, got ${sessionDir}`);
 
-  const manager = new SkillsManager(ws);
+  const connectors = path.join(tmpRoot, 'connectors');
+  const manager = new SkillsManager(ws, connectors);
   let fullScans = 0;
   const realScan = manager.scanSkills.bind(manager);
   manager.scanSkills = ((sig?: string) => { fullScans += 1; return realScan(sig); }) as typeof manager.scanSkills;
@@ -264,6 +265,96 @@ async function main(): Promise<void> {
     assert.doesNotMatch(r.text, new RegExp(`- ${ID} `), 'must not refresh/overwrite the upstream-named skill');
     assert.equal((await inspect(ID)).provenance?.source, originalBefore.provenance?.source, 'original skill provenance untouched');
     assert.equal((await ops('update_from_source', { id: 'weekly-garden-planner' })).error, true, 'no provenance source');
+  });
+
+  await check('corrupt overlay blocks metadata updates and the entire repair batch', async () => {
+    const file = manager.get(ID)!.overlayPath!;
+    const saved = fs.readFileSync(file);
+    const broken = Buffer.from('{"triggerPolicy":');
+    try {
+      fs.writeFileSync(file, broken);
+      const update = await ops('update_metadata', { id: ID, description: 'should not persist' });
+      assert.equal(update.error, true);
+      assert.match(update.text, /Cannot read skill manifest/);
+      assert.deepEqual(fs.readFileSync(file), broken);
+      const other = manager.get(COPY)!.overlayPath!;
+      const before = fs.readFileSync(other);
+      const repair = await ops('repair_metadata', { mode: 'apply', confirm: true, repairs: [COPY, ID].map(id => ({ id, description: 'should not persist' })) });
+      assert.equal(repair.error, true);
+      assert.equal(JSON.parse(repair.text).preflight, true);
+      assert.deepEqual(fs.readFileSync(other), before);
+      assert.deepEqual(fs.readFileSync(file), broken);
+    } finally { fs.writeFileSync(file, saved); }
+  });
+
+  await check('unreadable overlay blocks export even after catalog reload', async () => {
+    const file = manager.get(ID)!.overlayPath!;
+    fs.renameSync(file, file + '.bak');
+    try {
+      fs.mkdirSync(file);
+      manager.scanSkills();
+      const outputPath = path.join(tmpRoot, 'broken.zip');
+      const result = await ops('export_bundle', { id: ID, outputPath });
+      assert.equal(result.error, true);
+      assert.match(result.text, /Cannot read skill manifest/);
+      assert.equal(fs.existsSync(outputPath), false);
+    } finally { fs.rmdirSync(file); fs.renameSync(file + '.bak', file); manager.scanSkills(); }
+  });
+
+  await check('explicit empty metadata lists survive a full reload', async () => {
+    const before = await inspect(ID);
+    assert.ok(before.categories.length && before.requiredTools.length);
+    const ungated = await ops('update_metadata', { id: ID, categories: '', removeTriggers: before.triggers });
+    assert.equal(ungated.error, true, 'removing the final trigger must not bypass evaluation');
+    assert.deepEqual((await inspect(ID)).triggers, before.triggers);
+    const clear = await ops('update_metadata', { id: ID, categories: '', requiredTools: [] });
+    assert.equal(clear.error, false, clear.text);
+    manager.scanSkills();
+    const after = await inspect(ID);
+    assert.deepEqual(after.categories, []);
+    assert.deepEqual(after.requiredTools, []);
+  });
+
+  await check('source refresh rejects missing and ambiguous upstream folders without installing anything', async () => {
+    const source = path.join(tmpRoot, 'collection');
+    const upstream = path.join(source, 'garden');
+    fs.mkdirSync(source);
+    fs.cpSync(path.join(skillsDir, 'weekly-garden-planner'), upstream, { recursive: true });
+    const id = 'garden-copy';
+    const imported = await ops('import_bundle', { source, id });
+    assert.equal(imported.error, false, imported.text);
+    const snapshot = () => fs.readdirSync(skillsDir, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => {
+      const p = path.join(e.parentPath, e.name); return [p, fs.readFileSync(p).toString('base64')];
+    }).sort();
+    const before = snapshot();
+    fs.renameSync(upstream, path.join(source, 'other'));
+    for (const problem of ['missing', 'ambiguous']) {
+      if (problem === 'ambiguous') for (const group of ['one', 'two']) fs.cpSync(path.join(source, 'other'), path.join(source, group, 'garden'), { recursive: true });
+      const result = await ops('update_from_source', { id });
+      assert.equal(result.error, true, result.text);
+      assert.match(result.text, new RegExp(`garden.*${problem}`));
+      assert.deepEqual(snapshot(), before);
+    }
+    fs.rmSync(path.join(source, 'two'), { recursive: true });
+    fs.appendFileSync(path.join(source, 'one', 'garden', 'SKILL.md'), '\nRefreshed garden instructions.');
+    const refreshed = await ops('update_from_source', { id });
+    assert.equal(refreshed.error, false, refreshed.text);
+    assert.match(fs.readFileSync(path.join(skillsDir, id, 'SKILL.md'), 'utf8'), /Refreshed garden instructions/);
+    assert.equal(fs.existsSync(path.join(skillsDir, 'other')), false);
+    assert.equal(fs.existsSync(path.join(skillsDir, 'garden')), false);
+  });
+
+  await check('next audit sees connector skill creation and edits', async () => {
+    const audit = async () => JSON.parse((await ops('audit_all', { scope: 'connector-fixture', onlyProblems: false })).text);
+    assert.equal((await audit()).totalScanned, 0);
+    const root = path.join(connectors, 'fixture', 'skill');
+    fs.mkdirSync(root, { recursive: true });
+    const file = path.join(root, 'SKILL.md');
+    fs.writeFileSync(file, '---\ndescription: first description\n---\nOriginal');
+    assert.equal((await audit()).totalScanned, 1);
+    fs.appendFileSync(file, ' changed');
+    await audit();
+    assert.match(manager.get('connector-fixture')!.instructions, /Original changed/);
   });
 
   await check('import/export error paths', async () => {
