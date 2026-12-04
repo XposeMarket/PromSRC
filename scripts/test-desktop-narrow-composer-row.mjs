@@ -35,7 +35,7 @@ try {
       </button>
       <button id="chat-context-window-btn" class="chat-context-window-btn" type="button"><span class="chat-context-window-dot"></span></button>
     </div>`;
-  const picker = '<div class="ea-switcher" id="ea-agent-switcher"><button type="button" class="ea-switcher-btn"><span>Prometheus</span><span class="ea-caret">▾</span></button><span class="ea-quiet-line">Prometheus runs this chat in …/some/long/project/folder</span></div>';
+  const picker = '<div class="ea-switcher" id="ea-agent-switcher"><button type="button" class="ea-switcher-btn"><span class="ea-switcher-name">Prometheus</span><span class="ea-caret">▾</span></button><span class="ea-quiet-line">Prometheus runs this chat in …/some/long/project/folder</span></div>';
 
   // minimal = the connected-agents layout: external-agent-composer.js moves the
   // attachments, mic and Send into the footer (.agent-toggle) next to the model.

@@ -1241,7 +1241,7 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area #chat-voice-btn.recordin
   color: #fffaf0;
   border-color: rgba(240, 217, 139, .56);
   background: linear-gradient(145deg, rgba(214, 183, 94, .20), rgba(109, 90, 43, .16));
-  box-shadow: 0 0 18px rgba(214, 183, 94, .13), inset 0 1px 0 rgba(240, 217, 139, .12);
+  box-shadow: inset 0 1px 0 rgba(240, 217, 139, .12);
 }
 :root[data-skin="p1"] body:not(.pm-mobile-active) .topbar #update-pill {
   color: #f0d98b !important;
@@ -1479,7 +1479,7 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area #chat-voice-btn.recordin
   color: #fffaf0;
   border-color: rgba(240, 217, 139, .58);
   background: linear-gradient(145deg, var(--theme-palette-gold), #8f712b);
-  box-shadow: 0 0 18px rgba(214, 183, 94, .22);
+  box-shadow: none;
 }
 :root:is([data-skin="blue"], [data-skin="purple"]) body:not(.pm-mobile-active) #update-pill {
   color: var(--p1-shared-gold-light) !important;
@@ -1697,7 +1697,7 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area #chat-voice-btn.recordin
   color: #fffaf0;
   border-color: rgba(240, 217, 139, .60) !important;
   background: linear-gradient(145deg, rgba(214, 183, 94, .20), rgba(109, 90, 43, .16));
-  box-shadow: 0 0 18px rgba(214, 183, 94, .15), inset 0 1px 0 rgba(240, 217, 139, .13);
+  box-shadow: inset 0 1px 0 rgba(240, 217, 139, .13);
 }
 
 /* Right drawer edge plus hover/open control states use the same gold chrome. */

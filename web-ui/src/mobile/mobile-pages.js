@@ -8065,9 +8065,11 @@ function _renderMobileFileChangeRow(file) {
 function _renderMobileWorkspaceCheckpointAction(checkpoint) {
   if (!checkpoint?.id) return '';
   const title = checkpoint.snapshotCount
-    ? `Restore this turn checkpoint (${checkpoint.snapshotCount} snapshots)`
-    : 'Restore this turn checkpoint';
-  return `<button type="button" class="pm-file-change-restore-btn" data-pm-restore-checkpoint="${escapeHtml(checkpoint.id)}" title="${escapeHtml(title)}">Restore</button>`;
+    ? `Undo this turn (${checkpoint.snapshotCount} snapshots)`
+    : 'Undo this turn';
+  // Icon-only, same as desktop: a quiet undo arrow, not a tinted text pill.
+  const icon = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+  return `<button type="button" class="pm-file-change-restore-btn" data-pm-restore-checkpoint="${escapeHtml(checkpoint.id)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${icon}</button>`;
 }
 
 function _renderMobileFileChangesGroup(data, options = {}) {
