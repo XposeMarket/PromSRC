@@ -1,0 +1,137 @@
+/* Desktop rhythm pass (Raul, Dec 2026, from a design critique of the desktop app).
+   One spacing scale and one radius family for the desktop shell, loaded last so the
+   older per-theme refinements cannot drift these apart again.
+   - Spacing: 4px grid (--pm-space-*). Sidebar rows share one height and inset.
+   - Radius: surfaces (composer, glance card) share --pm-radius-surface; round
+     controls inside them are circles; list rows use --pm-radius-item.
+   - New-chat landing: the mark, card, usage line, composer and the caption line
+     below it all start on the composer's left edge.
+   - The rounded corner of the chat shell clips the tab strip's background.
+   Desktop only (body:not(.pm-mobile-active)); the mobile PWA has its own system.
+   Regression: scripts/test-desktop-rhythm.mjs. */
+:root {
+  --pm-space-1: 4px;
+  --pm-space-2: 8px;
+  --pm-space-3: 12px;
+  --pm-space-4: 16px;
+  --pm-space-5: 24px;
+  --pm-radius-item: 8px;
+  --pm-radius-surface: 22px;
+  --pm-radius-shell: 14px;
+  --pm-control-size: 32px;
+  --pm-row-height: 32px;
+}
+
+@media (min-width: 901px) {
+  /* ── Sidebar: even vertical rhythm, one left inset ─────────────────────── */
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-fixed {
+    gap: var(--pm-space-2) !important;
+    padding: var(--pm-space-2) var(--pm-space-2) 0 !important;
+  }
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll {
+    gap: var(--pm-space-2) !important;
+    padding: var(--pm-space-2) var(--pm-space-2) var(--pm-space-3) !important;
+  }
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .nav-group {
+    gap: 2px !important;
+  }
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) :is(.new-chat, .nav-group .nav-item, .sidebar-footer > .nav-item) {
+    box-sizing: border-box !important;
+    min-height: var(--pm-row-height) !important;
+    height: var(--pm-row-height) !important;
+    gap: var(--pm-space-2) !important;
+    padding: 0 var(--pm-space-2) !important;
+    border-radius: var(--pm-radius-item) !important;
+    align-items: center !important;
+  }
+  /* Section labels start on the same inset as the row icons. */
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll .section-title {
+    padding: var(--pm-space-2) var(--pm-space-2) var(--pm-space-1) !important;
+  }
+  /* The sidebar scrollbar stays out of sight until the pointer is over the list. */
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll {
+    scrollbar-color: transparent transparent !important;
+  }
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll:is(:hover, :focus-within) {
+    scrollbar-color: color-mix(in srgb, var(--brand) 38%, transparent) transparent !important;
+  }
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+  body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll:is(:hover, :focus-within)::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--brand) 38%, transparent);
+  }
+
+  /* ── New-chat landing: one left edge, the composer's ─────────────────────── */
+  body:not(.pm-mobile-active) #chat-welcome.chat-welcome-glance .pm-glance {
+    width: var(--chat-column-width, min(720px, calc(100% - 60px))) !important;
+    max-width: 100% !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    box-sizing: border-box;
+  }
+  body:not(.pm-mobile-active) #chat-welcome.chat-welcome-glance .pm-glance-head { padding: 0 !important; }
+  body:not(.pm-mobile-active) #chat-welcome.chat-welcome-glance .pm-glance-usage { margin: var(--pm-space-3) 0 0 !important; }
+  body:not(.pm-mobile-active) #chat-welcome.chat-welcome-glance .pm-glance-quote { margin-left: 0 !important; margin-right: 0 !important; }
+  body:not(.pm-mobile-active) #chat-welcome.chat-welcome-glance .pm-glance-opener { margin-left: 0 !important; margin-right: 0 !important; }
+  body:not(.pm-mobile-active) #chat-welcome.chat-welcome-glance .pm-glance-card {
+    border-radius: var(--pm-radius-surface) !important;
+  }
+
+  /* ── Composer: one surface radius, circular controls of one size ─────────── */
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area {
+    border-radius: var(--pm-radius-surface) !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area :is(#send-btn, #chat-voice-btn, .chat-attach-btn) {
+    width: var(--pm-control-size) !important;
+    min-width: var(--pm-control-size) !important;
+    height: var(--pm-control-size) !important;
+    min-height: var(--pm-control-size) !important;
+    border-radius: 50% !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > .chat-input-area .ea-switcher-btn {
+    border-radius: 999px !important;
+  }
+
+  /* ── Caption under the composer: Chat ▾ · This PC on one even rhythm ─────── */
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption {
+    gap: 6px !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-context-trigger {
+    gap: 6px !important;
+    padding: 2px 0 !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-context-icon {
+    width: 14px !important;
+    height: 14px !important;
+    min-width: 14px !important;
+    flex: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-context-icon svg {
+    width: 14px !important;
+    height: 14px !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .chat-new-context-chevron {
+    margin-left: -2px !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .ea-caption-computer {
+    gap: 6px !important;
+  }
+  body:not(.pm-mobile-active) #chat-view > #chat-new-context-dock.ea-composer-caption .ea-caption-computer svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* ── Chat shell corner ───────────────────────────────────────────────────
+     The shell's 14px top-left corner (themes.css) reveals whatever paints behind
+     it. In gray and palette skins that was the body (the panel color), not the
+     darker sidebar, so a light square showed behind the rounded tab. Paint the
+     column behind the shell with the sidebar color so the corner reads as the
+     sidebar curving into the chat. p1/blue/purple already match. */
+  :root:is([data-skin="gray"], [data-skin="dark"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .sidebar:not(.collapsed) ~ .workspace > .center-col {
+    background: var(--sidebar-bg) !important;
+  }
+}
