@@ -2325,24 +2325,7 @@ function renderSessionsList() {
     Settled
   </button>`;
 
-  // When searching, append matching skills inline below sessions
-  if (_sessionSearchQuery && typeof skillsCache !== 'undefined' && skillsCache.length) {
-    const matchedSkills = skillsCache.filter(s => skillSearchText(s).includes(_sessionSearchQuery));
-    if (matchedSkills.length) {
-      content += `<div class="sessions-section-header" style="margin-top:10px">Skills</div>` +
-        matchedSkills.map(s => `
-          <div class="job-item" onclick="setSidebarSegTab('skills');openSkillReadOnly('${escHtml(s.id)}')" style="cursor:pointer">
-            <div style="display:flex;align-items:center;gap:7px">
-              <span style="font-size:11px;color:#f97316;opacity:0.8">&#9650;</span>
-              <div class="job-item-title">${escHtml(s.name)}</div>
-              ${renderSkillBadge(s)}
-              ${s.enabled ? '<span class="badge" style="background:rgba(49,184,132,0.18);color:#4ade80;border:1px solid rgba(49,184,132,0.3);font-size:9px;padding:1px 5px">ON</span>' : ''}
-            </div>
-            ${s.description ? `<div style="color:var(--sidebar-muted);font-size:10px;margin-top:3px;padding-left:18px">${escHtml(s.description)}</div>` : ''}
-          </div>
-        `).join('');
-    }
-  }
+  // Sidebar search lists chats only; skills no longer show or load here (Dec 2026).
 
   setSidebarHtmlIfChanged(el, content);
 
@@ -3919,7 +3902,6 @@ function setSidebarTab(tab) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('active', key === tab);
   });
-  if (tab === 'skills' && typeof loadInstalledSkills === 'function') loadInstalledSkills();
   if (tab === 'projects' && typeof renderProjectsList === 'function') renderProjectsList();
 }
 window.setSidebarTab = setSidebarTab;
