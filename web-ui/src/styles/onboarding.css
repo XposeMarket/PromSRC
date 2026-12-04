@@ -101,7 +101,8 @@
 /* Desktop shell polish. These controls should stay visually neutral whether
    their panels are open or closed; hover/focus remains the interaction cue. */
 body:not(.pm-mobile-active) .topbar #windowSidebarToggle.panel-toggle-btn,
-body:not(.pm-mobile-active) .topbar #drawerToggle.panel-toggle-btn {
+body:not(.pm-mobile-active) .topbar #drawerToggle.panel-toggle-btn,
+body:not(.pm-mobile-active) .topbar #theme-toggle {
   background: transparent !important;
   border-color: var(--line-strong) !important;
   color: var(--muted) !important;
@@ -111,7 +112,9 @@ body:not(.pm-mobile-active) .topbar #drawerToggle.panel-toggle-btn {
 body:not(.pm-mobile-active) .topbar #windowSidebarToggle.panel-toggle-btn:hover,
 body:not(.pm-mobile-active) .topbar #windowSidebarToggle.panel-toggle-btn:focus-visible,
 body:not(.pm-mobile-active) .topbar #drawerToggle.panel-toggle-btn:hover,
-body:not(.pm-mobile-active) .topbar #drawerToggle.panel-toggle-btn:focus-visible {
+body:not(.pm-mobile-active) .topbar #drawerToggle.panel-toggle-btn:focus-visible,
+body:not(.pm-mobile-active) .topbar #theme-toggle:hover,
+body:not(.pm-mobile-active) .topbar #theme-toggle:focus-visible {
   background: color-mix(in srgb, var(--text) 7%, transparent) !important;
   border-color: var(--line-strong) !important;
   color: var(--text) !important;

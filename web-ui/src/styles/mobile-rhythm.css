@@ -1,0 +1,46 @@
+/* Mobile rhythm (Dec 2026), the mobile half of the desktop rhythm pass:
+   1. New chat: the glance (P1 mark, card, quote, opener, usage line), the
+      context rows (agent / Chat) and the composer + Voice/Keyboard launcher all
+      start on ONE left edge: --pm-mobile-chrome-inset, the composer's edge.
+   2. One radius family: the glance card uses the surface radius (22px, same
+      token as desktop), not its own 16px.
+   3. The composer's attach / mic / send are one size of circle (attach was 36px
+      and mic a 10px rounded square next to a round 38px send).
+   Loaded last in the chat route (mobile-style-owners.js). */
+body.pm-mobile-active {
+  --pm-rhythm-edge: var(--pm-mobile-chrome-inset, 22px);
+  --pm-radius-surface: 22px;
+  --pm-control-size: 38px;
+}
+
+/* 1. One left edge. The empty chat is centered on the viewport, so a block
+   100vw minus both chrome insets lands exactly on the composer's edges. */
+body.pm-mobile-active .pm-mobile-empty-chat .pm-glance {
+  width: min(100%, calc(100vw - 2 * var(--pm-rhythm-edge)));
+  max-width: none;
+  padding: 0;
+}
+body.pm-mobile-active .pm-mobile-empty-chat .pm-glance-head { padding-inline: 0; }
+body.pm-mobile-active .pm-mobile-empty-chat .pm-glance :is(.pm-glance-quote, .pm-glance-opener, .pm-glance-usage) {
+  margin-left: 0;
+  margin-right: 0;
+}
+body.pm-mobile-active #pm-new-chat-context-dock.ea-new-chat-context.pm-new-chat-context-dock .pm-new-chat-context-row {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* 2. Radius family. */
+body.pm-mobile-active .pm-mobile-empty-chat .pm-glance-card { border-radius: var(--pm-radius-surface); }
+
+/* 3. One size of circle for the resting composer's controls. The focused /
+   has-attachments composer keeps its own wider attach slot (mobile.css). */
+body.pm-mobile-active #pm-composer:not(.is-focused):not(.has-attachments) .pm-composer-row > :is(#pm-attach-btn, .pm-attach-native-btn, .pm-icon-btn, .pm-send) {
+  box-sizing: border-box;
+  flex: 0 0 var(--pm-control-size);
+  width: var(--pm-control-size);
+  min-width: var(--pm-control-size);
+  height: var(--pm-control-size);
+  min-height: var(--pm-control-size);
+  border-radius: 50%;
+}
