@@ -4808,14 +4808,15 @@ function nativeRunJsTimeoutMs(value) {
 const NATIVE_RPC_NO_WAKE = new Set([
   '/protected-status', '/protected-prepare', '/protected-submit', '/protected-cancel', '/state', '/metrics',
   '/tabs', '/select-tab', '/new-tab', '/close-tab', '/close', '/hide', '/leases', '/policy', '/memory', '/bounds',
-  '/permissions', '/permission-answer', '/permission-forget', '/import-cookies',
+  '/permissions', '/permission-answer', '/permission-forget',
 ]);
 
 // Before a page action on a sleeping tab, give it a renderer and wait for its
 // page to reload (bounded by the load budget). open/navigate to a NEW url skip
 // the old page.
 async function wakeNativeTabForRequest(pathName, payload = {}) {
-  if (NATIVE_RPC_NO_WAKE.has(pathName)) return;
+  // Import writes never wake or create a tab: a sleeping target is refused by the identity check instead.
+  if (pathName === '/import-cookies' || NATIVE_RPC_NO_WAKE.has(pathName)) return;
   // Guarded navigation verifies the observed tab in place; a sleeping tab is not woken or replaced first.
   if (pathName === '/navigate' && (payload.expectedProfileId || payload.expectedTabId)) return;
   const sid = String(payload.sessionId || '').trim();

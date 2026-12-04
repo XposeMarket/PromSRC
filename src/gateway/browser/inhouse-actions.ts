@@ -21,8 +21,9 @@ import { inHouseOpenProfileOptions, resolveInHouseProfileId, upsertInHouseSessio
 import { resolveBrowserObserveMode, shouldReturnSnapshot, attachShortcutsContext } from './observation.js';
 import { boundedBrowserSnapshot } from './snapshot-format.js';
 import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './diagnostics.js';
+import { captureInHouseWriteTarget } from './chrome-signin-sync.js';
 import { setLastBrowserScreenshot } from './state.js';
-import { captureInHouseWriteTarget, defaultChromeSigninDeps, maybeAutoSyncChromeSignins, markSynced } from './chrome-signin-sync.js';
+import { defaultChromeSigninDeps, maybeAutoSyncChromeSignins, markSynced } from './chrome-signin-sync.js';
 
 
 export async function browserOpenInHouse(
