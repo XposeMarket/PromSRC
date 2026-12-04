@@ -1471,8 +1471,8 @@ export class SkillsManager {
     const source = String(skill.provenance?.source || '').trim();
     if (!source) throw new Error(`Skill "${id}" has no provenance source`);
     const folder = skill.provenance?.upstreamFolder;
-    if (typeof folder !== 'string' || !folder) throw new Error(`Skill "${id}" has no upstream folder in provenance`);
-    return this.installBundles(source, { id: skill.id, overwrite: options?.overwrite !== false }, folder);
+    if (folder != null && typeof folder !== 'string') throw new Error(`Skill "${id}" has an invalid upstream folder in provenance`);
+    return this.installBundles(source, { id: skill.id, overwrite: options?.overwrite !== false }, folder ?? null);
   }
 
   listChangeLedger(skillId?: string, limit = 20): SkillChangeLedgerEntry[] {
@@ -1523,7 +1523,7 @@ export class SkillsManager {
     return this.installBundles(source, options);
   }
 
-  private async installBundles(source: string, options?: SkillImportOptions, upstreamFolder?: string): Promise<Skill[]> {
+  private async installBundles(source: string, options?: SkillImportOptions, upstreamFolder?: string | null): Promise<Skill[]> {
     const sourceText = String(source || '').trim();
     if (!sourceText) throw new Error('source is required');
     const overwrite = options?.overwrite === true;
@@ -1535,8 +1535,11 @@ export class SkillsManager {
       const staged = await stageSkillBundleSource(sourceText, tempRoot);
       const folderOf = (root: string) => root === tempRoot ? '.' : path.basename(root);
       let roots = findBundleRoots(staged);
-      if (upstreamFolder !== undefined) {
-        roots = roots.filter(root => folderOf(root) === upstreamFolder);
+      if (upstreamFolder === null) {
+        if (roots.length !== 1) throw new Error(`No upstream folder in provenance; expected exactly one skill root, found ${roots.length}`);
+      } else if (upstreamFolder !== undefined) {
+        const folder = roots.length === 1 && roots[0] === tempRoot && upstreamFolder.startsWith('.import-') ? '.' : upstreamFolder;
+        roots = roots.filter(root => folderOf(root) === folder);
         if (roots.length !== 1) throw new Error(`Upstream folder "${upstreamFolder}" is ${roots.length ? 'ambiguous' : 'missing'} in source`);
       }
       if (!roots.length) throw new Error('No skill.json or SKILL.md found in bundle source');

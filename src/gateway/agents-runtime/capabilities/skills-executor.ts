@@ -278,7 +278,7 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
       });
     const before = currentTriggers.map((t: string) => t.toLowerCase()).join('\n');
     const after = deduped.map((t: string) => t.toLowerCase()).join('\n');
-    if (before !== after) {
+    if (before !== after || (Array.isArray(args.triggers) && args.triggers.length === 0 && !deduped.length)) {
       manifest.triggers = deduped;
       changed = true;
     }
@@ -306,12 +306,11 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
       changed = true;
     }
   }
-  if (args.categories !== undefined && args.categories !== null) {
-    manifest.categories = splitCsv(args.categories);
-    changed = true;
-  }
-  if (args.requiredTools !== undefined || args.required_tools !== undefined) {
-    manifest.requiredTools = splitCsv(args.requiredTools ?? args.required_tools);
+  for (const [key, value] of Object.entries({ categories: args.categories, requiredTools: args.requiredTools ?? args.required_tools })) {
+    if (value == null) continue;
+    const list = splitCsv(value);
+    if (!list.length && value !== '' && !(Array.isArray(value) && !value.length)) throw new Error(`Use [] or an empty string to clear ${key}`);
+    manifest[key] = list;
     changed = true;
   }
   if (args.lifecycle !== undefined && args.lifecycle !== null) {
@@ -961,7 +960,8 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
               continue;
             }
             if (!manifest) { preflightFailures.push({ id: rid, error: 'no changes' }); continue; }
-            if (Object.prototype.hasOwnProperty.call(manifest, 'triggers') || Object.prototype.hasOwnProperty.call(manifest, 'promptSignals')) {
+            const triggersChanged = Array.isArray(manifest.triggers) && manifest.triggers.join('\n') !== skill.triggers.join('\n');
+            if (triggersChanged || Object.prototype.hasOwnProperty.call(manifest, 'promptSignals')) {
               const positive = [
                 ...splitCsv(repair.triggerPositivePrompts || repair.trigger_positive_prompts),
                 ...splitCsv(repair.promptSignalPositivePrompts || repair.prompt_signal_positive_prompts),

@@ -267,6 +267,49 @@ async function main(): Promise<void> {
     assert.equal((await ops('update_from_source', { id: 'weekly-garden-planner' })).error, true, 'no provenance source');
   });
 
+  await check('legacy provenance refresh selects only an unambiguous root', async () => {
+    const file = manager.get(COPY)!.provenancePath!;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const zip = new (await import('jszip')).default();
+    zip.file('SKILL.md', fs.readFileSync(path.join(skillsDir, 'weekly-garden-planner', 'SKILL.md')));
+    const archive = path.join(tmpRoot, 'legacy.zip');
+    fs.writeFileSync(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+    for (const upstreamFolder of [undefined, '.import-legacy']) {
+      fs.writeFileSync(file, JSON.stringify({ ...saved, source: archive, upstreamFolder }));
+      manager.scanSkills();
+      const refreshed = await ops('update_from_source', { id: COPY });
+      assert.equal(refreshed.error, false, refreshed.text);
+      assert.equal((await inspect(COPY)).provenance.upstreamFolder, '.');
+    }
+    const source = path.join(tmpRoot, 'legacy-collection');
+    for (const dir of ['one', 'two']) fs.cpSync(path.join(skillsDir, ID), path.join(source, dir), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ...saved, source, upstreamFolder: undefined }));
+    manager.scanSkills();
+    const refused = await ops('update_from_source', { id: COPY });
+    assert.equal(refused.error, true);
+    assert.match(refused.text, /exactly one skill root, found 2/);
+  });
+
+  await check('null metadata lists preserve saved tools and categories', async () => {
+    const updated = await ops('update_metadata', { id: ID, requiredTools: null, categories: null, name: 'Demo Updated' });
+    assert.equal(updated.error, false, updated.text);
+    const info = await inspect(ID);
+    assert.deepEqual(info.requiredTools, ['workspace_write']);
+    assert.deepEqual(info.categories, ['testing', 'fixtures', 'e2e']);
+  });
+
+  await check('explicit empty triggers mask later native manifest changes without routing evaluations', async () => {
+    const id = 'simple-fixture';
+    assert.deepEqual((await inspect(id)).triggers, []);
+    const updated = await ops('update_metadata', { id, triggers: [] });
+    assert.equal(updated.error, false, updated.text);
+    const file = path.join(skillsDir, id, 'skill.json');
+    const native = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...native, triggers: ['native fixture request'] }));
+    manager.scanSkills();
+    assert.deepEqual((await inspect(id)).triggers, []);
+  });
+
   await check('corrupt overlay blocks metadata updates and the entire repair batch', async () => {
     const file = manager.get(ID)!.overlayPath!;
     const saved = fs.readFileSync(file);
