@@ -185,6 +185,23 @@ body:not(.pm-mobile-active) #chat-model-name {
     --chat-surface-gutter: 0px !important;
     --chat-column-width: calc(100cqw - 24px) !important;
   }
+  /* Empty landing next to a docked Canvas (Raul, Dec 4 2026: the P1 mark, status card,
+     usage line and "Chat · This PC" sat 18px inside the composer's edges). The old
+     track was min(720px, 100% - 60px), and that 100% resolved against a different
+     box for the glance (#chat-welcome), the composer and the caption, so the three
+     drew three widths. 100cqw is #chat-view for all of them: one track, the same
+     one the conversation uses above, so nothing shifts on the first send. */
+  body:not(.pm-mobile-active):not(.side-chat-split-active) #chat-view.chat-empty:not(.desktop-voice-mode) {
+    --chat-column-width: calc(100cqw - 24px) !important;
+  }
+  body:not(.pm-mobile-active) #chat-view.chat-empty > .chat-input-area,
+  body:not(.pm-mobile-active) #chat-view.chat-empty > #chat-new-context-dock.ea-composer-caption {
+    width: var(--chat-column-width) !important;
+    max-width: none !important;
+  }
+  body:not(.pm-mobile-active) #chat-view.chat-empty #chat-welcome.chat-welcome-glance {
+    padding-inline: 0 !important;
+  }
   /* The message navigator lives in that 12px gutter: a shorter stripe and a
      gutter-sized hit target, so at rest it never sits on or catches the text. */
   body:not(.pm-mobile-active) #chat-view .chat-message-navigator {
