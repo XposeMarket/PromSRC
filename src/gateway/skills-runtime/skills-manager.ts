@@ -628,6 +628,7 @@ export class SkillsManager {
         // signature before reading, so a change made during the warm keeps
         // the tree dirty and triggers a rescan on the next refresh.
         this.treeDirty = false;
+        this.treeChangedSinceFullScan = false;
         signature = this.computeTreeSignature();
         entries = fs.existsSync(this.skillsDir) ? fs.readdirSync(this.skillsDir, { withFileTypes: true }) : [];
       } catch (e) {
@@ -735,9 +736,35 @@ export class SkillsManager {
     return true;
   }
 
+  /**
+   * Freshness for fleet metadata audits (skill_ops audit_all / repair_metadata).
+   * Same coverage as a full scanSkills(): it reloads whenever the catalog was
+   * never scanned, the recursive watcher is unavailable, or the watcher saw ANY
+   * change under the skills tree since the last full scan (including resource-only
+   * edits that the cheap tree signature does not cover), or the last full scan
+   * is older than the safety interval (a periodic FULL scan, not signature-only,
+   * so a dropped watcher event for a resource-only change cannot persist).
+   * Otherwise the watcher proves nothing changed and the ~1-2 s reload is skipped.
+   */
+  refreshSkillsForAudit(): boolean {
+    if (
+      !this.scannedOnce
+      || !this.treeWatcherActive
+      || this.treeChangedSinceFullScan
+      || Date.now() - this.lastScanAt >= SKILL_TREE_SAFETY_RECHECK_MS
+    ) {
+      this.scanSkills();
+      return true;
+    }
+    return false;
+  }
+
   private treeWatcher: fs.FSWatcher | null = null;
   private treeWatcherActive = false;
   private treeDirty = true;
+  // Set by any watcher event; cleared only by a full scan (refreshSkillsIfChanged
+  // clears treeDirty after a signature-only check, which must not hide resource edits from audits).
+  private treeChangedSinceFullScan = true;
   private lastSignatureCheckAt = 0;
 
   private ensureTreeWatcher(): void {
@@ -749,10 +776,12 @@ export class SkillsManager {
         // except the .manifests overlay, which the signature tracks.
         if (name && /^[._]/.test(name) && !name.startsWith('.manifests')) return;
         this.treeDirty = true;
+        this.treeChangedSinceFullScan = true;
       });
       watcher.on('error', () => {
         this.treeWatcherActive = false;
         this.treeDirty = true;
+        this.treeChangedSinceFullScan = true;
         try { watcher.close(); } catch {}
         this.treeWatcher = null;
       });
@@ -767,6 +796,7 @@ export class SkillsManager {
   scanSkills(knownSignature?: string): void {
     this.ensureTreeWatcher();
     this.treeDirty = false;
+    this.treeChangedSinceFullScan = false;
     this.lastSignatureCheckAt = Date.now();
     this.lastTreeSignature = knownSignature || this.computeTreeSignature();
     this.scannedOnce = true;
@@ -1385,8 +1415,19 @@ export class SkillsManager {
         zip.file(`${skill.id}/${rel}`, fs.readFileSync(abs));
       }
     }
-    if (skill.manifestSource === 'overlay' && skill.manifestPath && fs.existsSync(skill.manifestPath)) {
-      zip.file(`${skill.id}/skill.json`, fs.readFileSync(skill.manifestPath));
+    // Bake the Prometheus overlay into the exported skill.json so metadata edits
+    // (update_metadata / manifest_write) survive export + reimport. The overlay
+    // lives outside the skill folder (.manifests/<id>.skill.json); when a native
+    // skill.json also exists, manifestPath points at the native file, so the
+    // overlay must be read and merged the same way loadSkillPackage merges it.
+    if (skill.manifestSource === 'overlay') {
+      const readJson = (p?: string): Record<string, unknown> | null => {
+        try { return p && fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf-8')) : null; } catch { return null; }
+      };
+      const native = readJson(path.join(root, 'skill.json'));
+      const overlay = readJson(skill.overlayPath);
+      const merged = native && overlay ? { ...native, ...overlay } : (overlay || native);
+      if (merged) zip.file(`${skill.id}/skill.json`, JSON.stringify(merged, null, 2) + '\n');
     }
     const buffer: Buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     const out = outputPath
@@ -1402,7 +1443,15 @@ export class SkillsManager {
     if (!skill) throw new Error(`Skill "${id}" not found`);
     const source = String(skill.provenance?.source || '').trim();
     if (!source) throw new Error(`Skill "${id}" has no provenance source`);
-    return this.importBundles(source, { overwrite: options?.overwrite !== false });
+    // Keep the installed id: a bundle imported under an id override must refresh
+    // itself, not the upstream folder name (which could overwrite another skill).
+    // Collection sources cannot take an id override; they refresh as a collection.
+    try {
+      return await this.importBundles(source, { overwrite: options?.overwrite !== false, id: skill.id });
+    } catch (err: any) {
+      if (!/id override can only be used/.test(String(err?.message || ''))) throw err;
+      return this.importBundles(source, { overwrite: options?.overwrite !== false });
+    }
   }
 
   listChangeLedger(skillId?: string, limit = 20): SkillChangeLedgerEntry[] {
