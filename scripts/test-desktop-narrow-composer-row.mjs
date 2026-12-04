@@ -114,7 +114,49 @@ try {
     assertRowFits(`${layout}, wide chat`, wide, { agentPicker: false });
   }
 
-  console.log('desktop narrow composer: model, mic and Send/Stop stay inside the card beside a docked panel (agents + grid composers, with and without the agent picker)');
+  // New-chat landing beside a docked Canvas (Raul, Dec 4 2026): the P1 mark, status
+  // card, usage line and "Chat · This PC" caption sat ~18px inside the composer's
+  // edges, because the empty-landing track was a % that each element resolved
+  // against a different box. All five must share the composer's left and right edge.
+  const landing = async ({ workspaceWidth, panelWidth }) => {
+    const panel = panelWidth
+      ? `<div class="right-panel open canvas-open" id="right-panel" style="width:${panelWidth}px"><div id="canvas-panel"></div></div>`
+      : '';
+    await page.setContent(`<!doctype html><link rel="stylesheet" href="http://desktop-fixture.test/src/styles/desktop-entry.css">
+      <style>html,body{margin:0;height:100%}</style>
+      <div class="workspace" style="width:${workspaceWidth}px;height:900px;display:flex;flex:none">
+        <div class="center-col" id="centerCol"><div class="main-shell-wrap"><div class="main-shell"><div id="chat-view" class="chat-empty has-chat-welcome">
+          <div id="chat-welcome" class="chat-welcome chat-welcome-glance"><div class="pm-glance">
+            <div class="pm-glance-head">P1 Morning</div><div class="pm-glance-card">2 running</div><div class="pm-glance-usage">Claude 13% left</div>
+          </div></div>
+          ${composer({ minimal: true, agentPicker: true })}
+          <div id="chat-new-context-dock" class="chat-new-context-dock ea-composer-caption"><button class="chat-new-context-trigger">Chat</button></div>
+        </div></div></div></div>
+        ${panel}
+      </div>`);
+    if (panelWidth) await page.evaluate(() => document.body.classList.add('right-canvas-open', 'right-canvas-docked'));
+    await page.waitForFunction(() => [...document.styleSheets].every((s) => { try { return !!s.cssRules; } catch { return false; } }));
+    await page.waitForTimeout(150);
+    return page.evaluate(() => {
+      const out = { chat: Math.round(document.getElementById('centerCol').getBoundingClientRect().width) };
+      for (const [k, sel] of [['glance', '.pm-glance'], ['card', '.pm-glance-card'], ['usage', '.pm-glance-usage'], ['composer', '#area'], ['caption', '#chat-new-context-dock']]) {
+        const b = document.querySelector(sel).getBoundingClientRect();
+        out[k] = { left: Math.round(b.left), right: Math.round(b.right) };
+      }
+      return out;
+    });
+  };
+  // Narrow only: the wide landing is centered by the page shell, which this fixture omits.
+  for (const [workspaceWidth, panelWidth] of [[1600, 980], [1300, 900]]) {
+    const m = await landing({ workspaceWidth, panelWidth });
+    if (process.env.DEBUG_COMPOSER_ROW) console.log('landing', JSON.stringify(m));
+    for (const k of ['glance', 'card', 'usage', 'caption']) {
+      assert.ok(Math.abs(m[k].left - m.composer.left) <= 1 && Math.abs(m[k].right - m.composer.right) <= 1,
+        `new-chat landing, chat ${m.chat}px: ${k} ${m[k].left}-${m[k].right} must share the composer's edges ${m.composer.left}-${m.composer.right}`);
+    }
+  }
+
+  console.log('desktop narrow composer: model, mic and Send/Stop stay inside the card beside a docked panel (agents + grid composers, with and without the agent picker); new-chat landing shares the composer edges');
 } finally {
   await browser.close();
 }
