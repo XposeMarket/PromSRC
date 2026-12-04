@@ -1879,7 +1879,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const priorityStatus = s.needsYou ? '<span class="session-wait-badge">Needs you</span>' : isWorking
     ? '<span class="priority-chat-status priority-chat-working">Working</span>'
     : s.unread
-      ? '<span class="priority-chat-status priority-chat-unread">Unread</span>'
+      ? '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>'
       : '';
   const folderIcon = '<svg class="priority-chat-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"></path><path d="M3.5 9.5h17"></path></svg>';
   const settleLabel = isSettled ? 'Reopen chat' : 'Settle chat';
@@ -1906,7 +1906,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
         <span class="priority-chat-model">${escHtml(model)}</span>
         <span aria-hidden="true">·</span>
         <span>${messageCount} message${messageCount === 1 ? '' : 's'}</span>
-        ${priorityStatus ? `<span aria-hidden="true">·</span>${priorityStatus}` : ''}
+        ${priorityStatus ? `${priorityStatus.includes('is-dot') ? '' : '<span aria-hidden="true">·</span>'}${priorityStatus}` : ''}
         ${projectLabel ? `<span aria-hidden="true">·</span><span class="priority-chat-project">${folderIcon}<span>${escHtml(projectLabel)}</span></span>` : ''}
         ${branch}
       </div>
