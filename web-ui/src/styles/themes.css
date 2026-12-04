@@ -3017,7 +3017,10 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area #send-btn.realtime-voi
   border-color: var(--line) !important;
   color: var(--sidebar-text);
 }
-:root[data-skin-kind="palette"] body:not(.pm-mobile-active) :is(.sidebar, .topbar, .main-shell, .right-panel, #chat-view, #settings-modal) :is(button, input, textarea, select) {
+/* Section headings that are buttons (Pinned Chats, Projects) keep the shared
+   heading font: #chat-view inside :is() gives this rule id specificity, which
+   beat the Georgia heading rule and left Sessions as the only serif heading. */
+:root[data-skin-kind="palette"] body:not(.pm-mobile-active) :is(.sidebar, .topbar, .main-shell, .right-panel, #chat-view, #settings-modal) :is(button:not(.sidebar-section-toggle), input, textarea, select) {
   font-family: inherit;
 }
 :root[data-skin-kind="palette"] body:not(.pm-mobile-active) .right-panel {

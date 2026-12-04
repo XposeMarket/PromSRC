@@ -131,7 +131,8 @@ function assertContractFiles() {
   assert.match(shell, /data-mobile-drawer-close/, 'full-screen drawer must expose a local back control');
   assert.match(shell, /data-mobile-drawer-close[\s\S]*?closeDrawer\(\)/, 'drawer back control must close the drawer');
   assert.match(shell, /data-mobile-drawer-close[\s\S]*?\$\{ICONS\.chev\}/, 'drawer back control must point toward the chat');
-  assert.match(css, /\.pm-drawer-list\s*\{[\s\S]*?gap: 0 !important;/, 'drawer page tabs must use a compact vertical rhythm');
+  // Dec 2026 drawer rhythm: nav rows share the chat rows' 4px gap (measured by test-mobile-drawer-rhythm.mjs).
+  assert.match(css, /\.pm-drawer-list\s*\{[\s\S]*?gap: 4px !important;/, 'drawer page tabs must use the shared compact row rhythm');
   assert.match(shell, /pm-drawer-bottom-bar/, 'drawer actions must live in the persistent bottom bar');
   assert.match(shell, /pm-drawer-scroll/, 'drawer content must scroll independently from the bottom actions');
   assert.match(css, /\.pm-drawer-scroll\s*\{[\s\S]*?overflow-y: auto;/, 'drawer session content must own the scroll container');
