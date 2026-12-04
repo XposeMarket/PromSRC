@@ -59,7 +59,7 @@ export interface NavigationWatch {
  * look quiet meanwhile. Pages without an event API (the extension relay shim)
  * get an inert watch.
  */
-export async function startNavigationWatch(page: any): Promise<NavigationWatch> {
+export async function startNavigationWatch(page: any): Promise<NavigationWatch | null> {
   let requested = false;
   let dcl = false;
   const pending = new Set<any>();
@@ -77,8 +77,10 @@ export async function startNavigationWatch(page: any): Promise<NavigationWatch> 
   // Page-level DOMContentLoaded has no document identity. Use one ordered CDP
   // event stream for both the document request and its lifecycle event.
   let cdp: any;
-  try {
+  let expired = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const setup = async () => {
     cdp = await page.context().newCDPSession(page);
+    if (expired) { void cdp.detach().catch(() => {}); return; }
     await cdp.send('Page.enable');
     const { frameTree } = await cdp.send('Page.getFrameTree');
     const frameId = frameTree.frame.id;
@@ -92,7 +94,17 @@ export async function startNavigationWatch(page: any): Promise<NavigationWatch> 
     });
     await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
     await cdp.send('Network.enable');
+  };
+  try {
+    await Promise.race([setup(), new Promise<void>(resolve => {
+      timer = setTimeout(() => { expired = true; resolve(); }, 300);
+    })]);
   } catch { /* no correlated lifecycle signal: wait the navigation budget */ }
+  finally { clearTimeout(timer); }
+  if (expired) {
+    if (cdp) void cdp.detach().catch(() => {});
+    return null; // settleAfterClick keeps the conservative fixed wait
+  }
   const canListen = typeof page?.on === 'function' && typeof page?.off === 'function' && typeof page?.mainFrame === 'function';
   if (canListen) {
     page.on('request', onRequest);

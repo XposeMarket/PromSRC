@@ -538,7 +538,7 @@ export interface ClickSettleOptions {
 
 async function settleAfterClick(page: PwPage, settleMs: number, watch: NavigationWatch | null, options?: ClickSettleOptions): Promise<void> {
   if (settleMs <= 0) return;
-  if (!(options?.adaptive ?? supportsAdaptiveSettle(page))) {
+  if (!watch) {
     const startedAt = Date.now();
     await page.waitForTimeout(settleMs);
     options?.onSettled?.({ settledBy: 'timeout', waitedMs: Date.now() - startedAt });

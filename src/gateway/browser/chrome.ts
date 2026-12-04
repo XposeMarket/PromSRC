@@ -15,6 +15,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { isIP } from 'node:net';
 
 import { BrowserPerformanceObserver, markBrowserPerformance, BrowserProfileKind } from './types.js';
 
@@ -128,30 +129,34 @@ export function escapeRegExp(value: string): string {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Windows command lines quote entire arguments or parts thereof. Only backslashes
-// immediately before a double quote are escapes. Refuse unbalanced quoting.
+// CommandLineToArgvW treats the executable specially: no backslash escaping,
+// and the first closing quote ends a quoted executable even without a space.
 function windowsArgs(line: string): string[] {
-  const args: string[] = [];
-  let i = 0;
+  if (!line || /^\p{White_Space}/u.test(line) || /[\0\r\n]/.test(line)) return [];
+  let i = line[0] === '"' ? line.indexOf('"', 1) + 1 : line.search(/[ \t]/);
+  if (i <= 0) return [];
+  const args: string[] = []; // never use argv[0] as ownership evidence
   while (i < line.length) {
-    while (/[ \t]/.test(line.charAt(i))) i++;
+    while (line[i] === ' ' || line[i] === '\t') i++;
     if (i === line.length) break;
-    let arg = '', quoted = false;
-    while (i < line.length && (quoted || !/[ \t]/.test(line[i]))) {
+    let arg = '', quotes = 0;
+    while (i < line.length && (quotes || !/[ \t]/.test(line[i]))) {
       let slashes = 0;
       while (line[i] === '\\') { slashes++; i++; }
-      if (line[i] === '"') {
-        arg += '\\'.repeat(slashes >> 1);
-        if (slashes % 2) arg += '"';
-        else if (quoted && line[i + 1] === '"') { arg += '"'; i++; }
-        else quoted = !quoted;
-        i++;
-      } else {
+      if (line[i] !== '"') {
         arg += '\\'.repeat(slashes);
-        if (i < line.length && (quoted || !/[ \t]/.test(line[i]))) arg += line[i++];
+        if (i < line.length && (quotes || !/[ \t]/.test(line[i]))) arg += line[i++];
+        continue;
       }
+      arg += '\\'.repeat(Math.floor(slashes / 2));
+      if (slashes % 2) arg += '"'; else quotes++;
+      i++;
+      while (line[i] === '"') {
+        if (++quotes === 3) { arg += '"'; quotes = 0; }
+        i++;
+      }
+      if (quotes === 2) quotes = 0;
     }
-    if (quoted) return [];
     args.push(arg);
   }
   return args;
@@ -159,8 +164,11 @@ function windowsArgs(line: string): string[] {
 
 type Argv = string | string[];
 export function readCommandLineOption(line: Argv, option: string): string {
-  const args = Array.isArray(line) ? line : windowsArgs(line);
-  if (args.includes('--')) return ''; // switches after the terminator are positional arguments
+  // Kernel argv is already split. Refuse padded tokens there rather than infer
+  // whether platform-specific trimming would change the value or hide a duplicate.
+  if (Array.isArray(line) && line.some(arg => /^\p{White_Space}|\p{White_Space}$/u.test(arg))) return '';
+  const args = Array.isArray(line) ? line : windowsArgs(line).map(arg => arg.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''));
+  if (args.includes('--') || args.some(arg => /^(?:--?|\/)single-argument(?:=|$)/i.test(arg))) return ''; // switches after the terminator are positional arguments
   const name = option.slice(2);
   const matches = args.filter(arg => /^(?:--?|\/)/.test(arg) && arg.replace(/^(?:--?|\/)/, '').split('=', 1)[0].toLowerCase() === name);
   return matches.length === 1 && matches[0].startsWith(`${option}=`) ? matches[0].slice(option.length + 1) : '';
@@ -246,6 +254,25 @@ export function parseSsListeners(text: string): number[] | null {
   return [...pids];
 }
 
+export function parseNetstatListeners(text: string, port: number): number[] | null {
+  const pids = new Set<number>();
+  const endpointPort = (field: string) => {
+    const m = /^(?:\[([^\]]+)\]|([\d.]+)):(\d+)$/.exec(field);
+    return m && isIP(m[1] || m[2]) === (m[1] ? 6 : 4) && Number(m[3]) <= 65535 ? Number(m[3]) : -1;
+  };
+  for (const row of text.split(/\r?\n/)) {
+    const cols = row.trim().split(/\s+/);
+    if (cols[0] !== 'TCP') continue; // headers and UDP rows
+    const local = endpointPort(cols[1]);
+    if (cols.length !== 5 || local < 0 || endpointPort(cols[2]) < 0 || !/^\d+$/.test(cols[4])) return null;
+    if (local !== port || !/^(?:0\.0\.0\.0|\[::\]):0$/.test(cols[2])) continue;
+    const pid = Number(cols[4]);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+    pids.add(pid);
+  }
+  return [...pids];
+}
+
 const PROBE_OPTIONS = { timeout: 5000, maxBuffer: 256 * 1024 };
 
 /** PIDs holding a LISTEN socket on the debug port, from the OS socket table. null = not determinable. */
@@ -255,9 +282,8 @@ export async function findDebugPortListenerPids(debugPort: number): Promise<numb
   try {
     if (process.platform === 'win32') {
       // Listening TCP endpoints have an unspecified peer with port zero, independent of locale.
-      const result = await execFileCapture('netstat.exe', ['-ano', '-p', 'tcp'], PROBE_OPTIONS);
-      const pids = result.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((cols) => cols.length === 5 && cols[0] === 'TCP' && /^(?:0\.0\.0\.0|\[::\]):0$/.test(cols[2]) && cols[1].endsWith(`:${port}`)).map((cols) => cols[4]);
-      return parsePidLines(pids.join('\n'));
+      const result = await execFileCapture('netstat.exe', ['-ano'], PROBE_OPTIONS);
+      return parseNetstatListeners(result.stdout, port);
     }
     if (process.platform === 'darwin') {
       const result = await execFileCapture('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], PROBE_OPTIONS);
@@ -280,12 +306,13 @@ export async function readProcessCommandLine(pid: number): Promise<string | stri
       // wmic is scoped to one PID and starts far faster than PowerShell. CIM is the fallback when wmic is absent.
       try {
         const result = await execFileCapture('wmic.exe', ['process', 'where', `ProcessId=${id}`, 'get', 'CommandLine', '/value'], PROBE_OPTIONS);
-        const line = result.stdout.split(/\r?\n/).find((l) => l.startsWith('CommandLine='));
-        if (line !== undefined) return line.slice('CommandLine='.length).trim() || null;
+        const rows = result.stdout.split(/\r?\n/).filter(Boolean);
+        if (rows.length === 1 && rows[0].startsWith('CommandLine=')) return rows[0].slice('CommandLine='.length) || null;
+        // Multiline or unexpected output: never use a truncated argv as evidence.
       } catch { /* wmic missing: fall through to CIM */ }
       const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${id}").CommandLine`;
       const result = await execFileCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], PROBE_OPTIONS);
-      return result.stdout.trim() || null;
+      return result.stdout.replace(/\r?\n$/, '') || null;
     }
     if (process.platform === 'linux') {
       // /proc preserves argument boundaries. Never reinterpret embedded quotes or spaces.

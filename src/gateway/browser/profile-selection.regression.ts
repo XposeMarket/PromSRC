@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
-import { commandLineHasUserDataDir, decideDebugPortOwner, isPrometheusDebugProcess, parseSsListeners, readCommandLineOption, findPrometheusDebugProcesses } from './chrome';
+import { commandLineHasUserDataDir, decideDebugPortOwner, isPrometheusDebugProcess, parseNetstatListeners, parseSsListeners, readCommandLineOption, findPrometheusDebugProcesses } from './chrome';
 import { connectOrLaunchPersistentChrome } from './profiles';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom profile sel-'));
@@ -112,10 +112,29 @@ function pureOwnerDecisions(port: number): void {
 
   // Exact token matching: no prefix, no sibling, and case folds only on Windows.
   const winA = 'C:\\x\\Owner A';
-  assert.equal(commandLineHasUserDataDir(`"--user-data-dir=${winA}"`, 'C:\\x\\Owner', 'win32'), false);
-  assert.equal(commandLineHasUserDataDir(`"--user-data-dir=${winA.toUpperCase()}"`, winA, 'win32'), true);
-  assert.equal(commandLineHasUserDataDir(`--user-data-dir=${winA}`, winA, 'win32'), false, 'unquoted space separates arguments');
-  for (const line of [chromeLine(profileA) + ' --remote-debugging-port=1', chromeLine(profileA) + ' --user-data-dir=other', `chrome.exe "--other= --remote-debugging-port=${port}" "--user-data-dir=${profileA}"`]) assert.equal(unknown([7], line).ok, false);
+  assert.equal(commandLineHasUserDataDir([`--user-data-dir=${winA}`], 'C:\\x\\Owner', 'win32'), false);
+  assert.equal(commandLineHasUserDataDir(['--user-data-dir=C:\\x\\Owner'], winA, 'win32'), false);
+  assert.equal(commandLineHasUserDataDir(['--user-data-dir='], winA, 'win32'), false);
+  assert.equal(commandLineHasUserDataDir([`--user-data-dir=${winA.toUpperCase()}`], winA, 'win32'), true);
+  assert.equal(commandLineHasUserDataDir(`chrome --user-data-dir=${winA}`, winA, 'win32'), false, 'unquoted space separates arguments');
+  assert.equal(commandLineHasUserDataDir(String.raw`chrome "--user-data-dir=C:\x\Owner A\\"`, winA + '\\', 'win32'), true);
+  const good = chromeLine(profileA);
+  for (const [line, ok] of [
+    [`chrome --remote-debugging-"port"=${port} "--user-data-dir=${profileA}"`, true],
+    [`chrome "  --remote-debugging-port=${port}\t" "--user-data-dir=${profileA}"`, true],
+    [`--remote-debugging-port=${port} "--user-data-dir=${profileA}"`, false], // argv[0]
+    [good + ' " --REMOTE-debugging-port=1 "', false],
+    [good + ' --user-data-dir other', false], [good + ' --user-data-dir=other', false],
+    [`chrome "--other= --remote-debugging-port=${port}" "--user-data-dir=${profileA}"`, false],
+    [`chrome "extra""literal" --remote-debugging-port=${port} "--user-data-dir=${profileA}"`, false],
+    [`chrome --remote-debugging-port=${port} "--user-data-dir=${profileA}\\"`, false],
+  ] as const) assert.equal(unknown([7], line).ok, ok, line);
+  assert.equal(commandLineHasUserDataDir(['--user-data-dir=/tmp/x-long'], '/tmp/x', 'linux'), false);
+  const v6 = `TCP [::]:${port} [::]:0 LISTENING 7`, v4 = `TCP 0.0.0.0:${port} 0.0.0.0:0 LISTENING 8`;
+  assert.deepEqual(parseNetstatListeners(v6, port), [7]);
+  for (const extra of [v4, v4.replace('LISTENING 8', 'LISTENING ?')]) {
+    assert.equal(unknown(parseNetstatListeners(`${v6}\n${extra}`, port), good).ok, false);
+  }
   const args = [`--remote-debugging-port=${port}`, '--user-data-dir=/tmp/x/Owner A'];
   assert.equal(isPrometheusDebugProcess(args, port, '/tmp/x/Owner A', 'linux'), true);
   assert.equal(isPrometheusDebugProcess(args, port, '/tmp/x/owner a', 'linux'), false);
@@ -129,7 +148,7 @@ async function main(): Promise<void> {
 
   // Ensure the in-app browser RPC is not configured, so the main lane is the managed Chrome.
   delete process.env.PROMETHEUS_ELECTRON_BROWSER_RPC_URL;
-  const previous = { CHROME_PROFILE: process.env.CHROME_PROFILE, CHROME_DEBUG_PORT: process.env.CHROME_DEBUG_PORT };
+  const previous = { CHROME_PROFILES_DIR: process.env.CHROME_PROFILES_DIR, CHROME_PROFILE: process.env.CHROME_PROFILE, CHROME_DEBUG_PORT: process.env.CHROME_DEBUG_PORT };
   process.env.CHROME_DEBUG_PORT = String(port);
   let chrome: ChildProcess | null = null;
   let idle: ChildProcess | null = null;
@@ -164,6 +183,15 @@ async function main(): Promise<void> {
     assert.deepEqual(await findPrometheusDebugProcesses(port, profileB), [], 'recovery must not select idle lookalikes');
     await stopProcess(idle);
     idle = null;
+
+    // An idle lookalike's kill is refused: its disposable directory must survive the sweep.
+    process.env.CHROME_PROFILES_DIR = root;
+    const orphan = path.join(root, 'detached-x_scrape_refused');
+    fs.mkdirSync(orphan);
+    idle = startIdleLookalike(port, orphan);
+    const { sweepOrphanedXScrapeChromes } = await import('../browser-tools.js');
+    assert.deepEqual(await sweepOrphanedXScrapeChromes(), { killed: 0, removedProfiles: 0 });
+    assert.ok(fs.existsSync(orphan), 'refused kill must keep the profile');
 
     // 4. No stale verification: Chrome A exits, Chrome B takes the same port.
     await stopProcess(chrome);

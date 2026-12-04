@@ -48,6 +48,28 @@ const near = (ms) => Math.round(ms);
   console.log('PASS deterministic: wall-clock bound, conservative failure, extension fixed sleep, zero budget');
 }
 
+// A stalled attach or protocol call must not hold the click or leak a CDP session.
+for (const stall of ['attach', 'Network.enable']) {
+  let release, clicks = 0, detaches = 0, clickTime = 0;
+  const gate = new Promise(r => { release = r; });
+  const cdp = { on() {}, detach: async () => { detaches++; }, send: async method => {
+    if (method === stall) await gate;
+    return { frameTree: { frame: { id: 'main' } } };
+  } };
+  const waits = [], locator = { first() { return this; }, count: async () => 1, evaluate: async () => null,
+    scrollIntoViewIfNeeded: async () => {}, click: async () => { clicks++; clickTime = performance.now(); } };
+  const page = { locator: () => locator, context: () => ({ newCDPSession: async () => { if (stall === 'attach') await gate; return cdp; } }),
+    waitForTimeout: async ms => { waits.push(ms); await new Promise(r => setTimeout(r, ms)); } };
+  const start = performance.now(), watchdog = setTimeout(release, 2000);
+  try {
+    await clickBySelector(page, '#test', { adaptive: true, settleMs: 50 });
+    assert.ok(clicks === 1 && clickTime - start < 1000 && performance.now() - start < 1050, stall);
+    assert.deepEqual(waits, [50]);
+  } finally { clearTimeout(watchdog); release(); }
+  await new Promise(r => setImmediate(r));
+  assert.equal(detaches, 1, stall);
+}
+
 // ---------- 2. in-app (Electron) fill pre-scan policy: refs keep it, selectors skip it ----------
 // Fill only. In-app click keeps the base unconditional snapshot; this policy is not applied to clicks.
 {

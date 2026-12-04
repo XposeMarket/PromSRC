@@ -4812,18 +4812,25 @@ async function runXScrapeOrphanSweep(): Promise<{ killed: number; removedProfile
   const root = getPersistentBrowserProfileRoot();
   let killed = 0;
   const procs = await findChromeProcessesByProfilePrefix(root, X_SCRAPE_PROFILE_PREFIX);
+  const signaled = new Set<number>();
   for (const proc of procs) {
-    if (isLiveXScrapeProfile(proc.profileDir, proc.debugPort, proc.pid)) continue;
-    if (await killProcessTree(proc.pid, proc.debugPort, proc.profileDir)) killed += 1;
+    if (!isLiveXScrapeProfile(proc.profileDir, proc.debugPort, proc.pid) && await killProcessTree(proc.pid, proc.debugPort, proc.profileDir)) {
+      signaled.add(proc.pid); killed++;
+    }
   }
   let removedProfiles = 0;
   try {
     if (killed) await new Promise((r) => setTimeout(r, 750));
-    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith(X_SCRAPE_PROFILE_PREFIX)) continue;
-      const dir = path.join(root, entry.name);
-      if (isLiveXScrapeProfile(dir)) continue;
-      if (await removeXScrapeProfileDir(dir)) removedProfiles += 1;
+    const retained = new Set<string>();
+    for (const proc of procs) {
+      if (signaled.has(proc.pid)) {
+        try { process.kill(proc.pid, 0); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') continue; }
+      }
+      retained.add(proc.profileDir.toLowerCase());
+    }
+    // A signal is not an exit, and a missing enumeration is not proof of vacancy.
+    for (const dir of new Set(procs.map(proc => proc.profileDir))) {
+      if (!retained.has(dir.toLowerCase()) && await removeXScrapeProfileDir(dir)) removedProfiles++;
     }
   } catch {}
   if (killed || removedProfiles) {
