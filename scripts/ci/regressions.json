@@ -374,6 +374,7 @@
         "node scripts/test-chat-panels-rhythm.mjs",
         "node scripts/test-button-restraint.mjs",
         "node scripts/test-panel-restraint.mjs",
+        "node scripts/test-sidebar-unread-dot.mjs",
         "node scripts/test-mobile-drawer-rhythm.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs",

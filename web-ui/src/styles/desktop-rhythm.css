@@ -135,3 +135,92 @@
     background: var(--sidebar-bg) !important;
   }
 }
+
+/* ── Unread and working rows: no glow (Raul, Dec 4 2026) ─────────────────────
+   Unread chats show ONLY a plain accent dot: no tinted fill, no gradient ring,
+   no halo on the dot. Working chats keep their gradient ring (the ::before
+   "shine") and fill, but lose the outer glow. Covers the chat list, pinned,
+   channels, priority mode, projects and Prom Bot mode. Two ids in the selector
+   beat the older per-theme !important rules in themes.css / components-sidebar.css.
+   Desktop only: the phone drawer keeps its own treatment. */
+@media (min-width: 901px) {
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar :is(#jobs-list, div) :is(.job-item, .priority-chat-card, .project-chat-session-card).unread:not(.active):not(.is-working) {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar :is(#jobs-list, div) :is(.job-item, .priority-chat-card, .project-chat-session-card).unread:not(.active):not(.is-working):hover {
+    background: var(--sidebar-item-hover) !important;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar :is(#jobs-list, div) :is(.job-item, .priority-chat-card, .project-chat-session-card).unread:not(.is-working)::before {
+    content: none !important;
+    display: none !important;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar :is(#jobs-list, div) :is(.job-item, .priority-chat-card, .project-chat-session-card, .prom-bot-active-row).is-working {
+    box-shadow: none !important;
+  }
+
+  /* The dot itself: flat, no halo. Priority and Prom Bot rows use the same dot
+     instead of the word "unread". */
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar :is(#jobs-list, div) :is(.session-unread-dot, .job-item-unread-dot, .priority-chat-unread.is-dot) {
+    display: inline-block;
+    flex: 0 0 7px;
+    width: 7px;
+    height: 7px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--brand) !important;
+    box-shadow: none !important;
+    filter: none;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar :is(#jobs-list, div) .priority-chat-unread.is-dot { margin: 0 0 0 2px; }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar .sidebar-unread-dot {
+    box-shadow: 0 0 0 2px var(--sidebar-bg) !important;
+  }
+
+  /* Prom Bot mode toolbar on the rows' 8px edge, theme surfaces only, no focus glow.
+     "+ Group chat" reads as a quiet row action, not an outlined bar. */
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar .prom-bot-roster-toolbar {
+    gap: 4px;
+    padding: 0 0 8px;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar .prom-bot-roster-search {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: transparent !important;
+    border-color: var(--sidebar-icon-border, var(--line));
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar .prom-bot-roster-search:focus {
+    border-color: color-mix(in srgb, var(--brand) 55%, transparent);
+    box-shadow: none !important;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar .prom-bot-new-group {
+    height: 30px;
+    padding: 0 8px;
+    border: 0 !important;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--sidebar-muted, var(--muted));
+    font-size: 11px;
+  }
+  :root[data-skin] body:not(.pm-mobile-active) #sidebar .prom-bot-new-group:hover {
+    background: var(--sidebar-item-hover);
+    color: var(--sidebar-text, var(--text));
+  }
+}
+
+/* The empty unread status needs its dot shape at every desktop width, not only
+   at 901px and up (below that the label is still empty). Phone excluded. */
+:root[data-skin] body:not(.pm-mobile-active) #sidebar .priority-chat-unread.is-dot {
+  display: inline-block;
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--brand) !important;
+  box-shadow: none !important;
+}

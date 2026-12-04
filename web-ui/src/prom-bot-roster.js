@@ -291,6 +291,9 @@ function decorateRows() {
     }
     status.className = 'prom-bot-agent-status';
     status.textContent = '';
+    status.removeAttribute('role');
+    status.removeAttribute('title');
+    status.removeAttribute('aria-label');
     if (meta.needsYou) {
       status.classList.add('priority-chat-unread');
       status.textContent = 'needs you';
@@ -298,8 +301,11 @@ function decorateRows() {
       status.classList.add('priority-chat-working');
       status.textContent = 'working';
     } else if (meta.unread) {
-      status.classList.add('priority-chat-unread');
-      status.textContent = 'unread';
+      // Unread is a plain dot, like every other chat row (Raul, Dec 2026).
+      status.classList.add('priority-chat-unread', 'is-dot');
+      status.setAttribute('role', 'img');
+      status.setAttribute('title', 'Unread');
+      status.setAttribute('aria-label', 'Unread');
     }
   }
 
