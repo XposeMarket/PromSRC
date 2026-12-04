@@ -494,9 +494,13 @@ export function buildProbeRegionAroundPoint(
 
 export async function captureDesktopVerificationSnapshot(
   region: [number, number, number, number],
+  options?: { fresh?: boolean },
 ): Promise<DesktopVerificationSnapshot> {
+  // Only activeWindow is read here, so skip the full window list (a Get-Process
+  // pass on the PowerShell fallback). Post-action snapshots bypass the 250ms
+  // context cache so a pre-action foreground is never reported as "after".
   const [ctx, shot] = await Promise.all([
-    gatherDesktopContextInternal(),
+    gatherDesktopContextInternal(undefined, { includeWindows: false, fresh: options?.fresh === true }),
     captureScreenshotInternal({ kind: 'all' }, region),
   ]);
   const png = fs.readFileSync(shot.path);
@@ -938,7 +942,7 @@ export async function verifyDesktopAction(options: {
     before = await captureDesktopVerificationSnapshot(region);
     await options.actionFn();
     await new Promise((resolve) => setTimeout(resolve, Math.max(60, Math.floor(Number(options.afterSettleMs) || 180))));
-    after = await captureDesktopVerificationSnapshot(region);
+    after = await captureDesktopVerificationSnapshot(region, { fresh: true });
     // OCR is diagnostic evidence, not a prerequisite for ordinary pointer
     // verification. In auto mode an unchanged pixel hash used to launch two
     // OCR workers; an unavailable runtime could therefore add ~30 seconds to a

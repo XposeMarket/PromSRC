@@ -894,7 +894,15 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           window_handle: args.window_handle == null ? undefined : Number(args.window_handle),
           app_id: args.app_id == null ? undefined : String(args.app_id),
           title: args.title == null ? undefined : String(args.title),
-        }, args.max_depth == null ? undefined : Number(args.max_depth), args.max_nodes == null ? undefined : Number(args.max_nodes), deps.abortSignal?.signal, { limit: args.limit, cursor: args.cursor, compact: args.compact !== false });
+        }, args.max_depth == null ? undefined : Number(args.max_depth), args.max_nodes == null ? undefined : Number(args.max_nodes), deps.abortSignal?.signal, {
+          limit: args.limit,
+          cursor: args.cursor,
+          compact: args.compact !== false,
+          // Explicit state_id pages the stored snapshot (no re-walk); the session
+          // key scopes snapshots so another chat/agent cannot page or act on them.
+          stateId: args.state_id == null ? undefined : String(args.state_id),
+          sessionId,
+        });
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'desktop_accessibility_action': {
@@ -916,9 +924,11 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
             name: args.element_name == null ? undefined : String(args.element_name),
             automation_id: args.automation_id == null ? undefined : String(args.automation_id),
             role: args.role == null ? undefined : String(args.role),
+            match_mode: String(args.match_mode || '').toLowerCase() === 'contains' ? 'contains' : 'exact',
             action: String(args.semantic_action || 'invoke') as any,
             value: args.value == null ? undefined : String(args.value),
             signal: deps.abortSignal?.signal,
+            sessionId,
           });
           return { name, args, result, error: result.startsWith('ERROR') };
         }
@@ -928,6 +938,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           action: String(args.semantic_action || '') as any,
           value: args.value == null ? undefined : String(args.value),
           signal: deps.abortSignal?.signal,
+          sessionId,
         });
         return { name, args, result, error: result.startsWith('ERROR') };
       }

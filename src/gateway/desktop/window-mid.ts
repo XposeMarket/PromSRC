@@ -84,6 +84,7 @@ import {
   throwIfDesktopCancelled,
 } from '../desktop-cancellation.js';
 import { captureAllMonitorBuffers, resolveDesktopCaptureBackend, desktopFailure, windowIdForHandle, parseWindowId, createDesktopWindowToken, parseDesktopWindowToken, appIdForProcess, appIdForWindow, launchIdentityForWindow, toDesktopWindowState, desktopListWindowStates, resolveCanonicalWindow } from './window-core.js';
+import { verifyBackgroundWindowChange, rejectsIgnoredPostedInput } from './action-latency.js';
 import type { DesktopContextGathered, DesktopCaptureBackend, DesktopWindowState, DesktopFailureCode, DesktopAppState, DesktopWindowTokenParts, DesktopWindowSelector } from './window-core.js';
 import { execFileAsync, parseDesktopScreenshotToolArgs, parseDesktopPointerMonitorArgs, sessions, sessionHistory, DESKTOP_PACKET_TTL_MS, DESKTOP_SESSION_CACHE_LIMIT, DESKTOP_SCREENSHOT_FRESH_MS, desktopPacketIndex, desktopActionVersion, desktopWindowGenerations, DESKTOP_CONTEXT_CACHE_MS, desktopContextCache, markDesktopPerformance, DESKTOP_WINDOW_FRAME_CACHE_MS, desktopWindowFrameCache, desktopWindowGenerationKey, getDesktopWindowGeneration, getDesktopWindowGenerationByKey, markDesktopWindowChanged, makeDesktopScreenshotId, pruneDesktopPacketIndex, registerDesktopPacket, pruneDesktopSessionCaches, markDesktopStateChanged, validateDesktopPacketGeneration, desktopPacketAgeMs, describeFreshScreenshotRequirement, describeStaleScreenshotRequirement, describeDesktopWindowBounds, pointInsideDesktopWindow, sameDesktopWindowHandle, _activeRecordingName, _recordingBuffer, _recordingStartTime, _macros, _macroRecord, clampInt, OCR_CHILD_SCRIPT, PLATFORM, getPlatformUnsupportedMessage, DELEGATE_TO_BACKEND, ensureWindows, getDesktopPlatformStatus, captureScreenshotMacOS, captureScreenshotLinux, psSingleQuote, runPowerShell, desktopPowerShellWarmupScheduled, scheduleDesktopPowerShellWarmup, win32HelperAtLeast, runPowerShellSpawned, parseJsonMaybe, normalizeWindows, PS_WINAPI_HEADER, PS_INPUTAPI_HEADER, PS_DPI_AWARE_HEADER } from './state.js';
 import type { DesktopWindowInfo, DesktopSomElement, DesktopMonitorInfo, DesktopAdvisorPacket, DesktopFocusWindowVerification, DesktopScreenshotOptions, DesktopPointerMonitorOptions, DesktopCoordinateSpace, DesktopCoordinateTarget, DesktopResolvedActionPoint, DesktopVerificationMode, DesktopVerificationStatus, DesktopVerificationSignal, DesktopActionVerification, DesktopActionVerificationOptions, DesktopSessionState, SessionHistory, DesktopWindowGenerationRecord, DesktopPerformanceObserver, DesktopWindowFrameCacheEntry, MacroAction, PlatformId } from './state.js';
@@ -436,6 +437,8 @@ export async function runBackgroundWindowAction(
   const startedAt = performance.now();
   const verifyMode = String(options.verify || 'auto').toLowerCase();
   const verify = verifyMode !== 'off';
+  // Always a fresh pre-action frame: never reuse a cached capture here, or an
+  // unrelated earlier repaint could read as an action-caused change.
   const before = verify ? await backgroundWindowFingerprint(window.handle, options.signal) : null;
   throwIfDesktopCancelled(options.signal);
   let result: Win32BackgroundResult;
@@ -451,18 +454,24 @@ export async function runBackgroundWindowAction(
   const actedAt = performance.now();
   markDesktopWindowChanged(window, `background_${action}`);
   let verification = 'not_checked';
+  let verifyTiming = '';
   if (verify && before) {
-    await new Promise((resolve) => setTimeout(resolve, Math.max(80, options.settleMs ?? 220)));
-    let after = await backgroundWindowFingerprint(window.handle, options.signal);
-    if (after === before) {
-      // Some apps repaint on their next frame; give one more short chance.
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      after = await backgroundWindowFingerprint(window.handle, options.signal);
-    }
-    verification = after == null ? 'capture_unavailable' : after !== before ? 'window_changed' : 'no_visible_change';
+    // Early fresh sample (~70ms) returns as soon as the window repaints; the
+    // baseline settle check and late re-check keep their original deadlines
+    // for slow repaints and strict no-op detection.
+    const checked = await verifyBackgroundWindowChange({
+      before,
+      sample: () => backgroundWindowFingerprint(window.handle, options.signal),
+      delay: (ms) => desktopAbortableDelay(ms, options.signal),
+      now: () => performance.now(),
+      actedAt,
+      settleMs: options.settleMs,
+    });
+    verification = checked.verification;
+    verifyTiming = `, verify=${checked.decidedAtMs}ms@${checked.stage}`;
   }
   const posted = String(result.method || '').startsWith('post_') || result.method === 'edit_message';
-  if (verification === 'no_visible_change' && posted && verifyMode === 'strict') {
+  if (rejectsIgnoredPostedInput({ verification, method: result.method, verifyMode })) {
     return desktopFailure('BACKGROUND_UNAVAILABLE', `${action} was posted to ${shortWindowLabel(window)} but the window did not visibly change; the app probably ignores background input.`, {
       reason: 'ignored_posted_input', method: result.method, target_class: result.targetClass,
       next_step: backgroundUnavailableHint('ignored'), retry_with: { dispatch: 'foreground' },
@@ -471,7 +480,7 @@ export async function runBackgroundWindowAction(
   const lines = [
     `Background ${action} on ${shortWindowLabel(window)} (${describeBackgroundResult(result)}). Your cursor and focus were not touched.`,
     `Verification: ${verification}${verification === 'no_visible_change' ? (posted ? ' - the app may have ignored posted input; check state or retry with dispatch="foreground".' : ' - the UIA action succeeded but nothing visibly changed yet.') : ''}`,
-    `Timing: action=${Math.round(actedAt - startedAt)}ms, total=${Math.round(performance.now() - startedAt)}ms.`,
+    `Timing: action=${Math.round(actedAt - startedAt)}ms${verifyTiming}, total=${Math.round(performance.now() - startedAt)}ms.`,
   ];
   return lines.join('\n');
 }
@@ -534,6 +543,9 @@ export async function prepareWindowForInput(
     const fastWindow = await getWindowByHandleFast(exactHandle);
     if (fastWindow) {
       if (!focusFirst) return { ok: true, window: fastWindow };
+      // Helper windowInfo already reports foreground state; only an explicit
+      // true skips the extra active-window probe (undefined/false re-checks).
+      if (fastWindow.isActive === true) return { ok: true, window: fastWindow };
       const active = await activeWindowInternal().catch(() => null);
       if (active?.handle === exactHandle) return { ok: true, window: fastWindow };
       const focused = await focusWindowHandle(exactHandle).catch(() => false);
