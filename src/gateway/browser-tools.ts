@@ -60,7 +60,7 @@ import { takeSnapshot, clickBySelector, resolveViewportPointFromTarget, clickByR
 import { clearBrowserSessionEphemeralState, setBrowserLiveSelectionTracker } from './browser/selection.js';
 import { ensureBrowserOutputDir, toUploadPaths, persistBrowserDownload } from './browser/downloads.js';
 import { buildBrowserRunJsEnvelopeSource, formatBrowserRunJsEnvelope } from './browser/diagnostics.js';
-import { boundedScrollProbe, formatScrollSettle, hasNewScrollTextRows, resolveScrollDelayPlan, scrollPositionProbeFunction, settleScrollPass, splitScrollTextRows, structuredScrollItemKey, waitForScrollMotion, SCROLL_BASELINE_PROBE_TIMEOUT_MS, SCROLL_POSITION_PROBE_SCRIPT, SCROLL_TWEET_SEPARATOR, ScrollPositionProbe, ScrollSettleSummary } from './browser/scroll-progress.js';
+import { mergeScrollText, structuredScrollRows, boundedScrollProbe, formatScrollSettle, hasNewScrollTextRows, resolveScrollDelayPlan, scrollPositionProbeFunction, settleScrollPass, splitScrollTextRows, structuredScrollItemKey, waitForScrollMotion, SCROLL_BASELINE_PROBE_TIMEOUT_MS, SCROLL_POSITION_PROBE_SCRIPT, SCROLL_TWEET_SEPARATOR, ScrollPositionProbe, ScrollSettleSummary } from './browser/scroll-progress.js';
 export type { BrowserProfileKind, BrowserSessionMetadata, BrowserPerformanceObserver, BrowserInteractionMode, BrowserUserAction, BrowserSessionInfo, BrowserSessionListEntry, BrowserTeachPhase, BrowserTeachStepSnapshot, BrowserTeachVerificationResult, BrowserTeachSessionSnapshot, BrowserPageType, BrowserFeedItem, BrowserAdvisorPacket, BrowserObserveMode } from './browser/types.js';
 export { resolveBrowserObserveMode } from './browser/observation.js';
 export { setLastBrowserScreenshot, getLastBrowserScreenshot, clearLastBrowserScreenshot, getLastBrowserDownload } from './browser/state.js';
@@ -1769,6 +1769,7 @@ async function browserScrollCollectInHouse(
             motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
             read: readPassState,
             hasNewEligible: (next) => hasNewScrollTextRows(String(next?.text || ''), seenLines),
+            mergeRows: (a, b) => ({ ...b, text: mergeScrollText(a?.text, b?.text) }),
             rowKeys: (next) => splitScrollTextRows(String(next?.text || '')).rows.map((row) => row.key),
           });
           state = settled.state;
@@ -1870,12 +1871,11 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
         await callInHouseBrowser('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         if (delayPlan.mode === 'explicit') { passRead = await readPass(); settle = { reason: 'explicit', waitedMs: delayMs, rechecked: false }; } else {
-          const settled = await settleScrollPass({
+          const settled = await settleScrollPass<Awaited<ReturnType<typeof readPass>>>({
             plan: { mode: 'adaptive', capMs: Math.max(0, delayPlan.capMs - delayMs) },
             motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
             read: readPass,
-            hasNewEligible: (next) => next.extracted.some((entry: any) => { const key = structuredScrollItemKey(entry, schema.dedupeKey, stableHash); return !!key && !seenKeys.has(key); }),
-            rowKeys: (next) => next.extracted.map((entry: any) => structuredScrollItemKey(entry, schema.dedupeKey, stableHash)),
+            ...structuredScrollRows(schema.dedupeKey, stableHash, seenKeys),
           });
           passRead = settled.state;
           settle = settled.settle;
@@ -2053,6 +2053,7 @@ export async function browserScrollCollect(
           plan: delayPlan,
           motion: (capMs) => waitForScrollMotion({ capMs, baselineY: prevProbe ? prevProbe.y : null, probe: (timeoutMs) => probeManagedScrollPosition(resolvedSessionId, session.page, timeoutMs), sleep: (ms) => session.page.waitForTimeout(ms) }),
           read: readPageText,
+          mergeRows: mergeScrollText,
           hasNewEligible: (text) => hasNewScrollTextRows(text, seenLines), rowKeys: (text) => splitScrollTextRows(text).rows.map((row) => row.key),
           sleep: (ms) => session.page.waitForTimeout(ms),
         });
@@ -2274,12 +2275,11 @@ export async function browserScrollCollectV2(
           },
           { dir: direction, mult: multiplier },
         );
-        const settled = await settleScrollPass({
+        const settled = await settleScrollPass<Awaited<ReturnType<typeof readPass>>>({
           plan: delayPlan,
           motion: (capMs) => waitForScrollMotion({ capMs, baselineY: prevProbe ? prevProbe.y : null, probe: (timeoutMs) => probeManagedScrollPosition(resolvedSessionId, session.page, timeoutMs), sleep: (ms) => session.page.waitForTimeout(ms) }),
           read: readPass,
-          hasNewEligible: (next) => next.extracted.some((entry: any) => { const key = structuredScrollItemKey(entry, resolved.schema!.dedupeKey, stableHash); return !!key && !seenKeys.has(key); }),
-          rowKeys: (next) => next.extracted.map((entry: any) => structuredScrollItemKey(entry, resolved.schema!.dedupeKey, stableHash)),
+          ...structuredScrollRows(resolved.schema!.dedupeKey, stableHash, seenKeys),
           sleep: (ms) => session.page.waitForTimeout(ms),
         });
         passRead = settled.state;

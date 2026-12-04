@@ -177,6 +177,7 @@ export async function settleScrollPass<T>(opts: {
   hasNewEligible: (state: T) => boolean;
   /** Eligible row keys of a read; enables row-set stabilization after new rows appear. */
   rowKeys?: (state: T) => Iterable<string | null | undefined>;
+  mergeRows?: (previous: T, next: T) => T;
   stablePollMs?: number;
   motion: (capMs: number) => Promise<{ reason: 'settled' | 'cap' | 'probe_unavailable' }>;
 } & Partial<Clock>): Promise<{ state: T; settle: ScrollSettleSummary }> {
@@ -194,16 +195,23 @@ export async function settleScrollPass<T>(opts: {
     // One new row is not "settled": in a virtualized feed its siblings can arrive a moment later and
     // would be unmounted by the next scroll. With `rowKeys`, keep re-reading on a short poll until the
     // eligible row set is unchanged across one poll, capped by the same legacy budget.
-    let state = early;
+    let state: T = early;
     let stabilized = !opts.rowKeys;
     if (opts.rowKeys) {
       const pollMs = Math.max(10, opts.stablePollMs ?? SCROLL_ROWSET_STABLE_POLL_MS);
       let prevKeys = rowKeySet(opts.rowKeys(state));
       while (capMs - (now() - started) > 0) {
         await sleep(Math.min(pollMs, capMs - (now() - started)));
-        const next = await opts.read();
+        const remaining = capMs - (now() - started);
+        if (remaining <= 0) break;
+        const timeout = Symbol();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const next = await Promise.race([opts.read(), new Promise<typeof timeout>((resolve) => {
+          timer = setTimeout(() => resolve(timeout), remaining);
+        })]).finally(() => clearTimeout(timer));
+        if (next === timeout) break;
         const nextKeys = rowKeySet(opts.rowKeys(next));
-        state = next;
+        state = opts.mergeRows ? opts.mergeRows(state, next) : next;
         if (sameRowKeySet(prevKeys, nextKeys)) { stabilized = true; break; }
         prevKeys = nextKeys;
       }
@@ -245,6 +253,20 @@ export function splitScrollTextRows(pageText: string): { isStructuredTweets: boo
   return { isStructuredTweets, rows };
 }
 
+export function mergeScrollRows<T>(previous: T[], next: T[], key: (row: T) => string | null): T[] {
+  const latest = new Map<string, T>();
+  const earlier = new Map<string, T>();
+  for (const row of next) { const k = key(row); if (k) latest.set(k, row); }
+  for (const row of previous) { const k = key(row); if (k && !latest.has(k)) earlier.set(k, row); }
+  return [...earlier.values(), ...latest.values()];
+}
+
+export function mergeScrollText(previous: string, next: string): string {
+  const a = splitScrollTextRows(previous), b = splitScrollTextRows(next);
+  return mergeScrollRows(a.rows, b.rows, row => row.key).map(row => row.chunk)
+    .join(a.isStructuredTweets || b.isStructuredTweets ? SCROLL_TWEET_SEPARATOR : '\n');
+}
+
 export function hasNewScrollTextRows(pageText: string, seen: Set<string>): boolean {
   return splitScrollTextRows(pageText).rows.some((row) => !seen.has(row.key));
 }
@@ -262,4 +284,14 @@ export function structuredScrollItemKey(
     ? `${dedupeKey}:${String(dedupeValue).trim().slice(0, 500)}`
     : entry?.meta?.dedupeSource || JSON.stringify(item);
   return hash(String(source || '').slice(0, 1200));
+}
+
+export function structuredScrollRows(dedupeKey: string | undefined, hash: (value: string) => string, seen: Set<string>) {
+  const key = (entry: Parameters<typeof structuredScrollItemKey>[0]) => structuredScrollItemKey(entry, dedupeKey, hash);
+  type Read = { extracted: any[] };
+  return {
+    hasNewEligible: (state: Read) => state.extracted.some(entry => { const k = key(entry); return !!k && !seen.has(k); }),
+    rowKeys: (state: Read) => state.extracted.map(key),
+    mergeRows: <T extends Read>(previous: T, next: T): T => ({ ...next, extracted: mergeScrollRows(previous.extracted, next.extracted, key) }),
+  };
 }

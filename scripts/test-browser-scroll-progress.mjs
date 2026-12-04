@@ -82,7 +82,7 @@ if (!BASELINE) {
   // the pass keeps polling until the eligible row set is unchanged across one poll.
   const passKeys = async (plan, states, hasNew) => {
     const c = fakeClock(); let reads = 0;
-    const res = await sp.settleScrollPass({ plan, sleep: c.sleep, now: c.now, motion: async () => { await c.sleep(150); return { reason: 'settled' }; }, read: async () => states[Math.min(reads++, states.length - 1)], hasNewEligible: hasNew, rowKeys: (text) => sp.splitScrollTextRows(text).rows.map((x) => x.key) });
+    const res = await sp.settleScrollPass({ plan, sleep: c.sleep, now: c.now, motion: async () => { await c.sleep(150); return { reason: 'settled' }; }, read: async () => states[Math.min(reads++, states.length - 1)], hasNewEligible: hasNew, mergeRows: sp.mergeScrollText, rowKeys: (text) => sp.splitScrollTextRows(text).rows.map((x) => x.key) });
     return { ...res, t: c.t, reads };
   };
   const batch1 = 'Row 001\nRow 002\nRow 004';
@@ -91,6 +91,15 @@ if (!BASELINE) {
   assert.equal(s.settle.reason, 'new_rows'); assert.equal(s.settle.stabilized, true);
   assert.equal(s.state, batch2, 'second batch collected before scrolling away');
   assert.equal(s.reads, 3); assert.equal(s.t, 150 + 2 * sp.SCROLL_ROWSET_STABLE_POLL_MS);
+  s = await passKeys({ mode: 'adaptive', capMs: 1500 }, ['A\nB', 'B\nC', 'C', 'C'], () => true);
+  assert.equal(s.state, 'A\nB\nC'); assert.equal(s.reads, 4); assert.equal(s.settle.stabilized, true);
+  let attempts = 0;
+  const start = Date.now();
+  const hungRead = await sp.settleScrollPass({ plan: { mode: 'adaptive', capMs: 150 }, stablePollMs: 10,
+    motion: async () => ({ reason: 'settled' }), hasNewEligible: () => true, rowKeys: state => [state],
+    read: async () => ++attempts === 1 ? 'last complete' : new Promise(() => {}),
+  });
+  assert.ok(Date.now() - start <= 225); assert.equal(attempts, 2); assert.equal(hungRead.state, 'last complete'); assert.equal(hungRead.settle.stabilized, false);
   // Already stable: one extra poll only.
   s = await passKeys({ mode: 'adaptive', capMs: 1500 }, [batch2], hasNewRows);
   assert.equal(s.reads, 2); assert.equal(s.t, 150 + sp.SCROLL_ROWSET_STABLE_POLL_MS); assert.equal(s.settle.stabilized, true);

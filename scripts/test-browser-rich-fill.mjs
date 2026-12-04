@@ -6,6 +6,7 @@
 // Benchmark: node --import tsx scripts/test-browser-rich-fill.mjs --before <old-snapshot.ts> [--runs 3]
 //            (<old-snapshot.ts> = an earlier copy of snapshot.ts, e.g. from `git show <rev>:src/gateway/browser/snapshot.ts`)
 // Env:       PROM_TEST_CHROME=<chrome executable>  (optional; otherwise Playwright's bundled Chromium)
+import 'tsx/esm';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -305,7 +306,7 @@ try {
   // 3d) Shim surface (legacy path) on the Enter-to-send composer: also zero submits.
   {
     const label = 'enter-send shim legacy multiline';
-    const p = await openPage(context, '/enter-send', '', 'selector');
+    const p = await openPage(context, '/enter-send', 'KEEP DRAFT', 'selector');
     try {
       await after.fillBySelector(hideHandleApis(p), '#ed', 'shim one\nshim two');
       const submits = await p.evaluate(() => window.__submits);
@@ -313,7 +314,7 @@ try {
       record(label, submits === 0 && got === 'shim one\nshim two', `submits=${submits} got=${JSON.stringify(got)}`);
     } catch (err) {
       const submits = await p.evaluate(() => window.__submits);
-      record(label, submits === 0, `submits=${submits} ${String(err?.message || err).slice(0, 160)}`);
+      record(label, submits === 0 && (await readEditor(p)) === 'KEEP DRAFT' && /cannot insert line breaks or tabs as text/.test(String(err)), `submits=${submits} ${String(err)}`);
     } finally { await p.close(); }
   }
 
@@ -346,6 +347,54 @@ try {
       const got = normalize(await readEditor(p));
       const focusedEd = await p.evaluate(() => document.activeElement?.id === 'ed');
       record(label, /no longer on the page/.test(msg) && got === 'KEEP' && !focusedEd, `got="${got}" focused=${focusedEd}`);
+    } finally { await p.close(); }
+  }
+
+  {
+    const p = await openPage(context, '/plain', 'KEEP');
+    try {
+      // tsx names nested functions in the serialized snapshot evaluator.
+      await p.evaluate(() => { window.__name = fn => fn; });
+      await after.takeSnapshot(p);
+      const ref = Number(await p.locator('#ed').getAttribute('data-sc-ref'));
+      if (!ref) throw Error('snapshot did not stamp the editor');
+      await p.locator('#ed').evaluate(el => { const clone = el.cloneNode(true); clone.removeAttribute('data-sc-ref'); el.replaceWith(clone); });
+      const msg = await after.fillByRef(hideHandleApis(p), ref, 'wrong').then(() => '', String);
+      record('stale shim ref', msg.includes(`@${ref} is no longer on the page`) && await readEditor(p) === 'KEEP', msg);
+    } finally { await p.close(); }
+  }
+  {
+    const p = await openPage(context, '/plain', 'KEEP');
+    try {
+      await p.evaluate(() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const input = frame.contentDocument.body.appendChild(frame.contentDocument.createElement('input'));
+        document.querySelector('#ed').addEventListener('keydown', e => { if (e.key === 'x') input.focus(); });
+      });
+      // For the old global-keyboard path, steal focus after its host check and before dispatch.
+      const type = p.keyboard.type.bind(p.keyboard);
+      p.keyboard.type = async (...args) => { await p.frameLocator('iframe').locator('input').focus(); return type(...args); };
+      const msg = await after.fillBySelector(p, '#ed', 'x').then(() => '', String);
+      record('focus moved into iframe during delivery', /Focus left/.test(msg) && await p.evaluate(() => document.activeElement.tagName === 'IFRAME') && await p.frameLocator('iframe').locator('input').inputValue() === '' && await readEditor(p) === 'KEEP', msg);
+    } finally { await p.close(); }
+  }
+  {
+    const p = await openPage(context, '/plain', 'KEEP');
+    try {
+      const locator = p.locator('#ed').first();
+      const handle = await locator.evaluateHandle(el => el);
+      const evaluate = handle.evaluate.bind(handle);
+      handle.evaluate = async (fn, ...args) => {
+        const value = await evaluate(fn, ...args);
+        if (fn.name === 'installRichFillGuard') await new Promise(resolve => setTimeout(resolve, 4200));
+        return value;
+      };
+      locator.evaluateHandle = async () => handle;
+      const surface = { keyboard: p.keyboard, locator: () => ({ first: () => locator }) };
+      const msg = await after.fillBySelector(surface, '#ed', 'wrong').then(() => '', String);
+      await p.locator('#other').focus();
+      await p.keyboard.type('first'); await p.waitForTimeout(250); await p.keyboard.type(' second');
+      record('late guard ack does not swallow subsequent typing', /Could not arm/.test(msg) && await readOther(p) === 'first second' && await readEditor(p) === 'KEEP', msg);
     } finally { await p.close(); }
   }
 
