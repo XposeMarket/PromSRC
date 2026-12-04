@@ -1755,7 +1755,7 @@ async function browserScrollCollectInHouse(
     for (let pass = 0; pass < totalPasses; pass++) {
       const isInitialPass = includeInitial && pass === 0;
       const previousProbe = !isInitialPass ? await probeInHouseScrollPosition(resolved, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
-      const previousScrollY = Number(previousProbe?.y || 0);
+      const previousScrollY: number | null = previousProbe ? previousProbe.y : null; // timed-out probe: unknown, no equality stop
       let settle: ScrollSettleSummary | null = null;
       const readPassState = () => readInHouseScrollCollectionPage(resolved, Math.max(0, maxChars - totalChars));
       let state: any;
@@ -1769,6 +1769,7 @@ async function browserScrollCollectInHouse(
             motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
             read: readPassState,
             hasNewEligible: (next) => hasNewScrollTextRows(String(next?.text || ''), seenLines),
+            rowKeys: (next) => splitScrollTextRows(String(next?.text || '')).rows.map((row) => row.key),
           });
           state = settled.state;
           settle = settled.settle;
@@ -1812,7 +1813,7 @@ async function browserScrollCollectInHouse(
       } catch {}
       if (totalChars >= maxChars) { stopReason = 'max_chars reached'; break; }
       if (Date.now() - startedAt >= maxSeconds * 1000) { stopReason = 'max_seconds reached'; break; }
-      if (!isInitialPass && direction === 'down' && newLines.length === 0 && (state?.bottom === true || currentScrollY === previousScrollY)) { scrollLog[scrollLog.length - 1] += ' � page bottom reached, stopping'; stopReason = 'reached bottom'; break; }
+      if (!isInitialPass && direction === 'down' && newLines.length === 0 && (state?.bottom === true || (previousScrollY !== null && currentScrollY === previousScrollY))) { scrollLog[scrollLog.length - 1] += ' � page bottom reached, stopping'; stopReason = 'reached bottom'; break; }
       if (!isInitialPass && consecutiveNoNew >= stopAfterNoNew) { stopReason = `no new text after ${consecutiveNoNew} pass(es)`; break; }
       if (stopText && pageText.includes(stopText)) { stopReason = `stop_text "${stopText}" found`; break; }
     }
@@ -1857,7 +1858,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
     const startedAt = Date.now();
     for (let pass = 0; pass <= maxScrolls; pass++) {
       const previousProbe = pass > 0 ? await probeInHouseScrollPosition(resolved, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
-      const previousScrollY = Number(previousProbe?.y || 0);
+      const previousScrollY: number | null = previousProbe ? previousProbe.y : null; // timed-out probe: unknown, no equality stop
       let settle: ScrollSettleSummary | null = null;
       const readPass = async () => ({
         state: await readInHouseScrollCollectionPage(resolved, 200),
@@ -1874,6 +1875,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
             motion: (capMs) => waitForScrollMotion({ capMs, baselineY: previousProbe ? previousProbe.y : null, probe: (timeoutMs) => probeInHouseScrollPosition(resolved, timeoutMs) }),
             read: readPass,
             hasNewEligible: (next) => next.extracted.some((entry: any) => { const key = structuredScrollItemKey(entry, schema.dedupeKey, stableHash); return !!key && !seenKeys.has(key); }),
+            rowKeys: (next) => next.extracted.map((entry: any) => structuredScrollItemKey(entry, schema.dedupeKey, stableHash)),
           });
           passRead = settled.state;
           settle = settled.settle;
@@ -1901,7 +1903,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
       try { broadcastWS({ type: 'browser:collect:progress', sessionId: resolved, mode: 'structured', schemaName: schema.requestedSchemaName || schema.saveAs || schema.name || '', itemRoot: schema.itemRootName || '', collected: items.length, deduped, pass: pass + 1, maxPasses: maxScrolls + 1, stopReason, timestamp: Date.now() }); } catch {}
       if (items.length >= limit) break;
       if (Date.now() - startedAt >= maxSeconds * 1000) { stopReason = 'max_seconds reached'; break; }
-      if (pass > 0 && direction === 'down' && addedThisPass === 0 && (state?.bottom === true || currentScrollY === previousScrollY)) { stopReason = 'reached bottom'; break; }
+      if (pass > 0 && direction === 'down' && addedThisPass === 0 && (state?.bottom === true || (previousScrollY !== null && currentScrollY === previousScrollY))) { stopReason = 'reached bottom'; break; }
       if (stopText && String(state?.pageText || state?.text || '').includes(stopText)) { stopReason = `stop_text "${stopText}" found`; break; }
     }
     const saveName = String(schema.saveAs || '').trim();
@@ -1993,7 +1995,7 @@ export async function browserScrollCollect(
     for (let pass = 0; pass < totalPasses; pass++) {
       const isInitialPass = includeInitial && pass === 0;
       const prevProbe = !isInitialPass && delayPlan.mode === 'adaptive' ? await probeManagedScrollPosition(resolvedSessionId, session.page, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
-      const prevScrollY = prevProbe ? prevProbe.y : await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+      const prevScrollY: number | null = delayPlan.mode === 'adaptive' ? (prevProbe ? prevProbe.y : null) : (isInitialPass ? null : await session.page.evaluate(() => Number((globalThis as any).scrollY || 0))); // adaptive: timed-out probe leaves it unknown (no second unbounded probe, no equality stop)
       let settle: ScrollSettleSummary | null = null;
       if (!isInitialPass) {
         // Scroll
@@ -2051,7 +2053,7 @@ export async function browserScrollCollect(
           plan: delayPlan,
           motion: (capMs) => waitForScrollMotion({ capMs, baselineY: prevProbe ? prevProbe.y : null, probe: (timeoutMs) => probeManagedScrollPosition(resolvedSessionId, session.page, timeoutMs), sleep: (ms) => session.page.waitForTimeout(ms) }),
           read: readPageText,
-          hasNewEligible: (text) => hasNewScrollTextRows(text, seenLines),
+          hasNewEligible: (text) => hasNewScrollTextRows(text, seenLines), rowKeys: (text) => splitScrollTextRows(text).rows.map((row) => row.key),
           sleep: (ms) => session.page.waitForTimeout(ms),
         });
         pageText = settled.state;
@@ -2145,7 +2147,7 @@ export async function browserScrollCollect(
       }
 
       // Early stop: page bottom (scroll position didn't change)
-      if (!isInitialPass && currentScrollY === prevScrollY && direction === 'down' && newLines.length === 0) {
+      if (!isInitialPass && prevScrollY !== null && currentScrollY === prevScrollY && direction === 'down' && newLines.length === 0) {
         scrollLog[scrollLog.length - 1] += ' � page bottom reached, stopping';
         stopReason = 'reached bottom';
         break;
@@ -2254,7 +2256,7 @@ export async function browserScrollCollectV2(
     const startedAt = Date.now();
 
     for (let pass = 0; pass <= maxScrolls; pass++) {
-      let prevScrollY = 0;
+      let prevScrollY: number | null = 0;
       let settle: ScrollSettleSummary | null = null;
       const readPass = async () => ({
         currentScrollY: await session.page.evaluate(() => Number((globalThis as any).scrollY || 0)) as number,
@@ -2263,7 +2265,7 @@ export async function browserScrollCollectV2(
       let passRead: Awaited<ReturnType<typeof readPass>>;
       if (pass > 0) {
         const prevProbe = delayPlan.mode === 'adaptive' ? await probeManagedScrollPosition(resolvedSessionId, session.page, SCROLL_BASELINE_PROBE_TIMEOUT_MS) : null;
-        prevScrollY = prevProbe ? prevProbe.y : await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+        prevScrollY = delayPlan.mode === 'adaptive' ? (prevProbe ? prevProbe.y : null) : await session.page.evaluate(() => Number((globalThis as any).scrollY || 0)); // no second unbounded probe
         await session.page.evaluate(
           ({ dir, mult }: { dir: 'down' | 'up'; mult: number }) => {
             const pageGlobal = globalThis as any;
@@ -2277,6 +2279,7 @@ export async function browserScrollCollectV2(
           motion: (capMs) => waitForScrollMotion({ capMs, baselineY: prevProbe ? prevProbe.y : null, probe: (timeoutMs) => probeManagedScrollPosition(resolvedSessionId, session.page, timeoutMs), sleep: (ms) => session.page.waitForTimeout(ms) }),
           read: readPass,
           hasNewEligible: (next) => next.extracted.some((entry: any) => { const key = structuredScrollItemKey(entry, resolved.schema!.dedupeKey, stableHash); return !!key && !seenKeys.has(key); }),
+          rowKeys: (next) => next.extracted.map((entry: any) => structuredScrollItemKey(entry, resolved.schema!.dedupeKey, stableHash)),
           sleep: (ms) => session.page.waitForTimeout(ms),
         });
         passRead = settled.state;
@@ -2338,7 +2341,7 @@ export async function browserScrollCollectV2(
         break;
       }
 
-      if (pass > 0 && direction === 'down' && currentScrollY === prevScrollY && addedThisPass === 0) {
+      if (pass > 0 && direction === 'down' && prevScrollY !== null && currentScrollY === prevScrollY && addedThisPass === 0) {
         stopReason = 'reached bottom';
         break;
       }

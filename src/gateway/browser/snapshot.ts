@@ -606,10 +606,13 @@ export async function clickBySelector(page: PwPage, selector: string, options?: 
 // -- Fill: shared target binding ------------------------------------------------
 // Rich-text editors (React-controlled composers, X's editor) only react to real
 // key events, so the native path keeps that: Ctrl+A to replace, then real
-// keyboard.type with zero per-key delay. The guarded path binds ONE element
-// handle per fill (ref, selector, or positional fallback), runs the focus/click
-// prep on that same handle, and before every keystroke checks that the bound
-// editor is still the deep-active element (through open shadow roots). A focus
+// keyboard.type with zero per-key delay. Line breaks and tabs are inserted as
+// text (Input.insertText), never pressed, so an Enter-to-send composer cannot
+// send. The guarded path binds ONE element handle per fill (stable ref or
+// selector; a missing stable ref fails closed), focuses it and places the caret
+// programmatically (no click), arms a page-side delivery guard that cancels any
+// key/text event while the bound editor is not the deep-active element, and
+// before every keystroke checks focus identity plus the guard latch. A focus
 // change, a disconnect, or a readback mismatch throws; nothing is replayed.
 
 type FillResult = { role: string; name: string; needsNativeType?: boolean; verified?: boolean };
@@ -645,7 +648,19 @@ function prepareFillTarget(el: any, args: { text: string; label: string }) {
     return { role: role || tag, name };
   }
   if (isContentEditable) {
-    if (typeof el.click === 'function') el.click();
+    // No click: a click can activate an enclosing button/link (submit). Focus is set above;
+    // place the caret at the end of the editing host programmatically.
+    try {
+      const doc = el.ownerDocument;
+      const sel = doc && doc.defaultView ? doc.defaultView.getSelection() : null;
+      if (sel && typeof doc.createRange === 'function') {
+        const range = doc.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch { /* caret placement is best effort; Ctrl+A follows */ }
     return { role: role || tag, name, needsNativeType: true };
   }
   const valuePrototype = tag === 'textarea'
@@ -659,11 +674,50 @@ function prepareFillTarget(el: any, args: { text: string; label: string }) {
   return { role: role || tag, name };
 }
 
-// True only when the bound editor is itself the deep-active element (strict identity, through open shadow roots).
+// True only when the bound editor is itself the deep-active element (strict identity, through open shadow roots)
+// AND the delivery guard is installed and has not blocked any event.
 function isBoundRichEditorFocused(el: any): boolean {
   let active: any = (globalThis as any).document?.activeElement ?? null;
   while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
-  return !!el && el.isConnected === true && el.isContentEditable === true && active === el;
+  const guard = el ? el.__promFillGuard : null;
+  return !!el && el.isConnected === true && el.isContentEditable === true && active === el && !!guard && guard.blocked !== true;
+}
+
+// Delivery-time guard, installed in the page for the duration of one fill. A capture listener on the
+// editor's window runs synchronously inside every key/text event: if the bound editor is not the
+// deep-active element at that moment (focus moved between our check and the keystroke, or a page
+// keydown handler moved it mid-key), or the event is a bare Enter, the event is cancelled before
+// it can insert text or trigger a default action, and the guard latches `blocked` (sticky). The
+// host sees the latch on its next check and fails closed; nothing is replayed.
+// Self-contained, no nested named functions (serialized to the page).
+function installRichFillGuard(el: any): boolean {
+  const doc = el && el.ownerDocument;
+  const win = doc && doc.defaultView;
+  if (!win || el.isConnected !== true) return false;
+  const prior = el.__promFillGuard;
+  if (prior && prior.handler) for (const t of prior.types) prior.win.removeEventListener(t, prior.handler, true);
+  const guard: any = { blocked: false, reason: '', win, types: ['keydown', 'keypress', 'keyup', 'beforeinput', 'textInput', 'paste', 'drop'], handler: null };
+  guard.handler = [(e: any) => {
+    let active: any = doc.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    const bareEnter = e.type === 'keydown' && (e.key === 'Enter' || e.keyCode === 13) && !e.shiftKey;
+    if (!guard.blocked && !bareEnter && active === el && el.isConnected === true) return;
+    if (!guard.blocked) guard.reason = bareEnter ? 'bare Enter' : `${e.type} while focus was on ${active ? String(active.tagName || 'element').toLowerCase() : 'no element'}`;
+    guard.blocked = true;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }][0];
+  for (const t of guard.types) win.addEventListener(t, guard.handler, true);
+  el.__promFillGuard = guard;
+  return true;
+}
+
+function removeRichFillGuard(el: any): string {
+  const guard = el ? el.__promFillGuard : null;
+  if (!guard) return '';
+  for (const t of guard.types) guard.win.removeEventListener(t, guard.handler, true);
+  el.__promFillGuard = null;
+  return guard.blocked ? String(guard.reason || 'blocked') : '';
 }
 
 function describeDeepActiveElement(): string {
@@ -742,29 +796,55 @@ function normalizeEditorNewlines(value: string): string {
 
 // Types `text` into the bound, already-focused editor with real key events.
 // Throws on focus loss, disconnect, or readback mismatch. Never retries or replays.
+// Characters Playwright's keyboard.type maps to keys with a non-text default action
+// ('\n'/'\r' = Enter, which an Enter-to-send composer treats as submit; '\t' = Tab, which moves
+// focus). These are inserted as text (CDP Input.insertText), never pressed as keys.
+const RICH_FILL_TEXT_ONLY_CHARS = new Set(['\n', '\r', '\t']);
+
 async function typeIntoBoundRichEditor(page: PwPage, editor: any, text: string): Promise<void> {
   const focusLost = async (typed: number, total: number) => {
-    const now = await page.evaluate(describeDeepActiveElement).catch(() => 'unknown element');
+    // Diagnostic only, and bounded: a hung page must not hold the failure open.
+    const now = await boundedEvaluate<string>(page, describeDeepActiveElement, 1000).catch(() => 'unknown element');
+    const blocked = await boundedEvaluate<string>(editor, removeRichFillGuard, 1000).catch(() => '');
     return new Error(
-      `Focus left the rich-text editor (now on ${String(now)}) after ${typed}${total ? ` of ${total}` : ''} characters. `
+      `Focus left the rich-text editor (now on ${String(now)}) after ${typed}${total ? ` of ${total}` : ''} characters`
+      + `${blocked ? `; the delivery guard cancelled a ${blocked}` : ''}. `
       + 'Typing stopped; nothing else was typed and text already entered was not replayed.',
     );
   };
+  // One page round trip per delivery: focus identity + guard latch, checked together.
   const stillBound = () => boundedEvaluate<boolean>(editor, isBoundRichEditorFocused).catch(() => false);
 
-  if (!(await stillBound())) throw await focusLost(0, 0);
-  await page.keyboard.press('Control+A');
-
+  // Normalize line endings so '\r' can never reach keyboard.type as an Enter press.
+  const normalized = text.replace(/\r\n?/g, '\n');
   // Code points, not UTF-16 units, so an emoji or other surrogate pair is never split.
-  const chars = Array.from(text);
-  if (chars.length === 0) {
-    // Empty replacement: select-all then Delete clears the editor.
-    if (!(await stillBound())) throw await focusLost(0, 0);
-    await page.keyboard.press('Backspace');
+  const chars = Array.from(normalized);
+  const needsTextInsert = chars.some((ch) => RICH_FILL_TEXT_ONLY_CHARS.has(ch));
+  if (needsTextInsert && typeof (page.keyboard as any).insertText !== 'function') {
+    throw new Error('This browser surface cannot insert line breaks or tabs as text, and pressing Enter/Tab could send or leave the draft. Nothing was typed; fill single-line text instead.');
   }
-  for (let typed = 0; typed < chars.length; typed++) {
-    if (!(await stillBound())) throw await focusLost(typed, chars.length);
-    await page.keyboard.type(chars[typed]);
+
+  const installed = await boundedEvaluate<boolean>(editor, installRichFillGuard).catch(() => false);
+  if (!installed) throw new Error('Could not arm the rich-text delivery guard (the editor may have been removed, or the page did not respond). Nothing was typed.');
+  try {
+    if (!(await stillBound())) throw await focusLost(0, 0);
+    await page.keyboard.press('Control+A');
+
+    if (chars.length === 0) {
+      // Empty replacement: select-all then Backspace clears the editor.
+      if (!(await stillBound())) throw await focusLost(0, 0);
+      await page.keyboard.press('Backspace');
+    }
+    for (let typed = 0; typed < chars.length; typed++) {
+      if (!(await stillBound())) throw await focusLost(typed, chars.length);
+      const ch = chars[typed];
+      if (RICH_FILL_TEXT_ONLY_CHARS.has(ch)) await (page.keyboard as any).insertText(ch);
+      else await page.keyboard.type(ch);
+    }
+    // Catches a guard latch or focus loss on the final delivery.
+    if (!(await stillBound())) throw await focusLost(chars.length, chars.length);
+  } finally {
+    await boundedEvaluate<string>(editor, removeRichFillGuard, 1000).catch(() => '');
   }
 
   const observed = await boundedEvaluate<{ text: string; connected: boolean }>(editor, readRichEditorBack).catch(() => null);
@@ -781,6 +861,26 @@ async function typeIntoBoundRichEditor(page: PwPage, editor: any, text: string):
   }
 }
 
+// Legacy (shim) rich-text typing with the original fixed timing. keyboard.type would press Enter for
+// '\n'/'\r' and Tab for '\t'; those are inserted as text instead, or the fill is refused before the
+// draft is touched when the surface has no insertText.
+async function typeLegacyRichText(page: PwPage, text: string): Promise<void> {
+  const segments = text.replace(/\r\n?/g, '\n').split(/([\n\t])/);
+  const insertText = (page.keyboard as any)?.insertText;
+  if (segments.length > 1 && typeof insertText !== 'function') {
+    throw new Error('This browser surface cannot insert line breaks or tabs as text, and pressing Enter/Tab could send or leave the draft. Nothing was typed; fill single-line text instead.');
+  }
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Control+A');
+  await page.waitForTimeout(100);
+  for (const segment of segments) {
+    if (!segment) continue;
+    if (segment === '\n' || segment === '\t') await (page.keyboard as any).insertText(segment);
+    else await page.keyboard.type(segment, { delay: RICH_FILL_LEGACY_KEY_DELAY_MS });
+  }
+  await page.waitForTimeout(400);
+}
+
 // Prep + fill for one bound target (a JSHandle on real pages; a Locator only on legacy shims).
 async function fillBoundTarget(page: PwPage, target: any, text: string, label: string, guarded: boolean): Promise<FillResult> {
   try {
@@ -790,12 +890,8 @@ async function fillBoundTarget(page: PwPage, target: any, text: string, label: s
     const name = String(prep.name || label).trim() || label;
     if (!prep.needsNativeType) return { role, name, needsNativeType: false };
     if (!guarded) {
-      // Legacy shim path: unchanged fixed timing.
-      await page.waitForTimeout(300);
-      await page.keyboard.press('Control+A');
-      await page.waitForTimeout(100);
-      await page.keyboard.type(text, { delay: RICH_FILL_LEGACY_KEY_DELAY_MS });
-      await page.waitForTimeout(400);
+      // Legacy shim path: unchanged fixed timing; line breaks/tabs are inserted as text, never pressed.
+      await typeLegacyRichText(page, text);
       return { role, name, needsNativeType: true };
     }
     await typeIntoBoundRichEditor(page, target, text);
@@ -803,29 +899,6 @@ async function fillBoundTarget(page: PwPage, target: any, text: string, label: s
   } finally {
     await target.dispose?.().catch(() => {});
   }
-}
-
-// Page-side positional scan (elements without data-sc-ref). Returns the element only; prep runs on the bound handle.
-function findPositionalCandidate(args: { ref: number; sel: string }): any {
-  const doc = (globalThis as any).document;
-  const openModal = doc.querySelector('[role="dialog"][aria-modal="true"]') || doc.querySelector('[role="dialog"]:not([aria-hidden="true"])') || doc.querySelector('dialog[open]') || doc.querySelector('[role="menu"]') || null;
-  const searchRoot = openModal || doc;
-  let counter = 0;
-  for (const el of Array.from(searchRoot.querySelectorAll(args.sel)) as any[]) {
-    const tag = el.tagName.toLowerCase();
-    const role = (el.getAttribute('role') || '').toLowerCase();
-    const isContentEditable = el.getAttribute('contenteditable') === 'true';
-    const isInput = ['input', 'textarea', 'select'].includes(tag) || isContentEditable || ['textbox', 'searchbox', 'combobox'].includes(role);
-    const name = (el.getAttribute('aria-label') || (el.innerText || '').trim() || el.getAttribute('placeholder') || el.getAttribute('data-testid') || '').slice(0, 80) || (isContentEditable ? 'editable' : '');
-    if (!name && !isInput) continue;
-    const rect = el.getBoundingClientRect?.();
-    if ((el.offsetWidth === 0 && el.offsetHeight === 0) || (rect && rect.width === 0 && rect.height === 0)) continue;
-    const style = (globalThis as any).getComputedStyle?.(el);
-    if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-    counter++;
-    if (counter === args.ref) return el;
-  }
-  return null;
 }
 
 // Shim path only: the original positional scan and fixed timing, unchanged in behavior.
@@ -851,7 +924,11 @@ async function legacyPositionalFill(page: PwPage, ref: number, text: string): Pr
         if (!isInput) return { error: `Element @${args.ref} (${el.getAttribute('role') || tag}) is not a text input.` };
         el.scrollIntoView({ block: 'center' }); el.focus();
         if (tag === 'select') { el.value = args.text; el.dispatchEvent(new Event('change', { bubbles: true })); }
-        else if (isContentEditable) { el.click(); return { role: role || tag, name: name || tag, needsNativeType: true }; }
+        else if (isContentEditable) {
+          // No click (it can activate an enclosing submit button/link): caret placed programmatically.
+          try { const r = doc.createRange(); r.selectNodeContents(el); r.collapse(false); const s = (globalThis as any).getSelection(); s.removeAllRanges(); s.addRange(r); } catch { /* best effort */ }
+          return { role: role || tag, name: name || tag, needsNativeType: true };
+        }
         else {
           const valuePrototype = tag === 'textarea' ? (globalThis as any).HTMLTextAreaElement?.prototype : (globalThis as any).HTMLInputElement?.prototype;
           const nativeSetter = valuePrototype ? Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set : undefined;
@@ -865,11 +942,7 @@ async function legacyPositionalFill(page: PwPage, ref: number, text: string): Pr
   }, { ref, text, sel: INTERACTIVE_SELECTOR });
   if (!fallback || (fallback as any).error) throw new Error((fallback as any)?.error || `Element @${ref} not found`);
   if ((fallback as any).needsNativeType) {
-    await page.waitForTimeout(300);
-    await page.keyboard.press('Control+A');
-    await page.waitForTimeout(100);
-    await page.keyboard.type(text, { delay: RICH_FILL_LEGACY_KEY_DELAY_MS });
-    await page.waitForTimeout(400);
+    await typeLegacyRichText(page, text);
   } else {
     await page.waitForTimeout(800);
   }
@@ -884,15 +957,15 @@ export async function fillByRef(page: PwPage, ref: number, text: string): Promis
     const target = guarded ? await locator.evaluateHandle((el: any) => el) : locator;
     return fillBoundTarget(page, target, text, `@${ref}`, guarded);
   }
-  // Positional fallback (no data-sc-ref): bind the candidate before any focus or click.
+  // Shim surfaces without handle APIs keep the original positional scan (they cannot bind a handle).
   if (!supportsGuardedRichFill(page)) return legacyPositionalFill(page, ref, text);
-  const handle = await page.evaluateHandle(findPositionalCandidate, { ref, sel: INTERACTIVE_SELECTOR });
-  const isNode = await handle.evaluate((el: any) => !!el && el.nodeType === 1).catch(() => false);
-  if (!isNode) {
-    await handle.dispose?.().catch(() => {});
-    throw new Error(`Element @${ref} not found`);
-  }
-  return fillBoundTarget(page, handle, text, `@${ref}`, true);
+  // Fail closed: the snapshot stamps data-sc-ref on every element it reports, and it never marks a ref
+  // as positional. A missing stable ref means the element was re-rendered or removed; an ordinal scan
+  // could bind and "verify" a different editor, so nothing is focused or typed.
+  throw new Error(
+    `Element @${ref} is no longer on the page (its stable ref is gone; the page probably re-rendered). `
+    + 'Nothing was focused or typed. Take a fresh snapshot and fill the new ref.',
+  );
 }
 
 export async function fillBySelector(page: PwPage, selector: string, text: string): Promise<FillResult> {

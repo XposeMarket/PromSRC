@@ -49,14 +49,31 @@ ed.addEventListener('input', () => {
 });`;
 // Synchronous click handler diverts focus to a sibling input.
 const CLICK_STEAL_SCRIPT = `
-document.getElementById('ed').addEventListener('click', () => document.getElementById('other').focus());`;
+window.__clicks = 0;
+document.getElementById('ed').addEventListener('click', () => { window.__clicks++; document.getElementById('other').focus(); });`;
+// Enter-to-send composer: a bare Enter keydown "sends" (counter++) and clears the draft.
+const ENTER_SEND_SCRIPT = `
+window.__submits = 0;
+document.getElementById('ed').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); window.__submits++; e.currentTarget.textContent = ''; }
+});`;
+// Focus moves INSIDE a keydown handler (after the host's focus check, before the character is
+// delivered): without a delivery-time guard the character lands in the other field.
+const KEYDOWN_STEAL_SCRIPT = `
+const ed = document.getElementById('ed');
+ed.addEventListener('keydown', () => {
+  if (!window.__moved && ed.textContent.length >= 10) { window.__moved = true; document.getElementById('other').focus(); }
+});`;
+// The editor sits inside a clickable "Post" card: any click on the editor bubbles up and posts.
+const FORM_WRAP_BODY = `<div id="post" role="button" onclick="window.__submits = (window.__submits || 0) + 1;">${EDITOR}</div>`;
 // Discards text: every input event clears the editor.
 const DISCARD_SCRIPT = `
 document.getElementById('ed').addEventListener('input', (e) => { e.currentTarget.textContent = ''; });`;
 
 const NESTED_BODY = `<div id="ed" contenteditable="true" aria-label="Composer" style="${EDITOR_STYLE}"><input id="inner" aria-label="Nested field"></div>`;
 const NESTED_SCRIPT = `
-document.getElementById('ed').addEventListener('click', (e) => { if (e.target.id === 'ed') document.getElementById('inner').focus(); });`;
+window.__clicks = 0;
+document.getElementById('ed').addEventListener('click', (e) => { window.__clicks++; if (e.target.id === 'ed') document.getElementById('inner').focus(); });`;
 
 const FIXTURES = {
   '/plain': page(EDITOR),
@@ -65,6 +82,9 @@ const FIXTURES = {
   '/click-steal': page(EDITOR, CLICK_STEAL_SCRIPT),
   '/discard': page(EDITOR, DISCARD_SCRIPT),
   '/click-nested': page(NESTED_BODY, NESTED_SCRIPT),
+  '/enter-send': page(EDITOR, ENTER_SEND_SCRIPT),
+  '/keydown-steal': page(EDITOR, KEYDOWN_STEAL_SCRIPT),
+  '/form-wrap': page(FORM_WRAP_BODY),
   '/shadow': page('<div id="host"></div>', `
 const root = document.getElementById('host').attachShadow({ mode: 'open' });
 root.innerHTML = '<div id="ed" contenteditable="true" aria-label="Composer" style="${EDITOR_STYLE}"></div>';`),
@@ -146,7 +166,8 @@ function editorLinesInPage(arg) {
 const readEditor = (p, shadowHost = null) => p.evaluate(editorLinesInPage, { shadowHost });
 const readOther = (p) => p.evaluate(() => (document.getElementById('other') || document.getElementById('inner'))?.value ?? '');
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-const ENTRIES = ['ref', 'selector', 'fallback'];
+// 'fallback' (no data-sc-ref) now fails closed on real pages; it is checked separately below.
+const ENTRIES = ['ref', 'selector'];
 
 // Hides handle-based APIs (what a relay/personal-Chrome shim lacks) to exercise the legacy path.
 function hideHandleApis(p) {
@@ -223,23 +244,109 @@ try {
     } finally { await p.close(); }
   }
 
-  // 3) Synchronous click focus diversion (prep click moves focus to a sibling): must throw before any keystroke.
+  // 3) Click handlers that divert focus: fill no longer clicks the editor, so the handler never runs.
+  //    The text lands in the bound editor (or the fill fails closed); the sibling field stays empty.
   for (const [fixture, label0, probeId] of [['/click-steal', 'click-steal', 'other'], ['/click-nested', 'click-nested', 'inner']]) {
     for (const entry of ENTRIES) {
       const label = `${label0} ${entry}`;
       const p = await openPage(context, fixture, fixture === '/click-nested' ? null : '', entry);
+      let outcome = 'verified';
+      let msg = '';
       try {
-        await fillVia(after, p, entry, 'should not be typed');
-        record(label, false, 'click focus diversion was not detected');
+        const res = await fillVia(after, p, entry, 'typed into editor');
+        if (res.verified !== true) outcome = 'unverified';
       } catch (err) {
-        const msg = String(err?.message || err);
-        const edText = await readEditor(p);
-        const probe = await p.evaluate((id) => document.getElementById(id)?.value ?? '', probeId);
-        const ok = /Focus left the rich-text editor/.test(msg) && probe === '' && edText.trim() === '';
-        record(label, ok, `probe=${probe.length} chars editor=${edText.length} chars`);
-        report.clickSteal[label] = { ok, message: msg.slice(0, 160) };
+        msg = String(err?.message || err);
+        outcome = /Focus left the rich-text editor|readback mismatch/.test(msg) ? 'failed-closed' : 'error';
+      }
+      const clicks = await p.evaluate(() => window.__clicks);
+      const probe = await p.evaluate((id) => document.getElementById(id)?.value ?? '', probeId);
+      const edText = normalize(await readEditor(p));
+      const exact = outcome === 'verified' && edText === 'typed into editor';
+      const ok = clicks === 0 && probe === '' && (fixture === '/click-steal' ? exact : (exact || outcome === 'failed-closed'));
+      record(label, ok, `clicks=${clicks} outcome=${outcome} probe=${probe.length} chars editor=${edText.length} chars${msg ? ` (${msg.slice(0, 80)})` : ''}`);
+      report.clickSteal[label] = { ok, outcome, clicks };
+      await p.close();
+    }
+  }
+
+  // 3b) Editor inside a submit button: fill must never click, so the form is never submitted.
+  for (const entry of ENTRIES) {
+    const label = `form-wrap no submit ${entry}`;
+    const p = await openPage(context, '/form-wrap', '', entry);
+    try {
+      const res = await fillVia(after, p, entry, 'draft only');
+      const submits = await p.evaluate(() => window.__submits || 0);
+      const got = normalize(await readEditor(p));
+      record(label, submits === 0 && got === 'draft only' && res.verified === true, `submits=${submits} got="${got}"`);
+    } catch (err) {
+      const submits = await p.evaluate(() => window.__submits || 0);
+      record(label, false, `submits=${submits} ${String(err?.message || err).slice(0, 160)}`);
+    } finally { await p.close(); }
+  }
+
+  // 3c) Enter-to-send composer: multiline fill inserts line breaks as text; ZERO submits.
+  for (const entry of ENTRIES) {
+    for (const text of ['First line\nSecond line', 'a\n\nb\r\nc\n', 'tab\there']) {
+      const label = `enter-send ${entry} ${JSON.stringify(text)}`;
+      const p = await openPage(context, '/enter-send', '', entry);
+      try {
+        const res = await fillVia(after, p, entry, text);
+        const submits = await p.evaluate(() => window.__submits);
+        const got = normalize(await readEditor(p));
+        const ok = submits === 0 && got === normalize(text) && res.verified === true;
+        record(label, ok, `submits=${submits} got=${JSON.stringify(got)}`);
+      } catch (err) {
+        const submits = await p.evaluate(() => window.__submits);
+        record(label, false, `submits=${submits} ${String(err?.message || err).slice(0, 160)}`);
       } finally { await p.close(); }
     }
+  }
+  // 3d) Shim surface (legacy path) on the Enter-to-send composer: also zero submits.
+  {
+    const label = 'enter-send shim legacy multiline';
+    const p = await openPage(context, '/enter-send', '', 'selector');
+    try {
+      await after.fillBySelector(hideHandleApis(p), '#ed', 'shim one\nshim two');
+      const submits = await p.evaluate(() => window.__submits);
+      const got = normalize(await readEditor(p));
+      record(label, submits === 0 && got === 'shim one\nshim two', `submits=${submits} got=${JSON.stringify(got)}`);
+    } catch (err) {
+      const submits = await p.evaluate(() => window.__submits);
+      record(label, submits === 0, `submits=${submits} ${String(err?.message || err).slice(0, 160)}`);
+    } finally { await p.close(); }
+  }
+
+  // 3e) Delivery-time guard: focus moves inside the keydown handler (after the host focus check).
+  //     The character must not reach the other field; the fill fails closed.
+  for (const entry of ENTRIES) {
+    const label = `keydown-steal guard ${entry}`;
+    const p = await openPage(context, '/keydown-steal', '', entry);
+    try {
+      await fillVia(after, p, entry, SAMPLE_200);
+      record(label, false, 'fill did not stop when focus moved mid-keystroke');
+    } catch (err) {
+      const msg = String(err?.message || err);
+      const editorChars = Array.from(await readEditor(p)).length;
+      const other = await readOther(p);
+      const ok = /Focus left the rich-text editor/.test(msg) && other === '' && editorChars === 10;
+      record(label, ok, `editor=${editorChars} chars, other="${other}" (${msg.slice(0, 100)})`);
+    } finally { await p.close(); }
+  }
+
+  // 3f) Missing stable ref (no data-sc-ref) on a real page: fail closed, nothing focused or typed.
+  {
+    const label = 'missing stable ref fails closed';
+    const p = await openPage(context, '/plain', 'KEEP', 'fallback');
+    try {
+      await fillVia(after, p, 'fallback', 'must not be typed');
+      record(label, false, 'positional fallback still filled');
+    } catch (err) {
+      const msg = String(err?.message || err);
+      const got = normalize(await readEditor(p));
+      const focusedEd = await p.evaluate(() => document.activeElement?.id === 'ed');
+      record(label, /no longer on the page/.test(msg) && got === 'KEEP' && !focusedEd, `got="${got}" focused=${focusedEd}`);
+    } finally { await p.close(); }
   }
 
   // 4) Silently discarded text: readback mismatch must throw, not report success.

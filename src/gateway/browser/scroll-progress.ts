@@ -10,7 +10,9 @@
  *    it waits only for scroll motion to stop (cheap scrollY/scrollHeight probe),
  *    then reads the page. The pass ends early ONLY if that read contains positive
  *    new eligible data (new text-row keys for v1, new structured-item keys for
- *    v2). If it contains nothing new, it waits out the remaining legacy cap and
+ *    v2), and then only after the eligible row set is unchanged across one short
+ *    poll (bounded by the same cap), so siblings that arrive a moment later in a
+ *    virtualized viewport are collected before the next scroll. If it contains nothing new, it waits out the remaining legacy cap and
  *    reads again, so late batches, never-loading spinners and same-size
  *    in-place replacements get at least the time they got before.
  *  - Every probe is bounded by the remaining wall-clock budget; after a probe
@@ -37,11 +39,27 @@ export type ScrollSettleSummary = {
   rechecked: boolean;
   /** why the motion wait ended (adaptive only). */
   motion?: 'settled' | 'cap' | 'probe_unavailable';
+  /** new_rows only: false when the row set was still changing when the budget ran out. */
+  stabilized?: boolean;
 };
 
 export const SCROLL_MOTION_POLL_MS = 50;
 export const SCROLL_MOTION_QUIET_MS = 150;
 export const SCROLL_BASELINE_PROBE_TIMEOUT_MS = 300;
+/** Row-set stabilization poll after new rows appear (bounded by the pass budget). */
+export const SCROLL_ROWSET_STABLE_POLL_MS = 150;
+
+function rowKeySet(keys: Iterable<string | null | undefined>): Set<string> {
+  const set = new Set<string>();
+  for (const key of keys) if (key) set.add(key);
+  return set;
+}
+
+function sameRowKeySet(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const key of a) if (!b.has(key)) return false;
+  return true;
+}
 
 /** Tiny page-side probe: two numbers, no DOM walk. ES5 so every driver serializes it identically. */
 export const SCROLL_POSITION_PROBE_BODY = 'var de = document.documentElement, b = document.body; return { y: Number(window.scrollY || 0), h: Number((de && de.scrollHeight) || (b && b.scrollHeight) || 0) };';
@@ -157,6 +175,9 @@ export async function settleScrollPass<T>(opts: {
   plan: ScrollDelayPlan;
   read: () => Promise<T>;
   hasNewEligible: (state: T) => boolean;
+  /** Eligible row keys of a read; enables row-set stabilization after new rows appear. */
+  rowKeys?: (state: T) => Iterable<string | null | undefined>;
+  stablePollMs?: number;
   motion: (capMs: number) => Promise<{ reason: 'settled' | 'cap' | 'probe_unavailable' }>;
 } & Partial<Clock>): Promise<{ state: T; settle: ScrollSettleSummary }> {
   const sleep = opts.sleep || defaultSleep;
@@ -170,7 +191,24 @@ export async function settleScrollPass<T>(opts: {
   const motion = await opts.motion(capMs);
   const early = await opts.read();
   if (opts.hasNewEligible(early)) {
-    return { state: early, settle: { reason: 'new_rows', waitedMs: now() - started, rechecked: false, motion: motion.reason } };
+    // One new row is not "settled": in a virtualized feed its siblings can arrive a moment later and
+    // would be unmounted by the next scroll. With `rowKeys`, keep re-reading on a short poll until the
+    // eligible row set is unchanged across one poll, capped by the same legacy budget.
+    let state = early;
+    let stabilized = !opts.rowKeys;
+    if (opts.rowKeys) {
+      const pollMs = Math.max(10, opts.stablePollMs ?? SCROLL_ROWSET_STABLE_POLL_MS);
+      let prevKeys = rowKeySet(opts.rowKeys(state));
+      while (capMs - (now() - started) > 0) {
+        await sleep(Math.min(pollMs, capMs - (now() - started)));
+        const next = await opts.read();
+        const nextKeys = rowKeySet(opts.rowKeys(next));
+        state = next;
+        if (sameRowKeySet(prevKeys, nextKeys)) { stabilized = true; break; }
+        prevKeys = nextKeys;
+      }
+    }
+    return { state, settle: { reason: 'new_rows', waitedMs: now() - started, rechecked: false, motion: motion.reason, stabilized } };
   }
   const rest = capMs - (now() - started);
   if (rest > 0) await sleep(rest);

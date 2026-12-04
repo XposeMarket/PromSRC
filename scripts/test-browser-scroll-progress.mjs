@@ -78,6 +78,27 @@ if (!BASELINE) {
   s = await pass({ mode: 'explicit', delayMs: 2000 }, ['Row 001'], () => { throw new Error('explicit must not judge'); });
   assert.equal(s.settle.reason, 'explicit'); assert.equal(s.t, 2000); assert.equal(s.reads, 1);
 
+  // Row-set stabilization: rows arrive in two batches. One new row must not end the settle;
+  // the pass keeps polling until the eligible row set is unchanged across one poll.
+  const passKeys = async (plan, states, hasNew) => {
+    const c = fakeClock(); let reads = 0;
+    const res = await sp.settleScrollPass({ plan, sleep: c.sleep, now: c.now, motion: async () => { await c.sleep(150); return { reason: 'settled' }; }, read: async () => states[Math.min(reads++, states.length - 1)], hasNewEligible: hasNew, rowKeys: (text) => sp.splitScrollTextRows(text).rows.map((x) => x.key) });
+    return { ...res, t: c.t, reads };
+  };
+  const batch1 = 'Row 001\nRow 002\nRow 004';
+  const batch2 = 'Row 001\nRow 002\nRow 003\nRow 004\nRow 005';
+  s = await passKeys({ mode: 'adaptive', capMs: 1500 }, [batch1, batch2, batch2], hasNewRows);
+  assert.equal(s.settle.reason, 'new_rows'); assert.equal(s.settle.stabilized, true);
+  assert.equal(s.state, batch2, 'second batch collected before scrolling away');
+  assert.equal(s.reads, 3); assert.equal(s.t, 150 + 2 * sp.SCROLL_ROWSET_STABLE_POLL_MS);
+  // Already stable: one extra poll only.
+  s = await passKeys({ mode: 'adaptive', capMs: 1500 }, [batch2], hasNewRows);
+  assert.equal(s.reads, 2); assert.equal(s.t, 150 + sp.SCROLL_ROWSET_STABLE_POLL_MS); assert.equal(s.settle.stabilized, true);
+  // Never stabilizes: bounded by the cap, returns the latest read.
+  const growing = Array.from({ length: 40 }, (_, i) => Array.from({ length: i + 2 }, (_, k) => `Row ${String(k + 1).padStart(3, '0')}`).join('\n'));
+  s = await passKeys({ mode: 'adaptive', capMs: 1500 }, growing, hasNewRows);
+  assert.equal(s.t, 1500, 'stabilization bounded by the legacy cap'); assert.equal(s.settle.stabilized, false);
+
   // Row keys: real newlines, tweet ids.
   assert.deepEqual(sp.splitScrollTextRows('A\n  B  \n\nA').rows.map((x) => x.key), ['A', 'B', 'A']);
   assert.deepEqual(sp.splitScrollTextRows('Tweet ID: 1\nText: a\n---TWEET---\nTweet ID: 2\nText: b').rows.map((x) => x.key), ['tweet:1', 'tweet:2']);
@@ -132,7 +153,18 @@ feed.innerHTML=h;
 function arm(){ for(const el of feed.children){ if(el.dataset.armed) continue; const r=el.getBoundingClientRect(); if(r.bottom>0&&r.top<innerHeight){ el.dataset.armed='1'; setTimeout(()=>{ el.firstChild.textContent='Row '+el.dataset.n; },700); } } }
 addEventListener('scroll',arm,{passive:true}); arm();
 </script>`);
-const EXPECTED = { static: ROWS, early: ROWS, late: ROWS, virtualized: ROWS, never: 20, replace: ROWS };
+// Virtualized feed whose newly revealed rows arrive in TWO batches: even rows at once, odd rows
+// 300ms later. Rows outside the viewport are unmounted, so a settle that ends on the first new
+// row scrolls the odd rows away before they ever render.
+FIXTURES.twobatch = page(`<div id="spacer" style="position:relative;height:${ROWS * 40}px"></div><script>
+const sp=document.getElementById('spacer'); let raf=0; const shown=new Set();
+function range(){ const top=Math.max(0,scrollY-sp.offsetTop); return [Math.max(0,Math.floor(top/40)-2), Math.min(${ROWS},Math.ceil((top+innerHeight)/40)+2)]; }
+function draw(){ const [first,last]=range(); let h=''; for(let i=first;i<last;i++) if(shown.has(i)) h+='<div class="row" style="position:absolute;left:0;right:0;top:'+(i*40)+'px"><b>Row '+String(i+1).padStart(3,'0')+'</b></div>'; sp.innerHTML=h; }
+function render(initial){ raf=0; const [first,last]=range(); for(let i=first;i<last;i++) if(initial||i%2===0) shown.add(i); draw();
+  if(!initial) setTimeout(()=>{ for(let i=first;i<last;i++) shown.add(i); draw(); },300); }
+addEventListener('scroll',()=>{ if(!raf) raf=requestAnimationFrame(()=>render(false)); },{passive:true}); render(true);
+</script>`);
+const EXPECTED = { static: ROWS, early: ROWS, late: ROWS, virtualized: ROWS, never: 20, replace: ROWS, twobatch: ROWS };
 
 const server = http.createServer((req, res) => {
   const key = new URL(req.url, 'http://x').pathname.slice(1);
@@ -208,7 +240,7 @@ try {
           const sessionId = `scroll-progress-${target}-${mode}-${name}-${delay || 'default'}-${process.pid}`;
           if (target === 'chrome') sessions.set(sessionId, { page: p, context, browser: null });
           else { inHousePage = p; syncInHouseBrowserState(sessionId, { active: true, attached: true, url: p.url(), activeTabId: 'tab-1', tabs: [{ id: 'tab-1', active: true, url: p.url() }] }); }
-          const common = { ...(name === 'virtualized' || name === 'replace' ? { multiplier: 0.75 } : {}), ...(delay ? { delay_ms: delay } : process.env.SCROLL_BENCH_FORCE_DELAY ? { delay_ms: Number(process.env.SCROLL_BENCH_FORCE_DELAY) } : {}) };
+          const common = { ...(name === 'virtualized' || name === 'replace' || name === 'twobatch' ? { multiplier: 0.75 } : {}), ...(delay ? { delay_ms: delay } : process.env.SCROLL_BENCH_FORCE_DELAY ? { delay_ms: Number(process.env.SCROLL_BENCH_FORCE_DELAY) } : {}) };
           const started = performance.now();
           const result = mode === 'v1'
             ? await browserScrollCollect(sessionId, { scrolls: 12, ...common })
