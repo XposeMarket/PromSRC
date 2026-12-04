@@ -861,6 +861,11 @@
       "name": "Verify intro tutorial never covers its target, traps and restores focus, phone replay runs phone steps with 44px controls inside the viewport, and phone Settings entry/exit/redirect guards (More tap, no Back-to-app loop)",
       "run": "node scripts/test-intro-settings-entry.mjs",
       "seconds": 15
+    },
+    {
+      "name": "Verify native desktop loop latency: stable same-session UIA snapshot paging (stale/recycled/foreign refusal), in-memory find_and_act matching, and action/verification fast paths",
+      "run": ["npx tsx src/gateway/desktop/accessibility-snapshot.regression.ts", "npx tsx src/gateway/desktop/action-latency.regression.ts"],
+      "seconds": 8
     }
   ]
 }
