@@ -4156,13 +4156,9 @@ async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
   return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
 }
 
-// Ref targets need a fresh snapshot (ref stamps + meta.frameRefs); explicit
-// selectors do not (native-browser-frames.js nativeTargetNeedsPreScan).
-const { nativeTargetNeedsPreScan } = require('./native-browser-frames.js');
-
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
   const sessionId = payload.sessionId || '';
-  if (nativeTargetNeedsPreScan(payload)) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
   const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
@@ -4176,6 +4172,11 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
   return { ...located, ...checked };
 }
+
+// Ref targets need a fresh snapshot (ref stamps + meta.frameRefs); explicit
+// selectors do not (native-browser-frames.js nativeTargetNeedsPreScan). Fill only:
+// click keeps the base unconditional snapshot.
+const { nativeTargetNeedsPreScan } = require('./native-browser-frames.js');
 
 // Fill = set + read back. <select>, checkboxes and date/range/color inputs are
 // set natively (no click, so no native picker opens); text fields and rich

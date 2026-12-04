@@ -826,7 +826,7 @@
       "seconds": 8
     },
     {
-      "name": "Verify browser control latency: Chrome-lane clicks/opens/snapshots settle within the old fixed-sleep caps (wall-clock bounded, late fetches and navigations awaited, extension relay unchanged), in-app selector clicks/fills skip the redundant pre-scan while refs keep it, in-app click readiness/key forwarding, and selected-profile ownership/sign-in sync",
+      "name": "Verify browser control latency: Chrome-lane clicks/opens/snapshots settle within the old fixed-sleep caps (wall-clock bounded, late fetches and navigations awaited, extension relay unchanged), in-app selector fills skip the redundant pre-scan while refs keep it (in-app clicks keep their base pre-scan), in-app click readiness/key forwarding, and selected-profile ownership/sign-in sync",
       "run": ["node --import tsx scripts/test-browser-chrome-settle.mjs", "node --import tsx scripts/test-browser-click-latency.mjs", "npx tsx src/gateway/browser/profile-selection.regression.ts", "npx tsx src/gateway/browser/chrome-signin-sync.regression.ts"],
       "seconds": 40
     },

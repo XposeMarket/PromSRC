@@ -49,7 +49,8 @@ const near = (ms) => Math.round(ms);
   console.log('PASS deterministic: wall-clock bound, conservative failure, extension fixed sleep, zero budget');
 }
 
-// ---------- 2. in-app (Electron) pre-scan policy: refs keep it, selectors skip it ----------
+// ---------- 2. in-app (Electron) fill pre-scan policy: refs keep it, selectors skip it ----------
+// Fill only. In-app click keeps the base unconditional snapshot; this policy is not applied to clicks.
 {
   const need = frames.nativeTargetNeedsPreScan;
   assert.equal(need({ ref: 5 }), true, 'ref click must keep the snapshot + frame scan');
@@ -66,7 +67,7 @@ const near = (ms) => Math.round(ms);
   assert.ok(selectorTarget.includes('"#buy"') && !selectorTarget.includes(frames.REF_ATTR));
   const refTarget = frames.nativeDeepTarget({ ref: 7 });
   assert.ok(refTarget.includes(frames.REF_ATTR), 'ref target resolves through the stamps the scan writes');
-  console.log('PASS in-app pre-scan policy: ref keeps scan, explicit selector skips, ref-attr selectors keep');
+  console.log('PASS in-app fill pre-scan policy: ref keeps scan, explicit selector skips, ref-attr selectors keep');
 }
 
 // ---------- 3. real disposable Chrome on a local fixture ----------
