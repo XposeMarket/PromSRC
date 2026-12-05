@@ -214,7 +214,7 @@ function makeClickEnv(delays = {}) {
   env.sent = () => env.log.filter((e) => e.method === 'Input.dispatchMouseEvent').map((e) => e.type);
   env.focus = () => env.log.filter((e) => e.method === 'Emulation.setFocusEmulationEnabled').map((e) => e.enabled);
   const build = new Function(
-    'NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
+    'showCuaAction','NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
     'CONTEXT_MENU_PROBE_ARM', 'CONTEXT_MENU_PROBE_READ', 'snapshotNativeBrowserSurface', 'requireNativeViewForSession',
     'locateNativeTarget', 'leaseNativeBrowserActivity', 'ensureNativeHiddenSurfacePaint', 'assertNativeDispatchTarget',
     'prepareNativeOperationDialog', 'nativePinnedTabActive', 'NATIVE_PINNED_TAB_REFUSAL',
@@ -222,6 +222,7 @@ function makeClickEnv(delays = {}) {
       'return { clickNativeBrowserSurface, trackNativeOperationInput, settleNativeOperationInputs };'].join('\n'),
   );
   const m = build(
+    (_view,_payload,point,_doc,clicked=false) => {env.log.push({method:'visual-cue',clicked});return point;},
     HARNESS_TIMEOUT_MS, withNativePageTimeout, (v) => v.meta, new WeakMap(), '', '',
     async () => null,
     () => ({ view: env.view, wc: env.wc }),
@@ -275,6 +276,8 @@ test('#1088 case 3: a timely click arms the dialog answer before its first event
   const result = await env.click(payload);
   assert.equal(result.ok, true);
   assert.deepEqual(env.sent(), ['mouseMoved', 'mousePressed', 'mouseReleased']);
+  assert.equal(env.log.find(e=>e.method==='visual-cue')?.clicked,true,'confirmed pointer click carries click feedback');
+  assert.ok(env.log.findIndex(e=>e.method==='visual-cue') > env.log.findIndex(e=>e.type==='mouseReleased'),'visual feedback only after the real click finishes');
   const firstEvent = env.log.findIndex((e) => e.method === 'Input.dispatchMouseEvent');
   const press = env.log.findIndex((e) => e.type === 'mousePressed');
   assert.ok(env.log.findIndex((e) => e.method === 'arm') > firstEvent && env.log.findIndex((e) => e.method === 'arm') < press, 'dialog answer activated after the awaited move, right before the press');
@@ -468,13 +471,14 @@ function makeDragEnv(opts = {}) {
   const inputs = new WeakMap();
   const names = ['dragNativeBrowserSurface', 'trackNativeOperationInput', 'settleNativeOperationInputs'];
   const m = new Function(
-    'NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
+    'showCuaAction','NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
     'nativeDragEnd', 'dragWithCdp', 'describeNativeDrag', 'DRAG_PROBE_ARM', 'DRAG_PROBE_READ',
     'snapshotNativeBrowserSurface', 'requireNativeViewForSession', 'assertNativeTabUsable', 'locateNativeTarget',
     'leaseNativeBrowserActivity', 'ensureNativeHiddenSurfacePaint', 'assertNativeDispatchTarget',
     'prepareNativeOperationDialog', 'nativePinnedTabActive', 'NATIVE_PINNED_TAB_REFUSAL',
     [...names.map((n) => extractFn(MAIN_SRC, n)), `return { ${names.join(', ')} };`].join('\n'),
   )(
+    (_view,_payload,point,_doc,clicked=false) => {env.log.push({method:'visual-cue',clicked});return point;},
     opts.timeoutMs || HARNESS_TIMEOUT_MS, withNativePageTimeout, (v) => v.meta, inputs,
     dragModule.nativeDragEnd,
     (d, from, to, o) => dragModule.dragWithCdp(d, from, to, { ...o, interceptWaitMs: 0 }),
@@ -500,6 +504,7 @@ test('#1116 f4: a normal drag activates the answer right before the press, relea
   await env.settle();
   assert.equal(result.ok, true);
   assert.deepEqual(env.mouse(), ['mouseMoved@10', 'mousePressed@10', 'mouseMoved@23', 'mouseMoved@37', 'mouseMoved@50', 'mouseReleased@50']);
+  assert.equal(env.log.find(e=>e.method==='visual-cue')?.clicked,false,'drop is motion, not a click');
   const at = (m) => env.log.findIndex((e) => e.method === m || e.type === m);
   assert.ok(at('mouseMoved') < at('arm') && at('arm') < at('mousePressed'), 'activation at the press boundary');
   assert.equal(env.arms, 1);

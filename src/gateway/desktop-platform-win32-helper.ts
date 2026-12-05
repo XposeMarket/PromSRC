@@ -6,6 +6,7 @@
  * newline-delimited JSON-RPC 2.0, matching the macOS helper contract.
  */
 
+import { isCuaDesktopAgent, reportCuaPoint } from './cua-pointer.js';
 import { activityEnabled, beforeComputerInput } from './desktop-activity.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import fs from 'fs';
@@ -115,14 +116,19 @@ export class Win32DesktopHelperClient {
   }
 
   async call<T>(method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+    const visualEnabled = params.overlay !== 0;
+    const pilot = activityEnabled();
     if (method.startsWith('bg_')) {
       await beforeComputerInput('Background', Number(params.handle), params.x as number, params.y as number);
-      if (activityEnabled()) params = { ...params, overlay: 0 }; // Don't draw a second, unqualified cursor over an occluding window.
+      if (pilot) params = { ...params, overlay: 0 }; // Don't draw a second, unqualified cursor over an occluding window.
     }
     throwIfDesktopCancelled(signal);
+    const clicked = ['click','click_current','bg_click'].includes(method);
+    const cue = isCuaDesktopAgent() && visualEnabled && (clicked || ['scroll','scroll_current','drag','bg_scroll'].includes(method));
+    if(cue) params={...params,cua:pilot ? 2 : 1};
     const proc = this.ensureProcess();
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
+    const result=await new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         const pending = this.pending.get(id);
         if (!pending) return;
@@ -158,6 +164,9 @@ export class Win32DesktopHelperClient {
         reject(error);
       });
     });
+    const p=(result as any)?.cua;
+    if(cue && p?.handle) reportCuaPoint('desktop',String(p.handle),p.x,p.y,undefined,clicked);
+    return result;
   }
 
   async ping(signal?: AbortSignal): Promise<Record<string, unknown>> {

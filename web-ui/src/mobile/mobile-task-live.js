@@ -1,4 +1,5 @@
 // The phone never synthesizes a task, a screen, or an ownership acknowledgement.
+import { mountCuaPointer } from '../components/cua-pointer.js';
 export function mountTaskLive(page, currentSession, request) {
   const dock = document.createElement('div'),
     view = document.createElement('dialog');
@@ -71,9 +72,25 @@ export function mountTaskLive(page, currentSession, request) {
     el.dataset.act = action;
     return el;
   };
+  const marks = new WeakMap();
+  let lastClick;
   function positionCursor(img) {
     const el = img.nextElementSibling, p = frame?.cursor;
     if (!el) return;
+    const motion = frame?.motion, mark = marks.get(img);
+    if (mark && motion && !state?.held && !document.hidden && img.isConnected && img.naturalWidth) {
+      const b = img.getBoundingClientRect(), root = img.parentNode.getBoundingClientRect();
+      const scale = Math.min(b.width / img.naturalWidth, b.height / img.naturalHeight);
+      const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+      if (w > 0 && h > 0) {
+        el.hidden = true;
+        const click = motion.clicked === true && lastClick !== motion.id;
+        mark.show(b.left-root.left+(b.width-w)/2+motion.x*w, b.top-root.top+(b.height-h)/2+motion.y*h, motion.id, [state?.run,selected,motion.space,w,h].join(':'), click);
+        if (click) lastClick = motion.id;
+        return;
+      }
+    }
+    mark?.clear();
     const located = Number.isFinite(p?.x) && Number.isFinite(p?.y);
     el.hidden = !(frame && selected === 'browser' && !state?.held && !document.hidden && img.naturalWidth);
     // Without coordinates the Prom mark is a parked status badge, not a fabricated click target.
@@ -122,6 +139,7 @@ export function mountTaskLive(page, currentSession, request) {
     cursor.innerHTML = '<svg viewBox="0 0 68 41" fill="none" stroke-linejoin="round" paint-order="stroke fill"><path d="M6 6 L6.9 26 L11.55 21.5 L15.2 29.2 L19.1 27.35 L15.55 19.95 L22.05 19.9 Z"/><text x="26.5" y="31">Prom</text></svg>';
     img.onload = () => positionCursor(img);
     btn.append(img, cursor);
+    marks.set(img,mountCuaPointer(btn,stage==='chat'));
     root.append(btn);
   }
   function layout() {

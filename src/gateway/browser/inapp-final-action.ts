@@ -1,4 +1,5 @@
 import { rememberLivePoint } from './task-live-cursor';
+import { reportCuaPoint } from '../cua-pointer';
 /**
  * In-app (Electron) browser side of the final-action gate (plan
  * plans/final-action-gate-inapp, PR A: policy plus a minimal refusal boundary).
@@ -308,7 +309,9 @@ export async function callInAppInput<T = any>(route: string, payload: Record<str
       throw new InAppInputError(message, 'reply', opId);
     }
     options.onSettled?.(opId, 'done');
-    if (route === 'click' || (route === 'input' && payload.action === 'click'))
+    const result = value as any;
+    if (cursorTarget && result?.cue?.doc && result.ok !== false) reportCuaPoint('browser',cursorTarget+'|'+result.cue.doc,result.cue.x,result.cue.y,sessionId,result.cue.clicked===true);
+    if (!result?.cue && (route === 'click' || (route === 'input' && payload.action === 'click')))
       rememberLivePoint(sessionId, cursorTarget, route === 'click' ? value : payload);
     return value;
   } finally {

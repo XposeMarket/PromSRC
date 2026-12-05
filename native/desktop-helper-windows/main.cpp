@@ -20,6 +20,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -1189,74 +1190,8 @@ HWND remembered_focus(HWND root) {
 }
 
 // ─── Agent cursor overlay: click-through, never activates, excluded from capture
-std::atomic<HWND> g_overlay{nullptr};
-constexpr UINT WM_PROM_OVERLAY = WM_APP + 41;
-constexpr int OVERLAY_SIZE = 28;
+#include "cua-pointer.h"
 
-LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  switch (msg) {
-    case WM_PROM_OVERLAY: {
-      const int x = static_cast<int>(static_cast<intptr_t>(wp));
-      const int y = static_cast<int>(lp);
-      SetWindowPos(hwnd, HWND_TOPMOST, x - OVERLAY_SIZE / 2, y - OVERLAY_SIZE / 2, OVERLAY_SIZE, OVERLAY_SIZE, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-      KillTimer(hwnd, 1);
-      SetTimer(hwnd, 1, 1600, nullptr);
-      InvalidateRect(hwnd, nullptr, TRUE);
-      return 0;
-    }
-    case WM_TIMER:
-      KillTimer(hwnd, 1);
-      ShowWindow(hwnd, SW_HIDE);
-      return 0;
-    case WM_NCHITTEST:
-      return HTTRANSPARENT;
-    case WM_MOUSEACTIVATE:
-      return MA_NOACTIVATE;
-    case WM_PAINT: {
-      PAINTSTRUCT ps{};
-      HDC dc = BeginPaint(hwnd, &ps);
-      HBRUSH ring = CreateSolidBrush(RGB(255, 122, 26));
-      HBRUSH dot = CreateSolidBrush(RGB(255, 255, 255));
-      RECT all{0, 0, OVERLAY_SIZE, OVERLAY_SIZE};
-      FillRect(dc, &all, ring);
-      HRGN inner = CreateEllipticRgn(OVERLAY_SIZE / 2 - 4, OVERLAY_SIZE / 2 - 4, OVERLAY_SIZE / 2 + 5, OVERLAY_SIZE / 2 + 5);
-      FillRgn(dc, inner, dot);
-      DeleteObject(inner);
-      DeleteObject(ring);
-      DeleteObject(dot);
-      EndPaint(hwnd, &ps);
-      return 0;
-    }
-    default:
-      return DefWindowProcW(hwnd, msg, wp, lp);
-  }
-}
-
-void overlay_thread() {
-  WNDCLASSW wc{};
-  wc.lpfnWndProc = overlay_proc;
-  wc.hInstance = GetModuleHandleW(nullptr);
-  wc.lpszClassName = L"PrometheusAgentCursor";
-  RegisterClassW(&wc);
-  HWND hwnd = CreateWindowExW(
-    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-    wc.lpszClassName, L"Prometheus agent cursor", WS_POPUP, 0, 0, OVERLAY_SIZE, OVERLAY_SIZE,
-    nullptr, nullptr, wc.hInstance, nullptr);
-  if (!hwnd) return;
-  SetLayeredWindowAttributes(hwnd, 0, 215, LWA_ALPHA);
-  SetWindowRgn(hwnd, CreateEllipticRgn(0, 0, OVERLAY_SIZE + 1, OVERLAY_SIZE + 1), FALSE);
-  SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-  g_overlay = hwnd;
-  MSG msg{};
-  while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
-}
-
-void show_overlay(POINT pt) {
-  static std::once_flag once;
-  std::call_once(once, [] { std::thread(overlay_thread).detach(); });
-  for (int i = 0; i < 60 && !g_overlay.load(); ++i) Sleep(5);
-  if (HWND h = g_overlay.load()) PostMessageW(h, WM_PROM_OVERLAY, static_cast<WPARAM>(static_cast<intptr_t>(pt.x)), static_cast<LPARAM>(pt.y));
-}
 
 // Some apps (UWP Calculator, Settings) activate their own window when a
 // control is invoked through UI Automation. Background actions must not keep
@@ -1371,7 +1306,8 @@ std::string background_click(const std::string& line) {
   RECT wr{};
   GetWindowRect(root, &wr);
   if (!rect_contains(wr, pt)) return bg_unavailable("point_outside_window", "The point is outside the target window bounds.");
-  if (number_field(line, "overlay", 1) != 0) show_overlay(pt);
+  // Legacy callers still get a visual marker. Agent calls show it after a successful action.
+  if (number_field(line, "overlay", 1) && !number_field(line,"cua",0)) show_overlay(pt,root);
   const bool right = button == "right";
   int visited = 0;
   if (strategy != "message" && !right && repeat == 1) {
@@ -1514,7 +1450,8 @@ std::string background_scroll(const std::string& line) {
   RECT wr{};
   GetWindowRect(root, &wr);
   if (!rect_contains(wr, pt)) return bg_unavailable("point_outside_window", "The scroll point is outside the target window bounds.");
-  if (number_field(line, "overlay", 1) != 0) show_overlay(pt);
+  // Legacy callers still get a visual marker. Agent calls show it after a successful action.
+  if (number_field(line, "overlay", 1) && !number_field(line,"cua",0)) show_overlay(pt,root);
   int visited = 0;
   ComPtr<IUIAutomationElement> element = deepest_element_at(root, pt, visited);
   ComPtr<IUIAutomationTreeWalker> walker;
@@ -1607,6 +1544,15 @@ int wmain(int argc, wchar_t* argv[]) {
   while (std::getline(std::cin, line)) {
     const long long id = number_field(line, "id", 0);
     const std::string method = string_field(line, "method");
+    auto coordinate=[&](const char* x,const char* y){return POINT{static_cast<LONG>(number_field(line,x,0)),static_cast<LONG>(number_field(line,y,0))};};
+    auto receipt=[&](std::string response,POINT p,HWND expected=nullptr){
+      if(!number_field(line,"cua",0)||response.find("\"ok\":true")==std::string::npos||response.empty()||response.back()!='}')return response;
+      HWND root=GetAncestor(WindowFromPoint(p),GA_ROOT);if(!root||root!=GetForegroundWindow()||(expected&&expected!=root))return response;
+      const bool clicked = method=="click" || method=="click_current" || method=="bg_click";
+      const bool ringOnly = number_field(line,"cua",0)==2; // Opt-in activity presenter already owns the arrow.
+      if (!ringOnly || clicked) show_overlay(p,root,clicked,ringOnly);
+      response.pop_back();return response+",\"cua\":{\"handle\":"+std::to_string(reinterpret_cast<intptr_t>(root))+",\"x\":"+std::to_string(p.x)+",\"y\":"+std::to_string(p.y)+"}}";
+    };
     try {
       if (method == "ping") {
         write_result(id, "{\"ok\":true,\"platform\":\"win32\",\"captureBackend\":\"Windows.Graphics.Capture\",\"screenCaptureBackend\":\"GDI BitBlt\",\"inputBackend\":\"SendInput\",\"protocolVersion\":7,\"backgroundInput\":\"uia+post_message+chromium\","
@@ -1682,7 +1628,7 @@ int wmain(int argc, wchar_t* argv[]) {
           static_cast<int>(number_field(line, "y", 0)),
           string_field(line, "button"),
           static_cast<int>(number_field(line, "repeat", 1)));
-        write_result(id, "{\"ok\":true}");
+        write_result(id, receipt("{\"ok\":true}",coordinate("x","y")));
       } else if (method == "move_pointer") {
         if (!SetCursorPos(static_cast<int>(number_field(line, "x", 0)), static_cast<int>(number_field(line, "y", 0)))) {
           throw std::runtime_error("SetCursorPos failed");
@@ -1692,19 +1638,19 @@ int wmain(int argc, wchar_t* argv[]) {
         POINT point{};
         if (!GetCursorPos(&point)) throw std::runtime_error("GetCursorPos failed");
         click_pointer(point.x, point.y, string_field(line, "button"), static_cast<int>(number_field(line, "repeat", 1)));
-        write_result(id, "{\"ok\":true}");
+        write_result(id, receipt("{\"ok\":true}",point));
       } else if (method == "scroll") {
         scroll_pointer(
           static_cast<int>(number_field(line, "x", 0)),
           static_cast<int>(number_field(line, "y", 0)),
           static_cast<int>(number_field(line, "deltaX", 0)),
           static_cast<int>(number_field(line, "deltaY", 0)));
-        write_result(id, "{\"ok\":true}");
+        write_result(id, receipt("{\"ok\":true}",coordinate("x","y")));
       } else if (method == "scroll_current") {
         POINT point{};
         if (!GetCursorPos(&point)) throw std::runtime_error("GetCursorPos failed");
         scroll_pointer(point.x, point.y, static_cast<int>(number_field(line, "deltaX", 0)), static_cast<int>(number_field(line, "deltaY", 0)));
-        write_result(id, "{\"ok\":true}");
+        write_result(id, receipt("{\"ok\":true}",point));
       } else if (method == "drag") {
         drag_pointer(
           static_cast<int>(number_field(line, "fromX", 0)),
@@ -1712,18 +1658,18 @@ int wmain(int argc, wchar_t* argv[]) {
           static_cast<int>(number_field(line, "toX", 0)),
           static_cast<int>(number_field(line, "toY", 0)),
           static_cast<int>(number_field(line, "steps", 20)));
-        write_result(id, "{\"ok\":true}");
+        write_result(id, receipt("{\"ok\":true}",coordinate("toX","toY")));
       } else if (method == "type_text") {
         type_unicode(utf16_from_utf8(decode_base64(string_field(line, "textBase64"))));
         write_result(id, "{\"ok\":true}");
       } else if (method == "bg_click") {
-        write_result(id, background_click(line));
+        write_result(id, receipt(background_click(line),coordinate("x","y"),reinterpret_cast<HWND>(static_cast<intptr_t>(number_field(line,"handle",0)))));
       } else if (method == "bg_type") {
         write_result(id, background_type(line));
       } else if (method == "bg_key") {
         write_result(id, background_key(line));
       } else if (method == "bg_scroll") {
-        write_result(id, background_scroll(line));
+        write_result(id, receipt(background_scroll(line),coordinate("x","y"),reinterpret_cast<HWND>(static_cast<intptr_t>(number_field(line,"handle",0)))));
       } else if (method == "user_input_state") {
         write_result(id, user_input_state());
       } else if (method == "show_cursor_overlay") {

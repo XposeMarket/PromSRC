@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { frameCuaPoint, clearCuaPoint } from '../cua-pointer';
 import { createHash, randomUUID } from 'crypto';
 import { liveCursor, clearLivePoint } from '../browser/task-live-cursor';
 import { secureInputTransportAllowed } from './secure-access.router';
@@ -51,6 +52,7 @@ async function grab(r: LiveRun, surface: LiveSurface) {
     if (target !== (await browserTarget(r.sid))) return unavailable();
     return {
       bytes: Buffer.from(shot.base64, 'base64'),
+      motionTarget: shot.cueDoc ? target+'|'+shot.cueDoc : undefined,
       target,
       bounds: {
         left: 0,
@@ -229,7 +231,8 @@ export function createTaskLiveRouter(deps = live) {
           frames.set(r, [...recent.filter(x => x.id !== f.id).slice(-7), f]);
           res.json({
             id: f.id,
-            cursor: surface === 'browser' ? liveCursor(r, f.target, f.bounds) : null,
+            motion: frameCuaPoint(r,surface,cap.motionTarget || f.target,f.bounds),
+            cursor: surface === 'browser' && !cap.motionTarget ? liveCursor(r, f.target, f.bounds) : null,
             ...(reuse ? { unchanged: true } : { image: 'data:image/jpeg;base64,' + jpeg.toString('base64') }),
           });
           return;
@@ -286,7 +289,7 @@ export function createTaskLiveRouter(deps = live) {
       res.json({ ok: true });
     } catch (cause) {
       // Drop prior metadata on private/unavailable captures; never send raw backend errors.
-      if (action === 'frame') { frames.delete(r); clearLivePoint(r); }
+      if (action === 'frame') { frames.delete(r); clearLivePoint(r); clearCuaPoint(r); }
       res.status(409).json({ ...(cause instanceof FrameChanged ? {code:'FRAME_CHANGED'} : {}), error: cause instanceof LiveReason ? cause.message :
         action === 'release' ? 'Wait for your last input to finish before handing back.' :
         action === 'input' ? 'Control or the target changed. Check the latest screen before tapping.' :
