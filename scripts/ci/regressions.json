@@ -23,6 +23,7 @@
     { "name": "Verify the mobile boot watchdog repairs only stalled loads and approvals reconcile before the chat renderer loads", "run": "node scripts/test-mobile-boot-watchdog-progress.mjs", "seconds": 1 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify managed process pipe input and Unicode output", "run": "npx tsx src/gateway/process/supervisor-pipes.regression.ts", "seconds": 3 },
+    { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 10 },
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 24 },
     {

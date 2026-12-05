@@ -52,6 +52,8 @@ let snapshotElements: any[] = SMALL_ELEMENTS;
 // Completeness facts Electron's snapshot returns (viewport, frames scanned).
 const FULL_READ = { viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 };
 let snapshotFacts: any = FULL_READ;
+// Reply identity the mock Electron names: undefined = the tab active when the request arrived; null = no identity; a string = that tab.
+let snapshotReplyTab: string | null | undefined;
 let snapshotDelayMs = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const INPUT_ROUTES = new Set(['click', 'input', 'drag', 'click-download', 'fill', 'upload-file']);
@@ -72,7 +74,11 @@ const server = http.createServer((req, res) => {
       return reply({ state: state === 'fenced' ? 'unseen' : state });
     }
     if (route === 'snapshot') {
-      const send = () => reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts });
+      // Electron names the view that captured this reply: the session's active tab when the request arrived.
+      const liveState = require('./browser/state') as typeof import('./browser/state');
+      const capturedTab = String(liveState.inHouseSessions.get('fag-a-chat')?.activeTabId || '');
+      const tabId = snapshotReplyTab === undefined ? capturedTab : snapshotReplyTab;
+      const send = () => reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts, ...(tabId === null ? {} : { tabId }) });
       if (snapshotDelayMs > 0) { setTimeout(send, snapshotDelayMs); return; }
       return send();
     }
@@ -427,8 +433,9 @@ async function main() {
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
     const assertAt = click.indexOf('await assertNativeDispatchTarget(');
     const recheckAt = click.indexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');", assertAt);
-    const lastRecheck = click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');");
-    assert.ok(assertAt > 0 && recheckAt > assertAt && lastRecheck < click.indexOf('clickNativeAt('), 'active() re-checked after the awaited target check and right before input');
+    // The waiter is re-checked after the awaited target check, and again at the dispatch itself: that guard is passed into clickNativeAt and runs before the first event.
+    const dispatchAt = click.indexOf('() => { if (downloadTabChanged())');
+    assert.ok(assertAt > 0 && recheckAt > assertAt && dispatchAt > click.indexOf('clickNativeAt('), 'active() re-checked after the awaited target check and at the dispatch');
     assert.match(click, /const downloadTabChanged = \(\) => !!expectedWC && \(!active\(\) \|\| wc !== expectedWC/);
     // Gateway: a timeout or a closed tab does not prove the click was sent.
     const E = inapp.InAppInputError;
@@ -664,6 +671,16 @@ async function main() {
     assert.equal(requests.slice(before).filter((r) => r.route === 'input').length, 0);
   });
 
+  await check('#1088: a failed frame scan (framesScanned null) is unknown coverage, never a complete read', async () => {
+    // The producer reports null (not 0) when collectNativeFrameElements throws; an empty point must stay unreadable.
+    snapshotElements = SMALL_ELEMENTS;
+    snapshotFacts = { ...FULL_READ, framesScanned: null, frameScanFailed: true };
+    assert.match(await run('browser_vision_click', { x: 500, y: 500 }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    // Restoring a real zero (a genuinely empty frame set) makes the same empty point trustworthy again.
+    snapshotFacts = { ...FULL_READ, framesScanned: 0 };
+    assert.doesNotMatch(await run('browser_vision_click', { x: 500, y: 500 }), /UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/, 'a real zero frame count is still trusted');
+  });
+
   await check('finding 1: an empty point is trusted only when the read is complete (no child frame scanned, no frame rows)', async () => {
     const before = requests.length;
     // Same empty point (500, 500), but a child frame was scanned: its scan may have failed or hit its own limit.
@@ -813,7 +830,7 @@ async function main() {
   });
 
   await check('round 2 item 3: a click-and-download op stays running until its click settles, not when the download waiter does', async () => {
-    assert.match(mainSrc, /captureClickedDownload\(wc, payload,\s+active => trackNativeOperationInput\(payload, clickNativeBrowserSurface\(payload, wc, active\)\)\)/, 'the click callback is tracked by the op');
+    assert.match(mainSrc, /captureClickedDownload\(wc, payload,\s+active => trackNativeOperationInput\(payload, clickNativeBrowserSurface\(payload, wc, active, p => trackNativeOperationInput\(payload, p\)\)\)\)/, 'the click callback is tracked by the op, and its raw gesture is tracked too');
     const env = electronEnvelope({ wc: { isDestroyed: () => false, executeJavaScript: async () => {} }, meta: {} });
     assert.equal(typeof env.track, 'function', 'the envelope tracks route input');
     let finishClick!: () => void;
@@ -868,8 +885,11 @@ async function main() {
     assert.ok(busyAt > 0 && input.indexOf('await armNativeOperationDialog(payload);', busyAt) > busyAt && input.indexOf('await armNativeOperationDialog(payload);', busyAt) < input.indexOf("dbg.sendCommand('Input.dispatchKeyEvent'"), 'key: refusal check, arm, then keys');
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
     const armAt = click.indexOf('await armNativeOperationDialog(payload);');
-    assert.ok(armAt > click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');"), 'download: armed after its last refusal check');
+    const preArmCheck = click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');", armAt);
+    assert.ok(preArmCheck > 0 && armAt > preArmCheck, 'download: armed after its last pre-arm refusal check');
     assert.doesNotMatch(click.slice(armAt, click.indexOf('clickNativeAt(')), /throw /, 'no refusal between the arm and the click');
+    // The dispatch re-check is the only refusal after the arm: passed into clickNativeAt, so it runs before the first event.
+    assert.ok(click.indexOf('() => { if (downloadTabChanged())') > click.indexOf('clickNativeAt(') && click.indexOf('clickNativeAt(') > armAt, 'dispatch re-check runs after the arm, before the first event');
   });
 
   await check('round 2 item 5: a snapshot that started before the lost op was reported done does not unlock the tab', async () => {
@@ -891,6 +911,90 @@ async function main() {
     await publish();
     assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'a snapshot started after it unlocks');
   });
+
+  // #1088: freshness is credited only to the tab Electron names as the captured one, never to whichever tab is active at reply time.
+  const waitForSnapshotRequest = async (from: number) => {
+    for (let i = 0; i < 400 && !requests.slice(from).some((r) => r.route === 'snapshot'); i++) await sleep(5);
+    assert.ok(requests.slice(from).some((r) => r.route === 'snapshot'), 'the snapshot request reached the gateway');
+  };
+  const resetSnapshotMock = () => { snapshotDelayMs = 0; snapshotReplyTab = undefined; };
+  await check('#1088 a tab switch during an in-flight snapshot never unlocks the other tab; ordinary success unlocks the origin', async () => {
+    const sess = state.inHouseSessions.get(SID)!;
+    try {
+      // t1 holds a lost op that is now reported done; only a fresh snapshot of t1 may unlock it.
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      // A snapshot is requested on t2 (B) and captured there; the user switches to t1 mid-flight.
+      sess.activeTabId = 't2';
+      snapshotDelayMs = 80;
+      const from = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      await waitForSnapshotRequest(from);
+      sess.activeTabId = 't1';
+      assert.doesNotMatch(await pending, /^ERROR/);
+      resetSnapshotMock();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, "t1 stays locked: B's snapshot did not credit t1");
+      // Control: an ordinary snapshot of t1 with no switch unlocks t1.
+      await publish();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'ordinary success unlocks the originating tab');
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
+  await check('#1088 switching away and back during an in-flight snapshot never credits the other tab', async () => {
+    const sess = state.inHouseSessions.get(SID)!;
+    try {
+      // t1 holds a lost op that is now reported done; a snapshot captured on t2 must not unlock it.
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      // The snapshot is requested on t2; the user switches to t1 and back to t2 before the reply.
+      sess.activeTabId = 't2';
+      snapshotDelayMs = 80;
+      const from = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      await waitForSnapshotRequest(from);
+      sess.activeTabId = 't1';
+      await sleep(10);
+      sess.activeTabId = 't2';
+      assert.doesNotMatch(await pending, /^ERROR/);
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, "t1 stays locked: a snapshot that left and came back never credited t1");
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
+
+  await check('#1088 a reply from a tab other than the cached active tab, or with no tab identity, fails closed; an explicit true-origin reply unlocks', async () => {
+    const sess = state.inHouseSessions.get(SID)!;
+    try {
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      for (const reply of ['t2', null] as const) {
+        // The cache says t1, but the reply names t2 (stale cache) or names no tab at all.
+        snapshotReplyTab = reply;
+        assert.match(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR: In-house browser snapshot is not from the active tab/, `refused reply=${reply}`);
+        assert.equal(sess.activeTabId, 't1', 'the tab mapping is not moved by a mismatched reply');
+        assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, `t1 stays locked after reply=${reply}`);
+      }
+      // Explicit true origin: the reply names t1, the cached active tab.
+      snapshotReplyTab = 't1';
+      assert.doesNotMatch(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR/);
+      resetSnapshotMock();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'an explicit true-origin reply unlocks t1');
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
 
   await check('round 2 item 6: scroll and scroll-collect wheel input take the per-tab op slot', async () => {
     await publish();

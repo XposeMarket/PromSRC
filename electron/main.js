@@ -3969,7 +3969,10 @@ async function snapshotNativeBrowserSurface(sessionId = '') {
   // userGesture false: reading the page must never give it user activation.
   const result = await withNativePageTimeout(wc.executeJavaScript(buildNativeSnapshotScript(), false), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the snapshot');
   let framed = { elements: [], refs: new Map(), scanned: 0 };
+  let frameScanFailed = false;
   try { framed = await collectNativeFrameElements(wc, result); } catch (error) {
+    // A failed scan is unknown coverage, not zero frames: report null so callers never read it as complete.
+    frameScanFailed = true;
     writeGatewayLog(`[main][native-browser-snapshot] frame scan failed: ${error?.message || error}\n`);
   }
   meta.frameRefs = framed.refs;
@@ -3977,7 +3980,7 @@ async function snapshotNativeBrowserSurface(sessionId = '') {
   meta.title = String(result?.title || meta.title || '');
   if (partition === presentedNativePartition) broadcastNativeBrowserState();
   const { frames: _frames, ...rest } = result || {};
-  return { ...rest, elements: [...(result?.elements || []), ...framed.elements], framesScanned: framed.scanned, snapshot: formatNativeSnapshot(result, framed.elements) };
+  return { ...rest, elements: [...(result?.elements || []), ...framed.elements], framesScanned: frameScanFailed ? null : framed.scanned, frameScanFailed, snapshot: formatNativeSnapshot(result, framed.elements), tabId: String(meta.tabId || '') };
 }
 
 // Kept for main-frame scripts (fill helpers): a ref or selector, searched
@@ -4010,12 +4013,14 @@ async function locateNativeElement(payload = {}, sessionId = '') {
 }
 
 
-async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true) {
+async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true, beforeDispatch = null) {
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   let pressed = false;
   try {
+    // Last refusal check, right before the first trusted event: if it throws, nothing is sent.
+    if (beforeDispatch) beforeDispatch();
     // Hidden hosts may need a pointer update for the first hit test after
     // parking, but awaiting CDP mouseMoved stalls until their next paint (~1s).
     // Electron queues mouseMove synchronously ahead of the trusted CDP press.
@@ -4120,12 +4125,21 @@ const CONTEXT_MENU_PROBE_READ = `(() => {
 })()`;
 
 // probeRun runs the contextmenu probe in the frame that holds the target.
-async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
+async function clickNativeAt(view, wc, x, y, button, probeRun = null, beforeDispatch = null, track = null) {
   const meta = nativeViewMeta(view);
   const right = button === 'right';
   const probe = (code, what) => (probeRun ? probeRun(code) : withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what));
   if (right) await probe(CONTEXT_MENU_PROBE_ARM, 'the right-click').catch(() => null);
-  await withNativePageTimeout(sendNativeMouseClick(wc, x, y, right ? 'right' : 'left', meta.visible), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the click');
+  // Track the RAW gesture as it starts, not the timeout race around it: the race can settle while focus, press or release still run, and the operation must wait for them.
+  const deadline = Date.now() + NATIVE_BROWSER_PAGE_TIMEOUT_MS;
+  const dispatchGuard = () => {
+    if (beforeDispatch) beforeDispatch();
+    // Click-specific deadline: a click that reaches its first event after its own timeout never sends, even while the download waiter is still active.
+    if (Date.now() >= deadline) throw new Error('The click timed out before it was sent.');
+  };
+  const gesture = sendNativeMouseClick(wc, x, y, right ? 'right' : 'left', meta.visible, dispatchGuard);
+  if (track) track(gesture);
+  await withNativePageTimeout(gesture, NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the click');
   if (!right) return {};
   const seen = await probe(CONTEXT_MENU_PROBE_READ, 'the right-click check').catch(() => null);
   if (Number(seen) > 0) return { contextMenu: true };
@@ -4235,7 +4249,7 @@ async function assertNativeDispatchTarget(expect, ctx) {
   nativeDispatchGenerations.set(ctx.wc, expect.generation);
 }
 
-async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
+async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true, track = null) {
   const sessionId = payload.sessionId || '';
   const startWC = requireNativeViewForSession(sessionId).wc;
   const fresh = await snapshotNativeBrowserSurface(sessionId).catch(() => null);
@@ -4259,7 +4273,9 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   await armNativeOperationDialog(payload);
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
-  const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
+  // The arm awaits the page, so the download waiter can settle meanwhile: re-check at the dispatch itself.
+  const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null,
+    () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.'); }, track);
   return { ...located, ...checked };
 }
 
@@ -4448,9 +4464,10 @@ async function inputNativeBrowserSurface(payload = {}) {
     const moved = !!(before && after && (before.y !== after.y || before.x !== after.x));
     return { ok: true, moved, method, before, after };
   } else if (action === 'click') {
-    await armNativeOperationDialog(payload);
+    // Paint refusal first; the dialog answer is armed only after it passed.
     await leaseNativeBrowserActivity(view);
     await ensureNativeHiddenSurfacePaint(view);
+    await armNativeOperationDialog(payload);
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
     const y = Math.max(0, Math.round(Number(payload.y || 0)));
     const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left');
@@ -5071,8 +5088,13 @@ function trackNativeOperationInput(payload, input) {
   return input;
 }
 async function settleNativeOperationInputs(payload) {
-  const list = nativeOperationInputs.get(payload) || [];
-  for (let i = 0; i < list.length; i += 1) await Promise.resolve(list[i]).catch(() => {});
+  // Drain until none is pending: an input can be tracked while an earlier one settles.
+  for (let seen = 0; ;) {
+    const list = nativeOperationInputs.get(payload) || [];
+    if (seen >= list.length) break;
+    await Promise.resolve(list[seen]).catch(() => {});
+    seen += 1;
+  }
   nativeOperationInputs.delete(payload);
 }
 
@@ -5127,11 +5149,11 @@ async function routeNativeBrowserRpc(pathName, payload) {
     case '/open': return openNativeBrowserSurface(payload);
     case '/navigate': return navigateNativeBrowserSurface(payload);
     case '/snapshot': return snapshotNativeBrowserSurface(payload.sessionId);
-    case '/click': return clickNativeBrowserSurface(payload);
+    case '/click': return clickNativeBrowserSurface(payload, null, undefined, p => trackNativeOperationInput(payload, p));
     case '/click-download': {
       const { wc } = requireNativeViewForSession(payload.sessionId);
       return require('./browser-download.cjs').captureClickedDownload(wc, payload,
-        active => trackNativeOperationInput(payload, clickNativeBrowserSurface(payload, wc, active)));
+        active => trackNativeOperationInput(payload, clickNativeBrowserSurface(payload, wc, active, p => trackNativeOperationInput(payload, p))));
     }
     case '/fill': return fillNativeBrowserSurface(payload);
     case '/upload-file': {
