@@ -310,7 +310,14 @@ function syncElectronTitlebarTheme() {
   const symbolColor = styles.getPropertyValue('--text').trim()
     || styles.getPropertyValue('--fg').trim();
   if (!color || !symbolColor) return;
-  Promise.resolve(bridge.setTitleBarTheme({ color, symbolColor })).catch(() => {});
+  // Resolve CSS colors (including alpha/color-mix) to a bounded sRGB palette for WPF.
+  const ctx = document.createElement('canvas').getContext('2d');
+  const palette = ctx && ['--panel','--panel-2','--text','--muted','--brand','--line-strong'].map(token => {
+    ctx.fillStyle = color; ctx.fillRect(0,0,1,1);
+    ctx.fillStyle = styles.getPropertyValue(token).trim(); ctx.fillRect(0,0,1,1);
+    return '#' + Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3), v => v.toString(16).padStart(2,'0')).join('');
+  });
+  Promise.resolve(bridge.setTitleBarTheme({ color, symbolColor, palette })).catch(() => {});
 }
 
 function updateThemeToggle(themeId, themeBase, themeLabel) {
