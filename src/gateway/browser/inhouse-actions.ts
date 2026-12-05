@@ -88,10 +88,13 @@ export async function browserSnapshotInHouse(sessionId: string, options: { publi
   // Pin the tab this snapshot is requested for BEFORE any await: the active
   // tab can change while the request is in flight, and freshness credit must
   // never follow whichever tab is active at reply time.
-  const originTabId = String(getInHouseSession(resolved)?.activeTabId || '').trim();
+  let originTabId = String(getInHouseSession(resolved)?.activeTabId || '').trim();
   const recovery = await recoverInHouseSessionMapping(resolved);
   if (recovery?.error) return recovery.error;
   if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
+  // A recovered session (e.g. after a gateway restart) had no mapping to pin. Adopt the
+  // tab Electron reported during recovery, still before the snapshot request is sent.
+  if (!originTabId) originTabId = String(getInHouseSession(resolved)?.activeTabId || '').trim();
   const publish = options.publish !== false;
   try {
     // Stamped at the START: a snapshot already running when a lost op was

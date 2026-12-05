@@ -130,8 +130,11 @@ async function main() {
         return reply({ url: 'http://127.0.0.1/compose.html', title: 'Compose', snapshot: 'Page: Compose\nURL: http://127.0.0.1/compose.html\nElements (3):\n@1 [button] Continue\n@2 [button] Send\n@3 [div] Card B',
           elements: [{ ref: 1, role: 'button', tag: 'button', name: 'Continue', isInput: false }, { ref: 2, role: 'button', tag: 'button', name: 'Send', isInput: false }, { ref: 3, role: 'div', tag: 'div', name: 'Card B', isInput: false }],
           // Completeness facts Electron's snapshot carries: an empty point is trusted only on a complete read.
-          viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 });
+          viewportWidth: 1280, viewportHeight: 800, framesScanned: 0,
+          // Electron names the view that captured this reply (the chat's active tab, t1).
+          tabId: 't1' });
       }
+      if (route === 'state') return reply({ sessionId: body.sessionId, attached: true, url: 'http://127.0.0.1/compose.html', title: 'Compose', activeTabId: 't1', tabs: [{ id: 't1', url: 'http://127.0.0.1/compose.html', title: 'Compose', active: true }] });
       if (route === 'click') return reply({ ok: true, role: 'button', name: 'Continue' });
       if (route === 'viewport') return reply({ ok: true, summary: body.mobile ? 'The page is 390x844 CSS px (phone emulation, touch on).' : 'The page is 967x797 CSS px. It follows the browser panel on screen (967x797).' });
       return reply({});
@@ -203,6 +206,15 @@ async function main() {
       assert.match(await browserClickInHouse('chat-3', 1, { observe: 'none' } as any), /^ERROR: STALE \(observe again\): @1 is not in the browser snapshot rows you were shown.*Nothing was sent/);
       assert.match(await browserDragInHouse('chat-3', { ref: 1 }, { x: 5, y: 5 }, { observe: 'none' } as any), /^ERROR: STALE \(observe again\): @1 is not in the browser snapshot rows/);
       assert.equal(requests.length, sent, 'nothing reached Electron');
+    });
+    await checkR1('[r1-F1/#1088] a recovered session (no gateway mapping yet) adopts Electron\'s tab and its snapshot works', async () => {
+      // e.g. after a gateway restart: no in-house mapping exists until recovery reads Electron's state.
+      assert.equal(inHouseSessions.has('chat-4'), false);
+      assert.doesNotMatch(await browserSnapshotInHouse('chat-4'), /^ERROR/);
+      assert.equal(S.getBrowserRefLabel('chat-4', 2), 'button "Send"');
+      const gen = S.getInAppSnapshotGeneration('chat-4');
+      assert.match(await browserClickInHouse('chat-4', 1, { observe: 'none', snapshotGeneration: gen } as any), /^Clicked @1/);
+      assert.equal(requests.at(-1)?.body.expect?.tabId, 't1');
     });
     await checkR1('[r2-F3] a Playwright ref drag is refused while the gate is on; nothing reaches the page', async () => {
       let moves = 0;
