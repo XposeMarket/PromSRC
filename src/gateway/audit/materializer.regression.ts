@@ -55,7 +55,8 @@ try {
   const proposalsDir = path.join(workspace, 'proposals', 'archive');
   fs.mkdirSync(proposalsDir, { recursive: true });
   fs.writeFileSync(path.join(proposalsDir, 'prop_bom.json'), `\uFEFF${JSON.stringify({ id: 'prop_bom', token: 'Bearer bom-secret' })}`);
-  fs.writeFileSync(path.join(proposalsDir, 'prop_broken.json'), '{"id": "prop_broken", "authorization": "Bearer broken-secret",');
+  const broken = '{"id":"prop_broken","password":"fixture-marker",';
+  fs.writeFileSync(path.join(proposalsDir, 'prop_broken.json'), broken);
   const withBom = materializeAuditSnapshot(configDir, workspace);
   assert.equal(withBom.stats.errors, 0, 'BOM/malformed JSON must not count as materializer errors');
   const auditFiles: string[] = [];
@@ -73,7 +74,8 @@ try {
   const bomText = fs.readFileSync(bomMirror!, 'utf8');
   assert.equal(JSON.parse(bomText).id, 'prop_bom');
   assert.equal(bomText.includes('bom-secret'), false);
-  assert.equal(fs.readFileSync(brokenMirror!, 'utf8').includes('broken-secret'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(brokenMirror!, 'utf8')), { _audit: 'Malformed JSON; contents withheld' });
+  assert.equal(fs.readFileSync(path.join(proposalsDir, 'prop_broken.json'), 'utf8'), broken);
   const globalIndex = JSON.parse(fs.readFileSync(path.join(workspace, 'audit', '_index', 'global.json'), 'utf8'));
   assert.notEqual(globalIndex.freshness?.status ?? globalIndex.status, 'error');
   console.log(JSON.stringify({ excluded: excluded.stats, limited: limited.stats, streamed: streamed.stats, withBom: withBom.stats }, null, 2));

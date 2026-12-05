@@ -257,9 +257,7 @@ function materializeRedactedFile(filePath: string, destAbs: string, limits: Audi
       const raw = fs.readFileSync(filePath, 'utf8');
       inputBytes = Buffer.byteLength(raw, 'utf8');
       // Windows PowerShell 5 writes UTF-8 with a BOM, which JSON.parse rejects.
-      // Strip it, and if the file still isn't valid JSON, mirror it as scrubbed
-      // text instead of failing: a single unparseable file must not keep the
-      // whole mirror in an "error" state on every run.
+      // Without a parsed structure we cannot reliably redact secrets by key.
       const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
       let parsed: unknown;
       let parsedOk = false;
@@ -275,10 +273,9 @@ function materializeRedactedFile(filePath: string, destAbs: string, limits: Audi
         parseStatus = 'json';
         writeOutput(`${JSON.stringify(clean.value, null, 2)}\n`);
       } else {
-        const clean = scrubAuditText(text);
-        redactions += clean.redactions;
-        parseStatus = 'json_invalid_text';
-        writeOutput(clean.value.endsWith('\n') ? clean.value : `${clean.value}\n`);
+        redactions++;
+        parseStatus = 'json_invalid_omitted';
+        writeOutput('{"_audit":"Malformed JSON; contents withheld"}\n');
       }
     } else if (ext === '.jsonl' || ext === '.ndjson') {
       let malformed = false;
