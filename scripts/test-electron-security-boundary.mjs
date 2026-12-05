@@ -120,7 +120,8 @@ for (const channel of ['get-app-version', 'external-link:open', 'select-canvas-p
 }
 assert.match(mainSource, /autoUpdater\.autoDownload\s*=\s*false/);
 assert.match(mainSource, /autoUpdater\.autoInstallOnAppQuit\s*=\s*false/);
-assert.match(mainSource, /autoUpdater\.verifyUpdateCodeSignature\s*=\s*false/);
+assert.doesNotMatch(mainSource, /autoUpdater\.verifyUpdateCodeSignature\s*=/);
+assert.match(mainSource, /await autoUpdater\.verifyUpdateCodeSignature\(publishers, candidate\)/);
 assert.match(mainSource, /canonicalUpdaterApi\.createVersionedStateBackup/);
 assert.match(mainSource, /canonicalUpdaterApi\.writePendingValidation/);
 assert.match(mainSource, /completePendingCanonicalValidation/);
@@ -159,8 +160,8 @@ assert.match(canonicalUpdaterSource, /acquireUpdateLock/);
 assert.match(canonicalUpdaterSource, /verifyFileSha512/);
 assert.match(canonicalUpdaterSource, /copyFileSync/);
 assert.match(publicBuilderSource, /forceCodeSigning:\s*true/);
-assert.match(publicBuilderSource, /verifyUpdateCodeSignature:\s*false/);
-assert.match(publicBuilderSource, /signAndEditExecutable:\s*false/);
+assert.match(publicBuilderSource, /verifyUpdateCodeSignature:\s*true/);
+assert.match(publicBuilderSource, /signAndEditExecutable:\s*true/);
 assert.match(cliSource, /requestRunningGatewayUpdate/);
 assert.doesNotMatch(cliSource, /git fetch --quiet/);
 assert.doesNotMatch(cliSource, /npm view .* version/);
