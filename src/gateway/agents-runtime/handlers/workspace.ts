@@ -1663,12 +1663,17 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
       case 'git_branch': {
         try {
           const action = String(args.action || 'list').trim().toLowerCase();
-          if (action === 'list') return runCapturedToolCommand('git branch --all --verbose', workspacePath, 120000);
+          if (action === 'list') {
+            if (args.branch != null || args.start_point != null) throw new Error('Branch listing takes no branch or start_point.');
+            return runCapturedToolCommand('git branch --all --verbose', workspacePath, 120000);
+          }
+          if (action !== 'create' && args.start_point != null) throw new Error('start_point is only valid for create.');
           const branch = String(args.branch || '').trim();
-          if (!/^[A-Za-z0-9._\/-]+$/.test(branch)) return { name, args, result: 'ERROR: branch is required and must be a safe branch name.', error: true };
+          if (!/^(?!-)[A-Za-z0-9._\/-]+$/.test(branch)) return { name, args, result: 'ERROR: branch is required and must be a safe branch name.', error: true };
           if (action === 'create') {
             const startPoint = String(args.start_point || '').trim();
-            return runCapturedToolCommand(`git branch ${quoteArg(branch)}${startPoint ? ` ${quoteArg(startPoint)}` : ''}`, workspacePath, 120000);
+            if (startPoint && !/^(?!-)[A-Za-z0-9._/~^-]+$/.test(startPoint)) throw new Error('start_point must be a safe ref or revision.');
+            return runCapturedToolCommand(`git branch -- ${quoteArg(branch)}${startPoint ? ` ${quoteArg(startPoint)}` : ''}`, workspacePath, 120000);
           }
           if (action === 'switch' || action === 'checkout') {
             return runCapturedToolCommand(`git switch ${quoteArg(branch)}`, workspacePath, 120000);

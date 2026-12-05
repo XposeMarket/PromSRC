@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getConfig } from '../config/config.js';
 import { getProviderKey } from './providers.js';
+import { fetchFalSubmitSchema } from './fal-schema.js';
 import { listCuratedModels, listModels, setSyncedFalModels, type MediaModelManifest } from './catalog.js';
 
 const TTL_MS = 24 * 60 * 60 * 1000;
@@ -89,13 +90,7 @@ export async function hydrateFalModelSchema(model: MediaModelManifest): Promise<
   if (!pendingSchema) {
     pendingSchema = (async () => {
       try {
-        const schemaEndpoint = model.endpoint.replace(/^fal-ai\//, '');
-        const url = `https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=${encodeURIComponent(schemaEndpoint)}`;
-        const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-        if (!response.ok) return;
-        const root: any = await response.json();
-        const post = root.paths?.[`/${schemaEndpoint}`]?.post;
-        if (!post) return;
+        const { root, post } = await fetchFalSubmitSchema(model.endpoint, 10_000);
         const schema = schemaRef(root, post.requestBody?.content?.['application/json']?.schema);
         const props = schema?.properties || {};
         const limits = { ...(model.limits || {}) };

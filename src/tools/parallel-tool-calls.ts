@@ -53,7 +53,6 @@ export const PARALLEL_SAFE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'git_status',
   'git_diff',
   'git_log',
-  'git_branch',
   'code_outline',
   'get_symbols',
   'go_to_definition',
@@ -159,8 +158,10 @@ export function isParallelSafeToolCall(call: ParallelToolCall): boolean {
     return new Set(['read', 'batch_read', 'list', 'list_files', 'tree', 'exists', 'stats', 'grep', 'search', 'validate', 'validate_syntax', 'syntax']).has(String(args.action || '').toLowerCase());
   }
   if (name === 'workspace_git') {
-    return new Set(['status', 'diff', 'log', 'branch']).has(String(args.action || '').toLowerCase());
+    if (String(args.action).toLowerCase() === 'branch') return (args.branch_action ?? 'list') === 'list' && args.branch == null && args.start_point == null;
+    return new Set(['status', 'diff', 'log']).has(String(args.action || '').toLowerCase());
   }
+  if (name === 'git_branch') return (args.action ?? 'list') === 'list' && args.branch == null && args.start_point == null;
   const readOnlyActions = READ_ONLY_ACTIONS_BY_TOOL[name];
   if (readOnlyActions) {
     const action = String(args.action || '').toLowerCase();

@@ -13,6 +13,17 @@ fs.mkdirSync(process.env.PROMETHEUS_WORKSPACE_DIR, { recursive: true });
 // output file passed. The user received the stub instead of the brief.
 async function main() {
   const { CronScheduler, summarizeVerifiedScheduledResult } = await import('./cron-scheduler');
+  const { runWithManagerSingleFlight } = await import('../teams/team-manager-runner');
+  let release!: () => void;
+  const incumbent = runWithManagerSingleFlight('fixture-team', 'conversation', '', () => new Promise<void>(resolve => { release = resolve; }));
+  await Promise.resolve();
+  const transitions: string[] = [];
+  const jobs = ['first', 'second'].map(name => runWithManagerSingleFlight('fixture-team', 'conversation', name, async () => name, undefined,
+    { waiting: () => transitions.push('wait:' + name), acquired: () => transitions.push('run:' + name) }));
+  assert.deepEqual(transitions, ['wait:first', 'wait:second']);
+  release(); await incumbent;
+  assert.deepEqual(await Promise.all(jobs), [{ queued: false, value: 'first' }, { queued: false, value: 'second' }]);
+  assert.deepEqual(transitions.slice(2), ['run:first', 'run:second']);
   const workspace = process.env.PROMETHEUS_WORKSPACE_DIR!;
   const brief = `**Weekly brief**\n\n**Do this week:** Nothing.\n\n${'A holding line with a dated price and dividend note. '.repeat(30)}`;
   assert.ok(brief.length > 1200 && brief.length < 3000, 'fixture must exceed the old 1,200-char cutoff and fit lastResult');
@@ -57,6 +68,18 @@ async function main() {
   await scheduler.runJobNow(contractJob.id);
   assert.match(String(current(contractJob.id).lastResult), /^ERROR: Scheduled result contract failed\./);
   assert.equal(current(contractJob.id).consecutiveErrors, 1, 'contract failure must count as an error run');
+
+  const { loadScheduleMemory, loadRunLog } = await import('./schedule-memory');
+  const { loadTask } = await import('../tasks/task-store');
+  for (const [job, success] of [[longJob, true], [contractJob, false]] as const) {
+    const summary = loadScheduleMemory(job.id)!.runSummaries.at(-1)!;
+    assert.equal(summary.success, success);
+    assert.equal(summary.status, success ? 'complete' : 'failed');
+    const run = loadRunLog(job.id).runs.at(-1)!;
+    assert.equal(run.status, summary.status);
+    assert.equal(loadTask(run.taskId)?.status, summary.status);
+  }
+  assert.match(notifications.at(-1) || '', /Scheduled result contract failed/);
 
   // 4. Helper edge cases: failed verification never rewrites, plural paths read correctly.
   assert.equal(summarizeVerifiedScheduledResult('Done.', { allPassed: false, paths: [] }), 'Done.');
