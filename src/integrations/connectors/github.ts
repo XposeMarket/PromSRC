@@ -188,7 +188,7 @@ export class GitHubConnector extends OAuthConnector {
    * first-class tool. Callers must validate the path; this never follows a
    * foreign host.
    */
-  async apiRequest(method: string, path: string, body?: any): Promise<{ status: number; ok: boolean; data: any }> {
+  async apiRequest(method: string, path: string, body?: any, signal?: AbortSignal): Promise<{ status: number; ok: boolean; data: any }> {
     const token = await this.getValidAccessToken();
     const hasBody = body !== undefined && method !== 'GET' && method !== 'HEAD';
     const res = await fetch(`https://api.github.com${path}`, {
@@ -200,6 +200,7 @@ export class GitHubConnector extends OAuthConnector {
         'X-GitHub-Api-Version': '2022-11-28',
         ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
       },
+      signal,
       body: hasBody ? JSON.stringify(body) : undefined,
     });
     const text = method === 'HEAD' ? '' : await res.text().catch(() => '');

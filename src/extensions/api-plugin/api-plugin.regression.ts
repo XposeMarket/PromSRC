@@ -109,6 +109,55 @@ async function main(): Promise<void> {
   assert.equal(spec.normalizeApiKey('a b', 'bearer'), '');
   assert.equal(spec.normalizeApiKey('short12', 'bearer'), '', 'keys too short to scrub are refused');
 
+  const queue = parseExtensionDescriptor(create.buildApiPluginManifest({ ...FAL, base_url: 'https://queue.fal.run', check_path: '/fixture' }), '(fixture)');
+  const statusPath = '/fal-ai/fixture/requests/job-id/status';
+  const read = (wait_ms: number, method = 'GET', signal?: AbortSignal) =>
+    runtime.executeApiPluginRequest(queue, 'fal-good-key-1', { path: statusPath, method, wait_ms }, { fetchImpl, lookup }, signal);
+  let polls = 0;
+  responder = () => json(200, { status: ++polls === 1 ? 'IN_PROGRESS' : 'COMPLETED', response_url: '/result' });
+  assert.match((await read(9000)).result, /COMPLETED/);
+  assert.equal(polls, 2);
+  assert.equal((await read(100, 'POST')).error, true);
+  assert.equal((await read(25001)).error, true);
+  assert.equal(polls, 2, 'invalid waits issue no requests');
+  responder = () => json(200, { status: 'IN_QUEUE' });
+  assert.match((await read(50)).result, /deadline reached \(last observed in_queue\)/);
+  const cancel = new AbortController();
+  cancel.abort();
+  assert.match((await read(100, 'GET', cancel.signal)).result, /cancelled/);
+  responder = () => json(429, { status: 'IN_QUEUE' });
+  assert.match((await read(100)).result, /429/);
+  const { jobStatusPath } = await import('./remote-job-wait');
+  for (const suffix of ['actions/runs/123', 'actions/jobs/4', 'check-runs/5']) assert.ok(jobStatusPath('github', 'GET', '/repos/org/repo/' + suffix));
+  assert.equal(jobStatusPath('github', 'GET', '/repos/org/repo/actions/runs'), false);
+  const connectorRegistry = await import('../../integrations/connector-registry');
+  connectorRegistry.initConnectorRegistry(configDir);
+  const github = connectorRegistry.getConnector('github') as import('../../integrations/connectors/github').GitHubConnector;
+  github.isConnected = () => true;
+  let githubPolls = 0;
+  github.apiRequest = async (method, path, body, signal) => {
+    assert.equal(method, 'GET');
+    assert.equal(path, '/repos/org/repo/check-runs/5');
+    assert.equal(body, undefined);
+    assert.ok(signal instanceof AbortSignal);
+    return { status: 200, ok: true, data: ++githubPolls === 1 ? { status: 'queued' } : { status: 'completed', conclusion: 'failure' } };
+  };
+  try {
+    type Tool = import('../runtime-api').PrometheusExtensionTool;
+    const nativeTools = new Map<string, Tool>();
+    const { default: githubExtension } = await import('../bundled/connectors/github/runtime');
+    const registrar = { registerConnector() {}, registerTool(tool: Tool) { nativeTools.set(tool.name, tool); } };
+    githubExtension.register(registrar as unknown as import('../runtime-api').PrometheusExtensionApi);
+    const finishedCheck = await nativeTools.get('connector_github_api_request')!.execute(
+      { path: '/repos/org/repo/check-runs/5', wait_ms: 9000 },
+      { extensionId: 'github', trustLevel: 'bundled', getCredential: () => undefined },
+    );
+    assert.match(finishedCheck.result, /"conclusion": "failure"/);
+    assert.equal(githubPolls, 2);
+  } finally {
+    connectorRegistry.initConnectorRegistry(configDir);
+  }
+
   // ── 2. Key check: the no-key leg must fail, the key never goes to a public path ──
   responder = (call) => (call.headers.authorization === 'Key fal-good-key-1' ? json(200, { prices: [] }) : json(401, { detail: 'Unauthorized' }));
   calls.length = 0;

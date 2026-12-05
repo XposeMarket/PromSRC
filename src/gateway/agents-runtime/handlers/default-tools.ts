@@ -2492,7 +2492,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           if (!extensionRegistry.isToolAvailable(name)) {
             return { name, args, result: `Connector tool "${name}" is not available for a connected extension. Connect or enable the connector before use.`, error: true };
           }
-          const connResult = await extensionRegistry.executeTool(name, args);
+          const connResult = await extensionRegistry.executeTool(name, args, deps.abortSignal?.signal);
           return { name, args, ...connResult };
         }
 
