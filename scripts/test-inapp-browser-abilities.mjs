@@ -66,8 +66,10 @@ check('dragPointer', (v) => {
 });
 check('dragPointer', () => {
   const h = r.dragHtml5; const p = r.dragPointer;
+  assert.equal(h.guards.hover, 1, 'html5: one pre-hover guard');
   assert.equal(h.guards.press, 1, 'html5: one pre-press guard');
   assert.ok(h.guards.drop >= 4, `html5: every move, dragEnter, dragOver and the drop were guarded (${h.guards.drop})`);
+  assert.equal(p.guards.hover, 1, 'pointer: one pre-hover guard');
   assert.equal(p.guards.press, 1, 'pointer: one pre-press guard');
   assert.equal(p.guards.drop, p.pathLength + 1, 'pointer: each move plus the target release were guarded');
 });

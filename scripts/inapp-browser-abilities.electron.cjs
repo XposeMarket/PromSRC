@@ -160,8 +160,8 @@ app.whenReady().then(async () => {
     const to = await locateMain({ selector: '#drop' }, 'nearest');
     await wc.executeJavaScript(DRAG_PROBE_ARM, true);
     // Benign guards (never refuse): count that every step was guarded.
-    const guards = { press: 0, drop: 0 };
-    const gesture = await dragWithCdp(dbg, from, to, { steps: 10, beforePress: () => { guards.press += 1; }, beforeDrop: () => { guards.drop += 1; } });
+    const guards = { hover: 0, press: 0, drop: 0 };
+    const gesture = await dragWithCdp(dbg, from, to, { steps: 10, beforeHover: () => { guards.hover += 1; }, beforePress: () => { guards.press += 1; }, beforeDrop: () => { guards.drop += 1; } });
     await sleep(100);
     const probe = await wc.executeJavaScript(DRAG_PROBE_READ, true);
     return { ...describeNativeDrag(gesture.method, probe), events: (await events()).slice(-3), guards };
@@ -170,9 +170,9 @@ app.whenReady().then(async () => {
   await step('dragPointer', async () => {
     const knob = await locateMain({ selector: '#slider-knob' }, 'nearest');
     await wc.executeJavaScript(DRAG_PROBE_ARM, true);
-    const guards = { press: 0, drop: 0 };
+    const guards = { hover: 0, press: 0, drop: 0 };
     const to = { x: knob.x + 150, y: knob.y };
-    const gesture = await dragWithCdp(dbg, knob, to, { steps: 12, beforePress: () => { guards.press += 1; }, beforeDrop: () => { guards.drop += 1; } });
+    const gesture = await dragWithCdp(dbg, knob, to, { steps: 12, beforeHover: () => { guards.hover += 1; }, beforePress: () => { guards.press += 1; }, beforeDrop: () => { guards.drop += 1; } });
     await sleep(100);
     const probe = await wc.executeJavaScript(DRAG_PROBE_READ, true);
     return { ...describeNativeDrag(gesture.method, probe), last: await lastEvent(), guards, pathLength: nativeDragPath(knob, to, 12).length };

@@ -455,6 +455,9 @@ function makeDragEnv(opts = {}) {
         if (opts.interceptAtMove === env.moves) dbg.emit('message', {}, 'Input.dragIntercepted', { data: { items: [] } });
       }
       if (params.type === 'mouseMoved' && params.buttons === 0 && opts.switchTabOnHover) env.tabActive = false;
+    }
+    if (method === 'Input.setInterceptDrags' && params.enabled && opts.switchTabBeforeHover) env.tabActive = false;
+    if (method === 'Input.dispatchMouseEvent') {
       if (params.type === 'mouseReleased') await wait(opts.releaseDelay || 0);
     }
     env.log.push({ method, type: params.type, x: params.x, y: params.y, enabled: params.enabled });
@@ -511,7 +514,27 @@ test('#1116 f4: a normal HTML5 drag drops at the target', async () => {
   assert.deepEqual(env.dragEvents(), ['dragEnter', 'dragOver', 'drop']);
 });
 
-test('#1116 f4: a tab change before the press sends no press and grants no dialog answer', async () => {
+test('#1116 f4: a tab change before the initial hover sends no mouse event at all and grants no dialog answer', async () => {
+  const env = makeDragEnv({ switchTabBeforeHover: true });
+  await assert.rejects(env.drag(), /target_changed/);
+  await env.settle();
+  assert.equal(env.arms, 0, 'no dialog grant');
+  assert.deepEqual(env.mouse(), [], 'no hover, no press');
+  assert.deepEqual(env.log.filter((e) => e.method === 'Input.setInterceptDrags').map((e) => e.enabled), [true, false], 'interception turned off again');
+  assert.deepEqual(env.focus(), [true, false]);
+});
+
+test('#1116 f4: a drag past its deadline before the initial hover sends no mouse event', async () => {
+  const env = makeDragEnv({ timeoutMs: 1 });
+  const orig = env.wc.debugger.sendCommand;
+  env.wc.debugger.sendCommand = async (method, params) => { if (method === 'Input.setInterceptDrags' && params.enabled) await new Promise((r) => setTimeout(r, 15)); return orig(method, params); };
+  await assert.rejects(env.drag());
+  await env.settle();
+  assert.equal(env.arms, 0);
+  assert.deepEqual(env.mouse(), [], 'no hover after the deadline');
+});
+
+test('#1116 f4: a tab change during the initial hover sends the hover only: no press, no dialog answer', async () => {
   const env = makeDragEnv({ switchTabOnHover: true });
   await assert.rejects(env.drag(), /target_changed/);
   await env.settle();

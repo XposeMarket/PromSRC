@@ -4553,6 +4553,8 @@ async function dragNativeBrowserSurface(payload = {}) {
     await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     try {
       return await dragWithCdp(dbg, from, to, { steps: payload.steps,
+        // Deadline/tab only before the initial hover: no dialog activation there.
+        beforeHover: () => guard('hover'),
         beforePress: () => { guard('press'); dialog.activate(); },
         beforeDrop: () => guard('drop') });
     } finally {

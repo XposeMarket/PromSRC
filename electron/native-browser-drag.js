@@ -52,15 +52,17 @@ function nativeDragEnd(spec, label) {
  * Runs the gesture on an attached debugger. Returns { method: 'html5' | 'pointer' }.
  * Always releases the mouse and turns drag interception off again.
  *
- * beforePress() and beforeDrop() are synchronous refusal guards (deadline, tab,
- * dialog activation). beforePress runs right before the press: if it throws,
+ * beforeHover(), beforePress() and beforeDrop() are synchronous refusal guards.
+ * beforeHover (deadline/tab only, never dialog activation) runs right before the
+ * initial hover at the start point: if it throws, no mouse event is sent.
+ * beforePress (deadline, tab, dialog activation) runs right before the press: if it throws,
  * nothing is pressed. beforeDrop runs synchronously right before each move, each
  * HTML5 dragEnter/dragOver, and finally right before the drop / the release at
  * the target (the gesture only counts as dropping after that last call): if it throws,
  * the press in flight is cleaned up WITHOUT a drop: an intercepted HTML5 drag is
  * cancelled, the pointer goes back to the start point and is released there.
  */
-async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250, beforePress = null, beforeDrop = null } = {}) {
+async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250, beforeHover = null, beforePress = null, beforeDrop = null } = {}) {
   let intercepted = null;
   const onMessage = (_event, method, params) => {
     if (method === 'Input.dragIntercepted') intercepted = params?.data || null;
@@ -72,6 +74,7 @@ async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250, b
   let method = 'pointer';
   try {
     await dbg.sendCommand('Input.setInterceptDrags', { enabled: true });
+    if (beforeHover) beforeHover();
     await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y, buttons: 0 });
     if (beforePress) beforePress();
     pressed = true;
