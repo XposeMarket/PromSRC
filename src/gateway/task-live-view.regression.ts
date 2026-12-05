@@ -21,10 +21,13 @@ async function test() {
   assert.equal(v.get('one', 'wrong'), undefined);
   assert.equal(v.get('two', 'phone'), undefined);
   assert.throws(() => v.take(r));
-  complete();
-  await task;
+  const waiting = v.takeWhenIdle(r, () => {});
+  assert.equal(r.held, false);
+  assert.match(await v.agent('one', 'browser_click', async () => assert.fail(), deny), /phone has control/);
   await assert.rejects(v.input(r, async () => assert.fail()));
-  v.take(r);
+  complete();
+  await Promise.all([task, waiting]);
+  assert(r.held, 'one tap grants control after current operation finishes');
   let clicks = 0;
   await v.input(r, async () => {
     clicks++;

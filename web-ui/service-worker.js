@@ -19,7 +19,7 @@
 // only signal browsers use to decide whether to re-install the SW and purge
 // the old cache. If you forget to bump it, devices keep serving stale assets
 // even after `npm run build` + gateway restart.
-const RELEASE_VERSION = 'pm-v316-2026-09-23-source-digest';
+const RELEASE_VERSION = 'pm-v322-task-live-paced-cursor';
 // The production builder replaces this sentinel with the deterministic source
 // digest. Raw-module development keeps its own cache namespace.
 const ASSET_BUILD_ID = 'source-build';

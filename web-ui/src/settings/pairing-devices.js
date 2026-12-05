@@ -160,6 +160,7 @@ export async function refreshPairingPending() {
         <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
           <div class="sk-name">${escHtml(req.deviceName || 'Phone')}</div>
           <div class="sk-desc">${escHtml(_summarizeUA(req.userAgent))}${req.ipHint ? ` · ${escHtml(req.ipHint)}` : ''} · wants to pair</div>
+          <div class="sk-desc">Pairing from this desktop app lets this phone view and control the whole desktop during its own Live View tasks. Disable or remove the phone here to stop access.</div>
         </div></div>
         <div class="sk-ctl">
           <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
@@ -175,7 +176,7 @@ export async function refreshPairingPending() {
         btn.disabled = true; btn.style.opacity = '0.6';
         try {
           if (act === 'approve') {
-            const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id }) });
+            const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: 'desktop-live-v1' }) });
             if (!ok?.success) throw new Error(ok?.error || 'Approve failed');
             showToast?.('Device paired', '', 'success');
           } else {
