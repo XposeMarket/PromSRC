@@ -1,4 +1,5 @@
 // Run only on an interactive Windows checkout: node --import tsx scripts/test-desktop-activity-live.cjs
+process.env.PROMETHEUS_DESKTOP_ACTIVITY = '1'; // Exercise the opt-in pilot only in this interactive test.
 const assert=require('node:assert/strict');const {execFileSync}=require('node:child_process');const {chromium}=require('playwright');
 const {sessions}=require('../src/gateway/browser/state.ts');const {browserClick}=require('../src/gateway/browser-tools.ts');const {getWin32DesktopHelperClient}=require('../src/gateway/desktop-platform-win32-helper.ts');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));

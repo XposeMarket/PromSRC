@@ -5,7 +5,7 @@ import fs from 'fs';
 
 // Local Windows checkout pilot. Do not impose a PowerShell dependency on packaged/headless installations.
 const script = path.resolve(__dirname, '../../scripts/desktop-activity.ps1');
-export function activityEnabled() { return process.platform === 'win32' && process.env.PROMETHEUS_DESKTOP_ACTIVITY !== '0' && fs.existsSync(script); }
+export function activityEnabled() { return process.platform === 'win32' && process.env.PROMETHEUS_DESKTOP_ACTIVITY === '1' && fs.existsSync(script); }
 type Lane = 'Background' | 'Foreground' | 'Browser' | 'Accessibility';
 let child: ChildProcessWithoutNullStreams | undefined;
 let fault = ''; // A crashed indicator must not silently clear a user's Stop.
