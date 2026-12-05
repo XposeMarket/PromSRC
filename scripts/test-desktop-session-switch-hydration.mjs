@@ -16,7 +16,7 @@ for (const text of [source, generated]) {
     'startup snapshot must survive in memory without bloating persistence');
   assert.match(text, /const cached = session\._startupCachedSession/);
   assert.match(text, /const stored = parsed\.find\(\(entry\) => String\(entry\?\.id \|\| ''\) === String\(session\.id \|\| ''\)\)/);
-  assert.match(text, /hydrateStoredSessionStubForOpen\(sess\);[\s\S]{0,500}syncActiveChat\(\);/,
+  assert.match(text, /hydrateStoredSessionStubForOpen\(sess\);[\s\S]{0,850}syncActiveChat\(warm \? generation : 0\);/,
     'a selected desktop session must hydrate before its first paint');
   assert.match(text, /fetchJsonWithTimeout\([\s\S]{0,240}\/api\/sessions\/\$\{encodeURIComponent\(id\)\}[\s\S]{0,180}10000[\s\S]{0,120}throwOnHttpError: true/,
     'desktop history loading must allow long local sessions to respond');
