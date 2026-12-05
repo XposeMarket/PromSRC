@@ -7,6 +7,8 @@ import path from 'node:path';
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-model-usage-'));
   process.env.PROMETHEUS_DATA_DIR = root;
+  process.env.PROMETHEUS_APP_DATA_DIR = root;
+  process.env.PROMETHEUS_RUNTIME_DIR = path.join(root, '.prometheus');
 
   try {
     const usage = await import('./model-usage');
