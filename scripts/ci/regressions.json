@@ -473,6 +473,8 @@
     {
       "name": "Verify desktop app picks up new web UI builds and reload keys",
       "run": [
+        "node scripts/test-instant-cached-chat.mjs",
+        "node scripts/test-desktop-session-switch-hydration.mjs",
         "node scripts/test-desktop-ui-refresh.mjs",
         "npx tsx src/gateway/core/web-ui-build-id.regression.ts"
       ],
