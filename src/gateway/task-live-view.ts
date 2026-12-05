@@ -143,8 +143,9 @@ export function bindOriginatingHandset(
   id: string,
   sid: string,
   token?: string,
+  // Only from authenticated queue metadata; never from the chat request body.
+  verifiedQueueDeviceId?: string,
 ) {
-  if (!token) return;
-  const device = verifyDeviceToken(token);
-  if (device) taskLiveViews.bind(id, sid, device.id);
+  const deviceId = verifiedQueueDeviceId || (token && verifyDeviceToken(token)?.id);
+  if (deviceId) taskLiveViews.bind(id, sid, deviceId);
 }
