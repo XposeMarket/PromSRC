@@ -142,12 +142,21 @@ async function main(): Promise<void> {
     assert.ok(signal instanceof AbortSignal);
     return { status: 200, ok: true, data: ++githubPolls === 1 ? { status: 'queued' } : { status: 'completed', conclusion: 'failure' } };
   };
-  const nativeTools = new Map<string, import('../runtime-api').PrometheusExtensionTool>();
-  const { default: githubExtension } = await import('../bundled/connectors/github/runtime');
-  githubExtension.register({ registerConnector() {}, registerTool(tool) { nativeTools.set(tool.name, tool); } } as import('../runtime-api').PrometheusExtensionApi);
-  const finishedCheck = await nativeTools.get('connector_github_api_request')!.execute({ path: '/repos/org/repo/check-runs/5', wait_ms: 9000 }, { extensionId: 'github', trustLevel: 'bundled', getCredential: () => undefined });
-  assert.match(finishedCheck.result, /"conclusion": "failure"/);
-  assert.equal(githubPolls, 2);
+  try {
+    type Tool = import('../runtime-api').PrometheusExtensionTool;
+    const nativeTools = new Map<string, Tool>();
+    const { default: githubExtension } = await import('../bundled/connectors/github/runtime');
+    const registrar = { registerConnector() {}, registerTool(tool: Tool) { nativeTools.set(tool.name, tool); } };
+    githubExtension.register(registrar as unknown as import('../runtime-api').PrometheusExtensionApi);
+    const finishedCheck = await nativeTools.get('connector_github_api_request')!.execute(
+      { path: '/repos/org/repo/check-runs/5', wait_ms: 9000 },
+      { extensionId: 'github', trustLevel: 'bundled', getCredential: () => undefined },
+    );
+    assert.match(finishedCheck.result, /"conclusion": "failure"/);
+    assert.equal(githubPolls, 2);
+  } finally {
+    connectorRegistry.initConnectorRegistry(configDir);
+  }
 
   // ── 2. Key check: the no-key leg must fail, the key never goes to a public path ──
   responder = (call) => (call.headers.authorization === 'Key fal-good-key-1' ? json(200, { prices: [] }) : json(401, { detail: 'Unauthorized' }));
