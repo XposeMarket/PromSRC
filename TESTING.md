@@ -4,6 +4,8 @@ How Prometheus behaviour is verified, what CI enforces on every pull request,
 and how to reproduce it locally. Paths and scripts named here are checked by
 `npm run test:docs-evidence`, so this file cannot silently drift from the code.
 
+Completed native chat turns write one JSON row under the configured trace directory in `summaries/turns.jsonl`. Search for a trace or session ID across the active file and its four rotations. Each file holds up to 2 MiB. The row includes the terminal outcome, elapsed time, model and tool call counts and summed durations, tool errors, context admission wait, explicit wait-tool time and chat-loop recovery retries. Parallel durations can overlap. Wait-tool time is part of tool time. Detailed spans retain their separate daily limit.
+
 ## What CI enforces
 
 Every pull request and every push to `main` runs
