@@ -141,6 +141,19 @@ try {
     assert.equal(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD')), false, 'no merge may start');
     console.log('ok 5 - never catches up outside a PR worktree');
   }
+  // A cached origin/main can look current even after the remote becomes unreachable.
+  {
+    const dir = lane(SPEC_OK(['check-x.mjs']));
+    const before = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'remote', 'set-url', 'origin', path.join(root, 'missing-origin.git'));
+    const { code, out } = finish(dir);
+    assert.equal(code, 1, out);
+    assert.match(out, /\[FAIL\] rebased: git fetch origin failed/, out);
+    assert.match(out, /PREFLIGHT BLOCKED/, out);
+    assert.doesNotMatch(out, /ALL GATES PASS|\[PASS\] test:|\[PASS\] file-budgets:/);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), before);
+    console.log('ok 6 - an unreachable origin blocks verification against stale refs');
+  }
 } finally {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 }

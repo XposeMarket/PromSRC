@@ -131,8 +131,12 @@ if ($untracked.Count) { Gate 'untracked' 'WARN' ("untracked files not in PR (for
 
 # ---------- 4. up to date with origin/main (catches up by itself when the merge is clean) ----------
 git fetch origin -q 2>&1 | Out-Null
-git merge-base --is-ancestor origin/main HEAD
-if ($LASTEXITCODE -ne 0) {
+$fetched = $LASTEXITCODE -eq 0
+if ($fetched) { git merge-base --is-ancestor origin/main HEAD }
+if (-not $fetched) {
+  Gate 'rebased' 'FAIL' 'git fetch origin failed. Retry the fetch to refresh origin/main before running the gates.'
+}
+elseif ($LASTEXITCODE -ne 0) {
   $behind = (git rev-list --count HEAD..origin/main).Trim()
   $mainShort = (git rev-parse --short origin/main).Trim()
   if ($NoCatchUp) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main. Fix: git merge origin/main (no rebase: force-push is blocked for agents), then rerun." }
