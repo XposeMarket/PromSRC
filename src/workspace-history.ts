@@ -41,6 +41,7 @@ export interface WorkspaceTurnCheckpoint {
   files: any[];
   snapshots: WorkspaceSnapshotRef[];
   restoreSnapshotIds: string[];
+  postTurnStates?: Record<string, string>;
   toolCount: number;
   manifestPath: string;
 }
@@ -425,6 +426,44 @@ export function collectSnapshotRefsFromToolResults(toolResults: any[] | undefine
   return Array.from(new Map(refs.map((ref) => [ref.id, ref])).values());
 }
 
+/** Fingerprint exactly the tree a turn restore can replace. Fail closed on an unreadable or oversized target. */
+function checkpointState(workspacePath: string, snapshotId: string): string {
+  if (!/^snap_[a-zA-Z0-9._-]+$/.test(snapshotId)) throw new Error('Invalid workspace snapshot');
+  const manifestPath = findSnapshotManifest(workspacePath, snapshotId);
+  if (!manifestPath) throw new Error('Workspace snapshot is missing');
+  assertNoLinkedPath(workspacePath, manifestPath);
+  const snapshot: WorkspaceSnapshotRecord = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const root = snapshot.targetPath;
+  if (snapshot.id !== snapshotId || !isPathInside(workspacePath, root) || isPathInside(historyRoot(workspacePath), root))
+    throw new Error('Snapshot is outside the workspace');
+  assertNoLinkedPath(workspacePath, root);
+  if (snapshot.capped || (snapshot.existed && (!snapshot.contentPath || !fs.existsSync(snapshot.contentPath))))
+    throw new Error('Snapshot has no complete baseline');
+  const hash = createHash('sha256');
+  let count = 0;
+  let bytes = 0;
+  function visit(target: string, relative: string): void {
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    const kind = !stat ? 'missing' : stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other';
+    if (++count > MAX_DIRECTORY_FILES + 1 || kind === 'other')
+      throw new Error('Cannot verify every path in this checkpoint');
+    hash.update(JSON.stringify([relative, kind]));
+    if (stat?.isFile()) {
+      bytes += stat.size;
+      if (bytes > MAX_DIRECTORY_BYTES) throw new Error('Checkpoint exceeds the verification limit');
+      hash.update(sha256File(target));
+    } else if (stat?.isDirectory()) {
+      for (const name of fs.readdirSync(target).sort()) {
+        const child = relative ? relative + '/' + name : name;
+        if (snapshot.kind === 'directory' && isSnapshotExcludedRel(child, snapshot.excludedRoots)) continue;
+        visit(path.join(target, name), child);
+      }
+    }
+  }
+  visit(root, '');
+  return hash.digest('hex');
+}
+
 export function createWorkspaceTurnCheckpoint(input: {
   workspacePath: string;
   sessionId: string;
@@ -459,6 +498,8 @@ export function createWorkspaceTurnCheckpoint(input: {
       toolCount: Array.isArray(input.toolResults) ? input.toolResults.length : 0,
       manifestPath,
     };
+    checkpoint.postTurnStates = Object.fromEntries(checkpoint.restoreSnapshotIds.map(id =>
+      [id, checkpointState(input.workspacePath, id)]));
     fs.writeFileSync(manifestPath, JSON.stringify(checkpoint, null, 2), 'utf-8');
     return checkpoint;
   } catch (err: any) {
@@ -601,6 +642,15 @@ export function restoreWorkspaceCheckpoint(workspacePath: string, checkpointId: 
       files: (checkpoint.files || []).map((file: any) => file.displayPath || file.path).slice(0, 200),
       truncated: (checkpoint.files?.length || 0) > 200,
     };
+    // Check every target before reverting the first one. Legacy turn checkpoints
+    // have only before-images and cannot distinguish later edits.
+    if (!checkpoint.postTurnStates) throw new Error('This older turn has no post-turn baseline. Review its changes manually.');
+    for (const id of ids) {
+      if (checkpointState(workspacePath, id) !== checkpoint.postTurnStates[id]) {
+        const ref = checkpoint.snapshots.find(item => item.id === id);
+        throw new Error('Undo stopped because this path changed after the turn: ' + (ref?.displayPath || id));
+      }
+    }
     if (options.dryRun) return { ok: true, restored: [], deleted: [], preview };
     const restored: string[] = [];
     const deleted: string[] = [];

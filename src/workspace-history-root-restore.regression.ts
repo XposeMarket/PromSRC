@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createWorkspaceSnapshot, restoreWorkspaceSnapshot } from './workspace-history';
+import { createWorkspaceSnapshot, restoreWorkspaceSnapshot, createWorkspaceTurnCheckpoint, restoreWorkspaceCheckpoint } from './workspace-history';
 import { createTerminalWorkspaceTracker } from './gateway/coding/terminal-change-tracker';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-root-restore-'));
@@ -153,6 +153,20 @@ try {
   write('project/skills/mine.txt', 'user file');
   const nested = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node -v' }, { gitRoot: null })!;
   assert.ok(Array.from(nested.baselineCapture.files.values()).some((f) => f.relativePath === 'project/skills/mine.txt'), 'nested skills folders are still tracked');
+  const files = ['one.txt', 'two.txt'].map(name => ({ path: path.join(root, name) }));
+  const results = files.map(file => {
+    fs.writeFileSync(file.path, 'before');
+    const snapshot = createWorkspaceSnapshot({ workspacePath: root, targetPath: file.path, operation: 'edit' });
+    fs.writeFileSync(file.path, 'after');
+    return { snapshot };
+  });
+  const checkpoint = createWorkspaceTurnCheckpoint({ workspacePath: root, sessionId: 'test', fileChanges: { files }, toolResults: results })!;
+  fs.writeFileSync(files[0].path, 'later user edit');
+  assert.match(restoreWorkspaceCheckpoint(root, checkpoint.id).error || '', /changed after the turn/);
+  assert.deepEqual(files.map(f => fs.readFileSync(f.path, 'utf8')), ['later user edit', 'after']);
+  fs.writeFileSync(files[0].path, 'after');
+  assert.equal(restoreWorkspaceCheckpoint(root, checkpoint.id).ok, true);
+  assert.deepEqual(files.map(f => fs.readFileSync(f.path, 'utf8')), ['before', 'before']);
   console.log('workspace-history root restore regression passed');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
