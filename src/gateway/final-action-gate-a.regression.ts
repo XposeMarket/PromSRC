@@ -918,8 +918,13 @@ async function main() {
     assert.ok(requests.slice(from).some((r) => r.route === 'snapshot'), 'the snapshot request reached the gateway');
   };
   const resetSnapshotMock = () => { snapshotDelayMs = 0; snapshotReplyTab = undefined; };
+  // Re-reads the live session each time: upserts during a snapshot replace the object, so a cached reference goes stale.
+  const liveSession = () => new Proxy({} as any, {
+    get: (_t, k) => (state.inHouseSessions.get(SID) as any)[k],
+    set: (_t, k, v) => { (state.inHouseSessions.get(SID) as any)[k] = v; return true; },
+  });
   await check('#1088 a tab switch during an in-flight snapshot never unlocks the other tab; ordinary success unlocks the origin', async () => {
-    const sess = state.inHouseSessions.get(SID)!;
+    const sess = liveSession();
     try {
       // t1 holds a lost op that is now reported done; only a fresh snapshot of t1 may unlock it.
       sess.activeTabId = 't1';
@@ -932,7 +937,8 @@ async function main() {
       const pending = inhouseActions.browserSnapshotInHouse(SID);
       await waitForSnapshotRequest(from);
       sess.activeTabId = 't1';
-      assert.doesNotMatch(await pending, /^ERROR/);
+      // The reply is B's view and the session moved to t1 before it arrived: refused, nothing credited.
+      assert.match(await pending, /^ERROR: In-house browser snapshot is not from the active tab/);
       resetSnapshotMock();
       assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, "t1 stays locked: B's snapshot did not credit t1");
       // Control: an ordinary snapshot of t1 with no switch unlocks t1.
@@ -945,7 +951,7 @@ async function main() {
   });
 
   await check('#1088 switching away and back during an in-flight snapshot never credits the other tab', async () => {
-    const sess = state.inHouseSessions.get(SID)!;
+    const sess = liveSession();
     try {
       // t1 holds a lost op that is now reported done; a snapshot captured on t2 must not unlock it.
       sess.activeTabId = 't1';
@@ -971,8 +977,36 @@ async function main() {
   });
 
 
+  await check('#1088 a snapshot that finishes while the session is on another tab is rejected before any cache write, and the mapping stays put', async () => {
+    const sess = liveSession();
+    try {
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      // Requested on t2 (origin); the user moves to t1 while it is in flight, so the reply reports t2 but the session is on t1.
+      sess.activeTabId = 't2';
+      snapshotDelayMs = 80;
+      const before = { lastSnapshot: sess.lastSnapshot, lastSnapshotAt: sess.lastSnapshotAt, url: sess.url };
+      const from = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      await waitForSnapshotRequest(from);
+      sess.activeTabId = 't1';
+      const out = await pending;
+      assert.match(out, /^ERROR: In-house browser snapshot is not from the active tab/, `a reply finished on another tab is refused (got: ${out.slice(0, 200)})`);
+      assert.equal(sess.activeTabId, 't1', 'the tab mapping is not rewritten by the rejected reply');
+      assert.equal(sess.lastSnapshot, before.lastSnapshot, 'no cached snapshot text from the rejected reply');
+      assert.equal(sess.lastSnapshotAt, before.lastSnapshotAt, 'no cache timestamp from the rejected reply');
+      assert.equal(sess.url, before.url, 'no URL from the rejected reply');
+      resetSnapshotMock();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, 't1 stays locked: nothing was credited');
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
   await check('#1088 a reply from a tab other than the cached active tab, or with no tab identity, fails closed; an explicit true-origin reply unlocks', async () => {
-    const sess = state.inHouseSessions.get(SID)!;
+    const sess = liveSession();
     try {
       sess.activeTabId = 't1';
       await publish();

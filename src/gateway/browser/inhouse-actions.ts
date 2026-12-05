@@ -85,16 +85,13 @@ export async function browserOpenInHouse(
  */
 export async function browserSnapshotInHouse(sessionId: string, options: { publish?: boolean } = {}): Promise<string> {
   const resolved = resolveSessionId(sessionId);
-  // Pin the tab this snapshot is requested for BEFORE any await: the active
-  // tab can change while the request is in flight, and freshness credit must
-  // never follow whichever tab is active at reply time.
-  let originTabId = String(getInHouseSession(resolved)?.activeTabId || '').trim();
+  // Recovery first: a session with no gateway mapping (e.g. after a restart) takes
+  // Electron's tab during recovery. The origin is pinned AFTER recovery and BEFORE the
+  // snapshot request is sent, so freshness never follows whichever tab is active later.
   const recovery = await recoverInHouseSessionMapping(resolved);
   if (recovery?.error) return recovery.error;
   if (!getInHouseSession(resolved)) return 'ERROR: No in-house browser session. Use browser_session(action:"open", target:"inhouse") first.';
-  // A recovered session (e.g. after a gateway restart) had no mapping to pin. Adopt the
-  // tab Electron reported during recovery, still before the snapshot request is sent.
-  if (!originTabId) originTabId = String(getInHouseSession(resolved)?.activeTabId || '').trim();
+  const originTabId = String(getInHouseSession(resolved)?.activeTabId || '').trim();
   const publish = options.publish !== false;
   try {
     // Stamped at the START: a snapshot already running when a lost op was
@@ -104,17 +101,17 @@ export async function browserSnapshotInHouse(sessionId: string, options: { publi
     if (typeof result?.snapshot !== 'string' || !result.snapshot.trim()) {
       return `ERROR: In-house browser snapshot returned no observation evidence; session=${resolved}. Retry browser_observe(action:"snapshot") once the page is ready.`;
     }
-    // Electron names the exact view that captured this reply (result.tabId). Only
-    // that identity may act: a missing, unknown or different one publishes nothing,
-    // credits nothing and leaves the session's tab mapping untouched (fail closed).
+    // Electron names the exact view that captured this reply (result.tabId). Reject
+    // BEFORE any upsert, remember, cache write or return unless BOTH hold: the reply is
+    // from the pinned origin, and the session is still on that origin at reply time.
+    // A missing, unknown, mismatched or switched-during-request reply touches nothing.
     const replyTabId = String(result?.tabId || '').trim();
-    if (!originTabId || replyTabId !== originTabId) {
-      return `ERROR: In-house browser snapshot is not from the active tab (origin=${originTabId || 'unknown'}, reply=${replyTabId || 'unknown'}); nothing was published. Retry browser_observe(action:"snapshot").`;
+    const activeAtReply = String(getInHouseSession(resolved)?.activeTabId || '').trim();
+    if (!originTabId || replyTabId !== originTabId || activeAtReply !== originTabId) {
+      return `ERROR: In-house browser snapshot is not from the active tab (origin=${originTabId || 'unknown'}, reply=${replyTabId || 'unknown'}, active=${activeAtReply || 'unknown'}); nothing was published. Retry browser_observe(action:"snapshot").`;
     }
-    // Switched = the session's active tab moved away from the pinned origin during the request.
-    const switchedDuringRequest = String(getInHouseSession(resolved)?.activeTabId || '').trim() !== originTabId;
-    // A switched reply is still the origin's capture, but it must never move the mapping.
-    const inHouse = switchedDuringRequest ? (getInHouseSession(resolved) || upsertInHouseSession(resolved, {})) : upsertInHouseSession(resolved, result);
+    const inHouse = upsertInHouseSession(resolved, result);
+
     // Authority = the complete rows this result shows: rendered from Electron's
     // structured elements and bounded by whole rows. A ref that did not fit is
     // not remembered, so it can neither act nor request approval. Without
@@ -124,9 +121,8 @@ export async function browserSnapshotInHouse(sessionId: string, options: { publi
       : { text: boundedBrowserSnapshot(result.snapshot.trim()), elements: [] };
     if (publish) {
       rememberInAppSnapshotElements(resolved, { tabId: originTabId, url: String(result.url || ''), elements: rendered.elements });
-      // Credit only the pinned origin tab, and only when it did not switch away
-      // during the request. A switch means no credit (never credit B for A).
-      if (!switchedDuringRequest) noteInAppObservation(resolved, originTabId, startedSeq);
+      // Credit the pinned origin tab only: the reply was verified to be from it and the session was on it at reply time.
+      noteInAppObservation(resolved, originTabId, startedSeq);
       inHouse.lastSnapshot = rendered.text;
       inHouse.lastSnapshotAt = Date.now();
     }
