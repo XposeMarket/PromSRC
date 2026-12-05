@@ -32,14 +32,17 @@ async function main() {
   const a = new SchedulerAdmission(store);
   const b = new SchedulerAdmission(store);
   const now = Date.now();
-  const afterGrace = now + LOCK_GRACE_MS + 1_000;
+  // Unreadable locks are aged from filesystem mtime, including when child startup is slow.
+  const graceEndsAt = (file: string) => fs.statSync(file).mtimeMs + LOCK_GRACE_MS;
 
   // 1. Owner killed immediately after exclusive create, before any metadata was written (empty lease).
   {
     const { lease } = leasePaths(store, 'empty-lease');
     crashChild(`fs.closeSync(fs.openSync(${JSON.stringify(lease)}, 'wx'))`);
     check(fs.statSync(lease).size === 0, 'crash left an empty lease');
-    check(a.acquire('empty-lease', undefined, 1000, now) === null, 'within grace an unreadable lease is not stolen (could be a live writer)');
+    const deadline = graceEndsAt(lease);
+    check(a.acquire('empty-lease', undefined, 1000, deadline) === null, 'an unreadable lease is respected through the grace boundary');
+    const afterGrace = deadline + 1;
     const release = a.acquire('empty-lease', undefined, 1000, afterGrace);
     check(!!release, 'after grace the empty lease is reclaimed and the job is admitted');
     check(JSON.parse(fs.readFileSync(lease, 'utf8')).pid === process.pid, 'replacement lease has complete metadata');
@@ -51,8 +54,9 @@ async function main() {
   {
     const { lease } = leasePaths(store, 'partial-lease');
     crashChild(`const fd=fs.openSync(${JSON.stringify(lease)}, 'wx');fs.writeSync(fd,'{"jobId":"partial-lease","tok')`);
-    check(a.acquire('partial-lease', undefined, 1000, now) === null, 'partial lease within grace is left alone');
-    const release = a.acquire('partial-lease', undefined, 1000, afterGrace);
+    const deadline = graceEndsAt(lease);
+    check(a.acquire('partial-lease', undefined, 1000, deadline) === null, 'partial lease through grace is left alone');
+    const release = a.acquire('partial-lease', undefined, 1000, deadline + 1);
     check(!!release, 'partial lease is reclaimed after grace');
     release!();
   }
@@ -74,8 +78,9 @@ async function main() {
     const { lease, recover } = leasePaths(store, 'empty-recover');
     crashChild(`fs.writeFileSync(${JSON.stringify(lease)}, JSON.stringify({jobId:'empty-recover',token:'t',pid:process.pid,expiresAt:${now - 1}}))`);
     crashChild(`fs.closeSync(fs.openSync(${JSON.stringify(recover)}, 'wx'))`);
-    check(a.acquire('empty-recover', undefined, 1000, now) === null, 'fresh unreadable recovery lock is respected');
-    const release = a.acquire('empty-recover', undefined, 1000, afterGrace);
+    const deadline = graceEndsAt(recover);
+    check(a.acquire('empty-recover', undefined, 1000, deadline) === null, 'unreadable recovery lock is respected through grace');
+    const release = a.acquire('empty-recover', undefined, 1000, deadline + 1);
     check(!!release, 'unreadable recovery lock reclaimed after grace');
     release!();
   }
