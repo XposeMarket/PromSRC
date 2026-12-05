@@ -16532,7 +16532,21 @@ function reconcileChatHistoryAfterMerge(history) {
     if (userId) seenUserIds.set(userId, out.length);
     out.push(msg);
   }
-  return out;
+  // A partial cache can contain the completed reply before hydration adds its prompt.
+  // Anchor by request, not by wall clock (uploads, steers and recovery have independent times).
+  const replies = new Map();
+  const before = new Map();
+  const moved = new Set();
+  for (const row of out) {
+    const id = String(row.clientRequestId || row._clientRequestId || '').trim();
+    if (!id || row.workflowGroupId?.startsWith?.('voice_exchange_')) continue;
+    if (isAssistantLikeMessage(row) && !replies.has(id)) replies.set(id, row);
+    if (userRowIdentity(row) === `req:${id}` && row.channelLabel !== 'steer' && replies.has(id) && !before.has(replies.get(id))) {
+      before.set(replies.get(id), row);
+      moved.add(row);
+    }
+  }
+  return moved.size ? out.flatMap(row => moved.has(row) ? [] : before.has(row) ? [before.get(row), row] : [row]) : out;
 }
 
 function chatMessageRichnessScore(msg) {
