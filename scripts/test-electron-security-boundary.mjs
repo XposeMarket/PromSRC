@@ -122,6 +122,16 @@ assert.match(mainSource, /autoUpdater\.autoDownload\s*=\s*false/);
 assert.match(mainSource, /autoUpdater\.autoInstallOnAppQuit\s*=\s*false/);
 assert.doesNotMatch(mainSource, /autoUpdater\.verifyUpdateCodeSignature\s*=/);
 assert.match(mainSource, /await autoUpdater\.verifyUpdateCodeSignature\(publishers, candidate\)/);
+// Run the production cached-installer gate with controlled digest and publisher verifiers.
+const gateSource = mainSource.slice(mainSource.indexOf('function getReleaseDigest('), mainSource.indexOf('function isCanonicalPathWithin('));
+const fixture = { fs: { existsSync: () => true }, process: { platform: 'win32' }, updaterInstallerPath: 'cached.exe', updaterSha512Verified: false,
+  canonicalUpdaterApi: { verifyFileSha512: async () => true }, autoUpdater: { configOnDisk: { value: { publisherName: 'Expected' } }, verifyUpdateCodeSignature: async (names, file) => names[0] === 'Expected' && file === 'cached.exe' ? null : 'mismatch' } };
+const verifyCached = vm.runInNewContext(gateSource + '\nverifyDownloadedRelease', fixture);
+assert.equal(await verifyCached({ sha512: 'fixture' }), true);
+fixture.autoUpdater.configOnDisk.value.publisherName = 'Other';
+await assert.rejects(verifyCached({ sha512: 'fixture' }), /publisher verification failed/);
+fixture.autoUpdater.configOnDisk.value.publisherName = '';
+await assert.rejects(verifyCached({ sha512: 'fixture' }), /publisher is missing/);
 assert.match(mainSource, /canonicalUpdaterApi\.createVersionedStateBackup/);
 assert.match(mainSource, /canonicalUpdaterApi\.writePendingValidation/);
 assert.match(mainSource, /completePendingCanonicalValidation/);
