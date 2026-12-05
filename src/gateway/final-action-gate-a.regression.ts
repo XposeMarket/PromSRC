@@ -420,7 +420,10 @@ async function main() {
     // other input routes arm right before they run; the op is marked done after the awaited clear.
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
     const ci = (s: string) => click.indexOf(s);
-    assert.ok(ci('await assertNativeDispatchTarget(') > 0 && ci('await assertNativeDispatchTarget(') < ci('await armNativeOperationDialog(payload);') && ci('await armNativeOperationDialog(payload);') < ci('clickNativeAt('), 'click: check, arm, then click');
+    assert.ok(ci('await assertNativeDispatchTarget(') > 0 && ci('await assertNativeDispatchTarget(') < ci('prepareNativeOperationDialog(payload)') && ci('prepareNativeOperationDialog(payload)') < ci('clickNativeAt('), 'click: check, prepare (no state change), then click');
+    // Activation is the one-shot arm, passed into clickNativeAt and called only at the press boundary; the click branch never awaits an arm.
+    assert.ok(ci('dialog.activate') > ci('clickNativeAt('), 'click: the answer is activated only as the click dispatches');
+    assert.doesNotMatch(click, /await armNativeOperationDialog\(/, 'click: never arms before dispatch');
     const drag = mainSrc.slice(mainSrc.indexOf('async function dragNativeBrowserSurface('));
     const di = (s: string) => drag.indexOf(s);
     assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await armNativeOperationDialog(payload);') && di('await armNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, arm, then drag');
@@ -884,7 +887,7 @@ async function main() {
     const busyAt = input.indexOf("throw new Error('Browser tab already has an active input sequence.');");
     assert.ok(busyAt > 0 && input.indexOf('await armNativeOperationDialog(payload);', busyAt) > busyAt && input.indexOf('await armNativeOperationDialog(payload);', busyAt) < input.indexOf("dbg.sendCommand('Input.dispatchKeyEvent'"), 'key: refusal check, arm, then keys');
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
-    const armAt = click.indexOf('await armNativeOperationDialog(payload);');
+    const armAt = click.indexOf('prepareNativeOperationDialog(payload)');
     const preArmCheck = click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');", armAt);
     assert.ok(preArmCheck > 0 && armAt > preArmCheck, 'download: armed after its last pre-arm refusal check');
     assert.doesNotMatch(click.slice(armAt, click.indexOf('clickNativeAt(')), /throw /, 'no refusal between the arm and the click');
