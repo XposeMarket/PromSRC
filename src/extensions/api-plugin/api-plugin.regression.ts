@@ -127,14 +127,27 @@ async function main(): Promise<void> {
   assert.match((await read(100, 'GET', cancel.signal)).result, /cancelled/);
   responder = () => json(429, { status: 'IN_QUEUE' });
   assert.match((await read(100)).result, /429/);
-  const { readJobStatus, jobStatusPath } = await import('./remote-job-wait');
+  const { jobStatusPath } = await import('./remote-job-wait');
   for (const suffix of ['actions/runs/123', 'actions/jobs/4', 'check-runs/5']) assert.ok(jobStatusPath('github', 'GET', '/repos/org/repo/' + suffix));
   assert.equal(jobStatusPath('github', 'GET', '/repos/org/repo/actions/runs'), false);
-  const finishedCheck = await readJobStatus('github', 'GET', '/repos/org/repo/check-runs/5', 500, async (_signal, observed) => {
-    observed?.('completed');
-    return { error: false, result: 'completed: failure' };
-  });
-  assert.equal(finishedCheck.result, 'completed: failure');
+  const connectorRegistry = await import('../../integrations/connector-registry');
+  connectorRegistry.initConnectorRegistry(configDir);
+  const github = connectorRegistry.getConnector('github') as import('../../integrations/connectors/github').GitHubConnector;
+  github.isConnected = () => true;
+  let githubPolls = 0;
+  github.apiRequest = async (method, path, body, signal) => {
+    assert.equal(method, 'GET');
+    assert.equal(path, '/repos/org/repo/check-runs/5');
+    assert.equal(body, undefined);
+    assert.ok(signal instanceof AbortSignal);
+    return { status: 200, ok: true, data: ++githubPolls === 1 ? { status: 'queued' } : { status: 'completed', conclusion: 'failure' } };
+  };
+  const nativeTools = new Map<string, import('../runtime-api').PrometheusExtensionTool>();
+  const { default: githubExtension } = await import('../bundled/connectors/github/runtime');
+  githubExtension.register({ registerConnector() {}, registerTool(tool) { nativeTools.set(tool.name, tool); } } as import('../runtime-api').PrometheusExtensionApi);
+  const finishedCheck = await nativeTools.get('connector_github_api_request')!.execute({ path: '/repos/org/repo/check-runs/5', wait_ms: 9000 }, { extensionId: 'github', trustLevel: 'bundled', getCredential: () => undefined });
+  assert.match(finishedCheck.result, /"conclusion": "failure"/);
+  assert.equal(githubPolls, 2);
 
   // ── 2. Key check: the no-key leg must fail, the key never goes to a public path ──
   responder = (call) => (call.headers.authorization === 'Key fal-good-key-1' ? json(200, { prices: [] }) : json(401, { detail: 'Unauthorized' }));

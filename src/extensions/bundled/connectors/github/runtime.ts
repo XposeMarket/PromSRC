@@ -548,7 +548,7 @@ const ext: PrometheusExtensionDefinition = {
       execute: (args: any) => withConn(async (c) => {
         const runs = await c.listCheckRuns(args.owner, args.repo, args.ref, args.per_page || 30);
         if (!runs.length) return toolOk('No check runs found.');
-        return toolOk(runs.map((run: any) => `${run.name}: ${run.status}/${run.conclusion || 'pending'} (${run.html_url || run.details_url || ''})`).join('\n'));
+        return toolOk(runs.map((run: any) => `${run.name}: ${run.status}/${run.conclusion || 'pending'} (check-run ${run.id}, ${run.html_url || run.details_url || ''})`).join('\n'));
       }),
     });
 
