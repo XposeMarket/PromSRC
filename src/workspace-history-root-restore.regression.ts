@@ -136,6 +136,7 @@ try {
   const scanned = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node build.js' }, { gitRoot: null })!;
   write('project/built.js', 'out');
   const finalized = scanned.finalize();
+  assert.ok(finalized.workspaceSnapshots.filter(s => s.kind === 'directory').every(s => s.postState === ''), 'a file scan cannot authorize whole-directory undo');
   const changedPaths = finalized.workspaceChanges.map((c) => String(c.displayPath || c.path).replace(/\\/g, '/'));
   assert.ok(changedPaths.some((p) => p.endsWith('project/built.js')), `real change reported: ${JSON.stringify(changedPaths)}`);
   assert.equal(finalized.workspaceChanges.filter((c) => /(^|\/)skills\//.test(c.path.replace(/\\/g, '/'))).length, 0, 'no phantom skills/ additions');
