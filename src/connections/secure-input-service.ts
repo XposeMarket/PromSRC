@@ -34,6 +34,7 @@ export class SecureInputService {
       console.warn('[connections] credential ownership index unreadable; references fail closed:', error?.message || error);
     }
   }
+  hasActiveEntry(): boolean { this.prune(); return this.sessions.size > 0; }
   private saveOwners(): void {
     fs.mkdirSync(this.configDir, { recursive: true });
     const file = path.join(this.configDir, 'connection-credential-owners.json');

@@ -6,6 +6,7 @@
  * newline-delimited JSON-RPC 2.0, matching the macOS helper contract.
  */
 
+import { activityEnabled, beforeComputerInput } from './desktop-activity.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -113,7 +114,11 @@ export class Win32DesktopHelperClient {
     this.stdoutBuffer = '';
   }
 
-  call<T>(method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  async call<T>(method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+    if (method.startsWith('bg_')) {
+      await beforeComputerInput('Background', Number(params.handle), params.x as number, params.y as number);
+      if (activityEnabled()) params = { ...params, overlay: 0 }; // Don't draw a second, unqualified cursor over an occluding window.
+    }
     throwIfDesktopCancelled(signal);
     const proc = this.ensureProcess();
     const id = this.nextId++;

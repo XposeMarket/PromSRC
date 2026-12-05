@@ -1,3 +1,5 @@
+import { mountTaskLive } from './mobile-task-live.js';
+
 import { cachedSessionBinding, isDotSessionId } from '../chat/external-agent-ui.js';
 import {
   MANUAL_COMPACT_LABELS,
@@ -908,6 +910,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   const form     = page.querySelector('#pm-composer');
   const questionHost = page.querySelector('#pm-mobile-question-popover');
   const connectionStatus = page.querySelector('#pm-chat-connection-status');
+  const disposeTaskLive = !isVoiceRoomTranscript ? mountTaskLive(page, () => requestedSession, mobileGatewayFetch) : () => {};
   const toolProgressDock = page.querySelector('#pm-tool-progress-dock');
   const mainPlanDock = page.querySelector('#pm-main-plan-dock');
   const backgroundSpawnDock = page.querySelector('#pm-background-spawn-dock');
@@ -8690,6 +8693,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     if (window.__pmMobileToolProgressDockChanged === currentToolProgressDockBridge) {
       window.__pmMobileToolProgressDockChanged = previousToolProgressDockBridge;
     }
+    disposeTaskLive();
     if (window.__pmMobileQueuedPromptsChanged === currentQueuedPromptsBridge) {
       window.__pmMobileQueuedPromptsChanged = previousQueuedPromptsBridge;
     }
