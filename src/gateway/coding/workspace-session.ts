@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
+import { promisify } from 'node:util';
 import { getConfig } from '../../config/config';
 import { cachedGitRead, invalidateGitReadCache, isCacheableGitRead, runGitReadAsync, primeGitReads } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
@@ -386,18 +387,23 @@ function validateGitRemoteName(value: string): string {
   return name;
 }
 
-export function gitPush(root: string, remote = 'origin', branch?: string): string {
-  const remoteName = validateGitRemoteName(remote || 'origin');
-  const branchName = String(branch || runGit(root, ['branch', '--show-current'], 5000)).trim();
-  if (!branchName || !runGit(root, ['check-ref-format', '--branch', branchName], 5000)) throw new Error('A valid current branch is required before pushing');
-  return runGitCommand(root, ['push', '--set-upstream', remoteName, branchName], 120000);
-}
+const execGitAsync = promisify(execFile);
 
-export function gitPull(root: string, remote = 'origin', branch?: string): string {
+export async function gitRemoteOperation(operation: 'push' | 'pull', root: string, remote: string, branch?: string, signal?: AbortSignal): Promise<string> {
   const remoteName = validateGitRemoteName(remote || 'origin');
-  const branchName = String(branch || runGit(root, ['branch', '--show-current'], 5000)).trim();
-  if (!branchName || !runGit(root, ['check-ref-format', '--branch', branchName], 5000)) throw new Error('A valid current branch is required before pulling');
-  return runGitCommand(root, ['pull', '--ff-only', remoteName, branchName], 120000);
+  const options = { cwd: root, windowsHide: true, encoding: 'utf8' as const, signal };
+  const branchName = String(branch || (await execGitAsync('git', ['branch', '--show-current'], { ...options, timeout: 5000 })).stdout).trim();
+  if (!branchName) throw new Error('A valid current branch is required');
+  await execGitAsync('git', ['check-ref-format', '--branch', branchName], { ...options, timeout: 5000 });
+  const args = operation === 'push' ? ['push', '--set-upstream'] : ['pull', '--ff-only'];
+  try {
+    const result = await execGitAsync('git', [...args, remoteName, branchName], { ...options, timeout: 120_000 });
+    return result.stdout.trim();
+  } catch (error: any) {
+    throw new Error(String(error.stderr || error.stdout || error.message || 'Git command failed').trim().slice(0, 2000));
+  } finally {
+    invalidateGitReadCache();
+  }
 }
 
 export function getGitFileHistory(root: string, file: string, limit = 20): CodingRepositoryActivity[] {

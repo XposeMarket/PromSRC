@@ -396,6 +396,7 @@
       ],
       "seconds": 2
     },
+    { "name": "Async Git remote operations", "run": "npx tsx src/gateway/coding/git-remote.regression.ts", "seconds": 2 },
     { "name": "Verify background agent streams, chat saves and task events do not re-render hidden desktop surfaces", "run": "node scripts/test-desktop-background-render-churn.mjs", "seconds": 6 },
     {
       "name": "Verify a steered turn's original message is not duplicated by the desktop history merge",
