@@ -41,6 +41,14 @@ try {
       { role: 'user', content: 'steer 2', messageId: 'chat-steer:s2', timestamp: t + 91000 },
     ];
     const merged = window.mergeFixture.mergeServerAndLocalHistory(local, server);
+    const reply = { role: 'assistant', content: 'Fixed.', clientRequestId: 'req-1', timestamp: t + 242000, fileChanges: { files: [{ path: 'style.css' }] } };
+    const repaired = window.mergeFixture.mergeServerAndLocalHistory([reply], [original, reply]);
+    const reopened = window.mergeFixture.mergeServerAndLocalHistory(repaired, [original, reply]);
+    if (reopened.length !== 2 || reopened[0]?.attachmentPreviews?.[0]?.name !== 'shot.png' || reopened[1]?.content !== 'Fixed.' || !reopened[1]?.fileChanges?.files?.length) throw Error('Desktop reply moved above its prompt');
+    const mobilePrompt = { ...original, clientRequestId: undefined, messageId: 'mobile-request:req-1:user' };
+    const mobile = window.mergeFixture.mergeServerAndLocalHistory([reply], [mobilePrompt, reply]);
+    const again = window.mergeFixture.mergeServerAndLocalHistory(mobile, [mobilePrompt, reply]);
+    if (again.length !== 2 || again[0]?.messageId !== mobilePrompt.messageId || again[1]?.content !== reply.content) throw Error('Mobile-ID prompt must precede its reply after rehydration');
     const users = merged.filter((m) => m.role === 'user').map((m) => m.content);
     // A history that already holds the duplicate (persisted before the fix) is cleaned up too.
     const dup = window.mergeFixture.reconcileChatHistoryAfterMerge([original, before, steer(1, t + 60000), { ...original, messageId: undefined, timestamp: t + 15000 }]);
