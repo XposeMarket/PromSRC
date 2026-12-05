@@ -9,6 +9,7 @@
  * root snapshot (bundled skills ~28 MB were also copied on every command).
  */
 import assert from 'node:assert/strict';
+import { sealSnapshot } from './workspace-history';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -158,15 +159,31 @@ try {
     fs.writeFileSync(file.path, 'before');
     const snapshot = createWorkspaceSnapshot({ workspacePath: root, targetPath: file.path, operation: 'edit' });
     fs.writeFileSync(file.path, 'after');
-    return { snapshot };
+    return { snapshot: sealSnapshot(root, snapshot) };
   });
-  const checkpoint = createWorkspaceTurnCheckpoint({ workspacePath: root, sessionId: 'test', fileChanges: { files }, toolResults: results })!;
   fs.writeFileSync(files[0].path, 'later user edit');
+  const checkpoint = createWorkspaceTurnCheckpoint({ workspacePath: root, sessionId: 'test', fileChanges: { files }, toolResults: results })!;
+  assert.equal(restoreWorkspaceCheckpoint(root, checkpoint.id, { dryRun: true }).ok, false);
   assert.match(restoreWorkspaceCheckpoint(root, checkpoint.id).error || '', /changed after the turn/);
   assert.deepEqual(files.map(f => fs.readFileSync(f.path, 'utf8')), ['later user edit', 'after']);
   fs.writeFileSync(files[0].path, 'after');
   assert.equal(restoreWorkspaceCheckpoint(root, checkpoint.id).ok, true);
   assert.deepEqual(files.map(f => fs.readFileSync(f.path, 'utf8')), ['before', 'before']);
+  const rewrite = (value: string) => {
+    const snapshot = createWorkspaceSnapshot({ workspacePath: root, targetPath: files[0].path, operation: 'write' });
+    fs.writeFileSync(files[0].path, value);
+    return { snapshot: sealSnapshot(root, snapshot) };
+  };
+  const chain = [rewrite('first'), rewrite('second')];
+  const contiguous = createWorkspaceTurnCheckpoint({ workspacePath: root, sessionId: 'chain', fileChanges: { files: [files[0]] }, toolResults: chain })!;
+  assert.equal(restoreWorkspaceCheckpoint(root, contiguous.id).ok, true);
+  assert.equal(fs.readFileSync(files[0].path, 'utf8'), 'before');
+  const interrupted = [rewrite('one')];
+  fs.writeFileSync(files[0].path, 'independent save');
+  interrupted.push(rewrite('two'));
+  const unsafe = createWorkspaceTurnCheckpoint({ workspacePath: root, sessionId: 'gap', fileChanges: { files: [files[0]] }, toolResults: interrupted })!;
+  assert.equal(restoreWorkspaceCheckpoint(root, unsafe.id).ok, false);
+  assert.equal(fs.readFileSync(files[0].path, 'utf8'), 'two');
   console.log('workspace-history root restore regression passed');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

@@ -25,6 +25,7 @@ export interface WorkspaceSnapshotRecord {
 
 export interface WorkspaceSnapshotRef {
   id: string;
+  postState?: string;
   operation?: string;
   targetPath?: string;
   displayPath?: string;
@@ -418,16 +419,22 @@ export function collectSnapshotRefsFromToolResults(toolResults: any[] | undefine
           targetPath: value.targetPath ? String(value.targetPath) : undefined,
           displayPath: value.displayPath ? String(value.displayPath) : undefined,
           existed: typeof value.existed === 'boolean' ? value.existed : undefined,
-          kind: value.kind,
+          kind: value.kind, postState: typeof value.postState === 'string' ? value.postState : undefined,
         });
       }
     }
   }
-  return Array.from(new Map(refs.map((ref) => [ref.id, ref])).values());
+  const byId = new Map<string, WorkspaceSnapshotRef>();
+  for (const ref of refs) {
+    const prior = byId.get(ref.id);
+    if (prior && prior.postState !== ref.postState) prior.postState = '';
+    else if (!prior) byId.set(ref.id, ref);
+  }
+  return [...byId.values()];
 }
 
 /** Fingerprint exactly the tree a turn restore can replace. Fail closed on an unreadable or oversized target. */
-function checkpointState(workspacePath: string, snapshotId: string): string {
+function checkpointState(workspacePath: string, snapshotId: string, before = false): string {
   if (!/^snap_[a-zA-Z0-9._-]+$/.test(snapshotId)) throw new Error('Invalid workspace snapshot');
   const manifestPath = findSnapshotManifest(workspacePath, snapshotId);
   if (!manifestPath) throw new Error('Workspace snapshot is missing');
@@ -460,8 +467,23 @@ function checkpointState(workspacePath: string, snapshotId: string): string {
       }
     }
   }
-  visit(root, '');
+  if (before && !snapshot.existed) hash.update(JSON.stringify(['', 'missing']));
+  else {
+    const target = before ? snapshot.contentPath! : root;
+    if (before) {
+      if (!isPathInside(path.dirname(manifestPath), target)) throw new Error('Invalid snapshot content');
+      assertNoLinkedPath(workspacePath, target);
+    }
+    visit(target, '');
+  }
   return hash.digest('hex');
+}
+
+// Seal at the producer, never when a result is forwarded or the turn ends.
+export function sealSnapshot(workspace: string, ref: WorkspaceSnapshotRef | null): WorkspaceSnapshotRef | null {
+  if (!ref || ref.postState !== undefined) return ref;
+  try { return { ...ref, postState: checkpointState(workspace, ref.id) }; }
+  catch { return { ...ref, postState: '' }; }
 }
 
 export function createWorkspaceTurnCheckpoint(input: {
@@ -498,8 +520,17 @@ export function createWorkspaceTurnCheckpoint(input: {
       toolCount: Array.isArray(input.toolResults) ? input.toolResults.length : 0,
       manifestPath,
     };
-    checkpoint.postTurnStates = Object.fromEntries(checkpoint.restoreSnapshotIds.map(id =>
-      [id, checkpointState(input.workspacePath, id)]));
+    const expected: Record<string, string> = {};
+    let proven = true;
+    for (const ref of snapshots) {
+      const key = String(ref.targetPath || ref.displayPath || ref.id);
+      const first = firstByTarget.get(key)!;
+      if (!ref.postState || (first !== ref && expected[first.id] !== checkpointState(input.workspacePath, ref.id, true))) proven = false;
+      expected[first.id] = ref.postState || '';
+    }
+    const targets = [...firstByTarget.values()].map(r => r.targetPath);
+    if (targets.some((a, i) => !a || targets.some((b, j) => i !== j && b && isPathInside(a, b)))) proven = false;
+    if (proven) checkpoint.postTurnStates = expected;
     fs.writeFileSync(manifestPath, JSON.stringify(checkpoint, null, 2), 'utf-8');
     return checkpoint;
   } catch (err: any) {
@@ -644,7 +675,7 @@ export function restoreWorkspaceCheckpoint(workspacePath: string, checkpointId: 
     };
     // Check every target before reverting the first one. Legacy turn checkpoints
     // have only before-images and cannot distinguish later edits.
-    if (!checkpoint.postTurnStates) throw new Error('This older turn has no post-turn baseline. Review its changes manually.');
+    if (!checkpoint.postTurnStates) throw new Error('This turn has no complete, continuous mutation baseline. Review its changes manually.');
     for (const id of ids) {
       if (checkpointState(workspacePath, id) !== checkpoint.postTurnStates[id]) {
         const ref = checkpoint.snapshots.find(item => item.id === id);

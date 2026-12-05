@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
-import { createWorkspaceSnapshot, toSnapshotRef, type WorkspaceSnapshotRef, type WorkspaceSnapshotRecord } from '../../workspace-history';
+import { createWorkspaceSnapshot, sealSnapshot, toSnapshotRef, type WorkspaceSnapshotRef, type WorkspaceSnapshotRecord } from '../../workspace-history';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 
 export type TerminalWorkspaceChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
@@ -934,7 +934,7 @@ export class TerminalWorkspaceTracker {
       ...(this.runId ? { runId: this.runId } : {}),
       workspacePath: this.workspacePath,
       workspaceChanges: reportedChanges,
-      workspaceSnapshots: dedupedSnapshots,
+      workspaceSnapshots: reportedChanges.length ? dedupedSnapshots.map(ref => sealSnapshot(this.workspacePath, ref)!) : [],
       workspaceChangeSource: 'terminal',
       ...(this.baseline.truncated || after.truncated || dedupedChanges.length > reportedChanges.length ? { truncated: true } : {}),
     };

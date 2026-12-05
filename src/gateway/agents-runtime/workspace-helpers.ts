@@ -7,7 +7,7 @@ import { getToolPermissionMode } from './../tool-approval-mode';
 import { getActiveAllowedWorkspaces, hasActiveWorkspaceScope } from './../../tools/workspace-context';
 import { isCanonicalPathInsideSync } from './../../tools/workspace-boundary';
 import { findPathSuggestions } from './workspace-path-recovery';
-import { createWorkspaceSnapshot, toSnapshotRef } from './../../workspace-history';
+import { createWorkspaceSnapshot, sealSnapshot, toSnapshotRef } from './../../workspace-history';
 import { formatPhysicalLineWindow, formatSyntaxValidationResult, resolvePositiveLineArg, resolveResultCharBudget, validateFileSyntax } from './../../tools/file-intelligence';
 import { applyLineEndingTolerantFindReplace, splitLinesEolSafe } from './../dev-source-patchset';
 import { normalizeWorkspaceAliasPath } from './../scheduled-output-guard';
@@ -575,7 +575,7 @@ function resolveAllowedWorkspacePath(relPath: string, opts: { requireFile?: bool
     }));
   }
   function withWorkspaceSnapshots<T extends ToolResult>(result: T, snapshots: Array<ReturnType<typeof snapshotPreMutation>>): T {
-    const refs = snapshots.filter(Boolean);
+    const refs = snapshots.map(ref => sealSnapshot(workspacePath, ref)).filter(Boolean);
     if (!refs.length) return result;
     return {
       ...result,
