@@ -203,6 +203,7 @@ function makeClickEnv(delays = {}) {
           env.log.push({ method, type: params.type });
           // The download waiter closes while the pointer move is in flight.
           if (params.type === 'mouseMoved' && env.closeOnMove) env.waiterOpen = false;
+          if (params.type === 'mouseMoved' && env.switchTabOnMove) env.tabActive = false;
           return {};
         }
         return {};
@@ -216,7 +217,7 @@ function makeClickEnv(delays = {}) {
     'NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
     'CONTEXT_MENU_PROBE_ARM', 'CONTEXT_MENU_PROBE_READ', 'snapshotNativeBrowserSurface', 'requireNativeViewForSession',
     'locateNativeTarget', 'leaseNativeBrowserActivity', 'ensureNativeHiddenSurfacePaint', 'assertNativeDispatchTarget',
-    'prepareNativeOperationDialog',
+    'prepareNativeOperationDialog', 'nativePinnedTabActive', 'NATIVE_PINNED_TAB_REFUSAL',
     [...CLICK_FNS.map((n) => extractFn(MAIN_SRC, n)),
       'return { clickNativeBrowserSurface, trackNativeOperationInput, settleNativeOperationInputs };'].join('\n'),
   );
@@ -234,7 +235,11 @@ function makeClickEnv(delays = {}) {
       if (env.provisionError) throw env.provisionError;
       return { activate: () => { env.log.push({ method: 'arm' }); if (env.activateError) throw env.activateError; env.arms += 1; return true; } };
     },
+    // Pinned-tab check: the mock's active tab can switch while a CDP step is in flight.
+    () => env.tabActive,
+    'target_changed: the tab changed before the input was sent. No input was sent.',
   );
+  env.tabActive = true;
   // Same wiring as the /click-download route: the click is tracked through its raw gesture.
   env.click = (payload, active = () => env.waiterOpen) => m.clickNativeBrowserSurface(payload, env.wc, active,
     (gesture) => m.trackNativeOperationInput(payload, gesture));
@@ -340,4 +345,209 @@ test('#1088 item 4: the in-app click path runs the paint check before arming the
   assert.ok(start > 0 && paint > 0 && prepare > paint, 'paint refusal must precede the dialog preparation');
   assert.equal(branch.includes('await armNativeOperationDialog'), false, 'the click branch never arms before the press boundary');
   assert.ok(branch.indexOf('dialog.activate') > prepare, 'the press boundary activates the answer');
+});
+
+// ---- #1116 review finding 3: ordinary clicks recheck the pinned active tab and the deadline before move and press ----
+test('#1116 f3: a click whose pinned tab stops being active during the awaited move never presses or activates', async () => {
+  const env = makeClickEnv({});
+  env.switchTabOnMove = true;
+  const payload = { opId: 'op-f3a' };
+  await assert.rejects(env.click(payload, () => true), /target_changed: the tab changed before the input was sent/);
+  await env.settle(payload);
+  assert.equal(env.arms, 0, 'no dialog activation after the tab changed');
+  assert.deepEqual(env.sent(), ['mouseMoved']);
+  assert.deepEqual(env.focus(), [true, false]);
+});
+
+test('#1116 f3: a click whose pinned tab is already inactive at dispatch sends nothing', async () => {
+  const env = makeClickEnv({});
+  env.tabActive = false;
+  const payload = { opId: 'op-f3b' };
+  await assert.rejects(env.click(payload, () => true), /target_changed/);
+  await env.settle(payload);
+  assert.deepEqual(env.sent(), []);
+  assert.equal(env.arms, 0);
+});
+
+test('#1116 f3: fill focus click and coordinate click pass the pinned-tab guard into clickNativeAt', () => {
+  const fill = extractFn(MAIN_SRC, 'fillNativeBrowserSurface');
+  assert.match(fill, /clickNativeAt\(view, wc, located\.x, located\.y, 'left', null,\s*\(\) => \{ if \(!nativePinnedTabActive\(sessionId, wc, nativeViewMeta\(view\)\)\) throw new Error\(NATIVE_PINNED_TAB_REFUSAL\); \}, track\)/);
+  const input = extractFn(MAIN_SRC, 'inputNativeBrowserSurface');
+  const branch = input.slice(input.indexOf("} else if (action === 'click') {"));
+  assert.match(branch, /clickNativeAt\(view, wc, x, y, [^\n]+null,\s*\(\) => \{ if \(!nativePinnedTabActive\(sid, wc, meta\)\) throw new Error\(NATIVE_PINNED_TAB_REFUSAL\); \},\s*p => trackNativeOperationInput\(payload, p\), dialog\.activate\)/);
+  // The guard runs before the move and again before the press (the click deadline check is inside the same guard).
+  const at = extractFn(MAIN_SRC, 'clickNativeAt');
+  assert.match(at, /if \(beforeDispatch\) beforeDispatch\(\);\s*\/\/ Click-specific deadline/);
+});
+
+// The real pinned-tab check, with a mocked tab registry.
+test('#1116 f3: nativePinnedTabActive is false when the tab is no longer active, closed, replaced or destroyed', () => {
+  const registry = { activeTabId: 't1', tabIds: ['t1', 't2'] };
+  const wc = { isDestroyed: () => false };
+  let viewWc = wc;
+  const check = new Function('getNativeTabRegistry', 'resolveNativePartition', 'getNativeViewByPartition',
+    `${extractFn(MAIN_SRC, 'nativePinnedTabActive')}\nreturn nativePinnedTabActive;`)(
+    () => registry, () => 'p', () => ({ webContents: viewWc }));
+  const meta = { tabId: 't1', partition: 'p' };
+  assert.equal(check('s', wc, meta), true);
+  registry.activeTabId = 't2';
+  assert.equal(check('s', wc, meta), false, 'another tab became active');
+  registry.activeTabId = 't1';
+  viewWc = {};
+  assert.equal(check('s', wc, meta), false, 'the tab now holds other webContents');
+  viewWc = wc;
+  registry.tabIds = ['t2'];
+  assert.equal(check('s', wc, meta), false, 'the tab closed');
+  registry.tabIds = ['t1'];
+  assert.equal(check('s', { isDestroyed: () => true }, meta), false, 'destroyed');
+});
+
+// Real createNativeOperationDialogs + prepareNativeOperationDialog: a required activation whose owner slot was lost refuses.
+function makeDialogs() {
+  const meta = { dialogOwner: null, dialogArm: null };
+  const wc = {};
+  const dialogs = new Function('createNativeOperationDialogs_', `${extractFn(MAIN_SRC, 'createNativeOperationDialogs')}\nreturn createNativeOperationDialogs;`)()({
+    resolveTab: () => ({ wc, meta }), attest: async () => ({ seq: 1 }), documentOf: () => ({ seq: 1 }), sameDocument: (a, b) => !!a && !!b && a.seq === b.seq,
+  });
+  const scopes = new WeakMap();
+  const prepare = new Function('nativeOperationDialogs', 'nativeOperationDialogScopes',
+    `${extractFn(MAIN_SRC, 'prepareNativeOperationDialog')}\nreturn prepareNativeOperationDialog;`)(dialogs, scopes);
+  return { meta, dialogs, scopes, prepare };
+}
+
+test('#1116 f3: an activation whose dialog owner slot was lost before the press refuses instead of pressing without the answer', async () => {
+  const d = makeDialogs();
+  const payload = { opId: 'op-own', dialog: { accept: true, text: 'x' } };
+  d.scopes.set(payload, d.dialogs.reserve(payload));
+  const dialog = await d.prepare(payload);
+  d.meta.dialogOwner = 'someone-else';
+  assert.throws(() => dialog.activate(), /op_refused: this action no longer holds the page-dialog answer slot/);
+  assert.equal(d.meta.dialogArm, null, 'no grant was set');
+});
+
+test('#1116 f3: a held owner activates once; without a dialog nothing is required', async () => {
+  const d = makeDialogs();
+  const payload = { opId: 'op-own2', dialog: { accept: false } };
+  d.scopes.set(payload, d.dialogs.reserve(payload));
+  const dialog = await d.prepare(payload);
+  assert.equal(dialog.activate(), true);
+  assert.equal(d.meta.dialogArm.opId, 'op-own2');
+  assert.equal(dialog.activate(), true, 'a repeated call is not a refusal');
+  const none = await d.prepare({ opId: 'op-none' });
+  assert.equal(none.activate(), false);
+});
+
+// ---- #1116 review finding 4: drag ----
+const dragModule = require('./native-browser-drag.js');
+
+function makeDragEnv(opts = {}) {
+  const env = { log: [], arms: 0, tabActive: true, moves: 0 };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const dbg = new EventEmitter();
+  dbg.isAttached = () => true;
+  dbg.attach = () => {};
+  dbg.sendCommand = async (method, params = {}) => {
+    if (method === 'Input.dispatchMouseEvent') {
+      if (params.type === 'mouseMoved' && params.buttons === 1) {
+        env.moves += 1;
+        await wait(opts.moveDelay || 0);
+        if (opts.switchTabAtMove === env.moves) env.tabActive = false;
+        if (opts.interceptAtMove === env.moves) dbg.emit('message', {}, 'Input.dragIntercepted', { data: { items: [] } });
+      }
+      if (params.type === 'mouseMoved' && params.buttons === 0 && opts.switchTabOnHover) env.tabActive = false;
+      if (params.type === 'mouseReleased') await wait(opts.releaseDelay || 0);
+    }
+    env.log.push({ method, type: params.type, x: params.x, y: params.y, enabled: params.enabled });
+    return {};
+  };
+  env.wc = { debugger: dbg, getURL: () => 'https://example.test/', executeJavaScript: async () => null };
+  env.view = { meta: { visible: true } };
+  const inputs = new WeakMap();
+  const names = ['dragNativeBrowserSurface', 'trackNativeOperationInput', 'settleNativeOperationInputs'];
+  const m = new Function(
+    'NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
+    'nativeDragEnd', 'dragWithCdp', 'describeNativeDrag', 'DRAG_PROBE_ARM', 'DRAG_PROBE_READ',
+    'snapshotNativeBrowserSurface', 'requireNativeViewForSession', 'assertNativeTabUsable', 'locateNativeTarget',
+    'leaseNativeBrowserActivity', 'ensureNativeHiddenSurfacePaint', 'assertNativeDispatchTarget',
+    'prepareNativeOperationDialog', 'nativePinnedTabActive', 'NATIVE_PINNED_TAB_REFUSAL',
+    [...names.map((n) => extractFn(MAIN_SRC, n)), `return { ${names.join(', ')} };`].join('\n'),
+  )(
+    opts.timeoutMs || HARNESS_TIMEOUT_MS, withNativePageTimeout, (v) => v.meta, inputs,
+    dragModule.nativeDragEnd,
+    (d, from, to, o) => dragModule.dragWithCdp(d, from, to, { ...o, interceptWaitMs: 0 }),
+    dragModule.describeNativeDrag, '', '',
+    async () => null, () => ({ view: env.view, wc: env.wc }), () => {}, async () => { throw new Error('unused'); },
+    async () => {}, async () => {}, async () => {},
+    async () => ({ activate: () => { env.log.push({ method: 'arm' }); env.arms += 1; return true; } }),
+    () => env.tabActive,
+    'target_changed: the tab changed before the input was sent. No input was sent.',
+  );
+  env.payload = { opId: `drag-${Math.random()}`, from: { x: 10, y: 10 }, to: { x: 50, y: 10 }, steps: 3 };
+  env.drag = () => m.dragNativeBrowserSurface(env.payload);
+  env.settle = () => m.settleNativeOperationInputs(env.payload);
+  env.mouse = () => env.log.filter((e) => e.method === 'Input.dispatchMouseEvent').map((e) => `${e.type}@${e.x}`);
+  env.dragEvents = () => env.log.filter((e) => e.method === 'Input.dispatchDragEvent').map((e) => e.type);
+  env.focus = () => env.log.filter((e) => e.method === 'Emulation.setFocusEmulationEnabled').map((e) => e.enabled);
+  return env;
+}
+
+test('#1116 f4: a normal drag activates the answer right before the press, releases at the target and clears focus', async () => {
+  const env = makeDragEnv();
+  const result = await env.drag();
+  await env.settle();
+  assert.equal(result.ok, true);
+  assert.deepEqual(env.mouse(), ['mouseMoved@10', 'mousePressed@10', 'mouseMoved@23', 'mouseMoved@37', 'mouseMoved@50', 'mouseReleased@50']);
+  const at = (m) => env.log.findIndex((e) => e.method === m || e.type === m);
+  assert.ok(at('mouseMoved') < at('arm') && at('arm') < at('mousePressed'), 'activation at the press boundary');
+  assert.equal(env.arms, 1);
+  assert.deepEqual(env.focus(), [true, false]);
+});
+
+test('#1116 f4: a normal HTML5 drag drops at the target', async () => {
+  const env = makeDragEnv({ interceptAtMove: 1 });
+  const result = await env.drag();
+  await env.settle();
+  assert.equal(result.method, 'html5');
+  assert.deepEqual(env.dragEvents(), ['dragEnter', 'dragOver', 'drop']);
+});
+
+test('#1116 f4: a tab change before the press sends no press and grants no dialog answer', async () => {
+  const env = makeDragEnv({ switchTabOnHover: true });
+  await assert.rejects(env.drag(), /target_changed/);
+  await env.settle();
+  assert.equal(env.arms, 0, 'no late dialog grant');
+  assert.deepEqual(env.mouse(), ['mouseMoved@10'], 'hover only, never pressed');
+  assert.deepEqual(env.focus(), [true, false]);
+});
+
+test('#1116 f4: a tab change during the moves cleans up the press without dropping at the target', async () => {
+  const env = makeDragEnv({ switchTabAtMove: 2 });
+  await assert.rejects(env.drag(), /target_changed/);
+  await env.settle();
+  const mouse = env.mouse();
+  assert.equal(mouse.at(-1), 'mouseReleased@10', 'released back at the start point');
+  assert.equal(mouse.includes('mouseReleased@50'), false, 'never released at the drop point');
+  assert.deepEqual(env.dragEvents(), []);
+  assert.deepEqual(env.focus(), [true, false]);
+});
+
+test('#1116 f4: an intercepted HTML5 drag refused before the drop is cancelled, never dropped', async () => {
+  const env = makeDragEnv({ interceptAtMove: 1, switchTabAtMove: 1 });
+  await assert.rejects(env.drag(), /target_changed/);
+  await env.settle();
+  assert.deepEqual(env.dragEvents(), ['dragCancel']);
+  assert.equal(env.mouse().at(-1), 'mouseReleased@10');
+});
+
+test('#1116 f4: a drag past its deadline is refused before the drop; the op waits for the raw gesture cleanup', async () => {
+  const env = makeDragEnv({ moveDelay: 30, releaseDelay: 40 });
+  await assert.rejects(env.drag(), /did not answer the drag/);
+  let settled = false;
+  const settling = env.settle().then(() => { settled = true; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false, 'the operation is still held by the in-flight gesture');
+  await settling;
+  assert.equal(env.mouse().includes('mouseReleased@50'), false, 'no release at the drop point after the deadline');
+  assert.equal(env.mouse().at(-1), 'mouseReleased@10', 'the in-flight press is released at the start point');
+  assert.deepEqual(env.focus(), [true, false], 'focus cleared before the op settles');
 });

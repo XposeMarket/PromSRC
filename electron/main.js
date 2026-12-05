@@ -4256,6 +4256,19 @@ async function assertNativeDispatchTarget(expect, ctx) {
   nativeDispatchGenerations.set(ctx.wc, expect.generation);
 }
 
+// Side-effect free (safe inside the synchronous dispatch guards): the session's
+// active tab is still exactly the tab this input was pinned to, and still open.
+// requireNativeViewForSession is not used here: it can create or select a tab.
+function nativePinnedTabActive(sessionId, wc, meta) {
+  if (!wc || wc.isDestroyed?.() || !meta) return false;
+  const sid = String(sessionId || '').trim();
+  const registry = getNativeTabRegistry(sid, resolveNativePartition(sid, ''), false);
+  if (!registry || registry.activeTabId !== meta.tabId || !registry.tabIds.includes(meta.tabId)) return false;
+  const view = getNativeViewByPartition(meta.partition, meta.tabId);
+  return !!view && view.webContents === wc;
+}
+const NATIVE_PINNED_TAB_REFUSAL = 'target_changed: the tab changed before the input was sent. No input was sent. Take browser_observe(action:"snapshot") and retry.';
+
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true, track = null) {
   const sessionId = payload.sessionId || '';
   const startWC = requireNativeViewForSession(sessionId).wc;
@@ -4284,7 +4297,9 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   // The arm awaits the page, so the download waiter can settle meanwhile: re-check at the dispatch itself.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null,
-    () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.'); }, track, dialog.activate);
+    // The pinned tab must also still be the session's active tab right before the move and the press.
+    () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
+      if (!nativePinnedTabActive(sessionId, wc, nativeViewMeta(view))) throw new Error(NATIVE_PINNED_TAB_REFUSAL); }, track, dialog.activate);
   return { ...located, ...checked };
 }
 
@@ -4311,7 +4326,8 @@ async function fillNativeBrowserSurface(payload = {}, track = null) {
   // the value as TRUSTED input. This is required for rich editors like X's
   // Draft.js composer (a contenteditable) that ignore programmatic textContent,
   // and it keeps isTrusted=true so anti-bot checks accept it.
-  await clickNativeAt(view, wc, located.x, located.y, 'left', null, null, track);
+  await clickNativeAt(view, wc, located.x, located.y, 'left', null,
+    () => { if (!nativePinnedTabActive(sessionId, wc, nativeViewMeta(view))) throw new Error(NATIVE_PINNED_TAB_REFUSAL); }, track);
   await run(`(() => {
     const el = ${target};
     if (!el) return false;
@@ -4481,7 +4497,9 @@ async function inputNativeBrowserSurface(payload = {}) {
     if (requireNativeViewForSession(sid, '', requestedTab).wc !== wc) throw new Error('target_changed: the tab changed while the click was prepared. No input was sent. Take browser_observe(action:"snapshot") and retry.');
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
     const y = Math.max(0, Math.round(Number(payload.y || 0)));
-    const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left', null, null, p => trackNativeOperationInput(payload, p), dialog.activate);
+    const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left', null,
+      () => { if (!nativePinnedTabActive(sid, wc, meta)) throw new Error(NATIVE_PINNED_TAB_REFUSAL); },
+      p => trackNativeOperationInput(payload, p), dialog.activate);
     return { ok: true, ...checked };
   } else {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);
@@ -4518,16 +4536,36 @@ async function dragNativeBrowserSurface(payload = {}) {
   // Both the press (source) point and the drop point are hit-tested.
   await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
     points: [{ ref: fromSpec.ref, x: from.x, y: from.y }, { ref: toSpec.ref, x: to.x, y: to.y }] });
-  // A page-dialog answer is armed only for a drag that passed every check.
-  await armNativeOperationDialog(payload);
+  // The dialog answer is only provisioned here; it is activated synchronously right before the press, after the pre-press guard.
+  const dialog = await prepareNativeOperationDialog(payload);
+  if (!nativePinnedTabActive(sessionId, wc, meta)) throw new Error(NATIVE_PINNED_TAB_REFUSAL);
+  // Drag-specific deadline, set before the timeout race starts: a gesture still running after the race failed never presses or drops.
+  const deadline = Date.now() + NATIVE_BROWSER_PAGE_TIMEOUT_MS;
+  let abandoned = false;
+  const guard = (step) => {
+    if (abandoned || Date.now() >= deadline) throw new Error(`The drag timed out before the ${step} was sent.`);
+    if (!nativePinnedTabActive(sessionId, wc, meta)) throw new Error(NATIVE_PINNED_TAB_REFUSAL);
+  };
   const dbg = wc.debugger;
-  if (!dbg.isAttached()) dbg.attach('1.3');
-  await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  // The RAW gesture (focus, press, moves, drop or cancel, release, focus off) is tracked, not the timeout race: the operation and its dialog answer stay alive until cleanup finished.
+  const raw = (async () => {
+    if (!dbg.isAttached()) dbg.attach('1.3');
+    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    try {
+      return await dragWithCdp(dbg, from, to, { steps: payload.steps,
+        beforePress: () => { guard('press'); dialog.activate(); },
+        beforeDrop: () => guard('drop') });
+    } finally {
+      await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    }
+  })();
+  trackNativeOperationInput(payload, raw);
   let gesture;
   try {
-    gesture = await withNativePageTimeout(dragWithCdp(dbg, from, to, { steps: payload.steps }), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag');
-  } finally {
-    await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    gesture = await withNativePageTimeout(raw, NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag');
+  } catch (error) {
+    abandoned = true;
+    throw error;
   }
   await new Promise((resolve) => setTimeout(resolve, 60));
   // The probe sees the main page only; a drag inside an iframe reports no check.
@@ -5111,7 +5149,13 @@ async function armNativeOperationDialog(payload = {}) {
 async function prepareNativeOperationDialog(payload = {}) {
   const scope = nativeOperationDialogScopes.get(payload);
   await nativeOperationDialogs.provision(scope);
-  return { activate: () => nativeOperationDialogs.activate(scope) };
+  return { activate: () => {
+    if (!scope) return false;
+    if (nativeOperationDialogs.activate(scope)) return true;
+    // A required answer that can no longer be activated (its owner slot was lost meanwhile) refuses before the press instead of pressing without it.
+    if (!scope.armed) throw new Error('op_refused: this action no longer holds the page-dialog answer slot. No input was sent. Take browser_observe(action:"snapshot") and retry.');
+    return true;
+  } };
 }
 
 async function clearNativeOperationDialog(scope) {

@@ -51,26 +51,39 @@ function nativeDragEnd(spec, label) {
 /**
  * Runs the gesture on an attached debugger. Returns { method: 'html5' | 'pointer' }.
  * Always releases the mouse and turns drag interception off again.
+ *
+ * beforePress() and beforeDrop() are synchronous refusal guards (deadline, tab,
+ * dialog activation). beforePress runs right before the press: if it throws,
+ * nothing is pressed. beforeDrop runs after the moves, right before the drop
+ * (HTML5 dragEnter/dragOver/drop) and the release at the target: if it throws,
+ * the press in flight is cleaned up WITHOUT a drop: an intercepted HTML5 drag is
+ * cancelled, the pointer goes back to the start point and is released there.
  */
-async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250 } = {}) {
+async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250, beforePress = null, beforeDrop = null } = {}) {
   let intercepted = null;
   const onMessage = (_event, method, params) => {
     if (method === 'Input.dragIntercepted') intercepted = params?.data || null;
   };
   dbg.on('message', onMessage);
   let pressed = false;
+  let dropping = false;
+  let at = from;
   let method = 'pointer';
   try {
     await dbg.sendCommand('Input.setInterceptDrags', { enabled: true });
     await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y, buttons: 0 });
-    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 });
+    if (beforePress) beforePress();
     pressed = true;
+    await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 });
     for (const point of nativeDragPath(from, to, steps)) {
       await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'left', buttons: 1 });
+      at = point;
       if (intercepted) break;
     }
     // The intercept event can trail the last move by a frame.
     for (let waited = 0; !intercepted && waited < interceptWaitMs; waited += 25) await sleep(25);
+    if (beforeDrop) beforeDrop();
+    dropping = true;
     if (intercepted) {
       method = 'html5';
       for (const type of ['dragEnter', 'dragOver', 'drop']) {
@@ -78,9 +91,14 @@ async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250 } 
       }
     }
   } finally {
-    try {
-      if (pressed) await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 });
-    } catch {}
+    if (pressed && !dropping) {
+      // Refused (or failed) before the drop: never drop at the target.
+      if (intercepted) { try { await dbg.sendCommand('Input.dispatchDragEvent', { type: 'dragCancel', x: at.x, y: at.y, data: intercepted, modifiers: 0 }); } catch {} }
+      if (at !== from) { try { await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y, button: 'left', buttons: 1 }); } catch {} }
+      try { await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: from.x, y: from.y, button: 'left', buttons: 0, clickCount: 1 }); } catch {}
+    } else if (pressed) {
+      try { await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 }); } catch {}
+    }
     try { await dbg.sendCommand('Input.setInterceptDrags', { enabled: false }); } catch {}
     dbg.removeListener('message', onMessage);
   }

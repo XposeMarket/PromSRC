@@ -466,7 +466,9 @@ async function main() {
     assert.doesNotMatch(mainSrc, /__prometheusPromptAnswer/, '#1116: no page-side answer copy remains');
     const drag = mainSrc.slice(mainSrc.indexOf('async function dragNativeBrowserSurface('));
     const di = (s: string) => drag.indexOf(s);
-    assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await armNativeOperationDialog(payload);') && di('await armNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, arm, then drag');
+    assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await prepareNativeOperationDialog(payload);') && di('await prepareNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, provision, then drag');
+    assert.ok(di("beforePress: () => { guard('press'); dialog.activate(); }") > di('dragWithCdp('), 'drag: the answer is activated only at the press boundary, after the pre-press guard');
+    assert.doesNotMatch(drag.slice(0, drag.indexOf('async function viewportNativeBrowserSurface(')), /await armNativeOperationDialog\(/, 'drag: never arms before the press');
     const op = mainSrc.slice(mainSrc.indexOf('async function runNativeOperation('), mainSrc.indexOf('async function routeNativeBrowserRpc('));
     assert.match(op, /if \(!NATIVE_SELF_ARMING_ROUTES\.has\(pathName\)\) await armNativeOperationDialog\(payload\);/);
     assert.match(mainSrc, /const NATIVE_SELF_ARMING_ROUTES = new Set\(\['\/click', '\/click-download', '\/drag', '\/input'\]\);/);
