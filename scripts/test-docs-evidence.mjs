@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DOCS = ['ARCHITECTURE.md', 'SECURITY.md', 'TESTING.md', 'README.md'];
+const DOCS = ['AGENTS.md', 'ARCHITECTURE.md', 'SECURITY.md', 'TESTING.md', 'README.md'];
 const scripts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts || {};
 
 const PATH_RE = /`((?:src|scripts|web-ui|electron|apps|docs|benchmarks|\.github)\/[A-Za-z0-9_./*-]+)`/g;
