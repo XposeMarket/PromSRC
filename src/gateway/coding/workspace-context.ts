@@ -1,5 +1,5 @@
 import { gitStatusArgs, parseGitStatus } from './git-status';
-import { cachedGitRead, findGitRootByWalk, isCacheableGitRead, runGitReadAsync, primeGitReads } from './git-read-cache';
+import { cachedGitRead, findGitRootByWalk, isCacheableGitRead, runGitReadAsync } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import fs from 'fs';
 import os from 'os';
@@ -13,7 +13,7 @@ import { getSession, sessionExists } from '../session';
 import { listTaskSummaries } from '../tasks/task-store';
 import { getProcessSupervisor } from '../process/supervisor';
 import { readBackgroundSpawnReceipts } from '../tasks/background-spawn-continuity';
-import { getCodingRepositorySnapshot, resolveCodingRoot } from './workspace-session';
+import { getCodingRepositorySnapshot, readContextRepository, resolveCodingRoot } from './workspace-session';
 import { touchedPathsFromProcessEntries } from '../file-change-summary';
 
 export type CodingScope = 'thread' | 'project';
@@ -288,9 +288,8 @@ function makeNoIndexDiff(display: string, before: Buffer | null, after: Buffer |
   }
 }
 
-function parseStatus(root: string): Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> {
+function parseStatus(root: string, raw = runGit(root, gitStatusArgs, 8 * 1024 * 1024)): Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> {
   const rows: Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> = [];
-  const raw = runGit(root, gitStatusArgs, 8 * 1024 * 1024);
   for (const { indexStatus, worktreeStatus, path: display, oldPath } of parseGitStatus(raw).rows) {
     const untracked = indexStatus === '?' && worktreeStatus === '?';
     const status: CodingFileStatus = untracked || indexStatus === 'A' || worktreeStatus === 'A'
@@ -528,9 +527,9 @@ function fileRecord(input: {
   };
 }
 
-function changedFilesForRoot(root: string, repoRoot: string | null, historyFiles: ReturnType<typeof readSessionFileChanges>, scope: CodingScope, requestedPaths: string[] = []): CodingWorkspaceFile[] {
+function changedFilesForRoot(root: string, repoRoot: string | null, historyFiles: ReturnType<typeof readSessionFileChanges>, scope: CodingScope, requestedPaths: string[] = [], rawStatus?: string): CodingWorkspaceFile[] {
   const selectedHistory = historyFiles.filter((file) => isInside(root, file.path));
-  const statusRows = repoRoot ? parseStatus(repoRoot) : [];
+  const statusRows = repoRoot ? parseStatus(repoRoot, rawStatus) : [];
   const selectedPaths = scope === 'thread'
     ? new Set([
       ...selectedHistory.map((file) => comparePath(file.path)),
@@ -653,33 +652,6 @@ function collectRoots(baseRoot: string, historyFiles: ReturnType<typeof readSess
 }
 
 export async function getCodingWorkspaceContextAsync(input: { sessionId?: string; scope?: CodingScope; root?: string; paths?: string[] }): Promise<CodingWorkspaceContext> {
-  const scope = input.scope === 'project' ? 'project' : 'thread';
-  const resolved = rootForSession(input.sessionId, scope, input.root);
-  const historyFiles = input.sessionId ? readSessionFileChanges(input.sessionId, resolved.root) : [];
-  const explicitPaths = (input.paths || []).map((value) => path.resolve(path.isAbsolute(value) ? value : path.join(resolved.root, value)));
-  const threadRepoPaths = scope === 'thread' && input.sessionId ? threadRepoPathsFromProcessEntries(input.sessionId) : [];
-  const roots = collectRoots(resolved.root, historyFiles, scope, [...explicitPaths, ...threadRepoPaths]).slice(0, 12);
-  await Promise.all(roots.map(async ({ root }) => {
-    const gitRoot = findCodingGitRoot(root) || root;
-    await primeGitReads(gitRoot, [{ args: ['rev-parse', '--show-toplevel'] }]);
-    const top = cachedGitRead(gitRoot, ['rev-parse', '--show-toplevel'], () => '', 'trim');
-    const repo = top || gitRoot;
-    await primeGitReads(repo, [{ args: ['remote'] }]);
-    const remote = cachedGitRead(repo, ['remote'], () => '', 'trim').split(/\r?\n/).map((name) => name.trim()).find(Boolean);
-    const reads = [
-      ['rev-parse', '--show-toplevel'], gitStatusArgs,
-      ['branch', '--show-current'], ['remote'], ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
-      ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], ['rev-list', '--count', '--all'],
-      ['log', '-8', '--date=iso-strict', '--pretty=format:%H\t%h\t%an\t%ad\t%s'],
-    ];
-    if (remote) reads.push(['remote', 'get-url', remote]);
-    await primeGitReads(repo, reads.map((args) => ({ args, mode: 'trim' as const })));
-    await primeGitReads(repo, [{ args: gitStatusArgs, mode: 'raw' }]);
-  }));
-  return getCodingWorkspaceContext(input);
-}
-
-export function getCodingWorkspaceContext(input: { sessionId?: string; scope?: CodingScope; root?: string; paths?: string[] }): CodingWorkspaceContext {
   const scope: CodingScope = input.scope === 'project' ? 'project' : 'thread';
   const resolved = rootForSession(input.sessionId, scope, input.root);
   const historyFiles = input.sessionId ? readSessionFileChanges(input.sessionId, resolved.root) : [];
@@ -715,13 +687,12 @@ export function getCodingWorkspaceContext(input: { sessionId?: string; scope?: C
     };
   }
   const roots = collectRoots(resolved.root, historyFiles, scope, [...explicitPaths, ...threadRepoPaths]);
-  const contextRoots: CodingWorkspaceRoot[] = [];
-  for (const item of roots.slice(0, 12)) {
+  const contextRoots = await Promise.all(roots.slice(0, 12).map(async (item): Promise<CodingWorkspaceRoot> => {
     const root = path.resolve(item.root);
     const repoRoot = findCodingGitRoot(root);
-    const repository = getCodingRepositorySnapshot(repoRoot || root);
-    const files = changedFilesForRoot(root, repoRoot, historyFiles, scope, explicitPaths);
-    contextRoots.push({
+    const { repository, raw } = await readContextRepository(repoRoot || root);
+    const files = changedFilesForRoot(root, repoRoot, historyFiles, scope, explicitPaths, raw);
+    return {
       id: comparePath(root),
       root,
       label: path.basename(root) || root,
@@ -731,8 +702,8 @@ export function getCodingWorkspaceContext(input: { sessionId?: string; scope?: C
         vcs: { kind: repoRoot ? 'git' : 'none', remoteConnected: Boolean(repository.remoteUrl) },
       },
       files,
-    });
-  }
+    };
+  }));
   const sortedRoots = contextRoots.sort((a, b) => {
     // The panel renders roots[0] as the primary repo. A git repo the thread
     // actually edited must win over a non-git folder that only holds stale
