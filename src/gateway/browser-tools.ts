@@ -1766,6 +1766,7 @@ async function browserScrollCollectInHouse(
       const previousScrollY = Number(previousState?.scrollY || 0);
       if (!isInitialPass) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * mult);
+        await beforeComputerInput('Browser');
         await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
@@ -1859,6 +1860,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
       const previousScrollY = Number(before?.scrollY || 0);
       if (pass > 0) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * multiplier);
+        await beforeComputerInput('Browser');
         await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
@@ -1981,7 +1983,8 @@ export async function browserScrollCollect(
       const isInitialPass = includeInitial && pass === 0;
       const prevScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
       if (!isInitialPass) {
-        // Scroll
+        // A previous pass may have waited while the user pressed Stop.
+        await beforeComputerInput('Browser');
         await session.page.evaluate((m: number) => {
           (globalThis as any).scrollBy(0, (globalThis as any).innerHeight * m);
         }, direction === 'up' ? -mult : mult);
@@ -2241,6 +2244,7 @@ export async function browserScrollCollectV2(
       let prevScrollY = 0;
       if (pass > 0) {
         prevScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+        await beforeComputerInput('Browser');
         await session.page.evaluate(
           ({ dir, mult }: { dir: 'down' | 'up'; mult: number }) => {
             const pageGlobal = globalThis as any;

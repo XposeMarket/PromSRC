@@ -10,6 +10,7 @@
 //
 // Kill switch: PROMETHEUS_DESKTOP_DISPATCH=foreground restores the legacy default.
 
+import { activityEnabled } from './desktop-activity.js';
 import { getWin32DesktopHelperClient, type Win32BackgroundResult } from './desktop-platform-win32-helper';
 
 export type DesktopDispatchMode = 'background' | 'foreground';
@@ -50,8 +51,9 @@ export async function resolveDesktopDispatch(requested: unknown): Promise<{ mode
   if (wanted === 'foreground') return { mode: 'foreground' };
   // Windows background callers already return HELPER_UNAVAILABLE if the helper
   // cannot perform the action. Do not redirect them to the real input device.
-  if (process.platform === 'win32' || explicit === 'background') return { mode: 'background' };
-  return { mode: 'foreground' };
+  if (activityEnabled() || await backgroundHelper()) return { mode: 'background' };
+  if (process.platform !== 'win32') return { mode: 'foreground' };
+  return { mode: 'foreground', note: `Background dispatch needs desktop helper protocol v${BACKGROUND_HELPER_PROTOCOL}; this helper is older, so real foreground input was used.` };
 }
 
 /** Parse "Ctrl+Shift+S" style combos into a key and modifier flags. */

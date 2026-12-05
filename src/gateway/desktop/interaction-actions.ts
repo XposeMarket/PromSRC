@@ -1530,7 +1530,6 @@ export async function desktopClick(
   sourceNote?: string,
   verificationOpts?: DesktopActionVerificationOptions,
 ): Promise<string> {
-  await beforeComputerInput('Foreground');
   ensureWindows();
   const resolved = await resolveVirtualPointerCoords(x, y, pointerOpts);
   if (!resolved.ok) return `ERROR: ${resolved.message}`;
@@ -1555,6 +1554,8 @@ export async function desktopClick(
     const attempt = attempts[attemptIndex];
     finalX = attempt.x;
     finalY = attempt.y;
+    const checkInput = () => beforeComputerInput('Foreground', verificationOpts?.windowHandle, finalX, finalY);
+    await checkInput();
     if (verificationMode === 'off') {
       await desktopPerformClickAt(finalX, finalY, btn, repeat, modifier, 0, verificationOpts?.windowHandle);
       break;
@@ -1565,7 +1566,7 @@ export async function desktopClick(
       mode: verificationMode,
       targetX: finalX,
       targetY: finalY,
-      actionFn: () => desktopPerformClickAtCurrent(btn, repeat, modifier),
+      actionFn: async () => { await checkInput(); return desktopPerformClickAtCurrent(btn, repeat, modifier); },
       afterSettleMs: 180,
     });
     finalVerification = verification;

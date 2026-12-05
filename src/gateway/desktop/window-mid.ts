@@ -501,8 +501,13 @@ export async function withForegroundArbitration(
   }
   await beforeComputerInput('Foreground', targetHandle);
   throwIfDesktopCancelled(signal);
-  const result = await act();
-  const restore = await restoreUserFocus(quiet.snapshot, targetHandle, focusWindowHandle);
+  let result: string;
+  let restore = '';
+  try {
+    result = await act();
+  } finally {
+    restore = await restoreUserFocus(quiet.snapshot, targetHandle, focusWindowHandle);
+  }
   return restore && !result.startsWith('ERROR') ? `${result}\n${restore}` : result;
 }
 
