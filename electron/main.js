@@ -3214,6 +3214,7 @@ function broadcastNativeBrowserState(extra = {}) {
     ? resolveNativeProfileDescriptor(nativeBrowserState.profile).label
     : nativeBrowserState.profileLabel;
   nativeBrowserState.partition = partition || nativeBrowserState.partition;
+  cuaPresenter.check();
   // The tab on screen's waiting site-permission requests (the bar above the page).
   const permissionPrompts = partition && tabId && nativePermissionBrokerInstance ? nativePermissionBrokerInstance.pendingForTab(partition, tabId) : [];
   const payload = { ...nativeBrowserState, permissionPrompts, ...extra, timestamp: Date.now() };
@@ -3258,6 +3259,20 @@ function emitNativeSessionState(sessionId, view, partition, extra = {}) {
   return payload;
 }
 
+const cuaPresenter = require('./cua-pointer-window').createPointerPresenter(BrowserWindow, () => mainWindow, view => {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused() || !mainWindow.isVisible() || view.webContents.isDestroyed()) return null;
+  const meta = nativeViewMeta(view);
+  if (!nativeBrowserState.visible || !nativeBrowserState.attached || meta.partition !== presentedNativePartition || meta.tabId !== presentedNativeTabId) return null;
+  const b = view.getBounds(), host = mainWindow.getContentBounds(), scale = view.webContents.getZoomFactor();
+  if (!b.width || !b.height) return null;
+  const rect = { x:host.x+b.x, y:host.y+b.y, width:b.width, height:b.height };
+  return { rect, scale, key:[rect.x,rect.y,b.width,b.height,scale,meta.cuaDoc||0].join(':') };
+});
+function showCuaAction(view, payload, point, doc) {
+  if (!payload.opId || nativeViewMeta(view).cuaDoc!==doc) return null;
+  cuaPresenter.show(view,point.x,point.y,lastActivityPalette.split(' '));
+  return {x:point.x,y:point.y,doc:`${view.webContents.id}:${doc||0}`};
+}
 function wireNativeViewEvents(view, partition, sessionId, tabId) {
   const wc = view.webContents;
   const meta = nativeViewMeta(view);
@@ -3347,6 +3362,7 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
   wc.on('did-navigate', (_event, url) => { meta.lastError = ''; meta.crashed = null; meta.unresponsiveSince = 0; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
   // A page that navigated away can no longer use an answer it was waiting for.
   wc.on('did-start-navigation', (details) => {
+    if (details?.isMainFrame !== false) { meta.cuaDoc=(meta.cuaDoc||0)+1; cuaPresenter.changed(view); }
     if (details?.isMainFrame && !details?.isSameDocument && nativePermissionBrokerInstance) nativePermissionBrokerInstance.dropTab(meta.partition, meta.tabId);
   });
   wc.on('did-navigate-in-page', (_event, url) => { meta.lastError = ''; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
@@ -4296,11 +4312,12 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   // The arm awaits the page, so the download waiter can settle meanwhile: re-check at the dispatch itself.
+  const cuaDoc = nativeViewMeta(view).cuaDoc;
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null,
     // The pinned tab must also still be the session's active tab right before the move and the press.
     () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
       if (!nativePinnedTabActive(sessionId, wc, nativeViewMeta(view))) throw new Error(NATIVE_PINNED_TAB_REFUSAL); }, track, dialog.activate);
-  return { ...located, ...checked };
+  return { ...located, ...checked, cue:showCuaAction(view,payload,located,cuaDoc) };
 }
 
 // Fill = set + read back. <select>, checkboxes and date/range/color inputs are
@@ -4326,8 +4343,10 @@ async function fillNativeBrowserSurface(payload = {}, track = null) {
   // the value as TRUSTED input. This is required for rich editors like X's
   // Draft.js composer (a contenteditable) that ignore programmatic textContent,
   // and it keeps isTrusted=true so anti-bot checks accept it.
+  const cuaDoc = nativeViewMeta(view).cuaDoc;
   await clickNativeAt(view, wc, located.x, located.y, 'left', null,
     () => { if (!nativePinnedTabActive(sessionId, wc, nativeViewMeta(view))) throw new Error(NATIVE_PINNED_TAB_REFUSAL); }, track);
+  const cue=showCuaAction(view,payload,located,cuaDoc);
   await run(`(() => {
     const el = ${target};
     if (!el) return false;
@@ -4360,7 +4379,7 @@ async function fillNativeBrowserSurface(payload = {}, track = null) {
   const readback = await run(buildNativeReadbackScript(target)).catch(() => null);
   const check = verifyTypedFill({ requested: text, prepared, readback }); // throws when the fill had no effect
   return {
-    ...base,
+    ...base, cue,
     verified: check.verified === true,
     method: 'typed',
     ...(readback && readback.ok !== false && !readback.secret ? { value: String(readback.value || '').slice(0, 200) } : {}),
@@ -4497,10 +4516,12 @@ async function inputNativeBrowserSurface(payload = {}) {
     if (requireNativeViewForSession(sid, '', requestedTab).wc !== wc) throw new Error('target_changed: the tab changed while the click was prepared. No input was sent. Take browser_observe(action:"snapshot") and retry.');
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
     const y = Math.max(0, Math.round(Number(payload.y || 0)));
+    const cuaDoc=meta.cuaDoc;
     const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left', null,
       () => { if (!nativePinnedTabActive(sid, wc, meta)) throw new Error(NATIVE_PINNED_TAB_REFUSAL); },
       p => trackNativeOperationInput(payload, p), dialog.activate);
-    return { ok: true, ...checked };
+    if(!payload.opId) cuaPresenter.changed(view);
+    return { ok:true, ...checked, cue:showCuaAction(view,payload,{x,y},cuaDoc) };
   } else {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);
   }
@@ -4530,6 +4551,7 @@ async function dragNativeBrowserSurface(payload = {}) {
   await point(fromSpec, 'nearest');
   const to = await point(toSpec, 'nearest');
   const from = await point(fromSpec, 'none');
+  const cuaDoc=nativeViewMeta(view).cuaDoc;
   await leaseNativeBrowserActivity(view);
   await ensureNativeHiddenSurfacePaint(view);
   await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag').catch(() => null);
@@ -4572,7 +4594,7 @@ async function dragNativeBrowserSurface(payload = {}) {
   await new Promise((resolve) => setTimeout(resolve, 60));
   // The probe sees the main page only; a drag inside an iframe reports no check.
   const probe = await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_READ, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag check').catch(() => null);
-  return { ok: true, from, to, ...describeNativeDrag(gesture.method, probe) };
+  return { ok: true, from, to, cue:showCuaAction(view,payload,to,cuaDoc), ...describeNativeDrag(gesture.method, probe) };
 }
 
 // Page size / phone emulation / zoom for the session's tab
@@ -4676,6 +4698,8 @@ async function importCookiesNativeBrowserSurface({ sessionId = '', cookies = [] 
 
 async function screenshotNativeBrowserSurface(sessionId = '') {
   const { view, wc, partition } = requireNativeViewForSession(sessionId);
+  const captureDoc=`${wc.id}:${nativeViewMeta(view).cuaDoc||0}`;
+  const sameDoc=()=>captureDoc===`${wc.id}:${nativeViewMeta(view).cuaDoc||0}`?captureDoc:null;
   assertNativeTabUsable(nativeViewMeta(view));
   await leaseNativeBrowserActivity(view);
   // Login phone mode: capturePage ignores the emulated 3x device scale and
@@ -4688,7 +4712,7 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
       const meta = nativeViewMeta(view);
       if (shot?.data && vp?.width) {
         return {
-          base64: shot.data,
+          base64: shot.data, cueDoc:sameDoc(),
           width: Math.round(vp.width * 3), height: Math.round(vp.height * 3),
           viewportWidth: vp.width, viewportHeight: vp.height,
           mimeType: 'image/jpeg', url: meta.url, title: meta.title,
@@ -4708,7 +4732,7 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
       const size = image.getSize();
       const meta = nativeViewMeta(view);
       if (size.width > 0 && vp?.width) {
-        return { base64: shot.data, width: size.width, height: size.height, viewportWidth: vp.width, viewportHeight: vp.height,
+        return { base64: shot.data, cueDoc:sameDoc(), width: size.width, height: size.height, viewportWidth: vp.width, viewportHeight: vp.height,
           mimeType: 'image/png', url: meta.url, title: meta.title, profile: nativeProfileFromPartition(partition) };
       }
     } catch {}
@@ -4726,7 +4750,7 @@ async function screenshotNativeBrowserSurface(sessionId = '') {
     viewport = await wc.executeJavaScript('({ width: window.innerWidth, height: window.innerHeight })', true);
   } catch {}
   return {
-    base64: image.toPNG().toString('base64'),
+    base64: image.toPNG().toString('base64'), cueDoc:sameDoc(),
     width: size.width,
     height: size.height,
     viewportWidth: Number(viewport?.width || size.width) || size.width,

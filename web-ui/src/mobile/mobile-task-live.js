@@ -1,4 +1,5 @@
 // The phone never synthesizes a task, a screen, or an ownership acknowledgement.
+import {mountCuaPointer} from '../components/cua-pointer.js';
 export function mountTaskLive(page, currentSession, request) {
   const dock = document.createElement('div'),
     view = document.createElement('dialog');
@@ -40,10 +41,19 @@ export function mountTaskLive(page, currentSession, request) {
     el.dataset.act = action;
     return el;
   };
+  const marks=new WeakMap();
+  function paintMotion(img) {
+    const m=marks.get(img), p=frame?.motion;
+    if(!m)return;
+    if(!p||state?.held||document.hidden||!img.naturalWidth||!img.isConnected){m.clear();return;}
+    const b=img.getBoundingClientRect(),root=img.parentNode.getBoundingClientRect();
+    const scale=Math.min(b.width/img.naturalWidth,b.height/img.naturalHeight),w=img.naturalWidth*scale,h=img.naturalHeight*scale;
+    m.show(b.left-root.left+(b.width-w)/2+p.x*w,b.top-root.top+(b.height-h)/2+p.y*h,p.id,[state?.run,selected,p.space,w,h].join(':'));
+  }
   function resetFrame() {
     frame = null;
     for (const img of page.querySelectorAll('.pm-task-live-image'))
-      img.removeAttribute('src');
+      { img.removeAttribute('src'); marks.get(img)?.clear(); }
   }
   function stageTo(s) {
     epoch++;
@@ -75,6 +85,9 @@ export function mountTaskLive(page, currentSession, request) {
     img.alt = '';
     if (frame) img.src = frame.image;
     btn.append(img);
+    btn.style.position='relative';
+    marks.set(img,mountCuaPointer(btn,stage==='chat'));
+    img.onload=()=>paintMotion(img);
     root.append(btn);
   }
   function layout() {
@@ -302,7 +315,7 @@ export function mountTaskLive(page, currentSession, request) {
         if (!/^data:image\/jpeg;base64,/.test(image.image)) throw Error();
         frame = image;
         for (const im of page.querySelectorAll('.pm-task-live-image'))
-          im.src = image.image;
+          { if(im.getAttribute('src')!==image.image) im.src=image.image; else paintMotion(im); }
         const take = q(view, '[data-act=take]');
         if (take) take.disabled = false;
       }

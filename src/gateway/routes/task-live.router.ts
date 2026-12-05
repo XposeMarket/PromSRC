@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'crypto';
+import { frameCuaPoint } from '../cua-pointer';
 import { secureInputTransportAllowed } from './secure-access.router';
 import { deviceHasOwnerProvenance } from '../pairing/pairing-owner-provenance';
 import { verifyDeviceToken } from '../pairing/pairing-store';
@@ -45,6 +46,7 @@ async function grab(r: LiveRun, surface: LiveSurface) {
     if (target !== (await browserTarget(r.sid))) return unavailable();
     return {
       bytes: Buffer.from(shot.base64, 'base64'),
+      motionTarget: target+'|'+(shot.cueDoc||''),
       target,
       bounds: {
         left: 0,
@@ -204,6 +206,7 @@ export function createTaskLiveRouter(deps = live) {
           frames.set(r, f);
           res.json({
             id: f.id,
+            motion: frameCuaPoint(r,surface,cap.motionTarget || f.target,f.bounds),
             image: 'data:image/jpeg;base64,' + jpeg.toString('base64'),
           });
           return;

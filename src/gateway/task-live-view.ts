@@ -1,3 +1,4 @@
+import {inCuaRun,clearCuaPoint} from './cua-pointer';
 // Ephemeral grant for the paired handset that started this exact HTTP chat turn.
 // Never store frames, typed text or pairing credentials in task or chat history.
 export type LiveSurface = 'browser' | 'desktop';
@@ -75,7 +76,7 @@ export class TaskLiveViews {
     }
     this.busy++;
     try {
-      const out = await run();
+      const out = await inCuaRun(r,surface,run);
       if (r?.fresh && !(out as any)?.error) r.fresh = false;
       return out;
     } finally {
@@ -91,6 +92,7 @@ export class TaskLiveViews {
       [...this.runs.values()].some((x) => x !== r && x.held)
     )
       throw Error('Wait for the current action to finish, then tap Take over.');
+    clearCuaPoint(r);
     r.held = true;
   }
   release(r: LiveRun) {
