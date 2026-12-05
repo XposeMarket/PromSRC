@@ -21,7 +21,7 @@ assert.equal(matchEndpointEnum(7, [5, 10]), 5);
 const originalFetch = globalThis.fetch;
 try {
   globalThis.fetch = (async (url: string | URL | Request) => {
-    assert.match(String(url), /endpoint_id=minimax%2Fh3-max%2Ftext-to-video/);
+    assert.equal(new URL(String(url)).searchParams.get('endpoint_id'), model.endpoint);
     return new Response(JSON.stringify({
       paths: { '/minimax/h3-max/text-to-video': { post: {
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/Input' } } } },
@@ -40,6 +40,19 @@ try {
     { prompt: 'shot', resolution: '480p', aspectRatio: 'portrait', endImage: 'https://example.test/end.png', extra: { surprise: 1 } }),
     { prompt: 'shot', resolution: '480P', duration: '5', aspect_ratio: 'Portrait' });
   assert.equal((await buildRequestBody({ ...model, limits: { resolutions: [] }, schemaLoaded: true }, { prompt: 'shot', resolution: '480p' })).resolution, undefined);
+  const { importModelManifests } = await import('./catalog.js');
+  for (const [endpoint, legacy] of [['fal-ai/veo3.1/first-last-frame-to-video', false], ['bytedance/example', false], ['fal-ai/older/model', true]] as const) {
+    const seen: string[] = [];
+    globalThis.fetch = async input => {
+      const id = new URL(String(input)).searchParams.get('endpoint_id')!;
+      seen.push(id);
+      if (legacy && id === endpoint) return new Response(null, { status: 404 });
+      return Response.json({ paths: { [`/${id}`]: { post: { requestBody: { content: { 'application/json': { schema: { properties: { first_frame_url: {type:'string'}, last_frame_url: {type:'string'} } } } } } } } } });
+    };
+    const [m] = await importModelManifests({ provider: 'fal', endpoint });
+    assert.deepEqual(seen, legacy ? [endpoint, 'older/model'] : [endpoint]);
+    assert.equal(m.endpoint, endpoint); assert.equal(m.map.startImage, 'first_frame_url'); assert.equal(m.map.endImage, 'last_frame_url');
+  }
 } finally { globalThis.fetch = originalFetch; }
 
 assert.equal(falBilledUsd({ billing: { cost_usd: 0.11 } }), 0.11);

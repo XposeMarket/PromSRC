@@ -1,3 +1,4 @@
+import { gitStatusArgs, parseGitStatus } from './git-status';
 import { cachedGitRead, findGitRootByWalk, isCacheableGitRead, runGitReadAsync, primeGitReads } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import fs from 'fs';
@@ -164,7 +165,7 @@ const SKIPPED_TREE_DIRS = new Set([
 const relatedWorkCache = new Map<string, { at: number; items: CodingWorkItem[] }>();
 
 function normalized(value: string): string {
-  return path.resolve(String(value || '')).replace(/\\/g, '/');
+  return path.resolve(String(value || '')).split(path.sep).join('/');
 }
 
 function comparePath(value: string): string {
@@ -178,10 +179,10 @@ function isInside(root: string, candidate: string): boolean {
 }
 
 function displayPath(root: string, filePath: string): string {
-  const relative = path.relative(root, filePath).replace(/\\/g, '/');
+  const relative = path.relative(root, filePath).split(path.sep).join('/');
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
     ? relative
-    : filePath.replace(/\\/g, '/');
+    : filePath.split(path.sep).join('/');
 }
 
 function safeRoot(rawRoot?: string): string {
@@ -289,18 +290,8 @@ function makeNoIndexDiff(display: string, before: Buffer | null, after: Buffer |
 
 function parseStatus(root: string): Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> {
   const rows: Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> = [];
-  const raw = runGit(root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], 8 * 1024 * 1024).split(/\r?\n/).filter((line) => !line.startsWith('## ')).join('\n');
-  for (const line of raw.split(/\r?\n/).map((item) => item.trimEnd()).filter(Boolean)) {
-    const indexStatus = line.slice(0, 1);
-    const worktreeStatus = line.slice(1, 2);
-    let display = line.slice(3).trim();
-    let oldPath: string | undefined;
-    if (display.includes(' -> ')) {
-      const parts = display.split(' -> ');
-      oldPath = parts[0].trim();
-      display = parts[parts.length - 1].trim();
-    }
-    if (!display) continue;
+  const raw = runGit(root, gitStatusArgs, 8 * 1024 * 1024);
+  for (const { indexStatus, worktreeStatus, path: display, oldPath } of parseGitStatus(raw).rows) {
     const untracked = indexStatus === '?' && worktreeStatus === '?';
     const status: CodingFileStatus = untracked || indexStatus === 'A' || worktreeStatus === 'A'
       ? 'added'
@@ -310,7 +301,7 @@ function parseStatus(root: string): Array<{ path: string; status: CodingFileStat
           ? 'renamed'
           : 'modified';
     rows.push({
-      path: display.replace(/\\/g, '/'),
+      path: display,
       status,
       staged: !untracked && indexStatus !== ' ' && indexStatus !== '?',
       unstaged: !untracked && worktreeStatus !== ' ',
@@ -368,12 +359,12 @@ function readSessionFileChanges(sessionId: string, workspaceRoot: string, target
   for (const message of Array.isArray(session.history) ? session.history : []) {
     const payload = message?.fileChanges;
     for (const file of Array.isArray(payload?.files) ? payload.files : []) {
-      const raw = String(file?.path || file?.absPath || file?.displayPath || '').trim();
+      const raw = String(file?.path || file?.absPath || file?.displayPath || '');
       if (!raw) continue;
       const absolute = path.resolve(path.isAbsolute(raw) ? raw : path.join(session.workspace || workspaceRoot, raw));
       rows.push({
         path: absolute,
-        displayPath: String(file?.displayPath || displayPath(workspaceRoot, absolute)).replace(/\\/g, '/'),
+        displayPath: String(file?.displayPath || displayPath(workspaceRoot, absolute)).split(path.sep).join('/'),
         updatedAt: Number(payload?.generatedAt || message?.timestamp || 0),
         status: file?.status,
         insertions: Number(file?.insertions || 0),
@@ -390,7 +381,7 @@ function readSessionFileChanges(sessionId: string, workspaceRoot: string, target
   // thousands of JSON records, making a tiny Canvas diff take several seconds.
   // Keep the process fallback for live/incomplete turns and older records that
   // do not have message-level fileChanges yet.
-  const targetValue = String(targetPath || '').trim();
+  const targetValue = String(targetPath || '');
   const normalizedTarget = targetValue
     ? comparePath(path.resolve(path.isAbsolute(targetValue) ? targetValue : path.join(workspaceRoot, targetValue)))
     : '';
@@ -401,7 +392,7 @@ function readSessionFileChanges(sessionId: string, workspaceRoot: string, target
         if (String(run.sessionId || '').trim() !== sessionId) continue;
         const changes = Array.isArray(run.workspaceChanges) ? run.workspaceChanges : [];
         for (const file of changes) {
-          const raw = String(file?.path || file?.absPath || file?.displayPath || '').trim();
+          const raw = String(file?.path || file?.absPath || file?.displayPath || '');
           if (!raw) continue;
           const absolute = path.resolve(path.isAbsolute(raw) ? raw : path.join(run.workspacePath || workspaceRoot, raw));
           // run.workspacePath is the scope the tracker watched (the repo the
@@ -410,7 +401,7 @@ function readSessionFileChanges(sessionId: string, workspaceRoot: string, target
           if (!isInside(workspaceRoot, absolute) && !(run.workspacePath && isInside(run.workspacePath, absolute))) continue;
           rows.push({
             path: absolute,
-            displayPath: String(file?.displayPath || displayPath(workspaceRoot, absolute)).replace(/\\/g, '/'),
+            displayPath: String(file?.displayPath || displayPath(workspaceRoot, absolute)).split(path.sep).join('/'),
             updatedAt: Number(run.completedAt ? Date.parse(run.completedAt) : Date.parse(run.updatedAt || run.startedAt || '')) || Date.now(),
             status: String(file?.status || '').trim() as CodingFileStatus || undefined,
             insertions: Number(file?.insertions || 0),
@@ -676,14 +667,14 @@ export async function getCodingWorkspaceContextAsync(input: { sessionId?: string
     await primeGitReads(repo, [{ args: ['remote'] }]);
     const remote = cachedGitRead(repo, ['remote'], () => '', 'trim').split(/\r?\n/).map((name) => name.trim()).find(Boolean);
     const reads = [
-      ['rev-parse', '--show-toplevel'], ['status', '--porcelain=v1', '--branch', '--untracked-files=all'],
+      ['rev-parse', '--show-toplevel'], gitStatusArgs,
       ['branch', '--show-current'], ['remote'], ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
       ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], ['rev-list', '--count', '--all'],
       ['log', '-8', '--date=iso-strict', '--pretty=format:%H\t%h\t%an\t%ad\t%s'],
     ];
     if (remote) reads.push(['remote', 'get-url', remote]);
     await primeGitReads(repo, reads.map((args) => ({ args, mode: 'trim' as const })));
-    await primeGitReads(repo, [{ args: ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], mode: 'raw' }]);
+    await primeGitReads(repo, [{ args: gitStatusArgs, mode: 'raw' }]);
   }));
   return getCodingWorkspaceContext(input);
 }
@@ -693,7 +684,7 @@ export function getCodingWorkspaceContext(input: { sessionId?: string; scope?: C
   const resolved = rootForSession(input.sessionId, scope, input.root);
   const historyFiles = input.sessionId ? readSessionFileChanges(input.sessionId, resolved.root) : [];
   const explicitPaths = (Array.isArray(input.paths) ? input.paths : [])
-    .map((value) => String(value || '').trim())
+    .map((value) => String(value || ''))
     .filter(Boolean)
     .map((value) => path.resolve(path.isAbsolute(value) ? value : path.join(resolved.root, value)));
   const sid = String(input.sessionId || '').trim();
@@ -787,9 +778,9 @@ function resolveFile(root: string, rawFile: string): string {
 
 export function getCodingWorkspaceDiff(input: { root?: string; file: string; sessionId?: string; view?: 'working' | 'staged' | 'turn' }): CodingWorkspaceDiff {
   const root = safeRoot(input.root);
-  const filePath = resolveFile(root, String(input.file || '').trim());
+  const filePath = resolveFile(root, String(input.file || ''));
   const repoRoot = findCodingGitRoot(filePath);
-  const relative = repoRoot ? path.relative(repoRoot, filePath).replace(/\\/g, '/') : path.relative(root, filePath).replace(/\\/g, '/');
+  const relative = repoRoot ? path.relative(repoRoot, filePath).split(path.sep).join('/') : path.relative(root, filePath).split(path.sep).join('/');
   const view = input.view === 'staged' ? 'staged' : input.view === 'turn' ? 'turn' : 'working';
   const current = fileContent(filePath);
   let status: CodingFileStatus = current ? 'modified' : 'deleted';
@@ -885,7 +876,7 @@ export function getCodingWorkspaceDiff(input: { root?: string; file: string; ses
 
 export function getCodingWorkspaceTree(input: { root?: string; relativePath?: string; depth?: number }): { root: string; path: string; entries: Array<{ name: string; path: string; type: 'file' | 'directory'; hasChildren?: boolean; sizeBytes?: number }> } {
   const root = safeRoot(input.root);
-  const relativePath = String(input.relativePath || '').trim();
+  const relativePath = String(input.relativePath || '');
   const directory = resolveFile(root, relativePath || '.');
   if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) throw new Error('Workspace tree path is not a directory');
   const depth = Math.max(0, Math.min(2, Math.floor(Number(input.depth) || 1)));
@@ -893,7 +884,7 @@ export function getCodingWorkspaceTree(input: { root?: string; relativePath?: st
   for (const entry of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).slice(0, MAX_TREE_ENTRIES)) {
     if (entry.isDirectory() && SKIPPED_TREE_DIRS.has(entry.name)) continue;
     const absolute = path.join(directory, entry.name);
-    const relative = path.relative(root, absolute).replace(/\\/g, '/');
+    const relative = path.relative(root, absolute).split(path.sep).join('/');
     let sizeBytes: number | undefined;
     if (entry.isFile()) {
       try { sizeBytes = fs.statSync(absolute).size; } catch {}
@@ -906,5 +897,5 @@ export function getCodingWorkspaceTree(input: { root?: string; relativePath?: st
       ...(sizeBytes !== undefined ? { sizeBytes } : {}),
     });
   }
-  return { root, path: relativePath.replace(/\\/g, '/'), entries };
+  return { root, path: relativePath.split(path.sep).join('/'), entries };
 }

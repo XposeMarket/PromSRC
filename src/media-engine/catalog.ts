@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { getConfig } from '../config/config.js';
 import { priceForModel } from './fal-catalog.js';
+import { fetchFalSubmitSchema } from './fal-schema.js';
 
 export type MediaKind = 'video' | 'image' | 'audio';
 export type MediaTransport = 'xai' | 'openai' | 'fal' | 'higgsfield';
@@ -632,12 +633,7 @@ export async function importModelManifests(args: {
   if (args.provider === 'fal') {
     const endpoint = String(args.endpoint || '').trim().replace(/^\/+/, '');
     if (!endpoint) throw new Error('fal import needs endpoint, e.g. fal-ai/kling-video/v2.1/master/image-to-video');
-    const schemaEndpoint = endpoint.replace(/^fal-ai\//, '');
-    const res = await fetch(`https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=${encodeURIComponent(schemaEndpoint)}`, { signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) throw new Error(`fal schema fetch failed (${res.status}) for ${endpoint}`);
-    const root: any = await res.json();
-    const post = root.paths?.[`/${schemaEndpoint}`]?.post;
-    if (!post) throw new Error(`fal schema has no submit path for ${endpoint}`);
+    const { root, post } = await fetchFalSubmitSchema(endpoint, 20_000);
     const schema = deref(root, post.requestBody?.content?.['application/json']?.schema);
     const slug = endpoint.replace(/^fal-ai\//, '').replace(/\//g, '-');
     out.push(manifestFromSchema({ id: `fal/${slug}`, provider: 'fal', endpoint, schema, root, label: `${endpoint} via fal`, pricing: args.pricing }));
