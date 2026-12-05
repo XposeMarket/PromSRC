@@ -1,4 +1,5 @@
 import { schedulePrecheckSchema } from '../../scheduling/schedule-precheck';
+import { USER_PLAN_INSTRUCTION } from '../../../runtime/operating-instructions';
 
 // src/gateway/tools/defs/agent-team-schedule.ts
 // Tool definitions for agent management, team collaboration, and scheduling.
@@ -1733,7 +1734,7 @@ export function getAgentTeamScheduleTools(): any[] {
       type: 'function',
       function: {
         name: 'declare_plan',
-        description: 'Declare a step-by-step plan before executing complex multi-phase work. Batch this with the first real tool call for long work with distinct phases (2–6) such as branching decisions, cross-system coordination, or extended execution, or when the user explicitly asks for a visible plan, checklist, or step-by-step breakdown. Do NOT use for quick linear actions even if they require multiple tools (e.g., screenshot capture/send, simple open-click-type flows, single lookup+reply). browser_* and desktop_* tools do NOT auto-advance the plan — many tool calls can belong to one phase. Call complete_plan_step when a phase is finished. Native file tools, terminal/workspace_run commands, browser actions, and verification results are all valid evidence for a phase; plan bookkeeping must remain usable even when one tool surface is unavailable.',
+        description: `${USER_PLAN_INSTRUCTION} Track 2–6 milestones. Browser and desktop tools do not auto-advance the plan. Native file operations, terminal checks, browser actions, and verification results can all supply milestone evidence.`,
         parameters: {
           type: 'object',
           required: ['steps'],
