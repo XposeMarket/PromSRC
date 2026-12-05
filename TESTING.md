@@ -64,11 +64,18 @@ matrix; the split is deterministic, so every shard computes the same plan.
 npm run test:ci -- --plan 4          # how the suite splits across 4 shards
 npm run test:ci -- --only "mobile"   # run the regressions whose name matches
 npm run test:ci -- --shard 2/4       # reproduce one CI shard
+node scripts/ci/run-regressions.mjs --plan-related src/gateway/session.ts,web-ui/index.html
+                                     # preview the selection as one line of JSON
 npm run test:ci -- --related src/gateway/session.ts,web-ui/index.html
                                      # run every regression whose test files reference
                                      # those files (by path, file name or import stem);
                                      # --related @list.txt reads one path per line
 ```
+
+`--plan-related` reads the same paths as `--related` and exits before running any
+setup or test. Its `regressions` and `setups` follow execution order. `unmatchedFiles`
+lists normalized paths in sorted order, including files the heuristic deliberately
+ignores. An empty selection means the selector found no matching regression.
 
 `scripts/pr-finish.ps1` runs `check:file-budgets` and `--related` on the PR's changed
 files before the push (gates `file-budgets` and `ci-related`), so a budget breach or a
