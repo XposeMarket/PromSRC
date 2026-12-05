@@ -83,7 +83,18 @@ function runGitUncached(root: string, args: string[], timeout = 5000): string {
   }
 }
 
+const activeRemotes = new Set<string>();
+function worktreeKey(root: string): string {
+  const canonical = fs.realpathSync.native(gitRepositoryRoot(root));
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+function assertWorktreeAvailable(root: string): string {
+  const key = worktreeKey(root);
+  if (activeRemotes.has(key)) throw new Error('Git remote operation in progress for this worktree. Retry after it finishes.');
+  return key;
+}
 function runGitCommand(root: string, args: string[], timeout = 30000): string {
+  assertWorktreeAvailable(root);
   invalidateGitReadCache();
   try {
     return execFileSync('git', args, {
@@ -392,16 +403,19 @@ const execGitAsync = promisify(execFile);
 export async function gitRemoteOperation(operation: 'push' | 'pull', root: string, remote: string, branch?: string, signal?: AbortSignal): Promise<string> {
   const remoteName = validateGitRemoteName(remote || 'origin');
   const options = { cwd: root, windowsHide: true, encoding: 'utf8' as const, signal };
-  const branchName = String(branch || (await execGitAsync('git', ['branch', '--show-current'], { ...options, timeout: 5000 })).stdout).trim();
-  if (!branchName) throw new Error('A valid current branch is required');
-  await execGitAsync('git', ['check-ref-format', '--branch', branchName], { ...options, timeout: 5000 });
-  const args = operation === 'push' ? ['push', '--set-upstream'] : ['pull', '--ff-only'];
+  const key = assertWorktreeAvailable(root);
+  activeRemotes.add(key);
   try {
+    const branchName = String(branch || (await execGitAsync('git', ['branch', '--show-current'], { ...options, timeout: 5000 })).stdout).trim();
+    if (!branchName) throw new Error('A valid current branch is required');
+    await execGitAsync('git', ['check-ref-format', '--branch', branchName], { ...options, timeout: 5000 });
+    const args = operation === 'push' ? ['push', '--set-upstream'] : ['pull', '--ff-only'];
     const result = await execGitAsync('git', [...args, remoteName, branchName], { ...options, timeout: 120_000 });
     return result.stdout.trim();
   } catch (error: any) {
     throw new Error(String(error.stderr || error.stdout || error.message || 'Git command failed').trim().slice(0, 2000));
   } finally {
+    activeRemotes.delete(key);
     invalidateGitReadCache();
   }
 }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { gitRemoteOperation } from './workspace-session';
+import { gitRemoteOperation, gitCheckoutBranch } from './workspace-session';
 
 async function test() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-remote-'));
@@ -20,7 +20,12 @@ async function test() {
     const timer = setInterval(() => { if (fs.existsSync(path.join(bare, 'busy'))) servicedDuringPush = true; }, 25);
     try { await gitRemoteOperation('push', work, 'origin'); } finally { clearInterval(timer); }
     assert.ok(servicedDuringPush, 'the event loop kept servicing work while the remote delayed');
-    await gitRemoteOperation('pull', work, 'origin');
+    git(work, 'branch', 'other');
+    const pending = gitRemoteOperation('pull', work, 'origin');
+    assert.throws(() => gitCheckoutBranch(work, 'other'), /operation in progress/);
+    await pending;
+    assert.equal(git(work, 'branch', '--show-current').toString().trim(), 'main');
+    gitCheckoutBranch(work, 'other');
     await assert.rejects(gitRemoteOperation('push', work, 'missing-remote'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
