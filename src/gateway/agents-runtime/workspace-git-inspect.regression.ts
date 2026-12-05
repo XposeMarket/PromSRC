@@ -33,16 +33,21 @@ async function main(): Promise<void> {
     }
     const { getApprovalQueue } = await import('../verification-flow');
     const approved: string[] = [];
-    const inspect = (action: string, args: Record<string, unknown>) =>
-      executeTool('workspace_git', { action, ...args }, workspace, { broadcastWS: (event: any) => {
-        if (event.type !== 'approval_created') return;
-        assert.equal(event.sessionId, 'git-inspect-test');
-        assert.equal(event.toolName, 'workspace_git');
-        assert.equal(action, 'branch');
-        const allow = args.branch === 'fixture-branch' || args.branch === 'from-head';
-        if (allow) approved.push(String(args.branch));
-        setImmediate(() => getApprovalQueue().resolve(event.approvalId, allow, 'isolated-test'));
-      } }, 'git-inspect-test');
+    const inspect = async (action: string, args: Record<string, unknown>) => {
+      const queue = getApprovalQueue();
+      const timer = setInterval(() => {
+        for (const item of queue.listPending()) {
+          assert.equal(item.sessionId, 'git-inspect-test');
+          assert.equal(item.toolName, 'workspace_git');
+          assert.equal(action, 'branch');
+          const allow = args.branch === 'fixture-branch' || args.branch === 'from-head';
+          if (allow) approved.push(String(args.branch));
+          queue.resolve(item.id, allow, 'isolated-test');
+        }
+      }, 10);
+      try { return await executeTool('workspace_git', { action, ...args }, workspace, {}, 'git-inspect-test'); }
+      finally { clearInterval(timer); }
+    };
     for (const [action, suffix] of [['diff', '-edit'], ['log', '-commit']]) {
       for (const args of [{ cwd: 'other repo', path: 'target file.txt' }, { cwd: checkout },
         { cwd: checkout, path: path.join(checkout, 'target file.txt') }]) {
