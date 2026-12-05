@@ -16538,10 +16538,11 @@ function reconcileChatHistoryAfterMerge(history) {
   const before = new Map();
   const moved = new Set();
   for (const row of out) {
-    const id = String(row.clientRequestId || row._clientRequestId || '').trim();
+    const identity = userRowIdentity(row);
+    const id = identity.startsWith('req:') ? identity.slice(4) : String(row.clientRequestId || row._clientRequestId || '').trim();
     if (!id || row.workflowGroupId?.startsWith?.('voice_exchange_')) continue;
     if (isAssistantLikeMessage(row) && !replies.has(id)) replies.set(id, row);
-    if (userRowIdentity(row) === `req:${id}` && row.channelLabel !== 'steer' && replies.has(id) && !before.has(replies.get(id))) {
+    if (identity === `req:${id}` && row.channelLabel !== 'steer' && replies.has(id) && !before.has(replies.get(id))) {
       before.set(replies.get(id), row);
       moved.add(row);
     }
