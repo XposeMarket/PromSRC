@@ -16,12 +16,30 @@ export function renderConnectionChatCards(message) {
   }).join('');
 }
 
+// Desktop chat rows are replaced by live/history renders. Delegate once rather than
+// wiring detached buttons, and keep the same activation path as the mobile renderer.
+export function installDesktopConnectionCards(host, fetchJson) {
+  host.addEventListener('click', event => {
+    const button = event.target?.closest?.('[data-desktop-plugin-card] [data-connection-attempt]');
+    if (button) void activateConnectionCard(button, fetchJson);
+  });
+}
+
+export function renderDesktopConnectionCard(attempt) {
+  ensureSecureAccessStyles();
+  return `<div data-desktop-plugin-card>${renderConnectionChatCards({ artifacts: [{ type: 'connection_card', attempt }] })}</div>`;
+}
+
 export function wireConnectionChatCards(host, fetchJson) {
   if (host.querySelector('[data-connection-chat-card]')) ensureSecureAccessStyles();
-  host.querySelectorAll('[data-connection-attempt]').forEach(button => {
+  host.querySelectorAll('[data-connection-chat-card] [data-connection-attempt]').forEach(button => {
     if (button.dataset.connectionWired) return;
     button.dataset.connectionWired = 'true';
-    button.addEventListener('click', async () => {
+    button.addEventListener('click', () => activateConnectionCard(button, fetchJson));
+  });
+}
+
+async function activateConnectionCard(button, fetchJson) {
       if (button.disabled) return;
       button.disabled = true;
       const status = button.closest('[data-connection-chat-card]')?.querySelector('[data-connection-status]');
@@ -31,6 +49,4 @@ export function wireConnectionChatCards(host, fetchJson) {
       } catch {
         if (status) status.textContent = 'Unable to open protected setup. Retry from Plugins.';
       } finally { button.disabled = false; }
-    });
-  });
 }

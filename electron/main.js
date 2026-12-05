@@ -482,6 +482,7 @@ const SECURE_ACCESS_OWNER_TOKEN = crypto.randomBytes(32).toString('hex');
 async function installSecureAccessOwnerCookie(win) {
   try {
     if (!win || win.isDestroyed()) return;
+    require('./plugin-owner-transport').install(win, GATEWAY_URL, SECURE_ACCESS_OWNER_TOKEN);
     await win.webContents.session.cookies.set({
       url: GATEWAY_URL, name: 'prom_sa_owner', value: SECURE_ACCESS_OWNER_TOKEN,
       httpOnly: true, secure: false, sameSite: 'strict', path: '/api/secure-access',
@@ -5410,7 +5411,7 @@ handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
   const routePath = String(payload?.path || '');
   const body = typeof payload?.body === 'string' ? payload.body : '';
   if (Buffer.byteLength(body, 'utf8') > 32 * 1024) throw new Error('Approval request is too large.');
-  if (!/^\/api\/secure-access\//.test(routePath)) throw new Error('This action does not use owner approval.');
+  // ownerConsent.request enforces the native method/path allowlist before opening any window.
   const header = await ownerConsent.request({ method, path: routePath, body, detail: String(payload?.detail || '') });
   return header ? { approved: true, header } : { approved: false };
 });

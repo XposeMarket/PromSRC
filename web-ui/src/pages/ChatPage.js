@@ -1,4 +1,5 @@
 import { createSourcePanelData } from '../components/source-panel-data.js';
+import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
@@ -12410,7 +12411,11 @@ function renderArtifacts(artifacts) {
     .map((a) => normalizePresentedMediaFile(a))
     .filter(Boolean);
   const mediaKeys = new Set(mediaCards.map((file) => file.path));
+  const seenAttempts = new Set();
   const cards = rows.filter((a) => {
+    const attemptId = a?.type === 'connection_card' && (a.attempt || a).id;
+    if (attemptId && seenAttempts.has(attemptId)) return false;
+    if (attemptId) seenAttempts.add(attemptId);
     const locationTarget = normalizeCanvasPath(String(a?.to_path || a?.path || a?.from_path || '').trim());
     return !locationTarget || !mediaKeys.has(locationTarget);
   }).map((a, idx) => {
@@ -12492,6 +12497,7 @@ function renderConnectionCardArtifact(artifact) {
   const state = String(attempt?.state || 'requested');
   const summary = String(attempt?.plan?.summary || artifact?.summary || '');
   const scopes = Array.isArray(action?.scopes) ? action.scopes : [];
+  if (id && attempt?.serviceId && (['api-key', 'setup-token', 'connector-oauth', 'mcp-oauth'].includes(attempt.plan?.strategy?.adapter) || action?.type === 'secure-input' || attempt.metadata?.protectedPluginSetup)) return renderDesktopConnectionCard(attempt);
   const idArg = encodeInlineJsString(id);
   let controls = '';
   if (state === 'awaiting_approval') controls = `<button class="artifact-btn" onclick="connectionCardContinue(${idArg}, {approved:true}, this)">Approve and continue</button>`;
@@ -12545,6 +12551,7 @@ async function connectionCardRefresh(attemptId, button) {
   } catch (error) { showToast?.('Refresh failed', String(error?.message || error), 'error', 3000); }
 }
 
+installDesktopConnectionCards(document, api);
 window.connectionCardContinue = connectionCardContinue;
 window.connectionCardOAuth = connectionCardOAuth;
 window.connectionCardSecureInput = connectionCardSecureInput;
@@ -12557,7 +12564,7 @@ wsEventBus.on('connection_attempt_updated', (event) => {
   const attempt = event?.attempt;
   const id = String(attempt?.id || '').trim();
   if (!id) return;
-  document.querySelectorAll(`[data-connection-attempt="${CSS.escape(id)}"]`).forEach((card) => {
+  document.querySelectorAll(`.connection-card[data-connection-attempt="${CSS.escape(id)}"]`).forEach((card) => {
     card.outerHTML = renderConnectionCardArtifact({ type: 'connection_card', attempt });
   });
 });

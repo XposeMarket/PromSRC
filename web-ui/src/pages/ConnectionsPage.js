@@ -684,6 +684,9 @@ function renderCanonicalConnectionActions(connector, isConnected) {
   const attemptId = attempt?.id ? encodedInlineValue(attempt.id) : '';
   const controls = [];
 
+  // API-key plugins already have one protected launcher below the plugin details.
+  // Do not append a second approval or secure-input control for the same setup.
+  if (!isConnected && connector.authType === 'api_key' && ['awaiting_approval', 'awaiting_secure_input'].includes(attempt?.state)) return;
   if (attemptId && attempt?.state === 'awaiting_approval') {
     controls.push(`<button class="cv-btn-connect" onclick="continueConnectionAttempt(decodeURIComponent('${attemptId}'), {approved:true})">Approve and continue</button>`);
   }
@@ -1333,6 +1336,11 @@ function renderCredentialForm(id, connectorOverride = null, errorMsg = '') {
   if (connector.id === 'x') {
     void openProtectedPluginCard(protectedFetch, { serviceId: 'x', title: 'X app credentials', onSaved: () => loadConnectionsState?.() });
     return;
+  }
+  if (connector.authType === 'api_key') {
+    const pending = getLatestConnectionAttempt(id);
+    const attemptId = ['awaiting_approval', 'awaiting_secure_input'].includes(pending?.state) ? pending.id : undefined;
+    return openConnectFlow(api, { serviceId: id, kind: 'connector', attemptId }, { onChanged: loadConnectionsState });
   }
   const info = connector.credInfo;
   if (!info) {
