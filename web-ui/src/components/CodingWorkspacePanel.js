@@ -30,6 +30,12 @@ export function renderCodingWorkspacePanel(session) {
   const changed = Array.isArray(context?.files) ? context.files : [];
   const dirty = changed.length ? changed.map((file) => file.displayPath || file.path) : (Array.isArray(session.dirtyFiles) ? session.dirtyFiles : []);
   const rootPath = session.root || context?.root || '';
+  const commands = session.testCommands || [];
+  let testCommand = session.testCommand;
+  try {
+    const saved = localStorage.getItem('coding.testCommand:' + rootPath);
+    if (commands.includes(saved)) testCommand = saved;
+  } catch { /* Storage can be unavailable in embedded windows. */ }
   return `
     <div class="coding-workspace-card" data-coding-root="${escHtml(rootPath)}">
       <div class="coding-workspace-head">
@@ -42,7 +48,10 @@ export function renderCodingWorkspacePanel(session) {
       <div class="coding-workspace-grid">
         <div><span>Branch</span><strong>${escHtml(session.branch || 'none')}</strong></div>
         <div><span>Changed</span><strong>${escHtml(String(context?.counts?.files ?? dirty.length))}</strong></div>
-        <div><span>Test</span><strong>${escHtml(session.testCommand || 'not detected')}</strong></div>
+        <div><span>Test</span><strong>${commands.length > 1
+          ? `<select data-coding-test-select aria-label="Project test command">${commands.map(cmd =>
+            `<option${cmd === testCommand ? ' selected' : ''}>${escHtml(cmd)}</option>`).join('')}</select>`
+          : escHtml(testCommand || 'not detected')}</strong></div>
         <div><span>Build</span><strong>${escHtml(session.buildCommand || 'not detected')}</strong></div>
       </div>
       ${session.devCommand ? `<div class="coding-workspace-command">Dev: ${escHtml(session.devCommand)}</div>` : ''}
@@ -54,7 +63,7 @@ export function renderCodingWorkspacePanel(session) {
       }).join('')}</div>` : ''}
       <div class="coding-workspace-actions">
         <button type="button" data-coding-action="diff">Diff</button>
-        ${session.testCommand ? `<button type="button" data-coding-command="${escHtml(session.testCommand)}">Run Tests</button>` : ''}
+        ${testCommand ? `<button type="button" data-coding-test-run data-coding-command="${escHtml(testCommand)}">Run Tests</button>` : ''}
         ${session.buildCommand ? `<button type="button" data-coding-command="${escHtml(session.buildCommand)}">Build</button>` : ''}
         ${session.devCommand ? `<button type="button" data-coding-start="${escHtml(session.devCommand)}">Dev Server</button>` : ''}
       </div>
@@ -63,6 +72,13 @@ export function renderCodingWorkspacePanel(session) {
 }
 
 export function installCodingWorkspaceHandlers(root = document) {
+  root.addEventListener('change', event => {
+    const select = event.target.closest?.('[data-coding-test-select]');
+    if (!select) return;
+    const card = select.closest('.coding-workspace-card');
+    card.querySelector('[data-coding-test-run]').dataset.codingCommand = select.value;
+    try { localStorage.setItem('coding.testCommand:' + card.dataset.codingRoot, select.value); } catch {}
+  });
   root.addEventListener('click', async (event) => {
     const fileButton = event.target?.closest?.('[data-coding-diff-file]');
     if (fileButton) {
