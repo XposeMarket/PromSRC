@@ -73,7 +73,7 @@ test('#1088 item 3: without a refusal the click sends move, press and release, t
   const wc = fakeWebContents();
   let checks = 0;
   await sendNativeMouseClick(wc, 10, 20, 'left', true, () => { checks += 1; });
-  assert.equal(checks, 1, 'the dispatch check runs exactly once, before the first event');
+  assert.equal(checks, 2, 'the dispatch check runs before the move and again after the awaited move, before the press');
   assert.deepEqual(sent(wc), ['mouseMoved', 'mousePressed', 'mouseReleased']);
   assert.equal(wc.log.at(-1).enabled, false);
 });
@@ -185,7 +185,7 @@ const HARNESS_TIMEOUT_MS = 60; // production is 10 s; the mock uses a short one
 const CLICK_FNS = ['sendNativeMouseClick', 'clickNativeAt', 'clickNativeBrowserSurface', 'trackNativeOperationInput', 'settleNativeOperationInputs'];
 
 function makeClickEnv(delays = {}) {
-  const env = { log: [], arms: 0, waiterOpen: true, closeOnArm: false };
+  const env = { log: [], arms: 0, waiterOpen: true, closeOnMove: false };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   env.wc = {
     getURL: () => 'https://example.test/',
@@ -201,6 +201,8 @@ function makeClickEnv(delays = {}) {
         if (method === 'Input.dispatchMouseEvent') {
           await wait(params.type === 'mouseReleased' ? (delays.release || 0) : 0);
           env.log.push({ method, type: params.type });
+          // The download waiter closes while the pointer move is in flight.
+          if (params.type === 'mouseMoved' && env.closeOnMove) env.waiterOpen = false;
           return {};
         }
         return {};
@@ -214,7 +216,7 @@ function makeClickEnv(delays = {}) {
     'NATIVE_BROWSER_PAGE_TIMEOUT_MS', 'withNativePageTimeout', 'nativeViewMeta', 'nativeOperationInputs',
     'CONTEXT_MENU_PROBE_ARM', 'CONTEXT_MENU_PROBE_READ', 'snapshotNativeBrowserSurface', 'requireNativeViewForSession',
     'locateNativeTarget', 'leaseNativeBrowserActivity', 'ensureNativeHiddenSurfacePaint', 'assertNativeDispatchTarget',
-    'armNativeOperationDialog',
+    'prepareNativeOperationDialog',
     [...CLICK_FNS.map((n) => extractFn(MAIN_SRC, n)),
       'return { clickNativeBrowserSurface, trackNativeOperationInput, settleNativeOperationInputs };'].join('\n'),
   );
@@ -226,7 +228,8 @@ function makeClickEnv(delays = {}) {
     async () => {},
     async () => {},
     async () => {},
-    async () => { env.log.push({ method: 'arm' }); env.arms += 1; if (env.closeOnArm) env.waiterOpen = false; },
+    // Preparation changes nothing; the activation is the one-shot arm, called only at the press boundary.
+    () => ({ activate: () => { env.log.push({ method: 'arm' }); env.arms += 1; return 'window.__probe = 1;'; } }),
   );
   // Same wiring as the /click-download route: the click is tracked through its raw gesture.
   env.click = (payload, active = () => env.waiterOpen) => m.clickNativeBrowserSurface(payload, env.wc, active,
@@ -264,18 +267,19 @@ test('#1088 case 3: a timely click arms the dialog answer before its first event
   assert.equal(result.ok, true);
   assert.deepEqual(env.sent(), ['mouseMoved', 'mousePressed', 'mouseReleased']);
   const firstEvent = env.log.findIndex((e) => e.method === 'Input.dispatchMouseEvent');
-  assert.ok(env.log.findIndex((e) => e.method === 'arm') < firstEvent, 'dialog answer armed before the first trusted event');
+  const press = env.log.findIndex((e) => e.type === 'mousePressed');
+  assert.ok(env.log.findIndex((e) => e.method === 'arm') > firstEvent && env.log.findIndex((e) => e.method === 'arm') < press, 'dialog answer activated after the awaited move, right before the press');
   await env.settle(payload);
   assert.deepEqual(env.focus(), [true, false]);
 });
 
-test('#1088 case 3: the download waiter closing during the dialog arm refuses at dispatch, with no event sent', async () => {
+test('#1088 case 3: the download waiter closing during the awaited pointer move refuses before the press, and never activates the answer', async () => {
   const env = makeClickEnv({});
-  env.closeOnArm = true;
+  env.closeOnMove = true;
   const payload = { opId: 'op-d' };
   await assert.rejects(env.click(payload), /Download tab changed before the click\./);
-  assert.equal(env.arms, 1, 'the arm ran before the dispatch re-check');
-  assert.deepEqual(env.sent(), []);
+  assert.equal(env.arms, 0, 'a refused click never activates its dialog answer');
+  assert.deepEqual(env.sent(), ['mouseMoved'], 'no press or release after the refusal');
   assert.deepEqual(env.focus(), [true, false]);
 });
 
@@ -295,6 +299,8 @@ test('#1088 item 4: the in-app click path runs the paint check before arming the
   const start = body.indexOf("} else if (action === 'click') {");
   const branch = body.slice(start, body.indexOf('} else {', start));
   const paint = branch.indexOf('ensureNativeHiddenSurfacePaint(view)');
-  const arm = branch.indexOf('armNativeOperationDialog(payload)');
-  assert.ok(start > 0 && paint > 0 && arm > paint, 'paint refusal must precede the arm');
+  const prepare = branch.indexOf('prepareNativeOperationDialog(payload)');
+  assert.ok(start > 0 && paint > 0 && prepare > paint, 'paint refusal must precede the dialog preparation');
+  assert.equal(branch.includes('await armNativeOperationDialog'), false, 'the click branch never arms before the press boundary');
+  assert.ok(branch.indexOf('dialog.activate') > prepare, 'the press boundary activates the answer');
 });

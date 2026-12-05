@@ -4013,7 +4013,7 @@ async function locateNativeElement(payload = {}, sessionId = '') {
 }
 
 
-async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true, beforeDispatch = null) {
+async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true, beforeDispatch = null, activate = null) {
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -4026,6 +4026,11 @@ async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = tru
     // Electron queues mouseMove synchronously ahead of the trusted CDP press.
     if (movePointer) await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
     else wc.sendInputEvent({ type: 'mouseMove', x, y });
+    // The move was awaited, so the tab or the download waiter may have changed meanwhile: refuse again before the press.
+    if (beforeDispatch) beforeDispatch();
+    // One-shot dialog activation at the press boundary: synchronous, nothing awaited before the press. The page-side answer goes out on the same CDP session, so it is processed before the press.
+    const pageScript = activate ? activate() : null;
+    if (pageScript) dbg.sendCommand('Runtime.evaluate', { expression: pageScript }).catch(() => {});
     pressed = true;
     // `buttons` is the held-button bitmask (1 left, 2 right); without it some
     // pages treat the press as a plain move and never see contextmenu.
@@ -4125,7 +4130,7 @@ const CONTEXT_MENU_PROBE_READ = `(() => {
 })()`;
 
 // probeRun runs the contextmenu probe in the frame that holds the target.
-async function clickNativeAt(view, wc, x, y, button, probeRun = null, beforeDispatch = null, track = null) {
+async function clickNativeAt(view, wc, x, y, button, probeRun = null, beforeDispatch = null, track = null, activate = null) {
   const meta = nativeViewMeta(view);
   const right = button === 'right';
   const probe = (code, what) => (probeRun ? probeRun(code) : withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what));
@@ -4137,7 +4142,7 @@ async function clickNativeAt(view, wc, x, y, button, probeRun = null, beforeDisp
     // Click-specific deadline: a click that reaches its first event after its own timeout never sends, even while the download waiter is still active.
     if (Date.now() >= deadline) throw new Error('The click timed out before it was sent.');
   };
-  const gesture = sendNativeMouseClick(wc, x, y, right ? 'right' : 'left', meta.visible, dispatchGuard);
+  const gesture = sendNativeMouseClick(wc, x, y, right ? 'right' : 'left', meta.visible, dispatchGuard, activate);
   if (track) track(gesture);
   await withNativePageTimeout(gesture, NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the click');
   if (!right) return {};
@@ -4269,20 +4274,20 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   // running until this click settles (trackNativeOperationInput).
   const downloadTabChanged = () => !!expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc);
   if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
-  // A page-dialog answer is armed only after the last refusal check (no refusal follows).
-  await armNativeOperationDialog(payload);
+  // The dialog answer is only prepared here; it is activated synchronously at the press boundary, after the final refusal checks.
+  const dialog = prepareNativeOperationDialog(payload);
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   // The arm awaits the page, so the download waiter can settle meanwhile: re-check at the dispatch itself.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null,
-    () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.'); }, track);
+    () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.'); }, track, dialog.activate);
   return { ...located, ...checked };
 }
 
 // Fill = set + read back. <select>, checkboxes and date/range/color inputs are
 // set natively (no click, so no native picker opens); text fields and rich
 // editors are typed as trusted input. A fill that did not take is an error.
-async function fillNativeBrowserSurface(payload = {}) {
+async function fillNativeBrowserSurface(payload = {}, track = null) {
   const sessionId = payload.sessionId || '';
   await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const text = String(payload.text ?? '');
@@ -4302,7 +4307,7 @@ async function fillNativeBrowserSurface(payload = {}) {
   // the value as TRUSTED input. This is required for rich editors like X's
   // Draft.js composer (a contenteditable) that ignore programmatic textContent,
   // and it keeps isTrusted=true so anti-bot checks accept it.
-  await clickNativeAt(view, wc, located.x, located.y, 'left');
+  await clickNativeAt(view, wc, located.x, located.y, 'left', null, null, track);
   await run(`(() => {
     const el = ${target};
     if (!el) return false;
@@ -4467,10 +4472,10 @@ async function inputNativeBrowserSurface(payload = {}) {
     // Paint refusal first; the dialog answer is armed only after it passed.
     await leaseNativeBrowserActivity(view);
     await ensureNativeHiddenSurfacePaint(view);
-    await armNativeOperationDialog(payload);
+    const dialog = prepareNativeOperationDialog(payload);
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
     const y = Math.max(0, Math.round(Number(payload.y || 0)));
-    const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left');
+    const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left', null, null, p => trackNativeOperationInput(payload, p), dialog.activate);
     return { ok: true, ...checked };
   } else {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);
@@ -5032,12 +5037,17 @@ function createNativeOperationDialogs({ resolveTab, waitMs = 1500, ttlMs = 60_00
       tab.meta.dialogOwner = payload.opId;
       return { opId: payload.opId, wc: tab.wc, meta: tab.meta, answer: { accept: d.accept === true, text: d.text == null ? undefined : String(d.text).slice(0, 4000) }, armed: null };
     },
-    async arm(scope) {
-      if (!scope || scope.armed || scope.meta.dialogOwner !== scope.opId) return;
+    // Synchronous one-shot activation: sets the Node-side arm and returns the page-side script (or null). Nothing is awaited here.
+    activate(scope) {
+      if (!scope || scope.armed || scope.meta.dialogOwner !== scope.opId) return null;
       const armed = { accept: scope.answer.accept, text: scope.answer.text, expiresAt: now() + ttlMs };
       scope.armed = armed;
       scope.meta.dialogArm = armed;
-      if (alive(scope.wc)) await bounded(() => scope.wc.executeJavaScript(`window.__prometheusPromptAnswer = ${JSON.stringify({ accept: armed.accept, text: armed.text })};`, false));
+      return `window.__prometheusPromptAnswer = ${JSON.stringify({ accept: armed.accept, text: armed.text })};`;
+    },
+    async arm(scope) {
+      const script = this.activate(scope);
+      if (script && alive(scope.wc)) await bounded(() => scope.wc.executeJavaScript(script, false));
     },
     async clear(scope) {
       if (!scope || scope.meta.dialogOwner !== scope.opId) return;
@@ -5072,6 +5082,12 @@ const NATIVE_SELF_ARMING_ROUTES = new Set(['/click', '/click-download', '/drag',
 // call it after their last refusal check; other input routes right before they run.
 async function armNativeOperationDialog(payload = {}) {
   await nativeOperationDialogs.arm(nativeOperationDialogScopes.get(payload));
+}
+
+// Preparation changes nothing: it resolves this operation's dialog scope. The answer is activated (activate()) only at the final press boundary, after the last refusal check.
+function prepareNativeOperationDialog(payload = {}) {
+  const scope = nativeOperationDialogScopes.get(payload);
+  return { activate: () => nativeOperationDialogs.activate(scope) };
 }
 
 async function clearNativeOperationDialog(scope) {
@@ -5155,7 +5171,7 @@ async function routeNativeBrowserRpc(pathName, payload) {
       return require('./browser-download.cjs').captureClickedDownload(wc, payload,
         active => trackNativeOperationInput(payload, clickNativeBrowserSurface(payload, wc, active, p => trackNativeOperationInput(payload, p))));
     }
-    case '/fill': return fillNativeBrowserSurface(payload);
+    case '/fill': return fillNativeBrowserSurface(payload, p => trackNativeOperationInput(payload, p));
     case '/upload-file': {
       const { wc } = requireNativeViewForSession(payload.sessionId || '');
       return require('./browser-upload.cjs').uploadNativeFiles(wc, payload);
