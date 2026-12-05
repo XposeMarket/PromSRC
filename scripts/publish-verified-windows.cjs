@@ -1,6 +1,12 @@
-// The build:public prerequisite verifies these exact outputs. Never package a second installer.
-const { execFileSync } = require('node:child_process');
+// build:public verifies these exact outputs; never package a second installer.
 const path = require('node:path');
 const { version } = require('../package.json');
-const installer = `release-public/Prometheus-Setup-${version}.exe`;
-execFileSync(process.execPath, [require.resolve('electron-builder/cli.js'), 'publish', '--config', 'electron-builder-public-win.cjs', '--version', version, '--files', installer, `${installer}.blockmap`, 'release-public/latest.yml'], { cwd: path.join(__dirname, '..'), stdio: 'inherit' });
+async function publishVerified(upload = require('electron-builder/out/publish').publishArtifactsWithOptions) {
+  const root = path.join(__dirname, '..');
+  const installer = path.join(root, 'release-public', `Prometheus-Setup-${version}.exe`);
+  const files = [installer, `${installer}.blockmap`, path.join(root, 'release-public', 'latest.yml')];
+  const completed = await upload(files.map(file => ({ file, arch: null })), version, path.join(root, 'electron-builder-public-win.cjs'));
+  if (!Array.isArray(completed) || completed.length !== files.length) throw new Error('Verified Windows artifacts were not all published.');
+}
+module.exports = { publishVerified };
+if (require.main === module) publishVerified().catch(error => { console.error(error.message); process.exitCode = 1; });

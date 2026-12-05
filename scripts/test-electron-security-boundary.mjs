@@ -16,6 +16,10 @@ const {
 } = require(path.join(root, 'electron', 'security.js'));
 const { getNativeBrowserViewImplementations } = require(path.join(root, 'electron', 'native-browser-view.js'));
 
+const { publishVerified } = require('../scripts/publish-verified-windows.cjs');
+await assert.rejects(publishVerified(async () => null), /not all published/);
+await assert.rejects(publishVerified(async () => { throw new Error('upload failed'); }), /upload failed/);
+await publishVerified(async tasks => { assert.equal(tasks.length, 3); return tasks; });
 const gateway = 'http://127.0.0.1:18789';
 assert.equal(isTrustedRendererUrl(`${gateway}/chat?session=ok#turn`, gateway), true);
 for (const candidate of [
