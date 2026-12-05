@@ -14402,7 +14402,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const trigger = automationTriggerLabel(msg, options.sessionId || window.activeChatSessionId);
     if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
     const isTelegramMsg = String(msg?.channel || '').toLowerCase() === 'telegram';
-    const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer' || /^\s*\[Timer fired\]/i.test(String(msg?.content || ''));
+    const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer';
     const isGoalMsg = String(msg?.channelLabel || '').toLowerCase() === 'goal';
     const isSideBoundary = msg?.sideChatBoundary === true;
     const channelTag = isTelegramMsg

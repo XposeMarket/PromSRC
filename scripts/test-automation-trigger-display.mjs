@@ -6,6 +6,11 @@ for (const row of [{role:'user',content},{role:'user',body:{text:content}}]) {
   assert.equal(label(row,'regular'), '');
 }
 assert.equal(label({role:'ai',content},'auto_job'), '');
-assert.equal(label({role:'user',content:'[Timer fired]\nUser asked earlier: internal\nTimer label: Check build\nTimer id: t1\nScheduled for: today'}),'⏰ Timer: Check build');
+const envelope = '[Timer fired]\nUser asked earlier: internal\nTimer label: Check\nbuild\nTimer id: t1\nScheduled for: today';
+for (const row of [{role:'user', content:envelope}, {role:'user', body:{text:envelope}}]) {
+  assert.equal(label({...row, channelLabel:'timer'}), '⏰ Timer: Check build');
+  assert.equal(label(row), '');
+}
+assert.equal(label({role:'user',channelLabel:'timer',content:'[Timer fired]\nprivate context'}), '⏰ Timer');
 assert.equal(label({role:'user',content:'[Timer fired] example'}),'');
 console.log('Automation trigger labels passed');

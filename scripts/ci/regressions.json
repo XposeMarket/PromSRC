@@ -191,7 +191,7 @@
     },
     {
       "name": "Verify stranded timer restart recovery",
-      "run": "npm run test:timer-stranded",
+      "run": ["npm run test:timer-stranded", "node scripts/test-automation-trigger-display.mjs"],
       "seconds": 1
     },
     {

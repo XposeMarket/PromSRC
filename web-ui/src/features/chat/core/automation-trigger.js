@@ -7,9 +7,12 @@ export function automationTriggerLabel(row, sessionId) {
     const job = /^\[Automated Task: ([^\r\n]*)\]\r?\nRun: [^\r\n]+\r?\n\r?\n/.exec(text);
     if (job) return label('Scheduled Job', job[1]);
   }
-  if (/^\[Timer fired\]\r?\nUser asked earlier: /.test(text)) {
-    const timer = /\nTimer label: ([^\r\n]*)\r?\nTimer id: [^\r\n]+\r?\nScheduled for: /.exec(text);
-    if (timer) return label('Timer', timer[1]);
+  if (row.channelLabel === 'timer' && /^\s*\[Timer fired\]/i.test(text)) {
+    const fields = text.replace(/\r\n/g, '\n');
+    const end = fields.lastIndexOf('\nTimer id: ');
+    const start = fields.lastIndexOf('\nTimer label: ', end);
+    const title = start >= 0 && end > start ? fields.slice(start + '\nTimer label: '.length, end).replace(/\s+/g, ' ') : '';
+    return label('Timer', title);
   }
   return '';
 }
