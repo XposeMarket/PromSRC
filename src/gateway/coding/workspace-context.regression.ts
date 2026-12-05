@@ -3,9 +3,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
-import { getCodingWorkspaceContext, getCodingWorkspaceDiff } from './workspace-context';
+import { getCodingWorkspaceContextAsync, getCodingWorkspaceDiff } from './workspace-context';
 import { invalidateGitReadCache } from './git-read-cache';
-import { getCodingWorkspaceSession, gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
+import { readContextRepository, getCodingWorkspaceSession, gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-coding-context-regression-'));
 const gitRoot = path.join(root, 'git');
@@ -24,7 +24,40 @@ try {
   runGit(gitRoot, ['commit', '-qm', 'initial']);
   fs.writeFileSync(changedPath, 'const value = 2;\n');
 
-  const gitContext = getCodingWorkspaceContext({ root: gitRoot, scope: 'project' });
+  // Invalidate during cold, overlapping requests as another thread doing Git writes would.
+  // A cache-prime followed by a synchronous projection used to block every chat here.
+  const cp = require('node:child_process');
+  const exec = cp.execFile;
+  let failures = 0;
+  cp.execFile = function(command: string, args: string[], options: unknown, cb: Function) {
+    if (command === 'git' && args.includes('status') && failures++ === 0) {
+      queueMicrotask(() => cb(new Error('status read interrupted'), '?? unfinished-path', ''));
+      return;
+    }
+    return exec.call(this, command, args, options, cb);
+  };
+  try {
+    const failed = await readContextRepository(gitRoot);
+    assert.equal(failed.repository.statusText, 'Git status unavailable');
+    assert.deepEqual(failed.repository.dirtyFiles, []);
+    assert.ok((await readContextRepository(gitRoot)).repository.dirtyFiles.includes('example.ts'));
+    assert.equal(failures, 2);
+  } finally { cp.execFile = exec; invalidateGitReadCache(gitRoot); }
+  const original = cp.execFileSync;
+  let syncGitCalls = 0;
+  cp.execFileSync = function(command: string, ...args: any[]) {
+    if (command === 'git') syncGitCalls++;
+    return original.call(this, command, ...args);
+  };
+  let ticks = 0;
+  const ticker = setInterval(() => { ticks++; invalidateGitReadCache(gitRoot); }, 5);
+  const contexts = await Promise.all(Array.from({ length: 4 }, () => getCodingWorkspaceContextAsync({ root: gitRoot, scope: 'project' })))
+    .finally(() => { clearInterval(ticker); cp.execFileSync = original; });
+  assert.ok(ticks > 0);
+  assert.equal(syncGitCalls, 0);
+  for (const context of contexts) assert.ok(context.files.some(f => f.displayPath === 'example.ts' && f.unstaged));
+  console.log(`four overlapping context reads: ${ticks} heartbeat ticks, ${syncGitCalls} synchronous Git calls`);
+  const gitContext = contexts[0];
   assert.equal(gitContext.repositories[0]?.vcs?.kind, 'git');
   assert.ok(gitContext.files.some((file) => file.displayPath === 'example.ts' && file.unstaged));
   const gitDiff = getCodingWorkspaceDiff({ root: gitRoot, file: changedPath });
@@ -32,7 +65,7 @@ try {
   assert.ok(gitDiff.diff.includes('+const value = 2;'));
   assert.equal(getGitFileHistory(gitRoot, 'example.ts')[0]?.message, 'initial');
   gitStage(gitRoot, ['example.ts']);
-  assert.equal(getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files[0]?.staged, true);
+  assert.equal((await getCodingWorkspaceContextAsync({ root: gitRoot, scope: 'project' })).files[0]?.staged, true);
   gitUnstage(gitRoot, ['example.ts']);
   gitCreateBranch(gitRoot, 'feature/regression');
   assert.ok(gitListBranches(gitRoot).some((branch) => branch.name === 'feature/regression' && branch.current));
@@ -45,7 +78,7 @@ try {
   const dirty = getCodingWorkspaceSession(gitRoot).dirtyFiles;
   assert.ok(dirty.includes(unicodePath) && dirty.includes('release notes.md'));
   assert.ok(dirty.every(file => fs.existsSync(path.join(gitRoot, file))));
-  assert.ok(getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files.some(
+  assert.ok((await getCodingWorkspaceContextAsync({ root: gitRoot, scope: 'project' })).files.some(
     file => file.path === path.join(gitRoot, unicodePath) && file.status === 'renamed'));
   assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: unicodePath }).diff.includes('value = 2'));
 
@@ -57,7 +90,7 @@ try {
     runGit(gitRoot, ['commit', '-qm', 'path collision fixture']);
     names.forEach((name, i) => fs.writeFileSync(path.join(gitRoot, name), `content-${i}\n`));
     invalidateGitReadCache();
-    const paths = getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files.map(file => file.displayPath);
+    const paths = (await getCodingWorkspaceContextAsync({ root: gitRoot, scope: 'project' })).files.map(file => file.displayPath);
     names.forEach((name, i) => {
       assert.ok(paths.includes(name), name);
       assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: name }).diff.includes(`+content-${i}`), name);
@@ -104,7 +137,7 @@ try {
   assert.equal(observedDiff.insertions, 0);
   assert.equal(observedDiff.deletions, 0);
 
-  const unbound = getCodingWorkspaceContext({ sessionId: 'unbound-thread-regression', scope: 'thread' });
+  const unbound = await getCodingWorkspaceContextAsync({ sessionId: 'unbound-thread-regression', scope: 'thread' });
   assert.equal(unbound.roots.length, 0);
   assert.equal(unbound.repositories.length, 0);
   console.log('workspace-context regression: Git/non-Git diffs, scope isolation, history, branch, staging, and path safety passed');

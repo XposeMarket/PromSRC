@@ -4,7 +4,7 @@ import path from 'path';
 import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'node:util';
 import { getConfig } from '../../config/config';
-import { cachedGitRead, invalidateGitReadCache, isCacheableGitRead, runGitReadAsync, primeGitReads } from './git-read-cache';
+import { cachedGitRead, invalidateGitReadCache, isCacheableGitRead, runGitReadAsync, primeGitReads, readCachedGitAsync } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 
 export type PackageManagerKind = 'npm' | 'pnpm' | 'yarn' | 'bun' | 'pip' | 'uv' | 'cargo' | 'go' | 'dotnet' | 'unknown';
@@ -160,13 +160,13 @@ function gitStatusRaw(root: string): string {
   return runGit(root, gitStatusArgs, 8000);
 }
 
-function gitShortBranchText(root: string): string {
-  const { branch, rows } = parseGitStatus(gitStatusRaw(root));
+function gitShortBranchText(root: string, raw = gitStatusRaw(root)): string {
+  const { branch, rows } = parseGitStatus(raw);
   return [branch, ...rows.map(row => row.indexStatus + row.worktreeStatus + ' '
     + (row.oldPath ? row.oldPath + ' -> ' : '') + row.path)].filter(Boolean).join('\n');
 }
-function parseGitStatusLines(root: string): { dirtyFiles: string[]; stagedFiles: number; unstagedFiles: number; untrackedFiles: number } {
-  const { rows } = parseGitStatus(gitStatusRaw(root));
+function parseGitStatusLines(raw: string): { dirtyFiles: string[]; stagedFiles: number; unstagedFiles: number; untrackedFiles: number } {
+  const { rows } = parseGitStatus(raw);
   let stagedFiles = 0;
   let unstagedFiles = 0;
   let untrackedFiles = 0;
@@ -449,9 +449,28 @@ export function getCodingRepositorySnapshot(rawRoot?: string): CodingRepositoryS
   const gitStartPath = resolveGitStartPath(requestedRoot);
   const gitRoot = runGit(gitStartPath, ['rev-parse', '--show-toplevel'], 5000);
   const root = path.resolve(gitRoot || gitStartPath);
+  return projectRepository(root, gitRoot, gitStatusRaw(root), runGit);
+}
+
+export async function readContextRepository(rawRoot: string) {
+  const start = resolveGitStartPath(resolveCodingRoot(rawRoot));
+  const gitRoot = await readCachedGitAsync(start, ['rev-parse', '--show-toplevel']);
+  const root = path.resolve(gitRoot || start);
+  const reads = [['branch', '--show-current'], ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], ['rev-list', '--count', '--all'], ['log', '-8', '--date=iso-strict', '--pretty=format:%H\t%h\t%an\t%ad\t%s']];
+  const remote = gitRoot ? await readCachedGitAsync(root, ['remote']) : '';
+  const remoteName = remote.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+  if (remoteName) reads.push(['remote', 'get-url', remoteName]);
+  const values = new Map([['remote', remote]]);
+  const [raw] = await Promise.all([gitRoot ? readCachedGitAsync(root, gitStatusArgs, 'raw') : '', ...reads.map(async args => {
+    values.set(args.join('\0'), gitRoot ? await readCachedGitAsync(root, args) : '');
+  })] as const);
+  return { raw, repository: projectRepository(root, gitRoot, raw, (_root, args) => values.get(args.join('\0')) || '') };
+}
+
+function projectRepository(root: string, gitRoot: string, raw: string, runGit: (root: string, args: string[], timeout?: number) => string): CodingRepositorySnapshot {
   const name = path.basename(root) || 'Workspace';
-  const status = parseGitStatusLines(root);
-  const statusText = gitShortBranchText(root);
+  const status = parseGitStatusLines(raw);
+  const statusText = gitRoot && !raw ? 'Git status unavailable' : gitShortBranchText(root, raw);
   const branch = runGit(root, ['branch', '--show-current'], 5000) || undefined;
   const remoteName = runGit(root, ['remote'], 5000).split(/\r?\n/).map((item) => item.trim()).find(Boolean) || undefined;
   const remote = remoteName ? normalizeGitRemote(runGit(root, ['remote', 'get-url', remoteName], 5000)) : {};

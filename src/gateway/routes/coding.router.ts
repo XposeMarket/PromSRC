@@ -18,7 +18,6 @@ import {
   resolveCodingRoot,
 } from '../coding/workspace-session';
 import {
-  getCodingWorkspaceContext,
   getCodingWorkspaceContextAsync,
   getCodingWorkspaceDiff,
   getCodingWorkspaceTree,
