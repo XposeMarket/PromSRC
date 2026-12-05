@@ -1,3 +1,4 @@
+import { gitStatusArgs, parseGitStatus } from './git-status';
 import { cachedGitRead, findGitRootByWalk, isCacheableGitRead, runGitReadAsync, primeGitReads } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import fs from 'fs';
@@ -289,18 +290,8 @@ function makeNoIndexDiff(display: string, before: Buffer | null, after: Buffer |
 
 function parseStatus(root: string): Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> {
   const rows: Array<{ path: string; status: CodingFileStatus; staged: boolean; unstaged: boolean; untracked: boolean; oldPath?: string }> = [];
-  const raw = runGit(root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], 8 * 1024 * 1024).split(/\r?\n/).filter((line) => !line.startsWith('## ')).join('\n');
-  for (const line of raw.split(/\r?\n/).map((item) => item.trimEnd()).filter(Boolean)) {
-    const indexStatus = line.slice(0, 1);
-    const worktreeStatus = line.slice(1, 2);
-    let display = line.slice(3).trim();
-    let oldPath: string | undefined;
-    if (display.includes(' -> ')) {
-      const parts = display.split(' -> ');
-      oldPath = parts[0].trim();
-      display = parts[parts.length - 1].trim();
-    }
-    if (!display) continue;
+  const raw = runGit(root, gitStatusArgs, 8 * 1024 * 1024);
+  for (const { indexStatus, worktreeStatus, path: display, oldPath } of parseGitStatus(raw).rows) {
     const untracked = indexStatus === '?' && worktreeStatus === '?';
     const status: CodingFileStatus = untracked || indexStatus === 'A' || worktreeStatus === 'A'
       ? 'added'
@@ -310,7 +301,7 @@ function parseStatus(root: string): Array<{ path: string; status: CodingFileStat
           ? 'renamed'
           : 'modified';
     rows.push({
-      path: display.replace(/\\/g, '/'),
+      path: display,
       status,
       staged: !untracked && indexStatus !== ' ' && indexStatus !== '?',
       unstaged: !untracked && worktreeStatus !== ' ',
@@ -676,14 +667,14 @@ export async function getCodingWorkspaceContextAsync(input: { sessionId?: string
     await primeGitReads(repo, [{ args: ['remote'] }]);
     const remote = cachedGitRead(repo, ['remote'], () => '', 'trim').split(/\r?\n/).map((name) => name.trim()).find(Boolean);
     const reads = [
-      ['rev-parse', '--show-toplevel'], ['status', '--porcelain=v1', '--branch', '--untracked-files=all'],
+      ['rev-parse', '--show-toplevel'], gitStatusArgs,
       ['branch', '--show-current'], ['remote'], ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
       ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], ['rev-list', '--count', '--all'],
       ['log', '-8', '--date=iso-strict', '--pretty=format:%H\t%h\t%an\t%ad\t%s'],
     ];
     if (remote) reads.push(['remote', 'get-url', remote]);
     await primeGitReads(repo, reads.map((args) => ({ args, mode: 'trim' as const })));
-    await primeGitReads(repo, [{ args: ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], mode: 'raw' }]);
+    await primeGitReads(repo, [{ args: gitStatusArgs, mode: 'raw' }]);
   }));
   return getCodingWorkspaceContext(input);
 }

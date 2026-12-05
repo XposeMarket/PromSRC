@@ -1,3 +1,4 @@
+import { gitStatusArgs, parseGitStatus } from './git-status';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -313,14 +314,8 @@ export function resolveTerminalTrackingScope(workspacePath: string, cwd?: string
 }
 
 function gitStatusPaths(gitRoot: string): Set<string> {
-  const raw = String(runGit(gitRoot, ['status', '--porcelain=v1', '--untracked-files=all'], { maxBuffer: 8 * 1024 * 1024 }) || '');
-  const result = new Set<string>();
-  for (const line of raw.split(/\r?\n/).map((value) => value.trimEnd()).filter(Boolean)) {
-    let value = line.slice(3).trim();
-    if (value.includes(' -> ')) value = value.split(' -> ').pop() || value;
-    if (value) result.add(normalizeRelative(value));
-  }
-  return result;
+  const raw = runGit(gitRoot, gitStatusArgs, { maxBuffer: 8 * 1024 * 1024 });
+  return new Set(parseGitStatus(String(raw || '')).rows.map(row => row.path));
 }
 
 /**

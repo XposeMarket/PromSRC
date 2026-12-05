@@ -4,7 +4,8 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { getCodingWorkspaceContext, getCodingWorkspaceDiff } from './workspace-context';
-import { gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
+import { invalidateGitReadCache } from './git-read-cache';
+import { getCodingWorkspaceSession, gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-coding-context-regression-'));
 const gitRoot = path.join(root, 'git');
@@ -35,6 +36,17 @@ try {
   gitCreateBranch(gitRoot, 'feature/regression');
   assert.ok(gitListBranches(gitRoot).some((branch) => branch.name === 'feature/regression' && branch.current));
   assert.throws(() => gitStage(gitRoot, ['../outside.txt']), /outside/);
+
+  const unicodePath = 'caf\u00e9 notes.md';
+  runGit(gitRoot, ['mv', 'example.ts', unicodePath]);
+  fs.writeFileSync(path.join(gitRoot, 'release notes.md'), 'notes');
+  invalidateGitReadCache();
+  const dirty = getCodingWorkspaceSession(gitRoot).dirtyFiles;
+  assert.ok(dirty.includes(unicodePath) && dirty.includes('release notes.md'));
+  assert.ok(dirty.every(file => fs.existsSync(path.join(gitRoot, file))));
+  assert.ok(getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files.some(
+    file => file.path === path.join(gitRoot, unicodePath) && file.status === 'renamed'));
+  assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: unicodePath }).diff.includes('value = 2'));
 
   const snapshotDir = path.join(plainRoot, '.prometheus', 'history', 'snapshots', 'snap_test');
   fs.mkdirSync(snapshotDir, { recursive: true });
