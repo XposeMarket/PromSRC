@@ -1548,7 +1548,10 @@ int wmain(int argc, wchar_t* argv[]) {
     auto receipt=[&](std::string response,POINT p,HWND expected=nullptr){
       if(!number_field(line,"cua",0)||response.find("\"ok\":true")==std::string::npos||response.empty()||response.back()!='}')return response;
       HWND root=GetAncestor(WindowFromPoint(p),GA_ROOT);if(!root||root!=GetForegroundWindow()||(expected&&expected!=root))return response;
-      show_overlay(p,root);response.pop_back();return response+",\"cua\":{\"handle\":"+std::to_string(reinterpret_cast<intptr_t>(root))+",\"x\":"+std::to_string(p.x)+",\"y\":"+std::to_string(p.y)+"}}";
+      const bool clicked = method=="click" || method=="click_current" || method=="bg_click";
+      const bool ringOnly = number_field(line,"cua",0)==2; // Opt-in activity presenter already owns the arrow.
+      if (!ringOnly || clicked) show_overlay(p,root,clicked,ringOnly);
+      response.pop_back();return response+",\"cua\":{\"handle\":"+std::to_string(reinterpret_cast<intptr_t>(root))+",\"x\":"+std::to_string(p.x)+",\"y\":"+std::to_string(p.y)+"}}";
     };
     try {
       if (method == "ping") {

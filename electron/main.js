@@ -3268,10 +3268,10 @@ const cuaPresenter = require('./cua-pointer-window').createPointerPresenter(Brow
   const rect = { x:host.x+b.x, y:host.y+b.y, width:b.width, height:b.height };
   return { rect, scale, key:[rect.x,rect.y,b.width,b.height,scale,meta.cuaDoc||0].join(':') };
 });
-function showCuaAction(view, payload, point, doc) {
+function showCuaAction(view, payload, point, doc, clicked = false) {
   if (!payload.opId || nativeViewMeta(view).cuaDoc!==doc) return null;
-  cuaPresenter.show(view,point.x,point.y,lastActivityPalette.split(' '));
-  return {x:point.x,y:point.y,doc:`${view.webContents.id}:${doc||0}`};
+  cuaPresenter.show(view,point.x,point.y,lastActivityPalette.split(' '),clicked);
+  return {x:point.x,y:point.y,clicked,doc:`${view.webContents.id}:${doc||0}`};
 }
 function wireNativeViewEvents(view, partition, sessionId, tabId) {
   const wc = view.webContents;
@@ -4317,7 +4317,7 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
     // The pinned tab must also still be the session's active tab right before the move and the press.
     () => { if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
       if (!nativePinnedTabActive(sessionId, wc, nativeViewMeta(view))) throw new Error(NATIVE_PINNED_TAB_REFUSAL); }, track, dialog.activate);
-  return { ...located, ...checked, cue:showCuaAction(view,payload,located,cuaDoc) };
+  return { ...located, ...checked, cue:showCuaAction(view,payload,located,cuaDoc,true) };
 }
 
 // Fill = set + read back. <select>, checkboxes and date/range/color inputs are
@@ -4521,7 +4521,7 @@ async function inputNativeBrowserSurface(payload = {}) {
       () => { if (!nativePinnedTabActive(sid, wc, meta)) throw new Error(NATIVE_PINNED_TAB_REFUSAL); },
       p => trackNativeOperationInput(payload, p), dialog.activate);
     if(!payload.opId) cuaPresenter.changed(view);
-    return { ok:true, ...checked, cue:showCuaAction(view,payload,{x,y},cuaDoc) };
+    return { ok:true, ...checked, cue:showCuaAction(view,payload,{x,y},cuaDoc,true) };
   } else {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);
   }

@@ -39,6 +39,7 @@ function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
       id: p.id,
       space,
       colors: p.colors,
+      clicked: p.clicked,
     };
     void win.webContents
       .executeJavaScript(`window.paintPointer(${JSON.stringify(payload)})`)
@@ -52,7 +53,7 @@ function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
       })
       .catch(clear);
   }
-  function show(view, x, y, colors) {
+  function show(view, x, y, colors, clicked = false) {
     try {
       const g = geometry(view),
         parent = ownerOf();
@@ -106,7 +107,7 @@ function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
             if (win === self) self.destroy();
           });
       }
-      pending = { view, x, y, colors, id: ++seq, key: g.key };
+      pending = { view, x, y, colors, clicked, id: ++seq, key: g.key };
       clearTimeout(timer);
       timer = setTimeout(clear, 4000);
       paint();

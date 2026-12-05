@@ -17,14 +17,17 @@ const {
     "a",
     "desktop_click",
     async () => {
-      reportCuaPoint("desktop", "window", 0, 0);
+      reportCuaPoint("desktop", "window", 0, 0, undefined, true);
     },
     () => {},
   );
   const r = v.get("a", "device"),
     read = () => frameCuaPoint(r, "desktop", "window", bounds);
   assert.deepEqual([read().x, read().y], [0.5, 0.5]);
+  assert.equal(read().clicked, true);
   const id = read().id;
+  await new Promise(r => setTimeout(r, 1510));
+  assert.equal(read().clicked, false, 'late viewer gets the pointer, not a stale click');
   assert.equal(read().id, id);
   assert(!v.get("a", "other"));
   assert(!frameCuaPoint(r, "browser", "window", bounds));
@@ -74,6 +77,12 @@ const {
         c.width = 600;
         c.height = 300;
         const image = c.toDataURL("image/jpeg");
+        const animate = Element.prototype.animate;
+        window.rings = [];
+        Element.prototype.animate = function(...args) {
+          if (this.matches('.prom-cua-click-ring')) window.rings.push(this.parentNode.style.transform);
+          return animate.apply(this,args);
+        };
         window.which = 1;
         window.held = false;
         window.stopView = mountTaskLive(
@@ -94,7 +103,8 @@ const {
                   motion: {
                     id: String(window.which),
                     space: surface,
-                    x: window.which === 1 ? 0.15 : 0.8,
+                    clicked: window.which > 1,
+                    x: [1,4].includes(window.which) ? 0.15 : 0.8,
                     y: 0.5,
                   },
                 },
@@ -126,9 +136,16 @@ const {
         await cursor.evaluate((e) => getComputedStyle(e).pointerEvents),
         "none",
       );
+      assert.equal(await p.evaluate(() => window.rings.length), 1, 'movement alone does not pulse; confirmed click pulses once');
+      assert.match(await p.evaluate(() => window.rings[0]), /240px/, 'ring starts after landing');
+      await p.evaluate(() => { window.which = 3; }); // A second click at exactly the same coordinates.
+      await p.waitForFunction(() => window.rings.length === 2);
+      await p.locator('[data-act="open"]').first().click();
+      await p.waitForTimeout(900);
+      assert.equal(await p.evaluate(() => window.rings.length), 2, 'frame refresh and fullscreen remount must not replay a click');
       await p.emulateMedia({ reducedMotion: "reduce" });
       await p.evaluate(() => {
-        window.which = 1;
+        window.which = 4;
       });
       await p.waitForFunction(() =>
         document
@@ -141,6 +158,7 @@ const {
       await p.waitForFunction(
         () => document.querySelector(".prom-cua-mark")?.hidden,
       );
+      assert.equal(await p.evaluate(() => window.rings.length), 2, 'Reduce Motion suppresses click feedback');
       assert.deepEqual(errors, []);
       console.log(
         "PASS mobile WebKit " +

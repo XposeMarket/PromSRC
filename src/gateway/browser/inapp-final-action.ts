@@ -310,7 +310,7 @@ export async function callInAppInput<T = any>(route: string, payload: Record<str
     options.onSettled?.(opId, 'done');
     const v=value as any;
     const point=v?.cue;
-    if(target && point?.doc && v.ok!==false) reportCuaPoint('browser',target+'|'+point.doc,point.x,point.y,sessionId);
+    if(target && point?.doc && v.ok!==false) reportCuaPoint('browser',target+'|'+point.doc,point.x,point.y,sessionId,point.clicked===true);
     return value;
   } finally {
     if (slot.state !== 'lost') release();

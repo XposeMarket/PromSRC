@@ -8,6 +8,7 @@ type Point = {
   x: number;
   y: number;
   id: string;
+  clickedAt?: number;
   space: string;
 };
 type Owner = { sid: string; held: boolean };
@@ -27,6 +28,7 @@ export function reportCuaPoint(
   x: number,
   y: number,
   sid?: string,
+  clicked = false,
 ) {
   const a = active.getStore();
   if (
@@ -46,6 +48,7 @@ export function reportCuaPoint(
     x,
     y,
     id: randomUUID(),
+    clickedAt: clicked ? performance.now() : undefined,
     space:
       old?.target === target && old.surface === surface
         ? old.space
@@ -70,6 +73,6 @@ export function frameCuaPoint(
   const x = (p.x - b.left) / b.width,
     y = (p.y - b.top) / b.height;
   return x >= 0 && x <= 1 && y >= 0 && y <= 1
-    ? { x, y, id: p.id, space: p.space }
+    ? { x, y, id: p.id, space: p.space, clicked: p.clickedAt !== undefined && performance.now() - p.clickedAt < 1500 }
     : null;
 }

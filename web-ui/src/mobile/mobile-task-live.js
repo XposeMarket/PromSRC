@@ -42,13 +42,15 @@ export function mountTaskLive(page, currentSession, request) {
     return el;
   };
   const marks=new WeakMap();
+  let lastPaintedId; // Shared across preview, fullscreen and remounts; a repaint is not a click.
   function paintMotion(img) {
     const m=marks.get(img), p=frame?.motion;
     if(!m)return;
     if(!p||state?.held||document.hidden||!img.naturalWidth||!img.isConnected){m.clear();return;}
     const b=img.getBoundingClientRect(),root=img.parentNode.getBoundingClientRect();
     const scale=Math.min(b.width/img.naturalWidth,b.height/img.naturalHeight),w=img.naturalWidth*scale,h=img.naturalHeight*scale;
-    m.show(b.left-root.left+(b.width-w)/2+p.x*w,b.top-root.top+(b.height-h)/2+p.y*h,p.id,[state?.run,selected,p.space,w,h].join(':'));
+    m.show(b.left-root.left+(b.width-w)/2+p.x*w,b.top-root.top+(b.height-h)/2+p.y*h,p.id,[state?.run,selected,p.space,w,h].join(':'),p.clicked===true && lastPaintedId!==p.id);
+    lastPaintedId=p.id;
   }
   function resetFrame() {
     frame = null;

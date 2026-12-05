@@ -4,13 +4,13 @@ const moduleReady = new URLSearchParams(location.search).get('layout') === 'publ
   : import('../web-ui/src/components/cua-pointer.js');
 const ready = moduleReady.then(({ mountCuaPointer }) => mountCuaPointer(document.body));
 let revision = 0;
-window.paintPointer = async ({ x, y, id, space, colors }) => {
+window.paintPointer = async ({ x, y, id, space, colors, clicked }) => {
   const request = ++revision;
   const pointer = await ready;
   if (request !== revision) return;
   for (const [i, k] of [[1, '--surface'], [2, '--text'], [4, '--accent']]) {
     if (/^#[a-f0-9]{6}$/i.test(colors?.[i])) document.body.style.setProperty(k, colors[i]);
   }
-  pointer.show(x, y, id, space);
+  pointer.show(x, y, id, space, clicked === true);
 };
 window.clearPointer = async () => { const request = ++revision; const p = await ready; if (request === revision) p.clear(); };
