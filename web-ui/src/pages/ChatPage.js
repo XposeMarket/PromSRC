@@ -44822,6 +44822,7 @@ window.__PROM_UNIFIED_DESKTOP_CHAT = {
   renderLiveMessage: renderUnifiedDesktopLiveMessageHtml,
   renderComposer: renderUnifiedDesktopComposerHtml,
   renderLiveTrace: renderLiveTurnTrace,
+  renderFileChanges,
 };
 window.renderAssistantGeneratedImages = renderAssistantGeneratedImages;
 window.pcUpdateProductCarouselArrows = pcUpdateProductCarouselArrows;

@@ -30,9 +30,11 @@ import {
   _renderAgentModelPicker,
   _renderAgentVoicePicker,
   _renderMobileAgentChatBubble,
+  _renderMobileFileChanges,
   _renderMobileGoalPill,
   _renderMobileMarkdown,
   _wireMobileApprovalActionButton,
+  _wireMobileChatEnhancements,
   _uploadMobileChatAttachments,
   _voiceDebug,
   _wireMobileProcessRunActions,
@@ -809,6 +811,7 @@ async function _renderSubagentRunsTab(slot, agentId) {
         ${isOpen ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--pm-border);display:flex;flex-direction:column;gap:12px;cursor:default;">
           ${loading || !detail ? `<div class="pm-card-body">Loading run details...</div>` : `
             ${detail.finalSummary ? `<section><div class="pm-card-head">Output</div><div class="pm-sa-run-output">${_mobileRunSummaryPresentation(detail.finalSummary)}</div></section>` : ''}
+            ${details[id]?.fileChanges ? `<section class="pm-sa-run-file-changes">${_renderMobileFileChanges(details[id].fileChanges)}</section>` : ''}
             ${canRecover || detail.recoveryConversation?.length ? renderRecoveryThread(detail, id, canRecover) : ''}
             <section><div class="pm-card-head">Progress</div>${_pmRenderTaskProgress(_pmTaskProgressItems(detail))}</section>
             ${_pmRenderTaskPromptDisclosure(detail)}
@@ -825,7 +828,7 @@ async function _renderSubagentRunsTab(slot, agentId) {
       render();
       try {
         const data = await loadSubagentRunDetail(agentId, id);
-        details[id] = { task: data.task || null, run: data.run || null, evidenceBus: data.evidenceBus || null };
+        details[id] = { task: data.task || null, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || null };
       } catch (err) {
         details[id] = { task: null, error: err?.message || 'Failed to load run' };
         pmToast(err?.message || 'Failed to load run', 'error');
@@ -835,6 +838,8 @@ async function _renderSubagentRunsTab(slot, agentId) {
   }
 
   function wire() {
+    // Same card wiring as the chat (file rows + Restore by exact checkpoint id).
+    _wireMobileChatEnhancements(slot);
     slot.querySelector('#pm-sa-runs-refresh')?.addEventListener('click', async (event) => {
       event.stopPropagation();
       runs = await loadSubagentRuns(agentId, 50);
@@ -906,7 +911,8 @@ async function _renderSubagentRunsTab(slot, agentId) {
             attachmentPreviews,
             { signal: state.controller.signal },
           );
-          if (data?.task) details[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null };
+          // The recovery reply carries no card: keep this run's loaded one.
+          if (data?.task) details[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || details[id]?.fileChanges || null };
           runs = await loadSubagentRuns(agentId, 50);
           completed = true;
           updateRecoveryComposerStatus(id, data?.resumed ? 'Run resumed.' : 'Reply sent.', 'success');

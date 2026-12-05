@@ -12620,6 +12620,7 @@ export {
   _renderAgentVoicePicker,
   _renderChatAttachmentPreviews,
   _renderMobileAgentChatBubble,
+  _renderMobileFileChanges,
   _renderMobileGoalPill,
   _renderMobileMarkdown,
   _renderMobileProcess,

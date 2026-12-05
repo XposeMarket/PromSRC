@@ -1879,8 +1879,14 @@ function normalizeSubagentDesktopChatMessage(message) {
   const metadata = message?.metadata && typeof message.metadata === 'object' ? message.metadata : {};
   const timestamp = Number(message?.timestamp || message?.ts || Date.now()) || Date.now();
   const durationMs = Number(message?.workDurationMs || metadata.durationMs || (Number(message?.duration || 0) * 1000)) || 0;
+  // The message's own recorded end-of-turn card (same field mobile reads). Never
+  // for user/system rows or rows still streaming/pending.
+  const ownsTurnCard = (message?.role === 'agent' || message?.role === 'assistant')
+    && !message?.streaming && !metadata.streaming && !metadata.pending && !metadata.localStreamingFallback;
+  const fileChanges = ownsTurnCard ? (message?.fileChanges || metadata.fileChanges || undefined) : undefined;
   return {
     ...message,
+    fileChanges,
     role: message?.role === 'user' ? 'user' : 'assistant',
     content: String(message?.content || message?.text || '').trim(),
     timestamp,
@@ -2647,8 +2653,11 @@ function renderSubagentRunDetail(agent, run) {
     return `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px;font-size:12px;color:var(--muted)">Loading run details...</div>`;
   }
   const journal = Array.isArray(detail.journal) ? detail.journal.slice(-30).reverse() : [];
+  const runFileChanges = subagentRunDetails[taskId]?.fileChanges;
+  const runFileChangesHtml = runFileChanges ? (window.__PROM_UNIFIED_DESKTOP_CHAT?.renderFileChanges?.(runFileChanges) || '') : '';
   return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:12px">
     ${detail.finalSummary ? `<section><div style="font-size:11px;font-weight:900;color:var(--muted);text-transform:uppercase;margin-bottom:6px">Output</div><div class="markdown-body" style="font-size:12px;line-height:1.5;overflow-wrap:anywhere">${renderMd(String(detail.finalSummary))}</div></section>` : ''}
+    ${runFileChangesHtml ? `<section class="subagent-run-file-changes">${runFileChangesHtml}</section>` : ''}
     ${renderSubagentRunRecovery({ ...run, ...detail }, agent.id)}
     <section><div style="font-size:11px;font-weight:900;color:var(--muted);text-transform:uppercase;margin-bottom:6px">Progress</div>${renderSubagentRunProgress(detail)}</section>
     <section><div style="font-size:11px;font-weight:900;color:var(--muted);text-transform:uppercase;margin-bottom:6px">Task Prompt</div><div style="font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere">${escHtml(detail.prompt || detail.title || '')}</div></section>
@@ -2745,7 +2754,7 @@ async function openSubagentRunDetail(agentId, taskId) {
     renderSubagentBoard(agentId);
     try {
       const data = await api(`/api/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(id)}`);
-      subagentRunDetails[id] = { task: data.task || null, run: data.run || null, evidenceBus: data.evidenceBus || null };
+      subagentRunDetails[id] = { task: data.task || null, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || null };
     } catch (err) {
       subagentRunDetails[id] = { task: null, error: err.message || 'Failed to load run' };
       showToast('Run error', err.message || 'Failed to load run', 'error');
@@ -2832,7 +2841,8 @@ async function sendSubagentRunRecovery(agentId, taskId, queuedDraft = null) {
       timeoutMs: 300000,
       signal: state.controller.signal,
     });
-    if (data?.task) subagentRunDetails[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null };
+    // The recovery reply carries no card: keep this run's loaded one.
+    if (data?.task) subagentRunDetails[id] = { task: data.task, run: data.run || null, evidenceBus: data.evidenceBus || null, fileChanges: data.fileChanges || subagentRunDetails[id]?.fileChanges || null };
     const runsData = await api(`/api/agents/${encodeURIComponent(agentId)}/runs?limit=50`, { dedupe: false }).catch(() => null);
     if (Array.isArray(runsData?.runs)) subagentRuns = runsData.runs;
     showToast('Recovery updated', data?.resumed ? 'Run resumed' : 'Reply sent', 'success');
@@ -3956,7 +3966,7 @@ wsEventBus.on('subagent_run_updated', async (data = {}) => {
     if (taskId && subagentRunDetails[taskId]?.task) {
       const detail = await api(`/api/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(taskId)}`).catch(() => null);
       if (!isCurrentSubagentSelection(agentId, generation)) return;
-      if (detail?.task) subagentRunDetails[taskId] = { task: detail.task, run: detail.run || null, evidenceBus: detail.evidenceBus || null };
+      if (detail?.task) subagentRunDetails[taskId] = { task: detail.task, run: detail.run || null, evidenceBus: detail.evidenceBus || null, fileChanges: detail.fileChanges || null };
     }
     if (subagentDetailTab === 'runs') renderSubagentBoard(agentId);
   } catch {}
