@@ -12,7 +12,23 @@
  *
  * Sandbox-safe: only uses ipcRenderer + DOM. No other Node APIs.
  */
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge } = require('electron');
+
+// prompt() bridge (#1116, native-browser-dialogs.js): the main-world prompt
+// shim calls this; main answers synchronously from the answer it holds (or
+// null = Cancel). No answer is ever stored in the page. Channel and global
+// name must match PROMPT_BRIDGE_CHANNEL / PROMPT_BRIDGE_NAME there.
+try {
+  contextBridge.exposeInMainWorld('__prometheusPromptBridge', (message, defaultValue) => {
+    try {
+      const value = ipcRenderer.sendSync('prometheus-native-prompt', {
+        message: String(message == null ? '' : message).slice(0, 500),
+        defaultValue: defaultValue == null ? null : String(defaultValue).slice(0, 4000),
+      });
+      return typeof value === 'string' ? value : null;
+    } catch { return null; }
+  });
+} catch {}
 
 let teachCapture = false;
 let designMode = false;

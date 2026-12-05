@@ -228,8 +228,12 @@ function makeClickEnv(delays = {}) {
     async () => {},
     async () => {},
     async () => {},
-    // Preparation changes nothing; the activation is the one-shot arm, called only at the press boundary.
-    () => ({ activate: () => { env.log.push({ method: 'arm' }); env.arms += 1; return 'window.__probe = 1;'; } }),
+    // Provisioning (awaited) arms nothing; the activation is the one-shot main-side arm at the press boundary, and can refuse there.
+    async () => {
+      env.log.push({ method: 'provision' });
+      if (env.provisionError) throw env.provisionError;
+      return { activate: () => { env.log.push({ method: 'arm' }); if (env.activateError) throw env.activateError; env.arms += 1; return true; } };
+    },
   );
   // Same wiring as the /click-download route: the click is tracked through its raw gesture.
   env.click = (payload, active = () => env.waiterOpen) => m.clickNativeBrowserSurface(payload, env.wc, active,
@@ -291,6 +295,39 @@ test('#1088 case 3: a waiter already closed before the arm refuses before arming
   assert.equal(env.arms, 0, 'nothing is armed for a refused click');
   assert.deepEqual(env.sent(), []);
   assert.deepEqual(env.focus(), []);
+});
+
+test('#1116: a refused dialog provisioning sends no input at all', async () => {
+  const env = makeClickEnv({});
+  env.provisionError = new Error('op_refused: the page\'s dialog answer channel could not be confirmed ready. No input was sent.');
+  const payload = { opId: 'op-f' };
+  await assert.rejects(env.click(payload), /^Error: op_refused: /);
+  await env.settle(payload);
+  assert.equal(env.arms, 0);
+  assert.deepEqual(env.sent(), [], 'no move, press or release');
+  assert.deepEqual(env.focus(), [], 'focus emulation never switched on');
+});
+
+test('#1116: an activation refused at the press boundary (document changed) never presses or releases', async () => {
+  const env = makeClickEnv({});
+  env.activateError = new Error('op_refused: the page changed before the press. No input was sent.');
+  const payload = { opId: 'op-g' };
+  await assert.rejects(env.click(payload), /the page changed before the press/);
+  await env.settle(payload);
+  assert.equal(env.arms, 0);
+  assert.deepEqual(env.sent(), ['mouseMoved'], 'only the pointer move preceded the refusal');
+  assert.deepEqual(env.focus(), [true, false]);
+});
+
+test('#1116: a successful click provisions before any event and activates between move and press', async () => {
+  const env = makeClickEnv({});
+  const payload = { opId: 'op-h' };
+  await env.click(payload);
+  await env.settle(payload);
+  const at = (m) => env.log.findIndex((e) => e.method === m || e.type === m);
+  assert.ok(at('provision') >= 0 && at('provision') < at('Emulation.setFocusEmulationEnabled'), 'provisioning precedes any input');
+  assert.ok(at('mouseMoved') < at('arm') && at('arm') < at('mousePressed'));
+  assert.equal(env.arms, 1);
 });
 
 // ---- Ordering in main.js (static; the paint check is the only part that depends on the live host) ----

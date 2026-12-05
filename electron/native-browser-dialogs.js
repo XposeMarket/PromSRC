@@ -13,28 +13,42 @@
 // (browser_act ... dialog:"accept" / dialog_text) for 60 seconds.
 //
 // Electron throws "prompt() is not supported." in every renderer, which breaks
-// page scripts instead of answering. A small main-world shim returns Chrome's
-// Cancel answer (null) or the armed text, and reports through a console marker.
+// page scripts instead of answering. A small main-world shim answers prompt()
+// through the tab's sandboxed preload (__prometheusPromptBridge, a synchronous
+// IPC to main). The armed answer lives only in main: it is never copied into
+// the page, main hands it out once, only to the main frame of the document it
+// was armed for, and records the prompt itself (#1116). Without the bridge (a
+// subframe, a page the preload did not run in) the shim answers Cancel (null).
 
 const MAX_EVENTS = 20;
 const ARM_TTL_MS = 60_000;
 const PROMPT_MARKER = '[prometheus-dialog]';
+const PROMPT_BRIDGE_CHANNEL = 'prometheus-native-prompt';
+const PROMPT_BRIDGE_NAME = '__prometheusPromptBridge';
 
 const PROMPT_SHIM = `(() => {
   try {
     if (window.__prometheusPromptShim) return;
     Object.defineProperty(window, '__prometheusPromptShim', { value: true });
     const shim = function prompt(message, defaultValue) {
-      const armed = window.__prometheusPromptAnswer;
-      window.__prometheusPromptAnswer = undefined;
-      const accept = !!(armed && armed.accept);
-      const value = accept ? String(armed.text != null ? armed.text : (defaultValue == null ? '' : defaultValue)) : null;
-      try { console.debug(${JSON.stringify(PROMPT_MARKER)} + JSON.stringify({ message: String(message == null ? '' : message).slice(0, 500), accepted: accept, armed: !!armed })); } catch {}
-      return value;
+      const said = String(message == null ? '' : message).slice(0, 500);
+      const bridge = window.${PROMPT_BRIDGE_NAME};
+      if (typeof bridge === 'function') {
+        try { const value = bridge(said, defaultValue == null ? null : String(defaultValue)); return typeof value === 'string' ? value : null; } catch { return null; }
+      }
+      // No bridge here: Cancel, reported as a default answer only.
+      try { console.debug(${JSON.stringify(PROMPT_MARKER)} + JSON.stringify({ message: said })); } catch {}
+      return null;
     };
     Object.defineProperty(window, 'prompt', { value: shim, configurable: true, writable: true });
   } catch {}
 })()`;
+
+// Readiness probe (main world of the main frame) for the CDP attestation.
+const PROMPT_BRIDGE_PROBE = `(() => window.__prometheusPromptShim === true && typeof window.${PROMPT_BRIDGE_NAME} === 'function')()`;
+
+// Tabs whose prompt bridge main answers: webContents -> { meta, onRecord }.
+const bridgeTabs = new WeakMap();
 
 function decideNativeDialog(meta, type, defaultPrompt, now = Date.now()) {
   const armed = meta && meta.dialogArm && meta.dialogArm.expiresAt > now ? meta.dialogArm : null;
@@ -61,13 +75,84 @@ function recordNativeDialog(meta, entry, onRecord) {
   try { onRecord?.(entry); } catch {}
 }
 
-function clearPagePromptAnswer(wc) {
-  try { if (!wc.isDestroyed?.()) wc.executeJavaScript('window.__prometheusPromptAnswer = undefined;', true).catch(() => {}); } catch {}
+function frameIds(frame) {
+  try { return frame ? { processId: frame.processId, routingId: frame.routingId } : null; } catch { return null; }
+}
+
+/** The tab's current main-frame document: main frame ids plus the committed-navigation count. */
+function nativeDialogDocument(wc, meta) {
+  let main = null;
+  try { main = frameIds(wc && wc.mainFrame); } catch {}
+  return { docSeq: Number(meta && meta.dialogDocSeq) || 0, processId: main ? main.processId : null, routingId: main ? main.routingId : null };
+}
+
+function sameDialogDocument(a, b) {
+  return !!a && !!b && a.docSeq === b.docSeq && a.processId === b.processId && a.routingId === b.routingId
+    && a.processId != null && a.routingId != null;
+}
+
+/**
+ * Main side of the prompt bridge (ipcMain sendSync). Returns the string to
+ * hand back to prompt(), or null (Cancel). Only a registered tab's main frame
+ * gets an answer; an arm is used (once) only by the document it was armed for.
+ */
+function answerPromptBridgeRequest(event, payload, now = Date.now()) {
+  const sender = event && event.sender;
+  const tab = sender ? bridgeTabs.get(sender) : null;
+  if (!tab || !tab.meta) return null;
+  const { meta, onRecord } = tab;
+  const senderFrame = frameIds(event.senderFrame);
+  const doc = nativeDialogDocument(sender, meta);
+  if (!senderFrame || senderFrame.processId !== doc.processId || senderFrame.routingId !== doc.routingId) return null;
+  const message = String(payload && payload.message != null ? payload.message : '').slice(0, 500);
+  const defaultValue = payload && payload.defaultValue != null ? String(payload.defaultValue).slice(0, 4000) : null;
+  const arm = meta.dialogArm && meta.dialogArm.expiresAt > now && sameDialogDocument(meta.dialogArm.doc, doc) ? meta.dialogArm : null;
+  if (arm) meta.dialogArm = null; // one grant: one answer
+  const accept = !!arm && arm.accept === true;
+  const value = accept ? String(arm.text != null ? arm.text : (defaultValue == null ? '' : defaultValue)) : null;
+  let url = '';
+  try { url = String(sender.getURL?.() || ''); } catch {}
+  recordNativeDialog(meta, {
+    ts: now, type: 'prompt', message, url, accepted: accept, how: arm ? 'armed' : 'default',
+    ...(value != null ? { answer: value.slice(0, 200) } : {}),
+  }, onRecord);
+  return value;
+}
+
+/** ipcMain.on(PROMPT_BRIDGE_CHANNEL) handler: always answers, so the page never hangs. */
+function handlePromptBridgeIpc(event, payload) {
+  let value = null;
+  try { value = answerPromptBridgeRequest(event, payload); } catch { value = null; }
+  try { event.returnValue = value; } catch {}
+}
+
+/**
+ * Attest through CDP that this document's prompt bridge is installed: the probe
+ * must return true with no exceptionDetails, on the same document before and
+ * after. Resolves to that document, or null (not ready / changed / timed out).
+ */
+async function attestPromptBridge(wc, meta, { timeoutMs = 1500 } = {}) {
+  try {
+    if (!wc || wc.isDestroyed?.()) return null;
+    const dbg = wc.debugger;
+    if (!dbg.isAttached()) dbg.attach('1.3');
+    const before = nativeDialogDocument(wc, meta);
+    let timer;
+    const res = await Promise.race([
+      dbg.sendCommand('Runtime.evaluate', { expression: PROMPT_BRIDGE_PROBE, returnByValue: true }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.(); }),
+    ]).finally(() => clearTimeout(timer));
+    const ready = !!res && !res.exceptionDetails && !!res.result && res.result.type === 'boolean' && res.result.value === true;
+    if (!ready || wc.isDestroyed?.()) return null;
+    const after = nativeDialogDocument(wc, meta);
+    return sameDialogDocument(before, after) ? after : null;
+  } catch { return null; }
 }
 
 function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
   if (!wc || wc.isDestroyed?.() || !meta || meta.dialogHandlingInstalled) return;
   meta.dialogHandlingInstalled = true;
+  bridgeTabs.set(wc, { meta, onRecord });
   const dbg = wc.debugger;
   const enable = () => {
     try { if (!dbg.isAttached()) dbg.attach('1.3'); } catch (error) {
@@ -98,10 +183,7 @@ function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
     // Record before answering: the action that opened the dialog finishes the
     // moment it is answered, and its result must already include the dialog.
     recordNativeDialog(meta, entry, onRecord);
-    dbg.sendCommand('Page.handleJavaScriptDialog', answer).then(() => {
-      // An arm answers exactly one dialog: drop the page-side prompt answer too.
-      if (decision.how === 'armed') clearPagePromptAnswer(wc);
-    }, (error) => {
+    dbg.sendCommand('Page.handleJavaScriptDialog', answer).catch((error) => {
       entry.error = String(error?.message || error);
     });
   });
@@ -116,16 +198,18 @@ function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
       url: String(wc.getURL?.() || ''), accepted: true, how: 'default',
     }, onRecord);
   });
+  // A committed main-frame document change: arms bound to the old document no longer answer prompts.
+  wc.on('did-navigate', () => { meta.dialogDocSeq = (Number(meta.dialogDocSeq) || 0) + 1; });
+  // Bridge-less prompts (subframes) answered Cancel. The page can write this
+  // marker itself, so it only ever records a default Cancel and never touches the arm.
   wc.on('console-message', (_event, _level, message) => {
     const text = String(message || '');
     if (!text.startsWith(PROMPT_MARKER)) return;
     try {
       const data = JSON.parse(text.slice(PROMPT_MARKER.length));
-      // The prompt used the arm on the page side: it must not answer a later confirm.
-      if (data.armed) meta.dialogArm = null;
       recordNativeDialog(meta, {
-        ts: Date.now(), type: 'prompt', message: String(data.message || '').slice(0, 500),
-        url: String(wc.getURL?.() || ''), accepted: data.accepted === true, how: data.armed ? 'armed' : 'default',
+        ts: Date.now(), type: 'prompt', message: String(data?.message || '').slice(0, 500),
+        url: String(wc.getURL?.() || ''), accepted: false, how: 'default',
       }, onRecord);
     } catch {}
   });
@@ -135,22 +219,22 @@ function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
 }
 
 /**
- * Arm the answer for the next dialog this tab opens (60 s). Resolves once the
- * page-side prompt answer is set (bounded, so a busy page cannot stall it).
+ * Manual arm (/dialog-arm, no operation): the answer for the next dialog this
+ * tab opens (60 s), kept in main only and bound to the current document for
+ * prompt(). promptReady says whether this document's prompt bridge attested;
+ * an accept arm still answers alert/confirm through CDP when it did not.
  */
-async function armNativeDialog(wc, meta, { accept, text } = {}) {
-  const armed = { accept: accept === true, text: text == null ? undefined : String(text), expiresAt: Date.now() + ARM_TTL_MS };
+async function armNativeDialog(wc, meta, { accept, text } = {}, { attest = attestPromptBridge } = {}) {
+  const armed = {
+    opId: null, accept: accept === true, text: text == null ? undefined : String(text),
+    expiresAt: Date.now() + ARM_TTL_MS, doc: nativeDialogDocument(wc, meta),
+  };
   meta.dialogArm = armed;
-  if (wc && !wc.isDestroyed?.()) {
-    let timer;
-    await Promise.race([
-      wc.executeJavaScript(`window.__prometheusPromptAnswer = ${JSON.stringify({ accept: armed.accept, text: armed.text })};`, true).catch(() => {}),
-      new Promise((resolve) => { timer = setTimeout(resolve, 1500); timer.unref?.(); }),
-    ]);
-    clearTimeout(timer);
-  }
-  return { armed: true, accept: armed.accept, expiresAt: armed.expiresAt };
+  const doc = await attest(wc, meta).catch(() => null);
+  const promptReady = !!doc && sameDialogDocument(doc, armed.doc);
+  return { armed: true, accept: armed.accept, expiresAt: armed.expiresAt, promptReady };
 }
+
 
 /**
  * Dialogs not yet reported to the gateway, oldest first. Each one is returned
@@ -194,8 +278,16 @@ function describeNativeDialogs(events = []) {
 module.exports = {
   PROMPT_SHIM,
   PROMPT_MARKER,
+  PROMPT_BRIDGE_CHANNEL,
+  PROMPT_BRIDGE_NAME,
+  PROMPT_BRIDGE_PROBE,
   decideNativeDialog,
   recordNativeDialog,
+  nativeDialogDocument,
+  sameDialogDocument,
+  answerPromptBridgeRequest,
+  handlePromptBridgeIpc,
+  attestPromptBridge,
   installNativeDialogHandling,
   armNativeDialog,
   takeUnreportedNativeDialogs,
