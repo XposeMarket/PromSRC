@@ -4,6 +4,7 @@ import {
   MAX_COMMAND_OUTPUT_CHARS,
   MIN_COMMAND_OUTPUT_CHARS,
   capCommandOutput,
+  formatCommandOutput,
   resolveCommandOutputLimit,
 } from './command-output-cap';
 
@@ -17,6 +18,15 @@ function markerOf(out: string): RegExpExecArray {
 
 // Short output and output exactly at the default limit: returned unchanged, no marker.
 const short = 'line-1\nEND-MARKER';
+const badGlob = 'rg: src/*.ts: The filename, directory name, or volume label syntax is incorrect. (os error 123)';
+for (const output of [formatCommandOutput('partial match', badGlob, 2), formatCommandOutput(badGlob, '', 1)]) {
+  assert.match(output, /rg -n -g "\*\.ts" -e "text" -- src/);
+  assert.ok(output.endsWith(badGlob), 'preserve the diagnostic alongside the retry example');
+}
+assert.equal(formatCommandOutput('', badGlob, 0), badGlob);
+for (const diagnostic of ['rg: src/*.ts: not found (os error 2)', 'rg: invalid:path: bad name (os error 123)', 'unrelated exit']) {
+  assert.equal(formatCommandOutput('', diagnostic, 2), diagnostic);
+}
 assert.equal(capCommandOutput(short, { runId: 'run_x' }), short);
 assert.equal(capCommandOutput(''), '');
 assert.equal(capCommandOutput(undefined), '');

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
-import { capCommandOutput } from './../command-output-cap';
+import { capCommandOutput, formatCommandOutput } from './../command-output-cap';
 import { shouldTrackTerminalWorkspaceChanges } from './../../terminal-service';
 import { getConfig } from './../../../config/config';
 import { jsonEditGuardError } from './../../../tools/json-edit-guard';
@@ -1939,7 +1939,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
               });
               streamToSse = false;
               if (captured.yielded) return yieldedCommandResult(captured);
-              const output = [captured.stdout, captured.stderr].filter(Boolean).join('\n').trim();
+              const output = formatCommandOutput(captured.stdout, captured.stderr, captured.code);
               const outcome = classifyCommandTermination(captured, normalizedCmd);
               return {
                 name, args,
@@ -1991,7 +1991,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
               });
               streamToSse = false;
               if (captured.yielded) return yieldedCommandResult(captured);
-              const output = [captured.stdout, captured.stderr].filter(Boolean).join('\n').trim();
+              const output = formatCommandOutput(captured.stdout, captured.stderr, captured.code);
               const outcome = classifyCommandTermination(captured, normalizedCmd);
               return {
                 name, args,

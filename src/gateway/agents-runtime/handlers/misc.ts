@@ -12,7 +12,7 @@ import { getProcessSupervisor } from './../../process/supervisor';
 import { agentProcessAccessError, filterRunsForAgent } from './../../process/user-terminal';
 import { boundedProcessWait, formatWaitClock, processWaitBudget } from './../../process/bounded-wait';
 import type { ProcessRunExit } from './../../process/types';
-import { capCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
+import { capCommandOutput, formatCommandOutput, resolveCommandOutputLimit } from './../command-output-cap';
 import { normalizeDevSourcePatchsetArgs, splitLinesEolSafe } from './../../dev-source-patchset';
 import { executeAgentBuilderTool } from './../agent-builder-integration';
 import { parseSchedulePattern } from './../../scheduling/schedule-pattern';
@@ -1660,7 +1660,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
           };
         }
         const exit = observation.value;
-        const output = [exit.stdout, exit.stderr].filter(Boolean).join('\n').trim();
+        const output = formatCommandOutput(exit.stdout, exit.stderr, exit.exitCode);
         const outcome = classifyCommandTermination({ code: exit.exitCode, timedOut: exit.timedOut, reason: exit.reason, signal: exit.exitSignal }, supervisor.get(runId)?.command);
         return {
           name,
