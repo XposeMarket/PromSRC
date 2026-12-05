@@ -8,13 +8,13 @@
     }
   },
   "regressions": [
-    { "name": "Verify fal schema imports, hydration and model pricing", "run": "npx tsx src/media-engine/fal-synced-models.regression.ts", "seconds": 4 },
-    { "name": "Verify Tool Usage audit cache and cold scan responsiveness", "run": "npx tsx src/gateway/hub-tool-audit.regression.ts", "seconds": 2 },
     { "name": "Verify background worker file changes stay with the worker and never surface on the parent turn", "run": "node scripts/test-background-file-change-ownership.mjs", "seconds": 1 },
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 3 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
     { "name": "Verify the public skill_ops lifecycle (bundle CRUD, metadata, export/reimport, public hints) and audit refresh freshness", "run": "npx tsx src/gateway/skills-runtime/skill-ops-lifecycle.regression.ts", "seconds": 25 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },
+    { "name": "Verify fal schema imports, hydration and model pricing", "run": "npx tsx src/media-engine/fal-synced-models.regression.ts", "seconds": 4 },
+    { "name": "Verify Tool Usage audit cache and cold scan responsiveness", "run": "npx tsx src/gateway/hub-tool-audit.regression.ts", "seconds": 2 },
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 5 },
     { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },

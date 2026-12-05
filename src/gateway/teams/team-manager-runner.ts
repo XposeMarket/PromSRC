@@ -42,6 +42,7 @@ type ActiveManagerRun = {
   kind: 'conversation' | 'review';
   queuedCount: number;
   promise: Promise<any>;
+  released: Promise<void>;
 };
 
 const activeManagerRuns = new Map<string, ActiveManagerRun>();
@@ -63,25 +64,33 @@ function queueForActiveManager(teamId: string, from: string, message: string): b
   );
 }
 
-async function runWithManagerSingleFlight<T>(
+export async function runWithManagerSingleFlight<T>(
   teamId: string,
   kind: ActiveManagerRun['kind'],
   queuedMessage: string,
   run: () => Promise<T>,
   onQueuedMessages?: () => Promise<void>,
+  exclusive?: { waiting(): void; acquired(): void },
 ): Promise<{ queued: true } | { queued: false; value: T }> {
-  const active = activeManagerRuns.get(teamId);
+  let active = activeManagerRuns.get(teamId);
+  if (exclusive && active) {
+    exclusive.waiting();
+    do { await active.released; active = activeManagerRuns.get(teamId); } while (active);
+  }
+  exclusive?.acquired();
   if (active) {
     queueForActiveManager(teamId, kind === 'review' ? 'system' : 'team_owner', queuedMessage);
     return { queued: true };
   }
 
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
   const promise = Promise.resolve().then(run);
   activeManagerRuns.set(teamId, {
     startedAt: Date.now(),
     kind,
     queuedCount: 0,
-    promise,
+    promise, released,
   });
   try {
     const value = await promise;
@@ -95,6 +104,7 @@ async function runWithManagerSingleFlight<T>(
     if (activeManagerRuns.get(teamId)?.promise === promise) {
       activeManagerRuns.delete(teamId);
     }
+    release();
   }
 }
 
@@ -497,6 +507,7 @@ export async function handleManagerConversationDetailed(
   broadcastFn?: (data: object) => void,
   autoContinue: boolean = false,
   options: CoordinatorConversationOptions = {},
+  exclusive?: { waiting(): void; acquired(): void },
 ): Promise<CoordinatorConversationResult | null> {
   const team = getManagedTeam(teamId);
   if (!team) return null;
@@ -512,6 +523,7 @@ export async function handleManagerConversationDetailed(
       false,
       options,
     ).then(() => undefined),
+    exclusive,
   );
   if (singleFlight.queued) {
     return {

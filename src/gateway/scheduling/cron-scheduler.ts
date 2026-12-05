@@ -1849,11 +1849,16 @@ export class CronScheduler {
             trigger: 'cron',
           });
           const managerWorkspacePath = path.join(getConfig().getWorkspacePath(), 'teams', team.id, 'manager');
-          const managerExecutionStartedAt = Date.now();
-          scheduledManagerReceipt.update({
+          let managerExecutionStartedAt = Date.now();
+          const receipt = scheduledManagerReceipt;
+          const acquired = () => {
+            managerExecutionStartedAt = Date.now();
+            updateTaskStatus(cronTask.id, 'running');
+            updateRunLogEntry(job.id, runId, { status: 'running' });
+            receipt.update({
             status: 'running',
             executionStartedAt: managerExecutionStartedAt,
-            queueWaitMs: Math.max(0, managerExecutionStartedAt - scheduledManagerReceipt.queuedAt),
+            queueWaitMs: Math.max(0, managerExecutionStartedAt - receipt.queuedAt),
             taskId: cronTask.id,
             workspacePath: managerWorkspacePath,
             sideEffectSummary: job.previewOnly === true
@@ -1861,6 +1866,7 @@ export class CronScheduler {
               : 'No external side effects declared by the managed-team runtime.',
           });
 
+          };
           const managerPrompt = buildScheduledTeamRunPrompt(team, job, effectivePrompt);
           const managerResult = await handleManagerConversationDetailed(
             team.id,
@@ -1873,6 +1879,11 @@ export class CronScheduler {
               // Skill/memory routing sees the scheduled task, not the run-brief wrapper.
               toolCategoryDetectionText: String(effectivePrompt || '').trim().slice(0, 4000) || undefined,
             },
+            { acquired, waiting: () => {
+              updateTaskStatus(cronTask.id, 'queued');
+              updateRunLogEntry(job.id, runId, { status: 'queued' });
+              this.deps.broadcast({ type: 'task_queued', taskId: cronTask.id, jobId: job.id });
+            } },
           );
           scheduledTeamRunResult = managerResult;
           const reason = String(managerResult?.reason || 'error');
