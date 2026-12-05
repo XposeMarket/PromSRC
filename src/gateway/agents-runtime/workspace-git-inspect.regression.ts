@@ -31,7 +31,8 @@ async function main(): Promise<void> {
       assert.equal(normalize(workspace)?.error, undefined);
       assert.equal(normalize('.')?.error, undefined);
     }
-    const { getApprovalQueue } = await import('../verification-flow');
+    // Use the executor's CJS module instance: tsx dynamic import creates a separate in-memory queue.
+    const { getApprovalQueue } = require('../verification-flow') as typeof import('../verification-flow');
     const approved: string[] = [];
     const inspect = async (action: string, args: Record<string, unknown>) => {
       const queue = getApprovalQueue();
