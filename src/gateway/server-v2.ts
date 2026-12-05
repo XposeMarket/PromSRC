@@ -9,12 +9,12 @@
  * B6 Refactor: handleChat + /api/chat + /api/status extracted to routes/chat.router.ts
  */
 
-// First: serves the rest of the compiled module graph from dist/boot/module-pack.bin
-// (no vault/config access, no stdin; a no-op under tsx).
-import '../boot/module-pack.js';
-// MUST precede everything else: synchronously consumes the master key handed over stdin by the
-// Electron main process, before any vault access or config side effects run.
+// Scrub inherited owner credentials before installing any runtime loader.
 import '../security/secure-access-owner-boot.js';
+// Serve the remaining module graph from dist/boot/module-pack.bin, before vault/config
+// or other startup side effects. The owner bootstrap has no eager runtime dependencies.
+import '../boot/module-pack.js';
+// Consume the Electron master key before anything reads the vault.
 import '../security/vault-key-bootstrap.js';
 import './exit-diagnostics.js';
 import './startup-async-diagnostics.js';

@@ -482,6 +482,7 @@ const SECURE_ACCESS_OWNER_TOKEN = crypto.randomBytes(32).toString('hex');
 async function installSecureAccessOwnerCookie(win) {
   try {
     if (!win || win.isDestroyed()) return;
+    require('./plugin-owner-transport').install(win, GATEWAY_URL, SECURE_ACCESS_OWNER_TOKEN);
     await win.webContents.session.cookies.set({
       url: GATEWAY_URL, name: 'prom_sa_owner', value: SECURE_ACCESS_OWNER_TOKEN,
       httpOnly: true, secure: false, sameSite: 'strict', path: '/api/secure-access',
@@ -5404,13 +5405,16 @@ const ownerConsent = require('./owner-consent').createOwnerConsent({
   getGatewayUrl: () => GATEWAY_URL, getParent: () => mainWindow,
   log: (line) => { try { writeGatewayLog(line); } catch {} },
 });
+require('./plugin-key-entry').install({ipcMain,BrowserWindow,getParent:()=>mainWindow,getGatewayUrl:()=>GATEWAY_URL,ownerToken:SECURE_ACCESS_OWNER_TOKEN,ownerConsent,handleTrustedMain});
 // Renderer passes the exact JSON body string it will send; the header binds its SHA-256.
 handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
   const method = String(payload?.method || 'POST').toUpperCase();
   const routePath = String(payload?.path || '');
   const body = typeof payload?.body === 'string' ? payload.body : '';
   if (Buffer.byteLength(body, 'utf8') > 32 * 1024) throw new Error('Approval request is too large.');
-  if (!/^\/api\/secure-access\//.test(routePath)) throw new Error('This action does not use owner approval.');
+  // Pairing uses its separate native IPC. Do not expand this bridge to other owner operations.
+  if (!routePath.startsWith('/api/secure-access/') && !require('./plugin-owner-transport').pluginOwnerRoute(method, routePath)) throw new Error('This action does not use owner approval.');
+  // request() also requires an exact native consent action before opening any window.
   const header = await ownerConsent.request({ method, path: routePath, body, detail: String(payload?.detail || '') });
   return header ? { approved: true, header } : { approved: false };
 });
