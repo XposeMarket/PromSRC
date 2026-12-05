@@ -6145,6 +6145,7 @@ function _mobileUserAttachmentSignature(msg) {
 
 function _mergeMobileUserTurnDetails(target, source) {
   if (!target || !source || target === source) return target;
+  if (source.channelLabel === 'timer') target.channelLabel = 'timer';
   const targetBody = target.body && typeof target.body === 'object' ? target.body : { text: '' };
   const sourceText = _mobileMessageCopyText(source);
   const targetText = _mobileMessageCopyText(target);

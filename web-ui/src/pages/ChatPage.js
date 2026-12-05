@@ -49,6 +49,7 @@ import { createDesktopSendChatRuntime } from '../features/chat/runtime/desktop-s
 import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
+import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
 import { fillMissingRowFields, userRowIdentity } from '../features/chat/core/chat-user-row-identity.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
@@ -14414,13 +14415,10 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
   return visibleHistory.map(({ msg, originalIndex, key, signature }) => {
     // The status row is not an answer: only the existing compaction break.
     if (isManualCompactStatusRow(msg)) return desktopManualCompact.renderStatusRow(msg, originalIndex, key, signature);
-    const isSyntheticTimerTrigger =
-      String(msg?.channelLabel || '').toLowerCase() === 'timer'
-      && msg.role === 'user'
-      && /^\s*\[Timer fired\]/i.test(String(msg?.content || ''));
-    if (isSyntheticTimerTrigger) return '';
+    const trigger = automationTriggerLabel(msg, options.sessionId || window.activeChatSessionId);
+    if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
     const isTelegramMsg = String(msg?.channel || '').toLowerCase() === 'telegram';
-    const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer' || /^\s*\[Timer fired\]/i.test(String(msg?.content || ''));
+    const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer';
     const isGoalMsg = String(msg?.channelLabel || '').toLowerCase() === 'goal';
     const isSideBoundary = msg?.sideChatBoundary === true;
     const channelTag = isTelegramMsg
