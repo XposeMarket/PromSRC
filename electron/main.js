@@ -5462,9 +5462,18 @@ handleTrustedMain('pairing-admin:request', async (_event, payload = {}) => {
 
 handleTrustedMain('get-app-version', () => CURRENT_VERSION);
 
-handleTrustedMain('window:titlebar-theme', (_event, payload = {}) => (
-  setElectronTitlebarTheme(payload)
-));
+let lastActivityPalette = '';
+handleTrustedMain('window:titlebar-theme', (_event, payload = {}) => {
+  const colors = payload.palette;
+  if (process.platform === 'win32' && Array.isArray(colors) && colors.length === 6 && colors.every(c => typeof c === 'string' && /^#[\da-f]{6}$/i.test(c))) {
+    const value = colors.join(' ');
+    if (value !== lastActivityPalette) try {
+      const file = path.join(USER_DATA_DIR, 'desktop-activity.palette');
+      fs.writeFileSync(file + '.tmp', value); fs.renameSync(file + '.tmp', file); lastActivityPalette = value;
+    } catch { /* A missing pilot must not affect native caption controls. */ }
+  }
+  return setElectronTitlebarTheme(payload);
+});
 
 // A failed health-recovery budget must not strand the desktop window forever.
 // The renderer exposes this only as an explicit Retry action, and the trusted

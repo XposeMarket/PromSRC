@@ -1,3 +1,4 @@
+import { beforeComputerInput } from '../desktop-activity.js';
 /**
  * desktop-tools.ts
  *
@@ -1529,6 +1530,7 @@ export async function desktopClick(
   sourceNote?: string,
   verificationOpts?: DesktopActionVerificationOptions,
 ): Promise<string> {
+  await beforeComputerInput('Foreground');
   ensureWindows();
   const resolved = await resolveVirtualPointerCoords(x, y, pointerOpts);
   if (!resolved.ok) return `ERROR: ${resolved.message}`;
@@ -1612,6 +1614,7 @@ export async function desktopDrag(
   sourceNote?: string,
   verificationOpts?: DesktopActionVerificationOptions,
 ): Promise<string> {
+  await beforeComputerInput('Foreground');
   ensureWindows();
   const r0 = await resolveVirtualPointerCoords(fromX, fromY, pointerOpts);
   if (!r0.ok) return `ERROR: ${r0.message}`;
@@ -1773,6 +1776,7 @@ Write-Output "OK"
 
 
 export async function desktopType(text: string): Promise<string> {
+  await beforeComputerInput('Foreground');
   ensureWindows();
   const payload = String(text || '');
   if (!payload) return 'Typed 0 character(s).';
@@ -1790,6 +1794,7 @@ export async function desktopType(text: string): Promise<string> {
 
 
 export async function desktopPressKey(key: string): Promise<string> {
+  await beforeComputerInput('Foreground');
   const raw = String(key || '').trim();
   const parsedKey = parseCanonicalKey(raw);
   const modifierTokens = new Set(['ctrl', 'control', 'cmd', 'command', 'shift', 'alt', 'option']);
@@ -2021,6 +2026,7 @@ export async function desktopScroll(
   sourceNote?: string,
   verificationOpts?: DesktopActionVerificationOptions,
 ): Promise<string> {
+  await beforeComputerInput('Foreground');
   ensureWindows();
   const ticks = Math.max(1, Math.min(50, Math.floor(Number(amount) || 3)));
   const isUpOrLeft = direction === 'up' || direction === 'left';
@@ -2081,6 +2087,7 @@ export async function desktopScroll(
  * (password fields, some Electron apps, terminal emulators).
  */
 export async function desktopTypeRaw(text: string): Promise<string> {
+  await beforeComputerInput('Foreground');
   ensureWindows();
   const payload = String(text || '');
   if (!payload) return 'Typed 0 character(s).';

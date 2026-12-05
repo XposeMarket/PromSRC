@@ -42,19 +42,16 @@ export async function backgroundHelper(): Promise<ReturnType<typeof getWin32Desk
 
 /**
  * Resolve the effective mode for one action. An explicit request wins. When the
- * default is background but the helper is too old (or not Windows), we fall back
- * to foreground and say so, so behavior never changes silently.
+ * Windows helper is missing, background actions fail without touching real input.
  */
 export async function resolveDesktopDispatch(requested: unknown): Promise<{ mode: DesktopDispatchMode; note?: string }> {
   const explicit = normalizeDesktopDispatch(requested);
   const wanted = explicit || defaultDesktopDispatch();
   if (wanted === 'foreground') return { mode: 'foreground' };
-  if (await backgroundHelper()) return { mode: 'background' };
-  if (process.platform !== 'win32') return { mode: 'foreground' };
-  return {
-    mode: 'foreground',
-    note: `Background dispatch needs desktop helper protocol v${BACKGROUND_HELPER_PROTOCOL}; this helper is older, so real foreground input was used.`,
-  };
+  // Windows background callers already return HELPER_UNAVAILABLE if the helper
+  // cannot perform the action. Do not redirect them to the real input device.
+  if (process.platform === 'win32' || explicit === 'background') return { mode: 'background' };
+  return { mode: 'foreground' };
 }
 
 /** Parse "Ctrl+Shift+S" style combos into a key and modifier flags. */

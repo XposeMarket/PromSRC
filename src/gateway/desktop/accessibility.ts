@@ -1,3 +1,4 @@
+import { beforeComputerInput } from '../desktop-activity.js';
 /**
  * desktop-tools.ts
  *
@@ -947,6 +948,8 @@ try {
   let parsed: any;
   let focusRestored: boolean | undefined;
   try {
+    await beforeComputerInput('Accessibility', state.handle, node.bounds?.x + node.bounds?.width / 2, node.bounds?.y + node.bounds?.height / 2);
+    throwIfDesktopCancelled(input.signal);
     const runAction = async () => parseJsonMaybe(await runPowerShell(script, { timeoutMs: 20_000, sta: true, signal: input.signal }));
     if (defaultDesktopDispatch() === 'background') {
       // UIA invoke/toggle/select can make UWP apps activate themselves; give the

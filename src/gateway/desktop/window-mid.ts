@@ -1,4 +1,5 @@
 import { normalizedWindowHandle, resolveDesktopActionPoint, desktopCaptureRequiresPrecisionRecapture, resolvePreparedWindowPoint, desktopClick } from './interaction-actions.js';
+import { beforeComputerInput } from '../desktop-activity.js';
 import { desktopWindowScreenshot } from './apps.js';
 import { desktopGetAccessibilityTree } from './accessibility.js';
 
@@ -498,6 +499,8 @@ export async function withForegroundArbitration(
       dispatch: 'foreground', retryable_after_ms: 1500,
     });
   }
+  await beforeComputerInput('Foreground', targetHandle);
+  throwIfDesktopCancelled(signal);
   const result = await act();
   const restore = await restoreUserFocus(quiet.snapshot, targetHandle, focusWindowHandle);
   return restore && !result.startsWith('ERROR') ? `${result}\n${restore}` : result;
