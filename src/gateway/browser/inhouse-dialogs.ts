@@ -3,12 +3,15 @@
  *
  * The desktop app answers every dialog immediately so a hidden tab never
  * wedges (alert OK, confirm and prompt Cancel, beforeunload Leave) and reports
- * each one. This module lets a browser_act call choose the answer up front
- * (dialog:"accept"|"dismiss", dialog_text) and appends the reports to the next
- * browser tool result, so the agent always learns that a dialog appeared and
- * how it was answered.
+ * each one. A browser_act call may choose the answer (dialog:"accept"|"dismiss",
+ * dialog_text). That answer is never armed up front: it rides on the action's
+ * own input operation (inapp-final-action.ts callInAppInput), so the desktop
+ * app arms it only for input the final-action gate allowed, only on that tab,
+ * and clears it when that operation ends. A refused action arms nothing.
+ * The reports are appended to the next browser tool result, so the agent
+ * always learns that a dialog appeared and how it was answered.
  */
-import { callInHouseBrowser, getInHouseSession, takeInHouseDialogNotes } from './inhouse.js';
+import { getInHouseSession, takeInHouseDialogNotes } from './inhouse.js';
 import { resolveSessionId } from './extraction.js';
 
 /** Tools whose action can open a dialog, and so may carry dialog/dialog_text. */
@@ -41,25 +44,20 @@ export function requestedInHouseDialogAnswer(args: any): InHouseDialogAnswer | n
 }
 
 /**
- * Arms the next dialog on the session's active in-app tab before the action
- * runs. Returns a note for the result ('' when nothing to say).
+ * The dialog answer this tool call asked for, to be scoped to its own input
+ * operation (no RPC here). note = '' when there is nothing to say.
  */
-export async function armInHouseDialogForTool(name: string, args: any, sessionId: string): Promise<string> {
-  if (!DIALOG_ACTION_TOOLS.has(String(name))) return '';
+export function inHouseDialogAnswerForTool(name: string, args: any, sessionId: string): { answer: InHouseDialogAnswer | null; note: string } {
+  if (!DIALOG_ACTION_TOOLS.has(String(name))) return { answer: null, note: '' };
   const answer = requestedInHouseDialogAnswer(args);
-  if (!answer) return '';
-  if ('error' in answer) return `NOTE: ${answer.error} Dialogs keep their default answer.`;
-  const resolved = resolveSessionId(sessionId);
-  if (!getInHouseSession(resolved)) {
-    return 'NOTE: dialog/dialog_text apply to the in-app browser only; this browser dismisses page dialogs automatically.';
+  if (!answer) return { answer: null, note: '' };
+  if ('error' in answer) return { answer: null, note: `NOTE: ${answer.error} Dialogs keep their default answer.` };
+  if (!getInHouseSession(resolveSessionId(sessionId))) {
+    return { answer: null, note: 'NOTE: dialog/dialog_text apply to the in-app browser only; this browser dismisses page dialogs automatically.' };
   }
-  try {
-    await callInHouseBrowser('dialog-arm', { sessionId: resolved, ...answer });
-    return '';
-  } catch (err: any) {
-    return `NOTE: Could not set the dialog answer (${err?.message || err}); dialogs keep their default answer.`;
-  }
+  return { answer, note: '' };
 }
+
 
 /**
  * Appends pending dialog reports (and an arming note) to a browser tool's

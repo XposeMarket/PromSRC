@@ -168,8 +168,10 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// userGesture false: frame reads (snapshot, locate, hit-test) never give the
+// page user activation. Activation comes only from the trusted input itself.
 function runInFrame(frame, code, ms = FRAME_SCRIPT_TIMEOUT_MS) {
-  return withTimeout(Promise.resolve().then(() => frame.executeJavaScript(code, true)), ms, 'The frame');
+  return withTimeout(Promise.resolve().then(() => frame.executeJavaScript(code, false)), ms, 'The frame');
 }
 
 /**

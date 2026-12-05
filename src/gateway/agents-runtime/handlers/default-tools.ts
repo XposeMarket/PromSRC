@@ -29,6 +29,7 @@ import { createDevSourceEditApprovalScope, shouldAutoApproveScopedDevSourceEdit,
 import { getCoordinatedDevEdit, listCoordinatedDevEditPeers, beginCoordinatedDevApplyBatch, markCoordinatedDevApplyBatch, recordCoordinatedDevEditVerification, requestCoordinatedDevEditApply, setCoordinatedDevApplyBatchApproval, waitForCoordinatedDevEditFiles } from '../../dev-edit-coordinator.js';
 import { formatDevVerificationSummary, resolveDevVerificationPlan, runDevVerificationPlan } from '../../dev-verification.js';
 import { createFinalActionApprovalScope, grantFinalActionApproval } from '../../final-action-approvals.js';
+import { finalActionRequestRefusal } from '../../browser/inapp-final-action.js';
 import { claimBrainDreamProposalSlot, releaseBrainDreamProposalSlot } from '../../brain/brain-proposal-policy.js';
 import { inferAgentIdFromSession, inferApprovalOrigin, inferTeamNoteContext, appendAndBroadcastTeamChat, getTeamChatTargetMetadata, resolveTeammateReference, normalizeShareArtifactArgs, routeMemberProposalToManager, isProposalExecutionSession, resolveTaskForSession, resolveRestartOwningTask, maybeStartTeamStatusTaskMirror, getPromApplySurfacesForFiles, formatPromApplyDevChangesInstruction, executeTool } from '../subagent-executor';
 import type { createWorkspaceHelpers } from '../workspace-helpers';
@@ -2740,6 +2741,12 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
         }
 
         if (name === 'request_final_action_approval') {
+          // Same checks for a human card and a goal-policy grant: the scope must
+          // name a tool and a target, browser refs must be whole numbers in the
+          // rows the caller was shown, and protected in-app clicks/drags are
+          // manual only in this version (no approval is requested for them).
+          const requestRefusal = finalActionRequestRefusal(sessionId, args?.next_tool_name || args?.nextToolName, args?.next_tool_args || args?.nextToolArgs);
+          if (requestRefusal) return { name, args, result: `ERROR: ${requestRefusal}`, error: true };
           const scope = createFinalActionApprovalScope({
             actionKind: args?.action_kind || args?.actionKind,
             targetLabel: args?.target_label || args?.targetLabel || args?.button_label || args?.buttonLabel,

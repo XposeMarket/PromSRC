@@ -637,7 +637,8 @@ export function getCisSystemTools(): any[] {
         name: 'request_final_action_approval',
         description:
           'Ask for one-shot approval right before a high-impact final UI action (Post, Send, Publish, Submit, Purchase, Transfer, Delete, Checkout), after the UI is prepared. ' +
-          'If approved, pass final_action_approval_id to the exact next browser_click/browser_press_key/desktop_click/desktop_press_key call, then check its returned post-action evidence before reporting success.',
+          'If approved, pass final_action_approval_id to the exact next browser_click/browser_click_and_download/browser_press_key/desktop_click/desktop_press_key call, then check its returned post-action evidence before reporting success. ' +
+          'next_tool_args must name the exact target (e.g. {ref:12}); an empty scope is refused. In the in-app browser, protected clicks (Send/Buy/Delete...) and drags onto them stop at the control for the user to press in this version, so no approval is requested for them.',
         parameters: {
           type: 'object',
           required: ['action_kind', 'target_label', 'summary'],
@@ -646,8 +647,8 @@ export function getCisSystemTools(): any[] {
             target_label: { type: 'string', description: 'Visible button/menu label or concise target name, e.g. "Post", "Send", "Publish", "Delete repository".' },
             summary: { type: 'string', description: 'User-facing summary of exactly what will happen if approved, including content/account/recipient when relevant.' },
             surface: { type: 'string', description: 'App/site/window/account context, e.g. "X in Chrome" or "Slack desktop".' },
-            next_tool_name: { type: 'string', enum: ['browser_click', 'browser_press_key', 'desktop_click', 'desktop_press_key'], description: 'Exact next tool that will consume the one-shot approval.' },
-            next_tool_args: { type: 'object', description: 'Optional subset of the exact next tool args to bind this approval to, excluding final_action_approval_id.' },
+            next_tool_name: { type: 'string', enum: ['browser_click', 'browser_click_and_download', 'browser_press_key', 'desktop_click', 'desktop_press_key'], description: 'Exact next tool that will consume the one-shot approval. click and click_and_download are different operations.' },
+            next_tool_args: { type: 'object', description: 'The exact next tool args that name the target, excluding final_action_approval_id, e.g. {ref:12} (a whole number from the latest snapshot) or {key:"Enter"}. Required: an approval that names no target cannot be used.' },
             content_review: { type: 'object', description: 'Show the exact prepared content in the approval card. Attach workspace-relative media paths, full text, destination and settings. This preview does not verify browser state; inspect the composer again before executing. Changes require a fresh request.', required: ['kind', 'text'], properties: {
               kind: { type: 'string', enum: ['post', 'generation', 'proposal'] },
               text: { type: 'string', description: 'Full caption/body or generation prompt, never a filename.' },

@@ -3966,7 +3966,8 @@ async function snapshotNativeBrowserSurface(sessionId = '') {
   const { view, wc, partition } = requireNativeViewForSession(sessionId);
   const meta = nativeViewMeta(view);
   assertNativeTabUsable(meta);
-  const result = await withNativePageTimeout(wc.executeJavaScript(buildNativeSnapshotScript(), true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the snapshot');
+  // userGesture false: reading the page must never give it user activation.
+  const result = await withNativePageTimeout(wc.executeJavaScript(buildNativeSnapshotScript(), false), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the snapshot');
   let framed = { elements: [], refs: new Map(), scanned: 0 };
   try { framed = await collectNativeFrameElements(wc, result); } catch (error) {
     writeGatewayLog(`[main][native-browser-snapshot] frame scan failed: ${error?.message || error}\n`);
@@ -4131,10 +4132,115 @@ async function clickNativeAt(view, wc, x, y, button, probeRun = null) {
   return { contextMenu: false, warning: 'The right-click was sent, but the page did not receive a contextmenu event.' };
 }
 
+// Final-action gate binding (payload.expect). Every ref click/drag carries the
+// element the gateway bound it to: { url, generation, tabId, targets: [{ ref,
+// role, name, isInput, frame }] }. Right before input (after lease, paint and
+// probe setup) the tab and document must still be the bound ones, the
+// re-snapshot must still name each ref the same, and the element actually
+// under each click/drop point (hit-tested in its frame) must be the bound
+// role and name. A missing or incomplete binding, or any change, refuses.
+const NATIVE_HIT_SELECTOR = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"],summary';
+const nativeDispatchGenerations = new WeakMap(); // webContents -> newest generation dispatched
+
+// Pure check: '' = dispatch, otherwise why not. at = facts read right before input.
+function nativeDispatchTargetError(expect, refs, at = {}) {
+  // A ref action's refs must all be whole numbers: anything else (including an
+  // explicit "") refuses, never a skip. Only an omitted ref (or the documented 0) means "no ref".
+  const given = (refs || []).filter((r) => r !== undefined && r !== null && r !== 0);
+  if (given.some((r) => typeof r !== 'number' || !Number.isSafeInteger(r) || r <= 0)) {
+    return 'a ref is not a whole number (use a whole-number ref from the latest snapshot)';
+  }
+  const wanted = given;
+  if (!wanted.length) return '';
+  const e = expect && typeof expect === 'object' ? expect : {};
+  const complete = (t) => !!t && Number.isInteger(t.ref) && t.ref > 0 && typeof t.role === 'string' && t.role !== ''
+    && typeof t.name === 'string' && typeof t.isInput === 'boolean' && typeof t.frame === 'string';
+  const targets = wanted.map((r) => (Array.isArray(e.targets) ? e.targets : []).find((t) => complete(t) && t.ref === r));
+  if (typeof e.url !== 'string' || !e.url || !Number.isSafeInteger(e.generation) || e.generation <= 0
+    || typeof e.tabId !== 'string' || !e.tabId || targets.some((t) => !t)) return 'the action carried no complete target binding';
+  if (at.tabId !== e.tabId || at.sameTab !== true) return 'the tab changed';
+  if (Number(at.seenGeneration || 0) > e.generation) return 'a newer snapshot already drove this tab';
+  const fresh = at.fresh;
+  if (!fresh || !Array.isArray(fresh.elements)) return 'the page could not be re-read right before input';
+  if (String(fresh.url || '') !== e.url || String(at.url || '') !== String(at.urlAtSnapshot || '')) return 'the page navigated';
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    const label = `${t.role} "${t.name.slice(0, 60)}"`;
+    const el = fresh.elements.find((x) => Number(x?.ref) === t.ref);
+    if (!el || String(el.role || '') !== t.role || String(el.name || '') !== t.name
+      || (el.isInput === true) !== t.isInput || String(el.frame || '') !== t.frame) return `@${t.ref} is no longer ${label}`;
+    const hit = (at.hits || [])[i];
+    if (!hit || String(hit.role || '') !== t.role || String(hit.name || '') !== t.name || (hit.isInput === true) !== t.isInput) {
+      return `the element under the point for @${t.ref} is not ${label}`;
+    }
+  }
+  return '';
+}
+
+// In one frame: the iframe `frameIdx` must be what is under (x, y) (returns its
+// content-box offset), or (no frameIdx) the nearest snapshot-style control
+// under (x, y), described as the snapshot describes it.
+function nativeHitScript(x, y, frameIdx = null) {
+  const { FRAME_ATTR } = require('./native-browser-frames');
+  return `(() => {
+    let el = document.elementFromPoint(${Number(x)}, ${Number(y)});
+    while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(${Number(x)}, ${Number(y)}); if (!inner || inner === el) break; el = inner; }
+    ${frameIdx != null ? `if (!el || el.getAttribute('${FRAME_ATTR}') !== ${JSON.stringify(String(frameIdx))}) return { ok: false };
+    const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    return { ok: true, x: Math.round(r.left + el.clientLeft + (parseFloat(cs.paddingLeft) || 0)), y: Math.round(r.top + el.clientTop + (parseFloat(cs.paddingTop) || 0)) };` : `
+    const up = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+    while (el && !(el.matches && el.matches(${JSON.stringify(NATIVE_HIT_SELECTOR)}))) el = up(el);
+    if (!el) return { ok: true, hit: null };
+    const textOf = (el) => String(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.innerText || ((el.type === 'password' || /password|one-time-code/i.test(el.autocomplete || '') || el.hasAttribute('data-prom-secret')) ? '' : el.value) || el.href || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 140);
+    const roleOf = (el) => String(el.getAttribute('role') || el.tagName || '').toLowerCase();
+    const tag = String(el.tagName || '').toLowerCase();
+    const role = roleOf(el);
+    const isInput = ['input','textarea','select'].includes(tag) || el.isContentEditable || ['textbox','searchbox','combobox'].includes(role);
+    return { ok: true, hit: { role, name: textOf(el), isInput: !!isInput } };`}
+  })()`;
+}
+
+// Hit-test a top-level point inside the frame chain of a frame ref (main page when entry is empty).
+async function nativeHitTest(wc, entry, x, y) {
+  const { findFrameByKey } = require('./native-browser-frames');
+  let frame = wc.mainFrame;
+  let px = x;
+  let py = y;
+  for (const link of entry?.chain || []) {
+    const hop = await runInFrame(frame, nativeHitScript(px, py, link.idx));
+    const next = findFrameByKey(wc, link.key);
+    if (!hop?.ok || !next) return null;
+    frame = next;
+    px -= hop.x;
+    py -= hop.y;
+  }
+  const result = await runInFrame(frame, nativeHitScript(px, py));
+  return result?.ok ? result.hit : null;
+}
+
+// ctx: { sessionId, view, wc, startWC, fresh, urlAtSnapshot, points: [{ ref, x, y }] }.
+async function assertNativeDispatchTarget(expect, ctx) {
+  const points = (ctx.points || []).filter((p) => p && p.ref !== undefined && p.ref !== null && p.ref !== 0);
+  if (!points.length) return;
+  const now = requireNativeViewForSession(ctx.sessionId);
+  const frameRefs = nativeViewMeta(ctx.view).frameRefs;
+  const hits = [];
+  for (const p of points) hits.push(await nativeHitTest(ctx.wc, frameRefs?.get(Number(p.ref)), p.x, p.y).catch(() => null));
+  const why = nativeDispatchTargetError(expect, points.map((p) => p.ref), {
+    tabId: now.tabId, sameTab: now.wc === ctx.wc && ctx.wc === ctx.startWC && !ctx.wc.isDestroyed(),
+    seenGeneration: nativeDispatchGenerations.get(ctx.wc) || 0, fresh: ctx.fresh,
+    url: ctx.wc.getURL(), urlAtSnapshot: ctx.urlAtSnapshot, hits,
+  });
+  if (why) throw new Error(`target_changed: ${why}. No input was sent. Take browser_observe(action:"snapshot") and retry with a ref from it.`);
+  nativeDispatchGenerations.set(ctx.wc, expect.generation);
+}
+
 async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active = () => true) {
   const sessionId = payload.sessionId || '';
-  await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  const startWC = requireNativeViewForSession(sessionId).wc;
+  const fresh = await snapshotNativeBrowserSurface(sessionId).catch(() => null);
   const { view, wc } = requireNativeViewForSession(sessionId);
+  const urlAtSnapshot = wc.getURL();
   const { located, run } = await locateNativeTarget(payload, sessionId);
   if (!located?.ok) throw new Error(located?.error || 'Target element not found.');
   await leaseNativeBrowserActivity(view);
@@ -4142,6 +4248,15 @@ async function clickNativeBrowserSurface(payload = {}, expectedWC = null, active
   if (expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc)) {
     throw new Error('Download tab changed before the click.');
   }
+  await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
+    points: [{ ref: payload.ref, x: located.x, y: located.y }] });
+  // The download waiter can time out during the awaited checks above: re-check
+  // after them. This is the last refusal check; the operation itself stays
+  // running until this click settles (trackNativeOperationInput).
+  const downloadTabChanged = () => !!expectedWC && (!active() || wc !== expectedWC || requireNativeViewForSession(sessionId).wc !== wc);
+  if (downloadTabChanged()) throw new Error('Download tab changed before the click.');
+  // A page-dialog answer is armed only after the last refusal check (no refusal follows).
+  await armNativeOperationDialog(payload);
   // Real trusted click at the element's center — matches how Playwright clicks
   // Chrome (coordinate-based, isTrusted=true) so sites like X accept it.
   const checked = await clickNativeAt(view, wc, located.x, located.y, payload.button === 'right' ? 'right' : 'left', located.inFrame ? run : null);
@@ -4224,6 +4339,7 @@ async function inputNativeBrowserSurface(payload = {}) {
   const pageEval = (code, what) => withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what);
   const action = String(payload.action || '').trim().toLowerCase();
   if (action === 'text') {
+    await armNativeOperationDialog(payload);
     await leaseNativeBrowserActivity(view);
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach('1.3');
@@ -4242,6 +4358,8 @@ async function inputNativeBrowserSurface(payload = {}) {
     wc.once('destroyed', abort);
     let timeout;
     try {
+      // Dialog answer: armed only after the key op's last refusal check above.
+      await armNativeOperationDialog(payload);
       // CDP delivers to this specific renderer without activating another OS window.
       // The same debugger is already used for client-hints; never detach it here.
       const dbg = wc.debugger;
@@ -4275,6 +4393,7 @@ async function inputNativeBrowserSurface(payload = {}) {
     const deltaX = Number(payload.deltaX || 0);
     const deltaY = Number(payload.deltaY || 0);
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) throw new Error('Invalid wheel delta.');
+    await armNativeOperationDialog(payload);
     const readScroll = `(() => { const s = document.scrollingElement || document.documentElement; return { y: Math.round(s.scrollTop || window.scrollY || 0), x: Math.round(s.scrollLeft || window.scrollX || 0), w: innerWidth, h: innerHeight }; })()`;
     let before = await pageEval(readScroll, 'the scroll').catch(() => null);
     // Default to the viewport centre: a fixed (60,180) point lands on sidebars
@@ -4329,6 +4448,7 @@ async function inputNativeBrowserSurface(payload = {}) {
     const moved = !!(before && after && (before.y !== after.y || before.x !== after.x));
     return { ok: true, moved, method, before, after };
   } else if (action === 'click') {
+    await armNativeOperationDialog(payload);
     await leaseNativeBrowserActivity(view);
     await ensureNativeHiddenSurfacePaint(view);
     const x = Math.max(0, Math.round(Number(payload.x || 0)));
@@ -4349,8 +4469,10 @@ async function dragNativeBrowserSurface(payload = {}) {
   const sessionId = payload.sessionId || '';
   const fromSpec = nativeDragEnd(payload.from, 'start');
   const toSpec = nativeDragEnd(payload.to, 'end');
-  if (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) await snapshotNativeBrowserSurface(sessionId).catch(() => null);
+  const startWC = requireNativeViewForSession(sessionId).wc;
+  const fresh = (fromSpec.ref || fromSpec.selector || toSpec.ref || toSpec.selector) ? await snapshotNativeBrowserSurface(sessionId).catch(() => null) : null;
   const { view, wc } = requireNativeViewForSession(sessionId);
+  const urlAtSnapshot = wc.getURL();
   const meta = nativeViewMeta(view);
   assertNativeTabUsable(meta);
   const point = async (spec, scroll) => {
@@ -4365,6 +4487,11 @@ async function dragNativeBrowserSurface(payload = {}) {
   await leaseNativeBrowserActivity(view);
   await ensureNativeHiddenSurfacePaint(view);
   await withNativePageTimeout(wc.executeJavaScript(DRAG_PROBE_ARM, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, 'the drag').catch(() => null);
+  // Both the press (source) point and the drop point are hit-tested.
+  await assertNativeDispatchTarget(payload.expect, { sessionId, view, wc, startWC, fresh, urlAtSnapshot,
+    points: [{ ref: fromSpec.ref, x: from.x, y: from.y }, { ref: toSpec.ref, x: to.x, y: to.y }] });
+  // A page-dialog answer is armed only for a drag that passed every check.
+  await armNativeOperationDialog(payload);
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -4723,7 +4850,7 @@ async function startNativeBrowserRpcServer() {
       try {
         pathName = new URL(req.url || '/', 'http://127.0.0.1').pathname;
         // Leases taken while this request runs are released when it settles.
-        const result = await nativeBrowserLeases.runScoped(() => routeNativeBrowserRpc(pathName, payload));
+        const result = await nativeBrowserLeases.runScoped(() => runNativeOperation(pathName, payload, () => routeNativeBrowserRpc(pathName, payload)));
         if (result === NATIVE_RPC_UNKNOWN_ROUTE) return respond(404, { error: 'Unknown native browser RPC route.' });
         return respond(200, withDialogs({ ok: true, result }));
       } catch (err) {
@@ -4770,7 +4897,7 @@ function nativeRunJsTimeoutMs(value) {
 const NATIVE_RPC_NO_WAKE = new Set([
   '/protected-status', '/protected-prepare', '/protected-submit', '/protected-cancel', '/state', '/metrics',
   '/tabs', '/select-tab', '/new-tab', '/close-tab', '/close', '/hide', '/leases', '/policy', '/memory', '/bounds',
-  '/permissions', '/permission-answer', '/permission-forget',
+  '/permissions', '/permission-answer', '/permission-forget', '/capabilities', '/op-status',
 ]);
 
 // Before a page action on a sleeping tab, give it a renderer and wait for its
@@ -4793,6 +4920,185 @@ async function wakeNativeTabForRequest(pathName, payload = {}) {
   if (waking) await waking;
 }
 
+// --- Final-action delivery capability (gateway handshake, PR A) ---------------
+// Advertised on /capabilities. This build enforces strict refs at the RPC
+// boundary, accepts each input operation id at most once, reports operation
+// status, and scopes a dialog answer to one operation. It does NOT advertise
+// `identity` (node-identity delivery), so the gateway keeps protected in-app
+// clicks manual-only. A gateway that sees no capability sends nothing approved.
+const NATIVE_FINAL_ACTION_CAPABILITY = Object.freeze({ version: 1, strictRefs: true, opOnce: true, opStatus: true, scopedDialogs: true, identity: false });
+const NATIVE_INPUT_ROUTES = new Set(['/click', '/click-download', '/fill', '/input', '/drag', '/upload-file']);
+
+// Self-contained (regressions extract it from this file): op id -> state.
+// Ids are op_<sequence>-<uuid>; the gateway's sequence is a monotonic
+// millisecond count. Bounded memory: finished/fenced ids are evicted oldest
+// first, and the eviction watermark (highest evicted sequence) keeps refusing
+// every id at or below it, so an evicted id can never be accepted again.
+function createNativeOperationGate({ now = () => Date.now(), max = 2000 } = {}) {
+  const ops = new Map();
+  let watermark = 0;
+  const seqOf = (id) => {
+    const m = typeof id === 'string' ? /^op_(\d{1,16})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.exec(id) : null;
+    return m && Number.isSafeInteger(Number(m[1])) ? Number(m[1]) : null;
+  };
+  const prune = () => {
+    if (ops.size <= max) return;
+    for (const [id, entry] of ops) {
+      if (entry.state === 'running') continue;
+      ops.delete(id);
+      if (entry.seq > watermark) watermark = entry.seq;
+      if (ops.size <= max) break;
+    }
+  };
+  return {
+    // Accept an op id once. Reuse, a fenced or evicted id, or a malformed id refuses before any input.
+    begin(opId) {
+      const seq = seqOf(opId);
+      if (seq === null) throw new Error('op_refused: the operation id is malformed. No input was sent.');
+      if (ops.has(opId) || seq <= watermark) throw new Error('op_refused: this operation id was already used. No input was sent.');
+      ops.set(opId, { state: 'running', seq, at: now() });
+      prune();
+    },
+    end(opId) {
+      const entry = ops.get(opId);
+      if (entry && entry.state === 'running') { entry.state = 'done'; entry.at = now(); }
+    },
+    // 'running' | 'done' | 'unseen'. An unseen id is fenced so a late arrival is
+    // refused; an id at or below the watermark is already fenced for good.
+    status(opId) {
+      const seq = seqOf(opId);
+      if (seq === null) return { state: 'invalid' };
+      const entry = ops.get(opId);
+      if (!entry) {
+        if (seq > watermark) { ops.set(opId, { state: 'fenced', seq, at: now() }); prune(); }
+        return { state: 'unseen' };
+      }
+      return { state: entry.state === 'fenced' ? 'unseen' : entry.state };
+    },
+    watermark: () => watermark,
+  };
+}
+const nativeOperationGate = createNativeOperationGate();
+
+// Refs at the RPC boundary: whole numbers only (0 or absent = no ref).
+function nativeInputRefError(payload = {}) {
+  const refs = [payload.ref, payload.from && payload.from.ref, payload.to && payload.to.ref];
+  const bad = refs.find((r) => r !== undefined && r !== null && r !== 0 && !(typeof r === 'number' && Number.isSafeInteger(r) && r > 0));
+  return bad === undefined ? '' : `ref_refused: ref ${JSON.stringify(bad)} is not a whole number. No input was sent. Use a whole-number ref from the latest snapshot.`;
+}
+
+// Self-contained (regressions extract it from this file): page-dialog answers
+// owned by one operation. reserve() takes the tab's single dialog slot before
+// any input (a second dialog-bearing operation on that tab refuses) but arms
+// nothing; arm() sets the answer only once the action passed its dispatch
+// checks; clear() undoes only its own answer, waiting (bounded) for the page
+// side, and frees the slot. resolveTab(payload) -> { wc, meta } | null.
+function createNativeOperationDialogs({ resolveTab, waitMs = 1500, ttlMs = 60_000, now = () => Date.now() } = {}) {
+  const bounded = (work) => {
+    let timer;
+    return Promise.race([
+      Promise.resolve().then(work).catch(() => {}),
+      new Promise((resolve) => { timer = setTimeout(resolve, waitMs); }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  const alive = (wc) => { try { return !!wc && !wc.isDestroyed(); } catch { return false; } };
+  return {
+    reserve(payload) {
+      const d = payload && payload.dialog;
+      if (!d || typeof d !== 'object' || payload.opId == null) return null;
+      // No tab (closed, asleep): the dialog keeps its default answer; the action reports it.
+      const tab = resolveTab(payload);
+      if (!tab || !tab.meta) return null;
+      if (tab.meta.dialogOwner && tab.meta.dialogOwner !== payload.opId) {
+        throw new Error('op_refused: another action on this tab still holds a page-dialog answer. No input was sent. Wait for it to finish, then retry.');
+      }
+      tab.meta.dialogOwner = payload.opId;
+      return { opId: payload.opId, wc: tab.wc, meta: tab.meta, answer: { accept: d.accept === true, text: d.text == null ? undefined : String(d.text).slice(0, 4000) }, armed: null };
+    },
+    async arm(scope) {
+      if (!scope || scope.armed || scope.meta.dialogOwner !== scope.opId) return;
+      const armed = { accept: scope.answer.accept, text: scope.answer.text, expiresAt: now() + ttlMs };
+      scope.armed = armed;
+      scope.meta.dialogArm = armed;
+      if (alive(scope.wc)) await bounded(() => scope.wc.executeJavaScript(`window.__prometheusPromptAnswer = ${JSON.stringify({ accept: armed.accept, text: armed.text })};`, false));
+    },
+    async clear(scope) {
+      if (!scope || scope.meta.dialogOwner !== scope.opId) return;
+      try {
+        if (scope.armed) {
+          if (scope.meta.dialogArm === scope.armed) scope.meta.dialogArm = null;
+          if (alive(scope.wc)) await bounded(() => scope.wc.executeJavaScript('window.__prometheusPromptAnswer = undefined;', false));
+        }
+      } finally {
+        if (scope.meta.dialogOwner === scope.opId) scope.meta.dialogOwner = null;
+      }
+    },
+  };
+}
+const nativeOperationDialogs = createNativeOperationDialogs({
+  resolveTab: (payload) => {
+    try {
+      const { view, wc } = requireNativeViewForSession(String(payload.sessionId || ''), '', String(payload.tabId || ''));
+      return { wc, meta: nativeViewMeta(view) };
+    } catch { return null; }
+  },
+});
+// The payload object of a running operation -> its dialog scope.
+const nativeOperationDialogScopes = new WeakMap();
+// Routes that arm the answer themselves, after their last refusal check
+// (armNativeOperationDialog): click, click-download and drag right after
+// assertNativeDispatchTarget (and the download re-check); /input after its
+// tab and active-sequence checks. Never before.
+const NATIVE_SELF_ARMING_ROUTES = new Set(['/click', '/click-download', '/drag', '/input']);
+
+// Arm this operation's dialog answer (no-op without one). Self-arming routes
+// call it after their last refusal check; other input routes right before they run.
+async function armNativeOperationDialog(payload = {}) {
+  await nativeOperationDialogs.arm(nativeOperationDialogScopes.get(payload));
+}
+
+async function clearNativeOperationDialog(scope) {
+  await nativeOperationDialogs.clear(scope);
+}
+
+// Input a route started that can outlive the route's own promise (the
+// click-and-download click: the download waiter may settle first). The op is
+// not done until every tracked input resolved or was cancelled.
+const nativeOperationInputs = new WeakMap();
+function trackNativeOperationInput(payload, input) {
+  const list = nativeOperationInputs.get(payload);
+  if (list) list.push(input); else nativeOperationInputs.set(payload, [input]);
+  return input;
+}
+async function settleNativeOperationInputs(payload) {
+  const list = nativeOperationInputs.get(payload) || [];
+  for (let i = 0; i < list.length; i += 1) await Promise.resolve(list[i]).catch(() => {});
+  nativeOperationInputs.delete(payload);
+}
+
+// Every input route: strict refs first; an op id is accepted once and marked
+// done when the route AND any input it started settled, after its dialog
+// answer (if any) is cleared.
+async function runNativeOperation(pathName, payload, run) {
+  if (!NATIVE_INPUT_ROUTES.has(pathName)) return run();
+  const refError = nativeInputRefError(payload || {});
+  if (refError) throw new Error(refError);
+  if (payload?.opId == null) return run();
+  nativeOperationGate.begin(payload.opId);
+  let dialogScope = null;
+  try {
+    dialogScope = nativeOperationDialogs.reserve(payload);
+    if (dialogScope) {
+      nativeOperationDialogScopes.set(payload, dialogScope);
+      if (!NATIVE_SELF_ARMING_ROUTES.has(pathName)) await armNativeOperationDialog(payload);
+    }
+    return await run();
+  } finally {
+    await settleNativeOperationInputs(payload);
+    try { await clearNativeOperationDialog(dialogScope); } finally { nativeOperationGate.end(payload.opId); }
+  }
+}
+
 async function routeNativeBrowserRpc(pathName, payload) {
   // Open-type calls carry the user's browser settings; apply when changed.
   if (payload?.policy && typeof payload.policy === 'object' && String(payload.policy.stamp || '') !== nativeBrowserPolicyStamp) {
@@ -4801,6 +5107,8 @@ async function routeNativeBrowserRpc(pathName, payload) {
   await wakeNativeTabForRequest(pathName, payload || {});
   switch (pathName) {
     case '/policy': return applyNativeBrowserPolicy(payload);
+    case '/capabilities': return { finalAction: NATIVE_FINAL_ACTION_CAPABILITY };
+    case '/op-status': return nativeOperationGate.status(payload.opId);
     case '/memory': return describeNativeBrowserMemory();
     case '/protected-status': return { supported: protectedAccess.supported() };
     case '/protected-prepare': return protectedAccess.prepare(payload);
@@ -4823,7 +5131,7 @@ async function routeNativeBrowserRpc(pathName, payload) {
     case '/click-download': {
       const { wc } = requireNativeViewForSession(payload.sessionId);
       return require('./browser-download.cjs').captureClickedDownload(wc, payload,
-        active => clickNativeBrowserSurface(payload, wc, active));
+        active => trackNativeOperationInput(payload, clickNativeBrowserSurface(payload, wc, active)));
     }
     case '/fill': return fillNativeBrowserSurface(payload);
     case '/upload-file': {
