@@ -22,13 +22,14 @@ const uploadMock = (complete) => (cmd, args) => {
   if (cmd === 'git') return args[0] === 'status' ? '' : 'same-head';
   if (cmd !== 'gh') return '';
   calls.push(args[1]);
+  if (args[1] === 'create') assert.ok(args.includes('--notes') && !args.includes('--notes-file'));
   if (args[1] === 'upload') uploadMock.files = args.slice(3, -2).map(f => path.basename(f));
   if (args[1] === 'view') return JSON.stringify({tagName: args[2], isDraft: true, assets: complete ? uploadMock.files.map(name => ({name, state:'uploaded', digest:'sha256:fixture'})) : []});
   return '';
 };
-await assert.rejects(publishVerified(uploadMock(false), async () => 'sha256:fixture'), /not all published/);
+await assert.rejects(publishVerified(uploadMock(false), async () => 'sha256:fixture', () => false), /not all published/);
 assert.ok(!calls.includes('edit'));
-await publishVerified(uploadMock(true), async () => 'sha256:fixture');
+await publishVerified(uploadMock(true), async () => 'sha256:fixture', () => false);
 assert.equal(calls.at(-1), 'edit');
 const gateway = 'http://127.0.0.1:18789';
 assert.equal(isTrustedRendererUrl(`${gateway}/chat?session=ok#turn`, gateway), true);
