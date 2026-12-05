@@ -5411,7 +5411,9 @@ handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
   const routePath = String(payload?.path || '');
   const body = typeof payload?.body === 'string' ? payload.body : '';
   if (Buffer.byteLength(body, 'utf8') > 32 * 1024) throw new Error('Approval request is too large.');
-  // ownerConsent.request enforces the native method/path allowlist before opening any window.
+  // Pairing uses its separate native IPC. Do not expand this bridge to other owner operations.
+  if (!routePath.startsWith('/api/secure-access/') && !require('./plugin-owner-transport').pluginOwnerRoute(method, routePath)) throw new Error('This action does not use owner approval.');
+  // request() also requires an exact native consent action before opening any window.
   const header = await ownerConsent.request({ method, path: routePath, body, detail: String(payload?.detail || '') });
   return header ? { approved: true, header } : { approved: false };
 });

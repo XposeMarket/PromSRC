@@ -40,13 +40,13 @@ export function wireConnectionChatCards(host, fetchJson) {
 }
 
 async function activateConnectionCard(button, fetchJson) {
-      if (button.disabled) return;
-      button.disabled = true;
-      const status = button.closest('[data-connection-chat-card]')?.querySelector('[data-connection-status]');
-      if (status) status.textContent = '';
-      try {
-        await openConnectFlow(fetchJson, { serviceId: button.dataset.connectionService, attemptId: button.dataset.connectionAttempt });
-      } catch {
-        if (status) status.textContent = 'Unable to open protected setup. Retry from Plugins.';
-      } finally { button.disabled = false; }
+  if (button.disabled) return;
+  button.disabled = true;
+  const status = button.closest('[data-connection-chat-card]')?.querySelector('[data-connection-status]');
+  if (status) status.textContent = '';
+  try {
+    await openConnectFlow(fetchJson, { serviceId: button.dataset.connectionService, attemptId: button.dataset.connectionAttempt });
+  } catch {
+    if (status) status.textContent = 'Unable to open protected setup. Retry from Plugins.';
+  } finally { button.disabled = false; }
 }
