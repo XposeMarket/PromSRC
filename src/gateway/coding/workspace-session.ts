@@ -1,3 +1,4 @@
+import { gitStatusArgs, parseGitStatus } from './git-status';
 import fs from 'fs';
 import path from 'path';
 import { execFile, execFileSync } from 'child_process';
@@ -130,7 +131,7 @@ function normalizeGitPathspec(root: string, rawPath: string): string {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new Error('Git file is outside the selected repository');
   }
-  return relative.replace(/\\/g, '/');
+  return relative.split(path.sep).join('/');
 }
 
 function normalizeGitRemote(remote: string): { remoteUrl?: string; repoFullName?: string; provider?: string; htmlUrl?: string; cloneUrl?: string } {
@@ -156,27 +157,21 @@ function normalizeGitRemote(remote: string): { remoteUrl?: string; repoFullName?
 
 /** Single shared `git status` call (branch header + all untracked). Cached briefly via runGit. */
 function gitStatusRaw(root: string): string {
-  return runGit(root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], 8000);
+  return runGit(root, gitStatusArgs, 8000);
 }
 
-function gitStatusFileLines(root: string): string[] {
-  return gitStatusRaw(root).split(/\r?\n/).map((line) => line.replace(/\s+$/, '')).filter((line) => line && !line.startsWith('## '));
-}
-
-/** Matches the old `git status --short --branch` text shape. */
 function gitShortBranchText(root: string): string {
-  return gitStatusRaw(root).split(/\r?\n/).filter((line) => line.trim()).join('\n');
+  const { branch, rows } = parseGitStatus(gitStatusRaw(root));
+  return [branch, ...rows.map(row => row.indexStatus + row.worktreeStatus + ' '
+    + (row.oldPath ? row.oldPath + ' -> ' : '') + row.path)].filter(Boolean).join('\n');
 }
 function parseGitStatusLines(root: string): { dirtyFiles: string[]; stagedFiles: number; unstagedFiles: number; untrackedFiles: number } {
-  const lines = gitStatusFileLines(root);
+  const { rows } = parseGitStatus(gitStatusRaw(root));
   let stagedFiles = 0;
   let unstagedFiles = 0;
   let untrackedFiles = 0;
   const dirtyFiles: string[] = [];
-  for (const line of lines) {
-    const indexStatus = line.slice(0, 1);
-    const worktreeStatus = line.slice(1, 2);
-    const displayPath = line.slice(3).trim();
+  for (const { indexStatus, worktreeStatus, path: displayPath } of rows) {
     if (indexStatus === '?' && worktreeStatus === '?') untrackedFiles += 1;
     else {
       if (indexStatus && indexStatus !== ' ') stagedFiles += 1;
@@ -293,14 +288,14 @@ export function detectCommands(root: string, pm: PackageManagerKind): WorkspaceC
 }
 
 export function getDirtyFiles(root: string): string[] {
-  return gitStatusFileLines(root).map((line) => line.slice(3).trim()).filter(Boolean);
+  return parseGitStatus(gitStatusRaw(root)).rows.map(row => row.path);
 }
 
 export async function getCodingWorkspaceSessionAsync(rawRoot?: string): Promise<CodingWorkspaceSession> {
   const root = resolveCodingRoot(rawRoot);
   const pm = await detectPackageManagerAsync(root);
   const branchArgs = ['branch', '--show-current'];
-  const statusArgs = ['status', '--porcelain=v1', '--branch', '--untracked-files=all'];
+  const statusArgs = gitStatusArgs;
   await primeGitReads(root, [{ args: branchArgs }, { args: statusArgs }]);
   const [branch, status] = [
     cachedGitRead(root, branchArgs, () => '', 'trim'),
@@ -309,7 +304,7 @@ export async function getCodingWorkspaceSessionAsync(rawRoot?: string): Promise<
   return {
     id: Buffer.from(root).toString('base64url'), root, name: path.basename(root),
     branch: branch || undefined, packageManager: pm,
-    dirtyFiles: status.split(/\r?\n/).filter((line) => line && !line.startsWith('## ')).map((line) => line.slice(3).trim()).filter(Boolean),
+    dirtyFiles: parseGitStatus(status).rows.map(row => row.path),
     ...await detectCommandsAsync(root, pm),
   };
 }
@@ -421,7 +416,7 @@ export async function gitRemoteOperation(operation: 'push' | 'pull', root: strin
 }
 
 export function getGitFileHistory(root: string, file: string, limit = 20): CodingRepositoryActivity[] {
-  const rawTarget = String(file || '').trim();
+  const rawTarget = String(file || '');
   if (!rawTarget) return [];
   const target = normalizeGitPathspec(root, rawTarget);
   const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));

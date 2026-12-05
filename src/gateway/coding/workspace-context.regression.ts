@@ -4,13 +4,15 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { getCodingWorkspaceContext, getCodingWorkspaceDiff } from './workspace-context';
-import { gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
+import { invalidateGitReadCache } from './git-read-cache';
+import { getCodingWorkspaceSession, gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-coding-context-regression-'));
 const gitRoot = path.join(root, 'git');
 const plainRoot = path.join(root, 'plain');
 const runGit = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
 
+async function main() {
 try {
   fs.mkdirSync(gitRoot, { recursive: true });
   runGit(gitRoot, ['init', '-q']);
@@ -36,6 +38,51 @@ try {
   assert.ok(gitListBranches(gitRoot).some((branch) => branch.name === 'feature/regression' && branch.current));
   assert.throws(() => gitStage(gitRoot, ['../outside.txt']), /outside/);
 
+  const unicodePath = 'caf\u00e9 notes.md';
+  runGit(gitRoot, ['mv', 'example.ts', unicodePath]);
+  fs.writeFileSync(path.join(gitRoot, 'release notes.md'), 'notes');
+  invalidateGitReadCache();
+  const dirty = getCodingWorkspaceSession(gitRoot).dirtyFiles;
+  assert.ok(dirty.includes(unicodePath) && dirty.includes('release notes.md'));
+  assert.ok(dirty.every(file => fs.existsSync(path.join(gitRoot, file))));
+  assert.ok(getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files.some(
+    file => file.path === path.join(gitRoot, unicodePath) && file.status === 'renamed'));
+  assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: unicodePath }).diff.includes('value = 2'));
+
+  if (process.platform !== 'win32') {
+    const names = ['note', 'note ', 'a\\b', 'a/b'];
+    fs.mkdirSync(path.join(gitRoot, 'a'));
+    for (const name of names) fs.writeFileSync(path.join(gitRoot, name), 'base\n');
+    runGit(gitRoot, ['add', '--', ...names]);
+    runGit(gitRoot, ['commit', '-qm', 'path collision fixture']);
+    names.forEach((name, i) => fs.writeFileSync(path.join(gitRoot, name), `content-${i}\n`));
+    invalidateGitReadCache();
+    const paths = getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files.map(file => file.displayPath);
+    names.forEach((name, i) => {
+      assert.ok(paths.includes(name), name);
+      assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: name }).diff.includes(`+content-${i}`), name);
+    });
+  }
+
+  {
+    const express = (await import('express')).default;
+    const { router } = await import('../routes/coding.router');
+    const app = express(); app.use(router);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => server.once('listening', resolve).once('error', reject));
+    try {
+      const { port } = server.address() as import('net').AddressInfo;
+      for (const file of process.platform === 'win32' ? [unicodePath] : ['note', 'note ']) {
+        const query = new URLSearchParams({ root: gitRoot, file });
+        const response = await fetch(`http://127.0.0.1:${port}/api/coding/diff?${query}`);
+        assert.equal(response.status, 200);
+        const diff = (await response.json() as { diff: string }).diff;
+        assert.ok(diff.includes(file === 'note' ? '+content-0' : file === 'note ' ? '+content-1' : 'value = 2'), file);
+        const history = await fetch(`http://127.0.0.1:${port}/api/coding/history?${query}`);
+        assert.equal((await history.json() as { file: string }).file, file);
+      }
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  }
   const snapshotDir = path.join(plainRoot, '.prometheus', 'history', 'snapshots', 'snap_test');
   fs.mkdirSync(snapshotDir, { recursive: true });
   const targetPath = path.join(plainRoot, 'note.md');
@@ -64,3 +111,5 @@ try {
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
