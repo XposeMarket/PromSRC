@@ -925,11 +925,25 @@ export class TerminalWorkspaceTracker {
     const dedupedChanges = Array.from(new Map(changes.map((change) => [compareKey(change.path), change])).values())
       .sort((a, b) => a.displayPath.localeCompare(b.displayPath));
     const reportedChanges = dedupedChanges.slice(0, MAX_REPORTED_CHANGES);
+    const touched = new Set(reportedChanges.flatMap(c => [c.path, ...(c.oldPath ? [c.oldPath] : [])]).map(compareKey));
+    // Never re-read a terminal result to decide what the command produced. Its after-scan
+    // observed individual files, not a full directory restore scope or a partial hash.
+    const undoRefs = dedupedSnapshots.flatMap(ref => {
+      if (!touched.size || !ref.targetPath) return [];
+      if (ref.kind === 'directory') return [{ ...ref, postState: '' }];
+      const key = compareKey(ref.targetPath);
+      if (!touched.has(key)) return [];
+      const file = after.files.get(key);
+      const digest = file?.fingerprint.match(/^full:\d+:([a-f0-9]{64})$/)?.[1];
+      const observed = file ? digest && JSON.stringify(['', 'file']) + digest : JSON.stringify(['', 'missing']);
+      const postState = observed && !after.truncated && !this.baseline.truncated ? createHash('sha256').update(observed).digest('hex') : '';
+      return [{ ...ref, postState }];
+    });
     return {
       ...(this.runId ? { runId: this.runId } : {}),
       workspacePath: this.workspacePath,
       workspaceChanges: reportedChanges,
-      workspaceSnapshots: dedupedSnapshots,
+      workspaceSnapshots: undoRefs,
       workspaceChangeSource: 'terminal',
       ...(this.baseline.truncated || after.truncated || dedupedChanges.length > reportedChanges.length ? { truncated: true } : {}),
     };
