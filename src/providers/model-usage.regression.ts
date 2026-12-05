@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import path from 'node:path';
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-model-usage-'));
   process.env.PROMETHEUS_DATA_DIR = root;
+  process.env.PROMETHEUS_APP_DATA_DIR = root;
+  process.env.PROMETHEUS_RUNTIME_DIR = path.join(root, '.prometheus');
 
   try {
     const usage = await import('./model-usage');
@@ -16,6 +19,7 @@ async function main(): Promise<void> {
       model: 'test-model',
       callType: 'chat',
       sessionId: 'session-a',
+      phase: 'model', runtimeRole: 'main_chat', executionMode: 'interactive', promptManifestId: 'fixture',
       agentId: 'main',
       inputTokens: 100,
       outputTokens: 20,
@@ -51,6 +55,8 @@ async function main(): Promise<void> {
     });
 
     const logPath = path.join(root, '.prometheus', 'model-usage.jsonl');
+    const attributed = JSON.parse(fs.readFileSync(logPath, 'utf8').split('\n')[0]);
+    assert.deepEqual([attributed.phase, attributed.runtimeRole, attributed.executionMode, attributed.promptManifestId], ['model', 'main_chat', 'interactive', 'fixture']);
     const externalEvent = {
       timestamp: new Date().toISOString(),
       provider: 'test-provider',
@@ -69,6 +75,9 @@ async function main(): Promise<void> {
     };
     fs.appendFileSync(logPath, `${JSON.stringify(externalEvent)}\n`, 'utf-8');
 
+    const report = JSON.parse(execFileSync(process.execPath, ['scripts/tool-schema-report.mjs', '--file', logPath, '--json'], { encoding: 'utf8' }));
+    assert.equal(report.workflows.find((g: { phase: string }) => g.phase === 'model').calls, 1);
+    assert.equal(report.workflows.find((g: { phase: string }) => g.phase === 'unknown').calls, 1);
     assert.equal((await usage.readModelUsageEvents()).length, 3, 'external appends must be consumed from the new byte range');
     assert.equal((await usage.readModelUsageEventsForSession('session-a')).length, 2);
     assert.deepEqual(usage.getUsageCalibration('test-provider', 'test-model'), {

@@ -36,6 +36,7 @@ export interface ScriptedReply {
 }
 
 export interface RecordedRequest {
+  schemaTokens: number;
   index: number;
   model: string;
   messages: ChatMessage[];
@@ -91,8 +92,10 @@ export class ScriptedProvider implements LLMProvider {
   }
 
   async chat(messages: ChatMessage[], model: string, options?: ChatOptions): Promise<ChatResult> {
+    const { estimateToolSchemaTokens } = await import('../../providers/model-usage');
     const request: RecordedRequest = {
       index: this.requests.length,
+      schemaTokens: estimateToolSchemaTokens(options?.tools),
       model,
       messages: JSON.parse(JSON.stringify(messages ?? [])),
       toolNames: (options?.tools || [])

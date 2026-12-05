@@ -11,7 +11,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'workspace_read',
-        description: 'Unified workspace read/inspection wrapper. Use grep/search to locate targets, stats for unfamiliar or large files, and capped reads only when exact context is needed. Tree/list/batch reads are budgeted by default; pass explicit max_* only when needed.',
+        description: 'Locate files with grep/search, inspect size with stats, then read a range. Tree/list/batch reads have default budgets.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -117,7 +117,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'workspace_run',
-        description: 'Unified terminal command/process wrapper. Use run for bounded commands (including tests, linters, formatters and typechecks), start for supervised processes, and status/log/wait/kill/submit for runIds. Default permissions ask before outside-workspace paths; Lite permissions allow full-computer terminal access except hard-blocked dangerous commands.',
+        description: 'Run bounded commands or start a supervised process and use its runId. Default permissions prompt outside the workspace. Lite allows computer-wide access subject to hard blocks.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -2232,7 +2232,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'memory',
-        description: 'Durable memory. write adds a fact and retains conflicting older facts as superseded; update replaces one exact bullet; delete removes one exact bullet and it is removed on the next index refresh; read reads USER/SOUL/MEMORY.md; search recalls across all past transcripts, notes, memory bullets and ideas (current chat excluded; hits labeled strong/partial/weak, NO STRONG MATCH when nothing fits); recall is the fast transcript/notes/ideas index only; ideas lists captured "we should build X" ideas; related lists explicit [[topic]] backlinks from scoped MEMORY.md (query: topic name, optional limit 1-50). Instruction-like memory bullets are quarantined from recall. Manager/agent runtimes may only use file="memory" (their private MEMORY.md).',
+        description: 'Read or edit durable facts. Write supersedes conflicts. Update/delete target one bullet. Search ranks past chats, notes, facts and ideas by match strength. Recall uses the fast transcript/notes/ideas index. Related finds [[topic]] backlinks in scoped MEMORY.md (limit 1-50). Recall excludes quarantined instructions. Managers/agents use only their private memory file.',
         parameters: {
           type: 'object',
           required: ['action'],
