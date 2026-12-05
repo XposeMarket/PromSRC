@@ -74,6 +74,20 @@ function priorCount(value: unknown): number {
 }
 
 /**
+ * Every file a card represents at any depth: its listed files plus the omitted
+ * counts recorded at each level (a nested group's omittedFileCount included).
+ */
+function fileTotal(card: any): number {
+  if (!card || typeof card !== 'object') return 0;
+  if (Array.isArray(card.files) && card.files.length) return card.files.length + priorCount(card.omittedFileCount);
+  let total = priorCount(card.omittedFileCount);
+  if (Array.isArray(card.groups)) {
+    for (const group of card.groups) total += fileTotal(group?.fileChanges);
+  }
+  return total;
+}
+
+/**
  * Compact card for persistence/serving: no diff bodies, at most maxFiles files
  * in total (summary + checkpoint kept), per-round groups compacted the same way
  * under that one shared budget. Null when nothing changed. Never throws.
@@ -93,7 +107,7 @@ export function compactFileChangesCard(fileChanges: unknown, maxFiles = FILE_CAR
       const groups: AnyRecord[] = [];
       for (const group of source.groups) {
         if (left <= 0) {
-          const dropped = listedFileCount(group?.fileChanges) + priorCount(group?.fileChanges?.omittedFileCount);
+          const dropped = fileTotal(group?.fileChanges);
           if (dropped > 0) { omittedGroupCount += 1; omittedFileCount += dropped; }
           continue;
         }
