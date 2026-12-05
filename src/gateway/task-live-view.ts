@@ -1,4 +1,5 @@
 // Ephemeral grant for the paired handset that started this exact HTTP chat turn.
+import { withLiveCursor, clearLivePoint } from './browser/task-live-cursor';
 // Never store frames, typed text or pairing credentials in task or chat history.
 export type LiveSurface = 'browser' | 'desktop';
 export interface LiveRun {
@@ -14,6 +15,22 @@ export class TaskLiveViews {
   private runs = new Map<string, LiveRun>();
   private busy = 0;
   private humanInput = false;
+  private waiting?: LiveRun;
+  // A one-tap handoff reserves the next idle point; never interrupt native input.
+  async takeWhenIdle(r: LiveRun, valid: () => void) {
+    if (this.waiting || [...this.runs.values()].some(x => x !== r && x.held))
+      throw Error('Another handoff is active.');
+    this.waiting = r;
+    const until = Date.now() + 3500;
+    try {
+      while (this.busy || this.humanInput) {
+        valid();
+        if (Date.now() >= until) throw Error('Still busy.');
+        await new Promise(ok => setTimeout(ok, 75));
+      }
+      valid(); this.take(r);
+    } finally { this.waiting = undefined; }
+  }
   held(sid: string) {
     const r = this.runs.get(sid);
     return !!r?.held && this.active(r.id);
@@ -51,7 +68,7 @@ export class TaskLiveViews {
     deny: (why: string) => T,
   ): Promise<T> {
     this.prune();
-    if (this.humanInput || [...this.runs.values()].some((r) => r.held))
+    if (this.waiting || this.humanInput || [...this.runs.values()].some((r) => r.held))
       return deny(
         'The phone has control. Wait for Hand back to Prom; do not use another input path.',
       );
@@ -75,7 +92,7 @@ export class TaskLiveViews {
     }
     this.busy++;
     try {
-      const out = await run();
+      const out = await (r && surface === 'browser' ? withLiveCursor(r, run) : run());
       if (r?.fresh && !(out as any)?.error) r.fresh = false;
       return out;
     } finally {
@@ -91,6 +108,7 @@ export class TaskLiveViews {
       [...this.runs.values()].some((x) => x !== r && x.held)
     )
       throw Error('Wait for the current action to finish, then tap Take over.');
+    clearLivePoint(r);
     r.held = true;
   }
   release(r: LiveRun) {

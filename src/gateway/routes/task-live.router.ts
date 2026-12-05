@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { liveCursor, clearLivePoint } from '../browser/task-live-cursor';
 import { secureInputTransportAllowed } from './secure-access.router';
 import { deviceHasOwnerProvenance } from '../pairing/pairing-owner-provenance';
 import { verifyDeviceToken } from '../pairing/pairing-store';
@@ -24,13 +25,18 @@ type Frame = {
   surface: LiveSurface;
   bounds: Bounds;
   target: string;
+  digest?: string;
 };
 type Input =
   | { kind: 'click'; x: number; y: number }
+  | { kind: 'scroll'; x: number; y: number; dx: number; dy: number }
   | { kind: 'text'; text: string };
-const unavailable = () => {
-  throw Error('Surface unavailable');
-};
+class LiveReason extends Error {}
+class FrameChanged extends LiveReason {}
+const unavailable = (): never => { throw new LiveReason('Screen unavailable. Check that the window is still open.'); };
+const changed = (): never => { throw new FrameChanged('The screen changed. Wait for the new picture before tapping.'); };
+const sameTarget = (a: Frame, b: Frame) => a.surface === b.surface && a.target === b.target &&
+  a.bounds.left === b.bounds.left && a.bounds.top === b.bounds.top && a.bounds.width === b.bounds.width && a.bounds.height === b.bounds.height;
 async function browserTarget(sid: string) {
   if (!getInHouseSession(sid)) return unavailable();
   const b = await callInHouseBrowser('state', { sessionId: sid });
@@ -71,18 +77,21 @@ async function grab(r: LiveRun, surface: LiveSurface) {
 async function deliver(sid: string, f: Frame, input: Input, valid: () => void) {
   if (f.surface === 'browser') {
     if ((await browserTarget(sid)) !== f.target) return unavailable();
+    const tabId = f.target.slice(0, f.target.indexOf('|'));
     valid();
     await callInHouseBrowser(
       'input',
       input.kind === 'click'
         ? {
             sessionId: sid,
+            tabId,
             action: 'click',
             x: input.x,
             y: input.y,
             button: 'left',
           }
-        : { sessionId: sid, action: 'text', text: input.text },
+        : input.kind === 'scroll' ? { sessionId: sid, tabId, action: 'wheel', x: input.x, y: input.y, deltaX: input.dx, deltaY: input.dy }
+        : { sessionId: sid, tabId, action: 'text', text: input.text },
     );
     return;
   }
@@ -103,17 +112,19 @@ async function deliver(sid: string, f: Frame, input: Input, valid: () => void) {
   else {
     await backend.movePointer(input.x, input.y);
     valid();
-    await backend.click('left', 1, []);
+    if (input.kind === 'scroll') {
+      // Native wheel: vertical positive is up, horizontal positive is right.
+      await backend.scroll(input.dx, -input.dy);
+    } else await backend.click('left', 1, []);
   }
 }
 const live = {
   views: taskLiveViews,
   grab,
   deliver,
-  owner: (token: string) =>
-    token && deviceHasOwnerProvenance(token)
-      ? verifyDeviceToken(token)?.id
-      : undefined,
+  paired: (token: string) => verifyDeviceToken(token)?.id,
+  // Whole-display capture is not isolated to the chat like an in-house tab is.
+  allowDesktop: (token: string) => verifyDeviceToken(token)?.desktopLive === true || deviceHasOwnerProvenance(token),
   privateNow: () =>
     ownerConsentActive() ||
     hasActivePrivateEntry() ||
@@ -124,8 +135,11 @@ const live = {
 };
 export function createTaskLiveRouter(deps = live) {
   const router = Router(),
-    frames = new WeakMap<LiveRun, Frame>(),
-    busy = new WeakSet<LiveRun>();
+    // Keep only short-lived metadata, never the image. Takeover pauses the agent;
+    // actual input still requires the latest, single-use frame.
+    frames = new WeakMap<LiveRun, Frame[]>(),
+    busy = new WeakSet<LiveRun>(), generation = new WeakMap<LiveRun, number>();
+  const invalidate = (r: LiveRun) => { frames.delete(r); generation.set(r,(generation.get(r) || 0) + 1); };
   router.post('/:action', async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     if (
@@ -136,9 +150,9 @@ export function createTaskLiveRouter(deps = live) {
       return;
     }
     const token = req.get('x-pairing-token') || '',
-      device = deps.owner(token);
+      device = deps.paired(token);
     if (!device) {
-      res.status(403).json({ error: 'Use your owner-approved paired phone.' });
+      res.status(403).json({ error: 'Use the paired phone that started this task.' });
       return;
     }
     const b = req.body || {},
@@ -146,13 +160,16 @@ export function createTaskLiveRouter(deps = live) {
       action = req.params.action;
     const r = deps.views.get(sid, device);
     if (action === 'state') {
+      const surfaces: LiveSurface[] = [];
+      if (r?.seen.has('browser')) surfaces.push('browser');
+      if (r && deps.allowDesktop(token)) surfaces.push('desktop');
       res.json(
-        r
+        r && surfaces.length
           ? {
               active: true,
               run: r.id,
-              surface: r.surface,
-              surfaces: [...r.seen],
+              surface: surfaces.includes(r.surface) ? r.surface : surfaces[0],
+              surfaces,
               held: r.held,
             }
           : { active: false },
@@ -164,26 +181,26 @@ export function createTaskLiveRouter(deps = live) {
       return;
     }
     const valid = () => {
-      if (
-        deps.privateNow() ||
-        deps.owner(token) !== device ||
-        deps.views.get(sid, device) !== r
-      )
-        unavailable();
+      if (deps.paired(token) !== device || deps.views.get(sid, device) !== r)
+        throw new LiveReason('This phone no longer has access to this task.');
+      if (deps.privateNow()) throw new LiveReason('Live View is paused during private entry or approval.');
+      if (b.surface === 'desktop' && !deps.allowDesktop(token))
+        throw new LiveReason('Pair this phone again from the updated desktop app to include Desktop Live View.');
     };
     try {
       if (action === 'release') {
         deps.views.release(r);
-        frames.delete(r);
+        invalidate(r);
         res.json({ ok: true });
         return;
       }
       valid();
       const surface = b.surface as LiveSurface;
-      if (!r.seen.has(surface)) unavailable();
+      if (surface !== 'desktop' && (surface !== 'browser' || !r.seen.has('browser'))) unavailable();
       if (action === 'frame') {
         if (busy.has(r)) unavailable();
         busy.add(r);
+        const gen = generation.get(r);
         try {
           const cap = await deps.grab(r, surface);
           const jpeg = await (loadSharp() as any)(cap.bytes)
@@ -194,33 +211,45 @@ export function createTaskLiveRouter(deps = live) {
             .jpeg({ quality: 76 })
             .toBuffer();
           valid();
-          const f = {
+          if (generation.get(r) !== gen) changed();
+          const f: Frame = {
             id: randomUUID(),
+            digest: r.held || b.reuseImage === true ? createHash('sha256').update(jpeg).digest('hex') : undefined,
             surface,
             at: Date.now(),
             bounds: cap.bounds,
             target: cap.target,
           };
-          frames.set(r, f);
+          const recent = (frames.get(r) || []).filter(x => sameTarget(x, f) && f.at - x.at <= 5500);
+          const previous = recent[recent.length - 1];
+          // While controlling a still screen, don't invalidate input just because we polled it again.
+          const identical = !!previous && !!f.digest && previous.digest === f.digest;
+          if (r.held && identical) f.id = previous.id;
+          const reuse = b.reuseImage === true && identical && previous.id === b.frame;
+          frames.set(r, [...recent.filter(x => x.id !== f.id).slice(-7), f]);
           res.json({
             id: f.id,
-            image: 'data:image/jpeg;base64,' + jpeg.toString('base64'),
+            cursor: surface === 'browser' ? liveCursor(r, f.target, f.bounds) : null,
+            ...(reuse ? { unchanged: true } : { image: 'data:image/jpeg;base64,' + jpeg.toString('base64') }),
           });
           return;
         } finally {
           busy.delete(r);
         }
       }
-      const f = frames.get(r);
-      if (
-        !f ||
-        f.surface !== surface ||
-        b.frame !== f.id ||
-        Date.now() - f.at > 5500
-      )
-        throw Error();
+      const recent = frames.get(r) || [];
+      const f = action === 'take' ? recent.find(x => x.id === b.frame) : recent[recent.length - 1];
+      if (!f || f.surface !== surface || b.frame !== f.id || Date.now() - f.at > 5500) return changed();
       if (action === 'take') {
-        deps.views.take(r);
+        try {
+          await deps.views.takeWhenIdle(r, () => {
+            valid();
+            if (res.destroyed || Date.now() - f.at > 5500 || !frames.get(r)?.some(x => x.id === f.id)) changed();
+          });
+        } catch (cause) {
+          if (cause instanceof LiveReason) throw cause;
+          throw new LiveReason(cause instanceof Error && cause.message === 'Another handoff is active.' ? 'Another handoff is active. Wait for handback.' : 'Prom is still finishing an action. Tap Take over again when it finishes.');
+        }
         res.json({ ok: true });
         return;
       }
@@ -230,15 +259,17 @@ export function createTaskLiveRouter(deps = live) {
       }
       let input: Input;
       if (
-        b.kind === 'click' &&
+        (b.kind === 'click' || b.kind === 'scroll') &&
         [b.x, b.y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1)
       ) {
         const { left, top, width, height } = f.bounds;
-        input = {
-          kind: 'click',
-          x: left + Math.round(b.x * (width - 1)),
-          y: top + Math.round(b.y * (height - 1)),
-        };
+        const point = { x: left + Math.round(b.x * (width - 1)), y: top + Math.round(b.y * (height - 1)) };
+        if (b.kind === 'click') input = {kind: 'click', ...point};
+        else {
+          if (![b.dx,b.dy].every(n=>Number.isFinite(n) && Math.abs(n)<=1) || (!b.dx && !b.dy)) throw new LiveReason('This swipe could not be sent.');
+          const pixels = (n:number, dimension:number) => Math.max(-1200,Math.min(1200,Math.round(n*dimension)));
+          input = {kind:'scroll', ...point, dx:pixels(b.dx,width), dy:pixels(b.dy,height)};
+        }
       } else if (
         b.kind === 'text' &&
         typeof b.text === 'string' &&
@@ -246,22 +277,20 @@ export function createTaskLiveRouter(deps = live) {
         b.text.length <= 1000
       )
         input = { kind: 'text', text: b.text };
-      else throw Error();
+      else throw new LiveReason('This input could not be sent.');
       await deps.views.input(r, async () => {
         valid();
-        frames.delete(r);
+        invalidate(r);
         await deps.deliver(sid, f, input, valid);
       });
       res.json({ ok: true });
-    } catch {
-      res
-        .status(409)
-        .json({
-          error:
-            action === 'take'
-              ? 'Wait for the current action, then tap Take over again.'
-              : 'Live view unavailable. Wait for a fresh frame.',
-        });
+    } catch (cause) {
+      // Drop prior metadata on private/unavailable captures; never send raw backend errors.
+      if (action === 'frame') { frames.delete(r); clearLivePoint(r); }
+      res.status(409).json({ ...(cause instanceof FrameChanged ? {code:'FRAME_CHANGED'} : {}), error: cause instanceof LiveReason ? cause.message :
+        action === 'release' ? 'Wait for your last input to finish before handing back.' :
+        action === 'input' ? 'Control or the target changed. Check the latest screen before tapping.' :
+        'Could not capture this screen. Live View will retry.' });
     }
   });
   return router;

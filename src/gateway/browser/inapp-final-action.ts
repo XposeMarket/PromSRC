@@ -1,3 +1,4 @@
+import { rememberLivePoint } from './task-live-cursor';
 /**
  * In-app (Electron) browser side of the final-action gate (plan
  * plans/final-action-gate-inapp, PR A: policy plus a minimal refusal boundary).
@@ -285,6 +286,8 @@ export async function callInAppInput<T = any>(route: string, payload: Record<str
       else if (!scope.notes.length) scope.notes.push('NOTE: dialog/dialog_text were not applied: this desktop app cannot scope a dialog answer to one action. Page dialogs keep their default answer.');
     }
     slot.opId = opId;
+    const source = getInHouseSession(sessionId);
+    const cursorTarget = tabId && source?.activeTabId === tabId ? tabId + '|' + source.url : '';
     let value: T;
     try {
       value = await callInHouseBrowser<T>(route, body, options.timeoutMs);
@@ -305,6 +308,8 @@ export async function callInAppInput<T = any>(route: string, payload: Record<str
       throw new InAppInputError(message, 'reply', opId);
     }
     options.onSettled?.(opId, 'done');
+    if (route === 'click' || (route === 'input' && payload.action === 'click'))
+      rememberLivePoint(sessionId, cursorTarget, route === 'click' ? value : payload);
     return value;
   } finally {
     if (slot.state !== 'lost') release();
