@@ -33,6 +33,8 @@ async function main() {
     if (route === '/snapshot' && fault === 'snapshot' && state.clicks !== faultClicks) return Response.json({ ok: false, error: 'fixture snapshot failed' });
     return Response.json({ ok: true, result: {
       sessionId: fault === 'wrong_session' ? 'another-chat' : body.sessionId, attached: true,
+      // The real app identifies the active tab on state/open and the producing tab on snapshot.
+      ...(route === '/snapshot' ? { tabId: `tab-${body.sessionId}` } : { activeTabId: `tab-${body.sessionId}` }),
       url: state.url, title: body.sessionId, profile: body.profile || 'main',
       snapshot: fault === 'missing_snapshot' ? undefined : `Page: ${body.sessionId}\nURL: ${state.url}\nClicks: ${state.clicks}`,
       // Structured elements, as the desktop app returns them (the gate classifies the #increment target from these).
