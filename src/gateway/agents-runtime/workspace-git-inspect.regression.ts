@@ -31,8 +31,18 @@ async function main(): Promise<void> {
       assert.equal(normalize(workspace)?.error, undefined);
       assert.equal(normalize('.')?.error, undefined);
     }
+    const { getApprovalQueue } = await import('../verification-flow');
+    const approved: string[] = [];
     const inspect = (action: string, args: Record<string, unknown>) =>
-      executeTool('workspace_git', { action, ...args }, workspace, {}, 'git-inspect-test');
+      executeTool('workspace_git', { action, ...args }, workspace, { broadcastWS: (event: any) => {
+        if (event.type !== 'approval_created') return;
+        assert.equal(event.sessionId, 'git-inspect-test');
+        assert.equal(event.toolName, 'workspace_git');
+        assert.equal(action, 'branch');
+        const allow = args.branch === 'fixture-branch' || args.branch === 'from-head';
+        if (allow) approved.push(String(args.branch));
+        setImmediate(() => getApprovalQueue().resolve(event.approvalId, allow, 'isolated-test'));
+      } }, 'git-inspect-test');
     for (const [action, suffix] of [['diff', '-edit'], ['log', '-commit']]) {
       for (const args of [{ cwd: 'other repo', path: 'target file.txt' }, { cwd: checkout },
         { cwd: checkout, path: path.join(checkout, 'target file.txt') }]) {
@@ -46,6 +56,27 @@ async function main(): Promise<void> {
       const badCwd = await inspect(action, { cwd: 'absent' });
       assert.equal(badCwd.error, true, badCwd.result);
     }
+    const { canExecuteToolCallsInParallel } = await import('../../tools/parallel-tool-calls');
+    const { resolveToolCapabilityMetadata } = await import('../tool-capabilities');
+    for (const op of ['list', 'create', 'switch']) {
+      const extra = op === 'list' ? {} : { branch: 'fixture-branch' };
+      const args = { action: 'branch', branch_action: op, ...extra };
+      const raw = { action: op, ...extra };
+      for (const call of [{ name: 'workspace_git', args }, { name: 'git_branch', args: raw }]) {
+        assert.equal(canExecuteToolCallsInParallel([call, { name: 'git_status', args: {} }]), op === 'list');
+      }
+      assert.equal(resolveToolCapabilityMetadata('git_branch', undefined, raw).readOnly, op === 'list');
+      const r = await inspect('branch', args);
+      assert.equal(r.error, false, r.result);
+    }
+    const branchName = execFileSync('git', ['branch', '--show-current'], { cwd: workspace, encoding:'utf8' }).trim();
+    assert.equal(branchName, 'fixture-branch');
+    assert.equal((await inspect('branch', { branch: 'from-head', start_point: 'HEAD' })).error, false);
+    assert.equal((await inspect('branch', { branch: 'ambiguous' })).error, true);
+    assert.equal((await inspect('branch', { branch_action: 'list', branch: 'from-head' })).error, true);
+    assert.deepEqual(approved, ['fixture-branch', 'fixture-branch', 'from-head']);
+    assert.equal((await inspect('branch', {branch_action:'create', branch:'refused'})).error, true);
+    assert.equal(execFileSync('git',['branch','--list','refused'],{ cwd: workspace, encoding:'utf8' }).trim(), '');
     const showDiff = await executeTool('show_diff', { path: 'target file.txt' }, workspace, {}, 'git-inspect-test');
     assert.equal(showDiff.error, false, showDiff.result);
     assert.ok(showDiff.result.includes('outer-edit'), showDiff.result);
@@ -54,5 +85,6 @@ async function main(): Promise<void> {
   }
 }
 
+setTimeout(() => { console.error('Workspace Git regression did not complete'); process.exit(1); }, 60000);
 main().then(() => { console.log('Workspace Git inspection passed'); process.exit(0); })
   .catch(error => { console.error(error); process.exit(1); });

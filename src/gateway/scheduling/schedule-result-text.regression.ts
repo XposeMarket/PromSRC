@@ -58,6 +58,18 @@ async function main() {
   assert.match(String(current(contractJob.id).lastResult), /^ERROR: Scheduled result contract failed\./);
   assert.equal(current(contractJob.id).consecutiveErrors, 1, 'contract failure must count as an error run');
 
+  const { loadScheduleMemory, loadRunLog } = await import('./schedule-memory');
+  const { loadTask } = await import('../tasks/task-store');
+  for (const [job, success] of [[longJob, true], [contractJob, false]] as const) {
+    const summary = loadScheduleMemory(job.id)!.runSummaries.at(-1)!;
+    assert.equal(summary.success, success);
+    assert.equal(summary.status, success ? 'complete' : 'failed');
+    const run = loadRunLog(job.id).runs.at(-1)!;
+    assert.equal(run.status, summary.status);
+    assert.equal(loadTask(run.taskId)?.status, summary.status);
+  }
+  assert.match(notifications.at(-1) || '', /Scheduled result contract failed/);
+
   // 4. Helper edge cases: failed verification never rewrites, plural paths read correctly.
   assert.equal(summarizeVerifiedScheduledResult('Done.', { allPassed: false, paths: [] }), 'Done.');
   assert.equal(summarizeVerifiedScheduledResult('  task complete  ', { allPassed: true, paths: ['a.md', 'b.md'] }), 'Scheduled job completed. Verified expected outputs: a.md, b.md');

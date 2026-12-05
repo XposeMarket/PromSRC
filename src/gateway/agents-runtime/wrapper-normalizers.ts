@@ -597,7 +597,14 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
     if (action === 'status') return { name: 'git_status', args };
     if (action === 'diff') return { name: 'git_diff', args };
     if (action === 'log') return { name: 'git_log', args };
-    if (action === 'branch') return { name: 'git_branch', args };
+    if (action === 'branch') {
+      const { branch_action, ...rest } = args;
+      const op = String(branch_action ?? (args.branch && args.start_point ? 'create' : 'list')).trim().toLowerCase();
+      if (!['list', 'create', 'switch'].includes(op) || (op === 'list' && (args.branch != null || args.start_point != null)) || (op === 'switch' && args.start_point != null)) {
+        return { name, args: rawArgs, error: 'Use branch_action=list without arguments, create with branch and optional start_point, or switch with branch.' };
+      }
+      return { name: 'git_branch', args: { ...rest, action: op } };
+    }
     if (action === 'commit') return { name: 'git_commit', args };
     if (action === 'push') return { name: 'git_push', args };
     if (action === 'open_pr') return { name: 'open_pr', args };
