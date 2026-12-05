@@ -141,7 +141,7 @@ function refreshInto(key: string, refresh: () => Promise<string>): Promise<strin
   const job = acquireBackgroundGit()
     .then(() => refresh()
       .then((value) => { if (gen === generation) store(key, value, Date.now()); return value; })
-      .catch(() => '')
+      .catch(() => cache.get(key)?.value ?? '')
       .finally(releaseBackgroundGit))
     .finally(() => { if (refreshing.get(key) === job) refreshing.delete(key); });
   refreshing.set(key, job);
@@ -278,7 +278,7 @@ export function runGitReadAsync(
   args: string[],
   opts: { timeout: number; maxBuffer?: number; mode: 'trim' | 'raw' },
 ): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const invocation = lockFreeGitReadOptions(args);
     execFile('git', invocation.args, {
       cwd: root,
@@ -289,6 +289,8 @@ export function runGitReadAsync(
       maxBuffer: opts.maxBuffer ?? 8 * 1024 * 1024,
     }, (err, stdout) => {
       const out = String(stdout || '');
+      // Failed status output can end mid-record. Never parse or cache it.
+      if (err && args[0] === 'status') { reject(err); return; }
       if (opts.mode === 'trim') resolve(err ? '' : out.trim());
       else resolve(out);
     });

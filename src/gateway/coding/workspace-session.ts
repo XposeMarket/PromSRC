@@ -470,7 +470,7 @@ export async function readContextRepository(rawRoot: string) {
 function projectRepository(root: string, gitRoot: string, raw: string, runGit: (root: string, args: string[], timeout?: number) => string): CodingRepositorySnapshot {
   const name = path.basename(root) || 'Workspace';
   const status = parseGitStatusLines(raw);
-  const statusText = gitShortBranchText(root, raw);
+  const statusText = gitRoot && !raw ? 'Git status unavailable' : gitShortBranchText(root, raw);
   const branch = runGit(root, ['branch', '--show-current'], 5000) || undefined;
   const remoteName = runGit(root, ['remote'], 5000).split(/\r?\n/).map((item) => item.trim()).find(Boolean) || undefined;
   const remote = remoteName ? normalizeGitRemote(runGit(root, ['remote', 'get-url', remoteName], 5000)) : {};

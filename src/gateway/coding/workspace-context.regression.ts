@@ -5,7 +5,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { getCodingWorkspaceContextAsync, getCodingWorkspaceDiff } from './workspace-context';
 import { invalidateGitReadCache } from './git-read-cache';
-import { getCodingWorkspaceSession, gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
+import { readContextRepository, getCodingWorkspaceSession, gitCreateBranch, gitListBranches, gitStage, gitUnstage, getGitFileHistory } from './workspace-session';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheus-coding-context-regression-'));
 const gitRoot = path.join(root, 'git');
@@ -27,6 +27,22 @@ try {
   // Invalidate during cold, overlapping requests as another thread doing Git writes would.
   // A cache-prime followed by a synchronous projection used to block every chat here.
   const cp = require('node:child_process');
+  const exec = cp.execFile;
+  let failures = 0;
+  cp.execFile = function(command: string, args: string[], options: unknown, cb: Function) {
+    if (command === 'git' && args.includes('status') && failures++ === 0) {
+      queueMicrotask(() => cb(new Error('status read interrupted'), '?? unfinished-path', ''));
+      return;
+    }
+    return exec.call(this, command, args, options, cb);
+  };
+  try {
+    const failed = await readContextRepository(gitRoot);
+    assert.equal(failed.repository.statusText, 'Git status unavailable');
+    assert.deepEqual(failed.repository.dirtyFiles, []);
+    assert.ok((await readContextRepository(gitRoot)).repository.dirtyFiles.includes('example.ts'));
+    assert.equal(failures, 2);
+  } finally { cp.execFile = exec; invalidateGitReadCache(gitRoot); }
   const original = cp.execFileSync;
   let syncGitCalls = 0;
   cp.execFileSync = function(command: string, ...args: any[]) {
