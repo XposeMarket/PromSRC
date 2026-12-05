@@ -64,6 +64,26 @@ check('dragPointer', (v) => {
   const at = Number(String(v.last).replace('slider at ', ''));
   assert.ok(at >= 120, `the knob moved with the pointer (at ${at})`);
 });
+check('dragPointer', () => {
+  const h = r.dragHtml5; const p = r.dragPointer;
+  assert.equal(h.guards.press, 1, 'html5: one pre-press guard');
+  assert.ok(h.guards.drop >= 4, `html5: every move, dragEnter, dragOver and the drop were guarded (${h.guards.drop})`);
+  assert.equal(p.guards.press, 1, 'pointer: one pre-press guard');
+  assert.equal(p.guards.drop, p.pathLength + 1, 'pointer: each move plus the target release were guarded');
+});
+check('dragHtml5RefusedThenWorks', (v) => {
+  assert.equal(v.refusal, 'test refusal before drop', 'the final pre-drop guard refused');
+  assert.equal(v.afterIntercept, 3);
+  assert.equal(v.refusedDrop, 0, 'no drop event after the refusal');
+  assert.equal(v.droppedEventsAfterRefusal, v.droppedEventsBefore, 'the page logged no new drop');
+  assert.equal(v.then.method, 'html5'); assert.equal(v.then.dropped, true, 'a normal drag right after still drops');
+});
+check('dragPointerRefusedThenWorks', (v) => {
+  assert.equal(v.refusal, 'test refusal before release');
+  assert.equal(v.calls, v.finalGuard, 'refused exactly at the target release guard');
+  assert.ok(Math.abs(v.refusedEndX - v.startX) <= 6, `the refused drag went back to the start (${v.startX} -> ${v.refusedEndX})`);
+  assert.ok(v.refusedEndX - v.workedEndX >= 60, `a normal drag right after still moves the knob (${v.refusedEndX} -> ${v.workedEndX})`);
+});
 check('viewport', (v) => {
   assert.equal(v.before.width, 1280);
   assert.equal(v.phone.width, 390); assert.equal(v.phone.coarsePointer, true); assert.ok(v.phone.touch > 0);

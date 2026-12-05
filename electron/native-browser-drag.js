@@ -54,8 +54,9 @@ function nativeDragEnd(spec, label) {
  *
  * beforePress() and beforeDrop() are synchronous refusal guards (deadline, tab,
  * dialog activation). beforePress runs right before the press: if it throws,
- * nothing is pressed. beforeDrop runs after the moves, right before the drop
- * (HTML5 dragEnter/dragOver/drop) and the release at the target: if it throws,
+ * nothing is pressed. beforeDrop runs synchronously right before each move, each
+ * HTML5 dragEnter/dragOver, and finally right before the drop / the release at
+ * the target (the gesture only counts as dropping after that last call): if it throws,
  * the press in flight is cleaned up WITHOUT a drop: an intercepted HTML5 drag is
  * cancelled, the pointer goes back to the start point and is released there.
  */
@@ -75,21 +76,29 @@ async function dragWithCdp(dbg, from, to, { steps = 12, interceptWaitMs = 250, b
     if (beforePress) beforePress();
     pressed = true;
     await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 });
+    // The guard runs synchronously right before every non-cleanup step: each move,
+    // dragEnter, dragOver, the drop and the pointer release at the target.
+    const guard = () => { if (beforeDrop) beforeDrop(); };
     for (const point of nativeDragPath(from, to, steps)) {
+      guard();
       await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'left', buttons: 1 });
       at = point;
       if (intercepted) break;
     }
     // The intercept event can trail the last move by a frame.
     for (let waited = 0; !intercepted && waited < interceptWaitMs; waited += 25) await sleep(25);
-    if (beforeDrop) beforeDrop();
-    dropping = true;
     if (intercepted) {
       method = 'html5';
-      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      for (const type of ['dragEnter', 'dragOver']) {
+        guard();
         await dbg.sendCommand('Input.dispatchDragEvent', { type, x: to.x, y: to.y, data: intercepted, modifiers: 0 });
       }
     }
+    // Final guard: only now is the gesture a drop. A refusal here still gets the
+    // no-drop cleanup (cancel, return, release at the start), never a target release.
+    guard();
+    dropping = true;
+    if (intercepted) await dbg.sendCommand('Input.dispatchDragEvent', { type: 'drop', x: to.x, y: to.y, data: intercepted, modifiers: 0 });
   } finally {
     if (pressed && !dropping) {
       // Refused (or failed) before the drop: never drop at the target.
