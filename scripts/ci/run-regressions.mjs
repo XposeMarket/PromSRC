@@ -284,12 +284,10 @@ function usage() {
 }
 
 export async function main(argv) {
-  const webUiReady = argv.includes('--web-ui-ready');
-  argv = argv.filter((arg) => arg !== '--web-ui-ready');
-
   const args = { };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    if (flag === '--web-ui-ready') { args.webUiReady = true; continue; }
     if (flag === '--list' || flag === '--all' || flag === '--print-setups') args[flag.slice(2)] = true;
     else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related') args[flag.slice(2)] = argv[++i];
     else throw new Error(`unknown argument "${flag}"\n${usage()}`);
@@ -345,7 +343,7 @@ export async function main(argv) {
     return 2;
   }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { interrupted = signal; killTree(activeChild); });
-  const run = await runSuite({ manifest, entries, label, webUiReady });
+  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady });
   const summary = summarize(run);
   console.log(`\n${summary.text}`);
   console.log(`CI_TIMINGS_JSON=${JSON.stringify(summary.timings)}`);
