@@ -95,11 +95,11 @@ async function main(): Promise<void> {
   // 3. run + turn running: steered, stays `running` until read, then completed. No second turn.
   {
     const h = harness({ steerable: true });
-    const t = store.createMainChatTimer({ sessionId: 'chat_steer', instruction: 'Check the build', dueAt: past() });
+    const t = store.createMainChatTimer({ sessionId: 'chat_steer', label: 'Build check', instruction: 'Check the build', dueAt: past() });
     await h.runner.tick();
     assert.equal(h.steers.length, 1);
     assert.match(h.steers[0].message, /Check the build/);
-    assert.match(h.steers[0].displayMessage, /^⏰ Timer: Check the build/);
+    assert.equal(h.steers[0].displayMessage, '⏰ Timer: Build check');
     assert.equal(statusOf(t.id), 'running', 'queued is not delivered: stay running until the turn reads it');
     assert.deepEqual(h.runner.listSteeredTimerIds(), [t.id]);
     await h.runner.tick();

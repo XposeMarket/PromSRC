@@ -419,7 +419,7 @@ export class MainChatTimerRunner {
       result = steer({
         sessionId: timer.sessionId,
         message: `User asked earlier: ${timer.instruction}`,
-        displayMessage: `⏰ Timer: ${clip(timer.instruction, 280)}`,
+        displayMessage: `⏰ Timer: ${clip(timer.label, 160)}`,
         contextSummary: `Timer "${clip(timer.label, 120)}" (${timer.id}), scheduled for ${timer.dueAt}, fired at ${firedAt}.`,
         clientRequestId: `timer_fired:${timer.id}`,
       });

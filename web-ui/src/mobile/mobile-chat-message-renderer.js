@@ -1,3 +1,4 @@
+import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
 import { renderConnectionChatCards } from '../features/connectors/connection-chat-card.js';
@@ -66,6 +67,8 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const msgIndex = Number.isFinite(Number(index)) ? Number(index) : -1;
     const stableRowKey = String(rowKey || `mobile-message:${msgIndex}`);
     const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m));
+    const trigger = automationTriggerLabel(m, __pmChat.activeSessionId);
+    if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div></div>`;
     const workflowLabel = _mobileWorkflowTransitionLabel(m);
     const attachments = Array.isArray(m.body?.attachments) ? m.body.attachments : [];
     const attachmentHtml = attachments.length
