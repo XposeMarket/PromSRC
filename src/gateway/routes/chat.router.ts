@@ -2848,7 +2848,7 @@ async function runAdmittedMainChatTurn({
         goalCompletionReport: result.goalCompletionReport,
       });
 	      sendSSE('done', {
-        reply: result.text, mode: result.type, success: !result.usageLimitPaused && !result.noResultFailure,
+        reply: result.text, mode: result.type, success: !result.terminalFailure && !result.usageLimitPaused && !result.noResultFailure,
         workStartedAt: turnTiming.startedAt,
         workEndedAt: clientWorkEndedAt,
         workDurationMs: Math.max(0, clientWorkEndedAt - turnTiming.startedAt),

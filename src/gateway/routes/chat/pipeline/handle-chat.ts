@@ -4356,7 +4356,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         response.content = named.text; // keep the message identity and provider-native replay intact
         if (named.markerOnly && !response.tool_calls?.length) {
           // Nothing to repair for naming. Preserve actual work with a local digest, never another model pass.
-          if (allToolResults.length) return { type: 'execute', text: await finishDegradedTurn('missing_final', undefined, lastPartialText, true), toolResults: allToolResults };
+          if (allToolResults.length) return { type: 'execute', terminalFailure: 'missing_final', text: await finishDegradedTurn('missing_final', undefined, lastPartialText, true), toolResults: allToolResults };
           return { type: 'chat', text: 'No final response was generated. Please retry.', noResultFailure: 'missing_final' };
         }
         if (named.title && (named.text.trim() || response.tool_calls?.length)) runtimeOptions?.offerChatTitle?.(named.title);
@@ -4386,7 +4386,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (err?.code === 'CODEX_INCOMPLETE_STREAM' || err?.providerCode === 'CODEX_INCOMPLETE_STREAM' || err?.name === 'CodexIncompleteStreamError') {
           return {
             type: 'chat',
-            noResultFailure: preservedToolResults ? undefined : 'provider_failure',
+            terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
             text: preservedToolResults && !abortSignal?.aborted
               ? await finishDegradedTurn('CODEX_INCOMPLETE_STREAM', String(err?.message || '').slice(0, 140), lastPartialText)
               : 'No final response was generated. Please retry.',
@@ -4399,7 +4399,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (usageNotice && progressState.source === 'declared') emitProgressState('usage_limit_paused');
         return {
           type: 'chat',
-          noResultFailure: preservedToolResults ? undefined : 'provider_failure',
+          terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
           ...(usageNotice ? { usageLimitPaused: true } : {}),
           text: usageNotice ?? (preservedToolResults && !abortSignal?.aborted
             ? await finishDegradedTurn('provider_failure', String(err?.message || err).slice(0, 140), lastPartialText,
@@ -4452,7 +4452,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     if (recovery.action === 'exhausted') {
       return {
         type: 'execute',
-        noResultFailure: allToolResults.length ? undefined : 'missing_final',
+        terminalFailure: 'missing_final', noResultFailure: allToolResults.length ? undefined : 'missing_final',
         text: await finishDegradedTurn(recovery.reason, recovery.cause, response?.content || lastPartialText),
         reasoningSummary: normalizeReasoningSummary(allReasoningSummary),
         toolResults: allToolResults.length ? allToolResults : undefined,
@@ -5044,6 +5044,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       setImmediate(registerTurnOutputs);
       return {
         type: allToolResults.length > 0 ? 'execute' : 'chat',
+        terminalFailure: missingModelFinal ? 'missing_final' : undefined,
         noResultFailure: !allToolResults.length && missingModelFinal ? 'missing_final' : undefined,
         text: finalTextWithSkillOffer,
         thinking: allThinking || undefined,

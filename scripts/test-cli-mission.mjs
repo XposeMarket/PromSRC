@@ -33,7 +33,7 @@ try {
   assert.match((await run()).stdout, /Finished/);
   assert.equal(request.workspacePath, directory);
   assert.equal(request.message, 'inspect this repo');
-  for (stream of ['data: {"type":"error","message":"provider failure"}\n\n',
+  for (stream of ['event: tool_result\ndata: {"result":"preliminary read"}\n\nevent: final\ndata: {"text":"Partial result"}\n\nevent: done\ndata: {"success":false}\n\n', 'data: {"type":"error","message":"provider failure"}\n\n',
     'event: final\ndata: {"text":"unfinished"}\n\n', 'event: done\ndata: {"success":false}\n\n']) {
     await assert.rejects(run(), { code: 1 });
   }
