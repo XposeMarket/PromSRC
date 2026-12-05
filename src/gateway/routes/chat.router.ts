@@ -174,7 +174,7 @@ import { loadWorkspaceHooks } from '../hook-loader';
 import { runBootMd } from '../boot';
 import { ensurePrometheusThreadOpsForSupervision, getAgentTeamScheduleTools } from '../tools/defs/agent-team-schedule';
 import { buildCisContextBlock } from '../business/cis-context-builder.js';
-import { buildProjectContextBlock, findProjectBySessionId, listProjects } from '../projects/project-store.js';
+import { buildProjectContextBlock, findProjectBySessionId, listProjects, resolveAllowedProjectDirectory } from '../projects/project-store.js';
 import { assertSafeStorageId, isStorageBoundaryError } from '../storage/storage-paths.js';
 import { bgPlanDeclare, bgPlanAdvance, backgroundJoin, backgroundStatus, backgroundAbort, backgroundSteer, listActiveBackgroundIdsForSession, registerBackgroundCompletionWake } from '../tasks/task-runner';
 import { formatBackgroundSpawnContinuity } from '../tasks/background-spawn-continuity';
@@ -2186,6 +2186,18 @@ router.post('/api/chat', async (req, res) => {
     res.status(400).json({ error: err?.message || 'Invalid session id.' });
     return;
   }
+  let requestedWorkspace: string | undefined;
+  if (req.body.workspacePath !== undefined) {
+    try {
+      if (typeof req.body.workspacePath !== 'string' || !path.isAbsolute(req.body.workspacePath)) throw new Error('Workspace must be an absolute directory.');
+      requestedWorkspace = resolveAllowedProjectDirectory(req.body.workspacePath);
+      if (!(await fs.promises.stat(requestedWorkspace)).isDirectory()) throw new Error('Workspace must be a directory.');
+      const project = findProjectBySessionId(resolvedSessionId);
+      if (project?.workspacePath && path.resolve(project.workspacePath) !== requestedWorkspace) throw new Error('Session already belongs to another project.');
+    } catch (err: any) {
+      res.status(400).json({ error: err.message }); return;
+    }
+  }
   // Agent choice (stage 3 live agents): fixed on the first message of a new
   // chat, immutable after. A different agent later is 409 agent_locked.
   // This block only validates. The binding is saved at the admission boundary
@@ -2453,7 +2465,7 @@ router.post('/api/chat', async (req, res) => {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   await runAdmittedMainChatTurn({
     body: req.body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
-    requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode,
+    requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,
     requestOrigin: host ? `${proto}://${host}` : undefined, isMobileChatRequest, res,
   });
 });
@@ -2461,7 +2473,7 @@ router.post('/api/chat', async (req, res) => {
 /** Shared turn execution after the coordinator has granted the session lease. */
 async function runAdmittedMainChatTurn({
   body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
-  requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode,
+  requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,
   requestOrigin, isMobileChatRequest, res,
 }: {
   body: express.Request['body'];
@@ -2474,7 +2486,7 @@ async function runAdmittedMainChatTurn({
   excludedSkillIds: ReturnType<typeof normalizeExcludedSkillIdsInput>;
   forcedSkillIds: ReturnType<typeof normalizeForcedSkillIdsInput>;
   benchmarkToolFilter?: string[];
-  benchmarkPromptMemoryMode?: 'compact';
+  benchmarkPromptMemoryMode?: 'compact'; requestedWorkspace?: string;
   requestOrigin?: string;
   isMobileChatRequest: boolean;
   res?: express.Response;
@@ -2805,7 +2817,7 @@ async function runAdmittedMainChatTurn({
 		      Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
           Array.isArray(attachmentPreviews) && attachmentPreviews.length > 0 ? attachmentPreviews : undefined,
           undefined,
-          { mainChatUsageNotice: true, excludedSkillIds, forcedSkillIds, toolFilter: benchmarkToolFilter, timingRecorder: turnTiming, preAcquiredTurnLease: admissionLease, runtimeId, promptMemoryMode: benchmarkPromptMemoryMode },
+          { requestedWorkspace, mainChatUsageNotice: true, excludedSkillIds, forcedSkillIds, toolFilter: benchmarkToolFilter, timingRecorder: turnTiming, preAcquiredTurnLease: admissionLease, runtimeId, promptMemoryMode: benchmarkPromptMemoryMode },
           turnOrigin,
           { clientRequestId },
 			    );
@@ -2836,7 +2848,7 @@ async function runAdmittedMainChatTurn({
         goalCompletionReport: result.goalCompletionReport,
       });
 	      sendSSE('done', {
-        reply: result.text, mode: result.type,
+        reply: result.text, mode: result.type, success: !result.usageLimitPaused && !result.noResultFailure,
         workStartedAt: turnTiming.startedAt,
         workEndedAt: clientWorkEndedAt,
         workDurationMs: Math.max(0, clientWorkEndedAt - turnTiming.startedAt),
