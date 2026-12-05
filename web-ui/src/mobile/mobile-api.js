@@ -179,6 +179,7 @@ async function mfetch(path, opts = {}) {
   const gatewayRestartAttempt = Math.max(0, Math.floor(Number(opts._gatewayRestartAttempt || 0) || 0));
   const pinned = opts._pinnedGateway;
   const token = pinned ? pinned.token : _mobileRequestToken();
+  const localAtDispatch = pinned ? pinned.local : _isCurrentMobileRequestTarget();
   const headers = new Headers(opts.headers || {});
   if (!headers.has('Content-Type') && opts.body && !(opts.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   if (token) headers.set('X-Pairing-Token', token);
@@ -227,8 +228,9 @@ async function mfetch(path, opts = {}) {
     clearTimeout(timeout);
     if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
   }
-  if (res.status === 401 && token && (pinned ? pinned.local && token === getDeviceToken() : _isCurrentMobileRequestTarget())) {
-    // Device token rejected — invalidate locally so the router sends user to pairing.
+  if (res.status === 401 && localAtDispatch && token && token === getDeviceToken()) {
+    // Ignore late failures from an older identity or another PC. Only the exact
+    // rejected local grant may invalidate this phone's current primary pairing.
     clearDeviceToken();
     window.dispatchEvent(new Event('pm-device-revoked'));
   }

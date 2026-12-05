@@ -77,7 +77,14 @@ async function test() {
     );
     assert.equal((await call('frame', {}, 'other')).status, 409);
     assert.equal((await call('frame', { run: 'old' })).status, 409);
-    // No desktop tool has run. Owner-authorized handsets can switch immediately.
+    views.bind('desk-run', 'desk-chat', 'handset');
+    await views.agent('desk-chat', 'desktop_list_windows', async () => 'ok', () => 'blocked');
+    const desk = { sessionId: 'desk-chat', run: 'desk-run', surface: 'desktop' };
+    assert.deepEqual(await (await call('state', desk)).json(), { active: false, reason: 'desktop_not_enabled' });
+    assert.deepEqual(await (await call('state', desk, 'other')).json(), { active: false });
+    desktopAllowed = true;
+    assert.equal((await call('frame', desk)).status, 200);
+    // No desktop tool has run in the browser chat. Owner-authorized handsets can switch immediately.
     desktopAllowed = true;
     assert.deepEqual(((await (await call('state')).json()) as any).surfaces, ['browser', 'desktop']);
     assert.equal((await call('frame', {surface: 'desktop'})).status, 200);

@@ -155,12 +155,13 @@ export async function refreshPairingPending() {
       list.innerHTML = '<div class="sk-empty-row">No phones are waiting.</div>';
       return;
     }
+    const includesDesktop = typeof window.prometheusPairingAdmin?.request === 'function';
     list.innerHTML = reqs.map(req => `
       <div class="sk-row" data-pairing-req="${escHtml(req.id)}">
         <div class="sk-who"><span class="sk-tile" aria-hidden="true">${skIcon('device')}</span><div class="sk-copy">
           <div class="sk-name">${escHtml(req.deviceName || 'Phone')}</div>
           <div class="sk-desc">${escHtml(_summarizeUA(req.userAgent))}${req.ipHint ? ` · ${escHtml(req.ipHint)}` : ''} · wants to pair</div>
-          <div class="sk-desc">Pairing from this desktop app lets this phone view and control the whole desktop during its own Live View tasks. Disable or remove the phone here to stop access.</div>
+          <div class="sk-desc">${includesDesktop ? 'Allow includes viewing and controlling the whole desktop during this phone’s own Live View tasks.' : 'Allow pairs this phone without whole-desktop access.'}</div>
         </div></div>
         <div class="sk-ctl">
           <button type="button" class="sk-btn ghost" data-pairing-action="deny" data-id="${escHtml(req.id)}">Deny</button>
@@ -176,9 +177,13 @@ export async function refreshPairingPending() {
         btn.disabled = true; btn.style.opacity = '0.6';
         try {
           if (act === 'approve') {
-            const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: 'desktop-live-v1' }) });
+            const ok = await pairingAdminApi('/api/pairing/approve', { method: 'POST', body: JSON.stringify({ requestId: id, pairingScope: includesDesktop ? 'desktop-live-v1' : undefined }) });
             if (!ok?.success) throw new Error(ok?.error || 'Approve failed');
-            showToast?.('Device paired', '', 'success');
+            if (includesDesktop && ok.desktopLive !== true) {
+              showToast?.('Device paired', 'This gateway did not confirm Desktop Live View access.', 'warning');
+            } else {
+              showToast?.('Device paired', ok.desktopLive === true ? 'Desktop Live View is included for tasks from this phone.' : '', 'success');
+            }
           } else {
             const ok = await pairingAdminApi('/api/pairing/deny', { method: 'POST', body: JSON.stringify({ requestId: id }) });
             if (!ok?.success) throw new Error(ok?.error || 'Deny failed');
