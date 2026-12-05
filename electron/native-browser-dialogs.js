@@ -19,6 +19,21 @@
 // the page, main hands it out once, only to the main frame of the document it
 // was armed for, and records the prompt itself (#1116). Without the bridge (a
 // subframe, a page the preload did not run in) the shim answers Cancel (null).
+//
+// Readiness (promptReady / operation provisioning) is attested end to end: main
+// calls the page's actual window.prompt with a single-use random challenge and
+// is ready only when that challenge reaches main through the real preload IPC
+// from this tab's main frame, on the same document. A page-written marker or
+// a stand-in prompt/bridge that does not reach main never attests.
+//
+// Confirm/alert/beforeunload go through CDP. An arm is consumed there only by
+// the document it was armed for. Bundled Electron 33 (Chromium 130) sends no
+// frameId in Page.javascriptDialogOpening (only type/message/url/defaultPrompt/
+// hasBrowserHandler, verified on a real tab), and Page.getFrameTree does not
+// answer while a dialog is open, so a same-document subframe cannot be told
+// apart from the main frame here; the URL is not used as a stand-in (#1116).
+
+const crypto = require('node:crypto');
 
 const MAX_EVENTS = 20;
 const ARM_TTL_MS = 60_000;
@@ -44,10 +59,14 @@ const PROMPT_SHIM = `(() => {
   } catch {}
 })()`;
 
-// Readiness probe (main world of the main frame) for the CDP attestation.
-const PROMPT_BRIDGE_PROBE = `(() => window.__prometheusPromptShim === true && typeof window.${PROMPT_BRIDGE_NAME} === 'function')()`;
+// Readiness probe (main world of the main frame): the page's own prompt() with a
+// single-use challenge, which only counts once main receives it over the bridge.
+const PROMPT_ATTEST_PREFIX = '[prometheus-prompt-attest]';
+function promptBridgeProbe(challenge) {
+  return `(() => { try { window.prompt(${JSON.stringify(String(challenge))}); } catch {} return true; })()`;
+}
 
-// Tabs whose prompt bridge main answers: webContents -> { meta, onRecord }.
+// Tabs whose prompt bridge main answers: webContents -> { meta, onRecord, attests: Map(challenge -> doc|null) }.
 const bridgeTabs = new WeakMap();
 
 function decideNativeDialog(meta, type, defaultPrompt, now = Date.now()) {
@@ -104,6 +123,13 @@ function answerPromptBridgeRequest(event, payload, now = Date.now()) {
   const senderFrame = frameIds(event.senderFrame);
   const doc = nativeDialogDocument(sender, meta);
   if (!senderFrame || senderFrame.processId !== doc.processId || senderFrame.routingId !== doc.routingId) return null;
+  // An attestation challenge (unguessable, single use): note which document it
+  // arrived from; not a page dialog, so no record and the grant stays.
+  const raw = payload && typeof payload.message === 'string' ? payload.message : null;
+  if (raw && tab.attests && tab.attests.has(raw)) {
+    if (tab.attests.get(raw) === null) tab.attests.set(raw, doc);
+    return null;
+  }
   const message = String(payload && payload.message != null ? payload.message : '').slice(0, 500);
   const defaultValue = payload && payload.defaultValue != null ? String(payload.defaultValue).slice(0, 4000) : null;
   const arm = meta.dialogArm && meta.dialogArm.expiresAt > now && sameDialogDocument(meta.dialogArm.doc, doc) ? meta.dialogArm : null;
@@ -127,32 +153,38 @@ function handlePromptBridgeIpc(event, payload) {
 }
 
 /**
- * Attest through CDP that this document's prompt bridge is installed: the probe
- * must return true with no exceptionDetails, on the same document before and
- * after. Resolves to that document, or null (not ready / changed / timed out).
+ * Attest that this document's prompt() really reaches main: CDP calls the
+ * page's window.prompt with a fresh challenge; ready only if main received that
+ * challenge over the preload IPC from this tab's main frame, on the same
+ * document before, during and after, with no exceptionDetails. Resolves to that
+ * document, or null (not ready / changed / timed out).
  */
 async function attestPromptBridge(wc, meta, { timeoutMs = 1500 } = {}) {
+  const tab = wc ? bridgeTabs.get(wc) : null;
+  if (!tab || tab.meta !== meta) return null;
+  const challenge = `${PROMPT_ATTEST_PREFIX}${crypto.randomBytes(16).toString('hex')}`;
+  tab.attests.set(challenge, null);
   try {
-    if (!wc || wc.isDestroyed?.()) return null;
+    if (wc.isDestroyed?.()) return null;
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach('1.3');
     const before = nativeDialogDocument(wc, meta);
     let timer;
     const res = await Promise.race([
-      dbg.sendCommand('Runtime.evaluate', { expression: PROMPT_BRIDGE_PROBE, returnByValue: true }),
+      dbg.sendCommand('Runtime.evaluate', { expression: promptBridgeProbe(challenge), returnByValue: true }),
       new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.(); }),
     ]).finally(() => clearTimeout(timer));
-    const ready = !!res && !res.exceptionDetails && !!res.result && res.result.type === 'boolean' && res.result.value === true;
-    if (!ready || wc.isDestroyed?.()) return null;
+    const heard = tab.attests.get(challenge);
+    if (!res || res.exceptionDetails || !heard || wc.isDestroyed?.()) return null;
     const after = nativeDialogDocument(wc, meta);
-    return sameDialogDocument(before, after) ? after : null;
-  } catch { return null; }
+    return sameDialogDocument(before, heard) && sameDialogDocument(heard, after) ? after : null;
+  } catch { return null; } finally { tab.attests.delete(challenge); }
 }
 
 function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
   if (!wc || wc.isDestroyed?.() || !meta || meta.dialogHandlingInstalled) return;
   meta.dialogHandlingInstalled = true;
-  bridgeTabs.set(wc, { meta, onRecord });
+  bridgeTabs.set(wc, { meta, onRecord, attests: new Map() });
   const dbg = wc.debugger;
   const enable = () => {
     try { if (!dbg.isAttached()) dbg.attach('1.3'); } catch (error) {
@@ -167,7 +199,11 @@ function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
   dbg.on('message', (_event, method, params) => {
     if (method !== 'Page.javascriptDialogOpening') return;
     const type = String(params?.type || 'alert');
-    const decision = decideNativeDialog(meta, type, params?.defaultPrompt);
+    // Only the document the arm was made for may use it; otherwise the default
+    // answer and the arm stays for its own document (see the header on frames).
+    const arm = meta.dialogArm;
+    const ownDocument = !!arm && sameDialogDocument(arm.doc, nativeDialogDocument(wc, meta));
+    const decision = decideNativeDialog(ownDocument ? meta : null, type, params?.defaultPrompt);
     const entry = {
       ts: Date.now(),
       type,
@@ -280,7 +316,8 @@ module.exports = {
   PROMPT_MARKER,
   PROMPT_BRIDGE_CHANNEL,
   PROMPT_BRIDGE_NAME,
-  PROMPT_BRIDGE_PROBE,
+  PROMPT_ATTEST_PREFIX,
+  promptBridgeProbe,
   decideNativeDialog,
   recordNativeDialog,
   nativeDialogDocument,

@@ -9,7 +9,12 @@ const path = require('node:path');
 const EventEmitter = require('node:events');
 const dialogs = require('./native-browser-dialogs.js');
 
+const challengeOf = (expression) => JSON.parse(/window\.prompt\(("[^"]*")\)/.exec(expression)[1]);
+// The installed shim: the probe's prompt(challenge) goes over the bridge from the main frame.
+const realShim = (tab) => (params) => { ipc(tab, { message: challengeOf(params.expression), defaultValue: null }); return { result: { type: 'boolean', value: true } }; };
+
 function fakeTab({ probe } = {}) {
+  let tab;
   const wc = new EventEmitter();
   wc.mainFrame = { processId: 7, routingId: 1 };
   wc.isDestroyed = () => false;
@@ -22,14 +27,15 @@ function fakeTab({ probe } = {}) {
   dbg.commands = [];
   dbg.sendCommand = async (method, params) => {
     dbg.commands.push({ method, params });
-    if (method === 'Runtime.evaluate') return probe ? probe(params) : { result: { type: 'boolean', value: true } };
+    if (method === 'Runtime.evaluate') return (probe || realShim(tab))(params, tab);
     return {};
   };
   wc.debugger = dbg;
   const meta = {};
   const records = [];
   dialogs.installNativeDialogHandling(wc, meta, { onRecord: (e) => records.push(e) });
-  return { wc, meta, records };
+  tab = { wc, meta, records };
+  return tab;
 }
 const ipc = (tab, payload, frame = tab.wc.mainFrame) => {
   const event = { sender: tab.wc, senderFrame: frame };
@@ -70,23 +76,77 @@ test('#1116 forged console marker records only a default Cancel and never clears
   assert.deepEqual(tab.records.at(-1) && [tab.records.at(-1).how, tab.records.at(-1).accepted], ['default', false]);
 });
 
-test('#1116 attestation: probe exceptionDetails, a false/odd return, or a document change are not ready', async () => {
-  const exc = fakeTab({ probe: () => ({ result: { type: 'boolean', value: true }, exceptionDetails: { text: 'boom' } }) });
-  assert.equal(await dialogs.attestPromptBridge(exc.wc, exc.meta), null);
-  const no = fakeTab({ probe: () => ({ result: { type: 'boolean', value: false } }) });
-  assert.equal(await dialogs.attestPromptBridge(no.wc, no.meta), null);
-  const str = fakeTab({ probe: () => ({ result: { type: 'string', value: 'true' } }) });
-  assert.equal(await dialogs.attestPromptBridge(str.wc, str.meta), null);
-  let nav;
-  const moved = fakeTab({ probe: () => { nav(); return { result: { type: 'boolean', value: true } }; } });
-  nav = () => moved.wc.emit('did-navigate');
-  assert.equal(await dialogs.attestPromptBridge(moved.wc, moved.meta), null);
+test('#1116 attestation: only the challenge reaching main over the bridge from this document attests', async () => {
   const ok = fakeTab();
   const doc = await dialogs.attestPromptBridge(ok.wc, ok.meta);
   assert.ok(dialogs.sameDialogDocument(doc, dialogs.nativeDialogDocument(ok.wc, ok.meta)));
   const probe = ok.wc.debugger.commands.find((c) => c.method === 'Runtime.evaluate');
-  assert.equal(probe.params.expression, dialogs.PROMPT_BRIDGE_PROBE);
   assert.equal(probe.params.returnByValue, true);
+  const challenge = challengeOf(probe.params.expression);
+  assert.ok(challenge.startsWith(dialogs.PROMPT_ATTEST_PREFIX) && challenge.length > dialogs.PROMPT_ATTEST_PREFIX.length + 30);
+  assert.equal(ok.records.length, 0, 'the challenge is not recorded as a page dialog');
+  // Single use: replaying it later is an ordinary prompt.
+  assert.equal(ipc(ok, { message: challenge }), null);
+  assert.equal(ok.records.at(-1).message, challenge);
+  const again = await dialogs.attestPromptBridge(ok.wc, ok.meta);
+  assert.ok(again);
+  assert.notEqual(challengeOf(ok.wc.debugger.commands.filter((c) => c.method === 'Runtime.evaluate').at(-1).params.expression), challenge, 'fresh challenge each time');
+});
+
+test('#1116 attestation: forged page markers / stand-in prompt or bridge, subframes and races are not ready', async () => {
+  // Page sets the old markers itself / a stand-in prompt that returns true without reaching main.
+  const forged = fakeTab({ probe: () => ({ result: { type: 'boolean', value: true } }) });
+  assert.equal(await dialogs.attestPromptBridge(forged.wc, forged.meta), null);
+  // A guessed (not the issued) challenge over the real bridge.
+  const guess = fakeTab({ probe: (_p, t) => { ipc(t, { message: `${dialogs.PROMPT_ATTEST_PREFIX}00` }); return { result: { type: 'boolean', value: true } }; } });
+  assert.equal(await dialogs.attestPromptBridge(guess.wc, guess.meta), null);
+  // The challenge arriving from a subframe.
+  const sub = fakeTab({ probe: (p, t) => { ipc(t, { message: challengeOf(p.expression) }, { processId: 7, routingId: 99 }); return { result: { type: 'boolean', value: true } }; } });
+  assert.equal(await dialogs.attestPromptBridge(sub.wc, sub.meta), null);
+  // Reached main but the probe threw.
+  const exc = fakeTab({ probe: (p, t) => { realShim(t)(p); return { exceptionDetails: { text: 'boom' } }; } });
+  assert.equal(await dialogs.attestPromptBridge(exc.wc, exc.meta), null);
+  // Document changed before / after the challenge arrived.
+  const early = fakeTab({ probe: (p, t) => { t.wc.emit('did-navigate'); return realShim(t)(p); } });
+  assert.equal(await dialogs.attestPromptBridge(early.wc, early.meta), null);
+  const late = fakeTab({ probe: (p, t) => { const r = realShim(t)(p); t.wc.emit('did-navigate'); return r; } });
+  assert.equal(await dialogs.attestPromptBridge(late.wc, late.meta), null);
+  // A webContents whose handling was never installed has no bridge to attest.
+  const bare = new EventEmitter();
+  bare.debugger = forged.wc.debugger; bare.mainFrame = forged.wc.mainFrame;
+  assert.equal(await dialogs.attestPromptBridge(bare, {}), null);
+});
+
+test('#1116 an attestation run while an arm is held neither records nor consumes it', async () => {
+  const tab = fakeTab();
+  await dialogs.armNativeDialog(tab.wc, tab.meta, { accept: true, text: 'kept' });
+  assert.ok(await dialogs.attestPromptBridge(tab.wc, tab.meta));
+  assert.ok(tab.meta.dialogArm);
+  assert.equal(tab.records.length, 0);
+  assert.equal(ipc(tab, { message: 'Name?' }), 'kept');
+});
+
+test('#1116 CDP dialogs: an arm is used only by the document it was armed for', async () => {
+  const tab = fakeTab();
+  await dialogs.armNativeDialog(tab.wc, tab.meta, { accept: true });
+  const arm = tab.meta.dialogArm;
+  tab.wc.emit('did-navigate');
+  tab.wc.debugger.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'other doc', url: 'https://example.test/' });
+  assert.deepEqual(tab.wc.debugger.commands.at(-1), { method: 'Page.handleJavaScriptDialog', params: { accept: false } });
+  assert.equal(tab.meta.dialogArm, arm, 'the other document\'s confirm leaves the grant');
+  assert.deepEqual([tab.records.at(-1).how, tab.records.at(-1).accepted], ['default', false]);
+  // Main frame swapped (cross-process) without did-navigate: still another document.
+  const swap = fakeTab();
+  await dialogs.armNativeDialog(swap.wc, swap.meta, { accept: true });
+  swap.wc.mainFrame = { processId: 9, routingId: 1 };
+  swap.wc.debugger.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'x' });
+  assert.deepEqual(swap.wc.debugger.commands.at(-1).params, { accept: false });
+  assert.ok(swap.meta.dialogArm);
+  // An arm without a bound document is never used through CDP.
+  const legacy = fakeTab();
+  legacy.meta.dialogArm = { accept: true, expiresAt: Date.now() + 10_000 };
+  legacy.wc.debugger.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'x' });
+  assert.deepEqual(legacy.wc.debugger.commands.at(-1).params, { accept: false });
 });
 
 test('#1116 manual dismiss arm still answers the next confirm through CDP (existing /dialog semantics)', async () => {
