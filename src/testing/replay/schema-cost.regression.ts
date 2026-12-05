@@ -4,10 +4,10 @@ import { bootReplayHarness } from './harness';
 async function main(): Promise<void> {
   const h = await bootReplayHarness();
   try {
-    for (const [name, args, message] of [
-      ['workspace_read', { action: 'read', path: 'fixture.txt' }, 'Read fixture.txt.'],
-      ['workspace_run', { action: 'run', command: 'echo fixture' }, 'Run echo fixture.'],
-      ['memory', { action: 'search', query: 'fixture' }, 'Search memory for fixture.'],
+    for (const [name, args, message, budget] of [
+      ['workspace_read', { action: 'read', path: 'fixture.txt' }, 'Read fixture.txt.', 2000],
+      ['workspace_run', { action: 'run', command: 'echo fixture' }, 'Run echo fixture.', 1870],
+      ['memory', { action: 'search', query: 'fixture' }, 'Search memory for fixture.', 1650],
     ] as const) {
       const run = await h.runTurn({
         message, toolFilter: [name], approvals: 'approve',
@@ -26,7 +26,7 @@ async function main(): Promise<void> {
       assert.equal(run.provider.requests.length, 2);
       assert.equal(run.dispatchedCalls.length, 1);
       const tokens = run.provider.requests.reduce((sum, request) => sum + request.schemaTokens, 0);
-      assert.ok(tokens > 0);
+      assert.ok(tokens > 0 && tokens <= budget, `${name}: ${tokens} estimated tool-schema tokens exceed the ${budget} replay budget`);
       console.log(`SCHEMA_REPLAY ${name} rounds=2 discovery=0 schemaTokens=${tokens}`);
     }
   } finally { h.shutdown(); }
