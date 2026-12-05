@@ -102,14 +102,14 @@ function isInside(root: string, candidate: string): boolean {
 }
 
 function normalizeRelative(value: string): string {
-  return String(value || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  return String(value || '').split(path.sep).join('/').replace(/^\.\//, '');
 }
 
 function displayPath(workspacePath: string, absolutePath: string): string {
-  const relative = path.relative(workspacePath, absolutePath).replace(/\\/g, '/');
+  const relative = path.relative(workspacePath, absolutePath).split(path.sep).join('/');
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
     ? relative
-    : absolutePath.replace(/\\/g, '/');
+    : absolutePath.split(path.sep).join('/');
 }
 
 function excludedPath(relativePath: string): boolean {
@@ -147,7 +147,7 @@ function commandPathHints(command: string | undefined, cwd: string, workspacePat
       // ahead of the bounded workspace walk.
       const pathValue = process.platform === 'win32'
         ? value.replace(/\//g, '\\')
-        : value.replace(/\\/g, '/');
+        : value.split(path.sep).join('/');
       const absolute = path.isAbsolute(pathValue) ? path.resolve(pathValue) : path.resolve(cwd, pathValue);
       if (!isInside(workspacePath, absolute)) return;
       const relative = path.relative(workspacePath, absolute);

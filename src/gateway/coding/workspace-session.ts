@@ -118,7 +118,7 @@ function normalizeGitPathspec(root: string, rawPath: string): string {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new Error('Git file is outside the selected repository');
   }
-  return relative.replace(/\\/g, '/');
+  return relative.split(path.sep).join('/');
 }
 
 function normalizeGitRemote(remote: string): { remoteUrl?: string; repoFullName?: string; provider?: string; htmlUrl?: string; cloneUrl?: string } {

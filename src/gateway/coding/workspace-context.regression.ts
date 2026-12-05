@@ -48,6 +48,21 @@ try {
     file => file.path === path.join(gitRoot, unicodePath) && file.status === 'renamed'));
   assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: unicodePath }).diff.includes('value = 2'));
 
+  if (process.platform !== 'win32') {
+    const names = ['note', 'note ', 'a\\b', 'a/b'];
+    fs.mkdirSync(path.join(gitRoot, 'a'));
+    for (const name of names) fs.writeFileSync(path.join(gitRoot, name), 'base\n');
+    runGit(gitRoot, ['add', '--', ...names]);
+    runGit(gitRoot, ['commit', '-qm', 'path collision fixture']);
+    names.forEach((name, i) => fs.writeFileSync(path.join(gitRoot, name), `content-${i}\n`));
+    invalidateGitReadCache();
+    const paths = getCodingWorkspaceContext({ root: gitRoot, scope: 'project' }).files.map(file => file.displayPath);
+    names.forEach((name, i) => {
+      assert.ok(paths.includes(name), name);
+      assert.ok(getCodingWorkspaceDiff({ root: gitRoot, file: name }).diff.includes(`+content-${i}`), name);
+    });
+  }
+
   const snapshotDir = path.join(plainRoot, '.prometheus', 'history', 'snapshots', 'snap_test');
   fs.mkdirSync(snapshotDir, { recursive: true });
   const targetPath = path.join(plainRoot, 'note.md');
