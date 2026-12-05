@@ -225,7 +225,7 @@ router.get('/api/coding/repository', (req, res) => {
 router.get('/api/coding/diff', (req, res) => {
   try {
     const sessionId = req.query.sessionId ? String(req.query.sessionId) : undefined;
-    const file = String(req.query.file || '').trim();
+    const file = String(req.query.file || '');
     if (!file) {
       res.status(400).json({ error: 'file is required' });
       return;
@@ -290,7 +290,7 @@ router.get('/api/coding/history', (req, res) => {
       req.query.root ? String(req.query.root) : undefined,
       req.query.sessionId ? String(req.query.sessionId) : undefined,
     );
-    const file = String(req.query.file || '').trim();
+    const file = String(req.query.file || '');
     if (!file) {
       res.status(400).json({ error: 'file is required' });
       return;

@@ -396,7 +396,7 @@ export function gitPull(root: string, remote = 'origin', branch?: string): strin
 }
 
 export function getGitFileHistory(root: string, file: string, limit = 20): CodingRepositoryActivity[] {
-  const rawTarget = String(file || '').trim();
+  const rawTarget = String(file || '');
   if (!rawTarget) return [];
   const target = normalizeGitPathspec(root, rawTarget);
   const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));

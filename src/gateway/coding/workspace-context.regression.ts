@@ -12,6 +12,7 @@ const gitRoot = path.join(root, 'git');
 const plainRoot = path.join(root, 'plain');
 const runGit = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
 
+async function main() {
 try {
   fs.mkdirSync(gitRoot, { recursive: true });
   runGit(gitRoot, ['init', '-q']);
@@ -63,6 +64,25 @@ try {
     });
   }
 
+  {
+    const express = (await import('express')).default;
+    const { router } = await import('../routes/coding.router');
+    const app = express(); app.use(router);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => server.once('listening', resolve).once('error', reject));
+    try {
+      const { port } = server.address() as import('net').AddressInfo;
+      for (const file of process.platform === 'win32' ? [unicodePath] : ['note', 'note ']) {
+        const query = new URLSearchParams({ root: gitRoot, file });
+        const response = await fetch(`http://127.0.0.1:${port}/api/coding/diff?${query}`);
+        assert.equal(response.status, 200);
+        const diff = (await response.json() as { diff: string }).diff;
+        assert.ok(diff.includes(file === 'note' ? '+content-0' : file === 'note ' ? '+content-1' : 'value = 2'), file);
+        const history = await fetch(`http://127.0.0.1:${port}/api/coding/history?${query}`);
+        assert.equal((await history.json() as { file: string }).file, file);
+      }
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  }
   const snapshotDir = path.join(plainRoot, '.prometheus', 'history', 'snapshots', 'snap_test');
   fs.mkdirSync(snapshotDir, { recursive: true });
   const targetPath = path.join(plainRoot, 'note.md');
@@ -91,3 +111,5 @@ try {
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
