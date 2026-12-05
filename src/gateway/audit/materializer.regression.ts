@@ -50,7 +50,35 @@ try {
   const mirrored = fs.readFileSync(path.join(workspace, 'audit', 'chats', 'tool-observations', 'raw', 'session.jsonl'), 'utf8');
   assert.equal(mirrored.includes('regression-secret'), false);
   assert.ok(mirrored.includes('[REDACTED]'));
-  console.log(JSON.stringify({ excluded: excluded.stats, limited: limited.stats, streamed: streamed.stats }, null, 2));
+  // A BOM-prefixed JSON file (PowerShell 5 Set-Content -Encoding UTF8) and a
+  // malformed JSON file must mirror without errors instead of failing every run.
+  const proposalsDir = path.join(workspace, 'proposals', 'archive');
+  fs.mkdirSync(proposalsDir, { recursive: true });
+  fs.writeFileSync(path.join(proposalsDir, 'prop_bom.json'), `\uFEFF${JSON.stringify({ id: 'prop_bom', token: 'Bearer bom-secret' })}`);
+  const broken = '{"id":"prop_broken","password":"fixture-marker",';
+  fs.writeFileSync(path.join(proposalsDir, 'prop_broken.json'), broken);
+  const withBom = materializeAuditSnapshot(configDir, workspace);
+  assert.equal(withBom.stats.errors, 0, 'BOM/malformed JSON must not count as materializer errors');
+  const auditFiles: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(abs); else auditFiles.push(abs);
+    }
+  };
+  walk(path.join(workspace, 'audit'));
+  const bomMirror = auditFiles.find((file) => file.endsWith('prop_bom.json'));
+  const brokenMirror = auditFiles.find((file) => file.endsWith('prop_broken.json'));
+  assert.ok(bomMirror, 'BOM JSON proposal is mirrored');
+  assert.ok(brokenMirror, 'malformed JSON proposal is mirrored as text');
+  const bomText = fs.readFileSync(bomMirror!, 'utf8');
+  assert.equal(JSON.parse(bomText).id, 'prop_bom');
+  assert.equal(bomText.includes('bom-secret'), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(brokenMirror!, 'utf8')), { _audit: 'Malformed JSON; contents withheld' });
+  assert.equal(fs.readFileSync(path.join(proposalsDir, 'prop_broken.json'), 'utf8'), broken);
+  const globalIndex = JSON.parse(fs.readFileSync(path.join(workspace, 'audit', '_index', 'global.json'), 'utf8'));
+  assert.notEqual(globalIndex.freshness?.status ?? globalIndex.status, 'error');
+  console.log(JSON.stringify({ excluded: excluded.stats, limited: limited.stats, streamed: streamed.stats, withBom: withBom.stats }, null, 2));
 } finally {
   for (const key of Object.keys(process.env)) {
     if (!(key in savedEnv)) delete process.env[key];
