@@ -8007,14 +8007,8 @@ function _mergeMobileWorkspaceChangeEvent(event = {}) {
   const existing = _normalizeMobileFileChanges(target.fileChanges);
   const files = [...(existing?.files || []), ...incoming.files];
   const byPath = new Map(files.map((file) => [String(file.path || file.displayPath).toLowerCase(), file]));
-  target.fileChanges = _normalizeMobileFileChanges({
-    files: Array.from(byPath.values()),
-    summary: {
-      fileCount: byPath.size,
-      insertions: Array.from(byPath.values()).reduce((sum, file) => sum + Number(file.insertions || 0), 0),
-      deletions: Array.from(byPath.values()).reduce((sum, file) => sum + Number(file.deletions || 0), 0),
-    },
-  });
+  // The normalizer derives the summary from these deduplicated files.
+  target.fileChanges = _normalizeMobileFileChanges({ files: Array.from(byPath.values()) });
   return true;
 }
 

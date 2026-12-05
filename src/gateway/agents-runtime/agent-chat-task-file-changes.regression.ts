@@ -13,7 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { getConfig } from '../../config/config';
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-task-cards-'));
+// Child mode (case 19): the parent passes its temp dir so the child reads the same config.
+const dir = process.env.ATC_FIFO_CHILD_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'agent-chat-task-cards-'));
 const config = getConfig() as any;
 config.getConfigDir = () => path.join(dir, 'config');
 config.getWorkspacePath = () => path.join(dir, 'workspace');
@@ -56,6 +57,16 @@ const completion = (id: string, taskId: string, extra: Record<string, any> = {})
 const assignment = (id: string, taskId: string) => ({ id, role: 'user', content: `assignment ${taskId}`, ts: 5, metadata: { source: 'main_agent_dispatch', taskId } });
 
 async function main(): Promise<void> {
+  if (process.env.ATC_FIFO_CHILD === '1') {
+    // Child of case 19: only the bounded FIFO reads, then the results on stdout.
+    const childMod = await import('./agent-chat-task-file-changes');
+    const fifoPath = String(process.env.ATC_FIFO_CHILD_PATH || '');
+    process.stdout.write(`${JSON.stringify({
+      session: childMod.readTaskSessionFileChanges('FIFO'),
+      task: childMod.boundedTaskLoader(() => fifoPath)('FIFO'),
+    })}\n`);
+    return;
+  }
   const mod = await import('./agent-chat-task-file-changes');
   const { hydrateAgentChatTaskFileChanges, taskFileChangesFromHistory, readTaskSessionFileChanges, isTaskCompletionMessage, ownedTaskFileChanges, HYDRATE_MAX_TASKS } = mod;
   const cardOf = (m: any) => m?.metadata?.fileChanges || null;
@@ -406,19 +417,25 @@ async function main(): Promise<void> {
     if (process.platform === 'win32') {
       console.log('  FIFO case skipped on win32');
     } else {
-      const { execFileSync, spawn } = await import('node:child_process');
+      const { execFileSync, spawnSync } = await import('node:child_process');
       const fifo = path.join(sessions, 'task_FIFO.json');
       execFileSync('mkfifo', [fifo]);
-      // A late writer unblocks a blocking open after 3 s, so the old blocking
-      // open fails the timing assert instead of hanging the suite forever.
-      const writer = spawn('sh', ['-c', `sleep 3; echo x > '${fifo}'`], { stdio: 'ignore' });
+      // No writer exists for this FIFO. A blocking open would wait forever, so the
+      // reads run in a child process under a hard timeout: a regression fails here.
       try {
         const started = Date.now();
-        assert.equal(readTaskSessionFileChanges('FIFO'), null, 'FIFO session path: null');
-        assert.equal(boundedTaskLoader(() => fifo)('FIFO'), null, 'FIFO task path: null');
-        assert.ok(Date.now() - started < 2000, 'a FIFO never blocks the open');
+        const child = spawnSync(process.execPath, [...process.execArgv, path.resolve(process.argv[1])], {
+          env: { ...process.env, ATC_FIFO_CHILD: '1', ATC_FIFO_CHILD_DIR: dir, ATC_FIFO_CHILD_PATH: fifo },
+          encoding: 'utf-8',
+          timeout: 10_000,
+          windowsHide: true,
+        });
+        assert.equal(child.error, undefined, `FIFO child must finish within the hard timeout: ${child.error?.message ?? 'ok'}`);
+        assert.equal(child.status, 0, `FIFO child exit status (stderr: ${child.stderr})`);
+        const lines = String(child.stdout).trim().split('\n');
+        assert.deepEqual(JSON.parse(lines[lines.length - 1]), { session: null, task: null }, 'FIFO session and task paths: null');
+        assert.ok(Date.now() - started < 10_000, 'a FIFO never blocks the open');
       } finally {
-        writer.kill('SIGKILL');
         fs.unlinkSync(fifo);
       }
     }
@@ -446,6 +463,17 @@ async function main(): Promise<void> {
     assert.equal(tight.omittedFileCount, 30 + 150, 'grouped: earlier 30 + dropped round (50 listed + 100 already omitted)');
   }
 
+  // 22. A dropped group whose fileChanges is an already-grouped card: the omitted
+  // count recorded on its NESTED group is counted too (30 listed + 20 nested = 50).
+  {
+    const nested = compactFileChangesCard({ groups: [
+      { id: 'n1', fileChanges: manyFiles('k1', 150) },
+      { id: 'n2', fileChanges: { groups: [{ id: 'n2a', fileChanges: { ...manyFiles('k2', 30), omittedFileCount: 20 } }] } },
+    ] }, 150)!;
+    assert.deepEqual([nested.groups.map((g: any) => g.id), nested.omittedGroupCount, nested.omittedFileCount], [['n1'], 1, 50],
+      'nested omittedFileCount of a dropped grouped round is counted');
+  }
+
   // 21. ID-less legacy chat rows from different tasks never collapse into one.
   {
     const { peekAgentChatRows } = mod;
@@ -461,4 +489,4 @@ async function main(): Promise<void> {
 
 main()
   .catch((err) => { console.error(err); process.exitCode = 1; })
-  .finally(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  .finally(() => { if (process.env.ATC_FIFO_CHILD_DIR) return; try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
