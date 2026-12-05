@@ -3,7 +3,7 @@
 // Drives the in-app browser helper modules against real Chromium, in the same
 // shape main.js uses: a WebContentsView parked in a hidden, off-screen,
 // non-focusable host window. Writes one JSON result object to argv[2].
-const { app, BrowserWindow, WebContentsView } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -11,7 +11,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const { startFixtureServer } = require('./fixtures/inapp-browser/server.cjs');
 const {
-  installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs,
+  PROMPT_BRIDGE_CHANNEL, handlePromptBridgeIpc, installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs,
 } = require(path.join(root, 'electron/native-browser-dialogs.js'));
 const { buildNativeFillScript } = require(path.join(root, 'electron/native-browser-forms.js'));
 const { loadNativeUrlWithBudget, withNativePageTimeout, assertNativeTabUsable } = require(path.join(root, 'electron/native-browser-errors.js'));
@@ -25,6 +25,7 @@ const within = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTim
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-inapp-correctness-'));
 app.setPath('userData', userData);
+ipcMain.on(PROMPT_BRIDGE_CHANNEL, handlePromptBridgeIpc);
 app.on('window-all-closed', () => {});
 setTimeout(() => { results.watchdog = 'exceeded 100 s'; finish(4); }, 100_000).unref();
 
@@ -38,7 +39,7 @@ function finish(code = 0) {
 }
 
 function makeTab(host, partition) {
-  const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition, backgroundThrottling: false } });
+  const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(root, 'electron/inhouse-browser-preload.js'), partition, backgroundThrottling: false } });
   host.contentView.addChildView(view);
   view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
   const meta = { tabId: partition };
@@ -121,7 +122,8 @@ app.whenReady().then(async () => {
   });
   await step('promptArmed', async () => {
     await wc.executeJavaScript('window.__events = []', true);
-    await armNativeDialog(wc, meta, { accept: true, text: 'hi there' });
+    const arm = await armNativeDialog(wc, meta, { accept: true, text: 'hi there' });
+    if (!arm.promptReady) throw new Error('Real preload bridge did not attest on the fixture page');
     await cdpClick(wc, '#btn-prompt');
     return { page: await waitForEvent(wc, /^prompt=/) };
   });
