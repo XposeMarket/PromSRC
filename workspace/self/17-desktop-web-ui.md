@@ -62,7 +62,7 @@ Shared browser modules cover API calls, websocket subscription, state, formattin
 
 ### Desktop chat tabs and staged images
 
-- `themes.css` lets the rounded desktop shell clip the first tab itself. `multi-chat-workspace.css` extends that tab's background, click target and active underline to the rounded shell's left edge without a left divider. The label keeps its existing inner padding, and the square shell keeps the standard tab inset.
+- `themes.css` lets the rounded desktop shell clip the first tab itself. `multi-chat-workspace.css` extends that tab's background, click target and active underline to the rounded shell's left edge without a left divider. The label keeps its inner padding. Closing the sidebar preserves the same 14px corner, flush tab and click target as the expanded sidebar.
 - `ChatPage.js` → `renderChatFilePills()` keeps long image names compact in the main desktop composer; hover for the full filename. Click the image chip or activate it from the keyboard to open `openImgPreview()` without sending or uploading the draft. Escape, the close button, or a click outside the image dismisses it; the separate remove button still removes just that file. Mobile has its own composer and tab layout.
 
 ### Chat and tool activity
