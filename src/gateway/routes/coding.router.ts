@@ -10,8 +10,7 @@ import {
   gitCreateBranch,
   getGitFileHistory,
   gitListBranches,
-  gitPull,
-  gitPush,
+  gitRemoteOperation,
   gitCurrentStatus,
   getCodingRepositorySnapshot,
   gitStage,
@@ -433,25 +432,27 @@ router.post('/api/coding/checkout', (req, res) => {
   }
 });
 
-router.post('/api/coding/push', (req, res) => {
-  try {
+function remoteRoute(operation: 'push' | 'pull'): express.RequestHandler {
+  return async (req, res) => {
     if (!requireCodingConfirmation(req, res)) return;
-    const root = resolveCodingRoot(req.body?.root ? String(req.body.root) : undefined);
-    res.json({ root, output: gitPush(root, String(req.body?.remote || 'origin'), req.body?.branch ? String(req.body.branch) : undefined), status: gitCurrentStatus(root) });
-  } catch (err: any) {
-    res.status(400).json({ error: String(err?.message || err) });
-  }
-});
-
-router.post('/api/coding/pull', (req, res) => {
-  try {
-    if (!requireCodingConfirmation(req, res)) return;
-    const root = resolveCodingRoot(req.body?.root ? String(req.body.root) : undefined);
-    res.json({ root, output: gitPull(root, String(req.body?.remote || 'origin'), req.body?.branch ? String(req.body.branch) : undefined), status: gitCurrentStatus(root) });
-  } catch (err: any) {
-    res.status(400).json({ error: String(err?.message || err) });
-  }
-});
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once('close', abort);
+    try {
+      const root = resolveCodingRoot(req.body?.root ? String(req.body.root) : undefined);
+      const output = await gitRemoteOperation(operation, root, String(req.body?.remote || 'origin'), req.body?.branch, controller.signal);
+      // Warm branch and status asynchronously after the mutation invalidated the cache.
+      await getCodingWorkspaceSessionAsync(root);
+      if (!res.destroyed) res.json({ root, output, status: gitCurrentStatus(root) });
+    } catch (err: any) {
+      if (!res.destroyed) res.status(400).json({ error: String(err?.message || err) });
+    } finally {
+      res.off('close', abort);
+    }
+  };
+}
+router.post('/api/coding/push', remoteRoute('push'));
+router.post('/api/coding/pull', remoteRoute('pull'));
 
 router.post('/api/coding/pr', async (req, res) => {
   try {
