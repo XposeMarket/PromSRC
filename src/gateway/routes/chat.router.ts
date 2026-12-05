@@ -2171,7 +2171,6 @@ export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
   }),
 });
 
-
 registerPushRoutes(router);
 
 router.post('/api/chat/manual-compact', manualCompactHttp);
@@ -2631,9 +2630,7 @@ async function runAdmittedMainChatTurn({
     },
   });
   chatStream.runtimeId = runtimeId;
-  const liveView = await import('../task-live-view');
-  if (verifiedQueueDeviceId) liveView.taskLiveViews.bind(runtimeId, resolvedSessionId, verifiedQueueDeviceId);
-  else liveView.bindOriginatingHandset(runtimeId, resolvedSessionId, res?.req?.get('x-pairing-token'));
+  (await import('../task-live-view')).bindOriginatingHandset(runtimeId, resolvedSessionId, res?.req?.get('x-pairing-token'), verifiedQueueDeviceId);
   updateLiveRuntimeCheckpoint(runtimeId, {
     event: 'owner_attached',
     streamId: chatStream.streamId,
