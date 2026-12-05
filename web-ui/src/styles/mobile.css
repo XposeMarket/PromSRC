@@ -5795,12 +5795,12 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 .pm-q-opt.selected .pm-q-check::after, .pm-q-other-toggle.selected .pm-q-check::after { transform: scale(1); }
 .pm-q-opt-label { min-width: 0; }
 .pm-q-other-row { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
-.pm-q-other-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; font-size: 13px; padding: 8px 9px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: inherit; }
+.pm-q-other-toggle { align-self: flex-start; display: inline-flex; align-items: center; min-height: 44px; gap: 8px; font-size: 13px; padding: 8px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: inherit; }
 .pm-q-other-toggle:hover { background: rgba(255,255,255,0.04); }
 .pm-q-input { width: 100%; font-size: 13px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.25); color: inherit; resize: vertical; box-sizing: border-box; }
 .pm-q-input:focus, .pm-q-opt:focus-visible, .pm-q-other-toggle:focus-visible, .pm-q-submit:focus-visible, .pm-q-cancel:focus-visible { outline: 2px solid color-mix(in srgb, #38bdf8 70%, transparent); outline-offset: 2px; }
 .pm-q-actions { display: flex; gap: 8px; margin-top: 2px; }
-.pm-q-submit { flex: 1; font-size: 13px; font-weight: 700; padding: 10px; border-radius: 9px; border: none; background: #2563eb; color: #fff; }
+.pm-q-submit { flex: 1; min-height: 44px; font-size: 13px; font-weight: 700; padding: 8px; border-radius: 8px; border: none; background: #2563eb; color: #fff; }
 .pm-q-cancel { font-size: 13px; font-weight: 650; padding: 10px 16px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.18); background: transparent; color: inherit; }
 
 /* Mobile prediction market card */
