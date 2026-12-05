@@ -1816,7 +1816,7 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   z-index: 20;
 }
 .chat-new-context-popover-title {
-  padding: 6px 8px 7px;
+  padding: 8px;
   color: var(--muted);
   font-size: 10px;
   font-weight: 850;
@@ -1834,10 +1834,10 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   min-height: 38px;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 6px 8px;
+  gap: 8px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -3297,9 +3297,9 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
 }
 body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-popover="1"]) .model-switcher-options { gap: 1px; }
 body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-popover="1"]) .model-switcher-option {
-  gap: 5px;
-  min-height: 31px;
-  padding: 5px 6px;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px;
   border-radius: 8px;
 }
 body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-popover="1"]) .model-switcher-option span {
@@ -3313,8 +3313,9 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
 }
 body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-popover="1"]) .model-switcher-check { font-size: 15px !important; }
 body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-popover="1"]) .model-switcher-advanced {
-  padding: 4px 6px;
-  border-radius: 7px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 8px;
   font-size: 10px;
   font-weight: 600;
 }

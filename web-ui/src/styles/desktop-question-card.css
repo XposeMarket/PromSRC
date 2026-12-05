@@ -37,7 +37,7 @@
 #chat-question-popover .chat-question-card {
   margin: 0;
   max-width: none;
-  padding: 12px 14px 12px 16px;
+  padding: 12px 16px;
   border-radius: inherit;
   background: transparent;
   box-shadow: none;
@@ -63,7 +63,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   min-height: 26px;
 }
 .chat-question-card .pq-kicker {
@@ -123,11 +123,11 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
   min-height: 36px;
   box-sizing: border-box;
-  padding: 6px 10px 6px 8px;
-  border-radius: 10px;
+  padding: 4px 8px;
+  border-radius: 8px;
   color: var(--text);
   font-size: 14px;
   line-height: 1.35;
@@ -185,13 +185,13 @@
 .chat-question-card .pq-option:has(input:checked) .pq-option-end { opacity: 1; color: var(--text); }
 
 /* "Write your own" row + actions */
-.chat-question-card .pq-footer { display: flex; align-items: flex-end; gap: 10px; margin-top: 2px; }
+.chat-question-card .pq-footer { display: flex; align-items: flex-end; gap: 8px; margin-top: 2px; }
 .chat-question-card .pq-write {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
   min-height: 34px;
   color: var(--muted);
   cursor: text;
@@ -254,7 +254,7 @@
 }
 
 /* Website sign-in handoff */
-.chat-question-card .pq-login-handoff { display: flex; flex-direction: column; align-items: stretch; gap: 10px; margin: 4px 0 2px; }
+.chat-question-card .pq-login-handoff { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 4px 0 2px; }
 .chat-question-card .pq-login-origin { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .chat-question-card .pq-login-open {
   appearance: none;

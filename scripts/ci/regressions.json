@@ -8,6 +8,7 @@
     }
   },
   "regressions": [
+    { "name": "Shared card and overlay rhythm", "run": "node scripts/test-card-overlay-rhythm.mjs", "seconds": 3 },
     { "name": "Paired task Live View ownership and lifetime", "run": ["npx tsx src/gateway/task-live-view.regression.ts", "npx tsx scripts/test-task-live-http.ts"], "seconds": 2 },
     { "name": "CLI mission workspace and completion", "run": "node scripts/test-cli-mission.mjs", "seconds": 5 },
     { "name": "Verify background worker file changes stay with the worker and never surface on the parent turn", "run": "node scripts/test-background-file-change-ownership.mjs", "seconds": 1 },

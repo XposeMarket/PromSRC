@@ -1092,8 +1092,8 @@ body.pm-mobile-active #pm-composer.has-pending-question .pm-mobile-question-popo
 .pm-q-nav {
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 10px;

@@ -12,7 +12,7 @@ export function renderConnectionChatCards(message) {
     const attempt = artifact.attempt;
     if (!attempt?.id || !attempt.serviceId || seen.has(attempt.id)) return '';
     seen.add(attempt.id);
-    return `<section class="sa-card" data-connection-chat-card><h3>${escape(attempt.serviceName || attempt.serviceId)}</h3><p>Open protected setup to enter credentials or check this connection. Values are never sent through chat.</p><button type="button" class="sa-btn sa-pri" data-connection-attempt="${escape(attempt.id)}" data-connection-service="${escape(attempt.serviceId)}">Open setup</button><p role="status" data-connection-status></p></section>`;
+    return `<section class="sa-card" data-connection-chat-card><h3>${escape(attempt.serviceName || attempt.serviceId)}</h3><p>Credentials stay in protected setup, never in chat.</p><button type="button" class="sa-btn sa-pri" data-connection-attempt="${escape(attempt.id)}" data-connection-service="${escape(attempt.serviceId)}">Open setup</button><p role="status" data-connection-status></p></section>`;
   }).join('');
 }
 
