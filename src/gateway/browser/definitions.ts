@@ -107,7 +107,7 @@ export function getBrowserToolDefinitions(): any[] {
             x: { type: 'number' },
             y: { type: 'number' },
             button: { type: 'string', enum: ['left', 'right'], description: 'click/vision_click: "right" for a right-click. The result says whether the page received the context menu event.' },
-            dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'In-app browser: how to answer a page alert/confirm/prompt this action opens. Default: alert OK, confirm and prompt Cancel. Every dialog is reported in the result.' },
+            dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'In-app browser: how to answer a page confirm/prompt this action opens. Default: alert OK, confirm and prompt Cancel. Applies only to the main page\'s own confirm()/prompt(); ones from embedded frames are always Cancel. Every dialog is reported in the result.' },
             dialog_text: { type: 'string', description: 'In-app browser: text to answer a page prompt() with (implies dialog:"accept").' },
             steps: { type: 'number' },
             timeout_ms: { type: 'number' },

@@ -133,5 +133,110 @@ const viewport = require(path.join(root, 'electron/native-browser-viewport.js'))
     /The page is 390x844 CSS px \(phone emulation, touch on\)\. Fixed size 390x844 phone for this tab until reset\./);
   assert.match(viewport.describeNativeViewport({ page: { width: 967, height: 797 }, panel: { width: 967, height: 797 }, zoom: 1.25 }), /follows the browser panel on screen \(967x797\)\. Zoom 125%/);
 
+  // --- frame scan producer (mocked WebContents / WebFrameMain) ------------------
+  // framesScanned 0 must mean "positively known frame-free". Anything the
+  // producer could not see (missing list/API, unmatched or hidden iframes,
+  // failed scripts) must come back as null (unknown) or a count >0.
+  {
+    let routing = 0;
+    const mkFrame = (name, url, children = []) => ({ processId: 1, routingId: ++routing, name, url, frames: children });
+    const boxFor = (idx, name = '', src = '', shown = true) => ({ idx, name, src, x: 10, y: 20, width: 300, height: 200, shown });
+    const childResult = (url, frames = []) => ({ url, title: '', elements: [{ ref: 1, role: 'button', tag: 'button', name: 'Pay', isInput: false, bounds: { x: 5, y: 6, width: 10, height: 10 } }], frames });
+    const mainResult = (frames, elements = []) => ({ url: 'https://host.example/', title: 'T', elements, frames });
+    const runWith = (map) => async (frame) => {
+      const r = map.get(frame.routingId);
+      if (r instanceof Error) throw r;
+      if (r === undefined) throw new Error('no script result');
+      return r;
+    };
+
+    // Positive: ordinary frame-free page -> 0 (known).
+    {
+      const main = mkFrame('', 'https://host.example/');
+      const out = await frames.collectNativeFrameElements({ mainFrame: main }, mainResult([], [{ ref: 1 }]), { run: runWith(new Map()) });
+      assert.equal(out.scanned, 0, 'ordinary frame-free page is known 0');
+      assert.equal(out.elements.length, 0);
+    }
+    // Positive: a visible matched iframe is scanned, counted and placed in page coordinates.
+    {
+      const child = mkFrame('pay', 'https://pay.example/x');
+      const main = mkFrame('', 'https://host.example/', [child]);
+      const out = await frames.collectNativeFrameElements({ mainFrame: main }, mainResult([boxFor(0, 'pay', 'https://pay.example/x')], [{ ref: 1 }]),
+        { run: runWith(new Map([[child.routingId, childResult('https://pay.example/x')]])) });
+      assert.equal(out.scanned, 1);
+      assert.equal(out.elements.length, 1);
+      assert.equal(out.elements[0].ref, 2, 'frame refs follow the main refs');
+      assert.deepEqual(out.elements[0].bounds, { x: 15, y: 26, width: 10, height: 10 });
+      assert.equal(out.elements[0].frame, 'pay.example');
+    }
+    // Negative: DOM descriptor list missing -> unknown, even with child frames.
+    {
+      const main = mkFrame('', 'https://host.example/', [mkFrame('a', 'https://a.example/')]);
+      const out = await frames.collectNativeFrameElements({ mainFrame: main }, { url: '', elements: [] }, { run: runWith(new Map()) });
+      assert.equal(out.scanned, null, 'missing descriptor list is unknown');
+      const none = await frames.collectNativeFrameElements({ mainFrame: mkFrame('', 'https://host.example/') }, null, { run: runWith(new Map()) });
+      assert.equal(none.scanned, null, 'a missing snapshot result is unknown, not frame-free');
+    }
+    // Negative: frame API missing or throwing -> unknown.
+    {
+      const noApi = await frames.collectNativeFrameElements({ mainFrame: { processId: 1, routingId: 99 } }, mainResult([]), { run: runWith(new Map()) });
+      assert.equal(noApi.scanned, null, 'missing frames API is unknown');
+      const throwing = { processId: 1, routingId: 98, get frames() { throw new Error('gone'); } };
+      const thrown = await frames.collectNativeFrameElements({ mainFrame: throwing }, mainResult([]), { run: runWith(new Map()) });
+      assert.equal(thrown.scanned, null, 'a throwing frames getter is unknown');
+      const noMain = await frames.collectNativeFrameElements({ get mainFrame() { throw new Error('destroyed'); } }, mainResult([]), { run: runWith(new Map()) });
+      assert.equal(noMain.scanned, null, 'a throwing mainFrame is unknown');
+    }
+    // Negative: iframe descriptors in the DOM, but no child frames visible -> unknown.
+    {
+      const out = await frames.collectNativeFrameElements({ mainFrame: mkFrame('', 'https://host.example/') },
+        mainResult([boxFor(0, '', 'https://ads.example/')]), { run: runWith(new Map()) });
+      assert.equal(out.scanned, null, 'nonempty descriptors with no children is unknown');
+    }
+    // Negative: child frames exist but the descriptor list is empty -> unmatched, unknown.
+    {
+      const main = mkFrame('', 'https://host.example/', [mkFrame('x', 'https://x.example/')]);
+      const out = await frames.collectNativeFrameElements({ mainFrame: main }, mainResult([]), { run: runWith(new Map()) });
+      assert.equal(out.scanned, null, 'unmatched child with no descriptors is unknown');
+    }
+    // Negative: the only iframe is hidden -> not scanned, but not known frame-free.
+    {
+      const child = mkFrame('ad', 'https://ad.example/');
+      const main = mkFrame('', 'https://host.example/', [child]);
+      const out = await frames.collectNativeFrameElements({ mainFrame: main }, mainResult([boxFor(0, 'ad', 'https://ad.example/', false)]),
+        { run: runWith(new Map([[child.routingId, childResult('https://ad.example/')]])) });
+      assert.equal(out.scanned, null, 'hidden iframe is unknown');
+      assert.equal(out.elements.length, 0, 'hidden iframe contributes no elements');
+    }
+    // Negative: the scan of the only iframe fails -> it was attempted, so the count is >0, never a false 0.
+    {
+      const child = mkFrame('pay', 'https://pay.example/');
+      const main = mkFrame('', 'https://host.example/', [child]);
+      const rejected = await frames.collectNativeFrameElements({ mainFrame: main }, mainResult([boxFor(0, 'pay', 'https://pay.example/')]),
+        { run: runWith(new Map([[child.routingId, new Error('The frame did not answer')]])) });
+      assert.equal(rejected.scanned, 1, 'a failed scan still counts as attempted');
+      assert.equal(rejected.elements.length, 0);
+      const invalid = await frames.collectNativeFrameElements({ mainFrame: main }, mainResult([boxFor(0, 'pay', 'https://pay.example/')]),
+        { run: runWith(new Map([[child.routingId, { url: 'x' }]])) });
+      assert.equal(invalid.scanned, 1, 'an invalid frame result still counts as attempted');
+    }
+    // Positive+negative: a nested frame is scanned (counted), and its own child list
+    // throwing is not hidden behind a 0 (the count stays >0 for the parent chain).
+    {
+      const inner = { processId: 1, routingId: ++routing, name: 'inner', url: 'https://inner.example/', get frames() { throw new Error('gone'); } };
+      const outer = mkFrame('outer', 'https://outer.example/', [inner]);
+      const main = mkFrame('', 'https://host.example/', [outer]);
+      const out = await frames.collectNativeFrameElements({ mainFrame: main },
+        mainResult([boxFor(0, 'outer', 'https://outer.example/')]),
+        { run: runWith(new Map([
+          [outer.routingId, childResult('https://outer.example/', [boxFor(0, 'inner', 'https://inner.example/')])],
+          [inner.routingId, childResult('https://inner.example/')],
+        ])) });
+      assert.equal(out.scanned, 2, 'outer and inner counted');
+      assert.equal(out.elements.length, 2);
+      assert.equal(out.elements[1].frame, 'inner.example');
+    }
+  }
+
   console.log('native browser abilities (frames, chords, drag, viewport) regression passed');
 })().catch((error) => { console.error(error); process.exit(1); });

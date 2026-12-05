@@ -184,19 +184,32 @@ async function collectNativeFrameElements(wc, mainResult, { run = runInFrame } =
   const refs = new Map();
   let next = (Array.isArray(mainResult?.elements) ? mainResult.elements.length : 0) + 1;
   let scanned = 0;
+  // Set whenever a frame could not be fully inspected (missing frame API or
+  // descriptor list, unmatched or hidden iframe, failed script). Zero scanned
+  // frames then does not prove the page is frame-free, so it is reported as null.
+  let uncertain = false;
   const visit = async (frame, descriptors, chain, ox, oy, depth) => {
-    let children = [];
-    try { children = Array.from(frame.frames || []); } catch {}
-    if (!children.length || !descriptors?.length) return;
+    let children = null;
+    try {
+      const raw = frame.frames;
+      if (raw && typeof raw.length === 'number') children = Array.from(raw);
+    } catch {}
+    if (!children) { uncertain = true; return; }
+    if (!Array.isArray(descriptors)) { uncertain = true; return; }
+    if (!children.length) {
+      // Iframe descriptors in the DOM but no child frames the API can see.
+      if (descriptors.length) uncertain = true;
+      return;
+    }
     const matches = matchChildFrames(children.map((c) => ({ key: frameKeyOf(c), name: safeFrameField(c, 'name'), url: safeFrameField(c, 'url') })), descriptors);
     for (const child of children) {
       if (scanned >= MAX_FRAMES || elements.length >= FRAME_ELEMENT_LIMIT) return;
       const box = matches.get(frameKeyOf(child));
-      if (!box || !box.shown) continue;
+      if (!box || !box.shown) { uncertain = true; continue; }
       scanned += 1;
       let result;
-      try { result = await run(child, buildNativeSnapshotScript({ limit: FRAME_ELEMENT_LIMIT - elements.length })); } catch { continue; }
-      if (!result || !Array.isArray(result.elements)) continue;
+      try { result = await run(child, buildNativeSnapshotScript({ limit: FRAME_ELEMENT_LIMIT - elements.length })); } catch { uncertain = true; continue; }
+      if (!result || !Array.isArray(result.elements)) { uncertain = true; continue; }
       const link = { key: frameKeyOf(child), idx: box.idx };
       const nextChain = [...chain, link];
       const fx = ox + box.x;
@@ -211,14 +224,19 @@ async function collectNativeFrameElements(wc, mainResult, { run = runInFrame } =
         elements.push({ ...el, ref, selector: '', frame: where || 'frame',
           bounds: { x: el.bounds.x + fx, y: el.bounds.y + fy, width: el.bounds.width, height: el.bounds.height } });
       }
-      if (depth + 1 < MAX_FRAME_DEPTH && Array.isArray(result.frames) && result.frames.length) {
+      if (depth + 1 < MAX_FRAME_DEPTH) {
         await visit(child, result.frames, nextChain, fx, fy, depth + 1);
       }
     }
   };
-  await visit(wc.mainFrame, mainResult?.frames || [], [], 0, 0, 0);
-  return { elements, refs, scanned };
+  let main = null;
+  try { main = wc.mainFrame || null; } catch {}
+  if (!main) uncertain = true;
+  else await visit(main, mainResult?.frames, [], 0, 0, 0);
+  // scanned > 0 is always a real count; 0 is only trusted when nothing was uncertain.
+  return { elements, refs, scanned: scanned === 0 && uncertain ? null : scanned };
 }
+
 
 /** The text agents read: one line per element, frame elements say which frame. */
 function formatNativeSnapshot(result, frameElements = []) {

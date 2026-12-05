@@ -10,9 +10,42 @@
  * off (the normal case, and while a staged step is pending), clicks pass straight
  * through to the page so Co-pilot control and Teach "Continue" execution work.
  *
- * Sandbox-safe: only uses ipcRenderer + DOM. No other Node APIs.
+ * Sandbox-safe: only uses ipcRenderer, contextBridge, webFrame + DOM. No other Node APIs.
  */
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge, webFrame } = require('electron');
+
+// Verified main-page prompt()/confirm() (#1116, native-browser-dialogs.js):
+// two read-only, non-configurable main-world functions that ask main
+// synchronously; main answers from the answer it holds (prompt: string or
+// null = Cancel, confirm: true/false). No answer is ever stored in the page.
+// Before any page script runs, window.prompt / window.confirm point at them
+// (still replaceable by the page; main checks identity before relying on it).
+// Names and channels must match DIALOG_BRIDGE_FUNCTIONS / PROMPT_BRIDGE_CHANNEL /
+// DIALOG_BRIDGE_CHECK_CHANNEL there.
+let dialogBridgeExposed = false;
+try {
+  contextBridge.exposeInMainWorld('__prometheusPrompt', (message, defaultValue) => {
+    try {
+      const value = ipcRenderer.sendSync('prometheus-native-prompt', {
+        kind: 'prompt',
+        message: String(message == null ? '' : message).slice(0, 500),
+        defaultValue: defaultValue == null ? null : String(defaultValue).slice(0, 4000),
+      });
+      return typeof value === 'string' ? value : null;
+    } catch { return null; }
+  });
+  contextBridge.exposeInMainWorld('__prometheusConfirm', (message) => {
+    try {
+      return ipcRenderer.sendSync('prometheus-native-prompt', { kind: 'confirm', message: String(message == null ? '' : message).slice(0, 500) }) === true;
+    } catch { return false; }
+  });
+  dialogBridgeExposed = true;
+  webFrame.executeJavaScript("Object.defineProperty(window, 'prompt', { value: window.__prometheusPrompt, writable: true, configurable: true }); Object.defineProperty(window, 'confirm', { value: window.__prometheusConfirm, writable: true, configurable: true }); undefined;").catch(() => {});
+} catch {}
+// Readiness: main asks this frame's preload (never page code) whether it exposed them.
+ipcRenderer.on('prometheus-native-dialog-check', (_event, nonce) => {
+  if (dialogBridgeExposed && typeof nonce === 'string') ipcRenderer.send('prometheus-native-prompt', { kind: 'ready', nonce });
+});
 
 let teachCapture = false;
 let designMode = false;

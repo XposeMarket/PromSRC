@@ -52,6 +52,8 @@ let snapshotElements: any[] = SMALL_ELEMENTS;
 // Completeness facts Electron's snapshot returns (viewport, frames scanned).
 const FULL_READ = { viewportWidth: 1280, viewportHeight: 800, framesScanned: 0 };
 let snapshotFacts: any = FULL_READ;
+// Reply identity the mock Electron names: undefined = the tab active when the request arrived; null = no identity; a string = that tab.
+let snapshotReplyTab: string | null | undefined;
 let snapshotDelayMs = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const INPUT_ROUTES = new Set(['click', 'input', 'drag', 'click-download', 'fill', 'upload-file']);
@@ -72,7 +74,11 @@ const server = http.createServer((req, res) => {
       return reply({ state: state === 'fenced' ? 'unseen' : state });
     }
     if (route === 'snapshot') {
-      const send = () => reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts });
+      // Electron names the view that captured this reply: the session's active tab when the request arrived.
+      const liveState = require('./browser/state') as typeof import('./browser/state');
+      const capturedTab = String(liveState.inHouseSessions.get('fag-a-chat')?.activeTabId || '');
+      const tabId = snapshotReplyTab === undefined ? capturedTab : snapshotReplyTab;
+      const send = () => reply({ url: 'http://127.0.0.1/fixture.html', title: 'Fixture', snapshot: 'Page: Fixture\n(text)', elements: snapshotElements, ...snapshotFacts, ...(tabId === null ? {} : { tabId }) });
       if (snapshotDelayMs > 0) { setTimeout(send, snapshotDelayMs); return; }
       return send();
     }
@@ -377,58 +383,107 @@ async function main() {
     assert.equal(requests.filter((r) => r.route === 'click').at(-1)?.body.dialog, undefined);
   });
 
-  await check('finding 5: Electron arms a dialog answer only after the dispatch check, owned by one op per tab, cleared only by its owner (awaited)', async () => {
+  await check('finding 5 / #1116: Electron arms a dialog answer main-side only, after provisioning (attested bridge, re-checked guards), owned by one op per tab, cleared only by its own identity', async () => {
     const make = electronFn<(o: any) => any>('function createNativeOperationDialogs(');
     const calls: string[] = [];
-    const meta: any = {};
-    const wc = { isDestroyed: () => false, executeJavaScript: async (code: string, gesture: unknown) => { calls.push(`${gesture}:${code}`); await new Promise((r) => setTimeout(r, 20)); } };
-    const dialogs = make({ resolveTab: () => ({ wc, meta }), waitMs: 500 });
+    const meta: any = { docSeq: 1 };
+    const wc = { isDestroyed: () => false, executeJavaScript: async (code: string) => { calls.push(code); } };
+    let tab: any = { wc, meta };
+    let attestResult: 'ok' | 'fail' = 'ok';
+    let onAttest: () => void = () => {};
+    let attests = 0;
+    const doc = () => ({ d: meta.docSeq });
+    const dialogs = make({
+      resolveTab: () => tab,
+      // Attests the document it probed; onAttest simulates a change landing right after the probe.
+      attest: async () => { attests += 1; const probed = doc(); onAttest(); return attestResult === 'ok' ? probed : null; },
+      documentOf: doc,
+      sameDocument: (a: any, b: any) => !!a && !!b && a.d === b.d,
+    });
+    // Success: reserve arms nothing; provisioning attests; activation sets the main-side grant only.
     const a = dialogs.reserve({ opId: 'op_a', dialog: { accept: true, text: 'yes' } });
-    // Reserving arms nothing: a refused action (dispatch check failed) never armed a dialog.
     assert.equal(meta.dialogArm, undefined);
-    assert.deepEqual(calls, []);
     assert.equal(meta.dialogOwner, 'op_a');
-    // A second dialog-bearing op on the same tab is refused before any input.
     assert.throws(() => dialogs.reserve({ opId: 'op_b', dialog: { accept: false } }), /^Error: op_refused: another action on this tab still holds a page-dialog answer/);
     assert.equal(dialogs.reserve({ opId: 'op_c' }), null, 'an op without a dialog answer is unaffected');
-    await dialogs.arm(a);
-    assert.equal(meta.dialogArm?.accept, true);
-    assert.match(calls[0], /^false:window\.__prometheusPromptAnswer = \{"accept":true,"text":"yes"\};$/, 'armed without user activation');
-    // A non-owner scope cannot clear or arm the owner's answer.
+    await dialogs.provision(a);
+    assert.equal(attests, 1);
+    assert.equal(meta.dialogArm, undefined, 'provisioning arms nothing');
+    assert.equal(dialogs.activate(a), true);
+    assert.equal(dialogs.activate(a), false, 'one-shot');
+    assert.deepEqual({ opId: meta.dialogArm?.opId, accept: meta.dialogArm?.accept, text: meta.dialogArm?.text }, { opId: 'op_a', accept: true, text: 'yes' });
+    assert.deepEqual(calls, [], 'no answer copy is written into the page');
+    // Stale clear: a forged/other-op scope holding the same grant object cannot clear it.
     await dialogs.clear({ opId: 'op_b', wc, meta, armed: meta.dialogArm });
-    assert.equal(meta.dialogArm?.accept, true);
-    assert.equal(calls.length, 1);
-    // The owner's clear is awaited (the page-side reset finished when clear resolves) and frees the slot.
+    assert.equal(meta.dialogArm?.opId, 'op_a');
+    assert.equal(meta.dialogOwner, 'op_a');
     await dialogs.clear(a);
     assert.equal(meta.dialogArm, null);
-    assert.equal(calls.length, 2);
-    assert.match(calls[1], /^false:window\.__prometheusPromptAnswer = undefined;$/);
     assert.equal(meta.dialogOwner, null);
-    // An answer consumed by the page is not re-cleared on the main side; a fresh op may take the slot.
+    // Stale clear: an op whose grant was consumed must not clear a newer grant (a manual /dialog arm).
     const b = dialogs.reserve({ opId: 'op_b', dialog: { accept: false } });
     await dialogs.arm(b);
-    meta.dialogArm = null; // the dialog used it
+    assert.equal(attests, 1, 'a dismiss answer needs no bridge attestation');
+    assert.equal(meta.dialogArm?.opId, 'op_b');
+    const manual = { opId: null, accept: true, text: 'manual', expiresAt: Date.now() + 60_000 };
+    meta.dialogArm = manual; // the dialog used op_b's grant; then a manual arm landed
     await dialogs.clear(b);
+    assert.equal(meta.dialogArm, manual, 'a stale op clear leaves the manual arm alone');
     assert.equal(meta.dialogOwner, null);
-    // Source order: click/drag arm right after assertNativeDispatchTarget, before any input;
-    // other input routes arm right before they run; the op is marked done after the awaited clear.
+    meta.dialogArm = null;
+    // Failure: the bridge does not attest -> refused before any input, the answer text never in the error, nothing armed.
+    attestResult = 'fail';
+    const c = dialogs.reserve({ opId: 'op_c', dialog: { accept: true, text: 'hunter2-secret' } });
+    await assert.rejects(dialogs.provision(c), (e: any) => /^op_refused: .*No input was sent/.test(e.message) && !e.message.includes('hunter2'));
+    assert.throws(() => dialogs.activate(c), /not prepared/, 'an unprovisioned answer is never activated');
+    assert.equal(meta.dialogArm, null);
+    await dialogs.clear(c);
+    assert.equal(meta.dialogOwner, null);
+    // Guards re-checked after provisioning: the document or the tab changing during attestation refuses.
+    attestResult = 'ok';
+    const d = dialogs.reserve({ opId: 'op_d', dialog: { accept: true, text: 'x' } });
+    onAttest = () => { meta.docSeq += 1; };
+    await assert.rejects(dialogs.provision(d), /^Error: op_refused: the page changed while the dialog answer was prepared/);
+    onAttest = () => { tab = { wc: {}, meta }; };
+    await assert.rejects(dialogs.provision(d), /^Error: op_refused: the tab changed while the dialog answer was prepared/);
+    tab = { wc, meta };
+    onAttest = () => {};
+    // The document changing between provisioning and the press refuses at activation (before the press).
+    await dialogs.provision(d);
+    meta.docSeq += 1;
+    assert.throws(() => dialogs.activate(d), /^Error: op_refused: the page changed before the press/);
+    assert.equal(meta.dialogArm, null);
+    await dialogs.clear(d);
+    // Source order: click provisions after assertNativeDispatchTarget and activates only as the click dispatches; drag arms after its check.
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
     const ci = (s: string) => click.indexOf(s);
-    assert.ok(ci('await assertNativeDispatchTarget(') > 0 && ci('await assertNativeDispatchTarget(') < ci('await armNativeOperationDialog(payload);') && ci('await armNativeOperationDialog(payload);') < ci('clickNativeAt('), 'click: check, arm, then click');
+    assert.ok(ci('await assertNativeDispatchTarget(') > 0 && ci('await assertNativeDispatchTarget(') < ci('await prepareNativeOperationDialog(payload)') && ci('await prepareNativeOperationDialog(payload)') < ci('clickNativeAt('), 'click: check, provision, then click');
+    assert.ok(ci('dialog.activate') > ci('clickNativeAt('), 'click: the answer is activated only as the click dispatches');
+    assert.doesNotMatch(click, /await armNativeOperationDialog\(/, 'click: never arms before dispatch');
+    const press = mainSrc.slice(mainSrc.indexOf('async function sendNativeMouseClick('), mainSrc.indexOf('async function captureNativeBrowserFrame('));
+    assert.ok(press.indexOf('if (activate) activate();') > 0 && press.indexOf('if (activate) activate();') < press.indexOf('pressed = true;'), 'activation precedes the press flag');
+    assert.doesNotMatch(press, /Runtime\.evaluate/, '#1116: the press boundary sends nothing into the page');
+    assert.doesNotMatch(mainSrc, /__prometheusPromptAnswer/, '#1116: no page-side answer copy remains');
     const drag = mainSrc.slice(mainSrc.indexOf('async function dragNativeBrowserSurface('));
     const di = (s: string) => drag.indexOf(s);
-    assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await armNativeOperationDialog(payload);') && di('await armNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, arm, then drag');
+    assert.ok(di('await assertNativeDispatchTarget(') > 0 && di('await assertNativeDispatchTarget(') < di('await prepareNativeOperationDialog(payload);') && di('await prepareNativeOperationDialog(payload);') < di('dragWithCdp('), 'drag: check, provision, then drag');
+    assert.ok(di("beforePress: () => { guard('press'); dialog.activate(); }") > di('dragWithCdp('), 'drag: the answer is activated only at the press boundary, after the pre-press guard');
+    assert.doesNotMatch(drag.slice(0, drag.indexOf('async function viewportNativeBrowserSurface(')), /await armNativeOperationDialog\(/, 'drag: never arms before the press');
     const op = mainSrc.slice(mainSrc.indexOf('async function runNativeOperation('), mainSrc.indexOf('async function routeNativeBrowserRpc('));
     assert.match(op, /if \(!NATIVE_SELF_ARMING_ROUTES\.has\(pathName\)\) await armNativeOperationDialog\(payload\);/);
     assert.match(mainSrc, /const NATIVE_SELF_ARMING_ROUTES = new Set\(\['\/click', '\/click-download', '\/drag', '\/input'\]\);/);
+    // Manual /dialog stays a separate path: armNativeDialog, not an operation grant.
+    assert.match(mainSrc, /case '\/dialog-arm': \{[\s\S]{0,200}armNativeDialog\(wc, nativeViewMeta\(view\), \{ accept: payload\.accept === true, text: payload\.text \}\)/);
   });
+
 
   await check('finding 8: click-and-download re-checks the download waiter right before the click; a timeout is OUTCOME UNKNOWN', async () => {
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
     const assertAt = click.indexOf('await assertNativeDispatchTarget(');
     const recheckAt = click.indexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');", assertAt);
-    const lastRecheck = click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');");
-    assert.ok(assertAt > 0 && recheckAt > assertAt && lastRecheck < click.indexOf('clickNativeAt('), 'active() re-checked after the awaited target check and right before input');
+    // The waiter is re-checked after the awaited target check, and again at the dispatch itself: that guard is passed into clickNativeAt and runs before the first event.
+    const dispatchAt = click.indexOf('() => { if (downloadTabChanged())');
+    assert.ok(assertAt > 0 && recheckAt > assertAt && dispatchAt > click.indexOf('clickNativeAt('), 'active() re-checked after the awaited target check and at the dispatch');
     assert.match(click, /const downloadTabChanged = \(\) => !!expectedWC && \(!active\(\) \|\| wc !== expectedWC/);
     // Gateway: a timeout or a closed tab does not prove the click was sent.
     const E = inapp.InAppInputError;
@@ -664,6 +719,16 @@ async function main() {
     assert.equal(requests.slice(before).filter((r) => r.route === 'input').length, 0);
   });
 
+  await check('#1088: a failed frame scan (framesScanned null) is unknown coverage, never a complete read', async () => {
+    // The producer reports null (not 0) when collectNativeFrameElements throws; an empty point must stay unreadable.
+    snapshotElements = SMALL_ELEMENTS;
+    snapshotFacts = { ...FULL_READ, framesScanned: null, frameScanFailed: true };
+    assert.match(await run('browser_vision_click', { x: 500, y: 500 }), /^ERROR: UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/);
+    // Restoring a real zero (a genuinely empty frame set) makes the same empty point trustworthy again.
+    snapshotFacts = { ...FULL_READ, framesScanned: 0 };
+    assert.doesNotMatch(await run('browser_vision_click', { x: 500, y: 500 }), /UNSUPPORTED FORM: Prometheus could not read what is at \(500, 500\)/, 'a real zero frame count is still trusted');
+  });
+
   await check('finding 1: an empty point is trusted only when the read is complete (no child frame scanned, no frame rows)', async () => {
     const before = requests.length;
     // Same empty point (500, 500), but a child frame was scanned: its scan may have failed or hit its own limit.
@@ -813,7 +878,7 @@ async function main() {
   });
 
   await check('round 2 item 3: a click-and-download op stays running until its click settles, not when the download waiter does', async () => {
-    assert.match(mainSrc, /captureClickedDownload\(wc, payload,\s+active => trackNativeOperationInput\(payload, clickNativeBrowserSurface\(payload, wc, active\)\)\)/, 'the click callback is tracked by the op');
+    assert.match(mainSrc, /captureClickedDownload\(wc, payload,\s+active => trackNativeOperationInput\(payload, clickNativeBrowserSurface\(payload, wc, active, p => trackNativeOperationInput\(payload, p\)\)\)\)/, 'the click callback is tracked by the op, and its raw gesture is tracked too');
     const env = electronEnvelope({ wc: { isDestroyed: () => false, executeJavaScript: async () => {} }, meta: {} });
     assert.equal(typeof env.track, 'function', 'the envelope tracks route input');
     let finishClick!: () => void;
@@ -851,26 +916,35 @@ async function main() {
     await assert.rejects(env.runNativeOperation('/input', { opId, sessionId: 's', action: 'key', key: 'Enter', dialog: { accept: true } }, async () => {
       throw new Error('Browser tab already has an active input sequence.');
     }), /active input sequence/);
-    assert.deepEqual(calls, [], 'no dialog answer armed for a refused key op');
+    assert.equal(env.attests(), 0, 'a refused key op never provisions its answer');
     assert.equal(meta.dialogArm, undefined);
     assert.equal(meta.dialogOwner, null, 'dialog slot freed');
     assert.equal(env.gate.status(opId).state, 'done');
-    // A key op that passed its checks arms through the route and is cleared even when it then fails.
+    // A key op that passed its checks arms through the route (main side only) and is cleared even when it then fails.
     const op2 = inapp.newInAppOperationId();
-    const p2: any = { opId: op2, sessionId: 's', action: 'key', key: 'Enter', dialog: { accept: true } };
-    await assert.rejects(env.runNativeOperation('/input', p2, async () => { await env.arm(p2); throw new Error('Page crashed during input.'); }), /Page crashed/);
-    assert.equal(calls.length, 2, calls.join(' | '));
-    assert.match(calls[1], /__prometheusPromptAnswer = undefined/);
+    const p2: any = { opId: op2, sessionId: 's', action: 'key', key: 'Enter', dialog: { accept: true, text: 'top-secret' } };
+    let armedDuringRun: any = null;
+    await assert.rejects(env.runNativeOperation('/input', p2, async () => { await env.arm(p2); armedDuringRun = meta.dialogArm; throw new Error('Page crashed during input.'); }), /Page crashed/);
+    assert.equal(armedDuringRun?.opId, op2, 'the grant carries its operation identity');
+    assert.equal(env.attests(), 1, 'an accept answer is attested before it is armed');
+    assert.deepEqual(calls, [], '#1116: no answer copy (or reset) is ever written into the page');
     assert.equal(meta.dialogArm, null);
-    // Source order: the key branch arms after its active-sequence refusal; the download click arms after its last refusal, and none follows.
+    // Source order: the key branch arms after its active-sequence refusal; the download click provisions after its last refusal, then re-checks.
     const input = mainSrc.slice(mainSrc.indexOf('async function inputNativeBrowserSurface('), mainSrc.indexOf('async function dragNativeBrowserSurface('));
     const busyAt = input.indexOf("throw new Error('Browser tab already has an active input sequence.');");
     assert.ok(busyAt > 0 && input.indexOf('await armNativeOperationDialog(payload);', busyAt) > busyAt && input.indexOf('await armNativeOperationDialog(payload);', busyAt) < input.indexOf("dbg.sendCommand('Input.dispatchKeyEvent'"), 'key: refusal check, arm, then keys');
     const click = mainSrc.slice(mainSrc.indexOf('async function clickNativeBrowserSurface('), mainSrc.indexOf('async function fillNativeBrowserSurface('));
-    const armAt = click.indexOf('await armNativeOperationDialog(payload);');
-    assert.ok(armAt > click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');"), 'download: armed after its last refusal check');
-    assert.doesNotMatch(click.slice(armAt, click.indexOf('clickNativeAt(')), /throw /, 'no refusal between the arm and the click');
+    const armAt = click.indexOf('await prepareNativeOperationDialog(payload)');
+    const preArmCheck = click.lastIndexOf("if (downloadTabChanged()) throw new Error('Download tab changed before the click.');", armAt);
+    assert.ok(preArmCheck > 0 && armAt > preArmCheck, 'download: provisioned after its last pre-arm refusal check');
+    // The only refusal between provisioning and the click is the post-provisioning guard re-check.
+    const between = click.slice(armAt, click.indexOf('clickNativeAt('));
+    assert.equal((between.match(/throw /g) || []).length, 1, between);
+    assert.match(between, /if \(downloadTabChanged\(\) \|\| requireNativeViewForSession\(sessionId\)\.wc !== wc\) throw new Error\('target_changed: /);
+    // The dispatch re-check is passed into clickNativeAt, so it runs before the first event and again before the press.
+    assert.ok(click.indexOf('() => { if (downloadTabChanged())') > click.indexOf('clickNativeAt(') && click.indexOf('clickNativeAt(') > armAt, 'dispatch re-check runs after provisioning, before the first event');
   });
+
 
   await check('round 2 item 5: a snapshot that started before the lost op was reported done does not unlock the tab', async () => {
     await publish();
@@ -891,6 +965,124 @@ async function main() {
     await publish();
     assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'a snapshot started after it unlocks');
   });
+
+  // #1088: freshness is credited only to the tab Electron names as the captured one, never to whichever tab is active at reply time.
+  const waitForSnapshotRequest = async (from: number) => {
+    for (let i = 0; i < 400 && !requests.slice(from).some((r) => r.route === 'snapshot'); i++) await sleep(5);
+    assert.ok(requests.slice(from).some((r) => r.route === 'snapshot'), 'the snapshot request reached the gateway');
+  };
+  const resetSnapshotMock = () => { snapshotDelayMs = 0; snapshotReplyTab = undefined; };
+  // Re-reads the live session each time: upserts during a snapshot replace the object, so a cached reference goes stale.
+  const liveSession = () => new Proxy({} as any, {
+    get: (_t, k) => (state.inHouseSessions.get(SID) as any)[k],
+    set: (_t, k, v) => { (state.inHouseSessions.get(SID) as any)[k] = v; return true; },
+  });
+  await check('#1088 a tab switch during an in-flight snapshot never unlocks the other tab; ordinary success unlocks the origin', async () => {
+    const sess = liveSession();
+    try {
+      // t1 holds a lost op that is now reported done; only a fresh snapshot of t1 may unlock it.
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      // A snapshot is requested on t2 (B) and captured there; the user switches to t1 mid-flight.
+      sess.activeTabId = 't2';
+      snapshotDelayMs = 80;
+      const from = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      await waitForSnapshotRequest(from);
+      sess.activeTabId = 't1';
+      // The reply is B's view and the session moved to t1 before it arrived: refused, nothing credited.
+      assert.match(await pending, /^ERROR: In-house browser snapshot is not from the active tab/);
+      resetSnapshotMock();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, "t1 stays locked: B's snapshot did not credit t1");
+      // Control: an ordinary snapshot of t1 with no switch unlocks t1.
+      await publish();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'ordinary success unlocks the originating tab');
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
+  await check('#1088 switching away and back during an in-flight snapshot never credits the other tab', async () => {
+    const sess = liveSession();
+    try {
+      // t1 holds a lost op that is now reported done; a snapshot captured on t2 must not unlock it.
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      // The snapshot is requested on t2; the user switches to t1 and back to t2 before the reply.
+      sess.activeTabId = 't2';
+      snapshotDelayMs = 80;
+      const from = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      await waitForSnapshotRequest(from);
+      sess.activeTabId = 't1';
+      await sleep(10);
+      sess.activeTabId = 't2';
+      assert.doesNotMatch(await pending, /^ERROR/);
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, "t1 stays locked: a snapshot that left and came back never credited t1");
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
+
+  await check('#1088 a snapshot that finishes while the session is on another tab is rejected before any cache write, and the mapping stays put', async () => {
+    const sess = liveSession();
+    try {
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      // Requested on t2 (origin); the user moves to t1 while it is in flight, so the reply reports t2 but the session is on t1.
+      sess.activeTabId = 't2';
+      snapshotDelayMs = 80;
+      const before = { lastSnapshot: sess.lastSnapshot, lastSnapshotAt: sess.lastSnapshotAt, url: sess.url };
+      const from = requests.length;
+      const pending = inhouseActions.browserSnapshotInHouse(SID);
+      await waitForSnapshotRequest(from);
+      sess.activeTabId = 't1';
+      const out = await pending;
+      assert.match(out, /^ERROR: In-house browser snapshot is not from the active tab/, `a reply finished on another tab is refused (got: ${out.slice(0, 200)})`);
+      assert.equal(sess.activeTabId, 't1', 'the tab mapping is not rewritten by the rejected reply');
+      assert.equal(sess.lastSnapshot, before.lastSnapshot, 'no cached snapshot text from the rejected reply');
+      assert.equal(sess.lastSnapshotAt, before.lastSnapshotAt, 'no cache timestamp from the rejected reply');
+      assert.equal(sess.url, before.url, 'no URL from the rejected reply');
+      resetSnapshotMock();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, 't1 stays locked: nothing was credited');
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
+  await check('#1088 a reply from a tab other than the cached active tab, or with no tab identity, fails closed; an explicit true-origin reply unlocks', async () => {
+    const sess = liveSession();
+    try {
+      sess.activeTabId = 't1';
+      await publish();
+      opStates.set(await lostClick(), 'done');
+      for (const reply of ['t2', null] as const) {
+        // The cache says t1, but the reply names t2 (stale cache) or names no tab at all.
+        snapshotReplyTab = reply;
+        assert.match(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR: In-house browser snapshot is not from the active tab/, `refused reply=${reply}`);
+        assert.equal(sess.activeTabId, 't1', 'the tab mapping is not moved by a mismatched reply');
+        assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /finished without a reply/, `t1 stays locked after reply=${reply}`);
+      }
+      // Explicit true origin: the reply names t1, the cached active tab.
+      snapshotReplyTab = 't1';
+      assert.doesNotMatch(await inhouseActions.browserSnapshotInHouse(SID), /^ERROR/);
+      resetSnapshotMock();
+      assert.match(await run('browser_click', { ref: 1, observe: 'none' }), /^Clicked @1/, 'an explicit true-origin reply unlocks t1');
+    } finally {
+      resetSnapshotMock();
+      sess.activeTabId = 't1';
+    }
+  });
+
 
   await check('round 2 item 6: scroll and scroll-collect wheel input take the per-tab op slot', async () => {
     await publish();
@@ -927,9 +1119,11 @@ function electronEnvelope(tab: { wc: any; meta: any }): any {
   const body = [
     fn('function createNativeOperationGate('), fn('function createNativeOperationDialogs('), fn('function nativeInputRefError('), routes,
     'const nativeOperationGate = createNativeOperationGate();',
-    'const nativeOperationDialogs = createNativeOperationDialogs({ resolveTab: () => tab, waitMs: 200 });',
+    // Bridge attestation and document identity are mocked: one fixed document, always ready.
+    'let attestCount = 0;',
+    'const nativeOperationDialogs = createNativeOperationDialogs({ resolveTab: () => tab, attest: async () => { attestCount += 1; return { d: 1 }; }, documentOf: () => ({ d: 1 }), sameDocument: (a, b) => !!a && !!b && a.d === b.d });',
     mainSrc.slice(start, end),
-    'return { runNativeOperation, gate: nativeOperationGate, arm: armNativeOperationDialog, track: typeof trackNativeOperationInput === "function" ? trackNativeOperationInput : null };',
+    'return { runNativeOperation, gate: nativeOperationGate, arm: armNativeOperationDialog, attests: () => attestCount, track: typeof trackNativeOperationInput === "function" ? trackNativeOperationInput : null };',
   ].join('\n');
   return new Function('tab', body)(tab);
 }

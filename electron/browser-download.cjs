@@ -35,7 +35,10 @@ function captureClickedDownload(wc, { spool, timeoutMs }, click) {
     const timer = setTimeout(() => finish(new Error('Timed out waiting for this tab to finish downloading.')), Math.min(120000, Math.max(1000, Number(timeoutMs) || 15000)));
     wc.once('destroyed', onClosed);
     session.on('will-download', onDownload);
-    Promise.resolve().then(() => click(() => !settled)).catch(finish);
+    // Start the input synchronously (listeners are armed, timer set): the caller tracks its promise before this waiter can settle.
+    let started;
+    try { started = Promise.resolve(click(() => !settled)); } catch (err) { started = Promise.reject(err); }
+    started.catch(finish);
   });
 }
 module.exports = { captureClickedDownload };

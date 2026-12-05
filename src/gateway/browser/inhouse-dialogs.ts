@@ -8,6 +8,9 @@
  * own input operation (inapp-final-action.ts callInAppInput), so the desktop
  * app arms it only for input the final-action gate allowed, only on that tab,
  * and clears it when that operation ends. A refused action arms nothing.
+ * Only the main page's own verified confirm()/prompt() can use the answer
+ * (electron/native-browser-dialogs.js, #1116); confirms from embedded frames
+ * and every alert/beforeunload keep their default answer.
  * The reports are appended to the next browser tool result, so the agent
  * always learns that a dialog appeared and how it was answered.
  */
