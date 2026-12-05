@@ -4402,7 +4402,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 }
 .pm-trace-tool-body .tool-activity-detail-empty { color: var(--pm-muted); font-size: var(--t-fs-2xs); }
 .pm-trace-tool-body .tool-command-terminal {
-  margin: 7px 3px 2px 12px;
+  margin: 8px 4px 4px 12px;
   overflow: hidden;
   border: 1px solid rgba(148,163,184,.16);
   border-radius: 7px;
