@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { createTaskLiveRouter } from '../src/gateway/routes/task-live.router';
 import { TaskLiveViews } from '../src/gateway/task-live-view';
+import { rememberLivePoint, liveCursor } from '../src/gateway/browser/task-live-cursor';
 import { loadSharp } from '../src/image-generation/sharp-loader';
 async function test() {
   let running = true,
     secret = false,
     revoked = false,
+    desktopAllowed = false,
     duringCapture = () => {};
   const inputs: any[] = [];
   const views = new TaskLiveViews(() => running);
   views.bind('run', 'chat', 'handset');
   await views.agent(
     'chat',
-    'desktop_screenshot',
+    'browser_snapshot',
     async () => 'ok',
     () => 'blocked',
   );
@@ -27,7 +29,8 @@ async function test() {
     express.json(),
     createTaskLiveRouter({
       views,
-      owner: (t) =>
+      allowDesktop: () => desktopAllowed,
+      paired: (t) =>
         !revoked && t === 'paired'
           ? 'handset'
           : t === 'other'
@@ -62,7 +65,7 @@ async function test() {
       body: JSON.stringify({
         sessionId: 'chat',
         run: 'run',
-        surface: 'desktop',
+        surface: 'browser',
         ...b,
       }),
     });
@@ -74,32 +77,74 @@ async function test() {
     );
     assert.equal((await call('frame', {}, 'other')).status, 409);
     assert.equal((await call('frame', { run: 'old' })).status, 409);
-    assert.equal((await call('frame', { surface: 'browser' })).status, 409);
+    // No desktop tool has run. Owner-authorized handsets can switch immediately.
+    desktopAllowed = true;
+    assert.deepEqual(((await (await call('state')).json()) as any).surfaces, ['browser', 'desktop']);
+    assert.equal((await call('frame', {surface: 'desktop'})).status, 200);
+    desktopAllowed = false;
+    const state = await (await call('state')).json();
+    assert.deepEqual(state, { active: true, run: 'run', surface: 'browser', surfaces: ['browser'], held: false });
+    assert.deepEqual(await (await call('state', {}, 'other')).json(), { active: false });
+    assert.equal((await call('frame', { surface: 'desktop' })).status, 409);
+    desktopAllowed = true;
+    assert.equal((await call('frame', { surface: 'desktop' })).status, 200);
+    desktopAllowed = false;
     const response = await call('frame');
     assert.match(response.headers.get('cache-control') || '', /no-store/);
     const frame = ((await response.json()) as any).id;
+    await views.agent('chat','browser_click', async () => { rememberLivePoint('chat','fixture-window',{x:50.5,y:25.5}); return 'ok'; }, ()=>'blocked');
+    assert.deepEqual((await (await call('frame')).json() as any).cursor,{x:0.5,y:0.5});
+    const r=views.get('chat','handset')!;
+    const clock=Date.now, size={width:101,height:51};
+    try { Date.now=()=>clock()+60000; assert.deepEqual(liveCursor(r,'fixture-window',size),{x:.5,y:.5},'a stationary pointer must not expire'); } finally {Date.now=clock;}
+    assert.equal(liveCursor(r,'different-page',size),null); assert.equal(liveCursor(r,'fixture-window',size),null,'never resurrect a previous page point');
+    const key=await (await call('frame',{reuseImage:true})).json() as any;
+    assert.match(key.image,/^data:image/);
+    const delta=await (await call('frame',{reuseImage:true,frame:key.id})).json() as any;
+    assert(delta.unchanged && !delta.image && delta.id!==key.id,'stationary watcher only needs updated metadata');
+    const miss=await (await call('frame',{reuseImage:true,frame:'wrong'})).json() as any;
+    assert.match(miss.image,/^data:image/,'unknown receipt always gets a keyframe');
     assert(frame);
     const input = { kind: 'click', x: 0.5, y: 0.5, frame };
     assert.equal((await call('input', input)).status, 409);
-    assert.equal((await call('take', { frame })).status, 200);
+    const latest = (await (await call('frame')).json() as any).id;
+    assert.notEqual(latest, frame);
+    assert.equal((await call('take', { frame })).status, 200, 'refresh racing the displayed frame cannot break takeover');
+    assert.equal((await call('input', input)).status, 409, 'no old-frame input even while held');
+    const controlled = await (await call('frame')).json() as any;
+    assert.equal(controlled.cursor,null);
+    const still = await (await call('frame')).json() as any;
+    assert.equal(controlled.id,still.id,'a pixel-identical held frame keeps its input ID');
+    input.frame = still.id;
     assert.equal((await call('input', { ...input, x: 1.5 })).status, 409);
     assert.equal((await call('input', input)).status, 200);
     assert.deepEqual(inputs, [{ kind: 'click', x: -50, y: 45 }]);
     assert.equal((await call('input', input)).status, 409);
+    const swipeFrame = (await (await call('frame')).json() as any).id;
+    const scroll = {frame: swipeFrame, kind:'scroll', x:.5, y:.5, dx:0, dy:.5};
+    assert.equal((await call('input', {...scroll,dy:2})).status,409);
+    assert.equal((await call('input',scroll, 'other')).status,409);
+    assert.equal((await call('input',scroll)).status,200);
+    assert.deepEqual(inputs.at(-1),{kind:'scroll',x:-50,y:45,dx:0,dy:26});
+    assert.equal((await call('input',scroll)).status,409,'swipes are single use');
     duringCapture = () => {
       secret = true;
     };
     const hidden = await call('frame');
     assert.equal(hidden.status, 409);
     assert(!/base64/.test(await hidden.text()));
-    assert.equal((await call('release')).status, 200);
+    assert.equal((await call('input', input)).status, 409);
     secret = false;
     duringCapture = () => {
       revoked = true;
     };
     assert.equal((await call('frame')).status, 409);
     assert.equal((await call('state')).status, 403);
+    assert.equal((await call('release')).status, 403);
+    assert(views.held('chat'), 'Unpairing during takeover must leave Prom paused');
     revoked = false;
+    assert.equal((await call('release')).status, 200);
+    assert(!views.held('chat'));
     running = false;
     assert.deepEqual(await (await call('state')).json(), { active: false });
     console.log(

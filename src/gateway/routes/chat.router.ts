@@ -2161,6 +2161,7 @@ export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
   steer: (body) => applyChatSteer(body, getMainChatStream),
   run: (item, admissionLease) => runAdmittedMainChatTurn({
     body: item.body, resolvedSessionId: item.sessionId, admissionLease,
+    verifiedQueueDeviceId: item.deviceId,
     clientRequestId: item.id, requestFingerprint: fingerprintMainChatRequest(item.body),
     turnTiming: createTurnTimingRecorder(item.sessionId),
     turnOrigin: normalizeTurnOrigin(undefined, item.sessionId, { channel: 'mobile', surface: 'mobile_app', device: 'phone', source: 'api_chat' }),
@@ -2474,8 +2475,9 @@ router.post('/api/chat', async (req, res) => {
 async function runAdmittedMainChatTurn({
   body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
   requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,
-  requestOrigin, isMobileChatRequest, res,
+  requestOrigin, isMobileChatRequest, res, verifiedQueueDeviceId,
 }: {
+  verifiedQueueDeviceId?: string; // Queue metadata derived from the pairing token, never request body.
   body: express.Request['body'];
   resolvedSessionId: string;
   admissionLease: SessionTurnLease;
@@ -2629,7 +2631,9 @@ async function runAdmittedMainChatTurn({
     },
   });
   chatStream.runtimeId = runtimeId;
-  (await import('../task-live-view')).bindOriginatingHandset(runtimeId, resolvedSessionId, res?.req?.get('x-pairing-token'));
+  const liveView = await import('../task-live-view');
+  if (verifiedQueueDeviceId) liveView.taskLiveViews.bind(runtimeId, resolvedSessionId, verifiedQueueDeviceId);
+  else liveView.bindOriginatingHandset(runtimeId, resolvedSessionId, res?.req?.get('x-pairing-token'));
   updateLiveRuntimeCheckpoint(runtimeId, {
     event: 'owner_attached',
     streamId: chatStream.streamId,

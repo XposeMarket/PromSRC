@@ -458,7 +458,9 @@ router.get('/api/pairing/pending', requirePairingAdmin, (_req, res) => {
 router.post('/api/pairing/approve', requirePairingAdmin, (req, res) => {
   const id   = String(req.body?.requestId || '');
   const name = req.body?.deviceName ? String(req.body.deviceName) : undefined;
-  const result = approvePendingRequest(id, name);
+  const authority = evaluatePairingAdminRequest(req);
+  const desktopLive = authority.ok && authority.authority === 'electron' && req.body?.pairingScope === 'desktop-live-v1';
+  const result = approvePendingRequest(id, name, desktopLive);
   if (!result) return res.status(404).json({ success: false, error: 'Request not found or already resolved.' });
   broadcastWS({ type: 'pairing_approved', requestId: result.request.id, deviceId: result.device.id });
   res.json({ success: true, device: _publicDevice(result.device) });

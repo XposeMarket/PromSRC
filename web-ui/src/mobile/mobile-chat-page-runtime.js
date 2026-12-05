@@ -3751,7 +3751,10 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         || mainPlanDock?.classList?.contains('is-open')
         || backgroundSpawnDock?.classList?.contains('is-open');
       const clearance = hasExpandedSurface || connectionHeight || queuedHeight ? 78 : (runtimeDockHeight ? 46 : 34);
-      const space = Math.max(170, height + queuedHeight + stackedGoalHeight + toolProgressHeight + runtimeSurfaceHeight + connectionHeight + clearance);
+      const live = page.querySelector('.pm-task-live-dock:not([hidden])');
+      const liveHeight = live ? Math.ceil(live.getBoundingClientRect().height) + 8 : 0;
+      const liveExtra = page.classList.contains('pm-task-live-shared') ? Math.max(0, liveHeight - Math.max(runtimeDockHeight, goalHeight)) : liveHeight;
+      const space = Math.max(170 + liveExtra, height + liveExtra + queuedHeight + stackedGoalHeight + toolProgressHeight + runtimeSurfaceHeight + connectionHeight + clearance);
       body.style.setProperty('--pm-chat-composer-space', `${space}px`);
       if (form.classList.contains('is-voice-active') && chatVoiceShell && !chatVoiceShell.hidden) {
         const bodyRect = body.getBoundingClientRect?.();
@@ -3818,7 +3821,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       updateChatComposerSpace();
     })
     : null;
-  [form, connectionStatus, toolProgressDock, mainPlanDock, backgroundSpawnDock, goalStrip, page?.querySelector?.('#pm-mobile-queue-stack')]
+  [form, connectionStatus, toolProgressDock, mainPlanDock, backgroundSpawnDock, goalStrip, page?.querySelector?.('#pm-mobile-queue-stack'), page?.querySelector?.('.pm-task-live-dock'), page?.querySelector?.('#pm-mobile-runtime-pills')]
     .filter(Boolean)
     .forEach((surface) => chatSurfaceResizeObserver?.observe(surface));
 
@@ -6630,6 +6633,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     if (evt.type !== 'error') _clearRecoveredMobileChatError(aiTurn);
     noteMobilePendingEvent(aiTurn, evt);
     _maybeFlushMobileThinkingBeforeEvent(aiTurn, evt);
+    // HTTP, queue WebSocket, and reconnect replay converge here after request/sequence validation.
+    disposeTaskLive.activity?.(requestedSession, evt);
     const sharedRuntime = mobileChatRuntimeAdapter.observeStreamEvent(requestedSession, aiTurn, evt);
     if (!aiTurn._pmRecoveryReplay && [
       'token', 'thinking', 'agent_thought', 'reasoning_summary_delta', 'reasoning_summary',
@@ -7829,6 +7834,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const finishAiTurn = () => {
       if (turnFinished) return;
       turnFinished = true;
+      disposeTaskLive.activity?.(actualSessionId, {type:'done'});
       // Abort/error/disconnect paths never receive model_reverted; the helper
       // label would stick until the next navigation. Always revert at turn end.
       if (window.__pmMobileTurnModelSwitched) _pmRevertMobileTurnModel();
@@ -8106,6 +8112,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   // down, and the 5s cooldown then skipped this one, so the resumed turn's
   // events were never replayed until the thread was reopened.
   const runRecoveryOnWsOpen = () => {
+    disposeTaskLive.reconnect?.();
     window.reconcileMobileStaleRunsFromServer?.();
     runRecoveryOnReturn({ bypassCooldown: true });
   };
