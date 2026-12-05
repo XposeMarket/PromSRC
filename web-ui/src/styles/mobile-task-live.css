@@ -1,0 +1,177 @@
+/* Mobile Live View: match composer gutter, 12px card, 8px rhythm and 44px touch targets. */
+.pm-task-live-dock {
+  position: fixed;
+  z-index: 48;
+  inset-inline: var(--pm-composer-stack-inset, 18px);
+  bottom: var(--pm-composer-stack-base-bottom);
+  pointer-events: none;
+}
+.pm-task-live-dock[hidden],
+.pm-task-live-view:not([open]) {
+  display: none !important;
+}
+.pm-task-live-dock button,
+.pm-task-live-card {
+  pointer-events: auto;
+}
+.pm-task-live-dock button,
+.pm-task-live-view button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-height: 44px;
+}
+.pm-task-live-dock .pm-main-plan-pill {
+  height: 44px;
+  padding-inline: 12px;
+}
+.pm-task-live-dock i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--prom-success);
+  animation: pm-live-breathe 2.4s ease-in-out infinite;
+}
+@keyframes pm-live-breathe {
+  50% {
+    box-shadow: 0 0 8px 2px
+      color-mix(in srgb, var(--prom-success) 55%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pm-task-live-dock i {
+    animation: none;
+  }
+}
+.pm-task-live-card {
+  display: grid;
+  grid-template-columns: 1fr 44px;
+  gap: 0 8px;
+  padding: 0 8px 8px;
+  background: var(--prom-surface);
+  color: var(--pm-text);
+  border: 1px solid var(--skin-line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.pm-task-live-label {
+  border: 0;
+  background: none;
+  text-align: left;
+  padding-inline: 4px;
+  font-weight: 600 !important;
+}
+.pm-task-live-card .pm-icon-btn,
+.pm-task-live-view .pm-icon-btn {
+  width: 44px;
+  height: 44px;
+  font-size: 24px;
+}
+.pm-task-live-feed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  grid-column: 1/-1;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: var(--skin-bg);
+  border-radius: 8px;
+}
+.pm-task-live-card .pm-task-live-feed {
+  height: clamp(72px, 14dvh, 144px);
+}
+.pm-task-live-image {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.pm-task-live-image:not([src]) {
+  visibility: hidden;
+}
+.pm-task-live-view[open] {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: calc(env(safe-area-inset-top) + 8px) 16px
+    calc(env(safe-area-inset-bottom) + 8px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  background: var(--skin-bg);
+  color: var(--pm-text);
+  border: 0;
+}
+.pm-task-live-view header,
+.pm-task-live-view footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pm-task-live-view header button,
+.pm-task-live-view footer input {
+  padding: 8px 12px;
+  background: var(--prom-surface);
+  color: inherit;
+  border: 1px solid var(--skin-line);
+  border-radius: 8px;
+  font: inherit;
+}
+.pm-task-live-view header [aria-pressed='true'] {
+  border-color: var(--prom-accent);
+}
+.pm-task-live-view button:disabled {
+  opacity: 0.5;
+}
+.pm-task-live-view footer {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.pm-task-live-view footer span {
+  width: 100%;
+  text-align: center;
+}
+.pm-task-live-view footer input {
+  min-width: 0;
+  flex: 1;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.pm-task-live-primary {
+  background: var(--prom-accent);
+  color: var(--t-text-on-accent) !important;
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 24px;
+}
+.pm-task-live-view[data-stage='overview'] > .pm-task-live-feed {
+  align-self: center;
+  max-height: 64dvh;
+  aspect-ratio: 4/3;
+}
+.pm-task-live-view[data-stage='full'] {
+  padding-inline: 0;
+  gap: 0;
+}
+.pm-task-live-view[data-stage='full'] header,
+.pm-task-live-view[data-stage='full'] footer {
+  padding-inline: 12px;
+}
+.pm-task-live-view[data-stage='full'] > .pm-task-live-feed {
+  border-radius: 0;
+}
+.pm-task-live-view .pm-task-live-feed:focus-visible {
+  outline: 2px solid var(--prom-accent);
+  outline-offset: -2px;
+}

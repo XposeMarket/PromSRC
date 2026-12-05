@@ -7,6 +7,8 @@ import { callInHouseBrowser, isInHouseBrowserAvailable } from '../gateway/browse
 let broker: SecureAccessBroker | undefined;
 const pending = new Map<string, { sessionId: string; origin: string; expiresAt: number }>();
 function prunePending() { for (const [id, item] of pending) if (item.expiresAt <= Date.now()) pending.delete(id); }
+let preparing = 0;
+export function hasPreparedPrivateLogin(): boolean { prunePending(); return preparing > 0 || pending.size > 0; }
 export function getSecureAccess(): SecureAccessBroker {
   if (!broker) {
     const directory = getConfig().getConfigDir();
@@ -29,6 +31,8 @@ export async function prepareProtectedLogin(id: string, url: string, sessionId: 
   if (pending.has(id)) throw new AccessError('LOGIN_ALREADY_PREPARED');
   let origin: string;
   try { const target = new URL(url); if (target.username || target.password || target.hash) throw 0; origin = target.origin; } catch { throw new AccessError('INVALID_LOGIN_URL'); }
+  preparing++;
+  try {
   const result = await getSecureAccess().use(id, actor, origin, async (secret, credential, check) => {
     if (credential.kind !== 'login') throw new AccessError('LOGIN_REQUIRED');
     check();
@@ -38,6 +42,8 @@ export async function prepareProtectedLogin(id: string, url: string, sessionId: 
   });
   pending.set(id, { sessionId, origin, expiresAt: Date.now() + 120_000 });
   return { ...result, phase: 'ready', origin, filled: ['identifier', 'password'], next: 'Owner must approve sign-in in Saved access. No form was submitted.' };
+}
+  finally { preparing--; }
 }
 export async function submitProtectedLogin(id: string) {
   prunePending();

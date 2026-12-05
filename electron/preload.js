@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('prometheusApp', {
   setTitleBarTheme: (theme = {}) => ipcRenderer.invoke('window:titlebar-theme', {
     color: String(theme?.color || ''),
     symbolColor: String(theme?.symbolColor || ''),
+    palette: Array.isArray(theme?.palette) ? theme.palette.slice(0,6) : null,
   }),
 });
 

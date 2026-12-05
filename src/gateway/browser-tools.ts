@@ -615,11 +615,14 @@ export async function browserNavigateControl(
   };
 }
 
+import { beforeComputerInput } from './desktop-activity.js';
+
 export async function browserClick(
   sessionId: string,
   target: number | { ref?: number; element?: string; selector?: string },
   options?: { observe?: BrowserObserveMode; onPerformanceStage?: BrowserPerformanceObserver; button?: 'left' | 'right'; snapshotGeneration?: number; gateCleared?: boolean },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
   if (recovery?.recovered) {
@@ -741,6 +744,7 @@ export async function browserFill(
   text: string,
   options?: { observe?: BrowserObserveMode },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
   if (recovery?.recovered) {
@@ -964,6 +968,7 @@ export async function browserUploadFile(
     observe?: BrowserObserveMode;
   },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const resolved = resolveSessionId(sessionId);
   if (getInHouseSession(resolved)) {
     let uploadPaths: string[];
@@ -1065,6 +1070,7 @@ export async function browserClickAndDownload(
   ref: number,
   options?: { timeout_ms?: number; filename_hint?: string; output_dir?: string; observe?: BrowserObserveMode; backend?: 'inapp' | 'playwright'; snapshotGeneration?: number },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const resolved = resolveSessionId(sessionId);
   // Ref only, checked before any directory, spool or download waiter exists.
   if (!isStrictRef(ref)) return `ERROR: ${strictRefRefusal('ref', ref)}`;
@@ -1117,6 +1123,7 @@ export async function browserPressKey(
   key: string,
   options?: BrowserKeyOptions,
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   // Paste chords are refused on every backend before anything is dispatched.
   const pasteRefused = pasteKeyRefusal(key);
   if (pasteRefused) return `ERROR: key: ${pasteRefused} No input sent.`;
@@ -1168,6 +1175,7 @@ export async function browserType(
   text: string,
   options?: { observe?: BrowserObserveMode },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
   if (getInHouseSession(sessionId)) return browserTypeInHouse(sessionId, text, options);
@@ -1434,6 +1442,7 @@ export async function browserScroll(
   multiplier?: number,
   options?: { observe?: BrowserObserveMode },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const recovery = await recoverInHouseSessionMapping(sessionId);
   if (recovery?.error) return recovery.error;
   if (getInHouseSession(sessionId)) {
@@ -1598,6 +1607,7 @@ export async function browserDrag(
     snapshotGeneration?: number;
   } = {},
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   if (getInHouseSession(sessionId)) {
     return browserDragInHouse(sessionId,
       { ref: options.from_ref, x: options.from_x, y: options.from_y },
@@ -1756,6 +1766,7 @@ async function browserScrollCollectInHouse(
       const previousScrollY = Number(previousState?.scrollY || 0);
       if (!isInitialPass) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * mult);
+        await beforeComputerInput('Browser');
         await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
@@ -1849,6 +1860,7 @@ async function browserScrollCollectV2InHouse(sessionId: string, options: Record<
       const previousScrollY = Number(before?.scrollY || 0);
       if (pass > 0) {
         const deltaY = (direction === 'up' ? -1 : 1) * Math.round(640 * multiplier);
+        await beforeComputerInput('Browser');
         await callInAppInput('input', { sessionId: resolved, action: 'wheel', deltaY, deltaX: 0 });
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
@@ -1930,6 +1942,7 @@ export async function browserScrollCollect(
     include_structured?: boolean;
   } = {}
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const resolvedSessionId = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolvedSessionId);
   if (recovery?.error) return recovery.error;
@@ -1970,7 +1983,8 @@ export async function browserScrollCollect(
       const isInitialPass = includeInitial && pass === 0;
       const prevScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
       if (!isInitialPass) {
-        // Scroll
+        // A previous pass may have waited while the user pressed Stop.
+        await beforeComputerInput('Browser');
         await session.page.evaluate((m: number) => {
           (globalThis as any).scrollBy(0, (globalThis as any).innerHeight * m);
         }, direction === 'up' ? -mult : mult);
@@ -2181,6 +2195,7 @@ export async function browserScrollCollectV2(
   sessionId: string,
   options: Record<string, any> = {},
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const resolvedSessionId = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolvedSessionId);
   if (recovery?.error) return recovery.error;
@@ -2229,6 +2244,7 @@ export async function browserScrollCollectV2(
       let prevScrollY = 0;
       if (pass > 0) {
         prevScrollY = await session.page.evaluate(() => Number((globalThis as any).scrollY || 0));
+        await beforeComputerInput('Browser');
         await session.page.evaluate(
           ({ dir, mult }: { dir: 'down' | 'up'; mult: number }) => {
             const pageGlobal = globalThis as any;
@@ -3065,6 +3081,7 @@ export async function browserVisionClick(
   button: 'left' | 'right' = 'left',
   options?: { observe?: BrowserObserveMode },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const resolvedVision = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolvedVision);
   if (recovery?.error) return recovery.error;
@@ -3145,6 +3162,7 @@ export async function browserVisionType(
   text: string,
   options?: { observe?: BrowserObserveMode },
 ): Promise<string> {
+  await beforeComputerInput('Browser');
   const resolvedVType = resolveSessionId(sessionId);
   const recovery = await recoverInHouseSessionMapping(resolvedVType);
   if (recovery?.error) return recovery.error;

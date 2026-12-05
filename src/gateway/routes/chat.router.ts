@@ -2629,6 +2629,7 @@ async function runAdmittedMainChatTurn({
     },
   });
   chatStream.runtimeId = runtimeId;
+  (await import('../task-live-view')).bindOriginatingHandset(runtimeId, resolvedSessionId, res?.req?.get('x-pairing-token'));
   updateLiveRuntimeCheckpoint(runtimeId, {
     event: 'owner_attached',
     streamId: chatStream.streamId,

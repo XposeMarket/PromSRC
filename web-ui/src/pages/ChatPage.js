@@ -5048,11 +5048,6 @@ function updateBrowserAgentCursorOverlay(cursorEl, frameEl, state = getBrowserCa
   cursorEl.style.opacity = '1';
   cursorEl.dataset.kind = String(cursor.kind || 'move');
   cursorEl.dataset.phase = String(cursor.phase || 'active');
-  const label = cursorEl.querySelector('[data-browser-agent-cursor-label]');
-  if (label) {
-    const text = String(cursor.label || '').trim();
-    label.textContent = text ? truncateBrowserPreview(text, 42) : 'Prometheus';
-  }
 }
 
 function receiveBrowserAgentCursor(msg) {
