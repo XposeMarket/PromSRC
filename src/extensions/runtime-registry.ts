@@ -502,7 +502,7 @@ export class PrometheusExtensionRuntimeRegistry {
     return toolNames.length === 0 || toolNames.some((name) => this.isToolAvailable(name));
   }
 
-  async executeTool(name: string, args: any): Promise<PrometheusToolExecutionResult> {
+  async executeTool(name: string, args: any, signal?: AbortSignal): Promise<PrometheusToolExecutionResult> {
     const tool = this.tools.get(name);
     if (!tool) {
       return { result: `Extension tool not found: ${name}`, error: true };
@@ -518,6 +518,7 @@ export class PrometheusExtensionRuntimeRegistry {
       assertPluginPermission(permissionManifest, { kind: 'tool', name });
       const result = await withPluginPermissions(permissionManifest, () => tool.execute(args || {}, {
         extensionId: tool.extensionId,
+        signal,
         trustLevel: extension?.trustLevel || 'local',
         getCredential: (fieldKey: string, connectorId?: string) => {
           assertPluginPermission(permissionManifest, { kind: 'secret', name: fieldKey });
