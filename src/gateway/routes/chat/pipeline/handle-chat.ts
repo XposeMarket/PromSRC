@@ -1,3 +1,4 @@
+import { taskLiveViews } from '../../../task-live-view';
 import { pendingReviewerRounds } from './reviewer-rounds';
 import { findResumableChatPlan } from '../../../tasks/planned-chat-runs';
 
@@ -2203,6 +2204,7 @@ export async function handleChatUntraced(
   };
 
   const executeToolWithTelemetry = async (toolName: string, toolArgs: any, toolCallId = ''): Promise<ToolResult> => {
+    if (taskLiveViews.held(sessionId)) return {name:toolName,args:toolArgs,result:'The phone has control. Wait for handback before continuing.',error:true};
     toolDispatchCount += 1;
     const startedAt = Date.now();
     const performanceRecord = toolPerformance.find(toolCallId, undefined, toolName);
@@ -3576,6 +3578,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     else turnSignal?.addEventListener?.('abort', releaseTurnApprovals, { once: true });
   }
   for (let round = 0; ; round++) {
+    if(taskLiveViews.held(sessionId)) await taskLiveViews.waitForHandback(sessionId,()=>!!abortSignal?.aborted);
     currentProviderCallIteration = round;
     if (abortSignal?.aborted) {
       console.log(`[v2] Aborted at round ${round} — client disconnected`);
@@ -4436,6 +4439,11 @@ Do not produce prose. Use the canonical thread tool now.` });
     }
 
 
+    if (taskLiveViews.held(sessionId)) {
+      await taskLiveViews.waitForHandback(sessionId, () => !!abortSignal?.aborted);
+      // Discard decisions generated against the screen from before the handoff.
+      continue;
+    }
     let toolCalls = response.tool_calls;
 
     const recovery = modelResponseRecovery.inspect(response, responseStopReason, abortSignal?.aborted, responseIncompleteCause);
