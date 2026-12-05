@@ -10,6 +10,8 @@ import http from 'http';
 import net from 'net';
 import { execSync, spawn, type ChildProcess } from 'child_process';
 import readline from 'readline/promises';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 import { stdin as input, stdout as output } from 'process';
 import { pathToFileURL } from 'url';
 import { getConfig } from '../config/config';
@@ -603,7 +605,7 @@ async function waitForGatewayHealthAndNotify(
   throw new Error(`Gateway did not become healthy within ${seconds}s`);
 }
 
-async function runMissionThroughGateway(mission: string): Promise<void> {
+async function runMissionThroughGateway(mission: string, workspacePath: string): Promise<void> {
   const gatewayUrl = getGatewayUrl();
   const ready = await ensureGatewayForCli();
   if (!ready) {
@@ -612,9 +614,10 @@ async function runMissionThroughGateway(mission: string): Promise<void> {
     return;
   }
 
-  const sessionId = `cli_${Date.now()}`;
+  const sessionId = `cli_${crypto.randomUUID()}`;
   ui.header('Prometheus Agent');
   ui.label('Mission', mission);
+  ui.label('Workspace', workspacePath);
   ui.label('Session', sessionId);
   ui.label('UI', gatewayUrl);
   ui.blank();
@@ -625,6 +628,7 @@ async function runMissionThroughGateway(mission: string): Promise<void> {
     body: JSON.stringify({
       sessionId,
       message: mission,
+      workspacePath,
       callerContext: '[CLI MISSION] Started from `prometheus agent`; treat this as a real coding/workspace task and use tools as needed.',
       origin: {
         channel: 'terminal',
@@ -643,32 +647,39 @@ async function runMissionThroughGateway(mission: string): Promise<void> {
     return;
   }
 
-  const reader = (res.body as any).getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
+  const lines = createInterface({ input: Readable.fromWeb(res.body as any), crlfDelay: Infinity });
   let finalText = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split(/\n\n/);
-    buffer = chunks.pop() || '';
-    for (const chunk of chunks) {
-      const event = (chunk.match(/^event:\s*(.+)$/m)?.[1] || '').trim();
-      const dataRaw = (chunk.match(/^data:\s*([\s\S]*)$/m)?.[1] || '').trim();
-      if (!dataRaw) continue;
-      let data: any = null;
-      try { data = JSON.parse(dataRaw); } catch { continue; }
-      if (event === 'final' && data?.text) {
-        finalText = String(data.text || '');
-      } else if (event === 'progress_state' && Array.isArray(data?.items)) {
-        const active = data.items.find((item: any) => item?.status === 'in_progress');
-        if (active?.text) ui.info(active.text);
-      } else if (event === 'error') {
-        ui.error(data?.message || 'Unknown error');
+  let completed = false;
+  let failed = false;
+  let event = '';
+  let fields: string[] = [];
+  for await (const line of lines) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) fields.push(line.slice(5).trimStart());
+    else if (!line) {
+      if (fields.length) {
+        const data = JSON.parse(fields.join('\n'));
+        const kind = event || data.type;
+        if (kind === 'error') {
+          ui.error(data.message || 'Mission failed');
+          failed = true;
+        } else if (kind === 'final') {
+          finalText = String(data.text || '');
+        } else if (kind === 'done') {
+          completed = true;
+          failed ||= data.success === false;
+          finalText ||= String(data.reply || '');
+        } else if (kind === 'progress_state' && Array.isArray(data.items)) {
+          const active = data.items.find((item: any) => item?.status === 'in_progress');
+          if (active?.text) ui.info(active.text);
+        }
       }
+      event = '';
+      fields = [];
     }
   }
+  if (!completed && !failed) ui.error('Mission stream ended before completion.');
+  if (failed || !completed) process.exitCode = 1;
   if (finalText) {
     ui.blank();
     ui.divider();
@@ -1517,8 +1528,10 @@ program
   .command('agent <mission...>')
   .description('Run a mission via the gateway (starts gateway if needed)')
   .option('-p, --priority <number>', 'Job priority', '0')
-  .action(async (mission: string[]) => {
-    await runMissionThroughGateway(mission.join(' '));
+  .option('--workspace <path>', 'Run in this project directory (defaults to the invoking directory)')
+  .action(async (mission: string[], options: { workspace?: string }) => {
+    const workspace = path.resolve(process.env.PROMETHEUS_CLI_INVOKING_DIR || process.cwd(), options.workspace || '.');
+    await runMissionThroughGateway(mission.join(' '), workspace);
   });
 
 // ---- JOBS ----
