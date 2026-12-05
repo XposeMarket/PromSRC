@@ -81,16 +81,14 @@ try {
     };
   });
   const expanded = await corner();
-  assert.ok(expanded.radius > 0, 'expanded sidebar should retain the rounded shell');
+  assert.equal(expanded.radius, 14, 'expanded sidebar should retain the rounded shell');
   assert.equal(expanded.inset, 0, 'first tab background must start at the shell edge');
   assert.equal(expanded.border, '0px', 'no divider should interrupt the corner');
   assert.equal(expanded.underline, '0px', 'active underline must reach the shell edge');
   assert.ok(parseFloat(expanded.labelInset) >= 12, 'keep the label comfortably inside the tab');
   assert.equal(expanded.edgeClickable, true, 'the newly filled area should be part of the tab hit target');
   await page.locator('.sidebar').evaluate(el => el.classList.add('collapsed'));
-  assert.deepEqual(await corner(), {
-    radius: 0, inset: 8, border: '1px', underline: '10px', labelInset: '12px', edgeClickable: false,
-  });
+  assert.deepEqual(await corner(), expanded, 'collapsing the sidebar must preserve the corner and first-tab alignment');
   await page.locator('.sidebar').evaluate(el => el.classList.remove('collapsed'));
 
   const screenshots = process.env.PROM_DESKTOP_CHAT_SCREENSHOTS;
