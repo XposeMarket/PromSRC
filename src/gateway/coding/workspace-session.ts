@@ -15,6 +15,7 @@ export interface CodingWorkspaceSession {
   packageManager: PackageManagerKind;
   dirtyFiles: string[];
   testCommand?: string;
+  testCommands?: string[];
   buildCommand?: string;
   devCommand?: string;
   previewUrl?: string;
@@ -242,17 +243,23 @@ async function detectPackageManagerAsync(root: string): Promise<PackageManagerKi
   return entries.some((name) => name.endsWith('.csproj') || name.endsWith('.sln')) ? 'dotnet' : 'unknown';
 }
 
-async function detectCommandsAsync(root: string, pm: PackageManagerKind): Promise<Pick<CodingWorkspaceSession, 'testCommand' | 'buildCommand' | 'devCommand'>> {
-  const text = await fs.promises.readFile(path.join(root, 'package.json'), 'utf8').catch(() => '');
-  if (text) {
-    try {
-      const pkg = JSON.parse(text);
-      if (pkg?.scripts && typeof pkg.scripts === 'object') return {
-        testCommand: pkg.scripts.test ? packageScriptCommand(pm, 'test') : undefined,
-        buildCommand: pkg.scripts.build ? packageScriptCommand(pm, 'build') : undefined,
-        devCommand: pkg.scripts.dev ? packageScriptCommand(pm, 'dev') : pkg.scripts.start ? packageScriptCommand(pm, 'start') : undefined,
-      };
-    } catch { /* missing/invalid package metadata */ }
+type WorkspaceCommands = Pick<CodingWorkspaceSession, 'testCommands' | 'testCommand' | 'buildCommand' | 'devCommand'>;
+
+function resolveCommands(pkg: any, pm: PackageManagerKind): WorkspaceCommands {
+  const scripts = pkg?.scripts;
+  if (scripts && typeof scripts === 'object') {
+    // These names become arguments in a shell command. Offer ordinary script identifiers.
+    const names = Object.keys(scripts).filter(name =>
+      (name === 'test' || /^test:[a-z0-9_.:-]+$/i.test(name)) && typeof scripts[name] === 'string' && scripts[name].trim());
+    const priority = ['test', 'test:ci', 'test:unit'];
+    const ordered = [...priority.filter(name => names.includes(name)), ...names.filter(name => !priority.includes(name)).sort()];
+    const testCommands = ordered.map(name => packageScriptCommand(pm, name));
+    return {
+      testCommands,
+      testCommand: testCommands[0],
+      buildCommand: scripts.build ? packageScriptCommand(pm, 'build') : undefined,
+      devCommand: scripts.dev ? packageScriptCommand(pm, 'dev') : scripts.start ? packageScriptCommand(pm, 'start') : undefined,
+    };
   }
   if (pm === 'cargo') return { testCommand: 'cargo test', buildCommand: 'cargo build' };
   if (pm === 'go') return { testCommand: 'go test ./...', buildCommand: 'go build ./...' };
@@ -262,22 +269,15 @@ async function detectCommandsAsync(root: string, pm: PackageManagerKind): Promis
   return {};
 }
 
+async function detectCommandsAsync(root: string, pm: PackageManagerKind): Promise<WorkspaceCommands> {
+  let pkg;
+  try { pkg = JSON.parse(await fs.promises.readFile(path.join(root, 'package.json'), 'utf8')); }
+  catch { /* Missing or invalid package metadata. */ }
+  return resolveCommands(pkg, pm);
+}
 
-export function detectCommands(root: string, pm: PackageManagerKind): Pick<CodingWorkspaceSession, 'testCommand' | 'buildCommand' | 'devCommand'> {
-  const pkg = readJson(path.join(root, 'package.json'));
-  if (pkg?.scripts && typeof pkg.scripts === 'object') {
-    return {
-      testCommand: pkg.scripts.test ? packageScriptCommand(pm, 'test') : undefined,
-      buildCommand: pkg.scripts.build ? packageScriptCommand(pm, 'build') : undefined,
-      devCommand: pkg.scripts.dev ? packageScriptCommand(pm, 'dev') : pkg.scripts.start ? packageScriptCommand(pm, 'start') : undefined,
-    };
-  }
-  if (pm === 'cargo') return { testCommand: 'cargo test', buildCommand: 'cargo build' };
-  if (pm === 'go') return { testCommand: 'go test ./...', buildCommand: 'go build ./...' };
-  if (pm === 'uv') return { testCommand: 'uv run pytest' };
-  if (pm === 'pip') return { testCommand: 'pytest' };
-  if (pm === 'dotnet') return { testCommand: 'dotnet test', buildCommand: 'dotnet build' };
-  return {};
+export function detectCommands(root: string, pm: PackageManagerKind): WorkspaceCommands {
+  return resolveCommands(readJson(path.join(root, 'package.json')), pm);
 }
 
 export function getDirtyFiles(root: string): string[] {
