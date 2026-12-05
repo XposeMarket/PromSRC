@@ -140,6 +140,16 @@ const {
       assert.match(await p.evaluate(() => window.rings[0]), /240px/, 'ring starts after landing');
       await p.evaluate(() => { window.which = 3; }); // A second click at exactly the same coordinates.
       await p.waitForFunction(() => window.rings.length === 2);
+      const bloom = await p.locator('.pm-task-live-card .prom-cua-click-ring').evaluate(r => {
+        const anim = r.getAnimations()[0]; anim.pause();
+        const samples = [0, 300, 700, 1100, 1440].map(ms => {
+          anim.currentTime = ms;
+          return [Number(getComputedStyle(r).opacity), r.getBoundingClientRect().width];
+        });
+        anim.play(); return samples;
+      });
+      assert(bloom[0][0] < .03 && bloom[1][0] > .75 && bloom[2][0] > .7 && bloom[3][0] > .2 && bloom[4][0] < .04, JSON.stringify(bloom));
+      assert(bloom[2][1] > 30 && bloom[3][1] > bloom[2][1], 'ring remains legible in the compact preview');
       await p.locator('[data-act="open"]').first().click();
       await p.waitForTimeout(900);
       assert.equal(await p.evaluate(() => window.rings.length), 2, 'frame refresh and fullscreen remount must not replay a click');

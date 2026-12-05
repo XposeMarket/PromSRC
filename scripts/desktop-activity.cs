@@ -70,8 +70,8 @@ public static class PromActivity {
   motionRoot=target;lastX=x;lastY=y;var len=Math.Sqrt(dx*dx+dy*dy);
   travel.BeginAnimation(TranslateTransform.XProperty,null);travel.BeginAnimation(TranslateTransform.YProperty,null);
   if(!SystemParameters.ClientAreaAnimation||len<2)return;
-  var ms=Math.Min(460,115+len*.37);var bend=Math.Min(24,len*.09)/len;
-  Action<DependencyProperty,double,double> axis=(prop,dist,arc)=>{var a=new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames{Duration=TimeSpan.FromMilliseconds(ms),FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop};for(int i=0;i<=12;i++){double t=i/12.0,u=1-Math.Pow(1-t,2.5);a.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame((1-u)*dist+4*u*(1-u)*arc,System.Windows.Media.Animation.KeyTime.FromPercent(t)));}travel.BeginAnimation(prop,a);};
+  var ms=Math.Min(980,330+len*.72);var bend=Math.Min(18,len*.065)/len;
+  Action<DependencyProperty,double,double> axis=(prop,dist,arc)=>{var a=new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames{Duration=TimeSpan.FromMilliseconds(ms),FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop};for(int i=0;i<=32;i++){double t=i/32.0,u=t*t*(3-2*t);a.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame((1-u)*dist+4*u*(1-u)*arc,System.Windows.Media.Animation.KeyTime.FromPercent(t)));}travel.BeginAnimation(prop,a);};
   axis(TranslateTransform.XProperty,dx,-dy*bend);axis(TranslateTransform.YProperty,dy,dx*bend);
  }
  static void Reply(string s){Console.WriteLine(s);Console.Out.Flush();}

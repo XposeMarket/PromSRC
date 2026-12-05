@@ -2,6 +2,7 @@
 // no-activate overlay thread.
 std::atomic<HWND> g_overlay{nullptr};
 constexpr UINT WM_PROM_OVERLAY = WM_APP + 41;
+#include "cua-click-bloom.h"
 constexpr COLORREF CUA_KEY = RGB(255, 0, 255);
 struct CuaTarget {
   POINT pt;
@@ -86,7 +87,7 @@ LRESULT CALLBACK overlay_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
     p.motion = motion != FALSE;
     p.duration =
-        p.motion && p.len > 1 ? std::min(460., 115. + p.len * .37) : 0.;
+        p.motion && p.len > 1 ? std::min(980., 330. + p.len * .72) : 0.;
     cua_palette(p);
     SetTimer(h, 1, 16, nullptr);
   }
@@ -95,24 +96,24 @@ LRESULT CALLBACK overlay_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     HWND hit = GetAncestor(WindowFromPoint(end), GA_ROOT);
     if (!p.root || GetForegroundWindow() != p.root ||
         (hit != p.root && hit != h) || now - p.at > 3500 ||
-        (p.ringOnly && (!p.motion || now - p.at >= 360))) {
+        (p.ringOnly && (!p.motion || now - p.at >= CUA_BLOOM_MS))) {
       KillTimer(h, 1);
       ShowWindow(h, SW_HIDE);
       return 0;
     }
     double t = p.duration ? std::min(1., (now - p.at) / p.duration) : 1.,
-           u = 1 - std::pow(1 - t, 2.5),
+           u = cua_smooth(t),
            arc = p.len > 0
-                     ? 4 * u * (1 - u) * std::min(24., p.len * .09) / p.len
+                     ? 4 * u * (1 - u) * std::min(18., p.len * .065) / p.len
                      : 0.;
     p.x = p.sx + p.dx * u + p.dy * arc;
     p.y = p.sy + p.dy * u - p.dx * arc;
     const double d = GetDpiForWindow(p.root) / 96.;
-    SetWindowPos(h, HWND_TOPMOST, (int)std::round(p.x - 24 * d),
-                 (int)std::round(p.y - 24 * d), (int)std::ceil(92 * d),
-                 (int)std::ceil(62 * d), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(h, HWND_TOPMOST, (int)std::round(p.x - CUA_HOT * d),
+                 (int)std::round(p.y - CUA_HOT * d), (int)std::ceil(CUA_W * d),
+                 (int)std::ceil(CUA_H * d), SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(h, nullptr, FALSE);
-    if (t == 1 && now - p.at > p.duration + 360)
+    if (t == 1 && now - p.at > p.duration + (p.clicked && p.motion ? CUA_BLOOM_MS : 0.))
       SetTimer(h, 1, 160, nullptr);
     return 0;
   }
@@ -122,38 +123,24 @@ LRESULT CALLBACK overlay_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return MA_NOACTIVATE;
   case WM_PAINT: {
     PAINTSTRUCT ps{};
-    HDC dc = BeginPaint(h, &ps);
-    int saved = SaveDC(dc);
+    BeginPaint(h, &ps);
+    static CuaBitmap buffer;
     RECT r{};
     GetClientRect(h, &r);
+    if (!buffer.resize(r.right, r.bottom)) { EndPaint(h,&ps); return 0; }
+    HDC dc = buffer.dc;
+    int saved = SaveDC(dc);
     HBRUSH key = CreateSolidBrush(CUA_KEY);
     FillRect(dc, &r, key);
     DeleteObject(key);
     SetMapMode(dc, MM_ANISOTROPIC);
-    SetWindowExtEx(dc, 92, 62, nullptr);
-    SetWindowOrgEx(dc, -10, -10, nullptr); // Leave space for a 20 DIP radius around the tip.
+    SetWindowExtEx(dc, CUA_W, CUA_H, nullptr);
+    SetWindowOrgEx(dc, 14-CUA_HOT, 14-CUA_HOT, nullptr);
     SetViewportExtEx(dc, r.right, r.bottom, nullptr);
     auto pen = CreatePen(PS_SOLID, 2, p.rim);
     auto fill = CreateSolidBrush(p.ink);
     SelectObject(dc, pen);
     SelectObject(dc, fill);
-    // A single accent ring, with a short highlight at the hotspot. No pulse for travel/scroll.
-    const double age = (now - p.at) - p.duration;
-    if (p.clicked && p.motion && age >= 0 && age < 360) {
-      const double elapsed = age / 360.;
-      const int radius = (int)std::round(3 + 17 * (1 - std::pow(1-elapsed, 2)));
-      HPEN ringPen = CreatePen(PS_SOLID, elapsed < .58 ? 2 : 1, p.rim);
-      SelectObject(dc, ringPen);
-      SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-      Ellipse(dc, 14-radius, 14-radius, 15+radius, 15+radius);
-      if (age < 180) {
-        const int s = 1 + (int)(3*(1-age/180.));
-        HBRUSH spark = CreateSolidBrush(p.rim); SelectObject(dc, spark);
-        Ellipse(dc,14-s,14-s,15+s,15+s);
-        SelectObject(dc,fill); DeleteObject(spark);
-      }
-      SelectObject(dc,pen); SelectObject(dc,fill); DeleteObject(ringPen);
-    }
     HFONT font = nullptr;
     if (!p.ringOnly) {
     POINT pts[] = {{14, 14}, {15, 34}, {20, 30}, {23, 37},
@@ -176,6 +163,11 @@ LRESULT CALLBACK overlay_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     DeleteObject(pen);
     DeleteObject(fill);
     if (font) DeleteObject(font);
+    const double age = (now - p.at) - p.duration;
+    buffer.composite(CuaBloom(p.clicked && p.motion ? age : -1.), p.rim, p.ink);
+    POINT origin{}; SIZE size{r.right,r.bottom};
+    BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    UpdateLayeredWindow(h,nullptr,nullptr,&size,dc,&origin,0,&blend,ULW_ALPHA);
     EndPaint(h, &ps);
     return 0;
   }
@@ -193,10 +185,9 @@ void overlay_thread() {
       CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
                           WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                       wc.lpszClassName, L"Prometheus agent cursor", WS_POPUP, 0,
-                      0, 82, 52, nullptr, nullptr, wc.hInstance, nullptr);
+                      0, CUA_W, CUA_H, nullptr, nullptr, wc.hInstance, nullptr);
   if (!h)
     return;
-  SetLayeredWindowAttributes(h, CUA_KEY, 255, LWA_COLORKEY);
   SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
   g_overlay = h;
   PostMessageW(h, WM_PROM_OVERLAY, 0, 0);

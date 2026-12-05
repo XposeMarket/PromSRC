@@ -13,18 +13,24 @@ export function mountCuaPointer(host, small = false) {
   art.innerHTML =
     '<g stroke-linejoin="round" paint-order="stroke fill"><path fill="var(--surface,#151411)" stroke="var(--accent,#d6b75e)" stroke-width="2" d="M6 6l.9 20 4.65-4.5 3.65 7.7 3.9-1.85-3.55-7.4 6.5-.05Z"/><text x="26.5" y="31" font-family="Segoe UI,system-ui,sans-serif" font-size="12.5" font-weight="650" letter-spacing="-.2" fill="var(--text,#f2ebdd)" stroke="var(--surface,#151411)" stroke-width="2.2">Prom</text></g>';
   // Both layers share (0,0) with the *tip*, not the center of the arrow artwork.
-  const radius = small ? 12 : 20;
+  // Anchor the click to the page, not to subsequent cursor travel.
+  const feedback = document.createElement('span');
+  feedback.setAttribute('aria-hidden','true');
+  feedback.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;z-index:2;pointer-events:none';
+  const radius = small ? 24 : 38;
   const ring = document.createElementNS(NS, "svg");
   ring.classList.add('prom-cua-click-ring');
   ring.setAttribute('viewBox', '-22 -22 44 44');
   ring.style.cssText = `position:absolute;left:${-radius}px;top:${-radius}px;width:${radius*2}px;height:${radius*2}px;overflow:visible;opacity:0`;
-  ring.innerHTML = '<circle cx="0" cy="0" r="21" fill="none" stroke="var(--accent,#d6b75e)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>';
+  // A soft rim plus a contrast line reads on a light page and on an accent-colored button.
+  ring.innerHTML = '<g fill="none"><circle r="20" stroke="var(--surface,#151411)" stroke-opacity=".48" stroke-width="4.6"/><circle r="20" stroke="var(--accent,#d6b75e)" stroke-width="2.8"/><circle r="19.4" stroke="white" stroke-opacity=".64" stroke-width=".9"/></g>';
   const glow = document.createElement('i');
   glow.className = 'prom-cua-click-glow';
-  const g = small ? 7 : 11;
+  const g = small ? 16 : 25;
   glow.style.cssText = `position:absolute;left:${-g}px;top:${-g}px;width:${g*2}px;height:${g*2}px;border-radius:50%;background:radial-gradient(circle,var(--accent,#d6b75e),transparent 72%);opacity:0`;
-  mark.append(glow, ring, art);
-  host.append(mark);
+  feedback.append(glow, ring);
+  mark.append(art);
+  host.append(feedback, mark);
   mark.hidden = true;
   let last,
     current,
@@ -58,19 +64,30 @@ export function mountCuaPointer(host, small = false) {
       continuous = last && last.space === space && last.id !== id,
       replay = last?.id === id;
     cancelAnimationFrame(raf);
-    stopFeedback();
+    if (!last || last.space !== space || replay) stopFeedback();
     mark.hidden = false;
     last = { x, y, id, space };
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) stopFeedback();
     const land = () => {
       place(x, y);
       if (clicked && !reduce && !replay) {
+        stopFeedback();
+        feedback.style.transform = mark.style.transform;
+        const timing = { duration: 1450, easing: 'linear' };
+        const ease = 'cubic-bezier(.35,0,.4,1)';
         pulse = ring.animate([
-          { opacity: .9, transform: 'scale(.18)' },
-          { opacity: .74, transform: 'scale(.65)', offset: .40 },
+          { opacity: 0, transform: 'scale(.22)', easing: ease },
+          { opacity: .94, transform: 'scale(.46)', offset: .22, easing: 'ease-out' },
+          { opacity: .80, transform: 'scale(.84)', offset: .57, easing: ease },
           { opacity: 0, transform: 'scale(1)' },
-        ], { duration: 360, easing: 'ease-out' });
-        flash = glow.animate([{ opacity: .64 }, { opacity: 0 }], { duration: 200, easing: 'ease-out' });
+        ], timing);
+        flash = glow.animate([
+          { opacity: 0, transform: 'scale(.45)', easing: ease },
+          { opacity: .72, transform: 'scale(.78)', offset: .23, easing: 'ease-out' },
+          { opacity: .39, transform: 'scale(1)', offset: .59, easing: ease },
+          { opacity: 0, transform: 'scale(1.12)' },
+        ], timing);
       }
     };
     if (!from || !continuous || reduce) {
@@ -84,8 +101,8 @@ export function mountCuaPointer(host, small = false) {
       land();
       return;
     }
-    const duration = Math.min(460, 115 + distance * 0.37),
-      bend = Math.min(24, distance * 0.09),
+    const duration = Math.min(980, 330 + distance * 0.72),
+      bend = Math.min(18, distance * 0.065),
       start = performance.now();
     function tick(now) {
       const t = Math.min(1, Math.max(0, (now - start) / duration));
@@ -93,7 +110,7 @@ export function mountCuaPointer(host, small = false) {
         land();
         return;
       }
-      const u = 1 - Math.pow(1 - t, 2.5),
+      const u = t * t * (3 - 2 * t),
         arc = 4 * u * (1 - u) * bend;
       place(
         from.x + dx * u + (dy / distance) * arc,
@@ -109,6 +126,7 @@ export function mountCuaPointer(host, small = false) {
     element: mark,
     dispose() {
       clear();
+      feedback.remove();
       mark.remove();
     },
   };
