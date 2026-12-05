@@ -5405,6 +5405,7 @@ const ownerConsent = require('./owner-consent').createOwnerConsent({
   getGatewayUrl: () => GATEWAY_URL, getParent: () => mainWindow,
   log: (line) => { try { writeGatewayLog(line); } catch {} },
 });
+require('./plugin-key-entry').install({ipcMain,BrowserWindow,getParent:()=>mainWindow,getGatewayUrl:()=>GATEWAY_URL,ownerToken:SECURE_ACCESS_OWNER_TOKEN,ownerConsent,handleTrustedMain});
 // Renderer passes the exact JSON body string it will send; the header binds its SHA-256.
 handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
   const method = String(payload?.method || 'POST').toUpperCase();

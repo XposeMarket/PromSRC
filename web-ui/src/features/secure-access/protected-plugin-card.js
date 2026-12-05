@@ -128,6 +128,27 @@ export async function openProtectedPluginCard(fetchJson, options = {}) {
         if (left <= 0) throw new Error('REQUEST_EXPIRED');
         expiryTimer = setTimeout(() => { clear(); form.replaceChildren(); fail('REQUEST_EXPIRED'); }, Math.min(left, 2 ** 31 - 1));
       }
+      if (!nativeApp && service !== 'x' && request?.id && window.prometheusOwnerConsent?.openPluginKey) {
+        const enter = el('button', {type:'button', class:'sa-btn sa-pri', text:'Open protected key entry'});
+        form.append(enter);
+        const open = async () => {
+          enter.disabled = true;
+          let outcome;
+          try { outcome = await window.prometheusOwnerConsent.openPluginKey(request.id); } catch { outcome = 'failed'; }
+          enter.disabled = false;
+          if (closed) return;
+          if (outcome === 'saved') {
+            clearTimeout(expiryTimer); form.replaceChildren(); status.textContent = 'Key saved to protected storage.';
+            if (options.onSaved) { options.onSaved({serviceId:service,stored:true}); close(); }
+          } else if (outcome !== 'unsupported') {
+            status.textContent = outcome === 'cancelled' ? 'Entry closed. No key was submitted.' : 'Could not confirm the save. Check Connections before retrying.';
+          }
+          return outcome;
+        };
+        enter.onclick = open;
+        if (await open() !== 'unsupported' || closed) return;
+        form.replaceChildren();
+      }
       for (const field of fields) {
         const input = el('input', { class: 'sa-input', type: field.secret === false ? 'text' : 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'data-prom-secret': 'true', required: field.required === true, 'aria-label': String(field.label || field.key) });
         inputs.push(input); form.append(el('label', { class: 'sa-field' }, el('span', { class: 'sa-lbl', text: String(field.label || field.key) }), input));

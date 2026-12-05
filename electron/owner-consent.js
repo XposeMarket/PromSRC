@@ -90,6 +90,16 @@ document.getElementById('x').addEventListener('click',(ev)=>{if(ev.isTrusted)win
 
 function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewayUrl, getParent, log }) {
   let active = null;
+  let reserved = false;
+  async function exclusive(fn) {
+    if (reserved) throw new Error('Another protected form is already open.');
+    reserved = true;
+    try { return await fn(); } finally { reserved = false; }
+  }
+  const withPluginLock = fn => exclusive(async () => {
+    if (!supported() || !(await postLock(true))) throw new Error('Protected entry unavailable.');
+    try { return await fn(); } finally { await postLock(false); }
+  });
   let lastLockTs = 0;
   const supported = () => !app.commandLine.hasSwitch('remote-debugging-port') && !app.commandLine.hasSwitch('remote-debugging-pipe');
 
@@ -150,7 +160,7 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
       window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(consentHtml(action, String(detail || '').slice(0, 160), code))).catch(() => finish(false));
     });
   }
-  return { supported, request, isOpen: () => !!active, windowTitle: WINDOW_TITLE };
+  return { supported, request: args => exclusive(() => request(args)), withPluginLock, isOpen: () => reserved, windowTitle: WINDOW_TITLE };
 }
 
 module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, WINDOW_TITLE, CONSENT_PATHS };
