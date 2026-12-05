@@ -80,7 +80,7 @@ Configure these Azure signing secrets:
 
 ## Local fallback
 
-Only after the release commit is merged and CI is unavailable, authenticate for the one local session and use:
+Only after the release commit is merged and CI is unavailable, check out its exact version tag in a clean checkout. Install a current GitHub CLI (`gh`, with release asset digest support). The fallback creates a new draft, confirms the remote assets match the verified local SHA-256 digests, and only then publishes. It refuses to overwrite existing releases; inspect any failed draft before retrying. Authenticate for the one local session and use:
 
 ```powershell
 $env:GH_TOKEN = '...'

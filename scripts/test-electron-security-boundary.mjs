@@ -17,9 +17,19 @@ const {
 const { getNativeBrowserViewImplementations } = require(path.join(root, 'electron', 'native-browser-view.js'));
 
 const { publishVerified } = require('../scripts/publish-verified-windows.cjs');
-await assert.rejects(publishVerified(async () => null), /not all published/);
-await assert.rejects(publishVerified(async () => { throw new Error('upload failed'); }), /upload failed/);
-await publishVerified(async tasks => { assert.equal(tasks.length, 3); return tasks; });
+const calls = [];
+const uploadMock = (complete) => (cmd, args) => {
+  if (cmd === 'git') return args[0] === 'status' ? '' : 'same-head';
+  if (cmd !== 'gh') return '';
+  calls.push(args[1]);
+  if (args[1] === 'upload') uploadMock.files = args.slice(3, -2).map(f => path.basename(f));
+  if (args[1] === 'view') return JSON.stringify({tagName: args[2], isDraft: true, assets: complete ? uploadMock.files.map(name => ({name, state:'uploaded', digest:'sha256:fixture'})) : []});
+  return '';
+};
+await assert.rejects(publishVerified(uploadMock(false), async () => 'sha256:fixture'), /not all published/);
+assert.ok(!calls.includes('edit'));
+await publishVerified(uploadMock(true), async () => 'sha256:fixture');
+assert.equal(calls.at(-1), 'edit');
 const gateway = 'http://127.0.0.1:18789';
 assert.equal(isTrustedRendererUrl(`${gateway}/chat?session=ok#turn`, gateway), true);
 for (const candidate of [
@@ -125,11 +135,14 @@ for (const channel of ['get-app-version', 'external-link:open', 'select-canvas-p
 assert.match(mainSource, /autoUpdater\.autoDownload\s*=\s*false/);
 assert.match(mainSource, /autoUpdater\.autoInstallOnAppQuit\s*=\s*false/);
 assert.doesNotMatch(mainSource, /autoUpdater\.verifyUpdateCodeSignature\s*=/);
-assert.match(mainSource, /await autoUpdater\.verifyUpdateCodeSignature\(publishers, candidate\)/);
+const { verifyWindowsPublisher } = require('../electron/windows-update-publisher');
+await assert.rejects(verifyWindowsPublisher(['Expected'], 'fixture', async () => { throw Error('verification unavailable'); }), /unavailable/);
+await assert.rejects(verifyWindowsPublisher(['Expected'], 'fixture', async () => ({stdout:'null'})), /verification failed/);
 // Run the production cached-installer gate with controlled digest and publisher verifiers.
 const gateSource = mainSource.slice(mainSource.indexOf('function getReleaseDigest('), mainSource.indexOf('function isCanonicalPathWithin('));
 const fixture = { fs: { existsSync: () => true }, process: { platform: 'win32' }, updaterInstallerPath: 'cached.exe', updaterSha512Verified: false,
-  canonicalUpdaterApi: { verifyFileSha512: async () => true }, autoUpdater: { configOnDisk: { value: { publisherName: 'Expected' } }, verifyUpdateCodeSignature: async (names, file) => names[0] === 'Expected' && file === 'cached.exe' ? null : 'mismatch' } };
+  require: () => ({ verifyWindowsPublisher: (names, file) => verifyWindowsPublisher(names, file, async () => ({stdout:'"Expected"'})) }),
+  canonicalUpdaterApi: { verifyFileSha512: async () => true }, autoUpdater: { configOnDisk: { value: { publisherName: 'Expected' } } } };
 const verifyCached = vm.runInNewContext(gateSource + '\nverifyDownloadedRelease', fixture);
 assert.equal(await verifyCached({ sha512: 'fixture' }), true);
 fixture.autoUpdater.configOnDisk.value.publisherName = 'Other';

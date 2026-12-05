@@ -625,8 +625,7 @@ async function verifyDownloadedRelease(info) {
     const config = await autoUpdater.configOnDisk.value;
     const publishers = [config?.publisherName].flat().filter(name => typeof name === 'string' && name.trim());
     if (!publishers.length) throw new Error('Packaged updater publisher is missing.');
-    const failure = await autoUpdater.verifyUpdateCodeSignature(publishers, candidate);
-    if (failure) throw new Error('Downloaded release publisher verification failed: ' + failure);
+    await require('./windows-update-publisher').verifyWindowsPublisher(publishers, candidate);
   }
   updaterSha512Verified = true;
   return true;
