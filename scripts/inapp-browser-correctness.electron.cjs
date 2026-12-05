@@ -127,6 +127,33 @@ app.whenReady().then(async () => {
     await cdpClick(wc, '#btn-prompt');
     return { page: await waitForEvent(wc, /^prompt=/) };
   });
+  // #1116: embedded frames' confirms are unverified (always Cancel, grant kept);
+  // the main page's confirm on the same page still gets the grant.
+  await step('confirmEmbedded', async () => {
+    await wc.executeJavaScript('window.__events = []', true);
+    const ready = await armNativeDialog(wc, meta, { accept: true });
+    const origin = fixture.url('').replace(/\/$/, '');
+    const xo = wc.mainFrame.frames.find((f) => /^http/.test(f.url) && !f.url.startsWith(origin));
+    const same = wc.mainFrame.frames.find((f) => f.url === 'about:srcdoc');
+    const xoAnswer = await xo.executeJavaScript('confirm("embedded confirm")', true);
+    const sameAnswer = await same.executeJavaScript('confirm("srcdoc confirm")', true);
+    const held = !!meta.dialogArm;
+    await cdpClick(wc, '#btn-confirm');
+    return { ready: [ready.promptReady, ready.confirmReady], xoAnswer, sameAnswer, held, page: await waitForEvent(wc, /^confirm=/), heldAfter: !!meta.dialogArm };
+  });
+  // Readiness reads identity natively: a selectively replaced function is not
+  // ready, a page getter is never run, and the held answer is not used.
+  await step('readinessSelective', async () => {
+    await wc.executeJavaScript('window.confirm = () => true; 1', true);
+    const confirmOnly = await armNativeDialog(wc, meta, { accept: true });
+    await wc.executeJavaScript("Object.defineProperty(window, 'prompt', { configurable: true, get() { window.__getterRan = true; return () => 'page'; } }); 1", true);
+    const getter = await armNativeDialog(wc, meta, { accept: true });
+    const getterRan = await wc.executeJavaScript('window.__getterRan === true', true);
+    const held = !!meta.dialogArm;
+    meta.dialogArm = null;
+    await within(wc.loadURL(fixture.url('/')), 15_000, 'fixture reload');
+    return { confirmOnly: [confirmOnly.promptReady, confirmOnly.confirmReady], getter: [getter.promptReady, getter.confirmReady], getterRan, held };
+  });
   await step('notWedged', async () => ({ value: await within(wc.executeJavaScript('6 * 7', true), 2000, 'post-dialog eval') }));
   await sleep(200);
   await step('dialogReports', async () => describeNativeDialogs(takeUnreportedNativeDialogs([meta])));
