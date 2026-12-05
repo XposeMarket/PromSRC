@@ -23,7 +23,7 @@ import { ModelResponseRecovery, appendRecoveryTurn, recoverableEmptyCompletionRe
 import { presentProviderCallFailure, usageCutoffNotice } from '../../../chat/provider-error-presentation';
 import { attemptModelDigest, buildDeterministicTurnDigest, describeTurnCutoffCause } from '../../../chat/degraded-turn-finish';
 import { fitToolDefinitionsToBudget } from '../../../tools/schema-compaction';
-import { currentTrace, recordSpan, runInTrace, withSpan } from '../../../observability/turn-trace';
+import { currentTrace, recordTurnActivity, recordSpan, runInTrace, withSpan } from '../../../observability/turn-trace';
 import { BACKGROUND_WORKER_WITHHELD_TOOL_NAMES, NON_MAIN_AGENT_WITHHELD_TOOL_NAMES, backgroundWorkerToolRefusal, evaluateToolDispatch, isBackgroundSpawnWorkerSession, isNonMainAgentRun, nonMainAgentToolRefusal, resolveIdleRoundLimit, resolveToolSurfaceEnforcementMode, toolNameSetOf, type ToolDispatchDecision } from '../../../chat/tool-dispatch-policy';
 import { ToolPerformanceTracker } from '../../../chat/tool-performance-telemetry';
 import { formatToolCategoryProvisioningFailure, preserveActivatedToolCategoriesForTurnOverride, verifyToolCategorySurface } from '../../../tool-category-provisioning';
@@ -191,6 +191,7 @@ export async function handleChat(...args: Parameters<typeof handleChatUntraced>)
     console.warn(`[ExternalAgent] Refused a native handleChat turn for session ${sessionId} (bound to ${boundAgent.agentId}).`);
     return { type: 'chat', text: `This chat is run by ${boundAgent.agentId === 'codex' ? 'Codex' : boundAgent.agentId}; Prometheus does not run its own turns here.` };
   }
+  const enclosingTrace = currentTrace();
   return runInTrace({ sessionId: String(sessionId || 'default'), executionMode: String(executionMode || 'interactive'), personalReferenceAccess: runtimeOptions?.personalReferenceAccess }, async () => {
     const startedAt = Date.now();
     const trace = currentTrace();
@@ -201,13 +202,13 @@ export async function handleChat(...args: Parameters<typeof handleChatUntraced>)
         name: String(executionMode || 'interactive'),
         startedAt,
         durationMs: Date.now() - startedAt,
-        status: abortSignal?.aborted ? 'aborted' : 'ok',
+        status: abortSignal?.aborted ? 'aborted' : result?.terminalFailure || result?.noResultFailure ? 'error' : 'ok',
         attrs: { message: String(message || '').slice(0, 120), toolCalls: Array.isArray(result?.toolResults) ? result.toolResults.length : 0 },
-      });
+      }, trace !== enclosingTrace);
       if (result && typeof result === 'object' && trace) (result as any).traceId = trace.traceId;
       return result;
     } catch (err: any) {
-      recordSpan({ kind: 'turn', name: String(executionMode || 'interactive'), startedAt, durationMs: Date.now() - startedAt, status: 'error', attrs: { error: String(err?.message || err) } });
+      recordSpan({ kind: 'turn', name: String(executionMode || 'interactive'), startedAt, durationMs: Date.now() - startedAt, status: 'error', attrs: { error: String(err?.message || err) } }, trace !== enclosingTrace);
       throw err;
     }
   });
@@ -2444,8 +2445,10 @@ export async function handleChatUntraced(
       sessionId,
       () => {
         contextPermitAcquiredAt = Date.now();
+        const durationMs = Math.max(0, contextPermitAcquiredAt - contextAdmissionStartedAt);
+        recordTurnActivity('contextQueueMs', durationMs);
         turnTiming.mark('context_queue_wait_done', {
-          durationMs: Math.max(0, contextPermitAcquiredAt - contextAdmissionStartedAt),
+          durationMs,
         });
         return buildPersonalityContext(
           sessionId,
@@ -4284,6 +4287,7 @@ Do not produce prose. Use the canonical thread tool now.` });
               role: 'user',
               content: `Your last generation was interrupted. Do NOT think or plan. Call the next tool immediately. If no tool is needed, reply in 1 sentence.${browserRetryReminder}`,
             });
+            recordTurnActivity('recoveryRetries', 1);
             sendSSE('preempt_retry', { round });
             sendSSE('info', { message: 'Preempt: retrying with rescue context...' });
           }
@@ -4448,6 +4452,7 @@ Do not produce prose. Use the canonical thread tool now.` });
 
     const recovery = modelResponseRecovery.inspect(response, responseStopReason, abortSignal?.aborted, responseIncompleteCause);
     if (recovery.action === 'retry') {
+      recordTurnActivity('recoveryRetries', 1);
       console.log(`[v2] MODEL RESPONSE RECOVERY: reason=${recovery.reason}${recovery.cause ? ` cause=${recovery.cause}` : ''} attempt=${recovery.attempt}; retaining tools`);
       sendSSE('info', { message: recovery.reason === 'max_tokens'
         ? `The model hit its output limit; retrying with smaller tool calls (${recovery.attempt}/2).`
@@ -4587,6 +4592,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       if (shouldForceManualPlanRetry) {
+        recordTurnActivity('recoveryRetries', 1);
         continuationNudges++;
         const currentStepIndex = progressState.items.findIndex(
           (i) => i.status === 'in_progress' || i.status === 'pending',
@@ -4645,6 +4651,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       if (shouldForceBrowserRetry) {
+        recordTurnActivity('recoveryRetries', 1);
         browserForcedRetries++;
         const reason = `browser advisor route=${browserAdvisorRoute || 'continue_browser'} requires continued execution`;
         console.log(
@@ -4669,6 +4676,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       if (shouldForceDesktopRetry) {
+        recordTurnActivity('recoveryRetries', 1);
         continuationNudges++;
         const reason = `desktop advisor route=${desktopAdvisorRoute || 'continue_desktop'} requires continued execution`;
         console.log(
