@@ -417,7 +417,7 @@ export function upsertGateway(entry, { token = '', deviceId = '', approvedPair =
 
   const catalog = loadGatewayCatalog();
   const exactPrevious = catalog.find((item) => item.gatewayId === normalized.gatewayId) || null;
-  if (approvedPair && (!token || (exactPrevious && exactPrevious.origin !== normalized.origin))) {
+  if (approvedPair && (typeof token !== 'string' || !token.trim() || typeof deviceId !== 'string' || !deviceId.trim() || (exactPrevious && exactPrevious.origin !== normalized.origin))) {
     throw new Error('Pairing conflicts with an existing computer.');
   }
   const replacedIds = new Set(_gatewayIdsAtOrigin(catalog, normalized.origin, normalized.gatewayId));
@@ -439,7 +439,12 @@ export function upsertGateway(entry, { token = '', deviceId = '', approvedPair =
   });
   if (approvedPair) {
     const id = normalized.gatewayId;
+    // The primary mobile API and gateway-bound chat read different keys. Only an
+    // actual approved pairing on this PWA's own PC can replace both at once.
+    // Never copy a remote PC's grant here or select an identity based on its scope.
+    const primary = normalized.origin === _apiOrigin() && normalized.origin === window.location.origin;
     commitApprovedPair([
+      ...(primary ? [['pm_device_token', inheritedToken], ['pm_device_id', inheritedDeviceId]] : []),
       [gatewayTokenKey(id), inheritedToken],
       ...(inheritedDeviceId ? [[DEVICE_PREFIX + encodeURIComponent(id), inheritedDeviceId]] : []),
       [CATALOG_KEY, JSON.stringify([...remaining, merged])],
