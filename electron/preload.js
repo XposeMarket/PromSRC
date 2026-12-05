@@ -104,6 +104,7 @@ contextBridge.exposeInMainWorld('prometheusOwnerConsent', {
     method: String(payload?.method || 'POST'), path: String(payload?.path || ''),
     body: typeof payload?.body === 'string' ? payload.body : '', detail: String(payload?.detail || '').slice(0, 160),
   }),
+  openInlinePluginKey: id => ipcRenderer.invoke('plugin-key:open', id, 'inline'),
   openPluginKey: id => ipcRenderer.invoke('plugin-key:open', id),
   status: () => ipcRenderer.invoke('owner-consent:status'),
 });

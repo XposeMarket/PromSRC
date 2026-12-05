@@ -1328,6 +1328,25 @@ function renderOAuthManualFallback(id, connectorOverride = null, errorMsg = '') 
   `;
 }
 
+async function inlinePluginCredentials(el,id,attemptId) {
+  const slot=document.createElement('div'); slot.textContent='Loading credential fields…'; el.replaceChildren(slot);
+  try {
+    const post=(path,data)=>api(path,{method:'POST',body:JSON.stringify(data)});
+    let {attempt}=attemptId?await api(`/api/connection-attempts/${encodeURIComponent(attemptId)}`):await post('/api/connection-attempts/start',{serviceId:id,kind:'connector'});
+    if(attempt?.serviceId!==id)throw Error();
+    if(attempt.state==='awaiting_approval')({attempt}=await post(`/api/connection-attempts/${encodeURIComponent(attempt.id)}/prepare-input`,{}));
+    if(!slot.isConnected||activeConnectorId!==id)return;
+    if(attempt.serviceId!==id||attempt.state!=='awaiting_secure_input'||!attempt.requiredUserAction?.credentialSessionId)throw Error();
+    slot.dataset.pluginKeySession=attempt.requiredUserAction.credentialSessionId;slot.style.minHeight='245px';
+    const outcome=await window.prometheusOwnerConsent.openInlinePluginKey(slot.dataset.pluginKeySession);
+    if(!slot.isConnected||activeConnectorId!==id)return;
+    delete slot.dataset.pluginKeySession;slot.style.minHeight='';
+    if(outcome==='saved'){slot.textContent='Credentials saved.';await loadConnectionsState();return;}
+    if(outcome!=='cancelled')throw Error();slot.textContent='Credential entry closed. ';
+  } catch {slot.textContent='Could not complete credential setup. ';}
+  const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.onclick=()=>renderCredentialForm(id);slot.append(retry);
+}
+
 function renderCredentialForm(id, connectorOverride = null, errorMsg = '') {
   const connector = connectorOverride || getConnectorById(id);
   const el = document.getElementById('cv-actions');
@@ -1340,6 +1359,7 @@ function renderCredentialForm(id, connectorOverride = null, errorMsg = '') {
   if (connector.authType === 'api_key') {
     const pending = getLatestConnectionAttempt(id);
     const attemptId = ['awaiting_approval', 'awaiting_secure_input'].includes(pending?.state) ? pending.id : undefined;
+    if (window.prometheusOwnerConsent?.openInlinePluginKey) return inlinePluginCredentials(el,id,attemptId);
     return openConnectFlow(api, { serviceId: id, kind: 'connector', attemptId }, { onChanged: loadConnectionsState });
   }
   const info = connector.credInfo;

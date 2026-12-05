@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { mintConsent } = require('./owner-consent');
 const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 function page(service, fields) {
-  return `<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none';base-uri 'none'"><title>Protected plugin setup</title><style>body{font:15px system-ui;background:#181818;color:#eee;padding:18px}label,input{display:block}input{margin:5px 0 15px;padding:8px;width:92%}button{padding:8px 16px;margin-right:8px}</style><h2>Connect ${esc(service)}</h2><p>Paste your credentials below. Save sends them to this plugin’s protected storage, not to chat.</p><form autocomplete="off">${fields.map(f=>`<label>${esc(f.label)}<input type=password ${f.required?'required':''} maxlength=16384 autocomplete=off spellcheck=false></label>`).join('')}<button>Save</button><button type=button id=cancel>Cancel</button></form><script>const f=document.querySelector('form'); f.querySelector('input').focus(); f.onsubmit=e=>{e.preventDefault();if(!e.isTrusted)return;const inputs=[...f.querySelectorAll('input')];const values=inputs.map(i=>i.value.trim());inputs.forEach(i=>i.value=''); f.querySelector('button').disabled=true;window.pluginKey.save(values)};cancel.onclick=e=>{if(e.isTrusted)window.pluginKey.cancel()}</script>`;
+  return `<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none';base-uri 'none'"><title>Protected plugin setup</title><style>body{font:15px system-ui;background:#181818;color:#eee;padding:18px}label,input{display:block}input{margin:5px 0 15px;padding:8px;width:92%}button{padding:8px 16px;margin-right:8px}</style><h2>Connect ${esc(service)}</h2><p>Paste your credentials below. Save sends them to this plugin’s protected storage, not to chat.</p><form autocomplete="off">${fields.map(f=>`<label>${esc(f.label)}<input type=password ${f.required?'required':''} maxlength=16384 autocomplete=off spellcheck=false></label>`).join('')}<button>Save Credentials</button><button type=button id=cancel>Cancel</button></form><script>const f=document.querySelector('form'); f.querySelector('input').focus(); f.onsubmit=e=>{e.preventDefault();if(!e.isTrusted)return;const inputs=[...f.querySelectorAll('input')];const values=inputs.map(i=>i.value.trim());inputs.forEach(i=>i.value=''); f.querySelector('button').disabled=true;window.pluginKey.save(values)};cancel.onclick=e=>{if(e.isTrusted)window.pluginKey.cancel()}</script>`;
 }
 function install({ipcMain,BrowserWindow,getParent,getGatewayUrl,ownerToken,ownerConsent,handleTrustedMain}) {
   let current;
@@ -12,7 +12,7 @@ function install({ipcMain,BrowserWindow,getParent,getGatewayUrl,ownerToken,owner
     if(!current || e.sender!==current.win.webContents || e.senderFrame!==e.sender.mainFrame) return;
     current.finish(Array.isArray(values)?values:null);
   });
-  handleTrustedMain('plugin-key:open',async (_,id)=>{
+  handleTrustedMain('plugin-key:open',async (_,id,placement)=>{
     if(typeof id!=='string'||!/^credential_session_[a-f0-9-]{36}$/.test(id)) return 'failed';
     const origin=getGatewayUrl(), route='/api/connection-secure-input/'+id;
     const opts={redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)};
@@ -26,7 +26,8 @@ function install({ipcMain,BrowserWindow,getParent,getGatewayUrl,ownerToken,owner
       if(!Array.isArray(fields)||!fields.length||fields.length>24||fields.some(f=>!f||typeof f.label!=='string'||f.label.length>256||!/^\w[\w.-]{0,79}$/.test(f.key))||new Set(fields.map(f=>f.key)).size!==fields.length) return 'failed';
       return await ownerConsent.withPluginLock(async()=>{
         const parent=getParent(); if(!parent||parent.isDestroyed())return 'failed';
-        const win=new BrowserWindow({parent,modal:true,show:false,width:460,height:420,title:ownerConsent.windowTitle,autoHideMenuBar:true,webPreferences:{partition:'plugin-key-'+crypto.randomUUID(),preload:path.join(__dirname,'plugin-key-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,spellcheck:false}});
+        const webPreferences={partition:'plugin-key-'+crypto.randomUUID(),preload:path.join(__dirname,'plugin-key-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,spellcheck:false};
+        const win=placement==='inline'?require('./plugin-inline-entry').inlineSurface(parent,id,webPreferences):new BrowserWindow({parent,modal:true,show:false,width:460,height:420,title:ownerConsent.windowTitle,autoHideMenuBar:true,webPreferences});
         try {
           win.setContentProtection(true);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
           const values=await new Promise(resolve=>{
