@@ -386,6 +386,7 @@
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",
+        "node scripts/test-compaction-panel-layout.mjs",
         "node scripts/test-chat-panels-rhythm.mjs",
         "node scripts/test-button-restraint.mjs",
         "node scripts/test-panel-restraint.mjs",

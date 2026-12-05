@@ -4449,8 +4449,8 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
 .tool-activity-entry[open] .tool-activity-chevron { transform: rotate(90deg); }
 .tool-activity-details {
   display: grid;
-  gap: 5px;
-  padding: 7px 8px 4px 0;
+  gap: 4px;
+  padding: 8px 8px 4px 0;
   border: 0;
   background: transparent;
 }
@@ -4480,7 +4480,7 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
 }
 .tool-activity-detail-empty { color: var(--muted); font-size: 11px; }
 .tool-command-terminal {
-  margin: 7px 4px 2px 13px;
+  margin: 8px 4px 4px 12px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
   border-radius: 7px;
@@ -4529,10 +4529,10 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
 }
 .live-turn-compaction summary {
   display: grid;
-  grid-template-columns: minmax(40px, 1fr) auto minmax(40px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
-  min-height: 30px;
+  gap: 8px;
+  min-height: 32px;
   list-style: none;
   cursor: pointer;
   user-select: none;
@@ -4581,8 +4581,9 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   background: rgba(248,113,113,.18);
 }
 .live-turn-compaction-body {
-  margin: 7px 0 2px;
-  padding: 11px 12px;
+  margin: 8px 0 4px;
+  padding: 12px;
+  overflow-wrap: anywhere;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: color-mix(in srgb, var(--panel-2) 78%, transparent);
@@ -4590,6 +4591,9 @@ body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-po
   font-size: 12px;
   line-height: 1.55;
   overflow: hidden;
+}
+.live-turn-compaction-body .live-turn-md :is(ul, ol) {
+  padding-inline-start: 2em;
 }
 .live-turn-compaction-body.muted {
   color: var(--muted);
