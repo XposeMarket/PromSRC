@@ -52,7 +52,7 @@ export const CARD_CSS = `
 .pc-flip.flipped{background:color-mix(in srgb,var(--pc-accent) 10%,var(--pc-soft))}
 .pc-flip-side{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--pc-muted)}.pc-flip-text{font-size:18px;font-weight:600}
 @keyframes pc-flip-in{from{transform:rotateX(70deg);opacity:.3}to{transform:none;opacity:1}}
-/* writing: inherit chat typography for the draft; retain the card chrome's metrics. */
+/* Writing */
 .pc-writing{font-size:inherit;line-height:inherit}
 .pc-writing>.pc-head,.pc-writing>.pc-writing-subject,.pc-writing>.pc-writing-foot{font-size:14px;line-height:1.45}
 .pc-writing-subject{padding:8px 0;border-bottom:1px solid var(--pc-line);margin-bottom:8px}.pc-writing-subject span{color:var(--pc-muted);margin-right:8px;font-size:12px}
@@ -171,7 +171,7 @@ export const CARD_CSS = `
 .pc-src-host{flex:none;font-weight:700}
 .pc-src-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--pc-muted)}
 @media (max-width:520px){.pc-src-pill{max-width:100%}.pc-src-pills-row{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}.pc-src-pill{flex:none;max-width:240px}}
-/* inline visual expand-to-fullscreen (desktop + mobile; kept out of the ratcheted legacy stylesheets) */
+/* Fullscreen */
 .visual-block{position:relative}
 .visual-expand-btn{position:absolute;top:4px;right:4px;z-index:3;width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:9px;border:1px solid var(--prom-border,var(--pm-border,var(--line,rgba(127,127,127,.25))));background:var(--pm-surface,var(--panel,rgba(127,127,127,.1)));color:var(--pm-muted,var(--muted,#8a8a8a));cursor:pointer;opacity:0;transition:opacity .15s ease,color .15s ease;-webkit-tap-highlight-color:transparent}
 .visual-block:hover .visual-expand-btn,.visual-expand-btn:focus-visible,.visual-block--expanded .visual-expand-btn{opacity:1}

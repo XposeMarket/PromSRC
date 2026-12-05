@@ -5727,7 +5727,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   max-height: min(72dvh, 680px);
   padding: 0;
   overflow: hidden;
-  border-radius: 18px;
+  border-radius: 12px;
   background: var(--pm-surface-strong);
   border-color: var(--pm-border);
 }

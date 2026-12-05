@@ -467,6 +467,7 @@ body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-approval-deny {
 }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-done { margin: 0; padding: 4px 0 0; border-top: 0; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details { margin: 0; padding: 0; border-top: 0; }
+body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details > summary { display: inline-flex; align-items: center; min-height: 44px; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details summary span,
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details:not([open]) summary span { transform: none; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details[open] summary span { transform: rotate(90deg); }
