@@ -179,11 +179,12 @@ test('#1116 readiness: selective replacement is reported per function', async ()
   conf.win.confirm = { value: { type: 'function', objectId: 'page-confirm' }, writable: true, configurable: true };
   const r1 = await dialogs.armNativeDialog(conf.wc, conf.meta, { accept: true });
   assert.deepEqual([r1.promptReady, r1.confirmReady], [true, false]);
-  assert.ok(await dialogs.attestPromptBridge(conf.wc, conf.meta), 'provisioning: prompt is still verified');
+  assert.equal(await dialogs.attestPromptBridge(conf.wc, conf.meta), null, 'a working prompt cannot vouch for an unverified confirm');
   const prm = fakeTab();
   prm.win.prompt = { get: { type: 'function', objectId: 'page-getter' }, configurable: true };
   const r2 = await dialogs.armNativeDialog(prm.wc, prm.meta, { accept: true });
   assert.deepEqual([r2.promptReady, r2.confirmReady], [false, true], 'an accessor is not the bridge (and its getter is not run)');
+  assert.equal(await dialogs.attestPromptBridge(prm.wc, prm.meta), null, 'a working confirm cannot vouch for an unverified prompt');
   const both = fakeTab();
   delete both.win.prompt; both.win.confirm = { value: { type: 'function', objectId: 'native-confirm' }, writable: true, configurable: true };
   assert.equal(await dialogs.attestPromptBridge(both.wc, both.meta), null, 'neither verified: provisioning refuses');

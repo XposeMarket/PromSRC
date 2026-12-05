@@ -225,10 +225,10 @@ async function attestDialogBridge(wc, meta, { timeoutMs = 1500 } = {}) {
   }
 }
 
-/** Operation provisioning: the document when its prompt or confirm is verified, else null. */
+/** The operation doesn't know which dialog will open. Verify both before sending input. */
 async function attestPromptBridge(wc, meta, options) {
   const r = await attestDialogBridge(wc, meta, options);
-  return r && (r.prompt || r.confirm) ? r.doc : null;
+  return r && r.prompt && r.confirm ? r.doc : null;
 }
 
 function installNativeDialogHandling(wc, meta, { onRecord, log } = {}) {
