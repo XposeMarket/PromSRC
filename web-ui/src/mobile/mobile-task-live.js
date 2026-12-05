@@ -261,7 +261,7 @@ export function mountTaskLive(page, currentSession, request) {
     );
     const footer = document.createElement('footer');
     const locked = !state.surfaces.includes(selected);
-    const reason = locked ? (selected === 'desktop' ? 'Pair this phone again from the updated desktop app to include Desktop Live View.' : 'No browser tab is attached to this task yet.') : (error || feedError);
+    const reason = locked ? (selected === 'desktop' ? 'This phone is paired, but Desktop Live View is not enabled for it.' : 'No browser tab is attached to this task yet.') : (error || feedError);
     if (reason) {
       const msg = document.createElement('span');
       msg.setAttribute('role', 'status');
@@ -423,7 +423,7 @@ export function mountTaskLive(page, currentSession, request) {
         if (!s.active) {
           saveFold(sid, null);
           if (state) { hint = hintSid = hintMessage = ''; dismissed = false; clear(); }
-          if (hint && hintSid === sid) { hintMessage = 'No live screen attached to this turn yet.'; render(); }
+          if (hint && hintSid === sid) { hintMessage = s.reason === 'desktop_not_enabled' ? 'This phone is paired, but Desktop Live View is not enabled for it.' : 'No live screen attached to this turn yet.'; render(); }
           return;
         }
         const changed = s.run !== state?.run;

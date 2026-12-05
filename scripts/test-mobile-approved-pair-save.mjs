@@ -41,6 +41,7 @@ try {
  if(process.env.SHOTDIR){fs.mkdirSync(process.env.SHOTDIR,{recursive:true});await page.screenshot({path:process.env.SHOTDIR+'/retry.png'});}
  await page.evaluate(()=>window.restore());await page.locator('#pm-pair-retry-save').click();await page.locator('#pm-pair-done').waitFor();
  await page.reload();const rows=await page.evaluate(async()=>{const c=await import('/mobile/mobile-gateway-catalog.js');return c.loadGatewayCatalog().map(g=>[g.name,c.getGatewayToken(g.gatewayId)]);});
+ assert.equal(await page.evaluate(()=>localStorage.getItem('pm_device_token')),'fixture-home','remote approval leaves the primary pairing untouched');
  assert.deepEqual(rows,[['Home PC','fixture-home'],['Office PC','fixture-office']]);assert.equal(polls,1);assert.equal(claims,1);
  console.log('PASS: WebKit mobile; blocked catalog write rolled back, no false success, retry used one approval, both PCs and scoped credentials survived reload.');
 } finally {await browser.close();}

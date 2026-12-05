@@ -174,7 +174,7 @@ export function createTaskLiveRouter(deps = live) {
               surfaces,
               held: r.held,
             }
-          : { active: false },
+          : r?.seen.has('desktop') ? { active: false, reason: 'desktop_not_enabled' } : { active: false },
       );
       return;
     }
@@ -187,7 +187,7 @@ export function createTaskLiveRouter(deps = live) {
         throw new LiveReason('This phone no longer has access to this task.');
       if (deps.privateNow()) throw new LiveReason('Live View is paused during private entry or approval.');
       if (b.surface === 'desktop' && !deps.allowDesktop(token))
-        throw new LiveReason('Pair this phone again from the updated desktop app to include Desktop Live View.');
+        throw new LiveReason('This phone is paired, but Desktop Live View is not enabled for it.');
     };
     try {
       if (action === 'release') {
