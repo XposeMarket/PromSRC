@@ -1680,7 +1680,7 @@ export async function handleCreativeCommandMessage(context, message) {
     });
     const json = await response.json().catch(() => ({}));
     if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
-    data = { path: json.path, absPath: json.absPath, summary: json.summary };
+    data = { saved: true, sessionId: sid, summary: context.summarizeComposition(json.composition || comp) };
   } else if (command === 'composition_render') {
     const comp = context.ensureCreativeComposition();
     if (!comp) throw new Error('Composition not available.');

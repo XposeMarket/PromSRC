@@ -33238,8 +33238,11 @@ window.canvasSequenceOpen = async function() {
     const response = await fetch(`/api/canvas/sequences?sessionId=${encodeURIComponent(sid)}&root=${encodeURIComponent(root)}`);
     const json = await response.json().catch(() => ({}));
     if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
-    const sequences = Array.isArray(json.sequences) ? json.sequences : [];
-    if (!sequences.length) throw new Error('No persisted video sequences were found for this Creative project.');
+    const sequences = Array.isArray(json.sequences) ? [...json.sequences] : [];
+    const saved = await api(`/api/canvas/composition?sessionId=${encodeURIComponent(sid)}`, { cache: 'no-store', dedupe: false });
+    if (saved?.saved && saved.composition) sequences.unshift({ id: null, title: 'Saved chat timeline', composition: saved.composition, summary: summarizeComposition(saved.composition) });
+    if ((window.activeChatSessionId || window.currentChatSessionId) !== sid) return;
+    if (!sequences.length) throw new Error('No saved timeline yet. Add footage and choose Save sequence.');
     const labels = sequences.map((sequence, index) => `${index + 1}. ${sequence.title} (${sequence.summary?.clipCount || 0} clips, ${sequence.masterRender?.status || 'draft'})`).join('\n');
     const choice = window.prompt(`Open which sequence?\n${labels}`, '1');
     if (choice === null) return;
@@ -33261,10 +33264,15 @@ window.canvasSequenceOpen = async function() {
 };
 
 window.canvasSequenceSave = async function() {
-  if (!creativeSequenceState.id || !creativeComposition) return;
+  if (!creativeComposition) return;
   const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) throw new Error('Open a chat before using the video timeline.');
   const root = (window.canvasProjectRoot || '').toString();
+  if (!creativeSequenceState.id) {
+    await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition: creativeComposition } });
+    showToast?.('Timeline saved', 'Use Open sequence to reopen this chat timeline.', 'success');
+    return;
+  }
   const response = await fetch(`/api/canvas/sequences/${encodeURIComponent(creativeSequenceState.id)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId: sid, root, variantId: creativeSequenceState.variantId, composition: creativeComposition }),

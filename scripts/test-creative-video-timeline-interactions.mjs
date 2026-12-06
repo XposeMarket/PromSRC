@@ -100,3 +100,18 @@ if (process.argv.includes('--export')) {
     console.log(`[shared editor export] decoded ${probe.format.duration}s: green then blue; removed red head; audio present`);
   } finally { fs.rmSync(dir, {recursive:true,force:true}); }
 }
+
+// A source-footage edit is saveable without inventing a named sequence ID.
+let checkpoint;
+Object.assign(state, {
+  api: async (url, req) => { if (req.method === 'POST') { assert.equal(req.body.sessionId, 'fixture'); checkpoint = JSON.parse(JSON.stringify(req.body.composition)); return {success:true}; } return {saved:true,composition:checkpoint}; },
+  fetch: async () => ({ok:true,json: async () => ({success:true,sequences:[]})}), showToast() {},
+});
+state.window.prompt = () => '1';
+runInNewContext(section(desktop, 'window.canvasSequenceOpen =', 'window.canvasCompositionRender ='), state);
+await bridge.saveSequence();
+state.creativeComposition = null;
+await bridge.openSequence();
+assert.deepEqual(Array.from(bridge.getComposition().clips, c=>c.id), [clip.id,right.id]);
+assert.equal(state.creativeSequenceState.id, null);
+console.log('[shared editor] unnamed chat checkpoint reopens with both clip IDs');

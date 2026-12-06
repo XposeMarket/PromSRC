@@ -77,7 +77,7 @@ export function registerCreativeCompositionRoutes(router: IRouter): void {
     try {
       const sessionId = sessionIdFrom(req.query.sessionId);
       const composition = loadComposition(sessionId);
-      res.json({ success: true, composition, lint: lintComposition(composition) });
+      res.json({ success: true, saved: fs.existsSync(compositionPath(sessionId)), composition, lint: lintComposition(composition) });
     } catch (error) {
       sendError(res, error, 'Could not load Creative video composition.');
     }
