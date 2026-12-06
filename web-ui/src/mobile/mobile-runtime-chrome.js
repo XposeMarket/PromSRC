@@ -108,6 +108,7 @@ export function stackAboveComposerTop(els, composerTop, gap = 8, extra = 0) {
  */
 export function runtimePillRow(page) {
   if (page?.classList?.contains('pm-runtime-goal-agent-pills-paired') === true) return 'goal';
+  if (page?.classList?.contains('pm-task-live-shared') === true) return page.querySelector('#pm-mobile-goal-strip:not([hidden])') ? 'goal' : 'plan';
   if (page?.classList?.contains('pm-runtime-pills-paired') === true) return 'plan';
   return '';
 }

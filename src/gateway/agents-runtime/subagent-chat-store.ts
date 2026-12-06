@@ -55,6 +55,13 @@ function chatPath(agentId: string, dir = chatDir()): string {
   return path.join(dir, `${sanitizeAgentId(agentId)}.json`);
 }
 
+/** The agent's chat files (primary, then the legacy workspace copy when distinct). Read-only path resolution. */
+export function subagentChatFilePaths(agentId: string): string[] {
+  const file = chatPath(agentId);
+  const legacyFile = chatPath(agentId, legacyChatDir());
+  return legacyFile !== file ? [file, legacyFile] : [file];
+}
+
 function newMessageId(): string {
   return `ac_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }

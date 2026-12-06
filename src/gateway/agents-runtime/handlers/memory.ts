@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getConfig } from './../../../config/config';
-import { splitCsv, formatCompactSkillList, skillsCapabilityExecutor } from './../capabilities/skills-executor';
+import { splitCsv, formatCompactSkillList, skillsCapabilityExecutor, skillResourceReadHint } from './../capabilities/skills-executor';
 import { formatIntradayNoteSourceLine, inferIntradayNoteSource } from './../../intraday-note-source';
 import { appendTeamMemoryEvent } from './../../teams/team-workspace';
 import { compactMemorySearchResult, readMemoryRecord } from './../../memory-index/index';
@@ -290,7 +290,7 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
         deps.skillsManager.refreshSkillsIfChanged();
         const all = deps.skillsManager.getAll();
         if (all.length === 0) {
-          return { name, args, result: 'No skills installed yet. Use skill_create to save a new one.', error: false };
+          return { name, args, result: 'No skills installed yet. Use skill_ops({"action":"create","id":"...","name":"...","instructions":"..."}) to save a new one.', error: false };
         }
         return {
           name, args,
@@ -324,15 +324,13 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
             const menuLines = skill.resources.map((r: any) =>
               `- ${r.path}${r.description ? ` — ${r.description}` : ''}`
             );
-            const firstResource = skill.resources[0];
-            const suggested = `skill_resource_read({ id: "${skillId}", path: "${firstResource.path}" })`;
             resourceBlock = [
               '',
               '',
-              'Relevant resources:',
+              `Bundled resources (${skill.resources.length}; load only when relevant):`,
               ...menuLines,
               '',
-              `Suggested next call if you need a resource:\n${suggested}`,
+              skillResourceReadHint(skill.id),
             ].join('\n');
           }
           return { name, args, result: `${header}\n\nInstructions:\n${content}${resourceBlock}`, error: false };
@@ -354,7 +352,7 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
         }).join('\n');
         return {
           name, args,
-          result: `Resources for ${skill.name} (${skill.id}):\n${lines}\n\nRead one with skill_resource_read({"id":"${skill.id}","path":"<resource path>"}).`,
+          result: `Resources for ${skill.name} (${skill.id}):\n${lines}\n\n${skillResourceReadHint(skill.id)}`,
           error: false,
         };
       }

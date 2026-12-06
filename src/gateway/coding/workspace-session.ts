@@ -1,8 +1,10 @@
+import { gitStatusArgs, parseGitStatus } from './git-status';
 import fs from 'fs';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
+import { promisify } from 'node:util';
 import { getConfig } from '../../config/config';
-import { cachedGitRead, invalidateGitReadCache, isCacheableGitRead, runGitReadAsync, primeGitReads } from './git-read-cache';
+import { cachedGitRead, invalidateGitReadCache, isCacheableGitRead, runGitReadAsync, primeGitReads, readCachedGitAsync } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 
 export type PackageManagerKind = 'npm' | 'pnpm' | 'yarn' | 'bun' | 'pip' | 'uv' | 'cargo' | 'go' | 'dotnet' | 'unknown';
@@ -15,6 +17,7 @@ export interface CodingWorkspaceSession {
   packageManager: PackageManagerKind;
   dirtyFiles: string[];
   testCommand?: string;
+  testCommands?: string[];
   buildCommand?: string;
   devCommand?: string;
   previewUrl?: string;
@@ -82,7 +85,18 @@ function runGitUncached(root: string, args: string[], timeout = 5000): string {
   }
 }
 
+const activeRemotes = new Set<string>();
+function worktreeKey(root: string): string {
+  const canonical = fs.realpathSync.native(gitRepositoryRoot(root));
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+function assertWorktreeAvailable(root: string): string {
+  const key = worktreeKey(root);
+  if (activeRemotes.has(key)) throw new Error('Git remote operation in progress for this worktree. Retry after it finishes.');
+  return key;
+}
 function runGitCommand(root: string, args: string[], timeout = 30000): string {
+  assertWorktreeAvailable(root);
   invalidateGitReadCache();
   try {
     return execFileSync('git', args, {
@@ -117,7 +131,7 @@ function normalizeGitPathspec(root: string, rawPath: string): string {
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new Error('Git file is outside the selected repository');
   }
-  return relative.replace(/\\/g, '/');
+  return relative.split(path.sep).join('/');
 }
 
 function normalizeGitRemote(remote: string): { remoteUrl?: string; repoFullName?: string; provider?: string; htmlUrl?: string; cloneUrl?: string } {
@@ -143,27 +157,21 @@ function normalizeGitRemote(remote: string): { remoteUrl?: string; repoFullName?
 
 /** Single shared `git status` call (branch header + all untracked). Cached briefly via runGit. */
 function gitStatusRaw(root: string): string {
-  return runGit(root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all'], 8000);
+  return runGit(root, gitStatusArgs, 8000);
 }
 
-function gitStatusFileLines(root: string): string[] {
-  return gitStatusRaw(root).split(/\r?\n/).map((line) => line.replace(/\s+$/, '')).filter((line) => line && !line.startsWith('## '));
+function gitShortBranchText(root: string, raw = gitStatusRaw(root)): string {
+  const { branch, rows } = parseGitStatus(raw);
+  return [branch, ...rows.map(row => row.indexStatus + row.worktreeStatus + ' '
+    + (row.oldPath ? row.oldPath + ' -> ' : '') + row.path)].filter(Boolean).join('\n');
 }
-
-/** Matches the old `git status --short --branch` text shape. */
-function gitShortBranchText(root: string): string {
-  return gitStatusRaw(root).split(/\r?\n/).filter((line) => line.trim()).join('\n');
-}
-function parseGitStatusLines(root: string): { dirtyFiles: string[]; stagedFiles: number; unstagedFiles: number; untrackedFiles: number } {
-  const lines = gitStatusFileLines(root);
+function parseGitStatusLines(raw: string): { dirtyFiles: string[]; stagedFiles: number; unstagedFiles: number; untrackedFiles: number } {
+  const { rows } = parseGitStatus(raw);
   let stagedFiles = 0;
   let unstagedFiles = 0;
   let untrackedFiles = 0;
   const dirtyFiles: string[] = [];
-  for (const line of lines) {
-    const indexStatus = line.slice(0, 1);
-    const worktreeStatus = line.slice(1, 2);
-    const displayPath = line.slice(3).trim();
+  for (const { indexStatus, worktreeStatus, path: displayPath } of rows) {
     if (indexStatus === '?' && worktreeStatus === '?') untrackedFiles += 1;
     else {
       if (indexStatus && indexStatus !== ' ') stagedFiles += 1;
@@ -242,34 +250,22 @@ async function detectPackageManagerAsync(root: string): Promise<PackageManagerKi
   return entries.some((name) => name.endsWith('.csproj') || name.endsWith('.sln')) ? 'dotnet' : 'unknown';
 }
 
-async function detectCommandsAsync(root: string, pm: PackageManagerKind): Promise<Pick<CodingWorkspaceSession, 'testCommand' | 'buildCommand' | 'devCommand'>> {
-  const text = await fs.promises.readFile(path.join(root, 'package.json'), 'utf8').catch(() => '');
-  if (text) {
-    try {
-      const pkg = JSON.parse(text);
-      if (pkg?.scripts && typeof pkg.scripts === 'object') return {
-        testCommand: pkg.scripts.test ? packageScriptCommand(pm, 'test') : undefined,
-        buildCommand: pkg.scripts.build ? packageScriptCommand(pm, 'build') : undefined,
-        devCommand: pkg.scripts.dev ? packageScriptCommand(pm, 'dev') : pkg.scripts.start ? packageScriptCommand(pm, 'start') : undefined,
-      };
-    } catch { /* missing/invalid package metadata */ }
-  }
-  if (pm === 'cargo') return { testCommand: 'cargo test', buildCommand: 'cargo build' };
-  if (pm === 'go') return { testCommand: 'go test ./...', buildCommand: 'go build ./...' };
-  if (pm === 'uv') return { testCommand: 'uv run pytest' };
-  if (pm === 'pip') return { testCommand: 'pytest' };
-  if (pm === 'dotnet') return { testCommand: 'dotnet test', buildCommand: 'dotnet build' };
-  return {};
-}
+type WorkspaceCommands = Pick<CodingWorkspaceSession, 'testCommands' | 'testCommand' | 'buildCommand' | 'devCommand'>;
 
-
-export function detectCommands(root: string, pm: PackageManagerKind): Pick<CodingWorkspaceSession, 'testCommand' | 'buildCommand' | 'devCommand'> {
-  const pkg = readJson(path.join(root, 'package.json'));
-  if (pkg?.scripts && typeof pkg.scripts === 'object') {
+function resolveCommands(pkg: any, pm: PackageManagerKind): WorkspaceCommands {
+  const scripts = pkg?.scripts;
+  if (scripts && typeof scripts === 'object') {
+    // These names become arguments in a shell command. Offer ordinary script identifiers.
+    const names = Object.keys(scripts).filter(name =>
+      (name === 'test' || /^test:[a-z0-9_.:-]+$/i.test(name)) && typeof scripts[name] === 'string' && scripts[name].trim());
+    const priority = ['test', 'test:ci', 'test:unit'];
+    const ordered = [...priority.filter(name => names.includes(name)), ...names.filter(name => !priority.includes(name)).sort()];
+    const testCommands = ordered.map(name => packageScriptCommand(pm, name));
     return {
-      testCommand: pkg.scripts.test ? packageScriptCommand(pm, 'test') : undefined,
-      buildCommand: pkg.scripts.build ? packageScriptCommand(pm, 'build') : undefined,
-      devCommand: pkg.scripts.dev ? packageScriptCommand(pm, 'dev') : pkg.scripts.start ? packageScriptCommand(pm, 'start') : undefined,
+      testCommands,
+      testCommand: testCommands[0],
+      buildCommand: scripts.build ? packageScriptCommand(pm, 'build') : undefined,
+      devCommand: scripts.dev ? packageScriptCommand(pm, 'dev') : scripts.start ? packageScriptCommand(pm, 'start') : undefined,
     };
   }
   if (pm === 'cargo') return { testCommand: 'cargo test', buildCommand: 'cargo build' };
@@ -280,15 +276,26 @@ export function detectCommands(root: string, pm: PackageManagerKind): Pick<Codin
   return {};
 }
 
+async function detectCommandsAsync(root: string, pm: PackageManagerKind): Promise<WorkspaceCommands> {
+  let pkg;
+  try { pkg = JSON.parse(await fs.promises.readFile(path.join(root, 'package.json'), 'utf8')); }
+  catch { /* Missing or invalid package metadata. */ }
+  return resolveCommands(pkg, pm);
+}
+
+export function detectCommands(root: string, pm: PackageManagerKind): WorkspaceCommands {
+  return resolveCommands(readJson(path.join(root, 'package.json')), pm);
+}
+
 export function getDirtyFiles(root: string): string[] {
-  return gitStatusFileLines(root).map((line) => line.slice(3).trim()).filter(Boolean);
+  return parseGitStatus(gitStatusRaw(root)).rows.map(row => row.path);
 }
 
 export async function getCodingWorkspaceSessionAsync(rawRoot?: string): Promise<CodingWorkspaceSession> {
   const root = resolveCodingRoot(rawRoot);
   const pm = await detectPackageManagerAsync(root);
   const branchArgs = ['branch', '--show-current'];
-  const statusArgs = ['status', '--porcelain=v1', '--branch', '--untracked-files=all'];
+  const statusArgs = gitStatusArgs;
   await primeGitReads(root, [{ args: branchArgs }, { args: statusArgs }]);
   const [branch, status] = [
     cachedGitRead(root, branchArgs, () => '', 'trim'),
@@ -297,7 +304,7 @@ export async function getCodingWorkspaceSessionAsync(rawRoot?: string): Promise<
   return {
     id: Buffer.from(root).toString('base64url'), root, name: path.basename(root),
     branch: branch || undefined, packageManager: pm,
-    dirtyFiles: status.split(/\r?\n/).filter((line) => line && !line.startsWith('## ')).map((line) => line.slice(3).trim()).filter(Boolean),
+    dirtyFiles: parseGitStatus(status).rows.map(row => row.path),
     ...await detectCommandsAsync(root, pm),
   };
 }
@@ -386,22 +393,30 @@ function validateGitRemoteName(value: string): string {
   return name;
 }
 
-export function gitPush(root: string, remote = 'origin', branch?: string): string {
-  const remoteName = validateGitRemoteName(remote || 'origin');
-  const branchName = String(branch || runGit(root, ['branch', '--show-current'], 5000)).trim();
-  if (!branchName || !runGit(root, ['check-ref-format', '--branch', branchName], 5000)) throw new Error('A valid current branch is required before pushing');
-  return runGitCommand(root, ['push', '--set-upstream', remoteName, branchName], 120000);
-}
+const execGitAsync = promisify(execFile);
 
-export function gitPull(root: string, remote = 'origin', branch?: string): string {
+export async function gitRemoteOperation(operation: 'push' | 'pull', root: string, remote: string, branch?: string, signal?: AbortSignal): Promise<string> {
   const remoteName = validateGitRemoteName(remote || 'origin');
-  const branchName = String(branch || runGit(root, ['branch', '--show-current'], 5000)).trim();
-  if (!branchName || !runGit(root, ['check-ref-format', '--branch', branchName], 5000)) throw new Error('A valid current branch is required before pulling');
-  return runGitCommand(root, ['pull', '--ff-only', remoteName, branchName], 120000);
+  const options = { cwd: root, windowsHide: true, encoding: 'utf8' as const, signal };
+  const key = assertWorktreeAvailable(root);
+  activeRemotes.add(key);
+  try {
+    const branchName = String(branch || (await execGitAsync('git', ['branch', '--show-current'], { ...options, timeout: 5000 })).stdout).trim();
+    if (!branchName) throw new Error('A valid current branch is required');
+    await execGitAsync('git', ['check-ref-format', '--branch', branchName], { ...options, timeout: 5000 });
+    const args = operation === 'push' ? ['push', '--set-upstream'] : ['pull', '--ff-only'];
+    const result = await execGitAsync('git', [...args, remoteName, branchName], { ...options, timeout: 120_000 });
+    return result.stdout.trim();
+  } catch (error: any) {
+    throw new Error(String(error.stderr || error.stdout || error.message || 'Git command failed').trim().slice(0, 2000));
+  } finally {
+    activeRemotes.delete(key);
+    invalidateGitReadCache();
+  }
 }
 
 export function getGitFileHistory(root: string, file: string, limit = 20): CodingRepositoryActivity[] {
-  const rawTarget = String(file || '').trim();
+  const rawTarget = String(file || '');
   if (!rawTarget) return [];
   const target = normalizeGitPathspec(root, rawTarget);
   const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));
@@ -434,9 +449,28 @@ export function getCodingRepositorySnapshot(rawRoot?: string): CodingRepositoryS
   const gitStartPath = resolveGitStartPath(requestedRoot);
   const gitRoot = runGit(gitStartPath, ['rev-parse', '--show-toplevel'], 5000);
   const root = path.resolve(gitRoot || gitStartPath);
+  return projectRepository(root, gitRoot, gitStatusRaw(root), runGit);
+}
+
+export async function readContextRepository(rawRoot: string) {
+  const start = resolveGitStartPath(resolveCodingRoot(rawRoot));
+  const gitRoot = await readCachedGitAsync(start, ['rev-parse', '--show-toplevel']);
+  const root = path.resolve(gitRoot || start);
+  const reads = [['branch', '--show-current'], ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'], ['rev-list', '--count', '--all'], ['log', '-8', '--date=iso-strict', '--pretty=format:%H\t%h\t%an\t%ad\t%s']];
+  const remote = gitRoot ? await readCachedGitAsync(root, ['remote']) : '';
+  const remoteName = remote.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+  if (remoteName) reads.push(['remote', 'get-url', remoteName]);
+  const values = new Map([['remote', remote]]);
+  const [raw] = await Promise.all([gitRoot ? readCachedGitAsync(root, gitStatusArgs, 'raw') : '', ...reads.map(async args => {
+    values.set(args.join('\0'), gitRoot ? await readCachedGitAsync(root, args) : '');
+  })] as const);
+  return { raw, repository: projectRepository(root, gitRoot, raw, (_root, args) => values.get(args.join('\0')) || '') };
+}
+
+function projectRepository(root: string, gitRoot: string, raw: string, runGit: (root: string, args: string[], timeout?: number) => string): CodingRepositorySnapshot {
   const name = path.basename(root) || 'Workspace';
-  const status = parseGitStatusLines(root);
-  const statusText = gitShortBranchText(root);
+  const status = parseGitStatusLines(raw);
+  const statusText = gitRoot && !raw ? 'Git status unavailable' : gitShortBranchText(root, raw);
   const branch = runGit(root, ['branch', '--show-current'], 5000) || undefined;
   const remoteName = runGit(root, ['remote'], 5000).split(/\r?\n/).map((item) => item.trim()).find(Boolean) || undefined;
   const remote = remoteName ? normalizeGitRemote(runGit(root, ['remote', 'get-url', remoteName], 5000)) : {};

@@ -17,7 +17,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const { startFixtureServer } = require('./fixtures/inapp-browser/server.cjs');
 const frames = require(path.join(root, 'electron/native-browser-frames.js'));
-const { DRAG_PROBE_ARM, DRAG_PROBE_READ, dragWithCdp, describeNativeDrag } = require(path.join(root, 'electron/native-browser-drag.js'));
+const { DRAG_PROBE_ARM, DRAG_PROBE_READ, nativeDragPath, dragWithCdp, describeNativeDrag } = require(path.join(root, 'electron/native-browser-drag.js'));
 const { normalizeSteps, runSteps, nativeKeyEventParams } = require(path.join(root, 'electron/native-browser-input.js'));
 const viewport = require(path.join(root, 'electron/native-browser-viewport.js'));
 
@@ -159,19 +159,69 @@ app.whenReady().then(async () => {
     const from = await locateMain({ selector: '#drag' }, 'nearest');
     const to = await locateMain({ selector: '#drop' }, 'nearest');
     await wc.executeJavaScript(DRAG_PROBE_ARM, true);
-    const gesture = await dragWithCdp(dbg, from, to, { steps: 10 });
+    // Benign guards (never refuse): count that every step was guarded.
+    const guards = { hover: 0, press: 0, drop: 0 };
+    const gesture = await dragWithCdp(dbg, from, to, { steps: 10, beforeHover: () => { guards.hover += 1; }, beforePress: () => { guards.press += 1; }, beforeDrop: () => { guards.drop += 1; } });
     await sleep(100);
     const probe = await wc.executeJavaScript(DRAG_PROBE_READ, true);
-    return { ...describeNativeDrag(gesture.method, probe), events: (await events()).slice(-3) };
+    return { ...describeNativeDrag(gesture.method, probe), events: (await events()).slice(-3), guards };
   });
 
   await step('dragPointer', async () => {
     const knob = await locateMain({ selector: '#slider-knob' }, 'nearest');
     await wc.executeJavaScript(DRAG_PROBE_ARM, true);
-    const gesture = await dragWithCdp(dbg, knob, { x: knob.x + 150, y: knob.y }, { steps: 12 });
+    const guards = { hover: 0, press: 0, drop: 0 };
+    const to = { x: knob.x + 150, y: knob.y };
+    const gesture = await dragWithCdp(dbg, knob, to, { steps: 12, beforeHover: () => { guards.hover += 1; }, beforePress: () => { guards.press += 1; }, beforeDrop: () => { guards.drop += 1; } });
     await sleep(100);
     const probe = await wc.executeJavaScript(DRAG_PROBE_READ, true);
-    return { ...describeNativeDrag(gesture.method, probe), last: await lastEvent() };
+    return { ...describeNativeDrag(gesture.method, probe), last: await lastEvent(), guards, pathLength: nativeDragPath(knob, to, 12).length };
+  });
+
+  // Isolated negative: an HTML5 drag refused by the FINAL guard (after dragEnter
+  // and dragOver, right before the drop) is cancelled, not dropped; a normal drag
+  // right after it still works.
+  await step('dragHtml5RefusedThenWorks', async () => {
+    const from = await locateMain({ selector: '#drag' }, 'nearest');
+    const to = await locateMain({ selector: '#drop' }, 'nearest');
+    let seen = false; let afterIntercept = 0;
+    const onMessage = (_e, method) => { if (method === 'Input.dragIntercepted') seen = true; };
+    dbg.on('message', onMessage);
+    const droppedCount = async () => (await events()).filter((e) => e === 'dropped').length;
+    const droppedEventsBefore = await droppedCount();
+    await wc.executeJavaScript(DRAG_PROBE_ARM, true);
+    let refusal = '';
+    try {
+      // After the intercept the guards are: dragEnter, dragOver, drop. Refuse the third.
+      await dragWithCdp(dbg, from, to, { steps: 10, beforeDrop: () => { if (seen && ++afterIntercept === 3) throw new Error('test refusal before drop'); } });
+    } catch (error) { refusal = String(error?.message || error); } finally { dbg.removeListener('message', onMessage); }
+    await sleep(100);
+    const refusedProbe = await wc.executeJavaScript(DRAG_PROBE_READ, true);
+    const droppedEventsAfterRefusal = await droppedCount();
+    await wc.executeJavaScript(DRAG_PROBE_ARM, true);
+    const gesture = await dragWithCdp(dbg, from, to, { steps: 10 });
+    await sleep(100);
+    const probe = await wc.executeJavaScript(DRAG_PROBE_READ, true);
+    return { refusal, afterIntercept, refused: describeNativeDrag('html5', refusedProbe), refusedDrop: refusedProbe?.drop || 0, droppedEventsBefore, droppedEventsAfterRefusal, then: describeNativeDrag(gesture.method, probe) };
+  });
+
+  // Isolated negative: a pointer drag refused right before the release at the
+  // target goes back and releases at the start; a normal drag then still works.
+  await step('dragPointerRefusedThenWorks', async () => {
+    const knob = await locateMain({ selector: '#slider-knob' }, 'nearest');
+    const to = { x: knob.x - 100, y: knob.y };
+    const finalGuard = nativeDragPath(knob, to, 12).length + 1;
+    let calls = 0; let refusal = '';
+    try {
+      await dragWithCdp(dbg, knob, to, { steps: 12, beforeDrop: () => { if (++calls === finalGuard) throw new Error('test refusal before release'); } });
+    } catch (error) { refusal = String(error?.message || error); }
+    await sleep(100);
+    const back = await locateMain({ selector: '#slider-knob' }, 'nearest');
+    const knob2 = back;
+    await dragWithCdp(dbg, knob2, { x: knob2.x - 100, y: knob2.y }, { steps: 12 });
+    await sleep(100);
+    const moved = await locateMain({ selector: '#slider-knob' }, 'nearest');
+    return { refusal, calls, finalGuard, startX: knob.x, refusedEndX: back.x, workedEndX: moved.x };
   });
 
   await step('viewport', async () => {

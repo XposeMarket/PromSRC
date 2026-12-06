@@ -458,10 +458,15 @@ router.get('/api/pairing/pending', requirePairingAdmin, (_req, res) => {
 router.post('/api/pairing/approve', requirePairingAdmin, (req, res) => {
   const id   = String(req.body?.requestId || '');
   const name = req.body?.deviceName ? String(req.body.deviceName) : undefined;
-  const result = approvePendingRequest(id, name);
+  const authority = evaluatePairingAdminRequest(req);
+  const desktopLive = authority.ok && authority.authority === 'electron' && req.body?.pairingScope === 'desktop-live-v1';
+  if (req.body?.pairingScope === 'desktop-live-v1' && !desktopLive) {
+    return res.status(403).json({ success: false, error: 'Desktop access was requested but cannot be granted by this pairing screen. The request is still pending.' });
+  }
+  const result = approvePendingRequest(id, name, desktopLive);
   if (!result) return res.status(404).json({ success: false, error: 'Request not found or already resolved.' });
   broadcastWS({ type: 'pairing_approved', requestId: result.request.id, deviceId: result.device.id });
-  res.json({ success: true, device: _publicDevice(result.device) });
+  res.json({ success: true, device: _publicDevice(result.device), desktopLive: result.device.desktopLive === true });
 });
 
 router.post('/api/pairing/deny', requirePairingAdmin, (req, res) => {

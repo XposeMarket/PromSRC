@@ -68,6 +68,8 @@ export interface PairedDevice {
   name: string;
   fingerprint: string;
   tokenHash: string;
+  // Set only by the desktop app's confirmed pairing flow, never a phone claim.
+  desktopLive?: boolean;
   enabled: boolean;
   createdAt: number;
   lastSeenAt: number;
@@ -125,6 +127,7 @@ function _load(): void {
           fingerprint: String(d.fingerprint || ''),
           tokenHash: String(d.tokenHash || ''),
           enabled: d.enabled !== false,
+          desktopLive: d.desktopLive === true,
           createdAt: Number(d.createdAt) || Date.now(),
           lastSeenAt: Number(d.lastSeenAt) || 0,
           lastIpHint: String(d.lastIpHint || ''),
@@ -364,7 +367,7 @@ export function listPendingRequests(): PairingPendingRequest[] {
   return Array.from(_requests.values()).filter(r => r.status === 'pending');
 }
 
-export function approvePendingRequest(id: string, overrideName?: string): {
+export function approvePendingRequest(id: string, overrideName?: string, desktopLive = false): {
   request: PairingPendingRequest; device: PairedDevice; deviceToken: string;
 } | null {
   _load(); _sweep();
@@ -379,6 +382,7 @@ export function approvePendingRequest(id: string, overrideName?: string): {
     name: String(overrideName || req.deviceName || 'Mobile device').slice(0, 80),
     fingerprint: req.deviceFingerprint,
     tokenHash,
+    desktopLive,
     enabled: true,
     createdAt: now,
     lastSeenAt: now,

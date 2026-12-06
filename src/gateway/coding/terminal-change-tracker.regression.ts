@@ -80,6 +80,7 @@ function runGitWorkspaceCase(): void {
     git(root, ['commit', '-qm', 'baseline']);
 
     write(root, 'preexisting.txt', 'before\noperator change\n');
+    write(root, 'independent.txt', 'already dirty\n');
     const tracker = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'test command' });
     assert.ok(tracker, 'Git tracker should initialize');
 
@@ -101,6 +102,8 @@ function runGitWorkspaceCase(): void {
     assert.equal(changed(result, 'preexisting.txt')?.baselineKind, 'turn-snapshot');
     assert.equal(result.workspaceChanges.some((file) => file.displayPath.includes('node_modules')), false, 'ignored directories stay excluded');
     assert.ok(result.workspaceSnapshots.length >= 1, 'dirty-file baseline snapshot should be retained');
+    assert.ok(!result.workspaceSnapshots.some(ref => ref.targetPath === path.join(root, 'independent.txt')), 'an unchanged dirty sibling must not be in the undo set');
+    write(root, 'independent.txt', 'later independent save\n');
     assert.ok((changed(result, 'tracked.txt')?.diffPreview || '').includes('+two'));
 
     const recovered = collectTurnFileChangesFromProcessEntries([{

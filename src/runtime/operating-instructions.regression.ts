@@ -31,8 +31,13 @@ for (const input of [
 }
 const duplicate = buildOperatingInstructions({ executionMode: 'interactive' });
 assert.equal(inspectOperatingInstructions(duplicate + '\n' + duplicate).filter((block) => block.duplicate).length, 4);
-assert.match(duplicate, /Call declare_plan only for long work with distinct phases/);
-assert.match(duplicate, /same tool batch as the first real tool call/);
+assert.match(duplicate, /distinct milestones are worth following separately/);
+assert.match(duplicate, /Tool count, file count, and wait time alone do not justify a plan/);
+assert.match(duplicate, /give it as the answer without executing it/);
 assert.match(duplicate, /one real check/);
-assert.match(duplicate, /or when the user explicitly asks for a plan/);
+assert.match(duplicate, /without a preamble/);
+assert.match(duplicate, /Without an active plan, work quietly/);
+assert.match(duplicate, /With an active plan, keep it current and briefly share substantive findings/);
+assert.match(duplicate, /continue working unless user input is required/);
+assert.doesNotMatch(duplicate, /give exactly one preamble|heartbeat about every two minutes/);
 console.log('operating instructions: role matrix, authority, personality preservation, and emitted provenance passed');

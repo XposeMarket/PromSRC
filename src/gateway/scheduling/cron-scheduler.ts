@@ -27,6 +27,7 @@ import { checkScheduleReasoning, scheduleReasoningFits, scheduleReasoningOptions
 import { archiveCompletedScheduledJob, deleteArchivedScheduledJob } from './schedule-archive';
 import { readAgentPromptFile } from '../../agents/agent-prompt-file.js';
 import { appendSubagentChatMessage, getSubagentChatHistory } from '../agents-runtime/subagent-chat-store';
+import { compactFileChangesCard } from '../agents-runtime/agent-chat-task-file-changes';
 import {
   createTask,
   loadTask,
@@ -1701,6 +1702,13 @@ export class CronScheduler {
     };
 
     let resultText = '';
+    const verifyResult = (text: string): string => {
+      if (/^\s*ERROR:/i.test(text)) return text;
+      const v = verifyScheduledExpectedResult(job, text);
+      if (!v.configured || v.allPassed) return text;
+      return `ERROR: Scheduled result contract failed.${v.requiredText && !text.includes(v.requiredText) ? ` Missing required text: ${v.requiredText}.` : ''}${v.absentText && text.includes(v.absentText) ? ` Forbidden text present: ${v.absentText}.` : ''}\n\n${text}`;
+    };
+    let scheduledFileChanges: Record<string, unknown> | undefined;
     let duration = 0;
     let scheduledSubagentTaskId: string | undefined;
     let activeCronTaskId: string | undefined;
@@ -1718,6 +1726,7 @@ export class CronScheduler {
         } else {
           resultText = 'SYSTEM_EVENT_EMPTY';
         }
+        resultText = verifyResult(resultText);
       } else {
         const modelOverride = String(job.model || '').trim() || undefined;
         // Only applies with the job's own model; otherwise the owner's normal reasoning is used.
@@ -1840,11 +1849,16 @@ export class CronScheduler {
             trigger: 'cron',
           });
           const managerWorkspacePath = path.join(getConfig().getWorkspacePath(), 'teams', team.id, 'manager');
-          const managerExecutionStartedAt = Date.now();
-          scheduledManagerReceipt.update({
+          let managerExecutionStartedAt = Date.now();
+          const receipt = scheduledManagerReceipt;
+          const acquired = () => {
+            managerExecutionStartedAt = Date.now();
+            updateTaskStatus(cronTask.id, 'running');
+            updateRunLogEntry(job.id, runId, { status: 'running' });
+            receipt.update({
             status: 'running',
             executionStartedAt: managerExecutionStartedAt,
-            queueWaitMs: Math.max(0, managerExecutionStartedAt - scheduledManagerReceipt.queuedAt),
+            queueWaitMs: Math.max(0, managerExecutionStartedAt - receipt.queuedAt),
             taskId: cronTask.id,
             workspacePath: managerWorkspacePath,
             sideEffectSummary: job.previewOnly === true
@@ -1852,6 +1866,7 @@ export class CronScheduler {
               : 'No external side effects declared by the managed-team runtime.',
           });
 
+          };
           const managerPrompt = buildScheduledTeamRunPrompt(team, job, effectivePrompt);
           const managerResult = await handleManagerConversationDetailed(
             team.id,
@@ -1864,18 +1879,25 @@ export class CronScheduler {
               // Skill/memory routing sees the scheduled task, not the run-brief wrapper.
               toolCategoryDetectionText: String(effectivePrompt || '').trim().slice(0, 4000) || undefined,
             },
+            { acquired, waiting: () => {
+              updateTaskStatus(cronTask.id, 'queued');
+              updateRunLogEntry(job.id, runId, { status: 'queued' });
+              this.deps.broadcast({ type: 'task_queued', taskId: cronTask.id, jobId: job.id });
+            } },
           );
           scheduledTeamRunResult = managerResult;
           const reason = String(managerResult?.reason || 'error');
           const turns = Number(managerResult?.turns || 0);
           const managerMessage = String(managerResult?.managerMessage || '').trim();
           const managerQueued = reason === 'manager_busy_queued';
-          const taskSuccess = !managerQueued && reason !== 'error' && !/^\s*ERROR:/i.test(managerMessage);
+          const managerFailed = reason === 'error' || /^\s*ERROR:/i.test(managerMessage);
           resultText = managerQueued
             ? `QUEUED: ${managerMessage || 'Manager is already working; the scheduled request was added to the manager inbox.'}`
             : managerMessage
             ? `Team manager scheduled run finished (${reason}, ${turns} turn(s)): ${managerMessage}`
             : `Team manager scheduled run finished (${reason}, ${turns} turn(s)).`;
+          if (!managerQueued) resultText = managerFailed ? `ERROR: ${resultText}` : verifyResult(resultText);
+          const taskSuccess = !managerQueued && !/^\s*ERROR:/i.test(resultText);
           if (managerQueued) {
             updateTaskStatus(cronTask.id, 'queued', { finalSummary: resultText });
             appendJournal(cronTask.id, {
@@ -1942,6 +1964,7 @@ export class CronScheduler {
             resultText = teamResult.success
               ? String(teamResult.result || '').trim()
               : `ERROR: ${String(teamResult.error || teamResult.result || 'Scheduled team subagent failed').trim()}`;
+            resultText = verifyResult(resultText);
             taskSuccess = teamResult.success && !/^\s*ERROR:/i.test(resultText);
             stepCount = teamResult.stepCount || 1;
           } else {
@@ -2114,6 +2137,13 @@ export class CronScheduler {
               resultText = abortSignal.aborted
                 ? 'ERROR: Run aborted by operator.'
                 : String(ownerResult?.text || '').trim();
+              // This exact turn's recorded edits + checkpoint (none when aborted), as a
+              // compact card (no diff bodies, capped files). Never blocks delivery.
+              try {
+                scheduledFileChanges = abortSignal.aborted ? undefined : (compactFileChangesCard((ownerResult as any)?.fileChanges) || undefined);
+              } catch {
+                scheduledFileChanges = undefined;
+              }
             } finally {
               finishLiveRuntime(runtimeId);
             }
@@ -2122,6 +2152,7 @@ export class CronScheduler {
             if (containsObsoleteProductBrand(resultText)) {
               resultText = `ERROR: ${buildObsoleteBrandBlockMessage('Cron final output')}`;
             }
+            resultText = verifyResult(resultText);
             const finalStatus = /^\s*ERROR:/i.test(resultText) ? 'failed' : 'complete';
             finalizeScheduledTaskPlan(cronTask.id, finalStatus === 'complete', resultText);
             updateTaskStatus(cronTask.id, finalStatus, { finalSummary: resultText });
@@ -2144,6 +2175,7 @@ export class CronScheduler {
                 taskId: cronTask.id,
                 runId,
                 success: finalStatus === 'complete',
+                ...(scheduledFileChanges ? { fileChanges: scheduledFileChanges } : {}),
               },
             });
             this.deps.broadcast({
@@ -2354,7 +2386,8 @@ export class CronScheduler {
         }
 
         // Mark the single plan step as done so progress bar fills to 100%
-        const taskSuccess = !resultText.startsWith('ERROR:');
+        resultText = verifyResult(resultText);
+        const taskSuccess = !/^\s*ERROR:/i.test(resultText);
         finalizeScheduledTaskPlan(cronTask.id, taskSuccess, resultText);
 
         // Mark task complete and write final result to journal
@@ -2462,10 +2495,6 @@ export class CronScheduler {
     }
 
     const expectedOutputVerification = verifyScheduledExpectedOutputs(job);
-    const expectedResultVerification = verifyScheduledExpectedResult(job, resultText);
-    if (expectedResultVerification.configured && !expectedResultVerification.allPassed) {
-      resultText = `ERROR: Scheduled result contract failed.${expectedResultVerification.requiredText ? ` Missing required text: ${expectedResultVerification.requiredText}.` : ''}${expectedResultVerification.absentText ? ` Forbidden text present: ${expectedResultVerification.absentText}.` : ''}\n\n${resultText}`;
-    }
     resultText = summarizeVerifiedScheduledResult(resultText, expectedOutputVerification);
 
     // Keep other jobs (including newly queued or paused assignments) from the replacement gateway.

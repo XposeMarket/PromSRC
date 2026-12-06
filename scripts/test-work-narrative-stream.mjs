@@ -12,10 +12,11 @@ const mobile = read('web-ui/src/mobile/mobile-pages.js');
 
 assert.match(gateway, /sendSSE\('reasoning_summary_delta'.*visibility: 'user'/s);
 assert.match(gateway, /sendSSE\('thinking_delta'.*visibility: 'private'/s);
-assert.match(gateway, /give exactly one preamble before the first meaningful tool call/);
-assert.match(gateway, /commentary only for a material state transition/);
-assert.match(gateway, /if nothing materially changed, call the next tool silently/);
-assert.match(gateway, /Avoid narrating low-level calls, paraphrasing an earlier update/);
+const policy = read('src/runtime/operating-instructions.ts');
+assert.match(policy, /Start authorized work without a preamble/);
+assert.match(policy, /Do not repeat the card, narrate routine checks, or send updates just because time passed/);
+assert.match(policy, /Share findings, not private reasoning/);
+assert.match(read('src/gateway/tools/defs/agent-team-schedule.ts'), /description: `\$\{USER_PLAN_INSTRUCTION\}/);
 
 for (const [name, source] of [['desktop', desktop], ['mobile', mobile]]) {
   assert.match(source, /reasoning_summary_delta/, `${name} must handle safe reasoning summaries`);

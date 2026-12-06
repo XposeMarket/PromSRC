@@ -9,8 +9,11 @@ import { saveScreenshotToWorkspace } from './screenshot-save';
 import { browserCaptureImage } from '../../browser-tools';
 import { browserClick, browserClickAndDownload, browserClose, browserCloseTab, browserDoctor, browserDrag, browserElementWatch, browserExtractStructured, browserFill, browserGetFocusedItem, browserGetPageText, browserInspectConsole, browserInterceptNetwork, browserListTabs, browserNewTab, browserOpen, browserPressKey, browserRunJs, browserRunSmokeSteps, browserScroll, browserScrollCollect, browserScrollCollectV2, browserSelectTab, browserSetProfileTarget, browserSnapshot, browserSnapshotDelta, browserTeachVerify, browserType, browserUploadFile, browserVisionClick, browserVisionScreenshot, browserVisionType, browserWait, resolveBrowserObserveMode } from '../../browser-tools';
 import { buildToolBenchmarkAggregate } from '../../tool-observations';
-import { buildUiActionIntent, enforceFinalActionGate, somLabelFromSourceNote } from '../../final-action-gate';
+import { buildUiActionIntent, enforceBrowserRefFinalActionGate, enforceFinalActionGate, FINAL_ACTION_GRANT_UNUSED_NOTE, finalActionApprovalId, finalActionOutcomeLine, newFinalActionOpId, parseStrictRef, playwrightRefDragRefusal, settleFinalActionReservation, somLabelFromSourceNote, strictRefArgsRefusal, strictRefRefusal } from '../../final-action-gate';
 import { getBrowserRefLabel } from '../../browser-tools';
+import { getInAppSnapshotGeneration, getPlaywrightRefLabel, inAppRefBindingRefusal } from '../../browser/sessions';
+import { checkFinalActionApproval } from '../../final-action-approvals';
+import { inAppDialogScopeNote, pinnedDownloadBackend, runWithInAppDialogAnswer } from '../../browser/inapp-final-action';
 import { desktopAccessibilityAction, desktopAccessibilityFindAndAct, desktopBackgroundCommand, desktopBackgroundPrepareSandbox, desktopBackgroundStatus, desktopClick, desktopClickText, desktopCloseApp, desktopDiffScreenshot, desktopDoctor, desktopDrag, desktopFindInstalledApp, desktopFindWindow, desktopFocusWindowCanonical, desktopFocusWindowVerified, desktopGetAccessibilityState, desktopGetAccessibilityTree, desktopGetClipboard, desktopGetMonitorsSummary, desktopGetProcessList, desktopGetWindowState, desktopGetWindowText, desktopLaunchApp, desktopListApps, desktopListInstalledApps, desktopListMacros, desktopListWindowsCanonical, desktopLocateText, desktopPixelWatch, desktopPressKey, desktopRecordMacro, desktopReplayMacro, desktopScreenshotWithHistory, desktopScroll, desktopSetClipboard, desktopStopMacro, desktopType, desktopTypeRaw, desktopWait, desktopWaitForChange, desktopWindowClick, desktopWindowControl, desktopWindowDrag, desktopWindowPressKey, desktopWindowScreenshot, desktopWindowScroll, desktopWindowType, getDesktopAdvisorPacketById, parseDesktopPointerMonitorArgs, parseDesktopScreenshotToolArgs, resolveCanonicalWindow, resolveDesktopActionPoint } from '../../desktop-tools';
 import { desktopOcrChoiceFromArgs } from '../../desktop/ocr-policy';
 import { desktopGetActiveMonitorIndex } from '../../desktop/interaction-context';
@@ -31,7 +34,7 @@ async function desktopCaptureAfterTarget(): Promise<{ capture: number | 'all' }>
 import { executeDeliverySendScreenshot } from '../../delivery-screenshot.js';
 import { defaultChromeSigninDeps, listChromeAccounts } from '../../browser/chrome-signin-sync';
 import { ownerConsentActive } from '../../../security/secure-access-consent';
-import { armInHouseDialogForTool, withInHouseDialogNotes } from '../../browser/inhouse-dialogs';
+import { inHouseDialogAnswerForTool, withInHouseDialogNotes } from '../../browser/inhouse-dialogs';
 import { describeInAppAdBlockingForAgent } from '../../browser/inapp-browser-agent';
 import { getInHouseSession } from '../../browser/inhouse';
 import { browserViewportInHouse } from '../../browser/inhouse-actions';
@@ -41,13 +44,22 @@ import { executeTool, resolveBoundedToolTimeoutMs, withBoundedToolTimeout } from
 
 export const HANDLEBROWSERDESKTOPTOOL_TOOL_NAMES: ReadonlySet<string> = new Set(["browser_chrome_accounts","browser_ad_blocking","browser_viewport","browser_site_permissions","browser_doctor","browser_set_profile_target","browser_open","browser_snapshot","browser_list_tabs","browser_select_tab","browser_new_tab","browser_close_tab","browser_click","browser_fill","browser_upload_file","browser_press_key","browser_key","browser_type","browser_wait","browser_scroll","browser_drag","browser_click_and_download","browser_close","browser_get_focused_item","browser_get_page_text","browser_send_to_telegram","browser_vision_screenshot","browser_vision_click","browser_vision_type","browser_scroll_collect","browser_scroll_collect_v2","browser_run_js","browser_intercept_network","tool_benchmark_summary","inspect_console","run_accessibility_check","browser_smoke_test","browser_element_watch","browser_snapshot_delta","browser_extract_structured","browser_teach_verify","desktop_doctor","desktop_screenshot","desktop_get_monitors","desktop_window_screenshot","desktop_find_window","desktop_focus_window","desktop_window_control","desktop_click","desktop_drag","desktop_wait","desktop_type","desktop_press_key","desktop_get_clipboard","desktop_set_clipboard","desktop_list_installed_apps","desktop_find_installed_app","desktop_launch_app","desktop_close_app","desktop_get_process_list","desktop_wait_for_change","desktop_diff_screenshot","desktop_list_apps","desktop_list_windows","desktop_get_window_state","desktop_locate_text","desktop_click_text","desktop_get_accessibility_state","desktop_accessibility_action","desktop_window_click","desktop_window_type","desktop_window_press_key","desktop_window_scroll","desktop_window_drag","desktop_get_window_text","desktop_get_accessibility_tree","desktop_pixel_watch","desktop_record_macro","desktop_stop_macro","desktop_replay_macro","desktop_list_macros","desktop_background_status","desktop_background_prepare_sandbox","desktop_background_command","desktop_scroll","desktop_type_raw","desktop_send_to_telegram","desktop_task"]);
 
+import { taskLiveViews } from '../../task-live-view';
 export async function handleBrowserDesktopTool(ctx: BrowserDesktopHandlerContext): Promise<any> {
+  return taskLiveViews.agent(ctx.sessionId, ctx.name, () => handleSurfaceTool(ctx), result => ({name:ctx.name,args:ctx.args,result,error:true}));
+}
+async function handleSurfaceTool(ctx: BrowserDesktopHandlerContext): Promise<any> {
   if (!/^browser_/.test(String(ctx.name))) return handleBrowserDesktopToolInner(ctx);
-  // In-app browser page dialogs: arm the requested answer before the action,
-  // then report every dialog the page opened in this tool's result.
-  const armNote = await armInHouseDialogForTool(ctx.name, ctx.args, ctx.sessionId);
-  const out = await handleBrowserDesktopToolInner(ctx);
-  return withInHouseDialogNotes(out, ctx.sessionId, armNote);
+  // In-app browser page dialogs: the requested answer is never armed up front.
+  // It rides on this execution's own input operation, so it is armed only for
+  // input the final-action gate allowed, on that tab, and cleared when that
+  // operation ends. Every dialog the page opened is reported in the result.
+  const dialog = inHouseDialogAnswerForTool(ctx.name, ctx.args, ctx.sessionId);
+  const run = await runWithInAppDialogAnswer(dialog.answer, async () => {
+    const out = await handleBrowserDesktopToolInner(ctx);
+    return { out, note: inAppDialogScopeNote() };
+  });
+  return withInHouseDialogNotes(run.out, ctx.sessionId, [dialog.note, run.note].filter(Boolean).join('\n'));
 }
 
 async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext): Promise<any> {
@@ -164,35 +176,50 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_click': {
-        const gate = enforceFinalActionGate({
+        // Refs are whole numbers (schema, here, and again at the desktop-app RPC).
+        const badRef = strictRefArgsRefusal(args, ['ref']);
+        if (badRef) return { name, args, result: `ERROR: ${badRef}`, error: true };
+        // Ref labels come from the snapshot of the backend the click dispatches
+        // to (in-app or Playwright); an unresolvable ref fails safe. In-app refs
+        // stay bound to the snapshot generation the gate read (checked again in Electron).
+        const snapshotGeneration = getInAppSnapshotGeneration(sessionId);
+        // Before the gate, so a click that cannot be bound never spends a grant.
+        const unbound = inAppRefBindingRefusal(sessionId, [args.ref], snapshotGeneration);
+        if (unbound) return { name, args, result: `ERROR: ${unbound}`, error: true };
+        // Target first, grant last: in-app protected clicks are manual only (no
+        // grant spent); a Playwright grant is reserved for this one operation.
+        const gate = enforceBrowserRefFinalActionGate({
           sessionId,
           toolName: name,
           args,
-          surface: 'browser',
-          intent: buildUiActionIntent([
-            getBrowserRefLabel(sessionId, args.ref != null ? Number(args.ref) : undefined),
-            args.element,
-            args.element_name,
-            args.selector,
-          ]),
+          refs: [args.ref],
+          descriptors: [args.element, args.element_name, args.selector],
+          labelForRef: (ref) => getBrowserRefLabel(sessionId, ref),
+          backend: getInHouseSession(sessionId) ? 'inapp' : 'playwright',
+          opId: newFinalActionOpId(),
         });
         if (!gate.ok) return { name, args, result: `ERROR: ${gate.message}`, error: true };
         const hasFinalActionApproval = gate.approved;
         const observeMode = resolveBrowserObserveMode('browser_click', hasFinalActionApproval ? 'snapshot' : (args.capture_after === true ? 'snapshot' : args.observe));
-        const result = await browserClick(sessionId, {
-          ref: args.ref != null ? Number(args.ref) : undefined,
+        const clicked = await browserClick(sessionId, {
+          ref: typeof args.ref === 'number' ? args.ref : undefined,
           element: args.element != null ? String(args.element) : (args.element_name != null ? String(args.element_name) : undefined),
           selector: args.selector != null ? String(args.selector) : undefined,
         }, {
           observe: observeMode,
           button: String(args.button || '').toLowerCase() === 'right' ? 'right' : undefined,
+          snapshotGeneration,
+          gateCleared: true,
         });
+        const result = settleFinalActionReservation(gate.reservation, clicked) + (gate.grantUnused ? `\n${FINAL_ACTION_GRANT_UNUSED_NOTE}` : '');
         await maybeBroadcastBrowserStatus('browser_click', observeMode);
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_fill': {
+        const badFillRef = strictRefArgsRefusal(args, ['ref']);
+        if (badFillRef) return { name, args, result: `ERROR: ${badFillRef}`, error: true };
         const result = await browserFill(sessionId, {
-          ref: args.ref != null ? Number(args.ref) : undefined,
+          ref: typeof args.ref === 'number' ? args.ref : undefined,
           element: args.element != null ? String(args.element) : (args.element_name != null ? String(args.element_name) : undefined),
           selector: args.selector != null ? String(args.selector) : undefined,
         }, String(args.text || ''), {
@@ -202,8 +229,10 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_upload_file': {
+        const badUploadRef = strictRefArgsRefusal(args, ['ref']);
+        if (badUploadRef) return { name, args, result: `ERROR: ${badUploadRef}`, error: true };
         const result = await browserUploadFile(sessionId, {
-          ref: args.ref != null ? Number(args.ref) : undefined,
+          ref: typeof args.ref === 'number' ? args.ref : undefined,
           selector: args.selector != null ? String(args.selector) : undefined,
           file_path: args.file_path != null ? String(args.file_path) : undefined,
           file_paths: Array.isArray(args.file_paths) ? args.file_paths.map((value: any) => String(value)) : undefined,
@@ -215,7 +244,16 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
       case 'browser_press_key':
       case 'browser_key': {
         const keyToolName = name === 'browser_key' ? 'browser_key' : 'browser_press_key';
-        const gate = enforceFinalActionGate({ sessionId, toolName: keyToolName, args, surface: 'browser', intent: '' });
+        const keyApprovalId = finalActionApprovalId(args);
+        // In-app approved key press: validated now, reserved for one op id inside
+        // the executor (accepted once by the desktop app), released only on a
+        // definitive refusal before input. Other lanes validate and spend here.
+        const inAppApproval = !!keyApprovalId && !!getInHouseSession(sessionId);
+        if (inAppApproval) {
+          const checked = checkFinalActionApproval({ sessionId, approvalId: keyApprovalId, toolName: keyToolName, toolArgs: args });
+          if (!checked.ok) return { name, args, result: `ERROR: ${finalActionOutcomeLine('needs_approval', `${checked.message} Nothing was sent.`)}`, error: true };
+        }
+        const gate = inAppApproval ? { ok: true as const, approved: true } : enforceFinalActionGate({ sessionId, toolName: keyToolName, args, surface: 'browser', intent: '' });
         if (!gate.ok) return { name, args, result: `ERROR: ${gate.message}`, error: true };
         const hasFinalActionApproval = gate.approved;
         const observeMode = resolveBrowserObserveMode(keyToolName, hasFinalActionApproval ? 'snapshot' : args.observe);
@@ -225,6 +263,7 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
           keys: args.keys,
           sequence: args.sequence,
           tab_id: args.tab_id,
+          ...(inAppApproval ? { approval: { approvalId: keyApprovalId, toolName: keyToolName, toolArgs: args } } : {}),
         });
         await maybeBroadcastBrowserStatus('browser_press_key', observeMode);
         return { name, args, result, error: result.startsWith('ERROR') };
@@ -252,26 +291,71 @@ async function handleBrowserDesktopToolInner(ctx: BrowserDesktopHandlerContext):
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_drag': {
-        const result = await browserDrag(sessionId, {
-          from_ref: args.from_ref != null ? Number(args.from_ref) : undefined,
-          to_ref: args.to_ref != null ? Number(args.to_ref) : undefined,
+        // A drop onto "Send"/"Delete"/"Pay" is a final action like a click on it.
+        // Protected drags (either end) are manual only: refused before any input.
+        // In-app coordinate ends are classified live by what is under them.
+        const badDragRef = strictRefArgsRefusal(args, ['from_ref', 'to_ref']);
+        if (badDragRef) return { name, args, result: `ERROR: ${badDragRef}`, error: true };
+        const snapshotGeneration = getInAppSnapshotGeneration(sessionId);
+        const dragRefs = [args.from_ref, args.to_ref];
+        const unbound = getInHouseSession(sessionId) ? inAppRefBindingRefusal(sessionId, dragRefs, snapshotGeneration) : playwrightRefDragRefusal(dragRefs);
+        if (unbound) return { name, args, result: `ERROR: ${unbound}`, error: true };
+        const gate = enforceBrowserRefFinalActionGate({
+          sessionId,
+          toolName: name,
+          args,
+          refs: dragRefs,
+          labelForRef: (ref) => getBrowserRefLabel(sessionId, ref),
+          backend: getInHouseSession(sessionId) ? 'inapp' : 'playwright',
+          opId: newFinalActionOpId(),
+        });
+        if (!gate.ok) return { name, args, result: `ERROR: ${gate.message}`, error: true };
+        const dragged = await browserDrag(sessionId, {
+          from_ref: typeof args.from_ref === 'number' ? args.from_ref : undefined,
+          to_ref: typeof args.to_ref === 'number' ? args.to_ref : undefined,
           from_x: args.from_x != null ? Number(args.from_x) : undefined,
           from_y: args.from_y != null ? Number(args.from_y) : undefined,
           to_x: args.to_x != null ? Number(args.to_x) : undefined,
           to_y: args.to_y != null ? Number(args.to_y) : undefined,
           steps: args.steps != null ? Number(args.steps) : undefined,
-          observe: resolveBrowserObserveMode('browser_drag', args.capture_after === true ? 'snapshot' : args.observe),
+          observe: resolveBrowserObserveMode('browser_drag', (gate.approved || args.capture_after === true) ? 'snapshot' : args.observe),
+          snapshotGeneration,
         });
+        const result = settleFinalActionReservation(gate.reservation, dragged) + (gate.grantUnused ? `\n${FINAL_ACTION_GRANT_UNUSED_NOTE}` : '');
         await broadcastBrowserStatus('browser_drag');
         return { name, args, result, error: result.startsWith('ERROR') };
       }
       case 'browser_click_and_download': {
-        const result = await browserClickAndDownload(sessionId, Number(args.ref || 0), {
+        // Gated like a click, as its own operation (a click grant never covers
+        // it). Ref only, checked before any directory, spool or download
+        // waiter; classified and executed on one pinned backend.
+        const downloadRef = parseStrictRef(args.ref);
+        if (downloadRef.kind !== 'ref') {
+          return { name, args, result: `ERROR: ${downloadRef.kind === 'invalid' ? strictRefRefusal('ref', downloadRef.raw) : finalActionOutcomeLine('unsupported', 'browser_click_and_download needs ref (a whole number from the latest snapshot). Nothing was sent.')}`, error: true };
+        }
+        const backend = pinnedDownloadBackend(sessionId);
+        const snapshotGeneration = backend === 'inapp' ? getInAppSnapshotGeneration(sessionId) : undefined;
+        const unbound = backend === 'inapp' ? inAppRefBindingRefusal(sessionId, [downloadRef.ref], snapshotGeneration) : '';
+        if (unbound) return { name, args, result: `ERROR: ${unbound}`, error: true };
+        const gate = enforceBrowserRefFinalActionGate({
+          sessionId,
+          toolName: name,
+          args,
+          refs: [downloadRef.ref],
+          labelForRef: (ref) => (backend === 'inapp' ? getBrowserRefLabel(sessionId, ref) : getPlaywrightRefLabel(sessionId, ref)),
+          backend,
+          opId: newFinalActionOpId(),
+        });
+        if (!gate.ok) return { name, args, result: `ERROR: ${gate.message}`, error: true };
+        const downloaded = await browserClickAndDownload(sessionId, downloadRef.ref, {
           timeout_ms: args.timeout_ms != null ? Number(args.timeout_ms) : undefined,
           filename_hint: args.filename_hint != null ? String(args.filename_hint) : undefined,
           output_dir: args.output_dir != null ? String(args.output_dir) : undefined,
           observe: resolveBrowserObserveMode('browser_click_and_download', args.observe),
+          backend,
+          snapshotGeneration,
         });
+        const result = settleFinalActionReservation(gate.reservation, downloaded) + (gate.grantUnused ? `\n${FINAL_ACTION_GRANT_UNUSED_NOTE}` : '');
         await broadcastBrowserStatus('browser_click_and_download');
         return { name, args, result, error: result.startsWith('ERROR') };
       }

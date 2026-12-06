@@ -18,6 +18,7 @@ import { scanModelUsageEvents } from '../../providers/model-usage.js';
 import { readHubUsageAnalytics } from '../hub-usage-analytics.js';
 import { listBackgroundStatuses } from '../tasks/task-runner.js';
 import { estimateModelUsageCost, resolveModelPricing } from '../../providers/model-pricing.js';
+import { readToolAudit } from '../hub-tool-audit';
 import { readAllToolObservationsAsync } from '../tool-observations';
 import { getAllMainChatGoalRecords } from '../main-chat-goals';
 import { getSession, listSessionSummaries, type SessionSummary } from '../session';
@@ -668,28 +669,15 @@ router.post('/api/hub/skills/review/:id/reject', (req: Request, res: Response) =
 router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
   try {
     const chatStats = getChatSessionStats();
-    const rawEvents: any[] = [];
-    for (const line of readAuditLinesCached()) {
-      try {
-        const e = JSON.parse(line);
-        if (e?.actionType === 'tool_call') rawEvents.push(e);
-      } catch { /* skip malformed */ }
-    }
-
-    const observations = await readAllToolObservationsAsync(100_000);
-    const observationTimestamps = observations
-      .map((obs) => Number(obs.createdAt || 0))
-      .filter((t) => Number.isFinite(t) && t > 0)
-      .map((t) => new Date(t).toISOString());
-    const window = rangeWindow(String(req.query.range || 'all'), rawEvents.map((e) => e.timestamp).concat(observationTimestamps));
-    const inRange = rawEvents.filter((e) => {
-      const t = Date.parse(e.timestamp || '');
-      return Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs;
-    });
-    const inRangeObservations = observations.filter((obs) => {
-      const t = Number(obs.createdAt || 0);
-      return Number.isFinite(t) && t >= window.sinceMs && t < window.untilMs;
-    });
+    const range = String(req.query.range || 'all');
+    const pre = rangeWindow(range, []);
+    const since = pre.range === 'all' ? -Infinity : pre.sinceMs;
+    const [audit, observations] = await Promise.all([
+      readToolAudit(getAuditLogPath(), since, pre.untilMs), readAllToolObservationsAsync(100_000),
+    ]);
+    const earliest = observations.reduce((min, obs) => Number(obs.createdAt) > 0 ? Math.min(min, Number(obs.createdAt)) : min, audit.earliest);
+    const window = rangeWindow(range, Number.isFinite(earliest) ? [new Date(earliest).toISOString()] : []);
+    const inRangeObservations = observations.filter(obs => Number(obs.createdAt) >= window.sinceMs && Number(obs.createdAt) < window.untilMs);
     // Streamed (the ledger is ~220k rows): only the input-side cost totals for the window are kept.
     const contextCost: ContextCostTotals = { inputCostMicros: 0, inputishTokens: 0 };
     await scanModelUsageEvents((e) => {
@@ -698,14 +686,11 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
     });
     const contextMicrosPerToken = contextMicrosPerTokenFromTotals(contextCost);
 
-    const dayCounts: Record<string, number> = {};
-    const heatmapCounts: Record<string, number> = {};
-    const sessions = new Set<string>();
+    const dayCounts = audit.days;
+    const heatmapCounts = dayCounts; // buildDailySeries only reads the requested dates
     const tools = new Map<string, any>();
-    const hours = new Map<number, number>();
-    let readCalls = 0;
-    let writeCalls = 0;
-    let failedCalls = 0;
+    const hours = audit.hours;
+    const { reads: readCalls, writes: writeCalls, failures: failedCalls } = audit;
     let observedErrorCalls = 0;
     let argsTokens = 0;
     let resultTokens = 0;
@@ -717,41 +702,15 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
     let contextCostMicros = 0;
     let directCostMicros = 0;
 
-    for (const e of inRange) {
-      const key = localDateKey(e.timestamp);
-      if (!key) continue;
-      dayCounts[key] = (dayCounts[key] || 0) + 1;
-      const t = Date.parse(e.timestamp || '');
-      if (t >= window.heatmapStartMs) heatmapCounts[key] = (heatmapCounts[key] || 0) + 1;
-      const sessionId = String(e.sessionId || '').trim();
-      if (sessionId && sessionId !== 'unknown') sessions.add(sessionId);
-      const toolName = String(e.toolName || 'unknown').trim() || 'unknown';
-      const row = tools.get(toolName) || {
-        name: toolName,
-        count: 0,
-        observedCalls: 0,
-        argsTokens: 0,
-        resultTokens: 0,
-        contextTokens: 0,
-        resultBytes: 0,
-        durationMsTotal: 0,
-        durationMsMax: 0,
-        durationCallCount: 0,
-        contextCostMicros: 0,
-        directCostMicros: 0,
-        totalCostMicros: 0,
-        errorCount: 0,
-      };
-      row.count += 1;
-      if (e.error) row.errorCount += 1;
-      tools.set(toolName, row);
-      const hour = localHourKey(e.timestamp);
-      if (hour >= 0) hours.set(hour, (hours.get(hour) || 0) + 1);
-      if (e.error) failedCalls++;
-      if (e.policyTier === 'read') readCalls++; else writeCalls++;
-    }
+    for (const [name, counts] of audit.tools) tools.set(name, {
+      name, count: counts.count, errorCount: counts.errors, observedCalls: 0, argsTokens: 0,
+      resultTokens: 0, contextTokens: 0, resultBytes: 0, durationMsTotal: 0, durationMsMax: 0,
+      durationCallCount: 0, contextCostMicros: 0, directCostMicros: 0, totalCostMicros: 0,
+    });
 
+    let observed = 0;
     for (const obs of inRangeObservations) {
+      if ((++observed & 511) === 0) await new Promise<void>(r => setImmediate(r));
       const toolName = String(obs?.toolName || 'unknown').trim() || 'unknown';
       const row = tools.get(toolName) || {
         name: toolName,
@@ -815,7 +774,7 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
     const peakHour = topEntry(hours);
     const streaks = streaksFromCounts(dayCounts);
     const activeDays = Object.values(dayCounts).filter((count) => count > 0).length;
-    const total = Math.max(inRange.length, [...tools.values()].reduce((sum, row) => sum + Number(row.count || 0), 0));
+    const total = Math.max(audit.count, [...tools.values()].reduce((sum, row) => sum + Number(row.count || 0), 0));
     const daily = buildDailySeries(window.heatmapStartMs, window.untilMs, heatmapCounts);
     const toolRows = [...tools.values()].map((row) => ({
       ...row,
@@ -844,7 +803,7 @@ router.get('/api/hub/tools/overview', async (req: Request, res: Response) => {
         sessions: chatStats.sessions,
         messages: chatStats.messages,
         chatSessions: chatStats.sessions,
-        toolSessions: sessions.size,
+        toolSessions: audit.sessions,
         toolCalls: total,
         total,
         activeDays,

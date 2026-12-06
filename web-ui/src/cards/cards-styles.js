@@ -1,11 +1,10 @@
-// Theme: host tokens with fallbacks (desktop --text/--line/--brand, mobile
-// --pm-*, visual bridge --prom-*). No hardcoded light/dark canvas.
+// Shared chat card presentation; prefer host theme tokens.
 export const CARD_CSS = `
 .pcx,.pc-followups{--pc-text:var(--prom-text,var(--pm-text,var(--text,currentColor)));--pc-muted:var(--prom-muted,var(--pm-muted,var(--muted,#8a8a8a)));--pc-line:var(--prom-border,var(--pm-border,var(--line,rgba(127,127,127,.25))));--pc-surface:var(--prom-surface,var(--pm-surface,var(--panel,rgba(127,127,127,.06))));--pc-soft:var(--prom-surface-secondary,var(--pm-bg-soft,var(--panel-2,rgba(127,127,127,.11))));--pc-accent:var(--prom-accent,var(--pm-orange,var(--brand,#ff7a1a)));--pc-ok:var(--prom-success,#22a06b);--pc-bad:var(--prom-danger,#e5484d)}
-.pc-inline-card{margin:12px 0}.pc-inline-card>.pcx,.pc-inline-card>*:first-child{margin-top:0}.pcx{display:block;margin:10px 0;max-width:100%;border:1px solid var(--pc-line);border-radius:16px;background:var(--pc-surface);color:var(--pc-text);padding:14px;font-size:14px;line-height:1.45;overflow:hidden;box-sizing:border-box}
+.pc-inline-card{margin:12px 0}.pc-inline-card>.pcx,.pc-inline-card>*:first-child{margin-top:0}.pcx{display:block;margin:12px 0;max-width:100%;border:1px solid var(--pc-line);border-radius:var(--pm-radius-card,12px);background:var(--pc-surface);color:var(--pc-text);--pc-inset:16px;padding:var(--pc-inset);font-size:14px;line-height:1.45;overflow:hidden;box-sizing:border-box}
 .pcx *{box-sizing:border-box}
 .pcx svg{width:16px;height:16px;flex:none;vertical-align:-3px}
-.pc-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;min-width:0}
+.pc-head{display:flex;align-items:center;gap:8px;margin-bottom:12px;min-width:0}
 .pc-kicker{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--pc-muted)}
 .pcx-title{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pcx-title.big{font-size:18px;white-space:normal}
@@ -31,9 +30,9 @@ export const CARD_CSS = `
 /* quiz / poll */
 .pc-progress-row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--pc-muted);margin-bottom:8px}
 .pc-dots{display:flex;gap:4px}.pc-dots span{width:7px;height:7px;border-radius:50%;background:var(--pc-line)}.pc-dots .on{background:var(--pc-accent)}.pc-dots .ok{background:var(--pc-ok)}.pc-dots .bad{background:var(--pc-bad)}
-.pc-question{font-size:16px;font-weight:600;margin-bottom:10px}
+.pc-question{font-size:16px;font-weight:600;margin-bottom:12px}
 .pc-opts{display:grid;gap:8px}
-.pc-opt{appearance:none;display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid var(--pc-line);background:transparent;color:var(--pc-text);border-radius:12px;padding:10px 12px;font:inherit;cursor:pointer;transition:border-color .12s,background .12s}
+.pc-opt{appearance:none;display:flex;align-items:center;gap:8px;min-height:44px;width:100%;text-align:left;border:1px solid var(--pc-line);background:transparent;color:var(--pc-text);border-radius:var(--pm-radius-item,8px);padding:8px 12px;font:inherit;cursor:pointer;transition:border-color .12s,background .12s}
 .pc-opt:hover:not([disabled]){border-color:var(--pc-accent)}
 .pc-opt.picked{border-color:var(--pc-accent);background:color-mix(in srgb,var(--pc-accent) 12%,transparent)}
 .pc-opt.correct{border-color:var(--pc-ok);background:color-mix(in srgb,var(--pc-ok) 14%,transparent)}
@@ -53,7 +52,7 @@ export const CARD_CSS = `
 .pc-flip.flipped{background:color-mix(in srgb,var(--pc-accent) 10%,var(--pc-soft))}
 .pc-flip-side{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--pc-muted)}.pc-flip-text{font-size:18px;font-weight:600}
 @keyframes pc-flip-in{from{transform:rotateX(70deg);opacity:.3}to{transform:none;opacity:1}}
-/* writing: inherit chat typography for the draft; retain the card chrome's metrics. */
+/* Writing */
 .pc-writing{font-size:inherit;line-height:inherit}
 .pc-writing>.pc-head,.pc-writing>.pc-writing-subject,.pc-writing>.pc-writing-foot{font-size:14px;line-height:1.45}
 .pc-writing-subject{padding:8px 0;border-bottom:1px solid var(--pc-line);margin-bottom:8px}.pc-writing-subject span{color:var(--pc-muted);margin-right:8px;font-size:12px}
@@ -141,9 +140,9 @@ export const CARD_CSS = `
 .pc-pros{margin:2px 0;padding-left:18px;font-size:13px}
 .pc-offers{display:grid;gap:4px}.pc-offer{display:flex;justify-content:space-between;padding:6px 10px;border:1px solid var(--pc-line);border-radius:8px;color:var(--pc-text);text-decoration:none;font-size:13px}
 .pc-buy{justify-self:start;margin-top:4px}
-@media (max-width:520px){.pc-product,.pc-product.hero{grid-template-columns:1fr}.pc-product-img{max-height:240px;aspect-ratio:auto;height:220px}.pcx{padding:12px;border-radius:14px}.pc-game-score{font-size:24px}.pc-logo{width:38px;height:38px}}
+@media (max-width:520px){.pc-product,.pc-product.hero{grid-template-columns:1fr}.pc-product-img{max-height:240px;aspect-ratio:auto;height:220px}.pcx{--pc-inset:12px}.pc-game-score{font-size:24px}.pc-logo{width:38px;height:38px}}
 /* product comparison: products as columns */
-.pc-cmp-scroll{overflow-x:auto;margin:0 -14px;padding:0 14px;-webkit-overflow-scrolling:touch}
+.pc-cmp-scroll{overflow-x:auto;margin:0 calc(-1 * var(--pc-inset));padding:0 var(--pc-inset);-webkit-overflow-scrolling:touch}
 .pc-cmp{border-collapse:collapse;width:100%;min-width:max-content;font-size:13px}
 .pc-cmp th,.pc-cmp td{padding:8px 10px;border-bottom:1px solid var(--pc-line);text-align:left;vertical-align:top;min-width:140px;max-width:220px}
 .pc-cmp tbody th{color:var(--pc-muted);font-weight:600;min-width:96px;position:sticky;left:0;background:var(--pc-surface)}
@@ -172,7 +171,7 @@ export const CARD_CSS = `
 .pc-src-host{flex:none;font-weight:700}
 .pc-src-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--pc-muted)}
 @media (max-width:520px){.pc-src-pill{max-width:100%}.pc-src-pills-row{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}.pc-src-pill{flex:none;max-width:240px}}
-/* inline visual expand-to-fullscreen (desktop + mobile; kept out of the ratcheted legacy stylesheets) */
+/* Fullscreen */
 .visual-block{position:relative}
 .visual-expand-btn{position:absolute;top:4px;right:4px;z-index:3;width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:9px;border:1px solid var(--prom-border,var(--pm-border,var(--line,rgba(127,127,127,.25))));background:var(--pm-surface,var(--panel,rgba(127,127,127,.1)));color:var(--pm-muted,var(--muted,#8a8a8a));cursor:pointer;opacity:0;transition:opacity .15s ease,color .15s ease;-webkit-tap-highlight-color:transparent}
 .visual-block:hover .visual-expand-btn,.visual-expand-btn:focus-visible,.visual-block--expanded .visual-expand-btn{opacity:1}

@@ -84,7 +84,7 @@ export function getBrowserToolDefinitions(): any[] {
           required: ['action'],
           properties: {
             action: { type: 'string', enum: ['click', 'fill', 'type', 'key', 'press_key', 'upload_file', 'scroll', 'drag', 'click_and_download', 'vision_click', 'vision_type'] },
-            ref: { type: 'number' },
+            ref: { type: 'integer', minimum: 1, description: 'Whole-number @ref from the latest snapshot (e.g. 12). Strings and fractions are refused.' },
             element: { type: 'string' },
             element_name: { type: 'string' },
             selector: { type: 'string' },
@@ -98,8 +98,8 @@ export function getBrowserToolDefinitions(): any[] {
             file_paths: { type: 'array', items: { type: 'string' } },
             direction: { type: 'string', enum: ['down', 'up'] },
             multiplier: { type: 'number' },
-            from_ref: { type: 'number' },
-            to_ref: { type: 'number' },
+            from_ref: { type: 'integer', minimum: 1 },
+            to_ref: { type: 'integer', minimum: 1 },
             from_x: { type: 'number' },
             from_y: { type: 'number' },
             to_x: { type: 'number' },
@@ -107,7 +107,7 @@ export function getBrowserToolDefinitions(): any[] {
             x: { type: 'number' },
             y: { type: 'number' },
             button: { type: 'string', enum: ['left', 'right'], description: 'click/vision_click: "right" for a right-click. The result says whether the page received the context menu event.' },
-            dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'In-app browser: how to answer a page alert/confirm/prompt this action opens. Default: alert OK, confirm and prompt Cancel. Every dialog is reported in the result.' },
+            dialog: { type: 'string', enum: ['accept', 'dismiss'], description: 'In-app browser: how to answer a page confirm/prompt this action opens. Default: alert OK, confirm and prompt Cancel. Applies only to the main page\'s own confirm()/prompt(); ones from embedded frames are always Cancel. Every dialog is reported in the result.' },
             dialog_text: { type: 'string', description: 'In-app browser: text to answer a page prompt() with (implies dialog:"accept").' },
             steps: { type: 'number' },
             timeout_ms: { type: 'number' },
@@ -287,11 +287,11 @@ export function getBrowserToolDefinitions(): any[] {
       type: 'function',
       function: {
         name: 'browser_click',
-        description: 'Click a page element by its @ref number or by a saved named element for the current site. Use element when Teach mode has already saved names like "tweet composer" or "post button". Use observe="compact" for a small orientation summary, or observe="snapshot" when you need fresh refs. Do not reflexively call browser_snapshot again unless you specifically need a new @ref map after the UI changes.',
+        description: 'Click a page element by its whole-number @ref or by a saved named element for the current site. In the in-app browser a final-action control (Send, Post, Buy, Delete...) is not pressed: the result says BLOCKED (manual only) and the user presses it. Use element when Teach mode has already saved names like "tweet composer" or "post button". Use observe="compact" for a small orientation summary, or observe="snapshot" when you need fresh refs. Do not reflexively call browser_snapshot again unless you specifically need a new @ref map after the UI changes.',
         parameters: {
           type: 'object',
           properties: {
-            ref: { type: 'number', description: '@ref number from the most recent snapshot' },
+            ref: { type: 'integer', minimum: 1, description: 'Whole-number @ref from the most recent snapshot' },
             element: { type: 'string', description: 'Saved named element for the current site, such as "tweet composer" or "post button".' },
             selector: { type: 'string', description: 'CSS selector for a taught target when you have not promoted it to a saved named element yet.' },
             final_action_approval_id: { type: 'string', description: 'One-shot approval id from request_final_action_approval when this click triggers a final post/send/publish/purchase/delete/submit action. Forces a post-action observation that must be inspected before reporting completion.' },
@@ -309,7 +309,7 @@ export function getBrowserToolDefinitions(): any[] {
         parameters: {
           type: 'object', required: ['text'],
           properties: {
-            ref: { type: 'number', description: '@ref number of an [INPUT] element from the snapshot' },
+            ref: { type: 'integer', minimum: 1, description: 'Whole-number @ref of an [INPUT] element from the snapshot' },
             element: { type: 'string', description: 'Saved named element for the current site, such as "tweet composer" or "search box".' },
             selector: { type: 'string', description: 'CSS selector for a taught input target when you have not promoted it to a saved named element yet.' },
             text: { type: 'string', description: 'Text to type into the field' },
@@ -331,7 +331,7 @@ export function getBrowserToolDefinitions(): any[] {
         parameters: {
           type: 'object',
           properties: {
-            ref: { type: 'number', description: '@ref number for a visible upload control or file input from the latest snapshot.' },
+            ref: { type: 'integer', minimum: 1, description: 'Whole-number @ref for a visible upload control or file input from the latest snapshot.' },
             selector: { type: 'string', description: 'CSS selector for the target file input, useful for hidden inputs.' },
             file_path: { type: 'string', description: 'Single workspace-relative or absolute file path to upload.' },
             file_paths: {
@@ -420,12 +420,13 @@ export function getBrowserToolDefinitions(): any[] {
         name: 'browser_click_and_download',
         description:
           'Click an element by @ref and wait for the resulting browser download, then save it into the workspace. ' +
-          'Use this for visible download buttons, image save links, and export controls when the download starts directly from a click. Returns a compact ack unless observe="snapshot".',
+          'Use this for visible download buttons, image save links, and export controls when the download starts directly from a click. Gated like a click: a final-action control needs request_final_action_approval with next_tool_name:"browser_click_and_download" (in the in-app browser it is left for the user). The result says "File saved", "Click done, no file", or OUTCOME UNKNOWN when it cannot tell whether the click was sent (observe before retrying). Returns a compact ack unless observe="snapshot".',
         parameters: {
           type: 'object',
           required: ['ref'],
           properties: {
-            ref: { type: 'number', description: '@ref number for the download trigger from the latest snapshot.' },
+            final_action_approval_id: { type: 'string', description: 'One-shot approval id from request_final_action_approval (next_tool_name:"browser_click_and_download") when the download control is a final action.' },
+            ref: { type: 'integer', minimum: 1, description: 'Whole-number @ref for the download trigger from the latest snapshot.' },
             timeout_ms: { type: 'number', description: 'Max wait time in milliseconds (default 15000, max 120000).' },
             filename_hint: { type: 'string', description: 'Optional filename to prefer when the browser suggestion is missing or generic.' },
             output_dir: { type: 'string', description: 'Workspace-relative output directory for the saved file. Default: downloads/browser.' },
@@ -486,12 +487,12 @@ export function getBrowserToolDefinitions(): any[] {
       function: {
         name: 'browser_drag',
         description:
-          'Drag within the browser viewport. Use from_ref/to_ref when draggable handles appear in the snapshot, or from_x/from_y/to_x/to_y when working from browser_vision_screenshot coordinates. Useful for sliders, drag-and-drop lists, map/canvas panning, and split-pane resizers. Returns a compact ack unless observe="snapshot".',
+          'Drag within the browser viewport. Use from_ref/to_ref when draggable handles appear in the snapshot, or from_x/from_y/to_x/to_y when working from browser_vision_screenshot coordinates. Useful for sliders, drag-and-drop lists, map/canvas panning, and split-pane resizers. A drag whose start or drop is a final action (Send, Delete, Pay...) is refused before any input: ask the user to do it. Returns a compact ack unless observe="snapshot".',
         parameters: {
           type: 'object',
           properties: {
-            from_ref: { type: 'number', description: 'Optional start element @ref from the latest snapshot.' },
-            to_ref: { type: 'number', description: 'Optional end element @ref from the latest snapshot.' },
+            from_ref: { type: 'integer', minimum: 1, description: 'Optional start element whole-number @ref from the latest snapshot.' },
+            to_ref: { type: 'integer', minimum: 1, description: 'Optional end element whole-number @ref from the latest snapshot.' },
             from_x: { type: 'number', description: 'Viewport start X when dragging by coordinates.' },
             from_y: { type: 'number', description: 'Viewport start Y when dragging by coordinates.' },
             to_x: { type: 'number', description: 'Viewport end X when dragging by coordinates.' },

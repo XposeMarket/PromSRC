@@ -62,7 +62,7 @@ Shared browser modules cover API calls, websocket subscription, state, formattin
 
 ### Desktop chat tabs and staged images
 
-- `themes.css` lets the rounded desktop shell clip the first tab itself. `multi-chat-workspace.css` extends that tab's background, click target and active underline to the rounded shell's left edge without a left divider. The label keeps its existing inner padding, and the square shell keeps the standard tab inset.
+- `themes.css` lets the rounded desktop shell clip the first tab itself. `multi-chat-workspace.css` extends that tab's background, click target and active underline to the rounded shell's left edge without a left divider. The label keeps its inner padding. Closing the sidebar preserves the same 14px corner, flush tab and click target as the expanded sidebar.
 - `ChatPage.js` → `renderChatFilePills()` keeps long image names compact in the main desktop composer; hover for the full filename. Click the image chip or activate it from the keyboard to open `openImgPreview()` without sending or uploading the draft. Escape, the close button, or a click outside the image dismisses it; the separate remove button still removes just that file. Mobile has its own composer and tab layout.
 
 ### Chat and tool activity
@@ -251,6 +251,7 @@ Expanded desktop Sources keeps its place on the right and the chat column moves 
 
 ### Sources repo linking and Timeline layout (fix/sources-git-linking, Nov 28)
 - **Where the repo comes from.** Branch, Git tab and PR rows come from `/api/coding/context` (`src/gateway/coding/workspace-context.ts`), which discovers repositories from the paths in each assistant message's `fileChanges`. Those are written at the end of a turn by `collectTurnFileChanges`. There are two implementations:
+- **Chat responsiveness:** `getCodingWorkspaceContextAsync` collects thread roots once and reads repository snapshots asynchronously through the shared Git subprocess limiter. It uses the returned status for both the repository and files; never rebuild from synchronous cache lookups after awaiting Git. A concurrent invalidation can turn that into a gateway-wide stall.
   - the async one in `src/gateway/routes/chat.router.ts`, which runs live chat turns (injected into handle-chat/interactive-turn);
   - the sync one in `src/gateway/file-change-summary.ts`, which runs runtime recovery.
   Both share the commit-baseline helpers in `file-change-summary.ts` (`measureTurnCommitChangeAsync`, `snapshotLineDelta`). Tests: `src/gateway/routes/chat-turn-file-changes.regression.ts` and `src/gateway/file-change-summary.regression.ts`.

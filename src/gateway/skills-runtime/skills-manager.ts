@@ -17,6 +17,7 @@ import {
 } from '../../runtime/skill-routing-resolver';
 import {
   getSkillOverlayPath,
+  readOptionalSkillManifest,
   getSkillProvenancePath,
   loadSkillPackage,
   normalizeSkillRelativePathForWrite,
@@ -578,7 +579,7 @@ export class SkillsManager {
     return this.skillsStore;
   }
 
-  constructor(workspaceOrSkillsDir: string) {
+  constructor(workspaceOrSkillsDir: string, private readonly connectorsRootOverride?: string) {
     this.skillsDir = workspaceOrSkillsDir.endsWith('skills')
       ? workspaceOrSkillsDir
       : path.join(workspaceOrSkillsDir, 'skills');
@@ -628,6 +629,7 @@ export class SkillsManager {
         // signature before reading, so a change made during the warm keeps
         // the tree dirty and triggers a rescan on the next refresh.
         this.treeDirty = false;
+        this.treeChangedSinceFullScan = false;
         signature = this.computeTreeSignature();
         entries = fs.existsSync(this.skillsDir) ? fs.readdirSync(this.skillsDir, { withFileTypes: true }) : [];
       } catch (e) {
@@ -735,9 +737,36 @@ export class SkillsManager {
     return true;
   }
 
+  /**
+   * Freshness for fleet metadata audits (skill_ops audit_all / repair_metadata).
+   * Same coverage as a full scanSkills(): it reloads whenever the catalog was
+   * never scanned, the recursive watcher is unavailable, or the watcher saw ANY
+   * change under the skills tree since the last full scan (including resource-only
+   * edits that the cheap tree signature does not cover), or the last full scan
+   * is older than the safety interval (a periodic FULL scan, not signature-only,
+   * so a dropped watcher event for a resource-only change cannot persist).
+   * Otherwise the watcher proves nothing changed and the ~1-2 s reload is skipped.
+   */
+  refreshSkillsForAudit(): boolean {
+    if (
+      !this.scannedOnce
+      || !this.treeWatcherActive
+      || this.treeChangedSinceFullScan
+      || this.lastConnectorSignature !== this.connectorSignature()
+      || Date.now() - this.lastScanAt >= SKILL_TREE_SAFETY_RECHECK_MS
+    ) {
+      this.scanSkills();
+      return true;
+    }
+    return false;
+  }
+
   private treeWatcher: fs.FSWatcher | null = null;
   private treeWatcherActive = false;
   private treeDirty = true;
+  // Set by any watcher event; cleared only by a full scan (refreshSkillsIfChanged
+  // clears treeDirty after a signature-only check, which must not hide resource edits from audits).
+  private treeChangedSinceFullScan = true;
   private lastSignatureCheckAt = 0;
 
   private ensureTreeWatcher(): void {
@@ -749,10 +778,12 @@ export class SkillsManager {
         // except the .manifests overlay, which the signature tracks.
         if (name && /^[._]/.test(name) && !name.startsWith('.manifests')) return;
         this.treeDirty = true;
+        this.treeChangedSinceFullScan = true;
       });
       watcher.on('error', () => {
         this.treeWatcherActive = false;
         this.treeDirty = true;
+        this.treeChangedSinceFullScan = true;
         try { watcher.close(); } catch {}
         this.treeWatcher = null;
       });
@@ -767,6 +798,7 @@ export class SkillsManager {
   scanSkills(knownSignature?: string): void {
     this.ensureTreeWatcher();
     this.treeDirty = false;
+    this.treeChangedSinceFullScan = false;
     this.lastSignatureCheckAt = Date.now();
     this.lastTreeSignature = knownSignature || this.computeTreeSignature();
     this.scannedOnce = true;
@@ -791,12 +823,41 @@ export class SkillsManager {
    * `connector-<id>` unless the workspace already has a skill with that id
    * (user copies always win).
    */
-  private scanConnectorSkillsInto(target: Map<string, Skill>): void {
-    let connectorsRoot = '';
+  private lastConnectorSignature = '';
+
+  private connectorsRoot(): string {
+    if (this.connectorsRootOverride) return this.connectorsRootOverride;
     try {
       const { resolveBundledExtensionsDir } = require('../../extensions/loader');
-      connectorsRoot = path.join(resolveBundledExtensionsDir(), 'connectors');
-    } catch { return; }
+      return path.join(resolveBundledExtensionsDir(), 'connectors');
+    } catch { return ''; }
+  }
+
+  private connectorSignature(): string {
+    const root = this.connectorsRoot();
+    const parts: string[] = [];
+    const visit = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) visit(p);
+        else { const s = fs.statSync(p); parts.push(`${p}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`); }
+      }
+    };
+    if (root && fs.existsSync(root)) try {
+      for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!e.isDirectory() || e.name.startsWith('_')) continue;
+        for (const sub of ['skill', '.manifests']) {
+          const dir = path.join(root, e.name, sub);
+          if (fs.existsSync(dir)) visit(dir);
+        }
+      }
+    } catch { return `unavailable:${Date.now()}`; }
+    return JSON.stringify(parts);
+  }
+
+  private scanConnectorSkillsInto(target: Map<string, Skill>): void {
+    this.lastConnectorSignature = this.connectorSignature();
+    const connectorsRoot = this.connectorsRoot();
     if (!connectorsRoot || !fs.existsSync(connectorsRoot)) return;
     for (const entry of fs.readdirSync(connectorsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith('_')) continue;
@@ -1385,8 +1446,15 @@ export class SkillsManager {
         zip.file(`${skill.id}/${rel}`, fs.readFileSync(abs));
       }
     }
-    if (skill.manifestSource === 'overlay' && skill.manifestPath && fs.existsSync(skill.manifestPath)) {
-      zip.file(`${skill.id}/skill.json`, fs.readFileSync(skill.manifestPath));
+    // Bake the Prometheus overlay into the exported skill.json so metadata edits
+    // (update_metadata / manifest_write) survive export + reimport. The overlay
+    // lives outside the skill folder (.manifests/<id>.skill.json); when a native
+    // skill.json also exists, manifestPath points at the native file, so the
+    // overlay must be read and merged the same way loadSkillPackage merges it.
+    const overlay = skill.overlayPath && readOptionalSkillManifest(skill.overlayPath);
+    if (overlay) {
+      const native = readOptionalSkillManifest(path.join(root, 'skill.json'));
+      zip.file(`${skill.id}/skill.json`, JSON.stringify({ ...native, ...overlay }, null, 2) + '\n');
     }
     const buffer: Buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
     const out = outputPath
@@ -1402,7 +1470,9 @@ export class SkillsManager {
     if (!skill) throw new Error(`Skill "${id}" not found`);
     const source = String(skill.provenance?.source || '').trim();
     if (!source) throw new Error(`Skill "${id}" has no provenance source`);
-    return this.importBundles(source, { overwrite: options?.overwrite !== false });
+    const folder = skill.provenance?.upstreamFolder;
+    if (folder != null && typeof folder !== 'string') throw new Error(`Skill "${id}" has an invalid upstream folder in provenance`);
+    return this.installBundles(source, { id: skill.id, overwrite: options?.overwrite !== false }, folder ?? null);
   }
 
   listChangeLedger(skillId?: string, limit = 20): SkillChangeLedgerEntry[] {
@@ -1450,6 +1520,10 @@ export class SkillsManager {
   }
 
   async importBundles(source: string, options?: SkillImportOptions): Promise<Skill[]> {
+    return this.installBundles(source, options);
+  }
+
+  private async installBundles(source: string, options?: SkillImportOptions, upstreamFolder?: string | null): Promise<Skill[]> {
     const sourceText = String(source || '').trim();
     if (!sourceText) throw new Error('source is required');
     const overwrite = options?.overwrite === true;
@@ -1459,7 +1533,15 @@ export class SkillsManager {
 
     try {
       const staged = await stageSkillBundleSource(sourceText, tempRoot);
-      const roots = findBundleRoots(staged);
+      const folderOf = (root: string) => root === tempRoot ? '.' : path.basename(root);
+      let roots = findBundleRoots(staged);
+      if (upstreamFolder === null) {
+        if (roots.length !== 1) throw new Error(`No upstream folder in provenance; expected exactly one skill root, found ${roots.length}`);
+      } else if (upstreamFolder !== undefined) {
+        const folder = roots.length === 1 && roots[0] === tempRoot && upstreamFolder.startsWith('.import-') ? '.' : upstreamFolder;
+        roots = roots.filter(root => folderOf(root) === folder);
+        if (roots.length !== 1) throw new Error(`Upstream folder "${upstreamFolder}" is ${roots.length ? 'ambiguous' : 'missing'} in source`);
+      }
       if (!roots.length) throw new Error('No skill.json or SKILL.md found in bundle source');
       if (options?.id && roots.length !== 1) throw new Error('id override can only be used when importing a single skill bundle');
 
@@ -1496,7 +1578,7 @@ export class SkillsManager {
           sourceType: classifyImportSource(sourceText),
           source: sourceText,
           importedAt: new Date().toISOString(),
-          upstreamFolder: path.basename(root),
+          upstreamFolder: folderOf(root),
           prometheusImportedVersion: 1,
           compatibilityAudit: {
             status: audit.status,
@@ -1829,7 +1911,7 @@ async function stageSkillBundleSource(source: string, tempRoot: string): Promise
   if (stat.isDirectory()) {
     const target = path.join(tempRoot, path.basename(resolved));
     fs.cpSync(resolved, target, { recursive: true, force: false });
-    return findBundleRoot(target);
+    return target;
   }
   if (stat.isFile() && resolved.toLowerCase().endsWith('.zip')) {
     return extractZipBuffer(fs.readFileSync(resolved), tempRoot);
@@ -1859,13 +1941,7 @@ async function extractZipBuffer(buffer: Buffer, tempRoot: string): Promise<strin
   });
 
   await Promise.all(writes);
-  return findBundleRoot(tempRoot);
-}
-
-function findBundleRoot(root: string): string {
-  const candidates = findBundleRoots(root);
-  if (!candidates.length) throw new Error('No skill.json or SKILL.md found in bundle');
-  return candidates.sort((a, b) => a.length - b.length)[0];
+  return tempRoot;
 }
 
 function findBundleRoots(root: string): string[] {

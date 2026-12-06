@@ -123,6 +123,7 @@ async function measureAlignment(page) {
 
 // Measurements of the Keyboard shortcuts panel (card, site picker, toolbar, tab strip).
 async function measureShortcuts(page) {
+  await checkInterior(page);
   return page.evaluate(() => {
     const need = (sel) => { const el = document.querySelector(sel); if (!el) throw new Error(`missing ${sel}`); return el; };
     const rect = (el) => el.getBoundingClientRect();
@@ -195,6 +196,20 @@ function save(name, data) {
 async function staticPanelIds(page) {
   return page.evaluate(() => [...document.querySelectorAll('#settings-modal [id^="settings-panel-"]')]
     .filter((p) => p.children.length > 0).map((p) => p.id));
+}
+
+// Exercise the shared row in the actual stylesheet cascade, without touching any settings.
+async function checkInterior(page) {
+  const measure = await page.evaluate(() => {
+    const row = document.createElement('div');
+    row.className = 'sk-row';
+    document.querySelector('#settings-modal').append(row);
+    const style = getComputedStyle(row);
+    const result = [style.paddingInlineStart, style.paddingBlockStart, style.columnGap];
+    row.remove();
+    return result;
+  });
+  assert.deepEqual(measure, ['16px', '12px', page.viewportSize().width <= 760 ? '8px' : '12px']);
 }
 
 async function runDesktop(browser) {

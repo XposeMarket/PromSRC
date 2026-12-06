@@ -71,6 +71,7 @@ function mcpServerId(context: ConnectionAdapterContext): string {
   return String(context.attempt.plan?.strategy.configuration?.mcpServerId || context.attempt.serviceId);
 }
 
+export function hasActivePrivateEntry(): boolean { return Array.from(runtimeCache().values()).some(r=>r.secureInput.hasActiveEntry()); }
 export function getConnectionRuntime() {
   const configDir = getConfig().getConfigDir();
   const cached = runtimeCache().get(configDir);

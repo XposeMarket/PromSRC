@@ -256,9 +256,8 @@ assert.doesNotMatch(attachments, /^const \w+: any = require\('(?:xlsx|mammoth|pd
 const server = read('src/gateway/server-v2.ts');
 assert.match(server, /seenFolders\.has\(folderKey\(dir\)\)/, 'each real skills folder is seeded once');
 assert.match(server, /seedBundledSkillsIntoDir\(dir, bundledSkillsDir, triggerBaseline, \{ stampFile \}\)/, 'boot seeding skips unchanged inputs (stamp)');
-// Compiled module pack: imported first by the gateway, the CLI supervisor and every worker entry.
-assert.match(server, /^\/\/[^\n]*\n\/\/[^\n]*\nimport '\.\.\/boot\/module-pack\.js';/m, 'module pack is the first gateway import');
-assert.ok(server.indexOf("import '../boot/module-pack.js'") < server.indexOf("import '../security/secure-access-owner-boot.js'"));
+// Only the owner-secret scrub may precede the compiled module pack in the gateway.
+assert.deepEqual(server.match(/^import .*$/gm).slice(0, 3).map(s=>s.trim()), ["import '../security/secure-access-owner-boot.js';", "import '../boot/module-pack.js';", "import '../security/vault-key-bootstrap.js';"], 'scrub inherited credentials first, then install pack before runtime imports');
 assert.match(read('src/cli/index.ts'), /^#!\/usr\/bin\/env node\n\n\/\/[^\n]*\nimport '\.\.\/boot\/module-pack\.js';/, 'module pack is the first CLI import');
 for (const worker of ['process/context-build-worker', 'process/memory-search-worker', 'process/memory-index-worker', 'process/model-call-worker',
   'process/terminal-workspace-worker', 'audit/audit-ops-worker', 'brain/activity-package-worker', 'threads/session-search-worker']) {

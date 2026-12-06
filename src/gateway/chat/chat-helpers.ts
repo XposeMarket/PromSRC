@@ -1401,6 +1401,7 @@ export function evaluateBrowserSnapshotQuality(snapshot: string, snapshotElement
 
 export interface HandleChatResult {
   /** Diagnostic-only reply: no model final or completed tool results to report. */
+  terminalFailure?: 'provider_failure' | 'missing_final';
   noResultFailure?: 'provider_failure' | 'missing_final';
   usageLimitPaused?: boolean;
   type: 'chat' | 'execute';

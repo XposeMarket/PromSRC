@@ -8,7 +8,7 @@ import { promisify } from 'util';
 import { getConfig } from '../config/config.js';
 import { getActiveWorkspace, getActiveAllowedWorkspaces, hasActiveWorkspaceScope, isPathInAnyWorkspace } from './workspace-context.js';
 import { ToolResult } from '../types.js';
-import { createWorkspaceSnapshot, toSnapshotRef } from '../workspace-history';
+import { createWorkspaceSnapshot, sealSnapshot, toSnapshotRef } from '../workspace-history';
 import { isCanonicalPathInsideSync } from './workspace-boundary.js';
 import { jsonEditGuardError } from './json-edit-guard.js';
 import {
@@ -131,7 +131,7 @@ function snapshotBeforeMutation(absPath: string, operation: string, displayPath?
 }
 
 function withWorkspaceSnapshots<T extends ToolResult>(result: T, snapshots: Array<ReturnType<typeof snapshotBeforeMutation>>): T {
-  const refs = snapshots.filter(Boolean);
+  const refs = snapshots.map(ref => sealSnapshot(resolveWorkspaceRoot(), ref)).filter(Boolean);
   if (!refs.length) return result;
   return {
     ...result,
@@ -815,8 +815,9 @@ export async function executeAppend(args: AppendArgs): Promise<ToolResult> {
     const pathCheck = isPathAllowed(abs);
     if (!pathCheck.allowed) return { success: false, error: pathCheck.reason };
     await fs.mkdir(path.dirname(abs), { recursive: true });
+    const snapshot = snapshotBeforeMutation(abs, 'append', args.path);
     await fs.appendFile(abs, args.content, 'utf-8');
-    return { success: true, data: { path: abs } };
+    return withWorkspaceSnapshots({ success: true, data: { path: abs } }, [snapshot]);
   } catch (err: any) {
     return { success: false, error: `Append failed: ${err.message}` };
   }
@@ -1528,6 +1529,7 @@ export async function executeApplyWorkspacePatchset(args: ApplyWorkspacePatchset
       } else {
         results.push({ filename: String(filename), op, ok: false, error: `Unknown op: ${op}` });
       }
+      if (results.at(-1)?.ok && snapshots.length) snapshots[snapshots.length - 1] = sealSnapshot(resolveWorkspaceRoot(), snapshots[snapshots.length - 1]);
     } catch (err: any) {
       results.push({ filename: String(filename), op, ok: false, error: err.message });
     }
@@ -1541,7 +1543,7 @@ export async function executeApplyWorkspacePatchset(args: ApplyWorkspacePatchset
       : `❌ [${r.op}] ${r.filename}${r.error ? ': ' + r.error : ''}`
     ).join('\n\n'),
     ...(failed.length ? { error: `${failed.length}/${results.length} edits failed` } : {}),
-  }, failed.length === 0 ? snapshots : []);
+  }, snapshots.filter(ref => ref?.postState !== undefined));
 }
 
 export const applyWorkspacePatchsetTool = {

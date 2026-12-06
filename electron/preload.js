@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('prometheusApp', {
   setTitleBarTheme: (theme = {}) => ipcRenderer.invoke('window:titlebar-theme', {
     color: String(theme?.color || ''),
     symbolColor: String(theme?.symbolColor || ''),
+    palette: Array.isArray(theme?.palette) ? theme.palette.slice(0,6) : null,
   }),
 });
 
@@ -103,6 +104,8 @@ contextBridge.exposeInMainWorld('prometheusOwnerConsent', {
     method: String(payload?.method || 'POST'), path: String(payload?.path || ''),
     body: typeof payload?.body === 'string' ? payload.body : '', detail: String(payload?.detail || '').slice(0, 160),
   }),
+  openInlinePluginKey: id => ipcRenderer.invoke('plugin-key:open', id, 'inline'),
+  openPluginKey: id => ipcRenderer.invoke('plugin-key:open', id),
   status: () => ipcRenderer.invoke('owner-consent:status'),
 });
 

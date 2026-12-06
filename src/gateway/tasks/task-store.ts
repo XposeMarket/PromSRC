@@ -487,6 +487,20 @@ function taskFilePath(id: string): string {
   return storageFilePath(getTasksDir(), id, '.json', 'task id');
 }
 
+/**
+ * Read-only callers: a task record's file path without creating the tasks
+ * directory (null when the directory is missing or the id is unusable).
+ */
+export function peekTaskFilePath(id: string): string | null {
+  try {
+    if (!isSafeStorageId(id)) return null;
+    const dir = resolveConfinedStoragePath(getStateBaseDir(), TASKS_DIR_NAME, { createRoot: false, label: 'tasks directory' });
+    return resolveConfinedStoragePath(dir, `${id}.json`, { createRoot: false, label: 'task id file' });
+  } catch {
+    return null;
+  }
+}
+
 function indexFilePath(): string {
   return resolveConfinedStoragePath(getTasksDir(), '_index.json', { label: 'task index' });
 }

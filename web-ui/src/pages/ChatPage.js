@@ -1,4 +1,5 @@
 import { createSourcePanelData } from '../components/source-panel-data.js';
+import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
@@ -49,6 +50,7 @@ import { createDesktopSendChatRuntime } from '../features/chat/runtime/desktop-s
 import { composerDraftKey, readComposerDraft, saveComposerDraft, saveDesktopComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { isManualCompactRow, isManualCompactRowPersistable, isManualCompactStatusRow, manualCompactMergeKey } from '../features/chat/core/manual-compact.js';
+import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
 import { fillMissingRowFields, userRowIdentity } from '../features/chat/core/chat-user-row-identity.js';
 import { createDesktopManualCompact } from '../features/chat/runtime/desktop-manual-compact.js';
 // Manual /compact: a maintenance request, never a model turn. Context is resolved lazily.
@@ -5046,11 +5048,6 @@ function updateBrowserAgentCursorOverlay(cursorEl, frameEl, state = getBrowserCa
   cursorEl.style.opacity = '1';
   cursorEl.dataset.kind = String(cursor.kind || 'move');
   cursorEl.dataset.phase = String(cursor.phase || 'active');
-  const label = cursorEl.querySelector('[data-browser-agent-cursor-label]');
-  if (label) {
-    const text = String(cursor.label || '').trim();
-    label.textContent = text ? truncateBrowserPreview(text, 42) : 'Prometheus';
-  }
 }
 
 function receiveBrowserAgentCursor(msg) {
@@ -7940,7 +7937,7 @@ async function _loadSessionFromServer(id, options = {}) {
       if (options.fullProcess === true) params.set('fullProcess', '1');
     }
     const query = params.toString();
-    const data = await fetchJsonWithTimeout(
+    const data = options.initialPage ?? await fetchJsonWithTimeout(
       `/api/sessions/${encodeURIComponent(id)}${query ? `?${query}` : ''}`,
       10000,
       { throwOnHttpError: true, throwOnError: true, signal: options.signal },
@@ -8451,7 +8448,7 @@ function restoreDesktopComposerAfterFailedSend(sessionId, message) {
   updateDesktopComposerSendButton();
 }
 
-function syncActiveChat() {
+function syncActiveChat(deferPanelsForGeneration = 0) {
   syncWsStreamFocus();
   syncDesktopComposerDraft();
   const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
@@ -8541,13 +8538,27 @@ function syncActiveChat() {
     }
   }
   renderMainGoalStrip();
-  renderChatMessages();
-  renderProcessLog();
-  renderProgressPanel();
-  // Reset session list pagination when loading fresh sessions
-  if (typeof window._sessionShowCount !== 'undefined') window._sessionShowCount = 20;
-  if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
-  if (typeof window.updateStats === 'function') window.updateStats([]);
+  const timeline = document.getElementById('chat-messages');
+  const restored = deferPanelsForGeneration && timeline && !window.sideChatSplitOpen && !window.backgroundAgentDetailId && !window.currentCreativeMode
+    && swapKeyedTimelineSession(timeline, sess.id, { namespace: 'desktop-main', scroller: timeline, maxSessions: 8 })
+    && !timeline.querySelector('.chat-session-load-notice');
+  if (restored) {
+    timeline.dataset.streamSession = sess.id;
+    timeline.dataset.streamHistoryCount = String(window.chatHistory.length);
+  } else renderChatMessages();
+  const renderSecondaryPanels = () => {
+    if (restored) renderChatMessages();
+    renderProcessLog();
+    renderProgressPanel();
+    if (typeof window._sessionShowCount !== 'undefined') window._sessionShowCount = 20;
+    window.renderSessionsList?.();
+    window.updateStats?.([]);
+  };
+  if (deferPanelsForGeneration) {
+    requestAnimationFrame(() => setTimeout(() => {
+      if (deferPanelsForGeneration === desktopSessionOpenGeneration && sess?.id === window.activeChatSessionId) renderSecondaryPanels();
+    }, 0));
+  } else renderSecondaryPanels();
   // Restore canvas tabs for this session (re-fetch content from disk)
   canvasTabs = [];
   activeCanvasTabId = null;
@@ -8847,15 +8858,22 @@ async function _openSession(id, generation) {
   window.activeChatSessionId = id;
   setAgentSessionId(id);
   let sess = window.chatSessions.find(s => s.id === id);
+  let initialPage;
+  try { desktopSessionOpenAbort?.abort(); } catch {}
+  const openAbort = new AbortController();
+  desktopSessionOpenAbort = openAbort;
   if (!sess) {
+    setDesktopSessionLoadState(id, 'loading', { message: 'Loading this chat…' });
+    syncActiveChat();
     // Opened before startup summaries arrived (stream recovery, deep link,
     // restart continuity) or the chat is outside the 160-summary window. The
     // old path returned `missing_session` without ever fetching, and because
     // this open also claimed the navigation generation, startup gave up too:
     // the chat stayed stuck on whatever tiny local stub existed.
     try {
-      const probe = await fetchJsonWithTimeout(`/api/sessions/${encodeURIComponent(id)}?historyLimit=20&processLimit=20&includeToolLog=0`, 6000);
+      const probe = await fetchJsonWithTimeout(`/api/sessions/${encodeURIComponent(id)}?historyLimit=80&processLimit=240&includeToolLog=0`, 10000, { signal: openAbort.signal });
       if (probe?.session?.id === id && generation === desktopSessionOpenGeneration) {
+        initialPage = probe;
         sess = window.chatSessions.find(s => s.id === id);
         if (!sess) {
           window.chatSessions.unshift(sessionStubFromServer(probe.session));
@@ -8865,31 +8883,26 @@ async function _openSession(id, generation) {
       }
     } catch {}
   }
-  setDesktopSessionLoadState(id, 'loading', {
-    message: 'Loading this chat…',
-  });
+  if (generation !== desktopSessionOpenGeneration || window.activeChatSessionId !== id) return null;
   // Startup keeps lightweight stubs for boot performance. Hydrate only the
   // selected session before its first paint so it cannot masquerade as a new
   // chat while the authoritative server refresh is in flight.
   hydrateStoredSessionStubForOpen(sess);
+  const warm = !!sess?.history?.length;
+  setDesktopSessionLoadState(id, warm ? 'ready' : 'loading', { message: 'Loading this chat…' });
   // Paint the locally cached session immediately. The server refresh below is
   // still authoritative, but opening a thread should never make the user wait
   // for history before the composer and selected model respond to the click.
   if (typeof window._maybeClearProjectState === 'function') {
     window._maybeClearProjectState(id);
   }
-  syncActiveChat();
-  // Opening chats back-to-back used to leave every earlier history fetch
-  // running (and later merging/saving multi-MB histories), so loads piled up.
-  // Cancel the previous open's fetch; this open owns the page now.
-  try { desktopSessionOpenAbort?.abort(); } catch {}
-  const openAbort = new AbortController();
-  desktopSessionOpenAbort = openAbort;
+  if (!initialPage) syncActiveChat(warm ? generation : 0);
   const loadResult = sess
     ? await _loadSessionFromServer(id, {
         force: true,
         recovery: sess.activeRun === true || !!readDesktopActiveChatRun(id),
         signal: openAbort.signal,
+        initialPage,
       })
     : { ok: false, reason: 'missing_session' };
   if (desktopSessionOpenAbort === openAbort) desktopSessionOpenAbort = null;
@@ -12393,7 +12406,11 @@ function renderArtifacts(artifacts) {
     .map((a) => normalizePresentedMediaFile(a))
     .filter(Boolean);
   const mediaKeys = new Set(mediaCards.map((file) => file.path));
+  const seenAttempts = new Set();
   const cards = rows.filter((a) => {
+    const attemptId = a?.type === 'connection_card' && (a.attempt || a).id;
+    if (attemptId && seenAttempts.has(attemptId)) return false;
+    if (attemptId) seenAttempts.add(attemptId);
     const locationTarget = normalizeCanvasPath(String(a?.to_path || a?.path || a?.from_path || '').trim());
     return !locationTarget || !mediaKeys.has(locationTarget);
   }).map((a, idx) => {
@@ -12475,6 +12492,7 @@ function renderConnectionCardArtifact(artifact) {
   const state = String(attempt?.state || 'requested');
   const summary = String(attempt?.plan?.summary || artifact?.summary || '');
   const scopes = Array.isArray(action?.scopes) ? action.scopes : [];
+  if (id && attempt?.serviceId && (['api-key', 'setup-token', 'connector-oauth', 'mcp-oauth'].includes(attempt.plan?.strategy?.adapter) || action?.type === 'secure-input' || attempt.metadata?.protectedPluginSetup)) return renderDesktopConnectionCard(attempt);
   const idArg = encodeInlineJsString(id);
   let controls = '';
   if (state === 'awaiting_approval') controls = `<button class="artifact-btn" onclick="connectionCardContinue(${idArg}, {approved:true}, this)">Approve and continue</button>`;
@@ -12528,6 +12546,7 @@ async function connectionCardRefresh(attemptId, button) {
   } catch (error) { showToast?.('Refresh failed', String(error?.message || error), 'error', 3000); }
 }
 
+installDesktopConnectionCards(document, api);
 window.connectionCardContinue = connectionCardContinue;
 window.connectionCardOAuth = connectionCardOAuth;
 window.connectionCardSecureInput = connectionCardSecureInput;
@@ -12540,7 +12559,7 @@ wsEventBus.on('connection_attempt_updated', (event) => {
   const attempt = event?.attempt;
   const id = String(attempt?.id || '').trim();
   if (!id) return;
-  document.querySelectorAll(`[data-connection-attempt="${CSS.escape(id)}"]`).forEach((card) => {
+  document.querySelectorAll(`.connection-card[data-connection-attempt="${CSS.escape(id)}"]`).forEach((card) => {
     card.outerHTML = renderConnectionCardArtifact({ type: 'connection_card', attempt });
   });
 });
@@ -14398,13 +14417,10 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
   return visibleHistory.map(({ msg, originalIndex, key, signature }) => {
     // The status row is not an answer: only the existing compaction break.
     if (isManualCompactStatusRow(msg)) return desktopManualCompact.renderStatusRow(msg, originalIndex, key, signature);
-    const isSyntheticTimerTrigger =
-      String(msg?.channelLabel || '').toLowerCase() === 'timer'
-      && msg.role === 'user'
-      && /^\s*\[Timer fired\]/i.test(String(msg?.content || ''));
-    if (isSyntheticTimerTrigger) return '';
+    const trigger = automationTriggerLabel(msg, options.sessionId || window.activeChatSessionId);
+    if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
     const isTelegramMsg = String(msg?.channel || '').toLowerCase() === 'telegram';
-    const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer' || /^\s*\[Timer fired\]/i.test(String(msg?.content || ''));
+    const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer';
     const isGoalMsg = String(msg?.channelLabel || '').toLowerCase() === 'goal';
     const isSideBoundary = msg?.sideChatBoundary === true;
     const channelTag = isTelegramMsg
@@ -16532,7 +16548,22 @@ function reconcileChatHistoryAfterMerge(history) {
     if (userId) seenUserIds.set(userId, out.length);
     out.push(msg);
   }
-  return out;
+  // A partial cache can contain the completed reply before hydration adds its prompt.
+  // Anchor by request, not by wall clock (uploads, steers and recovery have independent times).
+  const replies = new Map();
+  const before = new Map();
+  const moved = new Set();
+  for (const row of out) {
+    const identity = userRowIdentity(row);
+    const id = identity.startsWith('req:') ? identity.slice(4) : String(row.clientRequestId || row._clientRequestId || '').trim();
+    if (!id || row.workflowGroupId?.startsWith?.('voice_exchange_')) continue;
+    if (isAssistantLikeMessage(row) && !replies.has(id)) replies.set(id, row);
+    if (identity === `req:${id}` && row.channelLabel !== 'steer' && replies.has(id) && !before.has(replies.get(id))) {
+      before.set(replies.get(id), row);
+      moved.add(row);
+    }
+  }
+  return moved.size ? out.flatMap(row => moved.has(row) ? [] : before.has(row) ? [before.get(row), row] : [row]) : out;
 }
 
 function chatMessageRichnessScore(msg) {
@@ -44822,6 +44853,7 @@ window.__PROM_UNIFIED_DESKTOP_CHAT = {
   renderLiveMessage: renderUnifiedDesktopLiveMessageHtml,
   renderComposer: renderUnifiedDesktopComposerHtml,
   renderLiveTrace: renderLiveTurnTrace,
+  renderFileChanges,
 };
 window.renderAssistantGeneratedImages = renderAssistantGeneratedImages;
 window.pcUpdateProductCarouselArrows = pcUpdateProductCarouselArrows;

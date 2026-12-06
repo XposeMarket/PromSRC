@@ -37,6 +37,49 @@ export function boundedBrowserSnapshot(value: unknown): string {
   return `${snapshot.slice(0, MAX_CACHED_BROWSER_SNAPSHOT_CHARS)}\n[Snapshot truncated to the gateway cache limit.]`;
 }
 
+type InAppSnapshotElement = { ref?: unknown; role?: unknown; tag?: unknown; name?: unknown; selector?: unknown; isInput?: unknown; frame?: unknown };
+
+const oneLine = (value: unknown, max: number): string => String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/**
+ * Render an in-app snapshot from Electron's structured elements, whole rows
+ * only, within `budget` characters. The returned `elements` are exactly the
+ * rows in `text`: a ref that did not fit (or had no whole-number ref) is not
+ * returned, so it can neither act nor request approval. Rows are rendered from
+ * structured fields; page text is never parsed back into authority. Same row
+ * format as electron/native-browser-frames.js formatNativeSnapshot.
+ */
+export function renderInAppSnapshotRows(
+  result: { title?: unknown; url?: unknown; elements?: unknown },
+  budget = MAX_CACHED_BROWSER_SNAPSHOT_CHARS,
+): { text: string; elements: InAppSnapshotElement[]; omitted: number } {
+  const all = (Array.isArray(result?.elements) ? result.elements : []) as InAppSnapshotElement[];
+  const usable = all.filter((el) => typeof el?.ref === 'number' && Number.isSafeInteger(el.ref) && (el.ref as number) > 0);
+  const header = [
+    `Page: ${oneLine(result?.title || result?.url, 300)}`,
+    `URL: ${oneLine(result?.url, 2000)}`,
+    `Elements (${usable.length}):`,
+  ];
+  const footerReserve = 260;
+  let used = header.join('\n').length;
+  const rows: string[] = [];
+  const shown: InAppSnapshotElement[] = [];
+  for (const el of usable) {
+    const label = oneLine(el.name, 400) || oneLine(el.selector, 200) || oneLine(el.tag, 40);
+    const row = `@${el.ref} [${el.isInput === true ? 'INPUT ' : ''}${oneLine(el.role, 60) || oneLine(el.tag, 40) || 'element'}] ${label}${el.frame ? ` (in frame ${oneLine(el.frame, 120)})` : ''}`;
+    if (used + 1 + row.length > Math.max(0, budget - footerReserve)) break;
+    rows.push(row);
+    shown.push(el);
+    used += 1 + row.length;
+  }
+  const omitted = usable.length - shown.length;
+  const footer = omitted > 0
+    ? [`[Element list cut at ${shown.length} of ${usable.length} to fit this result. The ${omitted} refs after @${shown.length ? shown[shown.length - 1].ref : 0} were not shown and cannot be used; scroll or narrow the page and observe again.]`]
+    : [];
+  return { text: [...header, ...rows, ...footer].join('\n'), elements: shown, omitted };
+}
+
+
 export function browserWorkspaceRoot(): string {
   const globalWorkspace = getConfig().getConfig().workspace.path;
   return getActiveWorkspace(globalWorkspace);

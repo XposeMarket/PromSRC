@@ -27,7 +27,7 @@ const MAX_ENTRIES = 256;
 
 interface Entry { at: number; value: string }
 const cache = new Map<string, Entry>();
-const refreshing = new Map<string, Promise<void>>();
+const refreshing = new Map<string, Promise<string>>();
 // Bumped on invalidation so a refresh that started before a git write cannot
 // repopulate the cache with pre-write output.
 
@@ -134,16 +134,16 @@ export function backgroundGitStats(): { active: number; queued: number; max: num
   return { active: activeBackgroundGit, queued: backgroundGitQueue.length, max: MAX_BACKGROUND_GIT };
 }
 
-function refreshInto(key: string, refresh: () => Promise<string>): Promise<void> {
+function refreshInto(key: string, refresh: () => Promise<string>): Promise<string> {
   const pending = refreshing.get(key);
   if (pending) return pending;
   const gen = generation;
   const job = acquireBackgroundGit()
     .then(() => refresh()
-      .then((value) => { if (gen === generation) store(key, value, Date.now()); })
-      .catch(() => { /* leave the cache as is; the sync path still works */ })
+      .then((value) => { if (gen === generation) store(key, value, Date.now()); return value; })
+      .catch(() => cache.get(key)?.value ?? '')
       .finally(releaseBackgroundGit))
-    .finally(() => { refreshing.delete(key); });
+    .finally(() => { if (refreshing.get(key) === job) refreshing.delete(key); });
   refreshing.set(key, job);
   return job;
 }
@@ -192,16 +192,19 @@ export function findGitRootByWalk(startDir: string): string | null {
  * roots (or the roots themselves); omit it to warm everything used recently.
  * Resolves when the refreshes settle or after `maxWaitMs`, whichever is first.
  */
+export async function readCachedGitAsync(root: string, args: string[], mode: 'raw' | 'trim' = 'trim'): Promise<string> {
+  const key = gitReadCacheKey(root, args, mode);
+  const hit = cache.get(key);
+  const refresh = () => runGitReadAsync(root, args, { timeout: 15_000, mode });
+  if (hit && Date.now() - hit.at < STALE_MAX_MS) {
+    if (Date.now() - hit.at >= TTL_MS) void refreshInto(key, refresh);
+    return hit.value;
+  }
+  return refreshInto(key, refresh);
+}
+
 export async function primeGitReads(root: string, reads: Array<{ args: string[]; mode?: 'raw' | 'trim' }>): Promise<void> {
-  await Promise.all(reads.map(async ({ args, mode = 'trim' }) => {
-    const key = gitReadCacheKey(root, args, mode);
-    const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < STALE_MAX_MS) {
-      if (Date.now() - hit.at >= TTL_MS) void refreshInto(key, () => runGitReadAsync(root, args, { timeout: 15_000, mode }));
-      return;
-    }
-    await refreshInto(key, () => runGitReadAsync(root, args, { timeout: 15_000, mode }));
-  }));
+  await Promise.all(reads.map(({ args, mode }) => readCachedGitAsync(root, args, mode)));
 }
 
 export async function warmGitReads(roots?: string[], maxWaitMs = 20_000): Promise<number> {
@@ -251,9 +254,10 @@ export async function settleGitReadRefreshes(): Promise<void> {
 /** Drop cached reads for a repo (or everything) after a write. */
 export function invalidateGitReadCache(root?: string): void {
   generation += 1;
-  if (!root) { cache.clear(); return; }
+  if (!root) { cache.clear(); refreshing.clear(); return; }
   const prefix = `${norm(root)}\u0000`;
   for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k);
+  for (const k of refreshing.keys()) if (k.startsWith(prefix)) refreshing.delete(k);
 }
 
 /** Read-only git subcommands that are safe to memo briefly. */
@@ -274,7 +278,7 @@ export function runGitReadAsync(
   args: string[],
   opts: { timeout: number; maxBuffer?: number; mode: 'trim' | 'raw' },
 ): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const invocation = lockFreeGitReadOptions(args);
     execFile('git', invocation.args, {
       cwd: root,
@@ -285,6 +289,8 @@ export function runGitReadAsync(
       maxBuffer: opts.maxBuffer ?? 8 * 1024 * 1024,
     }, (err, stdout) => {
       const out = String(stdout || '');
+      // Failed status output can end mid-record. Never parse or cache it.
+      if (err && args[0] === 'status') { reject(err); return; }
       if (opts.mode === 'trim') resolve(err ? '' : out.trim());
       else resolve(out);
     });

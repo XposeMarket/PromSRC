@@ -47,6 +47,20 @@ check('confirmDefault', (v) => assert.equal(v.page, 'confirm=false'));
 check('confirmArmed', (v) => assert.equal(v.page, 'confirm=true'));
 check('promptDefault', (v) => assert.equal(v.page, 'prompt=null'));
 check('promptArmed', (v) => assert.equal(v.page, 'prompt=hi there'));
+check('confirmEmbedded', (v) => {
+  assert.deepEqual(v.ready, [true, true]);
+  assert.equal(v.xoAnswer, false, 'cross-origin embed confirm: Cancel');
+  assert.equal(v.sameAnswer, false, 'same-origin embed confirm: Cancel');
+  assert.equal(v.held, true, 'embed confirms leave the grant');
+  assert.equal(v.page, 'confirm=true', 'top-level confirm with embeds present still answered');
+  assert.equal(v.heldAfter, false);
+});
+check('readinessSelective', (v) => {
+  assert.deepEqual(v.confirmOnly, [true, false]);
+  assert.deepEqual(v.getter, [false, false]);
+  assert.equal(v.getterRan, false, 'readiness ran no page getter');
+  assert.equal(v.held, true, 'readiness used no answer');
+});
 check('notWedged', (v) => assert.equal(v.value, 42));
 check('dialogReports', (v) => {
   assert.ok(Array.isArray(v), 'reports list');
@@ -54,6 +68,7 @@ check('dialogReports', (v) => {
   assert.ok(v.some((l) => /Page dialog \(confirm\).*answered Cancel\. To answer OK instead/.test(l)), 'default confirm reported with hint');
   assert.ok(v.some((l) => /Page dialog \(confirm\).*answered OK as requested/.test(l)), 'armed confirm reported');
   assert.ok(v.some((l) => /Page dialog \(prompt\)/.test(l)), 'prompt reported');
+  assert.ok(v.some((l) => /Page dialog \(confirm\) "embedded confirm": answered Cancel\. It did not come from the main page's verified dialog channel/.test(l)), 'embedded confirm reported as unverified');
 });
 // (b) a beforeunload guard no longer fails the next navigation
 check('beforeunloadNavigation', (v) => {

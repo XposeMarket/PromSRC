@@ -3,7 +3,7 @@
 // Drives the in-app browser helper modules against real Chromium, in the same
 // shape main.js uses: a WebContentsView parked in a hidden, off-screen,
 // non-focusable host window. Writes one JSON result object to argv[2].
-const { app, BrowserWindow, WebContentsView } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -11,7 +11,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const { startFixtureServer } = require('./fixtures/inapp-browser/server.cjs');
 const {
-  installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs,
+  PROMPT_BRIDGE_CHANNEL, handlePromptBridgeIpc, installNativeDialogHandling, armNativeDialog, takeUnreportedNativeDialogs, describeNativeDialogs,
 } = require(path.join(root, 'electron/native-browser-dialogs.js'));
 const { buildNativeFillScript } = require(path.join(root, 'electron/native-browser-forms.js'));
 const { loadNativeUrlWithBudget, withNativePageTimeout, assertNativeTabUsable } = require(path.join(root, 'electron/native-browser-errors.js'));
@@ -25,6 +25,7 @@ const within = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTim
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-inapp-correctness-'));
 app.setPath('userData', userData);
+ipcMain.on(PROMPT_BRIDGE_CHANNEL, handlePromptBridgeIpc);
 app.on('window-all-closed', () => {});
 setTimeout(() => { results.watchdog = 'exceeded 100 s'; finish(4); }, 100_000).unref();
 
@@ -38,7 +39,7 @@ function finish(code = 0) {
 }
 
 function makeTab(host, partition) {
-  const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition, backgroundThrottling: false } });
+  const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(root, 'electron/inhouse-browser-preload.js'), partition, backgroundThrottling: false } });
   host.contentView.addChildView(view);
   view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
   const meta = { tabId: partition };
@@ -121,9 +122,37 @@ app.whenReady().then(async () => {
   });
   await step('promptArmed', async () => {
     await wc.executeJavaScript('window.__events = []', true);
-    await armNativeDialog(wc, meta, { accept: true, text: 'hi there' });
+    const arm = await armNativeDialog(wc, meta, { accept: true, text: 'hi there' });
+    if (!arm.promptReady) throw new Error('Real preload bridge did not attest on the fixture page');
     await cdpClick(wc, '#btn-prompt');
     return { page: await waitForEvent(wc, /^prompt=/) };
+  });
+  // #1116: embedded frames' confirms are unverified (always Cancel, grant kept);
+  // the main page's confirm on the same page still gets the grant.
+  await step('confirmEmbedded', async () => {
+    await wc.executeJavaScript('window.__events = []', true);
+    const ready = await armNativeDialog(wc, meta, { accept: true });
+    const origin = fixture.url('').replace(/\/$/, '');
+    const xo = wc.mainFrame.frames.find((f) => /^http/.test(f.url) && !f.url.startsWith(origin));
+    const same = wc.mainFrame.frames.find((f) => f.url === 'about:srcdoc');
+    const xoAnswer = await xo.executeJavaScript('confirm("embedded confirm")', true);
+    const sameAnswer = await same.executeJavaScript('confirm("srcdoc confirm")', true);
+    const held = !!meta.dialogArm;
+    await cdpClick(wc, '#btn-confirm');
+    return { ready: [ready.promptReady, ready.confirmReady], xoAnswer, sameAnswer, held, page: await waitForEvent(wc, /^confirm=/), heldAfter: !!meta.dialogArm };
+  });
+  // Readiness reads identity natively: a selectively replaced function is not
+  // ready, a page getter is never run, and the held answer is not used.
+  await step('readinessSelective', async () => {
+    await wc.executeJavaScript('window.confirm = () => true; 1', true);
+    const confirmOnly = await armNativeDialog(wc, meta, { accept: true });
+    await wc.executeJavaScript("Object.defineProperty(window, 'prompt', { configurable: true, get() { window.__getterRan = true; return () => 'page'; } }); 1", true);
+    const getter = await armNativeDialog(wc, meta, { accept: true });
+    const getterRan = await wc.executeJavaScript('window.__getterRan === true', true);
+    const held = !!meta.dialogArm;
+    meta.dialogArm = null;
+    await within(wc.loadURL(fixture.url('/')), 15_000, 'fixture reload');
+    return { confirmOnly: [confirmOnly.promptReady, confirmOnly.confirmReady], getter: [getter.promptReady, getter.confirmReady], getterRan, held };
   });
   await step('notWedged', async () => ({ value: await within(wc.executeJavaScript('6 * 7', true), 2000, 'post-dialog eval') }));
   await sleep(200);

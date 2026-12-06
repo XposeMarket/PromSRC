@@ -1,3 +1,4 @@
+import { taskLiveViews } from '../../../task-live-view';
 import { pendingReviewerRounds } from './reviewer-rounds';
 import { findResumableChatPlan } from '../../../tasks/planned-chat-runs';
 
@@ -235,7 +236,7 @@ export async function handleChatUntraced(
    * sized bubble splitting. Errors thrown by this callback are swallowed.
    */
   callerOnToken?: (token: string) => void,
-  runtimeOptions?: { offerChatTitle?: (title: string) => void; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
+  runtimeOptions?: { offerChatTitle?: (title: string) => void; requestedWorkspace?: string; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
 ): Promise<HandleChatResult> {
   const latencyStartAt = Date.now();
   // Stable key for this turn's cross-turn edit-log entries. Restart-resumed
@@ -329,7 +330,7 @@ export async function handleChatUntraced(
   // priority over the global config path. Project sessions are an explicit user
   // binding, so they remain authoritative for interactive chat as well. Ordinary
   // sessions still follow the current launcher/config to avoid stale workspaces.
-  const workspacePath = projectWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
+  const workspacePath = projectWorkspace || runtimeOptions?.requestedWorkspace || (shouldUseSessionWorkspace(executionMode, sessionWorkspace)
     ? sessionWorkspace
     : configuredWorkspace);
   const workContextConfig = (getConfig().getConfig() as any)?.work_context || {};
@@ -2203,6 +2204,7 @@ export async function handleChatUntraced(
   };
 
   const executeToolWithTelemetry = async (toolName: string, toolArgs: any, toolCallId = ''): Promise<ToolResult> => {
+    if (taskLiveViews.held(sessionId)) return {name:toolName,args:toolArgs,result:'The phone has control. Wait for handback before continuing.',error:true};
     toolDispatchCount += 1;
     const startedAt = Date.now();
     const performanceRecord = toolPerformance.find(toolCallId, undefined, toolName);
@@ -3576,6 +3578,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     else turnSignal?.addEventListener?.('abort', releaseTurnApprovals, { once: true });
   }
   for (let round = 0; ; round++) {
+    if(taskLiveViews.held(sessionId)) await taskLiveViews.waitForHandback(sessionId,()=>!!abortSignal?.aborted);
     currentProviderCallIteration = round;
     if (abortSignal?.aborted) {
       console.log(`[v2] Aborted at round ${round} — client disconnected`);
@@ -4356,7 +4359,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         response.content = named.text; // keep the message identity and provider-native replay intact
         if (named.markerOnly && !response.tool_calls?.length) {
           // Nothing to repair for naming. Preserve actual work with a local digest, never another model pass.
-          if (allToolResults.length) return { type: 'execute', text: await finishDegradedTurn('missing_final', undefined, lastPartialText, true), toolResults: allToolResults };
+          if (allToolResults.length) return { type: 'execute', terminalFailure: 'missing_final', text: await finishDegradedTurn('missing_final', undefined, lastPartialText, true), toolResults: allToolResults };
           return { type: 'chat', text: 'No final response was generated. Please retry.', noResultFailure: 'missing_final' };
         }
         if (named.title && (named.text.trim() || response.tool_calls?.length)) runtimeOptions?.offerChatTitle?.(named.title);
@@ -4386,7 +4389,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (err?.code === 'CODEX_INCOMPLETE_STREAM' || err?.providerCode === 'CODEX_INCOMPLETE_STREAM' || err?.name === 'CodexIncompleteStreamError') {
           return {
             type: 'chat',
-            noResultFailure: preservedToolResults ? undefined : 'provider_failure',
+            terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
             text: preservedToolResults && !abortSignal?.aborted
               ? await finishDegradedTurn('CODEX_INCOMPLETE_STREAM', String(err?.message || '').slice(0, 140), lastPartialText)
               : 'No final response was generated. Please retry.',
@@ -4399,7 +4402,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         if (usageNotice && progressState.source === 'declared') emitProgressState('usage_limit_paused');
         return {
           type: 'chat',
-          noResultFailure: preservedToolResults ? undefined : 'provider_failure',
+          terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
           ...(usageNotice ? { usageLimitPaused: true } : {}),
           text: usageNotice ?? (preservedToolResults && !abortSignal?.aborted
             ? await finishDegradedTurn('provider_failure', String(err?.message || err).slice(0, 140), lastPartialText,
@@ -4436,6 +4439,11 @@ Do not produce prose. Use the canonical thread tool now.` });
     }
 
 
+    if (taskLiveViews.held(sessionId)) {
+      await taskLiveViews.waitForHandback(sessionId, () => !!abortSignal?.aborted);
+      // Discard decisions generated against the screen from before the handoff.
+      continue;
+    }
     let toolCalls = response.tool_calls;
 
     const recovery = modelResponseRecovery.inspect(response, responseStopReason, abortSignal?.aborted, responseIncompleteCause);
@@ -4452,7 +4460,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     if (recovery.action === 'exhausted') {
       return {
         type: 'execute',
-        noResultFailure: allToolResults.length ? undefined : 'missing_final',
+        terminalFailure: 'missing_final', noResultFailure: allToolResults.length ? undefined : 'missing_final',
         text: await finishDegradedTurn(recovery.reason, recovery.cause, response?.content || lastPartialText),
         reasoningSummary: normalizeReasoningSummary(allReasoningSummary),
         toolResults: allToolResults.length ? allToolResults : undefined,
@@ -5044,6 +5052,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       setImmediate(registerTurnOutputs);
       return {
         type: allToolResults.length > 0 ? 'execute' : 'chat',
+        terminalFailure: missingModelFinal ? 'missing_final' : undefined,
         noResultFailure: !allToolResults.length && missingModelFinal ? 'missing_final' : undefined,
         text: finalTextWithSkillOffer,
         thinking: allThinking || undefined,

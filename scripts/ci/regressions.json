@@ -8,19 +8,32 @@
     }
   },
   "regressions": [
+    { "name": "Shared card and overlay rhythm", "run": "node scripts/test-card-overlay-rhythm.mjs", "seconds": 3 },
+    { "name": "Approved phone identity on Live View requests", "run": "node scripts/test-mobile-live-pair-identity.mjs --chromium", "seconds": 3 },
+    { "name": "Disclosed Desktop Live View pairing contract", "run": "node scripts/test-task-live-pairing.cjs", "needs": ["backend"], "seconds": 2 },
+    { "name": "Paired task Live View ownership and lifetime", "run": ["npx tsx src/gateway/task-live-view.regression.ts", "npx tsx scripts/test-task-live-http.ts", "npx tsx src/gateway/task-live-desktop-capture.regression.ts"], "seconds": 2 },
+    { "name": "CLI mission workspace and completion", "run": "node scripts/test-cli-mission.mjs", "seconds": 5 },
     { "name": "Verify background worker file changes stay with the worker and never surface on the parent turn", "run": "node scripts/test-background-file-change-ownership.mjs", "seconds": 1 },
+    { "name": "Project test script selection", "run": "npx tsx src/gateway/coding/test-commands.regression.ts", "seconds": 1 },
     { "name": "Verify explicit reasoning effort none reaches OpenAI, Codex and xAI request bodies", "run": "npm run test:reasoning-none-effort", "seconds": 3 },
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
+    { "name": "Verify the public skill_ops lifecycle (bundle CRUD, metadata, export/reimport, public hints) and audit refresh freshness", "run": "npx tsx src/gateway/skills-runtime/skill-ops-lifecycle.regression.ts", "seconds": 25 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },
+    { "name": "Verify fal schema imports, hydration and model pricing", "run": "npx tsx src/media-engine/fal-synced-models.regression.ts", "seconds": 4 },
+    { "name": "Verify Tool Usage audit cache and cold scan responsiveness", "run": "npx tsx src/gateway/hub-tool-audit.regression.ts", "seconds": 2 },
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 5 },
     { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 5 },
+    { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
     { "name": "Verify warm PowerShell spares run commands without base64 or Invoke-Expression", "run": "npx tsx src/gateway/process/warm-powershell.regression.ts", "seconds": 2 },
     { "name": "Verify the mobile boot loader and repair button paint over the shell backdrop", "run": "node scripts/test-mobile-boot-loader-visible.mjs", "seconds": 3 },
     { "name": "Verify the mobile boot watchdog repairs only stalled loads and approvals reconcile before the chat renderer loads", "run": "node scripts/test-mobile-boot-watchdog-progress.mjs", "seconds": 1 },
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify managed process pipe input and Unicode output", "run": "npx tsx src/gateway/process/supervisor-pipes.regression.ts", "seconds": 3 },
+    { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 10 },
+    { "name": "Verify #1116 prompt answers stay main-side: preload bridge sender/document checks, one grant, CDP attestation (mocked, no browser)", "run": "node --test electron/native-dialog-bridge-1116.test.cjs", "seconds": 10 },
+
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 24 },
     {
@@ -163,9 +176,14 @@
       "seconds": 1
     },
     {
-      "name": "Verify mandatory final-action gate and subagent tool ceiling",
+      "name": "Verify mandatory final-action gate (in-app and Playwright ref labels, browser_drag) and subagent tool ceiling",
       "run": "npm run test:final-action-gate",
       "seconds": 1
+    },
+    {
+      "name": "Verify final-action gate PR A: protected in-app clicks manual-only, strict refs at schema/handler/RPC, op-scoped grants, lost-reply tab lock, scoped dialogs, gated click-and-download",
+      "run": ["npx tsx src/gateway/final-action-gate-a.regression.ts", "npx tsx scripts/inapp-download-gateway.regression.ts"],
+      "seconds": 8
     },
     {
       "name": "Verify external operation ledger, crash deduplication and torn-write repair",
@@ -179,7 +197,7 @@
     },
     {
       "name": "Verify stranded timer restart recovery",
-      "run": "npm run test:timer-stranded",
+      "run": ["npm run test:timer-stranded", "node scripts/test-automation-trigger-display.mjs"],
       "seconds": 1
     },
     {
@@ -366,11 +384,13 @@
         "node web-ui/src/features/shell/shell-state.regression.mjs",
         "node scripts/test-desktop-right-panel-width.mjs",
         "node scripts/test-desktop-narrow-composer-row.mjs",
+        "node scripts/test-desktop-chat-attachment-preview.mjs",
         "node scripts/test-desktop-composer-polish.mjs",
         "node scripts/test-desktop-rhythm.mjs",
         "node scripts/test-page-rhythm.mjs",
         "node scripts/test-dot-row-icons.mjs",
         "node scripts/test-sidebar-headings-mobile-rhythm.mjs",
+        "node scripts/test-compaction-panel-layout.mjs",
         "node scripts/test-chat-panels-rhythm.mjs",
         "node scripts/test-button-restraint.mjs",
         "node scripts/test-panel-restraint.mjs",
@@ -381,10 +401,12 @@
         "node scripts/test-desktop-busy-sidebar-paint.mjs",
         "node scripts/test-desktop-subagent-chat-ui.mjs",
         "npx tsx scripts/test-agent-room-live-tools.mjs",
+        "npx tsx scripts/test-subagent-turn-file-cards.mjs",
         "npm run test:multi-chat-main-tab-cap"
       ],
       "seconds": 2
     },
+    { "name": "Async Git remote operations", "run": "npx tsx src/gateway/coding/git-remote.regression.ts", "seconds": 2 },
     { "name": "Verify background agent streams, chat saves and task events do not re-render hidden desktop surfaces", "run": "node scripts/test-desktop-background-render-churn.mjs", "seconds": 6 },
     {
       "name": "Verify a steered turn's original message is not duplicated by the desktop history merge",
@@ -457,6 +479,8 @@
     {
       "name": "Verify desktop app picks up new web UI builds and reload keys",
       "run": [
+        "node scripts/test-instant-cached-chat.mjs",
+        "node scripts/test-desktop-session-switch-hydration.mjs",
         "node scripts/test-desktop-ui-refresh.mjs",
         "npx tsx src/gateway/core/web-ui-build-id.regression.ts"
       ],
@@ -821,7 +845,7 @@
       "seconds": 8
     },
     {
-      "name": "Verify in-app browser frames and shadow DOM targeting, modifier chords, drag and viewport plans, and their gateway tools",
+      "name": "Verify in-app browser frames and shadow DOM targeting, modifier chords, paste-chord refusal on both key paths, drag and viewport plans, and their gateway tools",
       "run": ["node scripts/test-native-browser-abilities.cjs", "npx tsx src/gateway/browser/inhouse-abilities.regression.ts"],
       "seconds": 8
     },

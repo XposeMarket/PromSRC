@@ -29,6 +29,7 @@ const STYLE_DEFINITIONS = Object.freeze({
     }),
   ]),
   chat: Object.freeze([
+    Object.freeze({ id:'pm-task-live-style', file:'mobile-task-live.css', layer:'components', version:'pm-task-live-v3', attribute:'data-pm-task-live-style' }),
     Object.freeze({
       id: 'pm-mobile-composer-stack-style',
       file: 'mobile-composer-stack.css',

@@ -19,7 +19,7 @@ import {
 } from '../../skills-runtime/skill-curator';
 import type { CapabilityExecutionContext, CapabilityExecutor } from './types';
 import { rankSkillMatches } from '../../skills-runtime/skills-manager';
-import { validateSkillTriggerPolicy } from '../../skills-runtime/skill-package';
+import { readOptionalSkillManifest, validateSkillTriggerPolicy } from '../../skills-runtime/skill-package';
 import { submitSkillRoutingFeedback, getSkillRoutingEvidence, sha } from '../../learning/turn-recorder';
 import { resolveRoutingOriginal } from '../../skills-runtime/routing-original';
 
@@ -44,6 +44,37 @@ const SKILL_TOOL_NAMES = new Set([
   'skill_candidate_submit',
   'skill_curator',
 ]);
+
+// Model-facing hints must name the PUBLIC surface: core skill_list/skill_read and
+// the skill_ops wrapper (skills category). The raw skill_* names behind skill_ops
+// are internal dispatch targets and are not callable by models.
+export function skillResourceReadHint(skillId: string): string {
+  return `Read one with skill_ops({"action":"resource_read","id":${JSON.stringify(String(skillId))},"path":"<resource path>"}) (skills category).`;
+}
+
+export const SKILL_REPAIR_APPLY_HINT = 'skill_ops({"action":"repair_metadata","mode":"apply","confirm":true,"repairs":[...]})';
+
+// Fleet audits need full-scan coverage, but not a full reload when the watcher
+// proves nothing changed. Managers without the method (tests/mocks) keep the old full scan.
+function refreshCatalogForAudit(manager: any): void {
+  if (typeof manager?.refreshSkillsForAudit === 'function') manager.refreshSkillsForAudit();
+  else manager?.scanSkills?.();
+}
+
+// writeManifestOverlay() replaces the whole overlay file. update_metadata and
+// repair_metadata are field patches, so carry the existing overlay forward;
+// otherwise each call silently reverts earlier overlay edits (description,
+// triggerPolicy, import-compat fields). manifest_write keeps raw replace semantics.
+function mergeWithExistingOverlay(skill: any, manifest: Record<string, unknown>): Record<string, unknown> {
+  const existing = skill.overlayPath ? readOptionalSkillManifest(skill.overlayPath) : null;
+  const { id: _id, ...fields } = existing || {};
+  return { ...fields, ...manifest };
+}
+
+// Read paths pick up out-of-band catalog edits (near-free when the watcher reports a clean tree).
+function refreshCatalogForRead(manager: any): void {
+  if (typeof manager?.refreshSkillsIfChanged === 'function') manager.refreshSkillsIfChanged();
+}
 
 export function splitCsv(value: any): string[] {
   if (Array.isArray(value)) {
@@ -225,8 +256,7 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
     : [];
   let nextTriggers: string[] | null = null;
   if (args.triggers !== undefined && args.triggers !== null) {
-    const t = splitCsv(args.triggers);
-    if (t.length) nextTriggers = t;
+    nextTriggers = splitCsv(args.triggers);
   }
   if (args.addTriggers !== undefined || args.add_triggers !== undefined) {
     const additions = splitCsv(args.addTriggers ?? args.add_triggers);
@@ -248,7 +278,7 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
       });
     const before = currentTriggers.map((t: string) => t.toLowerCase()).join('\n');
     const after = deduped.map((t: string) => t.toLowerCase()).join('\n');
-    if (deduped.length && before !== after) {
+    if (before !== after || (Array.isArray(args.triggers) && args.triggers.length === 0 && !deduped.length)) {
       manifest.triggers = deduped;
       changed = true;
     }
@@ -276,13 +306,12 @@ export function buildMetadataManifest(skill: any, args: any): Record<string, unk
       changed = true;
     }
   }
-  if (args.categories !== undefined && args.categories !== null) {
-    const c = splitCsv(args.categories);
-    if (c.length) { manifest.categories = c; changed = true; }
-  }
-  if (args.requiredTools !== undefined || args.required_tools !== undefined) {
-    const r = splitCsv(args.requiredTools ?? args.required_tools);
-    if (r.length) { manifest.requiredTools = r; changed = true; }
+  for (const [key, value] of Object.entries({ categories: args.categories, requiredTools: args.requiredTools ?? args.required_tools })) {
+    if (value == null) continue;
+    const list = splitCsv(value);
+    if (!list.length && value !== '' && !(Array.isArray(value) && !value.length)) throw new Error(`Use [] or an empty string to clear ${key}`);
+    manifest[key] = list;
+    changed = true;
   }
   if (args.lifecycle !== undefined && args.lifecycle !== null) {
     const l = String(args.lifecycle).trim();
@@ -429,7 +458,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         deps.skillsManager.refreshSkillsIfChanged();
         const all = deps.skillsManager.getAll();
         if (all.length === 0) {
-          return { name, args, result: 'No skills installed yet. Use skill_create to save a new one.', error: false };
+          return { name, args, result: 'No skills installed yet. Use skill_ops({"action":"create","id":"...","name":"...","instructions":"..."}) to save a new one.', error: false };
         }
         return {
           name, args,
@@ -441,6 +470,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
       case 'skill_read': {
         const skillId = String(args.id || args.skill_id || '').trim();
         if (!skillId) return { name, args, result: 'ERROR: id is required. Call skill_list first to see available skill IDs.', error: true };
+        refreshCatalogForRead(deps.skillsManager);
         const skill = deps.skillsManager.get(skillId);
         if (!skill) {
           return { name, args, result: `Skill "${skillId}" not found. Call skill_list to see available IDs.`, error: true };
@@ -475,7 +505,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
               `Bundled resources (${skill.resources.length}; load only when relevant):`,
               ...rows,
               '',
-              `Read one with skill_resource_read({"id":"${skill.id}","path":"<resource path>"}).`,
+              skillResourceReadHint(skill.id),
             ].join('\n');
           }
 
@@ -488,6 +518,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
       case 'skill_resource_list': {
         const skillId = String(args.id || args.skill_id || '').trim();
         if (!skillId) return { name, args, result: 'ERROR: id is required. Call skill_list first to see available skill IDs.', error: true };
+        refreshCatalogForRead(deps.skillsManager);
         const skill = deps.skillsManager.get(skillId);
         if (!skill) return { name, args, result: `Skill "${skillId}" not found. Call skill_list to see available IDs.`, error: true };
         const resources = deps.skillsManager.listResources(skillId);
@@ -498,7 +529,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         }).join('\n');
         return {
           name, args,
-          result: `Resources for ${skill.name} (${skill.id}):\n${lines}\n\nRead one with skill_resource_read({"id":"${skill.id}","path":"<resource path>"}).`,
+          result: `Resources for ${skill.name} (${skill.id}):\n${lines}\n\n${skillResourceReadHint(skill.id)}`,
           error: false,
         };
       }
@@ -509,6 +540,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         if (!skillId) return { name, args, result: 'ERROR: id is required.', error: true };
         if (!resourcePath) return { name, args, result: 'ERROR: path is required.', error: true };
         const maxChars = args.max_chars ? Number(args.max_chars) : undefined;
+        refreshCatalogForRead(deps.skillsManager);
         const result = deps.skillsManager.readResource(skillId, resourcePath, Number.isFinite(maxChars) ? maxChars : undefined);
         if (!result.ok) return { name, args, result: `skill_resource_read failed: ${result.error}`, error: true };
         const skill = deps.skillsManager.get(skillId);
@@ -545,6 +577,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
       case 'skill_inspect': {
         const skillId = String(args.id || args.skill_id || '').trim();
         if (!skillId) return { name, args, result: 'ERROR: id is required. Call skill_list first to see available skill IDs.', error: true };
+        refreshCatalogForRead(deps.skillsManager);
         const inspection = deps.skillsManager.inspect(skillId);
         if (!inspection) return { name, args, result: `Skill "${skillId}" not found.`, error: true };
         return {
@@ -813,6 +846,8 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
             promptSignals: parseOptionalObject(args.promptSignals ?? args.prompt_signals),
             triggerPositivePrompts: splitCsv(args.triggerPositivePrompts || args.trigger_positive_prompts),
             triggerNegativePrompts: splitCsv(args.triggerNegativePrompts || args.trigger_negative_prompts),
+            categories: splitCsv(args.categories),
+            requiredTools: splitCsv(args.requiredTools || args.required_tools),
             implicitInvocation: args.implicitInvocation ?? args.implicit_invocation,
             triggerPolicy: parseTriggerPolicyArg(args.triggerPolicy !== undefined ? args.triggerPolicy : args.trigger_policy),
             instructions: scInstructions,
@@ -828,7 +863,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'skill_audit_all': {
-        deps.skillsManager.scanSkills();
+        refreshCatalogForAudit(deps.skillsManager);
         const scope = String(args.scope || 'all');
         const onlyProblems = args.onlyProblems !== false && args.only_problems !== false;
         const threshold = Number.isFinite(Number(args.threshold)) ? Number(args.threshold) : 80;
@@ -862,12 +897,17 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         if (!skillId) return { name, args, result: 'skill_update_metadata: id is required', error: true };
         const skill = deps.skillsManager.get(skillId);
         if (!skill) return { name, args, result: `Skill "${skillId}" not found. Call skill_list to see available IDs.`, error: true };
-        const manifest = buildMetadataManifest(skill, args);
+        let manifest: Record<string, unknown> | null;
+        try {
+          manifest = buildMetadataManifest(skill, args);
+        } catch (buildErr: any) {
+          return { name, args, result: `skill_update_metadata failed: ${buildErr.message}`, error: true };
+        }
         if (!manifest) {
           return { name, args, result: `skill_update_metadata: no metadata changes provided for "${skillId}" (pass description, triggers, promptSignals, addTriggers, removeTriggers, categories, requiredTools, lifecycle, implicitInvocation, or name).`, error: true };
         }
         try {
-          const updated = deps.skillsManager.writeManifestOverlay(skillId, manifest, {
+          const updated = deps.skillsManager.writeManifestOverlay(skillId, mergeWithExistingOverlay(skill, manifest), {
             changeType: args.changeType || args.change_type ? String(args.changeType || args.change_type) : 'metadata_update',
             evidence: Array.isArray(args.evidence) ? args.evidence.map((v: any) => String(v || '').trim()).filter(Boolean) : (args.evidence ? [String(args.evidence)] : undefined),
             appliedBy: args.appliedBy || args.applied_by ? String(args.appliedBy || args.applied_by) : undefined,
@@ -889,17 +929,20 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'skill_repair_metadata': {
-        deps.skillsManager.scanSkills();
         const mode = String(args.mode || 'preview').trim().toLowerCase();
+        // Apply writes overlays from the loaded skill state: always reload fully
+        // first so a stale in-memory copy can never be written back. Preview is read-only.
+        if (mode === 'apply') deps.skillsManager.scanSkills();
+        else refreshCatalogForAudit(deps.skillsManager);
         const scope = String(args.scope || 'all');
         const ids = splitCsv(args.ids).map((s) => s.toLowerCase());
         const repairs = Array.isArray(args.repairs) ? args.repairs : [];
         if (mode === 'apply') {
           if (args.confirm !== true) {
-            return { name, args, result: 'skill_repair_metadata: apply mode requires confirm:true. Run mode:"preview" first to inspect the proposed patch set.', error: true };
+            return { name, args, result: `skill_ops repair_metadata: apply mode requires confirm:true. Run skill_ops({"action":"repair_metadata","mode":"preview"}) first to inspect the proposed patch set, then ${SKILL_REPAIR_APPLY_HINT}.`, error: true };
           }
           if (!repairs.length) {
-            return { name, args, result: 'skill_repair_metadata: apply mode requires a repairs array of {id, description?, triggers?, promptSignals?, triggerPositivePrompts?, triggerNegativePrompts?, categories?, requiredTools?, lifecycle?, name?} objects (typically the edited preview set).', error: true };
+            return { name, args, result: `skill_ops repair_metadata: apply mode requires a repairs array of {id, description?, triggers?, promptSignals?, triggerPolicy?, triggerPositivePrompts?, triggerNegativePrompts?, categories?, requiredTools?, lifecycle?, name?, implicitInvocation?} objects (typically the edited preview set): ${SKILL_REPAIR_APPLY_HINT}.`, error: true };
           }
           const planned: Array<{ repair: any; skill: any; manifest: Record<string, unknown> }> = [];
           const preflightFailures: any[] = [];
@@ -908,9 +951,17 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
             if (!rid) { preflightFailures.push({ id: rid, error: 'missing id' }); continue; }
             const skill = deps.skillsManager.get(rid);
             if (!skill) { preflightFailures.push({ id: rid, error: 'not found' }); continue; }
-            const manifest = buildMetadataManifest(skill, repair);
+            let manifest: Record<string, unknown> | null;
+            try {
+              manifest = buildMetadataManifest(skill, repair);
+              if (skill.overlayPath) readOptionalSkillManifest(skill.overlayPath); // fail the entire batch before any write
+            } catch (buildErr: any) {
+              preflightFailures.push({ id: rid, error: buildErr.message });
+              continue;
+            }
             if (!manifest) { preflightFailures.push({ id: rid, error: 'no changes' }); continue; }
-            if (Object.prototype.hasOwnProperty.call(manifest, 'triggers') || Object.prototype.hasOwnProperty.call(manifest, 'promptSignals')) {
+            const triggersChanged = Array.isArray(manifest.triggers) && manifest.triggers.join('\n') !== skill.triggers.join('\n');
+            if (triggersChanged || Object.prototype.hasOwnProperty.call(manifest, 'promptSignals')) {
               const positive = [
                 ...splitCsv(repair.triggerPositivePrompts || repair.trigger_positive_prompts),
                 ...splitCsv(repair.promptSignalPositivePrompts || repair.prompt_signal_positive_prompts),
@@ -939,7 +990,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
           for (const { repair, skill, manifest } of planned) {
             const rid = String(skill.id || repair.id || '').trim();
             try {
-              const updated = deps.skillsManager.writeManifestOverlay(rid, manifest, {
+              const updated = deps.skillsManager.writeManifestOverlay(rid, mergeWithExistingOverlay(skill, manifest), {
                 changeType: 'metadata_repair',
                 appliedBy: args.appliedBy || args.applied_by ? String(args.appliedBy || args.applied_by) : undefined,
                 reason: args.reason ? String(args.reason) : 'bulk metadata repair',
@@ -982,7 +1033,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
         }));
         return {
           name, args,
-          result: `${JSON.stringify({ mode: 'preview', scope, flagged: template.length, threshold, repairs: template }, null, 2)}\n\nTo apply: edit the reviewed fields in each repair entry. Any trigger change remains blocked until that entry includes triggerPositivePrompts and triggerNegativePrompts, then call skill_repair_metadata({mode:"apply", confirm:true, repairs:[...]}).`,
+          result: `${JSON.stringify({ mode: 'preview', scope, flagged: template.length, threshold, repairs: template }, null, 2)}\n\nTo apply: edit the reviewed fields in each repair entry. Any trigger change remains blocked until that entry includes triggerPositivePrompts and triggerNegativePrompts, then call ${SKILL_REPAIR_APPLY_HINT}.`,
           error: false,
         };
       }

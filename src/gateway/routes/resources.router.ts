@@ -34,7 +34,9 @@ import {
   type ResourceOrigin,
 } from '../resources/resource-store';
 
+import { taskLiveRouter } from './task-live.router';
 export const router = Router();
+router.use('/api/task-live', taskLiveRouter);
 
 function threadIdParam(req: Request): string {
   return assertSafeStorageId(req.params.sessionId, 'session');

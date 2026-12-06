@@ -8,7 +8,6 @@ import {
   pollPairing,
   verifyPairingMe,
   getDeviceToken,
-  setDeviceToken,
   clearDeviceToken,
 } from './mobile-api.js';
 import {
@@ -16,6 +15,7 @@ import {
   pairingGatewayFetchJson,
   upsertGateway,
   setActiveGatewayId,
+  setMobileActiveGatewayTarget,
   normalizeGatewayOrigin,
   clearPendingGatewayPair,
 } from './mobile-gateway-catalog.js';
@@ -413,39 +413,26 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
           return;
         }
 
-        if (!addMode) {
-          setDeviceToken(r.deviceToken, r.deviceId);
-          clearPendingGatewayPair();
-          try { localStorage.setItem('pm_force_mobile', '1'); } catch {}
+        if (addMode) {
           setStage({
-            title: 'Phone connected',
-            sub: `${displayName} approved this phone. Opening your chats…`,
-            status: '✅',
-            actions: `<button class="pm-btn primary" id="pm-pair-open-chat">Open chat</button>`,
+            title: 'Confirm this gateway',
+            sub: `Pair this phone with ${displayName}? The target computer approved the request.`,
+            status: `<div style="display:grid;gap:4px;text-align:left;border:1px solid var(--pm-border);border-radius:12px;padding:12px 14px;background:var(--pm-bg-soft);"><strong>${_escapeHtml(displayName)}</strong><span>${_escapeHtml(String(gateway.platform || 'unknown'))} · ${_escapeHtml(String(gateway.version || 'unknown'))}</span><small>${_escapeHtml(String(gateway.origin || targetOrigin))}</small></div>`,
+            actions: '<button class="pm-btn primary" id="pm-pair-confirm">Confirm gateway</button><button class="pm-btn ghost" id="pm-pair-reject">Cancel</button>',
           });
-          page.querySelector('#pm-pair-open-chat')?.addEventListener('click', () => navigate('#mobile/chat'));
-          setTimeout(() => { if (!cancelled) navigate('#mobile/chat'); }, 450);
-          return;
+          const confirmed = await new Promise((resolve) => {
+            page.querySelector('#pm-pair-confirm')?.addEventListener('click', () => resolve(true), { once: true });
+            page.querySelector('#pm-pair-reject')?.addEventListener('click', () => resolve(false), { once: true });
+          });
+          if (!confirmed) {
+            clearPendingGatewayPair();
+            _clearPendingManualGatewayOrigin();
+            setStage({ title: 'Pairing cancelled', sub: 'No credential was saved on this phone.', status: '', actions: '<button class="pm-btn ghost" id="pm-pair-back">Back to gateways</button>' });
+            page.querySelector('#pm-pair-back')?.addEventListener('click', () => navigate('#mobile/gateways'));
+            return;
+          }
         }
-
-        setStage({
-          title: 'Confirm this gateway',
-          sub: `Pair this phone with ${displayName}? The target computer approved the request.`,
-          status: `<div style="display:grid;gap:4px;text-align:left;border:1px solid var(--pm-border);border-radius:12px;padding:12px 14px;background:var(--pm-bg-soft);"><strong>${_escapeHtml(displayName)}</strong><span>${_escapeHtml(String(gateway.platform || 'unknown'))} · ${_escapeHtml(String(gateway.version || 'unknown'))}</span><small>${_escapeHtml(String(gateway.origin || targetOrigin))}</small></div>`,
-          actions: `<button class="pm-btn primary" id="pm-pair-confirm">Confirm gateway</button><button class="pm-btn ghost" id="pm-pair-reject">Cancel</button>`,
-        });
-        const confirmed = await new Promise((resolve) => {
-          page.querySelector('#pm-pair-confirm')?.addEventListener('click', () => resolve(true), { once: true });
-          page.querySelector('#pm-pair-reject')?.addEventListener('click', () => resolve(false), { once: true });
-        });
-        if (!confirmed) {
-          clearPendingGatewayPair();
-          _clearPendingManualGatewayOrigin();
-          setStage({ title: 'Pairing cancelled', sub: 'No credential was saved on this phone.', status: '', actions: `<button class="pm-btn ghost" id="pm-pair-back">Back to gateways</button>` });
-          page.querySelector('#pm-pair-back')?.addEventListener('click', () => navigate('#mobile/gateways'));
-          return;
-        }
-        // Retry the local write with this approval; never re-poll its spent token.
+        // Both routes persist the same approved identity; retry writes without re-polling.
         while (true) {
           try {
             upsertGateway(gateway, { token: r.deviceToken, deviceId: r.deviceId, approvedPair: true });
@@ -469,14 +456,16 @@ export async function renderPairPage(page, { code, navigate, addMode = false }) 
           }
         }
         setActiveGatewayId(gateway.gatewayId);
-        // Preserve the old one-gateway token only for the original same-origin
-        // target. Every other gateway gets its own credential slot.
-        if (!getDeviceToken() && normalizeGatewayOrigin(targetOrigin) === normalizeGatewayOrigin(window.location.origin)) {
-          setDeviceToken(r.deviceToken, r.deviceId);
-        }
+        setMobileActiveGatewayTarget(gateway.gatewayId);
         clearPendingGatewayPair();
         _clearPendingManualGatewayOrigin();
         try { localStorage.setItem('pm_force_mobile', '1'); } catch {}
+        if (!addMode) {
+          setStage({ title: 'Phone connected', sub: `${displayName} approved this phone. Opening your chats…`, status: '✅', actions: '<button class="pm-btn primary" id="pm-pair-open-chat">Open chat</button>' });
+          page.querySelector('#pm-pair-open-chat')?.addEventListener('click', () => navigate('#mobile/chat'));
+          setTimeout(() => { if (!cancelled) navigate('#mobile/chat'); }, 450);
+          return;
+        }
         setStage({ title: 'Gateway connected', sub: `${displayName} is now available as an independent target.`, status: '✅', actions: `<button class="pm-btn primary" id="pm-pair-done">View gateway connections</button>` });
         page.querySelector('#pm-pair-done')?.addEventListener('click', () => navigate('#mobile/gateways'));
         return;

@@ -902,7 +902,7 @@ body.pm-mobile-active.pm-keyboard-open .pm-scroll-latest {
 }
 .pm-trace-compaction summary {
   display: grid;
-  grid-template-columns: minmax(24px, 1fr) auto minmax(24px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   min-height: 28px;
@@ -957,8 +957,9 @@ body.pm-mobile-active.pm-keyboard-open .pm-scroll-latest {
   background: rgba(248,113,113,.18);
 }
 .pm-trace-compaction-body {
-  margin: 6px 0 2px;
-  padding: 10px 11px;
+  margin: 8px 0 4px;
+  padding: 12px;
+  overflow-wrap: anywhere;
   border: 1px solid rgba(148,163,184,.18);
   border-radius: 8px;
   background: rgba(15,23,42,.28);
@@ -1091,8 +1092,8 @@ body.pm-mobile-active #pm-composer.has-pending-question .pm-mobile-question-popo
 .pm-q-nav {
   display: inline-grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 10px;
@@ -1267,4 +1268,9 @@ body.pm-mobile-active #pm-composer .pm-haptic-host:has(> #pm-send-btn) {
 body.pm-mobile-active .pm-send-hold-menu {
   width: auto;
   min-width: 116px;
+}
+
+/* Raw mobile.html also loads the unlayered markdown reset. */
+body.pm-mobile-active .pm-trace-compaction-body .pm-live-md :is(ul, ol) {
+  padding-inline-start: 2em;
 }

@@ -1,3 +1,4 @@
+import { gitStatusArgs, parseGitStatus } from './git-status';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -101,14 +102,14 @@ function isInside(root: string, candidate: string): boolean {
 }
 
 function normalizeRelative(value: string): string {
-  return String(value || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  return String(value || '').split(path.sep).join('/').replace(/^\.\//, '');
 }
 
 function displayPath(workspacePath: string, absolutePath: string): string {
-  const relative = path.relative(workspacePath, absolutePath).replace(/\\/g, '/');
+  const relative = path.relative(workspacePath, absolutePath).split(path.sep).join('/');
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
     ? relative
-    : absolutePath.replace(/\\/g, '/');
+    : absolutePath.split(path.sep).join('/');
 }
 
 function excludedPath(relativePath: string): boolean {
@@ -146,7 +147,7 @@ function commandPathHints(command: string | undefined, cwd: string, workspacePat
       // ahead of the bounded workspace walk.
       const pathValue = process.platform === 'win32'
         ? value.replace(/\//g, '\\')
-        : value.replace(/\\/g, '/');
+        : value.split(path.sep).join('/');
       const absolute = path.isAbsolute(pathValue) ? path.resolve(pathValue) : path.resolve(cwd, pathValue);
       if (!isInside(workspacePath, absolute)) return;
       const relative = path.relative(workspacePath, absolute);
@@ -313,14 +314,8 @@ export function resolveTerminalTrackingScope(workspacePath: string, cwd?: string
 }
 
 function gitStatusPaths(gitRoot: string): Set<string> {
-  const raw = String(runGit(gitRoot, ['status', '--porcelain=v1', '--untracked-files=all'], { maxBuffer: 8 * 1024 * 1024 }) || '');
-  const result = new Set<string>();
-  for (const line of raw.split(/\r?\n/).map((value) => value.trimEnd()).filter(Boolean)) {
-    let value = line.slice(3).trim();
-    if (value.includes(' -> ')) value = value.split(' -> ').pop() || value;
-    if (value) result.add(normalizeRelative(value));
-  }
-  return result;
+  const raw = runGit(gitRoot, gitStatusArgs, { maxBuffer: 8 * 1024 * 1024 });
+  return new Set(parseGitStatus(String(raw || '')).rows.map(row => row.path));
 }
 
 /**
@@ -930,11 +925,25 @@ export class TerminalWorkspaceTracker {
     const dedupedChanges = Array.from(new Map(changes.map((change) => [compareKey(change.path), change])).values())
       .sort((a, b) => a.displayPath.localeCompare(b.displayPath));
     const reportedChanges = dedupedChanges.slice(0, MAX_REPORTED_CHANGES);
+    const touched = new Set(reportedChanges.flatMap(c => [c.path, ...(c.oldPath ? [c.oldPath] : [])]).map(compareKey));
+    // Never re-read a terminal result to decide what the command produced. Its after-scan
+    // observed individual files, not a full directory restore scope or a partial hash.
+    const undoRefs = dedupedSnapshots.flatMap(ref => {
+      if (!touched.size || !ref.targetPath) return [];
+      if (ref.kind === 'directory') return [{ ...ref, postState: '' }];
+      const key = compareKey(ref.targetPath);
+      if (!touched.has(key)) return [];
+      const file = after.files.get(key);
+      const digest = file?.fingerprint.match(/^full:\d+:([a-f0-9]{64})$/)?.[1];
+      const observed = file ? digest && JSON.stringify(['', 'file']) + digest : JSON.stringify(['', 'missing']);
+      const postState = observed && !after.truncated && !this.baseline.truncated ? createHash('sha256').update(observed).digest('hex') : '';
+      return [{ ...ref, postState }];
+    });
     return {
       ...(this.runId ? { runId: this.runId } : {}),
       workspacePath: this.workspacePath,
       workspaceChanges: reportedChanges,
-      workspaceSnapshots: dedupedSnapshots,
+      workspaceSnapshots: undoRefs,
       workspaceChangeSource: 'terminal',
       ...(this.baseline.truncated || after.truncated || dedupedChanges.length > reportedChanges.length ? { truncated: true } : {}),
     };

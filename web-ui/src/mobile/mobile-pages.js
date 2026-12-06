@@ -6145,6 +6145,7 @@ function _mobileUserAttachmentSignature(msg) {
 
 function _mergeMobileUserTurnDetails(target, source) {
   if (!target || !source || target === source) return target;
+  if (source.channelLabel === 'timer') target.channelLabel = 'timer';
   const targetBody = target.body && typeof target.body === 'object' ? target.body : { text: '' };
   const sourceText = _mobileMessageCopyText(source);
   const targetText = _mobileMessageCopyText(target);
@@ -8007,14 +8008,8 @@ function _mergeMobileWorkspaceChangeEvent(event = {}) {
   const existing = _normalizeMobileFileChanges(target.fileChanges);
   const files = [...(existing?.files || []), ...incoming.files];
   const byPath = new Map(files.map((file) => [String(file.path || file.displayPath).toLowerCase(), file]));
-  target.fileChanges = _normalizeMobileFileChanges({
-    files: Array.from(byPath.values()),
-    summary: {
-      fileCount: byPath.size,
-      insertions: Array.from(byPath.values()).reduce((sum, file) => sum + Number(file.insertions || 0), 0),
-      deletions: Array.from(byPath.values()).reduce((sum, file) => sum + Number(file.deletions || 0), 0),
-    },
-  });
+  // The normalizer derives the summary from these deduplicated files.
+  target.fileChanges = _normalizeMobileFileChanges({ files: Array.from(byPath.values()) });
   return true;
 }
 
@@ -12620,6 +12615,7 @@ export {
   _renderAgentVoicePicker,
   _renderChatAttachmentPreviews,
   _renderMobileAgentChatBubble,
+  _renderMobileFileChanges,
   _renderMobileGoalPill,
   _renderMobileMarkdown,
   _renderMobileProcess,

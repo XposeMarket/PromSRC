@@ -1,0 +1,32 @@
+/* Settings interiors. Before: 26/9 section margins, 10/14 row gaps,
+   11/14/16 insets and 18.72px native Voice headings. test-settings-rhythm.mjs */
+#settings-modal {
+  --settings-inset: var(--pm-space-4, 16px);
+  --settings-gap: var(--pm-space-3, 12px);
+  --settings-small: var(--pm-space-2, 8px);
+  --settings-section: var(--pm-space-5, 24px);
+}
+#settings-modal .sk-sec { margin: var(--settings-section) 0 var(--settings-small); }
+#settings-modal .settings-section:not(:last-child) { margin-bottom: var(--settings-section); }
+#settings-modal .settings-section-heading { margin-bottom: var(--settings-small); }
+#settings-modal :is(.settings-section-heading h2, .sk-sec h2, .voice-settings-root h3) {
+  font-family: inherit; font-size: 14px; font-weight: 700; letter-spacing: normal; color: var(--text);
+}
+#settings-modal .sk-row { padding: var(--settings-gap) var(--settings-inset); gap: var(--settings-gap); }
+#settings-modal .sk-tile { margin-right: var(--settings-gap); border-radius: var(--settings-small); }
+#settings-modal :is(.sk-pick, .sk-select) { border-radius: var(--settings-small); }
+#settings-modal .settings-runtime-panel { padding-inline: var(--settings-inset); }
+#settings-modal :is(.settings-onboarding-panel, .settings-agents-directory-panel, .settings-agent-profile-panel) { padding: var(--settings-gap) var(--settings-inset); gap: var(--settings-inset); }
+#settings-modal .voice-settings-root { gap: var(--settings-section); }
+#settings-modal .voice-settings-root h3 { margin: 0 0 var(--settings-small); }
+#settings-modal .voice-settings-provider-list { display: grid; gap: var(--settings-small); }
+#settings-modal .voice-settings-provider { padding: var(--settings-gap) var(--settings-inset); gap: var(--settings-small); border-radius: var(--pm-radius-card, 12px); background: var(--panel-2); }
+#settings-modal .voice-settings-provider a { color: var(--brand); }
+#settings-modal .voice-settings-form { gap: var(--settings-gap); }
+#settings-modal .voice-settings-form label { gap: var(--pm-space-1, 4px); }
+#settings-modal #settings-panel-shortcuts :is(button, select, input) { font-family: inherit; }
+#settings-modal #settings-panel-shortcuts .right-section-title { color: var(--text); }
+@media (max-width: 760px) {
+  #settings-modal .sk-row { gap: var(--settings-small); }
+  #settings-modal .sk-sub > .sk-row.inset { padding-inline-start: var(--settings-inset); }
+}

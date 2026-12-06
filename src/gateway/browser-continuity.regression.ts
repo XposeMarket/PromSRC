@@ -16,6 +16,7 @@ async function main() {
   const realFetch = globalThis.fetch;
   const states = new Map<string, { url: string; clicks: number }>();
   let fault = '';
+  let faultClicks = -1;
   let clickCalls = 0;
   globalThis.fetch = (async (url: any, init: any) => {
     assert.ok(String(url).startsWith('http://browser-fixture.invalid/'), 'no live network calls');
@@ -28,11 +29,16 @@ async function main() {
     const state = states.get(body.sessionId);
     if (!state) return Response.json({ ok: true, result: { sessionId: body.sessionId, attached: false } });
     if (route === '/click' || route === '/fill') { state.clicks++; clickCalls++; }
-    if (route === '/snapshot' && fault === 'snapshot') return Response.json({ ok: false, error: 'fixture snapshot failed' });
+    // The post-action observation fails (the pre-click read the final-action gate makes still works).
+    if (route === '/snapshot' && fault === 'snapshot' && state.clicks !== faultClicks) return Response.json({ ok: false, error: 'fixture snapshot failed' });
     return Response.json({ ok: true, result: {
       sessionId: fault === 'wrong_session' ? 'another-chat' : body.sessionId, attached: true,
+      // The real app identifies the active tab on state/open and the producing tab on snapshot.
+      ...(route === '/snapshot' ? { tabId: `tab-${body.sessionId}` } : { activeTabId: `tab-${body.sessionId}` }),
       url: state.url, title: body.sessionId, profile: body.profile || 'main',
       snapshot: fault === 'missing_snapshot' ? undefined : `Page: ${body.sessionId}\nURL: ${state.url}\nClicks: ${state.clicks}`,
+      // Structured elements, as the desktop app returns them (the gate classifies the #increment target from these).
+      elements: [{ ref: 1, role: 'button', tag: 'button', name: `Clicks: ${state.clicks}`, selector: '#increment', isInput: false, bounds: { x: 0, y: 0, width: 100, height: 30 } }],
       role: 'button', name: 'increment',
     } });
   }) as typeof fetch;
@@ -81,6 +87,7 @@ async function main() {
     assert.match(absentEvidence.result, /no (?:snapshot|observation) evidence/);
     fault = '';
     fault = 'snapshot';
+    faultClicks = states.get('chat-contract-a')?.clicks ?? -1;
     const callsBefore = clickCalls;
     const unverified = await run('chat-contract-a', 'browser_act', { action: 'click', selector: '#increment', observe: 'snapshot' });
     assert.equal(unverified.error, true, 'failed post-action observation must not be reported as success');

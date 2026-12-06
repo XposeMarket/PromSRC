@@ -6,7 +6,7 @@ const { chromium } = require('playwright');
 const app = express();
 app.use('/src', express.static(path.resolve('web-ui/src')));
 app.get('/', (_, res) => res.send(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{font:15px system-ui;background:#181a1d;color:#eee;padding:16px;--panel:#242729;--text:#eee}button{padding:12px}#chat{max-width:460px}</style><h2>Protected connection setup</h2><div id="chat"></div><script type="module">
-import {renderConnectionChatCards,wireConnectionChatCards} from '/src/features/connectors/connection-chat-card.js';
+import {renderConnectionChatCards,wireConnectionChatCards,renderDesktopConnectionCard,installDesktopConnectionCards} from '/src/features/connectors/connection-chat-card.js';
 import {openProtectedPluginCard} from '/src/features/secure-access/protected-plugin-card.js';
 import {createMobileChatMessageRenderer} from '/src/mobile/mobile-chat-message-renderer.js';
 window.calls=[];window.allowed=true;window.mismatch=false;
@@ -16,7 +16,7 @@ window.render=()=>{document.querySelector('#chat').innerHTML=renderConnectionCha
 window.openDirect=()=>openProtectedPluginCard(window.api,{serviceId:'x'});
 window.openExpiry=()=>openProtectedPluginCard(window.api,{serviceId:'x',attemptId:'fixture-attempt',oauthApp:true});
 window.renderMain=()=>{const ctx=new Proxy({ICONS:{},__pmChat:{},_collectMessageMedia:()=>[],_getPendingApprovalsForSession:()=>[],_mobileWorkflowTraceEntriesForMessage:()=>[],escapeHtml:s=>String(s||'')},{get:(o,k)=>k in o?o[k]:()=>''});const renderer=createMobileChatMessageRenderer(()=>ctx);document.querySelector('#chat').innerHTML=renderer({role:'ai',body:{text:'Open setup below'},artifacts:[{type:'connection_card',attempt}],_done:true},0);wireConnectionChatCards(document.querySelector('#chat'),window.api);};
-window.renderMain();
+if(innerWidth>760){document.querySelector('#chat').innerHTML=renderDesktopConnectionCard(attempt);installDesktopConnectionCards(document,window.api);}else window.renderMain();
 </script>`));
 (async()=>{
  let server,browser;
@@ -58,6 +58,7 @@ window.renderMain();
    assert.deepEqual(errors,[]);await page.close();console.log(surface+': render/resume/app-switch/no-leak/cancel/pagehide/navigation/timeout/identity/owner PASS');
   }
   const runtime=fs.readFileSync('web-ui/src/mobile/mobile-chat-renderer-runtime.js','utf8');assert.match(runtime,/renderConnectionChatCards\(turnPresentation\)/);for(const host of ['threadEl','patchedEl','host'])assert.ok(runtime.includes('wireConnectionChatCards('+host+', mobileGatewayFetch)'));
-  console.log('mobile credential cards PASS');
+  const desktop=fs.readFileSync('web-ui/src/pages/ChatPage.js','utf8'); assert.match(desktop,/return renderDesktopConnectionCard\(attempt\)/);assert.match(desktop,/installDesktopConnectionCards\(document, api\)/);assert.match(desktop,/seenAttempts\.has\(attemptId\)/);
+  console.log('mobile and desktop credential cards PASS');
  } finally {await browser?.close();await new Promise(r=>server?server.close(r):r());}
 })().catch(e=>{console.error(e);process.exitCode=1;});

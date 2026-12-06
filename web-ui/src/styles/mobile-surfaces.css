@@ -439,7 +439,8 @@ body.pm-mobile-active .pm-lr-avatar.has-logo[data-provider="openai"] .pm-lr-logo
    Chat, Tasks (Needs You), subagent and team surfaces all render the same sheet. */
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet {
   display: grid;
-  gap: 10px;
+  border-radius: 12px;
+  gap: 12px;
   padding: 16px;
   min-width: 0;
 }
@@ -458,14 +459,15 @@ body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-acti
 }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-approval-slide { width: 100%; box-sizing: border-box; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-approval-primary {
-  width: 100%; min-height: 48px; border-radius: 14px; font-size: 16px; font-weight: 650;
+  width: 100%; min-height: 48px; border-radius: 8px; font-size: 16px; font-weight: 650;
 }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-approval-deny {
-  justify-self: center; width: auto; min-height: 40px; padding: 8px 18px;
+  justify-self: center; width: auto; min-height: 44px; padding: 8px 16px;
   background: none; border: 0; color: var(--pm-approval-danger); font-size: 14px;
 }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-done { margin: 0; padding: 4px 0 0; border-top: 0; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details { margin: 0; padding: 0; border-top: 0; }
+body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details > summary { display: inline-flex; align-items: center; min-height: 44px; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details summary span,
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details:not([open]) summary span { transform: none; }
 body.pm-mobile-active .pm-chat-approval.pm-approval-sheet .pm-chat-approval-details[open] summary span { transform: rotate(90deg); }
