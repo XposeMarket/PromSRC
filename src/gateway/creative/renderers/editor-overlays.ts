@@ -28,7 +28,25 @@ export async function renderEditorOverlay(comp: CreativeComposition, workspace: 
         if (u.origin !== origin) throw new Error('Import remote media into the workspace before exporting.');
         if (u.pathname === '/') return await route.fulfill({contentType:'text/html',body:'<!doctype html><canvas></canvas>'});
         const name = u.searchParams.get('path') || '';
-        if (u.pathname === '/api/canvas/inline' && /\.(png|jpe?g|webp|avif|gif|bmp|mp4|mov|webm|m4v)$/i.test(name)) return await route.fulfill({path:inside(workspace,name)});
+        if (u.pathname === '/api/canvas/inline' && /\.(png|jpe?g|webp|avif|gif|bmp|mp4|mov|webm|m4v)$/i.test(name)) {
+          const file = inside(workspace, name);
+          const range = route.request().headers().range;
+          if (!range || !/\.(mp4|mov|webm|m4v)$/i.test(name)) return await route.fulfill({path:file});
+          // Chromium seeks local movie tracks with byte requests. A whole-file
+          // 200 response silently clamps every currentTime assignment to zero.
+          const size = fs.statSync(file).size;
+          const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+          const start = m ? Number(m[1]) : -1;
+          const end = Math.min(size - 1, m?.[2] ? Number(m[2]) : size - 1, start + 4 * 1024 * 1024 - 1);
+          if (start < 0 || start > end) return await route.fulfill({status:416,headers:{'content-range':`bytes */${size}`}});
+          const handle = await fs.promises.open(file, 'r');
+          try {
+            const body = Buffer.alloc(end - start + 1);
+            const {bytesRead} = await handle.read(body, 0, body.length, start);
+            if (bytesRead !== body.length) throw new Error('Editor source changed during export.');
+            return await route.fulfill({status:206, contentType:file.toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4', headers:{'accept-ranges':'bytes','content-range':`bytes ${start}-${end}/${size}`},body});
+          } finally { await handle.close(); }
+        }
         if (!u.pathname.endsWith('.js')) throw new Error('Unsupported editor asset.');
         const isVendor = u.pathname.startsWith('/vendor/pretext/');
         if (!isVendor && !u.pathname.startsWith('/components/creative/')) throw new Error('Unknown editor module.');
