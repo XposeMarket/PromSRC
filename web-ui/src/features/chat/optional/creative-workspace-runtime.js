@@ -1663,7 +1663,8 @@ export async function handleCreativeCommandMessage(context, message) {
   } else if (command === 'composition_save') {
     const comp = context.ensureCreativeComposition();
     if (!comp) throw new Error('Composition not available.');
-    const sid = context.window.currentChatSessionId || 'default';
+    const sid = message.sessionId || context.window.activeChatSessionId;
+    if (!sid) throw new Error('No active video session.');
     const root = (context.window.canvasProjectRoot || '').toString();
     const filename = String(payload.filename || '').trim();
     const response = await fetch('/api/canvas/composition', {
@@ -1683,7 +1684,8 @@ export async function handleCreativeCommandMessage(context, message) {
   } else if (command === 'composition_render') {
     const comp = context.ensureCreativeComposition();
     if (!comp) throw new Error('Composition not available.');
-    const sid = context.window.currentChatSessionId || 'default';
+    const sid = message.sessionId || context.window.activeChatSessionId;
+    if (!sid) throw new Error('No active video session.');
     const root = (context.window.canvasProjectRoot || '').toString();
     const format = String(payload.format || 'mp4').toLowerCase();
     const filename = String(payload.filename || '').trim();

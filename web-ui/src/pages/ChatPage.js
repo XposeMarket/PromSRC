@@ -33231,7 +33231,8 @@ window.canvasCompositionDeleteSelected = function() {
 };
 
 window.canvasSequenceOpen = async function() {
-  const sid = window.currentChatSessionId || 'default';
+  const sid = window.activeChatSessionId || window.currentChatSessionId;
+  if (!sid) throw new Error('Open a chat before using the video timeline.');
   const root = (window.canvasProjectRoot || '').toString();
   try {
     const response = await fetch(`/api/canvas/sequences?sessionId=${encodeURIComponent(sid)}&root=${encodeURIComponent(root)}`);
@@ -33261,7 +33262,8 @@ window.canvasSequenceOpen = async function() {
 
 window.canvasSequenceSave = async function() {
   if (!creativeSequenceState.id || !creativeComposition) return;
-  const sid = window.currentChatSessionId || 'default';
+  const sid = window.activeChatSessionId || window.currentChatSessionId;
+  if (!sid) throw new Error('Open a chat before using the video timeline.');
   const root = (window.canvasProjectRoot || '').toString();
   const response = await fetch(`/api/canvas/sequences/${encodeURIComponent(creativeSequenceState.id)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -33279,7 +33281,8 @@ window.canvasSequenceSave = async function() {
 window.canvasCompositionRender = async function() {
   const comp = ensureCreativeComposition();
   if (!comp) return;
-  const sid = window.currentChatSessionId || 'default';
+  const sid = window.activeChatSessionId || window.currentChatSessionId;
+  if (!sid) throw new Error('Open a chat before using the video timeline.');
   const root = (window.canvasProjectRoot || '').toString();
   showToast?.('Rendering composition…', creativeSequenceState.id ? 'Saving, rendering, decoding, and QA checking this sequence.' : 'Encoding frames + muxing audio. Watch progress in the toast log.', 'info');
   try {
@@ -37875,7 +37878,8 @@ function recomputeCompositionDuration(comp) {
 }
 
 function persistCompositionState() {
-  const sid = window.currentChatSessionId;
+  window.prometheusCreativeEditor?.setCompositionBridge?.(window.prometheusCreativeCompositionBridge);
+  const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) return;
   const idx = (window.chatSessions || []).findIndex((s) => s.id === sid);
   if (idx >= 0) {

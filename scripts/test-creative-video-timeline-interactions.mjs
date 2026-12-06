@@ -48,10 +48,12 @@ const section = (text, first, last) => {
   assert.ok(a >= 0 && b > a, `missing fixture boundary: ${first}`);
   return text.slice(a, b);
 };
-const state = { window: { currentChatSessionId: 'fixture', chatSessions: [{id:'fixture'}], prometheusCreativeEditor: { store: { getState: () => ({ timeMs: 1750 }) } } }, creativeComposition: null, creativeTimelineMs: 0, creativeSceneDoc: null, creativeHtmlMotionClip: null, creativeSequenceState: {}, persistActiveChat() {}, renderCreativeWorkspace() {} };
+const state = { window: { activeChatSessionId: 'fixture', currentChatSessionId: undefined, chatSessions: [{id:'fixture'}], prometheusCreativeEditor: { store: { getState: () => ({ timeMs: 1750 }) } } }, creativeComposition: null, creativeTimelineMs: 0, creativeSceneDoc: null, creativeHtmlMotionClip: null, creativeSequenceState: {}, persistActiveChat() {}, renderCreativeWorkspace() {} };
 runInNewContext(section(desktop, 'function compositionId(', 'function compositionLint('), state);
 runInNewContext(section(interactions, 'async function addVideoAssetToSequence(', 'export function installCreativeCompositionTimelineInteractions').replace('const b = bridge();', 'const b = window.prometheusCreativeCompositionBridge;'), state);
 const bridge = state.window.prometheusCreativeCompositionBridge;
+let paintedIds = [];
+state.window.prometheusCreativeEditor.setCompositionBridge = b => { paintedIds = Array.from(b.getComposition().clips, c => c.id); };
 state.window.canvasSequenceOpen = () => { throw Error('must not open picker on add'); };
 const clip = await state.addVideoAssetToSequence({type:'video', name:'Fixture', path:'take.mp4', duration:3000}, 0);
 assert.equal(clip.source.path, 'take.mp4');
@@ -70,6 +72,7 @@ async function command(name, payload) {
 }
 const {right} = await command('composition_split_at', {clipId:clip.id, atMs:1000});
 assert.equal(right.trimStartMs, 2000);
+assert.deepEqual(paintedIds, [clip.id, right.id]);
 assert.equal(bridge.getComposition().clips[1].id, right.id);
 assert.equal((await command('composition_get', {})).composition, state.window.chatSessions[0].creativeComposition);
 console.log('[shared editor] manual asset insert, trim, move → agent split/read → same persisted session clips');
