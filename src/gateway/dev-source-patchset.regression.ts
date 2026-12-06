@@ -77,3 +77,17 @@ const lfIntoCrlf = applyReplaceLinesEolSafe('a\r\nb\r\nc\r\n', 1, 3, 'x\ny');
 assert.equal(lfIntoCrlf.updated, 'x\r\ny\r\n');
 
 console.log('dev-source patchset regression: ok');
+
+// Boundaries are in the postimage even when earlier replacements shift later lines.
+for (const [before, find, replacement, all, expectedEndLine, suffix] of [
+  ['p\nx\ngap\nx\ntail', 'x', 'a\nb', true, 6, '\ntail'],
+  ['x\r\ny\r\ngap\nx\ny!', 'x\ny', '', true, 3, '!'],
+  ['x\nx\nx', 'x', 'long\n', false, 2, '\nx\nx'],
+  ['xx', 'x', '', true, 1, ''],
+] as const) {
+  const r = applyLineEndingTolerantFindReplace(before, find, replacement, all);
+  assert.ok(r);
+  assert.equal(r.endIndex, r.updated.length - suffix.length);
+  assert.equal(r.updated.slice(r.endIndex), suffix);
+  assert.equal(r.updated.slice(0, r.endIndex).split('\n').length, expectedEndLine);
+}
