@@ -167,3 +167,25 @@ assert.equal(sub.startMs,0);
 assert.equal(sub.endMs,900);
 assert.equal(state.creativeSceneDoc.captions[0].id,sub.captionId);
 assert.equal(state.creativeSceneDoc.elements.length,0);
+
+// A mounted caption must still exist after its model turn refreshes the chat.
+let mountedDoc = { elements: [], captions: [] };
+state.window.prometheusCreativeEditor.getScene = () => mountedDoc;
+state.window.prometheusCreativeEditor.applySceneEdit = (op, opts) => {
+  assert.equal(op.op, 'set-scene');
+  assert.equal(opts.refreshCaptions, true);
+  mountedDoc = { ...mountedDoc, ...op.patch };
+};
+const mountedCaption = await command('timeline', { action:'caption', text:'Mounted caption', startMs:1000, clipDurationMs:2000 });
+assert.equal(mountedDoc.captions[0].id, mountedCaption.captionId);
+assert.equal(mountedDoc.captions[0].endMs, 3000);
+const refreshScene = section(desktop, '    const hasLocalVideoEdit =', '    sess.creativeSelectedId = s.creativeSelectedId');
+const afterRefresh = (sess, s) => { runInNewContext(refreshScene, { sess, s }); return sess.creativeSceneDoc; };
+const emptyDoc = { elements: [], captions: [] };
+const local = { creativeMode:'video', videoSceneIntentionallyEmpty:false, creativeSceneDoc:mountedDoc };
+assert.equal(afterRefresh(local, {}), mountedDoc);
+assert.equal(afterRefresh(local, { creativeSceneDoc:emptyDoc }), mountedDoc);
+assert.equal(afterRefresh({ ...local, videoSceneIntentionallyEmpty:true, creativeSceneDoc:emptyDoc }, { creativeSceneDoc:mountedDoc }), emptyDoc);
+assert.equal(afterRefresh({ creativeMode:'video' }, { creativeSceneDoc:emptyDoc }), emptyDoc);
+assert.equal(afterRefresh({ ...local, creativeMode:'image' }, {}), null);
+console.log('[shared editor] mounted caption invalidation and session-scoped refresh ownership passed');

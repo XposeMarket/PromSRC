@@ -165,6 +165,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     const runner = api?.applySceneGraphOps || applySceneGraphOps;
     replaceScene(runner(getScene(), list));
     syncDuration();
+    if (options.refreshCaptions) _subsPanel?.render();
     if (options.selectedIds) store.setState({ selectedIds: options.selectedIds });
     else store.setState(s => ({ ...s }));
     _renderer?.markDirty?.();

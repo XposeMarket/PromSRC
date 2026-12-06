@@ -7981,7 +7981,10 @@ async function _loadSessionFromServer(id, options = {}) {
     sess.canvasProjectRoot = normalizeCanvasPath(s.canvasProjectRoot) || null;
     sess.canvasProjectLabel = s.canvasProjectLabel || null;
     sess.canvasProjectLink = normalizeCanvasProjectLink(s.canvasProjectLink);
-    sess.creativeSceneDoc = s.creativeSceneDoc || null;
+    // Conversation refresh is not a video edit: this endpoint may omit the
+    // client-owned scene, including captions just committed by a tool call.
+    const hasLocalVideoEdit = sess.creativeMode === 'video' && sess.videoSceneIntentionallyEmpty !== undefined && sess.creativeSceneDoc;
+    if (!hasLocalVideoEdit) sess.creativeSceneDoc = s.creativeSceneDoc || null;
     sess.creativeSelectedId = s.creativeSelectedId || null;
     sess.creativeTimelineMs = Number.isFinite(Number(s.creativeTimelineMs)) ? Number(s.creativeTimelineMs) : 0;
     sess.creativeHtmlMotionClip = s.creativeHtmlMotionClip || null;
@@ -37744,7 +37747,7 @@ function applyCreativeTimelineCommand(payload = {}) {
     const doc = editor?.getScene?.() || creativeSceneDoc;
     const captions = [...(doc.captions || doc.subtitles || []), caption];
     const patch = {durationMs: Math.max(durationMs, endMs), captions, subtitles: captions};
-    if (editor?.applySceneEdit) editor.applySceneEdit({op:'set-scene',patch});
+    if (editor?.applySceneEdit) editor.applySceneEdit({op:'set-scene',patch}, {refreshCaptions:true});
     else commitCreativeCommandDoc({ ...doc, ...patch });
     if (!(editor?.getScene?.() || creativeSceneDoc)?.captions?.some(c => c.id === caption.id)) throw new Error('Caption was not applied to the active editor.');
     return { action, captionId: caption.id, text, startMs, endMs };
