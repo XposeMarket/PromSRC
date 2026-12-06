@@ -8505,7 +8505,7 @@ function syncActiveChat(deferPanelsForGeneration = 0) {
   creativeHistoryPast = Array.isArray(sess?.creativeHistoryPast) ? sess.creativeHistoryPast.slice() : [];
   creativeHistoryFuture = Array.isArray(sess?.creativeHistoryFuture) ? sess.creativeHistoryFuture.slice() : [];
   creativeHtmlMotionClip = sess?.creativeHtmlMotionClip || null;
-  creativeComposition = sess?.creativeComposition || null;
+  restoreCreativeCompositionForSession(sess);
   restoreBrowserCanvasSessionState(sess?.browserCanvasState);
   if (window.currentCreativeMode) {
     closeBrowserModeForCreativeSwitch({ persist: false, syncRemote: false });
@@ -20909,7 +20909,7 @@ let creativeHistoryPast = [];
 let creativeHistoryFuture = [];
 let creativeHtmlMotionClip = null;
 // Composition (multi-clip timeline). Video clips are HyperFrames, HTML Motion, or Remotion.
-let creativeComposition = null;
+let creativeComposition = null, creativeCompositionOwnerSessionId = null; // owner: chat whose session holds creativeComposition
 let creativeSequenceState = { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null };
 let creativeHtmlMotionBlocksState = {
   loading: false,
@@ -29632,7 +29632,7 @@ function setCreativeHtmlMotionClip(clip, options = {}) {
     creativeTimelineMs = Math.min(creativeTimelineMs, creativeHtmlMotionClip.durationMs);
     if (options.updateComposition !== false) {
       creativeComposition = createVideoCompositionFromActiveClip({ htmlMotionClip: creativeHtmlMotionClip, scene: nextDoc });
-      if (session) session.creativeComposition = creativeComposition;
+      if (session) { session.creativeComposition = creativeComposition; creativeCompositionOwnerSessionId = session.id; }
     }
   }
   if (options.render !== false) renderCreativeWorkspace();
@@ -33238,9 +33238,9 @@ window.canvasSequenceOpen = async function() {
     // Load named sequences and the chat checkpoint independently so one failure doesn't hide the other.
     const [named, saved] = await Promise.allSettled([
       fetch(`/api/canvas/sequences?sessionId=${encodeURIComponent(sid)}&root=${encodeURIComponent(root)}`).then(async (response) => {
-        const json = await response.json().catch(() => ({}));
-        if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
-        return Array.isArray(json.sequences) ? [...json.sequences] : [];
+        const json = await response.json().catch(() => null);
+        if (!response.ok || json?.success === false || !Array.isArray(json?.sequences)) throw new Error(json?.error || `HTTP ${response.status}: unexpected sequence list`);
+        return [...json.sequences];
       }),
       api(`/api/canvas/composition?sessionId=${encodeURIComponent(sid)}`, { cache: 'no-store', dedupe: false }),
     ]);
@@ -33249,14 +33249,14 @@ window.canvasSequenceOpen = async function() {
     if (failed.length === 2) throw failed[0].reason;
     if (failed.length) showToast?.('Some saved timelines could not load', String(failed[0].reason?.message || failed[0].reason), 'warning');
     const sequences = named.status === 'fulfilled' ? named.value : [];
-    if (saved.value?.saved && saved.value.composition) sequences.unshift({ id: null, title: 'Saved chat timeline', composition: saved.value.composition, summary: summarizeComposition(saved.value.composition) });
+    if (saved.value?.saved && Array.isArray(saved.value.composition?.tracks) && Array.isArray(saved.value.composition.clips)) sequences.unshift({ id: null, title: 'Saved chat timeline', composition: saved.value.composition, summary: summarizeComposition(saved.value.composition) });
     if (!sequences.length) throw new Error('No saved timeline yet. Add footage and choose Save sequence.');
     const labels = sequences.map((sequence, index) => `${index + 1}. ${sequence.title} (${sequence.summary?.clipCount || 0} clips, ${sequence.masterRender?.status || 'draft'})`).join('\n');
     const choice = window.prompt(`Open which sequence?\n${labels}`, '1');
     if (choice === null) return;
     const selected = sequences[Math.max(0, Math.min(sequences.length - 1, Number(choice) - 1))];
     if (!selected) throw new Error('Invalid sequence selection.');
-    creativeComposition = selected.composition;
+    creativeComposition = selected.composition; creativeCompositionOwnerSessionId = sid;
     creativeSequenceState = { id: selected.id, variantId: null, title: selected.title, status: selected.masterRender?.status || 'draft', exportPath: selected.masterRender?.exportPath || null, qaReceiptPath: selected.masterRender?.qaReceiptPath || null, ownerSessionId: sid };
     if (creativeSceneDoc) {
       creativeSceneDoc.durationMs = Math.max(1000, Number(selected.summary?.durationMs) || Number(selected.composition?.durationMs) || 12000);
@@ -33288,8 +33288,8 @@ window.canvasSequenceSave = async function() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: sid, root, variantId: seq.variantId, composition: creativeComposition }),
     });
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
+    const json = await response.json().catch(() => null);
+    if (!response.ok || !json || typeof json !== 'object' || json.success === false) throw new Error(json?.error || `HTTP ${response.status}: unexpected save response`);
     seq.status = 'draft';
     seq.exportPath = null;
     seq.qaReceiptPath = null;
@@ -33313,7 +33313,7 @@ window.canvasCompositionRender = async function() {
   try {
     let response;
     if (seq.id) {
-      if (!(await canvasSequenceSave())) return;
+      if ((await canvasSequenceSave()) !== true) return;
       response = await fetch(`/api/canvas/sequences/${encodeURIComponent(seq.id)}/render`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: sid, root, variantId: seq.variantId, format: 'mp4' }),
@@ -35784,6 +35784,7 @@ const creativeWorkspaceRuntimeContext = Object.freeze(Object.defineProperties({}
   "creativeAssetsState": { enumerable: true, get: () => creativeAssetsState },
   "creativeAudioAnalysisRequestToken": { enumerable: true, get: () => creativeAudioAnalysisRequestToken, set: (value) => { creativeAudioAnalysisRequestToken = value; } },
   "creativeComposition": { enumerable: true, get: () => creativeComposition },
+  "creativeCompositionOwnerSessionId": { enumerable: true, get: () => creativeCompositionOwnerSessionId },
   "creativeHistoryFuture": { enumerable: true, get: () => creativeHistoryFuture, set: (value) => { creativeHistoryFuture = value; } },
   "creativeHistoryPast": { enumerable: true, get: () => creativeHistoryPast },
   "creativeHtmlMotionClip": { enumerable: true, get: () => creativeHtmlMotionClip, set: (value) => { creativeHtmlMotionClip = value; } },
@@ -36912,6 +36913,7 @@ function getCreativeCommandSelectedElement() {
 }
 
 function sendCreativeCommandResult(sourceMessage, payload = {}) {
+  if (payload.bare === true) return wsSend({ type: 'creative_command_result', commandId: String(sourceMessage?.commandId || ''), sessionId: String(sourceMessage?.sessionId || ''), success: false, error: payload.error || '', data: null, timestamp: Date.now() }); // refusals never carry the active editor's scene
   wsSend({
     type: 'creative_command_result',
     commandId: String(sourceMessage?.commandId || ''),
@@ -37859,15 +37861,21 @@ function createVideoCompositionFromActiveClip(seed = {}) {
 }
 
 function ensureCreativeComposition() {
-  if (!creativeComposition) creativeComposition = createVideoCompositionFromActiveClip();
+  if (!creativeComposition) { creativeComposition = createVideoCompositionFromActiveClip(); creativeCompositionOwnerSessionId = window.activeChatSessionId || window.currentChatSessionId || null; }
   return creativeComposition;
 }
 
-// A named sequence belongs to the chat that opened it; any other chat saves/renders unnamed.
+// Composition + named-sequence identity are per chat: restore both from the session on chat switch.
+function restoreCreativeCompositionForSession(sess) {
+  creativeComposition = sess?.creativeComposition || null;
+  creativeCompositionOwnerSessionId = sess?.id || null;
+  creativeSequenceState = sess && sess.creativeSequenceState?.ownerSessionId === sess.id ? sess.creativeSequenceState : { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null, ownerSessionId: sess?.id || null };
+}
+
+// Read-only: a named sequence belongs to the chat that opened it; any other chat saves/renders unnamed.
 function activeCreativeSequenceState() {
   const sid = window.activeChatSessionId || window.currentChatSessionId || null;
-  if (creativeSequenceState.id && creativeSequenceState.ownerSessionId !== sid) creativeSequenceState = { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null, ownerSessionId: sid };
-  return creativeSequenceState;
+  return creativeSequenceState.id && creativeSequenceState.ownerSessionId !== sid ? { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null, ownerSessionId: sid } : creativeSequenceState;
 }
 
 function getCreativeCompositionBridge() {
@@ -37913,11 +37921,9 @@ function persistCompositionState() {
   window.prometheusCreativeEditor?.setCompositionBridge?.(window.prometheusCreativeCompositionBridge);
   const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) return;
+  creativeCompositionOwnerSessionId = sid;
   const idx = (window.chatSessions || []).findIndex((s) => s.id === sid);
-  if (idx >= 0) {
-    window.chatSessions[idx].creativeComposition = creativeComposition;
-    window.chatSessions[idx].updatedAt = Date.now();
-  }
+  if (idx >= 0) Object.assign(window.chatSessions[idx], { creativeComposition, creativeSequenceState: creativeSequenceState?.ownerSessionId === sid ? creativeSequenceState : null, updatedAt: Date.now() });
   try { persistActiveChat?.(); } catch {}
 }
 

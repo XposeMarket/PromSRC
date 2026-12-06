@@ -48,7 +48,12 @@ function readSavedComposition(sessionId: string): { composition: CreativeComposi
   const filePath = compositionPath(sessionId);
   if (!fs.existsSync(filePath)) return { composition: defaultComposition(), saved: false };
   try {
-    return { composition: normalizeCreativeComposition(JSON.parse(fs.readFileSync(filePath, 'utf8'))), saved: true };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    // Only a real checkpoint counts as saved; null/partial JSON falls back to the default timeline.
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tracks) || !Array.isArray(parsed.clips)) {
+      return { composition: defaultComposition(), saved: false };
+    }
+    return { composition: normalizeCreativeComposition(parsed), saved: true };
   } catch {
     return { composition: defaultComposition(), saved: false };
   }

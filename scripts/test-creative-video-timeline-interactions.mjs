@@ -48,7 +48,7 @@ const section = (text, first, last) => {
   assert.ok(a >= 0 && b > a, `missing fixture boundary: ${first}`);
   return text.slice(a, b);
 };
-const state = { window: { activeChatSessionId: 'fixture', currentChatSessionId: undefined, chatSessions: [{id:'fixture'}], prometheusCreativeEditor: { store: { getState: () => ({ timeMs: 1750 }) } } }, creativeComposition: null, creativeTimelineMs: 0, creativeSceneDoc: null, creativeHtmlMotionClip: null, creativeSequenceState: {}, persistActiveChat() {}, renderCreativeWorkspace() {} };
+const state = { window: { activeChatSessionId: 'fixture', currentChatSessionId: undefined, chatSessions: [{id:'fixture'}], prometheusCreativeEditor: { store: { getState: () => ({ timeMs: 1750 }) } } }, creativeComposition: null, creativeCompositionOwnerSessionId: null, creativeTimelineMs: 0, creativeSceneDoc: null, creativeHtmlMotionClip: null, creativeSequenceState: {}, persistActiveChat() {}, renderCreativeWorkspace() {} };
 runInNewContext(section(desktop, 'function compositionId(', 'function compositionLint('), state);
 runInNewContext(section(interactions, 'async function addVideoAssetToSequence(', 'export function installCreativeCompositionTimelineInteractions').replace('const b = bridge();', 'const b = window.prometheusCreativeCompositionBridge;'), state);
 const bridge = state.window.prometheusCreativeCompositionBridge;
@@ -65,6 +65,9 @@ assert.equal(bridge.getPlayheadMs(), 1750);
 const { handleCreativeCommandMessage } = await import('../web-ui/src/features/chat/optional/creative-workspace-runtime.js');
 let receipt;
 const context = {...state, ensureCreativeFeatureRuntime() {}, ensureCreativeCommandSessionActive: () => true, normalizeCreativeMode: () => 'video', isStructuredCreativeMode: () => true, ensureCreativeSceneForMode() {}, sendCreativeCommandResult: (_, r) => {receipt = r;} };
+// Ownership is read live from ChatPage (spreads would freeze it).
+const liveOwner = (c) => Object.defineProperty(c, 'creativeCompositionOwnerSessionId', { enumerable: true, get: () => state.creativeCompositionOwnerSessionId });
+liveOwner(context);
 async function command(name, payload) {
   receipt = null;
   await handleCreativeCommandMessage(context, {sessionId:'fixture',command:name,payload});
@@ -116,43 +119,133 @@ assert.deepEqual(Array.from(bridge.getComposition().clips, c=>c.id), [clip.id,ri
 assert.equal(state.creativeSequenceState.id, null);
 console.log('[shared editor] unnamed chat checkpoint reopens with both clip IDs');
 
-// Review fixes: background commands, chat-owned named sequences, source path validation.
+// Review fixes: composition commands are decided before session activation, against the chat that
+// owns the loaded composition, and refused with a bare receipt (no active-editor scene or selection).
 const snapshot = () => JSON.stringify(bridge.getComposition());
 const before = snapshot();
+assert.equal(state.creativeCompositionOwnerSessionId, 'fixture', 'persisting the active chat composition records its owner');
 const realFetch = globalThis.fetch;
 const bgFetches = [];
-globalThis.fetch = async (url) => { bgFetches.push(url); return { ok: true, json: async () => ({ success: true }) }; };
+globalThis.fetch = async (url, req) => { bgFetches.push([url, req?.body]); return { ok: true, json: async () => ({ success: true, path: 'x.mp4' }) }; };
+let release;
+const gate = new Promise((resolve) => { release = resolve; });
+const activations = [], refusals = [];
 try {
-  const bgContext = { ...context, getChatSessionById: () => null, ensureCreativeCommandSessionActive: () => true };
-  for (const [name, payload] of [['composition_save', {}], ['composition_render', {}], ['composition_add_clip', { lane: 'source-video', source: { kind: 'source-video', path: 'b.mp4' } }]]) {
-    receipt = null;
-    await handleCreativeCommandMessage(bgContext, { sessionId: 'other', command: name, payload });
-    assert.equal(receipt?.success, false, `${name} from a background chat must be refused`);
-    assert.match(receipt.error, /active chat/);
-  }
-} finally { globalThis.fetch = realFetch; }
-assert.deepEqual(bgFetches, [], 'background composition commands must not save or render');
-assert.equal(snapshot(), before, 'background composition commands must not touch the active chat timeline');
-console.log('[shared editor] background-chat composition commands are refused before reading or writing');
+  const raceContext = liveOwner({ ...context, getChatSessionById: () => null,
+    summarizeCreativeSceneForCommand: () => ({ leaked: 'A scene' }), getCreativeCommandSelectedElement: () => ({ leaked: 'A selection' }),
+    sendCreativeCommandResult: (msg, r) => refusals.push([msg.command, r]),
+    async ensureCreativeCommandSessionActive(msg, { previousActiveSessionId }) {
+      activations.push(msg.command);
+      state.window.activeChatSessionId = msg.sessionId; // deferred activation of chat B
+      await gate;
+      state.window.activeChatSessionId = previousActiveSessionId;
+      return true;
+    } });
+  const addB = { lane: 'source-video', source: { kind: 'source-video', path: 'b.mp4' } };
+  await handleCreativeCommandMessage(raceContext, { sessionId: 'chat-b', command: 'composition_save', payload: {} });
+  const warmUp = handleCreativeCommandMessage(raceContext, { sessionId: 'chat-b', command: 'warm_up', payload: {} }).catch((err) => err);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.window.activeChatSessionId, 'chat-b', 'fixture must overlap with chat B transiently active');
+  await Promise.all([
+    handleCreativeCommandMessage(raceContext, { sessionId: 'chat-b', command: 'composition_render', payload: {} }),
+    handleCreativeCommandMessage(raceContext, { sessionId: 'chat-b', command: 'composition_add_clip', payload: addB }),
+  ]);
+  release();
+  assert.match(String((await warmUp)?.message), /Unknown creative command/);
+} finally { globalThis.fetch = realFetch; release(); }
+assert.equal(state.window.activeChatSessionId, 'fixture');
+assert.deepEqual(activations, ['warm_up'], 'refused composition commands must never activate or load another chat');
+assert.deepEqual(refusals.map(([name]) => name), ['composition_save', 'composition_render', 'composition_add_clip']);
+for (const [name, r] of refusals) {
+  assert.deepEqual(Object.keys(r).sort(), ['bare', 'error', 'success'], `${name} refusal must be error-only`);
+  assert.equal(r.success, false);
+  assert.match(r.error, /active chat/);
+}
+assert.deepEqual(bgFetches, [], 'chat B composition commands must not save or render chat A composition');
+assert.equal(snapshot(), before, 'chat B composition commands must not touch chat A timeline');
+assert.equal(state.creativeCompositionOwnerSessionId, 'fixture');
+// The real ChatPage sender must not attach the active editor's scene/selection to a bare refusal.
+const sent = [];
+runInNewContext(section(desktop, 'function sendCreativeCommandResult(', 'function isCreativeCommandForActiveSession('), Object.assign(state, {
+  wsSend: (m) => sent.push(m),
+  summarizeCreativeSceneForCommand: () => { throw Error('bare refusal must not summarize the scene'); },
+  getCreativeCommandSelectedElement: () => { throw Error('bare refusal must not read the selection'); },
+}));
+state.sendCreativeCommandResult({ commandId: 'c1', sessionId: 'chat-b' }, { success: false, bare: true, error: 'refused' });
+assert.deepEqual(Object.keys(sent[0]).filter((k) => /scene|selected|snapshot/i.test(k)), [], 'bare receipt carries no scene/selectedElement/snapshot');
+assert.equal(sent[0].sessionId, 'chat-b');
+console.log('[shared editor] overlapping chat-B composition commands are refused bare, before activation, without touching chat A');
 
+// Named sequence identity is stored per chat and restored on chat switch; the getter never overwrites it.
 const calls = [];
+const toasts = [];
 Object.assign(state, {
-  api: async (url, req) => { calls.push(['api', url, req?.method, req?.body?.sessionId]); return { saved: false }; },
-  fetch: async (url, req) => { calls.push(['fetch', url, req?.method]); return { ok: true, json: async () => ({ success: true, sequences: [{ id: 'seq-a', title: 'A cut', composition: JSON.parse(before), summary: { clipCount: 2 } }] }) }; },
+  api: async (url, req) => { calls.push(['api', url, req?.method, req?.body?.sessionId, req?.body?.composition]); return { saved: false }; },
+  fetch: async (url, req) => { calls.push(['fetch', url, req?.method, req?.body && JSON.parse(req.body).sessionId, req?.body && JSON.parse(req.body).composition]); return { ok: true, json: async () => ({ success: true, sequences: [{ id: 'seq-a', title: 'A cut', composition: JSON.parse(before), summary: { clipCount: 2 } }] }) }; },
+  showToast: (...args) => toasts.push(args),
 });
 await bridge.openSequence();
+const compA = bridge.getComposition();
 assert.equal(state.creativeSequenceState.id, 'seq-a');
 assert.equal(state.creativeSequenceState.ownerSessionId, 'fixture');
+assert.equal(state.window.chatSessions[0].creativeSequenceState.id, 'seq-a', 'named identity is persisted on chat A');
 calls.length = 0;
 await bridge.saveSequence();
 assert.deepEqual(calls.map(c => c[1]), ['/api/canvas/sequences/seq-a'], 'owner chat saves back to its named sequence');
-calls.length = 0;
-state.window.activeChatSessionId = 'chat-b';
+state.window.activeChatSessionId = 'chat-b'; // getter alone (no restore yet) is read-only
 assert.equal(bridge.getSequenceState().id, null, 'another chat must not see the named sequence');
+assert.equal(state.creativeSequenceState.id, 'seq-a', 'getter must not overwrite stored identity');
+const compB = { id: 'comp-b', width: 160, height: 120, frameRate: 24, durationMs: 1000, tracks: [{ id: 'tb', kind: 'video' }], clips: [] };
+state.window.chatSessions.push({ id: 'chat-b', creativeComposition: compB });
+state.restoreCreativeCompositionForSession(state.window.chatSessions[1]);
+assert.equal(state.creativeCompositionOwnerSessionId, 'chat-b');
+calls.length = 0;
 assert.equal(await bridge.saveSequence(), true);
-assert.deepEqual(calls, [['api', '/api/canvas/composition', 'POST', 'chat-b']], 'another chat saves unnamed into its own checkpoint');
+assert.deepEqual(calls.map(c => c.slice(0, 4)), [['api', '/api/canvas/composition', 'POST', 'chat-b']], 'chat B saves unnamed into its own checkpoint');
+assert.equal(calls[0][4], compB, 'chat B save carries chat B composition');
 state.window.activeChatSessionId = 'fixture';
-console.log('[shared editor] named sequence identity stays with the chat that opened it');
+state.restoreCreativeCompositionForSession(state.window.chatSessions[0]);
+assert.equal(bridge.getComposition(), compA);
+calls.length = 0;
+assert.equal(await bridge.saveSequence(), true);
+assert.deepEqual(calls.map(c => c.slice(0, 4)), [['fetch', '/api/canvas/sequences/seq-a', 'POST', 'fixture']], 'chat A saves back to its named sequence after switching back');
+assert.deepEqual(calls[0][4], compA);
+console.log('[shared editor] named sequence identity is per chat: A(named) -> B unnamed -> A named');
+
+// 200 responses with unparseable or wrongly shaped bodies are failures, not successes.
+const badJson = async () => ({ ok: true, json: async () => { throw new SyntaxError('not json'); } });
+state.fetch = badJson;
+assert.equal(await bridge.saveSequence(), false, 'unparseable named save is a failure');
+state.fetch = async () => ({ ok: true, json: async () => ({ success: true }) });
+state.api = async () => ({ saved: true, composition: { tracks: {} } });
+toasts.length = 0;
+await bridge.openSequence();
+assert.equal(bridge.getComposition(), compA, 'a sequence list without sequences[] must not replace the timeline');
+assert.equal(toasts.at(-1)?.[0], 'Could not open sequence');
+for (const [name, body] of [['composition_save', null], ['composition_render', { success: true }]]) {
+  globalThis.fetch = async () => ({ ok: true, json: async () => { if (!body) throw new SyntaxError('not json'); return body; } });
+  try {
+    await assert.rejects(handleCreativeCommandMessage(context, { sessionId: 'fixture', command: name, payload: {} }), /unexpected/, `${name} must reject a malformed 200`);
+  } finally { globalThis.fetch = realFetch; }
+}
+console.log('[shared editor] malformed 200 responses fail named open/save and agent save/render');
+
+// Route checkpoint shape: null or non-array tracks/clips is not a saved timeline.
+{
+  const { createRequire } = await import('node:module');
+  const ts = createRequire(import.meta.url)('typescript');
+  const routeSrc = read('src', 'gateway', 'routes', 'creative-composition.routes.ts');
+  const js = ts.transpileModule(section(routeSrc, 'function readSavedComposition(', 'function loadComposition('), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const routeState = { fs: { existsSync: () => true, readFileSync: () => routeState.raw }, compositionPath: () => 'composition.json', defaultComposition: () => ({ default: true }), normalizeCreativeComposition: (c) => ({ normalized: c }) };
+  runInNewContext(js, routeState);
+  for (const raw of ['null', '{"tracks":{}}', '{"tracks":[],"clips":{}}', '[]', 'not json']) {
+    routeState.raw = raw;
+    assert.deepEqual(JSON.parse(JSON.stringify(routeState.readSavedComposition('s'))), { composition: { default: true }, saved: false }, `checkpoint ${raw} must not count as saved`);
+  }
+  routeState.raw = '{"tracks":[],"clips":[]}';
+  assert.equal(routeState.readSavedComposition('s').saved, true);
+  console.log('[shared editor] route reports saved:true only for checkpoints with tracks[] and clips[]');
+}
 
 for (const bad of ['/etc/x.mp4', 'C:\\x.mp4', '../x.mp4', { toString: () => 'x.mp4' }]) {
   assert.throws(() => bridge.addClip({ lane: 'source-video', source: { kind: 'source-video', path: bad } }), /workspace-relative/);
