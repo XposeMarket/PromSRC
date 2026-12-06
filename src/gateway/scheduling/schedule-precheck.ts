@@ -185,7 +185,7 @@ async function runGate(precheck: SchedulePrecheck, workspace: string, sessionId:
   const command = precheck as CommandPrecheck;
   return evaluateSchedulePrecheck(command, async () => {
     const { executeTool } = await import('../chat/chat-helpers');
-    const timeoutMs = command.timeoutMs ?? 10000;
+    const timeoutMs = Math.min(command.timeoutMs ?? 10000, Math.max(1, (options.deadlineAt ?? Infinity) - Date.now()));
     // run_command clamps yield to >= 1s and may return [still running] for slower
     // commands; the supervisor owns the real timeout, so always wait for the exit.
     const result = await executeTool('run_command', { command: command.command, cwd: command.cwd || workspace, timeoutMs, yield_time_ms: Math.min(timeoutMs, 30000) }, workspace, signal ? { abortSignal: { get aborted() { return signal.aborted || Date.now() >= options.deadlineAt!; }, signal } } : {}, sessionId);
