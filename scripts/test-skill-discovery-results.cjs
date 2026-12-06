@@ -30,6 +30,16 @@ async function main() {
     }
     assert.deepEqual(JSON.parse(await list(fixtures, { query: 'unrelated quasar' })).skills, []);
     assert.equal(refreshes, 5);
+    const candidates = [
+      { ...base, id: 'code-simplifier', name: 'Code Simplifier', categories: ['refactoring'], triggers: ['clean up this code', 'refactor this without changing behavior'], implicitInvocation: false },
+      { ...base, id: 'architecture-deepening', name: 'Architecture Deepening', description: 'Scan a codebase. Do not use for cleaning up a diff.', categories: ['refactoring'], triggers: ['deepen these modules'] },
+      ...fixtures,
+    ];
+    const ids = async q => JSON.parse(await list(candidates, {query:q})).skills.map(s=>s.id);
+    assert.deepEqual((await ids('code cleanup organization refactor')).slice(0,2), ['code-simplifier','architecture-deepening']);
+    assert.equal((await ids('tidy up the diff without changing behavior'))[0], 'code-simplifier');
+    assert.equal((await ids('reorganize tangled modules'))[0], 'architecture-deepening');
+    assert.deepEqual(await ids('renew passport appointment'), []);
     console.log('PASS skill_list: empty, unfiltered, exact name, exact id, unrelated; disabled and blocked omitted');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
