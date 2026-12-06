@@ -777,6 +777,15 @@ export async function handleCreativeCommandMessage(context, message) {
   try {
     const command = String(message?.command || '').trim();
     const payload = message?.payload && typeof message.payload === 'object' ? message.payload : {};
+    // The composition lives in ChatPage globals for the active chat only; a background
+    // command would read chat A's timeline and write it into chat B's session.
+    if (backgroundCommand && command.startsWith('composition_')) {
+      context.sendCreativeCommandResult(message, {
+        success: false,
+        error: "Open this chat's Video editor to edit its timeline (composition commands only run on the active chat).",
+      });
+      return;
+    }
     const mode = context.normalizeCreativeMode(context.window.currentCreativeMode);
     if (!context.isStructuredCreativeMode(mode)) {
       context.sendCreativeCommandResult(message, {
@@ -1663,7 +1672,7 @@ export async function handleCreativeCommandMessage(context, message) {
   } else if (command === 'composition_save') {
     const comp = context.ensureCreativeComposition();
     if (!comp) throw new Error('Composition not available.');
-    const sid = message.sessionId || context.window.activeChatSessionId;
+    const sid = context.window.activeChatSessionId || message.sessionId;
     if (!sid) throw new Error('No active video session.');
     const root = (context.window.canvasProjectRoot || '').toString();
     const filename = String(payload.filename || '').trim();
@@ -1684,7 +1693,7 @@ export async function handleCreativeCommandMessage(context, message) {
   } else if (command === 'composition_render') {
     const comp = context.ensureCreativeComposition();
     if (!comp) throw new Error('Composition not available.');
-    const sid = message.sessionId || context.window.activeChatSessionId;
+    const sid = context.window.activeChatSessionId || message.sessionId;
     if (!sid) throw new Error('No active video session.');
     const root = (context.window.canvasProjectRoot || '').toString();
     const format = String(payload.format || 'mp4').toLowerCase();

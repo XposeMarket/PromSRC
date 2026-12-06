@@ -44,14 +44,18 @@ function defaultComposition(): CreativeComposition {
   return composition;
 }
 
-function loadComposition(sessionId: string): CreativeComposition {
+function readSavedComposition(sessionId: string): { composition: CreativeComposition; saved: boolean } {
   const filePath = compositionPath(sessionId);
-  if (!fs.existsSync(filePath)) return defaultComposition();
+  if (!fs.existsSync(filePath)) return { composition: defaultComposition(), saved: false };
   try {
-    return normalizeCreativeComposition(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+    return { composition: normalizeCreativeComposition(JSON.parse(fs.readFileSync(filePath, 'utf8'))), saved: true };
   } catch {
-    return defaultComposition();
+    return { composition: defaultComposition(), saved: false };
   }
+}
+
+function loadComposition(sessionId: string): CreativeComposition {
+  return readSavedComposition(sessionId).composition;
 }
 
 function saveComposition(sessionId: string, composition: CreativeComposition): CreativeComposition {
@@ -76,8 +80,8 @@ export function registerCreativeCompositionRoutes(router: IRouter): void {
   router.get('/api/canvas/composition', (req, res) => {
     try {
       const sessionId = sessionIdFrom(req.query.sessionId);
-      const composition = loadComposition(sessionId);
-      res.json({ success: true, saved: fs.existsSync(compositionPath(sessionId)), composition, lint: lintComposition(composition) });
+      const { composition, saved } = readSavedComposition(sessionId);
+      res.json({ success: true, saved, composition, lint: lintComposition(composition) });
     } catch (error) {
       sendError(res, error, 'Could not load Creative video composition.');
     }

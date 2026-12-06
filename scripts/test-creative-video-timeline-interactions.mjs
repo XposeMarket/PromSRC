@@ -115,3 +115,47 @@ await bridge.openSequence();
 assert.deepEqual(Array.from(bridge.getComposition().clips, c=>c.id), [clip.id,right.id]);
 assert.equal(state.creativeSequenceState.id, null);
 console.log('[shared editor] unnamed chat checkpoint reopens with both clip IDs');
+
+// Review fixes: background commands, chat-owned named sequences, source path validation.
+const snapshot = () => JSON.stringify(bridge.getComposition());
+const before = snapshot();
+const realFetch = globalThis.fetch;
+const bgFetches = [];
+globalThis.fetch = async (url) => { bgFetches.push(url); return { ok: true, json: async () => ({ success: true }) }; };
+try {
+  const bgContext = { ...context, getChatSessionById: () => null, ensureCreativeCommandSessionActive: () => true };
+  for (const [name, payload] of [['composition_save', {}], ['composition_render', {}], ['composition_add_clip', { lane: 'source-video', source: { kind: 'source-video', path: 'b.mp4' } }]]) {
+    receipt = null;
+    await handleCreativeCommandMessage(bgContext, { sessionId: 'other', command: name, payload });
+    assert.equal(receipt?.success, false, `${name} from a background chat must be refused`);
+    assert.match(receipt.error, /active chat/);
+  }
+} finally { globalThis.fetch = realFetch; }
+assert.deepEqual(bgFetches, [], 'background composition commands must not save or render');
+assert.equal(snapshot(), before, 'background composition commands must not touch the active chat timeline');
+console.log('[shared editor] background-chat composition commands are refused before reading or writing');
+
+const calls = [];
+Object.assign(state, {
+  api: async (url, req) => { calls.push(['api', url, req?.method, req?.body?.sessionId]); return { saved: false }; },
+  fetch: async (url, req) => { calls.push(['fetch', url, req?.method]); return { ok: true, json: async () => ({ success: true, sequences: [{ id: 'seq-a', title: 'A cut', composition: JSON.parse(before), summary: { clipCount: 2 } }] }) }; },
+});
+await bridge.openSequence();
+assert.equal(state.creativeSequenceState.id, 'seq-a');
+assert.equal(state.creativeSequenceState.ownerSessionId, 'fixture');
+calls.length = 0;
+await bridge.saveSequence();
+assert.deepEqual(calls.map(c => c[1]), ['/api/canvas/sequences/seq-a'], 'owner chat saves back to its named sequence');
+calls.length = 0;
+state.window.activeChatSessionId = 'chat-b';
+assert.equal(bridge.getSequenceState().id, null, 'another chat must not see the named sequence');
+assert.equal(await bridge.saveSequence(), true);
+assert.deepEqual(calls, [['api', '/api/canvas/composition', 'POST', 'chat-b']], 'another chat saves unnamed into its own checkpoint');
+state.window.activeChatSessionId = 'fixture';
+console.log('[shared editor] named sequence identity stays with the chat that opened it');
+
+for (const bad of ['/etc/x.mp4', 'C:\\x.mp4', '../x.mp4', { toString: () => 'x.mp4' }]) {
+  assert.throws(() => bridge.addClip({ lane: 'source-video', source: { kind: 'source-video', path: bad } }), /workspace-relative/);
+}
+assert.equal(snapshot(), before, 'rejected source paths must not add clips');
+console.log('[shared editor] source-video clips require workspace-relative string paths');
