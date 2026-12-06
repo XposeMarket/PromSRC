@@ -6390,6 +6390,7 @@ async function setCreativeModeFromUI(mode) {
     await ensureCreativeFeatureRuntime();
     const savedMode = await persistCreativeMode(sid, nextMode);
     applySessionCreativeMode(sid, savedMode, { autoOpen: true });
+    if (savedMode === 'video') await restoreSavedVideoOnEntry(sid);
     const meta = getCreativeModeMeta(savedMode);
     addProcessEntry('info', `${meta?.title || 'Creative workspace'} opened for this chat.`);
     showToast(`${meta?.title || 'Creative workspace'} opened`);
@@ -28664,6 +28665,7 @@ function setCreativeSceneDoc(nextDoc, options = {}) {
   }
   creativeSceneDoc = normalizedNextDoc;
   window.prometheusCreativeScene = creativeSceneDoc;
+  if (window.currentCreativeMode === 'video') window.prometheusCreativeEditor?.setScene?.(creativeSceneDoc);
   if (creativeSelectedId && !creativeSceneDoc.elements.some((element) => element.id === creativeSelectedId)) {
     creativeSelectedId = creativeSceneDoc.elements[creativeSceneDoc.elements.length - 1]?.id || null;
   }
@@ -33235,6 +33237,19 @@ window.canvasCompositionDeleteSelected = function() {
   persistCompositionState();
   renderCreativeWorkspace?.();
 };
+
+async function restoreSavedVideoOnEntry(sid) {
+  // The chat's local record can be only an index (e.g. a fresh browser). A
+  // checkpoint can restore a blank editor, but must never replace a newer edit.
+  const session = getActiveChatSessionRecord();
+  const hasContent = () => creativeSceneDoc?.elements?.length || creativeSceneDoc?.captions?.length || creativeSceneDoc?.audioTrack?.source;
+  if (!session || session.id !== sid || hasContent() || session.videoSceneIntentionallyEmpty || creativeComposition?.clips?.length) return;
+  const saved = await api(`/api/canvas/composition?sessionId=${encodeURIComponent(sid)}`, { cache:'no-store', dedupe:false });
+  if (!saved?.saved || !saved.composition || window.activeChatSessionId !== sid || window.currentCreativeMode !== 'video' || session.videoSceneIntentionallyEmpty || hasContent() || creativeComposition?.clips?.length) return;
+  creativeComposition = saved.composition;
+  if (creativeComposition.meta?.editorScene) setCreativeSceneDoc(creativeComposition.meta.editorScene, {render:false});
+  persistCompositionState();
+}
 
 window.canvasSequenceOpen = async function() {
   const sid = window.activeChatSessionId || window.currentChatSessionId;
@@ -37918,6 +37933,7 @@ function getCreativeCompositionBridge() {
       if (!doc || !session) return;
       creativeSceneDoc = doc;
       session.creativeSceneDoc = doc;
+      session.videoSceneIntentionallyEmpty = !doc.elements?.length && !doc.captions?.length && !doc.audioTrack?.source;
       saveChatSessions();
     },
     getSequenceState: () => ({ ...creativeSequenceState }),
@@ -37967,7 +37983,7 @@ function summarizeComposition(comp) {
     durationMs: comp.durationMs,
     frameRate: comp.frameRate,
     trackCount: comp.tracks.length,
-    clipCount: comp.clips.length,
+    clipCount: comp.clips.length + (comp.meta?.editorScene?.elements || []).filter(el => el.type !== 'audio').length,
     videoClipCount: comp.clips.filter((c) => videoTrackIds.has(c.trackId)).length,
     audioTrackCount: (comp.audioTracks || []).length,
     captionTrackCount: (comp.captions || []).length,
