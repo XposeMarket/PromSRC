@@ -35,6 +35,16 @@ async function main() {
   assert.equal(calls, 1);
   // Regression: run_command clamps yield to >= 1s, so a precheck slower than that
   // used to come back [still running] with exitCode null and be recorded as failed.
+  const expired = create({ ...gate, command: 'node -e "setTimeout(()=>console.log(123),900)"' });
+  expired.timeoutMs = 150;
+  await scheduler.runJobNow(expired.id);
+  assert.match(expired.lastResult || '', /timed out during precheck/);
+  const terminal = JSON.stringify(loadRunLog(expired.id));
+  const saved = JSON.stringify(expired);
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  assert.equal(calls, 1, 'late precheck must never dispatch');
+  assert.equal(JSON.stringify(loadRunLog(expired.id)), terminal, 'no late receipt writes');
+  assert.equal(JSON.stringify(expired), saved, 'no late job writes');
   const slowNoop = create({ ...gate, command: 'node -e "setTimeout(()=>console.log(\'NOOP\'),2500)"' });
   await scheduler.runJobNow(slowNoop.id);
   assert.equal(loadRunLog(slowNoop.id).runs.at(-1)?.status, 'skipped', 'slow noop precheck must skip, not fail');

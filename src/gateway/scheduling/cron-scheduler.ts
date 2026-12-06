@@ -1630,7 +1630,7 @@ export class CronScheduler {
       const config = normalizeSchedulePrecheck(job.precheck, job.kind || 'agent')!;
       // Files gates only read the workspace, so preview-only schedules may keep them; command gates run a process.
       if (job.previewOnly && !isFilesPrecheck(config)) throw new Error('Precheck commands are disabled for preview-only schedules; clear precheck to preview.');
-      outcome = await executeSchedulePrecheck(config, getConfig().getWorkspacePath(), sessionId, { stateKey: `schedule-${job.id}` });
+      outcome = await executeSchedulePrecheck(config, getConfig().getWorkspacePath(), sessionId, { stateKey: `schedule-${job.id}`, deadlineAt: job.timeoutMs && job.timeoutMs > 0 ? start + job.timeoutMs : undefined });
     } catch (error: any) { outcome = { status: 'failed', stdout: '', error: String(error?.message || error) }; }
     const duration = Date.now() - start;
     const summary = `Precheck ${outcome.status}: ${outcome.error || outcome.stdout}`.slice(0, 4000);
