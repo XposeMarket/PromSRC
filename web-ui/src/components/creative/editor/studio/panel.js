@@ -217,19 +217,20 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     return clip.source.assetPath ? { rel: clip.source.assetPath, name: clip.label || clip.source.assetPath.split('/').pop() } : null;
   }
 
-  function visualClips(p) {
+  function timelineClips(p) {
     const order = new Map(p.tracks.map((t, i) => [t.id, i]));
     return p.clips
-      .filter((c) => { const t = p.tracks.find((x) => x.id === c.trackId); return t && t.kind !== 'audio' && t.kind !== 'caption'; })
+      .filter((c) => { const t = p.tracks.find((x) => x.id === c.trackId); return t && t.kind !== 'caption'; })
       .map((c) => ({ clip: c, media: clipMedia(p, c), trackIndex: order.get(c.trackId) || 0 }))
       .filter((x) => x.media?.rel)
+      .map(x => ({ ...x, type: p.tracks[x.trackIndex].kind === 'audio' ? 'audio' : isVideo(x.media.rel) ? 'video' : 'image', muted: !!p.tracks[x.trackIndex].muted }))
       .sort((a, b) => a.clip.startMs - b.clip.startMs);
   }
 
   function projectSig(p) {
     if (!p) return '';
-    return `${p.id}:${p.target?.aspect}:` + visualClips(p)
-      .map(({ clip, media, trackIndex }) => `${clip.id}|${trackIndex}|${clip.startMs}|${clip.inMs}|${clip.outMs}|${media.rel}`).join(';');
+    return `${p.id}:${p.target?.aspect}:` + timelineClips(p)
+      .map(({ clip, media, trackIndex, type, muted }) => `${clip.id}|${trackIndex}|${clip.startMs}|${clip.inMs}|${clip.outMs}|${clip.volume}|${type}|${muted}|${media.rel}`).join(';');
   }
 
   function mirrorProjectToScene({ force = false } = {}) {
@@ -244,10 +245,10 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     const foreign = (scene.elements || []).filter((el) => !el?.meta?.vpProjectId).length;
     const adds = [];
     const ids = new Set();
-    for (const { clip, media, trackIndex } of visualClips(p)) {
+    for (const { clip, media, trackIndex, type, muted } of timelineClips(p)) {
       const durMs = Math.max(100, clip.outMs - clip.inMs);
       const el = assetToSceneElement({
-        id: `vp_${clip.id}`, type: isVideo(media.rel) ? 'video' : 'image', name: clip.label || media.name,
+        id: `vp_${clip.id}`, type, name: clip.label || media.name,
         src: mediaUrl(media.rel), path: media.rel, duration: durMs, width: w, height: h, persisted: true,
       }, { ...scene, width: w, height: h });
       el.id = `vp_${clip.id}`;
@@ -255,7 +256,7 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
       el.zIndex = 5 + trackIndex;
       el.meta = {
         ...el.meta, startMs: clip.startMs, endMs: clip.startMs + durMs, durationMs: durMs,
-        trimStartMs: clip.inMs, trimEndMs: 0, volume: clip.volume ?? 1,
+        trimStartMs: clip.inMs, trimEndMs: 0, volume: clip.volume ?? 1, muted,
         vpProjectId: p.id, vpClipId: clip.id, vpTrackId: clip.trackId,
         vpShotId: 'shotId' in clip.source ? clip.source.shotId : undefined,
       };
@@ -304,6 +305,7 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
       list.sort((a, b) => round(a.meta.startMs) - round(b.meta.startMs));
       const [first, ...extra] = list;
       const t = timing(first);
+      if (first.meta.volume != null && Math.abs(first.meta.volume - (clip.volume ?? 1)) > 0.001) out.push({ op: 'clip.update', id: clipId, volume: first.meta.volume });
       if (Math.abs(t.startMs - clip.startMs) > 15) out.push({ op: 'clip.move', id: clip.id, startMs: t.startMs });
       if (Math.abs(t.inMs - clip.inMs) > 15 || Math.abs(t.outMs - clip.outMs) > 15) out.push({ op: 'clip.trim', id: clip.id, inMs: t.inMs, outMs: t.outMs });
       // Split pieces (and duplicates) carry a copied vpClipId → new clips.
