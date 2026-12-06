@@ -18,6 +18,7 @@ import {
   type SkillCuratorMode,
 } from '../../skills-runtime/skill-curator';
 import type { CapabilityExecutionContext, CapabilityExecutor } from './types';
+import { catalogKeywordMatcher } from '../../skills-runtime/catalog-keywords';
 import { rankSkillMatches } from '../../skills-runtime/skills-manager';
 import { readOptionalSkillManifest, validateSkillTriggerPolicy } from '../../skills-runtime/skill-package';
 import { submitSkillRoutingFeedback, getSkillRoutingEvidence, sha } from '../../learning/turn-recorder';
@@ -383,7 +384,18 @@ export function rankSkillsForQuery(skills: any[], query: string): RankedSkill[] 
     matchedTerms: [],
     matchedFields: ['explicit-name'],
   }));
-  return [...exact, ...ranked];
+  const byId = new Map([...exact, ...ranked].map(item => [item.skill.id, item]));
+  const keywordMatch = catalogKeywordMatcher(q);
+  for (const skill of skills) {
+    const match = keywordMatch(skill);
+    const prior = byId.get(skill.id);
+    if (match && (!prior || (prior.confidence === 'weak' && match.score > prior.score))) {
+      byId.set(skill.id, { skill, confidence: 'weak', ...match });
+    }
+  }
+  const isExact = (r: RankedSkill) => [r.skill.id, r.skill.name].some(v => String(v).trim().toLowerCase() === needle);
+  return [...byId.values()].sort((a, b) => Number(isExact(b)) - Number(isExact(a)) || b.score - a.score);
+
 }
 
 export function formatCompactSkillList(skills: any[], args: any): string {
