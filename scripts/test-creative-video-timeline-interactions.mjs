@@ -74,6 +74,35 @@ const {right} = await command('composition_split_at', {clipId:clip.id, atMs:1000
 assert.equal(right.trimStartMs, 2000);
 assert.deepEqual(paintedIds, [clip.id, right.id]);
 assert.equal(bridge.getComposition().clips[1].id, right.id);
+
+// The agent timeline command and desktop bridge traverse one reversible history.
+state.normalizeCreativeMode = () => 'video';
+runInNewContext(section(desktop, 'function applyCreativeTimelineCommand(', '// ── Composition (multi-clip timeline)'), state);
+context.applyCreativeTimelineCommand = state.applyCreativeTimelineCommand;
+const history = action => command('timeline', {action: `composition_${action}`});
+const snap = () => JSON.stringify(bridge.getComposition().clips);
+const splitState = snap();
+assert.equal((await history('history')).undoCount, 4); // add, trim, move, split
+bridge.history('undo');
+assert.equal(bridge.getComposition().clips.length, 1);
+await history('undo');
+assert.equal(bridge.getComposition().clips[0].inMs, 1000);
+bridge.selectClip(clip.id);
+assert.throws(() => bridge.trimClip(clip.id, 'head', 99999));
+bridge.moveClip(clip.id, {atMs:1000});
+assert.equal((await history('history')).redoCount, 2);
+bridge.history('redo'); await history('redo');
+assert.equal(snap(), splitState);
+const {sourceFrameAt} = await import('../web-ui/src/components/creative/editor/preview/sourceMonitor.js');
+const frame = t => sourceFrameAt(bridge.getComposition(), t);
+assert.equal(frame(0).seconds, 1); assert.equal(frame(999).clip.id, clip.id);
+assert.equal(frame(1000).clip.id, right.id); assert.equal(frame(1000).seconds, 2);
+assert.equal(frame(2000), null); assert.equal(frame(500).seconds, 1.5);
+// Branch from an undone move without replacing the split IDs used by the export fixture.
+bridge.moveClip(right.id, {atMs:1500}); bridge.history('undo');
+bridge.trimClip(right.id, 'tail', 1800);
+assert.equal((await history('history')).redoCount, 0);
+await history('undo'); assert.equal(snap(), splitState);
 assert.equal((await command('composition_get', {})).composition, state.window.chatSessions[0].creativeComposition);
 console.log('[shared editor] manual asset insert, trim, move → agent split/read → same persisted session clips');
 
@@ -115,3 +144,6 @@ await bridge.openSequence();
 assert.deepEqual(Array.from(bridge.getComposition().clips, c=>c.id), [clip.id,right.id]);
 assert.equal(state.creativeSequenceState.id, null);
 console.log('[shared editor] unnamed chat checkpoint reopens with both clip IDs');
+
+assert.equal(bridge.history('history').undoCount, 0, 'reopened document must not inherit history');
+assert.throws(()=>bridge.history('undo'), /No timeline edit/);

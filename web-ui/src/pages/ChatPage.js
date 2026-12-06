@@ -33123,6 +33123,7 @@ window.canvasCompositionClipMouseDown = function(event, clipId) {
     startOutMs: clip.outMs,
     durationMs: comp.durationMs,
     laneWidth: laneRect.width,
+    document: comp, before: JSON.stringify(comp),
   };
   document.addEventListener('mousemove', _onCompMouseMove);
   document.addEventListener('mouseup', _onCompMouseUp);
@@ -33149,6 +33150,7 @@ window.canvasCompositionEdgeMouseDown = function(event, clipId, edge) {
     startOutMs: clip.outMs,
     durationMs: comp.durationMs,
     laneWidth: laneRect.width,
+    document: comp, before: JSON.stringify(comp),
   };
   document.addEventListener('mousemove', _onCompMouseMove);
   document.addEventListener('mouseup', _onCompMouseUp);
@@ -33186,6 +33188,7 @@ function _onCompMouseMove(event) {
 
 function _onCompMouseUp() {
   if (_compClipDrag) {
+    if (_compClipDrag.document === creativeComposition) rememberCompositionChange(creativeComposition, _compClipDrag.before);
     persistCompositionState();
     _compClipDrag = null;
   }
@@ -33205,7 +33208,9 @@ window.canvasCompositionToggleTrackFlag = function(trackId, flag) {
   const comp = ensureCreativeComposition();
   const track = comp?.tracks.find((t) => t.id === trackId);
   if (!track) return;
+  const before = JSON.stringify(comp);
   track[flag] = !track[flag];
+  rememberCompositionChange(comp, before);
   persistCompositionState();
   renderCreativeWorkspace?.();
 };
@@ -37687,6 +37692,7 @@ function buildVisibilityKeyframes(element, startMs, endMs, durationMs) {
 function applyCreativeTimelineCommand(payload = {}) {
   if (normalizeCreativeMode(window.currentCreativeMode) !== 'video') throw new Error('creative_timeline is only available in Video mode.');
   const action = String(payload.action || '').trim().toLowerCase();
+  if (['composition_undo', 'composition_redo', 'composition_history'].includes(action)) return compositionHistoryAction(action.slice('composition_'.length));
   const durationMs = getCreativeTimelineDurationMs();
   if (action === 'set_duration') {
     const nextDuration = Math.max(1000, Number(payload.durationMs) || durationMs);
@@ -37696,8 +37702,10 @@ function applyCreativeTimelineCommand(payload = {}) {
     return { action, durationMs: nextDuration };
   }
   if (action === 'set_playhead') {
-    const atMs = snapCreativeTimelineMs(Number(payload.atMs) || 0, durationMs);
+    const store = window.prometheusCreativeEditor?.store;
+    const atMs = snapCreativeTimelineMs(Number(payload.atMs) || 0, store?.getState?.().durationMs || durationMs);
     setCreativeTimelinePosition(atMs, { render: true, persist: true, forceSeek: true });
+    store?.setState({ timeMs: atMs, playing: false });
     return { action, atMs };
   }
   if (action === 'caption') {
@@ -37846,6 +37854,40 @@ function ensureCreativeComposition() {
   return creativeComposition;
 }
 
+// Transient history belongs to the open document, never to the global editor or a path.
+const compositionHistories = new WeakMap();
+function compositionHistory(comp) {
+  let h = compositionHistories.get(comp);
+  if (!h && comp) { h = { past: [], future: [], active: false }; compositionHistories.set(comp, h); }
+  return h;
+}
+function rememberCompositionChange(comp, before) {
+  if (JSON.stringify(comp) === before) return;
+  const h = compositionHistory(comp);
+  h.past.push(before);
+  if (h.past.length > 50) h.past.shift();
+  h.future.length = 0;
+  h.active = true;
+}
+function reversibleCompositionEdit(operation, comp, args) {
+  const before = JSON.stringify(comp);
+  const result = operation(comp, ...args);
+  rememberCompositionChange(comp, before);
+  return result;
+}
+function compositionHistoryAction(action) {
+  const comp = creativeComposition, h = compositionHistory(comp);
+  if (action !== 'history') {
+    const from = action === 'undo' ? h?.past : h?.future;
+    if (!from?.length) throw new Error(`No timeline edit to ${action}.`);
+    (action === 'undo' ? h.future : h.past).push(JSON.stringify(comp));
+    Object.assign(comp, JSON.parse(from.pop()));
+    h.active = true;
+    persistCompositionState();
+    renderCreativeWorkspace?.();
+  }
+  return { undoCount: h?.past.length || 0, redoCount: h?.future.length || 0, active: !!h?.active };
+}
 function getCreativeCompositionBridge() {
   // The desktop editor and agent command handler must edit the same chat composition.
   function edit(operation, ...args) {
@@ -37874,6 +37916,8 @@ function getCreativeCompositionBridge() {
       persistCompositionState();
       renderCreativeWorkspace?.();
     },
+    history: compositionHistoryAction,
+    leaveHistory: () => { const h = compositionHistory(creativeComposition); if (h) h.active = false; },
     getPlayheadMs: playhead,
   };
 }
@@ -37912,7 +37956,15 @@ function summarizeComposition(comp) {
   };
 }
 
-function compositionAddTrack(comp, kind, label) {
+function compositionAddTrack(comp, ...args) { return reversibleCompositionEdit(addTrackToComposition, comp, args); }
+function compositionAddClip(comp, ...args) { return reversibleCompositionEdit(addClipToComposition, comp, args); }
+function compositionMoveClip(comp, ...args) { return reversibleCompositionEdit(moveCompositionClip, comp, args); }
+function compositionTrimClip(comp, ...args) { return reversibleCompositionEdit(trimCompositionClip, comp, args); }
+function compositionSplitClip(comp, ...args) { return reversibleCompositionEdit(splitCompositionClip, comp, args); }
+function compositionDeleteClip(comp, ...args) { return reversibleCompositionEdit(deleteCompositionClip, comp, args); }
+function compositionSetTransition(comp, ...args) { return reversibleCompositionEdit(setCompositionTransition, comp, args); }
+
+function addTrackToComposition(comp, kind, label) {
   const sameKindCount = comp.tracks.filter((t) => t.kind === kind).length;
   const track = {
     id: compositionId('track'),
@@ -37926,7 +37978,7 @@ function compositionAddTrack(comp, kind, label) {
   return track;
 }
 
-function compositionAddClip(comp, input) {
+function addClipToComposition(comp, input) {
   let trackId = input.trackId || '';
   if (!trackId) {
     const firstVideo = comp.tracks.find((t) => t.kind === 'video');
@@ -37978,7 +38030,7 @@ function compositionAddClip(comp, input) {
   return clip;
 }
 
-function compositionMoveClip(comp, clipId, options) {
+function moveCompositionClip(comp, clipId, options) {
   const clip = comp.clips.find((c) => c.id === clipId);
   if (!clip) throw new Error(`Unknown clipId: ${clipId}`);
   if (clip.locked) throw new Error('Clip is locked.');
@@ -37998,7 +38050,7 @@ function compositionMoveClip(comp, clipId, options) {
   return clip;
 }
 
-function compositionTrimClip(comp, clipId, edge, toMs) {
+function trimCompositionClip(comp, clipId, edge, toMs) {
   const clip = comp.clips.find((c) => c.id === clipId);
   if (!clip) throw new Error(`Unknown clipId: ${clipId}`);
   if (clip.locked) throw new Error('Clip is locked.');
@@ -38018,7 +38070,7 @@ function compositionTrimClip(comp, clipId, edge, toMs) {
   return clip;
 }
 
-function compositionSplitClip(comp, clipId, atMs) {
+function splitCompositionClip(comp, clipId, atMs) {
   const idx = comp.clips.findIndex((c) => c.id === clipId);
   if (idx < 0) throw new Error(`Unknown clipId: ${clipId}`);
   const clip = comp.clips[idx];
@@ -38043,7 +38095,7 @@ function compositionSplitClip(comp, clipId, atMs) {
   return { left: clip, right };
 }
 
-function compositionDeleteClip(comp, clipId, options = {}) {
+function deleteCompositionClip(comp, clipId, options = {}) {
   const idx = comp.clips.findIndex((c) => c.id === clipId);
   if (idx < 0) return false;
   const clip = comp.clips[idx];
@@ -38062,7 +38114,7 @@ function compositionDeleteClip(comp, clipId, options = {}) {
   return true;
 }
 
-function compositionSetTransition(comp, clipId, edge, spec) {
+function setCompositionTransition(comp, clipId, edge, spec) {
   const clip = comp.clips.find((c) => c.id === clipId);
   if (!clip) throw new Error(`Unknown clipId: ${clipId}`);
   if (edge === 'in') clip.transitionIn = spec || null;

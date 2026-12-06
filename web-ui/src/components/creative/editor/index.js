@@ -96,7 +96,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     const audio = activeScene?.audioTrack || {};
     const audioEnd = Math.max(0, Number(audio.startMs) || 0)
       + Math.max(0, Number(audio.durationMs) || Number(audio.analysis?.durationMs) || 0);
-    const d = Math.max(1000, baseDuration, contentEnd, audioEnd);
+    const d = Math.max(1000, baseDuration, contentEnd, audioEnd, Number(compositionBridgeRef?.getComposition?.()?.durationMs) || 0);
     store.setState(s => ({
       durationMs: d,
       timeMs: Math.min(Math.max(0, Number(s.timeMs) || 0), Math.max(0, d)),
@@ -159,7 +159,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     if (options.selectedIds) store.setState({ selectedIds: options.selectedIds });
     else store.setState(s => ({ ...s }));
     _renderer?.markDirty?.();
-    if (options.history !== false) _history?.commit();
+    if (options.history !== false) { compositionBridgeRef?.leaveHistory?.(); _history?.commit(); }
     if (options.persist !== false) persistSceneSoon();
     // Committed edits flow back into the server video project (clip moves,
     // trims, splits, deletes on generated clips). Studio mirrors are excluded.
@@ -282,14 +282,22 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     mountExportBtn(layout.panes);
 
     const sceneHistory = createHistory({ getScene, applySnapshot: applySceneSnapshot });
-    // One undo for the whole editor: project-clip edits unwind through the
-    // server op log (shared with Prom), everything else through scene history.
+    // Keep timeline history scoped: an exhausted undo stack must not undo a different project.
+    function applyHistory(direction) {
+      const status = compositionBridgeRef?.history?.('history');
+      if (status?.active) {
+        if (!status[direction + 'Count']) return false;
+        compositionBridgeRef.history(direction);
+        return true;
+      }
+      return _studioPanel?.handleUndo?.(direction) || sceneHistory[direction]();
+    }
     _history = {
       ...sceneHistory,
-      undo: () => (_studioPanel?.handleUndo?.('undo') ? true : sceneHistory.undo()),
-      redo: () => (_studioPanel?.handleUndo?.('redo') ? true : sceneHistory.redo()),
-      canUndo: () => sceneHistory.canUndo() || !!_studioPanel?.getProject?.(),
-      canRedo: () => sceneHistory.canRedo() || !!_studioPanel?.getProject?.(),
+      undo: () => applyHistory('undo'),
+      redo: () => applyHistory('redo'),
+      canUndo: () => compositionBridgeRef?.history?.('history')?.active ? !!compositionBridgeRef.history('history').undoCount : sceneHistory.canUndo() || !!_studioPanel?.getProject?.(),
+      canRedo: () => compositionBridgeRef?.history?.('history')?.active ? !!compositionBridgeRef.history('history').redoCount : sceneHistory.canRedo() || !!_studioPanel?.getProject?.(),
     };
     _shortcuts = createShortcuts({
       store,
@@ -334,6 +342,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     });
 
     _renderer = createRenderer({
+      getComposition: () => compositionBridgeRef?.getComposition?.(),
       viewport: _viewport,
       store,
       getScene,
@@ -546,7 +555,8 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
 
   function setCompositionBridge(nextBridge) {
     compositionBridgeRef = nextBridge || window.prometheusCreativeCompositionBridge || null;
-    _timelineEditor?.render?.();
+    syncDuration();
+    _renderer?.markDirty?.();
   }
 
   return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets };
