@@ -3,6 +3,8 @@ export interface TolerantReplaceResult {
   count: number;
   variant: string;
   firstIndex: number;
+  /** Exclusive end of the last replacement in updated text. */
+  endIndex: number;
 }
 
 function firstDefined(...values: unknown[]): unknown {
@@ -227,5 +229,6 @@ export function applyLineEndingTolerantFindReplace(
     count: matches.length,
     variant: normalizedFind,
     firstIndex: matches[0].start,
+    endIndex: updated.length - (content.length - matches[matches.length - 1].end),
   };
 }

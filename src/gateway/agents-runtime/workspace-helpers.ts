@@ -282,7 +282,7 @@ export function createWorkspaceHelpers(ctx: WorkspaceHelperContext) {
     find: string,
     replace: string,
     replaceAll: boolean,
-  ): { updated: string; count: number; variant: string; firstIndex: number } | null {
+  ): { updated: string; count: number; variant: string; firstIndex: number; endIndex: number } | null {
     return applyLineEndingTolerantFindReplace(content, find, replace, replaceAll);
   }
 
