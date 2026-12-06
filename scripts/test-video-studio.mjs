@@ -5,8 +5,12 @@
 // reroll, hook variants, multi-aspect reframe, cast/brand library, autopilot
 // one-approval run, HTTP-free tool surface, card action contract, wake watch.
 import assert from 'node:assert/strict';
-import { withProjectMedia } from '../web-ui/src/components/creative/editor/studio/projectMedia.js';
+import { withProjectMedia, projectClipEdit } from '../web-ui/src/components/creative/editor/studio/projectMedia.js';
 {
+  const clip = {id:'c', startMs:1000,inMs:200,outMs:2200};
+  assert.deepEqual(projectClipEdit(clip,'composition_trim_clip',{edge:'start',toMs:1500}),[{op:'clip.trim',id:'c',inMs:700},{op:'clip.move',id:'c',startMs:1500}]);
+  assert.deepEqual(projectClipEdit(clip,'composition_trim_clip',{edge:'end',toMs:2800}),[{op:'clip.trim',id:'c',outMs:2000}]);
+  assert.throws(()=>projectClipEdit(clip,'composition_trim_clip',{edge:'start',toMs:200}));
   const local = {id:'local', path:'uploads/a.png'};
   const p = {id:'p', shots:[{title:'Pier', takes:[{kind:'video',path:'v.mp4',durationSec:6,poster:'thumb.jpg'}, {kind:'video',path:'alt.mp4'}], storyboard:'s.jpg', storyboardCandidates:['s.jpg']}], assets:[{path:'uploads/a.png',kind:'image'}], characters:[{anchors:['s.jpg','anchor.png']}]};
   const url = path => '/media/' + path;

@@ -38,14 +38,21 @@ export async function renderEditorOverlay(comp: CreativeComposition, workspace: 
     await page.goto(origin);
     await page.addScriptTag({type:'module',content:`import {drawSceneToContext} from '/components/creative/editor/preview/renderer.js'; window.drawEditorFrame = drawSceneToContext;`});
     await page.waitForFunction('!!window.drawEditorFrame',null,{timeout:10000}).catch(() => {throw new Error(errors[0] || 'Could not load the editor frame renderer.');});
-    await page.evaluate((doc: any) => { const w = globalThis as any; w.editDoc = doc; const canvas = w.document.querySelector('canvas'); canvas.width=doc.width; canvas.height=doc.height; }, {...scene,width:comp.width,height:comp.height});
+    await page.evaluate(({doc,width,height}: any) => {
+      const w = globalThis as any;
+      w.editDoc = doc;
+      const canvas = w.document.querySelector('canvas');
+      canvas.width=width; canvas.height=height;
+      const scale=Math.min(width/doc.width,height/doc.height);
+      w.editFit={scale,panX:(width-doc.width*scale)/2,panY:(height-doc.height*scale)/2};
+    }, {doc:{...scene,width:scene.width || comp.width,height:scene.height || comp.height},width:comp.width,height:comp.height});
     const folder = path.join(dir,'overlays'); fs.mkdirSync(folder);
     const count = Math.ceil(comp.durationMs * comp.frameRate / 1000);
     for (let i=0;i<count;i++) {
       const png = await page.evaluate(async (ms: number) => {
         const w = globalThis as any, canvas = w.document.querySelector('canvas');
         const ctx = canvas.getContext('2d'); ctx.clearRect(0,0,canvas.width,canvas.height);
-        await w.drawEditorFrame(ctx,w.editDoc,ms,{scale:1,panX:0,panY:0},{transparent:true,awaitMedia:true});
+        await w.drawEditorFrame(ctx,w.editDoc,ms,w.editFit,{transparent:true,awaitMedia:true});
         return canvas.toDataURL('image/png').split(',')[1];
       }, i*1000/comp.frameRate);
       if (errors.length) throw new Error(errors[0]);

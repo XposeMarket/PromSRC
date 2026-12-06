@@ -554,7 +554,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     _renderer?.markDirty?.();
   }
 
-  return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets, snapshotTimeline, applySceneEdit: applyEditorOps, reviewFrame: atMs => renderReviewFrame(getPreviewScene(), compositionBridgeRef?.getComposition?.(), atMs) };
+  return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets, snapshotTimeline, projectTimeline: () => _studioPanel?.timelineView(), editProjectClip: (command,payload) => _studioPanel?.editClip(command,payload), applySceneEdit: applyEditorOps, reviewFrame: atMs => renderReviewFrame(getPreviewScene(), compositionBridgeRef?.getComposition?.(), atMs) };
 }
 
 function normalizeCreativeEditorAssets(payload = {}) {

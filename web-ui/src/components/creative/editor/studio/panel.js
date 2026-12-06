@@ -20,7 +20,7 @@ import { assetToSceneElement } from '../assets/importer.js';
 import { icon, iconButton } from '../icons.js';
 
 const LS_ACTIVE = 'prometheus_vp_active_project';
-import { withProjectMedia } from './projectMedia.js';
+import { withProjectMedia, projectClipEdit } from './projectMedia.js';
 
 const BASE = '/api/video-projects';
 
@@ -347,7 +347,7 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
   function onSceneCommitted() {
     if (!state.project) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(pushSceneToProject, 350);
+    pushTimer = setTimeout(() => { pushTimer = null; pushSceneToProject(); }, 350);
   }
 
   // Shared undo: when the latest edit went to the project (a timeline change
@@ -774,6 +774,17 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     render,
     reload: async () => { await loadProjects(); if (state.project) await openProject(state.project.id); },
     getProject: () => state.project,
+    timelineView: () => state.project && ({projectId:state.project.id,version:state.project.version,tracks:state.project.tracks,clips:timelineClips(state.project).map(({clip,media,type})=>({...clip,type,name:clip.label || media.name,path:media.rel,endMs:clip.startMs+clip.outMs-clip.inMs}))}),
+    async editClip(command, payload) {
+      const project=state.project;
+      const clip=project?.clips.find(c=>payload.clipId===c.id || payload.clipId===`vp_${c.id}`);
+      if (!clip) return null;
+      if (pushing || pushTimer) throw new Error('A manual edit is being saved; read the timeline and retry.');
+      const res=await call(`/${project.id}/ops`,{ops:projectClipEdit(clip,command,payload)});
+      if (project.id !== state.project?.id) throw new Error('Active project changed while saving.');
+      applyProjectResponse(res); render();
+      return {projectId:project.id,version:res.project.version,clip:res.project.clips.find(c=>c.id===clip.id)};
+    },
     onSceneCommitted,
     onSceneRestored,
     handleUndo,

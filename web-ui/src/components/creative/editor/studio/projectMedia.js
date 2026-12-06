@@ -23,3 +23,23 @@ export function withProjectMedia(existing, project, mediaUrl) {
   }
   return items;
 }
+
+
+// Convert master-timeline coordinates from the editor tool into the same
+// project operations used by a manual trim/drag. No second clip is created.
+export function projectClipEdit(clip, command, p) {
+  const id = clip.id, start = clip.startMs, end = start + clip.outMs - clip.inMs;
+  if (command === 'composition_move_clip') {
+    const at = p.atMs ?? (start + Number(p.deltaMs ?? 0));
+    if (!Number.isFinite(at) || at < 0) throw new Error('Invalid clip position');
+    return [{op:'clip.move',id,startMs:Math.round(at),trackId:p.trackId}];
+  }
+  if (command === 'composition_trim_clip') {
+    const t = Math.round(p.toMs);
+    if (!Number.isFinite(t) || t < 0) throw new Error('Invalid trim time');
+    if (['start','left','head'].includes(p.edge) && t < end - 50 && clip.inMs+t-start >= 0) return [{op:'clip.trim',id,inMs:clip.inMs+t-start},{op:'clip.move',id,startMs:t}];
+    if (['end','right','tail'].includes(p.edge) && t > start + 50) return [{op:'clip.trim',id,outMs:clip.inMs+t-start}];
+    throw new Error('Invalid trim edge or clip interval');
+  }
+  throw new Error('Unsupported project edit');
+}
