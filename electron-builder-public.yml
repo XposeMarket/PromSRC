@@ -140,11 +140,9 @@ win:
       arch:
         - x64
   icon: assets/Prometheus.ico
-  # Public Windows releases intentionally remain unsigned, matching the
-  # established Prometheus distribution. The Electron updater still validates
-  # the GitHub release manifest and SHA-512 digest before any install.
-  verifyUpdateCodeSignature: false
-  signAndEditExecutable: false
+  forceCodeSigning: true
+  verifyUpdateCodeSignature: true
+  signAndEditExecutable: true
 
 nsis:
   oneClick: false

@@ -49,6 +49,9 @@ module.exports = async function stampWindowsIcon(context) {
   if (fs.existsSync(desktopHelperSource)) {
     const desktopHelperDestination = path.join(context.appOutDir, 'resources', 'prometheus-desktop-helper.exe');
     fs.copyFileSync(desktopHelperSource, desktopHelperDestination);
+    if (context.packager.platformSpecificBuildOptions.forceCodeSigning) {
+      await context.packager.sign(desktopHelperDestination);
+    }
     console.log(`[stamp-windows-icon] Staged ${path.basename(desktopHelperSource)} in resources`);
   } else {
     console.warn('[stamp-windows-icon] Native desktop helper not built; packaged app will use CopyFromScreen fallback.');

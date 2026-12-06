@@ -47,7 +47,7 @@ For stable, merge the dedicated version-bump release PR to `main`, then create a
 - The macOS lane is skipped unless every macOS signing/notarization secret is configured. When it runs, both architecture jobs are optional (`continue-on-error`) so a Windows release can continue if a macOS architecture is unavailable.
 - `release-macos.yml` is a compatibility wrapper; it triggers the full release pipeline rather than a separate macOS-only publication path.
 - Each release publishes metadata aliases for `latest`, `beta`, and `rc`. The stable updater feed uses the GitHub stable release feed, which excludes prereleases.
-- Azure signing is deliberately a placeholder and is **not enabled** merely because Azure credentials are present.
+- Windows public releases require timestamped Authenticode signatures. The build verifies the installer, packaged executable, native helper and updater publisher before uploading artifacts.
 - The existing ASAR `path.sep` handling is intentional and must remain in place when packaging logic changes.
 
 ## CI, credentials, and signing
@@ -67,7 +67,9 @@ Optional macOS signing/notarization secrets are:
 - `APPLE_APP_SPECIFIC_PASSWORD`
 - `APPLE_TEAM_ID`
 
-Azure signing is an optional placeholder until its workflow is explicitly enabled. If used, configure:
+Set the repository Actions variable `WINDOWS_SIGNING_PUBLISHER` to the certificate's full Subject as reported by Get-AuthenticodeSignature. The signature and packaged updater configuration must match. For a local Windows release, set the same environment variable and signing credentials, and install the TrustedSigning PowerShell module version 0.4.1 for Windows PowerShell. The signing identity needs the certificate profile signer role. Existing unsigned clients first receive this signed build through their previous update policy.
+
+Configure these Azure signing secrets:
 
 - `AZURE_TENANT_ID`
 - `AZURE_CLIENT_ID`
@@ -78,7 +80,7 @@ Azure signing is an optional placeholder until its workflow is explicitly enable
 
 ## Local fallback
 
-Only after the release commit is merged and CI is unavailable, authenticate for the one local session and use:
+Only after the release commit is merged and CI is unavailable, check out its exact version tag in a clean checkout. Install a current GitHub CLI (`gh`, with release asset digest support). The fallback creates a new draft, confirms the remote assets match the verified local SHA-256 digests, and only then publishes. It refuses to overwrite existing releases; inspect any failed draft before retrying. Authenticate for the one local session and use:
 
 ```powershell
 $env:GH_TOKEN = '...'
