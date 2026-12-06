@@ -37740,8 +37740,13 @@ function applyCreativeTimelineCommand(payload = {}) {
     const startMs = Math.max(0, Number(payload.startMs ?? payload.atMs ?? creativeTimelineMs) || 0);
     const endMs = startMs + Math.max(1, Number(payload.clipDurationMs ?? payload.durationMs) || 2200);
     const caption = { id: compositionId('caption'), text, startMs, endMs };
-    const captions = [...(creativeSceneDoc.captions || creativeSceneDoc.subtitles || []), caption];
-    commitCreativeCommandDoc({ ...creativeSceneDoc, durationMs: Math.max(durationMs, endMs), captions, subtitles: captions });
+    const editor = window.prometheusCreativeEditor;
+    const doc = editor?.getScene?.() || creativeSceneDoc;
+    const captions = [...(doc.captions || doc.subtitles || []), caption];
+    const patch = {durationMs: Math.max(durationMs, endMs), captions, subtitles: captions};
+    if (editor?.applySceneEdit) editor.applySceneEdit({op:'set-scene',patch});
+    else commitCreativeCommandDoc({ ...doc, ...patch });
+    if (!(editor?.getScene?.() || creativeSceneDoc)?.captions?.some(c => c.id === caption.id)) throw new Error('Caption was not applied to the active editor.');
     return { action, captionId: caption.id, text, startMs, endMs };
   }
   const ids = getCreativeCommandTargetIds(payload);
