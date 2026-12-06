@@ -887,48 +887,6 @@ export async function browserFill(
       );
     }
 
-    // -- X.com composer: click Post button directly after a contenteditable fill --
-    // The ref-based hint is unreliable because X renders multiple "Post"-labelled
-    // buttons (inline composer + toolbar) and the wrong one gets picked.
-    // Strategy: try stable testids in order, fall back to text match.
-    // We do this HERE so the model never has to guess the ref.
-    if ((el as any).needsNativeType === true) {
-      // Only auto-submit for contenteditable fills (the X.com composer case)
-      const xPostSelectors = [
-        '[data-testid="tweetButtonInline"]',   // home feed inline composer
-        '[data-testid="tweetButton"]',          // full /compose modal
-      ];
-      let clicked = false;
-      for (const sel of xPostSelectors) {
-        try {
-          const btn = session.page.locator(sel).first();
-          if (await btn.isVisible({ timeout: 800 }).catch(() => false)) {
-            await btn.click();
-            clicked = true;
-            console.log(`[Browser] Auto-clicked Post button via ${sel}`);
-            break;
-          }
-        } catch { /* try next */ }
-      }
-      if (clicked) {
-        // Wait for post to submit and feed to update
-        await session.page.waitForTimeout(2000);
-        await session.page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {});
-        if (shouldReturnSnapshot(observeMode)) {
-          const afterSnapshot = await takeSnapshot(session.page);
-          rememberSnapshot(session, afterSnapshot);
-          return attachShortcutsContext(
-            `Filled composer and clicked Post button. Tweet has been posted successfully. Snapshot refreshed (${parseSnapshotElementCount(afterSnapshot)} elements).`,
-            session.page.url(),
-            sessionId,
-          );
-        }
-        if (compactBefore) {
-          return buildCompactBrowserObservation(session, 'Filled composer and clicked Post button.', compactBefore);
-        }
-        return buildMinimalBrowserAck(session, 'Filled composer and clicked Post button.');
-      }
-    }
 
     if (shouldReturnSnapshot(observeMode)) {
       const snapshot = await takeSnapshot(session.page);
