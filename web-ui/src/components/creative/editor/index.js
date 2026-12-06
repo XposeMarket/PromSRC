@@ -10,7 +10,7 @@ import { createStore, createEditorState } from './store.js';
 import { createEditorLayout } from './layout.js';
 import { applySceneGraphOps } from '../sceneGraph.js';
 import { createViewport } from './preview/viewport.js';
-import { clearPreviewMediaCache, createRenderer, hitTestScene } from './preview/renderer.js';
+import { clearPreviewMediaCache, createRenderer, hitTestScene, renderReviewFrame } from './preview/renderer.js';
 import { createPropertiesPanel } from './properties/panel.js';
 import { createAssetsPanel } from './assets/panel.js';
 import { createHandlesOverlay } from './interactions/handles.js';
@@ -553,7 +553,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     _renderer?.markDirty?.();
   }
 
-  return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets, snapshotTimeline };
+  return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets, snapshotTimeline, reviewFrame: atMs => renderReviewFrame(getPreviewScene(), compositionBridgeRef?.getComposition?.(), atMs) };
 }
 
 function normalizeCreativeEditorAssets(payload = {}) {

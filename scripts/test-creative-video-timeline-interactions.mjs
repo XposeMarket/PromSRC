@@ -159,3 +159,11 @@ assert.equal(mixed.meta.editorAudio[0].trimStartMs,200);
 assert.equal(mixed.meta.editorScene.captions[0].text,'test');
 assert.equal(mixed.durationMs,2500);
 assert.equal(composition.audioTracks.length,2);
+
+// Agent captions are first-class Captions-panel entries, including explicit zero time.
+Object.assign(state,{creativeSceneDoc:{elements:[],captions:[]},creativeTimelineMs:800,getCreativeTimelineDurationMs:()=>2500,commitCreativeCommandDoc(doc){state.creativeSceneDoc=doc;}});
+const sub = await command('timeline',{action:'caption',text:'Editor caption',startMs:0,clipDurationMs:900});
+assert.equal(sub.startMs,0);
+assert.equal(sub.endMs,900);
+assert.equal(state.creativeSceneDoc.captions[0].id,sub.captionId);
+assert.equal(state.creativeSceneDoc.elements.length,0);

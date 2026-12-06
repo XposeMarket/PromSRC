@@ -731,6 +731,19 @@ export function hitTestScene(sceneX, sceneY, scene, timeMs) {
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
+// Agent frame review uses media and scene coordinates, not a screenshot of the DOM.
+export async function renderReviewFrame(scene, comp, timeMs) {
+  const { width, height } = scene;
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  const source = sourceFrameAt(comp,timeMs);
+  const layer = source && { type:'video', x:0, y:0, width, height, zIndex:-Infinity,
+    meta:{source:source.clip.source.path, fit:source.clip.source.fit || 'cover', startMs:source.clip.inMs, trimStartMs:source.clip.trimStartMs} };
+  const doc = layer ? {...scene, background:source.clip.source.background || scene.background, elements:[layer,...(scene.elements || [])]} : scene;
+  await drawSceneToContext(canvas.getContext('2d'),doc,timeMs,{scale:1,panX:0,panY:0},{awaitMedia:true});
+  return canvas;
+}
+
 export async function drawSceneToContext(ctx, scene, timeMs, transform, options = {}) {
   const { scale, panX, panY } = transform;
   const cssW = options.cssW || (ctx.canvas?.width || 1);

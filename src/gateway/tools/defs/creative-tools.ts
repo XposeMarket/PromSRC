@@ -142,7 +142,7 @@ export function getCreativeToolDefs(): any[] {
             templateId: { type: 'string' },
             inputs: { type: 'object' },
             clips: { type: 'array', items: { type: 'object' } },
-            options: { type: 'object', description: 'Action-specific fields. For composition_add_clip, pass {lane:"source-video", source:{kind:"source-video",path:"media/take.mp4"}, atMs:0, durationMs:3000}. For composition_split_at, pass {clipId,atMs}. For timeline history use action:"timeline", options:{action:"composition_history"}, "composition_undo" or "composition_redo" against the open timeline. Times are milliseconds.' },
+            options: { type: 'object', description: 'Action-specific fields. For composition_add_clip, pass {lane:"source-video", source:{kind:"source-video",path:"media/take.mp4"}, atMs:0, durationMs:3000}. For composition_split_at, pass {clipId,atMs}. To add an editable Captions-panel entry, use action:"timeline", options:{action:"caption",text:"Hello",startMs:1000,clipDurationMs:2000}. Do not use creative_scene.apply_ops for video captions. For timeline history use action:"timeline", options:{action:"composition_history"}, "composition_undo" or "composition_redo" against the open timeline. Times are milliseconds.' },
           },
         },
       },

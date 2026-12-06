@@ -37737,23 +37737,12 @@ function applyCreativeTimelineCommand(payload = {}) {
   if (action === 'caption') {
     const text = String(payload.text || '').trim();
     if (!text) throw new Error('caption requires text.');
-    const startMs = Math.max(0, Number(payload.startMs ?? payload.atMs) || creativeTimelineMs || 0);
-    const clipDurationMs = Math.max(500, Number(payload.clipDurationMs || payload.durationMs) || 2200);
-    const endMs = Math.min(Math.max(durationMs, startMs + clipDurationMs), startMs + clipDurationMs);
-    const nextDoc = executeSceneGraphOps(creativeSceneDoc, [{
-      op: 'add',
-      type: 'text',
-      x: Math.round(creativeSceneDoc.width * 0.16),
-      y: Math.round(creativeSceneDoc.height * 0.78),
-      width: Math.round(creativeSceneDoc.width * 0.68),
-      height: 80,
-      zIndex: (creativeSceneDoc.elements || []).length + 1,
-      meta: { content: text, fontSize: 34, fontWeight: 850, color: '#ffffff', textAlign: 'center', lineHeight: 1.15, shadow: '0 6px 24px rgba(0,0,0,.42)' },
-    }]);
-    const added = nextDoc.elements[nextDoc.elements.length - 1];
-    added.meta.keyframes = buildVisibilityKeyframes(added, startMs, endMs, Math.max(durationMs, endMs));
-    commitCreativeCommandDoc({ ...nextDoc, durationMs: Math.max(durationMs, endMs) }, { selectedId: added.id });
-    return { action, captionId: added.id, startMs, endMs };
+    const startMs = Math.max(0, Number(payload.startMs ?? payload.atMs ?? creativeTimelineMs) || 0);
+    const endMs = startMs + Math.max(1, Number(payload.clipDurationMs ?? payload.durationMs) || 2200);
+    const caption = { id: compositionId('caption'), text, startMs, endMs };
+    const captions = [...(creativeSceneDoc.captions || creativeSceneDoc.subtitles || []), caption];
+    commitCreativeCommandDoc({ ...creativeSceneDoc, durationMs: Math.max(durationMs, endMs), captions, subtitles: captions });
+    return { action, captionId: caption.id, text, startMs, endMs };
   }
   const ids = getCreativeCommandTargetIds(payload);
   if (!ids.length) throw new Error(`${action || 'timeline'} needs target ids or a selected element.`);

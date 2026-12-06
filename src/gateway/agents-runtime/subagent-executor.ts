@@ -240,7 +240,7 @@ export function videoModeHtmlMotionOnlyError(name: string, args: any = {}): Tool
     args,
     result:
       `${name}: scene-graph/shape animation tools have been removed from Video mode. ` +
-      'Use HTML Motion, HyperFrames, Remotion motion templates, and Pretext QA tools instead.',
+      'For editable captions use creative_video_ops(action:"timeline",options:{action:"caption",text:"...",startMs:0,clipDurationMs:2000}). For motion graphics use HTML Motion, HyperFrames, Remotion motion templates, and Pretext QA tools instead.',
     error: true,
   };
 }
