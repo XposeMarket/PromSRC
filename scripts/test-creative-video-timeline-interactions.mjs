@@ -147,3 +147,15 @@ console.log('[shared editor] unnamed chat checkpoint reopens with both clip IDs'
 
 assert.equal(bridge.history('history').undoCount, 0, 'reopened document must not inherit history');
 assert.throws(()=>bridge.history('undo'), /No timeline edit/);
+
+// Clip edits and legacy audio coexist. Snapshotting must not destroy the live document.
+const {snapshotEditorTimeline} = await import('../web-ui/src/components/creative/editor/preview/timelineAudio.js');
+const scene = {durationMs:2500,elements:[{id:'voice',type:'audio',meta:{source:'voice.wav',startMs:800,endMs:2100,trimStartMs:200}}],captions:[{startMs:1000,endMs:1500,text:'test'}]};
+const composition = {durationMs:1000,clips:[],audioTracks:[{source:'voice.wav'},{source:'music.wav'}]};
+const mixed = snapshotEditorTimeline(composition,scene);
+assert.deepEqual(mixed.audioTracks,[{source:'music.wav'}]);
+assert.equal(mixed.meta.editorAudio[0].durationMs,1300);
+assert.equal(mixed.meta.editorAudio[0].trimStartMs,200);
+assert.equal(mixed.meta.editorScene.captions[0].text,'test');
+assert.equal(mixed.durationMs,2500);
+assert.equal(composition.audioTracks.length,2);

@@ -8449,6 +8449,7 @@ function restoreDesktopComposerAfterFailedSend(sessionId, message) {
 }
 
 function syncActiveChat(deferPanelsForGeneration = 0) {
+  window.dispatchEvent(new Event('prometheus:creative-session-active'));
   syncWsStreamFocus();
   syncDesktopComposerDraft();
   const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
@@ -33254,6 +33255,7 @@ window.canvasSequenceOpen = async function() {
     const selected = sequences[Math.max(0, Math.min(sequences.length - 1, Number(choice) - 1))];
     if (!selected) throw new Error('Invalid sequence selection.');
     creativeComposition = selected.composition;
+    if (creativeComposition?.meta?.editorScene) setCreativeSceneDoc(creativeComposition.meta.editorScene, {render:false, persist:true});
     creativeSequenceState = { id: selected.id, variantId: null, title: selected.title, status: selected.masterRender?.status || 'draft', exportPath: selected.masterRender?.exportPath || null, qaReceiptPath: selected.masterRender?.qaReceiptPath || null };
     if (creativeSceneDoc) {
       creativeSceneDoc.durationMs = Math.max(1000, Number(selected.summary?.durationMs) || Number(selected.composition?.durationMs) || 12000);
@@ -33269,18 +33271,19 @@ window.canvasSequenceOpen = async function() {
 };
 
 window.canvasSequenceSave = async function() {
-  if (!creativeComposition) return;
+  if (!creativeComposition && !ensureCreativeComposition()) return;
   const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) throw new Error('Open a chat before using the video timeline.');
   const root = (window.canvasProjectRoot || '').toString();
+  const composition = window.prometheusCreativeEditor?.snapshotTimeline?.(creativeComposition) || creativeComposition;
   if (!creativeSequenceState.id) {
-    await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition: creativeComposition } });
+    await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition } });
     showToast?.('Timeline saved', 'Use Open sequence to reopen this chat timeline.', 'success');
     return;
   }
   const response = await fetch(`/api/canvas/sequences/${encodeURIComponent(creativeSequenceState.id)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: sid, root, variantId: creativeSequenceState.variantId, composition: creativeComposition }),
+    body: JSON.stringify({ sessionId: sid, root, variantId: creativeSequenceState.variantId, composition }),
   });
   const json = await response.json().catch(() => ({}));
   if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
@@ -33291,8 +33294,9 @@ window.canvasSequenceSave = async function() {
   showToast?.('Sequence saved', json.path || creativeSequenceState.title, 'success');
 };
 
-window.canvasCompositionRender = async function() {
-  const comp = ensureCreativeComposition();
+window.canvasCompositionRender = async function(options = {}) {
+  const current = ensureCreativeComposition();
+  const comp = window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
   if (!comp) return;
   const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) throw new Error('Open a chat before using the video timeline.');
@@ -33320,6 +33324,12 @@ window.canvasCompositionRender = async function() {
       creativeSequenceState.exportPath = outputPath;
       creativeSequenceState.qaReceiptPath = json?.sequence?.masterRender?.qaReceiptPath || null;
       renderCreativeWorkspace?.();
+    }
+    if (options.download && outputPath) {
+      const a = document.createElement('a');
+      a.href = `/api/canvas/inline?path=${encodeURIComponent(outputPath)}`;
+      a.download = outputPath.split(/[\\/]/).pop() || 'timeline.mp4';
+      a.click();
     }
     showToast?.(json?.qa?.passed === false ? 'Render completed with QA failures' : 'Render complete', `${outputPath}${json?.qa ? ` · QA ${json.qa.passed ? 'passed' : 'failed'}` : ''}`, json?.qa?.passed === false ? 'error' : 'success');
   } catch (err) {
@@ -36902,6 +36912,7 @@ function getCreativeCommandSelectedElement() {
 function sendCreativeCommandResult(sourceMessage, payload = {}) {
   wsSend({
     type: 'creative_command_result',
+    bridgeId: CREATIVE_BRIDGE_ID,
     commandId: String(sourceMessage?.commandId || ''),
     sessionId: String(sourceMessage?.sessionId || window.activeChatSessionId || window.agentSessionId || ''),
     success: payload.success === true,
@@ -37902,11 +37913,18 @@ function getCreativeCompositionBridge() {
     moveClip: (id, options) => edit(compositionMoveClip, id, options),
     trimClip: (id, edge, toMs) => edit(compositionTrimClip, id, edge, toMs),
     getComposition: () => creativeComposition,
+    persistScene(doc) {
+      const session = getActiveChatSessionRecord();
+      if (!doc || !session) return;
+      creativeSceneDoc = doc;
+      session.creativeSceneDoc = doc;
+      saveChatSessions();
+    },
     getSequenceState: () => ({ ...creativeSequenceState }),
     ensureComposition: () => ensureCreativeComposition(),
     openSequence: () => window.canvasSequenceOpen?.(),
     saveSequence: () => window.canvasSequenceSave?.(),
-    render: () => window.canvasCompositionRender?.(),
+    render: options => window.canvasCompositionRender?.(options),
     splitAtPlayhead: (atMs = playhead()) => window.canvasCompositionSplitAtPlayhead?.(atMs),
     deleteSelected: () => window.canvasCompositionDeleteSelected?.(),
     selectClip: (clipId) => {
@@ -47467,16 +47485,8 @@ wsEventBus.on('creative_mode_changed', (msg) => {
     .catch((error) => console.error('[creative] Failed to apply mode change:', error));
 });
 
-const CREATIVE_BRIDGE_ID = (() => {
-  const key = 'pm_creative_bridge_id';
-  try {
-    const existing = sessionStorage.getItem(key);
-    if (existing) return existing;
-    const created = `creative-ui-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
-    sessionStorage.setItem(key, created);
-    return created;
-  } catch { return `creative-ui-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
-})();
+// A duplicated tab inherits sessionStorage, but is a distinct command receiver.
+const CREATIVE_BRIDGE_ID = `creative-ui-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 const creativeBridgeCommandsSeen = new Set();
 
 wsEventBus.on('creative_command', (msg) => {
@@ -47506,6 +47516,7 @@ function announceCreativeBridgeReady() {
     timestamp: Date.now(),
   });
 }
+window.addEventListener('prometheus:creative-session-active', announceCreativeBridgeReady);
 wsEventBus.on('ws:open', announceCreativeBridgeReady);
 announceCreativeBridgeReady();
 setInterval(announceCreativeBridgeReady, 15_000);

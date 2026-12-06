@@ -9,7 +9,7 @@ export function sourceFrameAt(comp, timeMs) {
     if (!track || track.kind !== 'video' || track.hidden || (track.index || 0) < rank) continue;
     chosen = clip; rank = track.index || 0;
   }
-  return chosen ? { clip: chosen, seconds: (Math.max(0, Number(chosen.trimStartMs) || 0) + timeMs - chosen.inMs) / 1000 } : null;
+  return chosen ? { clip: chosen, muted: !!comp.tracks.find(t => t.id === chosen.trackId)?.muted, seconds: (Math.max(0, Number(chosen.trimStartMs) || 0) + timeMs - chosen.inMs) / 1000 } : null;
 }
 
 export function createSourceMonitor(markDirty) {
@@ -31,6 +31,7 @@ export function createSourceMonitor(markDirty) {
       path = source.path;
       media.src = `/api/canvas/inline?path=${encodeURIComponent(path)}`;
     }
+    media.muted = !playing || frame.muted || source.preserveAudio === false;
     const target = Math.max(0, Math.min(frame.seconds, Number.isFinite(media.duration) ? Math.max(0, media.duration - .001) : frame.seconds));
     if (!playing) { if (!media.paused) media.pause(); attemptedPlay = false; }
     const drift = Math.abs(media.currentTime - target);

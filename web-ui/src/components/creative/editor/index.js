@@ -26,7 +26,7 @@ import { createTextPanel } from './panels/text-panel.js';
 import { createShapesPanel } from './panels/shapes-panel.js';
 import { createEffectsPanel } from './panels/effects-panel.js';
 import { createFiltersPanel } from './panels/filters-panel.js';
-import { syncCreativeAudioPreviewToTimeline, stopCreativeAudioPreview } from '../audioEngine.js';
+import { createTimelineAudio, editorAudioTracks, snapshotEditorTimeline } from './preview/timelineAudio.js';
 import { icon } from './icons.js';
 import { createStudioPanel } from './studio/panel.js';
 
@@ -108,11 +108,18 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     return sceneRef || window.prometheusCreativeScene || null;
   }
 
+  function getPreviewScene() {
+    const scene = getScene(), comp = compositionBridgeRef?.getComposition?.();
+    if (!comp?.clips?.length) return scene;
+    return { ...scene, width: comp.width, height: comp.height, background: comp.background };
+  }
+
   function setScene(nextScene) {
     if (!nextScene) return;
     sceneRef = nextScene;
     window.prometheusCreativeScene = nextScene;
     syncDuration();
+    _viewport?.syncFrameSize();
     _renderer?.markDirty?.();
     _handles?.render?.();
     _graphEditor?.draw?.();
@@ -120,6 +127,8 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     _subsPanel?.render?.();
   }
 
+  const timelineAudio = createTimelineAudio();
+  function snapshotTimeline(comp) { return snapshotEditorTimeline(comp, getScene()); }
   let _viewport     = null;
   let _renderer     = null;
   let _propPanel    = null;
@@ -182,15 +191,17 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
 
   let _persistTimer = null;
   function persistSceneSoon() {
+    const doc = getScene();
+    const sessionId = window.activeChatSessionId || window.currentCreativeSessionId || window.currentChatSessionId;
+    const mode = window.currentCreativeMode || 'video';
+    if (!sessionId || !doc) return;
+    compositionBridgeRef?.persistScene?.(doc);
     clearTimeout(_persistTimer);
     _persistTimer = setTimeout(() => {
-      const sessionId = window.currentCreativeSessionId || window.currentChatSessionId || window.activeChatSessionId || '';
-      const mode = window.currentCreativeMode || 'video';
-      if (!sessionId) return;
       fetch('/api/canvas/creative-scene', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, mode, filename: `${mode}-scene.json`, doc: getScene() }),
+        body: JSON.stringify({ sessionId, mode, filename: `${mode}-scene.json`, doc }),
       }).catch(() => {});
     }, 700);
   }
@@ -314,6 +325,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     let _lastClickTime = 0;
 
     _viewport = createViewport({
+      getFrameSize: getPreviewScene,
       container: el,
       store,
       onHitTest: (sceneCoords, event) => {
@@ -345,7 +357,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
       getComposition: () => compositionBridgeRef?.getComposition?.(),
       viewport: _viewport,
       store,
-      getScene,
+      getScene: getPreviewScene,
     });
 
     // Phase 6: handles + text editor + context menu
@@ -423,7 +435,11 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     btn.className = 'ce-export-trigger-btn';
     btn.title = 'Export video';
     btn.innerHTML = `${icon('export', 14)}<span>Export</span>`;
-    btn.addEventListener('click', () => _exportDialog.open());
+    btn.addEventListener('click', async () => {
+      if (!compositionBridgeRef?.render) return _exportDialog.open();
+      btn.disabled = true;
+      try { await compositionBridgeRef.render({download:true}); } finally { btn.disabled = false; }
+    });
     // Place export button in the header's right slot (not on the grid root)
     const host = panes.exportHost || panes.preview?.parentElement;
     if (host) host.appendChild(btn);
@@ -464,18 +480,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
         if (scrubber) scrubber.max = s.durationMs;
         durLabel.textContent = fmtTime(s.durationMs);
       }
-      syncCreativeAudioPreviewToTimeline({
-        mode: 'video',
-        timelineMs: s.timeMs,
-        durationMs: s.durationMs || 5000,
-        track: {
-          ...(getScene()?.audioTrack || {}),
-          muted: (getScene()?.audioTrack?.muted === true)
-            || s.mutedTracks?.includes('audio')
-            || s.hiddenTracks?.includes('audio'),
-        },
-        playing: s.playing,
-      });
+      timelineAudio.sync(editorAudioTracks(getScene()), s.timeMs, s.playing && !s.mutedTracks?.includes('audio') && !s.hiddenTracks?.includes('audio'));
     });
     overlay._unsub = unsub;
     _playbackOverlay = overlay;
@@ -488,19 +493,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     if (scrubber) {
       scrubber.addEventListener('input', () => {
         store.setState({ timeMs: Number(scrubber.value), playing: false });
-        syncCreativeAudioPreviewToTimeline({
-          mode: 'video',
-          timelineMs: Number(scrubber.value),
-          durationMs: store.getState().durationMs || 5000,
-          track: {
-            ...(getScene()?.audioTrack || {}),
-            muted: (getScene()?.audioTrack?.muted === true)
-              || store.getState().mutedTracks?.includes('audio')
-              || store.getState().hiddenTracks?.includes('audio'),
-          },
-          playing: false,
-          forceSeek: true,
-        });
+
       });
     }
   }
@@ -531,7 +524,7 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
     layout.dispose();
     layout = null;
     _history = null;
-    stopCreativeAudioPreview({ reset: true, dispose: true });
+    timelineAudio.dispose();
     // Restore original shell children
     for (const child of _hiddenChildren) child.style.removeProperty('display');
     _hiddenChildren = [];
@@ -556,10 +549,11 @@ export function createCreativeEditor({ root, scene, api, compositionBridge = nul
   function setCompositionBridge(nextBridge) {
     compositionBridgeRef = nextBridge || window.prometheusCreativeCompositionBridge || null;
     syncDuration();
+    _viewport?.syncFrameSize();
     _renderer?.markDirty?.();
   }
 
-  return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets };
+  return { mount, unmount, dispose, store, setScene, getScene, setCompositionBridge, hydrateCreativeAssets, snapshotTimeline };
 }
 
 function normalizeCreativeEditorAssets(payload = {}) {
@@ -593,6 +587,7 @@ function normalizeCreativeEditorAsset(raw = {}) {
     : kind === 'audio' || mime.startsWith('audio/') || ['mp3','wav','m4a','aac','ogg','flac'].includes(ext)
       ? 'audio'
       : 'image';
+  if (type === 'image' && !(kind === 'image' || mime.startsWith('image/') || /^(png|jpe?g|webp|avif|gif|bmp|svg)$/.test(ext))) return null;
   const id = String(raw.id || raw.assetId || path || src);
   const thumbPath = String(raw.thumbnailUrl || raw.thumbnailPath || raw.poster || '').trim().replace(/\\/g, '/');
   const thumbnail = /^(https?:|blob:|data:)/i.test(thumbPath)

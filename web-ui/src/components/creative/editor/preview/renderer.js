@@ -341,7 +341,8 @@ function drawElement(ctx, el, timeMs, transform, options = {}) {
   } else if (type === 'text') {
     drawText(ctx, el, sw, sh, scale);
   } else if (type === 'image' || type === 'img') {
-    drawImage(ctx, el, sw, sh, options);
+    const pending = drawImage(ctx, el, sw, sh, options);
+    if (pending) return pending.finally(() => ctx.restore());
   } else if (type === 'video') {
     if (options.awaitMedia) {
       return drawVideo(ctx, el, timeMs, sw, sh, options).finally(() => ctx.restore());
@@ -565,6 +566,7 @@ function drawImage(ctx, el, sw, sh, options = {}) {
     return;
   }
   const img = loadImage(src, options.markDirty);
+  if (options.awaitMedia && !img.naturalWidth) return img.decode().then(() => drawMediaFit(ctx, img, sw, sh, metaValue(el, 'fit', 'cover')));
   if (img.complete && img.naturalWidth > 0) {
     drawMediaFit(ctx, img, sw, sh, metaValue(el, 'fit', 'cover'));
   } else {
@@ -606,7 +608,9 @@ async function drawVideo(ctx, el, timeMs, sw, sh, options = {}) {
   const speed = Math.max(0.05, Number(el.meta?.speed) || 1);
   const video = loadVideo(src, options.markDirty);
   if (options.awaitMedia) {
+    if (video.error) throw new Error(`Cannot decode video: ${src}`);
     await waitForVideoReady(video);
+    if (video.error) throw new Error(`Cannot decode video: ${src}`);
   }
   const sourceDurationMs = Number.isFinite(video.duration) ? Math.max(0, video.duration * 1000) : Infinity;
   const sourceEndMs = Math.max(trimStartMs, sourceDurationMs - trimEndMs);
@@ -732,10 +736,10 @@ export async function drawSceneToContext(ctx, scene, timeMs, transform, options 
   const cssW = options.cssW || (ctx.canvas?.width || 1);
   const cssH = options.cssH || (ctx.canvas?.height || 1);
 
-  drawBackground(ctx, scene, cssW, cssH);
+  if (!options.transparent) drawBackground(ctx, scene, cssW, cssH);
   if (!scene) return;
 
-  drawSceneBackground(ctx, scene, { scale, panX, panY });
+  if (!options.transparent) drawSceneBackground(ctx, scene, { scale, panX, panY });
   const hiddenTracks = new Set(options.hiddenTracks || []);
   options.sourceMonitor?.draw(ctx, hiddenTracks.has('video') ? null : sourceFrameAt(options.composition, timeMs), options.playing,
     panX, panY, (scene.width || 1920) * scale, (scene.height || 1080) * scale, options.composition?.background);

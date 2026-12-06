@@ -163,32 +163,7 @@ export function createAssetsPanel({ container, store, getScene, applyOps, onAddT
     if (!scene) return;
     const el = assetToSceneElement(asset, scene);
     if (typeof applyOps === 'function') {
-      const ops = [{ op: 'add', ...el }];
-      if (asset.type === 'audio') {
-        ops.push({
-          op: 'set-scene',
-          patch: {
-            audioTrack: {
-              source: asset.src,
-              label: asset.name,
-              startMs: 0,
-              durationMs: asset.duration || scene.durationMs || 5000,
-              trimStartMs: 0,
-              trimEndMs: 0,
-              volume: 1,
-              muted: false,
-              analysis: asset.peaks ? {
-                status: 'ready',
-                sourceType: 'browser-import',
-                durationMs: asset.duration || null,
-                waveformPeaks: asset.peaks,
-                waveformBucketCount: asset.peaks.length,
-              } : null,
-            },
-          },
-        });
-      }
-      applyOps(ops, { selectedIds: [el.id] });
+      applyOps({ op: 'add', ...el }, { selectedIds: [el.id] });
     }
     if (typeof onAddToScene === 'function') onAddToScene(el);
   }

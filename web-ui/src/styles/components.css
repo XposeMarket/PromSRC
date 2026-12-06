@@ -5803,8 +5803,8 @@ body.creative-editor-on #canvas-creative-shell.creative-studio-shell,
 /* ── Editor shell: min-size so it never collapses ─────────────────────────── */
 #canvas-creative-shell,
 .ce-layout-shell {
-  min-width: 960px;
-  min-height: 600px;
+  min-width: 0;
+  min-height: 0;
 }
 
 .ce-layout {
@@ -5817,14 +5817,14 @@ body.creative-editor-on #canvas-creative-shell.creative-studio-shell,
    * Col 1: left panel   Col 2: col handle   Col 3: preview (flex)
    * Col 4: col handle   Col 5: right panel
    */
-  grid-template-columns: var(--ce-left-w, 260px) 6px 1fr 6px var(--ce-right-w, 300px);
+  grid-template-columns: min(26%, var(--ce-left-w, 260px)) 4px minmax(0, 1fr) 4px min(28%, var(--ce-right-w, 300px));
   /*
    * Row 1: header bar (40px)
    * Row 2: main content (flex)
    * Row 3: row resize handle
    * Row 4: timeline (enforced min 120px)
    */
-  grid-template-rows: 40px 1fr 6px minmax(120px, var(--ce-timeline-h, 200px));
+  grid-template-rows: 40px minmax(0, 1fr) 4px minmax(120px, min(40%, var(--ce-timeline-h, 200px)));
   gap: 0;
   background: #0d0d0f;
   overflow: hidden;
@@ -9666,3 +9666,25 @@ body:not(.pm-mobile-active) #chat-view .side-chat-main-messages > .chat-welcome-
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Desktop video workbench: before, 960px minimum and eight 36px tabs clipped controls at 1280px. */
+.ce-layout {
+  --ce-accent: var(--t-accent, var(--accent)); --ce-ink: var(--t-text, var(--text));
+  --ce-dim: var(--t-text-2, var(--muted)); --ce-faint: var(--t-text-3, var(--muted));
+  --ce-line: var(--t-border, var(--border)); --ce-fill: color-mix(in srgb, var(--ce-ink) 5%, transparent);
+  --ce-fill-hi: color-mix(in srgb, var(--ce-ink) 12%, transparent);
+  background: var(--t-bg, var(--bg)); color: var(--ce-ink); font-family: inherit;
+}
+.ce-layout :is(.ce-editor-header,.ce-tab-bar,.ce-pane,.ce-timeline-stub,.ce-timeline-toolbar,.ce-playback-overlay,.ce-viewport-controls) { background: var(--t-surface, var(--bg)); color: var(--ce-ink); border-color: var(--ce-line); }
+.ce-layout .ce-viewport-root { background: var(--t-bg, var(--bg)); }
+.ce-layout .ce-tab-bar { padding-inline: 4px; }
+.ce-layout .ce-tab-bar .ce-tab--icon { flex: 1 1 28px; min-width: 0; max-width: 40px; padding: 0; }
+.ce-layout :is(.ce-export-trigger-btn,.ce-studio-select) { font-family: inherit; }
+.ce-layout :is(.ce-icon-btn,.ce-hdr-btn,.ce-viewport-btn,.ce-timeline-tool-btn,.ce-viewport-controls) { border-radius: var(--pm-radius-item, 8px); }
+.ce-layout .is-active { background: color-mix(in srgb,var(--ce-accent) 12%,transparent); border-color: color-mix(in srgb,var(--ce-accent) 28%,transparent); }
+.ce-layout .ce-export-trigger-btn { background: var(--ce-ink); color: var(--t-bg, var(--bg)); }
+.ce-layout :is(.ce-placeholder,.ce-timecode,.ce-timeline-stub__label,.ce-timeline-stub__dur,.ce-timeline-stub__empty,.ce-tl-tick-label,.ce-tab--icon:not(.ce-tab--active),.ce-subs-empty) { color: var(--ce-dim); }
+.ce-layout :is(.ce-placeholder__title,.ce-subs-title) { color: var(--ce-ink); }
+.ce-layout :is(.ce-subs-panel,.ce-sub-input,.ce-sub-textarea,.ce-subs-add-btn) { background: var(--t-surface, var(--bg)); color: var(--ce-ink); border-color: var(--ce-line); }
+.ce-layout :is(.ce-viewport-zoom-label,.ce-studio-chip,.ce-studio-chip.is-ok) { color: var(--ce-ink); }
+.ce-layout .ce-studio-primary { color: var(--t-bg, var(--bg)); background: var(--ce-ink); }

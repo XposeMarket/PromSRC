@@ -248,7 +248,7 @@ export function createTimelineEditor({ container, store, getScene, applyOps, get
     const compositionToolbar = b ? `
       <span class="ce-timeline-toolbar__sep" aria-hidden="true"></span>
       <button type="button" data-ce-comp-action="open" class="ce-timeline-tool-btn" title="Open sequence" aria-label="Open sequence">${icon('folderOpen', 14)}</button>
-      ${seq?.id || comp ? `<button type="button" data-ce-comp-action="save" class="ce-timeline-tool-btn" title="Save sequence" aria-label="Save sequence">${icon('save', 14)}</button>` : ''}
+      ${seq?.id || comp || scene?.elements?.length ? `<button type="button" data-ce-comp-action="save" class="ce-timeline-tool-btn" title="Save sequence" aria-label="Save sequence">${icon('save', 14)}</button>` : ''}
       <button type="button" data-ce-comp-action="split" class="ce-timeline-tool-btn" title="Split sequence clip at playhead" aria-label="Split sequence clip">${icon('scissors', 14)}</button>
       <button type="button" data-ce-comp-action="delete" class="ce-timeline-tool-btn ce-timeline-tool-btn--danger" title="Delete sequence clip" aria-label="Delete sequence clip">${icon('trash', 14)}</button>
       <button type="button" data-ce-comp-action="render" class="ce-timeline-tool-btn" title="Render sequence" aria-label="Render sequence">${icon('export', 14)}</button>
@@ -456,10 +456,6 @@ export function createTimelineEditor({ container, store, getScene, applyOps, get
     const candidates = (selectedIds.length ? selectedIds.map(getElement) : (scene.elements || []))
       .filter(Boolean)
       .filter(el => el.locked !== true && el.meta?.locked !== true)
-      // The current audio engine owns one canonical audioTrack. Splitting
-      // the visual proxy would create a second clip the mixer cannot play;
-      // keep audio as one editable lane until multi-audio mixing lands.
-      .filter(el => String(el.type || '').toLowerCase() !== 'audio')
       .map(el => ({ el, timing: elementTiming(el, renderedDuration) }))
       .filter(({ timing }) => playhead > timing.start + 50 && playhead < timing.end - 50);
     if (!candidates.length) return;
@@ -512,32 +508,7 @@ export function createTimelineEditor({ container, store, getScene, applyOps, get
       endMs: Math.round(playhead + duration),
       durationMs: Math.round(duration),
     };
-    const ops = [{ op: 'add', ...element }];
-    if (asset.type === 'audio') {
-      ops.push({
-        op: 'set-scene',
-        patch: {
-          audioTrack: {
-            source: asset.src,
-            label: asset.name,
-            startMs: Math.round(playhead),
-            durationMs: Math.round(duration),
-            trimStartMs: 0,
-            trimEndMs: 0,
-            volume: 1,
-            muted: false,
-            analysis: asset.peaks ? {
-              status: 'ready',
-              sourceType: 'browser-import',
-              durationMs: asset.duration || null,
-              waveformPeaks: asset.peaks,
-              waveformBucketCount: asset.peaks.length,
-            } : null,
-          },
-        },
-      });
-    }
-    applyOps(ops, { selectedIds: [element.id] });
+    applyOps({op:'add', ...element}, {selectedIds:[element.id]});
   }
 
   function toggleTrackState(action, cat) {

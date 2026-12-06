@@ -1661,7 +1661,8 @@ export async function handleCreativeCommandMessage(context, message) {
     const comp = context.ensureCreativeComposition();
     data = context.compositionLint(comp);
   } else if (command === 'composition_save') {
-    const comp = context.ensureCreativeComposition();
+    const current = context.ensureCreativeComposition();
+    const comp = context.window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
     if (!comp) throw new Error('Composition not available.');
     const sid = message.sessionId || context.window.activeChatSessionId;
     if (!sid) throw new Error('No active video session.');
@@ -1682,7 +1683,8 @@ export async function handleCreativeCommandMessage(context, message) {
     if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
     data = { saved: true, sessionId: sid, summary: context.summarizeComposition(json.composition || comp) };
   } else if (command === 'composition_render') {
-    const comp = context.ensureCreativeComposition();
+    const current = context.ensureCreativeComposition();
+    const comp = context.window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
     if (!comp) throw new Error('Composition not available.');
     const sid = message.sessionId || context.window.activeChatSessionId;
     if (!sid) throw new Error('No active video session.');
