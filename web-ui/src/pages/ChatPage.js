@@ -33210,11 +33210,11 @@ window.canvasCompositionToggleTrackFlag = function(trackId, flag) {
   renderCreativeWorkspace?.();
 };
 
-window.canvasCompositionSplitAtPlayhead = function() {
+window.canvasCompositionSplitAtPlayhead = function(atMs = creativeTimelineMs) {
   const comp = ensureCreativeComposition();
   if (!comp || !comp.selectedClipId) return;
   try {
-    compositionSplitClip(comp, comp.selectedClipId, creativeTimelineMs);
+    compositionSplitClip(comp, comp.selectedClipId, atMs);
     persistCompositionState();
     renderCreativeWorkspace?.();
   } catch (err) {
@@ -37826,7 +37826,7 @@ function createVideoCompositionFromActiveClip(seed = {}) {
     captions: Array.isArray(doc.captions) ? doc.captions : [],
     brandKit: doc.brandKit || null,
     selectedClipId: clips[0]?.id || null,
-    meta: { videoClipLanes: ['hyperframes', 'html-motion', 'remotion'] },
+    meta: { videoClipLanes: ['hyperframes', 'html-motion', 'remotion', 'source-video'] },
   };
 }
 
@@ -37836,14 +37836,25 @@ function ensureCreativeComposition() {
 }
 
 function getCreativeCompositionBridge() {
+  // The desktop editor and agent command handler must edit the same chat composition.
+  function edit(operation, ...args) {
+    const result = operation(ensureCreativeComposition(), ...args);
+    persistCompositionState();
+    renderCreativeWorkspace?.();
+    return result;
+  }
+  const playhead = () => Number(window.prometheusCreativeEditor?.store?.getState?.()?.timeMs ?? creativeTimelineMs) || 0;
   return {
+    addClip: (input) => edit(compositionAddClip, input),
+    moveClip: (id, options) => edit(compositionMoveClip, id, options),
+    trimClip: (id, edge, toMs) => edit(compositionTrimClip, id, edge, toMs),
     getComposition: () => creativeComposition,
     getSequenceState: () => ({ ...creativeSequenceState }),
     ensureComposition: () => ensureCreativeComposition(),
     openSequence: () => window.canvasSequenceOpen?.(),
     saveSequence: () => window.canvasSequenceSave?.(),
     render: () => window.canvasCompositionRender?.(),
-    splitAtPlayhead: () => window.canvasCompositionSplitAtPlayhead?.(),
+    splitAtPlayhead: (atMs = playhead()) => window.canvasCompositionSplitAtPlayhead?.(atMs),
     deleteSelected: () => window.canvasCompositionDeleteSelected?.(),
     selectClip: (clipId) => {
       const comp = ensureCreativeComposition();
@@ -37852,7 +37863,7 @@ function getCreativeCompositionBridge() {
       persistCompositionState();
       renderCreativeWorkspace?.();
     },
-    getPlayheadMs: () => Number(creativeTimelineMs) || 0,
+    getPlayheadMs: playhead,
   };
 }
 
@@ -37917,8 +37928,11 @@ function compositionAddClip(comp, input) {
   const outMs = Number.isFinite(Number(input.outMs))
     ? Math.max(inMs + 1, Number(input.outMs))
     : inMs + Math.max(1, Number(input.durationMs) || 4000);
-  const lane = ['hyperframes', 'html-motion', 'remotion'].includes(input.lane) ? input.lane : '';
-  if (!lane) throw new Error('Video timeline clips must use hyperframes, html-motion, or remotion.');
+  const lane = ['hyperframes', 'html-motion', 'remotion', 'source-video'].includes(input.lane) ? input.lane : '';
+  if (!lane) throw new Error('Choose a source-video, hyperframes, html-motion, or remotion lane.');
+  if (lane === 'source-video' && (input.source?.kind !== lane || !String(input.source.path || '').trim())) {
+    throw new Error('source-video requires a workspace video path.');
+  }
   const clip = {
     id: compositionId('clip'),
     trackId,

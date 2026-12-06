@@ -760,7 +760,7 @@ export async function extractCreativeAudioFromVideo(sourceAbsPath: string, outpu
 }
 
 export function resolveCreativeEditorTimeoutMs(toolName: string, args?: any): number {
-  if (toolName === 'creative_export' || toolName === 'creative_export_html_motion_clip') return 720000;
+  if (toolName === 'creative_export' || toolName === 'creative_export_html_motion_clip' || toolName === 'creative_composition_render') return 720000;
   if (toolName === 'creative_attach_audio_from_url' || toolName === 'creative_attach_audio_from_file') return 120000;
   if (['creative_download_audio', 'creative_generate_voiceover', 'creative_transcribe_audio', 'creative_mix_audio_tracks', 'creative_extract_audio_from_video'].includes(toolName)) return 180000;
   if (toolName === 'creative_create_html_motion_clip') return 60000;

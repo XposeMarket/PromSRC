@@ -1700,18 +1700,7 @@ export async function handleCreativeCommandMessage(context, message) {
     });
     const json = await response.json().catch(() => ({}));
     if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
-    data = {
-      path: json.path,
-      absPath: json.absPath,
-      format: json.format,
-      durationMs: json.durationMs,
-      width: json.width,
-      height: json.height,
-      frameRate: json.frameRate,
-      clipCount: json.clipCount,
-      audioTrackCount: json.audioTrackCount,
-      elapsedMs: json.elapsedMs,
-    };
+    data = { ...(json.result || {}), path: json.path };
   } else {
     throw new Error(`Unknown creative command: ${command}`);
   }
