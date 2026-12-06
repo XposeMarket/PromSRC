@@ -398,6 +398,7 @@
         "node scripts/test-mobile-drawer-rhythm.mjs",
         "node scripts/test-desktop-long-chat-scroll.mjs",
         "node scripts/test-desktop-priority-sidebar.mjs",
+        "node scripts/test-priority-row-metadata.mjs",
         "node scripts/test-desktop-busy-sidebar-paint.mjs",
         "node scripts/test-desktop-subagent-chat-ui.mjs",
         "npx tsx scripts/test-agent-room-live-tools.mjs",
