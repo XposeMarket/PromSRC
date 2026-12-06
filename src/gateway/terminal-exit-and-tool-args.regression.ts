@@ -1,7 +1,7 @@
 // Regressions for the 2026-09-25 weekly tool-failure review (tool_audit.log 9/18-9/25).
 import assert from 'assert';
 import { spawnSync } from 'child_process';
-import { applyRequiredArgAliases } from './tool-search.js';
+import { applyRequiredArgAliases, resolveToolCallArgs } from './tool-search.js';
 import { buildWindowsPowerShellWrapper } from './process/supervisor.js';
 import { coerceBatchFileList, normalizeWorkspacePatchsetArgs } from './agents-runtime/subagent-executor.js';
 import { executeApplyWorkspacePatchset } from '../tools/files.js';
@@ -16,6 +16,16 @@ async function main() {
   const original = { pull_number: 1 };
   applyRequiredArgAliases(['pr_number'], original);
   assert.equal((original as any).pr_number, undefined, 'input not mutated');
+
+  // 1b) tool_call with `parameters` instead of `arguments` (failed 2026-12-06 06:05:29 + 06:05:41).
+  const req = { path: '/repos/o/r/pulls', method: 'GET' };
+  assert.deepEqual(resolveToolCallArgs({ name: 'connector_github_api_request', parameters: req }), req, 'parameters alias');
+  assert.deepEqual(resolveToolCallArgs({ name: 't', params: req }), req, 'params alias');
+  assert.deepEqual(resolveToolCallArgs({ name: 't', arguments: { a: 1 }, parameters: { b: 2 } }), { a: 1 }, 'arguments wins');
+  assert.deepEqual(resolveToolCallArgs({ name: 't', args: { a: 1 } }), { a: 1 }, 'args alias kept');
+  assert.deepEqual(resolveToolCallArgs({ name: 't', path: '/x', method: 'GET' }), { path: '/x', method: 'GET' }, 'flat args next to name');
+  assert.deepEqual(resolveToolCallArgs({ name: 't' }), {}, 'no arguments');
+  assert.equal(resolveToolCallArgs({ name: 't', arguments: '{"a":1}' }), '{"a":1}', 'JSON string passes through for the caller to parse');
 
   // 2) patchset edits as JSON string / single object (7/7 failures all-time).
   const edit = { filename: 'a.txt', find: 'x', replace: 'y' };
