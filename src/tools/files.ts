@@ -1479,8 +1479,8 @@ export async function executeApplyWorkspacePatchset(args: ApplyWorkspacePatchset
         snapshots.push(snapshotBeforeMutation(absPath, 'patchset:find_replace', String(filename)));
         await fs.writeFile(absPath, newContent, 'utf-8');
         const startLine = lineNumberAtOffset(content, fr.firstIndex);
-        const replacementLines = Math.max(1, replaceStr.replace(/\r\n/g, '\n').split('\n').length);
-        results.push({ filename: String(filename), op, ok: true, result: formatPostEditContext(String(filename), newContent, startLine, Math.max(startLine, startLine + replacementLines - 1), `Updated ${filename}: find_replace applied${edit.replace_all === true ? ` (${fr.count} occurrences)` : ''}.`) });
+        const endLine = lineNumberAtOffset(newContent, fr.endIndex);
+        results.push({ filename: String(filename), op, ok: true, result: formatPostEditContext(String(filename), newContent, startLine, endLine, `Updated ${filename}: find_replace applied${edit.replace_all === true ? ` (${fr.count} occurrences)` : ''}.`) });
 
       } else if (op === 'replace_lines') {
         const startL = Math.max(1, Number(edit.start_line ?? edit.startLine) || 1);

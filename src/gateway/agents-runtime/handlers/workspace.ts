@@ -433,7 +433,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          const snapshot = snapshotPreMutation(resolved, 'find_replace');
 	          fs.writeFileSync(resolved.absPath, updated, 'utf-8');
 	          const startLine = lineNumberAtOffset(content, fr.firstIndex);
-	          const replacementLineCount = Math.max(1, String(replace ?? '').replace(/\r\n/g, '\n').split('\n').length);
+	          const endLine = lineNumberAtOffset(fr.updated, fr.endIndex);
 	          return withWorkspaceSnapshots({
 	            name,
 	            args,
@@ -441,7 +441,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	              resolved.normalizedRel,
 	              updated,
 	              startLine,
-	              Math.max(startLine, startLine + replacementLineCount - 1),
+	              endLine,
 	              `OK ${resolved.normalizedRel}: replaced ${args.replace_all === true ? `all occurrences (${fr.count})` : 'first occurrence'}.`,
 	            ),
 	            error: false,
@@ -1102,7 +1102,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	        fs.writeFileSync(resolved.absPath, updated, 'utf-8');
 	        console.log(`[edit_prom] find_replace_prom: ${resolved.normalizedRel} (session: ${sessionId})`);
 	        const startLine = lineNumberAtOffset(content, _frProm.firstIndex);
-	        const replacementLineCount = Math.max(1, replaceText.replace(/\r\n/g, '\n').split('\n').length);
+	        const endLine = lineNumberAtOffset(_frProm.updated, _frProm.endIndex);
 	        return {
 	          name,
 	          args,
@@ -1110,7 +1110,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	            resolved.normalizedRel,
 	            updated,
 	            startLine,
-	            Math.max(startLine, startLine + replacementLineCount - 1),
+	            endLine,
 	            `OK ${resolved.normalizedRel} updated (${occurrences} occurrence${occurrences !== 1 ? 's' : ''} replaced).`,
 	          )}\n${getPostSourceEditInstructionForSession(sessionId, [resolved.normalizedRel])}`,
 	          error: false,
@@ -1286,7 +1286,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const frs_display = 'src/' + frs_absPath.slice(frs_srcRoot.length + 1).replace(/\\/g, '/');
         console.log(`[edit_source] find_replace_source: ${frs_display} (session: ${frs_sid})`);
         const frs_startLine = lineNumberAtOffset(frs_content, _frSrc.firstIndex);
-        const frs_replacementLineCount = Math.max(1, frs_replace.replace(/\r\n/g, '\n').split('\n').length);
+        const frs_endLine = lineNumberAtOffset(_frSrc.updated, _frSrc.endIndex);
         return {
           name,
           args,
@@ -1294,7 +1294,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             frs_display,
             frs_updated,
             frs_startLine,
-            Math.max(frs_startLine, frs_startLine + frs_replacementLineCount - 1),
+            frs_endLine,
             `✅ ${frs_display} updated (${frs_occurrences} occurrence${frs_occurrences !== 1 ? 's' : ''} replaced).`,
           )}\n${getPostSourceEditInstructionForSession(sessionId, [frs_display])}`,
           error: false,
@@ -1479,7 +1479,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
         const frwu_display = 'web-ui/' + frwu_absPath.slice(frwu_webUiRoot.length + 1).replace(/\\/g, '/');
         console.log(`[edit_webui] find_replace_webui_source: ${frwu_display} (session: ${frwu_sid})`);
         const frwu_startLine = lineNumberAtOffset(frwu_content, _frWui.firstIndex);
-        const frwu_replacementLineCount = Math.max(1, frwu_replace.replace(/\r\n/g, '\n').split('\n').length);
+        const frwu_endLine = lineNumberAtOffset(_frWui.updated, _frWui.endIndex);
         return {
           name,
           args,
@@ -1487,7 +1487,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
             frwu_display,
             frwu_updated,
             frwu_startLine,
-            Math.max(frwu_startLine, frwu_startLine + frwu_replacementLineCount - 1),
+            frwu_endLine,
             `OK ${frwu_display} updated (${frwu_occurrences} occurrence${frwu_occurrences !== 1 ? 's' : ''} replaced).`,
           )}\n${getPostSourceEditInstructionForSession(sessionId, [frwu_display])}`,
           error: false,
