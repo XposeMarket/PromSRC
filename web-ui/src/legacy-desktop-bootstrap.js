@@ -1839,12 +1839,6 @@ function _prioritySessionModel(session) {
   return String(route?.model || session?.model || session?.modelName || (String(session?.id || '') === String(window.activeChatSessionId || '') ? window._activeModel : '') || 'Prometheus').trim();
 }
 
-function _prioritySessionMessageCount(session) {
-  const explicit = Number(session?.messageCount || 0);
-  if (Number.isFinite(explicit) && explicit > 0) return Math.floor(explicit);
-  return Array.isArray(session?.history) ? session.history.length : 0;
-}
-
 function _priorityDayLabel(timestamp) {
   const value = _priorityTimestampMillis(timestamp);
   const date = new Date(Number.isFinite(value) && value > 0 ? value : Date.now());
@@ -1873,7 +1867,6 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const title = String(s.title || 'New chat').trim() || 'New chat';
   const preview = _prioritySessionPreview(s);
   const model = _prioritySessionModel(s);
-  const messageCount = _prioritySessionMessageCount(s);
   const branch = renderSidebarBranchIndicator(s, 'priority');
   const isWorking = !s.needsYou && _isSessionWorking(s);
   const priorityStatus = s.needsYou ? '<span class="session-wait-badge">Needs you</span>' : isWorking
@@ -1904,8 +1897,6 @@ function renderPriorityChatSessionCard(s, options = {}) {
       <div class="priority-chat-meta">
         ${renderPriorityProviderLogo(s)}
         <span class="priority-chat-model">${escHtml(model)}</span>
-        <span aria-hidden="true">·</span>
-        <span>${messageCount} message${messageCount === 1 ? '' : 's'}</span>
         ${priorityStatus ? `${priorityStatus.includes('is-dot') ? '' : '<span aria-hidden="true">·</span>'}${priorityStatus}` : ''}
         ${projectLabel ? `<span aria-hidden="true">·</span><span class="priority-chat-project">${folderIcon}<span>${escHtml(projectLabel)}</span></span>` : ''}
         ${branch}
