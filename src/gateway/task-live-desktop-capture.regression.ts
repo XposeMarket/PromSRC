@@ -18,7 +18,7 @@ async function regression() {
   for (const [present, v, expected] of [[false,3,'standard'],[true,2,'standard'],[true,3,'helper']] as const) {
     helper.available = present; version = v; handles = [10,10];
     const result = await captureTaskDesktop(backend,helper);
-    assert.deepEqual(result, { bytes:shot.png, bounds, target:'10' });
+    assert.deepEqual(result, { bytes:shot.png, bounds, target:'10', motionTarget:undefined });
     assert.deepEqual(hits.splice(0),[expected]);
   }
   handles = [10,11]; await assert.rejects(captureTaskDesktop(backend, helper), /changed/);
