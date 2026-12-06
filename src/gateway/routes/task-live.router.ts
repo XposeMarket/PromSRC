@@ -11,6 +11,7 @@ import { hasActivePrivateEntry } from '../../connections/runtime';
 import { hasPreparedPrivateLogin } from '../../security/secure-access-runtime';
 import { getInHouseSession, callInHouseBrowser } from '../browser/inhouse';
 import { getPlatformDesktopBackend } from '../desktop-platform';
+import { captureTaskDesktop } from '../task-live-desktop-capture';
 import { getWin32DesktopHelperClient } from '../desktop-platform-win32-helper';
 import { loadSharp } from '../../image-generation/sharp-loader';
 import {
@@ -65,16 +66,7 @@ async function grab(r: LiveRun, surface: LiveSurface) {
   const backend = getPlatformDesktopBackend();
   const helper =
     process.platform === 'win32' ? getWin32DesktopHelperClient() : null;
-  const foreground = async () =>
-    helper
-      ? (await helper.foregroundWindow()).handle
-      : (await backend.gatherContext()).activeWindow?.handle;
-  const target = String(await foreground());
-  const shot = helper
-    ? await helper.capture({ kind: 'all' })
-    : await backend.capture({ kind: 'all' });
-  if (String(await foreground()) !== target) return unavailable();
-  return { bytes: shot.png, bounds: shot.bounds, target };
+  return captureTaskDesktop(backend, helper);
 }
 async function deliver(sid: string, f: Frame, input: Input, valid: () => void) {
   if (f.surface === 'browser') {
