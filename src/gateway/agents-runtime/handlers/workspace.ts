@@ -1775,6 +1775,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
       }
 
 	      case 'run_command': {
+        if (deps.abortSignal?.aborted || deps.abortSignal?.signal?.aborted) return { name, args, result: 'Cancelled before command launch.', error: true };
         const rawCmd = (args.command || '').trim();
         if (!rawCmd) return { name, args, result: 'command is required', error: true };
         if (!isTerminalFirstWorkspaceMode(getConfig().getConfig()) && looksLikeNativeFileToolBypass(rawCmd)) {
