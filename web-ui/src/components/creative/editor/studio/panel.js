@@ -20,6 +20,8 @@ import { assetToSceneElement } from '../assets/importer.js';
 import { icon, iconButton } from '../icons.js';
 
 const LS_ACTIVE = 'prometheus_vp_active_project';
+import { withProjectMedia } from './projectMedia.js';
+
 const BASE = '/api/video-projects';
 
 const CAMERA_PRESETS = [
@@ -99,11 +101,19 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     try { state.projects = (await call('')).projects || []; } catch (err) { state.error = String(err?.message || err); }
   }
 
+  let openVersion = 0;
+  function setProject(project) {
+    state.project = project;
+    store.setState({ mediaAssets: withProjectMedia(store.getState().mediaAssets || [], project, mediaUrl) });
+  }
   async function openProject(id) {
-    if (!id) { state.project = null; closeEvents(); render(); return; }
+    const version = ++openVersion;
+    closeEvents();
+    if (!id) { setProject(null); render(); return; }
     try {
       const res = await call(`/${encodeURIComponent(id)}`);
-      state.project = res.project;
+      if (disposed || version !== openVersion) return;
+      setProject(res.project);
       state.history = res.history || state.history;
       try { localStorage.setItem(LS_ACTIVE, id); } catch { /* ignore */ }
       if (!state.project.shots.some((s) => s.id === state.selectedShotId)) state.selectedShotId = state.project.shots[0]?.id || null;
@@ -111,16 +121,18 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
       subscribe(id);
       setTitle?.(state.project.title);
     } catch (err) {
+      if (disposed || version !== openVersion) return;
       state.error = String(err?.message || err);
-      state.project = null;
+      setProject(null);
     }
     render();
   }
 
   function applyProjectResponse(res) {
+    if (disposed || (res?.project && res.project.id !== state.project?.id)) return;
     if (res?.history) state.history = res.history;
     if (res?.project) {
-      state.project = res.project;
+      setProject(res.project);
       mirrorProjectToScene();
     }
   }
