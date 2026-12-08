@@ -1626,7 +1626,7 @@ export async function handleCreativeCommandMessage(context, message) {
     data = await context.canvasSaveCreativeSceneSnapshot({ filename: payload.filename });
   } else if (command === 'composition_get') {
     const comp = context.ensureCreativeComposition();
-    data = { composition: comp, summary: comp ? context.summarizeComposition(comp) : null };
+    data = { composition: comp, projectTimeline: globalThis.window?.prometheusCreativeEditor?.projectTimeline?.() || null, summary: comp ? context.summarizeComposition(comp) : null };
   } else if (command === 'composition_add_track') {
     const comp = context.ensureCreativeComposition();
     if (!comp) throw new Error('Composition not available.');
@@ -1643,6 +1643,8 @@ export async function handleCreativeCommandMessage(context, message) {
     context.persistCompositionState();
     context.renderCreativeWorkspace?.();
     data = { clip, summary: context.summarizeComposition(comp) };
+  } else if (['composition_move_clip','composition_trim_clip'].includes(command) && (data = await globalThis.window?.prometheusCreativeEditor?.editProjectClip?.(command,payload))) {
+    // The bound Studio timeline already committed the edit and refreshed the mounted editor.
   } else if (command === 'composition_move_clip') {
     const comp = context.ensureCreativeComposition();
     const clip = context.compositionMoveClip(comp, payload.clipId, payload || {});

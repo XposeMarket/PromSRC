@@ -114,7 +114,7 @@ function waitForVideoReady(video) {
 async function seekVideo(video, seconds) {
   if (!Number.isFinite(seconds)) return;
   const safe = Math.max(0, Math.min(seconds, Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.02) : seconds));
-  if (Math.abs((video.currentTime || 0) - safe) < 0.035 && video.readyState >= 2) return;
+  if (Math.abs(video.currentTime - safe) < 0.001 && video.readyState >= 2 && !video.seeking) return;
   await new Promise((resolve) => {
     const done = () => {
       cleanup();
@@ -128,6 +128,9 @@ async function seekVideo(video, seconds) {
     video.addEventListener('error', done, { once: true });
     try { video.currentTime = safe; } catch { done(); }
   });
+  if (video.error || video.readyState < 2 || Math.abs(video.currentTime - safe) > 0.005) {
+    throw new Error(`Could not seek video to ${safe.toFixed(3)}s; refusing to render a stale frame.`);
+  }
 }
 
 /**

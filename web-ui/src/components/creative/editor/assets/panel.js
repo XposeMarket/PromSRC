@@ -169,7 +169,7 @@ export function createAssetsPanel({ container, store, getScene, applyOps, onAddT
   }
 
   // Re-render when mediaAssets changes
-  _unsub = store.derive(s => s.mediaAssets?.length, () => render());
+  _unsub = store.derive(s => s.mediaAssets, () => render());
 
   // Initial render
   render();
