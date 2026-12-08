@@ -35,6 +35,48 @@ async function main() {
   assert.equal(calls, 1);
   // Regression: run_command clamps yield to >= 1s, so a precheck slower than that
   // used to come back [still running] with exitCode null and be recorded as failed.
+  const expired = create({ ...gate, command: 'node -e "setTimeout(()=>console.log(123),900)"' });
+  expired.timeoutMs = 150;
+  await scheduler.runJobNow(expired.id);
+  assert.match(expired.lastResult || '', /timed out during precheck/);
+  const terminal = JSON.stringify(loadRunLog(expired.id));
+  const saved = JSON.stringify(expired);
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  assert.equal(calls, 1, 'late precheck must never dispatch');
+  assert.equal(JSON.stringify(loadRunLog(expired.id)), terminal, 'no late receipt writes');
+  assert.equal(JSON.stringify(expired), saved, 'no late job writes');
+  // Use only finite-lived fixture processes inside this test's private workspace.
+  const tempWs = process.env.PROMETHEUS_WORKSPACE_DIR!;
+  fs.writeFileSync(path.join(tempWs, 'tree.cjs'), `const fs=require('node:fs'); const child=require('node:child_process').spawn(process.execPath,['child.cjs'],{stdio:'ignore'}); fs.writeFileSync('parent.pid',String(process.pid)); setTimeout(()=>{},7000);`);
+  fs.writeFileSync(path.join(tempWs, 'child.cjs'), `require('node:fs').writeFileSync('child.pid',String(process.pid)); setTimeout(()=>{},7000);`);
+  const tree = create({ ...gate, command: 'node tree.cjs' }); tree.timeoutMs = 2500;
+  await scheduler.runJobNow(tree.id);
+  assert.match(tree.lastResult || '', /timed out during precheck/);
+  await new Promise(resolve => setTimeout(resolve, 900));
+  for (const name of ['parent', 'child']) {
+    const pid = Number(fs.readFileSync(path.join(tempWs, `${name}.pid`), 'utf8'));
+    assert.throws(() => process.kill(pid, 0), (err: any) => err.code === 'ESRCH', `${name} should be gone before natural exit`);
+  }
+  const { getApprovalQueue } = require('../verification-flow.js') as typeof import('../verification-flow');
+  assert.ok(path.resolve(getConfig().getConfigDir()).startsWith(root + path.sep), 'use isolated approval store');
+  const queue = getApprovalQueue();
+  const shell = (getConfig().getConfig() as any).tools.permissions.shell;
+  fs.writeFileSync(path.join(tempWs, 'marker.cjs'), `require('node:fs').writeFileSync('launched','yes')`);
+  shell.approval_mode = 'default';
+  try {
+    const late = create({ ...gate, command: 'node marker.cjs' }); late.timeoutMs = 1500;
+    const previous = new Set(queue.listPending().map(x => x.id));
+    await scheduler.runJobNow(late.id);
+    assert.match(late.lastResult || '', /timed out during precheck/);
+    const pending = queue.listPending().filter(x => !previous.has(x.id));
+    assert.equal(pending.length, 1, 'fixture must actually encounter approval');
+    const receipt = JSON.stringify(loadRunLog(late.id));
+    queue.resolve(pending[0].id, true, 'isolated-regression');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.equal(fs.existsSync(path.join(tempWs, 'launched')), false);
+    assert.equal(JSON.stringify(loadRunLog(late.id)), receipt);
+    assert.equal(calls, 1);
+  } finally { shell.approval_mode = 'lite'; }
   const slowNoop = create({ ...gate, command: 'node -e "setTimeout(()=>console.log(\'NOOP\'),2500)"' });
   await scheduler.runJobNow(slowNoop.id);
   assert.equal(loadRunLog(slowNoop.id).runs.at(-1)?.status, 'skipped', 'slow noop precheck must skip, not fail');
