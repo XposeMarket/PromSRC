@@ -75,6 +75,7 @@ import { CronScheduler, setCronSchedulerInstance } from './scheduling/cron-sched
 import { HeartbeatRunner, setHeartbeatRunnerInstance } from './scheduling/heartbeat-runner';
 import { MainChatTimerRunner, timerChatSteerBody, timerChatSteerOptions, timerSteerResultFromChatSteer } from './timers/timer-runner';
 import { startGatewayRestartQueueRunner } from './runtime/gateway-restart-queue';
+import { startEventLoopLagLogger } from './runtime/gateway-slow-log';
 import { initSessionWake } from './session-wake';
 import { listLiveRuntimes as listLiveRuntimesForWake } from './live-runtime-registry';
 import { InternalWatchRunner } from './internal-watch/internal-watch-runner';
@@ -1193,6 +1194,8 @@ const secureOpenAiRealtimeProxy = secureBundle ? attachOpenAiRealtimeProxy(secur
 startupMark('http server created');
 initializeRuntimeProgressLease();
 startRuntimeHeartbeat();
+// Sub-5s main-thread blocks (the heartbeat stall log only sees >= 5s).
+startEventLoopLagLogger();
 setProposalsBroadcast(broadcastWS);
 setupErrorResponseEndpoint(app);
 startupMark('error endpoints setup');
