@@ -42,15 +42,19 @@ async function main() {
     await photo.evaluate(el => el.decode());
     await figure.getByRole('button',{name:'Save image',exact:true}).waitFor();
     if (process.env.IMAGE_ACTIONS_SHOT) await figure.screenshot({path:process.env.IMAGE_ACTIONS_SHOT});
-    // Inline actions are icon-only buttons: an SVG, no visible text, compact square, tooltip = name.
+    // Inline actions are icon-only buttons: text hidden (font-size 0) but kept for the accessible name,
+    // a CSS-mask icon on ::before, a compact square, and a tooltip equal to the name.
     step('inline actions are icons');
     for (const label of ['Save image','Copy image']) {
       const b = figure.getByRole('button',{name:label,exact:true});
-      assert.equal(await b.locator('svg').count(), 1, `${label} has an icon`);
-      assert.equal((await b.innerText()).trim(), '', `${label} shows no text label inline`);
-      assert.equal(await b.getAttribute('title'), label);
+      assert.equal(await b.evaluate(el => getComputedStyle(el).fontSize), '0px', `${label} hides its text inline`);
+      const mask = await b.evaluate(el => { const s = getComputedStyle(el,'::before'); return s.maskImage || s.webkitMaskImage || 'none'; });
+      assert.ok(mask && mask !== 'none', `${label} has a CSS mask icon (${mask})`);
       const box = await b.boundingBox(); assert.ok(box.width <= 32 && box.height <= 32, `${label} is a compact icon button (${box.width}x${box.height})`);
+      await b.hover();
+      assert.equal(await b.getAttribute('title'), label, `${label} has a tooltip`);
     }
+
 
     // Clicks Save and requires a real Playwright download with the exact bytes. On failure, the
     // status line the handler wrote (if any) is included so the cause is visible in CI.
@@ -92,6 +96,7 @@ async function main() {
     const menu = page.locator('.prom-image-context:popover-open');
     // The right-click menu keeps readable text labels next to the icons.
     await menu.getByText('Save image',{exact:true}).waitFor(); await menu.getByText('Copy image',{exact:true}).waitFor();
+    assert.notEqual(await menu.getByRole('button',{name:'Save image',exact:true}).evaluate(el => getComputedStyle(el).fontSize), '0px', 'context menu shows readable text');
     await save(menu,'red.svg',svg,'context menu'); assert.deepEqual(await copy(menu,'context menu'),[640,400,204,51,17,255]);
     await page.keyboard.press('Escape'); await menu.waitFor({state:'detached'});
     // Linux and macOS send contextmenu on mousedown (Windows sends it after mouseup), so the menu
