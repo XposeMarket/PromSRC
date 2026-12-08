@@ -1927,8 +1927,14 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
   max-width: calc(100% - var(--chat-content-inline-gutter) - var(--chat-content-inline-gutter)) !important;
   margin: 0 !important;
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto 32px 32px;
+  /* First column sizes to the attach + access controls like the main
+     composer's (66px); a fixed 32px let the shield overlap the hint. */
+  grid-template-columns: minmax(32px, auto) minmax(0, 1fr) auto 32px 32px;
+  /* The leading empty row mirrors the main composer's #desktop-composer-shelf
+     track (desktop-composer-shelf.css), which adds one row gap even when the
+     shelf is empty. Without it a split's right composer sat 6px shorter. */
   grid-template-areas:
+    ". . . . ."
     "staging staging staging staging staging"
     "input input input input input"
     "attach hint model voice send";
@@ -2023,10 +2029,58 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
   display: contents;
 }
 
+/* The main composer's #connect-model-composer-cta is placed by id (rule above).
+   The clone has no ids, so canonical-desktop-composer.js gives the notice this
+   class; without a span it auto-placed into the 32px attach column and crushed
+   the input column (Dec 8 2026). */
+body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer > .canonical-secondary-connect-model-cta {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* Connected-agent main composer (external-agents.css sets .ea-minimal-composer
+   on #chat-view's composer and it is a flex column, not the grid). The clone
+   mirrors that class, so it must mirror the same flex geometry: 8px/16px
+   padding, 3px gaps. Border and background are NOT set here: external-agents.css
+   matches this clone too, so the light skins' 1px border mirrors the main. The main has an empty #desktop-composer-
+   shelf track (0px + one 3px gap) before the input row; the clone has no shelf,
+   so its top padding carries that 3px. Without this the split's right composer
+   was 13px taller and 13px higher than the left (Dec 8 2026). The #chat-view
+   prefix matches external-agents.css, whose id-level rules would otherwise win. */
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  padding: 11px 16px 8px;
+  border-radius: 22px;
+}
+
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer > .chat-input-row {
+  display: flex;
+  width: 100%;
+  flex: none;
+  min-height: 0;
+  align-items: stretch;
+}
+
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer > .agent-toggle {
+  display: flex;
+  width: 100%;
+  margin-bottom: 0;
+}
+
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer .chat-hint {
+  flex: 1;
+}
+
+/* Secondary composers mirror the main one, which compacted its input row to
+   28px (desktop-composer-shelf.css). A 44px floor here left a split's right
+   composer 3px taller than the left (Dec 8 2026). */
 body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer .chat-composer-input-wrap {
   grid-area: input;
   width: 100%;
-  min-height: 44px;
+  min-height: 28px;
   align-self: stretch;
   background: transparent !important;
   border: 0 !important;
@@ -2036,7 +2090,7 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
 
 body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer textarea.chat-textarea {
   width: 100%;
-  min-height: 44px !important;
+  min-height: 28px !important;
   padding: 5px 2px 9px !important;
   border: 0 !important;
   border-radius: 0 !important;
@@ -2047,7 +2101,7 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
 /* Named page shells have broad light-skin form rules with ID-level
    specificity. Keep the canonical textarea transparent there as well. */
 body:not(.pm-mobile-active) :is(#subagent-unified-chat, #team-unified-chat-overlay, #prom-bot-group-host) .chat-input-area.canonical-secondary-desktop-composer textarea.chat-textarea {
-  min-height: 44px !important;
+  min-height: 28px !important;
   padding: 5px 2px 9px !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -2058,9 +2112,25 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
   box-shadow: none !important;
 }
 
+/* The main composer's model label truncates through #chat-model-name rules;
+   clones have no ids, so the label wrapped to two lines in narrow split panes
+   and made the right composer taller. Keep it to one ellipsized line. */
+body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer .chat-model-switcher-wrap,
+body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer .chat-model-switcher-wrap > button {
+  min-width: 0;
+  max-width: 100%;
+}
+
+body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer .chat-model-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer .chat-composer-rich-preview {
-  min-height: 44px;
-  padding: 8px 2px 10px;
+  min-height: 28px;
+  padding: 5px 2px 9px;
 }
 
 body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer .chat-attach-btn {
@@ -3863,7 +3933,8 @@ body:not(.pm-mobile-active).right-canvas-open #chat-view:not(.chat-empty) > #cha
 
 /* Keep the composer visually above the queued-prompt tab. The upper shadow is
    deliberately on the composer itself so it masks the queue's lower overlap. */
-body:not(.pm-mobile-active) #chat-view > .chat-input-area {
+body:not(.pm-mobile-active) #chat-view > .chat-input-area,
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer {
   z-index: 12;
   box-shadow: 0 -12px 26px color-mix(in srgb, var(--pm-chat-page-bg, var(--bg)) 82%, transparent), 0 10px 24px rgba(0, 0, 0, .14) !important;
 }
@@ -3874,7 +3945,8 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
   box-shadow: none !important;
 }
 
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view > .chat-input-area {
+:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view > .chat-input-area,
+:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer {
   box-shadow: 0 -12px 26px color-mix(in srgb, var(--pm-chat-page-bg, var(--bg)) 82%, transparent) !important;
 }
 

@@ -268,6 +268,33 @@ if (!/prom-multi-chat-native-split/.test(multiChatCss)) {
 if (!/body:not\(\.pm-mobile-active\) #chat-view > #chat-messages\.side-chat-split-shell \{\s*padding: 0 !important;/.test(sourceComponents)) {
   throw new Error('split panes must ignore theme clearance padding so both composers line up');
 }
+// Split view (Raul, Dec 8 2026): both panes share one column width, so each
+// transcript lines up with its composer and the two composers match.
+const splitTokens = sourceComponents.match(/body:not\(\.pm-mobile-active\)\.side-chat-split-active #chat-view \{([\s\S]*?)\}/)?.[1] || '';
+if (!/--split-column-width:\s*min\(720px,\s*calc\(50cqw - var\(--split-pane-gutter\) - var\(--split-pane-gutter\)\)\)/.test(splitTokens)) {
+  throw new Error('split view must define one --split-column-width from 50cqw for both panes');
+}
+for (const [label, pattern] of [
+  ['transcript rows', /:is\(\.side-chat-main-messages, \.side-chat-messages\) \.msg-shell \{\s*width: var\(--split-column-width\) !important;/],
+  ['both composers', /#chat-view > \.chat-input-area,\s*body:not\(\.pm-mobile-active\)\.side-chat-split-active #chat-view \.side-chat-pane > \.chat-input-area \{\s*width: var\(--split-column-width\) !important;/],
+]) {
+  if (!pattern.test(sourceComponents)) throw new Error(`split view: ${label} must use --split-column-width`);
+}
+if (/side-chat-messages \.msg-shell \{\s*width: min\(100%, 680px\)/.test(sourceComponents)) {
+  throw new Error('split view: the right pane must not keep its own narrower 680px column');
+}
+const secondaryComposer = themes.match(/body:not\(\.pm-mobile-active\) \.chat-input-area\.canonical-secondary-desktop-composer \{([\s\S]*?)\n\}/)?.[1] || '';
+if (!/grid-template-areas:\s*"\. \. \. \. \."/.test(secondaryComposer) || !/minmax\(32px, auto\)/.test(secondaryComposer)) {
+  throw new Error('secondary composers must mirror the main composer grid (shelf row + auto attach column) so split composers match height');
+}
+if (/canonical-secondary-desktop-composer textarea\.chat-textarea \{[^}]*min-height: 44px/.test(themes)) {
+  throw new Error('secondary composer textarea must use the main composer 28px floor, not 44px');
+}
+if (/if \(container\.classList\.contains\('side-chat-split-shell'\)\) return;/.test(sourceChat)
+  || !/pane: 'side'/.test(sourceChat) || !/data-chat-pane="side"/.test(sourceComponents)) {
+  throw new Error('split view must render a message navigator for each pane');
+}
+
 if (!/body\.prom-multi-chat-tabs-active:not\(\.pm-mobile-active\) \.main-shell > #chat-context-header/.test(multiChatCss)
   || /:has\(\.prom-multi-chat-tabs:not\(\[hidden\]\)\) #chat-messages/.test(multiChatCss)) {
   throw new Error('chat tabs must replace the context header above the native main/side headers');

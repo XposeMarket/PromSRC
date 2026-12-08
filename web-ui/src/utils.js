@@ -1144,10 +1144,15 @@ function patchMorphNodeLists(parent, currentChildren, nextChildren) {
   // Visual-containing nodes act as fixed anchors. Patch each ordinary DOM
   // segment around those anchors, so a streaming text update can add/remove
   // siblings without ever moving or removing the live iframe node.
+  // An anchored pass can stop part-way (an anchor whose tag changed) after it
+  // already replaced earlier segments. Any fallback must re-read the live
+  // children: the snapshot still lists the replaced nodes, and patching them
+  // threw NotFoundError (opening a split from a chat with images, Dec 8 2026).
+  const liveChildren = () => Array.from(parent.childNodes || []);
   if (currentKeys.length && sameVisualKeySequence(currentKeys, nextKeys)) {
     const reused = patchAnchoredNodeLists(parent, currentChildren, nextChildren, visualKeyForNode, nextKeys);
     if (reused != null) return reused;
-    return patchLinearDomNodes(parent, currentChildren, nextChildren);
+    return patchLinearDomNodes(parent, liveChildren(), nextChildren);
   }
 
   // Images or cards can come and go around a visual (the live trace and the
@@ -1162,6 +1167,7 @@ function patchMorphNodeLists(parent, currentChildren, nextChildren) {
   if (currentFrameKeys.length && sameVisualKeySequence(currentFrameKeys, nextFrameKeys)) {
     const reused = patchAnchoredNodeLists(parent, currentChildren, nextChildren, frameKeyOf, nextFrameKeys);
     if (reused != null) return reused;
+    return patchLinearDomNodes(parent, liveChildren(), nextChildren);
   }
 
   return patchLinearDomNodes(parent, currentChildren, nextChildren);
