@@ -8510,7 +8510,7 @@ function syncActiveChat(deferPanelsForGeneration = 0) {
   creativeHistoryPast = Array.isArray(sess?.creativeHistoryPast) ? sess.creativeHistoryPast.slice() : [];
   creativeHistoryFuture = Array.isArray(sess?.creativeHistoryFuture) ? sess.creativeHistoryFuture.slice() : [];
   creativeHtmlMotionClip = sess?.creativeHtmlMotionClip || null;
-  creativeComposition = sess?.creativeComposition || null;
+  restoreCreativeCompositionForSession(sess);
   restoreBrowserCanvasSessionState(sess?.browserCanvasState);
   if (window.currentCreativeMode) {
     closeBrowserModeForCreativeSwitch({ persist: false, syncRemote: false });
@@ -20914,7 +20914,7 @@ let creativeHistoryPast = [];
 let creativeHistoryFuture = [];
 let creativeHtmlMotionClip = null;
 // Composition (multi-clip timeline). Video clips are HyperFrames, HTML Motion, or Remotion.
-let creativeComposition = null;
+let creativeComposition = null, creativeCompositionOwnerSessionId = null; // owner: chat whose session holds creativeComposition
 let creativeSequenceState = { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null };
 let creativeHtmlMotionBlocksState = {
   loading: false,
@@ -29638,7 +29638,7 @@ function setCreativeHtmlMotionClip(clip, options = {}) {
     creativeTimelineMs = Math.min(creativeTimelineMs, creativeHtmlMotionClip.durationMs);
     if (options.updateComposition !== false) {
       creativeComposition = createVideoCompositionFromActiveClip({ htmlMotionClip: creativeHtmlMotionClip, scene: nextDoc });
-      if (session) session.creativeComposition = creativeComposition;
+      if (session) { session.creativeComposition = creativeComposition; creativeCompositionOwnerSessionId = session.id; }
     }
   }
   if (options.render !== false) renderCreativeWorkspace();
@@ -33255,26 +33255,34 @@ async function restoreSavedVideoOnEntry(sid) {
 }
 
 window.canvasSequenceOpen = async function() {
-  const sid = window.activeChatSessionId || window.currentChatSessionId;
-  if (!sid) throw new Error('Open a chat before using the video timeline.');
-  const root = (window.canvasProjectRoot || '').toString();
   try {
-    const response = await fetch(`/api/canvas/sequences?sessionId=${encodeURIComponent(sid)}&root=${encodeURIComponent(root)}`);
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
-    const sequences = Array.isArray(json.sequences) ? [...json.sequences] : [];
-    const saved = await api(`/api/canvas/composition?sessionId=${encodeURIComponent(sid)}`, { cache: 'no-store', dedupe: false });
-    if (saved?.saved && saved.composition) sequences.unshift({ id: null, title: 'Saved chat timeline', composition: saved.composition, summary: summarizeComposition(saved.composition) });
+    const sid = window.activeChatSessionId || window.currentChatSessionId;
+    if (!sid) throw new Error('Open a chat before using the video timeline.');
+    const root = (window.canvasProjectRoot || '').toString();
+    // Load named sequences and the chat checkpoint independently so one failure doesn't hide the other.
+    const [named, saved] = await Promise.allSettled([
+      fetch(`/api/canvas/sequences?sessionId=${encodeURIComponent(sid)}&root=${encodeURIComponent(root)}`).then(async (response) => {
+        const json = await response.json().catch(() => null);
+        if (!response.ok || json?.success === false || !Array.isArray(json?.sequences)) throw new Error(json?.error || `HTTP ${response.status}: unexpected sequence list`);
+        return [...json.sequences];
+      }),
+      api(`/api/canvas/composition?sessionId=${encodeURIComponent(sid)}`, { cache: 'no-store', dedupe: false }),
+    ]);
     if ((window.activeChatSessionId || window.currentChatSessionId) !== sid) return;
+    const failed = [named, saved].filter((result) => result.status === 'rejected');
+    if (failed.length === 2) throw failed[0].reason;
+    if (failed.length) showToast?.('Some saved timelines could not load', String(failed[0].reason?.message || failed[0].reason), 'warning');
+    const sequences = named.status === 'fulfilled' ? named.value : [];
+    if (saved.value?.saved && Array.isArray(saved.value.composition?.tracks) && Array.isArray(saved.value.composition.clips)) sequences.unshift({ id: null, title: 'Saved chat timeline', composition: saved.value.composition, summary: summarizeComposition(saved.value.composition) });
     if (!sequences.length) throw new Error('No saved timeline yet. Add footage and choose Save sequence.');
     const labels = sequences.map((sequence, index) => `${index + 1}. ${sequence.title} (${sequence.summary?.clipCount || 0} clips, ${sequence.masterRender?.status || 'draft'})`).join('\n');
     const choice = window.prompt(`Open which sequence?\n${labels}`, '1');
     if (choice === null) return;
     const selected = sequences[Math.max(0, Math.min(sequences.length - 1, Number(choice) - 1))];
     if (!selected) throw new Error('Invalid sequence selection.');
-    creativeComposition = selected.composition;
+    creativeComposition = selected.composition; creativeCompositionOwnerSessionId = sid;
     if (creativeComposition?.meta?.editorScene) setCreativeSceneDoc(creativeComposition.meta.editorScene, {render:false, persist:true});
-    creativeSequenceState = { id: selected.id, variantId: null, title: selected.title, status: selected.masterRender?.status || 'draft', exportPath: selected.masterRender?.exportPath || null, qaReceiptPath: selected.masterRender?.qaReceiptPath || null };
+    creativeSequenceState = { id: selected.id, variantId: null, title: selected.title, status: selected.masterRender?.status || 'draft', exportPath: selected.masterRender?.exportPath || null, qaReceiptPath: selected.masterRender?.qaReceiptPath || null, ownerSessionId: sid };
     if (creativeSceneDoc) {
       creativeSceneDoc.durationMs = Math.max(1000, Number(selected.summary?.durationMs) || Number(selected.composition?.durationMs) || 12000);
       creativeSceneDoc.frameRate = Math.max(1, Number(selected.summary?.frameRate) || Number(selected.composition?.frameRate) || 30);
@@ -33288,28 +33296,37 @@ window.canvasSequenceOpen = async function() {
   }
 };
 
+// Returns true when saved; failures are toasted because toolbar callers don't await.
 window.canvasSequenceSave = async function() {
-  if (!creativeComposition && !ensureCreativeComposition()) return;
-  const sid = window.activeChatSessionId || window.currentChatSessionId;
-  if (!sid) throw new Error('Open a chat before using the video timeline.');
-  const root = (window.canvasProjectRoot || '').toString();
-  const composition = window.prometheusCreativeEditor?.snapshotTimeline?.(creativeComposition) || creativeComposition;
-  if (!creativeSequenceState.id) {
-    await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition } });
-    showToast?.('Timeline saved', 'Use Open sequence to reopen this chat timeline.', 'success');
-    return;
+  if (!creativeComposition && !ensureCreativeComposition()) return false;
+  try {
+    const sid = window.activeChatSessionId || window.currentChatSessionId;
+    if (!sid) throw new Error('Open a chat before using the video timeline.');
+    const root = (window.canvasProjectRoot || '').toString();
+    const seq = activeCreativeSequenceState();
+    // Save the mixed snapshot (clips + editor audio/captions) that the editor renders.
+    const composition = window.prometheusCreativeEditor?.snapshotTimeline?.(creativeComposition) || creativeComposition;
+    if (!seq.id) {
+      await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition } });
+      showToast?.('Timeline saved', 'Use Open sequence to reopen this chat timeline.', 'success');
+      return true;
+    }
+    const response = await fetch(`/api/canvas/sequences/${encodeURIComponent(seq.id)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: sid, root, variantId: seq.variantId, composition }),
+    });
+    const json = await response.json().catch(() => null);
+    if (!response.ok || !json || typeof json !== 'object' || json.success === false) throw new Error(json?.error || `HTTP ${response.status}: unexpected save response`);
+    seq.status = 'draft';
+    seq.exportPath = null;
+    seq.qaReceiptPath = null;
+    renderCreativeWorkspace?.();
+    showToast?.('Sequence saved', json.path || seq.title, 'success');
+    return true;
+  } catch (err) {
+    showToast?.('Could not save timeline', String(err?.message || err), 'error');
+    return false;
   }
-  const response = await fetch(`/api/canvas/sequences/${encodeURIComponent(creativeSequenceState.id)}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: sid, root, variantId: creativeSequenceState.variantId, composition }),
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
-  creativeSequenceState.status = 'draft';
-  creativeSequenceState.exportPath = null;
-  creativeSequenceState.qaReceiptPath = null;
-  renderCreativeWorkspace?.();
-  showToast?.('Sequence saved', json.path || creativeSequenceState.title, 'success');
 };
 
 window.canvasCompositionRender = async function(options = {}) {
@@ -33317,16 +33334,17 @@ window.canvasCompositionRender = async function(options = {}) {
   const comp = window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
   if (!comp) return;
   const sid = window.activeChatSessionId || window.currentChatSessionId;
-  if (!sid) throw new Error('Open a chat before using the video timeline.');
+  if (!sid) return showToast?.('Render failed', 'Open a chat before using the video timeline.', 'error');
   const root = (window.canvasProjectRoot || '').toString();
-  showToast?.('Rendering composition…', creativeSequenceState.id ? 'Saving, rendering, decoding, and QA checking this sequence.' : 'Encoding frames + muxing audio. Watch progress in the toast log.', 'info');
+  const seq = activeCreativeSequenceState();
+  showToast?.('Rendering composition…', seq.id ? 'Saving, rendering, decoding, and QA checking this sequence.' : 'Encoding frames + muxing audio. Watch progress in the toast log.', 'info');
   try {
     let response;
-    if (creativeSequenceState.id) {
-      await canvasSequenceSave();
-      response = await fetch(`/api/canvas/sequences/${encodeURIComponent(creativeSequenceState.id)}/render`, {
+    if (seq.id) {
+      if ((await canvasSequenceSave()) !== true) return;
+      response = await fetch(`/api/canvas/sequences/${encodeURIComponent(seq.id)}/render`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: sid, root, variantId: creativeSequenceState.variantId, format: 'mp4' }),
+        body: JSON.stringify({ sessionId: sid, root, variantId: seq.variantId, format: 'mp4' }),
       });
     } else {
       response = await fetch('/api/canvas/composition/render', {
@@ -33337,10 +33355,10 @@ window.canvasCompositionRender = async function(options = {}) {
     const json = await response.json().catch(() => ({}));
     if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
     const outputPath = json?.render?.outputPath || json?.path || '';
-    if (creativeSequenceState.id) {
-      creativeSequenceState.status = json?.qa?.passed ? 'qa_passed' : 'qa_failed';
-      creativeSequenceState.exportPath = outputPath;
-      creativeSequenceState.qaReceiptPath = json?.sequence?.masterRender?.qaReceiptPath || null;
+    if (seq.id) {
+      seq.status = json?.qa?.passed ? 'qa_passed' : 'qa_failed';
+      seq.exportPath = outputPath;
+      seq.qaReceiptPath = json?.sequence?.masterRender?.qaReceiptPath || null;
       renderCreativeWorkspace?.();
     }
     if (options.download && outputPath) {
@@ -35800,6 +35818,7 @@ const creativeWorkspaceRuntimeContext = Object.freeze(Object.defineProperties({}
   "creativeAssetsState": { enumerable: true, get: () => creativeAssetsState },
   "creativeAudioAnalysisRequestToken": { enumerable: true, get: () => creativeAudioAnalysisRequestToken, set: (value) => { creativeAudioAnalysisRequestToken = value; } },
   "creativeComposition": { enumerable: true, get: () => creativeComposition },
+  "creativeCompositionOwnerSessionId": { enumerable: true, get: () => creativeCompositionOwnerSessionId },
   "creativeHistoryFuture": { enumerable: true, get: () => creativeHistoryFuture, set: (value) => { creativeHistoryFuture = value; } },
   "creativeHistoryPast": { enumerable: true, get: () => creativeHistoryPast },
   "creativeHtmlMotionClip": { enumerable: true, get: () => creativeHtmlMotionClip, set: (value) => { creativeHtmlMotionClip = value; } },
@@ -36928,6 +36947,8 @@ function getCreativeCommandSelectedElement() {
 }
 
 function sendCreativeCommandResult(sourceMessage, payload = {}) {
+  // Carry the bridge id: the gateway drops results that are not pinned to the commanded bridge.
+  if (payload.bare === true) return wsSend({ type: 'creative_command_result', bridgeId: CREATIVE_BRIDGE_ID, commandId: String(sourceMessage?.commandId || ''), sessionId: String(sourceMessage?.sessionId || ''), success: false, error: payload.error || '', data: null, timestamp: Date.now() }); // refusals never carry the active editor's scene
   wsSend({
     type: 'creative_command_result',
     bridgeId: CREATIVE_BRIDGE_ID,
@@ -37873,8 +37894,21 @@ function createVideoCompositionFromActiveClip(seed = {}) {
 }
 
 function ensureCreativeComposition() {
-  if (!creativeComposition) creativeComposition = createVideoCompositionFromActiveClip();
+  if (!creativeComposition) { creativeComposition = createVideoCompositionFromActiveClip(); creativeCompositionOwnerSessionId = window.activeChatSessionId || window.currentChatSessionId || null; }
   return creativeComposition;
+}
+
+// Composition + named-sequence identity are per chat: restore both from the session on chat switch.
+function restoreCreativeCompositionForSession(sess) {
+  creativeComposition = sess?.creativeComposition || null;
+  creativeCompositionOwnerSessionId = sess?.id || null;
+  creativeSequenceState = sess && sess.creativeSequenceState?.ownerSessionId === sess.id ? sess.creativeSequenceState : { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null, ownerSessionId: sess?.id || null };
+}
+
+// Read-only: a named sequence belongs to the chat that opened it; any other chat saves/renders unnamed.
+function activeCreativeSequenceState() {
+  const sid = window.activeChatSessionId || window.currentChatSessionId || null;
+  return creativeSequenceState.id && creativeSequenceState.ownerSessionId !== sid ? { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null, ownerSessionId: sid } : creativeSequenceState;
 }
 
 // Transient history belongs to the open document, never to the global editor or a path.
@@ -37933,7 +37967,7 @@ function getCreativeCompositionBridge() {
       session.videoSceneIntentionallyEmpty = !doc.elements?.length && !doc.captions?.length && !doc.audioTrack?.source;
       saveChatSessions();
     },
-    getSequenceState: () => ({ ...creativeSequenceState }),
+    getSequenceState: () => ({ ...activeCreativeSequenceState() }),
     ensureComposition: () => ensureCreativeComposition(),
     openSequence: () => window.canvasSequenceOpen?.(),
     saveSequence: () => window.canvasSequenceSave?.(),
@@ -37964,11 +37998,9 @@ function persistCompositionState() {
   window.prometheusCreativeEditor?.setCompositionBridge?.(window.prometheusCreativeCompositionBridge);
   const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) return;
+  creativeCompositionOwnerSessionId = sid;
   const idx = (window.chatSessions || []).findIndex((s) => s.id === sid);
-  if (idx >= 0) {
-    window.chatSessions[idx].creativeComposition = creativeComposition;
-    window.chatSessions[idx].updatedAt = Date.now();
-  }
+  if (idx >= 0) Object.assign(window.chatSessions[idx], { creativeComposition, creativeSequenceState: creativeSequenceState?.ownerSessionId === sid ? creativeSequenceState : null, updatedAt: Date.now() });
   try { persistActiveChat?.(); } catch {}
 }
 
@@ -38025,8 +38057,12 @@ function addClipToComposition(comp, input) {
     : inMs + Math.max(1, Number(input.durationMs) || 4000);
   const lane = ['hyperframes', 'html-motion', 'remotion', 'source-video'].includes(input.lane) ? input.lane : '';
   if (!lane) throw new Error('Choose a source-video, hyperframes, html-motion, or remotion lane.');
-  if (lane === 'source-video' && (input.source?.kind !== lane || !String(input.source.path || '').trim())) {
-    throw new Error('source-video requires a workspace video path.');
+  if (lane === 'source-video') {
+    const sourcePath = typeof input.source?.path === 'string' ? input.source.path.trim() : '';
+    if (input.source?.kind !== lane || !sourcePath || /^([\\/]|[a-z]:)/i.test(sourcePath) || sourcePath.split(/[\\/]/).includes('..')) {
+      throw new Error('source-video requires a workspace-relative video path.');
+    }
+    input = { ...input, source: { ...input.source, path: sourcePath } };
   }
   const clip = {
     id: compositionId('clip'),

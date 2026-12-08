@@ -1,6 +1,11 @@
 {
   "description": "Pull-request regression suite. CI runs it in parallel shards via scripts/ci/run-regressions.mjs (see TESTING.md). To add a test, append an entry: name, run (a command or a list of commands), optional needs (setup ids) and seconds (typical CI duration, used only to balance shards).",
   "setups": {
+    "web-ui": {
+      "description": "generated public web assets and source parity",
+      "run": "npm run sync:web-ui",
+      "seconds": 20
+    },
     "backend": {
       "description": "compiled backend in dist/; also the full backend type-check",
       "run": "npm run build:backend",
@@ -380,11 +385,13 @@
     },
     {
       "name": "Verify Creative video timeline interactions",
+      "needs": ["web-ui"],
       "run": "node scripts/test-creative-video-timeline-interactions.mjs",
       "seconds": 1
     },
     {
       "name": "Verify desktop multi-chat and composer contracts",
+      "needs": ["web-ui"],
       "run": [
         "node scripts/test-desktop-chat-layout-contract.mjs",
         "node web-ui/src/features/shell/shell-state.regression.mjs",
@@ -423,6 +430,7 @@
 
     {
       "name": "Enforce generated UI and gateway performance budgets",
+      "needs": ["web-ui"],
       "run": "npm run test:perf-budgets",
       "seconds": 2
     },
@@ -449,6 +457,7 @@
     { "name": "Verify one-pass native chat naming", "run": ["npx tsx src/gateway/chat-title-metadata.regression.ts", "npx tsx src/gateway/one-pass-chat-title.regression.ts"], "seconds": 8 },
     {
       "name": "Verify context window contract",
+      "needs": ["web-ui"],
       "run": "npm run test:context-window",
       "seconds": 6
     },
@@ -460,6 +469,7 @@
     },
     {
       "name": "Verify Prom Bot persistent-agent stack",
+      "needs": ["web-ui"],
       "run": [
         "node scripts/test-desktop-prom-bot.mjs",
         "node scripts/test-desktop-prom-bot-history.mjs",
@@ -475,6 +485,7 @@
     },
     {
       "name": "Verify Prometheus chat link routing",
+      "needs": ["web-ui"],
       "run": "npm run test:link-routing",
       "seconds": 1
     },
@@ -485,6 +496,7 @@
     },
     {
       "name": "Verify desktop app picks up new web UI builds and reload keys",
+      "needs": ["web-ui"],
       "run": [
         "node scripts/test-instant-cached-chat.mjs",
         "node scripts/test-desktop-session-switch-hydration.mjs",
@@ -495,6 +507,7 @@
     },
     {
       "name": "Verify August 12 mobile Liquid Glass restore",
+      "needs": ["web-ui"],
       "run": "node scripts/test-mobile-liquid-glass-live-demo-material.mjs",
       "seconds": 1
     },
@@ -520,6 +533,7 @@
     },
     {
       "name": "Verify shared chat core contract",
+      "needs": ["web-ui"],
       "run": "node scripts/test-chat-core-contract.mjs",
       "seconds": 1
     },
@@ -528,20 +542,23 @@
       "run": "node scripts/test-mobile-gateway-contract.mjs",
       "seconds": 2
     },
-    { "name": "Verify startup renderer critical path", "run": "node scripts/test-startup-critical-path.mjs", "seconds": 8 },
+    { "name": "Verify startup renderer critical path", "needs": ["web-ui"], "run": "node scripts/test-startup-critical-path.mjs", "seconds": 8 },
     { "name": "Verify gateway first-use image codecs", "run": "node scripts/test-startup-image-codecs.mjs", "needs": ["backend"], "seconds": 3 },
     {
       "name": "Verify mobile pairing QR decoder",
+      "needs": ["web-ui"],
       "run": "node scripts/test-mobile-pairing-qr-decoder.mjs",
       "seconds": 1
     },
     {
       "name": "Verify remote mobile gateway JSON mutations",
+      "needs": ["web-ui"],
       "run": "node scripts/test-mobile-gateway-json-mutations.mjs",
       "seconds": 1
     },
     {
       "name": "Verify stale mobile chat gateway recovery",
+      "needs": ["web-ui"],
       "run": "node scripts/test-mobile-stale-gateway-route-recovery.mjs",
       "seconds": 1
     },
@@ -608,11 +625,13 @@
     },
     {
       "name": "Verify mobile and desktop chat regression audit",
+      "needs": ["web-ui"],
       "run": "npm run test:mobile-regression-audit",
       "seconds": 12
     },
     {
       "name": "Verify mobile voice/media contract",
+      "needs": ["web-ui"],
       "run": ["node scripts/test-mobile-voice-media-contract.mjs", "node scripts/test-mobile-page-bindings.mjs"],
       "seconds": 1
     },
@@ -666,6 +685,7 @@
     },
     {
       "name": "Verify Hub goals contract",
+      "needs": ["web-ui"],
       "run": "node scripts/test-hub-goals-contract.mjs",
       "seconds": 1
     },
@@ -727,6 +747,7 @@
     },
     {
       "name": "Verify web-ui build id ignores npm script changes",
+      "needs": ["web-ui"],
       "run": "npm run test:webui-build-id-stability",
       "seconds": 4
     },
@@ -752,6 +773,7 @@
     },
     {
       "name": "Verify desktop reasoning summary streaming",
+      "needs": ["web-ui"],
       "run": ["node scripts/test-desktop-reasoning-summary-stream.mjs", "node scripts/test-desktop-chat-polish-recovery.mjs"],
       "seconds": 1
     },
@@ -884,6 +906,11 @@
       "seconds": 5
     },
     {
+      "name": "Command output limits and Windows ripgrep recovery",
+      "run": "npm run test:command-output-cap",
+      "seconds": 2
+    },
+    {
       "name": "Verify intro tutorial never covers its target, traps and restores focus, phone replay runs phone steps with 44px controls inside the viewport, and phone Settings entry/exit/redirect guards (More tap, no Back-to-app loop)",
       "run": "node scripts/test-intro-settings-entry.mjs",
       "seconds": 15
@@ -892,6 +919,16 @@
       "name": "Verify native desktop loop latency: stable same-session UIA snapshot paging (stale/recycled/foreign refusal), in-memory find_and_act matching, and action/verification fast paths",
       "run": ["npx tsx src/gateway/desktop/accessibility-snapshot.regression.ts", "npx tsx src/gateway/desktop/action-latency.regression.ts"],
       "seconds": 8
+    },
+    {
+      "name": "Agent context edit history",
+      "run": "npx tsx src/gateway/context/edit-log.regression.ts",
+      "seconds": 4
+    },
+    {
+      "name": "Agent context compaction pressure",
+      "run": "npx tsx src/gateway/context/compaction-pressure.regression.ts",
+      "seconds": 4
     }
   ]
 }

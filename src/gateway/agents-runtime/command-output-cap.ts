@@ -6,6 +6,15 @@ export const DEFAULT_COMMAND_OUTPUT_CHARS = 4000;
 export const MIN_COMMAND_OUTPUT_CHARS = 1000;
 export const MAX_COMMAND_OUTPUT_CHARS = 100000;
 
+export function formatCommandOutput(stdout: string, stderr: string, code: number | null | undefined): string {
+  const output = [stdout, stderr].filter(Boolean).join('\n').trim();
+  // A Windows shell or parent script can propagate rg's error as exit 1 or 2.
+  if ((code === 1 || code === 2) && /^rg: [^\r\n]*[*?][^\r\n]*: [^\r\n]*\(os error 123\)\s*$/m.test(output)) {
+    return `Windows rg path error. Pass the filename pattern with -g and a literal directory, e.g. rg -n -g "*.ts" -e "text" -- src\n${output}`;
+  }
+  return output;
+}
+
 // Same 1000-100000 clamp the git diff handler uses. Missing, zero or invalid values use the default.
 export function resolveCommandOutputLimit(raw: unknown): number {
   const requested = raw == null || raw === '' ? Number.NaN : Number(raw);
