@@ -213,6 +213,20 @@ assert.match(desktopPage, /data-background-agent-id=/, 'detail pane must expose 
   const persisted = backgroundCore.normalizeBackgroundAgentWork({ id: 'venus', sessionId: 'main', events });
   assert.equal(persisted.events[0].seqEnd, 6);
   assert.equal(recover(persisted.events)[0].text, trace[0].text);
+  // New single (unfolded) deltas are stamped raw and join verbatim: info and
+  // heartbeat frames split segments, so most chunks never get a seqEnd.
+  let split = [];
+  ['Planning the layout.\n\n', '**Writing**', ' Checking the', ' files'].forEach((text, i) => {
+    split = work.appendBackgroundAgentEvent(split, { streamId: 'stream-mars', seq: i * 2 + 1, type: 'think', content: text, extra: { eventType: 'reasoning_summary_delta', text, visibility: 'summary' } });
+    split = work.appendBackgroundAgentEvent(split, { streamId: 'stream-mars', seq: i * 2 + 2, type: 'info', content: 'heartbeat', extra: { eventType: 'info' } });
+  });
+  const splitDeltas = split.filter((event) => event.type === 'think');
+  assert.equal(splitDeltas.length, 4);
+  assert.ok(splitDeltas.every((event) => event.extra.raw === 1 && !event.seqEnd), 'single new deltas carry the raw marker');
+  assert.equal(recover(split)[0].text, 'Planning the layout.\n\n**Writing** Checking the files', 'raw deltas keep paragraph breaks and their own spacing');
+  // Unmarked (pre-fold) records keep the legacy word-boundary join.
+  const unmarked = ['Checking', ' files', ' \n\n'].map((text, i) => ({ streamId: 'old', seq: i + 1, type: 'think', content: text, extra: { eventType: 'reasoning_summary_delta', text, visibility: 'summary' } }));
+  assert.equal(recover(unmarked)[0].text, 'Checking files', 'unmarked legacy chunks use the legacy join');
   console.log('[background-agent-stream-ui] long-run coalescing, raw summary deltas and stable row ids passed');
 }
 
@@ -253,13 +267,26 @@ assert.match(desktopPage, /data-background-agent-id=/, 'detail pane must expose 
     assert.equal(merged.content, 'abcdef');
     assert.equal(merged.seqEnd, 15);
   }
-  // Overlapping folds from two windows must not duplicate text.
-  const overlap = dropOverlappingBackgroundAgentFolds(core.mergeBackgroundAgentEvents([long, tool(19, 'after')], [tok(13, 'def', 18), tok(12, 'c')]));
-  assert.deepEqual(overlap.map((event) => event.content), ['abcdef', 'after']);
+  // Overlapping folds from two windows (one char per seq: a=10 .. i=18): a fold
+  // running past the kept fold's end wins (it holds the later text); folds
+  // fully inside a kept fold are dropped, so nothing is duplicated.
+  const later = tok(13, 'defghi', 18);
+  const overlap = dropOverlappingBackgroundAgentFolds(core.mergeBackgroundAgentEvents([long, tool(19, 'after')], [later, tok(12, 'c'), tok(14, 'ef', 15)]));
+  assert.deepEqual(overlap.map((event) => event.content), ['defghi', 'after']);
+  const probe = dropOverlappingBackgroundAgentFolds([long, tok(13, 'x', 40)]);
+  assert.deepEqual(probe.map((event) => event.seqEnd), [40], 'seqs past the first fold must not be lost');
+  assert.deepEqual(dropOverlappingBackgroundAgentFolds([long, tok(11, 'bc', 12)]), [long], 'a fully contained fold is dropped');
   // The desktop persist path applies the same overlap pass.
-  work.persistBackgroundAgentWork({ ...lane, lastSeq: 18, events: [tok(13, 'def', 18)] }, { immediate: true });
+  work.persistBackgroundAgentWork({ ...lane, lastSeq: 18, events: [later] }, { immediate: true });
   work.persistBackgroundAgentWork({ ...lane, lastSeq: 19, events: [long, tool(19, 'after')] }, { immediate: true });
-  assert.deepEqual(store[0].events.slice(-2).map((event) => event.content), ['abcdef', 'after'], 'overlapping folds must not duplicate text');
+  assert.deepEqual(store[0].events.slice(-2).map((event) => event.content), ['defghi', 'after'], 'overlapping folds keep the later text once');
+  // Coverage is per stream: a new stream's buffer starting at seq 1 must not
+  // replace another stream's stored events.
+  assert.equal(backgroundAgentEventsCover([{ streamId: 's2', seq: 1 }], [{ streamId: 's1', seq: 5 }]), false);
+  const streams = { id: 'streams', sessionId: 'main', status: 'running', streamId: 's2' };
+  work.persistBackgroundAgentWork({ ...streams, lastSeq: 1, events: [{ ...tool(4, 'old_stream') }, { ...tool(1, 'new_1'), streamId: 's2' }] }, { immediate: true });
+  work.persistBackgroundAgentWork({ ...streams, lastSeq: 2, events: [{ ...tool(1, 'new_1'), streamId: 's2' }, { ...tool(2, 'new_2'), streamId: 's2' }] }, { immediate: true });
+  assert.deepEqual(store.find((record) => record.id === 'streams').events.map((event) => event.content).sort(), ['new_1', 'new_2', 'old_stream'], 'another stream\'s stored events survive');
   // #3 Folded text is stored once (content/text mirror) and capped to its tail.
   let folded = [];
   for (let seq = 1; seq <= 3; seq += 1) folded = work.appendBackgroundAgentEvent(folded, { streamId: 's2', seq, type: 'token', content: 'x'.repeat(5000), extra: { event: 'token', text: 'x'.repeat(5000) } });

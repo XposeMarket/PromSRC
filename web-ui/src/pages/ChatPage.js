@@ -18729,7 +18729,7 @@ function backgroundAgentEventsToLiveTraceEntries(events = []) {
         source: 'reasoning_summary',
         visibility: 'summary',
         reasoningKind: 'summary',
-      }, entry.id || index, { delta: eventType.endsWith('_delta'), legacy: !entry.seqEnd });
+      }, entry.id || index, { delta: eventType.endsWith('_delta'), legacy: !extra.raw });
       return;
     }
     if (eventType === 'thinking' || eventType === 'agent_thought' || eventType === 'thinking_delta' || entry.type === 'think') {
@@ -18745,7 +18745,7 @@ function backgroundAgentEventsToLiveTraceEntries(events = []) {
         ...(visibility === 'summary' ? { reasoningKind: 'summary' } : { reasoningKind: 'full_thought' }),
       };
       if (visibility === 'summary') {
-        mergeBackgroundReasoningSummary(trace, text, extra, entry.id || index, { delta: eventType === 'thinking_delta', legacy: !entry.seqEnd });
+        mergeBackgroundReasoningSummary(trace, text, extra, entry.id || index, { delta: eventType === 'thinking_delta', legacy: !extra.raw });
       } else if (previous?.type === 'think' && previous.extra?.source === visibleExtra.source
         && (eventType === 'thinking_delta' || !/[.!?:]\s*$/.test(previous.text || ''))) {
         previous.text = `${previous.text || ''}${text}`;

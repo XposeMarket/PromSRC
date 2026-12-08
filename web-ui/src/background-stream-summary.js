@@ -17,7 +17,7 @@ export function backgroundSpawnCollapsedDetail(lane = {}, preview = String) {
 // separate summary items with "\n\n", so trimming produced "Set ting up the
 // h ero view.I'll write..." in the background side pane (Raul, Dec 8 2026).
 // `index` may be the source event id (stable row key) or a numeric position.
-// `legacy`: a delta saved before folding (no seqEnd) whose chunks may have been
+// `legacy`: a delta saved before folding (no extra.raw) whose chunks may have been
 // trimmed; keep the old word-boundary join so those records stay readable.
 export function mergeBackgroundReasoningSummary(trace, text, extra, index, { delta = false, legacy = false } = {}) {
   const raw = String(text || '');

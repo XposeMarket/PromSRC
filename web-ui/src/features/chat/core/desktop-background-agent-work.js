@@ -46,19 +46,34 @@ export function coalesceBackgroundAgentDelta(previous, next) {
   };
 }
 
-// The live buffer may replace the stored one only when it reaches back as far,
-// by seq not count: folds and a reloaded page's short buffer must not erase history.
+// The live buffer may replace the stored one only when, for every stored stream,
+// it reaches back as far by seq (not count): folds, a reloaded page's short
+// buffer and a new stream starting at seq 1 must not erase history.
 export function backgroundAgentEventsCover(events = [], previous = []) {
-  const start = Math.min(...events.map((event) => event.seq || Infinity));
-  return previous.every((event) => event.seq >= start);
+  const first = {};
+  for (const { streamId: s = '', seq } of events) if (seq && !(first[s] <= seq)) first[s] = seq;
+  return previous.every(({ streamId: s = '', seq }) => first[s] <= seq);
 }
 
 // Folds are desktop-only, so their overlap pass lives here (out of the mobile
-// slice): two windows can fold overlapping runs, so after the keyed merge drop
-// any event whose seq falls inside an earlier kept fold of its stream.
+// slice): two windows can fold overlapping runs of one stream. After the keyed
+// merge, a fold fully inside a kept fold is dropped; one running past the kept
+// fold's end replaces it (it holds the later text).
 export function dropOverlappingBackgroundAgentFolds(events = []) {
-  const ends = {};
-  return events.filter(({ streamId: s, seq, seqEnd }) => !(s && seq) || (seq > (ends[s] || 0) && (ends[s] = seqEnd || seq)));
+  const kept = [];
+  const last = {};
+  for (const event of events) {
+    const { streamId: s, seq } = event;
+    const prev = s && seq ? last[s] : null;
+    const prevEnd = prev ? prev.seqEnd || prev.seq : 0;
+    if (prev && seq <= prevEnd) {
+      if ((event.seqEnd || seq) <= prevEnd) continue;
+      kept.splice(kept.indexOf(prev), 1);
+    }
+    if (s && seq) last[s] = event;
+    kept.push(event);
+  }
+  return kept;
 }
 
 /**
@@ -111,6 +126,9 @@ export function createDesktopBackgroundAgentWork({
       events: [incoming],
     })?.events?.[0];
     if (!normalized) return Array.isArray(existing) ? existing.slice() : [];
+    // `extra.raw` marks deltas stored by this build (chunks kept verbatim);
+    // unmarked older records keep the legacy trimmed join when rendered.
+    if (backgroundAgentDeltaKind(normalized)) normalized.extra = { ...normalized.extra, raw: 1 };
     const events = Array.isArray(existing) ? existing.slice() : [];
     const previous = events[events.length - 1];
     const streamId = String(normalized.streamId || '').trim();
