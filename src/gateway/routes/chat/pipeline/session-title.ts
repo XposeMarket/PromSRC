@@ -1,4 +1,4 @@
-// Opt-in metadata on an already necessary assistant response. This module has
+// Title metadata requested on an already necessary assistant response. This module has
 // no provider client, tools, timers or access to any session other than its owner.
 import { autoNameSession, getLoadedSession } from '../../../session';
 
@@ -7,9 +7,12 @@ const MAX_HEADER = 100;
 // Sent on every turn until a name sticks. It used to say "optional, you may" and
 // list uncertainty as a reason to skip, so models skipped it in ~3 of 4 chats
 // (Dec 2026 audit) and the sidebar fell back to the first words of the message.
+// The template and example names are rejected if copied verbatim as a title.
+const TITLE_PLACEHOLDER = 'Name In 3 To 7 Words';
+const TITLE_EXAMPLE = 'E36 Rear Brake Upgrade';
 export const TITLE_HINT = [
-  '[CHAT NAME] This chat has no name yet. Name it in this reply: make the very first line of your first text exactly [[prom-title:Name In 3 To 7 Words]] followed by a newline, then write your normal answer.',
-  'Example first line: [[prom-title:E36 Rear Brake Upgrade]]',
+  `[CHAT NAME] This chat has no name yet. Name it in this reply: make the very first line of your first text exactly ${PREFIX}${TITLE_PLACEHOLDER}]] followed by a newline, then write your normal answer.`,
+  `Example first line: ${PREFIX}${TITLE_EXAMPLE}]]`,
   'Name the user\'s actual topic in Title Case (3–7 words, no quotes, no secrets or personal details). A best guess is fine; a later turn cannot rename it. Prometheus strips this line before display, so the user never sees it.',
   'Skip it only for a bare greeting with no topic, or when the user asked for exact-format output (code only, JSON only, a single word). Never reply with only the name and never call a tool for it.',
 ].join('\n');
@@ -20,6 +23,8 @@ function titleValue(line: string): string {
   if (!line.endsWith(']]') || line.length > MAX_HEADER) return '';
   const title = line.slice(PREFIX.length, -2).trim().replace(/ +/g, ' ');
   if (!title || title.length > 60 || /[\p{C}\p{Zl}\p{Zp}<>\[\]@\\]/u.test(title) || !/[\p{L}\p{N}]/u.test(title)) return '';
+  const lower = title.toLowerCase();
+  if (lower === TITLE_PLACEHOLDER.toLowerCase() || lower === TITLE_EXAMPLE.toLowerCase()) return '';
   if (/^(?:short specific topic|new chat|untitled|greeting|hello|hey|hi|conversation)$/i.test(title) || /\b(?:sk-|gh[pousr]_|AKIA)[\w-]{8,}/i.test(title)) return '';
   return title;
 }

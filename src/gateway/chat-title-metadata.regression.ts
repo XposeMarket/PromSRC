@@ -12,10 +12,13 @@ async function main() {
     // The hint must be a direct instruction, not an opt-in models routinely skip.
     assert.doesNotMatch(TITLE_HINT, /\boptional\b|\byou may\b|uncertain/i, 'title hint must not read as optional');
     assert.match(TITLE_HINT, /first line/i);
-    // Its example line must itself parse as a valid saved title.
+    // Its template and example lines, copied verbatim, are stripped but never saved as a title.
     const example = /Example first line: (\[\[prom-title:[^\]]+\]\])/.exec(TITLE_HINT)![1];
-    const ex = new TitlePass();
-    assert.deepEqual(ex.finish(`${example}\nAnswer`), { text: 'Answer', title: 'E36 Rear Brake Upgrade', markerOnly: false });
+    const template = /exactly (\[\[prom-title:[^\]]+\]\])/.exec(TITLE_HINT)![1];
+    assert.equal(template, '[[prom-title:Name In 3 To 7 Words]]');
+    for (const copied of [example, template, '[[prom-title:e36 rear brake upgrade]]', '[[prom-title:NAME IN 3 TO 7 WORDS]]']) {
+      assert.deepEqual(new TitlePass().finish(`${copied}\nAnswer`), { text: 'Answer', title: '', markerOnly: false }, copied);
+    }
     const title = '修复 Phone Notifications', body = '```json\n{"a": "[[prom-title:literal]]"}\n```';
     const header = `[[prom-title:${title}]]\r\n`;
     for (const [raw, visible, name] of [
