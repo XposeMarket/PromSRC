@@ -766,6 +766,23 @@ export async function handleCreativeCommandMessage(context, message) {
   const previousAgentSessionId = String(context.window.agentSessionId || '').trim();
   const previousCreativeMode = context.window.currentCreativeMode;
   const previousSuppress = context.window.__pmSuppressCreativeAutoOpen;
+  const command = String(message?.command || '').trim();
+  const targetSessionId = String(message?.sessionId || '').trim();
+  // The composition lives in ChatPage globals for one chat at a time. Composition commands run only when
+  // their chat is active AND owns the loaded composition; recheck after every await. Refusals are bare
+  // (no scene/selection) and never activate or load another session.
+  const ownsComposition = () => !!targetSessionId
+    && String(context.window.activeChatSessionId || '').trim() === targetSessionId
+    && (!context.creativeCompositionOwnerSessionId || context.creativeCompositionOwnerSessionId === targetSessionId);
+  const refuseComposition = () => context.sendCreativeCommandResult(message, {
+    success: false,
+    bare: true,
+    error: "Open this chat's Video editor to edit its timeline (composition commands only run on the active chat that owns the loaded timeline).",
+  });
+  if (command.startsWith('composition_') && (targetSessionId !== previousActiveSessionId || !ownsComposition())) {
+    refuseComposition();
+    return;
+  }
   if (!(await context.ensureCreativeCommandSessionActive(message, { previousActiveSessionId }))) {
     context.sendCreativeCommandResult(message, {
       success: false,
@@ -775,8 +792,11 @@ export async function handleCreativeCommandMessage(context, message) {
   }
   const backgroundCommand = previousActiveSessionId && String(message?.sessionId || '').trim() !== previousActiveSessionId;
   try {
-    const command = String(message?.command || '').trim();
     const payload = message?.payload && typeof message.payload === 'object' ? message.payload : {};
+    if (command.startsWith('composition_') && (backgroundCommand || !ownsComposition())) {
+      refuseComposition();
+      return;
+    }
     const mode = context.normalizeCreativeMode(context.window.currentCreativeMode);
     if (!context.isStructuredCreativeMode(mode)) {
       context.sendCreativeCommandResult(message, {
@@ -786,6 +806,10 @@ export async function handleCreativeCommandMessage(context, message) {
       return;
     }
     context.ensureCreativeSceneForMode(mode);
+    if (command.startsWith('composition_') && !ownsComposition()) {
+      refuseComposition();
+      return;
+    }
 
     let data = null;
     if (command === 'get_state') {
@@ -1667,7 +1691,7 @@ export async function handleCreativeCommandMessage(context, message) {
     const current = context.ensureCreativeComposition();
     const comp = context.window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
     if (!comp) throw new Error('Composition not available.');
-    const sid = message.sessionId || context.window.activeChatSessionId;
+    const sid = context.window.activeChatSessionId || message.sessionId;
     if (!sid) throw new Error('No active video session.');
     const root = (context.window.canvasProjectRoot || '').toString();
     const filename = String(payload.filename || '').trim();
@@ -1682,14 +1706,15 @@ export async function handleCreativeCommandMessage(context, message) {
         ...(filename ? { filename } : {}),
       }),
     });
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
+    const json = await response.json().catch(() => null);
+    if (!response.ok || !json || typeof json !== 'object' || json.success === false) throw new Error(json?.error || `HTTP ${response.status}: unexpected save response`);
+    if (!ownsComposition()) return void refuseComposition();
     data = { saved: true, sessionId: sid, summary: context.summarizeComposition(json.composition || comp) };
   } else if (command === 'composition_render') {
     const current = context.ensureCreativeComposition();
     const comp = context.window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
     if (!comp) throw new Error('Composition not available.');
-    const sid = message.sessionId || context.window.activeChatSessionId;
+    const sid = context.window.activeChatSessionId || message.sessionId;
     if (!sid) throw new Error('No active video session.');
     const root = (context.window.canvasProjectRoot || '').toString();
     const format = String(payload.format || 'mp4').toLowerCase();
@@ -1705,8 +1730,9 @@ export async function handleCreativeCommandMessage(context, message) {
         ...(filename ? { filename } : {}),
       }),
     });
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok || json?.success === false) throw new Error(json?.error || `HTTP ${response.status}`);
+    const json = await response.json().catch(() => null);
+    if (!response.ok || !json || json.success === false || !(json.result || json.path)) throw new Error(json?.error || `HTTP ${response.status}: unexpected render response`);
+    if (!ownsComposition()) return void refuseComposition();
     data = { ...(json.result || {}), path: json.path };
   } else {
     throw new Error(`Unknown creative command: ${command}`);

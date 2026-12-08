@@ -103,7 +103,7 @@ jobs:
           key: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
           restore-keys: backend-dist-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-
       - name: Run regression shard ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/ci/run-regressions.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }} --web-ui-ready
       - name: Save incremental backend build
         if: (success() || failure()) && contains(steps.plan.outputs.setups, ',backend,') && hashFiles('dist/.tsbuildinfo') != ''
         uses: actions/cache/save@v4

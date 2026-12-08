@@ -6,6 +6,7 @@
  * the key's host pin all apply to the real tool exactly as if it were called
  * directly. Nothing here sees a credential.
  */
+import { jobWaitParameter, jobStatusPath } from './remote-job-wait.js';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extension-bootstrap.js';
 import { CONNECTOR_ACCOUNT_PROPERTY, getExtensionRuntimeRegistry } from '../runtime-registry.js';
 import { API_REQUEST_METHODS, validateConnectorApiPath } from './api-spec.js';
@@ -33,6 +34,7 @@ export const GENERIC_API_REQUEST_TOOL_DEF = {
         query: { type: 'object', description: 'Optional query parameters as name: value pairs.' },
         body: { type: 'object', description: 'Optional JSON body for write methods.' },
         api: { type: 'string', description: 'Optional named base URL when the service has several hosts.' },
+        wait_ms: jobWaitParameter,
         account: CONNECTOR_ACCOUNT_PROPERTY,
       },
     },
@@ -86,6 +88,9 @@ export function resolveGenericApiRequestCall(name: string, rawArgs: unknown): { 
     if (merged.error) return { name, args, error: merged.error };
     args.path = merged.path;
     delete args.query;
+  }
+  if (args.wait_ms !== undefined && !jobStatusPath(connector, String(args.method || 'GET').trim().toUpperCase(), String(args.path || '').trim())) {
+    return { name, args, error: 'wait_ms is supported only for fal and GitHub job status GET paths.' };
   }
   return { name: target, args };
 }

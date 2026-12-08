@@ -131,8 +131,12 @@ if ($untracked.Count) { Gate 'untracked' 'WARN' ("untracked files not in PR (for
 
 # ---------- 4. up to date with origin/main (catches up by itself when the merge is clean) ----------
 git fetch origin -q 2>&1 | Out-Null
-git merge-base --is-ancestor origin/main HEAD
-if ($LASTEXITCODE -ne 0) {
+$fetched = $LASTEXITCODE -eq 0
+if ($fetched) { git merge-base --is-ancestor origin/main HEAD }
+if (-not $fetched) {
+  Gate 'rebased' 'FAIL' 'git fetch origin failed. Retry the fetch to refresh origin/main before running the gates.'
+}
+elseif ($LASTEXITCODE -ne 0) {
   $behind = (git rev-list --count HEAD..origin/main).Trim()
   $mainShort = (git rev-parse --short origin/main).Trim()
   if ($NoCatchUp) { Gate 'rebased' 'FAIL' "branch is $behind commits behind origin/main. Fix: git merge origin/main (no rebase: force-push is blocked for agents), then rerun." }
@@ -332,7 +336,8 @@ elseif (-not (Select-String -Path 'scripts/ci/run-regressions.mjs' -Pattern '--r
 else {
   $listFile = Join-Path $prDir 'changed-files.txt'
   $codeChanged | Set-Content -Path $listFile -Encoding UTF8
-  $r = Run 'ci-related' "node scripts/ci/run-regressions.mjs --related @`"$listFile`"" (Join-Path $prDir 'ci-related.log')
+  $prepared = if (@($results | Where-Object { $_.Gate -eq 'web-ui-sync' -and $_.Status -eq 'PASS' }).Count) { ' --web-ui-ready' } else { '' }
+  $r = Run 'ci-related' "node scripts/ci/run-regressions.mjs$prepared --related @`"$listFile`"" (Join-Path $prDir 'ci-related.log')
   $picked = (Get-Content (Join-Path $prDir 'ci-related.log') -ErrorAction SilentlyContinue | Select-String -Pattern '^Regression related' | Select-Object -First 1).Line
   if ($r.Code -eq 0) { Gate 'ci-related' 'PASS' $(if ($picked) { $picked } else { 'related CI regressions pass' }) }
   else { Gate 'ci-related' 'FAIL' ("CI regressions that reference this diff fail (see .pr\ci-related.log): " + $r.Tail) }

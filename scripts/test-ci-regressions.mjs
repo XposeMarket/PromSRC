@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, relatedRegressions, testFilesOf } from './ci/run-regressions.mjs';
+import { loadManifest, validateManifest, planShards, parseShard, runSuite, summarize, commandsOf, main, repoRoot, relatedRegressions, planRelated, testFilesOf } from './ci/run-regressions.mjs';
 
 const require = createRequire(import.meta.url);
 const yaml = require('js-yaml');
@@ -53,6 +54,13 @@ for (const step of [distRestore, distSave]) assert.match(String(step.if), /conta
 assert.equal(distRestore.with.key, distSave.with.key);
 assert.ok(shardJob.steps.indexOf(distRestore) < shardJob.steps.indexOf(runnerStep) && shardJob.steps.indexOf(runnerStep) < shardJob.steps.indexOf(distSave));
 assert.match(runnerStep.run, /--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
+assert.match(runnerStep.run, /--web-ui-ready/, 'reuse the bundle built earlier in this job');
+for (const entry of manifest.regressions) {
+  // A direct read of the generated static tree always needs the web bundle.
+  const readsBundle = testFilesOf(entry, pkg.scripts).some((f) => fs.existsSync(path.join(repoRoot, f))
+    && /['"`]generated\/public-web-ui\/static\//.test(fs.readFileSync(path.join(repoRoot, f), 'utf8')));
+  if (readsBundle) assert.ok(entry.needs?.includes('web-ui'), entry.name + ' needs generated web assets');
+}
 const stepIndex = (re) => shardJob.steps.findIndex((s) => re.test(s.run || ''));
 assert.ok(stepIndex(/npm ci/) < stepIndex(/sync:web-ui/) && stepIndex(/sync:web-ui/) < shardJob.steps.indexOf(runnerStep), 'install, then web UI build, then regressions');
 for (const step of shardJob.steps) {
@@ -187,6 +195,11 @@ ok('ci:rebalance merges measured timings into setups and regressions');
     assert.deepEqual(pick(['src/gateway/index.ts']), [], 'generic stems do not match imports');
     assert.deepEqual(pick(['evals/gateway-example.mjs']), ['eval']);
     assert.deepEqual(pick(['apps/mobile/tests/example.test.ts']), ['mobile']);
+    const grouped = { regressions: [{ name: 'group', run: [fake.regressions[0].run, fake.regressions[1].run] }] };
+    const groupedPlan = planRelated(grouped, [page, `src/gateway/${mod}.ts`, 'package.json'], { root, scripts });
+    assert.deepEqual(groupedPlan, { entries: grouped.regressions, unmatchedFiles: ['package.json'] });
+    put('package.json', '{');
+    assert.throws(() => planRelated(fake, [page], { root }), SyntaxError, 'invalid package metadata must not silently omit npm regressions');
     const listFile = path.join(root, 'changed.txt');
     fs.writeFileSync(listFile, `\uFEFFsrc/${['no', 'match', process.pid, Date.now().toString(36)].join('-')}.ts\r\n`);
     const log = []; const realLog = console.log; console.log = (line) => log.push(String(line));
@@ -194,6 +207,25 @@ ok('ci:rebalance merges measured timings into setups and regressions');
     try { code = await main(['--related', `@${listFile}`]); } finally { console.log = realLog; }
     assert.equal(code, 0);
     assert.match(log.join('\n'), /no CI regression references these files/, '@file list is read (BOM and CRLF tolerated)');
+
+    // Plan a real regression that needs a setup. Stdout must be exactly the JSON record.
+    const withSetup = manifest.regressions.find((entry) => entry.needs?.length && testFilesOf(entry, pkg.scripts).length);
+    const file = testFilesOf(withSetup, pkg.scripts)[0];
+    const missing = ['no-match/fixture', 'with;punctuation.ts'].join(',');
+    const preview = () => execFileSync(process.execPath, ['scripts/ci/run-regressions.mjs', '--plan-related', `@${listFile}`], { cwd: repoRoot, encoding: 'utf8' }).trimEnd();
+    fs.writeFileSync(listFile, `\uFEFF${file.replaceAll('/', '\\')}\r\n${missing}\r\n${file}\r\n`);
+    const first = preview();
+    fs.writeFileSync(listFile, `${missing}\n./${file}\n`);
+    assert.equal(preview(), first, 'file order, duplicates and platform spelling do not change the plan');
+    const expected = relatedRegressions(manifest, [file, missing]);
+    assert.ok(expected.includes(withSetup));
+    assert.equal(first, JSON.stringify({ regressions: expected.map((entry) => entry.name), setups: [...new Set(expected.flatMap((entry) => entry.needs || []))], unmatchedFiles: [missing] }));
+    fs.writeFileSync(listFile, missing);
+    assert.deepEqual(JSON.parse(preview()), { regressions: [], setups: [], unmatchedFiles: [missing] });
+    for (const args of [[], ['--all'], [file, '--all']]) {
+      await assert.rejects(main(['--plan-related', ...args]), /expects only a path list/);
+    }
+    ok('--plan-related emits stable execution selections and unmatched paths without running checks');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

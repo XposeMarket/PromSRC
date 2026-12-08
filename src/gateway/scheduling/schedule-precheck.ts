@@ -154,6 +154,7 @@ export async function evaluateSchedulePrecheck(precheck: SchedulePrecheck, execu
 }
 
 export interface ExecutePrecheckOptions {
+  deadlineAt?: number;
   /** Durable key for gates that remember the last run (files + changed_since_last_run), e.g. "schedule-<id>". */
   stateKey?: string;
   /** Asked right before a files gate saves its state; false (the gate was edited or removed meanwhile) skips the save. */
@@ -162,24 +163,44 @@ export interface ExecutePrecheckOptions {
 
 /** Runs a gate. `workspace` is the root for files gates and the default cwd for command gates. */
 export async function executeSchedulePrecheck(precheck: SchedulePrecheck, workspace: string, sessionId: string, options: ExecutePrecheckOptions = {}): Promise<PrecheckOutcome> {
+  const end = options.deadlineAt;
+  if (!Number.isFinite(end) || end! - Date.now() > 0x7fffffff) return runGate(precheck, workspace, sessionId, options);
+  const expired: PrecheckOutcome = { status: 'failed', stdout: '', error: 'Scheduled run timed out during precheck' };
+  if (Date.now() >= end!) return expired;
+  const controller = new AbortController();
+  const current = () => !controller.signal.aborted && Date.now() < end!;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      new Promise<PrecheckOutcome>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(expired); }, end! - Date.now()); }),
+      runGate(precheck, workspace, sessionId, { ...options, isCurrent: () => current() && (options.isCurrent?.() ?? true) }, controller.signal),
+    ]);
+    if (!current()) { controller.abort(); return expired; }
+    return result;
+  } finally { clearTimeout(timer); }
+}
+
+async function runGate(precheck: SchedulePrecheck, workspace: string, sessionId: string, options: ExecutePrecheckOptions, signal?: AbortSignal): Promise<PrecheckOutcome> {
   if (isFilesPrecheck(precheck)) return executeFilesPrecheck(precheck, workspace, options.stateKey, options.isCurrent);
   const command = precheck as CommandPrecheck;
   return evaluateSchedulePrecheck(command, async () => {
     const { executeTool } = await import('../chat/chat-helpers');
-    const timeoutMs = command.timeoutMs ?? 10000;
+    const timeoutMs = Math.min(command.timeoutMs ?? 10000, Math.max(1, (options.deadlineAt ?? Infinity) - Date.now()));
     // run_command clamps yield to >= 1s and may return [still running] for slower
     // commands; the supervisor owns the real timeout, so always wait for the exit.
-    const result = await executeTool('run_command', { command: command.command, cwd: command.cwd || workspace, timeoutMs, yield_time_ms: Math.min(timeoutMs, 30000) }, workspace, {}, sessionId);
+    const result = await executeTool('run_command', { command: command.command, cwd: command.cwd || workspace, timeoutMs, yield_time_ms: Math.min(timeoutMs, 30000) }, workspace, signal ? { abortSignal: { get aborted() { return signal.aborted || Date.now() >= options.deadlineAt!; }, signal } } : {}, sessionId);
     // Structured supervisor evidence: never match echoed command, stderr or tool prose.
     const runId = (result as any).extra?.runId;
     if (!runId) return { stdout: '', exitCode: null, reason: 'policy_or_execution_error', error: String(result.result || 'No process receipt') };
     const { getProcessSupervisor } = await import('../process/supervisor');
     const supervisor = getProcessSupervisor();
     let guard: NodeJS.Timeout | undefined;
+    const cancel = () => { supervisor.cancel(runId, 'overall_timeout'); };
+    if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, { once: true });
     const exit = await Promise.race([
       supervisor.wait(runId),
       new Promise<null>(resolve => { guard = setTimeout(() => resolve(null), timeoutMs + 5000); }),
-    ]).finally(() => clearTimeout(guard));
+    ]).finally(() => { clearTimeout(guard); signal?.removeEventListener('abort', cancel); });
     if (!exit) {
       supervisor.cancel(runId, 'overall_timeout');
       return { stdout: supervisor.log(runId).stdout, exitCode: null, reason: 'timeout', error: `Precheck did not exit within ${timeoutMs}ms` };
