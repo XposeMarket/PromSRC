@@ -56,6 +56,25 @@ export function applyRequiredArgAliases(required: string[], callArgs: any): any 
   return out;
 }
 
+/**
+ * Read the target tool's arguments from a tool_call request. `arguments` is the
+ * documented key; models also send `parameters`/`params` (the function-schema
+ * word) or `args`/`input`, or put the arguments next to `name`. Dropping those
+ * silently turned a correct call into a misleading "missing required argument"
+ * error (tool_audit 2026-12-06 06:05, connector_github_api_request x2).
+ */
+export function resolveToolCallArgs(args: any): any {
+  if (!args || typeof args !== 'object') return {};
+  for (const key of ['arguments', 'args', 'input', 'parameters', 'params']) {
+    if (args[key] !== undefined && args[key] !== null) return args[key];
+  }
+  const flat: Record<string, any> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key !== 'name' && key !== 'tool') flat[key] = value;
+  }
+  return flat;
+}
+
 export const TOOL_SEARCH_TOOL_NAMES = new Set(['tool_search', 'tool_describe', 'tool_call']);
 
 export interface ToolCatalogEntry {
@@ -347,7 +366,7 @@ export async function handleToolSearchTool(
     };
   }
 
-  let callArgs = args?.arguments ?? args?.args ?? args?.input ?? {};
+  let callArgs = resolveToolCallArgs(args);
   if (typeof callArgs === 'string') {
     try { callArgs = JSON.parse(callArgs); } catch { return { name, args, result: 'tool_call arguments must be an object (or a JSON object string).', error: true }; }
   }
@@ -355,7 +374,7 @@ export async function handleToolSearchTool(
   callArgs = applyRequiredArgAliases(required, callArgs);
   const missing = required.filter((key) => callArgs?.[key] === undefined || callArgs?.[key] === null || callArgs?.[key] === '');
   if (missing.length) {
-    return { name, args, result: `${entry.name} is missing required argument(s): ${missing.join(', ')}. Arguments: ${argSummary(entry.parameters)}`, error: true };
+    return { name, args, result: `${entry.name} is missing required argument(s): ${missing.join(', ')}. Arguments: ${argSummary(entry.parameters)}. Pass them as tool_call({"name":"${entry.name}","arguments":{...}}).`, error: true };
   }
   if (entry.source === 'native') {
     // Native tools are loaded, not proxied: the model then calls the tool by its
