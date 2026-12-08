@@ -17,6 +17,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { appendBoundedLogLine } from './bounded-log';
 
 export type TraceSpanKind =
   | 'turn'
@@ -48,6 +49,15 @@ export interface TraceContext {
 }
 
 const storage = new AsyncLocalStorage<TraceContext>();
+type Counters = { modelCalls: number; modelMs: number; toolCalls: number; toolErrors: number; toolMs: number; waitToolMs: number; contextQueueMs: number; recoveryRetries: number };
+const counters = new WeakMap<TraceContext, Counters>();
+
+export function recordTurnActivity(kind: 'contextQueueMs' | 'recoveryRetries', value: number): void {
+  const ctx = currentTrace();
+  const counts = ctx && counters.get(ctx);
+  if (counts && Number.isFinite(value)) counts[kind] += Math.max(0, Math.round(value));
+}
+
 const RING_LIMIT = 4_000;
 const ring: TraceSpan[] = [];
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -87,6 +97,7 @@ export function runInTrace<T>(input: { sessionId: string; executionMode?: string
     executionMode: input.executionMode,
     personalReferenceAccess: input.personalReferenceAccess,
   };
+  counters.set(ctx, { modelCalls: 0, modelMs: 0, toolCalls: 0, toolErrors: 0, toolMs: 0, waitToolMs: 0, contextQueueMs: 0, recoveryRetries: 0 });
   return storage.run(ctx, fn);
 }
 
@@ -97,7 +108,7 @@ function bounded(value: unknown, max = 200): string | number | boolean | undefin
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-export function recordSpan(span: Omit<TraceSpan, 'traceId' | 'spanId' | 'parentTraceId' | 'sessionId'> & { traceId?: string; sessionId?: string }): TraceSpan | null {
+export function recordSpan(span: Omit<TraceSpan, 'traceId' | 'spanId' | 'parentTraceId' | 'sessionId'> & { traceId?: string; sessionId?: string }, summarizeTurn = true): TraceSpan | null {
   const ctx = storage.getStore();
   const traceId = span.traceId || ctx?.traceId;
   if (!traceId) return null;
@@ -118,6 +129,23 @@ export function recordSpan(span: Omit<TraceSpan, 'traceId' | 'spanId' | 'parentT
     ...(typeof span.durationMs === 'number' ? { durationMs: Math.max(0, Math.round(span.durationMs)) } : {}),
     ...(Object.keys(attrs).length ? { attrs } : {}),
   };
+  if (ctx && traceId === ctx.traceId) {
+    const counts = counters.get(ctx);
+    const ms = full.durationMs || 0;
+    if (counts && full.kind === 'model_call') {
+      counts.modelCalls++;
+      counts.modelMs += ms;
+    } else if (counts && full.kind === 'tool') {
+      counts.toolCalls++;
+      counts.toolMs += ms;
+      if (full.status === 'error') counts.toolErrors++;
+      if (['process_wait', 'background_wait', 'background_join'].includes(full.name) || (['workspace_run', 'background_ops'].includes(full.name) && attrs.action === 'wait')) counts.waitToolMs += ms;
+    } else if (counts && full.kind === 'turn' && summarizeTurn && traceDir) {
+      counters.delete(ctx);
+      const row = { traceId, parentTraceId: ctx.parentTraceId, sessionId: ctx.sessionId.slice(0, 256), startedAt: full.startedAt, durationMs: ms, outcome: full.status, ...counts };
+      void appendBoundedLogLine(path.join(traceDir, 'summaries', 'turns.jsonl'), JSON.stringify(row) + '\n', 2 * 1024 * 1024, 4).catch(() => undefined);
+    }
+  }
   ring.push(full);
   if (ring.length > RING_LIMIT) ring.splice(0, ring.length - RING_LIMIT);
   try { sink?.(full); } catch { /* sinks never break the turn */ }
