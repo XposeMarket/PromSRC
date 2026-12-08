@@ -23,6 +23,7 @@ import { hookBus } from '../hooks';
 import { readSystemCpuPercent } from './system-cpu';
 import { isGatewayListenerReopenInProgress, shouldExitOnGatewayListenerError } from '../runtime/handoff-replacement-bind';
 import { trackInflightHttp } from '../runtime/inflight-http';
+import { trackSlowRequest } from '../runtime/gateway-slow-log';
 import { listPendingStartupNotifications, markStartupNotificationDelivered } from '../lifecycle';
 import {
   browserHandleUserInput,
@@ -565,6 +566,7 @@ export function createServer(
     req.on('error', destroyRequestSocket);
     res.on('finish', destroyRequestSocket);
     trackInflightHttp(req, res);
+    trackSlowRequest(req, res, isStreamingRequest);
     if (tryRawGatewayFastPath(req, res, getGatewayQueues)) return;
     if (!tlsOptions && tryHttpsRedirect(req, res, redirectHttpsPort)) return;
     if (tryRawWebStaticFastPath(req, res)) return;

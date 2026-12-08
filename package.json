@@ -26,6 +26,7 @@
     "test:task-cancel-terminal": "tsx src/gateway/tasks/task-cancel-terminal.regression.ts",
     "test:user-terminal": "tsx src/gateway/process/user-terminal.regression.ts",
     "test:workspace-tree": "tsx src/gateway/workspace-tree.regression.ts",
+    "test:gateway-slow-log": "tsx src/gateway/runtime/gateway-slow-log.regression.ts",
     "test:background-restart-recovery": "tsx src/gateway/tasks/background-restart-recovery.regression.ts && tsx src/gateway/tasks/background-result-delivery.regression.ts && tsx src/gateway/tasks/background-recovery-deferred.regression.ts",
     "test:needs-you-view-model": "node scripts/test-needs-you-view-model.mjs",
     "test:task-card-view-model": "node scripts/test-task-card-view-model.mjs",
