@@ -142,14 +142,19 @@ function decorate() {
 async function addVideoAssetToSequence(asset, atMs) {
   const b = bridge();
   if (!b || asset?.type !== 'video' || !asset?.path) return null;
-  await b.openSequence?.();
-  return b.addClip?.({
-    lane: 'source-video',
-    source: { kind: 'source-video', path: String(asset.path) },
-    atMs: Math.max(0, Math.round(Number(atMs) || 0)),
-    durationMs: Math.max(100, Math.round(Number(asset.duration) || 4000)),
-    label: asset.name || 'Video clip',
-  });
+  // addClip initializes the active edit. Opening a named sequence is a separate user action.
+  try {
+    return await b.addClip({
+      lane: 'source-video',
+      source: { kind: 'source-video', path: String(asset.path) },
+      atMs: Math.max(0, Math.round(Number(atMs) || 0)),
+      durationMs: Math.max(100, Math.round(Number(asset.duration) || 4000)),
+      label: asset.name || 'Video clip',
+    });
+  } catch (error) {
+    window.showToast?.('Could not add video', error?.message || String(error), 'error');
+    return null;
+  }
 }
 
 export function installCreativeCompositionTimelineInteractions() {
@@ -216,8 +221,9 @@ export function installCreativeCompositionTimelineInteractions() {
       } else {
         await b.trimClip?.(current.clipId, 'tail', Math.round(current.nextOutMs));
       }
-    } catch {
-      b.openSequence?.({ force: true, silent: true }).catch?.(() => {});
+    } catch (error) {
+      paintClip(current.clipId, current.initialInMs, current.initialOutMs);
+      window.showToast?.('Timeline edit failed', error?.message || String(error), 'error');
     }
   }
 

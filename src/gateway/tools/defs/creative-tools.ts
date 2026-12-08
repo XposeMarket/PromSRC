@@ -142,7 +142,7 @@ export function getCreativeToolDefs(): any[] {
             templateId: { type: 'string' },
             inputs: { type: 'object' },
             clips: { type: 'array', items: { type: 'object' } },
-            options: { type: 'object' },
+            options: { type: 'object', description: 'Action-specific fields. For composition_add_clip, pass {lane:"source-video", source:{kind:"source-video",path:"media/take.mp4"}, atMs:0, durationMs:3000}. For composition_split_at, pass {clipId,atMs}. Times are milliseconds.' },
           },
         },
       },
@@ -3340,14 +3340,14 @@ export function getCreativeToolDefs(): any[] {
       type: 'function',
       function: {
         name: 'creative_composition_add_clip',
-        description: 'Place an HTML Motion, Remotion, or native HyperFrames clip on a track at a specific master-timeline position. Scene-graph clips are not part of Video mode.',
+        description: 'Place source video footage, HTML Motion, Remotion, or native HyperFrames on a track at a specific master-timeline position. Scene-graph clips are not part of Video mode.',
         parameters: {
           type: 'object',
           required: ['lane', 'source'],
           properties: {
             trackId: { type: 'string' },
-            lane: { type: 'string', enum: ['html-motion', 'remotion', 'hyperframes'] },
-            source: { type: 'object', description: 'Source descriptor matching the lane: { kind:"html-motion", clipPath }, { kind:"remotion", templateId, presetId?, input }, or { kind:"hyperframes", html?, projectPath?, entryFile?, compositionId?, variables? }.' },
+            lane: { type: 'string', enum: ['html-motion', 'remotion', 'hyperframes', 'source-video'] },
+            source: { type: 'object', description: 'For footage use {kind:"source-video", path:"workspace-relative/file.mp4"}. Other lanes: { kind:"html-motion", clipPath }, { kind:"remotion", templateId, presetId?, input }, or { kind:"hyperframes", html?, projectPath?, entryFile?, compositionId?, variables? }.' },
             atMs: { type: 'number', description: 'Master-timeline insertion point in ms.' },
             durationMs: { type: 'number', description: 'Clip duration in ms when outMs is not provided.' },
             inMs: { type: 'number' },

@@ -248,7 +248,7 @@ export function createTimelineEditor({ container, store, getScene, applyOps, get
     const compositionToolbar = b ? `
       <span class="ce-timeline-toolbar__sep" aria-hidden="true"></span>
       <button type="button" data-ce-comp-action="open" class="ce-timeline-tool-btn" title="Open sequence" aria-label="Open sequence">${icon('folderOpen', 14)}</button>
-      ${seq?.id ? `<button type="button" data-ce-comp-action="save" class="ce-timeline-tool-btn" title="Save sequence" aria-label="Save sequence">${icon('save', 14)}</button>` : ''}
+      ${seq?.id || comp ? `<button type="button" data-ce-comp-action="save" class="ce-timeline-tool-btn" title="Save sequence" aria-label="Save sequence">${icon('save', 14)}</button>` : ''}
       <button type="button" data-ce-comp-action="split" class="ce-timeline-tool-btn" title="Split sequence clip at playhead" aria-label="Split sequence clip">${icon('scissors', 14)}</button>
       <button type="button" data-ce-comp-action="delete" class="ce-timeline-tool-btn ce-timeline-tool-btn--danger" title="Delete sequence clip" aria-label="Delete sequence clip">${icon('trash', 14)}</button>
       <button type="button" data-ce-comp-action="render" class="ce-timeline-tool-btn" title="Render sequence" aria-label="Render sequence">${icon('export', 14)}</button>
