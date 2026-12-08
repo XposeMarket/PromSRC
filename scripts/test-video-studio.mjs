@@ -5,6 +5,22 @@
 // reroll, hook variants, multi-aspect reframe, cast/brand library, autopilot
 // one-approval run, HTTP-free tool surface, card action contract, wake watch.
 import assert from 'node:assert/strict';
+import { withProjectMedia, projectClipEdit } from '../web-ui/src/components/creative/editor/studio/projectMedia.js';
+{
+  const clip = {id:'c', startMs:1000,inMs:200,outMs:2200};
+  assert.deepEqual(projectClipEdit(clip,'composition_trim_clip',{edge:'start',toMs:1500}),[{op:'clip.trim',id:'c',inMs:700},{op:'clip.move',id:'c',startMs:1500}]);
+  assert.deepEqual(projectClipEdit(clip,'composition_trim_clip',{edge:'end',toMs:2800}),[{op:'clip.trim',id:'c',outMs:2000}]);
+  assert.throws(()=>projectClipEdit(clip,'composition_trim_clip',{edge:'start',toMs:200}));
+  const local = {id:'local', path:'uploads/a.png'};
+  const p = {id:'p', shots:[{title:'Pier', takes:[{kind:'video',path:'v.mp4',durationSec:6,poster:'thumb.jpg'}, {kind:'video',path:'alt.mp4'}], storyboard:'s.jpg', storyboardCandidates:['s.jpg']}], assets:[{path:'uploads/a.png',kind:'image'}], characters:[{anchors:['s.jpg','anchor.png']}]};
+  const url = path => '/media/' + path;
+  const bin = withProjectMedia([local], p, url);
+  assert.deepEqual(bin.map(a=>a.path), ['uploads/a.png','v.mp4','alt.mp4','s.jpg','anchor.png']);
+  assert.equal(bin[1].duration,6000); assert.equal(bin[1].thumbnail,url('thumb.jpg'));
+  assert.deepEqual(withProjectMedia(bin,p,url),bin);
+  assert.deepEqual(withProjectMedia(bin,{id:'other'},url),[local]);
+  assert.deepEqual(withProjectMedia(bin,null,url),[local]);
+}
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

@@ -24,6 +24,7 @@
     { "name": "Verify ordered parallel tool groups and conflict boundaries", "run": "npm run test:parallel-tool-calls", "seconds": 2 },
     { "name": "Verify the public skill_ops lifecycle (bundle CRUD, metadata, export/reimport, public hints) and audit refresh freshness", "run": "npx tsx src/gateway/skills-runtime/skill-ops-lifecycle.regression.ts", "seconds": 25 },
     { "name": "Verify workspace Git diff and log use the requested checkout", "run": "npx tsx src/gateway/agents-runtime/workspace-git-inspect.regression.ts", "seconds": 6 },
+    { "name": "Verify direct tool access and measure replay schema costs", "run": "npx tsx src/testing/replay/schema-cost.regression.ts", "seconds": 10 },
     { "name": "Verify fal schema imports, hydration and model pricing", "run": "npx tsx src/media-engine/fal-synced-models.regression.ts", "seconds": 4 },
     { "name": "Verify Tool Usage audit cache and cold scan responsiveness", "run": "npx tsx src/gateway/hub-tool-audit.regression.ts", "seconds": 2 },
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 5 },
@@ -377,6 +378,12 @@
         "npm run test:tool-activity-stream"
       ],
       "seconds": 1
+    },
+    {
+      "name": "Route Creative commands to the matching editor and verify its receipts",
+      "run": "node scripts/test-creative-command-bus.js",
+      "needs": ["backend"],
+      "seconds": 2
     },
     {
       "name": "Verify Creative video timeline interactions",

@@ -15,18 +15,17 @@ import { icon } from '../icons.js';
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
 const WHEEL_SENSITIVITY = 0.001;
-const FIT_PADDING = 28; // px around scene frame
+const FIT_PADDING = 16; // px around scene frame
 
-export function createViewport({ container, store, onHitTest }) {
+export function createViewport({ container, store, onHitTest, getFrameSize }) {
   let dpr = window.devicePixelRatio || 1;
   let canvas = null;
   let ctx = null;
   let ro = null;
   let _panDrag = null;
   let _spaceDown = false;
-  let _hasInitialFit = false;
-  let _lastViewportWidth = 0;
-  let _lastViewportHeight = 0;
+  let autoFit = true;
+  let fittedSize = '';
 
   // Build DOM
   const root = document.createElement('div');
@@ -56,14 +55,7 @@ export function createViewport({ container, store, onHitTest }) {
     canvas.height = Math.round(h * dpr);
     canvas.style.width  = w + 'px';
     canvas.style.height = h + 'px';
-    if (!_hasInitialFit || (_lastViewportWidth <= 1 && _lastViewportHeight <= 1 && w > 1 && h > 1)) {
-      fitToScreen(true);
-      _hasInitialFit = true;
-    } else {
-      updateZoomLabel();
-    }
-    _lastViewportWidth = w;
-    _lastViewportHeight = h;
+    if (autoFit && w > 1 && h > 1) fitToScreen();
   }
 
   ro = new ResizeObserver(onResize);
@@ -72,8 +64,10 @@ export function createViewport({ container, store, onHitTest }) {
   Promise.resolve().then(onResize);
 
   // ── Fit to screen ───────────────────────────────────────────────────────────
-  function fitToScreen(skipUpdate = false) {
-    const scene = getScene();
+  function fitToScreen() {
+    autoFit = true;
+    const scene = getFrameSize?.() || getScene();
+    fittedSize = `${scene?.width}:${scene?.height}`;
     const sw = scene?.width  || 1920;
     const sh = scene?.height || 1080;
     const vw = root.clientWidth  || 1;
@@ -86,7 +80,7 @@ export function createViewport({ container, store, onHitTest }) {
     const panX = (vw - sw * scale) / 2;
     const panY = (vh - sh * scale) / 2;
     store.setState({ zoom: scale, panX, panY });
-    if (!skipUpdate) updateZoomLabel();
+    updateZoomLabel();
   }
 
   function updateZoomLabel() {
@@ -118,6 +112,7 @@ export function createViewport({ container, store, onHitTest }) {
   function onWheel(e) {
     e.preventDefault();
     const { zoom, panX, panY } = store.getState();
+    autoFit = false;
     const delta  = -e.deltaY * WHEEL_SENSITIVITY;
     const factor = Math.exp(delta * 3);
     const nextZoom = Math.max(MIN_SCALE, Math.min(MAX_SCALE, zoom * factor));
@@ -137,6 +132,7 @@ export function createViewport({ container, store, onHitTest }) {
     if (e.button === 1 || (e.button === 0 && (e.altKey || _spaceDown))) {
       e.preventDefault();
       const { panX, panY } = store.getState();
+      autoFit = false;
       _panDrag = { startX: e.clientX, startY: e.clientY, startPanX: panX, startPanY: panY };
       canvas.style.cursor = 'grabbing';
       return;
@@ -182,6 +178,7 @@ export function createViewport({ container, store, onHitTest }) {
     if (!btn) return;
     const action = btn.dataset.action;
     const { zoom, panX, panY } = store.getState();
+    if (action.startsWith('zoom-')) autoFit = false;
     if (action === 'zoom-in') {
       const nz = Math.min(MAX_SCALE, zoom * 1.25);
       const cx = root.clientWidth / 2, cy = root.clientHeight / 2;
@@ -233,6 +230,10 @@ export function createViewport({ container, store, onHitTest }) {
     sceneToView,
     clientToView,
     fitToScreen,
+    syncFrameSize() {
+      const scene = getFrameSize?.() || getScene();
+      if (autoFit && fittedSize !== `${scene?.width}:${scene?.height}`) fitToScreen();
+    },
     dispose,
   };
 }

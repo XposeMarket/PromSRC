@@ -46,7 +46,7 @@ import {
 } from '../browser-tools';
 import { evaluateGatewayRequest } from '../gateway-auth';
 import { getSessionStatus } from '../routes/account.router';
-import { handleCreativeCommandAck, handleCreativeCommandResult, markCreativeBridgeReady } from '../creative/command-bus';
+import { handleCreativeCommandAck, handleCreativeCommandResult, markCreativeBridgeReady, forgetCreativeBridge } from '../creative/command-bus';
 import { isProviderStatusChecking, readProviderStatusCache } from '../provider-status';
 import { readCachedGpuInfo } from '../gpu-detector';
 import { resolveStaticAssetSourceFallback } from './static-asset-source-fallback';
@@ -686,7 +686,9 @@ export function createServer(
     process.exit(1);
   });
 
+  const creativeSockets = new Map<string, WebSocket>();
   wss.on('connection', (ws: WebSocket, req) => {
+    let creativeBridgeId = '';
     let heartbeatTimer: NodeJS.Timeout | null = null;
     let appHeartbeatTimer: NodeJS.Timeout | null = null;
     let missedPongs = 0;
@@ -845,14 +847,18 @@ export function createServer(
           return;
         }
         if (msg?.type === 'creative_command_result' && msg?.commandId) {
-          handleCreativeCommandResult(msg);
+          if (creativeBridgeId && creativeBridgeId === msg.bridgeId) handleCreativeCommandResult(msg);
           return;
         }
         if (msg?.type === 'creative_command_ack' && msg?.commandId) {
-          handleCreativeCommandAck(msg);
+          if (creativeBridgeId && creativeBridgeId === msg.bridgeId) handleCreativeCommandAck(msg);
           return;
         }
         if (msg?.type === 'creative_bridge_ready') {
+          const id = String(msg.bridgeId || '').trim();
+          if (!id || (creativeBridgeId && creativeBridgeId !== id)) return;
+          creativeBridgeId = id;
+          creativeSockets.set(id, ws);
           markCreativeBridgeReady(msg);
           return;
         }
@@ -1249,6 +1255,10 @@ export function createServer(
       } catch {}
     });
     ws.on('close', () => {
+      if (creativeSockets.get(creativeBridgeId) === ws) {
+        creativeSockets.delete(creativeBridgeId);
+        forgetCreativeBridge(creativeBridgeId);
+      }
       clearHeartbeat();
       console.log('[Prom] WS disconnected');
     });

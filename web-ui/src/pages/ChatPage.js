@@ -6390,6 +6390,7 @@ async function setCreativeModeFromUI(mode) {
     await ensureCreativeFeatureRuntime();
     const savedMode = await persistCreativeMode(sid, nextMode);
     applySessionCreativeMode(sid, savedMode, { autoOpen: true });
+    if (savedMode === 'video') await restoreSavedVideoOnEntry(sid);
     const meta = getCreativeModeMeta(savedMode);
     addProcessEntry('info', `${meta?.title || 'Creative workspace'} opened for this chat.`);
     showToast(`${meta?.title || 'Creative workspace'} opened`);
@@ -7980,7 +7981,10 @@ async function _loadSessionFromServer(id, options = {}) {
     sess.canvasProjectRoot = normalizeCanvasPath(s.canvasProjectRoot) || null;
     sess.canvasProjectLabel = s.canvasProjectLabel || null;
     sess.canvasProjectLink = normalizeCanvasProjectLink(s.canvasProjectLink);
-    sess.creativeSceneDoc = s.creativeSceneDoc || null;
+    // Conversation refresh is not a video edit: this endpoint may omit the
+    // client-owned scene, including captions just committed by a tool call.
+    const hasLocalVideoEdit = sess.creativeMode === 'video' && sess.videoSceneIntentionallyEmpty !== undefined && sess.creativeSceneDoc;
+    if (!hasLocalVideoEdit) sess.creativeSceneDoc = s.creativeSceneDoc || null;
     sess.creativeSelectedId = s.creativeSelectedId || null;
     sess.creativeTimelineMs = Number.isFinite(Number(s.creativeTimelineMs)) ? Number(s.creativeTimelineMs) : 0;
     sess.creativeHtmlMotionClip = s.creativeHtmlMotionClip || null;
@@ -8449,6 +8453,7 @@ function restoreDesktopComposerAfterFailedSend(sessionId, message) {
 }
 
 function syncActiveChat(deferPanelsForGeneration = 0) {
+  window.dispatchEvent(new Event('prometheus:creative-session-active'));
   syncWsStreamFocus();
   syncDesktopComposerDraft();
   const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
@@ -28707,6 +28712,7 @@ function setCreativeSceneDoc(nextDoc, options = {}) {
   }
   creativeSceneDoc = normalizedNextDoc;
   window.prometheusCreativeScene = creativeSceneDoc;
+  if (window.currentCreativeMode === 'video') window.prometheusCreativeEditor?.setScene?.(creativeSceneDoc);
   if (creativeSelectedId && !creativeSceneDoc.elements.some((element) => element.id === creativeSelectedId)) {
     creativeSelectedId = creativeSceneDoc.elements[creativeSceneDoc.elements.length - 1]?.id || null;
   }
@@ -33167,6 +33173,7 @@ window.canvasCompositionClipMouseDown = function(event, clipId) {
     startOutMs: clip.outMs,
     durationMs: comp.durationMs,
     laneWidth: laneRect.width,
+    document: comp, before: JSON.stringify(comp),
   };
   document.addEventListener('mousemove', _onCompMouseMove);
   document.addEventListener('mouseup', _onCompMouseUp);
@@ -33193,6 +33200,7 @@ window.canvasCompositionEdgeMouseDown = function(event, clipId, edge) {
     startOutMs: clip.outMs,
     durationMs: comp.durationMs,
     laneWidth: laneRect.width,
+    document: comp, before: JSON.stringify(comp),
   };
   document.addEventListener('mousemove', _onCompMouseMove);
   document.addEventListener('mouseup', _onCompMouseUp);
@@ -33230,6 +33238,7 @@ function _onCompMouseMove(event) {
 
 function _onCompMouseUp() {
   if (_compClipDrag) {
+    if (_compClipDrag.document === creativeComposition) rememberCompositionChange(creativeComposition, _compClipDrag.before);
     persistCompositionState();
     _compClipDrag = null;
   }
@@ -33249,7 +33258,9 @@ window.canvasCompositionToggleTrackFlag = function(trackId, flag) {
   const comp = ensureCreativeComposition();
   const track = comp?.tracks.find((t) => t.id === trackId);
   if (!track) return;
+  const before = JSON.stringify(comp);
   track[flag] = !track[flag];
+  rememberCompositionChange(comp, before);
   persistCompositionState();
   renderCreativeWorkspace?.();
 };
@@ -33273,6 +33284,19 @@ window.canvasCompositionDeleteSelected = function() {
   persistCompositionState();
   renderCreativeWorkspace?.();
 };
+
+async function restoreSavedVideoOnEntry(sid) {
+  // The chat's local record can be only an index (e.g. a fresh browser). A
+  // checkpoint can restore a blank editor, but must never replace a newer edit.
+  const session = getActiveChatSessionRecord();
+  const hasContent = () => creativeSceneDoc?.elements?.length || creativeSceneDoc?.captions?.length || creativeSceneDoc?.audioTrack?.source;
+  if (!session || session.id !== sid || hasContent() || session.videoSceneIntentionallyEmpty || creativeComposition?.clips?.length) return;
+  const saved = await api(`/api/canvas/composition?sessionId=${encodeURIComponent(sid)}`, { cache:'no-store', dedupe:false });
+  if (!saved?.saved || !saved.composition || window.activeChatSessionId !== sid || window.currentCreativeMode !== 'video' || session.videoSceneIntentionallyEmpty || hasContent() || creativeComposition?.clips?.length) return;
+  creativeComposition = saved.composition;
+  if (creativeComposition.meta?.editorScene) setCreativeSceneDoc(creativeComposition.meta.editorScene, {render:false});
+  persistCompositionState();
+}
 
 window.canvasSequenceOpen = async function() {
   try {
@@ -33301,6 +33325,7 @@ window.canvasSequenceOpen = async function() {
     const selected = sequences[Math.max(0, Math.min(sequences.length - 1, Number(choice) - 1))];
     if (!selected) throw new Error('Invalid sequence selection.');
     creativeComposition = selected.composition; creativeCompositionOwnerSessionId = sid;
+    if (creativeComposition?.meta?.editorScene) setCreativeSceneDoc(creativeComposition.meta.editorScene, {render:false, persist:true});
     creativeSequenceState = { id: selected.id, variantId: null, title: selected.title, status: selected.masterRender?.status || 'draft', exportPath: selected.masterRender?.exportPath || null, qaReceiptPath: selected.masterRender?.qaReceiptPath || null, ownerSessionId: sid };
     if (creativeSceneDoc) {
       creativeSceneDoc.durationMs = Math.max(1000, Number(selected.summary?.durationMs) || Number(selected.composition?.durationMs) || 12000);
@@ -33317,20 +33342,22 @@ window.canvasSequenceOpen = async function() {
 
 // Returns true when saved; failures are toasted because toolbar callers don't await.
 window.canvasSequenceSave = async function() {
-  if (!creativeComposition) return false;
+  if (!creativeComposition && !ensureCreativeComposition()) return false;
   try {
     const sid = window.activeChatSessionId || window.currentChatSessionId;
     if (!sid) throw new Error('Open a chat before using the video timeline.');
     const root = (window.canvasProjectRoot || '').toString();
     const seq = activeCreativeSequenceState();
+    // Save the mixed snapshot (clips + editor audio/captions) that the editor renders.
+    const composition = window.prometheusCreativeEditor?.snapshotTimeline?.(creativeComposition) || creativeComposition;
     if (!seq.id) {
-      await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition: creativeComposition } });
+      await api('/api/canvas/composition', { method: 'POST', body: { sessionId: sid, action: 'save', composition } });
       showToast?.('Timeline saved', 'Use Open sequence to reopen this chat timeline.', 'success');
       return true;
     }
     const response = await fetch(`/api/canvas/sequences/${encodeURIComponent(seq.id)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: sid, root, variantId: seq.variantId, composition: creativeComposition }),
+      body: JSON.stringify({ sessionId: sid, root, variantId: seq.variantId, composition }),
     });
     const json = await response.json().catch(() => null);
     if (!response.ok || !json || typeof json !== 'object' || json.success === false) throw new Error(json?.error || `HTTP ${response.status}: unexpected save response`);
@@ -33346,8 +33373,9 @@ window.canvasSequenceSave = async function() {
   }
 };
 
-window.canvasCompositionRender = async function() {
-  const comp = ensureCreativeComposition();
+window.canvasCompositionRender = async function(options = {}) {
+  const current = ensureCreativeComposition();
+  const comp = window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
   if (!comp) return;
   const sid = window.activeChatSessionId || window.currentChatSessionId;
   if (!sid) return showToast?.('Render failed', 'Open a chat before using the video timeline.', 'error');
@@ -33376,6 +33404,12 @@ window.canvasCompositionRender = async function() {
       seq.exportPath = outputPath;
       seq.qaReceiptPath = json?.sequence?.masterRender?.qaReceiptPath || null;
       renderCreativeWorkspace?.();
+    }
+    if (options.download && outputPath) {
+      const a = document.createElement('a');
+      a.href = `/api/canvas/inline?path=${encodeURIComponent(outputPath)}`;
+      a.download = outputPath.split(/[\\/]/).pop() || 'timeline.mp4';
+      a.click();
     }
     showToast?.(json?.qa?.passed === false ? 'Render completed with QA failures' : 'Render complete', `${outputPath}${json?.qa ? ` · QA ${json.qa.passed ? 'passed' : 'failed'}` : ''}`, json?.qa?.passed === false ? 'error' : 'success');
   } catch (err) {
@@ -36957,9 +36991,11 @@ function getCreativeCommandSelectedElement() {
 }
 
 function sendCreativeCommandResult(sourceMessage, payload = {}) {
-  if (payload.bare === true) return wsSend({ type: 'creative_command_result', commandId: String(sourceMessage?.commandId || ''), sessionId: String(sourceMessage?.sessionId || ''), success: false, error: payload.error || '', data: null, timestamp: Date.now() }); // refusals never carry the active editor's scene
+  // Carry the bridge id: the gateway drops results that are not pinned to the commanded bridge.
+  if (payload.bare === true) return wsSend({ type: 'creative_command_result', bridgeId: CREATIVE_BRIDGE_ID, commandId: String(sourceMessage?.commandId || ''), sessionId: String(sourceMessage?.sessionId || ''), success: false, error: payload.error || '', data: null, timestamp: Date.now() }); // refusals never carry the active editor's scene
   wsSend({
     type: 'creative_command_result',
+    bridgeId: CREATIVE_BRIDGE_ID,
     commandId: String(sourceMessage?.commandId || ''),
     sessionId: String(sourceMessage?.sessionId || window.activeChatSessionId || window.agentSessionId || ''),
     success: payload.success === true,
@@ -37750,6 +37786,7 @@ function buildVisibilityKeyframes(element, startMs, endMs, durationMs) {
 function applyCreativeTimelineCommand(payload = {}) {
   if (normalizeCreativeMode(window.currentCreativeMode) !== 'video') throw new Error('creative_timeline is only available in Video mode.');
   const action = String(payload.action || '').trim().toLowerCase();
+  if (['composition_undo', 'composition_redo', 'composition_history'].includes(action)) return compositionHistoryAction(action.slice('composition_'.length));
   const durationMs = getCreativeTimelineDurationMs();
   if (action === 'set_duration') {
     const nextDuration = Math.max(1000, Number(payload.durationMs) || durationMs);
@@ -37759,30 +37796,26 @@ function applyCreativeTimelineCommand(payload = {}) {
     return { action, durationMs: nextDuration };
   }
   if (action === 'set_playhead') {
-    const atMs = snapCreativeTimelineMs(Number(payload.atMs) || 0, durationMs);
+    const store = window.prometheusCreativeEditor?.store;
+    const atMs = snapCreativeTimelineMs(Number(payload.atMs) || 0, store?.getState?.().durationMs || durationMs);
     setCreativeTimelinePosition(atMs, { render: true, persist: true, forceSeek: true });
+    store?.setState({ timeMs: atMs, playing: false });
     return { action, atMs };
   }
   if (action === 'caption') {
     const text = String(payload.text || '').trim();
     if (!text) throw new Error('caption requires text.');
-    const startMs = Math.max(0, Number(payload.startMs ?? payload.atMs) || creativeTimelineMs || 0);
-    const clipDurationMs = Math.max(500, Number(payload.clipDurationMs || payload.durationMs) || 2200);
-    const endMs = Math.min(Math.max(durationMs, startMs + clipDurationMs), startMs + clipDurationMs);
-    const nextDoc = executeSceneGraphOps(creativeSceneDoc, [{
-      op: 'add',
-      type: 'text',
-      x: Math.round(creativeSceneDoc.width * 0.16),
-      y: Math.round(creativeSceneDoc.height * 0.78),
-      width: Math.round(creativeSceneDoc.width * 0.68),
-      height: 80,
-      zIndex: (creativeSceneDoc.elements || []).length + 1,
-      meta: { content: text, fontSize: 34, fontWeight: 850, color: '#ffffff', textAlign: 'center', lineHeight: 1.15, shadow: '0 6px 24px rgba(0,0,0,.42)' },
-    }]);
-    const added = nextDoc.elements[nextDoc.elements.length - 1];
-    added.meta.keyframes = buildVisibilityKeyframes(added, startMs, endMs, Math.max(durationMs, endMs));
-    commitCreativeCommandDoc({ ...nextDoc, durationMs: Math.max(durationMs, endMs) }, { selectedId: added.id });
-    return { action, captionId: added.id, startMs, endMs };
+    const startMs = Math.max(0, Number(payload.startMs ?? payload.atMs ?? creativeTimelineMs) || 0);
+    const endMs = startMs + Math.max(1, Number(payload.clipDurationMs ?? payload.durationMs) || 2200);
+    const caption = { id: compositionId('caption'), text, startMs, endMs };
+    const editor = window.prometheusCreativeEditor;
+    const doc = editor?.getScene?.() || creativeSceneDoc;
+    const captions = [...(doc.captions || doc.subtitles || []), caption];
+    const patch = {durationMs: Math.max(durationMs, endMs), captions, subtitles: captions};
+    if (editor?.applySceneEdit) editor.applySceneEdit({op:'set-scene',patch}, {refreshCaptions:true});
+    else commitCreativeCommandDoc({ ...doc, ...patch });
+    if (!(editor?.getScene?.() || creativeSceneDoc)?.captions?.some(c => c.id === caption.id)) throw new Error('Caption was not applied to the active editor.');
+    return { action, captionId: caption.id, text, startMs, endMs };
   }
   const ids = getCreativeCommandTargetIds(payload);
   if (!ids.length) throw new Error(`${action || 'timeline'} needs target ids or a selected element.`);
@@ -37922,6 +37955,40 @@ function activeCreativeSequenceState() {
   return creativeSequenceState.id && creativeSequenceState.ownerSessionId !== sid ? { id: null, variantId: null, title: '', status: 'draft', exportPath: null, qaReceiptPath: null, ownerSessionId: sid } : creativeSequenceState;
 }
 
+// Transient history belongs to the open document, never to the global editor or a path.
+const compositionHistories = new WeakMap();
+function compositionHistory(comp) {
+  let h = compositionHistories.get(comp);
+  if (!h && comp) { h = { past: [], future: [], active: false }; compositionHistories.set(comp, h); }
+  return h;
+}
+function rememberCompositionChange(comp, before) {
+  if (JSON.stringify(comp) === before) return;
+  const h = compositionHistory(comp);
+  h.past.push(before);
+  if (h.past.length > 50) h.past.shift();
+  h.future.length = 0;
+  h.active = true;
+}
+function reversibleCompositionEdit(operation, comp, args) {
+  const before = JSON.stringify(comp);
+  const result = operation(comp, ...args);
+  rememberCompositionChange(comp, before);
+  return result;
+}
+function compositionHistoryAction(action) {
+  const comp = creativeComposition, h = compositionHistory(comp);
+  if (action !== 'history') {
+    const from = action === 'undo' ? h?.past : h?.future;
+    if (!from?.length) throw new Error(`No timeline edit to ${action}.`);
+    (action === 'undo' ? h.future : h.past).push(JSON.stringify(comp));
+    Object.assign(comp, JSON.parse(from.pop()));
+    h.active = true;
+    persistCompositionState();
+    renderCreativeWorkspace?.();
+  }
+  return { undoCount: h?.past.length || 0, redoCount: h?.future.length || 0, active: !!h?.active };
+}
 function getCreativeCompositionBridge() {
   // The desktop editor and agent command handler must edit the same chat composition.
   function edit(operation, ...args) {
@@ -37936,11 +38003,19 @@ function getCreativeCompositionBridge() {
     moveClip: (id, options) => edit(compositionMoveClip, id, options),
     trimClip: (id, edge, toMs) => edit(compositionTrimClip, id, edge, toMs),
     getComposition: () => creativeComposition,
+    persistScene(doc) {
+      const session = getActiveChatSessionRecord();
+      if (!doc || !session) return;
+      creativeSceneDoc = doc;
+      session.creativeSceneDoc = doc;
+      session.videoSceneIntentionallyEmpty = !doc.elements?.length && !doc.captions?.length && !doc.audioTrack?.source;
+      saveChatSessions();
+    },
     getSequenceState: () => ({ ...activeCreativeSequenceState() }),
     ensureComposition: () => ensureCreativeComposition(),
     openSequence: () => window.canvasSequenceOpen?.(),
     saveSequence: () => window.canvasSequenceSave?.(),
-    render: () => window.canvasCompositionRender?.(),
+    render: options => window.canvasCompositionRender?.(options),
     splitAtPlayhead: (atMs = playhead()) => window.canvasCompositionSplitAtPlayhead?.(atMs),
     deleteSelected: () => window.canvasCompositionDeleteSelected?.(),
     selectClip: (clipId) => {
@@ -37950,6 +38025,8 @@ function getCreativeCompositionBridge() {
       persistCompositionState();
       renderCreativeWorkspace?.();
     },
+    history: compositionHistoryAction,
+    leaveHistory: () => { const h = compositionHistory(creativeComposition); if (h) h.active = false; },
     getPlayheadMs: playhead,
   };
 }
@@ -37979,14 +38056,22 @@ function summarizeComposition(comp) {
     durationMs: comp.durationMs,
     frameRate: comp.frameRate,
     trackCount: comp.tracks.length,
-    clipCount: comp.clips.length,
+    clipCount: comp.clips.length + (comp.meta?.editorScene?.elements || []).filter(el => el.type !== 'audio').length,
     videoClipCount: comp.clips.filter((c) => videoTrackIds.has(c.trackId)).length,
     audioTrackCount: (comp.audioTracks || []).length,
     captionTrackCount: (comp.captions || []).length,
   };
 }
 
-function compositionAddTrack(comp, kind, label) {
+function compositionAddTrack(comp, ...args) { return reversibleCompositionEdit(addTrackToComposition, comp, args); }
+function compositionAddClip(comp, ...args) { return reversibleCompositionEdit(addClipToComposition, comp, args); }
+function compositionMoveClip(comp, ...args) { return reversibleCompositionEdit(moveCompositionClip, comp, args); }
+function compositionTrimClip(comp, ...args) { return reversibleCompositionEdit(trimCompositionClip, comp, args); }
+function compositionSplitClip(comp, ...args) { return reversibleCompositionEdit(splitCompositionClip, comp, args); }
+function compositionDeleteClip(comp, ...args) { return reversibleCompositionEdit(deleteCompositionClip, comp, args); }
+function compositionSetTransition(comp, ...args) { return reversibleCompositionEdit(setCompositionTransition, comp, args); }
+
+function addTrackToComposition(comp, kind, label) {
   const sameKindCount = comp.tracks.filter((t) => t.kind === kind).length;
   const track = {
     id: compositionId('track'),
@@ -38000,7 +38085,7 @@ function compositionAddTrack(comp, kind, label) {
   return track;
 }
 
-function compositionAddClip(comp, input) {
+function addClipToComposition(comp, input) {
   let trackId = input.trackId || '';
   if (!trackId) {
     const firstVideo = comp.tracks.find((t) => t.kind === 'video');
@@ -38056,7 +38141,7 @@ function compositionAddClip(comp, input) {
   return clip;
 }
 
-function compositionMoveClip(comp, clipId, options) {
+function moveCompositionClip(comp, clipId, options) {
   const clip = comp.clips.find((c) => c.id === clipId);
   if (!clip) throw new Error(`Unknown clipId: ${clipId}`);
   if (clip.locked) throw new Error('Clip is locked.');
@@ -38076,7 +38161,7 @@ function compositionMoveClip(comp, clipId, options) {
   return clip;
 }
 
-function compositionTrimClip(comp, clipId, edge, toMs) {
+function trimCompositionClip(comp, clipId, edge, toMs) {
   const clip = comp.clips.find((c) => c.id === clipId);
   if (!clip) throw new Error(`Unknown clipId: ${clipId}`);
   if (clip.locked) throw new Error('Clip is locked.');
@@ -38096,7 +38181,7 @@ function compositionTrimClip(comp, clipId, edge, toMs) {
   return clip;
 }
 
-function compositionSplitClip(comp, clipId, atMs) {
+function splitCompositionClip(comp, clipId, atMs) {
   const idx = comp.clips.findIndex((c) => c.id === clipId);
   if (idx < 0) throw new Error(`Unknown clipId: ${clipId}`);
   const clip = comp.clips[idx];
@@ -38121,7 +38206,7 @@ function compositionSplitClip(comp, clipId, atMs) {
   return { left: clip, right };
 }
 
-function compositionDeleteClip(comp, clipId, options = {}) {
+function deleteCompositionClip(comp, clipId, options = {}) {
   const idx = comp.clips.findIndex((c) => c.id === clipId);
   if (idx < 0) return false;
   const clip = comp.clips[idx];
@@ -38140,7 +38225,7 @@ function compositionDeleteClip(comp, clipId, options = {}) {
   return true;
 }
 
-function compositionSetTransition(comp, clipId, edge, spec) {
+function setCompositionTransition(comp, clipId, edge, spec) {
   const clip = comp.clips.find((c) => c.id === clipId);
   if (!clip) throw new Error(`Unknown clipId: ${clipId}`);
   if (edge === 'in') clip.transitionIn = spec || null;
@@ -47507,16 +47592,8 @@ wsEventBus.on('creative_mode_changed', (msg) => {
     .catch((error) => console.error('[creative] Failed to apply mode change:', error));
 });
 
-const CREATIVE_BRIDGE_ID = (() => {
-  const key = 'pm_creative_bridge_id';
-  try {
-    const existing = sessionStorage.getItem(key);
-    if (existing) return existing;
-    const created = `creative-ui-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
-    sessionStorage.setItem(key, created);
-    return created;
-  } catch { return `creative-ui-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
-})();
+// A duplicated tab inherits sessionStorage, but is a distinct command receiver.
+const CREATIVE_BRIDGE_ID = `creative-ui-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 const creativeBridgeCommandsSeen = new Set();
 
 wsEventBus.on('creative_command', (msg) => {
@@ -47546,6 +47623,7 @@ function announceCreativeBridgeReady() {
     timestamp: Date.now(),
   });
 }
+window.addEventListener('prometheus:creative-session-active', announceCreativeBridgeReady);
 wsEventBus.on('ws:open', announceCreativeBridgeReady);
 announceCreativeBridgeReady();
 setInterval(announceCreativeBridgeReady, 15_000);

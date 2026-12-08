@@ -20,6 +20,8 @@ import { assetToSceneElement } from '../assets/importer.js';
 import { icon, iconButton } from '../icons.js';
 
 const LS_ACTIVE = 'prometheus_vp_active_project';
+import { withProjectMedia, projectClipEdit } from './projectMedia.js';
+
 const BASE = '/api/video-projects';
 
 const CAMERA_PRESETS = [
@@ -99,11 +101,19 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     try { state.projects = (await call('')).projects || []; } catch (err) { state.error = String(err?.message || err); }
   }
 
+  let openVersion = 0;
+  function setProject(project) {
+    state.project = project;
+    store.setState({ mediaAssets: withProjectMedia(store.getState().mediaAssets || [], project, mediaUrl) });
+  }
   async function openProject(id) {
-    if (!id) { state.project = null; closeEvents(); render(); return; }
+    const version = ++openVersion;
+    closeEvents();
+    if (!id) { setProject(null); render(); return; }
     try {
       const res = await call(`/${encodeURIComponent(id)}`);
-      state.project = res.project;
+      if (disposed || version !== openVersion) return;
+      setProject(res.project);
       state.history = res.history || state.history;
       try { localStorage.setItem(LS_ACTIVE, id); } catch { /* ignore */ }
       if (!state.project.shots.some((s) => s.id === state.selectedShotId)) state.selectedShotId = state.project.shots[0]?.id || null;
@@ -111,16 +121,18 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
       subscribe(id);
       setTitle?.(state.project.title);
     } catch (err) {
+      if (disposed || version !== openVersion) return;
       state.error = String(err?.message || err);
-      state.project = null;
+      setProject(null);
     }
     render();
   }
 
   function applyProjectResponse(res) {
+    if (disposed || (res?.project && res.project.id !== state.project?.id)) return;
     if (res?.history) state.history = res.history;
     if (res?.project) {
-      state.project = res.project;
+      setProject(res.project);
       mirrorProjectToScene();
     }
   }
@@ -205,19 +217,20 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     return clip.source.assetPath ? { rel: clip.source.assetPath, name: clip.label || clip.source.assetPath.split('/').pop() } : null;
   }
 
-  function visualClips(p) {
+  function timelineClips(p) {
     const order = new Map(p.tracks.map((t, i) => [t.id, i]));
     return p.clips
-      .filter((c) => { const t = p.tracks.find((x) => x.id === c.trackId); return t && t.kind !== 'audio' && t.kind !== 'caption'; })
+      .filter((c) => { const t = p.tracks.find((x) => x.id === c.trackId); return t && t.kind !== 'caption'; })
       .map((c) => ({ clip: c, media: clipMedia(p, c), trackIndex: order.get(c.trackId) || 0 }))
       .filter((x) => x.media?.rel)
+      .map(x => ({ ...x, type: p.tracks[x.trackIndex].kind === 'audio' ? 'audio' : isVideo(x.media.rel) ? 'video' : 'image', muted: !!p.tracks[x.trackIndex].muted }))
       .sort((a, b) => a.clip.startMs - b.clip.startMs);
   }
 
   function projectSig(p) {
     if (!p) return '';
-    return `${p.id}:${p.target?.aspect}:` + visualClips(p)
-      .map(({ clip, media, trackIndex }) => `${clip.id}|${trackIndex}|${clip.startMs}|${clip.inMs}|${clip.outMs}|${media.rel}`).join(';');
+    return `${p.id}:${p.target?.aspect}:` + timelineClips(p)
+      .map(({ clip, media, trackIndex, type, muted }) => `${clip.id}|${trackIndex}|${clip.startMs}|${clip.inMs}|${clip.outMs}|${clip.volume}|${type}|${muted}|${media.rel}`).join(';');
   }
 
   function mirrorProjectToScene({ force = false } = {}) {
@@ -232,10 +245,10 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     const foreign = (scene.elements || []).filter((el) => !el?.meta?.vpProjectId).length;
     const adds = [];
     const ids = new Set();
-    for (const { clip, media, trackIndex } of visualClips(p)) {
+    for (const { clip, media, trackIndex, type, muted } of timelineClips(p)) {
       const durMs = Math.max(100, clip.outMs - clip.inMs);
       const el = assetToSceneElement({
-        id: `vp_${clip.id}`, type: isVideo(media.rel) ? 'video' : 'image', name: clip.label || media.name,
+        id: `vp_${clip.id}`, type, name: clip.label || media.name,
         src: mediaUrl(media.rel), path: media.rel, duration: durMs, width: w, height: h, persisted: true,
       }, { ...scene, width: w, height: h });
       el.id = `vp_${clip.id}`;
@@ -243,7 +256,7 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
       el.zIndex = 5 + trackIndex;
       el.meta = {
         ...el.meta, startMs: clip.startMs, endMs: clip.startMs + durMs, durationMs: durMs,
-        trimStartMs: clip.inMs, trimEndMs: 0, volume: clip.volume ?? 1,
+        trimStartMs: clip.inMs, trimEndMs: 0, volume: clip.volume ?? 1, muted,
         vpProjectId: p.id, vpClipId: clip.id, vpTrackId: clip.trackId,
         vpShotId: 'shotId' in clip.source ? clip.source.shotId : undefined,
       };
@@ -292,6 +305,7 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
       list.sort((a, b) => round(a.meta.startMs) - round(b.meta.startMs));
       const [first, ...extra] = list;
       const t = timing(first);
+      if (first.meta.volume != null && Math.abs(first.meta.volume - (clip.volume ?? 1)) > 0.001) out.push({ op: 'clip.update', id: clipId, volume: first.meta.volume });
       if (Math.abs(t.startMs - clip.startMs) > 15) out.push({ op: 'clip.move', id: clip.id, startMs: t.startMs });
       if (Math.abs(t.inMs - clip.inMs) > 15 || Math.abs(t.outMs - clip.outMs) > 15) out.push({ op: 'clip.trim', id: clip.id, inMs: t.inMs, outMs: t.outMs });
       // Split pieces (and duplicates) carry a copied vpClipId → new clips.
@@ -333,7 +347,7 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
   function onSceneCommitted() {
     if (!state.project) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(pushSceneToProject, 350);
+    pushTimer = setTimeout(() => { pushTimer = null; pushSceneToProject(); }, 350);
   }
 
   // Shared undo: when the latest edit went to the project (a timeline change
@@ -760,6 +774,17 @@ export function createStudioPanel({ container, inspector, store, getScene, apply
     render,
     reload: async () => { await loadProjects(); if (state.project) await openProject(state.project.id); },
     getProject: () => state.project,
+    timelineView: () => state.project && ({projectId:state.project.id,version:state.project.version,tracks:state.project.tracks,clips:timelineClips(state.project).map(({clip,media,type})=>({...clip,type,name:clip.label || media.name,path:media.rel,endMs:clip.startMs+clip.outMs-clip.inMs}))}),
+    async editClip(command, payload) {
+      const project=state.project;
+      const clip=project?.clips.find(c=>payload.clipId===c.id || payload.clipId===`vp_${c.id}`);
+      if (!clip) return null;
+      if (pushing || pushTimer) throw new Error('A manual edit is being saved; read the timeline and retry.');
+      const res=await call(`/${project.id}/ops`,{ops:projectClipEdit(clip,command,payload)});
+      if (project.id !== state.project?.id) throw new Error('Active project changed while saving.');
+      applyProjectResponse(res); render();
+      return {projectId:project.id,version:res.project.version,clip:res.project.clips.find(c=>c.id===clip.id)};
+    },
     onSceneCommitted,
     onSceneRestored,
     handleUndo,

@@ -172,3 +172,5 @@ Do not reuse a quote after changing model, count, prompt-driven duration, refere
 - `src/media-engine/ratelimit.regression.ts`: provider request throttling/limits.
 - `src/media-engine/video-cleanup.regression.ts`: project media/job cleanup behavior.
 - Search [`generated/tests.md`](generated/tests.md) for current path/command references; do not infer an `npm test` script from a regression filename.
+
+Desktop Creative → Video → Studio mirrors the assembled pictures and timeline audio clips as editable items. Use a dedicated audio track and clip for a score that must remain editable in both surfaces. Opening the project also exposes its takes, storyboards, imported assets and character stills in Media without another upload. Unused sources stay in the bin until placed. Switching projects replaces the Studio sources, not unrelated manual imports. The chat project card renders the Studio timeline, not arbitrary local editor layers.
