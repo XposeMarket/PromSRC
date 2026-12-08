@@ -42,6 +42,15 @@ async function main() {
     await photo.evaluate(el => el.decode());
     await figure.getByRole('button',{name:'Save image',exact:true}).waitFor();
     if (process.env.IMAGE_ACTIONS_SHOT) await figure.screenshot({path:process.env.IMAGE_ACTIONS_SHOT});
+    // Inline actions are icon-only buttons: an SVG, no visible text, compact square, tooltip = name.
+    step('inline actions are icons');
+    for (const label of ['Save image','Copy image']) {
+      const b = figure.getByRole('button',{name:label,exact:true});
+      assert.equal(await b.locator('svg').count(), 1, `${label} has an icon`);
+      assert.equal((await b.innerText()).trim(), '', `${label} shows no text label inline`);
+      assert.equal(await b.getAttribute('title'), label);
+      const box = await b.boundingBox(); assert.ok(box.width <= 32 && box.height <= 32, `${label} is a compact icon button (${box.width}x${box.height})`);
+    }
 
     // Clicks Save and requires a real Playwright download with the exact bytes. On failure, the
     // status line the handler wrote (if any) is included so the cause is visible in CI.
@@ -81,6 +90,8 @@ async function main() {
     await page.locator('#upload').evaluate(el => el.decode());
     await page.locator('#upload').click({button:'right'});
     const menu = page.locator('.prom-image-context:popover-open');
+    // The right-click menu keeps readable text labels next to the icons.
+    await menu.getByText('Save image',{exact:true}).waitFor(); await menu.getByText('Copy image',{exact:true}).waitFor();
     await save(menu,'red.svg',svg,'context menu'); assert.deepEqual(await copy(menu,'context menu'),[640,400,204,51,17,255]);
     await page.keyboard.press('Escape'); await menu.waitFor({state:'detached'});
     // Linux and macOS send contextmenu on mousedown (Windows sends it after mouseup), so the menu
