@@ -1430,7 +1430,7 @@ export async function handleCreativeCommandMessage(context, message) {
       elementCount: Array.isArray(nextDoc.elements) ? nextDoc.elements.length : 0,
     };
   } else if (command === 'timeline') {
-    if (!['composition_undo', 'composition_redo', 'composition_history', 'set_playhead'].includes(payload.action)) context.clearCreativeHtmlMotionClip({ render: false, persist: false });
+    if (!['composition_undo', 'composition_redo', 'composition_history', 'set_playhead', 'caption'].includes(payload.action)) context.clearCreativeHtmlMotionClip({ render: false, persist: false });
     data = context.applyCreativeTimelineCommand(payload);
   } else if (command === 'render_snapshot') {
     if (mode === 'video' && context.creativeHtmlMotionClip) {
@@ -1567,7 +1567,8 @@ export async function handleCreativeCommandMessage(context, message) {
       context.renderCreativeWorkspace();
       await context.waitForCreativeExportPaint(1);
       await context.syncCreativeVideoElementsToTimeline({ atMs: mode === 'video' ? Number(atMsValue ?? previousTimeline) : context.creativeTimelineMs });
-      const canvas = await context.renderCreativeExportCanvas('png');
+      const review = mode === 'video' && context.window.prometheusCreativeEditor?.reviewFrame;
+      const canvas = review ? await review(Number(atMsValue ?? previousTimeline)) : await context.renderCreativeExportCanvas('png');
       return {
         width: canvas.width,
         height: canvas.height,
@@ -1685,7 +1686,8 @@ export async function handleCreativeCommandMessage(context, message) {
     const comp = context.ensureCreativeComposition();
     data = context.compositionLint(comp);
   } else if (command === 'composition_save') {
-    const comp = context.ensureCreativeComposition();
+    const current = context.ensureCreativeComposition();
+    const comp = context.window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
     if (!comp) throw new Error('Composition not available.');
     const sid = context.window.activeChatSessionId || message.sessionId;
     if (!sid) throw new Error('No active video session.');
@@ -1707,7 +1709,8 @@ export async function handleCreativeCommandMessage(context, message) {
     if (!ownsComposition()) return void refuseComposition();
     data = { saved: true, sessionId: sid, summary: context.summarizeComposition(json.composition || comp) };
   } else if (command === 'composition_render') {
-    const comp = context.ensureCreativeComposition();
+    const current = context.ensureCreativeComposition();
+    const comp = context.window.prometheusCreativeEditor?.snapshotTimeline?.(current) || current;
     if (!comp) throw new Error('Composition not available.');
     const sid = context.window.activeChatSessionId || message.sessionId;
     if (!sid) throw new Error('No active video session.');

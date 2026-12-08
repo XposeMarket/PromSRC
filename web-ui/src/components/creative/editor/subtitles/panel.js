@@ -119,21 +119,24 @@ export function drawSubtitles(ctx, scene, timeMs, transform, cssW, cssH) {
   const subs = (scene?.captions || scene?.subtitles || []).filter(s => timeMs >= s.startMs && timeMs < s.endMs);
   if (!subs.length) return;
 
-  const fontSize = Math.round(cssH * 0.042);
+  const width = scene.width || 1920, height = scene.height || 1080;
+  const fontSize = Math.round(height * 0.042);
   ctx.save();
+  ctx.translate(transform.panX, transform.panY);
+  ctx.scale(transform.scale, transform.scale);
   ctx.font         = `600 ${fontSize}px Inter, sans-serif`;
   ctx.textAlign    = 'center';
   ctx.textBaseline = 'bottom';
 
   for (let i = 0; i < subs.length; i++) {
     const text = subs[i].text || '';
-    const y    = cssH - 32 - i * (fontSize + 8);
+    const y    = height - 32 - i * (fontSize + 8);
     const metrics = ctx.measureText(text);
     const pad = 12;
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(cssW / 2 - metrics.width / 2 - pad, y - fontSize - 4, metrics.width + pad * 2, fontSize + 8);
+    ctx.fillRect(width / 2 - metrics.width / 2 - pad, y - fontSize - 4, metrics.width + pad * 2, fontSize + 8);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(text, cssW / 2, y);
+    ctx.fillText(text, width / 2, y);
   }
 
   ctx.restore();

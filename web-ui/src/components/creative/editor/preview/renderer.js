@@ -341,7 +341,8 @@ function drawElement(ctx, el, timeMs, transform, options = {}) {
   } else if (type === 'text') {
     drawText(ctx, el, sw, sh, scale);
   } else if (type === 'image' || type === 'img') {
-    drawImage(ctx, el, sw, sh, options);
+    const pending = drawImage(ctx, el, sw, sh, options);
+    if (pending) return pending.finally(() => ctx.restore());
   } else if (type === 'video') {
     if (options.awaitMedia) {
       return drawVideo(ctx, el, timeMs, sw, sh, options).finally(() => ctx.restore());
@@ -565,6 +566,7 @@ function drawImage(ctx, el, sw, sh, options = {}) {
     return;
   }
   const img = loadImage(src, options.markDirty);
+  if (options.awaitMedia && !img.naturalWidth) return img.decode().then(() => drawMediaFit(ctx, img, sw, sh, metaValue(el, 'fit', 'cover')));
   if (img.complete && img.naturalWidth > 0) {
     drawMediaFit(ctx, img, sw, sh, metaValue(el, 'fit', 'cover'));
   } else {
@@ -606,7 +608,9 @@ async function drawVideo(ctx, el, timeMs, sw, sh, options = {}) {
   const speed = Math.max(0.05, Number(el.meta?.speed) || 1);
   const video = loadVideo(src, options.markDirty);
   if (options.awaitMedia) {
+    if (video.error) throw new Error(`Cannot decode video: ${src}`);
     await waitForVideoReady(video);
+    if (video.error) throw new Error(`Cannot decode video: ${src}`);
   }
   const sourceDurationMs = Number.isFinite(video.duration) ? Math.max(0, video.duration * 1000) : Infinity;
   const sourceEndMs = Math.max(trimStartMs, sourceDurationMs - trimEndMs);
@@ -727,15 +731,28 @@ export function hitTestScene(sceneX, sceneY, scene, timeMs) {
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
+// Agent frame review uses media and scene coordinates, not a screenshot of the DOM.
+export async function renderReviewFrame(scene, comp, timeMs) {
+  const { width, height } = scene;
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  const source = sourceFrameAt(comp,timeMs);
+  const layer = source && { type:'video', x:0, y:0, width, height, zIndex:-Infinity,
+    meta:{source:source.clip.source.path, fit:source.clip.source.fit || 'cover', startMs:source.clip.inMs, trimStartMs:source.clip.trimStartMs} };
+  const doc = layer ? {...scene, background:source.clip.source.background || scene.background, elements:[layer,...(scene.elements || [])]} : scene;
+  await drawSceneToContext(canvas.getContext('2d'),doc,timeMs,{scale:1,panX:0,panY:0},{awaitMedia:true});
+  return canvas;
+}
+
 export async function drawSceneToContext(ctx, scene, timeMs, transform, options = {}) {
   const { scale, panX, panY } = transform;
   const cssW = options.cssW || (ctx.canvas?.width || 1);
   const cssH = options.cssH || (ctx.canvas?.height || 1);
 
-  drawBackground(ctx, scene, cssW, cssH);
+  if (!options.transparent) drawBackground(ctx, scene, cssW, cssH);
   if (!scene) return;
 
-  drawSceneBackground(ctx, scene, { scale, panX, panY });
+  if (!options.transparent) drawSceneBackground(ctx, scene, { scale, panX, panY });
   const hiddenTracks = new Set(options.hiddenTracks || []);
   options.sourceMonitor?.draw(ctx, hiddenTracks.has('video') ? null : sourceFrameAt(options.composition, timeMs), options.playing,
     panX, panY, (scene.width || 1920) * scale, (scene.height || 1080) * scale, options.composition?.background);

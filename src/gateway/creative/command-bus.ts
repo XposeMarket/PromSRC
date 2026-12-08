@@ -20,11 +20,19 @@ type PendingCreativeCommand = {
   createdAt: number;
   retryTimer?: NodeJS.Timeout;
   acknowledgedAt?: number;
+  bridgeId: string;
+  sessionId: string;
 };
 
 const pendingCreativeCommands = new Map<string, PendingCreativeCommand>();
-let creativeBridgeReadyAt = 0;
-let creativeBridgeDetails: { bridgeId?: string; sessionId?: string; mode?: string; surface?: string } = {};
+type Bridge = { bridgeId: string; sessionId: string; mode?: string; surface?: string; readyAt: number };
+const bridges = new Map<string, Bridge>();
+
+function liveBridges() {
+  const now = Date.now();
+  for (const [id, bridge] of bridges) if (now - bridge.readyAt > CREATIVE_BRIDGE_READY_TTL_MS) bridges.delete(id);
+  return [...bridges.values()];
+}
 const CREATIVE_BRIDGE_READY_TTL_MS = 45_000;
 const DEFAULT_CREATIVE_COMMAND_TIMEOUT_MS = 8000;
 const MAX_CREATIVE_COMMAND_TIMEOUT_MS = 720000;
@@ -56,16 +64,19 @@ export async function sendCreativeCommand(
 
   const commandId = createCommandId();
   const timeoutMs = normalizeCreativeCommandTimeoutMs(options.timeoutMs);
-  const bridgeAgeMs = creativeBridgeReadyAt ? Date.now() - creativeBridgeReadyAt : Number.POSITIVE_INFINITY;
-  if (bridgeAgeMs > CREATIVE_BRIDGE_READY_TTL_MS) {
+  const live = liveBridges();
+  // Prefer the editor already displaying this session. Preserve channel-to-desktop
+  // dispatch only when there is one unambiguous client available.
+  const bridge = live.find(b => b.sessionId === sessionId) || (live.length === 1 ? live[0] : null);
+  if (!bridge) {
     return {
       commandId,
       sessionId,
       success: false,
       code: 'CREATIVE_EDITOR_UNAVAILABLE',
       readiness: 'unavailable',
-      error: 'CREATIVE_EDITOR_UNAVAILABLE: No live UI client has registered the Creative editor command handler. Open or reload the Prometheus Chat/Creative page, then retry. A generic WebSocket connection is not sufficient. CLI HyperFrames tools remain available without the editor bridge.',
-      data: { bridge: { ready: false, lastReadyAt: creativeBridgeReadyAt || null, ...creativeBridgeDetails } },
+      error: live.length ? 'CREATIVE_EDITOR_UNAVAILABLE: Multiple editors are connected and none is displaying this chat. Open this chat in the intended editor and retry.' : 'CREATIVE_EDITOR_UNAVAILABLE: No live UI client has registered the Creative editor command handler. Open or reload the Prometheus Chat/Creative page, then retry. A generic WebSocket connection is not sufficient. CLI HyperFrames tools remain available without the editor bridge.',
+      data: { bridge: { ready: false, availableClients: live.length } },
     };
   }
 
@@ -81,12 +92,12 @@ export async function sendCreativeCommand(
         code: 'CREATIVE_EDITOR_TIMEOUT',
         readiness: 'unresponsive',
         error: pending?.acknowledgedAt
-          ? `CREATIVE_EDITOR_TIMEOUT: Creative bridge ${creativeBridgeDetails.bridgeId || '(unknown)'} received "${command}" but did not finish within ${timeoutMs}ms. The editor handler may have crashed or hung.`
-          : `CREATIVE_EDITOR_DELIVERY_TIMEOUT: Creative bridge ${creativeBridgeDetails.bridgeId || '(unknown)'} registered but never acknowledged "${command}" within ${timeoutMs}ms. Reload the Prometheus Chat/Creative page and retry.`,
-        data: { bridge: { ...creativeBridgeDetails, acknowledged: !!pending?.acknowledgedAt, acknowledgedAt: pending?.acknowledgedAt || null } },
+          ? `CREATIVE_EDITOR_TIMEOUT: Creative bridge ${bridge.bridgeId} received "${command}" but did not finish within ${timeoutMs}ms. The editor handler may have crashed or hung.`
+          : `CREATIVE_EDITOR_DELIVERY_TIMEOUT: Creative bridge ${bridge.bridgeId} registered but never acknowledged "${command}" within ${timeoutMs}ms. Reload the Prometheus Chat/Creative page and retry.`,
+        data: { bridge: { ...bridge, acknowledged: !!pending?.acknowledgedAt, acknowledgedAt: pending?.acknowledgedAt || null } },
       });
     }, timeoutMs);
-    pendingCreativeCommands.set(commandId, { resolve, timer, createdAt: Date.now() });
+    pendingCreativeCommands.set(commandId, { resolve, timer, bridgeId: bridge.bridgeId, sessionId, createdAt: Date.now() });
   });
 
   const wireMessage = {
@@ -96,7 +107,7 @@ export async function sendCreativeCommand(
     creativeMode: mode,
     command,
     payload: options.payload || {},
-    targetBridgeId: creativeBridgeDetails.bridgeId,
+    targetBridgeId: bridge.bridgeId,
     timestamp: Date.now(),
   };
   broadcastWS(wireMessage);
@@ -115,30 +126,34 @@ export async function sendCreativeCommand(
   return resultPromise;
 }
 
+export function forgetCreativeBridge(bridgeId: string): void { bridges.delete(bridgeId); }
+
 export function markCreativeBridgeReady(message: any): void {
-  creativeBridgeReadyAt = Date.now();
-  creativeBridgeDetails = {
-    bridgeId: String(message?.bridgeId || '').trim() || undefined,
-    sessionId: String(message?.sessionId || '').trim() || undefined,
+  const bridgeId = String(message?.bridgeId || '').trim();
+  if (!bridgeId) return;
+  liveBridges();
+  bridges.set(bridgeId, {
+    readyAt: Date.now(), bridgeId,
+    sessionId: String(message?.sessionId || '').trim(),
     mode: String(message?.creativeMode || '').trim() || undefined,
     surface: String(message?.surface || '').trim() || undefined,
-  };
+  });
 }
 
 export function handleCreativeCommandAck(message: any): boolean {
   const commandId = String(message?.commandId || '').trim();
   const bridgeId = String(message?.bridgeId || '').trim();
   const pending = pendingCreativeCommands.get(commandId);
-  if (!pending || (creativeBridgeDetails.bridgeId && bridgeId !== creativeBridgeDetails.bridgeId)) return false;
+  if (!pending || bridgeId !== pending.bridgeId) return false;
   pending.acknowledgedAt = Date.now();
   if (pending.retryTimer) clearInterval(pending.retryTimer);
   pending.retryTimer = undefined;
   return true;
 }
 
-export function getCreativeBridgeReadiness(): { ready: boolean; lastReadyAt: number | null; ageMs: number | null; details: typeof creativeBridgeDetails } {
-  const ageMs = creativeBridgeReadyAt ? Date.now() - creativeBridgeReadyAt : null;
-  return { ready: ageMs != null && ageMs <= CREATIVE_BRIDGE_READY_TTL_MS, lastReadyAt: creativeBridgeReadyAt || null, ageMs, details: { ...creativeBridgeDetails } };
+export function getCreativeBridgeReadiness() {
+  const latest = liveBridges().sort((a,b) => b.readyAt - a.readyAt)[0];
+  return { ready: !!latest, lastReadyAt: latest?.readyAt ?? null, ageMs: latest ? Date.now() - latest.readyAt : null, details: { ...latest } };
 }
 
 export function normalizeCreativeCommandTimeoutMs(input: any): number {
@@ -153,7 +168,7 @@ export function handleCreativeCommandResult(message: any): boolean {
   const commandId = String(message?.commandId || '').trim();
   if (!commandId) return false;
   const pending = pendingCreativeCommands.get(commandId);
-  if (!pending) return false;
+  if (!pending || message.bridgeId !== pending.bridgeId || message.sessionId !== pending.sessionId) return false;
   pendingCreativeCommands.delete(commandId);
   clearTimeout(pending.timer);
   if (pending.retryTimer) clearInterval(pending.retryTimer);

@@ -23,6 +23,9 @@ import {
   type CreativeComposition,
   type CreativeAudioTrack,
 } from '../contracts';
+import { visibleTimelineSpans } from './timeline-spans';
+import { renderEditorOverlay } from './editor-overlays';
+import { assembleTimeline, hasAudioStream } from './timeline-assembly';
 import { launchCreativeChromium } from '../playwright-runtime';
 import { wrapForIframePreview } from '../hyperframes-bridge';
 import { resolveRuntimeBinary } from '../../../runtime/dependencies';
@@ -237,7 +240,7 @@ async function renderSourceVideoSegment(
     ...sourceVideoEncoderArgs(encoder, format),
     '-pix_fmt', 'yuv420p',
     ...(format === 'mp4' ? ['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'] : ['-c:a', 'libopus']),
-    '-shortest', outFile,
+    outFile,
   ];
   const encoder = format === 'mp4' ? await selectSourceVideoEncoder() : 'libx264';
   onProgress?.({ phase: 'encode', clipId: clip.id, message: `Rendering source video directly with FFmpeg (${encoder}).` });
@@ -529,34 +532,19 @@ async function encodeFrames(framesDir: string, outFile: string, fps: number, for
   await runFfmpeg(args, onLog);
 }
 
-async function concatVideos(segmentFiles: string[], outFile: string, format: 'mp4' | 'webm'): Promise<void> {
-  const concatList = path.join(path.dirname(outFile), 'concat.txt');
-  fs.writeFileSync(concatList, segmentFiles.map((f) => `file '${f.replace(/'/g, "'\\''").replace(/\\/g, '/')}'`).join('\n'), 'utf-8');
-  const args = [
-    '-y',
-    '-f', 'concat',
-    '-safe', '0',
-    '-i', concatList,
-    '-c', 'copy',
-    outFile,
-  ];
-  await runFfmpeg(args);
-}
 
-async function muxAudio(videoFile: string, audioTracks: CreativeAudioTrack[], workspacePath: string, outFile: string, format: 'mp4' | 'webm'): Promise<void> {
-  if (!audioTracks.length) {
-    fs.copyFileSync(videoFile, outFile);
-    return;
-  }
-  const args: string[] = ['-y', '-i', videoFile];
+async function muxAudio(videoFile: string, audioTracks: CreativeAudioTrack[], workspacePath: string, outFile: string, format: 'mp4' | 'webm', overlay: string | null, fps: number): Promise<void> {
+  const args = ['-y', '-f', 'concat', '-safe', '0', '-i', videoFile];
   const filterParts: string[] = [];
-  const audioInputs: string[] = [];
+  const audioInputs = ['[0:a]'];
   let audioIdx = 0;
   for (const track of audioTracks) {
     const src = track.source;
     if (!src) continue;
     const absPath = path.isAbsolute(src) ? src : path.resolve(workspacePath, src);
-    if (!fs.existsSync(absPath)) continue;
+    if (track.muted) continue;
+    ensureInside(workspacePath, absPath);
+    if (!fs.existsSync(absPath)) throw new Error(`Audio file not found: ${src}`);
     args.push('-i', absPath);
     audioIdx += 1;
     const inputIdx = audioIdx; // 1, 2, 3 ... (0 is the video)
@@ -567,7 +555,8 @@ async function muxAudio(videoFile: string, audioTracks: CreativeAudioTrack[], wo
     const volume = Number(track.volume);
     const volumeLin = Number.isFinite(volume) ? Math.max(0, volume) : 1;
     const filters: string[] = [];
-    if (trimStart > 0) filters.push(`atrim=start=${trimStart},asetpts=PTS-STARTPTS`);
+    const length = Math.max(0, Number(track.durationMs) || 0) / 1000;
+    filters.push(`atrim=start=${trimStart}${length ? `:duration=${length}` : ''},asetpts=PTS-STARTPTS`);
     if (startSec > 0) filters.push(`adelay=${Math.round(startSec * 1000)}|${Math.round(startSec * 1000)}`);
     if (fadeInSec > 0) filters.push(`afade=t=in:st=${startSec}:d=${fadeInSec}`);
     if (fadeOutSec > 0) {
@@ -576,24 +565,24 @@ async function muxAudio(videoFile: string, audioTracks: CreativeAudioTrack[], wo
       filters.push(`afade=t=out:st=${outStart}:d=${fadeOutSec}`);
     }
     if (volumeLin !== 1) filters.push(`volume=${volumeLin}`);
-    if (track.muted) filters.push('volume=0');
-    const chain = filters.length ? filters.join(',') : 'anull';
+
+    const chain = [...filters, 'apad'].join(',');
     filterParts.push(`[${inputIdx}:a]${chain}[a${inputIdx}]`);
     audioInputs.push(`[a${inputIdx}]`);
   }
-  if (audioInputs.length === 0) {
-    fs.copyFileSync(videoFile, outFile);
-    return;
-  }
   const mixFilter = audioInputs.length === 1
     ? `${audioInputs[0]}acopy[aout]`
-    : `${audioInputs.join('')}amix=inputs=${audioInputs.length}:dropout_transition=0[aout]`;
+    : `${audioInputs.join('')}amix=inputs=${audioInputs.length}:duration=first:dropout_transition=0,volume=${audioInputs.length}[aout]`;
+  if (overlay) {
+    args.push('-framerate',String(fps),'-i',overlay);
+    filterParts.push(`[0:v][${audioIdx+1}:v]overlay=shortest=1[vout]`);
+  }
   const filterComplex = [...filterParts, mixFilter].join(';');
   args.push(
     '-filter_complex', filterComplex,
-    '-map', '0:v',
+    '-map', overlay ? '[vout]' : '0:v',
     '-map', '[aout]',
-    '-c:v', 'copy',
+    ...(overlay || format === 'webm' ? sourceVideoEncoderArgs('libx264', format) : ['-c:v','copy']),
     '-c:a', format === 'mp4' ? 'aac' : 'libopus',
     '-b:a', '192k',
     '-shortest',
@@ -612,17 +601,20 @@ export async function renderComposition(options: RenderCompositionOptions): Prom
     .filter((c) => videoTrackIds.has(c.trackId))
     .sort((a, b) => a.inMs - b.inMs);
 
-  if (videoClips.length === 0) {
+  if (!videoClips.length && !comp.meta?.editorScene) {
     throw new Error('Composition has no video clips to render.');
   }
 
   const workdir = makeWorkdir(comp.id);
   if (onProgress) onProgress({ phase: 'prepare', message: `workdir=${workdir}` });
 
-  const segmentFiles: string[] = [];
+  const spans = visibleTimelineSpans(comp);
+  const visible = new Set(spans.map(span => span.clip));
+  const segments = new Map<string, string>();
   try {
     for (let i = 0; i < videoClips.length; i++) {
       const clip = videoClips[i];
+      if (!visible.has(clip)) continue;
       const clipFramesDir = path.join(workdir, `clip_${String(i).padStart(3, '0')}_frames`);
       const clipSegmentFile = path.join(workdir, `clip_${String(i).padStart(3, '0')}.${format}`);
       if (clip.lane === 'source-video') {
@@ -634,20 +626,26 @@ export async function renderComposition(options: RenderCompositionOptions): Prom
         // Free disk: delete frames after encode
         try { fs.rmSync(clipFramesDir, { recursive: true, force: true }); } catch {}
       }
-      segmentFiles.push(clipSegmentFile);
+      segments.set(clip.id, clipSegmentFile);
     }
 
-    const concatFile = path.join(workdir, `concat.${format}`);
-    if (onProgress) onProgress({ phase: 'concat' });
-    if (segmentFiles.length === 1) {
-      fs.copyFileSync(segmentFiles[0], concatFile);
-    } else {
-      await concatVideos(segmentFiles, concatFile, format);
-    }
+    onProgress?.({ phase: 'concat' });
+    const concatFile = await assembleTimeline(comp, spans, segments, workdir, runFfmpeg);
 
     if (onProgress) onProgress({ phase: 'mux' });
     ensureDir(path.dirname(outputPath));
-    await muxAudio(concatFile, comp.audioTracks || [], workspacePath, outputPath, format);
+    const tracks = [...comp.audioTracks];
+    for (const clip of comp.meta?.editorAudio || []) {
+      const source = clip.path || (String(clip.source).startsWith('/api/canvas/inline?') ? new URL(clip.source,'http://localhost').searchParams.get('path') : clip.source);
+      if (clip.optional && source) {
+        const mediaPath = path.resolve(workspacePath, source);
+        ensureInside(workspacePath,mediaPath);
+        if (!await hasAudioStream(mediaPath)) continue;
+      }
+      tracks.push({...clip,source});
+    }
+    const overlay = await renderEditorOverlay(comp, workspacePath, workdir);
+    await muxAudio(concatFile, tracks, workspacePath, outputPath, format, overlay, comp.frameRate);
 
     if (onProgress) onProgress({ phase: 'done', ratio: 1 });
 
@@ -658,8 +656,8 @@ export async function renderComposition(options: RenderCompositionOptions): Prom
       width: comp.width,
       height: comp.height,
       frameRate: comp.frameRate,
-      clipCount: videoClips.length,
-      audioTrackCount: (comp.audioTracks || []).filter((t) => t.source).length,
+      clipCount: videoClips.length + (comp.meta?.editorScene?.elements || []).filter((el: any) => el.type !== 'audio').length,
+      audioTrackCount: tracks.filter(t => t.source && !t.muted).length,
     };
   } finally {
     // Best-effort cleanup. Keep the workdir on failure for debugging.

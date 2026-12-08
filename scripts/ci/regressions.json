@@ -379,6 +379,12 @@
       "seconds": 1
     },
     {
+      "name": "Route Creative commands to the matching editor and verify its receipts",
+      "run": "node scripts/test-creative-command-bus.js",
+      "needs": ["backend"],
+      "seconds": 2
+    },
+    {
       "name": "Verify Creative video timeline interactions",
       "needs": ["web-ui"],
       "run": "node scripts/test-creative-video-timeline-interactions.mjs",

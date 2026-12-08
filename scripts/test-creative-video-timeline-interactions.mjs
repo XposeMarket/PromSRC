@@ -202,10 +202,12 @@ runInNewContext(section(desktop, 'function sendCreativeCommandResult(', 'functio
   wsSend: (m) => sent.push(m),
   summarizeCreativeSceneForCommand: () => { throw Error('bare refusal must not summarize the scene'); },
   getCreativeCommandSelectedElement: () => { throw Error('bare refusal must not read the selection'); },
+  CREATIVE_BRIDGE_ID: 'bridge-fixture',
 }));
 state.sendCreativeCommandResult({ commandId: 'c1', sessionId: 'chat-b' }, { success: false, bare: true, error: 'refused' });
 assert.deepEqual(Object.keys(sent[0]).filter((k) => /scene|selected|snapshot/i.test(k)), [], 'bare receipt carries no scene/selectedElement/snapshot');
 assert.equal(sent[0].sessionId, 'chat-b');
+assert.equal(sent[0].bridgeId, 'bridge-fixture', 'the gateway drops refusals that are not pinned to the commanded bridge');
 console.log('[shared editor] overlapping chat-B composition commands are refused bare, before activation, without touching chat A');
 
 // Named sequence identity is stored per chat and restored on chat switch; the getter never overwrites it.
@@ -284,3 +286,45 @@ for (const bad of ['/etc/x.mp4', 'C:\\x.mp4', '../x.mp4', { toString: () => 'x.m
 }
 assert.equal(snapshot(), before, 'rejected source paths must not add clips');
 console.log('[shared editor] source-video clips require workspace-relative string paths');
+
+// Clip edits and legacy audio coexist. Snapshotting must not destroy the live document.
+const {snapshotEditorTimeline} = await import('../web-ui/src/components/creative/editor/preview/timelineAudio.js');
+const scene = {durationMs:2500,elements:[{id:'voice',type:'audio',meta:{source:'voice.wav',startMs:800,endMs:2100,trimStartMs:200}}],captions:[{startMs:1000,endMs:1500,text:'test'}]};
+const composition = {durationMs:1000,clips:[],audioTracks:[{source:'voice.wav'},{source:'music.wav'}]};
+const mixed = snapshotEditorTimeline(composition,scene);
+assert.deepEqual(mixed.audioTracks,[{source:'music.wav'}]);
+assert.equal(mixed.meta.editorAudio[0].durationMs,1300);
+assert.equal(mixed.meta.editorAudio[0].trimStartMs,200);
+assert.equal(mixed.meta.editorScene.captions[0].text,'test');
+assert.equal(mixed.durationMs,2500);
+assert.equal(composition.audioTracks.length,2);
+
+// Agent captions are first-class Captions-panel entries, including explicit zero time.
+Object.assign(state,{creativeSceneDoc:{elements:[],captions:[]},creativeTimelineMs:800,getCreativeTimelineDurationMs:()=>2500,commitCreativeCommandDoc(doc){state.creativeSceneDoc=doc;}});
+const sub = await command('timeline',{action:'caption',text:'Editor caption',startMs:0,clipDurationMs:900});
+assert.equal(sub.startMs,0);
+assert.equal(sub.endMs,900);
+assert.equal(state.creativeSceneDoc.captions[0].id,sub.captionId);
+assert.equal(state.creativeSceneDoc.elements.length,0);
+
+// A mounted caption must still exist after its model turn refreshes the chat.
+let mountedDoc = { elements: [], captions: [] };
+state.window.prometheusCreativeEditor.getScene = () => mountedDoc;
+state.window.prometheusCreativeEditor.applySceneEdit = (op, opts) => {
+  assert.equal(op.op, 'set-scene');
+  assert.equal(opts.refreshCaptions, true);
+  mountedDoc = { ...mountedDoc, ...op.patch };
+};
+const mountedCaption = await command('timeline', { action:'caption', text:'Mounted caption', startMs:1000, clipDurationMs:2000 });
+assert.equal(mountedDoc.captions[0].id, mountedCaption.captionId);
+assert.equal(mountedDoc.captions[0].endMs, 3000);
+const refreshScene = section(desktop, '    const hasLocalVideoEdit =', '    sess.creativeSelectedId = s.creativeSelectedId');
+const afterRefresh = (sess, s) => { runInNewContext(refreshScene, { sess, s }); return sess.creativeSceneDoc; };
+const emptyDoc = { elements: [], captions: [] };
+const local = { creativeMode:'video', videoSceneIntentionallyEmpty:false, creativeSceneDoc:mountedDoc };
+assert.equal(afterRefresh(local, {}), mountedDoc);
+assert.equal(afterRefresh(local, { creativeSceneDoc:emptyDoc }), mountedDoc);
+assert.equal(afterRefresh({ ...local, videoSceneIntentionallyEmpty:true, creativeSceneDoc:emptyDoc }, { creativeSceneDoc:mountedDoc }), emptyDoc);
+assert.equal(afterRefresh({ creativeMode:'video' }, { creativeSceneDoc:emptyDoc }), emptyDoc);
+assert.equal(afterRefresh({ ...local, creativeMode:'image' }, {}), null);
+console.log('[shared editor] mounted caption invalidation and session-scoped refresh ownership passed');
