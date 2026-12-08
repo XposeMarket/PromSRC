@@ -1,0 +1,34 @@
+name: Windows PR gate regressions
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/pr-finish.ps1'
+      - 'scripts/test-pr-finish-gates.mjs'
+      - 'scripts/pr-open-conflicts*.ps1'
+      - '.github/workflows/windows-pr-gates.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/pr-finish.ps1'
+      - 'scripts/test-pr-finish-gates.mjs'
+      - 'scripts/pr-open-conflicts*.ps1'
+      - '.github/workflows/windows-pr-gates.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pr-gates:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exercise PR preflight in temporary repositories
+        run: node scripts/test-pr-finish-gates.mjs
+      - name: Exercise open-branch conflict checks
+        shell: powershell
+        run: ./scripts/pr-open-conflicts.regression.ps1
