@@ -886,6 +886,16 @@
       "name": "Verify native desktop loop latency: stable same-session UIA snapshot paging (stale/recycled/foreign refusal), in-memory find_and_act matching, and action/verification fast paths",
       "run": ["npx tsx src/gateway/desktop/accessibility-snapshot.regression.ts", "npx tsx src/gateway/desktop/action-latency.regression.ts"],
       "seconds": 8
+    },
+    {
+      "name": "Agent context edit history",
+      "run": "npx tsx src/gateway/context/edit-log.regression.ts",
+      "seconds": 4
+    },
+    {
+      "name": "Agent context compaction pressure",
+      "run": "npx tsx src/gateway/context/compaction-pressure.regression.ts",
+      "seconds": 4
     }
   ]
 }
