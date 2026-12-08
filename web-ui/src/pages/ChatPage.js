@@ -15295,6 +15295,9 @@ function renderChatMessages() {
 
   if (!splitActive && visibleHistory.length === 0 && !voicePendingHtml) {
     if (chatView) chatView.classList.add('chat-empty');
+    // Closing a split on an empty chat lands here; the split grid class used to
+    // survive and park the landing in the left half (Raul, Dec 8 2026).
+    container.classList.remove('side-chat-split-shell');
     if (sessionLoadNotice) {
       setInnerHTMLPreservingVisuals(container, sessionLoadNotice);
       syncChatWelcomeState();
@@ -18897,20 +18900,22 @@ function backgroundAgentEventsToLiveTraceEntries(events = []) {
       if (action) applyToolActivityEvent(trace, 'progress', payload);
       return;
     }
+    // Stream chunks keep their own whitespace (see mergeBackgroundReasoningSummary).
     if (eventType === 'reasoning_summary' || eventType === 'reasoning_summary_delta' || eventType === 'reasoning_delta') {
-      const text = String(extra.thinking || extra.text || extra.message || entry.content || '').trim();
+      const text = String(extra.thinking || extra.text || extra.message || entry.content || '');
       mergeBackgroundReasoningSummary(trace, text, {
         ...extra,
         source: 'reasoning_summary',
         visibility: 'summary',
         reasoningKind: 'summary',
-      }, index, { delta: eventType.endsWith('_delta') });
+      }, entry.id || index, { delta: eventType.endsWith('_delta'), legacy: !extra.raw });
       return;
     }
     if (eventType === 'thinking' || eventType === 'agent_thought' || eventType === 'thinking_delta' || entry.type === 'think') {
-      const text = String(extra.thinking || extra.text || entry.content || '').trim();
+      const rawThought = String(extra.thinking || extra.text || entry.content || '');
+      const text = eventType === 'thinking_delta' ? rawThought : rawThought.trim();
       const visibility = chatProgressVisibility({ ...extra, type: eventType || entry.type });
-      if (!text || visibility === 'private') return;
+      if (!text.trim() || visibility === 'private') return;
       const previous = trace[trace.length - 1];
       const visibleExtra = {
         ...extra,
@@ -18919,13 +18924,14 @@ function backgroundAgentEventsToLiveTraceEntries(events = []) {
         ...(visibility === 'summary' ? { reasoningKind: 'summary' } : { reasoningKind: 'full_thought' }),
       };
       if (visibility === 'summary') {
-        mergeBackgroundReasoningSummary(trace, text, extra, index, { delta: eventType === 'thinking_delta' });
-      } else if (previous?.type === 'think' && previous.extra?.source === visibleExtra.source && !/[.!?:]\s*$/.test(previous.text || '')) {
+        mergeBackgroundReasoningSummary(trace, text, extra, entry.id || index, { delta: eventType === 'thinking_delta', legacy: !extra.raw });
+      } else if (previous?.type === 'think' && previous.extra?.source === visibleExtra.source
+        && (eventType === 'thinking_delta' || !/[.!?:]\s*$/.test(previous.text || ''))) {
         previous.text = `${previous.text || ''}${text}`;
         previous.extra = visibleExtra;
       } else {
         trace.push({
-          id: `background_trace_${index}`,
+          id: entry.id || `background_trace_${index}`,
           type: 'think',
           text,
           ts: String(entry.ts || ''),
@@ -19011,17 +19017,19 @@ function backgroundSpawnProcessEntryFromEventLegacy(msg = {}) {
         }
         : null;
     }
+    // Deltas keep their whitespace: a space-only or mid-word chunk is content.
     case 'thinking_delta': {
-      const text = String(msg.thinking || msg.text || '').trim();
+      const text = String(msg.thinking || msg.text || '');
       const visibility = chatProgressVisibility(msg);
       return text && visibility !== 'private'
-        ? { ts, type: 'think', actor: 'Background Agent', content: text.slice(0, 220), extra: { ...extra, source: 'reasoning_summary', visibility } }
+        ? { ts, type: 'think', actor: 'Background Agent', content: text, extra: { ...extra, source: 'reasoning_summary', visibility } }
         : null;
     }
     case 'reasoning_summary':
     case 'reasoning_summary_delta':
     case 'reasoning_delta': {
-      const text = String(msg.thinking || msg.text || msg.message || msg.summary || '').trim();
+      const rawSummary = String(msg.thinking || msg.text || msg.message || msg.summary || '');
+      const text = eventType === 'reasoning_summary' ? rawSummary.trim() : rawSummary;
       return text
         ? {
           ts,

@@ -306,11 +306,14 @@ export function normalizeBackgroundAgentEvent(event = {}) {
   if (!content && !source.type && !source.eventType) return null;
   const streamId = String(source.streamId || data.streamId || '').trim();
   const seq = Math.max(0, Math.floor(Number(source.seq || data.seq || 0)) || 0);
+  // Folded text deltas span seq..seqEnd (desktop-background-agent-work.js).
+  const seqEnd = Math.max(0, Math.floor(Number(source.seqEnd || 0)) || 0);
   const eventId = String(source.id || source.eventId || data.eventId || (streamId && seq ? `background_trace_${streamId}_${seq}` : '')).trim();
   const extra = source.extra && typeof source.extra === 'object' ? source.extra : data;
   return {
     id: eventId || undefined,
     seq: seq || undefined,
+    ...(seqEnd > seq ? { seqEnd } : {}),
     streamId: streamId || undefined,
     at: Number(source.at || data.at || 0) || undefined,
     ts: String(source.ts || source.time || '').trim(),
@@ -499,7 +502,9 @@ export function mergeBackgroundAgentEvents(existing = [], incoming = []) {
     if (!normalized) return;
     const key = backgroundAgentEventKey(normalized);
     const previous = byKey.get(key);
-    byKey.set(key, previous ? { ...previous, ...normalized, extra: { ...(previous.extra || {}), ...(normalized.extra || {}) } } : normalized);
+    // Folds sharing a first seq: the longer one wins whole (no stale seqEnd/text mix).
+    if (previous?.seqEnd > (normalized.seqEnd || 0)) return;
+    byKey.set(key, previous && !normalized.seqEnd ? { ...previous, ...normalized, extra: { ...(previous.extra || {}), ...(normalized.extra || {}) } } : normalized);
   };
   (Array.isArray(existing) ? existing : []).forEach(add);
   (Array.isArray(incoming) ? incoming : []).forEach(add);
@@ -593,19 +598,13 @@ export function persistBackgroundAgentWork(record = {}, options = {}) {
     const previous = records[index];
     const previousLastSeq = Number(previous.lastSeq || 0);
     const normalizedLastSeq = Number(normalized.lastSeq || 0);
-    const sameStream = Boolean(normalized.streamId)
-      && normalized.streamId === String(previous.streamId || '').trim();
     const previousEvents = Array.isArray(previous.events) ? previous.events : [];
-    const hasCompleteEventBuffer = normalized.events.length >= previousEvents.length;
     records[index] = {
       ...previous,
       ...normalized,
-      // The live lane already owns an ordered append-only process buffer. Keep
-      // that hot path cheap and reserve the Map/sort merge for replayed or
-      // out-of-order frames.
-      events: sameStream && normalizedLastSeq > previousLastSeq && hasCompleteEventBuffer
-        ? normalized.events.slice(-1200)
-        : mergeBackgroundAgentEvents(previousEvents, normalized.events),
+      // Always merge (seq-aware): neither the event count nor lastSeq proves a
+      // live buffer complete; a reloaded page's buffer starts mid-run.
+      events: mergeBackgroundAgentEvents(previousEvents, normalized.events),
       liveTraceEntries: mergeBackgroundAgentTraceEntries(previous.liveTraceEntries, normalized.liveTraceEntries),
       steerMessages: mergeBackgroundAgentSteerMessages(previous.steerMessages, normalized.steerMessages),
       backgroundSessionId: normalized.backgroundSessionId || previous.backgroundSessionId,

@@ -5,7 +5,12 @@ export function watchDesktopSendControl(doc) {
   const button = area?.querySelector('#send-btn');
   if (!button) return;
   const observer = new MutationObserver(() => {
-    if (!area.isConnected || area.contains(button) || doc.getElementById('send-btn')) return;
+    if (!area.isConnected || area.contains(button)) return;
+    // A re-rendered main composer owns its own Send; leave that one alone. The
+    // original node is pulled back even while still connected elsewhere (a split
+    // pane's composer), because closing that pane would delete it.
+    const current = doc.getElementById('send-btn');
+    if (current && current !== button && area.contains(current)) return;
     const host = area.querySelector(area.classList.contains('ea-minimal-composer') ? ':scope > .agent-toggle' : ':scope > .chat-input-row');
     if (!host) return;
     host.append(button);

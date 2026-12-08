@@ -48,6 +48,38 @@ try {
   assert.deepEqual(posts.map(p => p.message), ['First keyboard message', 'Second click message']);
   assert.equal(posts[0].sessionId, posts[1].sessionId);
   assert.notEqual(posts[0].clientRequestId, posts[1].clientRequestId);
+  // Split pane open (Raul, Dec 8 2026): the pane's composer sits inside
+  // #chat-messages, before the main one. Remounting the minimal composer must
+  // not move the real Send/Stop into it, and closing the pane must not take it.
+  await page.evaluate(async () => {
+    const mod = await import('/src/chat/external-agent-composer.js');
+    mod.mountMinimalAgentComposer(false);
+    const pane = document.createElement('section');
+    pane.className = 'side-chat-pane';
+    pane.innerHTML = '<div class="chat-input-area unified-desktop-chat-composer" data-canonical-secondary-composer="1"><div class="chat-input-row"><button class="send-btn" type="button">x</button></div><div class="agent-toggle"></div></div>';
+    document.getElementById('chat-messages').prepend(pane);
+    mod.mountMinimalAgentComposer(true);
+    window.__splitPane = pane;
+  });
+  assert.equal(await page.evaluate(() => document.querySelector('#chat-view > .chat-input-area').contains(window.originalSend)), true, 'Send stays in the main composer while a split pane is open');
+  // Even if something does move it into a pane composer, the watcher pulls it back.
+  await page.evaluate(() => window.__splitPane.querySelector('.agent-toggle').append(window.originalSend));
+  await page.waitForFunction(() => document.querySelector('#chat-view > .chat-input-area').contains(window.originalSend));
+  await page.evaluate(() => window.__splitPane.remove());
+  assert.equal(await page.evaluate(() => document.getElementById('send-btn') === window.originalSend && window.originalSend.isConnected), true, 'closing the pane leaves Send/Stop in place');
+
+  // Closing a split on an empty chat: the landing must leave the split grid.
+  await page.evaluate(() => { window.newChatSession(); });
+  assert.equal(await page.evaluate(() => (window.chatHistory || []).length), 0, 'test starts from an empty new chat');
+  await page.evaluate(() => { document.getElementById('chat-messages').classList.add('side-chat-split-shell'); window.renderChatMessages(); });
+  const landing = await page.evaluate(() => ({
+    split: document.getElementById('chat-messages').classList.contains('side-chat-split-shell'),
+    glance: document.querySelector('#chat-welcome .pm-glance')?.getBoundingClientRect().left,
+    composer: document.querySelector('#chat-view > .chat-input-area').getBoundingClientRect().left,
+  }));
+  assert.equal(landing.split, false, 'empty-chat render drops the split grid class');
+  if (landing.glance !== undefined) assert.ok(Math.abs(landing.glance - landing.composer) <= 1, `landing shares the composer's left edge (${landing.glance} vs ${landing.composer})`);
+
   assert.deepEqual(errors, []);
   if (process.env.SEND_SHOTS) { mkdirSync(process.env.SEND_SHOTS, { recursive: true }); await page.screenshot({ path: path.join(process.env.SEND_SHOTS, 'recovered.png') }); }
   console.log('PASS: same-task keyboard send, recovered original clickable control, two distinct POSTs and rendered replies.');
