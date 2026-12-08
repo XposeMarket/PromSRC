@@ -36,6 +36,7 @@ export interface ScriptedReply {
 }
 
 export interface RecordedRequest {
+  schemaTokens: number;
   index: number;
   model: string;
   messages: ChatMessage[];
@@ -91,8 +92,12 @@ export class ScriptedProvider implements LLMProvider {
   }
 
   async chat(messages: ChatMessage[], model: string, options?: ChatOptions): Promise<ChatResult> {
+    // Lazy require (not import()): loads after the harness sets its isolated data dirs and shares
+    // the one module instance the runtime uses (check:stateful-imports guard).
+    const { estimateToolSchemaTokens } = require('../../providers/model-usage') as typeof import('../../providers/model-usage');
     const request: RecordedRequest = {
       index: this.requests.length,
+      schemaTokens: estimateToolSchemaTokens(options?.tools),
       model,
       messages: JSON.parse(JSON.stringify(messages ?? [])),
       toolNames: (options?.tools || [])
