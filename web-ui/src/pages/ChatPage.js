@@ -442,6 +442,7 @@ function setDesktopSessionLoadState(sessionId, status, details = {}) {
     code: String(details.code || '').trim(),
     statusCode: Number(details.statusCode || 0) || 0,
     gatewayUnavailable: details.gatewayUnavailable === true,
+    offerGatewayRestart: details.offerGatewayRestart === true,
   };
   desktopSessionLoadStates.set(sid, next);
   return next;
@@ -8043,7 +8044,10 @@ async function _loadSessionFromServer(id, options = {}) {
       // chat reloads it (opens always force a server refresh).
       return { ok: false, aborted: true };
     }
-    const gatewayUnavailable = isDesktopGatewayLoadError(error) || !error?.status;
+    // Only an explicit gateway signal (503 / GATEWAY_* code) counts as "gateway
+    // down". A status-less error is usually a slow history read or a network
+    // blip; Retry re-probes /api/health before claiming the gateway is gone.
+    const gatewayUnavailable = isDesktopGatewayLoadError(error);
     setDesktopSessionLoadState(id, 'error', {
       message: gatewayUnavailable
         ? 'Prometheus could not reach the desktop gateway. Your local copy is still safe.'
@@ -8944,18 +8948,56 @@ async function _openSession(id, generation) {
   return getChatSessionById(id) || sess || null;
 }
 
+async function probeDesktopGatewayHealth(timeoutMs = 4000) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetch('/api/health', { cache: 'no-store', signal: controller?.signal });
+    return response.ok === true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// "Retry loading" only ever re-fetches the chat. It must never restart the
+// gateway: a restart kills every running chat, job and agent, and a chat that
+// failed to load is almost always a slow/failed read on a healthy gateway.
+// When the gateway really does not answer /api/health, the notice offers a
+// separate, explicitly confirmed "Restart gateway" action instead.
 async function retryOpenSession(id = window.activeChatSessionId) {
   const sessionId = String(id || '').trim();
   if (!sessionId) return null;
-  const loadState = getDesktopSessionLoadState(sessionId);
-  if (loadState?.gatewayUnavailable && typeof window.prometheusGateway?.restart === 'function') {
+  setDesktopSessionLoadState(sessionId, 'loading', { message: 'Retrieving the conversation from Prometheus.' });
+  if (sessionId === window.activeChatSessionId) syncActiveChat();
+  const healthy = await probeDesktopGatewayHealth();
+  if (!healthy) {
+    setDesktopSessionLoadState(sessionId, 'error', {
+      message: 'The Prometheus gateway is not responding right now. Your local copy is still safe. Try again in a moment, or restart the gateway (this stops running chats and jobs).',
+      gatewayUnavailable: true,
+      offerGatewayRestart: typeof window.prometheusGateway?.restart === 'function',
+      code: 'GATEWAY_UNAVAILABLE',
+    });
+    if (sessionId === window.activeChatSessionId) syncActiveChat();
+    return { ok: false, gatewayUnavailable: true };
+  }
+  return openSession(sessionId);
+}
+
+async function restartGatewayForSession(id = window.activeChatSessionId) {
+  const sessionId = String(id || '').trim();
+  if (!sessionId || typeof window.prometheusGateway?.restart !== 'function') return null;
+  const confirmed = window.confirm?.('Restart the Prometheus gateway? Running chats, jobs and agents will be interrupted.') ?? false;
+  if (!confirmed) return null;
+  {
     setDesktopSessionLoadState(sessionId, 'loading', {
       message: 'Restarting the desktop gateway…',
     });
     if (sessionId === window.activeChatSessionId) syncActiveChat();
     let result;
     try {
-      result = await window.prometheusGateway.restart('Retry chat loading');
+      result = await window.prometheusGateway.restart('User restarted gateway from chat load notice');
     } catch (error) {
       result = { ok: false, error: String(error?.message || error || 'The desktop gateway could not be restarted.') };
     }
@@ -8963,6 +9005,7 @@ async function retryOpenSession(id = window.activeChatSessionId) {
       setDesktopSessionLoadState(sessionId, 'error', {
         message: String(result?.error || 'The desktop gateway could not be restarted. Your local copy is still safe.'),
         gatewayUnavailable: true,
+        offerGatewayRestart: true,
         code: String(result?.code || 'GATEWAY_UNAVAILABLE'),
       });
       if (sessionId === window.activeChatSessionId) syncActiveChat();
@@ -8971,7 +9014,6 @@ async function retryOpenSession(id = window.activeChatSessionId) {
     // backend is ready. Startup then restores this same selected session.
     return result;
   }
-  return openSession(sessionId);
 }
 
 async function openSession(id) {
@@ -14033,7 +14075,11 @@ function renderDesktopSessionLoadNotice(session, loadState = getDesktopSessionLo
     : 'Prometheus could not load this chat. Your local copy is still safe.');
   const retry = loading
     ? ''
-    : `<button type="button" class="chat-session-load-retry" onclick="retryOpenSession(${encodeInlineJsString(sessionId)})">Retry loading</button>`;
+    : `<button type="button" class="chat-session-load-retry" onclick="retryOpenSession(${encodeInlineJsString(sessionId)})">Retry loading</button>${
+      loadState.offerGatewayRestart && typeof window.prometheusGateway?.restart === 'function'
+        ? `<button type="button" class="chat-session-load-retry chat-session-load-restart" onclick="restartGatewayForSession(${encodeInlineJsString(sessionId)})">Restart gateway</button>`
+        : ''
+    }`;
   return `<section class="chat-session-load-notice chat-session-load-notice--${loading ? 'loading' : 'error'}" role="${loading ? 'status' : 'alert'}" aria-live="polite">
     <div class="chat-session-load-icon" aria-hidden="true">${loading ? '↻' : '!'}</div>
     <div class="chat-session-load-copy">
@@ -45084,6 +45130,7 @@ window.toggleSessionsEditMode = toggleSessionsEditMode;
 window.deleteChatSession = deleteChatSession;
 window.openSession = openSession;
 window.retryOpenSession = retryOpenSession;
+window.restartGatewayForSession = restartGatewayForSession;
 window.openPrometheusThreadLink = openPrometheusThreadLink;
 window.markSessionUnread = markSessionUnread;
 window.upsertAutomatedSession = upsertAutomatedSession;
