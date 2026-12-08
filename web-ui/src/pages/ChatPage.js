@@ -6120,7 +6120,7 @@ function applyBrowserEventState(msg, options = {}) {
   upsertBrowserSessionRecord(msg);
   if (!isBrowserEventForActiveSession(msg, { scope: 'visible' })) {
     renderBrowserCanvasSurface();
-    persistActiveChat();
+    scheduleHiddenBrowserEventPersist();
     return;
   }
   const state = getBrowserCanvasState();
@@ -8639,9 +8639,40 @@ function persistActiveChat() {
   window.chatSessions[idx].canvasFiles = canvasTabs
     .filter(t => t.diskPath)
     .map(t => ({ diskPath: t.diskPath, name: t.name }));
-  saveChatSessions();
-  if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
-  if (typeof window.updateStats === 'function') window.updateStats([]);
+  // The in-memory session above is updated synchronously; the expensive parts are
+  // coalesced. With several threads running, persistActiveChat fired per browser
+  // frame / mode / status event and each call JSON-serialized every session into
+  // localStorage (multi-MB) and rebuilt the sidebar on the UI thread. Lifecycle
+  // (pagehide / beforeunload / hidden) still flushes the pending save.
+  scheduleSaveChatSessions();
+  schedulePersistActiveChatUi();
+}
+
+// var: persistActiveChat may run during module init, before these lines (no TDZ).
+var _persistActiveChatStatsFrame = 0;
+function schedulePersistActiveChatUi() {
+  if (typeof window.scheduleSessionListRefresh === 'function') window.scheduleSessionListRefresh();
+  else if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
+  if (_persistActiveChatStatsFrame || typeof window.updateStats !== 'function') return;
+  const run = () => {
+    _persistActiveChatStatsFrame = 0;
+    if (typeof window.updateStats === 'function') window.updateStats([]);
+  };
+  _persistActiveChatStatsFrame = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame(run)
+    : setTimeout(run, 0);
+}
+
+// Browser events for a session the user is not viewing only touch the browser
+// session registry. Persist that at most once a second instead of per frame.
+var HIDDEN_BROWSER_EVENT_PERSIST_MS = 1000;
+var _hiddenBrowserEventPersistTimer = 0;
+function scheduleHiddenBrowserEventPersist() {
+  if (_hiddenBrowserEventPersistTimer) return;
+  _hiddenBrowserEventPersistTimer = setTimeout(() => {
+    _hiddenBrowserEventPersistTimer = 0;
+    persistActiveChat();
+  }, HIDDEN_BROWSER_EVENT_PERSIST_MS);
 }
 
 // Load terminal sessions from the server
@@ -47639,7 +47670,7 @@ wsEventBus.on('browser:frame', (msg) => {
   });
   if (!isBrowserEventForActiveSession(msg, { scope: 'visible' })) {
     renderBrowserCanvasSurface();
-    persistActiveChat();
+    scheduleHiddenBrowserEventPersist();
     return;
   }
   const state = getBrowserCanvasState();
