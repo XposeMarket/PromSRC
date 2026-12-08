@@ -4,7 +4,15 @@ import { autoNameSession, getLoadedSession } from '../../../session';
 
 const PREFIX = '[[prom-title:';
 const MAX_HEADER = 100;
-export const TITLE_HINT = `Optional sidebar name: when the topic is clear, you may start your normal response with one line [[prom-title:Short Specific Topic]] then a newline. Use 3–7 words, no secrets or personal details. Skip for greetings, uncertainty, or exact-format output. Never send just a name or call a tool for it.`;
+// Sent on every turn until a name sticks. It used to say "optional, you may" and
+// list uncertainty as a reason to skip, so models skipped it in ~3 of 4 chats
+// (Dec 2026 audit) and the sidebar fell back to the first words of the message.
+export const TITLE_HINT = [
+  '[CHAT NAME] This chat has no name yet. Name it in this reply: make the very first line of your first text exactly [[prom-title:Name In 3 To 7 Words]] followed by a newline, then write your normal answer.',
+  'Example first line: [[prom-title:E36 Rear Brake Upgrade]]',
+  'Name the user\'s actual topic in Title Case (3–7 words, no quotes, no secrets or personal details). A best guess is fine; a later turn cannot rename it. Prometheus strips this line before display, so the user never sees it.',
+  'Skip it only for a bare greeting with no topic, or when the user asked for exact-format output (code only, JSON only, a single word). Never reply with only the name and never call a tool for it.',
+].join('\n');
 
 const MAX_LEAD = 16;
 

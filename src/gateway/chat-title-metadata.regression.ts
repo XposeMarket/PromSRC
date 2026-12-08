@@ -6,9 +6,16 @@ import path from 'node:path';
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-title-'));
   process.env.PROMETHEUS_DATA_DIR = process.env.PROMETHEUS_CONFIG_DIR = process.env.PROMETHEUS_WORKSPACE_DIR = root;
-  const { TitlePass, beginChatTitle } = require('./routes/chat/pipeline/session-title') as typeof import('./routes/chat/pipeline/session-title');
+  const { TitlePass, beginChatTitle, TITLE_HINT } = require('./routes/chat/pipeline/session-title') as typeof import('./routes/chat/pipeline/session-title');
   const store = require('./session') as typeof import('./session');
   try {
+    // The hint must be a direct instruction, not an opt-in models routinely skip.
+    assert.doesNotMatch(TITLE_HINT, /\boptional\b|\byou may\b|uncertain/i, 'title hint must not read as optional');
+    assert.match(TITLE_HINT, /first line/i);
+    // Its example line must itself parse as a valid saved title.
+    const example = /Example first line: (\[\[prom-title:[^\]]+\]\])/.exec(TITLE_HINT)![1];
+    const ex = new TitlePass();
+    assert.deepEqual(ex.finish(`${example}\nAnswer`), { text: 'Answer', title: 'E36 Rear Brake Upgrade', markerOnly: false });
     const title = '修复 Phone Notifications', body = '```json\n{"a": "[[prom-title:literal]]"}\n```';
     const header = `[[prom-title:${title}]]\r\n`;
     for (const [raw, visible, name] of [
