@@ -11,10 +11,15 @@ export function backgroundSpawnCollapsedDetail(lane = {}, preview = String) {
     || (lane.result ? preview(lane.result, 120) : 'Working in parallel...');
 }
 
+// Same contract as the main chat's setDesktopLiveProgressNarration: transport
+// deltas are appended verbatim and a full summary replaces the open slot.
+// Chunks are never trimmed or whitespace-collapsed: providers split words and
+// separate summary items with "\n\n", so trimming produced "Set ting up the
+// h ero view.I'll write..." in the background side pane (Raul, Dec 8 2026).
+// `index` may be the source event id (stable row key) or a numeric position.
 export function mergeBackgroundReasoningSummary(trace, text, extra, index, { delta = false } = {}) {
   const raw = String(text || '');
-  const next = raw.trim();
-  if (!next) return;
+  if (!raw) return;
   const latest = trace.at(-1);
   const previous = latest
     && String(latest?.extra?.source || '').toLowerCase() === 'reasoning_summary'
@@ -25,28 +30,20 @@ export function mergeBackgroundReasoningSummary(trace, text, extra, index, { del
     source: 'reasoning_summary',
     visibility: 'summary',
     reasoningKind: 'summary',
-    _trailingSpace: /\s$/.test(raw),
   };
-  if (!previous) {
-    trace.push({
-      id: `background_trace_${index}`,
-      type: 'think',
-      text: next,
-      ts: String(extra?.ts || ''),
-      extra: visibleExtra,
-    });
+  if (previous) {
+    previous.text = delta ? `${previous.text || ''}${raw}` : raw;
+    previous.extra = { ...(previous.extra || {}), ...visibleExtra };
     return;
   }
-  const current = String(previous.text || '').trim();
-  const isSnapshot = next.length > current.length && next.startsWith(current);
-  const canAppend = delta
-    && current
-    && !isSnapshot
-    && !/[.!?:]\s*$/.test(current)
-    && (/^\s/.test(text) || /^[a-z0-9,'"‘’“”\-—.;:!?)}\]]/.test(next));
-  const needsSpace = /^\s/.test(raw) || Boolean(previous.extra?._trailingSpace);
-  previous.text = canAppend ? `${current}${needsSpace ? ' ' : ''}${next}`.replace(/\s+/g, ' ').trim() : next;
-  previous.extra = { ...(previous.extra || {}), ...visibleExtra };
+  if (!raw.trim()) return;
+  trace.push({
+    id: typeof index === 'string' && index ? index : `background_trace_${index}`,
+    type: 'think',
+    text: raw.replace(/^\s+/, ''),
+    ts: String(extra?.ts || ''),
+    extra: visibleExtra,
+  });
 }
 
 function oneLine(value, max = 220) {

@@ -48,7 +48,7 @@ assert.match(
 );
 assert.match(
   desktopPage,
-  /function backgroundAgentEventsToLiveTraceEntries\(events = \[\]\) \{[\s\S]*?if \(eventType === 'reasoning_summary' \|\| eventType === 'reasoning_summary_delta' \|\| eventType === 'reasoning_delta'\) \{\s*const text = String\(extra\.thinking \|\| extra\.text \|\| extra\.message \|\| entry\.content \|\| ''\)\.trim\(\);\s*mergeBackgroundReasoningSummary\(trace, text, \{\s*\.\.\.extra,\s*source: 'reasoning_summary',\s*visibility: 'summary',\s*reasoningKind: 'summary'/,
+  /function backgroundAgentEventsToLiveTraceEntries\(events = \[\]\) \{[\s\S]*?if \(eventType === 'reasoning_summary' \|\| eventType === 'reasoning_summary_delta' \|\| eventType === 'reasoning_delta'\) \{\s*const text = String\(extra\.thinking \|\| extra\.text \|\| extra\.message \|\| entry\.content \|\| ''\);\s*mergeBackgroundReasoningSummary\(trace, text, \{\s*\.\.\.extra,\s*source: 'reasoning_summary',\s*visibility: 'summary',\s*reasoningKind: 'summary'/,
   'summary deltas must be tagged mutable so they cannot become a second stream row',
 );
 assert.match(read('web-ui/src/background-stream-summary.js'), /export function backgroundSpawnLaneSummary\(/, 'background summaries need a shared dock detail selector');
@@ -156,3 +156,62 @@ assert.doesNotMatch(desktopPage, /isDesktopTransientReasoningTraceEntry\(entry\)
 assert.match(desktopPage, /liveTraceHasReasoning\(entries\)/, 'completed trace drawer must keep reasoning-only traces');
 assert.match(desktopPage, /backgroundDetailFrame = requestAnimationFrame/, 'detail updates must stay rAF-coalesced and patch only the open pane');
 assert.match(desktopPage, /data-background-agent-id=/, 'detail pane must expose its agent id for the pane-only patch');
+
+// Long background runs (Raul, Dec 8 2026): the side pane showed
+// "Set ting up the h ero view.I'll write..." and lost earlier tool rows.
+// Feed real ingestion (coalescing append) into the real trace builder.
+{
+  const { createDesktopBackgroundAgentWork } = await import('../web-ui/src/features/chat/core/desktop-background-agent-work.js');
+  const backgroundCore = await import('../web-ui/src/features/chat/core/background-agent-work.js');
+  const work = createDesktopBackgroundAgentWork({
+    mergeBackgroundAgentEvents: backgroundCore.mergeBackgroundAgentEvents,
+    mergeBackgroundAgentTraceEntries: backgroundCore.mergeBackgroundAgentTraceEntries,
+    normalizeBackgroundAgentWork: backgroundCore.normalizeBackgroundAgentWork,
+    readBackgroundAgentWork: () => [],
+    writeBackgroundAgentWork: () => [],
+  });
+  const streamId = 'stream-venus';
+  let seq = 0;
+  let events = [];
+  const summaryDelta = (text) => {
+    seq += 1;
+    events = work.appendBackgroundAgentEvent(events, {
+      streamId, seq, type: 'think', content: text,
+      extra: { eventType: 'reasoning_summary_delta', event: 'reasoning_summary_delta', text, source: 'reasoning_summary', visibility: 'summary', reasoningKind: 'summary' },
+    });
+  };
+  const tool = (action) => {
+    seq += 1;
+    events = work.appendBackgroundAgentEvent(events, { streamId, seq, type: 'tool', content: action, extra: { event: 'tool_call', action } });
+  };
+  const token = (text) => {
+    seq += 1;
+    events = work.appendBackgroundAgentEvent(events, { streamId, seq, type: 'token', content: text, extra: { event: 'token', text } });
+  };
+  for (const chunk of ['Set', 'ting up the h', 'ero view: it', "'s fine.", '\n\n', "I'll write the kit"]) summaryDelta(chunk);
+  tool('run_command');
+  for (let i = 0; i < 1500; i += 1) token(i % 2 ? ' word' : 'Still');
+  tool('analyze_image');
+  assert.ok(events.length <= 6, `token deltas must fold into one event per run (got ${events.length})`);
+  const recover = new Function('mergeBackgroundReasoningSummary', 'applyToolActivityEvent', 'chatProgressVisibility',
+    `${functionSource('backgroundAgentEventsToLiveTraceEntries')}; return backgroundAgentEventsToLiveTraceEntries;`)(
+    mergeBackgroundReasoningSummary,
+    (trace, kind, payload) => trace.push({ type: 'tool', text: payload.action }),
+    () => 'summary');
+  const trace = recover(events);
+  assert.equal(trace[0].type, 'think');
+  assert.equal(trace[0].text, "Setting up the hero view: it's fine.\n\nI'll write the kit", 'summary deltas keep their own spacing and paragraph breaks');
+  assert.deepEqual(trace.filter((entry) => entry.type === 'tool').map((entry) => entry.text), ['run_command', 'analyze_image'], 'early tool calls survive a long token stream');
+  const firstId = trace[0].id;
+  tool('workspace_read');
+  assert.equal(recover(events)[0].id, firstId, 'trace rows keep a stable id as the run grows');
+  // Replay overlap: a frame already folded into the latest event is ignored.
+  const before = events.at(-1);
+  events = work.appendBackgroundAgentEvent(events, { streamId, seq, type: 'tool', content: 'workspace_read', extra: { event: 'tool_call', action: 'workspace_read' } });
+  assert.equal(events.at(-1), before);
+  // Folded events persist and reload with their seq range.
+  const persisted = backgroundCore.normalizeBackgroundAgentWork({ id: 'venus', sessionId: 'main', events });
+  assert.equal(persisted.events[0].seqEnd, 6);
+  assert.equal(recover(persisted.events)[0].text, trace[0].text);
+  console.log('[background-agent-stream-ui] long-run coalescing, raw summary deltas and stable row ids passed');
+}

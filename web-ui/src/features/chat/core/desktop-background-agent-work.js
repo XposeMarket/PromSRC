@@ -2,6 +2,50 @@ import { backgroundAgentFollowUpPromptMessage, backgroundAgentRecordToMessage, b
 
 const BACKGROUND_AGENT_WORK_PERSIST_DEBOUNCE_MS = 750;
 
+// Text-delta frames arrive one token at a time. Stored one per event, a long
+// run filled the 1200-event buffer with tokens and pushed its earlier tool
+// calls out, so the side pane lost rows and every index-keyed row shifted
+// ("things disappear and overwrite themselves", Raul, Dec 8 2026).
+const BACKGROUND_AGENT_DELTA_KINDS = new Set(['token', 'thinking_delta', 'reasoning_summary_delta', 'reasoning_delta']);
+const BACKGROUND_AGENT_DELTA_TEXT_KEYS = ['thinking', 'text', 'message', 'summary'];
+
+export function backgroundAgentDeltaKind(event = {}) {
+  const extra = event?.extra && typeof event.extra === 'object' ? event.extra : {};
+  const kind = String(extra.eventType || extra.event || '').trim().toLowerCase();
+  return BACKGROUND_AGENT_DELTA_KINDS.has(kind) ? kind : '';
+}
+
+/**
+ * Fold a text delta into the previous event when both are the same kind of
+ * chunk from the same stream. The merged event keeps its first seq/id (its
+ * durable identity) and records the last folded seq in seqEnd.
+ */
+export function coalesceBackgroundAgentDelta(previous, next) {
+  const kind = backgroundAgentDeltaKind(next);
+  if (!kind || !previous || backgroundAgentDeltaKind(previous) !== kind) return null;
+  if (String(previous.type || '') !== String(next.type || '')) return null;
+  const streamId = String(next.streamId || '').trim();
+  if (!streamId || streamId !== String(previous.streamId || '').trim()) return null;
+  const prevExtra = previous.extra || {};
+  const nextExtra = next.extra || {};
+  if (String(prevExtra.visibility || '') !== String(nextExtra.visibility || '')) return null;
+  const content = `${previous.content || ''}${next.content || ''}`;
+  const extra = { ...prevExtra };
+  let wroteText = false;
+  for (const key of BACKGROUND_AGENT_DELTA_TEXT_KEYS) {
+    if (typeof prevExtra[key] === 'string') { extra[key] = content; wroteText = true; }
+  }
+  if (!wroteText) extra.text = content;
+  return {
+    ...previous,
+    content,
+    text: content,
+    seqEnd: Number(next.seq || 0) || previous.seqEnd || previous.seq,
+    at: next.at || previous.at,
+    extra,
+  };
+}
+
 /**
  * Desktop detail pane: earlier follow-up rounds rendered as one continuous
  * agent thread (each round's prompt, steers and answer), then the current
@@ -57,8 +101,18 @@ export function createDesktopBackgroundAgentWork({
     const streamId = String(normalized.streamId || '').trim();
     const seq = Number(normalized.seq || 0);
     const previousStreamId = String(previous?.streamId || '').trim();
-    const previousSeq = Number(previous?.seq || 0);
+    const previousSeq = Number(previous?.seqEnd || previous?.seq || 0);
+    if (streamId && seq && previous && previousStreamId === streamId && seq <= previousSeq
+      && seq >= Number(previous.seq || 0)) {
+      // Already folded into the latest event (replay overlap).
+      return events;
+    }
     if (streamId && seq && (!previous || (previousStreamId === streamId && seq > previousSeq))) {
+      const folded = coalesceBackgroundAgentDelta(previous, normalized);
+      if (folded) {
+        events[events.length - 1] = folded;
+        return events;
+      }
       events.push(normalized);
       return events.slice(-1200);
     }

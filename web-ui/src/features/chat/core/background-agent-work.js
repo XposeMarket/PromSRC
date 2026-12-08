@@ -306,11 +306,14 @@ export function normalizeBackgroundAgentEvent(event = {}) {
   if (!content && !source.type && !source.eventType) return null;
   const streamId = String(source.streamId || data.streamId || '').trim();
   const seq = Math.max(0, Math.floor(Number(source.seq || data.seq || 0)) || 0);
+  // Folded text deltas span seq..seqEnd (desktop-background-agent-work.js).
+  const seqEnd = Math.max(0, Math.floor(Number(source.seqEnd || 0)) || 0);
   const eventId = String(source.id || source.eventId || data.eventId || (streamId && seq ? `background_trace_${streamId}_${seq}` : '')).trim();
   const extra = source.extra && typeof source.extra === 'object' ? source.extra : data;
   return {
     id: eventId || undefined,
     seq: seq || undefined,
+    ...(seqEnd > seq ? { seqEnd } : {}),
     streamId: streamId || undefined,
     at: Number(source.at || data.at || 0) || undefined,
     ts: String(source.ts || source.time || '').trim(),
