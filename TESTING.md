@@ -4,6 +4,8 @@ How Prometheus behaviour is verified, what CI enforces on every pull request,
 and how to reproduce it locally. Paths and scripts named here are checked by
 `npm run test:docs-evidence`, so this file cannot silently drift from the code.
 
+Completed native chat turns write one JSON row under the configured trace directory in `summaries/turns.jsonl`. Search for a trace or session ID across the active file and its four rotations. Each file holds up to 2 MiB. The row includes the terminal outcome, elapsed time, model and tool call counts and summed durations, tool errors, context admission wait, explicit wait-tool time and chat-loop recovery retries. Parallel durations can overlap. Wait-tool time is part of tool time. Detailed spans retain their separate daily limit.
+
 ## What CI enforces
 
 Every pull request and every push to `main` runs
@@ -54,7 +56,10 @@ Append an entry to `scripts/ci/regressions.json`: `name`, `run` (one command,
 or a list run in order that stops at the first failure), optional `needs` (a
 setup such as `backend`, which runs once per shard before its first user) and
 `seconds` (typical CI duration; it only balances the shards). A regression
-that imports compiled code from `dist/` must declare `"needs": ["backend"]`;
+that reads the generated public web bundle must declare `"web-ui"` in its
+`needs` list. The runner builds it once before the first selected consumer.
+CI and the Windows preflight pass `--web-ui-ready` after their own successful
+sync. A regression that imports compiled code from `dist/` must declare `"needs": ["backend"]`;
 shards only build the backend when one of their regressions needs it. Do not
 add test steps to the workflow file: `npm run test:ci-runner` rejects that, and checks
 that every entry's npm script or file exists. Shard count is the workflow's
@@ -64,11 +69,18 @@ matrix; the split is deterministic, so every shard computes the same plan.
 npm run test:ci -- --plan 4          # how the suite splits across 4 shards
 npm run test:ci -- --only "mobile"   # run the regressions whose name matches
 npm run test:ci -- --shard 2/4       # reproduce one CI shard
+node scripts/ci/run-regressions.mjs --plan-related src/gateway/session.ts,web-ui/index.html
+                                     # preview the selection as one line of JSON
 npm run test:ci -- --related src/gateway/session.ts,web-ui/index.html
                                      # run every regression whose test files reference
                                      # those files (by path, file name or import stem);
                                      # --related @list.txt reads one path per line
 ```
+
+`--plan-related` reads the same paths as `--related` and exits before running any
+setup or test. Its `regressions` and `setups` follow execution order. `unmatchedFiles`
+lists normalized paths in sorted order, including files the heuristic deliberately
+ignores. An empty selection means the selector found no matching regression.
 
 `scripts/pr-finish.ps1` runs `check:file-budgets` and `--related` on the PR's changed
 files before the push (gates `file-budgets` and `ci-related`), so a budget breach or a

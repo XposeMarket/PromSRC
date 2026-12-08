@@ -1,4 +1,5 @@
 // Native GitHub connector runtime. See §23B. Auth stays in GitHubConnector.
+import { jobWaitParameter, readJobStatus } from '../../../api-plugin/remote-job-wait.js';
 import type { GitHubConnector } from '../../../../integrations/connectors/github.js';
 import type { PrometheusExtensionApi, PrometheusExtensionDefinition } from '../../../runtime-api.js';
 import { connectorConnected, connectorStatusLabel, connectorHasCredentials, getLiveConnector, notConnected, toolError, toolOk } from '../_runtime/connector-helpers.js';
@@ -485,12 +486,13 @@ const ext: PrometheusExtensionDefinition = {
         required: ['path'],
         properties: {
           path: { type: 'string', description: 'Relative GitHub API path beginning with /, query string allowed, e.g. /repos/OWNER/REPO/pulls/12/reviews' },
+          wait_ms: jobWaitParameter,
           method: { type: 'string', enum: GITHUB_API_METHODS, description: 'HTTP method, default GET' },
           body: { type: 'object', description: 'Optional JSON body for write methods' },
         },
       },
       connectorId: ID, capability: 'api',
-      execute: (args: any) => withConn(async (c) => {
+      execute: (args: any, context) => withConn(async (c) => {
         const path = typeof args?.path === 'string' ? args.path.trim() : '';
         const pathError = validateGitHubApiPath(path);
         if (pathError) return toolError(pathError);
@@ -502,11 +504,14 @@ const ext: PrometheusExtensionDefinition = {
           if (serialized === undefined) return toolError('body must be a JSON value.');
           if (serialized.length > MAX_GITHUB_API_BODY_CHARS) return toolError(`body must be ${MAX_GITHUB_API_BODY_CHARS} characters or fewer.`);
         }
-        const res = await c.apiRequest(method, path, args?.body);
-        let text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
-        if (text.length > MAX_GITHUB_API_RESULT_CHARS) text = `${text.slice(0, MAX_GITHUB_API_RESULT_CHARS)}\n...[truncated ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars]`;
-        const head = `GitHub API ${method} ${path} -> ${res.status}`;
-        return res.ok ? toolOk(text ? `${head}\n${text}` : head) : toolError(`${head}\n${text}`);
+        return readJobStatus('github', method, path, args?.wait_ms, async (signal, observed) => {
+          const res = await c.apiRequest(method, path, args?.body, signal);
+          observed?.(res.data?.status);
+          let text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+          if (text.length > MAX_GITHUB_API_RESULT_CHARS) text = `${text.slice(0, MAX_GITHUB_API_RESULT_CHARS)}\n...[truncated ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars]`;
+          const head = `GitHub API ${method} ${path} -> ${res.status}`;
+          return res.ok ? toolOk(text ? `${head}\n${text}` : head) : toolError(`${head}\n${text}`);
+        }, context?.signal);
       }),
     });
 
@@ -543,7 +548,7 @@ const ext: PrometheusExtensionDefinition = {
       execute: (args: any) => withConn(async (c) => {
         const runs = await c.listCheckRuns(args.owner, args.repo, args.ref, args.per_page || 30);
         if (!runs.length) return toolOk('No check runs found.');
-        return toolOk(runs.map((run: any) => `${run.name}: ${run.status}/${run.conclusion || 'pending'} (${run.html_url || run.details_url || ''})`).join('\n'));
+        return toolOk(runs.map((run: any) => `${run.name}: ${run.status}/${run.conclusion || 'pending'} (check-run ${run.id}, ${run.html_url || run.details_url || ''})`).join('\n'));
       }),
     });
 

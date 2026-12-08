@@ -7,6 +7,7 @@
  * the manifest's approved https hosts (public addresses only, redirects never
  * followed), and scrubbed from anything returned to the model.
  */
+import { jobWaitParameter, readJobStatus } from './remote-job-wait.js';
 import { getConfig } from '../../config/config.js';
 import { boundPluginCredentialPin } from '../../connections/plugin-credential-binding.js';
 import { pluginCredentialState } from '../../security/plugin-credential-state.js';
@@ -57,7 +58,7 @@ function scrub(text: string, key: string): string {
 async function send(url: string, init: RequestInit, transport: ApiPluginTransport): Promise<Response> {
   await assertPublicUrl(url, { lookup: transport.lookup, allowPrivate: transport.allowPrivate });
   const fetchImpl = transport.fetchImpl ?? fetch;
-  return fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  return fetchImpl(url, { ...init, redirect: 'manual', signal: init.signal || AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 }
 
 async function discard(res: Response): Promise<void> {
@@ -113,6 +114,16 @@ export async function executeApiPluginRequest(
   rawKey: string,
   args: Record<string, unknown> | undefined,
   transport: ApiPluginTransport = defaultTransport,
+  cancellation?: AbortSignal,
+): Promise<PrometheusToolExecutionResult> {
+  const method = String(args?.method || 'GET').trim().toUpperCase();
+  return readJobStatus(descriptor.id, method, String(args?.path || '').trim(), args?.wait_ms, (signal, observed) =>
+    executeSingleRequest(descriptor, rawKey, args, transport, signal, observed), cancellation);
+}
+
+async function executeSingleRequest(
+  descriptor: ApiPluginDescriptor, rawKey: string, args: Record<string, unknown> | undefined,
+  transport: ApiPluginTransport, signal?: AbortSignal, observed?: (value: unknown) => void,
 ): Promise<PrometheusToolExecutionResult> {
   const spec = descriptor.api;
   if (!spec) return fail(`${displayName(descriptor)} has no api block.`);
@@ -164,7 +175,7 @@ export async function executeApiPluginRequest(
   const label = `${name} API ${method} ${Object.keys(bases).length > 1 ? `[${baseName}] ` : ''}${path}`;
   let res: Response;
   try {
-    res = await send(url, { method, headers, body: hasBody ? payload : undefined }, transport);
+    res = await send(url, { method, headers, body: hasBody ? payload : undefined, signal }, transport);
   } catch (err: any) {
     if (err instanceof OutboundUrlBlockedError) return fail(`${label} blocked: ${err.message}`);
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return fail(`${label} timed out after ${REQUEST_TIMEOUT_MS / 1000}s.`);
@@ -179,7 +190,7 @@ export async function executeApiPluginRequest(
   const { text, truncated } = method === 'HEAD' ? { text: '', truncated: false } : await readBounded(res);
   let out = scrub(text, key);
   // Re-scrub after decoding: JSON escapes (\u002d) would otherwise turn back into the literal key.
-  if (out && !truncated) { try { out = scrub(JSON.stringify(JSON.parse(out), null, 2), key); } catch { /* keep raw text */ } }
+  if (out && !truncated) { try { const parsed = JSON.parse(out); observed?.(parsed?.status); out = scrub(JSON.stringify(parsed, null, 2), key); } catch { /* keep raw text */ } }
   if (out.length > MAX_RESULT_CHARS) out = `${out.slice(0, MAX_RESULT_CHARS)}\n...[truncated ${out.length - MAX_RESULT_CHARS} chars]`;
   else if (truncated) out = `${out}\n...[response over ${MAX_RESPONSE_BYTES} bytes truncated]`;
   const head = `${label} -> ${res.status}`;
@@ -268,6 +279,7 @@ function apiPluginToolDefinition(descriptor: LoadedExtensionDescriptor): Prometh
     query: { type: 'object', description: 'Optional query parameters as name: value pairs' },
     body: { type: 'object', description: `Optional ${spec.body === 'form' ? 'form-encoded' : 'JSON'} body for write methods` },
   };
+  if (descriptor.id === 'fal') properties.wait_ms = jobWaitParameter;
   if (bases.length > 1) properties.api = { type: 'string', enum: bases, description: `Which ${name} host to call (default ${DEFAULT_API_BASE})` };
   return {
     name: apiPluginToolName(descriptor.id),
@@ -279,7 +291,7 @@ function apiPluginToolDefinition(descriptor: LoadedExtensionDescriptor): Prometh
       if (problem) return fail(problem);
       const key = context.getCredential(spec.auth.field);
       if (!key) return fail(`${name} is not connected. Connect it in Connections, then try again.`);
-      return executeApiPluginRequest(descriptor, key, args);
+      return executeApiPluginRequest(descriptor, key, args, defaultTransport, context.signal);
     },
   };
 }

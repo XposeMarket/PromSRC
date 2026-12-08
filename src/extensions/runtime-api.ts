@@ -56,6 +56,7 @@ export interface PrometheusToolExecutionResult {
 }
 
 export interface PrometheusToolContext {
+  signal?: AbortSignal;
   extensionId: string;
   trustLevel: PrometheusExtensionTrustLevel;
   /**

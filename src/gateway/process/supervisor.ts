@@ -251,6 +251,15 @@ function killProcessTree(child: ChildProcessWithoutNullStreams): void {
     } catch {
       // Fall through to normal kill.
     }
+  } else {
+    // POSIX runs start in their own process group (see spawn), so signal the
+    // whole group: killing only the shell leaves the command it launched running.
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    } catch {
+      // Not a group leader (or already gone): fall through to the direct kill.
+    }
   }
   try { child.kill('SIGKILL'); } catch {}
 }
@@ -458,6 +467,8 @@ export class ProcessSupervisor {
       cwd,
       env: commandEnv,
       windowsHide: true,
+      // POSIX: lead a new process group so cancel/timeout can stop the whole tree.
+      detached: process.platform !== 'win32',
       stdio: [wantsStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     }) as ChildProcessWithoutNullStreams;
 

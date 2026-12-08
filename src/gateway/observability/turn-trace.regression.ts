@@ -6,6 +6,9 @@
  *
  * Run: npm run test:turn-trace
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { bootReplayHarness } from '../../testing/replay/harness';
 
@@ -82,6 +85,26 @@ async function main(): Promise<void> {
     }
     rows.push('  ok  interleaved concurrent traces stay isolated');
 
+    const dir = path.join(h.root, 'summary-fixture');
+    trace.setTraceDirectory(dir);
+    await trace.runInTrace({ sessionId: 'rollup' }, async () => {
+      trace.recordSpan({ kind: 'model_call', name: 'provider', status: 'ok', startedAt: 1, durationMs: 10 });
+      trace.recordSpan({ kind: 'tool', name: 'workspace_run', attrs: { action: 'wait', error: 'private fixture' }, status: 'error', startedAt: 1, durationMs: 8 });
+      trace.recordTurnActivity('recoveryRetries', 1);
+      trace.recordTurnActivity('contextQueueMs', 3);
+      trace.recordSpan({ kind: 'turn', name: 'nested', status: 'ok', startedAt: 1 }, false);
+      trace.recordSpan({ kind: 'turn', name: 'main', status: 'aborted', startedAt: 1, durationMs: 15 });
+    });
+    const file = path.join(dir, 'summaries', 'turns.jsonl');
+    let line = '';
+    for (let i = 0; i < 100 && !line; i++) {
+      await delay(10);
+      if (fs.existsSync(file)) line = fs.readFileSync(file, 'utf8').trim();
+    }
+    const { traceId: summaryId, ...summary } = JSON.parse(line);
+    assert.ok(summaryId);
+    assert.deepEqual(summary, { sessionId: 'rollup', startedAt: 1, durationMs: 15, outcome: 'aborted', modelCalls: 1, modelMs: 10, toolCalls: 1, toolErrors: 1, toolMs: 8, waitToolMs: 8, contextQueueMs: 3, recoveryRetries: 1 });
+    trace.setTraceDirectory(null);
     // 4. No trace context = no spans (tracing never runs outside a turn).
     assert.equal(trace.recordSpan({ kind: 'tool', name: 'orphan', startedAt: Date.now(), status: 'ok' }), null);
     rows.push('  ok  spans outside a turn are ignored');

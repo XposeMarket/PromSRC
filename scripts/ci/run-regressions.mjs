@@ -8,6 +8,7 @@
 //   node scripts/ci/run-regressions.mjs --all           run the whole suite in this process
 //   node scripts/ci/run-regressions.mjs --related a.ts,b.js  run every regression whose test files
 //                                                       reference a changed file (pr-finish gate)
+//   node scripts/ci/run-regressions.mjs --plan-related a.ts,b.js  print that selection as JSON
 //
 // Every regression runs even after an earlier one fails, so one CI round reports every failure.
 // Shards are balanced from each entry's `seconds` estimate; the plan is deterministic, so every
@@ -153,9 +154,10 @@ function describeFailure(failure) {
 }
 
 // Runs entries in order, running each needed setup once (lazily) before its first user.
-export async function runSuite({ manifest, entries, label = 'suite', cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
+export async function runSuite({ manifest, entries, label = 'suite', webUiReady = false, cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
   const setups = manifest.setups || {};
   const setupState = new Map();
+  if (webUiReady) setupState.set('web-ui', { ok: true });
   const results = [];
   const started = Date.now();
   const actions = inActions();
@@ -258,36 +260,57 @@ export function testFilesOf(entry, scripts = {}) {
  * (`./operation-ledger'`). It is a superset heuristic, not a dependency graph: CI still runs the
  * whole suite, this only catches before push what CI would catch after.
  */
-export function relatedRegressions(manifest, changedFiles, { root = repoRoot, scripts } = {}) {
-  const pkgScripts = scripts || (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts || {}; } catch { return {}; } })();
+export function planRelated(manifest, changedFiles, { root = repoRoot, scripts } = {}) {
+  const pkgScripts = scripts ?? JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts ?? {};
   const changed = [...new Set(changedFiles.map((file) => String(file).replace(/\\/g, '/').replace(/^\.\//, '').trim()).filter(Boolean))];
-  const needles = changed.filter((file) => !IGNORED_NEEDLES.test(file)).flatMap((file) => {
+  const candidates = changed.map((file) => {
+    if (IGNORED_NEEDLES.test(file)) return { file, needles: [] };
     const name = path.posix.basename(file);
     const stem = name.replace(/\.(?:ts|tsx|js|mjs|cjs)$/, '');
     const out = [file, name];
     if (stem !== name && stem.length >= 4 && stem !== 'index') out.push(`/${stem}'`, `/${stem}"`, `/${stem}.js`, `/${stem}\``);
-    return out;
+    return { file, needles: out };
   });
-  const sources = new Map();
-  const read = (file) => {
-    if (!sources.has(file)) { try { sources.set(file, fs.readFileSync(path.join(root, file), 'utf8')); } catch { sources.set(file, ''); } }
-    return sources.get(file);
+  const unmatched = new Set(changed);
+  const matchedTests = new Map();
+  const matches = (testFile) => {
+    if (!matchedTests.has(testFile)) {
+      let source = '';
+      try { source = fs.readFileSync(path.join(root, testFile), 'utf8'); } catch { /* absent or generated test */ }
+      let matched = false;
+      for (const { file, needles } of candidates) {
+        if (testFile === file || needles.some((needle) => source.includes(needle))) {
+          unmatched.delete(file);
+          matched = true;
+        }
+      }
+      matchedTests.set(testFile, matched);
+    }
+    return matchedTests.get(testFile);
   };
-  return manifest.regressions.filter((entry) => testFilesOf(entry, pkgScripts).some((testFile) => (
-    changed.includes(testFile) || needles.some((needle) => read(testFile).includes(needle))
-  )));
+  // Visit every test in grouped entries so later commands can account for additional paths.
+  const entries = manifest.regressions.filter((entry) => testFilesOf(entry, pkgScripts).map(matches).some(Boolean));
+  return { entries, unmatchedFiles: [...unmatched].sort() };
+}
+
+export function relatedRegressions(manifest, changedFiles, options) {
+  return planRelated(manifest, changedFiles, options).entries;
 }
 
 function usage() {
-  return 'usage: run-regressions.mjs --shard <i>/<n> [--print-setups] | --plan <n> | --list | --only <regex> | --related <file,file,...> | --all';
+  return 'usage: run-regressions.mjs --shard <i>/<n> [--print-setups] | --plan <n> | --list | --only <regex> | --related <paths> | --plan-related <paths> | --all';
 }
 
 export async function main(argv) {
+  if (argv.includes('--plan-related') && (argv.length !== 2 || argv[0] !== '--plan-related' || !argv[1]?.trim() || argv[1].startsWith('--'))) {
+    throw new Error('--plan-related expects only a path list or @file');
+  }
   const args = { };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    if (flag === '--web-ui-ready') { args.webUiReady = true; continue; }
     if (flag === '--list' || flag === '--all' || flag === '--print-setups') args[flag.slice(2)] = true;
-    else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related') args[flag.slice(2)] = argv[++i];
+    else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related' || flag === '--plan-related') args[flag.slice(2)] = argv[++i];
     else throw new Error(`unknown argument "${flag}"\n${usage()}`);
   }
   const manifest = loadManifest();
@@ -321,12 +344,20 @@ export async function main(argv) {
     entries = manifest.regressions.filter((entry) => pattern.test(entry.name));
     if (!entries.length) throw new Error(`no regression name matches /${args.only}/i`);
     label = `--only ${args.only}`;
-  } else if (args.related != null) {
+  } else if (args.related != null || args['plan-related'] != null) {
     // `--related @file` reads the list (one path per line) so a large diff never hits the Windows
     // command-line limit; otherwise a comma-separated list.
-    const raw = String(args.related);
-    const changed = (raw.startsWith('@') ? fs.readFileSync(raw.slice(1).replace(/^"|"$/g, ''), 'utf8').replace(/^\uFEFF/, '') : raw).split(/[,;\r\n]+/);
-    entries = relatedRegressions(manifest, changed);
+    const raw = args.related ?? args['plan-related'];
+    const changed = raw.startsWith('@')
+      ? fs.readFileSync(raw.slice(1).replace(/^"|"$/g, ''), 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)
+      : raw.split(/[,;\r\n]+/);
+    const selection = planRelated(manifest, changed);
+    entries = selection.entries;
+    if (args['plan-related'] != null) {
+      const setups = [...new Set(entries.flatMap((entry) => entry.needs || []))];
+      console.log(JSON.stringify({ regressions: entries.map((entry) => entry.name), setups, unmatchedFiles: selection.unmatchedFiles }));
+      return 0;
+    }
     label = `related to ${changed.filter(Boolean).length} changed file(s)`;
     if (!entries.length) {
       console.log(`Regression ${label}: no CI regression references these files.`);
@@ -341,7 +372,7 @@ export async function main(argv) {
     return 2;
   }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { interrupted = signal; killTree(activeChild); });
-  const run = await runSuite({ manifest, entries, label });
+  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady });
   const summary = summarize(run);
   console.log(`\n${summary.text}`);
   console.log(`CI_TIMINGS_JSON=${JSON.stringify(summary.timings)}`);
