@@ -16711,6 +16711,13 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
   const byKey = new Map();
   const byAssistantContent = new Map();
   const byUserId = new Map();
+  // Position of each merged row in the gateway's history. The gateway owns turn
+  // order; local order only places rows the gateway does not have (yet).
+  const serverIndex = new Map();
+  let serverPosition = -1;
+  const anchor = (row, source) => {
+    if (source === 'server' && row && !serverIndex.has(row)) serverIndex.set(row, serverPosition);
+  };
   const addOrMerge = (raw, source) => {
     if (!raw || typeof raw !== 'object' || isInternalChatMessage(raw)) return;
     const msg = {
@@ -16721,7 +16728,9 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
     };
     const userId = userRowIdentity(msg);
     if (userId && byUserId.has(userId)) {
-      mergeSameUserRow(byUserId.get(userId), msg);
+      const existingUser = byUserId.get(userId);
+      mergeSameUserRow(existingUser, msg);
+      anchor(existingUser, source);
       return;
     }
     if (userId) byUserId.set(userId, msg);
@@ -16737,7 +16746,9 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
         if (idx >= 0) merged[idx] = richer;
         if (key) byKey.set(key, richer);
         byAssistantContent.set(contentKey, richer);
+        if (serverIndex.has(existingByContent)) serverIndex.set(richer, serverIndex.get(existingByContent));
       }
+      anchor(richer, source);
       return;
     }
     const existing = key ? byKey.get(key) : null;
@@ -16748,11 +16759,15 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
         delete existing._manualCompactLocal;
         return;
       }
-      mergeChatMessageMetadata(existing, msg);
+      if (String(existing.role || '') === 'user') mergeSameUserRow(existing, msg);
+      else mergeChatMessageMetadata(existing, msg);
+      if (userId && !byUserId.has(userId)) byUserId.set(userId, existing);
+      anchor(existing, source);
       return;
     }
     if (key) byKey.set(key, msg);
     if (contentKey) byAssistantContent.set(contentKey, msg);
+    anchor(msg, source);
     merged.push(msg);
   };
   const localOrdered = normalizeChatHistoryTimestamps(localHistory);
@@ -16760,6 +16775,7 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
   const localHasVisibleInterruptedTurn = localOrdered.some(isStoppedByUserAssistantMessage);
   localOrdered.forEach((msg) => addOrMerge(msg, 'local'));
   serverOrdered.forEach((msg) => {
+    serverPosition += 1;
     if (
       localHasVisibleInterruptedTurn
       && isRestartContextPacketMessage(msg)
@@ -16768,7 +16784,35 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
     ) return;
     addOrMerge(msg, 'server');
   });
-  return reconcileChatHistoryAfterMerge(merged);
+  return reconcileChatHistoryAfterMerge(orderMergedHistoryByServer(merged, serverIndex));
+}
+
+// Rows the gateway also holds follow the gateway's order. A local-only row
+// (streaming placeholder, unsynced steer, older cached page) stays right after
+// the row it followed locally. Before this, a live user row recorded before
+// history hydration kept index 0 and sat above every earlier turn, so the
+// message looked like it vanished during long turns.
+function orderMergedHistoryByServer(merged, serverIndex) {
+  if (!serverIndex || serverIndex.size < 2) return merged;
+  const anchored = merged.filter((row) => serverIndex.has(row));
+  const inOrder = anchored.every((row, i) => i === 0 || serverIndex.get(anchored[i - 1]) <= serverIndex.get(row));
+  if (inOrder) return merged;
+  const leading = [];
+  const followers = new Map();
+  let previous = null;
+  for (const row of merged) {
+    if (serverIndex.has(row)) { previous = row; continue; }
+    if (!previous) leading.push(row);
+    else {
+      if (!followers.has(previous)) followers.set(previous, []);
+      followers.get(previous).push(row);
+    }
+  }
+  const sorted = anchored
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => (serverIndex.get(a.row) - serverIndex.get(b.row)) || (a.i - b.i))
+    .map(({ row }) => row);
+  return [...leading, ...sorted.flatMap((row) => [row, ...(followers.get(row) || [])])];
 }
 
 function hasAssistantProcessBubbleAfterLastUser(history) {
@@ -46470,6 +46514,11 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
     const isInternalWatchUserMessage = String(channelLabel || '').toLowerCase() === 'internal_watch'
       || /^\[Internal watch\b/i.test(content);
     if (content && !isInternalWatchUserMessage) {
+      // Keep the turn's request identity. Without it, a row that arrived before
+      // history hydration (reload or UI sync mid-turn) could not be matched to
+      // the gateway copy and stayed pinned at the top of the thread.
+      const isSteerRow = String(channelLabel || '').toLowerCase() === 'steer';
+      const clientRequestId = String(raw.clientRequestId || (isSteerRow ? '' : evt.clientRequestId) || '').trim();
       const next = {
         role: 'user',
         content,
@@ -46477,15 +46526,24 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
         channel: inferChannelFromSessionId(sid, raw.channel),
         channelLabel,
         origin: raw.origin && typeof raw.origin === 'object' ? raw.origin : undefined,
+        ...(clientRequestId ? { clientRequestId } : {}),
+        ...(raw.messageId ? { messageId: String(raw.messageId) } : {}),
+        ...(raw.workflowGroupId ? { workflowGroupId: raw.workflowGroupId, workflowPart: raw.workflowPart } : {}),
         attachmentPreviews: Array.isArray(raw.attachmentPreviews)
           ? raw.attachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage)
           : undefined,
       };
       const last = sess.history[sess.history.length - 1];
+      const nextId = userRowIdentity(next);
+      const sameTurn = nextId ? sess.history.find((row) => userRowIdentity(row) === nextId) : null;
       let appended = false;
-      if (!last || String(last.role || '') !== 'user' || String(last.content || '') !== content) {
+      if (sameTurn) {
+        fillMissingRowFields(sameTurn, next);
+      } else if (!last || String(last.role || '') !== 'user' || String(last.content || '') !== content) {
         sess.history.push(next);
         appended = true;
+      } else {
+        fillMissingRowFields(last, next);
       }
       const origin = next.origin && typeof next.origin === 'object' ? next.origin : null;
       if (origin?.channel) {
