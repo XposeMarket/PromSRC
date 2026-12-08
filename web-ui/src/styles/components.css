@@ -2624,13 +2624,12 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   padding-bottom: var(--desktop-composer-clearance, 180px);
 }
 
+/* Both panes share one column width (--split-column-width, set on #chat-view
+   in the desktop split block at the end of this file) so each transcript lines
+   up with its composer. */
 .side-chat-main-messages .msg-shell,
 .side-chat-messages .msg-shell {
-  width: min(100%, 760px);
-}
-
-.side-chat-messages .msg-shell {
-  width: min(100%, 680px);
+  width: min(100%, var(--split-column-width, 720px));
 }
 
 .side-chat-boundary-msg .msg-body {
@@ -9574,10 +9573,54 @@ body:not(.pm-mobile-active) #chat-view > #chat-messages.side-chat-split-shell > 
   border-bottom: 0 !important;
 }
 
+/* One column contract for both panes (Raul, Dec 8 2026: the composers were
+   wider than their transcripts and different widths from each other). Each
+   pane is exactly 50cqw of #chat-view (the container), so the transcript rows,
+   the left composer (positioned in #chat-view) and the right composer
+   (positioned in its pane) all resolve the same width. The gutter leaves room
+   for each pane's message navigator. */
+body:not(.pm-mobile-active).side-chat-split-active #chat-view {
+  --split-pane-gutter: clamp(44px, 4cqw, 64px);
+  --split-column-width: min(720px, calc(50cqw - var(--split-pane-gutter) - var(--split-pane-gutter)));
+}
+
+body:not(.pm-mobile-active).side-chat-split-active #chat-view :is(.side-chat-main-messages, .side-chat-messages) {
+  padding-inline: 0 !important;
+  /* Symmetric reservation keeps the centred column on the composer's axis
+     whether or not the pane currently scrolls. */
+  scrollbar-gutter: stable both-edges;
+}
+
+body:not(.pm-mobile-active).side-chat-split-active #chat-view :is(.side-chat-main-messages, .side-chat-messages) .msg-shell {
+  width: var(--split-column-width) !important;
+  max-width: 100% !important;
+}
+
+body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-input-area,
+body:not(.pm-mobile-active).side-chat-split-active #chat-view .side-chat-pane > .chat-input-area {
+  width: var(--split-column-width) !important;
+  max-width: none !important;
+  bottom: 18px !important;
+  border-radius: var(--pm-radius-surface, 24px) !important;
+}
+
 body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-input-area {
   left: 25% !important;
-  width: min(var(--chat-content-max-width), calc(50% - var(--chat-content-inline-gutter) - var(--chat-content-inline-gutter))) !important;
-  max-width: none !important;
+}
+
+body:not(.pm-mobile-active).side-chat-split-active #chat-view .side-chat-pane > .chat-input-area {
+  left: 50% !important;
+  right: auto !important;
+  transform: translateX(-50%) !important;
+}
+
+/* Each pane gets its own message navigator in its own gutter. */
+body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-message-navigator[data-chat-pane="main"] {
+  left: 12px;
+}
+
+body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-message-navigator[data-chat-pane="side"] {
+  left: calc(50% + 12px);
 }
 
 /* Background-agent cards belong to the left (main) chat in a split. */

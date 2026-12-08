@@ -15325,14 +15325,53 @@ window.addEventListener('prometheus:tool-activity-ready', () => {
   if (window.currentMode === 'chat') renderChatMessages();
 });
 
+// Message navigator rail. Single chat: one rail for #chat-messages. Split view:
+// one rail per transcript pane, each scoped to its own pane's scroller, history
+// and timeline (Raul, Dec 8 2026: the rail vanished in side-by-side chats).
+const chatMessageNavigatorByScroller = new WeakMap();
+
 function renderChatMessageNavigator() {
   const chatView = document.getElementById('chat-view');
   const container = document.getElementById('chat-messages');
   if (!chatView || !container) return;
-  chatView.querySelector('.chat-message-navigator')?.remove();
-  if (container.classList.contains('side-chat-split-shell')) return;
-  const history = Array.isArray(window.chatHistory) ? window.chatHistory : [];
-  const messages = boundDesktopNavigatorEntries(desktopTimelineEntries(history, window.activeChatSessionId)
+  chatView.querySelectorAll(':scope > .chat-message-navigator').forEach((node) => node.remove());
+  if (!container.classList.contains('side-chat-split-shell')) {
+    mountChatMessageNavigator(chatView, {
+      scroller: container,
+      history: Array.isArray(window.chatHistory) ? window.chatHistory : [],
+      sessionId: window.activeChatSessionId,
+      timelineKey: `desktop:main:${window.activeChatSessionId}`,
+      primary: true,
+    });
+    return;
+  }
+  const mainScroller = container.querySelector('.side-chat-main-messages');
+  if (mainScroller) {
+    mountChatMessageNavigator(chatView, {
+      scroller: mainScroller,
+      history: Array.isArray(window.chatHistory) ? window.chatHistory : [],
+      sessionId: window.activeChatSessionId,
+      timelineKey: `desktop:main:${window.activeChatSessionId}`,
+      primary: true,
+      pane: 'main',
+    });
+  }
+  const sideScroller = container.querySelector('#side-chat-messages');
+  const side = sideScroller ? getSideChatSession() : null;
+  if (sideScroller && side) {
+    mountChatMessageNavigator(chatView, {
+      scroller: sideScroller,
+      history: Array.isArray(side.history) ? side.history : [],
+      sessionId: side.id,
+      timelineKey: `desktop:side:${side.id}`,
+      primary: false,
+      pane: 'side',
+    });
+  }
+}
+
+function mountChatMessageNavigator(chatView, { scroller, history, sessionId, timelineKey, primary, pane = '' }) {
+  const messages = boundDesktopNavigatorEntries(desktopTimelineEntries(history, sessionId)
     .filter((entry) => String(entry.msg?.role || '').toLowerCase() === 'user'));
   if (!messages.length) return;
 
@@ -15349,10 +15388,12 @@ function renderChatMessageNavigator() {
     }
     return 'Prometheus is still preparing a response.';
   };
+  const findTarget = (index) => scroller.querySelector(`.msg-shell[data-chat-message-index="${CSS.escape(String(index || ''))}"]`);
 
   const navigator = document.createElement('nav');
   navigator.className = 'chat-message-navigator';
-  navigator.setAttribute('aria-label', 'Message navigator');
+  if (pane) navigator.dataset.chatPane = pane;
+  navigator.setAttribute('aria-label', pane === 'side' ? 'Right pane message navigator' : 'Message navigator');
   navigator.innerHTML = messages.map((entry, position) => {
     const historyIndex = entry.originalIndex;
     const index = String(historyIndex);
@@ -15362,14 +15403,18 @@ function renderChatMessageNavigator() {
   }).join('');
   navigator.querySelectorAll('[data-chat-message-target]').forEach((button) => button.addEventListener('click', () => {
     const index = button.getAttribute('data-chat-message-target');
-    let target = container.querySelector(`.msg-shell[data-chat-message-index="${CSS.escape(String(index || ''))}"]`);
-    window.chatMessagesUserScrolledUp = true;
+    let target = findTarget(index);
+    if (primary) window.chatMessagesUserScrolledUp = true;
     if (!target) {
-      const entries = desktopTimelineEntries(history, window.activeChatSessionId);
+      const entries = desktopTimelineEntries(history, sessionId);
       const position = entries.findIndex((entry) => entry.originalIndex === Number(index));
-      if (position >= 0) desktopTimelineController.focusIndex(`desktop:main:${window.activeChatSessionId}`, entries, position);
+      if (position >= 0) desktopTimelineController.focusIndex(timelineKey, entries, position);
       renderChatMessages();
-      target = container.querySelector(`.msg-shell[data-chat-message-index="${CSS.escape(String(index || ''))}"]`);
+      // The render may have replaced the pane scroller; look the row up again.
+      const liveScroller = pane === 'side'
+        ? document.getElementById('side-chat-messages')
+        : (pane === 'main' ? document.querySelector('#chat-messages .side-chat-main-messages') : scroller);
+      target = liveScroller?.querySelector(`.msg-shell[data-chat-message-index="${CSS.escape(String(index || ''))}"]`) || null;
     }
     requestAnimationFrame(() => {
       if (!target?.isConnected) return;
@@ -15382,17 +15427,30 @@ function renderChatMessageNavigator() {
   }));
   bindMessageNavigatorWave(navigator);
   chatView.appendChild(navigator);
-  updateChatMessageNavigatorActive(container);
+  chatMessageNavigatorByScroller.set(scroller, navigator);
+  // #chat-messages has its own scroll listener (wired once at boot); split
+  // pane scrollers are created by the split render and need their own.
+  if (pane && scroller.dataset.navigatorScrollBound !== '1') {
+    scroller.dataset.navigatorScrollBound = '1';
+    scroller.addEventListener('scroll', () => updateChatMessageNavigatorActive(scroller), { passive: true });
+  }
+  updateChatMessageNavigatorActive(scroller);
 }
 
 function updateChatMessageNavigatorActive(container = document.getElementById('chat-messages')) {
-  const chatView = document.getElementById('chat-view');
-  const navigator = chatView?.querySelector('.chat-message-navigator');
-  if (!container || !navigator) return;
+  if (!container) return;
+  const navigator = chatMessageNavigatorByScroller.get(container);
+  if (!navigator?.isConnected) return;
   const targets = Array.from(container.querySelectorAll('.msg-shell.user[data-chat-message-index]'));
-  const readLine = container.scrollTop + (container.clientHeight * 0.38);
   let active = targets[0] || null;
-  targets.forEach((node) => { if (node.offsetTop <= readLine) active = node; });
+  if (container.id === 'chat-messages') {
+    const readLine = container.scrollTop + (container.clientHeight * 0.38);
+    targets.forEach((node) => { if (node.offsetTop <= readLine) active = node; });
+  } else {
+    // Pane rows are offset by the pane header, so compare viewport positions.
+    const readLine = container.getBoundingClientRect().top + (container.clientHeight * 0.38);
+    targets.forEach((node) => { if (node.getBoundingClientRect().top <= readLine) active = node; });
+  }
   const activeIndex = String(active?.getAttribute('data-chat-message-index') || '');
   const markers = Array.from(navigator.querySelectorAll('[data-chat-message-target]'));
   markers.forEach((button) => {

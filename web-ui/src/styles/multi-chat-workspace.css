@@ -293,7 +293,7 @@ body.prom-multi-chat-tabs-active:not(.pm-mobile-active) .main-shell > #chat-cont
    width contract used outside split view. */
 body:not(.pm-mobile-active).prom-multi-chat-native-split #chat-view > .chat-input-area {
   left: 25% !important;
-  width: min(var(--chat-content-max-width), calc(50% - var(--chat-content-inline-gutter) - var(--chat-content-inline-gutter))) !important;
+  width: var(--split-column-width, min(720px, calc(50% - 88px))) !important;
   max-width: none !important;
 }
 
@@ -322,7 +322,7 @@ body:not(.pm-mobile-active) .side-chat-pane > .chat-input-area[data-canonical-se
   right: auto !important;
   bottom: 18px !important;
   transform: translateX(-50%) !important;
-  width: min(var(--chat-content-max-width), calc(100% - var(--chat-content-inline-gutter) - var(--chat-content-inline-gutter))) !important;
+  width: var(--split-column-width, min(720px, calc(100% - 88px))) !important;
   max-width: none !important;
   margin: 0 !important;
 }
