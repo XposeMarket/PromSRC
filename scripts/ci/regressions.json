@@ -878,6 +878,11 @@
       "seconds": 5
     },
     {
+      "name": "Command output limits and Windows ripgrep recovery",
+      "run": "npm run test:command-output-cap",
+      "seconds": 2
+    },
+    {
       "name": "Verify intro tutorial never covers its target, traps and restores focus, phone replay runs phone steps with 44px controls inside the viewport, and phone Settings entry/exit/redirect guards (More tap, no Back-to-app loop)",
       "run": "node scripts/test-intro-settings-entry.mjs",
       "seconds": 15
