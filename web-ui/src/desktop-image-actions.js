@@ -8,6 +8,12 @@ const originalFiles = createShareFileCache({ max:0, fetchImpl:src => fetch(src, 
 import { imageActions } from './image-actions-markup.js';
 export { imageActions };
 
+// Icon-only buttons get their name as a native tooltip. Lives here (desktop-only), not in the mobile slice.
+const nameTip = e => { const b = e.target?.closest?.('.prom-image-actions button[data-image-action]'); if (b && !b.title) b.title = b.textContent.trim(); };
+document.addEventListener('pointerover', nameTip);
+document.addEventListener('focusin', nameTip);
+
+
 const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/x-icon': 'ico', 'image/tiff': 'tif' };
 function fileName(img, url, type) {
   const path = img.dataset.workspacePath || (url.origin === location.origin && url.searchParams.get('path')) || (/^https?:$/.test(url.protocol) && url.pathname) || '';
