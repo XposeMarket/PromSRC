@@ -196,6 +196,9 @@ const measurements = {
 // voice picker (2989 -> 2461 + 737), because the schedule route now needs the connected-provider
 // filter for its "Runs on" picker; +57 is the schedule style-owner entry, the #mobile/schedule/new
 // route and create-through-updateMobileSchedule. Retain ~0.1% allowance.
-assert(measurements.gzipBytes <= 310706, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
+// fix/desktop-split-pane-fixes (Dec 8 2026): main measured 310702, branch 310721 (+19). The shared
+// background-agent core now persists `seqEnd` for folded text deltas (one event per token run
+// instead of per token), and mergeBackgroundReasoningSummary appends raw chunks. Retain the allowance.
+assert(measurements.gzipBytes <= 310740, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
 console.log(JSON.stringify({ buildId: manifest.buildId, measurements, rendererOutput }, null, 2));
 console.log('Mobile Chat renderer ownership contract passed.');
