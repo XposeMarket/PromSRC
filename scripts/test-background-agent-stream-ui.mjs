@@ -215,3 +215,62 @@ assert.match(desktopPage, /data-background-agent-id=/, 'detail pane must expose 
   assert.equal(recover(persisted.events)[0].text, trace[0].text);
   console.log('[background-agent-stream-ui] long-run coalescing, raw summary deltas and stable row ids passed');
 }
+
+// PR #1168 review: persistence and merge must be seq-aware once deltas fold.
+{
+  const { backgroundAgentEventsCover, createDesktopBackgroundAgentWork, dropOverlappingBackgroundAgentFolds } = await import('../web-ui/src/features/chat/core/desktop-background-agent-work.js');
+  const core = await import('../web-ui/src/features/chat/core/background-agent-work.js');
+  const tok = (seq, content, seqEnd) => ({ streamId: 's1', seq, ...(seqEnd ? { seqEnd } : {}), type: 'token', content, extra: { event: 'token' } });
+  const tool = (seq, action) => ({ streamId: 's1', seq, type: 'tool', content: action, extra: { event: 'tool_call', action } });
+  // #1 A reloaded page's short live buffer must not replace older stored history.
+  let store = [];
+  const work = createDesktopBackgroundAgentWork({
+    mergeBackgroundAgentEvents: core.mergeBackgroundAgentEvents,
+    mergeBackgroundAgentTraceEntries: core.mergeBackgroundAgentTraceEntries,
+    normalizeBackgroundAgentWork: core.normalizeBackgroundAgentWork,
+    readBackgroundAgentWork: () => store,
+    writeBackgroundAgentWork: (records) => (store = records),
+  });
+  const lane = { id: 'reload', sessionId: 'main', status: 'running', streamId: 's1' };
+  work.persistBackgroundAgentWork({ ...lane, lastSeq: 5, events: [tool(1, 'read_A'), tok(2, 'Before reload text', 4), tool(5, 'write_B')] }, { immediate: true });
+  work.persistBackgroundAgentWork({ ...lane, lastSeq: 8, events: [tok(6, 'After reload'), tool(7, 'run_C'), tool(8, 'run_D')] }, { immediate: true });
+  const reloadHistory = ['read_A', 'Before reload text', 'write_B', 'After reload', 'run_C', 'run_D'];
+  assert.deepEqual(store[0].events.map((event) => event.content), reloadHistory, 'reload must keep older history');
+  // A live buffer that reaches back as far as the stored one still replaces it.
+  assert.equal(backgroundAgentEventsCover([tok(1, 'a', 3), tool(4, 'x')], [tok(1, 'a', 2)]), true);
+  assert.equal(backgroundAgentEventsCover([tok(6, 'a')], [tool(1, 'x')]), false);
+  // Same repro through the shared (mobile) core persistence.
+  const storage = new Map();
+  globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+  core.persistBackgroundAgentWork({ ...lane, lastSeq: 5, events: [tool(1, 'read_A'), tok(2, 'Before reload text', 4), tool(5, 'write_B')] }, { immediate: true });
+  core.persistBackgroundAgentWork({ ...lane, lastSeq: 8, events: [tok(6, 'After reload'), tool(7, 'run_C'), tool(8, 'run_D')] }, { immediate: true });
+  assert.deepEqual(core.readBackgroundAgentWork()[0].events.map((event) => event.content), reloadHistory, 'core reload must keep older history');
+  // #2 Same first seq: the longer fold wins whole, in either order.
+  const long = tok(10, 'abcdef', 15);
+  const short = tok(10, 'abc', 12);
+  for (const pair of [[[long], [short]], [[short], [long]]]) {
+    const [merged] = core.mergeBackgroundAgentEvents(...pair);
+    assert.equal(merged.content, 'abcdef');
+    assert.equal(merged.seqEnd, 15);
+  }
+  // Overlapping folds from two windows must not duplicate text.
+  const overlap = dropOverlappingBackgroundAgentFolds(core.mergeBackgroundAgentEvents([long, tool(19, 'after')], [tok(13, 'def', 18), tok(12, 'c')]));
+  assert.deepEqual(overlap.map((event) => event.content), ['abcdef', 'after']);
+  // The desktop persist path applies the same overlap pass.
+  work.persistBackgroundAgentWork({ ...lane, lastSeq: 18, events: [tok(13, 'def', 18)] }, { immediate: true });
+  work.persistBackgroundAgentWork({ ...lane, lastSeq: 19, events: [long, tool(19, 'after')] }, { immediate: true });
+  assert.deepEqual(store[0].events.slice(-2).map((event) => event.content), ['abcdef', 'after'], 'overlapping folds must not duplicate text');
+  // #3 Folded text is stored once (content/text mirror) and capped to its tail.
+  let folded = [];
+  for (let seq = 1; seq <= 3; seq += 1) folded = work.appendBackgroundAgentEvent(folded, { streamId: 's2', seq, type: 'token', content: 'x'.repeat(5000), extra: { event: 'token', text: 'x'.repeat(5000) } });
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].content.length, 8000);
+  assert.equal(folded[0].extra.text, undefined, 'folded text must not be duplicated into extra');
+  // #4 Legacy (pre-fold, no seqEnd) summary deltas keep the old word-boundary join.
+  const legacy = [];
+  mergeBackgroundReasoningSummary(legacy, 'Checking', {}, 0, { delta: true, legacy: true });
+  mergeBackgroundReasoningSummary(legacy, ' files', {}, 1, { delta: true, legacy: true });
+  mergeBackgroundReasoningSummary(legacy, ' \n\n', {}, 2, { delta: true, legacy: true });
+  assert.equal(legacy[0].text, 'Checking files');
+  console.log('[background-agent-stream-ui] seq-aware persistence, fold merge, storage cap and legacy join passed');
+}

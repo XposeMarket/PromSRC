@@ -8,6 +8,8 @@ const BACKGROUND_AGENT_WORK_PERSIST_DEBOUNCE_MS = 750;
 // ("things disappear and overwrite themselves", Raul, Dec 8 2026).
 const BACKGROUND_AGENT_DELTA_KINDS = new Set(['token', 'thinking_delta', 'reasoning_summary_delta', 'reasoning_delta']);
 const BACKGROUND_AGENT_DELTA_TEXT_KEYS = ['thinking', 'text', 'message', 'summary'];
+// Per-event cap on folded text (the tail is kept) so localStorage stays bounded.
+const BACKGROUND_AGENT_DELTA_TEXT_MAX = 8000;
 
 export function backgroundAgentDeltaKind(event = {}) {
   const extra = event?.extra && typeof event.extra === 'object' ? event.extra : {};
@@ -29,13 +31,11 @@ export function coalesceBackgroundAgentDelta(previous, next) {
   const prevExtra = previous.extra || {};
   const nextExtra = next.extra || {};
   if (String(prevExtra.visibility || '') !== String(nextExtra.visibility || '')) return null;
-  const content = `${previous.content || ''}${next.content || ''}`;
+  const content = `${previous.content || ''}${next.content || ''}`.slice(-BACKGROUND_AGENT_DELTA_TEXT_MAX);
+  // The folded text lives in `content` (+ the `text` mirror normalize adds);
+  // renderers fall back to it once extra carries no per-chunk copy.
   const extra = { ...prevExtra };
-  let wroteText = false;
-  for (const key of BACKGROUND_AGENT_DELTA_TEXT_KEYS) {
-    if (typeof prevExtra[key] === 'string') { extra[key] = content; wroteText = true; }
-  }
-  if (!wroteText) extra.text = content;
+  for (const key of BACKGROUND_AGENT_DELTA_TEXT_KEYS) delete extra[key];
   return {
     ...previous,
     content,
@@ -44,6 +44,21 @@ export function coalesceBackgroundAgentDelta(previous, next) {
     at: next.at || previous.at,
     extra,
   };
+}
+
+// The live buffer may replace the stored one only when it reaches back as far,
+// by seq not count: folds and a reloaded page's short buffer must not erase history.
+export function backgroundAgentEventsCover(events = [], previous = []) {
+  const start = Math.min(...events.map((event) => event.seq || Infinity));
+  return previous.every((event) => event.seq >= start);
+}
+
+// Folds are desktop-only, so their overlap pass lives here (out of the mobile
+// slice): two windows can fold overlapping runs, so after the keyed merge drop
+// any event whose seq falls inside an earlier kept fold of its stream.
+export function dropOverlappingBackgroundAgentFolds(events = []) {
+  const ends = {};
+  return events.filter(({ streamId: s, seq, seqEnd }) => !(s && seq) || (seq > (ends[s] || 0) && (ends[s] = seqEnd || seq)));
 }
 
 /**
@@ -116,7 +131,7 @@ export function createDesktopBackgroundAgentWork({
       events.push(normalized);
       return events.slice(-1200);
     }
-    return mergeBackgroundAgentEvents(events, [normalized]);
+    return dropOverlappingBackgroundAgentFolds(mergeBackgroundAgentEvents(events, [normalized]));
   }
 
   function clearBackgroundAgentWorkPersistTimer() {
@@ -163,13 +178,13 @@ export function createDesktopBackgroundAgentWork({
       const sameStream = Boolean(normalized.streamId)
         && normalized.streamId === String(previous.streamId || '').trim();
       const previousEvents = Array.isArray(previous.events) ? previous.events : [];
-      const hasCompleteEventBuffer = normalized.events.length >= previousEvents.length;
+      const hasCompleteEventBuffer = backgroundAgentEventsCover(normalized.events, previousEvents);
       records[index] = {
         ...previous,
         ...normalized,
         events: sameStream && normalizedLastSeq > previousLastSeq && hasCompleteEventBuffer
           ? normalized.events.slice(-1200)
-          : mergeBackgroundAgentEvents(previousEvents, normalized.events),
+          : dropOverlappingBackgroundAgentFolds(mergeBackgroundAgentEvents(previousEvents, normalized.events)),
         liveTraceEntries: mergeBackgroundAgentTraceEntries(previous.liveTraceEntries, normalized.liveTraceEntries),
         steerMessages: typeof mergeBackgroundAgentSteerMessages === 'function'
           ? mergeBackgroundAgentSteerMessages(previous.steerMessages, normalized.steerMessages)

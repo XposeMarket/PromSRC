@@ -17,7 +17,9 @@ export function backgroundSpawnCollapsedDetail(lane = {}, preview = String) {
 // separate summary items with "\n\n", so trimming produced "Set ting up the
 // h ero view.I'll write..." in the background side pane (Raul, Dec 8 2026).
 // `index` may be the source event id (stable row key) or a numeric position.
-export function mergeBackgroundReasoningSummary(trace, text, extra, index, { delta = false } = {}) {
+// `legacy`: a delta saved before folding (no seqEnd) whose chunks may have been
+// trimmed; keep the old word-boundary join so those records stay readable.
+export function mergeBackgroundReasoningSummary(trace, text, extra, index, { delta = false, legacy = false } = {}) {
   const raw = String(text || '');
   if (!raw) return;
   const latest = trace.at(-1);
@@ -30,7 +32,19 @@ export function mergeBackgroundReasoningSummary(trace, text, extra, index, { del
     source: 'reasoning_summary',
     visibility: 'summary',
     reasoningKind: 'summary',
+    ...(legacy ? { _trailingSpace: /\s$/.test(raw) } : {}),
   };
+  if (previous && delta && legacy) {
+    const current = String(previous.text || '').trim();
+    const next = raw.trim();
+    const canAppend = current && !(next.length > current.length && next.startsWith(current))
+      && !/[.!?:]\s*$/.test(current)
+      && (/^\s/.test(raw) || /^[a-z0-9,'"‘’“”\-—.;:!?)}\]]/.test(next));
+    const space = /^\s/.test(raw) || previous.extra?._trailingSpace ? ' ' : '';
+    if (next) previous.text = canAppend ? `${current}${space}${next}`.replace(/\s+/g, ' ').trim() : next;
+    previous.extra = { ...(previous.extra || {}), ...visibleExtra };
+    return;
+  }
   if (previous) {
     previous.text = delta ? `${previous.text || ''}${raw}` : raw;
     previous.extra = { ...(previous.extra || {}), ...visibleExtra };
