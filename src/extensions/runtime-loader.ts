@@ -75,6 +75,7 @@ export function loadManifestRuntimeExtensions(): void {
       const mod = requireEntrypointModule(modulePath);
       const definition = readDefinitionFromModule(mod);
       if (!definition) {
+        registry.recordLoadError(descriptor.id, `${path.basename(modulePath)} must export { id, register(api) } (module.exports = {...} or export default).`);
         console.warn(`[extensions] ${descriptor.id} entrypoint did not export a Prometheus extension definition: ${modulePath}`);
         continue;
       }
@@ -85,6 +86,7 @@ export function loadManifestRuntimeExtensions(): void {
         ...definition,
       });
     } catch (err: any) {
+      registry.recordLoadError(descriptor.id, `Failed to load ${path.basename(modulePath)}: ${String(err?.message || err)}`);
       console.warn(`[extensions] Failed to load runtime entrypoint for ${descriptor.id}: ${String(err?.message || err)}`);
     }
   }

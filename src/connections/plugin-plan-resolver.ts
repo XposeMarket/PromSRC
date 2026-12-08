@@ -1,5 +1,5 @@
 import { getExtensionDescriptor, listExtensionDescriptors } from '../extensions/registry';
-import { getDeclaredExtensionTools } from '../extensions/tool-contracts.js';
+import { getOwnedExtensionTools } from '../extensions/owned-tools.js';
 import { apiPluginPin } from '../extensions/api-plugin/api-spec.js';
 import type { ConnectionCapabilityContract, ConnectionDiscoveryMatch, ConnectionDiscoveryResult, ConnectionPlan, ConnectionStrategy } from './types';
 import type { ConnectionPlanResolver } from './orchestrator';
@@ -106,7 +106,7 @@ export class PluginConnectionPlanResolver implements ConnectionPlanResolver {
         configuration: {
           ...(item.config || {}),
           providerApp: descriptor?.connection?.providerApp,
-          registeredTools: getDeclaredExtensionTools(descriptor),
+          registeredTools: getOwnedExtensionTools(descriptor),
           // Installed adapter destinations cannot be overridden by caller metadata.
           // Credential field schema belongs to the installed plugin, never the model's metadata.
           ...(['api-key', 'setup-token'].includes(item.adapter) ? { credentialFields: item.config?.credentialFields } : {}),
@@ -118,7 +118,7 @@ export class PluginConnectionPlanResolver implements ConnectionPlanResolver {
     // Installed setup schemas are server-owned typed API-key destinations, not research fallbacks.
     if (!strategies.length && descriptor?.setup?.authType === 'api_key' && descriptor.setup.fields?.length) {
       strategies = [{ id: `${descriptor.id}-manifest-key`, adapter: 'api-key', priority: 80, capabilities: [], readOnly: true,
-        authentication: { type: 'api-key' }, configuration: { registeredTools: getDeclaredExtensionTools(descriptor), ...(descriptor.api ? { apiPin: apiPluginPin(descriptor.api) } : {}), credentialFields: descriptor.setup.fields.map(field => ({ key: field.key, label: field.label, required: field.required, secret: field.secret !== false, ...(field.help ? { help: field.help } : {}), ...(field.placeholder ? { placeholder: field.placeholder } : {}) })) },
+        authentication: { type: 'api-key' }, configuration: { registeredTools: getOwnedExtensionTools(descriptor), ...(descriptor.api ? { apiPin: apiPluginPin(descriptor.api) } : {}), credentialFields: descriptor.setup.fields.map(field => ({ key: field.key, label: field.label, required: field.required, secret: field.secret !== false, ...(field.help ? { help: field.help } : {}), ...(field.placeholder ? { placeholder: field.placeholder } : {}) })) },
         verification: ['credential.authentication'] }];
     }
     const mcp = this.getMcpConfigs().find((item) => normalize(item.id) === normalize(canonicalServiceId) || normalize(item.name || '') === normalize(canonicalServiceId));

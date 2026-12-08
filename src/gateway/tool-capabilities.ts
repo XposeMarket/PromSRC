@@ -371,9 +371,10 @@ export function resolveToolCapabilityMetadata(
   // config and plugin files; approving hooks enables shell execution.
   if (name === 'plugin_ops') {
     const action = String(args?.action || '').trim().toLowerCase();
-    if (['scan', 'inspect', 'list', 'marketplace', 'catalog'].includes(action)) return READ_ONLY;
-    // Turning on imported hooks or MCP servers runs third-party code: always an approval card.
-    if (action === 'approve_hooks' || action === 'activate_mcp') return COMMAND;
+    if (['scan', 'inspect', 'list', 'marketplace', 'catalog', 'check'].includes(action)) return READ_ONLY;
+    // Turning on imported hooks or MCP servers, or installing plugin code that runs
+    // inside Prometheus, executes new code: always an approval card.
+    if (action === 'approve_hooks' || action === 'activate_mcp' || action === 'create_code') return COMMAND;
     if (action === 'uninstall') return DESTRUCTIVE;
     return LOCAL_WRITE;
   }

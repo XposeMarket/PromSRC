@@ -22,7 +22,7 @@ import { buildMcpServerConfigFromPreset } from '../extensions/mcp-preset-service
 import { ensurePrometheusExtensionRuntimeLoaded } from '../extensions/extension-bootstrap';
 import { migrateLegacyConnections } from './legacy-migration';
 import { reconcileNativeConnectorToolSnapshots } from './native-tool-reconcile';
-import { getDeclaredExtensionTools } from '../extensions/tool-contracts.js';
+import { getOwnedExtensionTools } from '../extensions/owned-tools.js';
 import { getExtensionDescriptor } from '../extensions/registry';
 import { invalidateConnectionToolSurfaceCache } from './tool-surface';
 import { setPluginCredentialState } from '../security/plugin-credential-state';
@@ -137,7 +137,7 @@ export function getConnectionRuntime() {
 
   adapters.register(new ApiKeyConnectionAdapter({
     createCredentialSession: async (context, fields) => secureInput.create({ serviceId: context.attempt.serviceId, attemptId: context.attempt.id, fields }),
-    declaredTools: (pluginId) => getDeclaredExtensionTools(getExtensionDescriptor(pluginId) as any),
+    declaredTools: (pluginId) => getOwnedExtensionTools(getExtensionDescriptor(pluginId) as any),
     // Safe read: run one of the plugin's own read-only tools that needs no arguments.
     // It uses the stored key through the normal credential path; nothing is returned to the model.
     verifyCredential: async (reference, context, connection) => {
