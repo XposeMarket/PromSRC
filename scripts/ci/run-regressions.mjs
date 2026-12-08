@@ -154,9 +154,10 @@ function describeFailure(failure) {
 }
 
 // Runs entries in order, running each needed setup once (lazily) before its first user.
-export async function runSuite({ manifest, entries, label = 'suite', cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
+export async function runSuite({ manifest, entries, label = 'suite', webUiReady = false, cwd = repoRoot, env = process.env, out = process.stdout, err = process.stderr } = {}) {
   const setups = manifest.setups || {};
   const setupState = new Map();
+  if (webUiReady) setupState.set('web-ui', { ok: true });
   const results = [];
   const started = Date.now();
   const actions = inActions();
@@ -307,6 +308,7 @@ export async function main(argv) {
   const args = { };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
+    if (flag === '--web-ui-ready') { args.webUiReady = true; continue; }
     if (flag === '--list' || flag === '--all' || flag === '--print-setups') args[flag.slice(2)] = true;
     else if (flag === '--shard' || flag === '--plan' || flag === '--only' || flag === '--related' || flag === '--plan-related') args[flag.slice(2)] = argv[++i];
     else throw new Error(`unknown argument "${flag}"\n${usage()}`);
@@ -370,7 +372,7 @@ export async function main(argv) {
     return 2;
   }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { interrupted = signal; killTree(activeChild); });
-  const run = await runSuite({ manifest, entries, label });
+  const run = await runSuite({ manifest, entries, label, webUiReady: args.webUiReady });
   const summary = summarize(run);
   console.log(`\n${summary.text}`);
   console.log(`CI_TIMINGS_JSON=${JSON.stringify(summary.timings)}`);

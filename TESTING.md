@@ -54,7 +54,10 @@ Append an entry to `scripts/ci/regressions.json`: `name`, `run` (one command,
 or a list run in order that stops at the first failure), optional `needs` (a
 setup such as `backend`, which runs once per shard before its first user) and
 `seconds` (typical CI duration; it only balances the shards). A regression
-that imports compiled code from `dist/` must declare `"needs": ["backend"]`;
+that reads the generated public web bundle must declare `"web-ui"` in its
+`needs` list. The runner builds it once before the first selected consumer.
+CI and the Windows preflight pass `--web-ui-ready` after their own successful
+sync. A regression that imports compiled code from `dist/` must declare `"needs": ["backend"]`;
 shards only build the backend when one of their regressions needs it. Do not
 add test steps to the workflow file: `npm run test:ci-runner` rejects that, and checks
 that every entry's npm script or file exists. Shard count is the workflow's

@@ -336,7 +336,8 @@ elseif (-not (Select-String -Path 'scripts/ci/run-regressions.mjs' -Pattern '--r
 else {
   $listFile = Join-Path $prDir 'changed-files.txt'
   $codeChanged | Set-Content -Path $listFile -Encoding UTF8
-  $r = Run 'ci-related' "node scripts/ci/run-regressions.mjs --related @`"$listFile`"" (Join-Path $prDir 'ci-related.log')
+  $prepared = if (@($results | Where-Object { $_.Gate -eq 'web-ui-sync' -and $_.Status -eq 'PASS' }).Count) { ' --web-ui-ready' } else { '' }
+  $r = Run 'ci-related' "node scripts/ci/run-regressions.mjs$prepared --related @`"$listFile`"" (Join-Path $prDir 'ci-related.log')
   $picked = (Get-Content (Join-Path $prDir 'ci-related.log') -ErrorAction SilentlyContinue | Select-String -Pattern '^Regression related' | Select-Object -First 1).Line
   if ($r.Code -eq 0) { Gate 'ci-related' 'PASS' $(if ($picked) { $picked } else { 'related CI regressions pass' }) }
   else { Gate 'ci-related' 'FAIL' ("CI regressions that reference this diff fail (see .pr\ci-related.log): " + $r.Tail) }

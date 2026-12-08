@@ -54,6 +54,13 @@ for (const step of [distRestore, distSave]) assert.match(String(step.if), /conta
 assert.equal(distRestore.with.key, distSave.with.key);
 assert.ok(shardJob.steps.indexOf(distRestore) < shardJob.steps.indexOf(runnerStep) && shardJob.steps.indexOf(runnerStep) < shardJob.steps.indexOf(distSave));
 assert.match(runnerStep.run, /--shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
+assert.match(runnerStep.run, /--web-ui-ready/, 'reuse the bundle built earlier in this job');
+for (const entry of manifest.regressions) {
+  // A direct read of the generated static tree always needs the web bundle.
+  const readsBundle = testFilesOf(entry, pkg.scripts).some((f) => fs.existsSync(path.join(repoRoot, f))
+    && /['"`]generated\/public-web-ui\/static\//.test(fs.readFileSync(path.join(repoRoot, f), 'utf8')));
+  if (readsBundle) assert.ok(entry.needs?.includes('web-ui'), entry.name + ' needs generated web assets');
+}
 const stepIndex = (re) => shardJob.steps.findIndex((s) => re.test(s.run || ''));
 assert.ok(stepIndex(/npm ci/) < stepIndex(/sync:web-ui/) && stepIndex(/sync:web-ui/) < shardJob.steps.indexOf(runnerStep), 'install, then web UI build, then regressions');
 for (const step of shardJob.steps) {
