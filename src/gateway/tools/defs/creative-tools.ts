@@ -142,7 +142,7 @@ export function getCreativeToolDefs(): any[] {
             templateId: { type: 'string' },
             inputs: { type: 'object' },
             clips: { type: 'array', items: { type: 'object' } },
-            options: { type: 'object', description: 'Action-specific fields. For composition_add_clip, pass {lane:"source-video", source:{kind:"source-video",path:"media/take.mp4"}, atMs:0, durationMs:3000}. For composition_split_at, pass {clipId,atMs}. Times are milliseconds.' },
+            options: { type: 'object', description: 'Action-specific fields. For composition_add_clip, pass {lane:"source-video", source:{kind:"source-video",path:"media/take.mp4"}, atMs:0, durationMs:3000}. For composition_split_at, pass {clipId,atMs}. For timeline history use action:"timeline", options:{action:"composition_history"}, "composition_undo" or "composition_redo" against the open timeline. Times are milliseconds.' },
           },
         },
       },
@@ -3242,7 +3242,7 @@ export function getCreativeToolDefs(): any[] {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['set_duration', 'set_playhead', 'caption', 'sequence', 'trim_visibility', 'stagger_animations'] },
+            action: { type: 'string', enum: ['set_duration', 'set_playhead', 'caption', 'sequence', 'trim_visibility', 'stagger_animations', 'composition_history', 'composition_undo', 'composition_redo'] },
             ids: { type: 'array', items: { type: 'string' }, description: 'Target element ids. Defaults to selection where applicable.' },
             durationMs: { type: 'number' },
             atMs: { type: 'number' },

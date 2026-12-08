@@ -637,8 +637,9 @@ export function createTimelineEditor({ container, store, getScene, applyOps, get
 
   container.addEventListener('pointerdown', (e) => {
     if (e.target.closest?.('[data-ce-comp-action],[data-ce-comp-clip]')) return;
-    if (e.target.closest?.('[data-ce-playhead]')) {
+    if (e.target.closest?.('[data-ce-playhead],[data-ce-ruler]')) {
       drag = { kind: 'playhead', startTime: timeFromClientX(e.clientX) };
+      store.setState({ timeMs: Math.round(drag.startTime), playing: false });
       e.preventDefault();
       return;
     }

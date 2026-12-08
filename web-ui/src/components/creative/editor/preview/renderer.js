@@ -11,6 +11,7 @@
 import { buildFilter, applyPreEffects, applyPostEffects, applyMask, buildGradientFill } from '../effects/registry.js';
 import { drawSubtitles } from '../subtitles/panel.js';
 import { resolveElementAtTime as resolveSceneElementAtTime } from '../../sceneGraph.js';
+import { createSourceMonitor, sourceFrameAt } from './sourceMonitor.js';
 
 const VIDEO_CACHE = new Map(); // src -> HTMLVideoElement, insertion order is LRU order
 const IMG_CACHE = new Map(); // src → HTMLImageElement, insertion order is LRU order
@@ -736,6 +737,8 @@ export async function drawSceneToContext(ctx, scene, timeMs, transform, options 
 
   drawSceneBackground(ctx, scene, { scale, panX, panY });
   const hiddenTracks = new Set(options.hiddenTracks || []);
+  options.sourceMonitor?.draw(ctx, hiddenTracks.has('video') ? null : sourceFrameAt(options.composition, timeMs), options.playing,
+    panX, panY, (scene.width || 1920) * scale, (scene.height || 1080) * scale, options.composition?.background);
   const elements = (scene.elements || [])
     .filter(el => isVisibleAtTime(el, timeMs) && !hiddenTracks.has(editorTrackCategory(el.type)))
     .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
@@ -764,7 +767,8 @@ export async function drawSceneToContext(ctx, scene, timeMs, transform, options 
  *   store    — reactive store
  *   getScene — () => scene object
  */
-export function createRenderer({ viewport, store, getScene }) {
+export function createRenderer({ viewport, store, getScene, getComposition }) {
+  const sourceMonitor = createSourceMonitor(markDirty);
   let _raf = null;
   let _playbackRaf = null;
   let _lastPlaybackTs = null;
@@ -806,6 +810,7 @@ export function createRenderer({ viewport, store, getScene }) {
       selectedIds,
       hiddenTracks,
       markDirty,
+      sourceMonitor, composition: getComposition?.(), playing: store.getState().playing,
       awaitMedia: false,
     }).catch(() => {});
 
@@ -855,6 +860,7 @@ export function createRenderer({ viewport, store, getScene }) {
 
   function dispose() {
     _disposed = true;
+    sourceMonitor.dispose();
     if (_raf !== null) cancelAnimationFrame(_raf);
     if (_playbackRaf !== null) cancelAnimationFrame(_playbackRaf);
     _raf = null;

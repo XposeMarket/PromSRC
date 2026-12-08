@@ -1430,7 +1430,7 @@ export async function handleCreativeCommandMessage(context, message) {
       elementCount: Array.isArray(nextDoc.elements) ? nextDoc.elements.length : 0,
     };
   } else if (command === 'timeline') {
-    context.clearCreativeHtmlMotionClip({ render: false, persist: false });
+    if (!['composition_undo', 'composition_redo', 'composition_history', 'set_playhead'].includes(payload.action)) context.clearCreativeHtmlMotionClip({ render: false, persist: false });
     data = context.applyCreativeTimelineCommand(payload);
   } else if (command === 'render_snapshot') {
     if (mode === 'video' && context.creativeHtmlMotionClip) {
