@@ -29,6 +29,7 @@ const pct = (values, p) => {
 
 const calls = [];
 const perTool = new Map();
+const workflows = new Map();
 const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
 for await (const line of rl) {
   if (!line) continue;
@@ -39,6 +40,13 @@ for await (const line of rl) {
   const input = Number(event.estimatedProviderInputTokens || event.inputTokens);
   if (!Number.isFinite(schema) || !Number.isFinite(input) || input <= 0) continue;
   calls.push({ schema, input, count: Number(event.toolSchemaCount) || null, provider: event.provider });
+  const dimensions = [event.runtimeRole || 'unknown', event.executionMode || 'unknown', event.phase || 'unknown'];
+  const key = JSON.stringify(dimensions);
+  const group = workflows.get(key) || { runtimeRole: dimensions[0], executionMode: dimensions[1], phase: dimensions[2], calls: 0, schemaTokens: 0, inputTokens: 0 };
+  group.calls++;
+  group.schemaTokens += schema;
+  group.inputTokens += input;
+  workflows.set(key, group);
   for (const [name, tokens] of Array.isArray(event.toolSchemaTop) ? event.toolSchemaTop : []) {
     const entry = perTool.get(name) || { name, calls: 0, tokens: 0, maxTokens: 0 };
     entry.calls += 1;
@@ -59,6 +67,7 @@ const report = {
   toolsPerCall: counts.length ? { p50: pct(counts, 0.5), p95: pct(counts, 0.95), sampledCalls: counts.length } : null,
   schemaShareOfInput: inputTotal ? +(100 * schemaTotal / inputTotal).toFixed(1) : 0,
   schemaTokensTotal: schemaTotal,
+  workflows: [...workflows.values()].sort((a, b) => b.schemaTokens - a.schemaTokens),
   topTools: [...perTool.values()]
     .sort((a, b) => b.tokens - a.tokens)
     .slice(0, 25)
@@ -72,6 +81,7 @@ if (asJson) {
   console.log(`  schema tokens/call  p50 ${report.schemaTokensPerCall.p50}  p95 ${report.schemaTokensPerCall.p95}`);
   if (report.toolsPerCall) console.log(`  tools/call          p50 ${report.toolsPerCall.p50}  p95 ${report.toolsPerCall.p95}  (${report.toolsPerCall.sampledCalls} calls with counts)`);
   console.log(`  share of input      ${report.schemaShareOfInput}%  (${(schemaTotal / 1e6).toFixed(1)}M tokens)`);
+  for (const g of report.workflows) console.log(`  ${g.runtimeRole}/${g.executionMode}/${g.phase}: ${g.schemaTokens} schema tokens across ${g.calls} calls`);
   if (report.topTools.length) {
     console.log('  heaviest tool definitions (total tokens across sampled calls):');
     for (const t of report.topTools) console.log(`    ${String(t.totalTokens).padStart(10)}  avg ${String(t.avgTokens).padStart(5)}  x${String(t.appearances).padStart(5)}  ${t.name}`);
