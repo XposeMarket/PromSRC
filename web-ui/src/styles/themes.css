@@ -2041,7 +2041,8 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
 /* Connected-agent main composer (external-agents.css sets .ea-minimal-composer
    on #chat-view's composer and it is a flex column, not the grid). The clone
    mirrors that class, so it must mirror the same flex geometry: 8px/16px
-   padding, no border box (the main's measured 93px has none), 3px gaps. The main has an empty #desktop-composer-
+   padding, 3px gaps. Border and background are NOT set here: external-agents.css
+   matches this clone too, so the light skins' 1px border mirrors the main. The main has an empty #desktop-composer-
    shelf track (0px + one 3px gap) before the input row; the clone has no shelf,
    so its top padding carries that 3px. Without this the split's right composer
    was 13px taller and 13px higher than the left (Dec 8 2026). The #chat-view
@@ -2052,9 +2053,7 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
   gap: 3px;
   min-height: 0;
   padding: 11px 16px 8px;
-  border: 0;
   border-radius: 22px;
-  background: var(--panel);
 }
 
 body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer > .chat-input-row {
@@ -3934,7 +3933,8 @@ body:not(.pm-mobile-active).right-canvas-open #chat-view:not(.chat-empty) > #cha
 
 /* Keep the composer visually above the queued-prompt tab. The upper shadow is
    deliberately on the composer itself so it masks the queue's lower overlap. */
-body:not(.pm-mobile-active) #chat-view > .chat-input-area {
+body:not(.pm-mobile-active) #chat-view > .chat-input-area,
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer {
   z-index: 12;
   box-shadow: 0 -12px 26px color-mix(in srgb, var(--pm-chat-page-bg, var(--bg)) 82%, transparent), 0 10px 24px rgba(0, 0, 0, .14) !important;
 }
@@ -3945,7 +3945,8 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area {
   box-shadow: none !important;
 }
 
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view > .chat-input-area {
+:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view > .chat-input-area,
+:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer {
   box-shadow: 0 -12px 26px color-mix(in srgb, var(--pm-chat-page-bg, var(--bg)) 82%, transparent) !important;
 }
 
