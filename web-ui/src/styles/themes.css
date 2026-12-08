@@ -2029,6 +2029,52 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
   display: contents;
 }
 
+/* The main composer's #connect-model-composer-cta is placed by id (rule above).
+   The clone has no ids, so canonical-desktop-composer.js gives the notice this
+   class; without a span it auto-placed into the 32px attach column and crushed
+   the input column (Dec 8 2026). */
+body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-composer > .canonical-secondary-connect-model-cta {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* Connected-agent main composer (external-agents.css sets .ea-minimal-composer
+   on #chat-view's composer and it is a flex column, not the grid). The clone
+   mirrors that class, so it must mirror the same flex geometry: 8px/16px
+   padding, no border box (the main's measured 93px has none), 3px gaps. The main has an empty #desktop-composer-
+   shelf track (0px + one 3px gap) before the input row; the clone has no shelf,
+   so its top padding carries that 3px. Without this the split's right composer
+   was 13px taller and 13px higher than the left (Dec 8 2026). The #chat-view
+   prefix matches external-agents.css, whose id-level rules would otherwise win. */
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  padding: 11px 16px 8px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--panel);
+}
+
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer > .chat-input-row {
+  display: flex;
+  width: 100%;
+  flex: none;
+  min-height: 0;
+  align-items: stretch;
+}
+
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer > .agent-toggle {
+  display: flex;
+  width: 100%;
+  margin-bottom: 0;
+}
+
+body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desktop-composer.ea-minimal-composer .chat-hint {
+  flex: 1;
+}
+
 /* Secondary composers mirror the main one, which compacted its input row to
    28px (desktop-composer-shelf.css). A 44px floor here left a split's right
    composer 3px taller than the left (Dec 8 2026). */

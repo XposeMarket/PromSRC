@@ -151,6 +151,10 @@ function copyRootState(target, source) {
 function resetMainOnlyState(clone) {
   clone.querySelectorAll(MAIN_ONLY_SELECTOR).forEach((node) => node.remove());
 
+  // The main composer places its connect-model notice by id; the clone loses
+  // that id, so tag it with a class that the split stylesheet can target.
+  clone.querySelector('#connect-model-composer-cta')?.classList.add('canonical-secondary-connect-model-cta');
+
   // A DOM clone also copies every descendant id. Those ids belong to the real
   // main composer and must never exist twice in the document (for example,
   // #chat-composer-input-wrap). Context-specific ids are restored below from
@@ -349,6 +353,9 @@ function canonicalizeComposer(legacy) {
   clone.dataset.canonicalSecondaryComposer = '1';
   clone.dataset.canonicalComposerSource = 'main-chat-dom';
   clone.setAttribute('data-main-composer-parity', '1');
+  // Mirror the connected-agent minimal layout the main composer may be in
+  // (external-agent-composer.js adds this class to #chat-view's composer).
+  if (main.classList.contains('ea-minimal-composer')) clone.classList.add('ea-minimal-composer');
 
   resetMainOnlyState(clone);
   transferStaging(clone, legacy);
