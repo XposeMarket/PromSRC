@@ -25,11 +25,13 @@ const {
   ipcMain,
   nativeImage,
   safeStorage,
+  clipboard,
 } = require('electron');
 const { spawn, execSync, execFile, execFileSync }  = require('child_process');
 const { checkCompiledBuildFreshness } = require('./compiled-build-freshness');
 const { createGatewayLog } = require('./gateway-log');
 const { installReloadShortcuts } = require('./reload-shortcuts');
+const { installContextMenu } = require('./context-menu');
 const path       = require('path');
 const http       = require('http');
 const net        = require('net');
@@ -5726,6 +5728,16 @@ function createWindow() {
   // No application menu means no default Reload accelerators (F5, Ctrl+R).
   installReloadShortcuts(mainWindow.webContents, {
     onReload: (action) => writeGatewayLog(`[main] Renderer ${action} from keyboard\n`),
+  });
+  // Electron has no built-in right-click menu; give the app cut/copy/paste,
+  // spelling and link items. The in-app browser views are left alone.
+  installContextMenu(mainWindow.webContents, {
+    Menu,
+    clipboard,
+    // Same safe external-open path as window.open, never a raw shell call.
+    shell: { openExternal: (url) => openExternalSafely(url).catch(() => {}) },
+    getWindow: () => mainWindow,
+    onError: (error) => writeGatewayLog(`[main] Context menu failed: ${error && error.message ? error.message : error}\n`),
   });
 
   // The native browser is a separate view layered ABOVE the renderer. When the

@@ -66,9 +66,27 @@ try {
       [{ role: 'user', content: 'local text', clientRequestId: 'req-r', timestamp: t }],
       [{ role: 'user', content: 'local text', clientRequestId: 'req-r', messageId: 'srv-1', channel: 'desktop', origin: 'composer', workflowGroupId: 'wf-1', timestamp: t + 20000 }],
     ).find((m) => m.clientRequestId === 'req-r');
-    return { users, previews: merged.find((m) => m.clientRequestId === 'req-1')?.attachmentPreviews?.length || 0, dupUsers: dup.filter((m) => m.role === 'user').map((m) => m.content), distinctUsers: distinct.filter((m) => m.role === 'user').length,
+    // A live user row recorded before hydration (no request id, history empty)
+    // must move below the earlier turn once the gateway copy arrives, and pick
+    // up its request id. It used to stay pinned at the top of the thread.
+    const earlier = { role: 'user', content: 'List open prs', clientRequestId: 'req-a', timestamp: t };
+    const earlierReply = { role: 'assistant', content: '20 open PRs.', clientRequestId: 'req-a', timestamp: t + 17000 };
+    const liveRow = { role: 'user', content: 'Open a pr and merge it', timestamp: t + 96000, channelLabel: 'Desktop app' };
+    const hydrated = window.mergeFixture.mergeServerAndLocalHistory([liveRow], [earlier, earlierReply, { ...liveRow, clientRequestId: 'req-b' }]);
+    const hydratedAgain = window.mergeFixture.mergeServerAndLocalHistory(hydrated, [earlier, earlierReply, { ...liveRow, clientRequestId: 'req-b' }]);
+    const order = (rows) => rows.map((m) => `${m.role}:${m.content}:${m.clientRequestId || ''}`);
+    // A local-only streaming row stays right after the row it followed.
+    const withPlaceholder = window.mergeFixture.mergeServerAndLocalHistory(
+      [liveRow, { role: 'assistant', content: 'working', streaming: true, workflowPart: 'live', timestamp: t + 96500 }],
+      [earlier, earlierReply, { ...liveRow, clientRequestId: 'req-b' }],
+    );
+    return { hydrated: order(hydrated), hydratedAgain: order(hydratedAgain), withPlaceholder: withPlaceholder.map((m) => m.content), users, previews: merged.find((m) => m.clientRequestId === 'req-1')?.attachmentPreviews?.length || 0, dupUsers: dup.filter((m) => m.role === 'user').map((m) => m.content), distinctUsers: distinct.filter((m) => m.role === 'user').length,
       voiceUsers: voiceRows.map((m) => m.content), rich: rich && { content: rich.content, messageId: rich.messageId, channel: rich.channel, origin: rich.origin, workflowGroupId: rich.workflowGroupId } };
   });
+  const expectedHydrated = ['user:List open prs:req-a', 'assistant:20 open PRs.:req-a', 'user:Open a pr and merge it:req-b'];
+  assert.deepEqual(result.hydrated, expectedHydrated, JSON.stringify(result));
+  assert.deepEqual(result.hydratedAgain, expectedHydrated, JSON.stringify(result));
+  assert.deepEqual(result.withPlaceholder, ['List open prs', '20 open PRs.', 'Open a pr and merge it', 'working'], JSON.stringify(result));
   assert.deepEqual(result.users, ['Can we fix this please', 'steer 1', 'steer 2'], JSON.stringify(result));
   assert.equal(result.previews, 1);
   assert.deepEqual(result.dupUsers, ['Can we fix this please', 'steer 1'], JSON.stringify(result));

@@ -39,6 +39,7 @@
     { "name": "Verify managed process pipe input and Unicode output", "run": "npx tsx src/gateway/process/supervisor-pipes.regression.ts", "seconds": 3 },
     { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 10 },
     { "name": "Verify #1116 prompt answers stay main-side: preload bridge sender/document checks, one grant, CDP attestation (mocked, no browser)", "run": "node --test electron/native-dialog-bridge-1116.test.cjs", "seconds": 10 },
+    { "name": "Verify the desktop right-click menu: edit, spelling, link and image items (mocked, no browser)", "run": "node --test electron/context-menu.test.cjs", "seconds": 3 },
 
     { "name": "Verify native tool activation and desktop OCR parity", "run": "npx tsx src/gateway/tool-activation-parity.regression.ts", "seconds": 5 },
     { "name": "Verify live desktop split stream freshness and background tab isolation", "run": "node scripts/test-working-chat-tabs.mjs", "seconds": 24 },
