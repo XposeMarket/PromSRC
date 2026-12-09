@@ -516,6 +516,39 @@ function collectChangedSandboxSrcFiles(task: TaskRecord): string[] {
   return Array.from(changed);
 }
 
+/**
+ * Pause/resume state a resumed task needs to pick up where it stopped: the
+ * blocked-state snapshot, the latest pause analysis and resume brief, the
+ * on-resume instruction and the continuity notes. Shared by plain background
+ * tasks and proposal executions so neither loses it after a pause.
+ */
+function buildTaskResumeStateNotes(task: TaskRecord): { state: string; continuity: string } {
+  const pauseSnapshot = task.pauseSnapshot;
+  const blockedStepDescription = pauseSnapshot?.currentStepDescription || task.plan?.[task.currentStepIndex]?.description || '';
+  const blockedStateNote = pauseSnapshot
+    ? [
+        `\nLATEST BLOCKED STATE:`,
+        `- Paused status: ${pauseSnapshot.taskStatus}${pauseSnapshot.pauseReason ? ` (${pauseSnapshot.pauseReason})` : ''}.`,
+        `- Failure/blocked step: ${Math.min(pauseSnapshot.currentStepIndex + 1, Math.max(1, pauseSnapshot.totalSteps))}/${Math.max(1, pauseSnapshot.totalSteps)}${blockedStepDescription ? ` - ${blockedStepDescription}` : ''}.`,
+        pauseSnapshot.pendingClarificationQuestion ? `- Pending clarification question: ${pauseSnapshot.pendingClarificationQuestion}` : '',
+        pauseSnapshot.lastToolCall ? `- Last tool call before pause: ${pauseSnapshot.lastToolCall}` : '',
+      ].filter(Boolean).join('\n')
+    : '';
+  const latestPauseAnalysis = task.pauseAnalysis?.message
+    ? `\nLATEST PAUSE ANALYSIS:\n${String(task.pauseAnalysis.message).slice(0, 1800)}`
+    : '';
+  const latestResumeBrief = task.resumeBrief?.content
+    ? `\nLATEST RESUME BRIEF:\n${String(task.resumeBrief.content).slice(0, 1600)}`
+    : '';
+  const resumeNote = task.resumeContext?.onResumeInstruction
+    ? `\n${task.resumeContext.onResumeInstruction}`
+    : '';
+  return {
+    state: `${blockedStateNote}${latestPauseAnalysis}${latestResumeBrief}${resumeNote}`,
+    continuity: formatTaskContinuityForPrompt(task.resumeContext),
+  };
+}
+
 export class BackgroundTaskRunner {
   private taskId: string;
   private handleChat: (
@@ -790,6 +823,13 @@ export class BackgroundTaskRunner {
   }
 
   private _buildCallerContext(task: TaskRecord): string {
+    // Team identity (built at dispatch; building it drains the agent's pending
+    // messages, so it must always reach the model) and pause/resume state apply
+    // to proposal runs too, not only plain background tasks.
+    const teamSubagentNote = task.teamSubagent?.callerContext
+      ? `\n${task.teamSubagent.callerContext}`
+      : '';
+    const resumeStateNotes = buildTaskResumeStateNotes(task);
 		    if (isProposalLikeSourceSessionId(task.sessionId || '')) {
 		      const buildFailure = task.proposalExecution?.buildFailure;
 	          const sandboxNote = isDevSrcSelfEditRepairTask(task)
@@ -822,12 +862,12 @@ export class BackgroundTaskRunner {
 		        ] : []),
             sandboxNote,
 	        recoveryNote,
-	      ].join('\n');
+            teamSubagentNote,
+            resumeStateNotes.continuity,
+            resumeStateNotes.state,
+	      ].filter(Boolean).join('\n');
 	    }
 
-    const teamSubagentNote = task.teamSubagent?.callerContext
-      ? `\n${task.teamSubagent.callerContext}`
-      : '';
     const profileNote = task.subagentProfile
       ? `\nSub-agent role: ${task.subagentProfile}. Stay focused on your assigned task only. Do NOT call subagent_spawn.`
       : '';
@@ -839,26 +879,7 @@ export class BackgroundTaskRunner {
       const a = buildSubagentAssignmentBlock(task.subagentProfile);
       return a ? `\n${a}` : '';
     })();
-    const pauseSnapshot = task.pauseSnapshot;
-    const blockedStepDescription = pauseSnapshot?.currentStepDescription || task.plan?.[task.currentStepIndex]?.description || '';
-    const blockedStateNote = pauseSnapshot
-      ? [
-          `\nLATEST BLOCKED STATE:`,
-          `- Paused status: ${pauseSnapshot.taskStatus}${pauseSnapshot.pauseReason ? ` (${pauseSnapshot.pauseReason})` : ''}.`,
-          `- Failure/blocked step: ${Math.min(pauseSnapshot.currentStepIndex + 1, Math.max(1, pauseSnapshot.totalSteps))}/${Math.max(1, pauseSnapshot.totalSteps)}${blockedStepDescription ? ` - ${blockedStepDescription}` : ''}.`,
-          pauseSnapshot.pendingClarificationQuestion ? `- Pending clarification question: ${pauseSnapshot.pendingClarificationQuestion}` : '',
-          pauseSnapshot.lastToolCall ? `- Last tool call before pause: ${pauseSnapshot.lastToolCall}` : '',
-        ].filter(Boolean).join('\n')
-      : '';
-    const latestPauseAnalysis = task.pauseAnalysis?.message
-      ? `\nLATEST PAUSE ANALYSIS:\n${String(task.pauseAnalysis.message).slice(0, 1800)}`
-      : '';
-    const latestResumeBrief = task.resumeBrief?.content
-      ? `\nLATEST RESUME BRIEF:\n${String(task.resumeBrief.content).slice(0, 1600)}`
-      : '';
-    const resumeNote = task.resumeContext?.onResumeInstruction
-      ? `\n${task.resumeContext.onResumeInstruction}`
-      : '';
+
     const isXTask = /\b(x\.com|twitter|tweet|retweet|post.*tweet|reply.*tweet)\b/i.test(task.prompt + ' ' + task.title);
     const xLoginGuidance = isXTask
       ? `\nX.COM LOGIN NOTE: If the browser page title shows "(N) Home / X", "Home / X", or any title ending in "/ X", ` +
@@ -877,7 +898,7 @@ export class BackgroundTaskRunner {
       const current = i === task.currentStepIndex ? ' ← CURRENT' : '';
       return `  [${icon}] Step ${i + 1}: ${s.description.slice(0, 120)}${current}`;
     }).join('\n');
-    const continuityNote = formatTaskContinuityForPrompt(task.resumeContext);
+    const continuityNote = resumeStateNotes.continuity;
 
     return [
       `[BACKGROUND TASK CONTEXT]`,
@@ -896,7 +917,7 @@ export class BackgroundTaskRunner {
       ...buildTaskCompletionProtocol(task),
       `- If blocked, say what is blocking you and stop.`,
       continuityNote,
-      `You are running autonomously.${teamSubagentNote}${profileNote}${standaloneRoleBlock}${standaloneAssignments}${blockedStateNote}${latestPauseAnalysis}${latestResumeBrief}${resumeNote}${xLoginGuidance}`,
+      `You are running autonomously.${teamSubagentNote}${profileNote}${standaloneRoleBlock}${standaloneAssignments}${resumeStateNotes.state}${xLoginGuidance}`,
       `[/BACKGROUND TASK CONTEXT]`,
     ].filter(Boolean).join('\n');
   }

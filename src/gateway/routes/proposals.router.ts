@@ -984,10 +984,13 @@ export async function dispatchApprovedProposal(
       if (!executorAgentId || !Array.isArray(team.subagentIds) || !team.subagentIds.includes(executorAgentId)) {
         throw new Error(`Assigned proposal executor "${executorAgentId || '(missing)'}" is not a member of team "${team.name || team.id}".`);
       }
+      // The full proposal prompt is already the task's canonical assignment
+      // (first user message, re-sent every round), so the caller context
+      // carries only identity, paths, room state and pending messages.
       teamTaskContext = buildTeamSubagentCallerContext(
         team.id,
         executorAgentId,
-        fullPrompt,
+        '',
         { sourceLabel: 'TEAM PROPOSAL EXECUTION' },
       );
       teamExecutorProviderStr = resolveTeamSubagentModelRouting(executorAgentId).executorProvider;

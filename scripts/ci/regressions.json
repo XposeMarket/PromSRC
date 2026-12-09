@@ -863,6 +863,11 @@
       "seconds": 6
     },
     {
+      "name": "Verify proposal executions keep team caller context and pause/resume state",
+      "run": "npx tsx src/gateway/tasks/proposal-caller-context.regression.ts",
+      "seconds": 4
+    },
+    {
       "name": "Verify background poll responses carry prompt previews, not the full spawn prompt",
       "run": "npx tsx src/gateway/tasks/background-poll-payload.regression.ts",
       "seconds": 1
