@@ -853,9 +853,14 @@ export class BackgroundTaskRunner {
 	      const resumeBriefText = String(task.resumeBrief?.content || '').trim();
 	      const briefDuplicatesInstruction = !!resumeInstruction && !!resumeBriefText
 	        && (resumeBriefText.startsWith(resumeInstruction) || resumeInstruction.startsWith(resumeBriefText));
-	      const proposalResumeState = `${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${briefDuplicatesInstruction ? '' : resumeStateNotes.resumeBrief}`;
+	      // The packet truncates at 10k with the instruction last, so a large
+	      // turn packet + commentary can cut it off; re-add a capped copy then.
+	      const instructionGuard = resumeInstruction && !resumeStateNotes.continuity.includes('[/TASK_RESUME_INSTRUCTION]')
+	        ? `\nRESUME INSTRUCTION:\n${resumeInstruction.slice(0, 2400)}`
+	        : '';
+	      const proposalResumeState = `${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${briefDuplicatesInstruction ? '' : resumeStateNotes.resumeBrief}${instructionGuard}`;
 	      const teamPrecedenceNote = teamSubagentNote
-	        ? `- The team context below is background. Where it conflicts with this protocol (finishing with step_complete, write_proposal for build repair), this protocol wins.`
+	        ? `- The team context below still applies, except where it conflicts with this protocol (finishing with step_complete, write_proposal for build repair); then this protocol wins.`
 	        : '';
 		      const recoveryNote = buildFailure?.status === 'resolved'
 		        ? `- The previous build failure was repaired${buildFailure.repairProposalId ? ` by proposal ${buildFailure.repairProposalId}` : ''}. The current workspace already includes that fix. Continue from the current step only and do not redo earlier edits.`

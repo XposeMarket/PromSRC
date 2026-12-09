@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   assert.ok(teamOut.includes('You are Niko, a distinct agent'), 'team identity reaches the proposal executor');
   assert.ok(teamOut.includes('1. Use the new hook draft.'), 'drained pending messages reach the proposal executor');
   assert.ok(teamOut.indexOf('PROPOSAL EXECUTION PROTOCOL:') < teamOut.indexOf('[TEAM PROPOSAL EXECUTION'), 'protocol before team block');
-  const precedenceLine = '- The team context below is background. Where it conflicts with this protocol';
+  const precedenceLine = '- The team context below still applies, except where it conflicts with this protocol (finishing with step_complete, write_proposal for build repair); then this protocol wins.';
   assert.ok(teamOut.includes(precedenceLine), 'team proposal says the proposal protocol wins over team rules');
   assert.ok(teamOut.indexOf(precedenceLine) < teamOut.indexOf('[TEAM PROPOSAL EXECUTION'), 'protocol-wins line comes before the team block');
 
@@ -75,6 +75,7 @@ async function main(): Promise<void> {
   assert.match(resumedOut, /\[TASK_CONTINUITY_PACKET\]/);
   assert.match(resumedOut, /Step one edited src\/foo\.ts\./);
   assert.match(resumedOut, /Resume at step two\./);
+  assert.ok(!resumedOut.includes('RESUME INSTRUCTION:'), 'instruction that fits in the packet is not repeated');
 
   // ---- 2b. resume/restart set brief + instruction from one large string: bounded ----
   const bigResume = 'Original task: ' + 'x'.repeat(30000);
@@ -92,10 +93,42 @@ async function main(): Promise<void> {
   assert.match(bigOut, /\[TASK_CONTINUITY_PACKET\]/);
   assert.doesNotMatch(bigOut, /LATEST RESUME BRIEF/, 'brief identical to the resume instruction is not repeated');
   assert.ok(!bigOut.includes(bigResume), 'raw unbounded resume instruction is not appended');
+  assert.ok(!bigOut.includes('RESUME INSTRUCTION:'), 'packet still carries the instruction; no guard copy');
   // Plain background path is unchanged: full instruction and the brief.
   const bigPlainOut = build(bigResumeTask('task_session_1'));
   assert.ok(bigPlainOut.includes(bigResume), 'plain path still carries the full resume instruction');
   assert.match(bigPlainOut, /LATEST RESUME BRIEF:/);
+
+  // ---- 2c. large turn packet + commentary truncate the packet before the instruction ----
+  const lines = (prefix: string, n: number): string[] =>
+    Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}: ${'checked the build output and the related module wiring '.repeat(2)}`);
+  const userAnswer = 'User answered the clarification: use the staging bucket. USER-ANSWER-MARKER-7731';
+  const truncOut = build(baseTask({
+    pauseSnapshot: { taskStatus: 'paused', pauseReason: 'interrupted', currentStepIndex: 1, totalSteps: 2, currentStepDescription: 'Step two' },
+    resumeBrief: { content: userAnswer },
+    resumeContext: {
+      messages: [],
+      latestContextSummary: 'Summary: ' + 's'.repeat(4000),
+      commentaryContext: 'Commentary: ' + 'c'.repeat(6000),
+      onResumeInstruction: userAnswer,
+      lastTurnPacket: {
+        version: 1, id: 'tcp_1', turnId: 'turn_1', sessionId: 'proposal_prop_123', status: 'aborted',
+        request: 'Do the approved thing.',
+        reasoningSummary: 'Working through step two of the approved proposal.',
+        findings: lines('Finding', 18), decisions: lines('Decision', 18), completedActions: lines('Action', 15),
+        toolState: 'workspace_run(npm run build) exited 1', progressState: 'Step two in progress',
+        uncertainties: lines('Uncertainty', 10), pendingTasks: lines('Pending', 10),
+        continueFromHere: 'Rerun the build after fixing the import.', abortReason: 'user interrupt',
+        createdAt: 1, updatedAt: 2,
+      },
+    },
+  }));
+  assert.match(truncOut, /\[\.\.\.truncated\]/, 'fixture really truncates the continuity packet');
+  assert.ok(!truncOut.includes('[/TASK_RESUME_INSTRUCTION]'), 'packet lost its instruction');
+  assert.ok(truncOut.includes('USER-ANSWER-MARKER-7731'), 'resume instruction survives packet truncation');
+  assert.ok(truncOut.includes('RESUME INSTRUCTION:'), 'guard re-adds the capped instruction');
+  assert.doesNotMatch(truncOut, /LATEST RESUME BRIEF/, 'brief duplicating the instruction stays hidden');
+  assert.ok(truncOut.length < 16000, `truncated-resume caller context is bounded (got ${truncOut.length} chars)`);
 
   // ---- 3a. fresh main-lane proposal: protocol only ----
   const freshOut = build(baseTask());
@@ -103,7 +136,7 @@ async function main(): Promise<void> {
   assert.doesNotMatch(freshOut, /LATEST BLOCKED STATE|LATEST PAUSE ANALYSIS|LATEST RESUME BRIEF|TASK_CONTINUITY_PACKET|TEAM PROPOSAL/);
   assert.doesNotMatch(freshOut, /\[BACKGROUND TASK CONTEXT\]/, 'proposal path does not fall through to the background block');
   assert.doesNotMatch(freshOut, /\n\n\n/, 'no stacked blank lines from empty optional notes');
-  assert.ok(!freshOut.includes('The team context below is background'), 'no protocol-wins line without a team block');
+  assert.ok(!freshOut.includes('The team context below still applies'), 'no protocol-wins line without a team block');
 
   // ---- 3b. plain background task unchanged ----
   const bgOut = build(baseTask({
