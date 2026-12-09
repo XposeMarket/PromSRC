@@ -24,7 +24,7 @@ import {
   setSessionExternalAgent,
 } from '../session';
 import { getExternalAgentEntry, updateExternalAgentEntry } from '../external-agents/store';
-import { DotsApiError, isDotsAuthError, listDots, listRoomMessages, type DotInfo, type DotMessage } from './dots-api';
+import { DotsApiError, isDotsAuthError, listDots, listRoomPage, type DotInfo, type DotMessage } from './dots-api';
 
 export const DOTS_AGENT_ID = 'openai-dots' as const;
 const MAX_SEEN = 400;
@@ -54,7 +54,7 @@ const REACH_BACK_MS = 10 * 60_000;
  * lastAt is the older, moving boundary and is only read to upgrade rooms saved before floorAt.
  * sent = idempotency tokens of messages sent from Prometheus (never mirrored back as ChatGPT messages).
  */
-interface RoomState { sessionId: string; seen: string[]; syncedAt?: number; lastAt?: number; floorAt?: number; sent?: string[]; uncertain?: UncertainSend | UncertainSend[] }
+interface RoomState { syncHead?: string; sessionId: string; seen: string[]; syncedAt?: number; lastAt?: number; floorAt?: number; sent?: string[]; uncertain?: UncertainSend | UncertainSend[] }
 /** savedAt is a per-process monotonic save time; it decides between state.json and an exit recovery snapshot. */
 interface DotsState { version: 1; rooms: Record<string, RoomState>; savedAt?: number }
 
@@ -238,13 +238,14 @@ export function isDotSessionId(sessionId: string): boolean {
 }
 
 /** Record message ids as already mirrored (the turn adapter calls this for its own sends/replies). */
-export function rememberSeen(roomId: string, ids: string[], options: { synced?: boolean; lastAt?: number; floorAt?: number } = {}): void {
+export function rememberSeen(roomId: string, ids: string[], options: { syncHead?: string; synced?: boolean; lastAt?: number; floorAt?: number } = {}): void {
   const clean = ids.map((id) => String(id || '').trim()).filter(Boolean);
   const state = readState();
   const room = state.rooms[roomId] || { sessionId: dotSessionId(roomId), seen: [] };
   const seen = new Set(room.seen);
   for (const id of clean) seen.add(id);
   room.seen = [...seen].slice(-MAX_SEEN);
+  if (options.syncHead) room.syncHead = options.syncHead;
   if (options.synced) room.syncedAt = Date.now();
   if (Number(options.lastAt) > 0) room.lastAt = Math.max(Number(room.lastAt || 0), Number(options.lastAt));
   // Set once and never moved.
@@ -414,7 +415,28 @@ export async function syncDotRoom(dot: DotInfo, signal?: AbortSignal): Promise<{
     const room = readState().rooms[dot.roomId];
     // A room that only has send bookkeeping (no import yet) is still a first import.
     const first = !room || (room.floorAt === undefined && !Number(room.lastAt));
-    const messages = await listRoomMessages(dot.roomId, first ? FIRST_SYNC_LIMIT : SYNC_LIMIT, signal);
+    let page = await listRoomPage(dot.roomId, first ? FIRST_SYNC_LIMIT : SYNC_LIMIT, signal);
+    const pages = [page.messages];
+    const syncHead = page.messages.at(-1)?.id;
+    const cursors = new Set<string>();
+    let gap = false;
+    const boundary = Number(room?.floorAt ?? room?.lastAt ?? 0);
+    // Rooms saved before syncHead existed stop at the first page holding a message already
+    // mirrored, instead of walking back to their first-import floor on the first sync.
+    const known = new Set(room?.syncHead ? [] : room?.seen || []);
+    while (!first && !page.messages.some(m => m.id === room?.syncHead || known.has(m.id) || (m.at > 0 && m.at <= boundary))) {
+      if (!page.cursor || cursors.has(page.cursor) || pages.length >= 10) {
+        gap = !!page.cursor || page.count >= SYNC_LIMIT;
+        break;
+      }
+      if (signal?.aborted || busyRooms.has(dot.roomId) || !dotsEnabled()) return { sessionId, added: 0 };
+      cursors.add(page.cursor);
+      const older = await listRoomPage(dot.roomId, SYNC_LIMIT, signal, page.cursor);
+      if (older.messages.length && page.messages.length && older.messages[0].at >= page.messages[0].at && older.messages.every(m => page.messages.some(p => p.id === m.id) || m.at > page.messages[0].at)) { gap = true; break; }
+      page = older;
+      pages.unshift(page.messages);
+    }
+    const messages = [...new Map(pages.flat().map(m => [m.id, m])).values()].sort((a,b) => a.at - b.at);
     // A turn may have started while the request was out (it owns the room now), or Dots was turned off.
     if (busyRooms.has(dot.roomId) || signal?.aborted || !dotsEnabled()) return { sessionId, added: 0 };
     // Unanswered sends are settled against this history. One that did arrive is said so in the chat, once,
@@ -432,7 +454,7 @@ export async function syncDotRoom(dot: DotInfo, signal?: AbortSignal): Promise<{
     const fresh = messages.filter((msg) => !seen.has(msg.id) && !waiting.has(msg.id) && !(msg.requestId && sent.has(msg.requestId)) && (first || msg.at > floor));
     // ChatGPT's page size is the limit of what can be caught up. A full page with nothing
     // already mirrored means older messages may be missing, so the chat says so.
-    if (!first && messages.length >= SYNC_LIMIT && fresh.length === messages.length) {
+    if (gap && fresh.length && !waiting.size) {
       addNote(sessionId, DOT_GAP_TEXT, (fresh[0].at || Date.now()) - 1);
     }
     for (const msg of fresh) { mirror(sessionId, msg); waiting.add(msg.id); }
@@ -443,7 +465,7 @@ export async function syncDotRoom(dot: DotInfo, signal?: AbortSignal): Promise<{
     } else {
       unsavedMirrored.delete(dot.roomId);
       const oldest = messages.length ? Math.min(...messages.map((msg) => msg.at)) : 0;
-      rememberSeen(dot.roomId, [...messages.map((msg) => msg.id), ...waiting], { synced: true, floorAt: first ? oldest : floor });
+      rememberSeen(dot.roomId, [...messages.map((msg) => msg.id), ...waiting], { synced: true, syncHead, floorAt: first ? oldest : floor });
     }
     // Said after the replies, so the chat reads in order, and marked as said only once the chat is saved.
     for (const entry of landed) {

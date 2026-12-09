@@ -51,6 +51,14 @@ room.push(msg('user-raul', 'thanks'));
   if (u.pathname === `/backend-api/messaging/rooms/${ROOM}/messages` && (init.method || 'GET') === 'GET') {
     const limit = Number(u.searchParams.get('limit') || 30);
     if (limit > 32) return json({ detail: [{ type: 'less_than_equal', ctx: { le: 32 } }] }, 422);
+    if (paging) {
+      const cursor = u.searchParams.get('cursor');
+      if (cursor) cursorCalls += 1;
+      if (cursor && paging === 'fail') return json({}, 429);
+      const end = cursor ? Number(cursor.slice(1)) : room.length;
+      const start = Math.max(0, end - limit);
+      return json({ items: room.slice(start, end), next_cursor: start ? `p${start}` : null });
+    }
     return json({ items: room.slice(-limit), next_cursor: null });
   }
   if (u.pathname === `/backend-api/messaging/rooms/${ROOM}/messages` && init.method === 'POST') {
@@ -70,6 +78,8 @@ room.push(msg('user-raul', 'thanks'));
   return json({ detail: 'not found' }, 404);
 };
 
+let paging: '' | 'ok' | 'fail' = '';
+let cursorCalls = 0;
 (async () => {
   const api = require('./dots-api') as typeof import('./dots-api');
   const sync = require('./dots-sync') as typeof import('./dots-sync');
@@ -369,6 +379,33 @@ room.push(msg('user-raul', 'thanks'));
   for (let i = 0; i < 40; i += 1) room.push(msg(DOT_AUTHOR, `burst ${i}`, { message_metadata: { turn_trigger: 'parent_notification' } }));
   assert.equal((await sync.syncAllDots(true)).added, 32);
   assert.ok(session.getSession(sid).history.some((m: any) => m.content === sync.DOT_GAP_TEXT));
+
+  const beforeGaps = () => session.getSession(sid).history.filter((m: any) => m.content === sync.DOT_GAP_TEXT).length;
+  const gaps = beforeGaps();
+  const texts = Array.from({ length: 50 }, (_, i) => `recovery-test-${i}`);
+  for (const text of texts) room.push(msg(DOT_AUTHOR, text));
+  paging = 'fail';
+  await assert.rejects(sync.syncDotRoom((await api.listDots())[0]), (err: any) => err.status === 429);
+  paging = 'ok';
+  assert.equal((await sync.syncAllDots(true)).added, 50);
+  assert.deepEqual(session.getSession(sid).history.map((m: any) => m.content).filter((t: any) => texts.includes(t)), texts);
+  assert.equal((await sync.syncAllDots(true)).added, 0);
+  assert.equal(beforeGaps(), gaps);
+
+  // A room saved before syncHead existed stops at the first page that already holds a
+  // mirrored message; it does not walk back to its first-import floor.
+  await sync.flushDotsState();
+  const legacyFile = path.join((require('../../config/config') as typeof import('../../config/config')).getConfig().getConfigDir(), 'dots', 'state.json');
+  const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
+  for (const r of Object.values(legacy.rooms) as any[]) delete r.syncHead;
+  fs.writeFileSync(legacyFile, JSON.stringify(legacy));
+  sync.__simulateDotsProcessDeathForTests();
+  room.push(msg(DOT_AUTHOR, 'after-upgrade'));
+  cursorCalls = 0;
+  assert.equal((await sync.syncAllDots(true)).added, 1);
+  assert.equal(cursorCalls, 0, 'legacy room does not page back to its first-import floor');
+  assert.equal(beforeGaps(), gaps);
+  paging = '';
 
   // A token ChatGPT rejects early is retried once with a fresh sign-in: the sync carries on, Dots stays ready.
   const forcedBefore = forcedRefreshes;

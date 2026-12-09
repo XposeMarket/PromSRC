@@ -221,14 +221,21 @@ export async function listDots(signal?: AbortSignal): Promise<DotInfo[]> {
 
 /** Newest `limit` messages of a dot's room, oldest first. */
 export async function listRoomMessages(roomId: string, limit = 30, signal?: AbortSignal): Promise<DotMessage[]> {
+  return (await listRoomPage(roomId, limit, signal)).messages;
+}
+
+export async function listRoomPage(roomId: string, limit: number, signal?: AbortSignal, cursor?: string) {
   if (!ROOM_ID.test(roomId)) throw new DotsApiError('Not a dot conversation.');
   // ChatGPT rejects limit > 32 with 422 (observed 2026-11-18).
   const size = Math.max(1, Math.min(MAX_PAGE, Math.floor(limit)));
-  const data = await call(`/backend-api/messaging/rooms/${roomId}/messages?limit=${size}`, { signal });
-  const items = Array.isArray(data?.items) ? data.items : [];
-  return items.map(parseDotMessage)
+  const data = await call(`/backend-api/messaging/rooms/${roomId}/messages?limit=${size}${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`, { signal });
+  if (!Array.isArray(data?.items)) throw new DotsApiError('Unexpected Dot history format.');
+  const items: any[] = data.items;
+  const next = data.next_cursor;
+  const messages = items.map(parseDotMessage)
     .filter((msg: DotMessage | null): msg is DotMessage => !!msg)
     .sort((a: DotMessage, b: DotMessage) => a.at - b.at);
+  return { messages, count: items.length, cursor: typeof next === 'string' && next.length <= 4096 ? next : '' };
 }
 
 /**
