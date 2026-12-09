@@ -12,8 +12,11 @@ import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions
 import { pruneHistoryImages } from './history-image-prune';
 import { contentToString, stripCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
-import { hasReasoningCapabilityPolicy, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
+import { appendsInstructionsAfterInput, hasReasoningCapabilityPolicy, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
 import { recoverLocalToolCalls } from './local-tool-calls';
+
+// GPT-6.2+ rejects service_tier "flex"; warn once per model when we drop it.
+const flexDropWarned = new Set<string>();
 
 // Remove the prompt-cache sentinel from any string message content. OpenAI/xAI
 // auto-cache on a stable prefix, so the marker has no API role here and must not
@@ -612,8 +615,18 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      max_output_tokens: chatBody.max_tokens,
 	      reasoning: effort ? { effort, summary: 'auto' } : { summary: 'auto' },
 	    };
-	    if (instructions) body.instructions = instructions;
-    if (chatBody.service_tier) body.service_tier = chatBody.service_tier;
+	    const leadingDeveloper = appendsInstructionsAfterInput(model);
+	    // GPT-6.2+ appends top-level instructions after input, outside the cached
+	    // prefix. Send the system prompt as a leading developer item instead.
+	    if (instructions && leadingDeveloper) input.unshift({ role: 'developer', content: instructions });
+	    else if (instructions) body.instructions = instructions;
+    if (chatBody.service_tier === 'flex' && leadingDeveloper) {
+      // GPT-6.2+ rejects flex; fall back to the default tier instead of failing.
+      if (!flexDropWarned.has(model)) {
+        flexDropWarned.add(model);
+        console.warn(`[${this.id}] service_tier "flex" is not supported by ${model}; using the default tier.`);
+      }
+    } else if (chatBody.service_tier) body.service_tier = chatBody.service_tier;
 	    if (!supportsOpenAIResponsesReasoning(model) && typeof chatBody.temperature === 'number') {
 	      body.temperature = chatBody.temperature;
 	    }
