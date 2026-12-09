@@ -48,6 +48,7 @@ import {
   getKnowledgeFileContent,
   getProjectKnowledgeFilePath,
   getProjectContextContent,
+  getProjectContextFilePath,
   pruneUnstartedProjectChats,
   writeProjectNotes,
 } from '../projects/project-store.js';
@@ -119,7 +120,8 @@ router.get('/api/projects/:id/context', (req: Request, res: Response) => {
   try {
     const content = getProjectContextContent(req.params.id);
     if (content === null) return res.status(404).json({ error: 'Project context not found' });
-    res.json({ filename: 'CONTEXT.md', content });
+    // `path` lets a client open the real file (Canvas save writes it) instead of a copy.
+    res.json({ filename: 'CONTEXT.md', path: getProjectContextFilePath(req.params.id), content });
   } catch (err: any) { sendProjectError(res, err, 'Failed to read project context'); }
 });
 

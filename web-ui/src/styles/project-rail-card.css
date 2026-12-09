@@ -1,0 +1,70 @@
+/* Compact project card (components/project-rail-card.js).
+   Desktop: right rail, #project-session-section. Mobile: Sources sheet, #pm-chat-sources.
+   Every rule is ID-scoped, and the doubled class outranks the Sources dock's nested
+   `button,summary { padding:0; border:0 }` reset (desktop-sources-dock.css). */
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card {
+  position: relative; margin: 6px 14px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 3%, transparent); color: var(--text); font-family: inherit;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card button { font-family: inherit; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-head { display: flex; align-items: center; gap: 8px; padding: 10px 6px 2px 12px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-head svg { width: 15px; height: 15px; flex: 0 0 auto; color: var(--muted); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-head b { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; min-height: 0; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-icon:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-path {
+  display: block; width: 100%; min-height: 0; margin: 0; padding: 0 12px 10px 35px; border: 0; background: none; color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; line-height: 1.4; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-path.is-empty { font-family: inherit; font-size: 11px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-path:hover { color: var(--text); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-row {
+  display: grid; grid-template-columns: 82px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; height: auto; min-height: 0;
+  margin: 0; padding: 9px 12px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; color: var(--text);
+  text-align: left; cursor: pointer;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-row.is-last { border-radius: 0 0 9px 9px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-k { font-size: 12px; font-weight: 600; color: var(--text); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-v { min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-a { font-size: 11px; font-weight: 600; color: var(--brand); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card :is(.prc-edit, .prc-folder) { border-top: 1px solid var(--line); padding: 10px 12px 12px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card :is(.prc-edit-top, .prc-edit-foot) { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-edit-top { margin-bottom: 6px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-edit-foot { margin-top: 8px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card small { font-size: 10.5px; color: var(--muted); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-textarea {
+  display: block; width: 100%; box-sizing: border-box; min-height: 128px; resize: vertical; margin: 0; padding: 8px 9px;
+  border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, #000 18%, transparent); color: var(--text);
+  font: inherit; font-size: 12px; line-height: 1.5; outline: none;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-textarea:focus { border-color: var(--brand); }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-btns { display: flex; gap: 6px; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-btn {
+  width: auto; height: auto; min-height: 0; margin: 0; padding: 5px 11px; border: 1px solid var(--line); border-radius: 7px;
+  background: none; color: var(--text); font-size: 11.5px; cursor: pointer;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-btn.is-primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-btn:disabled { opacity: .55; cursor: default; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-menu {
+  position: absolute; right: 6px; top: 36px; z-index: 60; min-width: 190px; padding: 4px; border: 1px solid var(--line);
+  border-radius: 9px; background: var(--panel, #141414); box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-menu button {
+  display: block; width: 100%; height: auto; min-height: 0; margin: 0; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; color: var(--text); font-size: 12px; text-align: left; cursor: pointer;
+}
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-menu button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--text) 8%, transparent); outline: none; }
+:is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-menu button.is-danger { color: var(--err, #e5484d); }
+
+/* Phone: touch-sized rows inside the Sources sheet. */
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card { margin: 8px 12px 10px; }
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-head b { font-size: 15px; }
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-path { padding-bottom: 12px; font-size: 12px; }
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-row { min-height: 46px; grid-template-columns: 92px minmax(0, 1fr) auto; }
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-k { font-size: 14px; }
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card :is(.prc-v, .prc-a) { font-size: 13px; }

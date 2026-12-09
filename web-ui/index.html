@@ -369,7 +369,8 @@
 <link rel="stylesheet" href="src/styles/workspace-file-tree.css?v=workspace-file-tree-v1">
 <link rel="stylesheet" href="src/styles/onboarding.css">
 <link rel="stylesheet" href="src/styles/pages.css?v=generated-image-modal-v3">
-<link rel="stylesheet" href="src/styles/projects.css?v=desktop-sidebar-priority-v2">
+<link rel="stylesheet" href="src/styles/projects.css?v=project-rail-card-v1">
+<link rel="stylesheet" href="src/styles/project-rail-card.css?v=project-rail-card-v1">
 <link rel="stylesheet" href="src/styles/hub.css?v=skill-hover-actions">
 <link rel="stylesheet" href="src/styles/themes.css?v=shell-state-v1">
 <link rel="stylesheet" href="src/styles/settings.css?v=full-page-settings-v3">
@@ -3438,51 +3439,10 @@
   </div>
   <!-- End Canvas Panel -->
 
-  <!-- Project context is an inline right-rail section, not a separate sidebar. -->
+  <!-- Project chats: one compact card (name, folder, Instructions, Notes) above Sources.
+       Rendered by ProjectsPage.js from components/project-rail-card.js (mobile Sources uses the same card). -->
   <div id="project-session-section" class="right-section" style="padding:0">
-    <div style="padding:12px 16px 6px">
-      <div class="right-section-title" style="margin:0">Project</div>
-    </div>
-  <div id="rp-project-tab" class="rp-tab-content">
-    <div style="padding:12px 12px 7px">
-      <div style="font-size:10px;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.06em">Project workspace</div>
-      <div id="project-workspace-name" style="margin-top:6px;font-size:13px;font-weight:800;color:var(--text)">Project</div>
-      <div id="project-workspace-path" style="margin-top:4px;font-size:10px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere">No linked path</div>
-      <button id="project-folder-edit-btn" type="button" onclick="editProjectFolder()" style="margin-top:6px;padding:0;border:0;background:none;font-size:11px;font-weight:700;color:var(--brand);cursor:pointer">Change folder</button>
-      <div id="project-folder-editor" style="margin-top:8px" hidden></div>
-    </div>
-    <button id="project-context-card" class="project-context-card" type="button" onclick="openProjectContextInCanvas()">
-      <span class="project-context-card-icon" aria-hidden="true">↗</span>
-      <span class="project-context-card-copy">
-        <strong>CONTEXT.md</strong>
-        <small>Open the complete living project context in Canvas</small>
-      </span>
-      <span class="project-context-card-action">Open</span>
-    </button>
-  </div>
-
-  <div id="rp-context-tab" class="rp-tab-content">
-    <div class="project-editors-wrap">
-      <div id="project-instructions-editor" class="project-editor-block">
-        <button class="project-editor-label" type="button" onclick="toggleProjectEditor('project-instructions-editor')">
-          <span>Instructions</span><span class="project-editor-chevron">⌄</span>
-        </button>
-        <div class="project-editor-body">
-          <textarea id="proj-instructions-ta" class="project-editor-textarea" placeholder="Rules every chat in this project follows. Prometheus never edits these."></textarea>
-          <button class="project-editor-save-btn" type="button" onclick="saveProjectInstructions()">Save instructions</button>
-        </div>
-      </div>
-      <div id="project-memory-editor" class="project-editor-block">
-        <button class="project-editor-label" type="button" onclick="toggleProjectEditor('project-memory-editor')">
-          <span>Notes</span><span class="project-editor-chevron">⌄</span>
-        </button>
-        <div class="project-editor-body">
-          <textarea id="proj-memory-ta" class="project-editor-textarea" placeholder="Short notes Prometheus keeps for this project: decisions, status, key facts. You can edit them too."></textarea>
-          <button class="project-editor-save-btn" type="button" onclick="saveProjectNotes()">Save notes</button>
-        </div>
-      </div>
-    </div>
-  </div>
+    <div id="project-rail-card-host"></div>
   </div>
 
   <!-- Sources panel topbar. Canvas temporarily reuses this bar while it is open. -->

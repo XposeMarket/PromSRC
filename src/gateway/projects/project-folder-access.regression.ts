@@ -28,6 +28,16 @@ fs.mkdirSync(process.env.PROMETHEUS_WORKSPACE_DIR, { recursive: true });
   assert.equal(inAccess.allowed, true);
   assert.equal(inAccess.revocable, false);
 
+  // No folder: the text "undefined"/"null" and non-strings never become "<cwd>\undefined".
+  for (const empty of [undefined, null, '', '   ', 'undefined', 'null', 42, {}]) {
+    assert.equal(store.resolveAllowedProjectDirectory(empty), '', `no folder for ${JSON.stringify(empty)}`);
+  }
+  // A relative path resolves inside the workspace, not the gateway process cwd.
+  const relative = store.resolveAllowedProjectDirectory('app');
+  assert.equal(path.basename(relative), 'app');
+  assert.equal(store.describeProjectFolderAccess(relative).allowed, true, 'relative path lands in the workspace');
+  assert.notEqual(path.resolve(relative), path.resolve(process.cwd(), 'app'));
+
   // Outside: not allowed, grantable; linking is refused until granted.
   let access = store.describeProjectFolderAccess(outside);
   assert.equal(access.allowed, false);

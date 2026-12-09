@@ -3,8 +3,7 @@
  *
  * Handles:
  *  - Sidebar: Projects tab, project cards, session dropdowns, edit mode
- *  - Right panel: inline project context plus Canvas integration
- *  - Agent context: Project Instructions + Memory Snapshot editors
+ *  - Right panel: compact project card (name, folder, Instructions, Notes) above Sources
  *  - New Project modal flow + onboarding message
  *  - Project/session deletion with workspace cleanup via API
  *
@@ -15,12 +14,12 @@
  *   setSidebarTab('projects'), newProject(), confirmNewProject(),
  *   closeNewProjectModal(), toggleProjectsEditMode(),
  *   filterProjects(q), setRightPanelTab(tab),
- *   saveProjectInstructions(), saveProjectMemorySnapshot(),
- *   toggleProjectEditor(blockId), openProjectContextInCanvas()
+ *   saveProjectInstructions(), editProjectFolder(), openProjectContextInCanvas()
  */
 
 import { api } from '../api.js';
 import { showToast, showConfirm, timeAgo } from '../utils.js';
+import { renderProjectRailCard } from '../components/project-rail-card.js';
 
 // ─── State ──────────────────────────────────────────────────────────────────
 let _projects = [];           // Array<ProjectRecord>
@@ -912,9 +911,13 @@ window.openProjectContextInCanvas = async function() {
   const projectId = document.body.dataset.projectId;
   if (!projectId) return;
   try {
-    const data = await api(`/api/projects/${projectId}/context`);
+    const data = await api(`/api/projects/${encodeURIComponent(projectId)}/context`);
+    const filePath = String(data?.path || '');
     window.setRightPanelTab('canvas');
-    if (typeof window.canvasOpenContent === 'function') {
+    // Open the real file so a Canvas save writes CONTEXT.md. Older gateways only send the text.
+    if (filePath && typeof window.canvasPresentFile === 'function') {
+      await window.canvasPresentFile(filePath, 'CONTEXT.md');
+    } else if (typeof window.canvasOpenContent === 'function') {
       window.canvasOpenContent(String(data?.content || ''), 'CONTEXT.md');
     } else {
       showToast('Canvas is not ready yet.', 'error');
@@ -925,148 +928,237 @@ window.openProjectContextInCanvas = async function() {
   }
 };
 
-// ─── Project editors ─────────────────────────────────────────────────────────
+// ─── Project card (right rail) ───────────────────────────────────────────────
+// One compact card above Sources for a project chat: name, linked folder (⋯ menu),
+// Instructions (small inline editor) and Notes (CONTEXT.md, opened in Canvas).
+// Mobile Sources renders the same card (components/project-rail-card.js).
 
-window.toggleProjectEditor = function(blockId) {
-  document.getElementById(blockId)?.classList.toggle('collapsed');
-};
+const _railCard = { projectId: '', editing: false, menuOpen: false, folderOpen: false, notes: null, saving: false };
+
+function railCardHost() {
+  return document.getElementById('project-rail-card-host');
+}
+
+function renderRailCard() {
+  const host = railCardHost();
+  if (!host) return;
+  const project = _projects.find((p) => p.id === _railCard.projectId);
+  // Keep unsaved text across re-renders (notes loading, saving state).
+  const draft = host.querySelector('[data-project-card-instructions]')?.value;
+  const folderDraft = _railCard.folderOpen ? host.querySelector('[data-project-folder]')?.value : undefined;
+  host.innerHTML = project
+    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, draft, saving: _railCard.saving })
+    : '';
+  if (project && _railCard.folderOpen) mountFolderEditor(project, folderDraft);
+}
 
 async function loadProjectEditors(projectId) {
   const project = _projects.find(p => p.id === projectId);
   if (!project) return;
-
-  // A folder editor left open belongs to the project that was showing before: close it.
-  const folderEditor = document.getElementById('project-folder-editor');
-  if (folderEditor) { folderEditor.hidden = true; folderEditor.innerHTML = ''; }
-
-  const instrTA = document.getElementById('proj-instructions-ta');
-  const memTA = document.getElementById('proj-memory-ta');
-  const workspaceName = document.getElementById('project-workspace-name');
-  const workspacePath = document.getElementById('project-workspace-path');
-
-  if (instrTA) instrTA.value = project.instructions || '';
-  // The second editor is the project notes (CONTEXT.md), which the model keeps.
-  if (memTA) {
-    // The editor stays locked until the saved notes are in it, so an empty or half-loaded
-    // box can never be saved over the real notes.
-    memTA.value = '';
-    memTA.disabled = true;
-    memTA.dataset.projectId = projectId;
-    memTA.dataset.notesLoadedFor = '';
-    api(`/api/projects/${encodeURIComponent(projectId)}/context`).then((data) => {
-      if (memTA.dataset.projectId !== projectId) return;
-      memTA.value = String(data?.content || '');
-      memTA.dataset.notesLoadedFor = projectId;
-      memTA.disabled = false;
-    }).catch(() => {
-      if (memTA.dataset.projectId !== projectId) return;
-      showToast('Could not load this project\'s notes. Reopen the project to try again.', 'error');
-    });
+  if (_railCard.projectId !== projectId) {
+    Object.assign(_railCard, { projectId, editing: false, menuOpen: false, folderOpen: false, notes: null, saving: false });
   }
-  if (workspaceName) workspaceName.textContent = project.name || 'Project';
-  if (workspacePath) workspacePath.textContent = project.workspacePath
-    || (project.externalImport?.sourcePath ? `Source path detected (permission required to link): ${project.externalImport.sourcePath}` : 'No linked path — project context is stored in Prometheus.');
+  renderRailCard();
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(projectId)}/context`);
+    if (_railCard.projectId !== projectId) return;
+    _railCard.notes = String(data?.content || '');
+    renderRailCard();
+  } catch {
+    // The Notes row stays "Kept by Prom"; opening it reports the error.
+  }
 }
 
 window.saveProjectInstructions = async function() {
-  const projectId = document.body.dataset.projectId;
-  if (!projectId) return;
-  const val = document.getElementById('proj-instructions-ta')?.value || '';
+  const projectId = _railCard.projectId || document.body.dataset.projectId;
+  const textarea = railCardHost()?.querySelector('[data-project-card-instructions]');
+  if (!projectId || !textarea || _railCard.saving) return;
+  const val = textarea.value;
+  _railCard.saving = true;
+  renderRailCard();
   try {
     await updateProjectInstructionsApi(projectId, val);
-    showToast('Instructions saved.');
-    // Update local cache
     const p = _projects.find(p => p.id === projectId);
     if (p) p.instructions = val;
+    if (_railCard.projectId === projectId) _railCard.editing = false;
+    showToast('Instructions saved.');
   } catch (e) {
     showToast('Save failed.', 'error');
+  } finally {
+    _railCard.saving = false;
+    if (_railCard.projectId === projectId) renderRailCard();
   }
 };
 
-// Link, change or unlink the project's folder from the desktop project panel.
-// Same shared field the mobile project settings sheet uses (project-folder-field.js).
-window.editProjectFolder = function() {
-  const projectId = document.body.dataset.projectId;
+async function saveProjectFolder(projectId, workspacePath) {
+  const data = await api(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspacePath }),
+  });
+  if (data?.error) throw new Error(data.error);
   const project = _projects.find((p) => p.id === projectId);
-  const host = document.getElementById('project-folder-editor');
+  // PATCH answers with the saved project; its workspacePath is the resolved folder.
+  if (project) project.workspacePath = String(data && typeof data === 'object' && 'id' in data ? (data.workspacePath || '') : workspacePath);
+  window.refreshSourcePanel?.();
+  return project?.workspacePath || '';
+}
+
+// Link, change or unlink the project's folder inside the card.
+// Same shared field the mobile project settings sheet uses (chat/project-folder-field.js).
+function mountFolderEditor(project, value) {
+  const slot = railCardHost()?.querySelector('[data-project-folder-slot]');
   const field = window.__pmProjectFolder;
-  if (!project || !host || !field) return;
-  const closeEditor = () => { host.hidden = true; host.innerHTML = ''; };
-  if (!host.hidden) { closeEditor(); return; }
-  host.innerHTML = `${field.html('proj-panel', project.workspacePath || '')}
+  if (!slot || !field) return;
+  const projectId = project.id;
+  slot.innerHTML = `${field.html('proj-panel', value ?? project.workspacePath ?? '')}
     <div class="pm-move-new-project-error" role="alert" hidden></div>
-    <div style="display:flex;gap:8px;margin-top:8px">
-      <button type="button" class="project-editor-save-btn" data-folder-save>Save folder</button>
-      <button type="button" class="project-editor-save-btn" data-folder-cancel>Cancel</button>
-    </div>
-    <div style="margin-top:6px;font-size:10px;color:var(--muted);line-height:1.5">Clear the path and save to unlink the folder. Unlinking leaves the folder's access as it is; use Remove access first to take that away too.</div>`;
-  host.hidden = false;
-  field.wire(host);
-  const errorEl = host.querySelector('[role="alert"]');
-  host.querySelector('[data-folder-cancel]').addEventListener('click', closeEditor);
-  host.querySelector('[data-folder-save]').addEventListener('click', async (event) => {
+    <div class="prc-edit-foot"><small>Clear the path and save to unlink.</small><div class="prc-btns"><button type="button" class="prc-btn" data-folder-cancel>Cancel</button><button type="button" class="prc-btn is-primary" data-folder-save>Save</button></div></div>`;
+  slot.hidden = false;
+  field.wire(slot);
+  const errorEl = slot.querySelector('[role="alert"]');
+  const close = () => { _railCard.folderOpen = false; renderRailCard(); };
+  slot.querySelector('[data-folder-cancel]').addEventListener('click', close);
+  slot.querySelector('[data-folder-save]').addEventListener('click', async (event) => {
     const saveBtn = event.currentTarget;
     // Never save into a project that is no longer the one on screen.
-    if (document.body.dataset.projectId !== projectId) { closeEditor(); return; }
+    if (_railCard.projectId !== projectId) { close(); return; }
     saveBtn.disabled = true;
     errorEl.hidden = true;
     try {
-      const workspacePath = field.read(host) || '';
-      const data = await api(`/api/projects/${encodeURIComponent(projectId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspacePath }),
-      });
-      if (data?.error) throw new Error(data.error);
-      project.workspacePath = String(data?.project?.workspacePath ?? workspacePath);
-      const pathEl = document.getElementById('project-workspace-path');
-      if (pathEl && document.body.dataset.projectId === projectId) {
-        pathEl.textContent = project.workspacePath || 'No linked path — project context is stored in Prometheus.';
-      }
-      closeEditor();
-      showToast(project.workspacePath ? 'Folder linked.' : 'Folder unlinked.');
+      const linked = await saveProjectFolder(projectId, field.read(slot) || '');
+      if (_railCard.projectId === projectId) close();
+      showToast(linked ? 'Folder linked.' : 'Folder unlinked.');
     } catch (e) {
       errorEl.textContent = e?.message || 'Could not save the folder.';
       errorEl.hidden = false;
       saveBtn.disabled = false;
     }
   });
+  slot.querySelector('[data-project-folder]')?.focus();
+}
+
+window.editProjectFolder = function() {
+  if (!_projects.some((p) => p.id === _railCard.projectId)) return;
+  _railCard.folderOpen = !_railCard.folderOpen;
+  _railCard.menuOpen = false;
+  renderRailCard();
 };
 
-window.saveProjectNotes = async function() {
-  const projectId = document.body.dataset.projectId;
-  if (!projectId) return;
-  const notesTA = document.getElementById('proj-memory-ta');
-  if (notesTA?.dataset.notesLoadedFor !== projectId) {
-    showToast('The notes have not loaded yet, so nothing was saved.', 'error');
+function unlinkProjectFolder(project) {
+  showConfirm(
+    'Unlink this folder? Chats stay in the project. The folder keeps whatever access Prometheus has to it.',
+    async () => {
+      try {
+        await saveProjectFolder(project.id, '');
+        if (_railCard.projectId === project.id) renderRailCard();
+        showToast('Folder unlinked.');
+      } catch (e) {
+        showToast(e?.message || 'Could not unlink the folder.', 'error');
+      }
+    },
+    null,
+    { title: 'Unlink folder', confirmText: 'Unlink' }
+  );
+}
+
+async function openProjectFolderInFiles(project) {
+  const folder = String(project.workspacePath || '').trim();
+  if (!folder) return;
+  window.setRightPanelTab('canvas');
+  try {
+    await window.canvasLoadWorkspaceFiles?.(folder, { expandBrowser: true });
+  } catch (error) {
+    showToast('Could not open that folder in Files.', 'error');
+    console.error('project folder open failed:', error);
+  }
+}
+
+function focusInstructionsEditor() {
+  const textarea = railCardHost()?.querySelector('[data-project-card-instructions]');
+  if (!textarea) return;
+  textarea.focus();
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+}
+
+async function handleRailCardAction(action) {
+  const project = _projects.find((p) => p.id === _railCard.projectId);
+  if (!project) return;
+  const hadMenu = _railCard.menuOpen;
+  if (action !== 'menu') _railCard.menuOpen = false;
+  switch (action) {
+    case 'menu':
+      _railCard.menuOpen = !_railCard.menuOpen;
+      renderRailCard();
+      if (_railCard.menuOpen) railCardHost()?.querySelector('.prc-menu button')?.focus();
+      return;
+    case 'instructions':
+      _railCard.editing = true;
+      renderRailCard();
+      focusInstructionsEditor();
+      return;
+    case 'cancel-instructions':
+      _railCard.editing = false;
+      renderRailCard();
+      return;
+    case 'save-instructions':
+      await window.saveProjectInstructions();
+      return;
+    case 'notes':
+      if (hadMenu) renderRailCard();
+      await window.openProjectContextInCanvas();
+      return;
+    case 'folder':
+    case 'open-folder':
+      if (hadMenu) renderRailCard();
+      await openProjectFolderInFiles(project);
+      return;
+    case 'change-folder':
+      window.editProjectFolder();
+      return;
+    case 'unlink-folder':
+      renderRailCard();
+      unlinkProjectFolder(project);
+      return;
+    default:
+      if (hadMenu) renderRailCard();
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const host = railCardHost();
+  if (!host) return;
+  const button = event.target?.closest?.('[data-project-card-action]');
+  if (button && host.contains(button)) {
+    event.preventDefault();
+    void handleRailCardAction(button.dataset.projectCardAction);
     return;
   }
-  const content = notesTA.value || '';
-  try {
-    await api(`/api/projects/${encodeURIComponent(projectId)}/context`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
-    });
-    showToast('Notes saved.');
-  } catch (e) {
-    showToast('Save failed.', 'error');
+  if (_railCard.menuOpen && !host.contains(event.target)) {
+    _railCard.menuOpen = false;
+    renderRailCard();
   }
-};
+});
 
-window.saveProjectMemorySnapshot = async function() {
-  const projectId = document.body.dataset.projectId;
-  if (!projectId) return;
-  const val = document.getElementById('proj-memory-ta')?.value || '';
-  try {
-    await updateProjectMemoryApi(projectId, val);
-    showToast('Memory snapshot saved.');
-    const p = _projects.find(p => p.id === projectId);
-    if (p) p.memorySnapshot = val;
-  } catch (e) {
-    showToast('Save failed.', 'error');
+document.addEventListener('keydown', (event) => {
+  const host = railCardHost();
+  if (!host || !host.contains(event.target)) return;
+  const inInstructions = event.target.matches?.('[data-project-card-instructions]');
+  if (event.key === 'Escape') {
+    if (_railCard.menuOpen) {
+      _railCard.menuOpen = false;
+      renderRailCard();
+      host.querySelector('[data-project-card-action="menu"]')?.focus();
+      event.preventDefault();
+    } else if (inInstructions) {
+      void handleRailCardAction('cancel-instructions');
+      event.preventDefault();
+    }
+  } else if (inInstructions && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    void window.saveProjectInstructions();
   }
-};
+});
 
 // ─── Leave project session (when user clicks a non-project session) ──────────
 // Expose a helper that ChatPage.js can call when switching sessions, or
@@ -1114,17 +1206,10 @@ function _maybeClearProjectState(sessionId) {
     const topbar = document.getElementById('right-panel-topbar');
     if (topbar) topbar.style.display = 'flex';
 
-    // Hide the project tab strip
-    const projectTabs = document.getElementById('right-panel-project-tabs');
-    if (projectTabs) projectTabs.style.display = 'none';
+    // Drop the project card; a non-project chat has none.
+    Object.assign(_railCard, { projectId: '', editing: false, menuOpen: false, folderOpen: false, notes: null, saving: false });
+    renderRailCard();
 
-    // Hide the context tab content
-    const contextTab = document.getElementById('rp-context-tab');
-    if (contextTab) contextTab.style.display = 'none';
-    const projectTab = document.getElementById('rp-project-tab');
-    if (projectTab) projectTab.style.display = 'none';
-
-    // Hide the agent-context project editors (instructions + memory snapshot)
     const agentContext = document.getElementById('agent-context-section');
     if (agentContext) agentContext.style.display = '';
 

@@ -1,5 +1,6 @@
 @import './desktop-sources-dock.css';
 @import './source-git-workspace.css';
+@import './project-rail-card.css';
 
 /* Desktop's design atoms and Git inspector, in a touch-sized top-layer host. */
 body.pm-mobile-active dialog.pm-chat-sources {

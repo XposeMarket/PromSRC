@@ -859,11 +859,15 @@ function isPathInside(root: string, candidate: string): boolean {
  * Returns '' when no directory was supplied.
  */
 export function resolveAllowedProjectDirectory(value: unknown): string {
-  const raw = String(value || '').trim();
-  if (!raw) return '';
-  const selected = path.resolve(raw);
-  const real = canonicalPath(selected);
+  // Only text is a folder. A client that sends the text "undefined"/"null" means no folder:
+  // String()-ing it once saved a project linked to "<gateway cwd>\undefined".
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw || raw === 'undefined' || raw === 'null') return '';
   const roots = folderAccessRoots();
+  // A relative path is read from the workspace, never from wherever the gateway process started.
+  const workspace = String((getConfig().getConfig() as any)?.workspace?.path || '').trim();
+  const selected = path.isAbsolute(raw) || !workspace ? path.resolve(raw) : path.resolve(workspace, raw);
+  const real = canonicalPath(selected);
   if (roots.blocked.some((root) => isPathInside(root, real)) || !roots.allowed.some((root) => isPathInside(root, real))) {
     const error: any = new Error('That folder is outside the folders Prometheus can access. Choose "Allow access" under the folder field first.');
     error.code = 'PROJECT_DIR_NOT_ALLOWED';

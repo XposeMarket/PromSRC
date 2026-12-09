@@ -755,6 +755,14 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
         title: getSessionDisplayTitle(session),
         autoTitleLocked: session.autoTitleLocked === true,
         voiceRoom: session.voiceRoom || null,
+        // Membership lives on the project record, not the chat. Mobile reads these for the
+        // project chip and the project card in Sources (it had no other way to know).
+        ...(() => {
+          try {
+            const project = findProjectBySessionId(session.id);
+            return project ? { projectId: project.id, projectName: project.name } : {};
+          } catch { return {}; }
+        })(),
       }
     });
   } catch (e: any) {
