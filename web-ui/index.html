@@ -4452,7 +4452,7 @@
                 <summary style="cursor:pointer">Use an API key or paste a setup-token instead</summary>
                 <div style="margin-top:8px;line-height:1.6">Paste an Anthropic API key, or the output of <code style="background:var(--bg-soft);padding:1px 5px;border-radius:4px">claude setup-token</code>.</div>
               </details>
-              <input id="settings-anthropic-token" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-… (API key) or sk-ant-oat01-… (setup-token)" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
+              <input id="settings-anthropic-token" type="password" autocomplete="off" spellcheck="false" placeholder="Anthropic API key or setup-token (sk-ant-oat01-…)" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
               <div style="display:flex;gap:8px">
                 <button class="btn" onclick="connectAnthropic()" style="flex:1;background:var(--brand);color:#fff;border:none;padding:10px;border-radius:10px;font-size:13px;cursor:pointer">Connect</button>
                 <button class="btn btn-sm" onclick="testAnthropicConnection()" style="background:transparent;border:1px solid color-mix(in srgb, var(--text) 12%, transparent);color:var(--text)">Test</button>
@@ -4506,7 +4506,7 @@
 	              <details id="anthropic-fallback-key" style="margin-top:12px;font-size:12px;color:var(--muted)">
 	                <summary style="cursor:pointer">Add an Anthropic API key as a fallback</summary>
 	                <div style="margin:8px 0;line-height:1.6">Saved as its own account. Your Claude subscription stays primary; Prometheus switches to the API key when the subscription hits its usage limit.</div>
-	                <input id="settings-anthropic-fallback-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-…" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
+	                <input id="settings-anthropic-fallback-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Anthropic API key" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
 	                <button class="btn btn-sm" onclick="addAnthropicFallbackKey()">Add API key</button>
 	                <div id="anthropic-fallback-key-status" role="status" aria-live="polite" style="font-size:11px;margin-top:6px"></div>
 	              </details>

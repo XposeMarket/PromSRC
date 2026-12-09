@@ -6,6 +6,7 @@ import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizeP
 import { mergeProviderAccountMaps, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
 import { loadTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
 import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
+import { resolveAnthropicKeyAuthType } from '../auth/anthropic-key-probe.js';
 
 // Regression for "my Claude and OpenAI API keys don't work in Prometheus"
 // (2026-12-09): pasted keys arrived with phone/copy junk or appended to the
@@ -150,6 +151,40 @@ async function openAIKeyCheckCases(): Promise<void> {
   assert.match(html, /id="settings-anthropic-fallback-key"/);
 }
 
+// ── Anthropic keys without an sk-ant- prefix are verified, not rejected ────
+async function anthropicProbeCases(): Promise<void> {
+  const USER_KEY = 'sk-user-AbC123_plan-key';
+  const SUB_KEY = 'sk-user-sub-Bearer-only';
+  const calls: string[] = [];
+  const fakeFetch = (async (url: string, init: any) => {
+    const h = init?.headers || {};
+    calls.push(`${url} ${h['x-api-key'] ? 'x-api-key' : 'bearer'}`);
+    if (h['x-api-key'] === USER_KEY) return new Response('{}', { status: 200 });
+    if (h.Authorization === `Bearer ${SUB_KEY}`) return new Response('{}', { status: 200 });
+    return new Response('{}', { status: 401 });
+  }) as unknown as typeof fetch;
+  assert.deepEqual(await resolveAnthropicKeyAuthType(ANT, { fetchImpl: fakeFetch }), { authType: 'api_key' });
+  assert.deepEqual(await resolveAnthropicKeyAuthType(OAT, { fetchImpl: fakeFetch }), { authType: 'setup_token' });
+  assert.equal(calls.length, 0, 'known prefixes need no network call');
+  assert.deepEqual(await resolveAnthropicKeyAuthType(USER_KEY, { fetchImpl: fakeFetch }), { authType: 'api_key' });
+  assert.match(calls[0], /^https:\/\/api\.anthropic\.com\/v1\/models\?limit=1 x-api-key$/);
+  assert.deepEqual(await resolveAnthropicKeyAuthType(SUB_KEY, { fetchImpl: fakeFetch }), { authType: 'setup_token' });
+  const bad = await resolveAnthropicKeyAuthType(OAI, { fetchImpl: fakeFetch });
+  assert.equal(bad.authType, undefined);
+  assert.match(String(bad.error), /rejected this key \(401\/401\).*OpenAI API/);
+  assert.match(String((await resolveAnthropicKeyAuthType('xai-abc', { fetchImpl: fakeFetch })).error), /xAI key/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-api-key-probe-'));
+  try {
+    assert.deepEqual(storeSetupToken(dir, USER_KEY, 'plan', 'api_key'), { success: true });
+    assert.equal(loadTokens(dir, 'plan')?.auth_type, 'api_key', 'verified non-sk-ant key is stored');
+    assert.equal(loadTokens(dir, 'plan')?.access_token, USER_KEY);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 openAIKeyCheckCases()
+  .then(() => anthropicProbeCases())
   .then(() => console.log('api-key-paste regression: OK'))
   .catch((err) => { console.error(err); process.exit(1); });

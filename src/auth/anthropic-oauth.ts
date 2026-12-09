@@ -176,7 +176,13 @@ export function getValidToken(configDir: string, accountId?: string): string {
  * Store a setup-token from the user.
  * Validates format and saves to vault.
  */
-export function storeSetupToken(configDir: string, token: string, accountId?: string): { success: boolean; error?: string } {
+export function storeSetupToken(
+  configDir: string,
+  token: string,
+  accountId?: string,
+  /** Auth style already verified against the API (see anthropic-key-probe). Skips the prefix check. */
+  verifiedAuthType?: 'api_key' | 'setup_token',
+): { success: boolean; error?: string } {
   // Quotes, line breaks, "Bearer " or "ANTHROPIC_API_KEY=" picked up while
   // copying (common on phones) are not part of the key.
   const trimmed = normalizePastedApiKey(token);
@@ -189,7 +195,7 @@ export function storeSetupToken(configDir: string, token: string, accountId?: st
   const isOAuthToken = trimmed.startsWith('sk-ant-oat');
   const isApiKey     = trimmed.startsWith('sk-ant-api');
 
-  if (!isOAuthToken && !isApiKey) {
+  if (!verifiedAuthType && !isOAuthToken && !isApiKey) {
     const other = detectApiKeyProvider(trimmed);
     const hint = other === 'openai'
       ? ' That looks like an OpenAI key: add it under OpenAI API instead.'
@@ -205,7 +211,7 @@ export function storeSetupToken(configDir: string, token: string, accountId?: st
   const tokens: AnthropicTokens = {
     access_token: trimmed,
     stored_at:    Date.now(),
-    auth_type:    isOAuthToken ? 'setup_token' : 'api_key',
+    auth_type:    verifiedAuthType || (isOAuthToken ? 'setup_token' : 'api_key'),
   };
 
   saveTokens(configDir, tokens, accountId);

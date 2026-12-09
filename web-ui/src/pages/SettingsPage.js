@@ -3234,7 +3234,7 @@ async function addAnthropicFallbackKey() {
   const statusEl = document.getElementById('anthropic-fallback-key-status');
   const token = (input?.value || '').trim();
   if (!token) {
-    setSettingsStatus(statusEl, 'info', 'Paste an Anthropic API key (sk-ant-api03-…) first.');
+    setSettingsStatus(statusEl, 'info', 'Paste your Anthropic API key first.');
     return;
   }
   setSettingsStatus(statusEl, 'info', 'Saving…');

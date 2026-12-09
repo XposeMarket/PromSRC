@@ -76,6 +76,7 @@ const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthrop
 const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oauth').saveTokens(...args);
 import { normalizeLlmApiKeys, normalizePastedApiKey } from '../../auth/api-key-normalize';
 import { checkOpenAIApiKey } from '../../auth/openai-api-key-check';
+import { resolveAnthropicKeyAuthType } from '../../auth/anthropic-key-probe';
 import { detectGpu } from '../gpu-detector';
 import { getApprovalQueue } from '../verification-flow';
 import {
@@ -2814,25 +2815,29 @@ router.get('/api/auth/anthropic/status', (_req, res) => {
 // account instead of replacing the subscription. The subscription stays the
 // default and the adapter's account failover falls back to the key when the
 // subscription hits its usage limit.
-router.post('/api/auth/anthropic/setup-token', (req, res) => {
+router.post('/api/auth/anthropic/setup-token', async (req, res) => {
   const configDir = CONFIG_DIR_PATH;
   const token = normalizePastedApiKey(String(req.body?.token || ''));
   if (!token) {
-    res.status(400).json({ success: false, error: 'Missing token. Paste an Anthropic API key (sk-ant-api...) or the output of `claude setup-token`.' });
+    res.status(400).json({ success: false, error: 'Missing token. Paste an Anthropic API key or the output of `claude setup-token`.' });
     return;
   }
   try {
+    // Unknown prefixes (e.g. plan-issued sk-user-...) are verified live, not rejected.
+    const probe = await resolveAnthropicKeyAuthType(token);
+    if (!probe.authType) { res.json({ success: false, error: probe.error }); return; }
+    const authType = probe.authType;
     const configManager = getConfig();
     const rawLlm = (configManager.getConfig() as any).llm || {};
     const rawAnthropic = rawLlm?.providers?.anthropic && typeof rawLlm.providers.anthropic === 'object' ? rawLlm.providers.anthropic : {};
     const requestedId = String(req.body?.accountId || '').trim();
     const { targetId, hasAccountsMap } = resolveAnthropicKeyTarget(rawAnthropic, requestedId);
-    const isApiKey = token.startsWith('sk-ant-api');
+    const isApiKey = authType === 'api_key';
     const existing = anthropicLoadTokens(configDir, targetId || undefined);
     const addAccount = shouldAddAnthropicKeyAccount({ isApiKey, existingAuthType: existing?.auth_type, addAccount: req.body?.addAccount === true });
 
     if (!addAccount) {
-      res.json(anthropicStoreSetupToken(configDir, token, targetId || undefined));
+      res.json(anthropicStoreSetupToken(configDir, token, targetId || undefined, authType));
       return;
     }
 
@@ -2842,7 +2847,7 @@ router.post('/api/auth/anthropic/setup-token', (req, res) => {
     let label = baseLabel;
     for (let n = 2; takenLabels.has(label); n += 1) label = `${baseLabel} ${n}`;
     const newId = slugAccountId('anthropic', isApiKey ? 'api_key' : baseLabel);
-    const stored = anthropicStoreSetupToken(configDir, token, newId);
+    const stored = anthropicStoreSetupToken(configDir, token, newId, authType);
     if (!stored?.success) { res.json(stored); return; }
     if (!hasAccountsMap && existing && !requestedId) {
       // Moving from one account to several: the synthesized "default" account
