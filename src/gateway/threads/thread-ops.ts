@@ -235,6 +235,7 @@ function compactSessionSummary(session: any): Record<string, any> {
  * Default read shape: what was said, when, and what files/media it produced.
  * Per-message process/trace telemetry made a 200-message read ~770 KB
  * (Dec 9 2026); verbose:true restores it for debugging a run.
+ * fileChanges keeps the counts and each file's path/status (no diff previews).
  */
 export function compactThreadHistoryMessage(message: any): Record<string, any> {
   const out: Record<string, any> = {
@@ -243,11 +244,26 @@ export function compactThreadHistoryMessage(message: any): Record<string, any> {
     content: message?.content,
   };
   if (message?.messageKind) out.messageKind = message.messageKind;
+  const fileChanges = compactFileChanges(message?.fileChanges);
+  if (fileChanges) out.fileChanges = fileChanges;
   for (const key of ['canvasFiles', 'artifacts', 'generatedImages', 'generatedVideos'] as const) {
     const value = message?.[key];
     if (Array.isArray(value) ? value.length > 0 : value) out[key] = value;
   }
   return out;
+}
+
+function compactFileChanges(value: any): Record<string, any> | undefined {
+  const files = Array.isArray(value?.files) ? value.files : Array.isArray(value) ? value : [];
+  if (!files.length) return undefined;
+  return {
+    ...(value?.summary ? { summary: value.summary } : {}),
+    files: files.map((file: any) => {
+      const entry: Record<string, any> = { path: file?.displayPath || file?.path, status: file?.status };
+      if (file?.oldPath) entry.oldPath = file.oldPath;
+      return entry;
+    }),
+  };
 }
 
 function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit = 40, verbose = false): Record<string, any> {

@@ -827,7 +827,7 @@ export function listRecallIdeas(workspacePath: string, limit = 20): Array<{ sess
  * the hint must say how to load it; naming an unavailable tool sent models to
  * grep raw session JSON instead (Dec 9 2026).
  */
-export const TRANSCRIPT_OPEN_HINT = 'Open a transcript hit with prometheus_thread_ops(action:"read", session_id) (automation_sessions category: call request_tool_category({"category":"automation_sessions"}) first if that tool is not loaded), or read audit/chats/transcripts/<session>.md.';
+export const TRANSCRIPT_OPEN_HINT = 'Open a transcript hit with prometheus_thread_ops(action:"read", session_id) (load automation_sessions first if needed) or read audit/chats/transcripts/<session>.md.';
 
 export function formatRecallResult(result: RecallSearchResult): string {
   const lines: string[] = [];
@@ -993,7 +993,7 @@ export function buildAutoRecallContext(workspacePath: string, message: string, o
   }
   updateDecisions();
   if (!count) return done({ terms, candidates: result.length, skipped: 'over_budget' });
-  lines.push('Open more with memory(action:"search") or prometheus_thread_ops(action:"read", session_id) (automation_sessions category: request_tool_category({"category":"automation_sessions"}) first if that tool is not loaded).');
+  lines.push('Open more with memory(action:"search") or prometheus_thread_ops(action:"read", session_id) (load automation_sessions first if needed).');
   lines.push('[/AUTO_RECALL]');
   return done({ text: lines.join('\n'), hits: count, candidates: result.length, terms });
 }

@@ -102,28 +102,38 @@ export const TOOL_CATEGORY_PROMPT_SIGNALS: Readonly<Record<PromptSignalToolCateg
       'prometheus session', 'thread ops', 'prometheus_thread_ops',
       // Reading earlier Prometheus chats (Dec 9 2026: "Review the planning
       // threads" got no thread-ops hint and the model grepped audit JSON).
+      // Chat/thread must carry a qualifier (other/previous/earlier/planning/
+      // original/our/that/last): bare "read/review the chat ..." is ordinary
+      // code or UI work ("Review the chat composer code").
       'other chats', 'other thread', 'other threads', 'previous thread', 'previous threads',
       'previous chats', 'earlier chat', 'earlier chats', 'earlier thread', 'earlier threads',
       'original chat', 'original thread', 'chat that started', 'thread that started',
       'planning thread', 'planning threads', 'planning chat', 'planning chats',
       'orchestrator chat', 'orchestrator thread', 'our other chat', 'our other chats',
+      'our chat', 'our chats', 'our thread', 'our threads', 'that chat', 'that thread',
+      'last chat', 'last thread',
     ],
     allOf: [
-      ['chat', 'send'], ['chat', 'steer'], ['chat', 'continue'], ['chat', 'find'],
-      ['chat', 'read'], ['chat', 'review'], ['chats', 'read'], ['chats', 'review'], ['chats', 'find'],
+      ['chat', 'send'], ['chat', 'steer'], ['chat', 'continue'], ['chat', 'find'], ['chats', 'find'],
       ['conversation', 'find'], ['conversation', 'continue'], ['conversation', 'history'],
       ['thread', 'create'], ['thread', 'list'], ['thread', 'inspect'], ['thread', 'steer'],
-      ['thread', 'history'], ['thread', 'read'], ['thread', 'review'], ['thread', 'check'],
-      ['threads', 'read'], ['threads', 'review'], ['threads', 'find'], ['threads', 'list'], ['threads', 'check'],
-      ['session', 'create'], ['session', 'list'], ['session', 'steer'], ['session', 'read'], ['sessions', 'list'],
+      ['thread', 'history'], ['threads', 'find'], ['threads', 'list'],
+      ['threads', 'planning'], ['thread', 'planning'], ['chats', 'planning'], ['chat', 'planning'],
+      ['session', 'create'], ['session', 'list'], ['session', 'steer'], ['sessions', 'list'],
     ],
     anyOf: ['chat', 'chats', 'conversation', 'thread', 'threads', 'session'],
     noneOf: [
       'browser session', 'desktop session', 'terminal session',
       // Threads that live in other apps belong to connectors or the browser.
       'twitter thread', 'x thread', 'thread on x', 'tweet thread', 'email thread', 'gmail thread',
-      'slack thread', 'slack chat', 'discord', 'reddit thread', 'review thread', 'review threads',
+      'slack thread', 'slack chat', 'discord thread', 'discord threads', 'discord chat', 'discord channel',
+      'reddit thread', 'pr review thread', 'pr review threads', 'unresolved review thread',
+      'unresolved review threads', 'review thread on the pr', 'review threads on the pr',
       'comment thread', 'pr thread', 'whatsapp chat', 'telegram chat',
+      // Code/UI nouns: the Prometheus chat UI or a worker thread, not a session.
+      'chat ui', 'chat composer', 'chat input', 'chat bubble', 'chat component', 'chat css',
+      'chat panel', 'chat window', 'chat widget', 'chat mockup', 'thread pool', 'worker thread',
+      'session cookie', 'session token', 'session middleware',
     ],
     minScore: 4,
   },

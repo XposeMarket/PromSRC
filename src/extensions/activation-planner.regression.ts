@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { planMessageExtensionActivation } from './activation-planner.js';
 
 function connector(params: {
@@ -134,30 +136,45 @@ assert.deepEqual(gerundSuppressedPlan.entries, [], 'gerund no-tool instructions 
 
 // Dec 9 2026 regression: tool contract names are verb_object strings. Splitting
 // them into words made "review" (connector_github_create_review) and "liked"
-// (x_api_get_liked_tweets) connector triggers, so a request to review other
+// (x_api_get_liked_posts) connector triggers, so a request to review other
 // Prometheus planning chats suggested external_apps instead of thread ops.
-const realisticGithub = {
-  ...connector({
-    id: 'github',
-    name: 'GitHub',
-    tools: ['connector_github_create_review', 'connector_github_list_prs', 'connector_github_api_request', 'connector_github_add_comment'],
-    capabilities: ['repositories', 'pull_requests', 'issues'],
-  }),
-  activation: { aliases: ['git', 'pull request', 'pr', 'commit', 'push', 'merge', 'repository', 'issue'] },
-};
-const realisticX = {
-  ...connector({
-    id: 'x',
-    name: 'X / Twitter',
-    tools: ['x_api_get_liked_tweets', 'x_api_send_dm', 'x_api_run_search', 'x_api_remove_bookmark'],
-    capabilities: ['social', 'publishing', 'browser_session', 'oauth', 'official_api', 'x_api_oauth'],
-  }),
-  activation: { aliases: ['tweet', 'tweets', 'x post', 'x posts', 'bookmarks', 'mentions', 'followers'] },
-};
+// Tool names still contribute their object nouns (repos, emails, charges...),
+// minus a verb/generic stoplist. Fixtures are the REAL bundled connector
+// manifests, every connector marked connected, so manifest drift is caught.
+function loadBundledConnectorRecords(): any[] {
+  const root = path.join(__dirname, 'bundled', 'connectors');
+  const records: any[] = [];
+  for (const dir of fs.readdirSync(root).sort()) {
+    const file = path.join(root, dir, 'prometheus.extension.json');
+    if (!fs.existsSync(file)) continue;
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Mirrors runtime-registry registerManifest/descriptorContracts.
+    records.push({
+      id: manifest.id,
+      manifest,
+      activation: manifest.activation || { onStartup: manifest.enabledByDefault === true },
+      contracts: {
+        tools: manifest.contracts?.tools || manifest.ownership?.tools,
+        capabilities: manifest.contracts?.capabilities || manifest.ownership?.capabilities,
+        connectors: manifest.contracts?.connectors || (manifest.kind === 'connector' ? [manifest.id] : undefined),
+      },
+    });
+  }
+  return records;
+}
+const bundledRecords = loadBundledConnectorRecords();
+for (const id of ['github', 'gmail', 'x', 'vercel', 'stripe', 'instagram', 'tiktok', 'notion', 'obsidian', 'slack', 'reddit']) {
+  assert.ok(bundledRecords.some((record) => record.id === id), `bundled connector manifest missing: ${id}`);
+}
 const realisticRegistry = {
-  listExtensions: () => [realisticGithub, realisticX],
+  listExtensions: () => bundledRecords,
   getConnector: () => ({ isConnected: () => true }),
 };
+const connectorIds = (message: string) => [...new Set(
+  planMessageExtensionActivation({ message, registry: realisticRegistry }).entries
+    .filter((entry) => entry.category === 'external_apps')
+    .map((entry) => entry.extensionId),
+)].sort();
 const dec9Message = 'Can we look at thr original reference art vs the current world and stuff\n\n'
   + 'The reference art i liked - not just what we henerated etc bc i didnt like a few of em but i named the ones i did\n\n'
   + 'Review the planing yhreads etx';
@@ -170,14 +187,34 @@ for (const message of [
   'I liked that answer, check the history.',
 ]) {
   const plan = planMessageExtensionActivation({ message, registry: realisticRegistry });
-  assert.deepEqual(plan.categories, [], `generic verbs from tool names must not suggest connectors: ${message} -> ${JSON.stringify(plan.entries)}`);
+  assert.deepEqual(plan.categories, [], `generic verbs/tags must not suggest connectors: ${message} -> ${JSON.stringify(plan.entries)}`);
+}
+// Domain nouns from tool names and manifest aliases still route.
+const nounProbes: Array<{ message: string; includes: string[]; excludes?: string[] }> = [
+  { message: 'Read my latest emails', includes: ['gmail'] },
+  { message: 'Update the Gmail labels', includes: ['gmail'] },
+  { message: 'List my repos', includes: ['github'] },
+  { message: 'Check CI on my repo', includes: ['github'] },
+  { message: 'Post this to X', includes: ['x'], excludes: ['reddit', 'slack', 'linkedin'] },
+  { message: 'Like that post and follow the author', includes: ['x'], excludes: ['reddit', 'slack', 'linkedin'] },
+  { message: 'Redeploy the app', includes: ['vercel'] },
+  { message: 'Show recent charges and customers', includes: ['stripe'], excludes: ['x'] },
+  { message: 'Check the Stripe balance and products', includes: ['stripe'], excludes: ['github'] },
+  { message: 'Show my insights and media', includes: ['instagram'] },
+  { message: 'Publish the video', includes: ['tiktok'] },
+  { message: 'Query the database and append the results', includes: ['notion'] },
+];
+for (const probe of nounProbes) {
+  const ids = connectorIds(probe.message);
+  for (const id of probe.includes) assert.ok(ids.includes(id), `${probe.message} should route to ${id}; got ${ids.join(',') || 'none'}`);
+  for (const id of probe.excludes || []) assert.ok(!ids.includes(id), `${probe.message} must not route to ${id}; got ${ids.join(',')}`);
 }
 const reviewPrPlan = planMessageExtensionActivation({ message: 'Review the PR and leave comments.', registry: realisticRegistry });
 assert.deepEqual(reviewPrPlan.categories, ['external_apps']);
 assert.equal(reviewPrPlan.entries.some((entry) => entry.extensionId === 'github'), true);
 const tweetsPlan = planMessageExtensionActivation({ message: 'Show my recent tweets and mentions.', registry: realisticRegistry });
 assert.equal(tweetsPlan.entries.some((entry) => entry.extensionId === 'x' && entry.category === 'external_apps'), true);
-const explicitXTool = planMessageExtensionActivation({ message: 'Call x_api_get_liked_tweets for my account.', registry: realisticRegistry });
+const explicitXTool = planMessageExtensionActivation({ message: 'Call x_api_get_liked_posts for my account.', registry: realisticRegistry });
 assert.equal(explicitXTool.entries.some((entry) => entry.extensionId === 'x' && entry.reason === 'explicit_tool'), true);
 
-console.log('[activation-planner.regression] connected-only provider activation, domain triggers, setup routing, future-plugin metadata, meaning-question suppression and tool-name verb exclusion passed');
+console.log('[activation-planner.regression] connected-only provider activation, domain triggers, setup routing, future-plugin metadata, meaning-question suppression, tool-name verb exclusion and real-manifest noun routing passed');

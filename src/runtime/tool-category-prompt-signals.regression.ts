@@ -31,6 +31,15 @@ const exactCases: Array<{ message: string; expected: string[] }> = [
   { message: 'Can we look at the original reference art vs the current world and stuff. Review the planning threads etc', expected: ['automation_sessions'] },
   { message: 'Read the chat that started it.', expected: ['automation_sessions'] },
   { message: 'Review the orchestrator thread and the original chat.', expected: ['automation_sessions'] },
+  { message: 'Review our other chats about the world map.', expected: ['automation_sessions'] },
+  { message: 'Thread ops tool', expected: ['automation_sessions'] },
+  // Other-app names inside a Prometheus thread request do not block it; only
+  // "discord thread/chat/channel" and PR review threads are other-app threads.
+  { message: 'Summarize the planning thread about the Discord integration', expected: ['automation_sessions'] },
+  { message: 'Review threads from the planning session', expected: ['automation_sessions'] },
+  // Typo'd text (Raul's raw Dec 9 "Review the planing yhreads etx") is out of
+  // scope for prompt signals; activation-planner.regression.ts asserts that the
+  // raw text at least produces no wrong connector hint.
   { message: 'Run system diagnostics and build a diagnostic packet.', expected: ['runtime_admin'] },
   { message: 'Restart the gateway after checking its health.', expected: ['runtime_admin'] },
   { message: 'Connect Gmail with OAuth and verify the integration.', expected: ['integration_admin'] },
@@ -55,6 +64,17 @@ for (const item of exactCases) {
   );
 }
 
+const CODE_UI_SESSION_NEGATIVES = [
+  'Review the chat composer code',
+  'Review this chat UI on mobile',
+  'Read the chat input component and fix the bug',
+  'Check the thread pool size in the worker',
+  'Can you review the chat bubble CSS',
+  'Read the box thread file',
+  'Read the session cookie middleware',
+  'Look at the original chat UI mockup',
+];
+
 const negativeCases = [
   'Tell me a joke about automation.',
   'What is a schedule in general?',
@@ -71,6 +91,9 @@ const negativeCases = [
   'Read the email thread from the landlord.',
   'Address the unresolved review threads on the PR.',
   'Check the Slack thread for the deploy decision.',
+  'Check the Discord channel for new reports.',
+  // Ordinary code/UI work that mentions chat/thread/session is not thread ops.
+  ...CODE_UI_SESSION_NEGATIVES,
 ];
 
 for (const message of negativeCases) {
