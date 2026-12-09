@@ -141,6 +141,92 @@ async function anthropicCrossTurn() {
   const thinkingOnly: any = { messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'hm', signature: 's' }] }, { role: 'user', content: 'y' }] };
   assert.equal(applyAnthropicHistoryAnchor(thinkingOnly), false, 'thinking blocks cannot carry cache_control');
   assert.equal(applyAnthropicHistoryAnchor({ messages: [{ role: 'user', content: 'only input' }] }), false, 'no history, no anchor');
+
+  // Injected [SYSTEM: ...] user messages (screenshots, DOM deltas) are not the turn's input.
+  const injected: any = { messages: [
+    { role: 'assistant', content: 'Prior answer' },
+    { role: 'user', content: 'Turn input' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'browser', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'x' } }, { type: 'text', text: '  [SYSTEM: screenshot after click]' }] },
+  ] };
+  assert.equal(applyAnthropicHistoryAnchor(injected), true);
+  assert.ok(injected.messages[0].content[0].cache_control, '[SYSTEM: ...] message does not move the anchor');
+  const onlyInjected: any = { messages: [{ role: 'assistant', content: 'Prior' }, { role: 'user', content: '[SYSTEM: DOM delta ...]' }] };
+  assert.equal(applyAnthropicHistoryAnchor(onlyInjected), true, 'only a [SYSTEM: ...] input keeps the old behavior');
+  assert.ok(onlyInjected.messages[0].content[0].cache_control);
+}
+
+/** Browser/desktop turn: screenshot/DOM-delta user messages between tool rounds must not move the 1h anchor. */
+async function anthropicInjectedSystemMessages() {
+  const adapter = new AnthropicAdapter({ providerId: 'anthropic', apiKey: '***' });
+  const fetched: any[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, init: any) => {
+    fetched.push(JSON.parse(String(init?.body)));
+    return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+  }) as typeof fetch;
+  const tools = [{ function: { name: 'browser', parameters: { type: 'object', properties: {} } } }];
+  const round = (id: string, injectedText: string): ChatMessage[] => [
+    { role: 'assistant', content: '', tool_calls: [{ id, type: 'function', function: { name: 'browser', arguments: '{}' } }] },
+    { role: 'tool', content: `Result ${id}`, tool_call_id: id },
+    { role: 'user', content: injectedText },
+  ];
+  const base: ChatMessage[] = [
+    { role: 'system', content: `${'Stable instructions. '.repeat(400)}${PROMPT_CACHE_MARKER}ctx` },
+    { role: 'user', content: 'Older request' }, { role: 'assistant', content: 'Older answer' },
+    { role: 'user', content: 'Open the page and click buy' },
+  ];
+  const anchorOf = (body: any) => {
+    const { blocks, marks } = flatten(body);
+    const hour = marks.filter(m => m.ttl === '1h' && JSON.parse(blocks[m.index])[0] !== 'tool' && JSON.parse(blocks[m.index])[0] !== 'system');
+    assert.equal(hour.length, 1, 'exactly one 1h message-level anchor');
+    return blocks[hour[0].index];
+  };
+  try {
+    const call = (messages: ChatMessage[]) => adapter.chat(messages, 'claude-haiku-4-5', { think: false, cacheWorkload: 'interactive_main', tools });
+    await call(base);
+    await call([...base, ...round('a', '[SYSTEM: screenshot after step 1]')]);
+    await call([...base, ...round('a', '[SYSTEM: screenshot after step 1]'), ...round('b', '[SYSTEM: DOM delta after step 2]')]);
+    for (const [index, body] of fetched.entries()) assertValidBreakpoints(body, `injected request ${index}`);
+    const anchors = fetched.map(anchorOf);
+    assert.ok(anchors[0].includes('Older answer'), `anchor on the end of prior history (got ${anchors[0]})`);
+    assert.equal(anchors[1], anchors[0], 'anchor unchanged after a [SYSTEM: screenshot ...] round');
+    assert.equal(anchors[2], anchors[0], 'anchor unchanged after a [SYSTEM: DOM delta ...] round');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+/** Custom Anthropic-compatible base URLs may reject `ttl`: interactive main chat keeps the default there. */
+async function anthropicMainChatTtlRoute() {
+  const fetched: any[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, init: any) => {
+    fetched.push(JSON.parse(String(init?.body)));
+    return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' });
+  }) as typeof fetch;
+  const messages: ChatMessage[] = [
+    { role: 'system', content: `${'Stable instructions. '.repeat(400)}${PROMPT_CACHE_MARKER}ctx` },
+    { role: 'user', content: 'Earlier' }, { role: 'assistant', content: 'Earlier answer' },
+    { role: 'user', content: 'Now' },
+  ];
+  const tools = [{ function: { name: 'read', parameters: { type: 'object', properties: {} } } }];
+  const send = async (baseUrl: string | undefined, cacheWorkload: string) => {
+    fetched.length = 0;
+    await new AnthropicAdapter({ providerId: 'anthropic', apiKey: '***', baseUrl }).chat(messages, 'claude-haiku-4-5', { think: false, cacheWorkload, tools });
+    return JSON.stringify(fetched[0]);
+  };
+  try {
+    const custom = await send('https://proxy.example.test/anthropic', 'interactive_main');
+    assert.ok(!custom.includes('"ttl"'), 'custom base URL + interactive main: no ttl anywhere (as before #1180)');
+    assert.ok(custom.includes('"cache_control"'), 'custom base URL still gets default breakpoints');
+    assert.ok((await send('https://api.anthropic.com', 'interactive_main')).includes('"ttl":"1h"'), 'official host + interactive main: 1h');
+    assert.ok((await send(undefined, 'interactive_main')).includes('"ttl":"1h"'), 'default (official) base URL + interactive main: 1h');
+    assert.ok((await send('https://proxy.example.test/anthropic', 'background_agent')).includes('"ttl":"1h"'), 'background TTL unchanged on custom base URLs');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 }
 
 async function codexLeadingInstructions() {
@@ -201,8 +287,10 @@ async function xaiConversationRouting() {
 
 async function main() {
   await anthropicCrossTurn();
+  await anthropicInjectedSystemMessages();
+  await anthropicMainChatTtlRoute();
   await codexLeadingInstructions();
   await xaiConversationRouting();
-  console.log('PASS anthropic cross-turn history anchor (incl. untracked triggers, 1h interactive TTL, 4-breakpoint/TTL-order limits), codex 6.2 leading instructions, xAI conversation routing');
+  console.log('PASS anthropic cross-turn history anchor (incl. untracked triggers, injected [SYSTEM: ...] messages, 1h interactive TTL on official routes only, 4-breakpoint/TTL-order limits), codex single leading developer item, xAI conversation routing');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
