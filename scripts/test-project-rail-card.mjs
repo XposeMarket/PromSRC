@@ -20,8 +20,8 @@ assert.equal(projectNotesLabel('- one'), 'Kept by Prom · 1 line');
 assert.equal(projectNotesLabel(null), 'Kept by Prom', 'still loading');
 
 // Long paths keep their meaningful end.
-assert.equal(shortProjectPath('C:\\Users\\me\\AppData\\Roaming\\Prometheus\\workspace\\projects\\game'), '…\\workspace\\projects\\game');
-assert.equal(shortProjectPath('/home/me/code'), '/home/me/code');
+assert.equal(shortProjectPath('D:\\work\\studio\\Prometheus\\workspace\\projects\\game'), '…\\workspace\\projects\\game');
+assert.equal(shortProjectPath('/srv/code'), '/srv/code');
 
 const project = { id: 'proj_1', name: 'Long Weather Game', workspacePath: 'C:\\work\\projects\\the-long-weather\\spillway', instructions: '' };
 
