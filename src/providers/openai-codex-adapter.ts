@@ -576,13 +576,14 @@ export class OpenAICodexAdapter implements LLMProvider {
       let instructions = defaultInstructions;
       const input = this.buildInput(prunedMessages, requestedModel, account);
       const latestUser = input.map(item => item.role).lastIndexOf('user');
-      if (stable.trim() && volatile.trim() && latestUser >= 0) {
+      const leadingDeveloper = appendsInstructionsAfterInput(requestedModel);
+      if (stable.trim() && volatile.trim() && (latestUser >= 0 || leadingDeveloper)) {
         instructions = stripCacheMarker(stable).trim();
-        input.splice(latestUser, 0, { role: 'developer', content: stripCacheMarker(volatile).trim() });
+        input.splice(latestUser >= 0 ? latestUser : input.length, 0, { role: 'developer', content: stripCacheMarker(volatile).trim() });
       }
       // GPT-6.2+ appends top-level instructions after input (uncached). Lead with
       // the system prompt as a developer item so it is cached and read first.
-      if (appendsInstructionsAfterInput(requestedModel) && instructions && instructions !== DEFAULT_CODEX_INSTRUCTIONS) {
+      if (leadingDeveloper && stable.trim() && instructions && instructions !== DEFAULT_CODEX_INSTRUCTIONS) {
         input.unshift({ role: 'developer', content: instructions });
         instructions = CODEX_LEADING_DEVELOPER_INSTRUCTIONS;
       }

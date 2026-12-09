@@ -59,6 +59,40 @@ async function main() {
     assert.equal(requests[3].instructions, 'Compat stable', '6.1 compat unchanged');
     assert.equal(requests[3].input[0].role, 'user');
     assert.equal(requests[3].service_tier, 'flex', '6.1 keeps flex');
+
+    // Compat 6.2: stable part leads, per-turn tail sits right before the last user item.
+    requests.length = 0;
+    const history: any[] = [
+      { role: 'user', content: 'Earlier' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'file text' },
+      { role: 'assistant', content: 'Ans' },
+    ];
+    const marked = (tail: string, turns: any[]): any[] => [{ role: 'system', content: 'Compat stable' + PROMPT_CACHE_MARKER + tail }, ...turns, { role: 'user', content: 'Q' }];
+    await (compat as any).streamOpenAIResponses(marked('Notes Monday', []), 'gpt-6.2-sol', { max_tokens: 64 }, {});
+    await (compat as any).streamOpenAIResponses(marked('Notes Tuesday', history), 'gpt-6.2-sol', { max_tokens: 64 }, {});
+    const [c1, c2] = requests;
+    assert.deepEqual(c1.input[0], { role: 'developer', content: 'Compat stable' }, '6.2 compat: stable part leads');
+    assert.equal(JSON.stringify(c1.input[0]), JSON.stringify(c2.input[0]), '6.2 compat: input[0] byte-stable across turns');
+    assert.ok(!('instructions' in c1) && !('instructions' in c2), '6.2 compat: no top-level instructions');
+    assert.deepEqual(c1.input.slice(1), [{ role: 'developer', content: 'Notes Monday' }, { role: 'user', content: 'Q' }]);
+    assert.deepEqual(c2.input.slice(-2), [{ role: 'developer', content: 'Notes Tuesday' }, { role: 'user', content: 'Q' }], 'per-turn tail right before last user');
+    assert.deepEqual(c2.input.slice(1, -2).map((i: any) => i.role || i.type), ['user', 'function_call', 'function_call_output', 'assistant'], 'history between stable and tail');
+    assert.ok(!JSON.stringify(c2).includes(PROMPT_CACHE_MARKER), 'marker never sent');
+    const noUser = (compat as any).buildResponsesInput([{ role: 'system', content: 'S' + PROMPT_CACHE_MARKER + 'T' }, { role: 'assistant', content: 'A' }], 'gpt-6.2-sol');
+    assert.deepEqual(noUser.input, [{ role: 'developer', content: 'S' }, { role: 'assistant', content: 'A' }, { role: 'developer', content: 'T' }], 'no user: tail appended');
+    const old = (compat as any).buildResponsesInput(marked('Notes Monday', history), 'gpt-6.1-sol');
+    assert.equal(old.instructions, 'Compat stable\n\nNotes Monday', '6.1 compat: joined instructions unchanged');
+    assert.equal(old.input[0].role, 'user');
+
+    // Codex 6.2 edge cases: no user item, empty stable part.
+    requests.length = 0;
+    await codex.chat([{ role: 'system', content: 'Stable policy' + PROMPT_CACHE_MARKER + 'Now Monday' }, { role: 'assistant', content: 'A' }], 'gpt-6.2-sol');
+    assert.deepEqual(requests[0].input[0], { role: 'developer', content: 'Stable policy' }, 'codex no user: stable leads');
+    assert.deepEqual(requests[0].input.at(-1), { role: 'developer', content: 'Now Monday' }, 'codex no user: tail trails');
+    await codex.chat([{ role: 'system', content: PROMPT_CACHE_MARKER + 'Tail only' }, { role: 'user', content: 'Q' }], 'gpt-6.2-sol');
+    assert.equal(requests[1].input[0].role, 'user', 'codex empty stable: nothing moved to the front');
+    assert.equal(requests[1].instructions, 'Tail only');
     console.log('PASS gpt-6.2 instructions layout: leading developer item (codex+compat), stable input[0], 6.1 unchanged, flex guard');
   } finally { globalThis.fetch = original; }
 }

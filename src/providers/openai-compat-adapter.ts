@@ -10,7 +10,7 @@
 
 import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage, ProviderID } from './LLMProvider';
 import { pruneHistoryImages } from './history-image-prune';
-import { contentToString, stripCacheMarker } from './content-utils';
+import { contentToString, splitOnCacheMarker, stripCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
 import { appendsInstructionsAfterInput, hasReasoningCapabilityPolicy, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
 import { recoverLocalToolCalls } from './local-tool-calls';
@@ -371,10 +371,13 @@ export class OpenAICompatAdapter implements LLMProvider {
       }
     }
 
+    // GPT-6.2+ Responses input keeps the cache marker so buildResponsesInput can
+    // split the stable prompt from the per-turn tail (it strips markers itself).
+    const responsesMessages = appendsInstructionsAfterInput(model) ? prunedMessages : finalMessages;
     // Astra tool calls require Responses. The SSE reader also collects a
     // complete result for callers that do not subscribe to token callbacks.
     if (this.id === 'openai' && /^gpt-6(?:\.1)?-(?:astra|sol|luna)(?:-|$)/i.test(model)) {
-      return this.streamOpenAIResponses(finalMessages, model, body, options);
+      return this.streamOpenAIResponses(responsesMessages, model, body, options);
     }
 	    if (body.stream) {
 	      if (
@@ -383,7 +386,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	        && supportsOpenAIResponsesReasoning(model)
 	        && (options?.onThinking || options?.onReasoningSummary || body.reasoning_effort)
 	      ) {
-	        return this.streamOpenAIResponses(finalMessages, model, body, options);
+	        return this.streamOpenAIResponses(responsesMessages, model, body, options);
 	      }
 	      return this.streamChatCompletions(body, options);
 	    }
@@ -532,10 +535,13 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    return { message, thinking: thinking || undefined, usage };
 	  }
 
-	  private buildResponsesInput(messages: ChatMessage[]): { instructions: string; input: any[] } {
+	  private buildResponsesInput(messages: ChatMessage[], model?: string): { instructions: string; input: any[] } {
+	    const leadingDeveloper = !!model && appendsInstructionsAfterInput(model);
+	    const firstSystem = leadingDeveloper ? messages.find(m => m.role === 'system') : undefined;
+	    const { stable, volatile } = splitOnCacheMarker(firstSystem ? contentToString(firstSystem.content) : '');
 	    const systemParts: string[] = [];
 	    const input: any[] = [];
-	    for (const m of messages) {
+	    for (const m of sanitizeCacheMarkers(messages)) {
 	      if (m.role === 'system') {
 	        const text = contentToString(m.content);
 	        if (text.trim()) systemParts.push(text);
@@ -589,7 +595,17 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      }
 	      input.push({ role: m.role, content: typeof m.content === 'string' ? m.content : '' });
 	    }
-	    return { instructions: systemParts.join('\n\n'), input };
+	    const instructions = systemParts.join('\n\n');
+	    if (!leadingDeveloper || !instructions) return { instructions, input };
+	    // GPT-6.2+ appends top-level instructions after input, outside the cached
+	    // prefix. Lead with the stable prompt as a developer item and splice the
+	    // per-turn tail right before the latest user message, as Codex does.
+	    const lead = stripCacheMarker(stable).trim();
+	    if (!lead || !volatile.trim()) return { instructions: '', input: [{ role: 'developer', content: instructions }, ...input] };
+	    const tail = [stripCacheMarker(volatile).trim(), ...systemParts.slice(1)].filter(Boolean).join('\n\n');
+	    const latestUser = input.map(item => item.role).lastIndexOf('user');
+	    const at = latestUser >= 0 ? latestUser : input.length;
+	    return { instructions: '', input: [{ role: 'developer', content: lead }, ...input.slice(0, at), { role: 'developer', content: tail }, ...input.slice(at)] };
 	  }
 
 	  private async streamOpenAIResponses(
@@ -601,7 +617,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    const auth = await this.getAuthHeader();
 	    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 	    if (auth) headers['Authorization'] = auth;
-	    const { instructions, input } = this.buildResponsesInput(messages);
+	    const { instructions, input } = this.buildResponsesInput(messages, model);
 	    const requestedEffort = String(chatBody.reasoning_effort || options?.think || 'medium');
 	    // Explicit none uses only the model's lowest listed effort; unlisted models get no effort.
 	    const effort = requestedEffort.trim().toLowerCase() === 'none'
@@ -616,10 +632,8 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      reasoning: effort ? { effort, summary: 'auto' } : { summary: 'auto' },
 	    };
 	    const leadingDeveloper = appendsInstructionsAfterInput(model);
-	    // GPT-6.2+ appends top-level instructions after input, outside the cached
-	    // prefix. Send the system prompt as a leading developer item instead.
-	    if (instructions && leadingDeveloper) input.unshift({ role: 'developer', content: instructions });
-	    else if (instructions) body.instructions = instructions;
+	    // On GPT-6.2+ buildResponsesInput already moved the system prompt into input.
+	    if (instructions) body.instructions = instructions;
     if (chatBody.service_tier === 'flex' && leadingDeveloper) {
       // GPT-6.2+ rejects flex; fall back to the default tier instead of failing.
       if (!flexDropWarned.has(model)) {
