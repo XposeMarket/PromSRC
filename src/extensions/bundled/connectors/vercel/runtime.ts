@@ -415,44 +415,61 @@ function normalizeGitRepository(value: unknown): JsonRecord | undefined {
   return copyAllowed(repository, ['type', 'repo', 'org', 'repoId', 'owner', 'name']);
 }
 
-function buildProjectBody(args: any, includeName = false): JsonRecord {
-  const body = copyAllowed(args, [
-    'framework',
-    'buildCommand',
-    'commandForIgnoringBuildStep',
-    'devCommand',
-    'installCommand',
-    'outputDirectory',
-    'rootDirectory',
-    'nodeVersion',
-    'serverlessFunctionRegion',
-    'publicSource',
-    'autoExposeSystemEnvs',
-    'autoAssignCustomDomains',
-    'productionBranch',
-  ]);
-  if (includeName && pickString(args?.name)) body.name = pickString(args.name);
-  const gitRepository = normalizeGitRepository(args?.gitRepository);
-  if (gitRepository && Object.keys(gitRepository).length) body.gitRepository = gitRepository;
-  const settings = pickRecord(args?.settings);
-  if (settings) {
-    Object.assign(body, copyAllowed(settings, [
-      'framework',
-      'buildCommand',
-      'commandForIgnoringBuildStep',
-      'devCommand',
-      'installCommand',
-      'outputDirectory',
-      'rootDirectory',
-      'nodeVersion',
-      'serverlessFunctionRegion',
-      'publicSource',
-      'autoExposeSystemEnvs',
-      'autoAssignCustomDomains',
-      'productionBranch',
-    ]));
+// Settings accepted by POST /v11/projects and PATCH /v9/projects/{id}.
+// productionBranch is NOT one of them: Vercel answers 400 "should NOT have
+// additional property `productionBranch`" (Dec 7 2026, 2 tool_audit FAILs).
+// gitRepository is accepted on create only; PATCH rejects it the same way.
+const PROJECT_SETTING_KEYS = [
+  'framework',
+  'buildCommand',
+  'commandForIgnoringBuildStep',
+  'devCommand',
+  'installCommand',
+  'outputDirectory',
+  'rootDirectory',
+  'nodeVersion',
+  'serverlessFunctionRegion',
+  'publicSource',
+  'autoExposeSystemEnvs',
+  'autoAssignCustomDomains',
+];
+
+function buildProjectBody(args: any, options: { includeName?: boolean; includeGitRepository?: boolean } = {}): JsonRecord {
+  const body = copyAllowed(args, PROJECT_SETTING_KEYS);
+  if (options.includeName && pickString(args?.name)) body.name = pickString(args.name);
+  if (options.includeGitRepository) {
+    const gitRepository = normalizeGitRepository(args?.gitRepository);
+    if (gitRepository && Object.keys(gitRepository).length) body.gitRepository = gitRepository;
   }
+  const settings = pickRecord(args?.settings);
+  if (settings) Object.assign(body, copyAllowed(settings, PROJECT_SETTING_KEYS));
   return body;
+}
+
+function requestedProductionBranch(args: any): string {
+  return pickString(args?.productionBranch) || pickString(pickRecord(args?.settings)?.productionBranch);
+}
+
+// Body for POST /v9/projects/{id}/link (the endpoint `vercel git connect` uses):
+// { type, repo: "owner/name" }.
+function gitLinkBody(value: unknown): JsonRecord | undefined {
+  const repository = normalizeGitRepository(value);
+  if (!repository) return undefined;
+  const type = pickString(repository.type || 'github').toLowerCase();
+  let repo = pickString(repository.repo) || pickString(repository.name);
+  const owner = pickString(repository.org) || pickString(repository.owner);
+  if (repo && !repo.includes('/') && owner) repo = `${owner}/${repo}`;
+  if (!repo) return undefined;
+  return { type, repo };
+}
+
+// Production branch lives on its own endpoint, PATCH /v9/projects/{id}/branch { branch }.
+async function setProductionBranch(projectId: string, branch: string, auth: VercelAuth, teamId?: string) {
+  return vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/branch`, auth, {
+    method: 'PATCH',
+    teamId,
+    body: { branch },
+  });
 }
 
 // Project Git link -> gitSource defaults. 5 of 8 create_deployment failures
@@ -627,12 +644,22 @@ const vercelExtension: PrometheusExtensionDefinition = {
       execute: async (args: any, context) => withAuth(context, async (auth) => {
         const name = pickString(args?.name);
         if (!name) return fail('name is required.');
+        const teamId = resolveTeamId(args, auth);
         const res = await vercelFetch('/v11/projects', auth, {
           method: 'POST',
-          teamId: resolveTeamId(args, auth),
-          body: buildProjectBody(args, true),
+          teamId,
+          body: buildProjectBody(args, { includeName: true, includeGitRepository: true }),
         });
         if (!res.ok) return apiError('Create Vercel project', res);
+        const branch = requestedProductionBranch(args);
+        if (branch) {
+          const branchRes = await setProductionBranch(pickString(res.data?.id) || name, branch, auth, teamId);
+          if (!branchRes.ok) {
+            const why = branchRes.data?.error?.message || branchRes.data?.message || 'Vercel API error';
+            return ok(`Project created: ${summarizeProject(res.data)}\nProduction branch NOT set (${branchRes.status}): ${why}`, { project: res.data });
+          }
+          return ok(`Project created: ${summarizeProject(res.data)}\nProduction branch: ${branch}`, { project: res.data });
+        }
         return ok(`Project created: ${summarizeProject(res.data)}`, { project: res.data });
       }),
     });
@@ -662,15 +689,36 @@ const vercelExtension: PrometheusExtensionDefinition = {
       execute: async (args: any, context) => withAuth(context, async (auth) => {
         const projectId = resolveProjectId(args, { ...auth, projectId: undefined });
         if (!projectId) return fail('projectId is required.');
+        const teamId = resolveTeamId(args, auth);
         const body = buildProjectBody(args);
-        if (!Object.keys(body).length) return fail('At least one supported project setting is required.');
-        const res = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}`, auth, {
-          method: 'PATCH',
-          teamId: resolveTeamId(args, auth),
-          body,
-        });
-        if (!res.ok) return apiError('Update Vercel project', res);
-        return ok(`Project updated: ${summarizeProject(res.data)}`, { project: res.data });
+        const link = args?.gitRepository !== undefined ? gitLinkBody(args.gitRepository) : undefined;
+        if (args?.gitRepository !== undefined && !link) {
+          return fail('gitRepository needs a repo, e.g. { type: "github", repo: "owner/name" }.');
+        }
+        const branch = requestedProductionBranch(args);
+        if (!Object.keys(body).length && !link && !branch) return fail('At least one supported project setting is required.');
+        const done: string[] = [];
+        let project: any;
+        // Link first so a new production branch can resolve against the linked repo.
+        if (link) {
+          const linkRes = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/link`, auth, { method: 'POST', teamId, body: link });
+          if (!linkRes.ok) return apiError('Connect Git repository to Vercel project', linkRes);
+          project = linkRes.data;
+          done.push(`Git repository linked: ${link.type} ${link.repo}`);
+        }
+        if (Object.keys(body).length) {
+          const res = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}`, auth, { method: 'PATCH', teamId, body });
+          if (!res.ok) return apiError(done.length ? `Update Vercel project (after: ${done.join('; ')})` : 'Update Vercel project', res);
+          project = res.data;
+          done.push(`Settings updated: ${Object.keys(body).join(', ')}`);
+        }
+        if (branch) {
+          const branchRes = await setProductionBranch(projectId, branch, auth, teamId);
+          if (!branchRes.ok) return apiError(done.length ? `Set production branch (after: ${done.join('; ')})` : 'Set production branch', branchRes);
+          if (branchRes.data && typeof branchRes.data === 'object' && branchRes.data.id) project = branchRes.data;
+          done.push(`Production branch: ${branch}`);
+        }
+        return ok(`Project updated${project ? `: ${summarizeProject(project)}` : ''}\n${done.join('\n')}`, { project });
       }),
     });
 

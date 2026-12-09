@@ -111,6 +111,48 @@ async function run() {
     const encodedProjectId = await apiRequest.execute({ path: '/v9/projects/project%20name' }, context);
     assert.equal(encodedProjectId.error, false, 'ordinary encoded project identifiers should remain usable');
     assert.equal(lastUrl?.pathname, '/v9/projects/project%20name');
+
+    // 2026-12-09: Vercel rejects productionBranch on POST /v11/projects and
+    // PATCH /v9/projects, and gitRepository on PATCH (400 "should NOT have
+    // additional property"). They go to /branch and /link instead.
+    const calls: Array<{ method: string; path: string; body: any }> = [];
+    const recordingFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = new URL(String(input));
+      calls.push({ method: String(init?.method || 'GET'), path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return new Response(JSON.stringify({ id: 'prj_new', name: 'site' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    try {
+      const createProject = registeredTools.get('connector_vercel_create_project');
+      const created = await createProject.execute({ name: 'site', gitRepository: { type: 'github', repo: 'XposeMarket/site' }, productionBranch: 'main', framework: 'nextjs' }, context);
+      assert.equal(created.error, false, `create_project should succeed: ${created.result}`);
+      assert.equal(calls[0].path, '/v11/projects');
+      assert.equal(calls[0].body.productionBranch, undefined, 'create body must not carry productionBranch');
+      assert.equal(calls[0].body.gitRepository.repo, 'XposeMarket/site', 'create keeps gitRepository');
+      assert.deepEqual(calls[1], { method: 'PATCH', path: '/v9/projects/prj_new/branch', body: { branch: 'main' } });
+      assert.match(created.result, /Production branch: main/);
+
+      calls.length = 0;
+      const updateProject = registeredTools.get('connector_vercel_update_project');
+      const updated = await updateProject.execute({ projectId: 'site', gitRepository: { type: 'github', org: 'XposeMarket', repo: 'site' }, productionBranch: 'release', rootDirectory: 'webplay' }, context);
+      assert.equal(updated.error, false, `update_project should succeed: ${updated.result}`);
+      assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ['POST /v9/projects/site/link', 'PATCH /v9/projects/site', 'PATCH /v9/projects/site/branch']);
+      assert.deepEqual(calls[0].body, { type: 'github', repo: 'XposeMarket/site' });
+      assert.deepEqual(calls[1].body, { rootDirectory: 'webplay' }, 'PATCH body must carry only accepted settings');
+      assert.deepEqual(calls[2].body, { branch: 'release' });
+
+      calls.length = 0;
+      const branchOnly = await updateProject.execute({ projectId: 'site', settings: { productionBranch: 'main' } }, context);
+      assert.equal(branchOnly.error, false, 'a production-branch-only update must be accepted');
+      assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ['PATCH /v9/projects/site/branch']);
+
+      calls.length = 0;
+      const badRepo = await updateProject.execute({ projectId: 'site', gitRepository: { type: 'github' } }, context);
+      assert.equal(badRepo.error, true, 'gitRepository without a repo must fail before any request');
+      assert.equal(calls.length, 0);
+    } finally {
+      globalThis.fetch = recordingFetch;
+    }
     console.log('vercel connector regression: ok');
   } finally {
     globalThis.fetch = originalFetch;
