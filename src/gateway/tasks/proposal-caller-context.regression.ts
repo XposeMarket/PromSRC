@@ -130,6 +130,33 @@ async function main(): Promise<void> {
   assert.doesNotMatch(truncOut, /LATEST RESUME BRIEF/, 'brief duplicating the instruction stays hidden');
   assert.ok(truncOut.length < 16000, `truncated-resume caller context is bounded (got ${truncOut.length} chars)`);
 
+  // ---- 2d. truncated packet that quotes the closing tag earlier still gets the guard ----
+  const quotedTag = 'Summary: the agent quoted [/TASK_RESUME_INSTRUCTION] while reading logs. ';
+  const quotedOut = build(baseTask({
+    pauseSnapshot: { taskStatus: 'paused', pauseReason: 'interrupted', currentStepIndex: 1, totalSteps: 2, currentStepDescription: 'Step two' },
+    resumeBrief: { content: userAnswer },
+    resumeContext: {
+      messages: [],
+      latestContextSummary: quotedTag + 's'.repeat(4000),
+      commentaryContext: 'Commentary: ' + 'c'.repeat(6000),
+      onResumeInstruction: userAnswer,
+      lastTurnPacket: {
+        version: 1, id: 'tcp_2', turnId: 'turn_2', sessionId: 'proposal_prop_123', status: 'aborted',
+        request: 'Do the approved thing.',
+        reasoningSummary: 'Working through step two of the approved proposal.',
+        findings: lines('Finding', 18), decisions: lines('Decision', 18), completedActions: lines('Action', 15),
+        toolState: 'workspace_run(npm run build) exited 1', progressState: 'Step two in progress',
+        uncertainties: lines('Uncertainty', 10), pendingTasks: lines('Pending', 10),
+        continueFromHere: 'Rerun the build after fixing the import.', abortReason: 'user interrupt',
+        createdAt: 1, updatedAt: 2,
+      },
+    },
+  }));
+  assert.match(quotedOut, /\[\.\.\.truncated\]/, 'quoted-tag fixture really truncates the packet');
+  assert.ok(quotedOut.includes('[/TASK_RESUME_INSTRUCTION]'), 'quoted closing tag survives earlier in the packet');
+  assert.ok(quotedOut.includes('USER-ANSWER-MARKER-7731'), 'quoted tag does not suppress the guard copy');
+  assert.ok(quotedOut.includes('RESUME INSTRUCTION:'), 'guard re-adds the capped instruction despite the quoted tag');
+
   // ---- 3a. fresh main-lane proposal: protocol only ----
   const freshOut = build(baseTask());
   assert.match(freshOut, /PROPOSAL EXECUTION PROTOCOL:/);

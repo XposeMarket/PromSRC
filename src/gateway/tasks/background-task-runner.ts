@@ -855,7 +855,10 @@ export class BackgroundTaskRunner {
 	        && (resumeBriefText.startsWith(resumeInstruction) || resumeInstruction.startsWith(resumeBriefText));
 	      // The packet truncates at 10k with the instruction last, so a large
 	      // turn packet + commentary can cut it off; re-add a capped copy then.
-	      const instructionGuard = resumeInstruction && !resumeStateNotes.continuity.includes('[/TASK_RESUME_INSTRUCTION]')
+	      // End-anchored: quoted tags earlier in the packet must not count.
+	      const packetKeptInstruction = resumeStateNotes.continuity.trimEnd()
+	        .endsWith('[/TASK_RESUME_INSTRUCTION]\n[/TASK_CONTINUITY_PACKET]');
+	      const instructionGuard = resumeInstruction && !packetKeptInstruction
 	        ? `\nRESUME INSTRUCTION:\n${resumeInstruction.slice(0, 2400)}`
 	        : '';
 	      const proposalResumeState = `${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${briefDuplicatesInstruction ? '' : resumeStateNotes.resumeBrief}${instructionGuard}`;
