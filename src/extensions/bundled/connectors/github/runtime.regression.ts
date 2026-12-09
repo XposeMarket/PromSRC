@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import githubExtension, { validateGitHubApiPath, buildGitHubReviewCall, buildGitHubReviewCommentsCall } from './runtime.js';
+import githubExtension, { validateGitHubApiPath, buildGitHubReviewCall, buildGitHubReviewCommentsCall, normalizeGitHubApiBody } from './runtime.js';
 import { resolveToolCapabilityMetadata } from '../../../../gateway/tool-capabilities.js';
 
 // Every registered GitHub tool must be in both manifest allowlists, otherwise
@@ -45,6 +45,13 @@ assert.equal(validateGitHubApiPath('/repos/a/b/issues?state=all&per_page=5'), nu
 for (const bad of ['', 'repos/a/b', '//evil.com/x', 'https://evil.com/x', '/repos/../user', '/repos/a b', '/x\\y', '/a/./b']) {
   assert.ok(validateGitHubApiPath(bad), `path should be rejected: ${JSON.stringify(bad)}`);
 }
+
+// api_request body: a JSON-encoded string is decoded once (GitHub 400 "Body should be a JSON object", Dec 8 2026).
+assert.deepEqual(normalizeGitHubApiBody('{"query": "query { viewer { login } }"}'), { body: { query: 'query { viewer { login } }' } });
+assert.deepEqual(normalizeGitHubApiBody('  [1,2]  '), { body: [1, 2] });
+assert.deepEqual(normalizeGitHubApiBody({ title: 'x' }), { body: { title: 'x' } }, 'objects pass through untouched');
+assert.ok('error' in normalizeGitHubApiBody('just text'), 'plain strings are rejected with guidance');
+assert.ok('error' in normalizeGitHubApiBody('{not json'), 'broken JSON strings are rejected');
 
 // create_review request builder: POST shape, defaults, passthrough.
 const base = { owner: 'a', repo: 'b', pr_number: 12, body: 'Looks good with one nit' };
