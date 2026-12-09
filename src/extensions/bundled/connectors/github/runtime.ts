@@ -48,6 +48,27 @@ const MAX_GITHUB_API_BODY_CHARS = 200_000;
 const MAX_GITHUB_API_RESULT_CHARS = 60_000;
 const WRITE_EFFECTS = { readOnly: false, localWrite: false, externalWrite: true, destructive: false, credentialUse: true, known: true };
 
+/**
+ * api_request bodies: models often pass a JSON-encoded string (Dec 8 2026: a /graphql
+ * POST got GitHub 400 "Body should be a JSON object" because the string was re-serialized
+ * as a JSON string literal). Decode such a string once; reject plain text with guidance.
+ */
+export function normalizeGitHubApiBody(body: unknown): { body: unknown } | { error: string } {
+  if (typeof body !== 'string') return { body };
+  const text = body.trim();
+  if (text.startsWith('"')) {
+    return { error: 'body looks double-JSON-encoded. Pass it as an object, e.g. {"query": "..."}.' };
+  }
+  if (!text.startsWith('{') && !text.startsWith('[')) {
+    return { error: 'body must be a JSON object (or array), not a plain string. Pass it as an object, e.g. {"query": "..."}.' };
+  }
+  try {
+    return { body: JSON.parse(text) };
+  } catch {
+    return { error: 'body is a string that is not valid JSON. Pass it as an object, e.g. {"query": "..."}.' };
+  }
+}
+
 /** Only relative api.github.com paths: no scheme, host, traversal, or control chars. */
 export function validateGitHubApiPath(path: unknown): string | null {
   const value = typeof path === 'string' ? path.trim() : '';
@@ -488,7 +509,7 @@ const ext: PrometheusExtensionDefinition = {
           path: { type: 'string', description: 'Relative GitHub API path beginning with /, query string allowed, e.g. /repos/OWNER/REPO/pulls/12/reviews' },
           wait_ms: jobWaitParameter,
           method: { type: 'string', enum: GITHUB_API_METHODS, description: 'HTTP method, default GET' },
-          body: { type: 'object', description: 'Optional JSON body for write methods' },
+          body: { type: 'object', description: 'Optional JSON body for write methods. JSON object or array. A JSON-encoded string is decoded once.' },
         },
       },
       connectorId: ID, capability: 'api',
@@ -498,14 +519,18 @@ const ext: PrometheusExtensionDefinition = {
         if (pathError) return toolError(pathError);
         const method = String(args?.method || 'GET').trim().toUpperCase();
         if (!GITHUB_API_METHODS.includes(method)) return toolError(`method must be one of ${GITHUB_API_METHODS.join(', ')}.`);
-        if (args?.body !== undefined && method !== 'GET' && method !== 'HEAD') {
+        let body: unknown = args?.body;
+        if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
+          const normalized = normalizeGitHubApiBody(body);
+          if ('error' in normalized) return toolError(normalized.error);
+          body = normalized.body;
           let serialized: string | undefined;
-          try { serialized = JSON.stringify(args.body); } catch { return toolError('body must be JSON-serializable.'); }
+          try { serialized = JSON.stringify(body); } catch { return toolError('body must be JSON-serializable.'); }
           if (serialized === undefined) return toolError('body must be a JSON value.');
           if (serialized.length > MAX_GITHUB_API_BODY_CHARS) return toolError(`body must be ${MAX_GITHUB_API_BODY_CHARS} characters or fewer.`);
         }
         return readJobStatus('github', method, path, args?.wait_ms, async (signal, observed) => {
-          const res = await c.apiRequest(method, path, args?.body, signal);
+          const res = await c.apiRequest(method, path, body, signal);
           observed?.(res.data?.status);
           let text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
           if (text.length > MAX_GITHUB_API_RESULT_CHARS) text = `${text.slice(0, MAX_GITHUB_API_RESULT_CHARS)}\n...[truncated ${text.length - MAX_GITHUB_API_RESULT_CHARS} chars]`;
