@@ -186,6 +186,19 @@ export function supportsFastSpeed(provider: string, model: string): boolean {
   return false;
 }
 
+/**
+ * OpenAI families that speak the Responses API with reasoning items. New
+ * gpt-N(.M)-* families default in, so they never silently fall back.
+ */
+export function isOpenAIResponsesFamily(model: string): boolean {
+  return /^(?:o\d|codex|gpt-5|gpt-[6-9](?:\.\d+)?-)/.test(String(model || '').trim().toLowerCase());
+}
+
+/** GPT-6+ reasoning families: tool calls must go through Responses. */
+export function requiresOpenAIResponses(model: string): boolean {
+  return /^gpt-[6-9](?:\.\d+)?-/.test(String(model || '').trim().toLowerCase());
+}
+
 export function normalizeSpeed(provider: string, model: string, value: unknown): 'standard' | 'fast' {
   return String(value || '').trim().toLowerCase() === 'fast' && supportsFastSpeed(provider, model) ? 'fast' : 'standard';
 }

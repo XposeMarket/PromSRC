@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { resolveTaskModelRef } from '../gateway/tasks/task-model-ref.js';
 import { CODEX_MODELS } from './openai-codex-adapter.js';
-import { getReasoningCapability, normalizeReasoningEffort, supportsFastSpeed } from './reasoning-capabilities.js';
+import { getReasoningCapability, normalizeReasoningEffort, requiresOpenAIResponses, supportsFastSpeed } from './reasoning-capabilities.js';
 import { resolveModelPricing, estimateModelUsageCost } from './model-pricing.js';
 import { resolveModelContextProfile } from '../gateway/context/model-context.js';
 
@@ -41,4 +41,11 @@ for (const [model, input, output, cacheRead, cacheWrite] of [
   }
 }
 assert.ok(CODEX_MODELS.includes('gpt-6-astra'), 'preserve previous models');
+// Catalog/routing drift guard: every GPT-6+ model offered on the openai API-key
+// provider must take the Responses route (tool calls require it).
+const openaiStatic: string[] = JSON.parse(fs.readFileSync('src/extensions/bundled/providers/openai/prometheus.extension.json', 'utf8')).runtime.options.staticModels;
+for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']) assert.ok(openaiStatic.includes(model), `openai catalog lists ${model}`);
+for (const model of openaiStatic.filter((m) => /^gpt-[6-9]/i.test(m))) {
+  assert.ok(requiresOpenAIResponses(model), `${model} is in the openai catalog but would not route to /v1/responses`);
+}
 console.log('PASS GPT-6.2 catalog, capabilities, context, pricing and UI parity');
