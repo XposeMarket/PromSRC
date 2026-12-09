@@ -434,13 +434,22 @@ const PROJECT_SETTING_KEYS = [
   'autoExposeSystemEnvs',
   'autoAssignCustomDomains',
 ];
+const PATCH_ONLY_KEYS = ['nodeVersion', 'autoExposeSystemEnvs', 'autoAssignCustomDomains'];
+const CREATE_PROJECT_KEYS = PROJECT_SETTING_KEYS.filter((key) => !PATCH_ONLY_KEYS.includes(key));
 
-function buildProjectBody(args: any, options: { includeName?: boolean } = {}): JsonRecord {
-  const body = copyAllowed(args, PROJECT_SETTING_KEYS);
+function buildProjectBody(args: any, options: { includeName?: boolean; keys?: string[] } = {}): JsonRecord {
+  const keys = options.keys || PROJECT_SETTING_KEYS;
+  const body = copyAllowed(args, keys);
   if (options.includeName && pickString(args?.name)) body.name = pickString(args.name);
   const settings = pickRecord(args?.settings);
-  if (settings) Object.assign(body, copyAllowed(settings, PROJECT_SETTING_KEYS));
+  if (settings) Object.assign(body, copyAllowed(settings, keys));
   return body;
+}
+
+// null / {} / non-objects are ignored, as before the /link change.
+function gitRepositoryProvided(args: any): boolean {
+  const repository = pickRecord(args?.gitRepository);
+  return !!repository && Object.keys(repository).length > 0;
 }
 
 function requestedProductionBranch(args: any): string {
@@ -452,17 +461,29 @@ function requestedProductionBranch(args: any): string {
 function gitLinkBody(value: unknown): JsonRecord | undefined {
   const repository = normalizeGitRepository(value);
   if (!repository) return undefined;
-  const type = pickString(repository.type || 'github').toLowerCase();
+  const type = (pickString(repository.type) || 'github').toLowerCase();
   let repo = pickString(repository.repo) || pickString(repository.name);
+  repo = repo.replace(/^https?:\/\/[^/]+\/(.+?)(?:\.git)?\/?$/i, '$1');
   const owner = pickString(repository.org) || pickString(repository.owner);
   if (repo && !repo.includes('/') && owner) repo = `${owner}/${repo}`;
-  if (!repo) return undefined;
+  const parts = repo.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return undefined;
   return { type, repo };
+}
+
+// vercelFetch can throw (network error / timeout). Multi-step flows use this so
+// a throw after a completed step still reports the completed work.
+async function vercelFetchSafe(path: string, auth: VercelAuth, options: VercelFetchOptions = {}) {
+  try {
+    return await vercelFetch(path, auth, options);
+  } catch (error) {
+    return { ok: false, status: 0, data: { error: { message: error instanceof Error ? error.message : String(error) } } };
+  }
 }
 
 // Production branch lives on its own endpoint, PATCH /v9/projects/{id}/branch { branch }.
 async function setProductionBranch(projectId: string, branch: string, auth: VercelAuth, teamId?: string) {
-  return vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/branch`, auth, {
+  return vercelFetchSafe(`/v9/projects/${encodeURIComponent(projectId)}/branch`, auth, {
     method: 'PATCH',
     teamId,
     body: { branch },
@@ -626,7 +647,7 @@ const vercelExtension: PrometheusExtensionDefinition = {
         properties: {
           name: { type: 'string', description: 'Project name.' },
           teamId: { type: 'string', description: 'Optional team ID.' },
-          gitRepository: { type: 'object', description: 'Optional Git repository descriptor: type, repo, org, repoId, owner, name.' },
+          gitRepository: { type: 'object', description: 'Optional Git repository: { type: "github"|"gitlab"|"bitbucket", repo: "owner/name" } (or org/owner + repo).' },
           framework: { type: 'string' },
           buildCommand: { type: 'string' },
           installCommand: { type: 'string' },
@@ -642,8 +663,8 @@ const vercelExtension: PrometheusExtensionDefinition = {
         const name = pickString(args?.name);
         if (!name) return fail('name is required.');
         const teamId = resolveTeamId(args, auth);
-        const body = buildProjectBody(args, { includeName: true });
-        if (args?.gitRepository !== undefined) {
+        const body = buildProjectBody(args, { includeName: true, keys: CREATE_PROJECT_KEYS });
+        if (gitRepositoryProvided(args)) {
           // Create accepts gitRepository: { type, repo: "owner/name" } only.
           const gitRepository = gitLinkBody(args.gitRepository);
           if (!gitRepository) return fail('gitRepository needs a repo, e.g. { type: "github", repo: "owner/name" }.');
@@ -656,7 +677,8 @@ const vercelExtension: PrometheusExtensionDefinition = {
           const branchRes = await setProductionBranch(pickString(res.data?.id) || name, branch, auth, teamId);
           if (!branchRes.ok) {
             const why = branchRes.data?.error?.message || branchRes.data?.message || 'Vercel API error';
-            return ok(`Project created: ${summarizeProject(res.data)}\nProduction branch NOT set (${branchRes.status}): ${why}`, { project: res.data });
+            // error:true, but keep the created project so the caller knows it exists.
+            return { ...ok(`Project created: ${summarizeProject(res.data)}\nProduction branch NOT set (${branchRes.status}): ${why}`, { project: res.data }), error: true };
           }
           return ok(`Project created: ${summarizeProject(res.data)}\nProduction branch: ${branch}`, { project: res.data });
         }
@@ -674,7 +696,7 @@ const vercelExtension: PrometheusExtensionDefinition = {
           projectId: { type: 'string', description: 'Project ID or name.' },
           teamId: { type: 'string', description: 'Optional team ID.' },
           settings: { type: 'object', description: 'Supported project settings to update.' },
-          gitRepository: { type: 'object', description: 'Optional Git repository descriptor.' },
+          gitRepository: { type: 'object', description: 'Optional Git repository: { type: "github"|"gitlab"|"bitbucket", repo: "owner/name" } (or org/owner + repo). Linked via Vercel\'s /link endpoint.' },
           productionBranch: { type: 'string', description: 'Production Git branch.' },
           framework: { type: 'string' },
           buildCommand: { type: 'string' },
@@ -691,8 +713,9 @@ const vercelExtension: PrometheusExtensionDefinition = {
         if (!projectId) return fail('projectId is required.');
         const teamId = resolveTeamId(args, auth);
         const body = buildProjectBody(args);
-        const link = args?.gitRepository !== undefined ? gitLinkBody(args.gitRepository) : undefined;
-        if (args?.gitRepository !== undefined && !link) {
+        const hasRepository = gitRepositoryProvided(args);
+        const link = hasRepository ? gitLinkBody(args.gitRepository) : undefined;
+        if (hasRepository && !link) {
           return fail('gitRepository needs a repo, e.g. { type: "github", repo: "owner/name" }.');
         }
         const branch = requestedProductionBranch(args);
@@ -707,7 +730,7 @@ const vercelExtension: PrometheusExtensionDefinition = {
           done.push(`Git repository linked: ${link.type} ${link.repo}`);
         }
         if (Object.keys(body).length) {
-          const res = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}`, auth, { method: 'PATCH', teamId, body });
+          const res = await vercelFetchSafe(`/v9/projects/${encodeURIComponent(projectId)}`, auth, { method: 'PATCH', teamId, body });
           if (!res.ok) return apiError(done.length ? `Update Vercel project (after: ${done.join('; ')})` : 'Update Vercel project', res);
           project = res.data;
           done.push(`Settings updated: ${Object.keys(body).join(', ')}`);
