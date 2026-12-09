@@ -22,7 +22,7 @@ import { loadTokens, getValidToken, refreshTokens, buildCodexCloudflareHeaders }
 import { isRetryableAccountFailure } from '../auth/provider-account-pool';
 import { contentToString, stripCacheMarker, splitOnCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
-import { lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
+import { appendsInstructionsAfterInput, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed } from './reasoning-capabilities';
 import { ChatGPTWebAdapter } from './chatgpt-web/chatgpt-web-adapter';
 import { isChatGPTWebModel, CHATGPT_WEB_MODEL, resolveChatGPTWebMode } from './chatgpt-web/chatgpt-web-models';
 import { getChatGPTBridgeSource, logBridgeEvent } from './chatgpt-web/chatgpt-bridge-registry';
@@ -37,6 +37,10 @@ function envMs(name: string, fallback: number, minimum: number): number {
 const CODEX_REQUEST_TIMEOUT_MS = envMs('PROMETHEUS_CODEX_REQUEST_TIMEOUT_MS', 900_000, 60_000);
 const CODEX_STREAM_IDLE_TIMEOUT_MS = envMs('PROMETHEUS_CODEX_STREAM_IDLE_TIMEOUT_MS', 300_000, 60_000);
 const DEFAULT_CODEX_INSTRUCTIONS = 'You are Prometheus, a helpful AI assistant. Answer the user directly and follow the conversation context.';
+// GPT-6.2+: the real system prompt is input[0] (developer) so it stays in the
+// cached prefix; top-level instructions is only a short constant the backend
+// still expects. Must stay byte-stable across turns.
+export const CODEX_LEADING_DEVELOPER_INSTRUCTIONS = 'Follow the developer message at the start of the input; it is your system prompt.';
 
 /**
  * GPT-6.2+ on the Codex backend renders `instructions` AFTER `input`, so the
@@ -589,9 +593,16 @@ export class OpenAICodexAdapter implements LLMProvider {
       let instructions = defaultInstructions;
       const input = this.buildInput(prunedMessages, requestedModel, account);
       const latestUser = input.map(item => item.role).lastIndexOf('user');
-      if (stable.trim() && volatile.trim() && latestUser >= 0) {
+      const leadingDeveloper = appendsInstructionsAfterInput(requestedModel);
+      if (stable.trim() && volatile.trim() && (latestUser >= 0 || leadingDeveloper)) {
         instructions = stripCacheMarker(stable).trim();
-        input.splice(latestUser, 0, { role: 'developer', content: stripCacheMarker(volatile).trim() });
+        input.splice(latestUser >= 0 ? latestUser : input.length, 0, { role: 'developer', content: stripCacheMarker(volatile).trim() });
+      }
+      // GPT-6.2+ appends top-level instructions after input (uncached). Lead with
+      // the system prompt as a developer item so it is cached and read first.
+      if (leadingDeveloper && stable.trim() && instructions && instructions !== DEFAULT_CODEX_INSTRUCTIONS) {
+        input.unshift({ role: 'developer', content: instructions });
+        instructions = CODEX_LEADING_DEVELOPER_INSTRUCTIONS;
       }
       if (codexRendersInstructionsAfterInput(requestedModel) && instructions.trim()) {
         input.unshift({ role: 'developer', content: instructions });

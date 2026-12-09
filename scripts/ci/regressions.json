@@ -934,6 +934,11 @@
       "name": "Agent context compaction pressure",
       "run": "npx tsx src/gateway/context/compaction-pressure.regression.ts",
       "seconds": 4
+    },
+    {
+      "name": "Verify GPT-6.2+ sends the stable system prompt as a leading developer item (Codex + compat) and drops flex",
+      "run": "npx tsx src/providers/gpt62-instructions-layout.regression.ts",
+      "seconds": 2
     }
   ]
 }
