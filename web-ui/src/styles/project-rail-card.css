@@ -17,7 +17,7 @@
 :is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-icon:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 :is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-path {
   display: block; width: 100%; min-height: 0; margin: 0; padding: 0 12px 10px 35px; border: 0; background: none; color: var(--muted);
-  font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; line-height: 1.4; text-align: left;
+  font-family: var(--t-font-mono); font-size: 10.5px; line-height: 1.4; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
 }
 :is(#project-session-section, #pm-chat-sources) .project-rail-card.project-rail-card .prc-path.is-empty { font-family: inherit; font-size: 11px; }
