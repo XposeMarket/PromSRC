@@ -287,7 +287,8 @@ export function createDesktopSourcesRenderers({
     ];
     const browser = d.browserItems.filter((i) => i.record && i.title !== 'New tab');
     return (
-      `<section class="proj"><p class="name">${E(d.name)}</p>${d.root ? `<p class="root mono trunc" title="${E(d.root)}">${E(d.root)}</p>` : ''}<div class="counts">${stats.map(([n, l]) => `<span><b>${n}</b>${l}</span>`).join('')}</div></section>` +
+      // A project chat already shows its name and folder in the project card above Sources.
+      `<section class="proj">${state.project?.id ? '' : `<p class="name">${E(d.name)}</p>${d.root ? `<p class="root mono trunc" title="${E(d.root)}">${E(d.root)}</p>` : ''}`}<div class="counts">${stats.map(([n, l]) => `<span><b>${n}</b>${l}</span>`).join('')}</div></section>` +
       env(d) +
       lineage(d) +
       changes(d, false) +

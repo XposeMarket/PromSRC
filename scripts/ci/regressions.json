@@ -365,6 +365,7 @@
       ],
       "seconds": 3
     },
+    { "name": "Verify the project card above Sources (desktop rail + mobile Sources)", "run": "node scripts/test-project-rail-card.mjs", "seconds": 1 },
     {
       "name": "Verify JSON response compression, ETag/304 and Vary",
       "run": "npx tsx src/gateway/core/json-compression.regression.ts",

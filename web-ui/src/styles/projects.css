@@ -553,11 +553,8 @@ body.in-project-session #project-session-section {
   max-height: none;
   overflow: visible;
 }
-body.in-project-session #rp-project-tab,
-body.in-project-session #rp-context-tab { display: block !important; }
-body.in-project-session #rp-context-tab { border-top: 1px solid var(--line); }
 /* Projects use the right rail itself as the one scroll surface. Keep the
-   workspace/editor section and the source tabs at their natural height so a
+   project card and the source tabs at their natural height so a
    long project never creates a nested scrollbar inside the rail. */
 body.in-project-session #right-panel.open:not(.canvas-open) {
   overflow-y: auto;
@@ -664,27 +661,6 @@ body.in-project-session #session-approvals-section { display: none !important; }
   text-align: center;
 }
 
-.project-context-card {
-  width: calc(100% - 24px);
-  margin: 8px 12px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--panel-2);
-  color: var(--text);
-  padding: 12px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  text-align: left;
-  font-family: var(--t-font-ui);
-}
-.project-context-card:hover { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, var(--panel-2)); }
-.project-context-card-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 7px; color: var(--brand); font-size: 16px; flex: 0 0 auto; }
-.project-context-card-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 2px; }
-.project-context-card-copy strong { font-size: 12px; letter-spacing: .02em; }
-.project-context-card-copy small { color: var(--muted); font-size: 10px; line-height: 1.4; }
-.project-context-card-action { color: var(--brand); font-size: 11px; font-weight: 800; }
 
 /* Upload drop zone */
 .project-upload-zone {
@@ -732,77 +708,8 @@ body.in-project-session #session-approvals-section { display: none !important; }
   transition: width 0.3s ease;
 }
 
-/* ─── Agent context: project editors ────────────────────────────── */
+/* ─── Shared editor buttons (folder editors, legacy panels) ──────── */
 
-.project-editors-wrap {
-  display: none;
-  flex-direction: column;
-  gap: 0;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-body.in-project-session .project-editors-wrap { display: flex; }
-
-.project-editor-block {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  margin-bottom: 8px;
-}
-.project-editor-block:last-child { margin-bottom: 0; }
-.project-editor-label {
-  appearance: none;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 10px;
-  background: var(--panel-2);
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  font-size: 10px;
-  font-weight: 800;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  cursor: pointer;
-  font-family: var(--t-font-ui);
-  text-align: left;
-  user-select: none;
-}
-.project-editor-label:focus,
-.project-editor-label:focus-visible {
-  outline: none;
-  box-shadow: none;
-  border-bottom-color: var(--line-strong);
-}
-.project-editor-chevron { transition: transform 0.18s ease; font-size: 10px; }
-.project-editor-block.collapsed .project-editor-chevron { transform: rotate(-90deg); }
-.project-editor-block.collapsed .project-editor-body { display: none; }
-.project-editor-body { padding: 8px; }
-.project-editor-textarea {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--text);
-  font-family: var(--t-font-ui);
-  font-size: 12px;
-  line-height: 1.6;
-  padding: 8px 10px;
-  resize: vertical;
-  min-height: 68px;
-  outline: none;
-  transition: border-color 0.15s ease;
-}
-.project-editor-textarea:focus { border-color: #9fc1f7; box-shadow: 0 0 0 3px rgba(22,104,227,0.09); }
-.project-editor-textarea:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  background: var(--panel-2);
-}
-:root[data-theme="dark"] .project-editor-textarea { background: var(--panel-2); }
 .project-editor-save-btn {
   margin-top: 6px;
   border: 1px solid var(--brand);

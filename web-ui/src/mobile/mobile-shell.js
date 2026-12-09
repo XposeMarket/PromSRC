@@ -3168,7 +3168,9 @@ function _openSessionRenameSheet(sessionId, currentTitle, callbacks, itemType = 
   });
 }
 
-// Project Instructions + linked folder (mobile parity with the desktop project panel).
+// Project Instructions + linked folder (mobile parity with the desktop project card).
+// Also opened from the project card in the Sources sheet (mobile-sources-panel.js).
+window.__pmOpenProjectSettings = function(project) { _openProjectSettingsSheet(project); };
 function _openProjectSettingsSheet(project) {
   _closeSessionSheetImmediate();
   var scrim = document.createElement('div');
