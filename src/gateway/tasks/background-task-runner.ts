@@ -522,7 +522,13 @@ function collectChangedSandboxSrcFiles(task: TaskRecord): string[] {
  * on-resume instruction and the continuity notes. Shared by plain background
  * tasks and proposal executions so neither loses it after a pause.
  */
-function buildTaskResumeStateNotes(task: TaskRecord): { state: string; continuity: string } {
+function buildTaskResumeStateNotes(task: TaskRecord): {
+  blockedState: string;
+  pauseAnalysis: string;
+  resumeBrief: string;
+  resumeNote: string;
+  continuity: string;
+} {
   const pauseSnapshot = task.pauseSnapshot;
   const blockedStepDescription = pauseSnapshot?.currentStepDescription || task.plan?.[task.currentStepIndex]?.description || '';
   const blockedStateNote = pauseSnapshot
@@ -544,7 +550,10 @@ function buildTaskResumeStateNotes(task: TaskRecord): { state: string; continuit
     ? `\n${task.resumeContext.onResumeInstruction}`
     : '';
   return {
-    state: `${blockedStateNote}${latestPauseAnalysis}${latestResumeBrief}${resumeNote}`,
+    blockedState: blockedStateNote,
+    pauseAnalysis: latestPauseAnalysis,
+    resumeBrief: latestResumeBrief,
+    resumeNote,
     continuity: formatTaskContinuityForPrompt(task.resumeContext),
   };
 }
@@ -837,6 +846,17 @@ export class BackgroundTaskRunner {
 	            : isDevSrcSelfEditTask(task)
 	              ? `- This run is editing an isolated code_change sandbox at ${task.proposalExecution?.projectRoot || task.agentWorkspace || '(unknown sandbox)'}. Only approved src/ and web-ui/ files may be written, and a successful sandbox build is required before promotion back into the live repo.`
 	            : '';
+	      // The continuity packet already carries a capped copy of the on-resume
+	      // instruction, so skip the raw (unbounded) copy and a resume brief that
+	      // is the same text (resume/restart set both from one string).
+	      const resumeInstruction = String(task.resumeContext?.onResumeInstruction || '').trim();
+	      const resumeBriefText = String(task.resumeBrief?.content || '').trim();
+	      const briefDuplicatesInstruction = !!resumeInstruction && !!resumeBriefText
+	        && (resumeBriefText.startsWith(resumeInstruction) || resumeInstruction.startsWith(resumeBriefText));
+	      const proposalResumeState = `${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${briefDuplicatesInstruction ? '' : resumeStateNotes.resumeBrief}`;
+	      const teamPrecedenceNote = teamSubagentNote
+	        ? `- The team context below is background. Where it conflicts with this protocol (finishing with step_complete, write_proposal for build repair), this protocol wins.`
+	        : '';
 		      const recoveryNote = buildFailure?.status === 'resolved'
 		        ? `- The previous build failure was repaired${buildFailure.repairProposalId ? ` by proposal ${buildFailure.repairProposalId}` : ''}. The current workspace already includes that fix. Continue from the current step only and do not redo earlier edits.`
 		        : buildFailure?.repairProposalId
@@ -862,9 +882,10 @@ export class BackgroundTaskRunner {
 		        ] : []),
             sandboxNote,
 	        recoveryNote,
+            teamPrecedenceNote,
             teamSubagentNote,
             resumeStateNotes.continuity,
-            resumeStateNotes.state,
+            proposalResumeState,
 	      ].filter(Boolean).join('\n');
 	    }
 
@@ -917,7 +938,7 @@ export class BackgroundTaskRunner {
       ...buildTaskCompletionProtocol(task),
       `- If blocked, say what is blocking you and stop.`,
       continuityNote,
-      `You are running autonomously.${teamSubagentNote}${profileNote}${standaloneRoleBlock}${standaloneAssignments}${resumeStateNotes.state}${xLoginGuidance}`,
+      `You are running autonomously.${teamSubagentNote}${profileNote}${standaloneRoleBlock}${standaloneAssignments}${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${resumeStateNotes.resumeBrief}${resumeStateNotes.resumeNote}${xLoginGuidance}`,
       `[/BACKGROUND TASK CONTEXT]`,
     ].filter(Boolean).join('\n');
   }
