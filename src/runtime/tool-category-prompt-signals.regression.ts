@@ -13,6 +13,15 @@ function operational(message: string): string[] {
     .sort();
 }
 
+const QUALIFIED_THREAD_WITH_CODE_UI_NOUNS = [
+  'Review the planning thread about the chat UI redesign',
+  'Read the earlier chat where we planned the chat composer',
+  'Review our other chats about the worker thread crash',
+  'Read the planning thread about the session cookie bug',
+  'Check the orchestrator thread for the chat input fix',
+  'Read the original chat about the Discord channel bot',
+];
+
 const exactCases: Array<{ message: string; expected: string[] }> = [
   { message: 'Schedule the report to run every weekday at 8am.', expected: ['automation_scheduling'] },
   { message: 'Start the report at 5:30 PM.', expected: ['automation_scheduling'] },
@@ -36,7 +45,10 @@ const exactCases: Array<{ message: string; expected: string[] }> = [
   // Other-app names inside a Prometheus thread request do not block it; only
   // "discord thread/chat/channel" and PR review threads are other-app threads.
   { message: 'Summarize the planning thread about the Discord integration', expected: ['automation_sessions'] },
+  // Hits via the phrase "threads from the planning", not a bare planning pair.
   { message: 'Review threads from the planning session', expected: ['automation_sessions'] },
+  // Strong qualified phrases win over code/UI nouns elsewhere in the ask.
+  ...QUALIFIED_THREAD_WITH_CODE_UI_NOUNS.map((message) => ({ message, expected: ['automation_sessions'] })),
   // Typo'd text (Raul's raw Dec 9 "Review the planing yhreads etx") is out of
   // scope for prompt signals; activation-planner.regression.ts asserts that the
   // raw text at least produces no wrong connector hint.
@@ -72,7 +84,17 @@ const CODE_UI_SESSION_NEGATIVES = [
   'Can you review the chat bubble CSS',
   'Read the box thread file',
   'Read the session cookie middleware',
+  // "original chat" is glued to a UI noun: a UI artifact, not a session.
   'Look at the original chat UI mockup',
+  // Unqualified "our/that/last chat|thread" and "planning" + chat/thread are
+  // code asks, not earlier Prometheus chats.
+  'Can you review our chat implementation?',
+  'Add emoji support to our chat app',
+  'That thread is blocking the event loop',
+  'We are planning a chat feature for the app',
+  'I am planning to make the queue thread safe',
+  'Fix the last chat message rendering bug',
+  'Our chats load slowly on mobile, profile the API',
 ];
 
 const negativeCases = [

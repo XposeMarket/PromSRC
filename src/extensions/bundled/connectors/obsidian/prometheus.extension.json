@@ -13,6 +13,10 @@
     "knowledge",
     "local"
   ],
+  "activation": {
+    "onStartup": true,
+    "aliases": ["notes"]
+  },
   "runtime": {
     "binding": "integrations/connectors/obsidian",
     "entrypoint": "./runtime.js"

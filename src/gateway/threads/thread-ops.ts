@@ -253,16 +253,21 @@ export function compactThreadHistoryMessage(message: any): Record<string, any> {
   return out;
 }
 
+/** Per-message cap on listed files; a large refactor turn can touch hundreds. */
+export const COMPACT_FILE_CHANGES_LIMIT = 20;
+
 function compactFileChanges(value: any): Record<string, any> | undefined {
   const files = Array.isArray(value?.files) ? value.files : Array.isArray(value) ? value : [];
   if (!files.length) return undefined;
+  const listed = files.slice(0, COMPACT_FILE_CHANGES_LIMIT);
   return {
     ...(value?.summary ? { summary: value.summary } : {}),
-    files: files.map((file: any) => {
+    files: listed.map((file: any) => {
       const entry: Record<string, any> = { path: file?.displayPath || file?.path, status: file?.status };
       if (file?.oldPath) entry.oldPath = file.oldPath;
       return entry;
     }),
+    ...(files.length > listed.length ? { omittedFiles: files.length - listed.length } : {}),
   };
 }
 

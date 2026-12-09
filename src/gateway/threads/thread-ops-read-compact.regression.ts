@@ -80,11 +80,31 @@ async function main(): Promise<void> {
     assert.equal(verboseReply.fileChanges?.files?.[0]?.diffPreview?.length, 5_000, 'verbose:true keeps full file changes');
     assert.ok(JSON.stringify(verbose).length > JSON.stringify(compact).length + 10_000, 'verbose read is the heavy shape');
 
+    // A big refactor turn lists at most COMPACT_FILE_CHANGES_LIMIT files plus
+    // an omittedFiles count; a message at the limit has no omittedFiles key.
+    const limit = threadOps.COMPACT_FILE_CHANGES_LIMIT;
+    assert.equal(limit, 20);
+    const manyFiles = Array.from({ length: 57 }, (_, index) => ({
+      path: `src/big/file-${index}.ts`, status: 'modified', diffPreview: 'd'.repeat(200),
+    }));
+    const big = threadOps.compactThreadHistoryMessage({
+      role: 'assistant', content: 'refactor', timestamp: 1, fileChanges: { summary: { fileCount: 57 }, files: manyFiles },
+    });
+    assert.equal(big.fileChanges.files.length, limit, 'file list is capped');
+    assert.equal(big.fileChanges.omittedFiles, 57 - limit, 'omittedFiles counts the rest');
+    assert.deepEqual(big.fileChanges.files[0], { path: 'src/big/file-0.ts', status: 'modified' });
+    assert.deepEqual(big.fileChanges.summary, { fileCount: 57 }, 'summary still reports the full count');
+    const atLimit = threadOps.compactThreadHistoryMessage({
+      role: 'assistant', content: 'x', timestamp: 2, fileChanges: { files: manyFiles.slice(0, limit) },
+    });
+    assert.equal(atLimit.fileChanges.files.length, limit);
+    assert.equal('omittedFiles' in atLimit.fileChanges, false, 'no omittedFiles when nothing was dropped');
+
     const root = path.resolve(__dirname, '../../..');
     const toolDefs = fs.readFileSync(path.join(root, 'src/gateway/tools/defs/agent-team-schedule.ts'), 'utf8');
     assert.match(toolDefs, /verbose: \{ type: 'boolean', description: 'read\/status\/list\/find:/, 'schema must advertise verbose for read');
 
-    console.log('[thread-ops-read-compact.regression] compact default and verbose opt-in passed');
+    console.log('[thread-ops-read-compact.regression] compact default, capped file list and verbose opt-in passed');
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

@@ -195,8 +195,14 @@ const nounProbes: Array<{ message: string; includes: string[]; excludes?: string
   { message: 'Update the Gmail labels', includes: ['gmail'] },
   { message: 'List my repos', includes: ['github'] },
   { message: 'Check CI on my repo', includes: ['github'] },
-  { message: 'Post this to X', includes: ['x'], excludes: ['reddit', 'slack', 'linkedin'] },
-  { message: 'Like that post and follow the author', includes: ['x'], excludes: ['reddit', 'slack', 'linkedin'] },
+  // "post" is the object noun of *_create_post/*_get_posts tools, so every
+  // connected posting connector matches an unnamed "post" ask (pre-Dec 9
+  // behavior); naming the app is what narrows it.
+  { message: 'Post this to X', includes: ['x', 'reddit', 'linkedin'] },
+  { message: 'Like that post and follow the author', includes: ['x', 'reddit', 'linkedin'] },
+  { message: 'Post to r/programming', includes: ['reddit'] },
+  { message: 'Search my Obsidian notes', includes: ['obsidian'] },
+  { message: 'Search my notes for the recipe', includes: ['obsidian'] },
   { message: 'Redeploy the app', includes: ['vercel'] },
   { message: 'Show recent charges and customers', includes: ['stripe'], excludes: ['x'] },
   { message: 'Check the Stripe balance and products', includes: ['stripe'], excludes: ['github'] },
@@ -214,6 +220,32 @@ assert.deepEqual(reviewPrPlan.categories, ['external_apps']);
 assert.equal(reviewPrPlan.entries.some((entry) => entry.extensionId === 'github'), true);
 const tweetsPlan = planMessageExtensionActivation({ message: 'Show my recent tweets and mentions.', registry: realisticRegistry });
 assert.equal(tweetsPlan.entries.some((entry) => entry.extensionId === 'x' && entry.category === 'external_apps'), true);
+// X NOT connected: identity aliases (used for setup suggestions) must not be
+// generic nouns, so a blog post or a repost button never suggests connecting X,
+// while connected Reddit still serves an unnamed post ask.
+const xDisconnectedRegistry = {
+  listExtensions: () => bundledRecords,
+  getConnector: (id: string) => ({ isConnected: () => id !== 'x' }),
+};
+const xDisconnectedEntries = (message: string) => planMessageExtensionActivation({ message, registry: xDisconnectedRegistry }).entries;
+for (const message of ['Add a comment to the post', 'Add a post to the blog', 'Configure the repost button']) {
+  const xEntries = xDisconnectedEntries(message).filter((entry) => entry.extensionId === 'x');
+  assert.deepEqual(xEntries, [], `generic post/repost text must not suggest X setup: ${message} -> ${JSON.stringify(xEntries)}`);
+}
+assert.ok(
+  xDisconnectedEntries('Post to r/programming').some((entry) => entry.extensionId === 'reddit' && entry.category === 'external_apps'),
+  'unnamed post ask routes to connected Reddit when X is not connected',
+);
+assert.equal(xDisconnectedEntries('Post to r/programming').some((entry) => entry.extensionId === 'x'), false);
+assert.ok(
+  xDisconnectedEntries('Connect my X account so I can tweet').some((entry) => entry.extensionId === 'x' && entry.category === 'integration_admin'),
+  'naming X still offers X setup',
+);
+for (const message of [dec9Message, 'Review the planning threads.', 'Add a note and review the code.',
+  'Send the summary to the other chat and run the check again.', 'I liked that answer, check the history.']) {
+  assert.deepEqual(xDisconnectedEntries(message), [], `no connector hint with X disconnected: ${message}`);
+}
+
 const explicitXTool = planMessageExtensionActivation({ message: 'Call x_api_get_liked_posts for my account.', registry: realisticRegistry });
 assert.equal(explicitXTool.entries.some((entry) => entry.extensionId === 'x' && entry.reason === 'explicit_tool'), true);
 

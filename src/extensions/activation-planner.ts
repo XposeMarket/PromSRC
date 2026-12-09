@@ -145,12 +145,14 @@ const GENERIC_EXTENSION_TRIGGER_WORDS = new Set([
   // (connector_github_create_review, x_api_get_liked_posts); their verbs are
   // everyday words, so only the object nouns become triggers. On Dec 9 2026
   // "Review the planning threads" suggested GitHub ("review") and X ("liked")
-  // instead of Prometheus thread ops. Real nouns that double as verbs (an X
-  // "post") belong in that manifest's activation.aliases.
+  // instead of Prometheus thread ops. "post"/"posts" are deliberately NOT
+  // here: they are the object noun of *_create_post/*_get_posts on X,
+  // LinkedIn, Reddit, Slack and Instagram, so every such connector keeps
+  // "post" as a trigger (same as before Dec 9).
   'create', 'get', 'gets', 'list', 'update', 'delete', 'remove', 'send', 'add', 'review',
   'like', 'likes', 'liked', 'liking', 'unlike', 'run', 'runs', 'check', 'checks', 'close',
   'merge', 'set', 'fetch', 'read', 'reads', 'write', 'writes', 'writeback', 'search',
-  'searches', 'find', 'post', 'comment', 'reply', 'submit', 'prepare', 'modify', 'moderate',
+  'searches', 'find', 'comment', 'reply', 'submit', 'prepare', 'modify', 'moderate',
   'manage', 'assign', 'cancel', 'connect', 'sync', 'select', 'follow', 'unfollow', 'block',
   'unblock', 'mute', 'unmute', 'pin', 'unpin', 'unrepost', 'reposted',
 ]);

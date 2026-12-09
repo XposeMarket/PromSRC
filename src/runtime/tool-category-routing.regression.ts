@@ -71,6 +71,13 @@ const CASES: Case[] = [
   { id: 'session-planning-thread-discord', message: 'Summarize the planning thread about the Discord integration', expected: ['automation_sessions'] },
   { id: 'session-review-threads-planning', message: 'Review threads from the planning session', expected: ['automation_sessions'] },
   { id: 'negative-twitter-thread', message: 'Summarize this Twitter thread about Nvidia earnings.', negative: true },
+  // A qualified Prometheus-thread phrase wins over a code/UI noun elsewhere.
+  { id: 'session-planning-thread-chat-ui', message: 'Review the planning thread about the chat UI redesign', expected: ['automation_sessions'] },
+  { id: 'session-earlier-chat-composer', message: 'Read the earlier chat where we planned the chat composer', expected: ['automation_sessions'] },
+  { id: 'session-other-chats-worker-thread', message: 'Review our other chats about the worker thread crash', expected: ['automation_sessions'] },
+  { id: 'session-planning-thread-session-cookie', message: 'Read the planning thread about the session cookie bug', expected: ['automation_sessions'] },
+  { id: 'session-orchestrator-thread-chat-input', message: 'Check the orchestrator thread for the chat input fix', expected: ['automation_sessions'] },
+  { id: 'session-original-chat-discord-channel', message: 'Read the original chat about the Discord channel bot', expected: ['automation_sessions'] },
   // Provider-specific names are resolved by the connected-only extension
   // planner; the pure keyword router must not expose a provider by name.
   { id: 'external-my-github-without-planner', message: 'Check my GitHub notifications.', negative: true },
@@ -150,6 +157,14 @@ const NOT_SESSION_CASES = [
   'Read the box thread file',
   'Read the session cookie middleware',
   'Look at the original chat UI mockup',
+  // Unqualified our/that/last chat|thread and "planning" + chat/thread.
+  'Can you review our chat implementation?',
+  'Add emoji support to our chat app',
+  'That thread is blocking the event loop',
+  'We are planning a chat feature for the app',
+  'I am planning to make the queue thread safe',
+  'Fix the last chat message rendering bug',
+  'Our chats load slowly on mobile, profile the API',
 ];
 for (const message of NOT_SESSION_CASES) {
   const actual = operational(detectKeywordToolCategories(message));

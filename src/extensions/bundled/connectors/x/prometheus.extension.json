@@ -15,7 +15,7 @@
     "xurl"
   ],
   "activation": {
-    "aliases": ["tweet", "tweets", "x post", "x posts", "post", "posts", "repost", "reposts", "retweet", "retweets", "bookmarks", "mentions", "followers"]
+    "aliases": ["tweet", "tweets", "x post", "x posts", "retweet", "retweets"]
   },
   "runtime": {
     "binding": "gateway/connections/x-api-oauth",
