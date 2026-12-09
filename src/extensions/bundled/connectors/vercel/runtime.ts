@@ -415,7 +415,8 @@ function normalizeGitRepository(value: unknown): JsonRecord | undefined {
   return copyAllowed(repository, ['type', 'repo', 'org', 'repoId', 'owner', 'name']);
 }
 
-// Settings accepted by POST /v11/projects and PATCH /v9/projects/{id}.
+// Project settings copied into POST /v11/projects and PATCH /v9/projects/{id}
+// (nodeVersion, autoExposeSystemEnvs, autoAssignCustomDomains are PATCH-only per Vercel docs).
 // productionBranch is NOT one of them: Vercel answers 400 "should NOT have
 // additional property `productionBranch`" (Dec 7 2026, 2 tool_audit FAILs).
 // gitRepository is accepted on create only; PATCH rejects it the same way.
@@ -434,13 +435,9 @@ const PROJECT_SETTING_KEYS = [
   'autoAssignCustomDomains',
 ];
 
-function buildProjectBody(args: any, options: { includeName?: boolean; includeGitRepository?: boolean } = {}): JsonRecord {
+function buildProjectBody(args: any, options: { includeName?: boolean } = {}): JsonRecord {
   const body = copyAllowed(args, PROJECT_SETTING_KEYS);
   if (options.includeName && pickString(args?.name)) body.name = pickString(args.name);
-  if (options.includeGitRepository) {
-    const gitRepository = normalizeGitRepository(args?.gitRepository);
-    if (gitRepository && Object.keys(gitRepository).length) body.gitRepository = gitRepository;
-  }
   const settings = pickRecord(args?.settings);
   if (settings) Object.assign(body, copyAllowed(settings, PROJECT_SETTING_KEYS));
   return body;
@@ -645,11 +642,14 @@ const vercelExtension: PrometheusExtensionDefinition = {
         const name = pickString(args?.name);
         if (!name) return fail('name is required.');
         const teamId = resolveTeamId(args, auth);
-        const res = await vercelFetch('/v11/projects', auth, {
-          method: 'POST',
-          teamId,
-          body: buildProjectBody(args, { includeName: true, includeGitRepository: true }),
-        });
+        const body = buildProjectBody(args, { includeName: true });
+        if (args?.gitRepository !== undefined) {
+          // Create accepts gitRepository: { type, repo: "owner/name" } only.
+          const gitRepository = gitLinkBody(args.gitRepository);
+          if (!gitRepository) return fail('gitRepository needs a repo, e.g. { type: "github", repo: "owner/name" }.');
+          body.gitRepository = gitRepository;
+        }
+        const res = await vercelFetch('/v11/projects', auth, { method: 'POST', teamId, body });
         if (!res.ok) return apiError('Create Vercel project', res);
         const branch = requestedProductionBranch(args);
         if (branch) {
@@ -703,7 +703,7 @@ const vercelExtension: PrometheusExtensionDefinition = {
         if (link) {
           const linkRes = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/link`, auth, { method: 'POST', teamId, body: link });
           if (!linkRes.ok) return apiError('Connect Git repository to Vercel project', linkRes);
-          project = linkRes.data;
+          if (linkRes.data && typeof linkRes.data === 'object' && linkRes.data.id) project = linkRes.data;
           done.push(`Git repository linked: ${link.type} ${link.repo}`);
         }
         if (Object.keys(body).length) {

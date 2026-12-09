@@ -120,7 +120,8 @@ async function run() {
     globalThis.fetch = (async (input: any, init?: RequestInit) => {
       const url = new URL(String(input));
       calls.push({ method: String(init?.method || 'GET'), path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      return new Response(JSON.stringify({ id: 'prj_new', name: 'site' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const payload = url.pathname.endsWith('/link') ? {} : { id: 'prj_new', name: 'site' };
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
     }) as typeof fetch;
     try {
       const createProject = registeredTools.get('connector_vercel_create_project');
@@ -150,6 +151,25 @@ async function run() {
       const badRepo = await updateProject.execute({ projectId: 'site', gitRepository: { type: 'github' } }, context);
       assert.equal(badRepo.error, true, 'gitRepository without a repo must fail before any request');
       assert.equal(calls.length, 0);
+
+      // Create sends gitRepository as { type, repo: "owner/name" } only.
+      calls.length = 0;
+      const createdOrg = await createProject.execute({ name: 'site', gitRepository: { type: 'github', org: 'XposeMarket', repo: 'site' } }, context);
+      assert.equal(createdOrg.error, false, `create_project should succeed: ${createdOrg.result}`);
+      const createOrgBody: any = calls[0].body;
+      assert.deepEqual(createOrgBody.gitRepository, { type: 'github', repo: 'XposeMarket/site' });
+
+      calls.length = 0;
+      const badCreate = await createProject.execute({ name: 'site', gitRepository: { type: 'github' } }, context);
+      assert.equal(badCreate.error, true, 'create with gitRepository lacking a repo must fail before any request');
+      assert.equal(calls.length, 0);
+
+      // A /link response without an id must not be summarized as "undefined (undefined)".
+      calls.length = 0;
+      const linkOnly = await updateProject.execute({ projectId: 'site', gitRepository: { type: 'github', repo: 'XposeMarket/site' } }, context);
+      assert.equal(linkOnly.error, false, `link-only update should succeed: ${linkOnly.result}`);
+      assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ['POST /v9/projects/site/link']);
+      assert.ok(!String(linkOnly.result).includes('undefined'), `link-only result must not contain undefined: ${linkOnly.result}`);
     } finally {
       globalThis.fetch = recordingFetch;
     }
