@@ -421,7 +421,10 @@ export async function syncDotRoom(dot: DotInfo, signal?: AbortSignal): Promise<{
     const cursors = new Set<string>();
     let gap = false;
     const boundary = Number(room?.floorAt ?? room?.lastAt ?? 0);
-    while (!first && !page.messages.some(m => m.id === room?.syncHead || (m.at > 0 && m.at <= boundary))) {
+    // Rooms saved before syncHead existed stop at the first page holding a message already
+    // mirrored, instead of walking back to their first-import floor on the first sync.
+    const known = new Set(room?.syncHead ? [] : room?.seen || []);
+    while (!first && !page.messages.some(m => m.id === room?.syncHead || known.has(m.id) || (m.at > 0 && m.at <= boundary))) {
       if (!page.cursor || cursors.has(page.cursor) || pages.length >= 10) {
         gap = !!page.cursor || page.count >= SYNC_LIMIT;
         break;
