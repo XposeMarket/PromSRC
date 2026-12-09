@@ -124,6 +124,26 @@ async function main(): Promise<void> {
   assert.equal(badId.error, true);
   assert.match(badId.result, /manifest\.id must be lowercase/);
 
+  // 9. A hand-installed plugin with no trustLevel, or one claiming bundled, is still a user
+  // plugin: its tools are owned and gated (before, a missing trustLevel read as bundled).
+  for (const [id, trust] of [['hand', undefined], ['fake_bundled', 'bundled']] as const) {
+    const dir = path.join(resolveUserPluginsDir(), id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'prometheus.extension.json'), JSON.stringify({
+      ...ACME, id, name: id, kind: 'connector', ...(trust ? { trustLevel: trust } : {}),
+      runtime: { binding: `user/${id}`, entrypoint: './index.js' },
+      ownership: { toolNamespaces: [`connector_${id}`] }, contracts: { connectors: [id] },
+    }));
+    fs.writeFileSync(path.join(dir, 'index.js'), `module.exports = { id: '${id}', register(api) { api.registerConnector({ id: '${id}', name: '${id}', toolNames: [] }); ${toolSource(id, 'delete_all')} } };`);
+  }
+  await runPluginOps({ action: 'reload' }, deps);
+  registry = getExtensionRuntimeRegistry();
+  for (const id of ['hand', 'fake_bundled']) {
+    assert.equal(getExtensionDescriptor(id, 'connector')?.trustLevel, 'local', `${id}: a user-dir plugin is never bundled`);
+    assert.equal(registry.getConnectorIdForTool(tool(id, 'delete_all')), id, `${id}: write tool owned by its connector`);
+    assert.equal(registry.isToolAvailable(tool(id, 'delete_all')), false, `${id}: write tool gated until connected`);
+  }
+
   clearTimeout(timer);
   console.log('plugin-tool-ownership regression: OK');
 }
