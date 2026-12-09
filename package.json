@@ -301,6 +301,7 @@
     "test:brain-curator-rejections": "tsx src/gateway/skills-runtime/skill-curator-rejections.regression.ts",
     "test:brain-run-budget": "tsx src/gateway/agents-runtime/brain-run-budget.regression.ts && tsx src/gateway/brain/brain-runner-budget.regression.ts",
     "test:codex-cache": "tsx src/providers/openai-codex-cache.regression.ts",
+    "test:prompt-cache-hit": "tsx src/providers/prompt-cache-hit.regression.ts",
     "test:brain-provider-diagnostics": "tsx src/gateway/brain/brain-provider-diagnostics.regression.ts && tsx src/providers/openai-codex-adapter.regression.ts",
     "test:openai-compat-reasoning": "tsx src/providers/openai-compat-adapter.regression.ts",
     "test:reasoning-none-effort": "tsx src/providers/reasoning-none-effort.regression.ts",

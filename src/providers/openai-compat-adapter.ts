@@ -8,13 +8,16 @@
  * OpenAI:             https://api.openai.com
  */
 
+import { createHash } from 'node:crypto';
 import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage, ProviderID } from './LLMProvider';
 import { pruneHistoryImages } from './history-image-prune';
-import { contentToString, stripCacheMarker } from './content-utils';
+import { contentToString, splitOnCacheMarker, stripCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
-import { createHash } from 'node:crypto';
-import { hasReasoningCapabilityPolicy, isOpenAIResponsesFamily, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed, requiresOpenAIResponses } from './reasoning-capabilities';
+import { appendsInstructionsAfterInput, hasReasoningCapabilityPolicy, isOpenAIResponsesFamily, lowestReasoningEffort, normalizeReasoningEffort, normalizeSpeed, requiresOpenAIResponses } from './reasoning-capabilities';
 import { recoverLocalToolCalls } from './local-tool-calls';
+
+// GPT-6.2+ rejects service_tier "flex"; warn once per model when we drop it.
+const flexDropWarned = new Set<string>();
 
 // Remove the prompt-cache sentinel from any string message content. OpenAI/xAI
 // auto-cache on a stable prefix, so the marker has no API role here and must not
@@ -262,10 +265,23 @@ export class OpenAICompatAdapter implements LLMProvider {
     return last!;
   }
 
-  private async post(path: string, body: object): Promise<any> {
+  /**
+   * xAI routes a request to a server holding its prompt cache only when it
+   * carries a conversation id; without one Grok calls landed on cold servers
+   * (0% cache hit on 343 calls, 2026-12-02..09). Opaque per session + model.
+   */
+  private cacheRoutingHeaders(model: string, options?: ChatOptions): Record<string, string> {
+    const sessionId = String(options?.sessionId || '').trim();
+    if (this.id !== 'xai' || !sessionId) return {};
+    const convId = createHash('sha256').update(JSON.stringify(['grok-conv-v1', sessionId, String(model || '')])).digest('hex').slice(0, 32);
+    return { 'x-grok-conv-id': convId };
+  }
+
+  private async post(path: string, body: object, extraHeaders: Record<string, string> = {}): Promise<any> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(this.config.defaultHeaders || {}),
+      ...extraHeaders,
     };
 
     const url = `${this.config.endpoint.replace(/\/$/, '')}${path}`;
@@ -368,10 +384,13 @@ export class OpenAICompatAdapter implements LLMProvider {
       }
     }
 
+    // GPT-6.2+ Responses input keeps the cache marker so buildResponsesInput can
+    // split the stable prompt from the per-turn tail (it strips markers itself).
+    const responsesMessages = appendsInstructionsAfterInput(model) ? prunedMessages : finalMessages;
     // GPT-6+ (Astra/Sol/Luna/Terra, 6.x) tool calls require Responses. The SSE
     // reader also collects a complete result for callers without token callbacks.
     if (this.id === 'openai' && requiresOpenAIResponses(model)) {
-      return this.streamOpenAIResponses(finalMessages, model, body, options);
+      return this.streamOpenAIResponses(responsesMessages, model, body, options);
     }
 	    if (body.stream) {
 	      if (
@@ -380,12 +399,12 @@ export class OpenAICompatAdapter implements LLMProvider {
 	        && supportsOpenAIResponsesReasoning(model)
 	        && (options?.onThinking || options?.onReasoningSummary || body.reasoning_effort)
 	      ) {
-	        return this.streamOpenAIResponses(finalMessages, model, body, options);
+	        return this.streamOpenAIResponses(responsesMessages, model, body, options);
 	      }
 	      return this.streamChatCompletions(body, options);
 	    }
 
-		    const data = await this.post(this.config.chatCompletionsPath || '/v1/chat/completions', body);
+		    const data = await this.post(this.config.chatCompletionsPath || '/v1/chat/completions', body, this.cacheRoutingHeaders(model, options));
     const choice = data.choices?.[0];
     const message: ChatMessage = {
       role: 'assistant',
@@ -398,7 +417,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	  }
 
 	  private async streamChatCompletions(body: any, options?: ChatOptions): Promise<ChatResult> {
-	    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+	    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...this.cacheRoutingHeaders(body?.model, options) };
 
 		    const url = `${this.config.endpoint.replace(/\/$/, '')}${this.config.chatCompletionsPath || '/v1/chat/completions'}`;
 	    const result = await this.fetchWithAuthFallback(url, {
@@ -530,9 +549,12 @@ export class OpenAICompatAdapter implements LLMProvider {
 	  }
 
 	  private buildResponsesInput(messages: ChatMessage[], model = '', account = ''): { instructions: string; input: any[] } {
+	    const leadingDeveloper = !!model && appendsInstructionsAfterInput(model);
+	    const firstSystem = leadingDeveloper ? messages.find(m => m.role === 'system') : undefined;
+	    const { stable, volatile } = splitOnCacheMarker(firstSystem ? contentToString(firstSystem.content) : '');
 	    const systemParts: string[] = [];
 	    const input: any[] = [];
-	    for (const m of messages) {
+	    for (const m of sanitizeCacheMarkers(messages)) {
 	      if (m.role === 'system') {
 	        const text = contentToString(m.content);
 	        if (text.trim()) systemParts.push(text);
@@ -596,7 +618,17 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      }
 	      input.push({ role: m.role, content: typeof m.content === 'string' ? m.content : '' });
 	    }
-	    return { instructions: systemParts.join('\n\n'), input };
+	    const instructions = systemParts.join('\n\n');
+	    if (!leadingDeveloper || !instructions) return { instructions, input };
+	    // GPT-6.2+ appends top-level instructions after input, outside the cached
+	    // prefix. Lead with the stable prompt as a developer item and splice the
+	    // per-turn tail right before the latest user message, as Codex does.
+	    const lead = stripCacheMarker(stable).trim();
+	    if (!lead || !volatile.trim()) return { instructions: '', input: [{ role: 'developer', content: instructions }, ...input] };
+	    const tail = [stripCacheMarker(volatile).trim(), ...systemParts.slice(1)].filter(Boolean).join('\n\n');
+	    const latestUser = input.map(item => item.role).lastIndexOf('user');
+	    const at = latestUser >= 0 ? latestUser : input.length;
+	    return { instructions: '', input: [{ role: 'developer', content: lead }, ...input.slice(0, at), { role: 'developer', content: tail }, ...input.slice(at)] };
 	  }
 
 	  private async streamOpenAIResponses(
@@ -621,7 +653,14 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      max_output_tokens: chatBody.max_tokens,
 	      reasoning: effort ? { effort, summary: 'auto' } : { summary: 'auto' },
 	    };
-    if (chatBody.service_tier) body.service_tier = chatBody.service_tier;
+	    const leadingDeveloper = appendsInstructionsAfterInput(model);
+    if (chatBody.service_tier === 'flex' && leadingDeveloper) {
+      // GPT-6.2+ rejects flex; fall back to the default tier instead of failing.
+      if (!flexDropWarned.has(model)) {
+        flexDropWarned.add(model);
+        console.warn(`[${this.id}] service_tier "flex" is not supported by ${model}; using the default tier.`);
+      }
+    } else if (chatBody.service_tier) body.service_tier = chatBody.service_tier;
 	    if (!supportsOpenAIResponsesReasoning(model) && typeof chatBody.temperature === 'number') {
 	      body.temperature = chatBody.temperature;
 	    }
@@ -652,8 +691,11 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      const auth = candidate.token ? `Bearer ${candidate.token}` : '';
 	      account = auth ? createHash('sha256').update(auth).digest('hex').slice(0, 16) : '';
 	      const built = this.buildResponsesInput(messages, model, account);
+	      // Fresh input per candidate; on GPT-6.2+ the system prompt is already the
+	      // leading developer item, so no top-level instructions are sent.
 	      body.input = built.input;
-	      if (built.instructions) body.instructions = built.instructions;
+	      if (built.instructions && !leadingDeveloper) body.instructions = built.instructions;
+	      else delete body.instructions;
 	      response = await fetch(url, {
 	        method: 'POST',
 	        headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) },

@@ -228,9 +228,136 @@ export function attachVolatileContextToUserTurn(messages: any[], volatile: strin
   return true;
 }
 
-/** Sparse unattended workloads benefit from 1h stable prefixes; unknown/main stay 5m. */
+/**
+ * Sparse unattended workloads and the interactive main chat (`interactive_main`)
+ * get 1h stable prefixes: people often reply 5-60 minutes apart, and with a 5m
+ * TTL every such turn re-wrote the whole conversation (measured 2026-12-09: 0%
+ * reuse on 5-60m gaps). Unknown and one-off callers stay 5m.
+ */
 export function anthropicStableCacheTtl(workload?: string): '5m' | '1h' {
-  return /^(heartbeat|cron|scheduled|schedule|background|background_agent|background_task|subagent|direct_subagent|team_subagent|team_manager)$/.test(workload || '') ? '1h' : '5m';
+  return /^(heartbeat|cron|scheduled|schedule|background|background_agent|background_task|subagent|direct_subagent|team_subagent|team_manager|interactive_main)$/.test(workload || '') ? '1h' : '5m';
+}
+
+/** True for the OAuth/Claude subscription route and the official API host. */
+export function isOfficialAnthropicRoute(directConfig?: { baseUrl?: string } | null): boolean {
+  const baseUrl = String(directConfig?.baseUrl || '').trim();
+  if (!baseUrl) return true;
+  try { return new URL(baseUrl).hostname.toLowerCase() === 'api.anthropic.com'; } catch { return false; }
+}
+
+/** `interactive_main` gets 1h only on official routes: third-party
+ * Anthropic-compatible proxies may reject `ttl`, so main chat keeps the
+ * default there. Background/subagent workloads are unchanged. */
+export function anthropicCacheWorkloadForRoute(workload: string | undefined, officialRoute: boolean): string | undefined {
+  return workload === 'interactive_main' && !officialRoute ? undefined : workload;
+}
+
+export const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4;
+
+function cacheTtlOf(block: any): '5m' | '1h' | null {
+  const control = block && typeof block === 'object' ? block.cache_control : null;
+  if (!control) return null;
+  return control.ttl === '1h' ? '1h' : '5m';
+}
+
+/** A user message that carries real input (text/image), not only tool results
+ * plus the per-turn runtime context (which rides on the newest tool results
+ * when no continuation replay pins it to the turn's input). */
+function isUserInputMessage(message: any): boolean {
+  if (message?.role !== 'user') return false;
+  if (typeof message.content === 'string') return message.content.trim().length > 0;
+  return Array.isArray(message.content) && message.content.some((block: any) => block
+    && block.type !== 'tool_result'
+    && !(block.type === 'text' && String(block.text || '').startsWith(VOLATILE_TURN_CONTEXT_HEADER)));
+}
+
+/** Prometheus-injected user messages (`[SYSTEM: screenshot ...]`, `[SYSTEM: DOM
+ * delta ...]`) arrive mid-turn after tool rounds; they are not the turn's input. */
+function isInjectedSystemUserMessage(message: any): boolean {
+  const content = message?.content;
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? String(content.find((block: any) => block?.type === 'text' && String(block.text || '').trim())?.text || '')
+      : '';
+  return text.trim().startsWith('[SYSTEM:');
+}
+
+function canCarryCacheControl(block: any): boolean {
+  if (!block || typeof block !== 'object') return false;
+  if (block.type === 'thinking' || block.type === 'redacted_thinking') return false;
+  if (block.type === 'text') return typeof block.text === 'string' && block.text.trim().length > 0;
+  return true;
+}
+
+/**
+ * Prompt-cache breakpoint #4 (history anchor): the last block BEFORE the latest
+ * real user input, i.e. the end of the history this turn started from.
+ *
+ * Anthropic only reuses an entry at a position some earlier request marked.
+ * Without this anchor the only message-level entry was the end of each
+ * request, and the next turn's history differs from it: prior tool rounds are
+ * replayed as compact assistant text, and inputs such as background results,
+ * timers and steers may not be stored as user messages. Every turn then
+ * re-wrote the whole conversation (2026-12-09: 200-280k tokens per turn start
+ * in long chats). Every request of a turn carries the anchor at the same
+ * position, which keeps it fresh, and the next turn's anchor sits a few blocks
+ * later, inside Anthropic's lookback window, so prior history is read back.
+ *
+ * Applied to the final assembled body. Never mutates stored replay blocks,
+ * never exceeds 4 breakpoints, and never orders a 1h entry after a 5m one.
+ */
+export function applyAnthropicHistoryAnchor(body: any, ttl: '5m' | '1h' = '5m'): boolean {
+  const messages: any[] = Array.isArray(body?.messages) ? body.messages : [];
+  // Injected [SYSTEM: ...] user messages only count when no earlier real input
+  // exists; otherwise browser/desktop turns moved the anchor every tool round.
+  let inputIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (!isUserInputMessage(messages[i])) continue;
+    if (inputIndex < 0) inputIndex = i;
+    if (!isInjectedSystemUserMessage(messages[i])) { inputIndex = i; break; }
+  }
+  const targetIndex = inputIndex - 1;
+  if (targetIndex < 0) return false;
+  const target = messages[targetIndex];
+  const content: any[] = typeof target?.content === 'string'
+    ? (target.content.trim() ? [{ type: 'text', text: target.content }] : [])
+    : Array.isArray(target?.content) ? target.content : [];
+  let blockIndex = -1;
+  for (let i = content.length - 1; i >= 0; i -= 1) {
+    if (canCarryCacheControl(content[i])) { blockIndex = i; break; }
+  }
+  if (blockIndex < 0 || cacheTtlOf(content[blockIndex])) return false;
+
+  let count = 0;
+  let earlierFiveMinute = false;
+  let laterOneHour = false;
+  const visit = (block: any, earlier: boolean) => {
+    const blockTtl = cacheTtlOf(block);
+    if (!blockTtl) return;
+    count += 1;
+    if (earlier && blockTtl === '5m') earlierFiveMinute = true;
+    if (!earlier && blockTtl === '1h') laterOneHour = true;
+  };
+  for (const tool of Array.isArray(body.tools) ? body.tools : []) visit(tool, true);
+  for (const block of Array.isArray(body.system) ? body.system : []) visit(block, true);
+  messages.forEach((message, index) => {
+    if (Array.isArray(message?.content)) for (const block of message.content) visit(block, index < targetIndex);
+  });
+  if (count >= ANTHROPIC_MAX_CACHE_BREAKPOINTS) return false;
+  // Longer TTLs must precede shorter ones in tools -> system -> messages order.
+  const anchorTtl = ttl === '1h' && !earlierFiveMinute ? '1h' : '5m';
+  if (anchorTtl === '5m' && laterOneHour) return false;
+
+  const nextContent = content.slice();
+  nextContent[blockIndex] = {
+    ...content[blockIndex],
+    cache_control: anchorTtl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' },
+  };
+  const nextMessages = messages.slice();
+  nextMessages[targetIndex] = { ...target, content: nextContent };
+  body.messages = nextMessages;
+  return true;
 }
 
 export function applyAnthropicStableCacheTtl(body: any, workload?: string): void {
@@ -1011,6 +1138,7 @@ export class AnthropicAdapter implements LLMProvider {
     // which account or usage pool Anthropic applied.
     const isOAuth = !this.directConfig && !!headers['Authorization'];
     const claudeCodePreamble = { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." };
+    const cacheWorkload = anthropicCacheWorkloadForRoute(options?.cacheWorkload, isOAuth || isOfficialAnthropicRoute(this.directConfig));
 
     if (system) {
       // Base64 image payloads are not tokens at 3.5 chars/token: a 1.8MB body
@@ -1052,7 +1180,7 @@ export class AnthropicAdapter implements LLMProvider {
       throw new Error('Claude setup-token request is missing its first system block.');
     }
 
-    applyAnthropicStableCacheTtl(body, options?.cacheWorkload);
+    applyAnthropicStableCacheTtl(body, cacheWorkload);
 
     // `output_config.effort` only goes to models that accept it natively
     // (nativeEffort). Manual-thinking-only models (Sonnet 4.5, Haiku 4.5,
@@ -1107,6 +1235,7 @@ export class AnthropicAdapter implements LLMProvider {
     }
     const requestedSystem = body.system;
     const checkpoint = binding && prepareAnthropicContinuation(body, headers, messages, model, this.id, accountId || '', VOLATILE_TURN_CONTEXT_HEADER);
+    applyAnthropicHistoryAnchor(body, anthropicStableCacheTtl(cacheWorkload));
     const accept = (result: ChatResult) => {
       if (result.message.providerReplay && checkpoint) result.message.providerReplay.anthropic = checkpoint();
       return result;
@@ -1336,7 +1465,8 @@ export class AnthropicAdapter implements LLMProvider {
             body.messages = anthropicMessages;
             body.system = requestedSystem;
             body.tools = result.tools;
-            applyAnthropicStableCacheTtl(body, options?.cacheWorkload);
+            applyAnthropicStableCacheTtl(body, cacheWorkload);
+            applyAnthropicHistoryAnchor(body, anthropicStableCacheTtl(cacheWorkload));
             const notice = buildSlimRetryNotice(result);
             if (Array.isArray(body.system)) {
               body.system = body.system.filter((block: any) => !String(block?.text || '').startsWith(SLIM_RETRY_NOTICE_MARKER));

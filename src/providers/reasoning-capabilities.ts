@@ -199,6 +199,17 @@ export function requiresOpenAIResponses(model: string): boolean {
   return /^gpt-[6-9](?:\.\d+)?-/.test(String(model || '').trim().toLowerCase());
 }
 
+/**
+ * GPT-6.2+ on the Responses API appends top-level `instructions` AFTER `input`,
+ * so it is no longer part of the cached prefix (and is read after the
+ * conversation). Reusable instructions must travel as a leading `developer`
+ * input item instead. Future families default to the new behavior. Those models
+ * also reject `service_tier: 'flex'`.
+ */
+export function appendsInstructionsAfterInput(model: string): boolean {
+  return /^gpt-(?:6\.(?:[2-9]|[1-9]\d)|(?:[7-9]|[1-9]\d)(?:\.\d+)?)(?:-|$)/.test(slug(model));
+}
+
 export function normalizeSpeed(provider: string, model: string, value: unknown): 'standard' | 'fast' {
   return String(value || '').trim().toLowerCase() === 'fast' && supportsFastSpeed(provider, model) ? 'fast' : 'standard';
 }
