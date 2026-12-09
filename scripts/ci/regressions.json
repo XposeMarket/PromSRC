@@ -933,6 +933,7 @@
       "name": "Agent context compaction pressure",
       "run": "npx tsx src/gateway/context/compaction-pressure.regression.ts",
       "seconds": 4
-    }
+    },
+    { "name": "Verify OpenAI API-key GPT-6+ models route to Responses and replay encrypted reasoning in order, per account", "run": ["npx tsx src/providers/openai-compat-responses-routing.regression.ts", "npx tsx src/providers/gpt62-models.regression.ts"], "seconds": 3 }
   ]
 }
