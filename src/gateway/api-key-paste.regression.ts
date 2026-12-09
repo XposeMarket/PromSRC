@@ -169,6 +169,18 @@ async function anthropicProbeCases(): Promise<void> {
   assert.deepEqual(await resolveAnthropicKeyAuthType(USER_KEY, { fetchImpl: fakeFetch }), { authType: 'api_key' });
   assert.match(calls[0], /^https:\/\/api\.anthropic\.com\/v1\/models\?limit=1 x-api-key$/);
   assert.deepEqual(await resolveAnthropicKeyAuthType(SUB_KEY, { fetchImpl: fakeFetch }), { authType: 'setup_token' });
+  // Plan-issued "sk-ant-user-..." keys (Raul, 2026-12-09) are sk-ant- but neither api nor oat: probe, don't guess.
+  const ANT_USER = 'sk-ant-user01-PlanKey_xyz';
+  const ANT_USER_SUB = 'sk-ant-user01-BearerOnly';
+  const antUserFetch = (async (_url: string, init: any) => {
+    const h = init?.headers || {};
+    if (h['x-api-key'] === ANT_USER) return new Response('{}', { status: 200 });
+    if (h.Authorization === `Bearer ${ANT_USER_SUB}`) return new Response('{}', { status: 429 });
+    return new Response('{}', { status: 401 });
+  }) as unknown as typeof fetch;
+  assert.deepEqual(await resolveAnthropicKeyAuthType(ANT_USER, { fetchImpl: antUserFetch }), { authType: 'api_key' });
+  assert.deepEqual(await resolveAnthropicKeyAuthType(ANT_USER_SUB, { fetchImpl: antUserFetch }), { authType: 'setup_token' });
+  assert.equal(storeSetupToken(fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-user-')), ANT_USER).success, false, 'unverified sk-ant-user is not stored blind');
   const bad = await resolveAnthropicKeyAuthType(OAI, { fetchImpl: fakeFetch });
   assert.equal(bad.authType, undefined);
   assert.match(String(bad.error), /rejected this key \(401\/401\).*OpenAI API/);
