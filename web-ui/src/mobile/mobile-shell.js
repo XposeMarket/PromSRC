@@ -2209,12 +2209,16 @@ function _sessionPageHtml(pageState, emptyText) {
   if (!sessions.length && pageState?.error) return '<div class="pm-session-empty">Could not load sessions.</div>';
   // Filter out pinned sessions — they appear in the dedicated pinned section above
   const projectSessionIds = new Set(_drawerProjects.flatMap((project) => (project.sessions || []).map((session) => String(session?.id || ''))));
+  const drawerProjectIds = new Set(_drawerProjects.map((project) => String(project?.id || '')).filter(Boolean));
   // Gateway-catalog rows carry a namespaced id (gw_<gateway>::<id>); the raw id
-  // lives in targetSessionId. Match both so project chats never also list here.
-  const inProject = (session) => !!session?.projectId
-    || session?.source === 'project'
+  // lives in targetSessionId. A catalog row's projectId only counts when the
+  // drawer shows that project (projects load from the active gateway only), so a
+  // project chat on another gateway stays visible under Sessions.
+  const inProject = (session) => session?.source === 'project'
     || projectSessionIds.has(String(session?.id || ''))
-    || projectSessionIds.has(String(session?.targetSessionId || ''));
+    || projectSessionIds.has(String(session?.targetSessionId || ''))
+    || (!!session?.projectId && (!session?.gatewayId || drawerProjectIds.has(String(session.projectId))));
+
   const visibleSessions = sessions.filter((session) => !_isDrawerHiddenRuntimeSession(session) && isSessionVisibleForHarnessFilter(session));
   const unpinned = _drawerSessionView === 'settled'
     ? visibleSessions.filter((session) => !inProject(session))
