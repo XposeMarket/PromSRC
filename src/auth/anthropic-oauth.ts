@@ -25,6 +25,7 @@
 import { spawnSync } from 'child_process';
 import { getVault } from '../security/vault';
 import { log } from '../security/log-scrubber';
+import { detectApiKeyProvider, normalizePastedApiKey } from './api-key-normalize';
 
 // ─── Constants ──────────────────────────────────────────────────────────────────
 
@@ -176,7 +177,9 @@ export function getValidToken(configDir: string, accountId?: string): string {
  * Validates format and saves to vault.
  */
 export function storeSetupToken(configDir: string, token: string, accountId?: string): { success: boolean; error?: string } {
-  const trimmed = token.trim();
+  // Quotes, line breaks, "Bearer " or "ANTHROPIC_API_KEY=" picked up while
+  // copying (common on phones) are not part of the key.
+  const trimmed = normalizePastedApiKey(token);
 
   if (!trimmed) {
     return { success: false, error: 'Token is empty.' };
@@ -187,9 +190,15 @@ export function storeSetupToken(configDir: string, token: string, accountId?: st
   const isApiKey     = trimmed.startsWith('sk-ant-api');
 
   if (!isOAuthToken && !isApiKey) {
+    const other = detectApiKeyProvider(trimmed);
+    const hint = other === 'openai'
+      ? ' That looks like an OpenAI key: add it under OpenAI API instead.'
+      : other === 'xai'
+        ? ' That looks like an xAI key: add it under xAI / Grok instead.'
+        : '';
     return {
       success: false,
-      error: 'Invalid token format. Expected a token starting with "sk-ant-oat" (setup-token) or "sk-ant-api" (API key).',
+      error: `Invalid token format. Expected a token starting with "sk-ant-api" (Anthropic Console API key) or "sk-ant-oat" (claude setup-token).${hint}`,
     };
   }
 

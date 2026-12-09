@@ -186,3 +186,45 @@ export function planUpdateProviderAccount(
   llm.providers[pid] = providerCfg;
   return { ok: true, nextConfigPatch: { llm } };
 }
+/**
+ * Additive accounts merge for a provider-settings Save. A Settings surface
+ * loaded before an account was added elsewhere (an API key added from the
+ * phone while desktop Settings was open) must not drop that account by
+ * omission. Per-account fields merge, incoming wins. Removals go through
+ * planRemoveProviderAccount + tombstones (dropRemovedAccounts).
+ */
+export function mergeProviderAccountMaps(currentAccounts: unknown, incomingAccounts: unknown): Record<string, any> | undefined {
+  if (!isPlainObject(incomingAccounts)) return undefined;
+  if (!isPlainObject(currentAccounts)) return clone(incomingAccounts);
+  const out: Record<string, any> = clone(currentAccounts);
+  for (const [accountId, account] of Object.entries(incomingAccounts)) {
+    const prev = out[accountId];
+    out[accountId] = isPlainObject(prev) && isPlainObject(account) ? { ...prev, ...clone(account) } : clone(account);
+  }
+  return out;
+}
+
+/**
+ * Which Anthropic account a pasted key targets. Legacy single-account installs
+ * (no accounts map) keep their token in the unscoped vault slot, so the target
+ * is '' (unscoped) there; otherwise the requested account, else the default.
+ */
+export function resolveAnthropicKeyTarget(rawAnthropic: unknown, requestedId?: string): { targetId: string; hasAccountsMap: boolean } {
+  const cfg = isPlainObject(rawAnthropic) ? rawAnthropic : {};
+  const accounts = isPlainObject(cfg.accounts) ? cfg.accounts : null;
+  const hasAccountsMap = !!accounts && Object.keys(accounts).length > 0;
+  const requested = String(requestedId || '').trim();
+  if (requested) return { targetId: requested, hasAccountsMap };
+  if (!hasAccountsMap) return { targetId: '', hasAccountsMap };
+  const preferred = String(cfg.defaultAccountId || '').trim();
+  return { targetId: preferred && accounts![preferred] ? preferred : Object.keys(accounts!)[0], hasAccountsMap };
+}
+
+/**
+ * An Anthropic Console API key must never overwrite a Claude subscription
+ * token in the same account slot: it becomes its own (fallback) account.
+ */
+export function shouldAddAnthropicKeyAccount(input: { isApiKey: boolean; existingAuthType?: string | null; addAccount?: boolean }): boolean {
+  if (input.addAccount === true) return true;
+  return input.isApiKey && input.existingAuthType === 'setup_token';
+}

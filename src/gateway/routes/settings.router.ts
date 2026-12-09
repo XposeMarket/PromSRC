@@ -10,7 +10,7 @@ import { getConfig } from '../../config/config';
 import { getWorkspaceToolMode, normalizeWorkspaceToolMode } from '../../runtime/workspace-tool-mode.js';
 import { mainChatRoutePatch, parseMainChatRoute, preserveLiveMainChatRoute } from '../../config/main-chat-route.js';
 import { getVault } from '../../security/vault';
-import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, planRemoveProviderAccount, planUpdateProviderAccount } from '../provider-accounts';
+import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from '../provider-accounts';
 import { invalidateProviderStatusCache } from '../provider-status';
 import { preferConnectedAccountId } from '../../auth/provider-account-pool';
 import { getMCPManager } from '../mcp-manager';
@@ -73,6 +73,8 @@ const anthropicIsConnected = (...args: any[]) => require('../../auth/anthropic-o
 const anthropicLoadTokens  = (...args: any[]) => require('../../auth/anthropic-oauth').loadTokens(...args);
 const anthropicClearTokens = (...args: any[]) => require('../../auth/anthropic-oauth').clearTokens(...args);
 const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthropic-oauth').storeSetupToken(...args);
+const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oauth').saveTokens(...args);
+import { normalizeLlmApiKeys, normalizePastedApiKey, isPureSecretMask } from '../../auth/api-key-normalize';
 import { detectGpu } from '../gpu-detector';
 import { getApprovalQueue } from '../verification-flow';
 import {
@@ -2199,10 +2201,17 @@ function mergeProviderConfigs(currentProviders: any, nextProviders: any): any {
       const currentProvider = out[providerId] && typeof out[providerId] === 'object' && !Array.isArray(out[providerId])
         ? out[providerId]
         : {};
-      out[providerId] = {
+      const merged: any = {
         ...currentProvider,
         ...(providerConfig as any),
       };
+      // Accounts are additive: a Settings surface loaded before an account was
+      // added elsewhere (e.g. an API key added from the phone) must not drop it
+      // on Save. Removals go through /provider-accounts/remove + tombstones
+      // (dropRemovedAccounts), never through omission.
+      const accounts = mergeProviderAccountMaps(currentProvider.accounts, (providerConfig as any).accounts);
+      if (accounts) merged.accounts = accounts;
+      out[providerId] = merged;
     } else {
       out[providerId] = providerConfig;
     }
@@ -2243,7 +2252,9 @@ router.get('/api/settings/provider', (_req, res) => {
 // POST /api/settings/provider  — update provider config
 router.post('/api/settings/provider', (req, res) => {
   try {
-    const llmIncoming = migrateAccountSecretsToVault(normalizeLLMAccounts(sanitizeLLMConfig(req.body?.llm)));
+    // Normalize pasted keys BEFORE the vault migration so a key copied with
+    // quotes/line breaks, or pasted after the "••••••••" mask, is never stored verbatim.
+    const llmIncoming = migrateAccountSecretsToVault(normalizeLLMAccounts(sanitizeLLMConfig(normalizeLlmApiKeys(req.body?.llm))));
     if (!llmIncoming?.provider) { res.status(400).json({ success: false, error: 'Missing llm.provider' }); return; }
     const configManager = getConfig();
     const current = (configManager.getConfig() as any).llm || {};
@@ -2547,13 +2558,66 @@ router.post('/api/settings/bulk', async (req, res) => {
 // POST /api/models/test  — test connectivity for the active (or a given) provider
 router.post('/api/models/test', async (req, res) => {
   try {
-    const llmOverride = req.body?.llm ? sanitizeLLMConfig(req.body.llm) : null;
+    const current = (getConfig().getConfig() as any).llm || {};
+    // A masked key in a test payload means "use the stored key".
+    const llmOverride = req.body?.llm
+      ? preserveMaskedProviderSecrets(sanitizeLLMConfig(normalizeLlmApiKeys(req.body.llm)), current)
+      : null;
     const provider = llmOverride ? buildProviderForLLM(llmOverride) : getProvider();
     const ok = await provider.testConnection();
     const models = ok ? await provider.listModels() : [];
     res.json({ success: ok, models, error: ok ? undefined : 'Could not connect' });
   } catch (err: any) {
     res.json({ success: false, models: [], error: err.message });
+  }
+});
+
+// POST /api/openai/models  — verify an OpenAI API key and list its models.
+// Body: { api_key?, accountId? }. A blank or masked key uses the stored key for
+// the account (or the legacy top-level key). Used by Settings → OpenAI API
+// "Test Connection" / "Refresh Models"; the route was missing, so both always
+// reported "Connection failed" even for a valid key.
+router.post('/api/openai/models', async (req, res) => {
+  try {
+    let apiKey = normalizePastedApiKey(String(req.body?.api_key || ''));
+    if (!apiKey || isPureSecretMask(apiKey)) {
+      const openaiCfg = ((getConfig().getConfig() as any).llm?.providers?.openai) || {};
+      const accountId = String(req.body?.accountId || openaiCfg.defaultAccountId || '').trim();
+      const accountKey = accountId ? openaiCfg.accounts?.[accountId]?.api_key : undefined;
+      apiKey = String(getConfig().resolveSecret(accountKey || openaiCfg.api_key || '') || '').trim();
+    }
+    if (!apiKey) {
+      res.json({ success: false, models: [], error: 'Paste an OpenAI API key first (starts with sk-).' });
+      return;
+    }
+    if (apiKey.startsWith('sk-ant-')) {
+      res.json({ success: false, models: [], error: 'That is an Anthropic key. Add it under Anthropic instead.' });
+      return;
+    }
+    const endpoint = String(((getConfig().getConfig() as any).llm?.providers?.openai?.endpoint) || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const response = await fetch(`${endpoint}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      let detail = '';
+      try { detail = String(((await response.json()) as any)?.error?.message || ''); } catch { /* non-JSON body */ }
+      const reason = response.status === 401
+        ? 'OpenAI rejected the key (401). Check that you copied the whole key and that it is not revoked.'
+        : response.status === 429
+          ? 'OpenAI returned 429: the key works but has no quota or credits left.'
+          : `OpenAI returned ${response.status}.`;
+      res.json({ success: false, models: [], error: detail ? `${reason} ${detail}`.slice(0, 400) : reason });
+      return;
+    }
+    const data: any = await response.json();
+    const models = (Array.isArray(data?.data) ? data.data : [])
+      .map((m: any) => String(m?.id || '').trim())
+      .filter(Boolean)
+      .sort();
+    res.json({ success: true, models });
+  } catch (err: any) {
+    res.json({ success: false, models: [], error: err?.name === 'TimeoutError' ? 'OpenAI did not respond within 15s.' : (err?.message || String(err)) });
   }
 });
 
@@ -2779,16 +2843,67 @@ router.get('/api/auth/anthropic/status', (_req, res) => {
 });
 
 // POST /api/auth/anthropic/setup-token  — paste a setup-token or API key
+// Body: { token, accountId?, addAccount?, label? }
+// An Anthropic Console API key pasted while the target account already holds a
+// Claude subscription token (or with addAccount:true) is stored as its OWN
+// account instead of replacing the subscription. The subscription stays the
+// default and the adapter's account failover falls back to the key when the
+// subscription hits its usage limit.
 router.post('/api/auth/anthropic/setup-token', (req, res) => {
   const configDir = CONFIG_DIR_PATH;
-  const token = String(req.body?.token || '').trim();
-  const accountId = String(req.body?.accountId || '').trim();
+  const token = normalizePastedApiKey(String(req.body?.token || ''));
   if (!token) {
-    res.status(400).json({ success: false, error: 'Missing token. Run `claude setup-token` and paste the result.' });
+    res.status(400).json({ success: false, error: 'Missing token. Paste an Anthropic API key (sk-ant-api...) or the output of `claude setup-token`.' });
     return;
   }
-  const result = anthropicStoreSetupToken(configDir, token, accountId || undefined);
-  res.json(result);
+  try {
+    const configManager = getConfig();
+    const rawLlm = (configManager.getConfig() as any).llm || {};
+    const rawAnthropic = rawLlm?.providers?.anthropic && typeof rawLlm.providers.anthropic === 'object' ? rawLlm.providers.anthropic : {};
+    const requestedId = String(req.body?.accountId || '').trim();
+    const { targetId, hasAccountsMap } = resolveAnthropicKeyTarget(rawAnthropic, requestedId);
+    const isApiKey = token.startsWith('sk-ant-api');
+    const existing = anthropicLoadTokens(configDir, targetId || undefined);
+    const addAccount = shouldAddAnthropicKeyAccount({ isApiKey, existingAuthType: existing?.auth_type, addAccount: req.body?.addAccount === true });
+
+    if (!addAccount) {
+      res.json(anthropicStoreSetupToken(configDir, token, targetId || undefined));
+      return;
+    }
+
+    const nextAnthropic = normalizeProviderAccountBlock('anthropic', { ...rawAnthropic }) || {};
+    const baseLabel = String(req.body?.label || '').trim().slice(0, 60) || (isApiKey ? 'Claude API key' : 'Claude account');
+    const takenLabels = new Set(Object.values<any>(nextAnthropic.accounts || {}).map((a) => String(a?.label || '').trim()));
+    let label = baseLabel;
+    for (let n = 2; takenLabels.has(label); n += 1) label = `${baseLabel} ${n}`;
+    const newId = slugAccountId('anthropic', isApiKey ? 'api_key' : baseLabel);
+    const stored = anthropicStoreSetupToken(configDir, token, newId);
+    if (!stored?.success) { res.json(stored); return; }
+    if (!hasAccountsMap && existing && !requestedId) {
+      // Moving from one account to several: the synthesized "default" account
+      // must keep resolving the subscription token from its own slot.
+      const legacyDefault = String(nextAnthropic.defaultAccountId || 'default');
+      if (!anthropicLoadTokens(configDir, legacyDefault)) anthropicSaveTokens(configDir, existing, legacyDefault);
+    }
+    nextAnthropic.accounts = {
+      ...(nextAnthropic.accounts || {}),
+      [newId]: { id: newId, label, authType: isApiKey ? 'api_key' : 'setup_token', status: 'connected' },
+    };
+    // Keep the current default (the subscription) primary.
+    if (!nextAnthropic.defaultAccountId) nextAnthropic.defaultAccountId = newId;
+    configManager.updateConfig({ llm: { ...rawLlm, providers: { ...(rawLlm.providers || {}), anthropic: nextAnthropic } } } as any);
+    resetProvider();
+    invalidateProviderStatusCache();
+    res.json({
+      success: true,
+      accountId: newId,
+      label,
+      auth_type: isApiKey ? 'api_key' : 'setup_token',
+      addedAsFallback: nextAnthropic.defaultAccountId !== newId,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || String(err) });
+  }
 });
 
 // ─── One-click Claude connect (drives `claude setup-token` in the background) ──
