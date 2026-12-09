@@ -38,6 +38,23 @@ const CODEX_REQUEST_TIMEOUT_MS = envMs('PROMETHEUS_CODEX_REQUEST_TIMEOUT_MS', 90
 const CODEX_STREAM_IDLE_TIMEOUT_MS = envMs('PROMETHEUS_CODEX_STREAM_IDLE_TIMEOUT_MS', 300_000, 60_000);
 const DEFAULT_CODEX_INSTRUCTIONS = 'You are Prometheus, a helpful AI assistant. Answer the user directly and follow the conversation context.';
 
+/**
+ * GPT-6.2+ on the Codex backend renders `instructions` AFTER `input`, so the
+ * stable system prompt was never part of the cached prefix: every call re-read
+ * it (measured 2026-12-09 from model-usage.jsonl: median 12-20k uncached
+ * tokens per call, scaling with system size; gpt-6.1 / gpt-6 / gpt-5.6 ~0).
+ * For these models the prompt goes in a leading `developer` item and
+ * `instructions` is a short constant pointer.
+ */
+export const CODEX_LEADING_INSTRUCTIONS_POINTER = 'Your full instructions are in the developer message at the start of the conversation. Follow them.';
+export function codexRendersInstructionsAfterInput(model: string): boolean {
+  const match = /^gpt-(\d+)(?:\.(\d+))?(?:[.-]|$)/i.exec(String(model || '').trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2] || 0);
+  return major > 6 || (major === 6 && minor >= 2);
+}
+
 export interface CodexStreamDiagnostics {
   failureClass?: 'missing_completed' | 'empty_completion' | 'transport_terminated';
   sawCompleted: boolean;
@@ -575,6 +592,10 @@ export class OpenAICodexAdapter implements LLMProvider {
       if (stable.trim() && volatile.trim() && latestUser >= 0) {
         instructions = stripCacheMarker(stable).trim();
         input.splice(latestUser, 0, { role: 'developer', content: stripCacheMarker(volatile).trim() });
+      }
+      if (codexRendersInstructionsAfterInput(requestedModel) && instructions.trim()) {
+        input.unshift({ role: 'developer', content: instructions });
+        instructions = CODEX_LEADING_INSTRUCTIONS_POINTER;
       }
       const body: any = {
         model: requestedModel,

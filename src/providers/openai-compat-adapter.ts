@@ -8,6 +8,7 @@
  * OpenAI:             https://api.openai.com
  */
 
+import { createHash } from 'node:crypto';
 import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage, ProviderID } from './LLMProvider';
 import { pruneHistoryImages } from './history-image-prune';
 import { contentToString, stripCacheMarker } from './content-utils';
@@ -262,10 +263,23 @@ export class OpenAICompatAdapter implements LLMProvider {
     return last!;
   }
 
-  private async post(path: string, body: object): Promise<any> {
+  /**
+   * xAI routes a request to a server holding its prompt cache only when it
+   * carries a conversation id; without one Grok calls landed on cold servers
+   * (0% cache hit on 343 calls, 2026-12-02..09). Opaque per session + model.
+   */
+  private cacheRoutingHeaders(model: string, options?: ChatOptions): Record<string, string> {
+    const sessionId = String(options?.sessionId || '').trim();
+    if (this.id !== 'xai' || !sessionId) return {};
+    const convId = createHash('sha256').update(JSON.stringify(['grok-conv-v1', sessionId, String(model || '')])).digest('hex').slice(0, 32);
+    return { 'x-grok-conv-id': convId };
+  }
+
+  private async post(path: string, body: object, extraHeaders: Record<string, string> = {}): Promise<any> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(this.config.defaultHeaders || {}),
+      ...extraHeaders,
     };
 
     const url = `${this.config.endpoint.replace(/\/$/, '')}${path}`;
@@ -385,7 +399,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      return this.streamChatCompletions(body, options);
 	    }
 
-		    const data = await this.post(this.config.chatCompletionsPath || '/v1/chat/completions', body);
+		    const data = await this.post(this.config.chatCompletionsPath || '/v1/chat/completions', body, this.cacheRoutingHeaders(model, options));
     const choice = data.choices?.[0];
     const message: ChatMessage = {
       role: 'assistant',
@@ -398,7 +412,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	  }
 
 	  private async streamChatCompletions(body: any, options?: ChatOptions): Promise<ChatResult> {
-	    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+	    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...this.cacheRoutingHeaders(body?.model, options) };
 
 		    const url = `${this.config.endpoint.replace(/\/$/, '')}${this.config.chatCompletionsPath || '/v1/chat/completions'}`;
 	    const result = await this.fetchWithAuthFallback(url, {
