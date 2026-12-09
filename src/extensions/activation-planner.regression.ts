@@ -132,4 +132,52 @@ const gerundSuppressedPlan = planMessageExtensionActivation({
 assert.deepEqual(gerundSuppressedPlan.categories, [], 'gerund no-tool instructions must suppress connector activation');
 assert.deepEqual(gerundSuppressedPlan.entries, [], 'gerund no-tool instructions must not expose connector entries');
 
-console.log('[activation-planner.regression] connected-only provider activation, domain triggers, setup routing, future-plugin metadata, and meaning-question suppression passed');
+// Dec 9 2026 regression: tool contract names are verb_object strings. Splitting
+// them into words made "review" (connector_github_create_review) and "liked"
+// (x_api_get_liked_tweets) connector triggers, so a request to review other
+// Prometheus planning chats suggested external_apps instead of thread ops.
+const realisticGithub = {
+  ...connector({
+    id: 'github',
+    name: 'GitHub',
+    tools: ['connector_github_create_review', 'connector_github_list_prs', 'connector_github_api_request', 'connector_github_add_comment'],
+    capabilities: ['repositories', 'pull_requests', 'issues'],
+  }),
+  activation: { aliases: ['git', 'pull request', 'pr', 'commit', 'push', 'merge', 'repository', 'issue'] },
+};
+const realisticX = {
+  ...connector({
+    id: 'x',
+    name: 'X / Twitter',
+    tools: ['x_api_get_liked_tweets', 'x_api_send_dm', 'x_api_run_search', 'x_api_remove_bookmark'],
+    capabilities: ['social', 'publishing', 'browser_session', 'oauth', 'official_api', 'x_api_oauth'],
+  }),
+  activation: { aliases: ['tweet', 'tweets', 'x post', 'x posts', 'bookmarks', 'mentions', 'followers'] },
+};
+const realisticRegistry = {
+  listExtensions: () => [realisticGithub, realisticX],
+  getConnector: () => ({ isConnected: () => true }),
+};
+const dec9Message = 'Can we look at thr original reference art vs the current world and stuff\n\n'
+  + 'The reference art i liked - not just what we henerated etc bc i didnt like a few of em but i named the ones i did\n\n'
+  + 'Review the planing yhreads etx';
+for (const message of [
+  dec9Message,
+  'Can we look at the original reference art vs the current world and stuff. Review the planning threads etc',
+  'Review the planning threads.',
+  'Send the summary to the other chat and run the check again.',
+  'Add a note and review the code.',
+  'I liked that answer, check the history.',
+]) {
+  const plan = planMessageExtensionActivation({ message, registry: realisticRegistry });
+  assert.deepEqual(plan.categories, [], `generic verbs from tool names must not suggest connectors: ${message} -> ${JSON.stringify(plan.entries)}`);
+}
+const reviewPrPlan = planMessageExtensionActivation({ message: 'Review the PR and leave comments.', registry: realisticRegistry });
+assert.deepEqual(reviewPrPlan.categories, ['external_apps']);
+assert.equal(reviewPrPlan.entries.some((entry) => entry.extensionId === 'github'), true);
+const tweetsPlan = planMessageExtensionActivation({ message: 'Show my recent tweets and mentions.', registry: realisticRegistry });
+assert.equal(tweetsPlan.entries.some((entry) => entry.extensionId === 'x' && entry.category === 'external_apps'), true);
+const explicitXTool = planMessageExtensionActivation({ message: 'Call x_api_get_liked_tweets for my account.', registry: realisticRegistry });
+assert.equal(explicitXTool.entries.some((entry) => entry.extensionId === 'x' && entry.reason === 'explicit_tool'), true);
+
+console.log('[activation-planner.regression] connected-only provider activation, domain triggers, setup routing, future-plugin metadata, meaning-question suppression and tool-name verb exclusion passed');

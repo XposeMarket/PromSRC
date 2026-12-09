@@ -307,7 +307,7 @@
     },
     {
       "name": "Verify natural-language tool activation",
-      "run": "npm run test:extension-activation && npm run test:tool-category-routing && npx tsx src/runtime/tool-category-prompt-signals.regression.ts",
+      "run": "npm run test:extension-activation && npm run test:tool-category-routing && npx tsx src/runtime/tool-category-prompt-signals.regression.ts && npx tsx src/gateway/threads/thread-ops-read-compact.regression.ts",
       "seconds": 4
     },
     {

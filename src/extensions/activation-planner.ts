@@ -152,6 +152,11 @@ const GENERIC_EXTENSION_TRIGGER_WORDS = new Set([
   'chat', 'chats', 'status', 'statuses', 'state', 'account', 'accounts', 'file', 'files', 'page', 'pages',
   'record', 'records', 'activity', 'activities', 'the', 'and',
   'for', 'with', 'from', 'read only', 'read only default',
+  // Capability/tag words that describe a broad domain rather than one app.
+  // "review the code", "search the web", "check the history" are not GitHub,
+  // Brave or Slack requests.
+  'code', 'history', 'notifications', 'research', 'web', 'local', 'browser',
+  'desktop', 'automation', 'official', 'knowledge', 'request', 'requests', 'pull',
 ]);
 
 function addTriggerWord(set: Set<string>, raw: unknown): void {
@@ -172,16 +177,30 @@ function addTriggerWord(set: Set<string>, raw: unknown): void {
       if (!GENERIC_EXTENSION_TRIGGER_WORDS.has(singular)) set.add(singular);
     }
   }
-  if (/\bpull requests?\b/.test(value)) set.add('pr');
-  if (/\bprs\b/.test(value)) set.add('pr');
+  if (/\bpull requests?\b/.test(value) || /\bprs?\b/.test(value)) {
+    set.add('pr');
+    set.add('prs');
+  }
 }
 
+/**
+ * Message triggers for a connected extension: its identity aliases plus words
+ * from its declared capabilities and tags.
+ *
+ * Tool contract names are deliberately NOT split into words. They are
+ * verb_object names (connector_github_create_review, x_api_get_liked_tweets,
+ * <id>_api_request), so splitting them turned everyday words such as "review",
+ * "like", "send", "run", "add" and "request" into connector triggers. On Dec 9
+ * 2026 "Review the planning threads" suggested external_apps (GitHub "review",
+ * X "liked") instead of Prometheus thread ops. Tool names still match exactly
+ * through explicitToolNames; domain nouns belong in capabilities, tags or
+ * activation.aliases.
+ */
 function extensionMessageTriggerAliases(extension: PrometheusExtensionRuntimeRecord): string[] {
   const aliases = new Set(extensionMessageAliases(extension));
   const manifest = extension.manifest;
   const values: unknown[] = [
     ...(extension.contracts?.capabilities || []),
-    ...(extension.contracts?.tools || []),
     ...(manifest?.tags || []),
     ...((manifest as any)?.connection?.requestedCapabilities || []).flatMap((item: any) => [item?.id, item?.label]),
   ];

@@ -63,6 +63,12 @@ const CASES: Case[] = [
   { id: 'session-natural-thread-ops', message: 'Talk with me about the other chat and where we left off.', expected: ['automation_sessions'] },
   { id: 'session-natural-thread-topic', message: 'I want to look into the thread history.', expected: ['automation_sessions'] },
   { id: 'session-explicit-thread-ops', message: 'Use Prometheus Thread Ops to list active sessions.', expected: ['automation_sessions'] },
+  // Dec 9 2026: reading earlier Prometheus chats must point at thread ops.
+  { id: 'session-planning-threads-dec9', message: 'Can we look at the original reference art vs the current world and stuff. Review the planning threads etc', expected: ['automation_sessions'] },
+  { id: 'session-chat-that-started', message: 'Read the chat that started it.', expected: ['automation_sessions'] },
+  { id: 'session-review-other-chats', message: 'Review our other chats about the world map.', expected: ['automation_sessions'] },
+  { id: 'session-thread-ops-bare', message: 'Thread ops tool', expected: ['automation_sessions'] },
+  { id: 'negative-twitter-thread', message: 'Summarize this Twitter thread about Nvidia earnings.', negative: true },
   // Provider-specific names are resolved by the connected-only extension
   // planner; the pure keyword router must not expose a provider by name.
   { id: 'external-my-github-without-planner', message: 'Check my GitHub notifications.', negative: true },

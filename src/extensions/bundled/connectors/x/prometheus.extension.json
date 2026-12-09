@@ -14,6 +14,9 @@
     "x api",
     "xurl"
   ],
+  "activation": {
+    "aliases": ["tweet", "tweets", "x post", "x posts", "bookmarks", "mentions", "followers"]
+  },
   "runtime": {
     "binding": "gateway/connections/x-api-oauth",
     "entrypoint": "./runtime.js"

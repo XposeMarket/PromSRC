@@ -100,15 +100,31 @@ export const TOOL_CATEGORY_PROMPT_SIGNALS: Readonly<Record<PromptSignalToolCateg
       'find our discussion', 'where did we leave off', 'send this to the other chat',
       'continue the previous conversation', 'thread history', 'prometheus thread',
       'prometheus session', 'thread ops', 'prometheus_thread_ops',
+      // Reading earlier Prometheus chats (Dec 9 2026: "Review the planning
+      // threads" got no thread-ops hint and the model grepped audit JSON).
+      'other chats', 'other thread', 'other threads', 'previous thread', 'previous threads',
+      'previous chats', 'earlier chat', 'earlier chats', 'earlier thread', 'earlier threads',
+      'original chat', 'original thread', 'chat that started', 'thread that started',
+      'planning thread', 'planning threads', 'planning chat', 'planning chats',
+      'orchestrator chat', 'orchestrator thread', 'our other chat', 'our other chats',
     ],
     allOf: [
       ['chat', 'send'], ['chat', 'steer'], ['chat', 'continue'], ['chat', 'find'],
+      ['chat', 'read'], ['chat', 'review'], ['chats', 'read'], ['chats', 'review'], ['chats', 'find'],
       ['conversation', 'find'], ['conversation', 'continue'], ['conversation', 'history'],
       ['thread', 'create'], ['thread', 'list'], ['thread', 'inspect'], ['thread', 'steer'],
-      ['thread', 'history'], ['session', 'create'], ['session', 'list'], ['session', 'steer'],
+      ['thread', 'history'], ['thread', 'read'], ['thread', 'review'], ['thread', 'check'],
+      ['threads', 'read'], ['threads', 'review'], ['threads', 'find'], ['threads', 'list'], ['threads', 'check'],
+      ['session', 'create'], ['session', 'list'], ['session', 'steer'], ['session', 'read'], ['sessions', 'list'],
     ],
-    anyOf: ['chat', 'conversation', 'thread', 'session'],
-    noneOf: ['browser session', 'desktop session', 'terminal session'],
+    anyOf: ['chat', 'chats', 'conversation', 'thread', 'threads', 'session'],
+    noneOf: [
+      'browser session', 'desktop session', 'terminal session',
+      // Threads that live in other apps belong to connectors or the browser.
+      'twitter thread', 'x thread', 'thread on x', 'tweet thread', 'email thread', 'gmail thread',
+      'slack thread', 'slack chat', 'discord', 'reddit thread', 'review thread', 'review threads',
+      'comment thread', 'pr thread', 'whatsapp chat', 'telegram chat',
+    ],
     minScore: 4,
   },
 

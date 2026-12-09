@@ -28,6 +28,9 @@ const exactCases: Array<{ message: string; expected: string[] }> = [
   { message: 'Send this summary to the other chat.', expected: ['automation_sessions'] },
   { message: 'Find our discussion about the iMessage plugin.', expected: ['automation_sessions'] },
   { message: 'Use Prometheus Thread Ops to list active sessions.', expected: ['automation_sessions'] },
+  { message: 'Can we look at the original reference art vs the current world and stuff. Review the planning threads etc', expected: ['automation_sessions'] },
+  { message: 'Read the chat that started it.', expected: ['automation_sessions'] },
+  { message: 'Review the orchestrator thread and the original chat.', expected: ['automation_sessions'] },
   { message: 'Run system diagnostics and build a diagnostic packet.', expected: ['runtime_admin'] },
   { message: 'Restart the gateway after checking its health.', expected: ['runtime_admin'] },
   { message: 'Connect Gmail with OAuth and verify the integration.', expected: ['integration_admin'] },
@@ -63,6 +66,11 @@ const negativeCases = [
   'What is an agent?',
   'Draft a sales proposal for ACME.',
   'What is a model template?',
+  // Threads that live in other apps are not Prometheus sessions.
+  'Summarize this Twitter thread about Nvidia earnings.',
+  'Read the email thread from the landlord.',
+  'Address the unresolved review threads on the PR.',
+  'Check the Slack thread for the deploy decision.',
 ];
 
 for (const message of negativeCases) {
