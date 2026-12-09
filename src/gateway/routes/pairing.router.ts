@@ -190,6 +190,12 @@ function _safeCatalogSession(session: any): Record<string, unknown> {
     // The mobile drawer needs the same compact last-message preview as the
     // local session list. Keep it bounded and text-only; never expose history.
     preview: String(session?.preview || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+    // Project membership lets the drawer file a project chat under its project
+    // only. Without it, catalog rows (namespaced ids) also land in Sessions.
+    ...(String(session?.projectId || '').trim() ? {
+      projectId: String(session.projectId).trim().slice(0, 120),
+      projectName: String(session?.projectName || '').replace(/\s+/g, ' ').trim().slice(0, 240) || undefined,
+    } : {}),
     // Preserve only the compact, non-secret provenance needed by the mobile
     // sidebar to render a packaged source mark. Transcript content and source
     // filesystem details remain excluded from this cross-origin catalog.

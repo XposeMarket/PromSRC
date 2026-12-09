@@ -2209,10 +2209,16 @@ function _sessionPageHtml(pageState, emptyText) {
   if (!sessions.length && pageState?.error) return '<div class="pm-session-empty">Could not load sessions.</div>';
   // Filter out pinned sessions — they appear in the dedicated pinned section above
   const projectSessionIds = new Set(_drawerProjects.flatMap((project) => (project.sessions || []).map((session) => String(session?.id || ''))));
+  // Gateway-catalog rows carry a namespaced id (gw_<gateway>::<id>); the raw id
+  // lives in targetSessionId. Match both so project chats never also list here.
+  const inProject = (session) => !!session?.projectId
+    || session?.source === 'project'
+    || projectSessionIds.has(String(session?.id || ''))
+    || projectSessionIds.has(String(session?.targetSessionId || ''));
   const visibleSessions = sessions.filter((session) => !_isDrawerHiddenRuntimeSession(session) && isSessionVisibleForHarnessFilter(session));
   const unpinned = _drawerSessionView === 'settled'
-    ? visibleSessions.filter((session) => !projectSessionIds.has(String(session?.id || '')) && !session?.projectId && session?.source !== 'project')
-    : visibleSessions.filter((session) => !_isPinned(session?.id) && !projectSessionIds.has(String(session?.id || '')) && !session?.projectId && session?.source !== 'project');
+    ? visibleSessions.filter((session) => !inProject(session))
+    : visibleSessions.filter((session) => !_isPinned(session?.id) && !inProject(session));
   // Some gateway versions omit total/hasMore even when they return a full
   // page. Keep the explicit Load more affordance visible in that case; one
   // final click simply confirms there is no additional page.
