@@ -62,7 +62,7 @@ export function renderProjectRailCard(project, options = {}) {
   const instructionsBlock = editing
     ? `<div class="prc-edit">
         <div class="prc-edit-top"><span class="prc-k">Instructions</span><small>Every chat here follows these</small></div>
-        <textarea class="prc-textarea" data-project-card-instructions rows="6" aria-label="Project instructions" placeholder="Rules every chat in this project follows.">${esc(draft ?? project.instructions ?? '')}</textarea>
+        <textarea class="prc-textarea" data-project-card-instructions rows="6" aria-label="Project instructions" placeholder="Rules every chat in this project follows."${saving ? ' readonly' : ''}>${esc(draft ?? project.instructions ?? '')}</textarea>
         <div class="prc-edit-foot"><small>Prom never edits these</small><div class="prc-btns"><button type="button" class="prc-btn" ${act('cancel-instructions')}>Cancel</button><button type="button" class="prc-btn is-primary" ${act('save-instructions')}${saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save'}</button></div></div>
       </div>`
     : `<button type="button" class="prc-row" ${act('instructions')}><span class="prc-k">Instructions</span><span class="prc-v" title="${esc(firstLine)}">${esc(firstLine || 'None yet')}</span><span class="prc-a">${instructions ? 'Edit' : 'Add'}</span></button>`;

@@ -47,7 +47,10 @@ assert.match(html, /<textarea class="prc-textarea" data-project-card-instruction
 assert.match(html, /data-project-card-action="cancel-instructions"/);
 assert.match(html, /data-project-card-action="save-instructions">Save</);
 assert.doesNotMatch(html, /data-project-card-action="instructions"/);
-assert.match(renderProjectRailCard(project, { editing: true, saving: true }), /save-instructions" disabled>Saving…</);
+assert.doesNotMatch(html, /<textarea[^>]*readonly/, 'editable while not saving');
+html = renderProjectRailCard(project, { editing: true, saving: true });
+assert.match(html, /save-instructions" disabled>Saving…</);
+assert.match(html, /<textarea class="prc-textarea" data-project-card-instructions[^>]* readonly>/, 'text typed mid-save would be lost');
 
 // Menu with a folder: open, change, unlink. Without a folder: link only.
 html = renderProjectRailCard(project, { menuOpen: true });

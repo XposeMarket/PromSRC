@@ -151,6 +151,9 @@ async function loadProjects() {
     }
     window.renderSessionsList?.();
     renderProjectsList();
+    // The card may have opened before the list arrived (cold load into a project chat).
+    const openProjectId = document.body.dataset.projectId;
+    if (openProjectId && _railCardLoadingId !== openProjectId) void loadProjectEditors(openProjectId);
   } catch (e) {
     // API not wired yet — silently show empty state
     _projects = [];
@@ -273,14 +276,6 @@ async function updateProjectInstructionsApi(projectId, instructions) {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ instructions }),
-  });
-}
-
-async function updateProjectMemoryApi(projectId, memorySnapshot) {
-  return await api(`/api/projects/${projectId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ memorySnapshot }),
   });
 }
 
@@ -908,7 +903,7 @@ window.setRightPanelTab = function(tab) {
 };
 
 window.openProjectContextInCanvas = async function() {
-  const projectId = document.body.dataset.projectId;
+  const projectId = _railCard.projectId || document.body.dataset.projectId;
   if (!projectId) return;
   try {
     const data = await api(`/api/projects/${encodeURIComponent(projectId)}/context`);
@@ -933,48 +928,63 @@ window.openProjectContextInCanvas = async function() {
 // Instructions (small inline editor) and Notes (CONTEXT.md, opened in Canvas).
 // Mobile Sources renders the same card (components/project-rail-card.js).
 
-const _railCard = { projectId: '', editing: false, menuOpen: false, folderOpen: false, notes: null, saving: false };
+// savingId / folderSavingId: the project whose Instructions / folder save is in flight.
+const _railCard = { projectId: '', editing: false, menuOpen: false, folderOpen: false, notes: null, savingId: '', folderSavingId: '' };
+let _railCardLoadingId = '';
+const resetRailCard = (projectId) => Object.assign(_railCard, { projectId, editing: false, menuOpen: false, folderOpen: false, notes: null });
 
 function railCardHost() {
   return document.getElementById('project-rail-card-host');
 }
 
-function renderRailCard() {
+function renderRailCard({ focusFolder = false } = {}) {
   const host = railCardHost();
   if (!host) return;
   const project = _projects.find((p) => p.id === _railCard.projectId);
-  // Keep unsaved text across re-renders (notes loading, saving state).
-  const draft = host.querySelector('[data-project-card-instructions]')?.value;
+  // Keep unsaved text (and the caret) across re-renders (notes loading, saving state).
+  const textarea = host.querySelector('[data-project-card-instructions]');
+  const draft = textarea?.value;
+  const caret = textarea && document.activeElement === textarea ? [textarea.selectionStart, textarea.selectionEnd] : null;
   const folderDraft = _railCard.folderOpen ? host.querySelector('[data-project-folder]')?.value : undefined;
   host.innerHTML = project
-    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, draft, saving: _railCard.saving })
+    ? renderProjectRailCard(project, { notes: _railCard.notes, editing: _railCard.editing, menuOpen: _railCard.menuOpen, draft, saving: _railCard.savingId === project.id })
     : '';
-  if (project && _railCard.folderOpen) mountFolderEditor(project, folderDraft);
+  if (caret) { const next = host.querySelector('[data-project-card-instructions]'); next?.focus(); next?.setSelectionRange(...caret); }
+  if (project && _railCard.folderOpen) mountFolderEditor(project, folderDraft, focusFolder);
 }
 
 async function loadProjectEditors(projectId) {
-  const project = _projects.find(p => p.id === projectId);
-  if (!project) return;
-  if (_railCard.projectId !== projectId) {
-    Object.assign(_railCard, { projectId, editing: false, menuOpen: false, folderOpen: false, notes: null, saving: false });
-  }
-  renderRailCard();
+  if (!projectId) return;
+  // Switch the card first, so a stale card never acts on the previous project.
+  if (_railCard.projectId !== projectId) resetRailCard(projectId);
+  _railCardLoadingId = projectId;
   try {
+    renderRailCard();
+    if (!_projects.some((p) => p.id === projectId)) {
+      // Not in the cached list yet (cold load, or the chat just moved into this project).
+      const fetched = await api(`/api/projects/${encodeURIComponent(projectId)}`).catch(() => null);
+      if (fetched?.id !== projectId || _railCard.projectId !== projectId) return;
+      const index = _projects.findIndex((p) => p.id === projectId);
+      if (index >= 0) _projects[index] = fetched; else _projects.push(fetched);
+      renderRailCard();
+    }
     const data = await api(`/api/projects/${encodeURIComponent(projectId)}/context`);
     if (_railCard.projectId !== projectId) return;
     _railCard.notes = String(data?.content || '');
     renderRailCard();
   } catch {
     // The Notes row stays "Kept by Prom"; opening it reports the error.
+  } finally {
+    if (_railCardLoadingId === projectId) _railCardLoadingId = '';
   }
 }
 
 window.saveProjectInstructions = async function() {
   const projectId = _railCard.projectId || document.body.dataset.projectId;
   const textarea = railCardHost()?.querySelector('[data-project-card-instructions]');
-  if (!projectId || !textarea || _railCard.saving) return;
+  if (!projectId || !textarea || _railCard.savingId === projectId) return;
   const val = textarea.value;
-  _railCard.saving = true;
+  _railCard.savingId = projectId;
   renderRailCard();
   try {
     await updateProjectInstructionsApi(projectId, val);
@@ -985,7 +995,7 @@ window.saveProjectInstructions = async function() {
   } catch (e) {
     showToast('Save failed.', 'error');
   } finally {
-    _railCard.saving = false;
+    if (_railCard.savingId === projectId) _railCard.savingId = '';
     if (_railCard.projectId === projectId) renderRailCard();
   }
 };
@@ -1006,7 +1016,7 @@ async function saveProjectFolder(projectId, workspacePath) {
 
 // Link, change or unlink the project's folder inside the card.
 // Same shared field the mobile project settings sheet uses (chat/project-folder-field.js).
-function mountFolderEditor(project, value) {
+function mountFolderEditor(project, value, focus = false) {
   const slot = railCardHost()?.querySelector('[data-project-folder-slot]');
   const field = window.__pmProjectFolder;
   if (!slot || !field) return;
@@ -1019,30 +1029,41 @@ function mountFolderEditor(project, value) {
   const errorEl = slot.querySelector('[role="alert"]');
   const close = () => { _railCard.folderOpen = false; renderRailCard(); };
   slot.querySelector('[data-folder-cancel]').addEventListener('click', close);
-  slot.querySelector('[data-folder-save]').addEventListener('click', async (event) => {
-    const saveBtn = event.currentTarget;
+  const saveBtn = slot.querySelector('[data-folder-save]');
+  // A re-render mid-save remounts the editor; keep Save disabled until the request ends.
+  saveBtn.disabled = _railCard.folderSavingId === projectId;
+  saveBtn.addEventListener('click', async () => {
     // Never save into a project that is no longer the one on screen.
     if (_railCard.projectId !== projectId) { close(); return; }
+    if (_railCard.folderSavingId === projectId) return;
+    _railCard.folderSavingId = projectId;
     saveBtn.disabled = true;
     errorEl.hidden = true;
+    let failure = '';
     try {
       const linked = await saveProjectFolder(projectId, field.read(slot) || '');
-      if (_railCard.projectId === projectId) close();
       showToast(linked ? 'Folder linked.' : 'Folder unlinked.');
     } catch (e) {
-      errorEl.textContent = e?.message || 'Could not save the folder.';
-      errorEl.hidden = false;
-      saveBtn.disabled = false;
+      failure = e?.message || 'Could not save the folder.';
+    } finally {
+      if (_railCard.folderSavingId === projectId) _railCard.folderSavingId = '';
     }
+    if (_railCard.projectId !== projectId) return;
+    if (!failure) { close(); return; }
+    const live = railCardHost()?.querySelector('[data-project-folder-slot]');
+    const liveError = live?.querySelector('[role="alert"]');
+    if (liveError) { liveError.textContent = failure; liveError.hidden = false; }
+    const liveSave = live?.querySelector('[data-folder-save]');
+    if (liveSave) liveSave.disabled = false;
   });
-  slot.querySelector('[data-project-folder]')?.focus();
+  if (focus) slot.querySelector('[data-project-folder]')?.focus();
 }
 
 window.editProjectFolder = function() {
   if (!_projects.some((p) => p.id === _railCard.projectId)) return;
   _railCard.folderOpen = !_railCard.folderOpen;
   _railCard.menuOpen = false;
-  renderRailCard();
+  renderRailCard({ focusFolder: _railCard.folderOpen });
 };
 
 function unlinkProjectFolder(project) {
@@ -1058,7 +1079,7 @@ function unlinkProjectFolder(project) {
       }
     },
     null,
-    { title: 'Unlink folder', confirmText: 'Unlink' }
+    { title: 'Unlink folder', confirmText: 'Unlink', danger: true }
   );
 }
 
@@ -1207,7 +1228,7 @@ function _maybeClearProjectState(sessionId) {
     if (topbar) topbar.style.display = 'flex';
 
     // Drop the project card; a non-project chat has none.
-    Object.assign(_railCard, { projectId: '', editing: false, menuOpen: false, folderOpen: false, notes: null, saving: false });
+    resetRailCard('');
     renderRailCard();
 
     const agentContext = document.getElementById('agent-context-section');

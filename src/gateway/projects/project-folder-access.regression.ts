@@ -37,6 +37,8 @@ fs.mkdirSync(process.env.PROMETHEUS_WORKSPACE_DIR, { recursive: true });
   assert.equal(path.basename(relative), 'app');
   assert.equal(store.describeProjectFolderAccess(relative).allowed, true, 'relative path lands in the workspace');
   assert.notEqual(path.resolve(relative), path.resolve(process.cwd(), 'app'));
+  // A relative path that climbs out of the workspace is refused like any outside folder.
+  assert.throws(() => store.resolveAllowedProjectDirectory(path.join('..', '..', '..', 'outside-x')), (err: any) => err?.code === 'PROJECT_DIR_NOT_ALLOWED');
 
   // Outside: not allowed, grantable; linking is refused until granted.
   let access = store.describeProjectFolderAccess(outside);

@@ -64,7 +64,8 @@
 /* Phone: touch-sized rows inside the Sources sheet. */
 #pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card { margin: 8px 12px 10px; }
 #pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-head b { font-size: 15px; }
-#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-path { padding-bottom: 12px; font-size: 12px; }
+/* Path button: a 40px tap target (4 + 24 + 12), still one truncated line. */
+#pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-path { box-sizing: border-box; min-height: 40px; padding-top: 4px; padding-bottom: 12px; font-size: 12px; line-height: 24px; }
 #pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-row { min-height: 46px; grid-template-columns: 92px minmax(0, 1fr) auto; }
 #pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card .prc-k { font-size: 14px; }
 #pm-chat-sources#pm-chat-sources .project-rail-card.project-rail-card :is(.prc-v, .prc-a) { font-size: 13px; }

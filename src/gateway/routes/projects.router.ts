@@ -78,6 +78,10 @@ function hydrateProjectSessions(project: any): any {
   return hydrateProjectSessionsFromIndex(pruneUnstartedProjectChats(project), getSessionSummaryById);
 }
 
+// A folder is text; null/'' mean no folder. Anything else would silently unlink it.
+const FOLDER_PATH_ERROR = 'workspacePath must be a folder path (text).';
+const isFolderPathInput = (value: unknown) => value === undefined || value === null || typeof value === 'string';
+
 router.get('/api/projects', (_req: Request, res: Response) => {
   try { res.json(listProjects().map(hydrateProjectSessions)); }
   catch (err: any) { sendProjectError(res, err, 'Failed to list projects'); }
@@ -87,6 +91,7 @@ router.post('/api/projects', (req: Request, res: Response) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: 'name is required' });
+    if (!isFolderPathInput(req.body?.workspacePath)) return res.status(400).json({ error: FOLDER_PATH_ERROR });
     res.status(201).json(createProject(name, resolveAllowedProjectDirectory(req.body?.workspacePath)));
   } catch (err: any) { sendProjectError(res, err, 'Failed to create project'); }
 });
@@ -140,6 +145,7 @@ router.patch('/api/projects/:id', (req: Request, res: Response) => {
   try {
     const updates: any = {};
     if (req.body?.name !== undefined) updates.name = String(req.body.name).trim();
+    if (!isFolderPathInput(req.body?.workspacePath)) return res.status(400).json({ error: FOLDER_PATH_ERROR });
     if (req.body?.workspacePath !== undefined) updates.workspacePath = resolveAllowedProjectDirectory(req.body.workspacePath);
     if (req.body?.instructions !== undefined) updates.instructions = String(req.body.instructions);
     if (req.body?.memorySnapshot !== undefined) updates.memorySnapshot = String(req.body.memorySnapshot);
