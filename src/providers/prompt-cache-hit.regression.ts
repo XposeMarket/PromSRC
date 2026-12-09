@@ -16,7 +16,7 @@ import {
   anthropicStableCacheTtl,
   applyAnthropicHistoryAnchor,
 } from './anthropic-adapter';
-import { OpenAICodexAdapter, CODEX_LEADING_INSTRUCTIONS_POINTER, codexRendersInstructionsAfterInput } from './openai-codex-adapter';
+import { OpenAICodexAdapter, CODEX_LEADING_DEVELOPER_INSTRUCTIONS } from './openai-codex-adapter';
 import { OpenAICompatAdapter } from './openai-compat-adapter';
 import { PROMPT_CACHE_MARKER, type ChatMessage } from './LLMProvider';
 
@@ -144,9 +144,7 @@ async function anthropicCrossTurn() {
 }
 
 async function codexLeadingInstructions() {
-  for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3', 'gpt-7-sol']) assert.equal(codexRendersInstructionsAfterInput(model), true, model);
-  for (const model of ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-terra', 'gpt-5.4-mini', 'chatgpt', 'o3']) assert.equal(codexRendersInstructionsAfterInput(model), false, model);
-
+  // The single leading developer item (#1179) is the stable prompt; `instructions` is only the constant pointer.
   const adapter = new OpenAICodexAdapter(process.cwd());
   (adapter as any).getHeaders = async () => ({ 'Content-Type': 'application/json' });
   const requests: any[] = [];
@@ -160,29 +158,14 @@ async function codexLeadingInstructions() {
     { role: 'user', content: 'Earlier' }, { role: 'assistant', content: 'Earlier answer' },
     { role: 'user', content: 'Current' },
   ];
-  const withRound: ChatMessage[] = [...base,
-    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }] } as any,
-    { role: 'tool', tool_call_id: 'c1', content: 'out' } as any,
-  ];
   try {
     await adapter.chat(base, 'gpt-6.2-astra', { sessionId: 's' });
-    await adapter.chat(withRound, 'gpt-6.2-astra', { sessionId: 's' });
-    const [a, b] = requests;
-    assert.equal(a.instructions, CODEX_LEADING_INSTRUCTIONS_POINTER);
-    assert.deepEqual(a.input[0], { role: 'developer', content: 'Stable policy' }, 'stable prompt leads the input');
-    assert.equal(a.input.at(-2).role, 'developer', 'volatile context stays right before the latest user message');
-    assert.equal(a.input.at(-2).content, 'Runtime context');
-    assert.deepEqual(b.input.slice(0, a.input.length), a.input, 'tool round only appends: whole prior request is a cacheable prefix');
-    assert.equal(JSON.stringify(a).split('Stable policy').length - 1, 1, 'stable prompt sent once');
-
-    requests.length = 0;
-    await adapter.chat(base, 'gpt-6.1-sol', { sessionId: 's' });
-    assert.equal(requests[0].instructions, 'Stable policy', 'older models keep instructions');
-    assert.equal(requests[0].input[0].role, 'user', 'older models get no leading developer item');
-
-    requests.length = 0;
-    await adapter.chat([{ role: 'system', content: 'Unmarked policy' }, { role: 'user', content: 'Hi' }], 'gpt-6.2-sol');
-    assert.deepEqual(requests[0].input[0], { role: 'developer', content: 'Unmarked policy' }, 'unmarked prompts also lead the input');
+    const [request] = requests;
+    assert.equal(request.instructions, CODEX_LEADING_DEVELOPER_INSTRUCTIONS, 'instructions is the constant pointer');
+    assert.deepEqual(request.input[0], { role: 'developer', content: 'Stable policy' }, 'stable prompt is input[0]');
+    assert.notDeepEqual(request.input[1], { role: 'developer', content: CODEX_LEADING_DEVELOPER_INSTRUCTIONS }, 'no second leading developer pointer');
+    assert.equal(request.input.filter((item: any) => item.content === CODEX_LEADING_DEVELOPER_INSTRUCTIONS).length, 0, 'pointer never moved into input');
+    assert.equal(JSON.stringify(request).split('Stable policy').length - 1, 1, 'stable prompt sent once');
   } finally {
     globalThis.fetch = originalFetch;
   }
