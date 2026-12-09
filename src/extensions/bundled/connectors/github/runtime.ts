@@ -56,6 +56,9 @@ const WRITE_EFFECTS = { readOnly: false, localWrite: false, externalWrite: true,
 export function normalizeGitHubApiBody(body: unknown): { body: unknown } | { error: string } {
   if (typeof body !== 'string') return { body };
   const text = body.trim();
+  if (text.startsWith('"')) {
+    return { error: 'body looks double-JSON-encoded. Pass it as an object, e.g. {"query": "..."}.' };
+  }
   if (!text.startsWith('{') && !text.startsWith('[')) {
     return { error: 'body must be a JSON object (or array), not a plain string. Pass it as an object, e.g. {"query": "..."}.' };
   }
@@ -506,7 +509,7 @@ const ext: PrometheusExtensionDefinition = {
           path: { type: 'string', description: 'Relative GitHub API path beginning with /, query string allowed, e.g. /repos/OWNER/REPO/pulls/12/reviews' },
           wait_ms: jobWaitParameter,
           method: { type: 'string', enum: GITHUB_API_METHODS, description: 'HTTP method, default GET' },
-          body: { type: 'object', description: 'Optional JSON body for write methods' },
+          body: { type: 'object', description: 'Optional JSON body for write methods. JSON object or array. A JSON-encoded string is decoded once.' },
         },
       },
       connectorId: ID, capability: 'api',

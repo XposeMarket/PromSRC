@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import githubExtension, { validateGitHubApiPath, buildGitHubReviewCall, buildGitHubReviewCommentsCall, normalizeGitHubApiBody } from './runtime.js';
 import { resolveToolCapabilityMetadata } from '../../../../gateway/tool-capabilities.js';
+import * as connectorRegistry from '../../../../integrations/connector-registry.js';
 
 // Every registered GitHub tool must be in both manifest allowlists, otherwise
 // the connection layer reports "not enabled for this connection".
@@ -52,6 +54,8 @@ assert.deepEqual(normalizeGitHubApiBody('  [1,2]  '), { body: [1, 2] });
 assert.deepEqual(normalizeGitHubApiBody({ title: 'x' }), { body: { title: 'x' } }, 'objects pass through untouched');
 assert.ok('error' in normalizeGitHubApiBody('just text'), 'plain strings are rejected with guidance');
 assert.ok('error' in normalizeGitHubApiBody('{not json'), 'broken JSON strings are rejected');
+const doubleEncoded: any = normalizeGitHubApiBody(JSON.stringify('{"query":"q"}'));
+assert.match(doubleEncoded.error, /double-JSON-encoded/, 'double-encoded strings get a specific hint');
 
 // create_review request builder: POST shape, defaults, passthrough.
 const base = { owner: 'a', repo: 'b', pr_number: 12, body: 'Looks good with one nit' };
@@ -98,6 +102,34 @@ assert.deepEqual(buildGitHubReviewCommentsCall({ owner: 'a', repo: 'b', pr_numbe
 assert.deepEqual(buildGitHubReviewCommentsCall({ owner: 'a', repo: 'b', pr_number: 12, per_page: 500 }), { method: 'GET', path: '/repos/a/b/pulls/12/comments?per_page=100' });
 assert.ok('error' in buildGitHubReviewCommentsCall({ owner: 'a', repo: 'b' }), 'list requires pr_number');
 
-toolCheck.then(() => {
+// api_request execute path: the decoded object (not a string) reaches the live connector's apiRequest.
+async function apiRequestExecuteCheck(): Promise<void> {
+  if (!connectorRegistry.getConnector('github')) connectorRegistry.initConnectorRegistry(mkdtempSync(join(tmpdir(), 'prom-github-reg-')));
+  const github = connectorRegistry.getConnector('github') as any;
+  const originalIsConnected = github.isConnected;
+  const originalApiRequest = github.apiRequest;
+  const received: unknown[] = [];
+  github.isConnected = () => true;
+  github.apiRequest = async (_method: string, _path: string, body: unknown) => {
+    received.push(body);
+    return { status: 200, ok: true, data: { data: { viewer: { login: 'x' } } } };
+  };
+  try {
+    const apiTool = registeredTools.get('connector_github_api_request');
+    const ok = await apiTool.execute({ path: '/graphql', method: 'POST', body: '{"query":"query { viewer { login } }"}' }, {});
+    assert.equal(ok.error, false, ok.result);
+    assert.equal(received.length, 1);
+    assert.equal(typeof received[0], 'object', 'apiRequest must receive an object, not a string');
+    assert.deepEqual(received[0], { query: 'query { viewer { login } }' });
+    const plain = await apiTool.execute({ path: '/graphql', method: 'POST', body: 'just text' }, {});
+    assert.equal(plain.error, true, 'plain-text body must be rejected');
+    assert.equal(received.length, 1, 'apiRequest must not be called for a rejected body');
+  } finally {
+    github.isConnected = originalIsConnected;
+    github.apiRequest = originalApiRequest;
+  }
+}
+
+Promise.all([toolCheck, apiRequestExecuteCheck()]).then(() => {
   console.log(`github connector regression: ${registeredTools.size} tools, manifests in sync, write gates, review builders + validation, path validation OK`);
 });
