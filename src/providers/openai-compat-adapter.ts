@@ -540,9 +540,12 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      }
 	      if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
 	        // Replay native items (incl. encrypted reasoning) only on the exact
-	        // provider/model/credential that produced them; otherwise fall back.
+	        // provider/model/credential that produced them, and only while the
+	        // replayed function_call ids still match tool_calls; else fall back.
 	        const replay = m.providerReplay;
-	        if (replay?.provider === this.id && replay.model === model && replay.account === account && replay.blocks?.length) {
+	        const replayCallIds = (replay?.blocks || []).filter((b: any) => b?.type === 'function_call').map((b: any) => b.call_id);
+	        if (replay?.provider === this.id && replay.model === model && replay.account === account && replay.blocks?.length
+	          && replayCallIds.length === m.tool_calls.length && m.tool_calls.every((tc, i) => tc.id === replayCallIds[i])) {
 	          for (const item of replay.blocks) input.push(item);
 	          continue;
 	        }
@@ -602,11 +605,6 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    chatBody: any,
 	    options?: ChatOptions,
 	  ): Promise<ChatResult> {
-	    const auth = await this.getAuthHeader();
-	    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-	    if (auth) headers['Authorization'] = auth;
-	    const account = auth ? createHash('sha256').update(auth).digest('hex').slice(0, 16) : '';
-	    const { instructions, input } = this.buildResponsesInput(messages, model, account);
 	    const requestedEffort = String(chatBody.reasoning_effort || options?.think || 'medium');
 	    // Explicit none uses only the model's lowest listed effort; unlisted models get no effort.
 	    const effort = requestedEffort.trim().toLowerCase() === 'none'
@@ -614,7 +612,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      : (EFFORT_MAP[requestedEffort] || 'medium');
 	    const body: any = {
 	      model,
-	      input,
+	      input: [],
 	      stream: true,
 	      store: false,
 	      // store:false drops reasoning server-side; ask for the encrypted copy so
@@ -623,7 +621,6 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      max_output_tokens: chatBody.max_tokens,
 	      reasoning: effort ? { effort, summary: 'auto' } : { summary: 'auto' },
 	    };
-	    if (instructions) body.instructions = instructions;
     if (chatBody.service_tier) body.service_tier = chatBody.service_tier;
 	    if (!supportsOpenAIResponsesReasoning(model) && typeof chatBody.temperature === 'number') {
 	      body.temperature = chatBody.temperature;
@@ -644,15 +641,31 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    }
 
 	    const url = `${this.config.endpoint.replace(/\/$/, '')}/v1/responses`;
-	    const response = await fetch(url, {
-	      method: 'POST',
-	      headers,
-	      body: JSON.stringify(body),
-	      signal: options?.abortSignal || AbortSignal.timeout(300_000),
-	    });
-
-	    if (!response.ok) {
+	    // Same credential failover as Chat Completions; the input (and its replay)
+	    // is rebuilt per candidate so replay is keyed to the account that answers.
+	    const candidates = await this.resolveAuthCandidates();
+	    const attempts: Array<{ token?: string; label?: string }> = candidates.length ? candidates : [{}];
+	    let response!: Response;
+	    let account = '';
+	    for (let index = 0; index < attempts.length; index += 1) {
+	      const candidate = attempts[index];
+	      const auth = candidate.token ? `Bearer ${candidate.token}` : '';
+	      account = auth ? createHash('sha256').update(auth).digest('hex').slice(0, 16) : '';
+	      const built = this.buildResponsesInput(messages, model, account);
+	      body.input = built.input;
+	      if (built.instructions) body.instructions = built.instructions;
+	      response = await fetch(url, {
+	        method: 'POST',
+	        headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) },
+	        body: JSON.stringify(body),
+	        signal: options?.abortSignal || AbortSignal.timeout(300_000),
+	      });
+	      if (response.ok) break;
 	      const text = await response.text().catch(() => '');
+	      if (index + 1 < attempts.length && this.isRetryableCredentialFailure(response.status, text)) {
+	        console.warn(`[${this.id}] Credential ${candidate.label || index + 1} failed (${response.status}); trying the next configured account.`);
+	        continue;
+	      }
 	      throw new Error(`${this.id} Responses API error ${response.status}: ${text.slice(0, 300)}`);
 	    }
 
@@ -669,18 +682,9 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    let assistantItemId = '';
 	    let assistantOutputIndex: number | undefined;
 	    const toolCallByOutputIndex = new Map<number, any>();
-	    const reasoningItems = new Map<string, any>();
-	    let completedOutput: any[] | undefined;
-	    const rememberReasoning = (item: any) => {
-	      if (!item?.encrypted_content) return;
-	      const key = String(item.id || `reasoning_${reasoningItems.size}`);
-	      reasoningItems.set(key, {
-	        type: 'reasoning',
-	        ...(item.id ? { id: item.id } : {}),
-	        summary: Array.isArray(item.summary) ? item.summary : [],
-	        encrypted_content: item.encrypted_content,
-	      });
-	    };
+	    // Finished output items by output_index, kept verbatim for native replay.
+	    const completedItems = new Map<number, any>();
+	    let sawCompleted = false;
 	    const toolCallByItemId = new Map<string, any>();
 	    const toolCallByCallId = new Map<string, any>();
 	    const rememberToolCall = (tc: any, item?: any, outputIndex?: unknown): any => {
@@ -724,6 +728,9 @@ export class OpenAICompatAdapter implements LLMProvider {
 	          try {
 	            const event = JSON.parse(data);
 	            const type = String(event.type || '');
+	            if (type === 'response.output_item.done' && event.item && typeof event.output_index === 'number') {
+	              completedItems.set(event.output_index, event.item);
+	            }
 	            if (type === 'response.output_item.added' && event.item?.type === 'message') {
 	              assistantPhase = event.item.phase === 'commentary' || event.item.phase === 'final_answer' ? event.item.phase : assistantPhase;
 	              assistantItemId = String(event.item.id || event.item_id || assistantItemId || '');
@@ -764,7 +771,6 @@ export class OpenAICompatAdapter implements LLMProvider {
 	              if (text && !thinking.includes(text)) emitReasoning(text, !type.includes('reasoning_text'));
 	            }
 	            if (type === 'response.output_item.done' && event.item?.type === 'reasoning') {
-	              rememberReasoning(event.item);
 	              const summary = Array.isArray(event.item.summary) ? event.item.summary.map((s: any) => s.text || '').join('\n\n') : '';
 	              const reasonText = Array.isArray(event.item.content) ? event.item.content.map((s: any) => s.text || '').join('\n\n') : '';
 	              const merged = summary || reasonText;
@@ -802,8 +808,14 @@ export class OpenAICompatAdapter implements LLMProvider {
 	            }
 	            if (type === 'response.completed') {
 	              usage = parseUsage(event.response);
-	              const outputs = event.response?.output || [];
-	              if (Array.isArray(outputs) && outputs.length) completedOutput = outputs;
+	              sawCompleted = true;
+	              const outputs = Array.isArray(event.response?.output) ? event.response.output : [];
+	              outputs.forEach((item: any, index: number) => {
+	                const streamed = completedItems.get(index);
+	                if (item?.type === 'reasoning' && !item.encrypted_content && streamed?.encrypted_content && streamed.id === item.id) {
+	                  completedItems.set(index, { ...item, encrypted_content: streamed.encrypted_content });
+	                } else completedItems.set(index, item);
+	              });
 	              for (const item of outputs) {
 	                if (item.type === 'message') {
 	                  assistantPhase = item.phase === 'commentary' || item.phase === 'final_answer' ? item.phase : assistantPhase;
@@ -814,7 +826,6 @@ export class OpenAICompatAdapter implements LLMProvider {
 	                    .join('');
 	                }
 	                if (item.type === 'reasoning') {
-	                  rememberReasoning(item);
 	                  const summary = Array.isArray(item.summary) ? item.summary.map((s: any) => s.text || '').join('\n\n') : '';
 	                  const reasonText = Array.isArray(item.content) ? item.content.map((s: any) => s.text || '').join('\n\n') : '';
 	                  const merged = summary || reasonText;
@@ -847,26 +858,14 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    }
 
 	    toolCalls = toolCalls.filter(tc => tc?.function?.name);
-	    // Native replay blocks, in output order: encrypted reasoning, assistant
-	    // commentary, then function calls. Only built when reasoning came back.
-	    let replayBlocks: any[] = [];
-	    if (toolCalls.length && reasoningItems.size) {
-	      const ordered = completedOutput || [...reasoningItems.values()];
-	      const seenReasoning = new Set<string>();
-	      for (const item of ordered) {
-	        if (item?.type === 'reasoning') {
-	          const key = String(item.id || '');
-	          const stored = (key && reasoningItems.get(key)) || (item.encrypted_content ? { type: 'reasoning', ...(item.id ? { id: item.id } : {}), summary: item.summary || [], encrypted_content: item.encrypted_content } : null);
-	          if (stored && !seenReasoning.has(key)) { replayBlocks.push(stored); if (key) seenReasoning.add(key); }
-	        }
-	      }
-	      const text = content.trim();
-	      if (text) replayBlocks.push({ role: 'assistant', content: text, ...(assistantPhase ? { phase: assistantPhase } : {}) });
-	      for (const tc of toolCalls) {
-	        replayBlocks.push({ type: 'function_call', call_id: tc.id, name: tc.function.name, arguments: tc.function.arguments || '{}' });
-	      }
-	      if (!replayBlocks.some(b => b.type === 'reasoning')) replayBlocks = [];
-	    }
+	    // Native replay (as openai-codex-adapter): finished items verbatim in output
+	    // order, only for a completed response whose calls match toolCalls exactly.
+	    const replayBlocks = [...completedItems.entries()].sort(([a], [b]) => a - b).map(([, item]) => item)
+	      .filter(item => item?.type === 'message' || item?.type === 'function_call' || (item?.type === 'reasoning' && item.encrypted_content));
+	    const nativeCalls = replayBlocks.filter(item => item.type === 'function_call');
+	    const replayable = sawCompleted && toolCalls.length > 0 && nativeCalls.length === toolCalls.length
+	      && nativeCalls.every((item, index) => item.call_id === toolCalls[index].id)
+	      && replayBlocks.some(item => item.type === 'reasoning');
 	    const message: ChatMessage = {
 	      role: 'assistant',
 	      content,
@@ -874,7 +873,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      ...(assistantPhase ? { phase: assistantPhase } : {}),
 	      ...(assistantItemId ? { item_id: assistantItemId } : {}),
 	      ...(assistantOutputIndex !== undefined ? { output_index: assistantOutputIndex } : {}),
-	      ...(replayBlocks.length ? { providerReplay: { provider: this.id, model, account, blocks: replayBlocks } } : {}),
+	      ...(replayable ? { providerReplay: { provider: this.id, model, account, blocks: replayBlocks } } : {}),
 	    };
 	    return { message, thinking: thinking || undefined, usage };
 	  }
