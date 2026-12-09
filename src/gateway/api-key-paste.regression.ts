@@ -5,6 +5,7 @@ import path from 'node:path';
 import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizePastedApiKey } from '../auth/api-key-normalize.js';
 import { mergeProviderAccountMaps, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
 import { loadTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
+import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
 
 // Regression for "my Claude and OpenAI API keys don't work in Prometheus"
 // (2026-12-09): pasted keys arrived with phone/copy junk or appended to the
@@ -112,6 +113,28 @@ assert.equal(resolveAnthropicKeyTarget({ accounts: { b: {} } }, 'explicit').targ
   assert.deepEqual(mergeProviderAccountMaps(undefined, { a: { id: 'a' } }), { a: { id: 'a' } });
 }
 
+// ── OpenAI key check (backs Test Connection / Refresh Models) ──────────────
+async function openAIKeyCheckCases(): Promise<void> {
+  const seen: string[] = [];
+  const fakeFetch = (async (url: string, init: any) => {
+    seen.push(`${url} ${init?.headers?.Authorization}`);
+    const auth = String(init?.headers?.Authorization || '');
+    if (auth === `Bearer ${OAI}`) return new Response(JSON.stringify({ data: [{ id: 'gpt-b' }, { id: 'gpt-a' }] }), { status: 200 });
+    if (auth === 'Bearer sk-proj-broke') return new Response(JSON.stringify({ error: { message: 'quota' } }), { status: 429 });
+    return new Response(JSON.stringify({ error: { message: 'Incorrect API key' } }), { status: 401 });
+  }) as unknown as typeof fetch;
+  const ok = await checkOpenAIApiKey({ pasted: `Bearer ${OAI}\n`, fetchImpl: fakeFetch });
+  assert.deepEqual(ok, { success: true, models: ['gpt-a', 'gpt-b'] });
+  assert.equal(seen[0], `https://api.openai.com/v1/models Bearer ${OAI}`, 'pasted key normalized before the request');
+  const stored = await checkOpenAIApiKey({ pasted: '••••••••', storedKey: OAI, endpoint: 'https://proxy.test/v1/', fetchImpl: fakeFetch });
+  assert.equal(stored.success, true, 'masked field tests the stored key');
+  assert.match(seen[1], /^https:\/\/proxy\.test\/v1\/models /);
+  assert.match(String((await checkOpenAIApiKey({ pasted: 'sk-proj-bad', fetchImpl: fakeFetch })).error), /rejected the key \(401\)/);
+  assert.match(String((await checkOpenAIApiKey({ pasted: 'sk-proj-broke', fetchImpl: fakeFetch })).error), /no quota or credits/);
+  assert.match(String((await checkOpenAIApiKey({ pasted: ANT, fetchImpl: fakeFetch })).error), /Anthropic key/);
+  assert.match(String((await checkOpenAIApiKey({ pasted: '', fetchImpl: fakeFetch })).error), /Paste an OpenAI API key/);
+}
+
 // ── Surface wiring (desktop + mobile) ───────────────────────────────────────
 {
   const root = process.cwd();
@@ -127,4 +150,6 @@ assert.equal(resolveAnthropicKeyTarget({ accounts: { b: {} } }, 'explicit').targ
   assert.match(html, /id="settings-anthropic-fallback-key"/);
 }
 
-console.log('api-key-paste regression: OK');
+openAIKeyCheckCases()
+  .then(() => console.log('api-key-paste regression: OK'))
+  .catch((err) => { console.error(err); process.exit(1); });

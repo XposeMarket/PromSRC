@@ -74,7 +74,8 @@ const anthropicLoadTokens  = (...args: any[]) => require('../../auth/anthropic-o
 const anthropicClearTokens = (...args: any[]) => require('../../auth/anthropic-oauth').clearTokens(...args);
 const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthropic-oauth').storeSetupToken(...args);
 const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oauth').saveTokens(...args);
-import { normalizeLlmApiKeys, normalizePastedApiKey, isPureSecretMask } from '../../auth/api-key-normalize';
+import { normalizeLlmApiKeys, normalizePastedApiKey } from '../../auth/api-key-normalize';
+import { checkOpenAIApiKey } from '../../auth/openai-api-key-check';
 import { detectGpu } from '../gpu-detector';
 import { getApprovalQueue } from '../verification-flow';
 import {
@@ -2572,53 +2573,17 @@ router.post('/api/models/test', async (req, res) => {
   }
 });
 
-// POST /api/openai/models  — verify an OpenAI API key and list its models.
-// Body: { api_key?, accountId? }. A blank or masked key uses the stored key for
-// the account (or the legacy top-level key). Used by Settings → OpenAI API
-// "Test Connection" / "Refresh Models"; the route was missing, so both always
-// reported "Connection failed" even for a valid key.
+// POST /api/openai/models { api_key?, accountId? }: Settings → OpenAI API Test /
+// Refresh Models. Blank or masked key = the account's stored key.
 router.post('/api/openai/models', async (req, res) => {
-  try {
-    let apiKey = normalizePastedApiKey(String(req.body?.api_key || ''));
-    if (!apiKey || isPureSecretMask(apiKey)) {
-      const openaiCfg = ((getConfig().getConfig() as any).llm?.providers?.openai) || {};
-      const accountId = String(req.body?.accountId || openaiCfg.defaultAccountId || '').trim();
-      const accountKey = accountId ? openaiCfg.accounts?.[accountId]?.api_key : undefined;
-      apiKey = String(getConfig().resolveSecret(accountKey || openaiCfg.api_key || '') || '').trim();
-    }
-    if (!apiKey) {
-      res.json({ success: false, models: [], error: 'Paste an OpenAI API key first (starts with sk-).' });
-      return;
-    }
-    if (apiKey.startsWith('sk-ant-')) {
-      res.json({ success: false, models: [], error: 'That is an Anthropic key. Add it under Anthropic instead.' });
-      return;
-    }
-    const endpoint = String(((getConfig().getConfig() as any).llm?.providers?.openai?.endpoint) || 'https://api.openai.com/v1').replace(/\/+$/, '');
-    const response = await fetch(`${endpoint}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) {
-      let detail = '';
-      try { detail = String(((await response.json()) as any)?.error?.message || ''); } catch { /* non-JSON body */ }
-      const reason = response.status === 401
-        ? 'OpenAI rejected the key (401). Check that you copied the whole key and that it is not revoked.'
-        : response.status === 429
-          ? 'OpenAI returned 429: the key works but has no quota or credits left.'
-          : `OpenAI returned ${response.status}.`;
-      res.json({ success: false, models: [], error: detail ? `${reason} ${detail}`.slice(0, 400) : reason });
-      return;
-    }
-    const data: any = await response.json();
-    const models = (Array.isArray(data?.data) ? data.data : [])
-      .map((m: any) => String(m?.id || '').trim())
-      .filter(Boolean)
-      .sort();
-    res.json({ success: true, models });
-  } catch (err: any) {
-    res.json({ success: false, models: [], error: err?.name === 'TimeoutError' ? 'OpenAI did not respond within 15s.' : (err?.message || String(err)) });
-  }
+  const openaiCfg = ((getConfig().getConfig() as any).llm?.providers?.openai) || {};
+  const accountId = String(req.body?.accountId || openaiCfg.defaultAccountId || '').trim();
+  const stored = (accountId ? openaiCfg.accounts?.[accountId]?.api_key : undefined) || openaiCfg.api_key || '';
+  res.json(await checkOpenAIApiKey({
+    pasted: req.body?.api_key,
+    storedKey: String(getConfig().resolveSecret(stored) || ''),
+    endpoint: openaiCfg.endpoint,
+  }));
 });
 
 // GET /api/auth/openai/status  — is the user connected via OAuth?
