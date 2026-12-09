@@ -21,10 +21,14 @@ import type { ConnectionToolClassifier } from '../connections/tool-classifier.js
 import type { ConnectionVerifier } from '../connections/verification-service.js';
 import type { LoadedExtensionDescriptor } from './types.js';
 import { getConnectionToolExposure } from '../connections/tool-surface.js';
+import { getDeclaredExtensionTools } from './tool-contracts.js';
 
 type RegisteredTool = PrometheusExtensionTool & {
   extensionId: string;
 };
+
+/** Why an installed plugin failed to load (bad export, throwing register(), require error). */
+export interface ExtensionLoadError { id: string; message: string; at: string }
 
 const CONNECTOR_CONNECTION_CACHE_TTL_MS = 5_000;
 
@@ -233,6 +237,52 @@ export class PrometheusExtensionRuntimeRegistry {
   private connectionVerifiers = new Map<string, ConnectionVerifier & { extensionId: string }>();
   private toolClassifiers = new Map<string, ConnectionToolClassifier & { extensionId: string }>();
   private deactivators = new Map<string, () => void | Promise<void>>();
+  private loadErrors = new Map<string, ExtensionLoadError>();
+
+  recordLoadError(id: string, message: string): void {
+    this.loadErrors.set(id, { id, message: String(message || 'unknown error').slice(0, 600), at: new Date().toISOString() });
+  }
+
+  listLoadErrors(): ExtensionLoadError[] {
+    return [...this.loadErrors.values()].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /**
+   * Installed (non-bundled) connector plugins own every tool they register
+   * under their own `connector_<id>_` namespace, plus any tool their manifest
+   * declares. Ownership is derived here so a plugin's manifest tool list,
+   * registerConnector toolNames and registerTool calls cannot drift apart:
+   * before this, a tool missing from toolNames ran with no connection gate at
+   * all (always available, even while disconnected). Bundled connectors keep
+   * their explicit wiring and are checked strictly by verify-extensions.
+   */
+  private derivedConnectorFor(extensionId: string, toolName: string): string {
+    const manifest = this.extensions.get(extensionId)?.manifest;
+    if (!manifest || manifest.kind !== 'connector' || (manifest.trustLevel || 'bundled') === 'bundled') return '';
+    if (toolName.startsWith(`connector_${extensionId}_`) || getDeclaredExtensionTools(manifest).includes(toolName)) return extensionId;
+    return '';
+  }
+
+  private attachToolToConnector(extensionId: string, connectorId: string, toolName: string): void {
+    const existing = this.connectors.get(connectorId);
+    if (existing) {
+      if (!existing.toolNames?.includes(toolName)) this.connectors.set(connectorId, { ...existing, toolNames: [...(existing.toolNames || []), toolName] });
+      return;
+    }
+    // A plugin that registered tools but never called registerConnector still gets a
+    // connector runtime. With setup fields its tools follow the saved connection;
+    // without any setup there is nothing to connect, so they stay available.
+    const manifest = this.extensions.get(extensionId)?.manifest;
+    const needsSetup = Boolean(manifest?.setup?.fields?.length) || Boolean(manifest?.setup?.authType && manifest.setup.authType !== 'none');
+    this.connectors.set(connectorId, {
+      id: connectorId,
+      name: manifest?.name || connectorId,
+      authType: manifest?.setup?.authType,
+      toolNames: [toolName],
+      ...(needsSetup ? {} : { isConnected: () => true }),
+      extensionId,
+    });
+  }
 
   registerManifest(manifest: LoadedExtensionDescriptor): void {
     if (this.extensions.has(manifest.id)) return;
@@ -256,7 +306,13 @@ export class PrometheusExtensionRuntimeRegistry {
     });
 
     const api = this.createApi(definition.id);
-    void definition.register(api);
+    const registered = definition.register(api) as unknown;
+    if (registered && typeof (registered as Promise<unknown>).then === 'function') {
+      (registered as Promise<unknown>).catch((error: any) => {
+        this.recordLoadError(definition.id, `register() failed: ${String(error?.message || error)}`);
+        console.warn(`[extensions] ${definition.id} register() failed: ${String(error?.message || error)}`);
+      });
+    }
     if (definition.deactivate) this.deactivators.set(definition.id, () => definition.deactivate!());
   }
 
@@ -290,7 +346,9 @@ export class PrometheusExtensionRuntimeRegistry {
     if (existing && existing.extensionId !== extensionId) {
       throw new Error(`Tool "${tool.name}" is already registered by extension "${existing.extensionId}"`);
     }
-    this.tools.set(tool.name, { ...tool, extensionId });
+    const derived = tool.connectorId ? '' : this.derivedConnectorFor(extensionId, tool.name);
+    this.tools.set(tool.name, { ...tool, extensionId, ...(derived ? { connectorId: derived } : {}) });
+    if (derived) this.attachToolToConnector(extensionId, derived, tool.name);
     this.connectorStatusCache = null;
     this.revision++;
   }
@@ -308,7 +366,14 @@ export class PrometheusExtensionRuntimeRegistry {
   }
 
   registerConnector(extensionId: string, connector: PrometheusConnectorRuntime): void {
-    this.connectors.set(connector.id, { ...connector, extensionId });
+    // Keep tools this plugin already registered under its namespace, even if toolNames omits them.
+    const owned = [...this.tools.values()]
+      .filter((tool) => tool.extensionId === extensionId && tool.connectorId === connector.id && this.derivedConnectorFor(extensionId, tool.name) === connector.id)
+      .map((tool) => tool.name);
+    const toolNames = owned.length || connector.toolNames
+      ? [...new Set([...(connector.toolNames || []), ...owned])]
+      : undefined;
+    this.connectors.set(connector.id, { ...connector, ...(toolNames ? { toolNames } : {}), extensionId });
     this.connectorStatusCache = null;
     this.connectorConnectionCache.delete(connector.id);
     this.revision++;

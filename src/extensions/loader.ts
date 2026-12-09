@@ -53,7 +53,11 @@ export function loadUserExtensionDescriptors(): LoadedExtensionDescriptor[] {
   for (const sourcePath of descriptorFiles) {
     try {
       const raw = JSON.parse(fs.readFileSync(sourcePath, 'utf-8'));
-      loaded.push({ ...parseExtensionDescriptor(raw, sourcePath), sourcePath });
+      const parsed = parseExtensionDescriptor(raw, sourcePath);
+      // Anything in the user plugins dir is user-installed. It never gets bundled trust,
+      // whatever its manifest says (or omits): tool ownership and gating key off this.
+      const trustLevel = parsed.trustLevel && parsed.trustLevel !== 'bundled' ? parsed.trustLevel : 'local';
+      loaded.push({ ...parsed, trustLevel, sourcePath });
     } catch (err: any) {
       console.warn(`[extensions] Skipped user plugin ${sourcePath}: ${String(err?.message || err).slice(0, 400)}`);
     }

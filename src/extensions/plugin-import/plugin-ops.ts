@@ -16,10 +16,47 @@ import { findPluginDirs, readPluginBundle, readSkillBundle, summarizeBundle } fr
 import { CATALOGS, filterCatalogEntries, loadCatalogs, resolveCatalogEntry } from './catalogs.js';
 import { invalidatePluginHookCache } from './plugin-hooks.js';
 import { resolveUserPluginsDir } from '../loader.js';
-import { createApiPlugin, listApiPlugins, removeApiPlugin } from '../api-plugin/create-api-plugin.js';
+import { createApiPlugin, isInstalledApiPlugin, listApiPlugins, removeApiPlugin } from '../api-plugin/create-api-plugin.js';
+import { checkInstalledPluginHealth, type PluginHealth } from '../consistency.js';
+import { installUserPlugin } from '../install-service.js';
+import { reloadExtensions } from '../reload.js';
+import { EXTENSION_DESCRIPTOR_FILENAME } from '../loader.js';
+
+const MAX_CODE_PLUGIN_CHARS = 300_000;
+
+function healthLines(rows: PluginHealth[], userDir: string): string {
+  if (!rows.length) return 'No installed plugins matched.';
+  return rows.map((row) => {
+    const head = `- ${row.id} [${row.kind}${row.hasCode ? ', code' : ''}] ${row.ok ? 'OK' : 'PROBLEMS'}${row.tools.length ? ` | tools: ${row.tools.join(', ')}` : ''}`;
+    const detail = [
+      row.loadError ? `  load error: ${row.loadError}` : '',
+      ...row.issues.map((issue) => `  ${issue.level}: ${issue.code}: ${issue.message}`),
+      row.hasCode ? `  files: ${path.join(userDir, row.id)}` : '',
+    ].filter(Boolean);
+    return [head, ...detail].join('\n');
+  }).join('\n');
+}
+
+/** Fill the boilerplate a code plugin manifest always needs, so the model only supplies service facts. */
+function normalizeCodeManifest(raw: unknown): Record<string, any> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('code_plugin.manifest must be the prometheus.extension.json object.');
+  const manifest: Record<string, any> = JSON.parse(JSON.stringify(raw));
+  const id = String(manifest.id || '').trim().toLowerCase();
+  if (!/^[a-z][a-z0-9_]{1,40}$/.test(id)) throw new Error('manifest.id must be lowercase letters/digits/underscore starting with a letter, e.g. "shopmonkey". Tools must be named connector_<id>_<action>.');
+  manifest.id = id;
+  manifest.kind = manifest.kind || 'connector';
+  manifest.name = String(manifest.name || id);
+  manifest.trustLevel = 'local';
+  manifest.runtime = { ...(manifest.runtime || {}), binding: manifest.runtime?.binding || `user/${id}`, entrypoint: './index.js' };
+  if (manifest.kind === 'connector') {
+    manifest.ownership = { ...(manifest.ownership || {}), toolNamespaces: manifest.ownership?.toolNamespaces || [`connector_${id}`] };
+    manifest.contracts = { ...(manifest.contracts || {}), connectors: manifest.contracts?.connectors || [id] };
+  }
+  return manifest;
+}
 
 export const PLUGIN_OPS_ACTIONS = [
-  'create_api', 'catalog', 'scan', 'skills', 'inspect', 'install', 'list', 'uninstall',
+  'create_api', 'create_code', 'check', 'reload', 'catalog', 'scan', 'skills', 'inspect', 'install', 'list', 'uninstall',
   'activate_mcp', 'deactivate_mcp', 'enable_mcp', 'approve_hooks', 'revoke_hooks', 'marketplace',
 ] as const;
 
@@ -36,7 +73,9 @@ export const PLUGIN_OPS_TOOL_DEF = {
       'activate_mcp(id) / deactivate_mcp(id): turn an import\'s MCP servers on/off (on = runs third-party code, needs the user\'s approval) | approve_hooks(id) / revoke_hooks(id) | enable_mcp(id): re-check after the user saved a secret. ' +
       'Imported MCP servers and hooks start OFF. Never pass secrets; the user saves them on the Plugins page. ' +
       'create_api(api_plugin, skill?): add any API-key REST service with no code, after reading its official API docs. It installs one request tool, used as api_request(connector:"<id>", path). ' +
-      'Then connection_ops connect "<id>" shows the owner a secure card to save the key (only sent to the plugin\'s hosts); verify checks the key. Pass skill = markdown endpoint notes (mark each DOCS or TESTED, flag paid/destructive calls); it is saved as skill <id>-api and removed on uninstall.',
+      'Then connection_ops connect "<id>" shows the owner a secure card to save the key (only sent to the plugin\'s hosts); verify checks the key. Pass skill = markdown endpoint notes (mark each DOCS or TESTED, flag paid/destructive calls); it is saved as skill <id>-api and removed on uninstall. ' +
+      'create_code(code_plugin:{manifest, index_js}, overwrite?): for services create_api cannot express (several credential fields, IMAP/SMTP, signed or multi-step auth, custom logic). index_js is CommonJS: module.exports = { id, register(api) { api.registerTool({ name: "connector_<id>_<action>", description, parameters, execute: async (args, ctx) => ({ result }) }) } }; read keys with ctx.getCredential("<setup field key>"), never hardcode them. Name every tool connector_<id>_*: Prometheus ties them to the connection automatically (no toolNames list to keep in sync). The manifest needs id, name, description, permissions.network.hosts, and setup.fields for the keys; runtime/ownership boilerplate is filled in. Node built-ins only (no npm packages). It runs inside Prometheus, so it always asks the owner first. ' +
+      'check(id?) reports each installed plugin: load errors, ownership problems and the tools it registered. reload re-reads installed plugins from disk, then checks. Always check after create_code; fix and create_code again with overwrite:true until OK, then connection_ops connect.',
     parameters: {
       type: 'object',
       required: ['action'],
@@ -76,6 +115,15 @@ export const PLUGIN_OPS_TOOL_DEF = {
           },
         },
         skill: { type: 'string', description: 'create_api: optional markdown endpoint notes saved as skill <id>-api.' },
+        code_plugin: {
+          type: 'object',
+          description: 'create_code: a plugin with its own code.',
+          required: ['manifest', 'index_js'],
+          properties: {
+            manifest: { type: 'object', description: 'prometheus.extension.json: {id, name, description, permissions:{network:{hosts}, secrets:[field keys]}, setup:{authType:"api_key", fields:[{key,label,input,secret,required}]}}.' },
+            index_js: { type: 'string', description: 'CommonJS module source exporting {id, register(api)}.' },
+          },
+        },
       },
     },
   },
@@ -106,6 +154,50 @@ export async function runPluginOps(args: any, deps: PluginImportDeps): Promise<{
           ].filter(Boolean).join('\n'),
           data: res,
         };
+      }
+      case 'create_code': {
+        const input = args?.code_plugin;
+        if (!input || typeof input !== 'object') return { result: 'create_code needs code_plugin: {manifest, index_js}.', error: true };
+        const indexJs = typeof input.index_js === 'string' ? input.index_js : '';
+        if (!indexJs.trim()) return { result: 'create_code needs code_plugin.index_js (the CommonJS module source).', error: true };
+        if (indexJs.length > MAX_CODE_PLUGIN_CHARS) return { result: `index_js is too large (${indexJs.length} chars, max ${MAX_CODE_PLUGIN_CHARS}).`, error: true };
+        const manifest = normalizeCodeManifest(input.manifest);
+        const id = String(manifest.id);
+        const dir = path.join(userDir, id);
+        if (fs.existsSync(path.join(dir, EXTENSION_DESCRIPTOR_FILENAME))) {
+          if (isInstalledApiPlugin(id)) return { result: `"${id}" is an API plugin made with create_api. Uninstall it first or pick another id.`, error: true };
+          if (fs.existsSync(path.join(dir, 'imported-plugin.json'))) return { result: `"${id}" is an imported plugin. Pick another id.`, error: true };
+          if (args?.overwrite !== true) return { result: `Plugin "${id}" is already installed. Pass overwrite:true to replace its code (its saved key stays).`, error: true };
+          // Overwrite replaces the whole folder; never silently drop node_modules or other files.
+          const extra = fs.readdirSync(dir).filter((name) => ![EXTENSION_DESCRIPTOR_FILENAME, 'index.js'].includes(name));
+          if (extra.length) return { result: `Plugin "${id}" has other files (${extra.slice(0, 5).join(', ')}) that create_code would delete. Edit its files in place at ${dir}, then plugin_ops(action:"reload", id:"${id}").`, error: true };
+        }
+        const installed = installUserPlugin({ manifest, indexJs });
+        const health = checkInstalledPluginHealth(id);
+        const row = health[0];
+        const ok = Boolean(row?.ok);
+        return {
+          result: [
+            `${ok ? 'Installed' : 'Installed with problems:'} code plugin "${id}" at ${installed.dir}.`,
+            healthLines(health, userDir),
+            ok
+              ? (row?.needsKey ? `Next: connection_ops(action:"connect", service:"${id}") so the owner saves the key on the secure card, then verify.` : 'Ready: no key needed.')
+              : 'Fix the problems above and call create_code again with overwrite:true.',
+          ].join('\n'),
+          error: !ok,
+          data: { id, dir: installed.dir, health },
+        };
+      }
+      case 'check': {
+        const id = args?.id ? String(args.id).trim().toLowerCase() : undefined;
+        const rows = checkInstalledPluginHealth(id);
+        return { result: healthLines(rows, userDir), error: Boolean(id) && (!rows.length || !rows[0].ok), data: rows };
+      }
+      case 'reload': {
+        const counts = reloadExtensions();
+        const id = args?.id ? String(args.id).trim().toLowerCase() : undefined;
+        const rows = checkInstalledPluginHealth(id);
+        return { result: `Reloaded plugins (${counts.connectors} connectors, ${counts.tools} tools).\n${healthLines(rows, userDir)}`, error: rows.some((row) => !row.ok), data: rows };
       }
       case 'catalog': {
         const results = await loadCatalogs({ ...catalogOpts, refresh: args?.refresh === true, catalog: args?.catalog || undefined });

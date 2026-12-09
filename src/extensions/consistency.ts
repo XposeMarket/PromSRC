@@ -1,6 +1,7 @@
 import { listExtensionDescriptors } from './registry.js';
 import { getExtensionRuntimeRegistry } from './runtime-registry.js';
 import { getDeclaredExtensionTools } from './tool-contracts.js';
+import { getOwnedExtensionTools } from './owned-tools.js';
 
 export interface ConsistencyIssue {
   level: 'error' | 'warn';
@@ -86,7 +87,9 @@ export function checkExtensionConsistency(): ConsistencyIssue[] {
       issues.push({ level: 'error', code: 'missing_connector_runtime', message: `${d.id}: native manifest has no registered connector runtime` });
       continue;
     }
-    const manifestTools = new Set(getDeclaredExtensionTools(d));
+    // Installed plugins own what they register under connector_<id>_ (runtime-registry
+    // derivedConnectorFor); bundled connectors must declare every tool exactly.
+    const manifestTools = new Set((d.trustLevel || 'bundled') === 'bundled' ? getDeclaredExtensionTools(d) : getOwnedExtensionTools(d));
     const runtimeTools = new Set((runtime.toolNames || []).map(String).filter(Boolean));
     const registeredConnectorTools = registry.listTools()
       .filter((tool) => String((tool as { connectorId?: string }).connectorId || '').trim() === d.id)
@@ -134,6 +137,55 @@ export function checkExtensionConsistency(): ConsistencyIssue[] {
   }
 
   return issues;
+}
+
+export interface PluginHealth {
+  id: string;
+  kind: string;
+  name: string;
+  ok: boolean;
+  /** Why the plugin's code did not load (require error, bad export, register() threw). */
+  loadError?: string;
+  issues: ConsistencyIssue[];
+  /** Tools the plugin registered and the connection will gate. */
+  tools: string[];
+  hasCode: boolean;
+  needsKey: boolean;
+}
+
+/**
+ * Per-plugin health for installed (non-bundled) plugins: load errors plus the
+ * consistency issues that mention the plugin. This is what plugin_ops check and
+ * reload return, so an agent building a plugin sees exactly what to fix instead
+ * of a console line nobody reads.
+ */
+export function checkInstalledPluginHealth(onlyId?: string): PluginHealth[] {
+  const registry = getExtensionRuntimeRegistry();
+  const loadErrors = new Map(registry.listLoadErrors().map((e) => [e.id, e.message]));
+  let issues: ConsistencyIssue[] = [];
+  try { issues = checkExtensionConsistency(); } catch (error: any) {
+    issues = [{ level: 'error', code: 'consistency_check_failed', message: String(error?.message || error) }];
+  }
+  const rows: PluginHealth[] = [];
+  for (const d of listExtensionDescriptors()) {
+    if ((d.trustLevel || 'bundled') === 'bundled') continue;
+    if (onlyId && d.id !== onlyId) continue;
+    const mine = issues.filter((issue) => issue.message.startsWith(`${d.id}:`) || issue.message.includes(`'${d.id}'`) || issue.message.includes(` ${d.kind}:${d.id} `));
+    const loadError = loadErrors.get(d.id);
+    const tools = d.kind === 'connector' ? getOwnedExtensionTools(d) : [];
+    rows.push({
+      id: d.id,
+      kind: d.kind,
+      name: d.name,
+      ok: !loadError && !mine.some((issue) => issue.level === 'error'),
+      ...(loadError ? { loadError } : {}),
+      issues: mine,
+      tools,
+      hasCode: Boolean(d.runtime?.entrypoint),
+      needsKey: Boolean(d.setup?.fields?.length),
+    });
+  }
+  return rows.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 let logged = false;
