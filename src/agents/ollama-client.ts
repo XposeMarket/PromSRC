@@ -289,7 +289,9 @@ export class OllamaClient {
     const session = options?.usageContext?.sessionId || '';
     const cacheWorkload = (manifest?.runtimeRole && !['main', 'unknown'].includes(manifest.runtimeRole) ? manifest.runtimeRole : undefined)
       || (manifest?.executionMode !== 'interactive' ? manifest?.executionMode : undefined)
-      || (/^(?:background_|subagent_|team_|cron_|heartbeat[_:-]|schedule[_:-])/i.test(session) ? 'background' : role);
+      || (/^(?:background_|subagent_|team_|cron_|heartbeat[_:-]|schedule[_:-])/i.test(session) ? 'background' : undefined)
+      // The interactive main chat gets 1h stable/history cache entries (see anthropicStableCacheTtl).
+      || (manifest?.runtimeRole === 'main' && manifest?.executionMode === 'interactive' ? 'interactive_main' : role);
     const providerMessages = messages.map(message => {
       const replay = toolRoundReplay.get(message);
       return replay?.provider === activeProvider.id && replay.model === model
