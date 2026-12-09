@@ -187,6 +187,19 @@ export function supportsFastSpeed(provider: string, model: string): boolean {
 }
 
 /**
+ * OpenAI families that speak the Responses API with reasoning items. New
+ * gpt-N(.M)-* families default in, so they never silently fall back.
+ */
+export function isOpenAIResponsesFamily(model: string): boolean {
+  return /^(?:o\d|codex|gpt-5|gpt-[6-9](?:\.\d+)?-)/.test(String(model || '').trim().toLowerCase());
+}
+
+/** GPT-6+ reasoning families: tool calls must go through Responses. */
+export function requiresOpenAIResponses(model: string): boolean {
+  return /^gpt-[6-9](?:\.\d+)?-/.test(String(model || '').trim().toLowerCase());
+}
+
+/**
  * GPT-6.2+ on the Responses API appends top-level `instructions` AFTER `input`,
  * so it is no longer part of the cached prefix (and is read after the
  * conversation). Reusable instructions must travel as a leading `developer`

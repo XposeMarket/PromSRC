@@ -89,7 +89,7 @@ async function main(): Promise<void> {
       assert.equal(lastBody.reasoning?.effort, 'low', `codex ${model}: explicit none must still send low`);
     }
 
-    // OpenAI API (compat adapter). Terra uses chat completions and lists 'none'.
+    // OpenAI API (compat adapter). Terra is GPT-6+ so it goes through Responses, and it lists 'none'.
     const openai = new OpenAICompatAdapter({ providerId: 'openai', endpoint: 'https://api.openai.com', apiKey: 'test' });
     globalThis.fetch = async (url, init) => {
       capture(url, init);
@@ -98,8 +98,8 @@ async function main(): Promise<void> {
         : Response.json({ choices: [{ message: { content: 'ok' } }] });
     };
     await openai.chat(MESSAGES, 'gpt-6.1-terra', { think: 'none' });
-    assert.ok(lastUrl.endsWith('/v1/chat/completions'), lastUrl);
-    assert.equal(lastBody.reasoning_effort, 'none', 'openai gpt-6.1-terra: explicit none must send reasoning_effort none');
+    assert.ok(lastUrl.endsWith('/v1/responses'), lastUrl);
+    assert.equal(lastBody.reasoning?.effort, 'none', 'openai gpt-6.1-terra: explicit none must send reasoning.effort none');
 
     // Astra goes through Responses and has no none level, so none -> low.
     await openai.chat(MESSAGES, 'gpt-6-astra', { think: 'none' });

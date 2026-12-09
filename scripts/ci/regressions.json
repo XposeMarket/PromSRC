@@ -940,6 +940,12 @@
       "run": "npx tsx src/gateway/context/compaction-pressure.regression.ts",
       "seconds": 4
     },
+    { "name": "Verify OpenAI API-key GPT-6+ models route to Responses and replay encrypted reasoning in order, per account", "run": ["npx tsx src/providers/openai-compat-responses-routing.regression.ts", "npx tsx src/providers/gpt62-models.regression.ts"], "seconds": 3 },
+    {
+      "name": "Verify GPT-6.2 pool failover rebuilds input per account: one leading developer item, replay stamped with the answering account",
+      "run": "npx tsx src/providers/gpt62-pool-replay-layout.regression.ts",
+      "seconds": 2
+    },
     {
       "name": "Verify GPT-6.2+ sends the stable system prompt as a leading developer item (Codex + compat) and drops flex",
       "run": "npx tsx src/providers/gpt62-instructions-layout.regression.ts",
