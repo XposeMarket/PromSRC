@@ -516,6 +516,48 @@ function collectChangedSandboxSrcFiles(task: TaskRecord): string[] {
   return Array.from(changed);
 }
 
+/**
+ * Pause/resume state a resumed task needs to pick up where it stopped: the
+ * blocked-state snapshot, the latest pause analysis and resume brief, the
+ * on-resume instruction and the continuity notes. Shared by plain background
+ * tasks and proposal executions so neither loses it after a pause.
+ */
+function buildTaskResumeStateNotes(task: TaskRecord): {
+  blockedState: string;
+  pauseAnalysis: string;
+  resumeBrief: string;
+  resumeNote: string;
+  continuity: string;
+} {
+  const pauseSnapshot = task.pauseSnapshot;
+  const blockedStepDescription = pauseSnapshot?.currentStepDescription || task.plan?.[task.currentStepIndex]?.description || '';
+  const blockedStateNote = pauseSnapshot
+    ? [
+        `\nLATEST BLOCKED STATE:`,
+        `- Paused status: ${pauseSnapshot.taskStatus}${pauseSnapshot.pauseReason ? ` (${pauseSnapshot.pauseReason})` : ''}.`,
+        `- Failure/blocked step: ${Math.min(pauseSnapshot.currentStepIndex + 1, Math.max(1, pauseSnapshot.totalSteps))}/${Math.max(1, pauseSnapshot.totalSteps)}${blockedStepDescription ? ` - ${blockedStepDescription}` : ''}.`,
+        pauseSnapshot.pendingClarificationQuestion ? `- Pending clarification question: ${pauseSnapshot.pendingClarificationQuestion}` : '',
+        pauseSnapshot.lastToolCall ? `- Last tool call before pause: ${pauseSnapshot.lastToolCall}` : '',
+      ].filter(Boolean).join('\n')
+    : '';
+  const latestPauseAnalysis = task.pauseAnalysis?.message
+    ? `\nLATEST PAUSE ANALYSIS:\n${String(task.pauseAnalysis.message).slice(0, 1800)}`
+    : '';
+  const latestResumeBrief = task.resumeBrief?.content
+    ? `\nLATEST RESUME BRIEF:\n${String(task.resumeBrief.content).slice(0, 1600)}`
+    : '';
+  const resumeNote = task.resumeContext?.onResumeInstruction
+    ? `\n${task.resumeContext.onResumeInstruction}`
+    : '';
+  return {
+    blockedState: blockedStateNote,
+    pauseAnalysis: latestPauseAnalysis,
+    resumeBrief: latestResumeBrief,
+    resumeNote,
+    continuity: formatTaskContinuityForPrompt(task.resumeContext),
+  };
+}
+
 export class BackgroundTaskRunner {
   private taskId: string;
   private handleChat: (
@@ -790,6 +832,13 @@ export class BackgroundTaskRunner {
   }
 
   private _buildCallerContext(task: TaskRecord): string {
+    // Team identity (built at dispatch; building it drains the agent's pending
+    // messages, so it must always reach the model) and pause/resume state apply
+    // to proposal runs too, not only plain background tasks.
+    const teamSubagentNote = task.teamSubagent?.callerContext
+      ? `\n${task.teamSubagent.callerContext}`
+      : '';
+    const resumeStateNotes = buildTaskResumeStateNotes(task);
 		    if (isProposalLikeSourceSessionId(task.sessionId || '')) {
 		      const buildFailure = task.proposalExecution?.buildFailure;
 	          const sandboxNote = isDevSrcSelfEditRepairTask(task)
@@ -797,6 +846,25 @@ export class BackgroundTaskRunner {
 	            : isDevSrcSelfEditTask(task)
 	              ? `- This run is editing an isolated code_change sandbox at ${task.proposalExecution?.projectRoot || task.agentWorkspace || '(unknown sandbox)'}. Only approved src/ and web-ui/ files may be written, and a successful sandbox build is required before promotion back into the live repo.`
 	            : '';
+	      // The continuity packet already carries a capped copy of the on-resume
+	      // instruction, so skip the raw (unbounded) copy and a resume brief that
+	      // is the same text (resume/restart set both from one string).
+	      const resumeInstruction = String(task.resumeContext?.onResumeInstruction || '').trim();
+	      const resumeBriefText = String(task.resumeBrief?.content || '').trim();
+	      const briefDuplicatesInstruction = !!resumeInstruction && !!resumeBriefText
+	        && (resumeBriefText.startsWith(resumeInstruction) || resumeInstruction.startsWith(resumeBriefText));
+	      // The packet truncates at 10k with the instruction last, so a large
+	      // turn packet + commentary can cut it off; re-add a capped copy then.
+	      // End-anchored: quoted tags earlier in the packet must not count.
+	      const packetKeptInstruction = resumeStateNotes.continuity.trimEnd()
+	        .endsWith('[/TASK_RESUME_INSTRUCTION]\n[/TASK_CONTINUITY_PACKET]');
+	      const instructionGuard = resumeInstruction && !packetKeptInstruction
+	        ? `\nRESUME INSTRUCTION:\n${resumeInstruction.slice(0, 2400)}`
+	        : '';
+	      const proposalResumeState = `${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${briefDuplicatesInstruction ? '' : resumeStateNotes.resumeBrief}${instructionGuard}`;
+	      const teamPrecedenceNote = teamSubagentNote
+	        ? `- The team context below still applies, except where it conflicts with this protocol (finishing with step_complete, write_proposal for build repair); then this protocol wins.`
+	        : '';
 		      const recoveryNote = buildFailure?.status === 'resolved'
 		        ? `- The previous build failure was repaired${buildFailure.repairProposalId ? ` by proposal ${buildFailure.repairProposalId}` : ''}. The current workspace already includes that fix. Continue from the current step only and do not redo earlier edits.`
 		        : buildFailure?.repairProposalId
@@ -822,12 +890,13 @@ export class BackgroundTaskRunner {
 		        ] : []),
             sandboxNote,
 	        recoveryNote,
-	      ].join('\n');
+            teamPrecedenceNote,
+            teamSubagentNote,
+            resumeStateNotes.continuity,
+            proposalResumeState,
+	      ].filter(Boolean).join('\n');
 	    }
 
-    const teamSubagentNote = task.teamSubagent?.callerContext
-      ? `\n${task.teamSubagent.callerContext}`
-      : '';
     const profileNote = task.subagentProfile
       ? `\nSub-agent role: ${task.subagentProfile}. Stay focused on your assigned task only. Do NOT call subagent_spawn.`
       : '';
@@ -839,26 +908,7 @@ export class BackgroundTaskRunner {
       const a = buildSubagentAssignmentBlock(task.subagentProfile);
       return a ? `\n${a}` : '';
     })();
-    const pauseSnapshot = task.pauseSnapshot;
-    const blockedStepDescription = pauseSnapshot?.currentStepDescription || task.plan?.[task.currentStepIndex]?.description || '';
-    const blockedStateNote = pauseSnapshot
-      ? [
-          `\nLATEST BLOCKED STATE:`,
-          `- Paused status: ${pauseSnapshot.taskStatus}${pauseSnapshot.pauseReason ? ` (${pauseSnapshot.pauseReason})` : ''}.`,
-          `- Failure/blocked step: ${Math.min(pauseSnapshot.currentStepIndex + 1, Math.max(1, pauseSnapshot.totalSteps))}/${Math.max(1, pauseSnapshot.totalSteps)}${blockedStepDescription ? ` - ${blockedStepDescription}` : ''}.`,
-          pauseSnapshot.pendingClarificationQuestion ? `- Pending clarification question: ${pauseSnapshot.pendingClarificationQuestion}` : '',
-          pauseSnapshot.lastToolCall ? `- Last tool call before pause: ${pauseSnapshot.lastToolCall}` : '',
-        ].filter(Boolean).join('\n')
-      : '';
-    const latestPauseAnalysis = task.pauseAnalysis?.message
-      ? `\nLATEST PAUSE ANALYSIS:\n${String(task.pauseAnalysis.message).slice(0, 1800)}`
-      : '';
-    const latestResumeBrief = task.resumeBrief?.content
-      ? `\nLATEST RESUME BRIEF:\n${String(task.resumeBrief.content).slice(0, 1600)}`
-      : '';
-    const resumeNote = task.resumeContext?.onResumeInstruction
-      ? `\n${task.resumeContext.onResumeInstruction}`
-      : '';
+
     const isXTask = /\b(x\.com|twitter|tweet|retweet|post.*tweet|reply.*tweet)\b/i.test(task.prompt + ' ' + task.title);
     const xLoginGuidance = isXTask
       ? `\nX.COM LOGIN NOTE: If the browser page title shows "(N) Home / X", "Home / X", or any title ending in "/ X", ` +
@@ -877,7 +927,7 @@ export class BackgroundTaskRunner {
       const current = i === task.currentStepIndex ? ' ← CURRENT' : '';
       return `  [${icon}] Step ${i + 1}: ${s.description.slice(0, 120)}${current}`;
     }).join('\n');
-    const continuityNote = formatTaskContinuityForPrompt(task.resumeContext);
+    const continuityNote = resumeStateNotes.continuity;
 
     return [
       `[BACKGROUND TASK CONTEXT]`,
@@ -896,7 +946,7 @@ export class BackgroundTaskRunner {
       ...buildTaskCompletionProtocol(task),
       `- If blocked, say what is blocking you and stop.`,
       continuityNote,
-      `You are running autonomously.${teamSubagentNote}${profileNote}${standaloneRoleBlock}${standaloneAssignments}${blockedStateNote}${latestPauseAnalysis}${latestResumeBrief}${resumeNote}${xLoginGuidance}`,
+      `You are running autonomously.${teamSubagentNote}${profileNote}${standaloneRoleBlock}${standaloneAssignments}${resumeStateNotes.blockedState}${resumeStateNotes.pauseAnalysis}${resumeStateNotes.resumeBrief}${resumeStateNotes.resumeNote}${xLoginGuidance}`,
       `[/BACKGROUND TASK CONTEXT]`,
     ].filter(Boolean).join('\n');
   }
