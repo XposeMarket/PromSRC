@@ -524,6 +524,22 @@ export function scheduleAutomaticMemorySearchWorkerWarmup(workspacePath: string,
   automaticWarmupTimer.unref?.();
 }
 
+/**
+ * Pending automatic-slot warmup work, or null when none is running: the
+ * in-flight process warmup (startup or rewarm) first; otherwise, settling when
+ * the first slot's first-query prewarm settles. A warmup started with
+ * awaitPrewarm:false settles while every fresh slot is still 'busy' with that
+ * prewarm (broker.run); the broker returns to 'ready' when the result arrives,
+ * before the prewarm promise resolves and clears itself, so a re-check after
+ * this settles sees ready > 0. The gate treats a rejection as settled.
+ */
+export function getAutomaticMemoryWarmupInFlight(): Promise<void> | null {
+  if (automaticWarmupPromise) return automaticWarmupPromise;
+  const prewarms = automaticSlots.flatMap((slot) => (slot.prewarmPromise ? [slot.prewarmPromise] : []));
+  if (prewarms.length === 0) return null;
+  return Promise.race(prewarms.map((prewarm) => prewarm.catch(() => undefined)));
+}
+
 export function getAutomaticMemorySearchWorkerStatus(): {
   workerCount: number;
   active: number;

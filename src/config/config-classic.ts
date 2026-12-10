@@ -719,7 +719,12 @@ function normalizeConfiguredPathList(
 // Format: [ dotted.path.in.config, vault key name ]
 // On saveConfig(), any of these found as plain strings are moved to the vault
 // and replaced with a "vault:<key>" reference.
-const SECRET_FIELD_MAP: Array<[string[], string]> = [
+// Built on first save, not at import: listing provider secret fields loads
+// every extension descriptor (~80-100ms of disk + schema work), which every
+// importer of config paid at startup, including the gateway supervisor.
+let secretFieldMap: Array<[string[], string]> | null = null;
+const getSecretFieldMap = (): Array<[string[], string]> => (secretFieldMap ??= buildSecretFieldMap());
+const buildSecretFieldMap = (): Array<[string[], string]> => [
   [['gateway', 'auth', 'token'],                  'gateway.auth_token'],
   [['channels', 'telegram', 'botToken'],          'channels.telegram.botToken'],
   [['channels', 'discord', 'botToken'],           'channels.discord.botToken'],
@@ -767,7 +772,7 @@ function migrateSecretsToVault(config: any, configDir: string): any {
   const copy = JSON.parse(JSON.stringify(config)); // deep clone
   const vault = getVault(configDir);
 
-  for (const [fieldPath, vaultKey] of SECRET_FIELD_MAP) {
+  for (const [fieldPath, vaultKey] of getSecretFieldMap()) {
     const value = deepGet(copy, fieldPath);
     if (!value) continue;
     // Skip if already a vault reference or env: reference

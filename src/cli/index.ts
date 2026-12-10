@@ -442,6 +442,19 @@ function killPidTree(pid: number): void {
   }, 2500).unref?.();
 }
 
+/**
+ * One-shot: true when the desktop launcher verified the gateway port free less
+ * than 5s ago (PROMETHEUS_GATEWAY_PORT_PRECHECK, epoch ms). Consumed on first
+ * read so only the supervisor's first launch can use it; never inherited by
+ * gateway children.
+ */
+function consumeFreshPortPrecheck(now = Date.now()): boolean {
+  const checkedAt = Number(process.env.PROMETHEUS_GATEWAY_PORT_PRECHECK || 0);
+  delete process.env.PROMETHEUS_GATEWAY_PORT_PRECHECK;
+  const ageMs = now - checkedAt;
+  return checkedAt > 0 && ageMs >= 0 && ageMs < 5_000;
+}
+
 async function clearUnhealthyGatewayPort(exemptPids: number[] = []): Promise<void> {
   if (await checkGatewayHealth(1200)) return;
   const runtimeStatus = readGatewayRuntimeStatus();
@@ -902,7 +915,10 @@ async function runSupervisedGateway(): Promise<void> {
     // quick restart or a planned restart exit, so the supervisor can spawn
     // immediately. The health/port ownership probe (netstat: ~1.5s right after
     // a process exit on Windows) remains on crash-recovery and manual relaunch paths.
-    if (!explicitQuickRestart && !plannedRestart) await clearUnhealthyGatewayPort(child?.pid ? [child.pid] : []);
+    // The desktop app proves its selected port free just before starting this
+    // supervisor; the first launch reuses that instead of a netstat scan.
+    // Every relaunch (and any launch without a fresh precheck) still scans.
+    if (!explicitQuickRestart && !plannedRestart && !consumeFreshPortPrecheck()) await clearUnhealthyGatewayPort(child?.pid ? [child.pid] : []);
     if (stopping) return;
     const launchedGatewayProcessStartedAt = allocateGatewayProcessStartedAt();
     const newestDrainingPid = Array.from(drainingChildren.entries())

@@ -193,6 +193,17 @@ function resolveSourceGatewayNode() {
   const configured = String(process.env.PROMETHEUS_NODE_EXECUTABLE || '').trim();
   if (configured && fs.existsSync(configured)) return configured;
   if (process.platform === 'win32') {
+    // Same lookup where.exe does for `node` (PATH order, PATHEXT order), done
+    // in-process: spawning where.exe cost ~90-125ms on every desktop launch.
+    const pathExts = String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map((ext) => ext.trim()).filter(Boolean);
+    for (const dir of String(process.env.PATH || process.env.Path || '').split(';')) {
+      const base = dir.trim().replace(/^"(.*)"$/, '$1');
+      if (!base) continue;
+      for (const ext of pathExts) {
+        const candidate = path.join(base, `node${ext.toLowerCase()}`);
+        try { if (fs.statSync(candidate).isFile()) return candidate; } catch {}
+      }
+    }
     try {
       const located = String(execFileSync('where.exe', ['node'], {
         encoding: 'utf8',
@@ -475,6 +486,16 @@ let isGatewayRestarting = false;
 const GATEWAY_APP_RELAUNCH_EXIT_CODE = 43;
 // Fallback app start stamp when process.getCreationTime() is unavailable.
 const ELECTRON_MAIN_LOADED_AT = Date.now();
+// Desktop launch timeline: milliseconds since the Electron process was
+// created, written to gateway.log as `[main][startup]` lines so a slow launch
+// can be split into Electron, supervisor, gateway and renderer phases.
+const ELECTRON_PROCESS_CREATED_AT = Math.round(Number(process.getCreationTime?.()) || ELECTRON_MAIN_LOADED_AT);
+const desktopStartupMarks = [];
+function desktopStartupMark(label) {
+  const atMs = Date.now() - ELECTRON_PROCESS_CREATED_AT;
+  desktopStartupMarks.push({ label, atMs });
+  try { writeGatewayLog(`[main][startup] +${atMs}ms ${label}\n`); } catch {}
+}
 const NATIVE_BROWSER_RPC_TOKEN = crypto.randomBytes(32).toString('hex');
 const PAIRING_ADMIN_TOKEN = crypto.randomBytes(32).toString('hex');
 // PR821 F3: owner proof for /api/secure-access mutations. Held only by the owner
@@ -1307,6 +1328,7 @@ async function selectGatewayPort() {
     writeGatewayLog(`[main] Selected gateway relay port ${gatewayPort}\n`);
   }
   GATEWAY_URL = `http://127.0.0.1:${gatewayPort}`;
+  gatewayPortVerifiedFreeAt = 0;
   if (!(await isGatewayPortAvailable(gatewayPort))) {
     assertGatewayPortAvailable(gatewayPort);
     throw new Error(
@@ -1314,7 +1336,10 @@ async function selectGatewayPort() {
       'Close the existing Prometheus/gateway instance or launch this instance with a separate PROMETHEUS_ELECTRON_DATA_DIR.',
     );
   }
+  gatewayPortVerifiedFreeAt = Date.now();
 }
+// When selectGatewayPort() last proved the port free (0 = not proven).
+let gatewayPortVerifiedFreeAt = 0;
 
 function getConfiguredTailscaleFunnel() {
   try {
@@ -2026,6 +2051,10 @@ async function startGateway() {
     cwd: getGatewayWorkingDirectory(),
     env: {
       ...buildGatewayEnvironment(),
+      // selectGatewayPort() proved the port free moments ago: the supervisor's
+      // first launch skips its port-owner scan (a netstat run) on the strength
+      // of it. It consumes this once; relaunches always scan.
+      PROMETHEUS_GATEWAY_PORT_PRECHECK: String(gatewayPortVerifiedFreeAt || 0),
       ...(launcher.env || {}),
       ...(launcher.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     },
@@ -2035,6 +2064,7 @@ async function startGateway() {
   });
   gatewayProcess = supervisor;
   writeGatewayLog(`[main] Gateway supervisor spawned (pid=${supervisor.pid})\n`);
+  if (!desktopStartupComplete) desktopStartupMark('gateway supervisor spawned');
 
   try {
     supervisor.stdin?.write((vaultKeyHex || '') + '\n');
@@ -5637,7 +5667,11 @@ handleTrustedMain('updater:install', async (_event, payload = {}) => {
 });
 
 // ─── Main Window ───────────────────────────────────────────────────────────
-function createWindow() {
+// deferLoad: create the window (renderer process + preload) without loading
+// the app yet. Startup creates it while the gateway boots, then calls
+// loadMainWindow() once the gateway answers, so window/renderer creation is
+// off the critical path.
+function createWindow(options = {}) {
   mainWindow = new BrowserWindow({
     width:           1440,
     height:          920,
@@ -5679,12 +5713,11 @@ function createWindow() {
   refreshNativeBrowserAvailability();
 
   Menu.setApplicationMenu(null);
-  const ownerWindow = mainWindow;
-  installSecureAccessOwnerCookie(ownerWindow).finally(() => {
-    if (ownerWindow && !ownerWindow.isDestroyed()) ownerWindow.loadURL(GATEWAY_URL);
-  });
+  if (!options.deferLoad) loadMainWindow();
 
   mainWindow.once('ready-to-show', () => {
+    if (!desktopStartupComplete || !mainWindowShownOnce) desktopStartupMark('main window ready-to-show');
+    mainWindowShownOnce = true;
     mainWindow.show();
     mainWindow.focus();
   });
@@ -5758,6 +5791,20 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
     nativeBrowserState.available = false;
+  });
+}
+
+let mainWindowShownOnce = false;
+
+// Install the owner cookie, then load the gateway UI into the main window.
+function loadMainWindow() {
+  const ownerWindow = mainWindow;
+  if (!ownerWindow || ownerWindow.isDestroyed()) return;
+  if (!desktopStartupComplete) {
+    ownerWindow.webContents.once('did-finish-load', () => desktopStartupMark('main window did-finish-load'));
+  }
+  installSecureAccessOwnerCookie(ownerWindow).finally(() => {
+    if (ownerWindow && !ownerWindow.isDestroyed()) ownerWindow.loadURL(GATEWAY_URL);
   });
 }
 
@@ -5885,6 +5932,7 @@ async function prepareSourceElectronRenderer() {
 // ─── App Lifecycle ─────────────────────────────────────────────────────────
 app.whenReady().then(async () => {
   if (!singleInstanceLock) return;
+  desktopStartupMark('app ready');
 
   // ── Step 1: First-run / post-update dependency check ──────────────────
   if (!IS_PACKAGED_RUNTIME) {
@@ -5901,6 +5949,15 @@ app.whenReady().then(async () => {
 
   // ── Step 2: Show loading splash + start gateway ────────────────────────
   const loader = createLoadingWindow();
+  // Closing the splash cancels boot (the hidden pre-created main window would
+  // otherwise keep the app alive); quitting runs before-quit's gateway drain.
+  let bootCancelled = false;
+  loader.once('closed', () => {
+    if (desktopStartupComplete || isQuitting) return;
+    bootCancelled = isQuitting = true;
+    app.quit();
+  });
+  const closeLoader = () => { if (!loader.isDestroyed()) loader.close(); };
   try {
     // safeStorage is available only after Electron is ready. Validate the
     // previous release's retained backup before starting normal app traffic.
@@ -5913,19 +5970,36 @@ app.whenReady().then(async () => {
   } catch (err) {
     writeGatewayLog(`[main] Native browser RPC unavailable: ${err && err.message ? err.message : err}\n`);
   }
+  // The splash may have been closed during the awaits above: before-quit has
+  // then already run with no gateway, so never spawn one now.
+  if (bootCancelled) return;
   try {
     await startGateway();
+    if (bootCancelled) {
+      // Closed while the gateway was spawning: quit again so before-quit now
+      // drains the gateway that did start.
+      app.quit();
+      return;
+    }
     // Reset the dev renderer cache while the gateway boots instead of after it is ready.
     const rendererPrepared = prepareSourceElectronRenderer();
+    // Create the hidden main window (renderer process + preload) while the
+    // gateway boots; it loads the UI as soon as the gateway answers.
+    createWindow({ deferLoad: true });
+    desktopStartupMark('main window created (deferred load)');
     await waitForGateway();
+    desktopStartupMark('gateway healthy');
     await rendererPrepared;
-    createWindow();
+    if (bootCancelled) return;
+    loadMainWindow();
     desktopStartupComplete = true;
-    loader.close();
+    closeLoader();
     setupAutoUpdater();
     startCanonicalUpdateWatcher();
   } catch (err) {
-    loader.close();
+    if (bootCancelled) return;
+    isQuitting = true; // closing the loader below must not quit before the dialog
+    closeLoader();
     const lastOutput = getLastGatewayOutput();
     dialog.showErrorBox(
       'Prometheus — Startup Failed',

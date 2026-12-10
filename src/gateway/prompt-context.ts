@@ -11,10 +11,12 @@ import { getConfig, getAgents } from '../config/config';
 import { getActivatedSkillIds, getActivatedSkillResources, getActivatedToolCategories, isBusinessContextEnabled } from './session';
 import {
   getAutomaticMemorySearchWorkerStatus,
+  getAutomaticMemoryWarmupInFlight,
   scheduleAutomaticMemorySearchWorkerWarmup,
   searchMemoryAutomaticallyInWorker,
   searchMemoryInWorker,
 } from './memory-index/search-worker-client';
+import { resolveAutomaticWorkerReadiness } from './memory-index/automatic-warmup-gate';
 import {
   arePrometheusDevToolsVisible,
   getRuntimeAllowedCategories,
@@ -833,6 +835,12 @@ export function routeMemorySearchMode(
     : { mode: 'no_search', reason: 'not_needed' };
 }
 
+// One overall cap on how long a turn waits for pending automatic-worker warmup
+// work (cold child boot ~1.5-2s, then each slot's first-query prewarm). A
+// startup-recovered turn may already have waited up to 4s on the recovery gate,
+// so its worst case with a hung child is ~7s; accepted (bounded, hang-only).
+const AUTOMATIC_MEMORY_WARMUP_WAIT_MS = 3_000;
+
 export async function buildRetrievedMemoryContext(
   workspacePath: string,
   messageText: string,
@@ -846,8 +854,17 @@ export async function buildRetrievedMemoryContext(
   const startedAt = Date.now();
   const budgetMs = automatic ? automaticMemorySearchBudgetMs() : undefined;
   if (automatic) {
-    const workerStatus = getAutomaticMemorySearchWorkerStatus();
-    if (workerStatus.ready === 0 && workerStatus.active === 0 && workerStatus.queued === 0) {
+    // A turn that starts while the startup warmup is still booting the slots or
+    // running their first-query prewarm (the listener no longer waits for
+    // either) waits for that work instead of skipping recall.
+    const readiness = await resolveAutomaticWorkerReadiness({
+      getStatus: getAutomaticMemorySearchWorkerStatus,
+      getPendingWarmup: getAutomaticMemoryWarmupInFlight,
+      timeoutMs: AUTOMATIC_MEMORY_WARMUP_WAIT_MS,
+      signal,
+    });
+    const workerStatus = readiness.status;
+    if (!readiness.usable) {
       scheduleAutomaticMemorySearchWorkerWarmup(workspacePath);
       onTelemetry?.({
         status: 'skipped',
@@ -860,6 +877,8 @@ export async function buildRetrievedMemoryContext(
         workerCount: workerStatus.workerCount,
         workerActive: workerStatus.active,
         workerQueued: workerStatus.queued,
+        warmupWait: readiness.waited,
+        warmupWaitMs: readiness.waitMs,
       });
       return '';
     }
