@@ -29,12 +29,16 @@ function windowFixture({ destroyed = false, minimized = false } = {}) {
 function harness({ lock = true, waitForGateway = async () => {} } = {}) {
   const handlers = new Map();
   let startup;
+  // windows = windows that load the app; deferred = hidden windows pre-created
+  // while the gateway boots (they load only through loadMainWindow).
   let windows = 0;
+  let deferred = 0;
   let gateways = 0;
   let quits = 0;
   let startupErrors = 0;
   const context = vm.createContext({
     crypto,
+    process: { getCreationTime: () => Date.now() },
     autoUpdater: null,
     IS_PACKAGED_RUNTIME: false,
     GATEWAY_LOG_PATH: 'fixture.log',
@@ -52,11 +56,12 @@ function harness({ lock = true, waitForGateway = async () => {} } = {}) {
     startGateway: async () => { gateways++; },
     waitForGateway,
     prepareSourceElectronRenderer: async () => {},
-    createWindow: () => {
-      windows++;
+    createWindow: (options = {}) => {
+      if (options.deferLoad) deferred++; else windows++;
       context.fixtureWindow = windowFixture();
       vm.runInContext('mainWindow = fixtureWindow;', context);
     },
+    loadMainWindow: () => { windows++; },
     setupAutoUpdater() {},
     startCanonicalUpdateWatcher() {},
     writeGatewayLog() {},
@@ -68,6 +73,7 @@ function harness({ lock = true, waitForGateway = async () => {} } = {}) {
     context, handlers,
     start: () => startup(),
     counts: () => ({ windows, gateways, quits, startupErrors }),
+    deferredWindows: () => deferred,
     setWindow: (window) => {
       context.fixtureWindow = window;
       vm.runInContext('mainWindow = fixtureWindow;', context);
@@ -84,6 +90,7 @@ await new Promise(resolve => setImmediate(resolve));
 fixture.handlers.get('second-instance')();
 fixture.handlers.get('activate')?.();
 assert.equal(fixture.counts().windows, 0, 'activation must wait for gateway readiness');
+assert.equal(fixture.deferredWindows(), 1, 'startup pre-creates exactly one hidden window while the gateway boots');
 releaseGateway();
 await starting;
 assert.deepEqual(fixture.counts(), { windows: 1, gateways: 1, quits: 0, startupErrors: 0 });
