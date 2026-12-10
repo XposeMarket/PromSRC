@@ -20,23 +20,25 @@ export function operationIdempotencyKey(sessionId: string, toolName: string, arg
   return crypto.createHash('sha256').update(JSON.stringify([sessionId, toolName, stableValue(args)])).digest('hex');
 }
 /**
- * True only for a POST to a `/graphql` endpoint whose every document is a plain query: GraphQL
+ * True only for a POST to a `/graphql` `path` whose `body` holds only plain query documents: GraphQL
  * reads go over POST, so the HTTP method alone made each re-check of a PR's head or CI state look
  * like a repeat write and the ledger refused it for 24 h ("Already executed ... not repeating",
- * Dec 9 2026, three times in Steward and desk runs). Fails closed: a mutation or subscription, the
- * word `mutation` anywhere in the document, an unparseable body, or any other shape stays a write.
+ * Dec 9 2026, three times in Steward and desk runs). Reads only `path` and `body`, the fields the
+ * api_request connectors dispatch. Fails closed: any other method, a document not starting with `{`,
+ * `query` or `fragment` (after `#` comments), the word `mutation` or `subscription` anywhere in the raw
+ * query text (strings and comments included), an unparseable body, or any other shape stays a write.
  */
 export function isGraphqlReadOnlyRequest(args: any = {}): boolean {
-  const target = String(args.path || args.url || args.endpoint || '').split(/[?#]/)[0];
+  if (String(args.method || args.http_method || '').toUpperCase() !== 'POST') return false;
+  const target = String(args.path || '').split(/[?#]/)[0];
   if (!/(^|\/)graphql\/?$/i.test(target)) return false;
-  let body = args.body ?? args.data ?? args.json;
+  let body = args.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch { return false; } }
   const docs = Array.isArray(body) ? body : [body];
   return docs.length > 0 && docs.every(doc => {
     const query = doc && typeof doc === 'object' ? doc.query : undefined;
-    if (typeof query !== 'string') return false;
-    const text = query.replace(/#[^\r\n]*/g, ' ').trim();
-    return /^(\{|query\b|fragment\b)/.test(text) && !/\b(mutation|subscription)\b/i.test(text);
+    if (typeof query !== 'string' || /\b(mutation|subscription)\b/i.test(query)) return false;
+    return /^(\{|query\b|fragment\b)/.test(query.replace(/#[^\r\n]*/g, ' ').trim());
   });
 }
 

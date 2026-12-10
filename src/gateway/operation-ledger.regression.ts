@@ -115,6 +115,12 @@ async function main(): Promise<void> {
       check(() => assert.equal(isGraphqlReadOnlyRequest(args), true, JSON.stringify(args)));
       check(() => assert.equal(isExternalSideEffect('connector_github_api_request', args), false, JSON.stringify(args)));
     }
+    const tailMutation = ' mutation B { addComment(input:{subjectId:"x",body:"y"}) {clientMutationId} }';
+    const gqlHashInString: any[] = [
+      { path: '/graphql', method: 'POST', body: { query: 'query A { search(query:"#x", type:ISSUE, first:1){issueCount} }' + tailMutation, operationName: 'B' } },
+      { path: '/graphql', method: 'POST', body: { query: 'query A { a(x:"""#""") }' + tailMutation, operationName: 'B' } },
+    ];
+    for (const args of gqlHashInString) check(() => assert.equal(isGraphqlReadOnlyRequest(args), false, JSON.stringify(args)));
     const gqlWrites: any[] = [
       { path: '/graphql', method: 'POST', body: { query: 'mutation { addComment(input:{subjectId:"x", body:"y"}) { clientMutationId } }' } },
       { path: '/graphql', method: 'POST', body: { query: '  mutation M { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }' } },
@@ -126,8 +132,15 @@ async function main(): Promise<void> {
       { path: '/graphql', method: 'POST' },
       { path: '/repos/o/r/issues', method: 'POST', body: { query: prQuery } },
       { path: '/graphql/mutate', method: 'POST', body: { query: prQuery } },
+      // A `#` inside a string or block string is not a comment: it must not hide a later mutation.
+      ...gqlHashInString,
+      { path: '/graphql', method: 'PUT', body: { query: prQuery } },
+      { path: '/graphql', method: 'POST', data: { query: '{a}' } },
     ];
-    for (const args of gqlWrites) check(() => assert.equal(isExternalSideEffect('connector_github_api_request', args), true, JSON.stringify(args)));
+    for (const args of gqlWrites) {
+      check(() => assert.equal(isGraphqlReadOnlyRequest(args), false, JSON.stringify(args)));
+      check(() => assert.equal(isExternalSideEffect('connector_github_api_request', args), true, JSON.stringify(args)));
+    }
     check(() => assert.equal(isExternalSideEffect('vercel_ops', { action: 'api_request', path: '/graphql', method: 'POST', body: { query: prQuery } }), false));
     check(() => assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).every(line => JSON.parse(line).opId), true));
     // --- Crash durability: torn tail must be repaired on disk before anything appends after it. ---
