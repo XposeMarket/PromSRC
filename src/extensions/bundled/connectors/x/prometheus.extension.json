@@ -15,6 +15,7 @@
     "xurl"
   ],
   "activation": {
+    "onStartup": true,
     "aliases": ["tweet", "tweets", "x post", "x posts", "retweet", "retweets"]
   },
   "runtime": {

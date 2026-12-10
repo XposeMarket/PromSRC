@@ -166,6 +166,7 @@ const bundledRecords = loadBundledConnectorRecords();
 for (const id of ['github', 'gmail', 'x', 'vercel', 'stripe', 'instagram', 'tiktok', 'notion', 'obsidian', 'slack', 'reddit']) {
   assert.ok(bundledRecords.some((record) => record.id === id), `bundled connector manifest missing: ${id}`);
 }
+assert.equal(bundledRecords.find((record) => record.id === 'x')?.activation?.onStartup, true, 'X manifest activation must keep onStartup:true (main defaulted it from enabledByDefault)');
 const realisticRegistry = {
   listExtensions: () => bundledRecords,
   getConnector: () => ({ isConnected: () => true }),
