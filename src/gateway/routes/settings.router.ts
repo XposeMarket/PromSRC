@@ -2826,6 +2826,7 @@ router.post('/api/auth/anthropic/setup-token', async (req, res) => {
     config: getConfig(),
     loadTokens: anthropicLoadTokens,
     saveTokens: anthropicSaveTokens,
+    clearTokens: anthropicClearTokens,
     storeSetupToken: anthropicStoreSetupToken,
     normalizeAccountBlock: normalizeProviderAccountBlock,
     slugAccountId,

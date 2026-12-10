@@ -11,6 +11,7 @@ export interface AnthropicKeyPasteDeps {
   config: { getConfig(): unknown; updateConfig(patch: unknown): unknown };
   loadTokens(configDir: string, accountId?: string): any;
   saveTokens(configDir: string, tokens: unknown, accountId?: string): void;
+  clearTokens(configDir: string, accountId?: string): void;
   storeSetupToken(configDir: string, token: string, accountId?: string, authType?: string): any;
   normalizeAccountBlock(providerId: string, providerCfg: any): any;
   slugAccountId(providerId: string, label?: string): string;
@@ -46,14 +47,14 @@ export async function pasteAnthropicKey(reqBody: any, deps: AnthropicKeyPasteDep
     const { targetId, storeIds, hasAccountsMap } = resolveAnthropicKeyTarget(rawAnthropic, requestedId);
     const isApiKey = authType === 'api_key';
     const existing = deps.loadTokens(configDir, targetId || undefined);
-    const addAccount = shouldAddAnthropicKeyAccount({ isApiKey, existingAuthType: existing?.auth_type, addAccount: reqBody?.addAccount === true });
+    // A subscription in ANY slot this paste would write (legacy installs write
+    // both "default" and the unscoped slot) must never be overwritten.
+    const prior = new Map<string, any>([[targetId, existing]]);
+    for (const id of storeIds) if (!prior.has(id)) prior.set(id, deps.loadTokens(configDir, id || undefined));
+    const slotAuthTypes = Array.from(prior.values(), (t) => t?.auth_type);
+    const addAccount = shouldAddAnthropicKeyAccount({ isApiKey, existingAuthType: slotAuthTypes, addAccount: reqBody?.addAccount === true });
 
-    if (!addAccount) {
-      const [firstId, ...moreIds] = storeIds;
-      const stored = deps.storeSetupToken(configDir, token, firstId || undefined, authType);
-      if (stored?.success) for (const id of moreIds) deps.storeSetupToken(configDir, token, id || undefined, authType);
-      return { status: 200, body: stored };
-    }
+    if (!addAccount) return writeAllSlots(deps, token, authType, storeIds, prior);
 
     const nextAnthropic = deps.normalizeAccountBlock('anthropic', { ...rawAnthropic }) || {};
     const baseLabel = String(reqBody?.label || '').trim().slice(0, 60) || (isApiKey ? 'Claude API key' : 'Claude account');
@@ -90,4 +91,41 @@ export async function pasteAnthropicKey(reqBody: any, deps: AnthropicKeyPasteDep
   } catch (err: any) {
     return { status: 500, body: { success: false, error: err?.message || String(err) } };
   }
+}
+
+/**
+ * Replacing paste: write the token to every slot, all or nothing. A failure
+ * after an earlier slot was written restores the earlier slots to their prior
+ * value so the slots never diverge, and answers 500.
+ */
+function writeAllSlots(
+  deps: AnthropicKeyPasteDeps, token: string, authType: string, storeIds: string[], prior: Map<string, any>,
+): AnthropicKeyPasteReply {
+  const { configDir } = deps;
+  let first: any;
+  for (let i = 0; i < storeIds.length; i += 1) {
+    let stored: any;
+    let failure = '';
+    try {
+      stored = deps.storeSetupToken(configDir, token, storeIds[i] || undefined, authType);
+      if (!stored?.success) failure = String(stored?.error || 'unknown error');
+    } catch (err: any) {
+      failure = err?.message || String(err);
+    }
+    if (!failure) { if (i === 0) first = stored; continue; }
+    if (i === 0 && stored) return { status: 200, body: stored }; // nothing written: same reply as before
+    let rollbackError = '';
+    for (const id of storeIds.slice(0, i + 1)) {
+      try {
+        const before = prior.get(id);
+        if (before) deps.saveTokens(configDir, before, id || undefined);
+        else deps.clearTokens(configDir, id || undefined);
+      } catch (err: any) {
+        rollbackError = err?.message || String(err);
+      }
+    }
+    const note = rollbackError ? ` Rolling back also failed: ${rollbackError}` : ' Nothing was changed.';
+    return { status: 500, body: { success: false, error: `Could not save the token: ${failure}.${note}` } };
+  }
+  return { status: 200, body: first };
 }

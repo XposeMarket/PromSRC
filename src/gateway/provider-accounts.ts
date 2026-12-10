@@ -246,8 +246,15 @@ export function pickFreeAccountId(baseId: string, providerCfg: unknown): string 
 /**
  * An Anthropic Console API key must never overwrite a Claude subscription
  * token in the same account slot: it becomes its own (fallback) account.
+ * existingAuthType may list every slot the paste would write (legacy installs
+ * write both "default" and the unscoped slot); a subscription in any of them counts.
  */
-export function shouldAddAnthropicKeyAccount(input: { isApiKey: boolean; existingAuthType?: string | null; addAccount?: boolean }): boolean {
+export function shouldAddAnthropicKeyAccount(input: {
+  isApiKey: boolean;
+  existingAuthType?: string | null | ReadonlyArray<string | null | undefined>;
+  addAccount?: boolean;
+}): boolean {
   if (input.addAccount === true) return true;
-  return input.isApiKey && input.existingAuthType === 'setup_token';
+  const types = Array.isArray(input.existingAuthType) ? input.existingAuthType : [input.existingAuthType];
+  return input.isApiKey && types.includes('setup_token');
 }

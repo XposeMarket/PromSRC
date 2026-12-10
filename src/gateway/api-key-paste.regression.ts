@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizePastedApiKey, normalizePastedSecret } from '../auth/api-key-normalize.js';
 import { mergeProviderAccountMaps, pickFreeAccountId, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
-import { isConnected as anthropicIsConnected, loadTokens, saveTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
+import { clearTokens, isConnected as anthropicIsConnected, loadTokens, saveTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
 import { pasteAnthropicKey, type AnthropicKeyPasteDeps } from './routes/anthropic-key-route.js';
 import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
 import { resolveAnthropicKeyAuthType } from '../auth/anthropic-key-probe.js';
@@ -122,6 +122,8 @@ assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: true, existingAuthType: nu
 assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: true, existingAuthType: 'api_key' }), false, 'replacing an old key in place');
 assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: false, existingAuthType: 'setup_token' }), false, 'new setup-token re-connects the subscription');
 assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: false, existingAuthType: null, addAccount: true }), true);
+assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: true, existingAuthType: [undefined, 'setup_token'] }), true, 'subscription in any written slot');
+assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: true, existingAuthType: ['api_key', null] }), false);
 
 // ── Target account resolution (legacy single-account stays unscoped) ───────
 assert.deepEqual(resolveAnthropicKeyTarget({}, ''), { targetId: '', storeIds: [''], hasAccountsMap: false });
@@ -296,6 +298,12 @@ async function anthropicProbeStatusCases(): Promise<void> {
     const wording = status >= 500 || status === 408 ? 'Anthropic is unavailable right now' : 'Anthropic could not verify this key';
     assert.match(String(r.error), new RegExp(`${wording} \\(HTTP ${status}\\)`));
     assert.equal(s.seen.length, 1, `HTTP ${status} stops without trying another style`);
+    if (status < 500 && status !== 408) {
+      assert.match(String(r.error), /could not verify this key/, `HTTP ${status} says the key could not be verified`);
+      assert.doesNotMatch(String(r.error), /try again in a minute/i, `HTTP ${status} is not a transient outage`);
+    } else {
+      assert.match(String(r.error), /Try again in a minute/, `HTTP ${status} is transient`);
+    }
   }
   s = stub([403, 503]);
   assert.match(String((await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl })).error), /HTTP 503/);
@@ -313,7 +321,7 @@ async function legacyConnectCases(): Promise<void> {
     const deps: AnthropicKeyPasteDeps = {
       configDir: dir,
       config: { getConfig: () => raw, updateConfig: (patch: any) => { raw = { ...raw, ...patch }; } },
-      loadTokens, saveTokens: saveTokens as AnthropicKeyPasteDeps['saveTokens'], storeSetupToken,
+      loadTokens, saveTokens: saveTokens as AnthropicKeyPasteDeps['saveTokens'], clearTokens, storeSetupToken,
       // Same shape as settings.router normalizeProviderAccountBlock on a legacy block.
       normalizeAccountBlock: (_p, cfg) => ({ ...cfg, accounts: cfg.accounts || { default: { id: 'default', label: 'Claude account', authType: 'setup_token', status: 'connected' } }, defaultAccountId: cfg.defaultAccountId || 'default' }),
       slugAccountId: (p, label = '') => `${p}_${label || 'account'}_t1`,
@@ -358,6 +366,73 @@ async function legacyConnectCases(): Promise<void> {
     assert.deepEqual(Object.keys(anth.accounts).sort(), ['anthropic_api_key_t1', 'default']);
     assert.equal(anth.defaultAccountId, 'default');
     assert.equal(t.changed(), 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Legacy install, subscription ONLY in the "default" slot (written there by an
+  // earlier Connect): an API key pasted on "default" must not overwrite it.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-legacy-default-sub-'));
+  try {
+    assert.deepEqual(storeSetupToken(dir, OAT, 'default'), { success: true });
+    assert.equal(loadTokens(dir), null, 'precondition: unscoped slot empty');
+    const t = legacyDeps(dir);
+    const reply = await pasteAnthropicKey({ token: ANT, accountId: 'default' }, t.deps);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.body.success, true);
+    assert.equal(reply.body.addedAsFallback, true, 'API key added as a separate fallback account');
+    assert.equal(loadTokens(dir, 'default')?.access_token, OAT, 'subscription in the default slot unchanged');
+    assert.equal(loadTokens(dir, 'default')?.auth_type, 'setup_token');
+    assert.equal(loadTokens(dir, reply.body.accountId)?.access_token, ANT, 'API key stored in its own slot');
+    assert.notEqual(reply.body.accountId, 'default');
+    assert.equal(loadTokens(dir)?.access_token === ANT, false, 'API key not written to the unscoped slot');
+    assert.equal(t.config().llm.providers.anthropic.defaultAccountId, 'default', 'subscription stays the default');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Legacy install, subscription ONLY in the unscoped slot: same result.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-legacy-unscoped-sub-'));
+  try {
+    assert.deepEqual(storeSetupToken(dir, OAT), { success: true });
+    assert.equal(loadTokens(dir, 'default'), null, 'precondition: default slot empty');
+    const t = legacyDeps(dir);
+    const reply = await pasteAnthropicKey({ token: ANT, accountId: 'default' }, t.deps);
+    assert.equal(reply.body.addedAsFallback, true);
+    assert.equal(loadTokens(dir)?.access_token, OAT, 'subscription in the unscoped slot unchanged');
+    assert.equal(loadTokens(dir, 'default')?.access_token, OAT, 'default slot resolves the subscription, not the key');
+    assert.equal(loadTokens(dir, reply.body.accountId)?.access_token, ANT);
+    assert.equal(t.config().llm.providers.anthropic.defaultAccountId, 'default');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Second slot write fails: the first slot is rolled back and a 500 is returned.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-legacy-split-write-'));
+  try {
+    const OLD_KEY = 'sk-ant-api03-Old_Key_1';
+    assert.deepEqual(storeSetupToken(dir, OLD_KEY), { success: true });
+    const t = legacyDeps(dir);
+    for (const failMode of ['result', 'throw'] as const) {
+      t.deps.storeSetupToken = (d, tok, id, at) => {
+        if (!id) {
+          if (failMode === 'throw') throw new Error('vault locked');
+          return { success: false, error: 'vault locked' };
+        }
+        return storeSetupToken(d, tok, id, at as any);
+      };
+      const reply = await pasteAnthropicKey({ token: OAT, accountId: 'default' }, t.deps);
+      assert.equal(reply.status, 500, `${failMode}: split write answers 500`);
+      assert.equal(reply.body.success, false);
+      assert.match(String(reply.body.error), /vault locked/);
+      assert.equal(loadTokens(dir, 'default'), null, `${failMode}: default slot rolled back to empty`);
+      assert.equal(loadTokens(dir)?.access_token, OLD_KEY, `${failMode}: unscoped slot unchanged`);
+    }
+    // Rollback restores a prior value too (not only clears).
+    assert.deepEqual(storeSetupToken(dir, OLD_KEY, 'default'), { success: true });
+    const reply = await pasteAnthropicKey({ token: OAT, accountId: 'default' }, t.deps);
+    assert.equal(reply.status, 500);
+    assert.equal(loadTokens(dir, 'default')?.access_token, OLD_KEY, 'default slot restored to its prior token');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

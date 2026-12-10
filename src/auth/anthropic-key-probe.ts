@@ -59,7 +59,7 @@ export async function resolveAnthropicKeyAuthType(
     const unavailable = res.status >= 500 || res.status === 408;
     return { error: unavailable
       ? `Anthropic is unavailable right now (HTTP ${res.status}). Try again in a minute.`
-      : `Anthropic could not verify this key (HTTP ${res.status}). Try again in a minute.` };
+      : `Anthropic could not verify this key (HTTP ${res.status}), so it was not saved. Check that you copied the whole key and that it is active.` };
   }
   const hint = other === 'openai' ? openAIHint : '';
   return { error: `Anthropic rejected this key (${rejected.join('/')}) as both an API key and a subscription token. Check that you copied the whole key and that it is active.${hint}` };
