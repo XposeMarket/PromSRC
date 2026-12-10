@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizePastedApiKey, normalizePastedSecret } from '../auth/api-key-normalize.js';
 import { mergeProviderAccountMaps, pickFreeAccountId, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
-import { loadTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
+import { isConnected as anthropicIsConnected, loadTokens, saveTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
+import { pasteAnthropicKey, type AnthropicKeyPasteDeps } from './routes/anthropic-key-route.js';
 import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
 import { resolveAnthropicKeyAuthType } from '../auth/anthropic-key-probe.js';
 
@@ -123,21 +124,23 @@ assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: false, existingAuthType: '
 assert.equal(shouldAddAnthropicKeyAccount({ isApiKey: false, existingAuthType: null, addAccount: true }), true);
 
 // ── Target account resolution (legacy single-account stays unscoped) ───────
-assert.deepEqual(resolveAnthropicKeyTarget({}, ''), { targetId: '', hasAccountsMap: false });
-assert.deepEqual(resolveAnthropicKeyTarget({ model: 'claude-opus-5-5' }, undefined), { targetId: '', hasAccountsMap: false });
+assert.deepEqual(resolveAnthropicKeyTarget({}, ''), { targetId: '', storeIds: [''], hasAccountsMap: false });
+assert.deepEqual(resolveAnthropicKeyTarget({ model: 'claude-opus-5-5' }, undefined), { targetId: '', storeIds: [''], hasAccountsMap: false });
 assert.deepEqual(
   resolveAnthropicKeyTarget({ defaultAccountId: 'default', accounts: { default: { id: 'default' }, b: { id: 'b' } } }, ''),
-  { targetId: 'default', hasAccountsMap: true },
+  { targetId: 'default', storeIds: ['default'], hasAccountsMap: true },
 );
 assert.deepEqual(
   resolveAnthropicKeyTarget({ defaultAccountId: 'gone', accounts: { b: { id: 'b' } } }, ''),
-  { targetId: 'b', hasAccountsMap: true },
+  { targetId: 'b', storeIds: ['b'], hasAccountsMap: true },
 );
 assert.equal(resolveAnthropicKeyTarget({ accounts: { b: {} } }, 'explicit').targetId, 'explicit');
 // The Connect field always sends an accountId ('default' on legacy installs):
-// with no accounts map that is the unscoped slot holding the subscription.
-assert.deepEqual(resolveAnthropicKeyTarget({ model: 'claude-opus-5-5' }, 'default'), { targetId: '', hasAccountsMap: false });
-assert.deepEqual(resolveAnthropicKeyTarget({ accounts: { default: { id: 'default' } } }, 'default'), { targetId: 'default', hasAccountsMap: true });
+// with no accounts map the subscription is READ from the unscoped slot, and a
+// replacing paste is WRITTEN to the "default" slot (status card, post-Save
+// runtime) and the unscoped slot (pre-Save runtime).
+assert.deepEqual(resolveAnthropicKeyTarget({ model: 'claude-opus-5-5' }, 'default'), { targetId: '', storeIds: ['default', ''], hasAccountsMap: false });
+assert.deepEqual(resolveAnthropicKeyTarget({ accounts: { default: { id: 'default' } } }, 'default'), { targetId: 'default', storeIds: ['default'], hasAccountsMap: true });
 
 // ── New account ids never reuse a live or removed account's slot ───────────
 assert.equal(pickFreeAccountId('anthropic_api_key_abcde', {}), 'anthropic_api_key_abcde');
@@ -200,8 +203,12 @@ async function openAIKeyCheckCases(): Promise<void> {
     /migrateAccountSecretsToVault\(normalizeLLMAccounts\(sanitizeLLMConfig\(normalizeLlmApiKeys\(body\.llm\)\)\)\)/,
     'bulk Save normalizes pasted keys before the vault migration',
   );
-  assert.match(router, /pickFreeAccountId\(slugAccountId\('anthropic'/, 'new Anthropic account id avoids live and removed ids');
-  assert.match(router, /if \(!probe\.authType\) \{ res\.json\(\{ success: false, error: probe\.error \}\); return; \}/, 'an unverified key (probe error) is never stored');
+  // The setup-token route body lives in anthropic-key-route.ts.
+  assert.match(router, /router\.post\('\/api\/auth\/anthropic\/setup-token', async \(req, res\) => \{\r?\n  const reply = await pasteAnthropicKey\(req\.body, \{/, 'setup-token route delegates to pasteAnthropicKey');
+  assert.match(router, /storeSetupToken: anthropicStoreSetupToken,/, 'route passes the lazily required anthropic-oauth helpers');
+  const keyRoute = fs.readFileSync(path.join(root, 'src/gateway/routes/anthropic-key-route.ts'), 'utf8');
+  assert.match(keyRoute, /pickFreeAccountId\(deps\.slugAccountId\('anthropic'/, 'new Anthropic account id avoids live and removed ids');
+  assert.match(keyRoute, /if \(!probe\.authType\) return \{ status: 200, body: \{ success: false, error: probe\.error \} \};/, 'an unverified key (probe error) is never stored');
   // Phones open the same SettingsPage (mobile-router hands settings deep links
   // to the desktop document), so these fields cover both surfaces.
   const desktop = fs.readFileSync(path.join(root, 'web-ui/src/pages/SettingsPage.js'), 'utf8');
@@ -282,11 +289,12 @@ async function anthropicProbeStatusCases(): Promise<void> {
   assert.deepEqual(s.seen, ['x-api-key', 'bearer']);
   s = stub([429]);
   assert.deepEqual(await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl }), { authType: 'api_key' }, '429 = authenticated but rate limited');
-  for (const status of [500, 529, 400, 404, 408]) {
+  for (const status of [500, 529, 408, 400, 404, 302]) {
     s = stub([status]);
     const r = await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl });
     assert.equal(r.authType, undefined, `HTTP ${status} must not count as authenticated`);
-    assert.match(String(r.error), new RegExp(`unavailable right now \\(HTTP ${status}\\)`));
+    const wording = status >= 500 || status === 408 ? 'Anthropic is unavailable right now' : 'Anthropic could not verify this key';
+    assert.match(String(r.error), new RegExp(`${wording} \\(HTTP ${status}\\)`));
     assert.equal(s.seen.length, 1, `HTTP ${status} stops without trying another style`);
   }
   s = stub([403, 503]);
@@ -295,7 +303,80 @@ async function anthropicProbeStatusCases(): Promise<void> {
   assert.match(String((await resolveAnthropicKeyAuthType(KEY, { fetchImpl: timeout, timeoutMs: 2500 })).error), /within 2\.5s/);
 }
 
+// ── Connect on a legacy single-account install (no accounts map) ────────────
+// The Connect field always sends accountId 'default'; the status card reads
+// only the "default" slot and the next Settings Save makes the runtime read it.
+async function legacyConnectCases(): Promise<void> {
+  const legacyDeps = (dir: string) => {
+    let raw: any = { llm: { provider: 'anthropic', providers: { anthropic: { model: 'claude-opus-5-5' } } } };
+    let changed = 0;
+    const deps: AnthropicKeyPasteDeps = {
+      configDir: dir,
+      config: { getConfig: () => raw, updateConfig: (patch: any) => { raw = { ...raw, ...patch }; } },
+      loadTokens, saveTokens: saveTokens as AnthropicKeyPasteDeps['saveTokens'], storeSetupToken,
+      // Same shape as settings.router normalizeProviderAccountBlock on a legacy block.
+      normalizeAccountBlock: (_p, cfg) => ({ ...cfg, accounts: cfg.accounts || { default: { id: 'default', label: 'Claude account', authType: 'setup_token', status: 'connected' } }, defaultAccountId: cfg.defaultAccountId || 'default' }),
+      slugAccountId: (p, label = '') => `${p}_${label || 'account'}_t1`,
+      onAccountsChanged: () => { changed += 1; },
+    };
+    return { deps, config: () => raw, changed: () => changed };
+  };
+
+  // Setup-token via Connect: readable from the "default" slot (status connected).
+  let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-legacy-connect-'));
+  try {
+    const OLD_OAT = 'sk-ant-oat01-Old_Subscription_1';
+    assert.deepEqual(storeSetupToken(dir, OLD_OAT), { success: true });
+    const t = legacyDeps(dir);
+    const reply = await pasteAnthropicKey({ token: OAT, accountId: 'default' }, t.deps);
+    assert.deepEqual(reply, { status: 200, body: { success: true } });
+    assert.equal(loadTokens(dir, 'default')?.access_token, OAT, 'Connect token lands in the default slot');
+    assert.equal(anthropicIsConnected(dir, 'default'), true, 'status?accountId=default shows connected');
+    assert.equal(loadTokens(dir)?.access_token, OAT, 'unscoped slot (pre-Save runtime) has the new token too');
+    assert.equal(t.config().llm.providers.anthropic.accounts, undefined, 'a replacing Connect adds no account');
+    assert.equal(t.changed(), 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // API key via Connect while the unscoped slot holds a subscription: separate account.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-legacy-key-'));
+  try {
+    assert.deepEqual(storeSetupToken(dir, OAT), { success: true });
+    const t = legacyDeps(dir);
+    const reply = await pasteAnthropicKey({ token: ANT, accountId: 'default' }, t.deps);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.body.success, true);
+    assert.equal(reply.body.addedAsFallback, true);
+    const newId = reply.body.accountId;
+    assert.equal(newId, 'anthropic_api_key_t1');
+    assert.equal(loadTokens(dir, newId)?.access_token, ANT);
+    assert.equal(loadTokens(dir)?.access_token, OAT, 'subscription untouched in the unscoped slot');
+    assert.equal(loadTokens(dir)?.auth_type, 'setup_token');
+    assert.equal(loadTokens(dir, 'default')?.access_token, OAT, 'legacy copy keeps the synthesized default on the subscription');
+    const anth = t.config().llm.providers.anthropic;
+    assert.deepEqual(Object.keys(anth.accounts).sort(), ['anthropic_api_key_t1', 'default']);
+    assert.equal(anth.defaultAccountId, 'default');
+    assert.equal(t.changed(), 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Multi-account install: Connect on "default" writes only that slot.
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-multi-connect-'));
+  try {
+    const t = legacyDeps(dir);
+    t.config().llm.providers.anthropic.accounts = { default: { id: 'default' }, b: { id: 'b' } };
+    assert.deepEqual((await pasteAnthropicKey({ token: OAT, accountId: 'default' }, t.deps)).body, { success: true });
+    assert.equal(loadTokens(dir, 'default')?.access_token, OAT);
+    assert.equal(loadTokens(dir), null, 'multi-account installs do not touch the unscoped slot');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 openAIKeyCheckCases()
+  .then(() => legacyConnectCases())
   .then(() => anthropicProbeCases())
   .then(() => anthropicProbeStatusCases())
   .then(() => console.log('api-key-paste regression: OK'))

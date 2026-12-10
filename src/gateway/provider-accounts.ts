@@ -205,21 +205,27 @@ export function mergeProviderAccountMaps(currentAccounts: unknown, incomingAccou
 }
 
 /**
- * Which Anthropic account a pasted key targets. Legacy single-account installs
- * (no accounts map) keep their token in the unscoped vault slot, so the target
- * is '' (unscoped) there, also when the UI asks for the synthesized "default"
- * account; otherwise the requested account, else the default.
+ * Which Anthropic account a pasted key targets. targetId is the slot whose
+ * current token is READ (subscription check, legacy copy): legacy
+ * single-account installs (no accounts map) keep their token in the unscoped
+ * vault slot, so it is '' there, also when the UI asks for the synthesized
+ * "default" account; otherwise the requested account, else the default.
+ * storeIds are the slots a replacing paste WRITES. For "default" on a legacy
+ * install that is both the "default" slot (the status card and, after the next
+ * Save synthesizes the accounts map, the runtime read it) and the unscoped
+ * slot (the runtime reads it until then).
  */
-export function resolveAnthropicKeyTarget(rawAnthropic: unknown, requestedId?: string): { targetId: string; hasAccountsMap: boolean } {
+export function resolveAnthropicKeyTarget(rawAnthropic: unknown, requestedId?: string): { targetId: string; storeIds: string[]; hasAccountsMap: boolean } {
   const cfg = isPlainObject(rawAnthropic) ? rawAnthropic : {};
   const accounts = isPlainObject(cfg.accounts) ? cfg.accounts : null;
   const hasAccountsMap = !!accounts && Object.keys(accounts).length > 0;
   const requested = String(requestedId || '').trim();
-  if (requested === 'default' && !hasAccountsMap) return { targetId: '', hasAccountsMap };
-  if (requested) return { targetId: requested, hasAccountsMap };
-  if (!hasAccountsMap) return { targetId: '', hasAccountsMap };
+  const at = (targetId: string, storeIds = [targetId]) => ({ targetId, storeIds, hasAccountsMap });
+  if (requested === 'default' && !hasAccountsMap) return at('', ['default', '']);
+  if (requested) return at(requested);
+  if (!hasAccountsMap) return at('');
   const preferred = String(cfg.defaultAccountId || '').trim();
-  return { targetId: preferred && accounts![preferred] ? preferred : Object.keys(accounts!)[0], hasAccountsMap };
+  return at(preferred && accounts![preferred] ? preferred : Object.keys(accounts!)[0]);
 }
 
 /**

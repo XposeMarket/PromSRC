@@ -56,7 +56,10 @@ export async function resolveAnthropicKeyAuthType(
     discardBody(res);
     if ((res.status >= 200 && res.status < 300) || res.status === 429) return { authType: attempt.authType };
     if (res.status === 401 || res.status === 403) { rejected.push(res.status); continue; }
-    return { error: `Anthropic is unavailable right now (HTTP ${res.status}). Try again in a minute.` };
+    const unavailable = res.status >= 500 || res.status === 408;
+    return { error: unavailable
+      ? `Anthropic is unavailable right now (HTTP ${res.status}). Try again in a minute.`
+      : `Anthropic could not verify this key (HTTP ${res.status}). Try again in a minute.` };
   }
   const hint = other === 'openai' ? openAIHint : '';
   return { error: `Anthropic rejected this key (${rejected.join('/')}) as both an API key and a subscription token. Check that you copied the whole key and that it is active.${hint}` };

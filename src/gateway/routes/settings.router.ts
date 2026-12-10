@@ -10,7 +10,8 @@ import { getConfig } from '../../config/config';
 import { getWorkspaceToolMode, normalizeWorkspaceToolMode } from '../../runtime/workspace-tool-mode.js';
 import { mainChatRoutePatch, parseMainChatRoute, preserveLiveMainChatRoute } from '../../config/main-chat-route.js';
 import { getVault } from '../../security/vault';
-import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, pickFreeAccountId, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from '../provider-accounts';
+import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount } from '../provider-accounts';
+import { pasteAnthropicKey } from './anthropic-key-route';
 import { invalidateProviderStatusCache } from '../provider-status';
 import { preferConnectedAccountId } from '../../auth/provider-account-pool';
 import { getMCPManager } from '../mcp-manager';
@@ -74,9 +75,8 @@ const anthropicLoadTokens  = (...args: any[]) => require('../../auth/anthropic-o
 const anthropicClearTokens = (...args: any[]) => require('../../auth/anthropic-oauth').clearTokens(...args);
 const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthropic-oauth').storeSetupToken(...args);
 const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oauth').saveTokens(...args);
-import { normalizeLlmApiKeys, normalizePastedApiKey } from '../../auth/api-key-normalize';
+import { normalizeLlmApiKeys } from '../../auth/api-key-normalize';
 import { checkOpenAIApiKey } from '../../auth/openai-api-key-check';
-import { resolveAnthropicKeyAuthType } from '../../auth/anthropic-key-probe';
 import { detectGpu } from '../gpu-detector';
 import { getApprovalQueue } from '../verification-flow';
 import {
@@ -2819,71 +2819,19 @@ router.get('/api/auth/anthropic/status', (_req, res) => {
 });
 
 // POST /api/auth/anthropic/setup-token  — paste a setup-token or API key
-// Body: { token, accountId?, addAccount?, label? }
-// An Anthropic Console API key pasted while the target account already holds a
-// Claude subscription token (or with addAccount:true) is stored as its OWN
-// account instead of replacing the subscription. The subscription stays the
-// default and the adapter's account failover falls back to the key when the
-// subscription hits its usage limit.
+// Body: { token, accountId?, addAccount?, label? }; see anthropic-key-route.ts.
 router.post('/api/auth/anthropic/setup-token', async (req, res) => {
-  const configDir = CONFIG_DIR_PATH;
-  const token = normalizePastedApiKey(String(req.body?.token || ''));
-  if (!token) {
-    res.status(400).json({ success: false, error: 'Missing token. Paste an Anthropic API key or the output of `claude setup-token`.' });
-    return;
-  }
-  try {
-    // Unknown prefixes (e.g. plan-issued sk-user-...) are verified live, not rejected.
-    const probe = await resolveAnthropicKeyAuthType(token);
-    if (!probe.authType) { res.json({ success: false, error: probe.error }); return; }
-    const authType = probe.authType;
-    const configManager = getConfig();
-    const rawLlm = (configManager.getConfig() as any).llm || {};
-    const rawAnthropic = rawLlm?.providers?.anthropic && typeof rawLlm.providers.anthropic === 'object' ? rawLlm.providers.anthropic : {};
-    const requestedId = String(req.body?.accountId || '').trim();
-    const { targetId, hasAccountsMap } = resolveAnthropicKeyTarget(rawAnthropic, requestedId);
-    const isApiKey = authType === 'api_key';
-    const existing = anthropicLoadTokens(configDir, targetId || undefined);
-    const addAccount = shouldAddAnthropicKeyAccount({ isApiKey, existingAuthType: existing?.auth_type, addAccount: req.body?.addAccount === true });
-
-    if (!addAccount) {
-      res.json(anthropicStoreSetupToken(configDir, token, targetId || undefined, authType));
-      return;
-    }
-
-    const nextAnthropic = normalizeProviderAccountBlock('anthropic', { ...rawAnthropic }) || {};
-    const baseLabel = String(req.body?.label || '').trim().slice(0, 60) || (isApiKey ? 'Claude API key' : 'Claude account');
-    const takenLabels = new Set(Object.values<any>(nextAnthropic.accounts || {}).map((a) => String(a?.label || '').trim()));
-    let label = baseLabel;
-    for (let n = 2; takenLabels.has(label); n += 1) label = `${baseLabel} ${n}`;
-    const newId = pickFreeAccountId(slugAccountId('anthropic', isApiKey ? 'api_key' : baseLabel), nextAnthropic);
-    const stored = anthropicStoreSetupToken(configDir, token, newId, authType);
-    if (!stored?.success) { res.json(stored); return; }
-    if (!hasAccountsMap && existing && !targetId) {
-      // Moving from one account to several: the synthesized "default" account
-      // must keep resolving the subscription token from its own slot.
-      const legacyDefault = String(nextAnthropic.defaultAccountId || 'default');
-      if (!anthropicLoadTokens(configDir, legacyDefault)) anthropicSaveTokens(configDir, existing, legacyDefault);
-    }
-    nextAnthropic.accounts = {
-      ...(nextAnthropic.accounts || {}),
-      [newId]: { id: newId, label, authType: isApiKey ? 'api_key' : 'setup_token', status: 'connected' },
-    };
-    // Keep the current default (the subscription) primary.
-    if (!nextAnthropic.defaultAccountId) nextAnthropic.defaultAccountId = newId;
-    configManager.updateConfig({ llm: { ...rawLlm, providers: { ...(rawLlm.providers || {}), anthropic: nextAnthropic } } } as any);
-    resetProvider();
-    invalidateProviderStatusCache();
-    res.json({
-      success: true,
-      accountId: newId,
-      label,
-      auth_type: isApiKey ? 'api_key' : 'setup_token',
-      addedAsFallback: nextAnthropic.defaultAccountId !== newId,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || String(err) });
-  }
+  const reply = await pasteAnthropicKey(req.body, {
+    configDir: CONFIG_DIR_PATH,
+    config: getConfig(),
+    loadTokens: anthropicLoadTokens,
+    saveTokens: anthropicSaveTokens,
+    storeSetupToken: anthropicStoreSetupToken,
+    normalizeAccountBlock: normalizeProviderAccountBlock,
+    slugAccountId,
+    onAccountsChanged: () => { resetProvider(); invalidateProviderStatusCache(); },
+  });
+  res.status(reply.status).json(reply.body);
 });
 
 // ─── One-click Claude connect (drives `claude setup-token` in the background) ──
