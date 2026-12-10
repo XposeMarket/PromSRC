@@ -480,7 +480,8 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
       }
 
       case 'skill_read': {
-        const skillId = String(args.id || args.skill_id || '').trim();
+        // `name` is accepted too: models often call skill_read({name}) (4 refusals on Dec 9 2026).
+        const skillId = String(args.id || args.skill_id || args.name || '').trim();
         if (!skillId) return { name, args, result: 'ERROR: id is required. Call skill_list first to see available skill IDs.', error: true };
         refreshCatalogForRead(deps.skillsManager);
         const skill = deps.skillsManager.get(skillId);

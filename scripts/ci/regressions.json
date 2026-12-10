@@ -13,6 +13,7 @@
     }
   },
   "regressions": [
+    { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },
     { "name": "Shared card and overlay rhythm", "run": "node scripts/test-card-overlay-rhythm.mjs", "seconds": 3 },
     { "name": "Prompt cache hit: Anthropic history anchor, Codex single leading developer item, xAI routing", "run": ["npx tsx src/providers/prompt-cache-hit.regression.ts", "npx tsx src/providers/anthropic-turn-context-cache.regression.ts", "npx tsx src/providers/openai-codex-cache.regression.ts"], "seconds": 4 },
     { "name": "Approved phone identity on Live View requests", "run": "node scripts/test-mobile-live-pair-identity.mjs --chromium", "seconds": 3 },
