@@ -2,7 +2,7 @@ import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { OperationLedger, operationIdempotencyKey, isExternalSideEffect, isDefiniteRemoteRefusal } from './operation-ledger';
+import { OperationLedger, operationIdempotencyKey, isExternalSideEffect, isDefiniteRemoteRefusal, isGraphqlReadOnlyRequest } from './operation-ledger';
 
 async function main(): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'operation-ledger-'));
@@ -103,6 +103,45 @@ async function main(): Promise<void> {
     ];
     for (const [name, args] of writes) check(() => assert.equal(isExternalSideEffect(name, args), true, name));
     for (const [name, args] of [['connector_gmail', { action: 'list_emails' }], ['connector_github_get_pr', {}], ['connector_other_api_request', { method: 'GET' }], ['connector_other_api_request', {}], ['x_posts', { action: 'get_post' }], ['x_dm', { action: 'get_events' }], ['vercel_ops', { action: 'list_deployments' }], ['timer', { action: 'create' }], ['workspace_edit', { action: 'write' }]] as Array<[string, any]>) check(() => assert.equal(isExternalSideEffect(name, args), false, name));
+    // GraphQL reads go over POST (Dec 9 2026: re-checking a PR head was refused as "Already executed").
+    const prQuery = '{ repository(owner:"o", name:"r") { pullRequest(number:1) { headRefOid } } }';
+    const gqlReads: any[] = [
+      { path: '/graphql', method: 'POST', body: { query: prQuery } },
+      { path: '/graphql', method: 'POST', body: { query: `# poll\nquery PrHead { viewer { login } }`, variables: { n: 1 } } },
+      { path: 'https://api.github.com/graphql?x=1', method: 'post', body: JSON.stringify({ query: prQuery }) },
+      { path: '/graphql', method: 'POST', body: [{ query: prQuery }, { query: 'query { viewer { login } }' }] },
+    ];
+    for (const args of gqlReads) {
+      check(() => assert.equal(isGraphqlReadOnlyRequest(args), true, JSON.stringify(args)));
+      check(() => assert.equal(isExternalSideEffect('connector_github_api_request', args), false, JSON.stringify(args)));
+    }
+    const tailMutation = ' mutation B { addComment(input:{subjectId:"x",body:"y"}) {clientMutationId} }';
+    const gqlHashInString: any[] = [
+      { path: '/graphql', method: 'POST', body: { query: 'query A { search(query:"#x", type:ISSUE, first:1){issueCount} }' + tailMutation, operationName: 'B' } },
+      { path: '/graphql', method: 'POST', body: { query: 'query A { a(x:"""#""") }' + tailMutation, operationName: 'B' } },
+    ];
+    for (const args of gqlHashInString) check(() => assert.equal(isGraphqlReadOnlyRequest(args), false, JSON.stringify(args)));
+    const gqlWrites: any[] = [
+      { path: '/graphql', method: 'POST', body: { query: 'mutation { addComment(input:{subjectId:"x", body:"y"}) { clientMutationId } }' } },
+      { path: '/graphql', method: 'POST', body: { query: '  mutation M { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }' } },
+      { path: '/graphql', method: 'POST', body: [{ query: prQuery }, { query: 'mutation { a }' }] },
+      { path: '/graphql', method: 'POST', body: { query: 'query { search(query:"mutation") { issueCount } }' } },
+      { path: '/graphql', method: 'POST', body: { query: 'subscription { x }' } },
+      { path: '/graphql', method: 'POST', body: '{not json' },
+      { path: '/graphql', method: 'POST', body: {} },
+      { path: '/graphql', method: 'POST' },
+      { path: '/repos/o/r/issues', method: 'POST', body: { query: prQuery } },
+      { path: '/graphql/mutate', method: 'POST', body: { query: prQuery } },
+      // A `#` inside a string or block string is not a comment: it must not hide a later mutation.
+      ...gqlHashInString,
+      { path: '/graphql', method: 'PUT', body: { query: prQuery } },
+      { path: '/graphql', method: 'POST', data: { query: '{a}' } },
+    ];
+    for (const args of gqlWrites) {
+      check(() => assert.equal(isGraphqlReadOnlyRequest(args), false, JSON.stringify(args)));
+      check(() => assert.equal(isExternalSideEffect('connector_github_api_request', args), true, JSON.stringify(args)));
+    }
+    check(() => assert.equal(isExternalSideEffect('vercel_ops', { action: 'api_request', path: '/graphql', method: 'POST', body: { query: prQuery } }), false));
     check(() => assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).every(line => JSON.parse(line).opId), true));
     // --- Crash durability: torn tail must be repaired on disk before anything appends after it. ---
     // Sequence from the 2026-10-15 review: intent -> torn commit -> reload -> recovery write -> second reload.

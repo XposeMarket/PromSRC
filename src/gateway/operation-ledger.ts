@@ -19,11 +19,35 @@ function stableValue(value: any): any {
 export function operationIdempotencyKey(sessionId: string, toolName: string, args: unknown): string {
   return crypto.createHash('sha256').update(JSON.stringify([sessionId, toolName, stableValue(args)])).digest('hex');
 }
+/**
+ * True only for a POST to a `/graphql` `path` whose `body` holds only plain query documents: GraphQL
+ * reads go over POST, so the HTTP method alone made each re-check of a PR's head or CI state look
+ * like a repeat write and the ledger refused it for 24 h ("Already executed ... not repeating",
+ * Dec 9 2026, three times in Steward and desk runs). Reads only `path` and `body`, the fields the
+ * api_request connectors dispatch. Fails closed: any other method, a document not starting with `{`,
+ * `query` or `fragment` (after `#` comments), the word `mutation` or `subscription` anywhere in the raw
+ * query text (strings and comments included), an unparseable body, or any other shape stays a write.
+ */
+export function isGraphqlReadOnlyRequest(args: any = {}): boolean {
+  if (String(args.method || args.http_method || '').toUpperCase() !== 'POST') return false;
+  const target = String(args.path || '').split(/[?#]/)[0];
+  if (!/(^|\/)graphql\/?$/i.test(target)) return false;
+  let body = args.body;
+  if (typeof body === 'string') { try { body = JSON.parse(body); } catch { return false; } }
+  const docs = Array.isArray(body) ? body : [body];
+  return docs.length > 0 && docs.every(doc => {
+    const query = doc && typeof doc === 'object' ? doc.query : undefined;
+    if (typeof query !== 'string' || /\b(mutation|subscription)\b/i.test(query)) return false;
+    return /^(\{|query\b|fragment\b)/.test(query.replace(/#[^\r\n]*/g, ' ').trim());
+  });
+}
+
 /** Pure classification of direct tools and their public wrappers. Schedules/local writes are deliberately excluded. */
 export function isExternalSideEffect(toolName: string, args: any = {}): boolean {
   const name = toolName.toLowerCase();
   const action = String(args.action || '').toLowerCase();
-  const writeRequest = !['GET', 'HEAD', 'OPTIONS'].includes(String(args.method || args.http_method || 'GET').toUpperCase());
+  const writeRequest = !['GET', 'HEAD', 'OPTIONS'].includes(String(args.method || args.http_method || 'GET').toUpperCase())
+    && !isGraphqlReadOnlyRequest(args);
   if (/^connector_.*_api_request$/.test(name) || name === 'api_request') return writeRequest;
   if (/^connector_.*$/.test(name) && action === 'api_request') return writeRequest;
   if (name === 'connector_gmail') return action === 'send_email';
