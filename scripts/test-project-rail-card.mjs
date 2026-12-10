@@ -98,3 +98,14 @@ assert.match(read('src/gateway/routes/chat/sessions.ts'), /findProjectBySessionI
 assert.match(read('src/gateway/routes/projects.router.ts'), /path: getProjectContextFilePath\(req\.params\.id\), content/);
 
 console.log('project-rail-card regression: ok');
+
+// Desktop theme coherence: themes.css paints #project-session-section var(--bg) with !important,
+// so the Sources dock must list it with the other panel parts on the shared --sources-surface.
+{
+  const dock = read('web-ui/src/styles/desktop-sources-dock.css');
+  const rule = dock.split('\n').find((line) => line.includes('#right-panel:not(.canvas-open) :is(#source-panel-shell'));
+  assert.ok(rule, 'Sources dock surface override rule exists');
+  assert.match(rule, /:is\([^)]*#project-session-section[^)]*\)/, 'project card section shares the Sources surface');
+  assert.match(rule, /background:var\(--sources-surface,var\(--panel\)\) !important/);
+}
+console.log('project card section uses the Sources surface: ok');
