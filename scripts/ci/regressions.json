@@ -824,6 +824,11 @@
       "seconds": 3
     },
     {
+      "name": "Verify post-listen warmups wait for the UI's first request burst",
+      "run": "npx tsx src/gateway/runtime/startup-quiet-window.regression.ts",
+      "seconds": 2
+    },
+    {
       "name": "Verify module pack + code cache follow Node resolution and re-check changed files",
       "run": "node scripts/test-module-pack.mjs",
       "needs": ["backend"],

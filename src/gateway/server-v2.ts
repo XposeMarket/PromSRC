@@ -217,6 +217,7 @@ import {
 import { createApp } from './core/app';
 import { createServer } from './core/server';
 import { runStartup, scheduleGpuProbeAfterListen, setStartupMarkSink, startPostReadyWorkspaceStartup } from './core/startup';
+import { noteGatewayRequest, whenRequestsQuiet } from './runtime/startup-quiet-window';
 import { getMemoryIndexRefreshWorkerStatus, scheduleMemoryIndexRefresh, shutdownMemoryIndexRefreshWorker } from './memory-index/index';
 import { warmMemoryAtomSnapshot } from './memory-index/memory-atoms.js';
 import {
@@ -1191,6 +1192,9 @@ const xaiVoiceStreaming = attachXaiVoiceStreaming(server);
 const secureXaiVoiceStreaming = secureBundle ? attachXaiVoiceStreaming(secureBundle.server) : null;
 const openAiRealtimeProxy = attachOpenAiRealtimeProxy(server);
 const secureOpenAiRealtimeProxy = secureBundle ? attachOpenAiRealtimeProxy(secureBundle.server) : null;
+// Post-listen warmups wait for the UI's first request burst to pause.
+server.on('request', () => noteGatewayRequest());
+server.on('upgrade', () => noteGatewayRequest());
 startupMark('http server created');
 initializeRuntimeProgressLease();
 startRuntimeHeartbeat();
@@ -1411,38 +1415,45 @@ async function startGatewayListeners(): Promise<void> {
   // to run back-to-back.
   warmChatRouter('pre-listen');
   startupMark('chat router prewarmed before listen');
-  const [contextWarmup, memoryWarmup, automaticMemoryWarmup] = await Promise.allSettled([
+  // The child workers keep booting in their own processes while this process
+  // finishes startup and binds. The listener does not wait for them: on a
+  // loaded data dir their cold boot took 1.8-2.0s of pure idle wait here
+  // (startup-timeline, Dec 9-10). Every consumer already waits for its own
+  // worker (context builds await broker.warmup(), memory search spawns or
+  // reuses its in-flight warm), so an early request queues behind the same
+  // promise instead of racing a half-started child.
+  void Promise.allSettled([
     earlyWorkerWarmups?.context ?? warmContextBuildWorkerPool(),
-    // Listener readiness depends on the child processes being IPC-ready. The
-    // optional SQLite/FTS first-query prewarms continue asynchronously so a
-    // slow cold index cannot keep the gateway unavailable for 15 seconds.
+    // The optional SQLite/FTS first-query prewarms continue asynchronously so a
+    // slow cold index cannot hold anything up.
     earlyWorkerWarmups?.memory ?? warmMemorySearchWorker(getConfig().getWorkspacePath(), { awaitPrewarm: false }),
     earlyWorkerWarmups?.automaticMemory ?? warmAutomaticMemorySearchWorkers(getConfig().getWorkspacePath(), { awaitPrewarm: false }),
-  ]);
-  if (contextWarmup.status === 'fulfilled') {
-    console.log('[context-build] Worker pool prewarmed before accepting traffic.');
-    startupMark('context build workers prewarmed');
-  } else {
-    // Keep the gateway available with the existing bounded in-process fallback
-    // if a child worker cannot start, but never expose a half-warmed success.
-    console.warn('[context-build] Worker pool prewarm failed before listen:', contextWarmup.reason?.message || contextWarmup.reason);
-    startupMark('context build worker prewarm failed');
-  }
-  if (memoryWarmup.status === 'fulfilled') {
-    console.log('[memory-search] Query worker process ready; first-query prewarm running asynchronously.');
-    startupMark('memory search worker process ready');
-  } else {
-    // Search remains lazy and isolated if the optional prewarm cannot start.
-    console.warn('[memory-search] Query worker prewarm failed before listen:', memoryWarmup.reason?.message || memoryWarmup.reason);
-    startupMark('memory search worker prewarm failed');
-  }
-  if (automaticMemoryWarmup.status === 'fulfilled') {
-    console.log('[memory-search] Automatic query worker processes ready; first-query prewarms running asynchronously.');
-    startupMark('automatic memory search worker processes ready');
-  } else {
-    console.warn('[memory-search] Automatic query worker prewarm failed before listen:', automaticMemoryWarmup.reason?.message || automaticMemoryWarmup.reason);
-    startupMark('automatic memory search worker prewarm failed');
-  }
+  ]).then(([contextWarmup, memoryWarmup, automaticMemoryWarmup]) => {
+    if (contextWarmup.status === 'fulfilled') {
+      console.log('[context-build] Worker pool prewarmed.');
+      startupMark('context build workers prewarmed');
+    } else {
+      // Keep the gateway available with the existing bounded in-process fallback
+      // if a child worker cannot start, but never expose a half-warmed success.
+      console.warn('[context-build] Worker pool prewarm failed:', contextWarmup.reason?.message || contextWarmup.reason);
+      startupMark('context build worker prewarm failed');
+    }
+    if (memoryWarmup.status === 'fulfilled') {
+      console.log('[memory-search] Query worker process ready; first-query prewarm running asynchronously.');
+      startupMark('memory search worker process ready');
+    } else {
+      // Search remains lazy and isolated if the optional prewarm cannot start.
+      console.warn('[memory-search] Query worker prewarm failed:', memoryWarmup.reason?.message || memoryWarmup.reason);
+      startupMark('memory search worker prewarm failed');
+    }
+    if (automaticMemoryWarmup.status === 'fulfilled') {
+      console.log('[memory-search] Automatic query worker processes ready; first-query prewarms running asynchronously.');
+      startupMark('automatic memory search worker processes ready');
+    } else {
+      console.warn('[memory-search] Automatic query worker prewarm failed:', automaticMemoryWarmup.reason?.message || automaticMemoryWarmup.reason);
+      startupMark('automatic memory search worker prewarm failed');
+    }
+  });
 
   // The chat router is loaded above (before the worker await) so the first
   // request never races a lazy router/tool-surface import after restart.
@@ -1469,6 +1480,7 @@ async function startGatewayListeners(): Promise<void> {
 
   const onMainListenerReady = (): void => {
     startupMark('server listen callback');
+    noteGatewayRequest(); // binding counts: the UI's first request follows ~250ms later
     // Recovered background results retry delivery now. Foreground recovery below
     // (detached-turn resume, main-chat recovery) waits for this drain, so no parent
     // turn resumes before its recovered completion is queued; the listener does not.
@@ -1496,11 +1508,16 @@ async function startGatewayListeners(): Promise<void> {
     // is loaded: after the sliced warm, or right away if a request already scanned it.
     // The late fallback covers a warm that was cut short; by then a scan is harmless.
     const recoverSkillsAfterWarm = () => { try { recoverSkillsIfEmpty(); } catch {} };
-    skillsManager.warmInBackground((count, ms) => {
-      startupMark(`skills warmed after listen (${count} in ${ms}ms)`);
-      recoverSkillsAfterWarm();
+    // The sliced warm still costs ~1.4s of event-loop time; start it once the
+    // UI's first request burst has been served (a request that needs skills
+    // earlier scans synchronously, as before).
+    void whenRequestsQuiet({ minDelayMs: 0 }).then(() => {
+      skillsManager.warmInBackground((count, ms) => {
+        startupMark(`skills warmed after listen (${count} in ${ms}ms)`);
+        recoverSkillsAfterWarm();
+      });
+      if (skillsManager.hasScanned()) recoverSkillsAfterWarm();
     });
-    if (skillsManager.hasScanned()) recoverSkillsAfterWarm();
     setTimeout(recoverSkillsAfterWarm, 30_000).unref?.();
     // The mobile model picker's first open after a restart used to pay a
     // ~1.5s cold build of the provider catalog. Build it once off the
@@ -1523,12 +1540,12 @@ async function startGatewayListeners(): Promise<void> {
     try { startupMark(`model workers prewarmed (${prewarmModelCallWorkers()})`); } catch {}
     // Warm memory-atom vectors + embedding model so the first turn's semantic
     // memory lookup is a single query embedding instead of a full re-embed.
-    setTimeout(() => {
+    void whenRequestsQuiet({ minDelayMs: 500 }).then(() => {
       import('./memory-index/memory-atoms-hybrid.js')
         .then(({ prewarmHybridMemoryAtoms }) => prewarmHybridMemoryAtoms(getConfig().getWorkspacePath()))
         .then((result) => { if (result) startupMark(`memory atoms prewarmed (${result.embedded}/${result.atoms})`); })
         .catch(() => {});
-    }, 500).unref?.();
+    });
     const isHotRestartBoot = process.env.PROMETHEUS_HOT_RESTART === '1';
     try { startHandoffSyntheticRuntimeFixture(); } catch {}
     // Accepted peer turns can die before the chat runtime registers. Drain
@@ -1610,24 +1627,23 @@ async function startGatewayListeners(): Promise<void> {
     }
     // Internal watches are durable, but their first scan can inspect task and
     // session state synchronously. Bind the listener first and give health and
-    // restart clients a short scheduling window before starting that watcher.
-    const delayedInternalWatchStart = setTimeout(() => {
+    // restart clients a short scheduling window before starting that watcher;
+    // both first scans also wait for the UI's first request burst to pause.
+    void whenRequestsQuiet({ minDelayMs: 250 }).then(() => {
       if (shuttingDown || draining) return;
       startupMark('internal watch callback entered');
       if (skipInPreview('internal-watch')) return;
       internalWatchRunner.start();
       startupMark('internal watch runner started after listen');
-    }, 250);
-    if (typeof (delayedInternalWatchStart as any).unref === 'function') (delayedInternalWatchStart as any).unref();
-    const delayedThreadSupervisionStart = setTimeout(() => {
+    });
+    void whenRequestsQuiet({ minDelayMs: 750 }).then(() => {
       if (shuttingDown || draining) return;
       startupMark('thread supervision callback entered');
       if (skipInPreview('thread-supervision')) return;
       const supervisionStartAt = Date.now();
       stopThreadSupervisionRunner = activeThreadSupervisionController.start();
       startupMark(`thread supervision started after listen (${Date.now() - supervisionStartAt}ms)`);
-    }, 750);
-    if (typeof (delayedThreadSupervisionStart as any).unref === 'function') (delayedThreadSupervisionStart as any).unref();
+    });
     // Silently refresh persisted Supabase session so users stay logged in
     startupMark('persisted account refresh begin');
     const persistedAccountRefresh = refreshPersistedSession();

@@ -229,7 +229,7 @@ assert.match(cli, /const plannedRestart = code === GATEWAY_PLANNED_RESTART_EXIT_
 assert.match(cli, /const portOwnerPids = plannedRestart \? \[\] : getGatewayPortOwnerPids\(\);/, 'planned exits skip the netstat owner scan');
 assert.match(cli, /scheduleLaunch\(hasExplicitQuickRestartContext\(supervisorStateDir\), plannedRestart\);/);
 assert.match(cli, /: plannedRestart\s*\n\s*\? 100\s*\n\s*: Math\.min\(10_000, 1000 \+ restartCount \* 1000\)/, 'planned exits relaunch after 100ms, crash loops still back off first');
-assert.match(cli, /if \(!explicitQuickRestart && !plannedRestart\) await clearUnhealthyGatewayPort/, 'planned relaunch skips the port-clearing probe');
+assert.match(cli, /if \(!explicitQuickRestart && !plannedRestart(?: && !consumeFreshPortPrecheck\(\))?\) await clearUnhealthyGatewayPort/, 'planned relaunch skips the port-clearing probe');
 assert.match(cli, /\.\.\.\(explicitQuickRestart \? \{ PROMETHEUS_HOT_RESTART: '1' \} : \{\}\)/, 'only explicit quick restarts boot hot');
 assert.match(cli, /checkCompiledBuildFreshness\(rootDir\)/);
 assert.match(cli, /entry\.endsWith\('\.ts'\) \? \[\.\.\.sourceLoaderExecArgv\(\), \.\.\.heapFlags, entry\]/, 'a compiled supervisor adds tsx when it relaunches from source');
@@ -241,7 +241,7 @@ assert.match(main, /const \{ checkCompiledBuildFreshness \} = require\('\.\/comp
 assert.match(main, /path\.join\(APP_ROOT, 'dist', 'cli', 'index\.js'\)/);
 assert.doesNotMatch(main, /PROMETHEUS_GATEWAY_USE_SOURCE: '1'/, 'dev launches must not force tsx');
 assert.doesNotMatch(main, /execFileSync\(tailscaleBin/, 'the Funnel retarget must not block the gateway launch');
-assert.match(main, /const rendererPrepared = prepareSourceElectronRenderer\(\);\s*\n\s*await waitForGateway\(\);\s*\n\s*await rendererPrepared;/);
+assert.match(main, /const rendererPrepared = prepareSourceElectronRenderer\(\);\s*\n(?:\s*\/\/[^\n]*\n)*(?:\s*createWindow\(\{ deferLoad: true \}\);\s*\n\s*desktopStartupMark\([^\n]*\n)?\s*await waitForGateway\(\);\s*\n(?:\s*desktopStartupMark\([^\n]*\n)?\s*await rendererPrepared;/);
 const lifecycle = read('src/gateway/lifecycle.ts');
 assert.match(lifecycle, /checkCompiledBuildFreshness\(root\)\.fresh/);
 assert.doesNotMatch(lifecycle, /function isSourceTreeNewerThanCompiled/);
@@ -293,5 +293,36 @@ assert.match(startup, /if \(changed\) cm2\.updateConfig\(patch as any\);/);
 // whole skill scan synchronously (~1.3 s event-loop stall right after every restart).
 assert.doesNotMatch(server, /setTimeout\(\(\) => \{ try \{ recoverSkillsIfEmpty\(\); \} catch \{\} \}, \d/, 'no fixed-delay skill recovery that can fire mid-warm');
 assert.match(server, /warmInBackground\(\(count, ms\) => \{[\s\S]{0,200}recoverSkillsAfterWarm\(\)/, 'skill recovery runs when the sliced warm completes');
+
+// Desktop cold start (Dec 10 2026): the listener never idles on child-worker boot,
+// post-listen warmups wait for the UI's first request burst, and Electron builds
+// the main window while the gateway boots.
+assert.doesNotMatch(server, /await Promise\.allSettled\(\[\s*\n\s*earlyWorkerWarmups\?\.context/, 'the listener does not await child worker warmups');
+assert.match(server, /void Promise\.allSettled\(\[\s*\n\s*earlyWorkerWarmups\?\.context/, 'child worker warmups still run, unawaited');
+assert.match(server, /server\.on\('request', \(\) => noteGatewayRequest\(\)\);/, 'requests feed the startup quiet window');
+for (const [label, re] of [
+  ['skill warm', /whenRequestsQuiet\(\{ minDelayMs: 0 \}\)\.then\(\(\) => \{\s*\n\s*skillsManager\.warmInBackground/],
+  ['memory atoms', /whenRequestsQuiet\(\{ minDelayMs: 500 \}\)\.then\(\(\) => \{\s*\n\s*import\('\.\/memory-index\/memory-atoms-hybrid\.js'\)/],
+  ['internal watch', /whenRequestsQuiet\(\{ minDelayMs: 250 \}\)\.then\(\(\) => \{[\s\S]{0,120}internal watch callback entered/],
+  ['thread supervision', /whenRequestsQuiet\(\{ minDelayMs: 750 \}\)\.then\(\(\) => \{[\s\S]{0,120}thread supervision callback entered/],
+]) assert.match(server, re, `${label} waits for the UI request burst`);
+assert.match(startup, /whenRequestsQuiet\(\{ minDelayMs: delayMs \}\)\.then\(\(\) => \{\s*\n\s*try \{\s*\n\s*logGpuStatus\(\);/, 'GPU probe waits for the UI request burst');
+{
+  const main = read('electron/main.js');
+  const boot = main.slice(main.indexOf('app.whenReady().then(async () => {'));
+  assert.ok(boot.indexOf('createWindow({ deferLoad: true });') > 0 && boot.indexOf('createWindow({ deferLoad: true });') < boot.indexOf('await waitForGateway();'), 'the main window is created before the gateway wait');
+  assert.ok(boot.indexOf('loadMainWindow();') > boot.indexOf('await waitForGateway();'), 'the UI loads only after the gateway answers');
+  assert.match(main, /PROMETHEUS_GATEWAY_PORT_PRECHECK: String\(gatewayPortVerifiedFreeAt \|\| 0\)/, 'the launcher hands its port check to the supervisor');
+  const nodeLookup = main.slice(main.indexOf('function resolveSourceGatewayNode'), main.indexOf('function resolveSourceGatewayNode') + 1500);
+  assert.ok(nodeLookup.indexOf('for (const dir of') > 0 && nodeLookup.indexOf('for (const dir of') < nodeLookup.indexOf("'where.exe'"), 'the in-process PATH lookup runs before the where.exe fallback');
+}
+{
+  const cli = read('src/cli/index.ts');
+  assert.match(cli, /!explicitQuickRestart && !plannedRestart && !consumeFreshPortPrecheck\(\)\) await clearUnhealthyGatewayPort/, 'a fresh desktop port check skips only the first launch port scan');
+  assert.match(cli, /delete process\.env\.PROMETHEUS_GATEWAY_PORT_PRECHECK;/, 'the port precheck is one-shot and never reaches gateway children');
+}
+for (const file of ['src/config/config.ts', 'src/config/config-classic.ts']) {
+  assert.doesNotMatch(read(file), /const SECRET_FIELD_MAP: Array<\[string\[\], string\]> = \[/, `${file}: provider secret fields are not listed at import`);
+}
 
 console.log('gateway boot speed: all checks passed');

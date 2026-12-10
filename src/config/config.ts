@@ -102,7 +102,12 @@ export const DEFAULT_CONFIG: PrometheusConfig = STORAGE_LAYOUT.mode === 'canonic
   ? canonicalDefaults()
   : classic.DEFAULT_CONFIG;
 
-const SECRET_FIELD_MAP: Array<[string[], string]> = [
+// Built on first save, not at import: listing provider secret fields loads
+// every extension descriptor (~80-100ms of disk + schema work), which every
+// importer of config paid at startup, including the gateway supervisor.
+let secretFieldMap: Array<[string[], string]> | null = null;
+const getSecretFieldMap = (): Array<[string[], string]> => (secretFieldMap ??= buildSecretFieldMap());
+const buildSecretFieldMap = (): Array<[string[], string]> => [
   [['gateway', 'auth', 'token'], 'gateway.auth_token'],
   [['channels', 'telegram', 'botToken'], 'channels.telegram.botToken'],
   [['channels', 'discord', 'botToken'], 'channels.discord.botToken'],
@@ -143,7 +148,7 @@ function deepSet(obj: any, keys: string[], value: string): void {
 function migrateSecretsToCanonicalVault(config: PrometheusConfig): PrometheusConfig {
   const copy = clone(config) as any;
   const vault = getVault(CANONICAL_CONFIG_ROOT);
-  for (const [fieldPath, vaultKey] of SECRET_FIELD_MAP) {
+  for (const [fieldPath, vaultKey] of getSecretFieldMap()) {
     const value = deepGet(copy, fieldPath);
     if (!value || value.startsWith('vault:') || value.startsWith('env:') || value === '••••••••') continue;
     vault.set(vaultKey, value, 'config:migrate');

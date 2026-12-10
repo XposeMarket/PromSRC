@@ -60,6 +60,7 @@ import { markProviderStatus, markProviderStatusChecking, resolveProviderStatus }
 import { getProvider } from '../../providers/factory';
 import { startAutoSettleScheduler } from '../auto-settle';
 import { skipInPreview, isPreviewMode, logPreviewModeBanner } from '../runtime/preview-mode';
+import { whenRequestsQuiet } from '../runtime/startup-quiet-window';
 import type { LiveRuntimeSnapshot } from '../live-runtime-registry';
 
 function retireLegacySelfRepairStore(configDir: string): void {
@@ -282,7 +283,8 @@ let gpuProbeScheduled = false;
 export function scheduleGpuProbeAfterListen(delayMs = 3_000): void {
   if (gpuProbeScheduled) return;
   gpuProbeScheduled = true;
-  const gpuTimer = setTimeout(() => {
+  // nvidia-smi runs synchronously (~0.5s): also wait for a pause in requests.
+  void whenRequestsQuiet({ minDelayMs: delayMs }).then(() => {
     try {
       logGpuStatus();
       detectGpu();
@@ -290,8 +292,7 @@ export function scheduleGpuProbeAfterListen(delayMs = 3_000): void {
     } catch (err: any) {
       console.warn('[GPU] Deferred detection failed:', err?.message || err);
     }
-  }, delayMs);
-  if (typeof (gpuTimer as any).unref === 'function') (gpuTimer as any).unref();
+  });
 }
 
 export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot[]> {
