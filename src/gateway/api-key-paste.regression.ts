@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizePastedApiKey } from '../auth/api-key-normalize.js';
-import { mergeProviderAccountMaps, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
+import { detectApiKeyProvider, isPureSecretMask, normalizeLlmApiKeys, normalizePastedApiKey, normalizePastedSecret } from '../auth/api-key-normalize.js';
+import { mergeProviderAccountMaps, pickFreeAccountId, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from './provider-accounts.js';
 import { loadTokens, storeSetupToken } from '../auth/anthropic-oauth.js';
 import { checkOpenAIApiKey } from '../auth/openai-api-key-check.js';
 import { resolveAnthropicKeyAuthType } from '../auth/anthropic-key-probe.js';
@@ -57,6 +57,43 @@ assert.equal(detectApiKeyProvider('xai-abc'), 'xai');
   assert.equal(input.providers.openai.api_key, ` "${OAI}" `, 'input not mutated');
 }
 
+// ── Custom / local endpoints accept arbitrary secrets: only lossless clean-up ─
+{
+  const VALID_CUSTOM = ['mykey:abcdef123', 'apitoken:S3cr3tValue', 'abcSecret=xyz', 'dGVzdKEY==', 'p@ss w0rd', '*abc123', 'sk-abc123;'];
+  const input = {
+    provider: 'my_local',
+    providers: {
+      my_local: { api_key: '', accounts: {} as Record<string, any> },
+      openai: { api_key: `OPENAI_API_KEY="${OAI}"` },
+      anthropic: { api_key: `Bearer ${ANT}\n` },
+      xai: { api_key: '••••••••xai-AbC\n123' },
+      gemini: { api_key: ' "AIzaSyFakeKey_123" ' },
+      perplexity: { api_key: 'pplx-Fake123;' },
+    },
+  };
+  VALID_CUSTOM.forEach((key, i) => { input.providers.my_local.accounts[`a${i}`] = { id: `a${i}`, api_key: key }; });
+  input.providers.my_local.api_key = 'mykey:abcdef123';
+  const out: any = normalizeLlmApiKeys(input);
+  assert.equal(out.providers.my_local.api_key, 'mykey:abcdef123');
+  VALID_CUSTOM.forEach((key, i) => assert.equal(out.providers.my_local.accounts[`a${i}`].api_key, key, `custom key kept verbatim: ${key}`));
+  // Known providers still get the full clean-up.
+  assert.equal(out.providers.openai.api_key, OAI);
+  assert.equal(out.providers.anthropic.api_key, ANT);
+  assert.equal(out.providers.xai.api_key, 'xai-AbC123');
+  assert.equal(out.providers.gemini.api_key, 'AIzaSyFakeKey_123');
+  assert.equal(out.providers.perplexity.api_key, 'pplx-Fake123');
+  // The lossless subset: trim, zero-width, matching quotes, UI mask prefix.
+  assert.equal(normalizePastedSecret('  "p@ss w0rd"\n'), 'p@ss w0rd');
+  assert.equal(normalizePastedSecret(`\u200Bmykey:abc\uFEFF`), 'mykey:abc');
+  assert.equal(normalizePastedSecret('••••••••abcSecret=xyz'), 'abcSecret=xyz');
+  assert.equal(normalizePastedSecret('••••••••'), '••••••••', 'pure mask kept');
+  assert.equal(normalizePastedSecret('"abc'), '"abc', 'unmatched quote kept');
+  // Env-assignment stripping is uppercase shell style only, even for known providers.
+  assert.equal(normalizePastedApiKey('dGVzdKEY=='), 'dGVzdKEY==');
+  assert.equal(normalizePastedApiKey('abcSecret=xyz'), 'abcSecret=xyz');
+  assert.equal(normalizePastedApiKey('apitoken:S3cr3tValue'), 'apitoken:S3cr3tValue');
+}
+
 // ── storeSetupToken normalizes and stores both Anthropic formats ────────────
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-api-key-paste-'));
@@ -97,6 +134,19 @@ assert.deepEqual(
   { targetId: 'b', hasAccountsMap: true },
 );
 assert.equal(resolveAnthropicKeyTarget({ accounts: { b: {} } }, 'explicit').targetId, 'explicit');
+// The Connect field always sends an accountId ('default' on legacy installs):
+// with no accounts map that is the unscoped slot holding the subscription.
+assert.deepEqual(resolveAnthropicKeyTarget({ model: 'claude-opus-5-5' }, 'default'), { targetId: '', hasAccountsMap: false });
+assert.deepEqual(resolveAnthropicKeyTarget({ accounts: { default: { id: 'default' } } }, 'default'), { targetId: 'default', hasAccountsMap: true });
+
+// ── New account ids never reuse a live or removed account's slot ───────────
+assert.equal(pickFreeAccountId('anthropic_api_key_abcde', {}), 'anthropic_api_key_abcde');
+assert.equal(pickFreeAccountId('anthropic_api_key_abcde', { accounts: { anthropic_api_key_abcde: {} } }), 'anthropic_api_key_abcde_2');
+assert.equal(
+  pickFreeAccountId('anthropic_api_key_abcde', { accounts: { anthropic_api_key_abcde: {} }, removed_account_ids: ['anthropic_api_key_abcde_2'] }),
+  'anthropic_api_key_abcde_3',
+);
+assert.equal(pickFreeAccountId('x', { removed_account_ids: ['x'] }), 'x_2', 'tombstoned id is not reused');
 
 // ── A stale Settings Save cannot drop an account added elsewhere ────────────
 {
@@ -142,6 +192,16 @@ async function openAIKeyCheckCases(): Promise<void> {
   const router = fs.readFileSync(path.join(root, 'src/gateway/routes/settings.router.ts'), 'utf8');
   assert.match(router, /router\.post\('\/api\/openai\/models'/, 'desktop OpenAI Test/Refresh route exists');
   assert.match(router, /normalizeLlmApiKeys\(req\.body\?\.llm\)/, 'provider save normalizes pasted keys');
+  // Settings → Save (desktop and phone) posts llm to /api/settings/bulk.
+  const bulk = router.slice(router.indexOf("router.post('/api/settings/bulk'"));
+  assert.ok(bulk.length < router.length, 'bulk route exists');
+  assert.match(
+    bulk.slice(0, bulk.indexOf('router.', 10)),
+    /migrateAccountSecretsToVault\(normalizeLLMAccounts\(sanitizeLLMConfig\(normalizeLlmApiKeys\(body\.llm\)\)\)\)/,
+    'bulk Save normalizes pasted keys before the vault migration',
+  );
+  assert.match(router, /pickFreeAccountId\(slugAccountId\('anthropic'/, 'new Anthropic account id avoids live and removed ids');
+  assert.match(router, /if \(!probe\.authType\) \{ res\.json\(\{ success: false, error: probe\.error \}\); return; \}/, 'an unverified key (probe error) is never stored');
   // Phones open the same SettingsPage (mobile-router hands settings deep links
   // to the desktop document), so these fields cover both surfaces.
   const desktop = fs.readFileSync(path.join(root, 'web-ui/src/pages/SettingsPage.js'), 'utf8');
@@ -181,9 +241,17 @@ async function anthropicProbeCases(): Promise<void> {
   assert.deepEqual(await resolveAnthropicKeyAuthType(ANT_USER, { fetchImpl: antUserFetch }), { authType: 'api_key' });
   assert.deepEqual(await resolveAnthropicKeyAuthType(ANT_USER_SUB, { fetchImpl: antUserFetch }), { authType: 'setup_token' });
   assert.equal(storeSetupToken(fs.mkdtempSync(path.join(os.tmpdir(), 'prom-ant-user-')), ANT_USER).success, false, 'unverified sk-ant-user is not stored blind');
-  const bad = await resolveAnthropicKeyAuthType(OAI, { fetchImpl: fakeFetch });
+  const bad = await resolveAnthropicKeyAuthType('sk-AbC123legacyFormat', { fetchImpl: fakeFetch });
   assert.equal(bad.authType, undefined);
   assert.match(String(bad.error), /rejected this key \(401\/401\).*OpenAI API/);
+  // Clear OpenAI-only prefixes stop before contacting Anthropic.
+  for (const openAIKey of [OAI, 'sk-svcacct-Fake_1', 'sk-admin-Fake_2']) {
+    const callsBefore: number = calls.length;
+    const early = await resolveAnthropicKeyAuthType(openAIKey, { fetchImpl: fakeFetch });
+    assert.equal(early.authType, undefined);
+    assert.match(String(early.error), /OpenAI API instead/);
+    assert.equal(calls.length, callsBefore, `no Anthropic call for ${openAIKey.slice(0, 10)}`);
+  }
   assert.match(String((await resolveAnthropicKeyAuthType('xai-abc', { fetchImpl: fakeFetch })).error), /xAI key/);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-api-key-probe-'));
@@ -196,7 +264,39 @@ async function anthropicProbeCases(): Promise<void> {
   }
 }
 
+// ── Probe status handling: only 2xx/429 authenticate, 401/403 try the next style ─
+async function anthropicProbeStatusCases(): Promise<void> {
+  const KEY = 'sk-user-StatusProbe_1';
+  const stub = (statuses: number[]) => {
+    const seen: string[] = [];
+    const impl = (async (_url: string, init: any) => {
+      seen.push(init?.headers?.['x-api-key'] ? 'x-api-key' : 'bearer');
+      return new Response('{}', { status: statuses[Math.min(seen.length - 1, statuses.length - 1)] });
+    }) as unknown as typeof fetch;
+    return { impl, seen };
+  };
+  let s = stub([200]);
+  assert.deepEqual(await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl }), { authType: 'api_key' });
+  s = stub([401, 200]);
+  assert.deepEqual(await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl }), { authType: 'setup_token' });
+  assert.deepEqual(s.seen, ['x-api-key', 'bearer']);
+  s = stub([429]);
+  assert.deepEqual(await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl }), { authType: 'api_key' }, '429 = authenticated but rate limited');
+  for (const status of [500, 529, 400, 404, 408]) {
+    s = stub([status]);
+    const r = await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl });
+    assert.equal(r.authType, undefined, `HTTP ${status} must not count as authenticated`);
+    assert.match(String(r.error), new RegExp(`unavailable right now \\(HTTP ${status}\\)`));
+    assert.equal(s.seen.length, 1, `HTTP ${status} stops without trying another style`);
+  }
+  s = stub([403, 503]);
+  assert.match(String((await resolveAnthropicKeyAuthType(KEY, { fetchImpl: s.impl })).error), /HTTP 503/);
+  const timeout = (async () => { const e = new Error('timed out'); e.name = 'TimeoutError'; throw e; }) as unknown as typeof fetch;
+  assert.match(String((await resolveAnthropicKeyAuthType(KEY, { fetchImpl: timeout, timeoutMs: 2500 })).error), /within 2\.5s/);
+}
+
 openAIKeyCheckCases()
   .then(() => anthropicProbeCases())
+  .then(() => anthropicProbeStatusCases())
   .then(() => console.log('api-key-paste regression: OK'))
   .catch((err) => { console.error(err); process.exit(1); });

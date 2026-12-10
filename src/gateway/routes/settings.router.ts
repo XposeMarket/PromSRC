@@ -10,7 +10,7 @@ import { getConfig } from '../../config/config';
 import { getWorkspaceToolMode, normalizeWorkspaceToolMode } from '../../runtime/workspace-tool-mode.js';
 import { mainChatRoutePatch, parseMainChatRoute, preserveLiveMainChatRoute } from '../../config/main-chat-route.js';
 import { getVault } from '../../security/vault';
-import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from '../provider-accounts';
+import { ACCOUNT_AWARE_PROVIDERS, dropRemovedAccounts, mergeProviderAccountMaps, pickFreeAccountId, planRemoveProviderAccount, planUpdateProviderAccount, resolveAnthropicKeyTarget, shouldAddAnthropicKeyAccount } from '../provider-accounts';
 import { invalidateProviderStatusCache } from '../provider-status';
 import { preferConnectedAccountId } from '../../auth/provider-account-pool';
 import { getMCPManager } from '../mcp-manager';
@@ -2466,7 +2466,8 @@ router.post('/api/settings/bulk', async (req, res) => {
 
     let providerChanged = false;
     if (body.llm) {
-      const llmIncoming = migrateAccountSecretsToVault(normalizeLLMAccounts(sanitizeLLMConfig(body.llm)));
+      // Same as /api/settings/provider: normalize pasted keys before the vault migration.
+      const llmIncoming = migrateAccountSecretsToVault(normalizeLLMAccounts(sanitizeLLMConfig(normalizeLlmApiKeys(body.llm))));
       if (!llmIncoming?.provider) { res.status(400).json({ success: false, error: 'Missing llm.provider' }); return; }
       const currentLlm = current.llm || {};
       const llm = preserveMaskedProviderSecrets(llmIncoming, currentLlm);
@@ -2577,14 +2578,23 @@ router.post('/api/models/test', async (req, res) => {
 // POST /api/openai/models { api_key?, accountId? }: Settings → OpenAI API Test /
 // Refresh Models. Blank or masked key = the account's stored key.
 router.post('/api/openai/models', async (req, res) => {
-  const openaiCfg = ((getConfig().getConfig() as any).llm?.providers?.openai) || {};
-  const accountId = String(req.body?.accountId || openaiCfg.defaultAccountId || '').trim();
-  const stored = (accountId ? openaiCfg.accounts?.[accountId]?.api_key : undefined) || openaiCfg.api_key || '';
-  res.json(await checkOpenAIApiKey({
-    pasted: req.body?.api_key,
-    storedKey: String(getConfig().resolveSecret(stored) || ''),
-    endpoint: openaiCfg.endpoint,
-  }));
+  try {
+    const openaiCfg = ((getConfig().getConfig() as any).llm?.providers?.openai) || {};
+    const explicitId = String(req.body?.accountId || '').trim();
+    const accountId = explicitId || String(openaiCfg.defaultAccountId || '').trim();
+    const accountKey = accountId ? openaiCfg.accounts?.[accountId]?.api_key : undefined;
+    // The provider-level key is the legacy "default" account's key. Another
+    // explicitly chosen account without a key must not borrow it.
+    const mayUseProviderKey = !explicitId || explicitId === 'default';
+    const stored = accountKey || (mayUseProviderKey ? openaiCfg.api_key : '') || '';
+    res.json(await checkOpenAIApiKey({
+      pasted: req.body?.api_key,
+      storedKey: String((stored && getConfig().resolveSecret(stored)) || ''),
+      endpoint: openaiCfg.endpoint,
+    }));
+  } catch (err: any) {
+    res.json({ success: false, models: [], error: err?.message || String(err) });
+  }
 });
 
 // GET /api/auth/openai/status  — is the user connected via OAuth?
@@ -2846,10 +2856,10 @@ router.post('/api/auth/anthropic/setup-token', async (req, res) => {
     const takenLabels = new Set(Object.values<any>(nextAnthropic.accounts || {}).map((a) => String(a?.label || '').trim()));
     let label = baseLabel;
     for (let n = 2; takenLabels.has(label); n += 1) label = `${baseLabel} ${n}`;
-    const newId = slugAccountId('anthropic', isApiKey ? 'api_key' : baseLabel);
+    const newId = pickFreeAccountId(slugAccountId('anthropic', isApiKey ? 'api_key' : baseLabel), nextAnthropic);
     const stored = anthropicStoreSetupToken(configDir, token, newId, authType);
     if (!stored?.success) { res.json(stored); return; }
-    if (!hasAccountsMap && existing && !requestedId) {
+    if (!hasAccountsMap && existing && !targetId) {
       // Moving from one account to several: the synthesized "default" account
       // must keep resolving the subscription token from its own slot.
       const legacyDefault = String(nextAnthropic.defaultAccountId || 'default');

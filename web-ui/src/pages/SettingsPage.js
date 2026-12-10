@@ -3268,6 +3268,10 @@ function wireMaskedSecretFieldSelection(root = document) {
     if (!el || el.tagName !== 'INPUT' || el.type !== 'password') return;
     if (!/^[•●]+$/.test(String(el.value || ''))) return;
     setTimeout(() => { try { el.setSelectionRange(0, el.value.length); } catch { try { el.select(); } catch {} } }, 0);
+    // Safari: the mouseup of the focusing click would collapse the selection again.
+    const keepSelection = (e) => e.preventDefault();
+    el.addEventListener('mouseup', keepSelection, { once: true });
+    el.addEventListener('blur', () => el.removeEventListener('mouseup', keepSelection), { once: true });
   });
 }
 if (typeof document !== 'undefined') wireMaskedSecretFieldSelection();

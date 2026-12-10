@@ -207,17 +207,34 @@ export function mergeProviderAccountMaps(currentAccounts: unknown, incomingAccou
 /**
  * Which Anthropic account a pasted key targets. Legacy single-account installs
  * (no accounts map) keep their token in the unscoped vault slot, so the target
- * is '' (unscoped) there; otherwise the requested account, else the default.
+ * is '' (unscoped) there, also when the UI asks for the synthesized "default"
+ * account; otherwise the requested account, else the default.
  */
 export function resolveAnthropicKeyTarget(rawAnthropic: unknown, requestedId?: string): { targetId: string; hasAccountsMap: boolean } {
   const cfg = isPlainObject(rawAnthropic) ? rawAnthropic : {};
   const accounts = isPlainObject(cfg.accounts) ? cfg.accounts : null;
   const hasAccountsMap = !!accounts && Object.keys(accounts).length > 0;
   const requested = String(requestedId || '').trim();
+  if (requested === 'default' && !hasAccountsMap) return { targetId: '', hasAccountsMap };
   if (requested) return { targetId: requested, hasAccountsMap };
   if (!hasAccountsMap) return { targetId: '', hasAccountsMap };
   const preferred = String(cfg.defaultAccountId || '').trim();
   return { targetId: preferred && accounts![preferred] ? preferred : Object.keys(accounts!)[0], hasAccountsMap };
+}
+
+/**
+ * A new account id that is neither a current account nor a removed one
+ * (removed_account_ids tombstones), so it never reuses another account's vault slot.
+ */
+export function pickFreeAccountId(baseId: string, providerCfg: unknown): string {
+  const cfg = isPlainObject(providerCfg) ? providerCfg : {};
+  const taken = new Set<string>([
+    ...Object.keys(isPlainObject(cfg.accounts) ? cfg.accounts : {}),
+    ...idList(cfg.removed_account_ids),
+  ]);
+  let id = baseId;
+  for (let n = 2; taken.has(id); n += 1) id = `${baseId}_${n}`;
+  return id;
 }
 
 /**
