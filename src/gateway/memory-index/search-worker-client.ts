@@ -2,6 +2,7 @@ import path from 'path';
 import { RuntimeWorkerBroker, type RuntimeWorkerBrokerStatus } from '../process/runtime-worker-broker.js';
 import { scheduleMemoryIndexRefresh, type MemorySearchParams } from './index.js';
 import { acquireMemoryAccess } from './memory-access-gate.js';
+import { awaitPendingWarmup, type WarmupWaitOutcome } from './automatic-warmup-gate.js';
 
 export type MemorySearchWorkerKind = 'memory_search' | 'memory_search_project' | 'memory_search_timeline';
 
@@ -522,6 +523,16 @@ export function scheduleAutomaticMemorySearchWorkerWarmup(workspacePath: string,
     void warmAutomaticMemorySearchWorkers(resolvedWorkspacePath).catch(() => undefined);
   }, Math.max(0, Math.floor(delayMs)));
   automaticWarmupTimer.unref?.();
+}
+
+/** The in-flight automatic-slot warmup (startup or rewarm), or null when none is running. */
+export function getAutomaticMemoryWarmupInFlight(): Promise<void> | null {
+  return automaticWarmupPromise;
+}
+
+/** Wait (bounded) for an in-flight automatic warmup; resolves immediately when none is running. */
+export function awaitAutomaticMemoryWarmup(timeoutMs = 3_000, signal?: AbortSignal): Promise<WarmupWaitOutcome> {
+  return awaitPendingWarmup(automaticWarmupPromise, timeoutMs, signal);
 }
 
 export function getAutomaticMemorySearchWorkerStatus(): {

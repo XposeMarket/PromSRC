@@ -5949,6 +5949,15 @@ app.whenReady().then(async () => {
 
   // ── Step 2: Show loading splash + start gateway ────────────────────────
   const loader = createLoadingWindow();
+  // Closing the splash cancels boot (the hidden pre-created main window would
+  // otherwise keep the app alive); quitting runs before-quit's gateway drain.
+  let bootCancelled = false;
+  loader.once('closed', () => {
+    if (desktopStartupComplete || isQuitting) return;
+    bootCancelled = isQuitting = true;
+    app.quit();
+  });
+  const closeLoader = () => { if (!loader.isDestroyed()) loader.close(); };
   try {
     // safeStorage is available only after Electron is ready. Validate the
     // previous release's retained backup before starting normal app traffic.
@@ -5972,13 +5981,16 @@ app.whenReady().then(async () => {
     await waitForGateway();
     desktopStartupMark('gateway healthy');
     await rendererPrepared;
+    if (bootCancelled) return;
     loadMainWindow();
     desktopStartupComplete = true;
-    loader.close();
+    closeLoader();
     setupAutoUpdater();
     startCanonicalUpdateWatcher();
   } catch (err) {
-    loader.close();
+    if (bootCancelled) return;
+    isQuitting = true; // closing the loader below must not quit before the dialog
+    closeLoader();
     const lastOutput = getLastGatewayOutput();
     dialog.showErrorBox(
       'Prometheus — Startup Failed',

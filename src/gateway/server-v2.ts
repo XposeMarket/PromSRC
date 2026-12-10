@@ -443,7 +443,7 @@ startupMark('config directories ensured');
 
 // Start child-process warmups now. They run in separate processes, so they
 // overlap the synchronous skill scan and chat-router import below instead of
-// adding ~0.7s serially right before listen. The pre-listen await further down
+// adding ~0.7s serially right before listen. The unawaited settle further down
 // reuses these same in-flight promises (the warm functions are idempotent).
 // Background-agent snapshots are read here on the libuv pool (tens of MB on a
 // busy workspace) so startup recovery only parses them.
@@ -1195,6 +1195,8 @@ const secureOpenAiRealtimeProxy = secureBundle ? attachOpenAiRealtimeProxy(secur
 // Post-listen warmups wait for the UI's first request burst to pause.
 server.on('request', () => noteGatewayRequest());
 server.on('upgrade', () => noteGatewayRequest());
+secureBundle?.server.on('request', () => noteGatewayRequest());
+secureBundle?.server.on('upgrade', () => noteGatewayRequest());
 startupMark('http server created');
 initializeRuntimeProgressLease();
 startRuntimeHeartbeat();
@@ -1418,17 +1420,23 @@ async function startGatewayListeners(): Promise<void> {
   // The child workers keep booting in their own processes while this process
   // finishes startup and binds. The listener does not wait for them: on a
   // loaded data dir their cold boot took 1.8-2.0s of pure idle wait here
-  // (startup-timeline, Dec 9-10). Every consumer already waits for its own
-  // worker (context builds await broker.warmup(), memory search spawns or
-  // reuses its in-flight warm), so an early request queues behind the same
-  // promise instead of racing a half-started child.
-  void Promise.allSettled([
+  // (startup-timeline, Dec 9-10). Context builds await broker.warmup(), and
+  // automatic memory recall waits (capped at 3s) for an in-flight automatic
+  // warmup instead of skipping (prompt-context buildRetrievedMemoryContext).
+  // Startup-recovered turns also wait for these warmups, capped at 4s so a
+  // hung child cannot hold them (startupWorkersSettled, used after listen).
+  const startupWorkerWarmups = Promise.allSettled([
     earlyWorkerWarmups?.context ?? warmContextBuildWorkerPool(),
     // The optional SQLite/FTS first-query prewarms continue asynchronously so a
     // slow cold index cannot hold anything up.
     earlyWorkerWarmups?.memory ?? warmMemorySearchWorker(getConfig().getWorkspacePath(), { awaitPrewarm: false }),
     earlyWorkerWarmups?.automaticMemory ?? warmAutomaticMemorySearchWorkers(getConfig().getWorkspacePath(), { awaitPrewarm: false }),
-  ]).then(([contextWarmup, memoryWarmup, automaticMemoryWarmup]) => {
+  ]);
+  const startupWorkersSettled = Promise.race([
+    startupWorkerWarmups.then(() => undefined),
+    new Promise<void>((resolve) => { setTimeout(resolve, 4_000).unref?.(); }),
+  ]);
+  void startupWorkerWarmups.then(([contextWarmup, memoryWarmup, automaticMemoryWarmup]) => {
     if (contextWarmup.status === 'fulfilled') {
       console.log('[context-build] Worker pool prewarmed.');
       startupMark('context build workers prewarmed');
@@ -1488,8 +1496,10 @@ async function startGatewayListeners(): Promise<void> {
       : drainRecoveredBackgroundResults()
         .then((count) => { if (count) startupMark(`recovered background results delivered after listen (${count})`); })
         .catch((error) => console.warn('[runtime-recovery] Recovered background result delivery failed:', error?.message || error));
-    // Post-BOOT resumes (planned restart, goals) wait on the same gate.
-    setRecoveredBackgroundResultsGate(recoveredResultsQueued);
+    // Post-BOOT resumes (planned restart, goals) wait on the same gate, which
+    // also waits (capped) for the child worker warmups so recovered turns get recall.
+    const recoveryGate: Promise<void> = Promise.all([recoveredResultsQueued, startupWorkersSettled]).then(() => undefined);
+    setRecoveredBackgroundResultsGate(recoveryGate);
     // GPU probing shells out synchronously (nvidia-smi); run it once the gateway has been answering for a bit.
     scheduleGpuProbeAfterListen();
     // Pending approvals from turns that died long ago never resolve on their own.
@@ -1550,7 +1560,7 @@ async function startGatewayListeners(): Promise<void> {
     try { startHandoffSyntheticRuntimeFixture(); } catch {}
     // Accepted peer turns can die before the chat runtime registers. Drain
     // their durable queue independently of the interrupted-runtime ledger.
-    void recoveredResultsQueued.then(() => {
+    void recoveryGate.then(() => {
       try {
         const resumed = skipInPreview('detached-turn-resume') ? 0 : resumeDurableDetachedTurns({ runInteractiveTurn, broadcastWS });
         if (resumed) console.info(`[runtime-recovery] Resumed ${resumed} queued detached thread turn(s).`);
@@ -1617,14 +1627,15 @@ async function startGatewayListeners(): Promise<void> {
       };
       const firstDelayMs = delayForRuntime(recoveryQueue[0]);
       // After recovered background results are queued (see recoveredResultsQueued).
-      void recoveredResultsQueued.then(() => scheduleRecoveryDrain(firstDelayMs));
+      void recoveryGate.then(() => scheduleRecoveryDrain(firstDelayMs));
       startupMark(`foreground recovery deferred ${firstDelayMs}ms (${recoveryQueue.length} turn(s))`);
 
     }
-    if (!shuttingDown && !draining && !skipInPreview('mobile-main-chat-queue')) {
+    void recoveryGate.then(() => {
+      if (shuttingDown || draining || skipInPreview('mobile-main-chat-queue')) return;
       try { getChatRouterModule().startMobileMainChatQueue(() => !shuttingDown && !draining); }
       catch (error) { console.warn('[mobile-chat-queue] Startup failed:', error); }
-    }
+    });
     // Internal watches are durable, but their first scan can inspect task and
     // session state synchronously. Bind the listener first and give health and
     // restart clients a short scheduling window before starting that watcher;

@@ -829,6 +829,11 @@
       "seconds": 2
     },
     {
+      "name": "Verify automatic memory recall waits (capped) for an in-flight startup worker warmup instead of skipping",
+      "run": "npx tsx src/gateway/memory-index/automatic-warmup-gate.regression.ts",
+      "seconds": 2
+    },
+    {
       "name": "Verify module pack + code cache follow Node resolution and re-check changed files",
       "run": "node scripts/test-module-pack.mjs",
       "needs": ["backend"],

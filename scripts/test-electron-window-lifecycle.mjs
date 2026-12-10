@@ -26,9 +26,25 @@ function windowFixture({ destroyed = false, minimized = false } = {}) {
   };
 }
 
+// Splash fixture: close() destroys it and emits 'closed'; a second close() throws like Electron.
+function loaderFixture() {
+  const listeners = [];
+  let destroyed = false;
+  return {
+    once: (event, handler) => { if (event === 'closed') listeners.push(handler); },
+    isDestroyed: () => destroyed,
+    close() {
+      if (destroyed) throw new Error('Object has been destroyed');
+      destroyed = true;
+      listeners.splice(0).forEach((handler) => handler());
+    },
+  };
+}
+
 function harness({ lock = true, waitForGateway = async () => {} } = {}) {
   const handlers = new Map();
   let startup;
+  let loader;
   // windows = windows that load the app; deferred = hidden windows pre-created
   // while the gateway boots (they load only through loadMainWindow).
   let windows = 0;
@@ -50,7 +66,7 @@ function harness({ lock = true, waitForGateway = async () => {} } = {}) {
     },
     needsDependencySetup: () => false,
     getMissingPackages: () => [],
-    createLoadingWindow: () => ({ close() {} }),
+    createLoadingWindow: () => (loader = loaderFixture()),
     completePendingCanonicalValidation: async () => {},
     startNativeBrowserRpcServer: async () => {},
     startGateway: async () => { gateways++; },
@@ -71,6 +87,7 @@ function harness({ lock = true, waitForGateway = async () => {} } = {}) {
   lifecycle.runInContext(context);
   return {
     context, handlers,
+    loader: () => loader,
     start: () => startup(),
     counts: () => ({ windows, gateways, quits, startupErrors }),
     deferredWindows: () => deferred,
@@ -94,6 +111,7 @@ assert.equal(fixture.deferredWindows(), 1, 'startup pre-creates exactly one hidd
 releaseGateway();
 await starting;
 assert.deepEqual(fixture.counts(), { windows: 1, gateways: 1, quits: 0, startupErrors: 0 });
+assert.ok(fixture.loader().isDestroyed(), 'a successful boot closes the splash without quitting');
 
 const minimized = windowFixture({ minimized: true });
 fixture.setWindow(minimized);
@@ -133,4 +151,20 @@ const failed = harness({ waitForGateway: async () => { throw new Error('fixture 
 await failed.start();
 failed.handlers.get('second-instance')();
 assert.deepEqual(failed.counts(), { windows: 0, gateways: 1, quits: 1, startupErrors: 1 });
-console.log('electron window lifecycle: ok (startup, restore, reopen, activate, shutdown, single-instance)');
+// Closing the splash during boot quits (the hidden main window used to keep the
+// app alive and show it anyway, then a second loader.close() threw).
+for (const outcome of ['ready', 'failed']) {
+  let settleGateway;
+  const cancelled = harness({ waitForGateway: () => new Promise((resolve, reject) => {
+    settleGateway = outcome === 'ready' ? resolve : () => reject(new Error('gateway killed by quit'));
+  }) });
+  const booting = cancelled.start();
+  await new Promise(resolve => setImmediate(resolve));
+  cancelled.loader().close();
+  assert.equal(cancelled.counts().quits, 1, `closing the splash during boot quits (${outcome})`);
+  assert.equal(vm.runInContext('isQuitting', cancelled.context), true);
+  settleGateway();
+  await booting; // must not throw
+  assert.deepEqual(cancelled.counts(), { windows: 0, gateways: 1, quits: 1, startupErrors: 0 }, `a cancelled boot never loads the app (${outcome})`);
+}
+console.log('electron window lifecycle: ok (startup, restore, reopen, activate, shutdown, single-instance, splash cancel)');
