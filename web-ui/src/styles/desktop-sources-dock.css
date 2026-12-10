@@ -246,8 +246,10 @@ body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open){background:var(-
 body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel));color:var(--text);border:1px solid var(--border);border-radius:14px;display:flex;flex-direction:column;padding:0;gap:0;max-height:min(760px,calc(100dvh - 80px));overflow:hidden;box-shadow:0 14px 36px rgba(0,0,0,.45)}
 #right-panel.canvas-open #right-panel-open-canvas {display:none}
 
-/* The outer shell theme otherwise overrides the reference surface with !important. */
-body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open),body:not(.pm-mobile-active) #right-panel:not(.canvas-open) :is(#source-panel-shell,#source-panel-tabs,#source-panel-body,#right-panel-topbar),body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel)) !important}
+/* The outer shell theme otherwise overrides the reference surface with !important.
+   #project-session-section (the project card) is listed too: themes.css paints it var(--bg),
+   which left a dark band at the top of the themed Sources panel in project chats. */
+body:not(.pm-mobile-active) #right-panel.open:not(.canvas-open),body:not(.pm-mobile-active) #right-panel:not(.canvas-open) :is(#source-panel-shell,#source-panel-tabs,#source-panel-body,#right-panel-topbar,#project-session-section),body:not(.pm-mobile-active) #sources-minimized-panel .sources-minimized-card{background:var(--sources-surface,var(--panel)) !important}
 body:not(.pm-mobile-active) #right-panel #source-panel-tabs .source-panel-tab.is-active {color:var(--text) !important}
 body:not(.pm-mobile-active) #right-panel #source-panel-tabs .source-panel-tab.is-active::after {display:block!important;content:'';position:absolute;inset:auto 8px 0;height:2px;width:auto;background:var(--brand)!important;opacity:1}
 body:not(.pm-mobile-active) :is(#right-panel:not(.canvas-open),#sources-minimized-panel) .sh h3 {font:500 11.5px/1.4 'Segoe UI',system-ui,sans-serif!important}
