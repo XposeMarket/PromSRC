@@ -41,7 +41,7 @@ function loaderFixture() {
   };
 }
 
-function harness({ lock = true, waitForGateway = async () => {} } = {}) {
+function harness({ lock = true, waitForGateway = async () => {}, startNativeBrowserRpcServer = async () => {}, startGateway = async () => {} } = {}) {
   const handlers = new Map();
   let startup;
   let loader;
@@ -68,8 +68,8 @@ function harness({ lock = true, waitForGateway = async () => {} } = {}) {
     getMissingPackages: () => [],
     createLoadingWindow: () => (loader = loaderFixture()),
     completePendingCanonicalValidation: async () => {},
-    startNativeBrowserRpcServer: async () => {},
-    startGateway: async () => { gateways++; },
+    startNativeBrowserRpcServer,
+    startGateway: async () => { gateways++; await startGateway(); },
     waitForGateway,
     prepareSourceElectronRenderer: async () => {},
     createWindow: (options = {}) => {
@@ -166,5 +166,31 @@ for (const outcome of ['ready', 'failed']) {
   settleGateway();
   await booting; // must not throw
   assert.deepEqual(cancelled.counts(), { windows: 0, gateways: 1, quits: 1, startupErrors: 0 }, `a cancelled boot never loads the app (${outcome})`);
+}
+// Splash closed before startGateway (during the pre-gateway awaits): before-quit
+// already ran with no gateway, so boot must not spawn one or create a window.
+{
+  let releaseRpc;
+  const early = harness({ startNativeBrowserRpcServer: () => new Promise((resolve) => { releaseRpc = resolve; }) });
+  const booting = early.start();
+  await new Promise(resolve => setImmediate(resolve));
+  early.loader().close();
+  releaseRpc();
+  await booting;
+  assert.deepEqual(early.counts(), { windows: 0, gateways: 0, quits: 1, startupErrors: 0 }, 'a boot cancelled before startGateway never spawns the gateway');
+  assert.equal(early.deferredWindows(), 0, 'a boot cancelled before startGateway never creates the hidden window');
+}
+// Splash closed while startGateway runs: quit again (before-quit now sees the
+// gateway and drains it) and never create the hidden window.
+{
+  let releaseSpawn;
+  const spawning = harness({ startGateway: () => new Promise((resolve) => { releaseSpawn = resolve; }) });
+  const booting = spawning.start();
+  await new Promise(resolve => setImmediate(resolve));
+  spawning.loader().close();
+  releaseSpawn();
+  await booting;
+  assert.deepEqual(spawning.counts(), { windows: 0, gateways: 1, quits: 2, startupErrors: 0 }, 'a boot cancelled during startGateway re-quits to drain the spawned gateway');
+  assert.equal(spawning.deferredWindows(), 0, 'a boot cancelled during startGateway never creates the hidden window');
 }
 console.log('electron window lifecycle: ok (startup, restore, reopen, activate, shutdown, single-instance, splash cancel)');

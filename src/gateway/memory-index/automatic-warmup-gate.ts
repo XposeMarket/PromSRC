@@ -33,9 +33,16 @@ export async function awaitPendingWarmup(
 
 export interface AutomaticWorkerLoad { ready: number; active: number; queued: number }
 
+// Bound on re-check rounds (warmup, then each slot's first-query prewarm) so a
+// getter that keeps handing back already-settled promises cannot spin.
+const MAX_WARMUP_WAIT_ROUNDS = 8;
+
 /**
- * Decide whether automatic retrieval can run. When no slot is usable but a
- * warmup is in flight, wait for it (capped) and re-check instead of skipping.
+ * Decide whether automatic retrieval can run. When no slot is usable but
+ * warmup work is pending (the process warmup, then the first-query prewarm
+ * that keeps each fresh slot 'busy'), wait for it and re-check, repeating
+ * until a slot is usable, nothing is pending, the signal aborts, or ONE
+ * overall deadline (timeoutMs from the start of the wait) passes.
  */
 export async function resolveAutomaticWorkerReadiness<S extends AutomaticWorkerLoad>(deps: {
   getStatus: () => S;
@@ -47,7 +54,16 @@ export async function resolveAutomaticWorkerReadiness<S extends AutomaticWorkerL
   let status = deps.getStatus();
   if (usable(status)) return { usable: true, status, waited: 'none', waitMs: 0 };
   const startedAt = Date.now();
-  const waited = await awaitPendingWarmup(deps.getPendingWarmup(), deps.timeoutMs, deps.signal);
-  if (waited !== 'none') status = deps.getStatus();
+  const deadline = startedAt + Math.max(0, deps.timeoutMs);
+  let waited: WarmupWaitOutcome = 'none';
+  for (let round = 0; round < MAX_WARMUP_WAIT_ROUNDS && !usable(status); round++) {
+    const pending = deps.getPendingWarmup();
+    if (!pending) break;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) { waited = 'timeout'; break; }
+    waited = await awaitPendingWarmup(pending, remainingMs, deps.signal);
+    status = deps.getStatus();
+    if (waited !== 'settled') break;
+  }
   return { usable: usable(status), status, waited, waitMs: Date.now() - startedAt };
 }

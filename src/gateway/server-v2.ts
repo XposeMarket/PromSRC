@@ -1422,9 +1422,11 @@ async function startGatewayListeners(): Promise<void> {
   // loaded data dir their cold boot took 1.8-2.0s of pure idle wait here
   // (startup-timeline, Dec 9-10). Context builds await broker.warmup(), and
   // automatic memory recall waits (capped at 3s) for an in-flight automatic
-  // warmup instead of skipping (prompt-context buildRetrievedMemoryContext).
-  // Startup-recovered turns also wait for these warmups, capped at 4s so a
-  // hung child cannot hold them (startupWorkersSettled, used after listen).
+  // warmup and the slots' first-query prewarm instead of skipping
+  // (prompt-context buildRetrievedMemoryContext). Startup-recovered turns also
+  // wait for these process warmups, capped at 4s so a hung child cannot hold
+  // them (startupWorkersSettled, used after listen); their recall then waits
+  // for any still-running prewarm under its own 3s cap.
   const startupWorkerWarmups = Promise.allSettled([
     earlyWorkerWarmups?.context ?? warmContextBuildWorkerPool(),
     // The optional SQLite/FTS first-query prewarms continue asynchronously so a
@@ -1631,11 +1633,11 @@ async function startGatewayListeners(): Promise<void> {
       startupMark(`foreground recovery deferred ${firstDelayMs}ms (${recoveryQueue.length} turn(s))`);
 
     }
-    void recoveryGate.then(() => {
-      if (shuttingDown || draining || skipInPreview('mobile-main-chat-queue')) return;
+    // New mobile turns start at listen: their recall waits for the workers itself.
+    if (!shuttingDown && !draining && !skipInPreview('mobile-main-chat-queue')) {
       try { getChatRouterModule().startMobileMainChatQueue(() => !shuttingDown && !draining); }
       catch (error) { console.warn('[mobile-chat-queue] Startup failed:', error); }
-    });
+    }
     // Internal watches are durable, but their first scan can inspect task and
     // session state synchronously. Bind the listener first and give health and
     // restart clients a short scheduling window before starting that watcher;

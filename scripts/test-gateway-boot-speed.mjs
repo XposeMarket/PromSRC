@@ -272,7 +272,8 @@ assert.match(server, /const onMainListenerReady = \(\): void => \{\s*\n\s*startu
 assert.match(server, /void recoveryGate\.then\(\(\) => \{\s*\n\s*try \{\s*\n\s*const resumed = [^\n]*resumeDurableDetachedTurns\(/, 'detached turns resume after recovered results are queued');
 assert.match(server, /void recoveryGate\.then\(\(\) => scheduleRecoveryDrain\(firstDelayMs\)\);/, 'main-chat recovery starts after recovered results are queued');
 assert.match(server, /const recoveryGate: Promise<void> = Promise\.all\(\[recoveredResultsQueued, startupWorkersSettled\]\)/, 'the recovery gate also waits for the worker warmups');
-assert.match(server, /void recoveryGate\.then\(\(\) => \{\s*\n[^\n]*\n\s*try \{ getChatRouterModule\(\)\.startMobileMainChatQueue\(/, 'the mobile main-chat queue starts behind the recovery gate');
+assert.match(server, /\n\s*if \(!shuttingDown && !draining && !skipInPreview\('mobile-main-chat-queue'\)\) \{\s*\n\s*try \{ getChatRouterModule\(\)\.startMobileMainChatQueue\(/, 'the mobile main-chat queue starts at listen (its recall waits for the workers itself)');
+assert.doesNotMatch(server, /recoveryGate\.then\(\(\) => \{\s*\n[^\n]*\n\s*try \{ getChatRouterModule\(\)\.startMobileMainChatQueue\(/, 'new mobile turns are not held behind the recovery drain');
 // Post-BOOT resumes (planned-restart foreground turns, goals) wait on the same gate.
 assert.match(server, /const recoveredResultsQueued[\s\S]{0,900}\n\s*setRecoveredBackgroundResultsGate\(recoveryGate\);/, 'the listener hands its drain gate to the BOOT hook');
 {

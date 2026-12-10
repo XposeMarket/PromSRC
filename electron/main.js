@@ -5970,8 +5970,17 @@ app.whenReady().then(async () => {
   } catch (err) {
     writeGatewayLog(`[main] Native browser RPC unavailable: ${err && err.message ? err.message : err}\n`);
   }
+  // The splash may have been closed during the awaits above: before-quit has
+  // then already run with no gateway, so never spawn one now.
+  if (bootCancelled) return;
   try {
     await startGateway();
+    if (bootCancelled) {
+      // Closed while the gateway was spawning: quit again so before-quit now
+      // drains the gateway that did start.
+      app.quit();
+      return;
+    }
     // Reset the dev renderer cache while the gateway boots instead of after it is ready.
     const rendererPrepared = prepareSourceElectronRenderer();
     // Create the hidden main window (renderer process + preload) while the

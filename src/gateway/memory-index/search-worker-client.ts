@@ -2,7 +2,6 @@ import path from 'path';
 import { RuntimeWorkerBroker, type RuntimeWorkerBrokerStatus } from '../process/runtime-worker-broker.js';
 import { scheduleMemoryIndexRefresh, type MemorySearchParams } from './index.js';
 import { acquireMemoryAccess } from './memory-access-gate.js';
-import { awaitPendingWarmup, type WarmupWaitOutcome } from './automatic-warmup-gate.js';
 
 export type MemorySearchWorkerKind = 'memory_search' | 'memory_search_project' | 'memory_search_timeline';
 
@@ -525,14 +524,20 @@ export function scheduleAutomaticMemorySearchWorkerWarmup(workspacePath: string,
   automaticWarmupTimer.unref?.();
 }
 
-/** The in-flight automatic-slot warmup (startup or rewarm), or null when none is running. */
+/**
+ * Pending automatic-slot warmup work, or null when none is running: the
+ * in-flight process warmup (startup or rewarm) first; otherwise, settling when
+ * the first slot's first-query prewarm settles. A warmup started with
+ * awaitPrewarm:false settles while every fresh slot is still 'busy' with that
+ * prewarm (broker.run); the broker returns to 'ready' when the result arrives,
+ * before the prewarm promise resolves and clears itself, so a re-check after
+ * this settles sees ready > 0. The gate treats a rejection as settled.
+ */
 export function getAutomaticMemoryWarmupInFlight(): Promise<void> | null {
-  return automaticWarmupPromise;
-}
-
-/** Wait (bounded) for an in-flight automatic warmup; resolves immediately when none is running. */
-export function awaitAutomaticMemoryWarmup(timeoutMs = 3_000, signal?: AbortSignal): Promise<WarmupWaitOutcome> {
-  return awaitPendingWarmup(automaticWarmupPromise, timeoutMs, signal);
+  if (automaticWarmupPromise) return automaticWarmupPromise;
+  const prewarms = automaticSlots.flatMap((slot) => (slot.prewarmPromise ? [slot.prewarmPromise] : []));
+  if (prewarms.length === 0) return null;
+  return Promise.race(prewarms.map((prewarm) => prewarm.catch(() => undefined)));
 }
 
 export function getAutomaticMemorySearchWorkerStatus(): {

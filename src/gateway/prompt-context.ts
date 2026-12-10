@@ -835,7 +835,10 @@ export function routeMemorySearchMode(
     : { mode: 'no_search', reason: 'not_needed' };
 }
 
-// Cap on how long a turn waits for an in-flight automatic-worker warmup (cold child boot is ~1.5-2s).
+// One overall cap on how long a turn waits for pending automatic-worker warmup
+// work (cold child boot ~1.5-2s, then each slot's first-query prewarm). A
+// startup-recovered turn may already have waited up to 4s on the recovery gate,
+// so its worst case with a hung child is ~7s; accepted (bounded, hang-only).
 const AUTOMATIC_MEMORY_WARMUP_WAIT_MS = 3_000;
 
 export async function buildRetrievedMemoryContext(
@@ -851,8 +854,9 @@ export async function buildRetrievedMemoryContext(
   const startedAt = Date.now();
   const budgetMs = automatic ? automaticMemorySearchBudgetMs() : undefined;
   if (automatic) {
-    // A turn that starts while the startup warmup is still booting the slots
-    // (the listener no longer waits for it) waits for it instead of skipping recall.
+    // A turn that starts while the startup warmup is still booting the slots or
+    // running their first-query prewarm (the listener no longer waits for
+    // either) waits for that work instead of skipping recall.
     const readiness = await resolveAutomaticWorkerReadiness({
       getStatus: getAutomaticMemorySearchWorkerStatus,
       getPendingWarmup: getAutomaticMemoryWarmupInFlight,
