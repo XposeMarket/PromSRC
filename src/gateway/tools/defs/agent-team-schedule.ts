@@ -1378,6 +1378,7 @@ export function getAgentTeamScheduleTools(): any[] {
             notify_origin: { type: 'boolean', description: 'Detached send: wake this chat with a "[thread reply]" message when the target finishes, so you can end your turn. Default true.' },
             requires_response: { type: 'boolean', description: 'For steer: whether the live worker should respond. Default true.' },
             history_limit: { type: 'number', description: 'For read: maximum recent messages, default 60, max 200.' },
+            verbose: { type: 'boolean', description: 'read/status/list/find: include full per-message tool/process telemetry. Default false (role, time, content, files/media only).' },
             include_history: { type: 'boolean', description: 'For status: include recent messages.' },
             include_terminal: { type: 'boolean', description: 'For supervisions: include completed/blocked/failed/cancelled records. Default true.' },
             include_automated: { type: 'boolean', description: 'For list: include scheduled automation sessions.' },

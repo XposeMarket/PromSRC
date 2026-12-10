@@ -25,8 +25,41 @@ export type PromptSignalToolCategory =
  * `anyOf` terms are weak evidence (1 point each). `noneOf` is a hard exclusion.
  * A score of 4 is intentionally the normal threshold so a generic single noun
  * does not expose a large tool surface.
+ *
+ * A category may list several configs (variants); it matches when any variant
+ * matches on its own score and exclusions. Use this when strong phrases need
+ * fewer exclusions than the weak word evidence of the same category.
  */
-export const TOOL_CATEGORY_PROMPT_SIGNALS: Readonly<Record<PromptSignalToolCategory, PromptSignalConfig>> = Object.freeze({
+export type PromptSignalCategoryConfig = PromptSignalConfig | readonly PromptSignalConfig[];
+
+/** Threads/chats that live in other apps: never a Prometheus session. */
+const OTHER_APP_THREAD_EXCLUSIONS: readonly string[] = [
+  'browser session', 'desktop session', 'terminal session',
+  'twitter thread', 'x thread', 'thread on x', 'tweet thread', 'email thread', 'gmail thread',
+  'slack thread', 'slack chat', 'discord thread', 'discord threads', 'discord chat',
+  'reddit thread', 'pr review thread', 'pr review threads', 'unresolved review thread',
+  'unresolved review threads', 'review thread on the pr', 'review threads on the pr',
+  'comment thread', 'pr thread', 'whatsapp chat', 'telegram chat',
+];
+
+/** Chat-UI / threading / auth nouns of ordinary code work. */
+const CODE_UI_CHAT_THREAD_NOUNS: readonly string[] = [
+  'chat ui', 'chat composer', 'chat input', 'chat bubble', 'chat component', 'chat css',
+  'chat panel', 'chat window', 'chat widget', 'chat mockup', 'thread pool', 'worker thread',
+  'session cookie', 'session token', 'session middleware',
+];
+
+/**
+ * "<qualifier> chat <ui noun>" as one compound ("the original chat UI
+ * mockup") describes a UI artifact. The UI noun must directly follow the
+ * qualified phrase; "the planning thread about the chat UI redesign" still
+ * matches the strong variant.
+ */
+const QUALIFIED_CHAT_UI_COMPOUNDS: readonly string[] = ['original', 'other', 'previous', 'earlier', 'planning', 'orchestrator']
+  .flatMap((qualifier) => ['ui', 'composer', 'input', 'bubble', 'component', 'css', 'panel', 'window', 'widget', 'mockup']
+    .map((noun) => `${qualifier} chat ${noun}`));
+
+export const TOOL_CATEGORY_PROMPT_SIGNALS: Readonly<Record<PromptSignalToolCategory, PromptSignalCategoryConfig>> = Object.freeze({
   automation_scheduling: {
     phrases: [
       'schedule a job', 'schedule job', 'scheduled job', 'recurring job', 'cron job',
@@ -94,23 +127,64 @@ export const TOOL_CATEGORY_PROMPT_SIGNALS: Readonly<Record<PromptSignalToolCateg
     minScore: 4,
   },
 
-  automation_sessions: {
-    phrases: [
-      'other chat', 'another chat', 'previous chat', 'previous conversation',
-      'find our discussion', 'where did we leave off', 'send this to the other chat',
-      'continue the previous conversation', 'thread history', 'prometheus thread',
-      'prometheus session', 'thread ops', 'prometheus_thread_ops',
-    ],
-    allOf: [
-      ['chat', 'send'], ['chat', 'steer'], ['chat', 'continue'], ['chat', 'find'],
-      ['conversation', 'find'], ['conversation', 'continue'], ['conversation', 'history'],
-      ['thread', 'create'], ['thread', 'list'], ['thread', 'inspect'], ['thread', 'steer'],
-      ['thread', 'history'], ['session', 'create'], ['session', 'list'], ['session', 'steer'],
-    ],
-    anyOf: ['chat', 'conversation', 'thread', 'session'],
-    noneOf: ['browser session', 'desktop session', 'terminal session'],
-    minScore: 4,
-  },
+  // Two variants; the category matches when either does.
+  //  - strong: qualified Prometheus-chat phrases ("planning thread", "other
+  //    chats", "thread ops"). They name a Prometheus session outright, so a
+  //    code/UI noun elsewhere in the request ("...about the chat UI redesign")
+  //    must not veto them.
+  //  - weak: verb + chat/thread/session word pairs and bare nouns. These are
+  //    ambiguous with ordinary code/UI work ("Review the chat composer code"),
+  //    so they also carry the code/UI exclusions.
+  // Other-app threads (Twitter, email, Slack, PR review threads) exclude both.
+  automation_sessions: [
+    {
+      phrases: [
+        'other chat', 'another chat', 'previous chat', 'previous conversation',
+        'find our discussion', 'where did we leave off', 'send this to the other chat',
+        'continue the previous conversation', 'thread history', 'prometheus thread',
+        'prometheus session', 'thread ops', 'prometheus_thread_ops',
+        // Reading earlier Prometheus chats (Dec 9 2026: "Review the planning
+        // threads" got no thread-ops hint and the model grepped audit JSON).
+        // Chat/thread must carry a qualifier (other/previous/earlier/planning/
+        // original/orchestrator): bare "our chat", "that thread", "last chat"
+        // or "planning" + chat are ordinary code asks ("Can you review our
+        // chat implementation?", "That thread is blocking the event loop",
+        // "We are planning a chat feature").
+        'other chats', 'other thread', 'other threads', 'previous thread', 'previous threads',
+        'previous chats', 'earlier chat', 'earlier chats', 'earlier thread', 'earlier threads',
+        'original chat', 'original thread', 'chat that started', 'thread that started',
+        'planning thread', 'planning threads', 'planning chat', 'planning chats',
+        'thread from the planning', 'threads from the planning',
+        'chat from the planning', 'chats from the planning',
+        'orchestrator chat', 'orchestrator thread', 'our other chat', 'our other chats',
+      ],
+      noneOf: [
+        ...OTHER_APP_THREAD_EXCLUSIONS,
+        // A qualifier glued to a UI noun is a UI artifact, not a session:
+        // "Look at the original chat UI mockup".
+        ...QUALIFIED_CHAT_UI_COMPOUNDS,
+      ],
+      minScore: 4,
+    },
+    {
+      allOf: [
+        ['chat', 'send'], ['chat', 'steer'], ['chat', 'continue'], ['chat', 'find'], ['chats', 'find'],
+        ['conversation', 'find'], ['conversation', 'continue'], ['conversation', 'history'],
+        ['thread', 'create'], ['thread', 'list'], ['thread', 'inspect'], ['thread', 'steer'],
+        ['thread', 'history'], ['threads', 'find'], ['threads', 'list'],
+        ['session', 'create'], ['session', 'list'], ['session', 'steer'], ['sessions', 'list'],
+      ],
+      anyOf: ['chat', 'chats', 'conversation', 'thread', 'threads', 'session'],
+      noneOf: [
+        ...OTHER_APP_THREAD_EXCLUSIONS,
+        // Code/UI nouns: the Prometheus chat UI, a worker thread or a Discord
+        // bot channel, not a session.
+        ...CODE_UI_CHAT_THREAD_NOUNS,
+        'discord channel',
+      ],
+      minScore: 4,
+    },
+  ],
 
   runtime_admin: {
     phrases: [
@@ -238,8 +312,9 @@ export function detectPromptSignalToolCategories(input: string): Set<PromptSigna
   const text = String(input || '').trim();
   if (!text || isMeaningQuestion(text)) return categories;
 
-  for (const [category, signals] of Object.entries(TOOL_CATEGORY_PROMPT_SIGNALS) as Array<[PromptSignalToolCategory, PromptSignalConfig]>) {
-    if (evaluatePromptSignals(signals, text).matched) categories.add(category);
+  for (const [category, signals] of Object.entries(TOOL_CATEGORY_PROMPT_SIGNALS) as Array<[PromptSignalToolCategory, PromptSignalCategoryConfig]>) {
+    const variants: readonly PromptSignalConfig[] = Array.isArray(signals) ? signals : [signals as PromptSignalConfig];
+    if (variants.some((variant) => evaluatePromptSignals(variant, text).matched)) categories.add(category);
   }
 
   // Clock-only scheduling language is grammatical rather than lexical (for

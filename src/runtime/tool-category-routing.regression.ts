@@ -63,6 +63,21 @@ const CASES: Case[] = [
   { id: 'session-natural-thread-ops', message: 'Talk with me about the other chat and where we left off.', expected: ['automation_sessions'] },
   { id: 'session-natural-thread-topic', message: 'I want to look into the thread history.', expected: ['automation_sessions'] },
   { id: 'session-explicit-thread-ops', message: 'Use Prometheus Thread Ops to list active sessions.', expected: ['automation_sessions'] },
+  // Dec 9 2026: reading earlier Prometheus chats must point at thread ops.
+  { id: 'session-planning-threads-dec9', message: 'Can we look at the original reference art vs the current world and stuff. Review the planning threads etc', expected: ['automation_sessions'] },
+  { id: 'session-chat-that-started', message: 'Read the chat that started it.', expected: ['automation_sessions'] },
+  { id: 'session-review-other-chats', message: 'Review our other chats about the world map.', expected: ['automation_sessions'] },
+  { id: 'session-thread-ops-bare', message: 'Thread ops tool', expected: ['automation_sessions'] },
+  { id: 'session-planning-thread-discord', message: 'Summarize the planning thread about the Discord integration', expected: ['automation_sessions'] },
+  { id: 'session-review-threads-planning', message: 'Review threads from the planning session', expected: ['automation_sessions'] },
+  { id: 'negative-twitter-thread', message: 'Summarize this Twitter thread about Nvidia earnings.', negative: true },
+  // A qualified Prometheus-thread phrase wins over a code/UI noun elsewhere.
+  { id: 'session-planning-thread-chat-ui', message: 'Review the planning thread about the chat UI redesign', expected: ['automation_sessions'] },
+  { id: 'session-earlier-chat-composer', message: 'Read the earlier chat where we planned the chat composer', expected: ['automation_sessions'] },
+  { id: 'session-other-chats-worker-thread', message: 'Review our other chats about the worker thread crash', expected: ['automation_sessions'] },
+  { id: 'session-planning-thread-session-cookie', message: 'Read the planning thread about the session cookie bug', expected: ['automation_sessions'] },
+  { id: 'session-orchestrator-thread-chat-input', message: 'Check the orchestrator thread for the chat input fix', expected: ['automation_sessions'] },
+  { id: 'session-original-chat-discord-channel', message: 'Read the original chat about the Discord channel bot', expected: ['automation_sessions'] },
   // Provider-specific names are resolved by the connected-only extension
   // planner; the pure keyword router must not expose a provider by name.
   { id: 'external-my-github-without-planner', message: 'Check my GitHub notifications.', negative: true },
@@ -131,6 +146,31 @@ function promptSnapshot(categories: Set<string>): { chars: number; tokens: numbe
 }
 
 const failures: Array<{ id: string; expected: string[]; actual: string[] }> = [];
+// Ordinary code/UI work that mentions chat/thread/session may legitimately
+// route to workspace tools, but must never suggest automation_sessions.
+const NOT_SESSION_CASES = [
+  'Review the chat composer code',
+  'Review this chat UI on mobile',
+  'Read the chat input component and fix the bug',
+  'Check the thread pool size in the worker',
+  'Can you review the chat bubble CSS',
+  'Read the box thread file',
+  'Read the session cookie middleware',
+  'Look at the original chat UI mockup',
+  // Unqualified our/that/last chat|thread and "planning" + chat/thread.
+  'Can you review our chat implementation?',
+  'Add emoji support to our chat app',
+  'That thread is blocking the event loop',
+  'We are planning a chat feature for the app',
+  'I am planning to make the queue thread safe',
+  'Fix the last chat message rendering bug',
+  'Our chats load slowly on mobile, profile the API',
+];
+for (const message of NOT_SESSION_CASES) {
+  const actual = operational(detectKeywordToolCategories(message));
+  assert.equal(actual.includes('automation_sessions'), false, `code/UI prompt must not route to automation_sessions: ${message} -> ${actual.join(',')}`);
+}
+
 let positiveRequired = 0;
 let positiveExact = 0;
 let negativeClean = 0;

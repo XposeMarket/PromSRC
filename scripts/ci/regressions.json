@@ -311,6 +311,11 @@
       "seconds": 4
     },
     {
+      "name": "Verify thread ops compact read",
+      "run": "npx tsx src/gateway/threads/thread-ops-read-compact.regression.ts",
+      "seconds": 4
+    },
+    {
       "name": "Verify provider-facing tool category provisioning",
       "run": "npm run test:tool-category-provisioning && npm run test:tool-category-activation && npm run test:tool-category-switch-model && npm run test:background-spawn-tool-surface && npm run test:tool-category-retention",
       "seconds": 5

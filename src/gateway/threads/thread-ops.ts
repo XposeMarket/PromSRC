@@ -231,11 +231,56 @@ function compactSessionSummary(session: any): Record<string, any> {
   };
 }
 
-function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit = 40): Record<string, any> {
+/**
+ * Default read shape: what was said, when, and what files/media it produced.
+ * Per-message process/trace telemetry made a 200-message read ~770 KB
+ * (Dec 9 2026); verbose:true restores it for debugging a run.
+ * fileChanges keeps the counts and each file's path/status (no diff previews).
+ */
+export function compactThreadHistoryMessage(message: any): Record<string, any> {
+  const out: Record<string, any> = {
+    role: message?.role,
+    timestamp: message?.timestamp,
+    content: message?.content,
+  };
+  if (message?.messageKind) out.messageKind = message.messageKind;
+  const fileChanges = compactFileChanges(message?.fileChanges);
+  if (fileChanges) out.fileChanges = fileChanges;
+  for (const key of ['canvasFiles', 'artifacts', 'generatedImages', 'generatedVideos'] as const) {
+    const value = message?.[key];
+    if (Array.isArray(value) ? value.length > 0 : value) out[key] = value;
+  }
+  return out;
+}
+
+/** Per-message cap on listed files; a large refactor turn can touch hundreds. */
+export const COMPACT_FILE_CHANGES_LIMIT = 20;
+
+function compactFileChanges(value: any): Record<string, any> | undefined {
+  const files = Array.isArray(value?.files) ? value.files : Array.isArray(value) ? value : [];
+  if (!files.length) return undefined;
+  const listed = files.slice(0, COMPACT_FILE_CHANGES_LIMIT);
+  return {
+    ...(value?.summary ? { summary: value.summary } : {}),
+    files: listed.map((file: any) => {
+      const entry: Record<string, any> = { path: file?.displayPath || file?.path, status: file?.status };
+      if (file?.oldPath) entry.oldPath = file.oldPath;
+      return entry;
+    }),
+    ...(files.length > listed.length ? { omittedFiles: files.length - listed.length } : {}),
+  };
+}
+
+function sessionSnapshot(sessionId: string, includeHistory = false, historyLimit = 40, verbose = false): Record<string, any> {
   const session = getSession(sessionId);
   const runtime = activeRuntimeForSession(sessionId);
-  const history = includeHistory
-    ? getHistory(sessionId).slice(-Math.max(1, Math.min(200, historyLimit))).map((message: any) => ({
+  const recent = includeHistory
+    ? getHistory(sessionId).slice(-Math.max(1, Math.min(200, historyLimit)))
+    : undefined;
+  const history = recent && !verbose
+    ? recent.map(compactThreadHistoryMessage)
+    : recent
+    ? recent.map((message: any) => ({
         role: message.role,
         content: message.content,
         timestamp: message.timestamp,
@@ -1003,7 +1048,7 @@ export async function executePrometheusThreadOps(
 
   if (action === 'read' || action === 'status') {
     return {
-      session: sessionSnapshot(targetSessionId, action === 'read' || args?.include_history === true, Number(args?.history_limit) || 60),
+      session: sessionSnapshot(targetSessionId, action === 'read' || args?.include_history === true, Number(args?.history_limit) || 60, args?.verbose === true),
       supervisions: listThreadSupervisions({ targetSessionId, includeTerminal: true }),
     };
   }

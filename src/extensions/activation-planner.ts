@@ -125,63 +125,118 @@ function normalizeAliasCandidate(value: unknown): string {
   return normalizePromptSignalText(value);
 }
 
+const GENERIC_EXTENSION_TRIGGER_WORDS = new Set([
+  'api', 'app', 'apps', 'connector', 'connectors', 'service', 'services', 'tool', 'tools', 'use',
+  'thread', 'threads', 'conversation', 'conversations', 'session', 'sessions', 'message', 'messages',
+  'chat', 'chats', 'status', 'statuses', 'state', 'account', 'accounts', 'file', 'files', 'page', 'pages',
+  'record', 'records', 'activity', 'activities', 'the', 'and', 'all', 'by', 'of', 'me', 'or',
+  'for', 'with', 'from', 'read only', 'read only default',
+  // Capability/tag words that describe a broad domain rather than one app.
+  // "review the code", "search the web", "check the history", "add a note"
+  // are not GitHub, Brave, Slack or Obsidian requests.
+  'code', 'history', 'notifications', 'research', 'web', 'local', 'browser',
+  'desktop', 'automation', 'official', 'knowledge', 'request', 'requests', 'pull',
+  'note', 'notes', 'markdown', 'docs', 'google', 'workspace', 'browser session',
+  'official api', 'api key', 'desktop auth', 'base', 'content', 'entry', 'info',
+  'events', 'event', 'recent', 'owned', 'personalized', 'member', 'usage', 'user', 'users',
+  'username', 'profile', 'properties', 'property', 'space', 'spaces', 'workflow', 'team', 'teams',
+  'limit', 'lists', 'following',
+  // Action verbs. Tool contract names are verb_object strings
+  // (connector_github_create_review, x_api_get_liked_posts); their verbs are
+  // everyday words, so only the object nouns become triggers. On Dec 9 2026
+  // "Review the planning threads" suggested GitHub ("review") and X ("liked")
+  // instead of Prometheus thread ops. "post"/"posts" are deliberately NOT
+  // here: they are the object noun of *_create_post/*_get_posts on X,
+  // LinkedIn, Reddit, Slack and Instagram, so every such connector keeps
+  // "post" as a trigger (same as before Dec 9).
+  'create', 'get', 'gets', 'list', 'update', 'delete', 'remove', 'send', 'add', 'review',
+  'like', 'likes', 'liked', 'liking', 'unlike', 'run', 'runs', 'check', 'checks', 'close',
+  'merge', 'set', 'fetch', 'read', 'reads', 'write', 'writes', 'writeback', 'search',
+  'searches', 'find', 'comment', 'reply', 'submit', 'prepare', 'modify', 'moderate',
+  'manage', 'assign', 'cancel', 'connect', 'sync', 'select', 'follow', 'unfollow', 'block',
+  'unblock', 'mute', 'unmute', 'pin', 'unpin', 'unrepost', 'reposted',
+]);
+
+function isGenericTriggerWord(value: string): boolean {
+  return GENERIC_EXTENSION_TRIGGER_WORDS.has(value) || GENERIC_EXTENSION_ALIASES.has(value);
+}
+
+/**
+ * Identity aliases: the extension's own id/name, connection aliases and
+ * activation aliases are always kept; manifest tags are descriptive and pass
+ * the same generic-word stoplist as derived triggers (GitHub's "code" tag,
+ * Obsidian's "notes"/"local"/"knowledge" tags are not identities).
+ */
 function extensionMessageAliases(extension: PrometheusExtensionRuntimeRecord): string[] {
   const manifest = extension.manifest;
-  const values = [
+  const identity = [
     extension.id,
     manifest?.id,
     manifest?.name,
-    ...(manifest?.tags || []),
     ...(manifest?.connection?.aliases || []),
     manifest?.connection?.providerApp?.provider,
     ...(extension.activation?.aliases || []),
   ];
   const aliases = new Set<string>();
-  for (const value of values) {
+  const add = (value: unknown, stoplist: boolean) => {
     const alias = normalizeAliasCandidate(value);
-    if (!alias || alias.length < 3 || GENERIC_EXTENSION_ALIASES.has(alias)) continue;
+    if (!alias || alias.length < 3 || GENERIC_EXTENSION_ALIASES.has(alias)) return;
+    if (stoplist && isGenericTriggerWord(alias)) return;
     aliases.add(alias);
-  }
+  };
+  for (const value of identity) add(value, false);
+  for (const tag of manifest?.tags || []) add(tag, true);
   return [...aliases].sort((left, right) => right.length - left.length || left.localeCompare(right));
 }
 
-const GENERIC_EXTENSION_TRIGGER_WORDS = new Set([
-  'api', 'app', 'apps', 'connector', 'connectors', 'create', 'delete', 'get', 'gets', 'list', 'lists', 'read', 'reads',
-  'search', 'searches', 'service', 'services', 'tool', 'tools', 'update', 'use', 'write', 'writes',
-  'thread', 'threads', 'conversation', 'conversations', 'session', 'sessions', 'message', 'messages',
-  'chat', 'chats', 'status', 'statuses', 'state', 'account', 'accounts', 'file', 'files', 'page', 'pages',
-  'record', 'records', 'activity', 'activities', 'the', 'and',
-  'for', 'with', 'from', 'read only', 'read only default',
-]);
-
 function addTriggerWord(set: Set<string>, raw: unknown): void {
   const value = normalizeAliasCandidate(raw);
-  if (!value || value.length < 2 || GENERIC_EXTENSION_TRIGGER_WORDS.has(value)) return;
+  if (!value || value.length < 2 || isGenericTriggerWord(value)) return;
   set.add(value);
   // Contract names commonly use plural or snake_case forms. Keep both the
   // readable phrase and a light singular/abbreviation variant so "PR",
   // "commits", and "deployments" are natural triggers.
   for (const word of value.split(' ')) {
-    if (word.length < 3 || GENERIC_EXTENSION_TRIGGER_WORDS.has(word)) continue;
+    if (word.length < 3 || isGenericTriggerWord(word)) continue;
     set.add(word);
     if (word.endsWith('ies')) {
       const singular = `${word.slice(0, -3)}y`;
-      if (!GENERIC_EXTENSION_TRIGGER_WORDS.has(singular)) set.add(singular);
+      if (!isGenericTriggerWord(singular)) set.add(singular);
     } else if (word.endsWith('s') && !word.endsWith('ss')) {
       const singular = word.slice(0, -1);
-      if (!GENERIC_EXTENSION_TRIGGER_WORDS.has(singular)) set.add(singular);
+      if (!isGenericTriggerWord(singular)) set.add(singular);
     }
   }
-  if (/\bpull requests?\b/.test(value)) set.add('pr');
-  if (/\bprs\b/.test(value)) set.add('pr');
+  if (/\bpull requests?\b/.test(value) || /\bprs?\b/.test(value)) {
+    set.add('pr');
+    set.add('prs');
+  }
 }
 
+/**
+ * Object nouns from a tool contract name. The connector prefix, the
+ * extension id tokens, "api" and stoplisted verbs/generic words are dropped:
+ * connector_github_list_repos -> repos; x_api_get_liked_posts -> posts;
+ * connector_github_create_review -> (nothing).
+ */
+function toolNameTriggerWords(toolName: string, extensionId: string): string[] {
+  const idTokens = new Set(normalizeAliasCandidate(extensionId).split(' ').filter(Boolean));
+  return normalizeAliasCandidate(toolName)
+    .split(' ')
+    .filter((word) => word && word !== 'connector' && word !== 'api' && !idTokens.has(word))
+    .filter((word) => !isGenericTriggerWord(word));
+}
+
+/**
+ * Message triggers for a connected extension: its identity aliases plus
+ * nouns from its declared capabilities, tags and tool contract names, after
+ * the generic-word/verb stoplist above.
+ */
 function extensionMessageTriggerAliases(extension: PrometheusExtensionRuntimeRecord): string[] {
   const aliases = new Set(extensionMessageAliases(extension));
   const manifest = extension.manifest;
   const values: unknown[] = [
     ...(extension.contracts?.capabilities || []),
-    ...(extension.contracts?.tools || []),
     ...(manifest?.tags || []),
     ...((manifest as any)?.connection?.requestedCapabilities || []).flatMap((item: any) => [item?.id, item?.label]),
   ];
@@ -192,6 +247,10 @@ function extensionMessageTriggerAliases(extension: PrometheusExtensionRuntimeRec
       .replace(new RegExp(`^${escapeRegExp(normalizeAliasCandidate(extension.id))}\\s+`), '')
       .trim();
     addTriggerWord(aliases, withoutPrefix);
+  }
+  // Tool names contribute single nouns only, never verb_object phrases.
+  for (const toolName of extension.contracts?.tools || []) {
+    for (const word of toolNameTriggerWords(String(toolName), extension.id)) addTriggerWord(aliases, word);
   }
   return [...aliases].sort((left, right) => right.length - left.length || left.localeCompare(right));
 }

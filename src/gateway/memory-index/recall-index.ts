@@ -822,6 +822,13 @@ export function listRecallIdeas(workspacePath: string, limit = 20): Array<{ sess
     .map((r) => ({ sessionId: String(r.session_id || ''), ts: Number(r.ts) || 0, text: String(r.text || '') }));
 }
 
+/**
+ * prometheus_thread_ops lives in the on-demand automation_sessions category, so
+ * the hint must say how to load it; naming an unavailable tool sent models to
+ * grep raw session JSON instead (Dec 9 2026).
+ */
+export const TRANSCRIPT_OPEN_HINT = 'Open a transcript hit with prometheus_thread_ops(action:"read", session_id) (load automation_sessions first if needed) or read audit/chats/transcripts/<session>.md.';
+
 export function formatRecallResult(result: RecallSearchResult): string {
   const lines: string[] = [];
   const s = result.stats;
@@ -843,7 +850,7 @@ export function formatRecallResult(result: RecallSearchResult): string {
     lines.push(`- [${h.confidence} ${Math.round(h.coverage * 100)}%${h.phrase ? ' phrase' : ''}] ${h.source}${h.role && h.source === 'transcript' ? `/${h.role}` : ''} ${when} ${where}${h.title && h.source !== 'transcript' ? ` (${h.title})` : ''}\n  ${h.snippet}`);
   }
   if (result.best !== 'strong') lines.push('No strong match: every hit misses some query terms. Say so rather than presenting these as the answer.');
-  lines.push('Open a transcript hit with prometheus_thread_ops(action:"read", session_id) or read audit/chats/transcripts/<session>.jsonl.');
+  lines.push(TRANSCRIPT_OPEN_HINT);
   return lines.join('\n');
 }
 
@@ -986,7 +993,7 @@ export function buildAutoRecallContext(workspacePath: string, message: string, o
   }
   updateDecisions();
   if (!count) return done({ terms, candidates: result.length, skipped: 'over_budget' });
-  lines.push('Open more with memory(action:"search") or prometheus_thread_ops(action:"read", session_id).');
+  lines.push('Open more with memory(action:"search") or prometheus_thread_ops(action:"read", session_id) (load automation_sessions first if needed).');
   lines.push('[/AUTO_RECALL]');
   return done({ text: lines.join('\n'), hits: count, candidates: result.length, terms });
 }
