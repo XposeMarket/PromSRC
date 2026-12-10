@@ -303,7 +303,8 @@ export async function handleMemoryTool(ctx: handleMemoryToolContext): Promise<Aw
       // Resolves via skillsManager so it always works regardless of workspacePath
       // (critical for team agents whose workspace is inside teams/<id>/workspace).
       case 'skill_read': {
-        const skillId = String(args.id || args.skill_id || '').trim();
+        // `name` is accepted too: models often call skill_read({name}) (4 refusals on Dec 9 2026).
+        const skillId = String(args.id || args.skill_id || args.name || '').trim();
         if (!skillId) return { name, args, result: 'ERROR: id is required. Call skill_list first to see available skill IDs.', error: true };
         const skill = deps.skillsManager.get(skillId);
         if (!skill) {
