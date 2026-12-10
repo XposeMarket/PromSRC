@@ -9,7 +9,7 @@ const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5
 const CODEX_MODELS = ['gpt-5.5'];
 const KEY_PROVIDERS = {
   openai:    { label: 'OpenAI',    placeholder: 'sk-...',      models: ['gpt-5.5'] },
-  anthropic: { label: 'Anthropic', placeholder: 'sk-ant-api...', models: CLAUDE_MODELS },
+  anthropic: { label: 'Anthropic', placeholder: 'Paste your Anthropic API key', models: CLAUDE_MODELS },
   xai:       { label: 'xAI (Grok)', placeholder: 'xai-...',    models: ['grok-4.3'] },
 };
 

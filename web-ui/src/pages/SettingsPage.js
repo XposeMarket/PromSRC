@@ -2549,7 +2549,9 @@ async function testProviderConnection(providerOverride) {
 
   if (provider === 'openai') {
     const ok = await refreshOpenAIModels(false);
-    setProviderStatusMessage(provider, ok ? 'success' : 'error', ok ? 'Connected' : 'Connection failed');
+    // On failure keep the specific reason refreshOpenAIModels already showed
+    // (rejected key, no credits, timeout) instead of a generic message.
+    if (ok) setProviderStatusMessage(provider, 'success', 'Connected');
     return;
   }
 
@@ -2586,16 +2588,17 @@ function updateOpenAIModelDropdown(models) {
 
 async function refreshOpenAIModels(silent = false) {
   const statusEl = document.getElementById('provider-status-msg-openai');
+  // Blank or masked field: the server tests the key already stored for this account.
   const apiKey = document.getElementById('settings-openai-key')?.value?.trim() || '';
-  if (!apiKey) {
-    if (!silent) setSettingsStatus(statusEl, 'info', 'Enter API key first.');
-    return false;
-  }
   if (!silent) setSettingsStatus(statusEl, 'info', 'Fetching model list…');
   try {
-    const data = await api('/api/openai/models', { method: 'POST', body: JSON.stringify({ api_key: apiKey }) });
+    const data = await api('/api/openai/models', {
+      method: 'POST',
+      body: JSON.stringify({ api_key: apiKey, accountId: getSelectedProviderAccountId('openai') }),
+    });
     if (!data?.success) {
-      setSettingsStatus(statusEl, 'error', data?.error || 'Failed to fetch models');
+      // Background refreshes stay quiet; Test/Refresh show the exact reason.
+      if (!silent) setSettingsStatus(statusEl, 'error', data?.error || 'Failed to fetch models');
       return false;
     }
     const models = (data?.models || []).map(m => typeof m === 'string' ? m : (m.name || String(m)));
@@ -3225,6 +3228,53 @@ async function submitAnthropicOneClickCode() {
   if (r?.error) setSettingsStatus(document.getElementById('anthropic-oauth-status'), 'error', r.error);
   else if (input) input.value = '';
 }
+
+async function addAnthropicFallbackKey() {
+  const input = document.getElementById('settings-anthropic-fallback-key');
+  const statusEl = document.getElementById('anthropic-fallback-key-status');
+  const token = (input?.value || '').trim();
+  if (!token) {
+    setSettingsStatus(statusEl, 'info', 'Paste your Anthropic API key first.');
+    return;
+  }
+  setSettingsStatus(statusEl, 'info', 'Saving…');
+  try {
+    const data = await api('/api/auth/anthropic/setup-token', {
+      method: 'POST',
+      body: JSON.stringify({ token, addAccount: true }),
+    });
+    if (!data?.success) {
+      setSettingsStatus(statusEl, 'error', data?.error || 'Could not save the key.');
+      return;
+    }
+    if (input) input.value = '';
+    setSettingsStatus(statusEl, 'success', `Saved as "${data.label || 'Claude API key'}". It is used when your subscription hits its limit.`);
+    addProcessEntry('final', 'Anthropic API key added as a fallback account.');
+    _settingsDataCache.delete('settings-models');
+    await loadModelSettings();
+    await refreshCredentialedRoutingProviderChoices();
+  } catch (e) {
+    setSettingsStatus(statusEl, 'error', e.message);
+  }
+}
+
+// A stored key shows as the mask "••••••••". Select it on focus so a paste replaces
+// the mask instead of being appended to it.
+function wireMaskedSecretFieldSelection(root = document) {
+  if (!root || root.__promMaskedSecretSelect) return;
+  root.__promMaskedSecretSelect = true;
+  root.addEventListener('focusin', (event) => {
+    const el = event.target;
+    if (!el || el.tagName !== 'INPUT' || el.type !== 'password') return;
+    if (!/^[•●]+$/.test(String(el.value || ''))) return;
+    setTimeout(() => { try { el.setSelectionRange(0, el.value.length); } catch { try { el.select(); } catch {} } }, 0);
+    // Safari: the mouseup of the focusing click would collapse the selection again.
+    const keepSelection = (e) => e.preventDefault();
+    el.addEventListener('mouseup', keepSelection, { once: true });
+    el.addEventListener('blur', () => el.removeEventListener('mouseup', keepSelection), { once: true });
+  });
+}
+if (typeof document !== 'undefined') wireMaskedSecretFieldSelection();
 
 async function testAnthropicConnection() {
   const statusEl = document.getElementById('anthropic-oauth-status');
@@ -5861,6 +5911,7 @@ window.deleteMCPServer = deleteMCPServer;
 window.deleteSelectedAgent = deleteSelectedAgent;
 window.deleteSiteShortcutUI = deleteSiteShortcutUI;
 window.connectAnthropic = connectAnthropic;
+window.addAnthropicFallbackKey = addAnthropicFallbackKey;
 window.connectAnthropicOneClick = connectAnthropicOneClick;
 window.submitAnthropicOneClickCode = submitAnthropicOneClickCode;
 window.disconnectAnthropic = disconnectAnthropic;

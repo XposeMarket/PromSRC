@@ -4330,7 +4330,7 @@
           <div id="prov-fields-openai" style="display:none">
             <div class="right-section-title" style="margin-bottom:8px">OpenAI API Key</div>
             <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px">API Key</label>
-            <input id="settings-openai-key" type="password" placeholder="sk-..." style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace" />
+            <input id="settings-openai-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-proj-…" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace" />
             <label style="display:block;font-size:12px;color:var(--muted);margin:10px 0 6px">Model</label>
             <select id="settings-openai-model" class="settings-input" style="font-size:13px" onchange="syncProviderReasoningControls('openai')">
               <option value="gpt-6-astra">Astra 6</option>
@@ -4452,7 +4452,7 @@
                 <summary style="cursor:pointer">Use an API key or paste a setup-token instead</summary>
                 <div style="margin-top:8px;line-height:1.6">Paste an Anthropic API key, or the output of <code style="background:var(--bg-soft);padding:1px 5px;border-radius:4px">claude setup-token</code>.</div>
               </details>
-              <input id="settings-anthropic-token" type="password" placeholder="sk-ant-oat-... (paste setup-token here)" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
+              <input id="settings-anthropic-token" type="password" autocomplete="off" spellcheck="false" placeholder="Anthropic API key or setup-token (sk-ant-oat01-…)" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
               <div style="display:flex;gap:8px">
                 <button class="btn" onclick="connectAnthropic()" style="flex:1;background:var(--brand);color:#fff;border:none;padding:10px;border-radius:10px;font-size:13px;cursor:pointer">Connect</button>
                 <button class="btn btn-sm" onclick="testAnthropicConnection()" style="background:transparent;border:1px solid color-mix(in srgb, var(--text) 12%, transparent);color:var(--text)">Test</button>
@@ -4503,6 +4503,13 @@
                   <label style="display:block;font-size:12px;color:var(--muted);margin:10px 0 6px">Speed</label>
                   <select id="settings-anthropic-speed" class="settings-input"><option value="standard">Standard</option><option value="fast">Fast</option></select>
                 </div>
+	              <details id="anthropic-fallback-key" style="margin-top:12px;font-size:12px;color:var(--muted)">
+	                <summary style="cursor:pointer">Add an Anthropic API key as a fallback</summary>
+	                <div style="margin:8px 0;line-height:1.6">Saved as its own account. Your Claude subscription stays primary; Prometheus switches to the API key when the subscription hits its usage limit.</div>
+	                <input id="settings-anthropic-fallback-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Anthropic API key" style="width:100%;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;margin-bottom:8px" />
+	                <button class="btn btn-sm" onclick="addAnthropicFallbackKey()">Add API key</button>
+	                <div id="anthropic-fallback-key-status" role="status" aria-live="polite" style="font-size:11px;margin-top:6px"></div>
+	              </details>
 	              <div style="display:flex;gap:8px;margin-top:10px">
 	                <button class="btn btn-sm" onclick="testAnthropicConnection()" style="background:transparent;border:1px solid color-mix(in srgb, var(--text) 12%, transparent);color:var(--text)">Test Connection</button>
 	                <button class="btn btn-sm" onclick="disconnectAnthropic()" style="background:transparent;border:1px solid var(--err);color:var(--err)">Disconnect</button>

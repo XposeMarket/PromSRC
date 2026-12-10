@@ -186,3 +186,75 @@ export function planUpdateProviderAccount(
   llm.providers[pid] = providerCfg;
   return { ok: true, nextConfigPatch: { llm } };
 }
+/**
+ * Additive accounts merge for a provider-settings Save. A Settings surface
+ * loaded before an account was added elsewhere (an API key added from the
+ * phone while desktop Settings was open) must not drop that account by
+ * omission. Per-account fields merge, incoming wins. Removals go through
+ * planRemoveProviderAccount + tombstones (dropRemovedAccounts).
+ */
+export function mergeProviderAccountMaps(currentAccounts: unknown, incomingAccounts: unknown): Record<string, any> | undefined {
+  if (!isPlainObject(incomingAccounts)) return undefined;
+  if (!isPlainObject(currentAccounts)) return clone(incomingAccounts);
+  const out: Record<string, any> = clone(currentAccounts);
+  for (const [accountId, account] of Object.entries(incomingAccounts)) {
+    const prev = out[accountId];
+    out[accountId] = isPlainObject(prev) && isPlainObject(account) ? { ...prev, ...clone(account) } : clone(account);
+  }
+  return out;
+}
+
+/**
+ * Which Anthropic account a pasted key targets. targetId is the slot whose
+ * current token is READ (subscription check, legacy copy): legacy
+ * single-account installs (no accounts map) keep their token in the unscoped
+ * vault slot, so it is '' there, also when the UI asks for the synthesized
+ * "default" account; otherwise the requested account, else the default.
+ * storeIds are the slots a replacing paste WRITES. For "default" on a legacy
+ * install that is both the "default" slot (the status card and, after the next
+ * Save synthesizes the accounts map, the runtime read it) and the unscoped
+ * slot (the runtime reads it until then).
+ */
+export function resolveAnthropicKeyTarget(rawAnthropic: unknown, requestedId?: string): { targetId: string; storeIds: string[]; hasAccountsMap: boolean } {
+  const cfg = isPlainObject(rawAnthropic) ? rawAnthropic : {};
+  const accounts = isPlainObject(cfg.accounts) ? cfg.accounts : null;
+  const hasAccountsMap = !!accounts && Object.keys(accounts).length > 0;
+  const requested = String(requestedId || '').trim();
+  const at = (targetId: string, storeIds = [targetId]) => ({ targetId, storeIds, hasAccountsMap });
+  if (requested === 'default' && !hasAccountsMap) return at('', ['default', '']);
+  if (requested) return at(requested);
+  if (!hasAccountsMap) return at('');
+  const preferred = String(cfg.defaultAccountId || '').trim();
+  return at(preferred && accounts![preferred] ? preferred : Object.keys(accounts!)[0]);
+}
+
+/**
+ * A new account id that is neither a current account nor a removed one
+ * (removed_account_ids tombstones), so it never reuses another account's vault slot.
+ */
+export function pickFreeAccountId(baseId: string, providerCfg: unknown): string {
+  const cfg = isPlainObject(providerCfg) ? providerCfg : {};
+  const taken = new Set<string>([
+    ...Object.keys(isPlainObject(cfg.accounts) ? cfg.accounts : {}),
+    ...idList(cfg.removed_account_ids),
+  ]);
+  let id = baseId;
+  for (let n = 2; taken.has(id); n += 1) id = `${baseId}_${n}`;
+  return id;
+}
+
+/**
+ * An Anthropic Console API key must never overwrite a Claude subscription
+ * token in the same account slot: it becomes its own (fallback) account.
+ * existingAuthType may list every slot the paste would write (legacy installs
+ * write both "default" and the unscoped slot); a subscription in any of them counts.
+ */
+export function shouldAddAnthropicKeyAccount(input: {
+  isApiKey: boolean;
+  existingAuthType?: string | null | ReadonlyArray<string | null | undefined>;
+  addAccount?: boolean;
+}): boolean {
+  if (input.addAccount === true) return true;
+  const types = Array.isArray(input.existingAuthType) ? input.existingAuthType : [input.existingAuthType];
+  return input.isApiKey && types.includes('setup_token');
+}
