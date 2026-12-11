@@ -95,13 +95,58 @@ function renderPoll(id, spec, st) {
   return shell('poll', id, spec, `${head('Poll', multiple ? 'Pick any' : '')}<div class="pc-question">${esc(question)}</div><div class="pc-opts">${opts}</div><div class="pc-actions"><button type="button" class="pc-btn primary" data-pc-act="poll-send" ${picks.length ? '' : 'disabled'}>Send answer</button></div>`);
 }
 
+// Drafts can carry the media they go with (a post's screenshot or clip):
+// "media": ["captures/shot.png", {"path":"clip.mp4","caption":"before"}].
+// Paths are workspace-relative like inline reply images and use the same
+// authenticated route + prom-inline-media classes, so taps open the same viewer.
+const WRITING_VIDEO_RE = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
+const WRITING_IMAGE_RE = /\.(png|jpe?g|gif|webp|avif|bmp|svg)(?:$|[?#])/i;
+function writingMediaUrl(rawPath) {
+  let p = String(rawPath || '').trim();
+  if (!p) return '';
+  if (/^https?:\/\//i.test(p)) return p;
+  if (/^file:\/\//i.test(p)) {
+    try { p = decodeURIComponent(p.replace(/^file:\/\/\/?/i, '')); } catch { p = p.replace(/^file:\/\/\/?/i, ''); }
+  }
+  p = p.replace(/^\.\//, '');
+  const resolver = typeof window !== 'undefined' ? window.__promResolveWorkspaceMediaUrl : null;
+  if (typeof resolver === 'function') {
+    try { const resolved = resolver(p); if (resolved) return String(resolved); } catch { /* same-origin fallback */ }
+  }
+  return `/api/canvas/inline?path=${encodeURIComponent(p)}`;
+}
+export function normalizeWritingMedia(spec) {
+  const raw = spec?.media ?? spec?.attachments ?? spec?.files ?? spec?.images ?? spec?.image ?? spec?.video ?? [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  return list.map((m) => {
+    const p = String(typeof m === 'string' ? m : (m?.path ?? m?.src ?? m?.url ?? m?.file ?? '')).trim();
+    if (!p || /^(javascript|data|vbscript):/i.test(p)) return null;
+    const kind = WRITING_VIDEO_RE.test(p) ? 'video' : WRITING_IMAGE_RE.test(p) ? 'image' : 'file';
+    return { path: p, kind, caption: String(typeof m === 'string' ? '' : (m?.caption ?? m?.alt ?? m?.label ?? '')).trim() };
+  }).filter(Boolean).slice(0, 8);
+}
+function renderWritingMedia(items) {
+  if (!items.length) return '';
+  const cells = items.map(({ path, kind, caption }) => {
+    const url = esc(writingMediaUrl(path));
+    const p = esc(path);
+    const name = esc(path.split(/[\\/]/).pop() || path);
+    const cap = caption ? `<span class="prom-inline-caption">${esc(caption)}</span>` : '';
+    if (kind === 'video') return `<span class="prom-inline-figure is-video"><video class="prom-inline-media" src="${url}#t=0.1" controls playsinline preload="metadata" data-workspace-path="${p}" data-base-src="${url}"></video>${cap}</span>`;
+    if (kind === 'image') return `<span class="prom-inline-figure"><img src="${url}" alt="${esc(caption) || name}" class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${p}" role="button" tabindex="0">${cap}</span>`;
+    return `<a class="pc-writing-file" href="${url}" target="_blank" rel="noopener" data-workspace-path="${p}"><span aria-hidden="true">&#128206;</span><span>${caption ? esc(caption) : name}</span></a>`;
+  }).join('');
+  return `<div class="pc-writing-media" data-count="${items.length}">${cells}</div>`;
+}
+
 function renderWriting(id, spec, st) {
+  const media = normalizeWritingMedia(spec);
   const text = String(spec?.text ?? spec?.body ?? spec?.content ?? '');
   if (!text.trim()) return cardError('writing', 'Nothing to show.');
   const words = text.trim().split(/\s+/).length;
   const label = String(spec?.kind || 'Draft');
   const subject = spec?.subject ? `<div class="pc-writing-subject"><span>Subject</span>${esc(spec.subject)}</div>` : '';
-  return shell('writing', id, spec, `<div class="pc-head"><span class="pc-kicker">${esc(label)}</span>${spec?.title ? `<span class="pcx-title">${esc(spec.title)}</span>` : ''}<button type="button" class="pc-icon-btn" data-pc-act="copy" title="Copy">${ICON.copy}<span>${st.copied ? 'Copied' : 'Copy'}</span></button></div>${subject}<div class="pc-writing-body">${esc(text)}</div><div class="pc-writing-foot"><span class="pc-muted">${words} words · ${text.length} characters</span><span class="pc-chips"><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} shorter.">Shorter</button><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} more casual.">More casual</button><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} more formal.">More formal</button></span></div>`);
+  return shell('writing', id, spec, `<div class="pc-head"><span class="pc-kicker">${esc(label)}</span>${spec?.title ? `<span class="pcx-title">${esc(spec.title)}</span>` : ''}<button type="button" class="pc-icon-btn" data-pc-act="copy" title="Copy">${ICON.copy}<span>${st.copied ? 'Copied' : 'Copy'}</span></button></div>${subject}<div class="pc-writing-body">${esc(text)}</div>${renderWritingMedia(media)}<div class="pc-writing-foot"><span class="pc-muted">${words} words · ${text.length} characters${media.length ? ` · ${media.length} attached` : ''}</span><span class="pc-chips"><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} shorter.">Shorter</button><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} more casual.">More casual</button><button type="button" class="pc-chip" data-pc-act="send" data-prompt="Make that ${esc(label.toLowerCase())} more formal.">More formal</button></span></div>`);
 }
 
 function renderFollowups(id, spec) {
