@@ -126,6 +126,8 @@ export const CODEX_MODELS = [
 export const CHATGPT_ACCOUNT_CURRENT_CODEX_MODEL = 'gpt-6.1-sol';
 
 // Legacy ids a ChatGPT account rejects. Each maps straight to the current model.
+// The fast/cheap pins (mini, spark, luna) also land on gpt-6.1-sol, which is
+// slower/costlier but known to be served; deliberate, since the retry is single-shot.
 export const CHATGPT_ACCOUNT_RETIRED_CODEX_MODELS = [
   'gpt-5.6-sol',
   'gpt-5.6-terra',
