@@ -2628,7 +2628,7 @@ function buildProviderPayload(providerOverride) {
   if (openaiEffort && validEffort('openai', openaiModel, openaiEffort)) providers.openai.reasoning_effort = openaiEffort;
   providers.openai.speed = document.getElementById('settings-openai-speed')?.value === 'fast' ? 'fast' : 'standard';
   providers.openai.tool_choice = openaiToolChoice;
-  const codexModel = document.getElementById('settings-codex-model')?.value || 'gpt-5.4-codex';
+  const codexModel = document.getElementById('settings-codex-model')?.value || 'gpt-6.1-sol';
   const codexEffort = document.getElementById('settings-codex-effort')?.value || '';
   const codexToolChoice = document.getElementById('settings-codex-tool-choice')?.value || 'auto';
   providers.openai_codex = { model: codexModel };

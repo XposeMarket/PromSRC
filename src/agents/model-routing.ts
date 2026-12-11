@@ -50,15 +50,46 @@ const ANTHROPIC_MODEL_ALIASES: Record<string, string> = {
   'haiku-4-5': 'claude-haiku-4-5-20251001',
   'claude-haiku-4.5': 'claude-haiku-4-5-20251001',
   'claude-haiku-4-5': 'claude-haiku-4-5-20251001',
-  // Sonnet 4.5 shipped 2025-09-29; the "-20250514" suffix was a Sonnet 4 date
-  // that Anthropic 404s when combined with the 4.5 slug. Use the dated
-  // snapshot Anthropic actually publishes.
-  'sonnet-4.5': 'claude-sonnet-4-5-20250929',
-  'sonnet-4-5': 'claude-sonnet-4-5-20250929',
-  'claude-sonnet-4.5': 'claude-sonnet-4-5-20250929',
-  'claude-sonnet-4-5': 'claude-sonnet-4-5-20250929',
-  'claude-sonnet-4-5-20250514': 'claude-sonnet-4-5-20250929',
 };
+
+// Models the vendor no longer serves. Saved pins (agent defaults, templates,
+// schedules) are remapped in memory to the successor; config is not rewritten.
+// - Anthropic retired Sonnet 4.5 on 2026-11-30 and recommends Sonnet 5.5.
+// - xAI ended grok-build-0.1 on 2026-11-19 with no named successor; grok-4.7
+//   is its current coding/agentic model.
+export const RETIRED_MODEL_SUCCESSORS: Record<string, Record<string, string>> = {
+  anthropic: {
+    'sonnet-4.5': 'claude-sonnet-5-5',
+    'sonnet-4-5': 'claude-sonnet-5-5',
+    'claude-sonnet-4.5': 'claude-sonnet-5-5',
+    'claude-sonnet-4-5': 'claude-sonnet-5-5',
+    'claude-sonnet-4-5-20250514': 'claude-sonnet-5-5',
+    'claude-sonnet-4-5-20250929': 'claude-sonnet-5-5',
+  },
+  xai: {
+    'grok-build-0.1': 'grok-4.7',
+  },
+};
+
+const warnedRetiredModels = new Set<string>();
+
+function resolveRetiredModel(providerId: string, model: string): string | undefined {
+  const successor = RETIRED_MODEL_SUCCESSORS[providerId]?.[model.toLowerCase()];
+  if (!successor) return undefined;
+  const key = `${providerId}/${model}`;
+  if (!warnedRetiredModels.has(key)) {
+    warnedRetiredModels.add(key);
+    console.warn(`[model-routing] ${key} is retired by the vendor; using ${providerId}/${successor}.`);
+  }
+  return successor;
+}
+
+/** Apply only the vendor-retirement remap; every other id is returned unchanged. */
+export function resolveRetiredProviderModel(providerId: string, model: string): string {
+  const rawModel = String(model || '').trim();
+  if (!rawModel) return rawModel;
+  return resolveRetiredModel(String(providerId || '').trim().toLowerCase(), rawModel) || rawModel;
+}
 
 const OPENAI_CODEX_MODEL_ALIASES: Record<string, string> = {
   sol: 'gpt-5.6-sol',
@@ -78,6 +109,9 @@ export function normalizeProviderModel(providerId: string, model: string): strin
   const normalizedProviderId = String(providerId || '').trim().toLowerCase();
   const rawModel = String(model || '').trim();
   if (!rawModel) return rawModel;
+
+  const successor = resolveRetiredModel(normalizedProviderId, rawModel);
+  if (successor) return successor;
 
   if (normalizedProviderId === 'anthropic') {
     return ANTHROPIC_MODEL_ALIASES[rawModel.toLowerCase()] || rawModel;
@@ -101,7 +135,7 @@ export function inferProviderForBareModel(model?: string): string | null {
   if (!raw || raw.includes('/')) return null;
   if (OPENAI_CODEX_MODEL_ALIASES[raw] || raw === 'gpt-6.2-astra' || raw === 'gpt-6.2-sol') return 'openai_codex';
   if (/^gpt-(?:5\.6|6(?:\.1)?)-(?:sol|luna|terra|astra)(?:$|[-.])/.test(raw)) return 'openai_codex';
-  if (ANTHROPIC_MODEL_ALIASES[raw]) return 'anthropic';
+  if (ANTHROPIC_MODEL_ALIASES[raw] || RETIRED_MODEL_SUCCESSORS.anthropic[raw]) return 'anthropic';
   if (/^claude-/.test(raw)) return 'anthropic';
   return null;
 }
@@ -263,7 +297,12 @@ export function resolveConfiguredAgentRouting(
   ]));
   const activeRoute = providerId && modelName ? `${providerId}/${modelName}` : '';
   const matchingKey = activeRoute
-    ? defaultKeys.find((key) => routeMatches(defaults[key], activeRoute) && String(reasoning[key] || '').trim())
+    ? defaultKeys.find((key) => {
+      // Compare the saved pin after the same remap the active route received.
+      const savedRoute = resolveModelRoute(cfg, String(defaults[key] || '').trim());
+      const savedRef = savedRoute ? `${savedRoute.providerId}/${savedRoute.model}` : '';
+      return routeMatches(savedRef, activeRoute) && String(reasoning[key] || '').trim();
+    })
     : undefined;
   const configuredReasoning = matchingKey
     ? String(reasoning[matchingKey] || '').trim().toLowerCase()

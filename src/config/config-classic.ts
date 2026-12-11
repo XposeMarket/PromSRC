@@ -100,7 +100,7 @@ export const DEFAULT_CONFIG: PrometheusConfig = {
         model:   process.env.OPENAI_MODEL   ?? 'gpt-5.5',
       },
       openai_codex: {
-        model: process.env.CODEX_MODEL ?? 'gpt-5.5',
+        model: process.env.CODEX_MODEL ?? 'gpt-6.1-sol',
         reasoning_effort: process.env.CODEX_REASONING_EFFORT ?? 'low',
       },
       xai: {

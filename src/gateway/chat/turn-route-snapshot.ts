@@ -1,3 +1,4 @@
+import { resolveRetiredProviderModel } from '../../agents/model-routing';
 import { getConfig } from '../../config/config';
 import { buildProviderForLLM, getProviderRuntimeIdentity } from '../../providers/factory';
 import type { LLMProvider } from '../../providers/LLMProvider';
@@ -43,7 +44,9 @@ function cloneAndFreeze<T>(value: T): T {
 }
 
 function resolveModel(raw: any, providerId: string, requestedModel?: string): string {
-  return String(requestedModel || raw?.llm?.providers?.[providerId]?.model || raw?.models?.primary || '').trim();
+  const model = String(requestedModel || raw?.llm?.providers?.[providerId]?.model || raw?.models?.primary || '').trim();
+  // Saved routes may still pin a vendor-retired id; send its successor instead.
+  return resolveRetiredProviderModel(providerId, model);
 }
 
 function resolveAccount(raw: any, providerId: string, sameProviderAccount?: string): string | undefined {
