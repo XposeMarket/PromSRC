@@ -14,7 +14,7 @@ import path from 'path';
 import { ChatGPTWebStreamParser, applyContentReferences, stripCitationMarkers, parseConnectorCall, type ChatGPTWebStreamEvent } from './chatgpt-web-stream';
 import { resolveChatGPTWebMode, isChatGPTWebModel, CHATGPT_WEB_MODES } from './chatgpt-web-models';
 import { buildChatGPTWebMessages } from './chatgpt-web-adapter';
-import { buildConversationBody, solveProofOfWork } from './chatgpt-web-client';
+import { buildConversationBody, solveProofOfWork, extractLatestAnswer, isTransientChatGPTWebError, ChatGPTWebError } from './chatgpt-web-client';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, clearChatGPTBridgeTurns, getActiveChatGPTBridgeTurn, unboundChatGPTBridgeTurnCount, waitForChatGPTBridgeSlot } from './chatgpt-bridge-sessions';
 import { getReasoningCapability } from '../reasoning-capabilities';
 
@@ -386,6 +386,63 @@ async function main() {
     assert.strictEqual(findRecentChatGPTSandboxFile('../x.html', 60_000, root), null);
     fs.rmSync(root, { recursive: true, force: true });
   }
+
+  // ── 2026-12 bridge fixes ──────────────────────────────────────────────
+  {
+    // Two messages streaming at once, addressed by "c": appends must not interleave.
+    const p = new ChatGPTWebStreamParser();
+    const frames = [
+      { p: '', o: 'add', c: 0, v: { message: { id: 'hidden', author: { role: 'assistant' }, recipient: 'all', content: { content_type: 'text', parts: [''] }, metadata: { is_visually_hidden_from_conversation: true } } } },
+      { p: '', o: 'add', c: 1, v: { message: { id: 'final', author: { role: 'assistant' }, recipient: 'all', content: { content_type: 'text', parts: [''] }, metadata: {} } } },
+      { c: 0, p: '/message/content/parts/0', o: 'append', v: 'YES I can see the image' },
+      { c: 1, p: '/message/content/parts/0', o: 'append', v: 'YES I can see the image' },
+      { c: 0, p: '/message/content/parts/0', o: 'append', v: ' attachments perfectly.' },
+      { c: 1, p: '/message/content/parts/0', o: 'append', v: ' attachments perfectly.' },
+    ];
+    const evs = p.push(frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') + 'data: [DONE]\n\n');
+    assert.equal(p.getFinalText(), 'YES I can see the image attachments perfectly.', 'c-addressed appends stay in their own message');
+    assert.equal(evs.filter((e) => e.type === 'text_delta').map((e: any) => e.text).join(''), 'YES I can see the image attachments perfectly.');
+    assert.ok(p.sawCompletion(), '[DONE] marks completion');
+  }
+  {
+    // A full snapshot re-sent for a message we already track must not re-emit its text.
+    const p = new ChatGPTWebStreamParser();
+    const msg = (text: string) => ({ v: { message: { id: 'm1', author: { role: 'assistant' }, recipient: 'all', content: { content_type: 'text', parts: [text] }, metadata: {} } } });
+    const evs = [
+      ...p.push(`data: ${JSON.stringify(msg('Hello'))}\n\n`),
+      ...p.push(`data: ${JSON.stringify({ p: '/message/content/parts/0', o: 'append', v: ' world' })}\n\n`),
+      ...p.push(`data: ${JSON.stringify(msg('Hello world'))}\n\n`),
+      ...p.end(),
+    ];
+    assert.equal(evs.filter((e) => e.type === 'text_delta').map((e: any) => e.text).join(''), 'Hello world', 'snapshot replay is not duplicated');
+    assert.equal(p.getFinalText(), 'Hello world');
+    assert.ok(!p.sawCompletion(), 'a socket end without [DONE] is not completion');
+  }
+  {
+    const convo = {
+      current_node: 'a2',
+      mapping: {
+        root: { message: null, parent: null },
+        u0: { message: { author: { role: 'user' }, content: { content_type: 'text', parts: ['old'] } }, parent: 'root' },
+        a0: { message: { author: { role: 'assistant' }, recipient: 'all', content: { content_type: 'text', parts: ['old answer'] }, status: 'finished_successfully' }, parent: 'u0' },
+        u1: { message: { author: { role: 'user' }, content: { content_type: 'text', parts: ['new'] } }, parent: 'a0' },
+        t1: { message: { author: { role: 'assistant' }, recipient: 'api_tool.call_tool', content: { content_type: 'code', text: '{}' } }, parent: 'u1' },
+        a2: { message: { author: { role: 'assistant' }, recipient: 'all', channel: 'final', content: { content_type: 'text', parts: ['new answer'] }, status: 'finished_successfully', end_turn: true }, parent: 't1' },
+      },
+    };
+    const ans = extractLatestAnswer(convo, applyContentReferences);
+    assert.equal(ans.text, 'new answer', 'saved conversation answer is the latest turn only');
+    assert.ok(ans.complete);
+    (convo.mapping as any).a2.message.status = 'in_progress';
+    delete (convo.mapping as any).a2.message.end_turn;
+    assert.ok(!extractLatestAnswer(convo, applyContentReferences).complete, 'in-progress answer is not complete');
+    assert.ok(!extractLatestAnswer({ current_node: 'u1', mapping: convo.mapping }, applyContentReferences).complete, 'no answer yet');
+  }
+  assert.equal(resolveChatGPTWebMode('false').label, 'Instant', 'think:false is Instant');
+  assert.ok(isTransientChatGPTWebError(new ChatGPTWebError('CHATGPT_WEB_HTTP', 'x', 503)), '503 retried');
+  assert.ok(!isTransientChatGPTWebError(new ChatGPTWebError('CHATGPT_WEB_AUTH', 'x', 401)), 'auth not retried');
+  assert.ok(!isTransientChatGPTWebError(new ChatGPTWebError('CHATGPT_WEB_RATE_LIMIT', 'x', 429)), '429 not retried');
+  assert.ok(isTransientChatGPTWebError(new TypeError('fetch failed')), 'network failure retried');
 
   console.log('chatgpt-web regression: all checks passed');
 }

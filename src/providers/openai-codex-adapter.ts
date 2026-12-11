@@ -257,7 +257,7 @@ export class OpenAICodexAdapter implements LLMProvider {
    */
   private logChatGPTWebMode(think: unknown, actualModel: unknown): void {
     try {
-      const mode = resolveChatGPTWebMode(typeof think === 'string' ? think : undefined);
+      const mode = resolveChatGPTWebMode(think === false ? 'false' : (typeof think === 'string' ? think : undefined));
       const dir = path.join(this.configDir, 'logs');
       fs.mkdirSync(dir, { recursive: true });
       fs.appendFileSync(path.join(dir, 'chatgpt-web-modes.ndjson'), JSON.stringify({
@@ -309,6 +309,7 @@ export class OpenAICodexAdapter implements LLMProvider {
         },
         saveSandboxFile: (conversationId, fileName, data) => saveChatGPTSandboxFile(conversationId, fileName, data),
         findRecentSandboxFile: async (fileName) => findRecentChatGPTSandboxFile(fileName),
+        traceDir: path.join(this.configDir, 'logs', 'chatgpt-web-traces'),
       });
       try {
         const result = await adapter.chat(messages, model, options);

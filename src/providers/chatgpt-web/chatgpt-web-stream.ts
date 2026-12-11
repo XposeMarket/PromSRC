@@ -144,6 +144,17 @@ export class ChatGPTWebStreamParser {
   private modelSlug = '';
   private buffer = '';
   private done = false;
+  /** The server said the turn is over ([DONE] or message_stream_complete). */
+  private completed = false;
+  /**
+   * Message addressing. Newer v1 frames carry a numeric "c" (the message's
+   * index in the stream) so several messages can stream at once. Applying
+   * every op to the last-added message interleaved two messages' appends into
+   * one answer ("YES I can see the imageYES I can see the image attachments
+   * perfectly...", Dec 2026 chats).
+   */
+  private byIndex = new Map<number, TrackedMessage>();
+  private lastTarget: TrackedMessage | null = null;
   /**
    * Ids of the messages we sent. ChatGPT echoes the input history back in the
    * stream; without this every earlier assistant reply was re-emitted as part
@@ -190,6 +201,8 @@ export class ChatGPTWebStreamParser {
   }
 
   getConversationId(): string { return this.conversationId; }
+  /** True once the server signalled the end of the turn (not just a dropped socket). */
+  sawCompletion(): boolean { return this.completed; }
   getModelSlug(): string { return this.modelSlug; }
   /** Ids of the final-answer messages (the web client downloads sandbox files by message id). */
   getFinalMessageIds(): string[] {
@@ -221,6 +234,7 @@ export class ChatGPTWebStreamParser {
     const data = line.slice(5).trim();
     if (!data) return;
     if (data === '[DONE]') {
+      this.completed = true;
       for (const ev of this.end()) events.push(ev);
       return;
     }
@@ -242,6 +256,7 @@ export class ChatGPTWebStreamParser {
   private consumeControl(json: any, events: ChatGPTWebStreamEvent[]): void {
     if (typeof json.conversation_id === 'string') this.noteConversation(json.conversation_id, events);
     if (json.type === 'message_stream_complete') {
+      this.completed = true;
       for (const ev of this.end()) events.push(ev);
     }
   }
@@ -253,37 +268,49 @@ export class ChatGPTWebStreamParser {
     }
   }
 
-  private applyOp(op: any, events: ChatGPTWebStreamEvent[]): void {
+  private applyOp(op: any, events: ChatGPTWebStreamEvent[], inheritedIndex?: number): void {
     if (!op || typeof op !== 'object') return;
     const hasPath = typeof op.p === 'string';
     const path = hasPath ? op.p : this.lastPath;
     const kind = typeof op.o === 'string' ? op.o : (hasPath ? 'replace' : (this.lastOp || 'add'));
     const value = op.v;
+    const index = typeof op.c === 'number' ? op.c : inheritedIndex;
 
     if (kind === 'patch' && Array.isArray(value)) {
-      for (const sub of value) this.applyOp(sub, events);
+      for (const sub of value) this.applyOp(sub, events, index);
       this.lastPath = path;
       this.lastOp = kind;
       return;
     }
 
     if (value && typeof value === 'object' && !Array.isArray(value) && value.message && (path === '' || !hasPath)) {
-      this.addMessage(value.message, events);
+      const added = this.addMessage(value.message, events);
+      if (added && typeof index === 'number') this.byIndex.set(index, added);
       if (typeof value.conversation_id === 'string') this.noteConversation(value.conversation_id, events);
       this.lastPath = '';
       this.lastOp = 'add';
+      this.lastTarget = added || this.lastTarget;
       return;
     }
 
-    if (!this.current) return;
+    // Explicitly addressed op -> that message. An implicit repeat ({"v":..})
+    // continues the message the previous op wrote to. Otherwise the newest one.
+    const target = (typeof index === 'number' ? this.byIndex.get(index) : undefined)
+      || (!hasPath ? this.lastTarget : null)
+      || this.current;
+    if (!target) return;
     this.lastPath = path;
     this.lastOp = kind;
-    this.applyToMessage(this.current, path, kind, value, events);
+    this.lastTarget = target;
+    this.applyToMessage(target, path, kind, value, events);
   }
 
-  private addMessage(raw: any, events: ChatGPTWebStreamEvent[]): void {
+  private addMessage(raw: any, events: ChatGPTWebStreamEvent[]): TrackedMessage | null {
     const id = String(raw?.id || '');
-    if (!id) return;
+    if (!id) return null;
+    // A re-sent full snapshot of a message we already track (stream buffering /
+    // resume replays it) replaces content, it must not start a second copy.
+    const existing = this.messages.get(id);
     const content = raw?.content || {};
     const msg: TrackedMessage = {
       id,
@@ -302,10 +329,15 @@ export class ChatGPTWebStreamParser {
       status: String(raw?.status || ''),
       emittedChars: 0,
       emittedReasoning: new Set(),
-      toolStarted: false,
-      toolFinished: false,
-      history: this.inputIds.has(id),
+      toolStarted: existing?.toolStarted || false,
+      toolFinished: existing?.toolFinished || false,
+      history: existing?.history || this.inputIds.has(id),
     };
+    if (existing) {
+      msg.emittedChars = Math.min(existing.emittedChars, msg.parts.join('').length);
+      msg.emittedReasoning = existing.emittedReasoning;
+      msg.connectorCall = existing.connectorCall;
+    }
     // A user message in the stream is the echo of our input turn: anything
     // tracked before it is history, even if ChatGPT re-keyed the ids.
     if (msg.role === 'user') {
@@ -320,6 +352,7 @@ export class ChatGPTWebStreamParser {
       events.push({ type: 'model', model: slug });
     }
     this.onMessageUpdated(msg, events);
+    return msg;
   }
 
   private applyToMessage(msg: TrackedMessage, path: string, kind: string, value: any, events: ChatGPTWebStreamEvent[]): void {

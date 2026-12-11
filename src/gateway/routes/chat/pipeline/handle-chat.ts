@@ -4169,7 +4169,32 @@ Do not produce prose. Use the canonical thread tool now.` });
               allToolResults.push(toolResult);
               logToolCall(workspacePath, toolName, toolArgs, toolResult.result, toolResult.error);
               sendSSE('tool_result', { action: toolName, result: String(toolResult.result || '').slice(0, 2_000), error: !!toolResult.error, stepNum: allToolResults.length, toolCallId, origin: 'chatgpt_bridge' });
-              return { result: String(toolResult.result ?? ''), error: !!toolResult.error };
+              let bridgeResultText = String(toolResult.result ?? '');
+              // The whole ChatGPT turn is one provider call, so steers sent mid-turn
+              // could only land after it ended (a "switch it over" or "stop doing X"
+              // waited for the full turn, 2026-12-08). Hand them to ChatGPT inside
+              // this tool result instead; it reads tool results immediately.
+              try {
+                const before = messages.length;
+                const injected = await injectPendingChatSteers();
+                if (injected > 0) {
+                  const steerTexts = messages.slice(before)
+                    .filter((m: any) => m?.role === 'user')
+                    .map((m: any) => (typeof m.content === 'string'
+                      ? m.content
+                      : (Array.isArray(m.content) ? m.content.filter((p: any) => p?.type === 'text').map((p: any) => String(p.text || '')).join('\n') : '')).trim())
+                    .filter(Boolean);
+                  // ChatGPT received them here; keep them out of a later replay.
+                  messages.splice(before);
+                  if (steerTexts.length) {
+                    bridgeResultText += `\n\n[NEW MESSAGE FROM THE USER, sent while you were working. It takes priority over the original request where they conflict. Read it and adjust right now]\n${steerTexts.join('\n\n')}`;
+                    markRuntimeSteersDelivered(undeliveredChatSteers.splice(0));
+                  }
+                }
+              } catch (steerErr: any) {
+                console.warn(`[v2] chatgpt_bridge steer handoff failed: ${String(steerErr?.message || steerErr).slice(0, 200)}`);
+              }
+              return { result: bridgeResultText, error: !!toolResult.error };
             },
           })
         : null;
