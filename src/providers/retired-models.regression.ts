@@ -1,0 +1,102 @@
+/**
+ * Regression: vendor-retired models must not be offered or sent.
+ * - Anthropic retired Sonnet 4.5 (2026-11-30): its aliases resolve to Sonnet 5.5.
+ * - Anthropic removed fast mode from Opus 4.8 (2026-11-30): speed falls back to standard.
+ * - xAI ended grok-build-0.1 (2026-11-19): saved pins resolve to grok-4.7.
+ * Codex gpt-5.x retirement is covered by codex-account-fallback.regression.ts.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { normalizeProviderModel, inferProviderForBareModel, RETIRED_MODEL_SUCCESSORS } from '../agents/model-routing';
+import { normalizeSpeed, supportsFastSpeed } from './reasoning-capabilities';
+import { ANTHROPIC_MODELS } from './anthropic-adapter';
+
+let failures = 0;
+function check(name: string, fn: () => void): void {
+  try {
+    fn();
+    console.log(`ok - ${name}`);
+  } catch (err) {
+    failures += 1;
+    console.error(`not ok - ${name}\n  ${(err as Error).message}`);
+  }
+}
+
+check('Sonnet 4.5 aliases and dated ids resolve to Sonnet 5.5', () => {
+  for (const id of ['sonnet-4.5', 'sonnet-4-5', 'claude-sonnet-4.5', 'claude-sonnet-4-5', 'claude-sonnet-4-5-20250514', 'claude-sonnet-4-5-20250929', 'Claude-Sonnet-4-5-20250929']) {
+    assert.equal(normalizeProviderModel('anthropic', id), 'claude-sonnet-5-5', id);
+  }
+  assert.equal(inferProviderForBareModel('sonnet-4.5'), 'anthropic');
+});
+
+check('grok-build-0.1 resolves to grok-4.7 on xai only', () => {
+  assert.equal(normalizeProviderModel('xai', 'grok-build-0.1'), 'grok-4.7');
+  assert.equal(normalizeProviderModel('xai', 'grok-4.6'), 'grok-4.6');
+});
+
+check('live models are untouched', () => {
+  assert.equal(normalizeProviderModel('anthropic', 'claude-sonnet-4-6'), 'claude-sonnet-4-6');
+  assert.equal(normalizeProviderModel('anthropic', 'opus-5.5'), 'claude-opus-5-5');
+  assert.equal(normalizeProviderModel('anthropic', 'claude-opus-4-8'), 'claude-opus-4-8');
+});
+
+check('Opus 4.8 fast is downgraded to standard', () => {
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-8'), false);
+  assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-8', 'fast'), 'standard');
+  assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-7', 'fast'), 'standard');
+});
+
+check('Opus 5 / 5.5 and Fable/Mythos 5.2 keep fast', () => {
+  for (const m of ['claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-2', 'claude-mythos-5-2']) {
+    assert.equal(normalizeSpeed('anthropic', m, 'fast'), 'fast', m);
+  }
+});
+
+check('every retired successor is itself a live, non-retired model', () => {
+  for (const [provider, map] of Object.entries(RETIRED_MODEL_SUCCESSORS)) {
+    for (const target of Object.values(map)) {
+      assert.ok(!map[target], `${provider}: ${target} is itself retired`);
+    }
+  }
+  for (const target of Object.values(RETIRED_MODEL_SUCCESSORS.anthropic)) {
+    assert.ok(ANTHROPIC_MODELS.includes(target), `${target} missing from ANTHROPIC_MODELS`);
+  }
+});
+
+check('no catalog or picker list offers a retired Anthropic/xAI id', () => {
+  const root = path.resolve(__dirname, '..', '..');
+  const files = [
+    'src/providers/anthropic-adapter.ts',
+    'src/extensions/bundled/providers/xai/prometheus.extension.json',
+    'src/extensions/bundled/providers/anthropic/prometheus.extension.json',
+    'web-ui/src/components/agent-model-picker.js',
+    'web-ui/src/mobile/mobile-settings.js',
+    'web-ui/src/mobile/mobile-model-badge.js',
+    'web-ui/src/legacy-desktop-bootstrap.js',
+    'web-ui/src/pages/SettingsPage.js',
+  ];
+  const retiredIds = ['claude-sonnet-4-5', 'grok-build-0.1'];
+  for (const rel of files) {
+    const file = path.join(root, rel);
+    if (!fs.existsSync(file)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    for (const id of retiredIds) {
+      assert.ok(!text.includes(`'${id}`) && !text.includes(`"${id}`), `${rel} still lists ${id}`);
+    }
+  }
+});
+
+check('fresh-install Codex defaults are not retired gpt-5.x ids', () => {
+  const root = path.resolve(__dirname, '..', '..');
+  const classic = fs.readFileSync(path.join(root, 'src/config/config-classic.ts'), 'utf8');
+  assert.match(classic, /CODEX_MODEL \?\? 'gpt-6\.1-sol'/);
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'src/extensions/bundled/providers/openai_codex/prometheus.extension.json'), 'utf8'));
+  assert.ok(!/^gpt-5/.test(manifest.config.defaults.model), `manifest default ${manifest.config.defaults.model}`);
+});
+
+if (failures) {
+  console.error(`${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log('retired models: all checks passed');

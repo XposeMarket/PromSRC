@@ -2400,8 +2400,8 @@ function _documentedReasoningCapability(provider, model) {
 function _supportsFastSpeed(provider, model) {
   if (window.__promAgentModelSwitcher?.active()) return false; // harnesses own their speed
   const name = String(model || '').trim().toLowerCase().split('/').filter(Boolean).pop() || '';
-  // Fast mode is Claude Opus 5 / Opus 4.8 only (removed on Opus 4.7).
-  if (provider === 'anthropic') return /^claude-opus-(?:5|4-8)(?:-|$)/.test(name);
+  // Fast mode: Fable/Mythos 5.2 and Opus 5 / 5.5 (removed on Opus 4.7 and 4.8).
+  if (provider === 'anthropic') return /^claude-(?:(?:fable|mythos)-5-2|opus-5(?:-5)?)(?:-|$)/.test(name);
   if (provider === 'openai' || provider === 'openai_codex') return /^(?:gpt-5\.6(?:-(?:sol|terra|luna))?|gpt-5\.5|gpt-5\.4(?:-mini)?|gpt-5\.2|gpt-5\.1|gpt-5(?:-mini)?|gpt-4\.1(?:-mini|-nano)?|gpt-4o(?:-mini)?|o3|o4-mini)(?:-\d{4}.*|$)/.test(name);
   return false;
 }
@@ -2822,7 +2822,7 @@ window.pmClearTurnModelOverride = pmClearTurnModelOverride;
 window.followMainChatDefault = followMainChatDefault;
 
 const DESKTOP_SWITCHER_EXTRA_MODELS = {
-  xai: ['grok-4.7', 'grok-4.6', 'grok-4.5', 'grok-composer-2.5-fast', 'grok-4.3', 'grok-4.3-latest', 'grok-latest', 'grok-4.20-0309-reasoning', 'grok-4.20-0309-non-reasoning', 'grok-4.20-multi-agent-0309', 'grok-build-0.1'],
+  xai: ['grok-4.7', 'grok-4.6', 'grok-4.5', 'grok-composer-2.5-fast', 'grok-4.3', 'grok-4.3-latest', 'grok-latest', 'grok-4.20-0309-reasoning', 'grok-4.20-0309-non-reasoning', 'grok-4.20-multi-agent-0309'],
 };
 
 let _desktopSwitcherSettingsPromise = null;
