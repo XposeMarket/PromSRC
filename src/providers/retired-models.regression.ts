@@ -75,6 +75,7 @@ check('no catalog or picker list offers a retired Anthropic/xAI id', () => {
     'web-ui/src/mobile/mobile-model-badge.js',
     'web-ui/src/legacy-desktop-bootstrap.js',
     'web-ui/src/pages/SettingsPage.js',
+    'web-ui/index.html',
   ];
   const retiredIds = ['claude-sonnet-4-5', 'grok-build-0.1'];
   for (const rel of files) {

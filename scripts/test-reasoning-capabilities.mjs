@@ -82,11 +82,15 @@ assert.equal(supportsFastSpeed('openai', 'gpt-5.5'), true);
 assert.equal(supportsFastSpeed('openai_codex', 'gpt-5.6-luna'), true);
 assert.equal(supportsFastSpeed('openai', 'gpt-5.4-nano'), false);
 assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5'), true);
-assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-8'), true);
-// Fast mode was removed on Opus 4.7, and never existed on Fable.
+assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-8'), false);
+assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5-5'), true);
+// Fast mode was removed on Opus 4.7 and Opus 4.8, and never existed on Fable.
 assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-7'), false);
 assert.equal(supportsFastSpeed('anthropic', 'claude-fable-5-1'), false);
 assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-6'), false);
+assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-8', 'fast'), 'standard');
+assert.equal(browserSupportsFastSpeed('anthropic', 'claude-opus-4-8'), false);
+assert.equal(browserSupportsFastSpeed('anthropic', 'claude-opus-5-5'), true);
 assert.equal(normalizeSpeed('openai', 'gpt-5.4-nano', 'fast'), 'standard');
 assert.equal(normalizeSpeed('openai_codex', 'gpt-5.6-luna', 'fast'), 'fast');
 
