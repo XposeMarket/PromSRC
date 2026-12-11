@@ -84,6 +84,13 @@ function resolveRetiredModel(providerId: string, model: string): string | undefi
   return successor;
 }
 
+/** Apply only the vendor-retirement remap; every other id is returned unchanged. */
+export function resolveRetiredProviderModel(providerId: string, model: string): string {
+  const rawModel = String(model || '').trim();
+  if (!rawModel) return rawModel;
+  return resolveRetiredModel(String(providerId || '').trim().toLowerCase(), rawModel) || rawModel;
+}
+
 const OPENAI_CODEX_MODEL_ALIASES: Record<string, string> = {
   sol: 'gpt-5.6-sol',
   terra: 'gpt-5.6-terra',
@@ -290,7 +297,12 @@ export function resolveConfiguredAgentRouting(
   ]));
   const activeRoute = providerId && modelName ? `${providerId}/${modelName}` : '';
   const matchingKey = activeRoute
-    ? defaultKeys.find((key) => routeMatches(defaults[key], activeRoute) && String(reasoning[key] || '').trim())
+    ? defaultKeys.find((key) => {
+      // Compare the saved pin after the same remap the active route received.
+      const savedRoute = resolveModelRoute(cfg, String(defaults[key] || '').trim());
+      const savedRef = savedRoute ? `${savedRoute.providerId}/${savedRoute.model}` : '';
+      return routeMatches(savedRef, activeRoute) && String(reasoning[key] || '').trim();
+    })
     : undefined;
   const configuredReasoning = matchingKey
     ? String(reasoning[matchingKey] || '').trim().toLowerCase()

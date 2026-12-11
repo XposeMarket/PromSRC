@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeProviderModel, inferProviderForBareModel, RETIRED_MODEL_SUCCESSORS } from '../agents/model-routing';
+import { normalizeProviderModel, inferProviderForBareModel, RETIRED_MODEL_SUCCESSORS, resolveConfiguredAgentRouting } from '../agents/model-routing';
+import { captureTurnRouteSnapshot } from '../gateway/chat/turn-route-snapshot';
 import { normalizeSpeed, supportsFastSpeed } from './reasoning-capabilities';
 import { ANTHROPIC_MODELS } from './anthropic-adapter';
 
@@ -94,6 +95,38 @@ check('fresh-install Codex defaults are not retired gpt-5.x ids', () => {
   assert.match(classic, /CODEX_MODEL \?\? 'gpt-6\.1-sol'/);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'src/extensions/bundled/providers/openai_codex/prometheus.extension.json'), 'utf8'));
   assert.ok(!/^gpt-5/.test(manifest.config.defaults.model), `manifest default ${manifest.config.defaults.model}`);
+  const picker = fs.readFileSync(path.join(root, 'web-ui/src/onboarding/model-picker.js'), 'utf8');
+  const codexModels = picker.match(/const CODEX_MODELS = \[([^\]]*)\]/);
+  assert.ok(codexModels, 'onboarding CODEX_MODELS not found');
+  assert.ok(!/gpt-5\.[45]/.test(codexModels[1]), `onboarding CODEX_MODELS still offers ${codexModels[1]}`);
+});
+
+check('main-chat turn route sends the successor for a retired saved model', () => {
+  const fakeProvider = { chat: async () => { throw new Error('no network in regression'); } } as any;
+  const cases: Array<[string, string, string]> = [
+    ['anthropic', 'claude-sonnet-4-5-20250929', 'claude-sonnet-5-5'],
+    ['xai', 'grok-build-0.1', 'grok-4.7'],
+    ['anthropic', 'claude-opus-4-8', 'claude-opus-4-8'],
+    ['openai_codex', 'sol', 'sol'],
+  ];
+  for (const [provider, saved, expected] of cases) {
+    const config = { llm: { provider, providers: { [provider]: { model: saved } } } };
+    const snapshot = captureTurnRouteSnapshot({ config }, { buildProvider: () => fakeProvider });
+    assert.equal(snapshot.model, expected, `${provider}/${saved}`);
+    const explicit = captureTurnRouteSnapshot({ config, providerId: provider, model: saved }, { buildProvider: () => fakeProvider });
+    assert.equal(explicit.model, expected, `explicit ${provider}/${saved}`);
+  }
+});
+
+check('per-route reasoning default applies to a remapped retired pin', () => {
+  const cfg = {
+    llm: { provider: 'anthropic', providers: { anthropic: { model: 'claude-opus-4-8' } } },
+    agent_model_defaults: { main_chat: 'anthropic/claude-sonnet-4-5' },
+    agent_model_default_reasoning: { main_chat: 'high' },
+  };
+  const routing = resolveConfiguredAgentRouting(cfg, { id: 'main' });
+  assert.equal(routing.modelName, 'claude-sonnet-5-5');
+  assert.equal(routing.reasoningEffort, 'high');
 });
 
 if (failures) {
