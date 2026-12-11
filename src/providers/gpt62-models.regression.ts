@@ -7,6 +7,7 @@ import { resolveModelPricing, estimateModelUsageCost } from './model-pricing.js'
 import { resolveModelContextProfile } from '../gateway/context/model-context.js';
 
 for (const [model, input, output, cacheRead, cacheWrite] of [
+  ['gpt-6.3-astra', 8, 40, 0.4, 10],
   ['gpt-6.2-astra', 8, 40, 0.4, 10],
   ['gpt-6.2-sol', 2, 10, 0.1, 2.5],
 ] as const) {
@@ -44,8 +45,8 @@ assert.ok(CODEX_MODELS.includes('gpt-6-astra'), 'preserve previous models');
 // Catalog/routing drift guard: every GPT-6+ model offered on the openai API-key
 // provider must take the Responses route (tool calls require it).
 const openaiStatic: string[] = JSON.parse(fs.readFileSync('src/extensions/bundled/providers/openai/prometheus.extension.json', 'utf8')).runtime.options.staticModels;
-for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']) assert.ok(openaiStatic.includes(model), `openai catalog lists ${model}`);
+for (const model of ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']) assert.ok(openaiStatic.includes(model), `openai catalog lists ${model}`);
 for (const model of openaiStatic.filter((m) => /^gpt-[6-9]/i.test(m))) {
   assert.ok(requiresOpenAIResponses(model), `${model} is in the openai catalog but would not route to /v1/responses`);
 }
-console.log('PASS GPT-6.2 catalog, capabilities, context, pricing and UI parity');
+console.log('PASS GPT-6.2/6.3 catalog, capabilities, context, pricing and UI parity');

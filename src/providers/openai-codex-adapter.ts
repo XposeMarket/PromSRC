@@ -91,6 +91,7 @@ export function isTransientCodexReadError(err: unknown): boolean {
 // Model access depends on the connected account's provisioning.
 export const CODEX_MODELS = [
   CHATGPT_WEB_MODEL,
+  'gpt-6.3-astra',
   'gpt-6.2-astra',
   'gpt-6.2-sol',
   'gpt-6.1-terra',
