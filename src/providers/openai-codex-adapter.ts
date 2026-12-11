@@ -117,23 +117,48 @@ export const CODEX_MODELS = [
   'gpt-5.1',
 ];
 
-const CHATGPT_ACCOUNT_CODEX_MODEL_FALLBACKS: Record<string, string> = {
-  'gpt-5.6-sol': 'gpt-5.5',
-  'gpt-5.6-terra': 'gpt-5.5',
-  'gpt-5.6-luna': 'gpt-5.5',
-  'gpt-5.5': 'gpt-5.4',
-  'gpt-5.4-codex': 'gpt-5.4',
-  'gpt-5.4-codex-mini': 'gpt-5.4-mini',
-  'gpt-5.3-codex': 'gpt-5.3',
-  'gpt-5.3-codex-spark': 'gpt-5.3',
-  'gpt-5.2-codex': 'gpt-5.2',
-  'gpt-5.1-codex-max': 'gpt-5.1',
-  'gpt-5.1-codex-mini': 'gpt-5.1',
-  'gpt-5.1-codex': 'gpt-5.1',
-};
+// Current model that ChatGPT-account Codex access serves. The fallback below is
+// a single retry, so its target must itself be accepted: OpenAI dropped the
+// GPT-5.x line for ChatGPT accounts in Oct 2026 (gpt-5.5 and gpt-5.4 both
+// return "not supported when using Codex with a ChatGPT account"), and the old
+// gpt-5.5 -> gpt-5.4 hop turned every legacy pin into a hard 400 (Dec 10 2026:
+// a proposal executor on openai_codex/gpt-5.5 died at step 1).
+export const CHATGPT_ACCOUNT_CURRENT_CODEX_MODEL = 'gpt-6.1-sol';
+
+// Legacy ids a ChatGPT account rejects. Each maps straight to the current model.
+// The fast/cheap pins (mini, spark, luna) also land on gpt-6.1-sol, which is
+// slower/costlier but known to be served; deliberate, since the retry is single-shot.
+export const CHATGPT_ACCOUNT_RETIRED_CODEX_MODELS = [
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-5.5',
+  'gpt-5.4-codex',
+  'gpt-5.4-codex-mini',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.3-codex',
+  'gpt-5.3-codex-spark',
+  'gpt-5.3',
+  'gpt-5.2-codex',
+  'gpt-5.2',
+  'gpt-5.1-codex-max',
+  'gpt-5.1-codex-mini',
+  'gpt-5.1-codex',
+  'gpt-5.1',
+] as const;
+
+const CHATGPT_ACCOUNT_CODEX_MODEL_FALLBACKS: Record<string, string> = Object.fromEntries(
+  CHATGPT_ACCOUNT_RETIRED_CODEX_MODELS.map((model) => [model, CHATGPT_ACCOUNT_CURRENT_CODEX_MODEL]),
+);
+
+/** Model to retry with after a ChatGPT account rejects `model`; returns `model` itself when no fallback applies. */
+export function resolveChatgptAccountCompatibleModel(model: string): string {
+  return CHATGPT_ACCOUNT_CODEX_MODEL_FALLBACKS[String(model || '').trim()] || String(model || '').trim();
+}
 
 function getChatgptAccountCompatibleModel(model: string): string {
-  return CHATGPT_ACCOUNT_CODEX_MODEL_FALLBACKS[String(model || '').trim()] || String(model || '').trim();
+  return resolveChatgptAccountCompatibleModel(model);
 }
 
 function isUnsupportedChatgptAccountCodexModel(status: number, bodyText: string): boolean {
