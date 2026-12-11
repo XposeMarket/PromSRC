@@ -27,10 +27,10 @@ assert.equal(formatModelWithReasoning('gpt-5.3-codex-spark', 'openai_codex', 'xh
 
 console.log('model display contract passed');
 
-for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+for (const model of ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']) {
   for (const provider of ['openai', 'openai_codex']) {
     assert.deepEqual(reasoningSelectorOptions(provider, model), ['low', 'medium', 'high', 'xhigh', 'max']);
     assert.equal(supportsFastSpeed(provider, model), true);
-    assert.ok(formatModelDisplayName(model, provider).includes('6.2'));
+    assert.ok(formatModelDisplayName(model, provider).includes(model.match(/6\.\d/)[0]));
   }
 }
