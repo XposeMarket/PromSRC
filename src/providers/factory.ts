@@ -26,7 +26,8 @@ import {
 
 const LEGACY_BLOCKED_MODELS = new Set(['codex-davinci-002']);
 const DEFAULT_OPENAI_MODEL = 'gpt-4o';
-const DEFAULT_OPENAI_CODEX_MODEL = 'gpt-5.4';
+// ChatGPT-account Codex rejects the GPT-5.x line (Oct 2026); default to a served model.
+const DEFAULT_OPENAI_CODEX_MODEL = 'gpt-6.1-sol';
 const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5';
 const DEFAULT_PERPLEXITY_MODEL = 'sonar-pro';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.7-flash';
