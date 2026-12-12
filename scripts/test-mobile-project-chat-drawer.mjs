@@ -44,3 +44,27 @@ const unpinnedHtml = makeRows([])(project);
 assert.ok(unpinnedHtml.includes('[p1]') && unpinnedHtml.includes('[p2]'), 'unpinned chat returns to its project');
 
 console.log('test-mobile-project-chat-drawer: PASS');
+
+// Catalog is ready before Projects. Use exactly the same membership for
+// collapsed headers, expanded rows and filtering, even for off-page runs.
+const shell = 'web-ui/src/mobile/mobile-shell.js';
+const view = new Function('targetNamespacedId', `${extractFunction(shell, '_projectView')}; return _projectView;`)((g, id) => `${g}::${id}`);
+const page = { sessions: [{ ...projectChat, id: 'gw_a::a', targetSessionId: 'a', gatewayId: 'gw_a' }, { ...projectChat, gatewayId: 'gw_b', projectId: 'remote' }], projectRuns: new Map([['gw_a', new Set(['a','p1'])]]) };
+const cold = view([], page, 'gw_a');
+assert.deepEqual(cold.map(p => p.name), ['OUTSIDE DC']);
+assert.equal(cold[0].sessions[0].id, 'a');
+assert.equal(cold[0].sessions[0].drawerId, 'gw_a::a');
+const card = new Function('_sessionStateMeta','_drawerExpandedProjectIds','_isProjectPinned','escapeHtml','ICONS','_projectSessionRows', `${extractFunction(shell, '_projectButtonHtml')}; return _projectButtonHtml;`)(s => ({activeRun:s.activeRun,stateLabel:'[spinner]'}), new Set(), () => false, String, {folder:''}, () => '');
+for (const ids of [['a','p1'],['p1'],[]]) {
+  page.projectRuns.set('gw_a', new Set(ids));
+  const [p] = view([project], page, 'gw_a');
+  assert.equal((card(p).match(/\[spinner\]/g) || []).length, ids.length ? 1 : 0);
+  assert.ok(!makeRows(['gw_a::p1'])(p).includes('[p1]'));
+}
+assert.deepEqual(project.sessions, [{id:'p1'},{id:'p2'}]);
+assert.equal(view([project], {...page,projectsResolved:true}, 'gw_a')[0].sessions.length,2,'authoritative detach wins');
+assert.deepEqual(view([], {...page,projectsResolved:true}, 'gw_a'), [], 'deleted project cannot be resurrected');
+const load = new Function('mobileGatewayFetch','console', `async ${extractFunction(shell,'_loadDrawerProjects')}; return _loadDrawerProjects;`);
+for (const [data,expected] of [[{},null],[{projects:[]},[]],[[],[]],[[{id:'bad',sessions:{}}],null]]) assert.deepEqual(await load(async()=>data,console)(),expected);
+assert.equal(await load(async()=>{throw Error('offline')},{warn(){}})(),null);
+console.log('Project first paint, scoped membership, retention and working states: PASS');

@@ -21,7 +21,7 @@ const context = vm.createContext({ window, document, console,
   CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
   localStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
 });
-vm.runInContext(source.replaceAll('export function ', 'function ').replaceAll('import.meta.url', '"file:///workspace.js"'), context);
+vm.runInContext(source.replace(/^import .*;$/gm, '').replaceAll('export function ', 'function ').replaceAll('import.meta.url', '"file:///workspace.js"'), context);
 const run = (code) => vm.runInContext(code, context);
 const snapshot = () => JSON.parse(run('JSON.stringify(state)'));
 run("state = { tabs: [{sessionId:'a'}, {sessionId:'b'}, {sessionId:'c'}], mainSessionId:'a', sideSessionId:'', sourceSessionId:'' }");

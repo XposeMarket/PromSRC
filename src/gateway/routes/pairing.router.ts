@@ -41,6 +41,7 @@ import { grantDeviceOwnerProvenance, revokeDeviceOwnerProvenance, deviceOwnerPro
 import { OWNER_CONSENT_HEADER, verifyConsent } from '../../security/secure-access-consent';
 import { getGatewayDescriptor } from '../gateway-identity';
 import { listSessionSummaries, searchSessionSummaries } from '../session';
+import { listSessionProjectMembership } from '../projects/project-store.js';
 import { listTaskSummaries } from '../tasks/task-store';
 import { resolveGatewayPort } from '../../config/gateway-port';
 import {
@@ -915,6 +916,11 @@ router.get('/api/mobile/gateway/catalog', (req, res) => {
       limit,
       offset,
     }) as any;
+    // The compact index has no project fields. Join once per page before
+    // sanitizing, so the first paint doesn't depend on a second request.
+    let membership = new Map<string, { id: string; name: string }>();
+    try { membership = listSessionProjectMembership(); }
+    catch (error) { console.warn('[mobile catalog] Project lookup failed', error); }
     const agents = getAgents()
       .map(_safeCatalogAgent)
       .filter((agent) => agent.id);
@@ -927,7 +933,10 @@ router.get('/api/mobile/gateway/catalog', (req, res) => {
       success: true,
       gatewayId: gateway.gatewayId,
       deviceId: device.id,
-      sessions: (sessionPage.sessions || []).map(_safeCatalogSession).filter((session: any) => session.id),
+      sessions: (sessionPage.sessions || []).map((session: any) => {
+        const project = membership.get(String(session?.id || ''));
+        return _safeCatalogSession(project ? { ...session, projectId: project.id, projectName: project.name } : session);
+      }).filter((session: any) => session.id),
       total: Number(sessionPage.total || 0) || 0,
       limit,
       offset,

@@ -15,7 +15,7 @@ import { OPENAI_PUBLIC_REALTIME_VOICE_IDS, CODEX_AVAS_REALTIME_VOICE_IDS, getSpe
 import { api } from '../api.js';
 import { installComposerControls, pluginLabel } from '../features/chat/composer-plugin-controls.js';
 import { renderAgentPet } from '../components/agent-pets.js';
-import { backgroundSpawnLaneSummary, backgroundSpawnStatusLabel, mergeBackgroundReasoningSummary } from '../background-stream-summary.js';
+import { mergeBackgroundReasoningSummary } from '../background-stream-summary.js';
 import { installDesktopChatRead } from '../features/chat/desktop-chat-read.js';
 import { attentionFieldsFromServer, applySharedReadState, postSharedRead } from '../features/chat/thread-attention.js';
 import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js';
@@ -6420,7 +6420,6 @@ function renderQueuedPromptsPanel() {
   const panel = document.getElementById('queued-prompts-panel');
   const list = document.getElementById('queued-prompts-list');
   if (!panel || !list) {
-    updateBackgroundSpawnDockOffset();
     return;
   }
   const queue = getActiveQueuedPrompts();
@@ -6429,7 +6428,6 @@ function renderQueuedPromptsPanel() {
   if (count === 0) {
     panel.style.display = 'none';
     list.innerHTML = '';
-    updateBackgroundSpawnDockOffset();
     return;
   }
   panel.style.display = 'block';
@@ -6448,7 +6446,6 @@ function renderQueuedPromptsPanel() {
       </div>
     </div>
   `).join('');
-  updateBackgroundSpawnDockOffset();
 }
 
 function removeQueuedPrompt(index) {
@@ -6657,7 +6654,6 @@ function updateQueuedPromptUI() {
   }
   applyBusyComposerHint({ sendBtn, input, busy: window.isThinking, count });
   renderQueuedPromptsPanel();
-  updateBackgroundSpawnDockOffset();
 }
 
 function getVoicePendingTurns() {
@@ -14763,7 +14759,6 @@ function renderSessionThinkingBodyHtml(sessionId) {
   // keep the three-dot placeholder until reasoning, tools or an answer arrive.
   const liveTraceHtml = renderLiveTurnTrace(st.liveTraceEntries || [], { streaming: true });
   const liveApprovalsHtml = renderStreamingApprovals(st.pendingApprovals || []);
-  const inlinePlanHtml = sessionId === window.activeChatSessionId ? '' : renderInlineRuntimePlanHtml(st.runtimeProgressState);
   const hasPlan = !!getRuntimePlanItems(st.runtimeProgressState).length;
   const answerStarted = !!(st.finalResponseStarted || String(st.streamingAIText || '').trim());
   const showAnswerText = answerStarted && !!String(st.streamingAIText || '');
@@ -14796,8 +14791,7 @@ function renderSessionThinkingBodyHtml(sessionId) {
               ? `<div id="streaming-text-content" data-visual-transparent>${renderAssistantContent(st.streamingAIText)}</div>`
               : (showLiveTrace || pendingImageHtml || liveApprovalsHtml || hasPlan ? '' : (window.PROM_THEME_ENGINE?.thinkingDotsHtml(String(st.turnStartedAt || '')) || '<div class="thinking" role="status" aria-label="Thinking"><div class="thinking-dot"></div><div class="thinking-dot"></div><div class="thinking-dot"></div></div>'))
             }
-            ${liveApprovalsHtml}
-            ${inlinePlanHtml}`;
+            ${liveApprovalsHtml}`;
 }
 
 function renderSessionThinkingHtml(sessionId) {
@@ -15281,7 +15275,7 @@ function renderChatMessages() {
   const voicePendingHtml = renderVoicePendingTurns();
   const sideActive = window.sideChatSplitOpen && !!getActiveSideChatLink();
   const backgroundAgentRecord = window.backgroundAgentDetailId
-    ? backgroundSpawnDetailRecord(window.backgroundAgentDetailId)
+    ? currentDetailRecord(window.backgroundAgentDetailId)
     : null;
   if (window.backgroundAgentDetailId && !backgroundAgentRecord) {
     window.backgroundAgentDetailId = '';
@@ -17200,44 +17194,54 @@ function normalizeDeclaredRuntimeProgressState(progressState) {
   };
 }
 
+const compactPlans = new WeakSet();
 function syncDesktopPlanSlot() {
-  const slot = document.getElementById('desktop-plan-slot');
+  paintPlan(document.getElementById('desktop-plan-slot'), window.activeChatSessionId);
+  paintPlan(document.querySelector('.side-chat-pane .desktop-plan-card'), window.activeSideChatId);
+}
+window.syncDesktopPlanSlot = syncDesktopPlanSlot;
+
+function paintPlan(slot, id) {
   if (!slot) return;
-  const id = window.activeChatSessionId;
-  const html = isSessionThinking(id) && !window.backgroundAgentDetailId
-    ? renderInlineRuntimePlanHtml(getSessionStreamState(id)?.runtimeProgressState) : '';
-  if (slot._planHtml === html) return;
+  const stream = id && isSessionThinking(id) && !window.backgroundAgentDetailId && getSessionStreamState(id);
+  const progress = stream?.runtimeProgressState;
+  const items = getRuntimePlanItems(progress);
+  const compact = stream && compactPlans.has(stream);
+  const html = items.length ? renderInlineRuntimePlanHtml(progress, compact) : '';
+  if (slot._planHtml === html && slot._planStream === stream) return;
+  const focused = slot.contains(document.activeElement);
   slot._planHtml = html;
+  slot._planStream = stream;
   slot.innerHTML = html;
   slot.hidden = !html;
+  const toggle = slot.querySelector('button');
+  if (!toggle) return;
+  toggle.onclick = () => {
+    if (compact) compactPlans.delete(stream);
+    else compactPlans.add(stream);
+    syncDesktopPlanSlot();
+  };
+  if (focused) toggle.focus({ preventScroll: true });
 }
 
-function renderInlineRuntimePlanHtml(progressState) {
+function renderInlineRuntimePlanHtml(progressState, compact = false) {
   const items = getRuntimePlanItems(progressState);
   if (!items.length) return '';
-  const activeIndex = Number(progressState?.activeIndex ?? -1);
-  const hasActive = items.some((item) => normalizeProgressStatus(item?.status) === 'in_progress')
-    || (activeIndex >= 0 && activeIndex < items.length);
-  const completedCount = items.filter((item) => {
-    const status = normalizeProgressStatus(item?.status);
-    return status === 'done' || status === 'skipped';
-  }).length;
-  const title = hasActive
-    ? 'Plan in progress'
-    : (completedCount === items.length ? 'Plan complete' : 'Plan');
-  const meta = `${completedCount}/${items.length}`;
-  return `
-    <div class="inline-runtime-plan" aria-live="polite">
-      <div class="inline-runtime-plan-head">
-        <span>${escHtml(title)}</span>
-        <span>${escHtml(meta)}</span>
-      </div>
-      <div class="inline-runtime-plan-list">
-        ${renderChecklistItemsHTML(items, { maxText: 160 })}
-      </div>
-    </div>
-  `;
+  const done = items.filter(item => ['done', 'skipped'].includes(normalizeProgressStatus(item.status))).length;
+  const active = items.findIndex(item => normalizeProgressStatus(item.status) === 'in_progress');
+  const next = items.findIndex(item => !['done', 'skipped'].includes(normalizeProgressStatus(item.status)));
+  const index = active >= 0 ? active : next;
+  const current = items[index];
+  return `<div class="inline-runtime-plan" aria-live="polite">
+    <button type="button" class="inline-runtime-plan-head" aria-expanded="${!compact}">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="var(--t-accent,var(--brand))" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 3l2 2 3-4M10 3h7M1 9l2 2 3-4M10 9h7M1 15l2 2 3-4M10 15h7"/></svg>Plan
+      ${compact && current ? `<span class="plan-current">${active >= 0 ? '<i class="progress-spinner" aria-hidden="true"></i>' : ''}${escHtml(current.text)}</span>` : ''}
+      <span class="plan-position">${done === items.length ? 'Complete' : `Step ${index + 1} of ${items.length}`}</span>
+    </button>
+    ${compact ? '' : `<div class="inline-runtime-plan-list">${renderChecklistItemsHTML(items, { maxText: 160 })}</div>`}
+  </div>`;
 }
+
 
 // The pending Prometheus question is owned by the composer popover. Keeping a
 // single surface above the composer prevents streaming/history rebuilds from
@@ -18649,7 +18653,6 @@ function toggleAgentPanel(agentId) {
 }
 
 // ---- Background Spawn Dock (one-shot background_spawn agents only) ----
-let backgroundSpawnDockRenderSignature = null;
 
 function ensureBackgroundSpawnDockMap() {
   if (!(window.backgroundSpawnDockMap instanceof Map)) window.backgroundSpawnDockMap = new Map();
@@ -18659,24 +18662,6 @@ function ensureBackgroundSpawnDockMap() {
 function ensureBackgroundSpawnClearedIds() {
   if (!(window.backgroundSpawnClearedIds instanceof Set)) window.backgroundSpawnClearedIds = new Set();
   return window.backgroundSpawnClearedIds;
-}
-
-function ensureBackgroundSpawnDockOpenState() {
-  if (!window.backgroundSpawnDockOpenState || typeof window.backgroundSpawnDockOpenState !== 'object') {
-    window.backgroundSpawnDockOpenState = {};
-  }
-  return window.backgroundSpawnDockOpenState;
-}
-
-function backgroundSpawnDockIsOpen(sessionId, laneCount = 0) {
-  const sid = String(sessionId || window.activeChatSessionId || '').trim();
-  const state = ensureBackgroundSpawnDockOpenState();
-  if (Object.prototype.hasOwnProperty.call(state, sid)) return state[sid] === true;
-  return laneCount <= 2;
-}
-
-function setBackgroundSpawnDockOpen(sessionId, open) {
-  ensureBackgroundSpawnDockOpenState()[String(sessionId || window.activeChatSessionId || '').trim()] = open === true;
 }
 
 function backgroundSpawnIdentityForLane(lane, allLanes = []) {
@@ -18747,10 +18732,12 @@ function backgroundSpawnEventSessionMatches(msg = {}) {
   const id = backgroundSpawnLaneId(msg);
   // A follow-up reopens a dismissed agent: it is new activity in that thread.
   if (id && ensureBackgroundSpawnClearedIds().has(id) && !backgroundSpawnFollowUpLink(msg)) return false;
-  const sid = String(msg.sessionId || msg.spawnerSessionId || '').trim();
-  if (!sid) return true;
-  return sid === String(window.activeChatSessionId || '').trim()
-    || sid === String(window.agentSessionId || '').trim();
+  // Keep an open tab's lane current even when its pane is not visible.
+  const sid = String(msg.spawnerSessionId || msg.sessionId || '').trim();
+  if (!sid || sid === window.activeChatSessionId || sid === window.agentSessionId) return true;
+  if (window.sideChatSplitOpen && sid === window.activeSideChatId) return true;
+  return ensureBackgroundSpawnDockMap().get(id)?.sessionId === sid
+    || !!window.__PROM_MULTI_CHAT_WORKSPACE?.hasTab?.(sid);
 }
 
 function backgroundSpawnExecutionId(msg = {}) {
@@ -18797,7 +18784,7 @@ function upsertBackgroundSpawnLane(msg = {}) {
   const lane = {
     id,
     ...backgroundAgentLaneRoundState(existing, id, executionId),
-    sessionId: String(msg.sessionId || existing.sessionId || window.activeChatSessionId || '').trim(),
+    sessionId: String(msg.spawnerSessionId || msg.sessionId || existing.sessionId || window.activeChatSessionId || '').trim(),
     label: identity.name,
     agentName: identity.name,
     agentColor: identity.color,
@@ -19146,7 +19133,7 @@ function renderBackgroundAgentUi() {
   if (document.hidden || String(window.currentMode || 'chat') !== 'chat') return;
   const detailId = String(window.backgroundAgentDetailId || '').trim();
   if (detailId) renderBackgroundAgentDetail();
-  else renderBackgroundSpawnDock();
+  renderBackgroundSpawnDock();
   if (typeof renderSourcePanel === 'function' && sourcePanelEnvironmentIsVisible()) renderSourcePanel();
 }
 
@@ -19224,6 +19211,8 @@ function pushBackgroundSpawnEvent(msg = {}) {
   scheduleBackgroundSpawnLanePersistence(lane.id);
   if (!document.hidden && String(window.currentMode || 'chat') === 'chat'
     && (lane.sessionId === String(window.activeChatSessionId || '').trim()
+      || (window.sideChatSplitOpen && lane.sessionId === window.activeSideChatId)
+
       || lane.id === String(window.backgroundAgentDetailId || '').trim())) {
     scheduleBackgroundAgentUiUpdate();
   }
@@ -19312,7 +19301,7 @@ function renderBackgroundAgentDetail() {
     if (document.hidden) return;
     const id = String(window.backgroundAgentDetailId || '').trim();
     if (!id) return;
-    const record = backgroundSpawnDetailRecord(id);
+    const record = currentDetailRecord(id);
     const pane = document.querySelector('.background-agent-side-pane');
     if (!record || !pane || pane.dataset.chatPaneKey !== `side:background:${id}`) {
       if (!record) window.backgroundAgentDetailId = '';
@@ -19342,9 +19331,16 @@ function renderBackgroundAgentDetail() {
   });
 }
 
-function openBackgroundAgentDetail(id) {
+let detailOwner;
+function currentDetailRecord(id) {
+  if (!detailOwner || detailOwner.id !== id) return backgroundSpawnDetailRecord(id);
+  return detailOwner.main === window.activeChatSessionId ? backgroundSpawnDetailRecord(id, detailOwner.sessionId) : null;
+}
+
+function openBackgroundAgentDetail(id, sessionId = window.activeChatSessionId) {
   const cleanId = String(id || '').trim();
-  if (!cleanId || !backgroundSpawnDetailRecord(cleanId)) return;
+  if (!cleanId || !backgroundSpawnDetailRecord(cleanId, sessionId)) return;
+  detailOwner = { id: cleanId, main: window.activeChatSessionId, sessionId };
   window.sideChatSplitOpen = false;
   setDesktopSecondaryChatRuntime('');
   window.backgroundAgentDetailId = cleanId;
@@ -19404,128 +19400,7 @@ function closeBackgroundAgentDetail() {
 }
 
 function renderBackgroundSpawnDock() {
-  const dock = document.getElementById('background-spawn-dock');
-  if (!dock) return;
-  const lanes = Array.from(ensureBackgroundSpawnDockMap().values())
-    .filter((lane) => !lane.sessionId || lane.sessionId === String(window.activeChatSessionId || '').trim() || lane.sessionId === String(window.agentSessionId || '').trim())
-    .sort((a, b) => a.startedAt - b.startedAt);
-  const sessionId = String(lanes[0]?.sessionId || window.activeChatSessionId || '').trim();
-  const dockOpen = backgroundSpawnDockIsOpen(sessionId, lanes.length);
-  // A collapsed pill only displays count; skip per-token signatures.
-  const signature = [
-    String(window.activeChatSessionId || '').trim(),
-    dockOpen ? 'open' : 'collapsed',
-    dockOpen ? lanes.map((lane) => [
-      lane.id,
-      lane.status,
-      lane.updatedAt,
-      lane.lastSeq,
-      lane.events?.length || 0,
-      lane.result,
-      lane.error,
-      lane.expanded === true ? 'expanded' : '',
-    ].join(':')).join('|') : lanes.length,
-  ].join('::');
-  if (signature === backgroundSpawnDockRenderSignature && dock.dataset.backgroundRenderSignature === signature) return;
-  backgroundSpawnDockRenderSignature = signature;
-  dock.dataset.backgroundRenderSignature = signature;
-  updateBackgroundSpawnDockOffset();
-  dock.hidden = lanes.length === 0;
-  dock.classList.toggle('has-many', lanes.length > 1);
-  if (!dock.dataset.wheelScrollBound) {
-    dock.dataset.wheelScrollBound = '1';
-    // Mouse wheels only emit deltaY; map it to the horizontal agent strip.
-    dock.addEventListener('wheel', (event) => {
-      if (!dock.classList.contains('has-many') || event.ctrlKey) return;
-      if (dock.scrollWidth <= dock.clientWidth + 1) return;
-      if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-      const inner = event.target?.closest?.('.background-spawn-panel, .pm-process-full, pre');
-      if (inner && inner !== dock && inner.scrollHeight > inner.clientHeight + 1) return;
-      const max = dock.scrollWidth - dock.clientWidth;
-      const next = Math.max(0, Math.min(max, dock.scrollLeft + event.deltaY));
-      if (next === dock.scrollLeft) return;
-      event.preventDefault();
-      dock.scrollLeft = next;
-    }, { passive: false });
-  }
-  if (!lanes.length) {
-    dock.innerHTML = '';
-    updateBackgroundSpawnDockOffset();
-    return;
-  }
-  dock.classList.toggle('is-open', dockOpen);
-  dock.classList.toggle('is-collapsed', !dockOpen);
-  if (!dockOpen) {
-    dock.innerHTML = `
-      <button type="button" class="background-spawn-pill" data-bg-open-all aria-label="Open ${lanes.length} background agents">
-        <span class="background-spawn-pill-dot" aria-hidden="true"></span>
-        <strong>${lanes.length} ${lanes.length === 1 ? 'Agent' : 'Agents'}</strong>
-      </button>`;
-    dock.querySelector('[data-bg-open-all]')?.addEventListener('click', () => {
-      setBackgroundSpawnDockOpen(sessionId, true);
-      renderBackgroundSpawnDock();
-    });
-    updateBackgroundSpawnDockOffset();
-    return;
-  }
-  // Desktop matches mobile: the cards can always fold into the "N Agents" pill.
-  dock.innerHTML = `<button type="button" class="background-spawn-close" data-bg-collapse-all aria-label="Collapse background agents" title="Collapse to pill">×</button>${lanes.map((lane) => {
-    const status = String(lane.status || 'running').toLowerCase();
-    const statusLabel = backgroundSpawnStatusLabel(lane);
-    // Same pill copy as mobile: approval, result/error, progress summary or the
-    // friendly current-tool label, then the task. Never the raw latest event.
-    const detail = backgroundSpawnLaneSummary(lane, {
-      entries: backgroundSpawnLaneLiveTrace(lane),
-      progressSummary: desktopTraceProgressSummary,
-      liveToolLabel: liveTraceCurrentToolLabel,
-      toolSummary: liveTraceToolSummary,
-    });
-    const identity = resolveBackgroundAgentIdentity(lane.id, { existingName: lane.agentName, existingColor: lane.agentColor });
-    const modelLabel = agentModelLabel(lane);
-    return `
-      <section class="background-spawn-lane ${escHtml(status)}" data-bg-id="${escHtml(lane.id)}" style="--background-agent-color:${escHtml(identity.color)}">
-        <button type="button" class="background-spawn-summary" data-bg-open-detail="${escHtml(lane.id)}" aria-label="Open ${escHtml(identity.name)} background work">
-          <span class="background-spawn-avatar">${agentAvatarHtml(lane, identity.name)}</span>
-          <span class="background-spawn-main">
-            <strong><b>${escHtml(identity.name)}</b>${modelLabel ? `<small>${escHtml(modelLabel)}</small>` : ''}</strong>
-            <em>${escHtml(detail)}</em>
-          </span>
-          <span class="background-spawn-status">${escHtml(statusLabel)}</span>
-          <span class="background-spawn-chevron">›</span>
-        </button>
-      </section>
-    `;
-  }).join('')}`;
-  dock.querySelector('[data-bg-collapse-all]')?.addEventListener('click', () => {
-    setBackgroundSpawnDockOpen(sessionId, false);
-    renderBackgroundSpawnDock();
-  });
-  dock.querySelectorAll('[data-bg-open-detail]').forEach((btn) => {
-    btn.addEventListener('click', () => openBackgroundAgentDetail(btn.getAttribute('data-bg-open-detail')));
-  });
-  updateBackgroundSpawnDockOffset();
-}
-
-let backgroundSpawnDockOffsetFrame = null;
-function updateBackgroundSpawnDockOffset() {
-  if (backgroundSpawnDockOffsetFrame !== null || document.hidden) return;
-  backgroundSpawnDockOffsetFrame = requestAnimationFrame(() => {
-    backgroundSpawnDockOffsetFrame = null;
-    const chatView = document.getElementById('chat-view');
-    const inputArea = document.querySelector('#chat-view > .chat-input-area');
-    if (!chatView || !inputArea || document.hidden) return;
-    // The question card floats above the composer; lanes stack above both.
-    const questionCard = document.getElementById('chat-question-popover');
-    const edge = Math.min(
-      inputArea.getBoundingClientRect().top,
-      questionCard?.offsetHeight ? questionCard.getBoundingClientRect().top : Infinity,
-    );
-    const bottom = Math.ceil(chatView.getBoundingClientRect().bottom - edge + 8);
-    const value = `${bottom}px`;
-    if (chatView.style.getPropertyValue('--background-spawn-dock-bottom') !== value) {
-      chatView.style.setProperty('--background-spawn-dock-bottom', value);
-    }
-  });
+  window.__PROM_MULTI_CHAT_WORKSPACE?.refreshSources?.();
 }
 
 function clearBackgroundSpawnDockForSession(sessionId = window.activeChatSessionId) {
@@ -19736,6 +19611,8 @@ function sourcePanelContext() {
 function sourcePanelActiveSessionId() {
   const context = sourcePanelContext();
   if (context.surface === SOURCE_PANEL_SURFACE.SUBAGENT_CHAT) return context.sessionId;
+  if (window.currentMode === 'chat' && window.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID) return window.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID;
+
   return String(window.activeChatSessionId || context.sessionId || sourcePanelState.activeSessionId || '').trim();
 }
 
@@ -19890,7 +19767,7 @@ function renderChatResourcesList(resources = chatResourcesState.resources) {
 
 async function loadChatResources(options = {}) {
   const requestedSessionId = String(options.sessionId || '').trim();
-  const sessionId = requestedSessionId
+  const sessionId = (window.currentMode === 'chat' && window.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID) || requestedSessionId
     || sourcePanelActiveSessionId()
     || String(window.activeChatSessionId || window.agentSessionId || '').trim();
   if (!sessionId) return;
@@ -20780,6 +20657,8 @@ function scheduleSourcePanelSideLoads(sid) {
 
 function syncSourcePanelData({ sessionId = window.activeChatSessionId, announce = true } = {}) {
   const sid = String(sessionId || '').trim();
+  if (window.currentMode === 'chat' && window.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID && sid !== sourcePanelActiveSessionId()) return [];
+
   if (sid) ensureSourcePanelContext(sid);
   const data = sourcePanelData(sid);
   const resourceKeys = new Set(data.resourceItems.map((item) => `${item.key}:${item.resource?.updatedAt || item.resource?.versionCount || ''}`));
@@ -20910,7 +20789,7 @@ function openSourcePanelWork(type, id) {
     return;
   }
   if (cleanType === 'background') {
-    openBackgroundAgentDetail(cleanId);
+    openBackgroundAgentDetail(cleanId, sourcePanelActiveSessionId());
     return;
   }
   if (typeof window.openPrometheusLink === 'function') window.openPrometheusLink(`/tasks/${encodeURIComponent(cleanId)}`);
@@ -45281,7 +45160,6 @@ window.pauseAgentExecution = pauseAgentExecution;
 window.renderAgentExecutionPanel = renderAgentExecutionPanel;
 window.toggleAgentPanel = toggleAgentPanel;
 window.toggleBackgroundSpawnLane = toggleBackgroundSpawnLane;
-window.updateBackgroundSpawnDockOffset = updateBackgroundSpawnDockOffset;
 window.renderBackgroundSpawnDock = renderBackgroundSpawnDock;
 window.openProcessLogFile = openProcessLogFile;
 window.clearChat = clearChat;
@@ -46965,7 +46843,7 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
   } else if (evt.type === 'progress_state') {
     streamState.runtimeProgressState = normalizeDeclaredRuntimeProgressState({
       source: String(evt.source || 'none'),
-      activeIndex: Number(evt.activeIndex || -1),
+      activeIndex: Number(evt.activeIndex ?? -1),
       items: Array.isArray(evt.items) ? evt.items.map((item, idx) => ({
         id: String(item.id || `p${idx + 1}`),
         text: String(item.text || '').slice(0, 120),
@@ -46973,7 +46851,7 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
       })) : [],
     });
     sess.progressState = streamState.runtimeProgressState;
-    if (sid === window.activeChatSessionId) syncDesktopPlanSlot();
+    if (sid === window.activeChatSessionId || sid === window.activeSideChatId) syncDesktopPlanSlot();
     renderIfViewing();
   } else if (evt.type === 'done') {
     _settlePendingChatSteerPresentation(sid, streamState);

@@ -1475,6 +1475,35 @@ export class SkillsManager {
     return this.installBundles(source, { id: skill.id, overwrite: options?.overwrite !== false }, folder ?? null);
   }
 
+  /** One request-local snapshot for the full catalog, not one blocking scan per skill. */
+  async recentChangesBySkill(ids: string[], limit: number): Promise<Map<string, SkillChangeLedgerEntry[]>> {
+    const result = new Map<string, SkillChangeLedgerEntry[]>();
+    if (!ids.length) return result;
+    let text: string;
+    try {
+      text = await fs.promises.readFile(this.getLedgerPath(), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
+      throw error;
+    }
+    const groups = new Map<string, SkillChangeLedgerEntry[]>();
+    for (const id of ids) groups.set(sanitizeSkillId(id), []);
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line) as SkillChangeLedgerEntry;
+        groups.get(entry.skillId)?.push(entry);
+      } catch { /* Ignore malformed lines as in listChangeLedger. */ }
+    }
+    const count = Math.max(1, Math.floor(Number(limit) || 20));
+    for (const entries of groups.values()) {
+      entries.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+      if (entries.length > count) entries.length = count;
+    }
+    for (const id of ids) result.set(id, groups.get(sanitizeSkillId(id))!);
+    return result;
+  }
+
   listChangeLedger(skillId?: string, limit = 20): SkillChangeLedgerEntry[] {
     const filePath = this.getLedgerPath();
     if (!fs.existsSync(filePath)) return [];

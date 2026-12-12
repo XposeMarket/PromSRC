@@ -52,7 +52,7 @@ assert.match(
   'summary deltas must be tagged mutable so they cannot become a second stream row',
 );
 assert.match(read('web-ui/src/background-stream-summary.js'), /export function backgroundSpawnLaneSummary\(/, 'background summaries need a shared dock detail selector');
-assert.match(desktopPage, /const detail = backgroundSpawnLaneSummary\(lane, \{\s*entries: backgroundSpawnLaneLiveTrace\(lane\),\s*progressSummary: desktopTraceProgressSummary,\s*liveToolLabel: liveTraceCurrentToolLabel,\s*toolSummary: liveTraceToolSummary,/, 'desktop pills must use the mobile summary precedence, never the raw latest event');
+assert.doesNotMatch(desktopPage, /class="background-spawn-pill"/, 'desktop agents belong in Sources, not in the composer');
 {
   const { backgroundSpawnLaneSummary, backgroundSpawnStatusLabel } = await import('../web-ui/src/background-stream-summary.js');
   const rawEventLane = { status: 'running', task: 'Audit the tabs', events: [{ type: 'tool_call', content: 'workspace_read {"action":"grep","pattern":"x"}' }] };
