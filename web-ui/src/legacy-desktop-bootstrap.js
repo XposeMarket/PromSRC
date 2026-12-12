@@ -2,16 +2,19 @@ import { desktopModelLabel } from './components/desktop-model-label.js';
 import { groupModelsByFamily } from './model-family-grouping.js';
 import {
   groupAttention,
-  pickNextAttention,
   isEmptyNewChat,
   attentionLabel,
   returnedAgo,
   showUndoToast,
-  runLastUndo,
-  hasPendingUndo,
   PINNED_VISIBLE_LIMIT,
   READY_VISIBLE_LIMIT,
 } from './features/chat/thread-attention.js';
+// Attention actions (snooze, strip, Next, keys) load as their own chunk to keep the entry small.
+let _attnUi = null;
+const _snoozeButtonHtml = (s) => _attnUi?.snoozeButtonHtml(s) || '';
+const _renderWorkingRow = (s) => _attnUi?.renderWorkingRow(s) || '';
+const _renderAttentionStrip = (groups) => _attnUi?.renderAttentionStrip(groups);
+const hideAttentionStrip = () => _attnUi?.hideAttentionStrip();
 
 // ═══ CHAT PAGE — EXTRACTED to src/pages/ChatPage.js (F3f) ═══
 // Sessions, sendChat, renderChatMessages, process log, progress panel,
@@ -328,90 +331,6 @@ function _attentionCandidates() {
   return (window.chatSessions || []).filter((s) => _isPrioritySession(s) && !_isAgentContactSession(s));
 }
 
-function _openSessionEntry(s) {
-  if (!s?.id) return;
-  const projectId = String(s.projectId || '').trim();
-  if (projectId && typeof window.openProjectSession === 'function') window.openProjectSession(projectId, s.id);
-  else openSession(s.id);
-}
-
-function openNextAttention(event) {
-  event?.preventDefault?.();
-  event?.stopPropagation?.();
-  const next = pickNextAttention(_attentionCandidates(), window.activeChatSessionId, { isWorking: _isSessionWorking });
-  if (next) _openSessionEntry(next);
-  else if (typeof showToast === 'function') showToast('All caught up', 'Nothing else needs you right now.', 'info', 2500);
-  return next;
-}
-
-// Send the composer message, then jump straight to the next chat that needs you.
-async function sendAndGoNext() {
-  const from = window.activeChatSessionId;
-  const sending = typeof window.sendChat === 'function' ? Promise.resolve(window.sendChat()).catch(() => {}) : Promise.resolve();
-  // Let the send claim its session before switching; the run keeps going in the background.
-  await Promise.race([sending, new Promise((resolve) => setTimeout(resolve, 400))]);
-  const next = pickNextAttention(_attentionCandidates(), from, { isWorking: _isSessionWorking });
-  if (next) _openSessionEntry(next);
-  else if (typeof showToast === 'function') showToast('Sent', 'Nothing else needs you right now.', 'info', 2500);
-}
-
-function _applyServerAttention(sessionId, server) {
-  if (!server) return;
-  [_sessionById(sessionId), ...(_settledSessions || []).filter((item) => String(item.id) === sessionId)].forEach((s) => {
-    if (!s) return;
-    Object.assign(s, {
-      snoozed: server.snoozed === true,
-      snooze: server.snooze || null,
-      needsYou: server.needsYou === true,
-      attentionReason: server.attentionReason || null,
-      attentionKey: server.attentionKey || null,
-      attentionAt: server.attentionAt || null,
-    });
-  });
-}
-
-async function snoozeChatSession(id, event, until = null) {
-  event?.preventDefault?.();
-  event?.stopPropagation?.();
-  const sessionId = String(id || '').trim();
-  if (!sessionId) return;
-  hideSessionHoverPreview();
-  try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/snooze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ until }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
-    _applyServerAttention(sessionId, data.session || { snoozed: true });
-    renderSessionsList();
-    showUndoToast(until ? 'Snoozed' : 'Snoozed until it needs you', () => unsnoozeChatSession(sessionId));
-  } catch (error) {
-    if (typeof showToast === 'function') showToast('Could not snooze chat', error?.message || 'Please try again.', 'error');
-  }
-}
-
-async function unsnoozeChatSession(id, event) {
-  event?.preventDefault?.();
-  event?.stopPropagation?.();
-  const sessionId = String(id || '').trim();
-  if (!sessionId) return;
-  try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/unsnooze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
-    _applyServerAttention(sessionId, data.session || { snoozed: false });
-    renderSessionsList();
-  } catch (error) {
-    if (typeof showToast === 'function') showToast('Could not wake chat', error?.message || 'Please try again.', 'error');
-  }
-}
-
 function togglePinnedExpanded(event) {
   event?.preventDefault?.();
   event?.stopPropagation?.();
@@ -426,76 +345,31 @@ function togglePriorityReadyMore(event) {
   renderSessionsList();
 }
 
-const SNOOZE_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h6l-6 7h6"/><path d="M13 12h5l-5 7h5"/></svg>';
+import('./features/chat/thread-attention-ui.js').then((ui) => {
+  _attnUi = ui;
+  ui.configureAttentionUi({
+  render: () => renderSessionsList(),
+  sessionById: (id) => _sessionById(id),
+  settledSessions: () => _settledSessions,
+  candidates: _attentionCandidates,
+  isWorking: _isSessionWorking,
+  openSession: (id) => openSession(id),
+  escHtml: (value) => escHtml(value),
+  setHtml: (node, html) => setSidebarHtmlIfChanged(node, html),
+  hidePreview: () => hideSessionHoverPreview(),
+  toast: (...args) => { if (typeof showToast === 'function') showToast(...args); },
+  });
+  ui.installAttentionKeys();
+  Object.assign(window, {
+    openNextAttention: ui.openNextAttention,
+    sendAndGoNext: ui.sendAndGoNext,
+    snoozeChatSession: ui.snoozeChatSession,
+    unsnoozeChatSession: ui.unsnoozeChatSession,
+  });
+  if (document.getElementById('jobs-list')) renderSessionsList();
+}).catch((error) => console.warn('[sidebar] attention actions unavailable:', error));
+Object.assign(window, { togglePinnedExpanded, togglePriorityReadyMore });
 
-function _snoozeButtonHtml(s) {
-  if (s?.snoozed === true) {
-    return `<button class="chat-session-action-btn chat-snooze-btn active" type="button" onclick="unsnoozeChatSession('${s.id}', event)" title="Wake chat" aria-label="Wake chat">${SNOOZE_ICON}</button>`;
-  }
-  return `<button class="chat-session-action-btn chat-snooze-btn" type="button" onclick="snoozeChatSession('${s.id}', event)" title="Snooze until it needs you" aria-label="Snooze chat">${SNOOZE_ICON}</button>`;
-}
-
-function _renderWorkingRow(s) {
-  const title = String(s.title || 'New chat').trim() || 'New chat';
-  const projectId = String(s.projectId || '').trim();
-  const open = projectId ? `openProjectSession('${escHtml(projectId)}','${s.id}')` : `openSession('${s.id}')`;
-  return `<div class="priority-working-row${s.id === window.activeChatSessionId ? ' active' : ''}" data-session-id="${escHtml(s.id)}" data-session-title="${escHtml(title)}" role="button" tabindex="0" onclick="if (consumeSidebarClick(event)) return; ${open}">
-    <span class="attn-spinner" aria-hidden="true"></span>
-    <span class="priority-working-title">${escHtml(title)}</span>
-  </div>`;
-}
-
-function _renderAttentionStrip(groups) {
-  const pinnedSection = document.getElementById('sidebar-pinned-section');
-  let strip = document.getElementById('sidebar-attention-strip');
-  if (!strip && pinnedSection?.parentElement) {
-    strip = document.createElement('div');
-    strip.id = 'sidebar-attention-strip';
-    strip.className = 'sidebar-attention-strip';
-    pinnedSection.parentElement.insertBefore(strip, pinnedSection);
-  }
-  if (!strip) return;
-  const needs = groups.needs.length;
-  const ready = groups.ready.length;
-  const working = groups.working.length;
-  if (!needs && !ready) {
-    if (!strip.hidden) strip.hidden = true;
-    return;
-  }
-  const lead = needs ? `<b>${needs} need${needs === 1 ? 's' : ''} you</b>` : `<b>${ready} ready</b>`;
-  const rest = [needs && ready ? `${ready} ready` : '', working ? `${working} working` : ''].filter(Boolean).join(' · ');
-  const html = `<span class="attn-dot${needs ? '' : ' is-ready'}" aria-hidden="true"></span><span class="attn-strip-text">${lead}${rest ? ` · ${rest}` : ''}</span><button class="attn-strip-next" type="button" onclick="openNextAttention(event)" title="Open the next chat that needs you">Next →</button>`;
-  setSidebarHtmlIfChanged(strip, html);
-  strip.hidden = false;
-}
-
-Object.assign(window, {
-  openNextAttention,
-  sendAndGoNext,
-  snoozeChatSession,
-  unsnoozeChatSession,
-  togglePinnedExpanded,
-  togglePriorityReadyMore,
-});
-
-// Ctrl+Z undoes the last settle/snooze/unpin (outside text fields).
-// Ctrl+Shift+Enter in the composer sends and jumps to the next chat that needs you.
-document.addEventListener('keydown', (event) => {
-  const mod = event.ctrlKey || event.metaKey;
-  if (!mod || event.altKey) return;
-  if (!event.shiftKey && String(event.key).toLowerCase() === 'z') {
-    if (event.target?.closest?.('input, textarea, select, [contenteditable="true"], .CodeMirror')) return;
-    if (!hasPendingUndo()) return;
-    event.preventDefault();
-    void runLastUndo();
-    return;
-  }
-  if (event.shiftKey && event.key === 'Enter' && event.target?.id === 'chat-input') {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    void sendAndGoNext();
-  }
-}, true);
 
 function _priorityAttentionSessions() {
   return (window.chatSessions || []).filter(_isPriorityAttentionSession);
@@ -2263,8 +2137,7 @@ function _renderPriorityPanel(el) {
   if (!priorityPanel || !priorityContent) return;
 
   priorityPanel.hidden = false;
-  const attentionStrip = document.getElementById('sidebar-attention-strip');
-  if (attentionStrip) attentionStrip.hidden = true;
+  hideAttentionStrip();
   if (pinnedSection) pinnedSection.style.display = 'none';
   if (projectsSection) projectsSection.style.display = 'none';
   if (sessionsSection) sessionsSection.style.display = 'none';
