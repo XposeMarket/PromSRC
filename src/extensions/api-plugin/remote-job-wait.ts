@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { PrometheusToolExecutionResult } from '../runtime-api.js';
 
 const MAX_WAIT_MS = 25_000;
-export const jobWaitParameter = { type: 'integer', minimum: 1, maximum: MAX_WAIT_MS, description: 'Wait up to this many ms for a fal queue request status or a GitHub Actions run, job or check-run by ID. Reuse the GET path if still pending.' };
+export const jobWaitParameter = { type: 'integer', minimum: 1, maximum: MAX_WAIT_MS, description: 'Bounded GET wait (ms): fal queue /requests/{id}/status (not /stream), GitHub Actions run, job or check-run by ID. Reuse the GET if pending.' };
 
 export function jobStatusPath(connector: string, method: string, path: string): boolean {
   if (method !== 'GET') return false;

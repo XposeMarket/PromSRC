@@ -885,10 +885,11 @@ export function buildContextWindowCurrentState(input: {
   const recordedToolSchemaTokens = hasCurrentHistory
     ? Math.max(0, Number(lastCall.estimatedToolSchemaTokens || 0))
     : 0;
-  const latestToolSchemaTokens = Math.max(
-    0,
-    recordedToolSchemaTokens || estimateCurrentSystemToolSchemaTokens(input.sessionId, input.profile),
-  );
+  // Zero asks each builder for unscaled rows. Sum those exact rows rather than
+  // building the same live tool catalog and prompt (including disk reads) twice.
+  const sumChildren = (rows: ContextWindowRow[]) => rows.reduce((sum, row) => sum + Math.max(0, Number(row.tokens || 0)), 0);
+  const systemToolChildren = buildSystemToolSchemaChildren(input.sessionId, input.profile, recordedToolSchemaTokens);
+  const latestToolSchemaTokens = recordedToolSchemaTokens || sumChildren(systemToolChildren);
   const latestProviderInputTokens = hasCurrentHistory
     ? Math.max(0, Number(lastCall.estimatedProviderInputTokens || 0))
     : 0;
@@ -906,11 +907,10 @@ export function buildContextWindowCurrentState(input: {
   const legacySystemPromptEstimate = hasCurrentHistory
     ? Math.max(0, latestMessageInputTokens - input.currentInputTokens - activeSkillTokens)
     : 0;
-  const systemPromptTokens = latestSystemPromptTokens > 0
-    ? Math.max(0, latestSystemPromptTokens - activeSkillTokens)
-    : (legacySystemPromptEstimate || estimateCurrentSystemPromptTokens(input.sessionId, input.profile));
-  const systemToolChildren = buildSystemToolSchemaChildren(input.sessionId, input.profile, latestToolSchemaTokens);
-  const systemPromptChildren = buildSystemPromptChildren(systemPromptTokens, input.sessionId, input.profile);
+  const promptTotal = latestSystemPromptTokens > 0
+    ? Math.max(0, latestSystemPromptTokens - activeSkillTokens) : legacySystemPromptEstimate;
+  const systemPromptChildren = buildSystemPromptChildren(promptTotal, input.sessionId, input.profile);
+  const systemPromptTokens = latestSystemPromptTokens > 0 ? promptTotal : promptTotal || sumChildren(systemPromptChildren);
   const skillChildren = activeSkillEstimate.children;
   const contextWindowTokens = Math.max(0, Number(input.profile.contextWindowTokens || 0));
   const inputBudgetTokens = Math.max(0, Number(input.inputBudgetTokens || 0));
