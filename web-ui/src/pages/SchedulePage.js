@@ -84,7 +84,29 @@ function _toggleHtml(enabled, onClickFn, title = '') {
 
 // --- SCHEDULER MANAGEMENT ---------------------------------------------------
 
+// A single scheduler tick can emit several notifications. Each scan also
+// resolves run history for every job, so never overlap passive scans.
+let scheduleRefreshTimer = null;
+let scheduleRefreshPending = false;
+let scheduleRefreshCount = 0;
+let scheduleRevision = 0;
+function queueScheduleRefresh() {
+  if (window.currentMode !== 'schedule') return;
+  scheduleRefreshPending = true;
+  if (scheduleRefreshCount || scheduleRefreshTimer !== null) return;
+  scheduleRefreshTimer = setTimeout(() => {
+    scheduleRefreshTimer = null;
+    scheduleRefreshPending = false;
+    if (window.currentMode === 'schedule') void refreshSchedules();
+  }, 250);
+}
+
 async function refreshSchedules() {
+  clearTimeout(scheduleRefreshTimer);
+  scheduleRefreshTimer = null;
+  scheduleRefreshPending = false;
+  const revision = ++scheduleRevision;
+  scheduleRefreshCount++;
   try {
     const [schedResult, brainResult, teamsResult, usageResult] = await Promise.all([
       api('/api/schedules'),
@@ -92,6 +114,7 @@ async function refreshSchedules() {
       api('/api/teams').catch(() => null),
       api('/api/brain/usage?days=30&limit=50').catch(() => null),
     ]);
+    if (revision !== scheduleRevision) return;
     if (schedResult.success && Array.isArray(schedResult.schedules)) {
       schedules = schedResult.schedules;
     }
@@ -113,9 +136,12 @@ async function refreshSchedules() {
     });
     renderScheduleList();
     await Promise.all(schedules.map((job) => _loadScheduleRunState(job)));
-    renderScheduleList();
+    if (revision === scheduleRevision) renderScheduleList();
   } catch (err) {
     console.error('Failed to load schedules:', err);
+  } finally {
+    scheduleRefreshCount--;
+    if (!scheduleRefreshCount && scheduleRefreshPending) queueScheduleRefresh();
   }
 }
 
@@ -147,7 +173,8 @@ async function _resolveScheduleRunState(job) {
   }
 
   const taskId = String(selectedRun.taskId || '').trim();
-  if (!taskId || taskId === `schedule_${jobId}`) {
+  // Script and precheck records use synthetic run-log IDs, not task IDs.
+  if (!taskId || taskId === `schedule_${jobId}` || taskId.startsWith(`cron_script_${jobId}_`) || taskId.startsWith(`cron_precheck_${jobId}_`)) {
     return { runs, selectedRun, target: null, reason: 'This run did not create a conversation task.' };
   }
 
@@ -241,11 +268,14 @@ async function _loadScheduleRunState(job) {
   const jobId = String(job?.id || '').trim();
   if (!jobId) return;
   const prior = scheduleRunStates.get(jobId) || {};
-  scheduleRunStates.set(jobId, { ...prior, loading: true, target: null, reason: '' });
+  const pending = { ...prior, loading: true, target: null, reason: '' };
+  scheduleRunStates.set(jobId, pending);
   try {
     const resolved = await _resolveScheduleRunState(job);
+    if (scheduleRunStates.get(jobId) !== pending) return;
     scheduleRunStates.set(jobId, { ...resolved, loading: false, opening: prior.opening === true });
   } catch (err) {
+    if (scheduleRunStates.get(jobId) !== pending) return;
     scheduleRunStates.set(jobId, {
       ...prior,
       loading: false,
@@ -1341,10 +1371,10 @@ wsEventBus.on('job_created', (msg) => {
   if (typeof window.log === 'function') window.log(`Job created: ${msg.jobId}`, 'info');
 });
 wsEventBus.on('tasks_update', () => {
-  if (window.currentMode === 'schedule') refreshSchedules();
+  queueScheduleRefresh();
 });
 wsEventBus.on('task_running', (msg) => {
-  if (window.currentMode === 'schedule') refreshSchedules();
+  queueScheduleRefresh();
   const eventSessionId = String(msg.sessionId || '').trim();
   const activeSessionId = String(window.activeChatSessionId || '').trim();
   if (eventSessionId && eventSessionId === activeSessionId && typeof window.addProcessEntry === 'function') {
@@ -1352,7 +1382,7 @@ wsEventBus.on('task_running', (msg) => {
   }
 });
 wsEventBus.on('task_done', (msg) => {
-  if (window.currentMode === 'schedule') refreshSchedules();
+  queueScheduleRefresh();
   if (msg.automatedSession && !msg.isOk) {
     if (typeof window.upsertAutomatedSession === 'function') window.upsertAutomatedSession(msg.automatedSession);
     if (typeof window.bgtToast === 'function') window.bgtToast('🕐 Scheduled task done', `"${msg.jobName}" — results in sidebar`);
@@ -1362,11 +1392,11 @@ wsEventBus.on('task_done', (msg) => {
   }
 });
 wsEventBus.on('brain_thought_done', () => {
-  if (window.currentMode === 'schedule') refreshSchedules();
+  queueScheduleRefresh();
 });
 wsEventBus.on('brain_dream_done', () => {
-  if (window.currentMode === 'schedule') refreshSchedules();
+  queueScheduleRefresh();
 });
 wsEventBus.on('brain_dream_cleanup_done', () => {
-  if (window.currentMode === 'schedule') refreshSchedules();
+  queueScheduleRefresh();
 });
