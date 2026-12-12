@@ -162,9 +162,16 @@ export class PlannedChatRunStore {
     const tmp = `${target}.${this.ownerPid}.${randomUUID()}.tmp`;
     try { await fsp.writeFile(tmp, JSON.stringify(row)); await fsp.rename(tmp, target); }
     finally { try { await fsp.unlink(tmp); } catch {} this.invalidateRows(); }
-    // Only mutations prune history; polling is read-only. Never prune a live owner.
-    await this.pruneAsync();
+    // A live progress/activity write cannot grow terminal history. Once above
+    // the cap, scanning every ~1.5s per run costs hundreds of reads per tick.
+    // Sweep on finish, plus occasionally on writes to catch abandoned owners.
+    const now = Date.now();
+    if (row.status !== 'running' || now >= this.nextOwnerSweep) {
+      this.nextOwnerSweep = now + 60_000;
+      await this.pruneAsync();
+    }
   }
+  private nextOwnerSweep = 0;
   private async pruneAsync() {
     let names: string[];
     try { names = (await fsp.readdir(this.directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)); } catch { return; }
