@@ -27,7 +27,7 @@ let state = {
 };
 let installed = false;
 let dragPayload = null;
-let pendingDrawerOpen = false;
+let sourcePicker = null;
 let pendingSideSessionId = '';
 let nativeSideRetryTimer = 0;
 let newTabIntent = null;
@@ -316,6 +316,7 @@ function clearSourceSelection() {
   if (!hadSelection) return;
   globalThis.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID = '';
   const sid = currentMainSessionId();
+  if (sid && window.currentMode === 'chat') window.setSourcePanelChatContext?.({ surface: 'main_chat', sessionId: sid });
   try { window.dispatchEvent(new CustomEvent('prometheus:source-context-select', { detail: { sessionId: sid, source: 'multi-chat-tabs' } })); } catch {}
   try { window.refreshSourcePanel?.(); } catch {}
 }
@@ -684,6 +685,7 @@ function scheduleRunningRecheck(model) {
 }
 
 function renderTabStrip() {
+  refreshSources();
   const strip = ensureTabStrip();
   if (!strip) return;
   const model = tabViewModel();
@@ -702,78 +704,105 @@ function renderTabStrip() {
 
 // Sources follow the visible main chat; only a two-pane split needs a choice.
 function allSourceTabs() {
-  const visible = new Set([currentMainSessionId(), nativeSideOpenFor(state.sideSessionId) ? state.sideSessionId : '']
-    .map(clean).filter(Boolean));
-  return state.tabs.filter((tab) => visible.has(tab.sessionId));
+  const main = currentMainSessionId();
+  const side = nativeSideOpenFor(state.sideSessionId) ? state.sideSessionId : '';
+  return [...new Set([main, side].filter(Boolean))].map(sessionId =>
+    state.tabs.find(tab => tab.sessionId === sessionId) || { sessionId });
 }
 
-function showSourceSelector({ openDrawerAfter = false } = {}) {
-  const panel = document.getElementById('sources-minimized-panel');
-  const tabs = allSourceTabs();
-  if (!panel || tabs.length < 2) return false;
-  pendingDrawerOpen = openDrawerAfter;
-  panel.hidden = false;
-  panel.classList.add('prom-source-chat-selector');
-  document.body.classList.add('sources-minimized-open');
-  try { window.syncSourcesMinimizedLayout?.(true); } catch {}
-  panel.innerHTML = `<div class="prom-source-chat-selector-head"><strong>Sources for chat</strong><span>Pick a pane</span></div><div class="prom-source-chat-selector-list">${tabs.map((tab) => {
-    const meta = sessionMeta(tab.sessionId, tab.title);
-    const side = tab.sessionId === state.sideSessionId ? 'Right' : 'Left';
-    return `<button type="button" data-source-chat="${escapeHtml(tab.sessionId)}"><span>${escapeHtml(meta.title)}</span><small>${escapeHtml(meta.projectName ? `${side} · ${meta.projectName}` : side)}</small></button>`;
-  }).join('')}</div>`;
+function showSourceSelector() {
+  const trigger = document.getElementById('drawerToggle');
+  if (!trigger || allSourceTabs().length !== 2) return false;
+  if (sourcePicker) { closeSourcePicker(true); return true; }
+  sourcePicker = document.createElement('div');
+  sourcePicker.className = 'desktop-source-picker';
+  sourcePicker.setAttribute('role', 'group');
+  sourcePicker.setAttribute('aria-label', 'Open Sources for');
+  sourcePicker.innerHTML = '<strong>Open Sources for</strong>';
+  document.body.append(sourcePicker);
+  trigger.setAttribute('aria-expanded', 'true');
+  refreshSources();
+  sourcePicker?.querySelector('button')?.focus();
   return true;
 }
 
-function withTemporaryActiveSession(sessionId, callback) {
-  const sid = clean(sessionId);
-  const previous = window.activeChatSessionId;
-  let assigned = false;
-  try { window.activeChatSessionId = sid; assigned = true; } catch {}
-  try { return callback?.(); }
-  finally {
-    if (assigned) {
-      try { window.activeChatSessionId = previous; } catch {}
-    }
+function closeSourcePicker(restore = false) {
+  if (!sourcePicker) return;
+  sourcePicker.remove();
+  sourcePicker = null;
+  const trigger = document.getElementById('drawerToggle');
+  trigger?.removeAttribute('aria-expanded');
+  if (restore) trigger?.focus();
+}
+
+function refreshSources() {
+  const trigger = document.getElementById('drawerToggle');
+  if (!trigger) return;
+  const tabs = allSourceTabs();
+  const counts = new Map(tabs.map(tab => [tab.sessionId, 0]));
+  const names = [];
+  for (const lane of window.backgroundSpawnDockMap?.values() || []) {
+    if (!counts.has(lane.sessionId) || lane.completedAt || !/^(running|pending|queued|starting|waiting|waiting_for_approval|in_progress)$/i.test(lane.status)) continue;
+    counts.set(lane.sessionId, counts.get(lane.sessionId) + 1);
+    names.push(lane.agentName || lane.label || 'Agent');
   }
+  const total = names.length;
+  const label = `${tabs.length === 2 ? 'Choose chat for Sources' : 'Toggle Sources'}${total ? ` · ${total} active agent${total === 1 ? '' : 's'}: ${names.join(', ')}` : ''}`;
+  if (trigger.title !== label) {
+    trigger.title = label;
+    trigger.setAttribute('aria-label', label);
+  }
+  const count = total ? String(total) : '';
+  if (count !== (trigger.dataset.agentCount || '')) {
+    if (count) trigger.dataset.agentCount = count;
+    else delete trigger.dataset.agentCount;
+  }
+  if (!sourcePicker) return;
+  if (tabs.length !== 2) return closeSourcePicker();
+  const rows = tabs.map(({ sessionId, title }, i) => [sessionId, sessionMeta(sessionId, title).title, i ? 'Right' : 'Left', counts.get(sessionId)]);
+  const key = JSON.stringify(rows);
+  if (sourcePicker.dataset.key === key) return;
+  sourcePicker.dataset.key = key;
+  rows.forEach(([sid, title, side, n], i) => {
+    let row = sourcePicker.children[i + 1];
+    if (!row) {
+      row = document.createElement('button');
+      row.type = 'button';
+      row.innerHTML = '<small></small><span></span><b></b>';
+      sourcePicker.append(row);
+    }
+    row.dataset.sourceChat = sid;
+    row.children[0].textContent = side;
+    row.children[1].textContent = title;
+    row.children[2].textContent = n || '';
+    row.title = `${title} · ${n} active agents`;
+  });
+  const rect = trigger.getBoundingClientRect();
+  sourcePicker.style.top = `${rect.bottom + 6}px`;
+  sourcePicker.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
 }
 
 function applyNativeSourceContext(sessionId, { openDrawer = false } = {}) {
   const sid = clean(sessionId);
-  if (!sid || !state.tabs.some((tab) => tab.sessionId === sid)) return;
+  if (!sid || !allSourceTabs().some(tab => tab.sessionId === sid)) return;
   state.sourceSessionId = sid;
   globalThis.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID = sid;
-  persistState();
-  try { window.dispatchEvent(new CustomEvent('prometheus:source-context-select', { detail: { sessionId: sid, source: 'multi-chat-tabs' } })); } catch {}
-  withTemporaryActiveSession(sid, () => {
-    try { window.ensureSourcePanelContext?.(sid); } catch {}
-    try { window.loadSourcePanelGit?.(sid); } catch {}
-    try { window.loadChatResources?.({ sessionId: sid, background: true }); } catch {}
-    try { window.refreshSourcePanel?.(); } catch {}
-    if (openDrawer) {
-      if (typeof window.openFullSourcePanel === 'function') window.openFullSourcePanel();
-      else if (typeof window.toggleRightPanel === 'function') window.toggleRightPanel();
-    }
-  });
+  window.setSourcePanelChatContext?.({ surface: 'main_chat', sessionId: sid }, { load: false });
+  window.dispatchEvent(new CustomEvent('prometheus:source-context-select', { detail: { sessionId: sid, source: 'multi-chat-tabs' } }));
+  if (openDrawer) window.openFullSourcePanel?.();
+  window.refreshSourcePanel?.();
   renderTabStrip();
 }
 
-function sourceTriggerKind(target) {
-  const button = target?.closest?.('button, [role="button"]');
-  if (!button || button.closest('#sources-minimized-panel')) return '';
-  const onclick = clean(button.getAttribute('onclick'));
-  const label = `${button.id || ''} ${button.title || ''} ${button.getAttribute('aria-label') || ''}`.toLowerCase();
-  if (/openfullsourcepanel|togglerightpanel/.test(onclick) && /source|right-panel|drawer/.test(`${label} ${onclick}`)) return 'drawer';
-  if (/togglesources|showsourcesminimizedpanel/.test(onclick) || (/source/.test(label) && !/close/.test(label))) return 'sources';
-  return '';
-}
-
 function handleSourceTriggerCapture(event) {
-  if (allSourceTabs().length < 2 || state.sourceSessionId) return;
-  const kind = sourceTriggerKind(event.target);
-  if (!kind) return;
+  if (!event.target.closest?.('#drawerToggle')) {
+    if (!sourcePicker?.contains(event.target)) closeSourcePicker();
+    return;
+  }
+  if (window.currentMode !== 'chat' || allSourceTabs().length !== 2) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  showSourceSelector({ openDrawerAfter: kind === 'drawer' });
+  showSourceSelector();
 }
 
 function handleClick(event) {
@@ -796,14 +825,11 @@ function handleClick(event) {
     return;
   }
   const source = event.target.closest?.('[data-source-chat]');
-  if (source) {
+  if (source && sourcePicker?.contains(source)) {
     event.preventDefault();
-    const shouldOpen = pendingDrawerOpen;
-    pendingDrawerOpen = false;
-    applyNativeSourceContext(source.dataset.sourceChat, { openDrawer: shouldOpen });
-    const panel = document.getElementById('sources-minimized-panel');
-    panel?.classList.remove('prom-source-chat-selector');
-    if (shouldOpen) panel?.setAttribute('hidden', '');
+    const sid = source.dataset.sourceChat;
+    closeSourcePicker(true);
+    if (allSourceTabs().some(tab => tab.sessionId === sid)) applyNativeSourceContext(sid, { openDrawer: true });
   }
 }
 
@@ -967,6 +993,7 @@ function syncMainSession() {
   const previous = state.mainSessionId;
   if (sid !== previous) {
     state.mainSessionId = sid;
+    if (state.sourceSessionId && state.sourceSessionId !== state.sideSessionId) clearSourceSelection();
     if (state.sideSessionId === sid) {
       // The right pane's chat was opened on the left: collapse the split.
       const oldSide = state.sideSessionId;
@@ -1019,6 +1046,14 @@ function installWorkspace() {
   });
   document.addEventListener('click', handleSessionRowModifierClick, true);
   document.addEventListener('click', handleSourceTriggerCapture, true);
+  window.addEventListener('resize', () => closeSourcePicker());
+  document.addEventListener('keydown', event => {
+    if (sourcePicker && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeSourcePicker(true);
+    }
+  }, true);
   document.addEventListener('click', handleClick);
   document.addEventListener('mousedown', handleMiddleMouseDown, true);
   document.addEventListener('auxclick', handleAuxClick, true);
@@ -1056,6 +1091,8 @@ window.__PROM_MULTI_CHAT_WORKSPACE = {
   openInNewTab,
   cycleTabs,
   showSourceSelector,
+  refreshSources,
+  hasTab: sid => state.tabs.some(tab => tab.sessionId === sid),
   selectSources: (sessionId, options = {}) => applyNativeSourceContext(sessionId, options),
   render,
 };

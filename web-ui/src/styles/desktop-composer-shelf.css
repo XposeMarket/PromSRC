@@ -12,29 +12,43 @@
   border: none; background: transparent; clip-path: none; border-radius: 0; box-shadow: none;
 }
 #desktop-composer-shelf > .queued-prompts-panel { padding: 3px 5px; }
-#desktop-plan-slot .inline-runtime-plan {
-  display: block; width: 100%; margin: 0; padding: 3px 2px 6px;
-  background: none; border: 0; box-shadow: none;
+.chat-input-area > .desktop-plan-card {
+  position:absolute; inset:auto -1px calc(100% + 11px); z-index:3; box-sizing:border-box;
+  border:1px solid var(--composer-border); border-radius:22px; padding:12px 17px;
+  background:linear-gradient(var(--composer-bg,var(--panel-2)),var(--composer-bg,var(--panel-2))),var(--pm-chat-page-bg,var(--bg));
+  color:var(--text); box-shadow:0 10px 28px #0002; text-align:left;
 }
-#desktop-plan-slot .inline-runtime-plan-head {
-  color: var(--text); font: 600 13px/1.4 var(--t-font-ui, system-ui);
-  text-transform: none; letter-spacing: normal; margin: 0 0 6px;
+.desktop-plan-card[hidden], .chat-input-area:has(> #chat-question-popover .chat-question-card-pending) > .desktop-plan-card { display:none; }
+.desktop-plan-card .inline-runtime-plan { display:block; width:100%; padding:0; margin:0; border:none; box-shadow:none; background:none; }
+.desktop-plan-card .inline-runtime-plan-head {
+  display:flex; align-items:center; width:100%; gap:10px; cursor:pointer; background:none; border:none;
+  text-transform:none; letter-spacing:normal; text-align:left; padding:0; margin:0; color:inherit; font:600 13px/20px var(--t-font-ui,system-ui);
 }
-#desktop-plan-slot .inline-runtime-plan-head span:last-child {
-  font: inherit; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted);
+.desktop-plan-card .inline-runtime-plan-head span:first-child { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.desktop-plan-card .inline-runtime-plan-head span:last-child { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.desktop-plan-card .inline-runtime-plan-head::after { content:''; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin:-3px 3px 0; }
+.desktop-plan-card [aria-expanded=false]::after { transform:rotate(225deg); margin-top:3px; }
+.desktop-plan-card .inline-runtime-plan-list { display:grid; gap:5px; margin-top:9px; max-height:26vh; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+.desktop-plan-card .progress-item { display:flex; gap:10px; align-items:center; min-height:20px; }
+.desktop-plan-card .progress-step-text { color:var(--muted); font:400 13px/1.45 var(--t-font-ui,system-ui); overflow-wrap:anywhere; }
+.desktop-plan-card .in_progress .progress-step-text { color:var(--text); font-weight:600; }
+.desktop-plan-card .progress-step-dot { display:grid; place-items:center; flex:0 0 15px; height:15px; box-sizing:border-box; border-radius:50%; color:var(--muted); border:1px solid currentColor; font:600 10px/1 system-ui; background:none; }
+.desktop-plan-card .progress-step-dot span, .desktop-plan-card .in_progress .progress-step-dot span { display:none; }
+.desktop-plan-card .done .progress-step-dot span, .desktop-plan-card .failed .progress-step-dot span { display:block; }
+.desktop-plan-card :is(.done,.in_progress) .progress-step-dot { color:var(--t-accent,var(--brand)); }
+.desktop-plan-card .in_progress .progress-step-dot::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor; }
+#drawerToggle[data-agent-count] { position:relative; overflow:visible; }
+#drawerToggle[data-agent-count]::after, .desktop-source-picker b:not(:empty) {
+  display:grid; place-items:center; min-width:17px; height:17px; padding:0 4px; box-sizing:border-box;
+  font:700 11px/1 var(--t-font-ui,system-ui); border-radius:99px; background:var(--t-accent,var(--brand)); color:var(--bg);
 }
-#desktop-plan-slot .inline-runtime-plan-list { gap: 3px; }
-#desktop-plan-slot .progress-item { min-height: 20px; align-items: baseline; }
-#desktop-plan-slot .progress-step-text { color: var(--text); font: 400 13px/1.45 var(--t-font-ui, system-ui); overflow-wrap: anywhere; }
-#desktop-plan-slot .progress-item.in_progress .progress-step-text { font-weight: 600; }
-#desktop-plan-slot :is(.done,.pending) .progress-step-text { color: var(--muted); }
-#desktop-plan-slot .progress-step-dot {
-  align-self: center; width: 16px; height: 16px; flex-basis: 16px;
-  font: 600 10px/1 var(--t-font-ui, system-ui); color: var(--muted);
-  background: transparent; border: 1px solid var(--composer-border);
-}
-#desktop-plan-slot .in_progress .progress-step-dot { color: var(--text); }
-#desktop-plan-slot .done .progress-step-dot { border-color: transparent; }
+#drawerToggle[data-agent-count]::after { content:attr(data-agent-count); position:absolute; top:-3px; right:-5px; box-shadow:0 0 0 1.5px var(--bg); pointer-events:none; }
+.desktop-source-picker { position:fixed; -webkit-app-region:no-drag; z-index:10050; width:min(334px,90vw); padding:8px; border:1px solid var(--composer-border); border-radius:18px; background:var(--panel,var(--bg)); color:var(--text); box-shadow:0 14px 40px #0004; font:13px var(--t-font-ui,system-ui); }
+.desktop-source-picker strong { display:block; padding:6px 10px; font-size:12px; color:var(--muted); }
+.desktop-source-picker button { display:grid; width:100%; align-items:center; grid-template-columns:42px 1fr auto; gap:10px; border:none; background:none; color:inherit; text-align:left; font:inherit; border-radius:10px; padding:10px; cursor:pointer; }
+.desktop-source-picker button:is(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 8%,transparent); }
+.desktop-source-picker small { color:var(--muted); font-size:12px; }
+.desktop-source-picker span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 
 /* Match the rich overlay and real textarea; input-driven autosize still owns
    the height for wrapped and multiline drafts. Keep voice mode independent. */
