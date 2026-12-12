@@ -89,7 +89,15 @@ async function main() {
  assert.equal(cutoff.usageLimitPaused,true); assert(usageEvents.some(([e,p])=>e==='progress_state' && p.reason==='usage_limit_paused' && p.activeIndex===1));
  assert.equal(rounds,3,'no extra provider call to summarize a usage cutoff'); assert(cutoff.toolResults?.length);
  plans.finishPlannedChatRun('usage-old','completed'); // A final chat reply is not a finished checklist.
- for(let i=0;i<100 && plans.getPlannedChatRunDetail('usage-old')?.status!=='paused';i++)await sleep();
+ // This fixture has no live registry entry, so even the first queued write
+ // appears paused in the list. Wait for the actual cutoff checkpoint before
+ // jumping the clock four days; otherwise Continue can read the initial plan.
+ const cutoffSaved = () => {
+   const row = plans.findResumableChatPlan(usageSid, 'Continue');
+   return row?.runtimeId === 'usage-old' && row.status === 'paused' && row.runtimeProgress.activeIndex === 1;
+ };
+ for (let i=0; i<100 && !cutoffSaved(); i++) await sleep();
+ assert.ok(cutoffSaved(), 'usage cutoff must persist the paused verification step');
  try {
    Date.now=()=>t0+4*86400000; const events:Array<[string,any]>=[]; let calls=0;
    client.chatWithThinking=async(_m:any,_r:any,opts:any)=>{
