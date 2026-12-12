@@ -9362,6 +9362,11 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   let chatSpeechRestartTimer = null;
   let chatSpeechRecognition = null;
   let chatSpeechCycleGeneration = 0;
+  let speechStartupTimer = null;
+  const clearSpeechStartup = () => {
+    clearTimeout(speechStartupTimer);
+    speechStartupTimer = null;
+  };
   // Update reloads (restart / new build) wait until dictation is switched off.
   const unregisterChatDictationReloadBlocker = registerReloadBlocker(() => chatSpeechEnabled || !!chatSpeech);
   const scheduleChatDictationCycle = (delay = 140) => {
@@ -9378,6 +9383,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     // recognizer, invalidate its callbacks so a late result cannot repopulate
     // the now-empty composer.
     chatSpeechEnabled = false;
+    clearSpeechStartup();
     chatSpeechCycleGeneration += 1;
     if (chatSpeechRestartTimer) clearTimeout(chatSpeechRestartTimer);
     chatSpeechRestartTimer = null;
@@ -9391,6 +9397,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   };
   const stopChatDictation = () => {
     chatSpeechEnabled = false;
+    clearSpeechStartup();
     chatSpeechCycleGeneration += 1;
     if (chatSpeechRestartTimer) clearTimeout(chatSpeechRestartTimer);
     chatSpeechRestartTimer = null;
@@ -9414,10 +9421,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       // Keeps earlier words if iOS restarts the result list mid-session.
       const cycleTranscript = createDictationAccumulator(input.value);
       recognition.onstart = () => {
-        if (cycleGeneration === chatSpeechCycleGeneration) micBtn?.classList.add('listening');
+        if (cycleGeneration !== chatSpeechCycleGeneration || chatSpeech !== recognition) return;
+        clearSpeechStartup();
+        micBtn?.classList.add('listening');
       };
       recognition.onresult = (event) => {
-        if (cycleGeneration !== chatSpeechCycleGeneration) return;
+        if (cycleGeneration !== chatSpeechCycleGeneration || chatSpeech !== recognition) return;
+        clearSpeechStartup();
         const nextValue = cycleTranscript.update(event.results);
         if (!messageComposerEdit && input.value !== nextValue) {
           durableQueue.invalidateDraft();
@@ -9427,23 +9437,28 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         syncComposerAfterProgrammaticTextChange();
       };
       recognition.onerror = (event) => {
-        if (cycleGeneration !== chatSpeechCycleGeneration) return;
+        if (cycleGeneration !== chatSpeechCycleGeneration || chatSpeech !== recognition) return;
         const error = String(event?.error || 'unknown');
-        if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(error)) {
-          const msg = error === 'not-allowed' || error === 'service-not-allowed'
-            ? 'Microphone permission was denied.'
-            : 'The microphone is not available.';
-          pmToast(msg, 'error');
-          chatSpeechEnabled = false;
-          clearComposerControlHold();
-          updateComposerExpandedState();
-        } else if (!['no-speech', 'aborted'].includes(error)) {
-          console.warn('[mobile chat] dictation cycle error:', error);
+        // Error does not guarantee a subsequent end. Retire this instance now.
+        if (error === 'no-speech') {
+          clearSpeechStartup();
+          chatSpeech = null;
+          try { recognition.abort(); } catch {}
+          scheduleChatDictationCycle();
+          return;
         }
+        resetChatDictationComposerState();
+        updateComposerExpandedState();
+        const msg = ['not-allowed', 'service-not-allowed'].includes(error)
+          ? 'Microphone permission was denied.'
+          : error === 'audio-capture' ? 'The microphone is not available.'
+          : 'Dictation stopped. Tap the mic to retry.';
+        pmToast(msg, 'error');
       };
       recognition.onend = () => {
-        if (cycleGeneration !== chatSpeechCycleGeneration) return;
-        if (chatSpeech === recognition) chatSpeech = null;
+        if (cycleGeneration !== chatSpeechCycleGeneration || chatSpeech !== recognition) return;
+        clearSpeechStartup();
+        chatSpeech = null;
         syncComposerAfterProgrammaticTextChange();
         if (!chatSpeechEnabled) {
           micBtn?.classList.remove('listening');
@@ -9455,12 +9470,16 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         // starting a new cycle; only another mic tap switches it off.
         scheduleChatDictationCycle();
       };
+      // A mobile speech service can accept start() but never acknowledge it.
+      speechStartupTimer = setTimeout(() => {
+        if (chatSpeech !== recognition || cycleGeneration !== chatSpeechCycleGeneration) return;
+        resetChatDictationComposerState();
+        updateComposerExpandedState();
+        pmToast('Dictation did not start. Tap the mic to retry.', 'error');
+      }, 10000);
       recognition.start();
     } catch (err) {
-      chatSpeech = null;
-      chatSpeechEnabled = false;
-      micBtn?.classList.remove('listening');
-      clearComposerControlHold();
+      resetChatDictationComposerState();
       updateComposerExpandedState();
       pmToast(err?.message || 'Could not start dictation.', 'error');
     }
@@ -9488,6 +9507,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   page._pmCleanup = () => {
     chatSpeechEnabled = false;
     clearComposerControlHold();
+    clearSpeechStartup();
     chatSpeechCycleGeneration += 1;
     if (chatSpeechRestartTimer) clearTimeout(chatSpeechRestartTimer);
     chatSpeechRestartTimer = null;

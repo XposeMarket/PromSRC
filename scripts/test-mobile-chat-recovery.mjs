@@ -796,3 +796,40 @@ assert.match(auditMaterializer, /prometheus_audit_materializer/, 'audit child mu
 assert.match(auditMaterializer, /--max-old-space-size=/, 'audit child must have an explicit heap cap');
 
 console.log('[mobile-chat-recovery] recovery/replay/reload contract passed');
+
+// Exercise actual mobile mic handlers with deterministic browser event ordering.
+{
+  const runtime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
+  const code = runtime.slice(runtime.indexOf('let chatSpeech = null;'), runtime.indexOf('const cleanupChatPageBeforeDictation'));
+  let tap, current, blocked, listening = false, fail = false;
+  const timers = new Map();
+  const input = { value: '', focus() {} };
+  const noop = () => {};
+  class Speech {
+    start() { current = this; if (fail) throw Error('busy'); }
+    abort() { this.onend(); }
+    stop() { this.onend(); }
+  }
+  const env = {
+    input, navigator: { language: 'en' }, window: { webkitSpeechRecognition: Speech },
+    micBtn: { addEventListener(_, fn) { tap = fn; }, classList: { add() { listening = true; }, remove() { listening = false; } } },
+    registerReloadBlocker(fn) { blocked = fn; }, pmToast: noop, clearComposerControlHold: noop,
+    syncComposerAfterProgrammaticTextChange: noop, updateComposerExpandedState: noop,
+    createDictationAccumulator: () => ({ update: x => x }), messageComposerEdit: true,
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+  };
+  const send = Function(...Object.keys(env), `let resetChatDictationComposerState; ${code}\nreturn resetChatDictationComposerState;`)(...Object.values(env));
+  const tick = () => { assert.equal(timers.size, 1); const [fn] = timers.keys(); timers.delete(fn); fn(); };
+  const idle = () => { assert.equal(blocked(), false); assert.equal(listening, false); assert.equal(timers.size, 0); };
+  tap(); current.onstart(); current.onresult({ results: 'one' }); tap(); idle();
+  tap(); current.onstart(); current.onresult({ results: 'two' }); assert.equal(input.value, 'two'); send(); idle();
+  for (const error of ['audio-capture', 'not-allowed', 'network', 'aborted']) {
+    tap(); const old = current; old.abort = noop; old.onerror({ error }); idle();
+    tap(); assert.notEqual(current, old); current.onstart(); old.onend(); old.onresult({ results: 'late' });
+    assert.equal(input.value, 'two'); assert.equal(listening, true); send(); idle();
+  }
+  fail = true; tap(); idle(); fail = false; tap(); tick(); idle();
+  tap(); current.onstart(); current.onerror({ error: 'no-speech' }); tick(); current.onstart();
+  current.onend(); tick(); current.onstart(); current.onresult({ results: 'again' });
+  assert.equal(input.value, 'again'); send(); idle();
+}
