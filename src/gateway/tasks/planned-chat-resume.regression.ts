@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'planned-resume-'));
@@ -24,29 +25,48 @@ async function main() {
    if (path.dirname(String(to)) === path.join(root, 'planned-chat-runs') && ++writes === 2) { entered(); await gate; }
    await rename(from, to);
  };
+ const readFile = io.readFile;
+ let releaseLate!: () => void;
+ const late = new Promise<void>(resolve => { releaseLate = resolve; });
+ const missingFile = createHash('sha256').update('missing-predecessor').digest('hex') + '.json';
+ io.readFile = (async (...args: Parameters<typeof readFile>) => {
+   if (path.basename(String(args[0])) === missingFile) await late;
+   return readFile(...args);
+ }) as typeof readFile;
+ let calls=0; let release!:()=>void; let emit:any; let receivedContext='';
+ const run = async (message:string, target:string, send:any, _pins:any, _signal:any, context:string) => { calls++; receivedContext=context; assert.equal(target,sid); assert.match(message,/Continue/); emit=send; await new Promise<void>(r=>release=r); return {type:'chat',text:'done'}; };
  try {
    plans.recordPlannedChatProgress('old', sid, { ...progress, activeIndex: 0, items: [{text:'Done work',status:'in_progress'},{text:'Remaining work',status:'pending'}] }, 'Recovery fixture');
    plans.recordPlannedChatProgress('old', sid, progress, 'Recovery fixture'); plans.finishPlannedChatRun('old','failed');
    await held;
    assert.equal(plans.getPlannedChatRunDetail('old').runtimeProgress.activeIndex, 0, 'fixture has a stale first checkpoint');
+   for (const text of ['Continue','Resume the plan.', 'Continue the paused plan.']) assert.equal(plans.findResumableChatPlan(sid, text)?.runtimeId, 'old');
+   const saving = /plan is still saving; try again in a moment/i;
+   const startedAt = performance.now();
+   const [, refused] = await Promise.all([assert.rejects(plans.resolveResumableChatPlan(sid,'Continue'),saving), resume.continuePlannedChat('chat-plan:old',run)]);
+   assert.equal(refused.success,false); assert.match(refused.error,saving);
+   assert(performance.now()-startedAt < 6500,'checkpoint refusal exceeded the five-second wait plus scheduling margin');
+   assert.equal(calls,0,'timeout must not start step 0');
+   console.log('PASS stuck checkpoint refuses recovery without running step 0');
    let early = false;
    const typed = plans.resolveResumableChatPlan(sid,'Continue').then((row: unknown) => { early = true; return row; });
-   const action = plans.waitForPlannedChatResume('chat-plan:old').then(() => { early = true; });
+   const action = resume.continuePlannedChat('chat-plan:old',run);
+   // This same-session writer is queued after the click. Keep it pending until
+   // the action returns; its missing predecessor leaves no extra task card.
+   plans.resumePlannedChatRun('missing-predecessor','late',sid);
    assert.equal(await plans.resolveResumableChatPlan('other','Continue'),undefined);
    assert.equal(await plans.resolveResumableChatPlan(sid,'Start a new assignment'),undefined);
    await new Promise<void>(resolve => setImmediate(resolve));
    assert.equal(early,false,'no recovery path may consume the intermediate row');
    releaseWrite();
    assert.equal((await typed).runtimeProgress.activeIndex,1);
-   await action;
-   assert.equal(plans.getPlannedChatRunDetail('old').runtimeProgress.activeIndex,1);
+   const started = await action;
+   assert.equal(started.success,true,'Tasks Resume must not wait for writes queued after the click: '+started.error);
+   assert.match(receivedContext,/1\. \[done\] Done work\n2\. \[in_progress\] Remaining work/,'injected turn must receive step 1');
    console.log('PASS held checkpoint: Continue and Tasks ordered, independent prompts unaffected');
- } finally { releaseWrite(); io.rename = rename; clearTimeout(deadline); }
+ } finally { releaseWrite(); releaseLate(); io.readFile = readFile; io.rename = rename; clearTimeout(deadline); }
  for (const text of ['Continue writing the email, not the deployment', 'Resume editing the memo', 'Pick up groceries']) assert.equal(plans.findResumableChatPlan(sid, text), undefined);
- for (const text of ['Continue','Resume the plan.', 'Continue the paused plan.']) assert.equal(plans.findResumableChatPlan(sid, text)?.runtimeId, 'old');
- let calls=0; let release!:()=>void; let emit:any;
- const run = async (message:string, target:string, send:any, _pins:any, _signal:any, context:string) => { calls++; assert.equal(target,sid); assert.match(message,/Continue/); assert.match(context,/\[done\] Done work/); emit=send; await new Promise<void>(r=>release=r); return {type:'chat',text:'done'}; };
- const started = await resume.continuePlannedChat('chat-plan:old',run); assert.equal(started.success,true,JSON.stringify(started));
+
  assert.equal((await resume.continuePlannedChat('chat-plan:old',run)).success,false,'duplicate blocked');
  assert.equal(calls,1);
  for(let i=0;i<100 && plans.listPlannedChatRuns()[0]?.runtimeId==='old';i++) await sleep();

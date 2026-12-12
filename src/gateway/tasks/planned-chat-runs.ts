@@ -77,6 +77,8 @@ function processAlive(pid: number) {
  * A draining gateway cannot overwrite another process's records or cached outcomes. */
 /** Terminal planned runs kept on disk; older ones are pruned on write. */
 const PLANNED_RUN_HISTORY_LIMIT = 500;
+const CHECKPOINT_WAIT_MS = 5_000;
+export const CHECKPOINT_STILL_SAVING = 'The plan is still saving; try again in a moment.';
 const ROWS_CACHE_MAX_AGE_MS = 10_000;
 
 export class PlannedChatRunStore {
@@ -138,13 +140,20 @@ export class PlannedChatRunStore {
   // Keep the session association until the last queued write lands, even after
   // finish() has removed the live owner and stopped accepting activity.
   private writerSessions = new Map<string, string>();
-  async waitForWrites(sessionId: string, runtimeId?: string) {
+  sessionForRun(id: string) { return this.writerSessions.get(id) ?? this.get(id)?.sessionId; }
+  async waitForWrites(sessionId: string | undefined, runtimeId?: string) {
     const pending: Promise<void>[] = [];
     for (const [id, chain] of this.chains) {
       if (runtimeId !== undefined ? id === runtimeId : this.writerSessions.get(id) === sessionId) pending.push(chain);
     }
     // Snapshot only: never subscribe to future work or wait inside a writer.
-    await Promise.all(pending);
+    if (!pending.length) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([Promise.all(pending).then(() => true), new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), CHECKPOINT_WAIT_MS);
+      })]);
+    } finally { clearTimeout(timer); }
   }
   /** Bounded finish intent (last 200): late progress/resume/activity for these runs is a no-op even with no record. */
   private finished = new Set<string>();
@@ -388,18 +397,16 @@ const CONTINUATION = /^(?:continue|resume|pick up|keep going)(?:\s+(?:the |this 
 /** Read after the outgoing owner's queued checkpoint, not merely its retirement. */
 export async function resolveResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string) {
   if (predecessorRuntimeId === undefined && !CONTINUATION.test(message.trim())) return undefined;
-  await store().waitForWrites(sessionId, predecessorRuntimeId);
+  if (!await store().waitForWrites(sessionId, predecessorRuntimeId)) throw new Error(CHECKPOINT_STILL_SAVING);
   return findResumableChatPlan(sessionId, message, predecessorRuntimeId);
 }
 
 /** The Tasks action must recheck eligibility after the clicked run and any newer plan have settled. */
 export async function waitForPlannedChatResume(id: string) {
   const runtimeId = String(id || '').replace(/^chat-plan:/, '');
-  if (!runtimeId) return;
   const current = store();
-  await current.waitForWrites('', runtimeId);
-  const row = current.get(runtimeId);
-  if (row) await current.waitForWrites(row.sessionId);
+  const sid = current.sessionForRun(runtimeId);
+  return sid ? current.waitForWrites(sid) : current.waitForWrites(undefined, runtimeId);
 }
 
 /** Explicit continuation only; unrelated messages never adopt a previous plan. */
