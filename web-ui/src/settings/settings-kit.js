@@ -332,7 +332,7 @@ export function closeSheets() {
  */
 export function openModelPicker(opts = {}) {
   closeModelPicker();
-  const anchor = opts.anchor;
+  let anchor = opts.anchor;
   const phone = isPhone();
   const pop = document.createElement('div');
   pop.className = `sk-pop${phone ? ' sk-pop-phone' : ''}`;
@@ -476,7 +476,14 @@ export function openModelPicker(opts = {}) {
     pop.remove();
     opts.onClose?.();
   };
-  return { el: pop, close: closeModelPicker };
+  return { el: pop, close: closeModelPicker, reanchor(next) {
+    if (!pop.isConnected || !desktop) return;
+    if (!next?.isConnected || !next.getClientRects().length) { closeModelPicker(); return; }
+    anchor = next;
+    anchor.classList.add('open');
+    anchor.setAttribute('aria-expanded', 'true');
+    place();
+  } };
 }
 
 export function closeModelPicker() {

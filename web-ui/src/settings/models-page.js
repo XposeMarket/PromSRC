@@ -421,6 +421,7 @@ function renderJobs() {
     + skCard(head + jobs + roles + system, { cls: 'sk-jobs' });
 }
 
+let activePicker = null;
 export function render() {
   if (!root || !deps) return;
   renderQueued = false;
@@ -447,6 +448,8 @@ export function render() {
     });
   }
   if (scroller) scroller.scrollTop = top;
+  // Account and model discovery replace the entire row while search stays open.
+  activePicker?.handle.reanchor(root.querySelector(`[data-pick="${CSS.escape(activePicker.id)}"]`));
   if (focusKey) root.querySelector(`[data-pick="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -604,8 +607,9 @@ function openPicker(id, anchor) {
   }
   const saved = value.provider && value.model ? { provider: value.provider, model: value.model, providerName: providerName(value.provider), label: modelLabel(value.provider, value.model) } : null;
   const groups = buildPickerGroups(pickerGroups(), saved);
-  openModelPicker({
+  const handle = openModelPicker({
     anchor,
+    onClose: () => { activePicker = null; },
     title: withModel(def.label),
     groups,
     value: current,
@@ -619,6 +623,7 @@ function openPicker(id, anchor) {
     onFast: (on) => { writeFast(def, on); queueRender(); },
     onAccount: (v) => { writeAccount(def, v); queueRender(); },
   });
+  activePicker = { id, handle };
   for (const group of groups) if (!modelCache.get(group.provider)?.list) loadModels(group.provider);
 }
 
