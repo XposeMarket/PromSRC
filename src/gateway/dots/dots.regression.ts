@@ -547,6 +547,11 @@ let cursorCalls = 0;
   store.updateExternalAgentEntry('openai-dots', { enabled: false });
 
   await sync.flushDotsState();
+  // The real turn runner opens recall SQLite. Windows cannot unlink a live database.
+  const memory = require('../memory-index/index') as typeof import('../memory-index/index');
+  await memory.shutdownMemoryIndexRefreshWorker();
+  memory.closeSqliteMemoryConnections();
+  (require('../memory-index/recall-index') as typeof import('../memory-index/recall-index')).closeRecallIndex(process.env.PROMETHEUS_WORKSPACE_DIR!);
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   console.log('dots regression: ok (fake chatgpt.com backend, fixture sign-in)');
   process.exit(0);
