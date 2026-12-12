@@ -7277,7 +7277,8 @@ function historyForServer(history = window.chatHistory || []) {
 
 async function syncActiveSessionHistoryToServer(history = window.chatHistory || [], options = {}) {
   const sid = String(window.activeChatSessionId || '').trim();
-  if (!sid) return;
+  if (!sid) return false;
+  const page = getChatSessionById(sid)?.historyPage;
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/history`, {
       method: 'POST',
@@ -7285,11 +7286,15 @@ async function syncActiveSessionHistoryToServer(history = window.chatHistory || 
       body: JSON.stringify({
         history: historyForServer(history),
         resetCompaction: options.resetCompaction === true,
+        historyWindowCursor: page?.hasOlder ? (page.olderCursor || '') : undefined,
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return true;
   } catch (err) {
     console.warn('[ChatPage] failed to sync edited session history:', err);
+    showToast('Chat changes were not saved. Reload this chat before editing again.', '', 'error');
+    return false;
   }
 }
 
@@ -7966,7 +7971,7 @@ async function _loadSessionFromServer(id, options = {}) {
     const mergedHistory = mergeServerAndLocalHistory(historyToMerge, serverHistory);
     historyRef.splice(0, historyRef.length, ...mergedHistory);
     sess.history = historyRef;
-    applyDesktopInitialHistoryPage(sess, s);
+    applyDesktopInitialHistoryPage(sess, s, localHistory.length);
     const serverProcessLog = Array.isArray(s.processLog) ? s.processLog : [];
     const currentProcessLog = Array.isArray(sess.processLog) ? sess.processLog : processLogRef;
     const processLogToMerge = currentProcessLog === processLogRef
@@ -8750,6 +8755,7 @@ async function openTerminalSession(id, source = 'terminal') {
         source,
         voiceRoom: s.voiceRoom || null,
       };
+      applyDesktopInitialHistoryPage(existing, s);
       window.chatSessions.unshift(existing);
       saveChatSessions();
     } else {
@@ -16005,6 +16011,14 @@ async function rerunEditedUserMessage(originalIndex, nextText) {
     await waitForSessionIdle(sid);
   }
 
+  if (window.activeChatSessionId !== sid) return;
+  if (!await syncActiveSessionHistoryToServer(history.slice(0, originalIndex), { resetCompaction: true })) return;
+  if (window.activeChatSessionId !== sid) {
+    sess.history.splice(originalIndex);
+    saveChatSessions();
+    showToast('Edit not sent: you switched chats.', '', 'info');
+    return;
+  }
   const variants = ensurePromptVariantsForEdit(originalIndex) || [];
   const editedUser = {
     ...cloneChatMessageForBranch(userMsg),
@@ -16024,7 +16038,6 @@ async function rerunEditedUserMessage(originalIndex, nextText) {
   window.editingUserMessageIndex = -1;
   saveChatSessions();
   renderChatMessages();
-  await syncActiveSessionHistoryToServer(history.slice(0, originalIndex), { resetCompaction: true });
   await sendChat(makeQueuedChatTurn(nextText), { reuseExistingUserIndex: originalIndex });
 }
 
@@ -16044,18 +16057,18 @@ async function switchPromptVariant(originalIndex, targetIndex, ev) {
   const replacement = [nextUser];
   if (selected.assistant) replacement.push(cloneChatMessageForBranch(selected.assistant));
   if (Array.isArray(selected.tail)) replacement.push(...selected.tail.map(cloneChatMessageForBranch).filter(Boolean));
-  history.splice(originalIndex, history.length - originalIndex, ...replacement);
-  const sess = getChatSessionById(window.activeChatSessionId);
-  if (sess) {
-    sess.history = history;
-    applyAutoSessionTitleOnce(sess, history);
-    sess.updatedAt = Date.now();
+  const sid = window.activeChatSessionId;
+  const sess = getChatSessionById(sid);
+  if (!sess || !await syncActiveSessionHistoryToServer(history.slice(0, originalIndex).concat(replacement), { resetCompaction: true })) return;
+  sess.history.splice(originalIndex, sess.history.length - originalIndex, ...replacement);
+  applyAutoSessionTitleOnce(sess, sess.history);
+  sess.updatedAt = Date.now();
+  if (window.activeChatSessionId === sid) {
+    window.chatHistory = sess.history;
+    window.editingUserMessageIndex = -1;
   }
-  window.chatHistory = history;
-  window.editingUserMessageIndex = -1;
   saveChatSessions();
-  renderChatMessages();
-  await syncActiveSessionHistoryToServer(history, { resetCompaction: true });
+  if (window.activeChatSessionId === sid) renderChatMessages();
 }
 
 function updatePromptVariantAfterRerun(userIndex) {

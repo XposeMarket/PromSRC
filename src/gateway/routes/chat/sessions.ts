@@ -11,6 +11,7 @@ import { getReferenceService } from '../../resources/reference-service';
 import {
   ChatHistoryCursorError,
   historyMessageCursorKey,
+  historyWindowOffset,
   paginateChatHistory,
 } from '../../chat/history-cursor';
 import {
@@ -21,7 +22,7 @@ import {
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
-import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
+import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, saveSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
@@ -514,7 +515,11 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       res.status(409).json({ success: false, code: 'COMPACT_BUSY', error: COMPACT_BUSY });
       return;
     }
-    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    if (!Array.isArray(req.body?.history)) {
+      res.status(400).json({ success: false, error: 'Expected a history array.' });
+      return;
+    }
+    const rawHistory = req.body.history;
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {
       res.status(409).json({
         success: false,
@@ -522,17 +527,65 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       });
       return;
     }
-    const existingHistory = Array.isArray(getSession(id).history) ? getSession(id).history : [];
-    const history = mergeHistoryWithExistingMessageMetadata(existingHistory, rawHistory, {
-      preserveAllExisting: isMobileHistorySyncRequest(req),
+    const session = getSession(id);
+    const stored = session.history;
+    const durableHistory = Array.isArray(stored) ? stored : [];
+    const mobile = isMobileHistorySyncRequest(req);
+    const branch = req.body?.resetCompaction === true;
+    let offset = 0;
+    if (!mobile && req.body.historyWindowCursor != null) {
+      try {
+        offset = historyWindowOffset(id, durableHistory, req.body.historyWindowCursor);
+      } catch (error) {
+        if (!(error instanceof ChatHistoryCursorError)) throw error;
+        res.status(409).json({ success: false, error: error.message });
+        return;
+      }
+      if (offset && rawHistory.length) {
+        const rowKey = (row: { role?: unknown; clientRequestId?: unknown; id?: unknown }) => `${row?.role === 'assistant' || row?.role === 'ai' ? 'assistant' : 'user'}|${historyMessageCursorKey(row)}`;
+        const firstKey = rowKey(rawHistory[0]);
+        let match = -1;
+        for (let i = 0; i < offset; ++i) {
+          if (rowKey(durableHistory[i]) !== firstKey) continue;
+          if (match !== -1) {
+            res.status(409).json({ success: false, error: 'History changed. Reload this chat before editing.' });
+            return;
+          }
+          match = i;
+        }
+        if (match !== -1) offset = match;
+      }
+    }
+    const existingHistory = offset ? durableHistory.slice(offset) : durableHistory;
+    const merged = mergeHistoryWithExistingMessageMetadata(existingHistory, rawHistory, {
+      preserveAllExisting: isMobileHistorySyncRequest(req) || (!branch && (offset > 0 || rawHistory.length < existingHistory.length)),
       preferIncomingContent: req.body?.repairTranscriptText === true && !isMobileHistorySyncRequest(req),
       preferIncomingTrace: req.body?.repairTranscriptTrace === true && !isMobileHistorySyncRequest(req),
     });
+    const history = offset ? durableHistory.slice(0, offset).concat(merged) : merged;
+    const previous = {
+      history: stored,
+      lastActiveAt: session.lastActiveAt,
+      lastAssistantAt: session.lastAssistantAt,
+      title: session.title,
+      latestContextSummary: session.latestContextSummary,
+      contextStartIndex: session.contextStartIndex,
+      contextStartMessageId: session.contextStartMessageId,
+      contextSummaryUpdatedAt: session.contextSummaryUpdatedAt,
+      contextTokenEstimate: session.contextTokenEstimate,
+      pendingCompaction: session.pendingCompaction,
+      pendingMemoryFlush: session.pendingMemoryFlush,
+    };
     replaceHistory(id, history as any, {
       resetCompaction: req.body?.resetCompaction === true,
       historyChangeSource: isMobileVisualStateSyncRequest(req) ? 'mobile_visual_state' : 'replace_history',
     });
-    flushSession(id);
+    if (!flushSession(id)) {
+      Object.assign(session, previous);
+      saveSession(id);
+      res.status(503).json({ success: false, error: 'Could not persist chat history.' });
+      return;
+    }
     res.json({ success: true });
   } catch (e: any) {
     console.error('[/api/sessions/:id/history POST] Error:', e);

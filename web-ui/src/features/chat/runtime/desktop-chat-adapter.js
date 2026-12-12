@@ -144,7 +144,8 @@ export function createDesktopChatRuntimeAdapter({
     return sync(session, { source: 'desktop-session-switch' });
   }
 
-  function applyInitialPage(session, payload = {}) {
+  function applyInitialPage(session, payload = {}, previousLoadedCount = 0) {
+    const previous = session.historyPage;
     const loadedCount = Array.isArray(session?.history) ? session.history.length : 0;
     session.messageCount = Math.max(
       Array.isArray(payload.history) ? payload.history.length : 0,
@@ -164,6 +165,14 @@ export function createDesktopChatRuntimeAdapter({
           totalCount: Number(payload.totalHistoryCount || loadedCount) || loadedCount,
           loadedCount,
         };
+    // Refresh merges the latest page into the loaded rows; it doesn't unload older pages.
+    if (previousLoadedCount > 0 && previousLoadedCount >= previous?.loadedCount
+      && previous.startIndex < session.historyPage.startIndex) {
+      Object.assign(session.historyPage, {
+        startIndex: previous.startIndex, startKey: previous.startKey,
+        hasOlder: previous.hasOlder, olderCursor: previous.olderCursor,
+      });
+    }
     return session.historyPage;
   }
 
