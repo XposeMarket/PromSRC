@@ -683,22 +683,21 @@ void main() {
 
   async function startPairingQrScan() {
     const hasNativeQrDecoder = typeof window.BarcodeDetector === 'function';
-    cameraPairScanDetector = null;
+    let detector = null;
     if (hasNativeQrDecoder) {
       try {
-        cameraPairScanDetector = new window.BarcodeDetector({ formats: ['qr_code'] });
-      } catch {
-        cameraPairScanDetector = null;
-      }
+        detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      } catch { /* Try the bundled decoder instead. */ }
     }
-    if (!cameraPairScanDetector && !window.jsQR) await (window.__PROM_QR_READY || window.__PROM_ENSURE_QR?.());
+    if (!detector && !window.jsQR) await (window.__PROM_QR_READY || window.__PROM_ENSURE_QR?.());
     const hasBundledQrDecoder = typeof window.jsQR === 'function';
-    if (!cameraPairScanDetector && !hasBundledQrDecoder) {
+    if (!detector && !hasBundledQrDecoder) {
       pmToast('This camera does not expose a safe QR decoder. Use the pair-code fallback.', 'info');
       return false;
     }
     await openCameraCapture({ target: 'pairing' });
-    if (!cameraStream || !cameraVideo || (!cameraPairScanDetector && !hasBundledQrDecoder)) return false;
+    if (!cameraStream || !cameraVideo) return false;
+    cameraPairScanDetector = detector;
     cameraPairScanBusy = false;
     cameraPairScanLastAt = 0;
     cameraShutter?.setAttribute('disabled', 'disabled');

@@ -199,7 +199,7 @@ async function mfetch(path, opts = {}) {
   const token = _mobileRequestToken();
   let entry = mobileReads.get(key);
   if (!entry || entry.token !== token || entry.until <= Date.now()) {
-    const pinned = { token, local: _isCurrentMobileRequestTarget(), base: new URL(_buildUrl('/'), window.location.origin) };
+    const pinned = { token, stillActive: () => key === cacheKey(), local: _isCurrentMobileRequestTarget(), base: new URL(_buildUrl('/'), window.location.origin) };
     const read = { token, until: Infinity, pending: dispatchMobileRequest(path, { _pinnedGateway: pinned }) };
     mobileReads.set(key, read);
     const drop = () => { if (mobileReads.get(key) === read) mobileReads.delete(key); };
@@ -220,7 +220,10 @@ async function dispatchMobileRequest(path, opts) {
   const canRetryGatewayRestart = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
   const gatewayRestartAttempt = Math.max(0, Math.floor(Number(opts._gatewayRestartAttempt || 0) || 0));
   const pinned = opts._pinnedGateway;
-  const token = pinned ? pinned.token : _mobileRequestToken();
+  // Refresh a retry's grant only while its pinned gateway identity and URL still match.
+  const refreshGrant = pinned && gatewayRestartAttempt > 0 && pinned.stillActive();
+  if (refreshGrant) _assertMobileRequestTarget();
+  const token = pinned && !refreshGrant ? pinned.token : _mobileRequestToken();
   const localAtDispatch = pinned ? pinned.local : _isCurrentMobileRequestTarget();
   const headers = new Headers(opts.headers || {});
   if (!headers.has('Content-Type') && opts.body && !(opts.body instanceof FormData)) headers.set('Content-Type', 'application/json');

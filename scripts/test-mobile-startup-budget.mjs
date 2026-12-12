@@ -95,13 +95,13 @@ console.log('PASS: gateway join isolation; idle, active, session-switch and pend
 
 // A restart response puts a shared read into backoff. Switch both PC and grant
 // before releasing the retry; returning to A must require a fresh read.
-{
-  let active = 'a', release, entered;
+for (const switchGateway of [true, false]) {
+  let active = 'a', activeGrant = 'grant-a', release, entered;
   const backoff = new Promise(resolve => { entered = resolve; });
   const requests = [];
   const ctx = { URL, Headers, AbortController, FormData, window: { location: { origin: 'https://a.example' } },
     _mobileGatewayCacheScope: () => active, _buildUrl: p => `https://${active}.example${p}`,
-    _mobileRequestToken: () => `grant-${active}`, _isCurrentMobileRequestTarget: () => false,
+    _mobileRequestToken: () => activeGrant, _isCurrentMobileRequestTarget: () => false,
     _assertMobileRequestTarget() {}, assertSafeChatRequest() {}, clearTimeout() {},
     setTimeout(fn, ms) { if (ms === 500) { release = fn; entered(); } },
     async fetch(url, opts) {
@@ -113,10 +113,16 @@ console.log('PASS: gateway join isolation; idle, active, session-switch and pend
   vm.runInNewContext(source.slice(source.indexOf('const mobileReads ='), source.indexOf('async function mfetchWithRetry')), ctx);
   const pending = ctx.mfetch(path);
   await backoff;
-  active = 'b'; release();
+  if (!switchGateway) {
+    activeGrant = 'rotated-a'; release();
+    await pending;
+    assert.deepEqual(requests, [['a.example', 'grant-a'], ['a.example', 'rotated-a']], 'retry must use the current grant for A');
+    continue;
+  }
+  active = 'b'; activeGrant = 'grant-b'; release();
   assert.equal((await pending).pc, 'a.example', 'retry must stay on gateway A');
   assert.deepEqual(requests, Array(2).fill(['a.example', 'grant-a']));
-  active = 'a'; await ctx.mfetch(path);
+  active = 'a'; activeGrant = 'grant-a'; await ctx.mfetch(path);
   assert.equal(requests.length, 3, 'discard result completed while B was active');
 }
 
