@@ -55,8 +55,11 @@ export function isChatGPTWebModel(model: unknown): boolean {
 /** Resolve a Prometheus effort/think hint to a ChatGPT mode. Unknown values fall back to the default. */
 export function resolveChatGPTWebMode(effort: unknown): ChatGPTWebMode {
   const raw = String(effort ?? '').trim().toLowerCase();
+  // think:false (digests, cut-off summaries, helper calls) means "don't reason":
+  // that is Instant, not the default Thinking mode (2026-12-09 modes log showed
+  // requestedEffort "false" running full Thinking).
   const normalized = raw === 'extra_high' ? 'xhigh'
-    : raw === 'none' || raw === 'minimal' || raw === 'fast' || raw === 'instant' ? 'low'
+    : raw === 'none' || raw === 'minimal' || raw === 'fast' || raw === 'instant' || raw === 'false' || raw === 'off' ? 'low'
     : raw;
   if (normalized in CHATGPT_WEB_MODES) return CHATGPT_WEB_MODES[normalized as ChatGPTWebEffort];
   return CHATGPT_WEB_MODES[CHATGPT_WEB_DEFAULT_EFFORT];

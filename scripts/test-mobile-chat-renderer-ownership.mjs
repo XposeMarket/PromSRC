@@ -199,6 +199,9 @@ const measurements = {
 // fix/desktop-split-pane-fixes (Dec 8 2026): main measured 310702, branch 310721 (+19). The shared
 // background-agent core now persists `seqEnd` for folded text deltas (one event per token run
 // instead of per token), and mergeBackgroundReasoningSummary appends raw chunks. Retain the allowance.
-assert(measurements.gzipBytes <= 310740, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
+// Writing cards media (Dec 11 2026, 434c5a566, landed from live in #1190): branch measured 311565
+// (+825). The writing fence now renders attached images/videos/files inside the draft card on mobile.
+// Retain ~0.1% allowance.
+assert(measurements.gzipBytes <= 311600, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
 console.log(JSON.stringify({ buildId: manifest.buildId, measurements, rendererOutput }, null, 2));
 console.log('Mobile Chat renderer ownership contract passed.');

@@ -129,13 +129,30 @@ function classifyHttpError(status: number, bodyText: string, stage: string): Cha
   return new ChatGPTWebError('CHATGPT_WEB_HTTP', `ChatGPT ${stage} failed with HTTP ${status}${detail ? `: ${detail}` : ''}.`, status);
 }
 
+/**
+ * Errors worth retrying before any stream started: Cloudflare bot checks,
+ * ChatGPT 5xx (the 2026-12-08 turn died on a chat-requirements 503) and
+ * network-level fetch failures. Auth, rate-limit and PoW errors are not.
+ */
+export function isTransientChatGPTWebError(error: unknown): boolean {
+  if (error instanceof ChatGPTWebError) {
+    if (error.code === 'CHATGPT_WEB_TURNSTILE') return true;
+    return error.code === 'CHATGPT_WEB_HTTP' && typeof error.status === 'number' && error.status >= 500;
+  }
+  const name = String((error as any)?.name || '');
+  if (name === 'AbortError') return false;
+  const msg = String((error as any)?.message || error || '');
+  return /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|UND_ERR/i.test(msg)
+    || /ECONNRESET|ETIMEDOUT|UND_ERR/i.test(String((error as any)?.cause?.code || ''));
+}
+
 export async function fetchChatRequirements(creds: ChatGPTWebCredentials, signal?: AbortSignal): Promise<ChatRequirements> {
   // Bot-check pages are short-lived; retry twice with backoff before failing.
   for (let attempt = 0; ; attempt++) {
     try {
       return await fetchChatRequirementsOnce(creds, signal);
     } catch (error) {
-      const retryable = error instanceof ChatGPTWebError && error.code === 'CHATGPT_WEB_TURNSTILE' && attempt < 2 && !signal?.aborted;
+      const retryable = isTransientChatGPTWebError(error) && attempt < 2 && !signal?.aborted;
       if (!retryable) throw error;
       await new Promise((resolve) => setTimeout(resolve, (attempt + 1) * 4000));
     }
@@ -383,6 +400,68 @@ export async function downloadChatGPTSandboxFile(
   const buf = Buffer.from(await file.arrayBuffer());
   if (buf.length > maxBytes) throw new ChatGPTWebError('CHATGPT_WEB_HTTP', `Sandbox file ${sandboxPath} is larger than ${Math.round(maxBytes / 1048576)} MB.`);
   return buf;
+}
+
+export interface ConversationSnapshotAnswer {
+  /** Final-answer text of the latest turn (citations rendered). */
+  text: string;
+  /** The latest turn finished on ChatGPT's side (no more text is coming). */
+  complete: boolean;
+  /** Id of the newest message in the conversation. */
+  currentNode: string;
+}
+
+/**
+ * Read the final answer of the latest turn from a saved conversation
+ * (GET /backend-api/conversation/{id}). ChatGPT keeps generating server-side
+ * after our SSE stream drops, so this is how a timed-out or cut-off turn gets
+ * its real answer back, and how a garbled stream is corrected.
+ */
+export function extractLatestAnswer(conversation: any, applyRefs: (text: string, refs: any[]) => string): ConversationSnapshotAnswer {
+  const mapping = conversation?.mapping && typeof conversation.mapping === 'object' ? conversation.mapping : {};
+  const currentNode = String(conversation?.current_node || '');
+  const chain: any[] = [];
+  const seen = new Set<string>();
+  for (let id = currentNode; id && mapping[id] && !seen.has(id); id = String(mapping[id]?.parent || '')) {
+    seen.add(id);
+    chain.unshift(mapping[id]?.message || null);
+  }
+  let lastUser = -1;
+  chain.forEach((m, i) => { if (m?.author?.role === 'user') lastUser = i; });
+  const turn = chain.slice(lastUser + 1).filter(Boolean);
+  const finals = turn.filter((m) => m?.author?.role === 'assistant'
+    && (m?.recipient || 'all') === 'all'
+    && m?.content?.content_type === 'text'
+    && (!m?.channel || m.channel === 'final')
+    && !m?.metadata?.is_visually_hidden_from_conversation);
+  const text = finals
+    .map((m) => applyRefs((Array.isArray(m?.content?.parts) ? m.content.parts : []).filter((p: any) => typeof p === 'string').join(''), m?.metadata?.content_references))
+    .filter((t) => t.trim())
+    .join('\n\n')
+    .trim();
+  const last = turn[turn.length - 1];
+  const complete = !!last
+    && last?.author?.role === 'assistant'
+    && (last?.recipient || 'all') === 'all'
+    && last?.content?.content_type === 'text'
+    && (!last?.channel || last.channel === 'final')
+    && (last?.status === 'finished_successfully' || last?.end_turn === true || last?.metadata?.is_complete === true);
+  return { text, complete, currentNode };
+}
+
+export async function fetchConversation(creds: ChatGPTWebCredentials, conversationId: string, signal?: AbortSignal): Promise<any> {
+  const id = String(conversationId || '').trim();
+  if (!/^[A-Za-z0-9-]{8,}$/.test(id)) throw new ChatGPTWebError('CHATGPT_WEB_HTTP', 'Invalid ChatGPT conversation id.');
+  const response = await fetch(`${CHATGPT_WEB_ORIGIN}/backend-api/conversation/${id}`, {
+    method: 'GET',
+    headers: buildChatGPTWebHeaders(creds),
+    signal,
+  });
+  const text = await response.text().catch(() => '');
+  if (!response.ok) throw classifyHttpError(response.status, text, 'conversation read');
+  try { return JSON.parse(text); } catch {
+    throw new ChatGPTWebError('CHATGPT_WEB_HTTP', 'ChatGPT conversation read returned a non-JSON body.');
+  }
 }
 
 /**

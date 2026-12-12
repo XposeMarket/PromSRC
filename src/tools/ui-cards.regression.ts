@@ -91,6 +91,14 @@ assert.ok(renderInteractiveCard('quiz', 'x', '{not json', {}).includes("Couldn't
 assert.ok(renderInteractiveCard('poll', 'x', '{"question":"q","options":["only"]}', {}).includes("Couldn't render poll"));
 assert.ok(renderInteractiveCard('followups', 'x', '- one\n- two', {}).includes('data-prompt="one"'), 'followups accept a plain list');
 assert.ok(renderInteractiveCard('writing', 'x', 'Plain text draft', {}).includes('Plain text draft'), 'writing accepts plain text');
+{
+  const html = renderInteractiveCard('writing', 'm', JSON.stringify({ kind: 'Post', text: 'clip below', media: ['captures/a.png', { path: 'captures/b.mp4', caption: 'before' }, 'docs/notes.pdf', 'javascript:alert(1)'] }), {});
+  assert.ok(html.includes('pc-writing-media') && html.includes('data-count="3"'), 'writing renders 3 safe media items');
+  assert.ok(html.includes('<img') && html.includes('/api/canvas/inline?path=captures%2Fa.png'), 'writing image uses the inline media route');
+  assert.ok(html.includes('<video') && html.includes('>before<'), 'writing video renders with caption');
+  assert.ok(html.includes('pc-writing-file') && !/(?:href|src)="javascript:/i.test(html), 'writing file chip, no script urls');
+  assert.ok(html.includes('3 attached'), 'writing footer counts attachments');
+}
 // fence extraction: complete fence -> placeholder, open fence hidden while streaming
 const ex = extractCardFences('Hi\n```poll\n{"question":"q","options":["a","b"]}\n```\nbye\n```quiz\n{"questions":[', 'PH');
 assert.equal(ex.cards.length, 1);

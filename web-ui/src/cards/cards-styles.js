@@ -57,6 +57,13 @@ export const CARD_CSS = `
 .pc-writing>.pc-head,.pc-writing>.pc-writing-subject,.pc-writing>.pc-writing-foot{font-size:14px;line-height:1.45}
 .pc-writing-subject{padding:8px 0;border-bottom:1px solid var(--pc-line);margin-bottom:8px}.pc-writing-subject span{color:var(--pc-muted);margin-right:8px;font-size:12px}
 .pc-writing-body{white-space:pre-wrap;font-family:inherit;font-size:inherit;line-height:inherit}
+.pc-writing-media{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}
+.pc-writing-media[data-count="1"]{grid-template-columns:1fr}
+.pc-writing-media .prom-inline-figure{display:flex;flex-direction:column;gap:4px;margin:0;min-width:0;max-width:100%}
+.pc-writing-media .prom-inline-media{width:100%;max-width:100%;max-height:340px;object-fit:cover;border-radius:12px;display:block;background:var(--pc-line);cursor:pointer}
+.pc-writing-media .is-video .prom-inline-media{object-fit:contain;background:#000;cursor:auto}
+.pc-writing-media .prom-inline-caption{font-size:12px;opacity:.7}
+.pc-writing-file{display:flex;align-items:center;gap:6px;padding:8px 10px;border:1px solid var(--pc-line);border-radius:10px;font-size:13px;text-decoration:none;color:inherit;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pc-writing-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--pc-line)}
 /* follow-ups */
 .pc-followups{display:grid;gap:0;margin:12px 0 4px;border-top:1px solid var(--pc-line)}

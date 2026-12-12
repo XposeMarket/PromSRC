@@ -17,12 +17,33 @@ import crypto from 'crypto';
 import fs from 'fs';
 import type { ChatMessage, ChatOptions, ChatResult, ModelStreamEvent } from '../LLMProvider';
 import { contentToString, stripCacheMarker } from '../content-utils';
-import { startConversation, hideConversation, uploadChatGPTWebImage, extractSandboxPaths, downloadChatGPTSandboxFile, ChatGPTWebError, type ChatGPTWebCredentials, type ChatGPTWebUploadedImage } from './chatgpt-web-client';
-import { ChatGPTWebStreamParser, type ChatGPTWebStreamEvent } from './chatgpt-web-stream';
+import path from 'path';
+import { startConversation, hideConversation, uploadChatGPTWebImage, extractSandboxPaths, downloadChatGPTSandboxFile, fetchConversation, extractLatestAnswer, isTransientChatGPTWebError, ChatGPTWebError, type ChatGPTWebCredentials, type ChatGPTWebUploadedImage } from './chatgpt-web-client';
+import { ChatGPTWebStreamParser, applyContentReferences, type ChatGPTWebStreamEvent } from './chatgpt-web-stream';
 import { resolveChatGPTWebMode, CHATGPT_WEB_MODEL } from './chatgpt-web-models';
 
-const REQUEST_TIMEOUT_MS = 15 * 60_000;
+/** Hard ceiling for one ChatGPT turn (all bridge tool rounds run inside it). */
+const REQUEST_TIMEOUT_MS = 45 * 60_000;
 const IDLE_TIMEOUT_MS = 4 * 60_000;
+/** While one of our own bridge tools runs, ChatGPT legitimately sends nothing. */
+const BRIDGE_TOOL_IDLE_TIMEOUT_MS = 20 * 60_000;
+/** After a dropped/timed-out stream, how long to poll the saved conversation for the answer. */
+const RECOVERY_WINDOW_MS = 8 * 60_000;
+const RECOVERY_POLL_MS = 4_000;
+/** Raw SSE kept in memory per turn so a bad parse can be saved for diagnosis. */
+const TRACE_RING_CHARS = 3_000_000;
+const TRACE_KEEP_FILES = 8;
+
+function normalizeForCompare(text: string): string {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
 /** ChatGPT caps a single message; keep the system block well under it. */
 const MAX_SYSTEM_CHARS = 60_000;
 const MAX_MESSAGE_CHARS = 40_000;
@@ -50,6 +71,8 @@ export interface ChatGPTWebAdapterDeps {
   saveSandboxFile?: (conversationId: string, fileName: string, data: Buffer) => Promise<string>;
   /** Workspace path of a sandbox file with this name saved in the last few minutes, if any. */
   findRecentSandboxFile?: (fileName: string) => Promise<string | null>;
+  /** Directory for raw stream traces saved when the stream and the saved conversation disagree. */
+  traceDir?: string;
 }
 
 /** ChatGPT's file service rejects very large images; the web client caps near 20 MB. */
@@ -201,7 +224,7 @@ export class ChatGPTWebAdapter {
 
   async chat(messages: ChatMessage[], _model: string, options?: ChatOptions): Promise<ChatResult> {
     const providerId = this.deps.providerId || 'openai_codex';
-    const mode = resolveChatGPTWebMode(typeof options?.think === 'string' ? options.think : undefined);
+    const mode = resolveChatGPTWebMode(options?.think === false ? 'false' : (typeof options?.think === 'string' ? options.think : undefined));
     const emit = (event: ModelStreamEvent) => {
       try { options?.onModelEvent?.({ ...event, provider: providerId, model: CHATGPT_WEB_MODEL } as ModelStreamEvent); } catch { /* UI callbacks never break the call */ }
     };
@@ -240,10 +263,16 @@ export class ChatGPTWebAdapter {
     options?.abortSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
     const requestTimer = setTimeout(() => abortFor(`ChatGPT request exceeded ${Math.round(REQUEST_TIMEOUT_MS / 60_000)} minutes`), REQUEST_TIMEOUT_MS);
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    // Bridge tool calls ChatGPT has made that have not returned yet. Our tool
+    // runs in the gateway while the SSE stream sits silent, so a long build or
+    // browser step must not trip the idle abort (2026-12 "no activity" cutoffs).
+    let openBridgeCalls = 0;
     const resetIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => abortFor(`ChatGPT stream had no activity for ${Math.round(IDLE_TIMEOUT_MS / 1000)}s`), IDLE_TIMEOUT_MS);
+      const limit = openBridgeCalls > 0 ? BRIDGE_TOOL_IDLE_TIMEOUT_MS : IDLE_TIMEOUT_MS;
+      idleTimer = setTimeout(() => abortFor(`ChatGPT stream had no activity for ${Math.round(limit / 1000)}s`), limit);
     };
+    let rawTrace = '';
 
     const parser = new ChatGPTWebStreamParser({ inputMessageIds: chatMessages.map((m) => m.id) });
     let streamedText = '';
@@ -276,6 +305,7 @@ export class ChatGPTWebAdapter {
             // Prometheus tool rows through the bridge executor; only ChatGPT's own
             // tools and other apps get a ChatGPT-origin row here.
             const viaBridge = isBridgeCall(bridge, ev.connector);
+            if (viaBridge) { openBridgeCalls++; resetIdle(); }
             if (!viaBridge) {
               emit({ type: 'tool_call_start', id: `chatgpt_${ev.id}`, name: ev.name, nativeType: 'chatgpt.tool_call' });
               emit({ type: 'tool_call_done', id: `chatgpt_${ev.id}`, name: ev.name, arguments: ev.args, nativeType: 'chatgpt.tool_call' });
@@ -285,6 +315,7 @@ export class ChatGPTWebAdapter {
           }
           case 'tool_result': {
             const viaBridge = isBridgeCall(bridge, ev.connector);
+            if (viaBridge && openBridgeCalls > 0) { openBridgeCalls--; resetIdle(); }
             emit({ type: 'provider_event', nativeType: 'chatgpt.tool_result', data: { id: `chatgpt_${ev.id}`, name: ev.name, result: ev.result, error: !!ev.error, viaBridge } });
             break;
           }
@@ -312,23 +343,40 @@ export class ChatGPTWebAdapter {
     // Temporary Chats (live 2026-09-26), so their files could never come back.
     // They are hidden afterwards like connector turns.
     const keepForFiles = !!(options as any)?.chatgptNoBridge;
+    const userAborted = () => !!options?.abortSignal?.aborted;
+    let streamFailure: (Error & { code?: string }) | null = null;
     try {
       resetIdle();
-      const response = await startConversation(creds, {
-        messages: chatMessages,
-        model: mode.slug,
-        thinkingEffort: mode.thinkingEffort,
-        temporary: wantTemporary && !keepForFiles,
-        mcpSources: bridge ? [{ id: bridge.id, name: bridge.name, status: 'ONLY_ME' }] : undefined,
-      }, controller.signal);
+      let response: Response | null = null;
+      // Retry transient failures (5xx, bot check, network) before any stream
+      // exists; nothing has been sent to ChatGPT yet, so this is safe.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          response = await startConversation(creds, {
+            messages: chatMessages,
+            model: mode.slug,
+            thinkingEffort: mode.thinkingEffort,
+            temporary: wantTemporary && !keepForFiles,
+            mcpSources: bridge ? [{ id: bridge.id, name: bridge.name, status: 'ONLY_ME' }] : undefined,
+          }, controller.signal);
+          break;
+        } catch (error) {
+          if (attempt >= 2 || controller.signal.aborted || !isTransientChatGPTWebError(error)) throw error;
+          console.warn(`[chatgpt-web] start failed (${String((error as any)?.message || error).slice(0, 160)}); retrying`);
+          await sleep((attempt + 1) * 3000, controller.signal);
+          resetIdle();
+        }
+      }
       resetIdle();
-      const reader = response.body!.getReader();
+      const reader = response!.body!.getReader();
       const decoder = new TextDecoder();
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         resetIdle();
         const text = decoder.decode(value, { stream: true });
+        rawTrace += text;
+        if (rawTrace.length > TRACE_RING_CHARS) rawTrace = rawTrace.slice(rawTrace.length - TRACE_RING_CHARS);
         // Debug: PROMETHEUS_CHATGPT_WEB_TRACE=<file> appends the raw SSE stream.
         if (process.env.PROMETHEUS_CHATGPT_WEB_TRACE) {
           try { fs.appendFileSync(process.env.PROMETHEUS_CHATGPT_WEB_TRACE, text); } catch { /* debug only */ }
@@ -340,20 +388,57 @@ export class ChatGPTWebAdapter {
     } catch (error: any) {
       if (controller.signal.aborted) {
         const err = new Error(abortReason || 'ChatGPT request aborted') as Error & { code?: string };
-        err.code = options?.abortSignal?.aborted ? 'ABORTED' : 'CHATGPT_WEB_TIMEOUT';
-        throw err;
+        err.code = userAborted() ? 'ABORTED' : 'CHATGPT_WEB_TIMEOUT';
+        streamFailure = err;
+      } else {
+        streamFailure = error;
       }
-      throw error;
+      try { handle(parser.end()); } catch { /* best effort */ }
     } finally {
       clearTimeout(requestTimer);
       if (idleTimer) clearTimeout(idleTimer);
-      options?.abortSignal?.removeEventListener?.('abort', onExternalAbort);
     }
 
+    const conversationId = parser.getConversationId();
     let finalText = parser.getFinalText() || streamedText.trim();
+
+    // Reconcile with the saved conversation. ChatGPT finishes the answer on
+    // its side even when our stream drops or times out, so a cut-off turn gets
+    // its real reply instead of "No response", and a garbled stream parse is
+    // replaced by the server's copy.
+    const needsRecovery = !!streamFailure || !parser.sawCompletion() || !finalText;
+    if (conversationId && !userAborted() && (!streamFailure || needsRecovery)) {
+      const recovered = await this.readServerAnswer(creds, conversationId, needsRecovery ? RECOVERY_WINDOW_MS : 0, options?.abortSignal);
+      if (recovered?.text) {
+        const differs = normalizeForCompare(recovered.text) !== normalizeForCompare(finalText);
+        if (differs && finalText && !needsRecovery) this.saveTrace(rawTrace, conversationId, finalText, recovered.text);
+        if (differs) {
+          console.warn(`[chatgpt-web] using saved-conversation answer (${needsRecovery ? `recovered after ${streamFailure ? String(streamFailure.message || streamFailure).slice(0, 120) : 'incomplete stream'}` : 'stream parse disagreed'})`);
+          if (!streamedText) {
+            // Nothing reached the UI yet: stream the recovered answer so it shows.
+            if (!assistantStarted) {
+              assistantStarted = true;
+              emit({ type: 'assistant_item_start', itemId: `recovered_${conversationId}`, phase: 'final_answer', nativeType: 'chatgpt.message' });
+            }
+            options?.onToken?.(recovered.text);
+            emit({ type: 'assistant_delta', text: recovered.text, itemId: `recovered_${conversationId}`, phase: 'final_answer', nativeType: 'chatgpt.delta' });
+          }
+          finalText = recovered.text;
+        }
+        if (needsRecovery && !recovered.complete) {
+          finalText += '\n\n_(ChatGPT was still working when Prometheus stopped waiting, so this reply may be incomplete.)_';
+        }
+        if (recovered.complete || finalText) streamFailure = null;
+      }
+    }
+    options?.abortSignal?.removeEventListener?.('abort', onExternalAbort);
+    if (streamFailure) {
+      if (rawTrace) this.saveTrace(rawTrace, conversationId || 'unknown', finalText, '');
+      throw streamFailure;
+    }
+
     // Pull sandbox files back before the conversation is hidden: the download
     // endpoint is addressed by (conversation, message, path).
-    const conversationId = parser.getConversationId();
     const sandboxPaths = extractSandboxPaths(finalText);
     if (sandboxPaths.length && conversationId && this.deps.saveSandboxFile) {
       const messageIds = parser.getDownloadCandidateMessageIds();
@@ -401,5 +486,61 @@ export class ChatGPTWebAdapter {
       stopReason: 'stop',
       ...(actualModel ? { actualModel } : {}),
     } as ChatResult;
+  }
+
+  /**
+   * Read the latest turn's answer from the saved conversation. With a window,
+   * poll until ChatGPT marks the turn finished (or the window/abort ends).
+   */
+  private async readServerAnswer(
+    creds: ChatGPTWebCredentials,
+    conversationId: string,
+    windowMs: number,
+    abortSignal?: AbortSignal,
+  ): Promise<{ text: string; complete: boolean } | null> {
+    const signal = abortSignal && typeof (abortSignal as any).addEventListener === 'function' ? abortSignal : undefined;
+    const deadline = Date.now() + windowMs;
+    let best: { text: string; complete: boolean } | null = null;
+    for (;;) {
+      if (signal?.aborted) return best;
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 15_000);
+        const onAbort = () => ctl.abort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const convo = await fetchConversation(creds, conversationId, ctl.signal);
+          const answer = extractLatestAnswer(convo, applyContentReferences);
+          if (answer.text) best = { text: answer.text, complete: answer.complete };
+          if (answer.complete) return best;
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener?.('abort', onAbort);
+        }
+      } catch (error: any) {
+        // Temporary chats and some errors cannot be read back; give up quietly.
+        const status = (error as any)?.status;
+        if (status === 404 || status === 401 || status === 403) return best;
+      }
+      if (Date.now() + RECOVERY_POLL_MS > deadline) return best;
+      await sleep(RECOVERY_POLL_MS, signal);
+    }
+  }
+
+  /** Save the raw SSE of a turn whose parse disagreed with the server (newest TRACE_KEEP_FILES kept). */
+  private saveTrace(raw: string, conversationId: string, parsed: string, server: string): void {
+    const dir = this.deps.traceDir || process.env.PROMETHEUS_CHATGPT_WEB_TRACE_DIR;
+    if (!dir || !raw) return;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const base = path.join(dir, `${stamp}-${String(conversationId).replace(/[^A-Za-z0-9-]/g, '').slice(0, 40)}`);
+      fs.writeFileSync(`${base}.sse`, raw, 'utf8');
+      fs.writeFileSync(`${base}.json`, JSON.stringify({ conversationId, parsed, server }, null, 2), 'utf8');
+      const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sse')).sort();
+      for (const old of files.slice(0, Math.max(0, files.length - TRACE_KEEP_FILES))) {
+        try { fs.rmSync(path.join(dir, old)); fs.rmSync(path.join(dir, old.replace(/\.sse$/, '.json')), { force: true }); } catch { /* prune best effort */ }
+      }
+    } catch { /* diagnostics only */ }
   }
 }
