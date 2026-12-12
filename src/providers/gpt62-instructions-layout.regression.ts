@@ -85,6 +85,26 @@ async function main() {
     assert.equal(old.instructions, 'Compat stable\n\nNotes Monday', '6.1 compat: joined instructions unchanged');
     assert.equal(old.input[0].role, 'user');
 
+    // A runtime observation or live steer is a user item, not a new turn.
+    for (const adapter of [codex, compat]) {
+      requests.length = 0;
+      const start = marked('Turn context', history);
+      const loop = [...start, { role: 'assistant', content: '', tool_calls: [{ ...history[1].tool_calls[0], id: 'c2' }] }, { ...history[2], tool_call_id: 'c2' }];
+      const extra = [...loop, { role: 'user', content: '[SYSTEM: tool observation]' }, { role: 'user', content: 'Change direction' }];
+      const opts = { sessionId: 'same-session', turnUserOrdinal: 1 };
+      for (const batch of [start, loop, extra]) await adapter.chat(batch, 'gpt-6.3-astra', opts);
+      const [first, second, third] = requests.map(r => r.input);
+      assert.deepEqual(second.slice(0, first.length), first);
+      assert.deepEqual(third.slice(0, second.length), second, `${adapter.id}: moving the developer tail rewrites the cached prefix`);
+      assert.deepEqual(third.slice(-2), extra.slice(-2));
+      assert.equal(third.filter((i: any) => i.content === 'Turn context').length, 1);
+      assert.ok(!JSON.stringify(requests).includes('turnUserOrdinal'));
+      await adapter.chat([...extra, { role: 'user', content: 'Next turn' }], 'gpt-6.3-astra', { ...opts, turnUserOrdinal: 4 });
+      assert.equal(requests[3].input.at(-2).content, 'Turn context');
+      await adapter.chat(marked('After summary', []), 'gpt-6.3-astra', { ...opts, turnUserOrdinal: 0 });
+      assert.equal(requests[4].input[1].content, 'After summary');
+    }
+
     // Codex 6.2 edge cases: no user item, empty stable part.
     requests.length = 0;
     await codex.chat([{ role: 'system', content: 'Stable policy' + PROMPT_CACHE_MARKER + 'Now Monday' }, { role: 'assistant', content: 'A' }], 'gpt-6.2-sol');
