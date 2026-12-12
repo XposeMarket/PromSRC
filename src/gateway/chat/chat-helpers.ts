@@ -782,7 +782,7 @@ export function executeTool(
   args: any,
   workspacePath: string,
   deps: any,
-  sessionId: string = 'default',
+  sessionId?: string,
 ): Promise<ToolResult> {
   return _executeTool(name, args, workspacePath, {
     ...deps,

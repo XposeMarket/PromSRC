@@ -1,14 +1,91 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { readExecutorSource } from '../testing/executor-source';
-for (const f of ['src/gateway/agents-runtime/subagent-executor.ts','src/gateway/agents-runtime/capabilities/team-agent-executor.ts']) {
-  const src = f.endsWith('subagent-executor.ts') ? readExecutorSource() : fs.readFileSync(f, 'utf8');
-  const at = src.indexOf("'set_current_model'") >= 0 ? src.lastIndexOf('set_current_model') : -1;
-  const block = src.slice(src.indexOf("set_current_model') {") >= 0 ? src.indexOf("set_current_model') {") : src.indexOf("case 'set_current_model'"));
-  const body = block.slice(0, 2500);
-  assert.ok(at >= 0, f + ': set_current_model handler missing');
-  assert.match(body, /getChatModelRoute\(sessionId\)/, f + ': must check the per-chat route');
-  assert.match(body, /setChatModelRoute\(sessionId/, f + ': must update the per-chat route');
-  assert.match(body, /chat_route_updated/, f + ': must report chat_route_updated');
+import os from 'node:os';
+import path from 'node:path';
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-scope-'));
+process.env.PROMETHEUS_DATA_DIR = process.env.PROMETHEUS_WORKSPACE_DIR = dir;
+const session = require('./session') as typeof import('./session');
+const routes = require('./chat/chat-model-route') as typeof import('./chat/chat-model-route');
+const config = require('../config/config').getConfig().getConfig();
+const before = JSON.stringify(config.llm);
+const other = routes.resolveChatModelRouteSource('second').state;
+for (const file of ['handlers/default-tools','capabilities/team-agent-executor']) {
+  const src = fs.readFileSync(`src/gateway/agents-runtime/${file}.ts`, 'utf8');
+  assert.doesNotMatch(src, /mainChatRoutePatch\(/);
 }
-console.log('set-current-model chat route regression: ok');
+assert.throws(() => routes.switchCurrentChatModel('', {providerId:'ollama',model:'local'}));
+routes.switchCurrentChatModel('first', {providerId:'ollama',model:'local'});
+assert.equal(session.getChatModelRoute('first')?.model, 'local');
+assert.throws(() => routes.switchCurrentChatModel('first', {providerId:'invalid_provider',model:'missing'}));
+assert.equal(session.getChatModelRoute('first')?.model, 'local');
+assert.deepEqual(routes.resolveChatModelRouteSource('second').state, other);
+assert.equal(JSON.stringify(config.llm), before);
+console.log('Chat-local switch, unavailable target, missing session and global isolation passed');
+
+const factory = require('../providers/factory');
+const original = config.llm.providers.openai_codex;
+config.llm.providers.openai_codex = { ...original, accounts: { fixture: {} } };
+factory.setProviderOverrideForTesting({});
+try {
+  session.setChatModelRoute('prefs', { providerId:'openai_codex', model:'gpt-6-luna', accountId:'fixture', reasoningEffort:'high', speed:'fast' });
+  const next = routes.switchCurrentChatModel('prefs', {providerId:'openai_codex',model:'gpt-6.3-astra'});
+  assert.deepEqual([next.accountId,next.reasoningEffort,next.speed], ['fixture','high','fast']);
+  const otherProvider = routes.switchCurrentChatModel('prefs', {providerId:'ollama',model:'local'});
+  assert.equal(otherProvider.accountId,undefined);
+  assert.equal(otherProvider.reasoningEffort,undefined);
+  console.log('Same-provider preferences preserved; account and effort do not cross providers');
+} finally {
+  factory.setProviderOverrideForTesting(null);
+  config.llm.providers.openai_codex = original;
+}
+
+// Fail only the derived index write; the receipt must match a fresh disk load.
+const rename = fs.renameSync;
+let indexAttempts = 0;
+fs.renameSync = (from, to) => {
+  if (path.basename(String(to)) === '_index.json' && ++indexAttempts === 1) throw new Error('injected index failure');
+  rename(from, to);
+};
+try {
+  const reported = routes.switchCurrentChatModel('first', {providerId:'ollama', model:'after-index-error'});
+  assert.deepEqual(session.getChatModelRoute('first'), reported);
+  assert.ok(session.evictSessionFromCache('first'));
+  assert.deepEqual(session.getChatModelRoute('first'), reported);
+  assert.equal(indexAttempts, 2);
+  console.log('Index-only failure: receipt, cache and reloaded route agree');
+} finally { fs.renameSync = rename; }
+
+async function checkMissingRequester() {
+  const store = session.getSessionStorageDirectory();
+  const files = fs.readdirSync(store);
+  const handlers = [require('./agents-runtime/handlers/default-tools').handleDefaultTool,
+    require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute];
+  for (const handle of handlers) for (const sessionId of [undefined, 'job-session']) {
+    const deps = sessionId ? { requestingChatSessionId: null } : {};
+    const out = await handle({name:'set_current_model', args:{model:'ollama/local'}, sessionId, deps, workspacePath:dir});
+    assert.deepEqual(fs.readdirSync(store), files, 'missing requester must not create a session file');
+    assert.equal(out.error, true);
+    const receipt = JSON.parse(out.result);
+    assert.equal(receipt.chat_route_updated, false);
+    assert.match(receipt.error, /Settings.*set_agent_model/);
+  }
+  for (const [i, handle] of handlers.entries()) {
+    const model = `default-chat-${i}`;
+    const out = await handle({name:'set_current_model', args:{model:`ollama/${model}`}, sessionId:'default', deps:{}, workspacePath:dir});
+    assert.equal(JSON.parse(out.result).chat_route_updated, true, 'the default main chat must switch');
+    assert.ok(session.evictSessionFromCache('default'));
+    assert.equal(session.getChatModelRoute('default')?.model, model);
+  }
+  console.log('Both handlers: no requester writes no session; the default main chat switches and persists');
+}
+checkMissingRequester().catch(error => { console.error(error); process.exitCode = 1; });
+
+const defs = fs.readFileSync('src/gateway/tools/defs/cis-system.ts', 'utf8');
+const description = defs.match(/name: 'set_current_model',\s*description:\s*'([^']+)'/)?.[1];
+const guidance = fs.readFileSync('src/gateway/prompt-context.ts', 'utf8').split('\n').filter(line => line.includes('set_current_model'));
+assert.equal(guidance.length, 3);
+for (const copy of [description, ...guidance]) {
+  assert.match(copy || '', /this chat.*next turn/i);
+  assert.match(copy || '', /global default.*Settings or set_agent_model\(main_chat\)/);
+}
+console.log('Tool description and three prompt hints distinguish chat switches from global defaults');

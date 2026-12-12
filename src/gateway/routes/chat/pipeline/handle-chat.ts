@@ -415,6 +415,7 @@ export async function handleChatUntraced(
     hardDeny: handleChatGoalPolicy?.permissions.hardDenyEnabled !== false,
   } : undefined;
   const buildExecuteToolDeps = (toolCallId = ''): any => ({
+    requestingChatSessionId: executionMode === 'interactive' ? sessionId : null,
     cronScheduler: _cronScheduler,
     handleChat,
     runInteractiveTurn,
@@ -6179,7 +6180,7 @@ Do not produce prose. Use the canonical thread tool now.` });
           providerId: slashIdx > 0 ? modelRef.slice(0, slashIdx) : '',
           model: slashIdx > 0 ? modelRef.slice(slashIdx + 1) : modelRef,
           modelRef,
-          source: 'current_primary',
+          source: 'chat_override',
         });
       }
       if (toolName === 'set_agent_model' && !toolResult.error && String(toolArgs?.agent_type || '').trim() === 'main_chat') {

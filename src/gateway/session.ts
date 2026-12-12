@@ -4026,14 +4026,17 @@ export function flushSession(id: string): boolean {
     // Compact JSON, matching the async snapshot path. Pretty-printing a 20 MB
     // thread roughly doubles serialize + write time on the shutdown path.
     writeFileAtomicSync(getSessionPath(id), JSON.stringify(scrubSession(session)));
-    sessionPersistedRevisions.set(id, revision);
-    upsertSessionSummary(session);
-    notifySessionWritten(id);
-    return true;
   } catch (err) {
     console.warn(`[session] Failed to flush session ${id}:`, err);
     return false;
   }
+  sessionPersistedRevisions.set(id, revision);
+  try { upsertSessionSummary(session); } catch (err) {
+    console.warn(`[session] Saved ${id}; retrying session index:`, err);
+    try { upsertSessionSummary(session); } catch (retryErr) { console.warn('[session] Index retry failed:', retryErr); }
+  }
+  notifySessionWritten(id);
+  return true;
 }
 
 // Warm handoff: a draining gateway tells the replacement which session files
@@ -4195,18 +4198,27 @@ export function setChatModelRoute(id: string, route: Omit<ChatModelRoute, 'versi
   const session = getSession(id);
   const next = normalizeChatModelRoute({ ...route, version: 1, updatedAt: Date.now() });
   if (!next) throw new Error('A provider and model are required for this chat route.');
-  session.chatModelRoute = next;
-  session.lastActiveAt = Date.now();
-  flushSession(id);
+  persistChatRoute(session, id, next);
   return next;
 }
 
 export function clearChatModelRoute(id: string): void {
   const session = getSession(id);
-  if (!session.chatModelRoute) return;
-  session.chatModelRoute = undefined;
+  if (session.chatModelRoute) persistChatRoute(session, id, undefined);
+}
+
+function persistChatRoute(session: Session, id: string, route: ChatModelRoute | undefined): void {
+  const previous = session.chatModelRoute;
+  const at = session.lastActiveAt;
+  session.chatModelRoute = route;
   session.lastActiveAt = Date.now();
-  flushSession(id);
+  try {
+    if (!flushSession(id)) throw new Error('Could not save the chat model route.');
+  } catch (error) {
+    session.chatModelRoute = previous;
+    session.lastActiveAt = at;
+    throw error;
+  }
 }
 
 export function activateToolCategory(

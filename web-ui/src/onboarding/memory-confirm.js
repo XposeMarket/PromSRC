@@ -138,7 +138,7 @@ export function showMemoryConfirm(profile, opts = {}) {
     saveBtn.addEventListener('click', async () => {
       if (devTest) { dismiss(); resolve('dev_test_no_write'); return; }
       const changedPlans = plans.filter(p => p.changed);
-      if (!changedPlans.length) { dismiss(); resolve('nothing_to_save'); return; }
+      // Even an empty selection needs a saved completion receipt.
 
       const approvedPaths = [];
       changedPlans.forEach((p, i) => {
@@ -169,12 +169,17 @@ export function showMemoryConfirm(profile, opts = {}) {
     skipBtn.addEventListener('click', async () => {
       if (!devTest) {
         try {
-          await fetch('/api/onboarding/memory-seed', {
+          const response = await fetch('/api/onboarding/memory-seed', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ profile: profile || {}, approvedPaths: [] }),
           });
-        } catch (e) { console.warn('[onboarding] skip-seed call failed:', e); }
+          if (!response.ok) throw new Error('Skip failed');
+        } catch {
+          errorEl.style.display = 'block';
+          errorEl.textContent = 'Could not save your choice. Try skipping again.';
+          return;
+        }
       }
       dismiss();
       resolve('skipped');

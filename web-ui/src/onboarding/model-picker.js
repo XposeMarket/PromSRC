@@ -139,7 +139,14 @@ export function showModelPicker(opts = {}) {
       setStatus(`Connected: ${result.provider} · ${result.model}`, 'ok');
       if (!devTest) {
         try { await post('/api/onboarding/model-connected', { provider: result.provider, model: result.model }); }
-        catch (e) { console.warn('[onboarding] model-connected failed:', e); }
+        catch {
+          setStatus('Connected, but setup progress was not saved.', 'err');
+          const retry = document.createElement('button');
+          retry.textContent = 'Retry saving';
+          retry.onclick = () => { retry.remove(); if (!resolved) succeed(result); };
+          statusEl.appendChild(retry);
+          return;
+        }
       }
       try { window.refreshStatus?.(); window.refreshModelSwitcher?.(); } catch {}
       await sleep(700);
@@ -417,7 +424,10 @@ export function showModelPicker(opts = {}) {
 
     skipBtn.addEventListener('click', async () => {
       if (claudeSignal) await cancelClaudeConnect();
-      if (!devTest) await post('/api/onboarding/model-skipped', {}).catch(() => {});
+      if (!devTest) {
+        try { await post('/api/onboarding/model-skipped', {}); }
+        catch { setStatus('Could not save your choice. Try skipping again.', 'err'); return; }
+      }
       close('skipped');
     });
 

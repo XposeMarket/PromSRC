@@ -1,10 +1,8 @@
-import { getChatModelRoute, setChatModelRoute } from '../../session';
 import fs from 'fs';
 import path from 'path';
 import { getAgentById, getAgents, getConfig } from '../../../config/config';
-import { mainChatRoutePatch } from '../../../config/main-chat-route.js';
+import { switchCurrentChatModel } from '../../chat/chat-model-route';
 import { parseProviderModelRef } from '../../../agents/model-routing.js';
-import { resetProvider } from '../../../providers/factory.js';
 import { recordAgentRun } from '../../../scheduler';
 import { appendSubagentChatMessage } from '../subagent-chat-store';
 import {
@@ -1699,17 +1697,8 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         }
 
         try {
-          const cm = getConfig();
-          const current = cm.getConfig() as any;
-          cm.updateConfig(mainChatRoutePatch(current, { provider: parsed.providerId, model: parsed.model }) as any);
-          resetProvider();
-          let chatRouteUpdated = false;
-          try {
-            if (sessionId && getChatModelRoute(sessionId)) {
-              setChatModelRoute(sessionId, { providerId: parsed.providerId, model: parsed.model } as any);
-              chatRouteUpdated = true;
-            }
-          } catch { /* no live session for this caller */ }
+          switchCurrentChatModel(deps.requestingChatSessionId === null ? undefined : deps.requestingChatSessionId ?? sessionId, parsed);
+          const chatRouteUpdated = true;
           return {
             name,
             args,
@@ -1720,12 +1709,12 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
               model: parsed.model,
               reason: reason || null,
               chat_route_updated: chatRouteUpdated,
-              note: 'Main Chat Agent route updated.',
+              note: 'Only this chat changed. The new route takes effect next turn.',
             }, null, 2),
             error: false,
           };
         } catch (err: any) {
-          return { name, args, result: `set_current_model error: ${err.message}`, error: true };
+          return { name, args, result: JSON.stringify({ chat_route_updated: false, error: err.message }), error: true };
         }
       }
 
