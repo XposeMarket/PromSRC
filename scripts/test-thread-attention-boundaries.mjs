@@ -1,0 +1,92 @@
+// Exercise the registered route handlers with real isolated session storage. Only
+// the surrounding queues, transport and unrelated gateway services are fakes.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import ts from 'typescript';
+import * as ui from '../web-ui/src/features/chat/thread-attention-ui.js';
+import { postSharedRead, hasPendingUndo } from '../web-ui/src/features/chat/thread-attention.js';
+import { installDesktopChatRead } from '../web-ui/src/features/chat/desktop-chat-read.js';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'attention-regression-'));
+process.once('exit', () => fs.rmSync(root, { recursive:true, force:true }));
+process.env.PROMETHEUS_DATA_DIR = process.env.PROMETHEUS_WORKSPACE_DIR = root;
+const require = createRequire(import.meta.url);
+require('tsx/cjs');
+const store = require('../src/gateway/session.ts');
+const id = 'web_attention';
+const questions = [], approvals = [], failures = [];
+const deps = {
+  '../../verification-flow': { getApprovalQueue: () => ({ listPending: () => approvals }) },
+  '../../prometheus-questions': { getPrometheusQuestionQueue: () => ({ listPending: () => questions }) },
+  '../../live-runtime-registry': { listLiveRuntimes: () => [], listInterruptedRuntimes: () => failures },
+  '../../session': store, '../../session-snooze': require('../src/gateway/session-snooze.ts'),
+  '../../comms/broadcaster': { broadcastWS() {} }, './shared': { isLiveRunningRuntime: () => true },
+};
+const routes = {};
+const src = fs.readFileSync(new URL('../src/gateway/routes/chat/sessions.ts', import.meta.url), 'utf8');
+new Function('exports', 'require', ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(routes, key => deps[key] || {});
+const posts = new Map();
+routes.registerSessionsDetailRoutes({ get(){}, delete(){}, put(){}, patch(){}, post(url, ...handlers){ posts.set(url, handlers.at(-1)); } }, {});
+function post(route, body) {
+  const response = { code: 200, status(n){ this.code=n; return this; }, json(data){ this.data=data; } };
+  posts.get('/api/sessions/:id/'+route)({ params:{ id }, body }, response);
+  return response;
+}
+try {
+  globalThis.window = { activeChatSessionId: id };
+  const drafts = { [id]: 'original draft', next: 'next draft' };
+  ui.configureAttentionUi({ candidates: () => [{id:'next',needsYou:true}], openSession: next => { window.activeChatSessionId=next; } });
+  let release, sent;
+  const staged = new Promise(resolve => { release=resolve; });
+  const {createDesktopSendChatRuntime} = await import('../web-ui/src/features/chat/runtime/desktop-send-chat-runtime.js');
+  globalThis.document = {getElementById:()=>({})}; window.api = async()=>({});
+  window.sendChat = createDesktopSendChatRuntime(()=>({waitForChatFileStaging:()=>staged,
+    getChatComposerValue:()=>drafts[window.activeChatSessionId], hasPendingPrometheusQuestion:()=>true,
+    submitPendingPrometheusQuestionFromComposer:async text=>{sent=[window.activeChatSessionId,text];return true;}}));
+  const sending = ui.sendAndGoNext();
+  await new Promise(resolve => setTimeout(resolve,450));
+  assert.equal(window.activeChatSessionId,id,'slow staging must not navigate');
+  release(); await sending;
+  assert.deepEqual(sent,[id,'original draft']); assert.equal(window.activeChatSessionId,'next');
+  window.activeChatSessionId=id; window.sendChat=async()=>{throw Error('refused');};
+  await ui.sendAndGoNext(); assert.equal(window.activeChatSessionId,id,'refused sends stay put');
+
+  const t=Date.now()-5000;
+  store.addMessage(id,{messageId:'shown',role:'assistant',content:'painted',timestamp:t});
+  store.addMessage(id,{messageId:'later',role:'assistant',content:'not painted',timestamp:t+1000});
+  let painted, read;
+  const pane={dataset:{streamSession:id}, classList:{contains:()=>false},getClientRects:()=>[{}],querySelectorAll:()=>[{dataset:{readId:'shown',readAt:String(t)}}]};
+  window.currentMode='chat'; window.addEventListener=(key,fn)=>{if(key==='prometheus:chat-rendered')painted=fn;};
+  globalThis.document={hasFocus:()=>true,getElementById:()=>pane,addEventListener(){}};
+  globalThis.fetch=async(_,opts)=>{read=JSON.parse(opts.body);return {};};
+  installDesktopChatRead(()=>({unread:true}),postSharedRead); painted(); delete globalThis.document;
+  assert.deepEqual(read,{messageId:'shown',readAt:t},'marker comes from the painted row');
+  const marked=post('read',{...read,readAt:Date.now()+60000});
+  assert.equal(marked.data.session.mobileLastReadAt,t,'a later reply cannot be acknowledged');
+  assert.equal(marked.data.session.mobileUnread,true); assert.equal(post('read',{...read,messageId:'foreign'}).code,400);
+  assert.equal(post('snooze',{until:[Date.now()+60000]}).code,400,'reject one-element array');
+
+  questions.push({sessionId:id,id:'old',createdAt:t});
+  assert.equal(post('snooze',{}).data.session.snoozed,true);
+  approvals.push({sessionId:id,id:'approval',createdAt:t-100});
+  assert.equal(routes.collectSessionAttentionSignals().get(id).reason,'approval','approval beats acknowledged question');
+  failures.push({sessionId:id,id:'failed',kind:'main_chat',interruptedAt:t+1});
+  assert.equal(routes.collectSessionAttentionSignals().get(id).reason,'failed','newer failure wins');
+  const list=()=>routes.markActiveRunsOnSessionList([{id,snooze:store.getSession(id).snooze}])[0];
+  assert.equal(list().snoozed,false); approvals.length=failures.length=0;
+  assert.equal(list().snoozed,false,'resolved wake cannot resurrect snooze');
+  store.setSessionSnooze(id,t); assert.equal(list().snoozed,false); assert.equal(store.getSession(id).snooze,undefined);
+
+  // Force the actual atomic transcript rename to fail: its target is a directory.
+  const file=store.getSessionPath(id); fs.unlinkSync(file); fs.mkdirSync(file);
+  let errorToast;
+  ui.configureAttentionUi({toast:(...args)=>{errorToast=args;}});
+  globalThis.fetch=async()=>{const r=post('snooze',{});return {ok:r.code===200,json:async()=>r.data};};
+  await ui.snoozeChatSession(id);
+  assert.equal(errorToast?.[2],'error','failed flush shows error'); assert.equal(hasPendingUndo(),false);
+  assert.equal(store.getSession(id).snooze,undefined,'failed flush rolls back memory');
+} finally { await store.flushPendingSessionWrites(); }
+console.log('thread-attention boundaries passed');

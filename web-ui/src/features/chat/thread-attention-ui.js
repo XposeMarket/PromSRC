@@ -43,9 +43,12 @@ export function openNextAttention(event) {
 // Send the composer message, then jump straight to the next chat that needs you.
 export async function sendAndGoNext() {
   const from = window.activeChatSessionId;
-  const sending = typeof window.sendChat === 'function' ? Promise.resolve(window.sendChat()).catch(() => {}) : Promise.resolve();
-  // Let the send claim its session before switching; the run keeps going in the background.
-  await Promise.race([sending, new Promise((resolve) => setTimeout(resolve, 400))]);
+  if (!from || typeof window.sendChat !== 'function') return;
+  const accepted = await new Promise((resolve) => {
+    const options = { composerSessionId: from, onAccepted: (id) => resolve(id === from) };
+    Promise.resolve().then(() => window.sendChat(null, options)).then(() => resolve(false), () => resolve(false));
+  });
+  if (!accepted || window.activeChatSessionId !== from) return;
   const next = pickNextAttention(ctx.candidates(), from, { isWorking: ctx.isWorking });
   if (next) openSessionEntry(next);
   else ctx.toast('Sent', 'Nothing else needs you right now.', 'info', 2500);

@@ -7,7 +7,10 @@ export function installDesktopChatRead(getSession, markRead) {
     function check(id, root, paneSelector) {
       if (!id || getSession(id)?.unread !== true || root?.dataset.streamSession !== id) return;
       const pane = paneSelector ? root.querySelector(paneSelector) : root;
-      if (pane?.querySelector('[data-chat-message-index]') && pane.getClientRects().length) markRead(id);
+      if (!pane?.getClientRects().length) return;
+      const rows = pane.querySelectorAll('[data-read-at]');
+      const marker = rows[rows.length - 1]?.dataset;
+      if (Number(marker?.readAt) > 0) markRead(id, { messageId: marker.readId || undefined, readAt: Number(marker.readAt) });
     }
     check(window.activeChatSessionId, main, main?.classList.contains('side-chat-split-shell') ? '.side-chat-main-messages' : '');
     if (window.sideChatSplitOpen) check(window.activeSideChatId, document.getElementById('side-chat-messages'));

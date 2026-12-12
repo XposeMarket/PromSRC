@@ -1182,6 +1182,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     settled: input?.settled === true || (Number.isFinite(Number(input?.settledAt)) && Number(input.settledAt) > 0),
     mobileLastReadAt: Number.isFinite(Number(input?.mobileLastReadAt)) ? Number(input.mobileLastReadAt) : undefined,
     mobileUnread: input?.mobileUnread === true,
+    snooze: normalizeSessionSnooze(input?.snooze),
     activeRun: input?.activeRun === true,
     messageCount: Number.isFinite(messageCount) ? Math.max(0, Math.floor(messageCount)) : 0,
     title: String(input?.title || '(empty)').slice(0, 60) || '(empty)',
@@ -3639,7 +3640,7 @@ export function markSessionReadForMobile(id: string, readAt: number = Date.now()
   if (!sessionId) return null;
   const session = getSession(sessionId);
   const timestamp = Number.isFinite(Number(readAt)) ? Number(readAt) : Date.now();
-  session.mobileLastReadAt = Math.max(Number(session.mobileLastReadAt || 0) || 0, timestamp);
+  session.mobileLastReadAt = Math.min(Date.now(), getLastMessageTimestamp(session.history) || 0, Math.max(Number(session.mobileLastReadAt || 0) || 0, timestamp));
   saveSession(sessionId);
   // Session lists read the index; don't make them wait for the debounced save.
   updateSessionSummaryInMemory(session);
@@ -4173,8 +4174,11 @@ export function unsettleSession(id: string): SessionSummary | null {
 export function setSessionSnooze(id: string, until: number | null | false, ackKey?: string): SessionSummary | null {
   const session = String(id || '').trim() ? getSession(String(id).trim()) : null;
   if (!session) return null;
+  const prior = session.snooze;
   session.snooze = until === false ? undefined : normalizeSessionSnooze({ at: Date.now(), until, ackKey });
-  flushSession(session.id);
+  try {
+    if (!flushSession(session.id)) throw new Error('Could not persist session snooze');
+  } catch (error) { session.snooze = prior; throw error; }
   updateSessionSummaryInMemory(session);
   return buildSessionSummary(session);
 }

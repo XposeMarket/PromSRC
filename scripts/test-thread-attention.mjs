@@ -61,13 +61,13 @@ assert.equal(isEmptyNewChat({ id: 'x', title: 'New chat', messageCount: 2 }), fa
 assert.equal(isEmptyNewChat({ id: 'x', title: 'New chat', pinnedAt: T }), false);
 assert.equal(returnedAgo(T - 6 * 60_000, T), 'back 6m');
 
-// 5b. Shared read marker only clears.
+// 5b. The server snapshot recovers missed replies as well as remote reads.
 const readSess = { id: 's', unread: true, ...mod.attentionFieldsFromServer({ mobileLastReadAt: T, lastAssistantAt: T - 1 }) };
 mod.applySharedReadState(readSess, 'other');
 assert.equal(readSess.unread, false, 'read on another device clears unread');
 const newerReply = { id: 's2', unread: false, ...mod.attentionFieldsFromServer({ mobileLastReadAt: T - 5, lastAssistantAt: T }) };
 mod.applySharedReadState(newerReply, 'other');
-assert.equal(newerReply.unread, false, 'never re-marks unread from the server marker');
+assert.equal(newerReply.unread, true, 'a desktop that missed the event sees the newer reply');
 
 // 6. Undo registry.
 let undone = 0;
@@ -103,4 +103,5 @@ assert.ok((session.match(/snooze: normalizeSessionSnooze\(/g) || []).length >= 4
 const slim = fs.readFileSync(path.join(root, 'src/gateway/routes/perf-projections.ts'), 'utf8');
 for (const field of ['attentionReason', 'attentionAt', 'snoozed']) assert.ok((slim.match(new RegExp(field, 'g')) || []).length >= 2, `slim session list keeps ${field}`);
 
+await import('./test-thread-attention-boundaries.mjs');
 console.log('thread-attention: all checks passed');

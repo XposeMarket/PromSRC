@@ -51,7 +51,7 @@ export function classifyAttention(session, { working = false, now = Date.now() }
   if (working || inGrace) {
     return { state: 'working', reason: null, returnedAt: workingSeenAt.get(id) || now, graceRemainingMs: inGrace ? FINISH_GRACE_MS - (now - lastWorking) : 0 };
   }
-  if (lastWorking) workingSeenAt.delete(id);
+  if (lastWorking) { workingSeenAt.delete(id); workingLastAt.delete(id); }
   if (session?.unread === true) {
     return { state: 'ready', reason: 'ready', returnedAt: num(session.lastMessageAt) || num(session.updatedAt) };
   }
@@ -66,6 +66,10 @@ export function attentionLabel(reason) {
 /** Group chats for the split Priority list. Needs/ready: newest return first. Working: stable start order. */
 export function groupAttention(sessions, { isWorking = () => false, now = Date.now() } = {}) {
   const groups = { needs: [], ready: [], working: [], snoozed: [], idle: [] };
+  const ids = new Set((sessions || []).map(s => String(s?.id || '')));
+  for (const [id, at] of workingLastAt) {
+    if (!ids.has(id) && now - at >= FINISH_GRACE_MS) { workingLastAt.delete(id); workingSeenAt.delete(id); }
+  }
   let graceMs = 0;
   for (const session of sessions || []) {
     const info = classifyAttention(session, { working: isWorking(session), now });
@@ -140,26 +144,24 @@ export function attentionFieldsFromServer(s = {}) {
 }
 
 /**
- * Reconcile local unread with the shared server marker. Only ever CLEARS:
- * new replies already mark chats unread live, and re-marking from older
- * markers would flood chats that were read before the marker was shared.
+ * Recover missed live events and reads on other devices from the list snapshot.
  */
-export function applySharedReadState(sess, activeId = '') {
-  if (!sess || String(sess.id) === String(activeId || '')) return;
+export function applySharedReadState(sess) {
+  if (!sess) return;
   const readAt = num(sess.readAt);
   const assistantAt = num(sess.lastAssistantAt);
-  if (readAt && assistantAt && assistantAt <= readAt) sess.unread = false;
+  if (assistantAt) sess.unread = assistantAt > readAt;
 }
 
-export function postSharedRead(sessionId) {
+export function postSharedRead(sessionId, marker) {
   if (typeof fetch === 'function') {
     fetch(`/api/sessions/${encodeURIComponent(sessionId)}/read`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify(marker),
     }).catch(() => {});
   }
-  return Date.now();
+  return marker.readAt;
 }
 
 // ---- Undo (replaces confirm dialogs for settle / snooze / unpin) ----

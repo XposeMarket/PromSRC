@@ -9168,11 +9168,12 @@ function syncChatTopbarTitle() {
 }
 
 installDesktopChatRead(getChatSessionById, markSessionRead);
-function markSessionRead(sessionId) {
+function markSessionRead(sessionId, marker) {
   const sess = window.chatSessions.find(s => s.id === sessionId);
   if (!sess || sess.unread !== true) return false;
-  sess.unread = false;
-  sess.readAt = postSharedRead(sessionId); // clears it on mobile/other windows too
+  if (!marker || (Number(sess.lastAssistantAt) > marker.readAt && Number(sess.readAt) >= marker.readAt)) return false;
+  sess.unread = Number(sess.lastAssistantAt) > marker.readAt;
+  sess.readAt = Math.max(sess.readAt || 0, postSharedRead(sessionId, marker)); // clears it on mobile/other windows too
   saveChatSessions();
   window.scheduleSessionListRefresh?.();
   return true;
@@ -14506,7 +14507,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
     // The status row is not an answer: only the existing compaction break.
     if (isManualCompactStatusRow(msg)) return desktopManualCompact.renderStatusRow(msg, originalIndex, key, signature);
     const trigger = automationTriggerLabel(msg, options.sessionId || window.activeChatSessionId);
-    if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
+    if (trigger) return `<div class="msg-shell user" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(String(signature || desktopTimelineRowSignature(msg)))}"><div class="msg user"><div class="msg-bubble-stack"><div class="msg-body">${escHtml(trigger)}</div></div></div></div>`;
     const isTelegramMsg = String(msg?.channel || '').toLowerCase() === 'telegram';
     const isTimerMsg = String(msg?.channelLabel || '').toLowerCase() === 'timer';
     const isGoalMsg = String(msg?.channelLabel || '').toLowerCase() === 'goal';
@@ -14577,7 +14578,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
     const hasVisualContent = !isUser && /\bvisual-block\b/.test(assistantContentHtml);
     const actionsHtml = options.readonly || isSideBoundary || isManualCompactRow(msg) ? '' : renderMessageActions(msg, originalIndex);
     return `
-    <div class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
+    <div class="msg-shell ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}${msg.workflowPart ? ` workflow-${escHtml(String(msg.workflowPart))}` : ''}${isSideBoundary ? ' side-chat-boundary-msg' : ''}" data-chat-message-index="${originalIndex}" data-read-at="${Number(msg.timestamp) || 0}" data-read-id="${escHtml(String(msg.messageId || ''))}" data-chat-row-key="${escHtml(String(key || `message:${originalIndex}`))}" data-chat-row-signature="${escHtml(`${String(signature || desktopTimelineRowSignature(msg))}:${isEditingThisUserMessage ? 'editing' : 'view'}`)}">
       <div class="msg ${displayRole}${hasVisualContent ? ' has-visual' : ''}${isWorkerHandoff ? ' voice-worker-handoff' : ''}">
         <div class="msg-bubble-stack">
           ${renderWorkflowTransitionLabelHtml(msg, workflowLabel)}

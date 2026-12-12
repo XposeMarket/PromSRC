@@ -107,11 +107,13 @@ function toEpoch(value: unknown): number {
  * was interrupted and is waiting to be recovered. The key identifies the exact
  * item so a snooze can acknowledge it without suppressing the next one.
  */
-export function collectSessionAttentionSignals(): Map<string, SessionAttentionSignal> {
+export function collectSessionAttentionSignals(activeIds = new Set(listLiveRuntimes().filter(isLiveRunningRuntime).map(r => String(r.sessionId)))): Map<string, SessionAttentionSignal> {
   const out = new Map<string, SessionAttentionSignal>();
   const put = (sessionId: unknown, signal: SessionAttentionSignal) => {
     const id = String(sessionId || '').trim();
-    if (!id || out.has(id)) return;
+    const prior = out.get(id);
+    const rank = (s: SessionAttentionSignal) => s.reason === 'question' ? 0 : 1;
+    if (!id || (prior && (rank(prior) > rank(signal) || (rank(prior) === rank(signal) && prior.at >= signal.at)))) return;
     out.set(id, signal);
   };
   try {
@@ -123,6 +125,7 @@ export function collectSessionAttentionSignals(): Map<string, SessionAttentionSi
   try {
     for (const rt of listInterruptedRuntimes() as RuntimeRecord[]) {
       if (rt?.kind !== 'main_chat' && rt?.kind !== 'main_chat_goal') continue;
+      if (activeIds.has(String(rt.sessionId))) continue;
       put(rt?.sessionId, { reason: 'failed', key: `f:${rt?.id}`, at: toEpoch(rt?.interruptedAt || rt?.updatedAt) });
     }
   } catch {}
@@ -131,7 +134,6 @@ export function collectSessionAttentionSignals(): Map<string, SessionAttentionSi
 
 export function markActiveRunsOnSessionList<T extends any>(input: T): T {
   // Presentation only: no request details, and no inference from a paused plan.
-  const signals = collectSessionAttentionSignals();
   const now = Date.now();
   const activeSessionIds = new Set(
     listLiveRuntimes()
@@ -143,6 +145,7 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
       .map((runtime: any) => String(runtime.sessionId)),
   );
 
+  const signals = collectSessionAttentionSignals(activeSessionIds);
   const mark = (session: any) => session && typeof session === 'object'
     // The live-runtime registry is authoritative. Do not carry a persisted
     // activeRun bit forward after the runtime has finished, or a stale flag
@@ -150,16 +153,17 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
     ? (() => {
       const id = String(session.id || '');
       const activeRun = activeSessionIds.has(id);
-      let signal = signals.get(id);
-      // A run that is going again is no longer a failure the user owes anything.
-      if (signal?.reason === 'failed' && activeRun) signal = undefined;
+      const signal = signals.get(id);
+      const snoozed = isSnoozeInForce(session.snooze, signal, now);
+      if (session.snooze && !snoozed) setSessionSnooze(id, false);
       return {
         ...session,
+        snooze: snoozed ? session.snooze : undefined,
         needsYou: !!signal,
         attentionReason: signal?.reason || null,
         attentionKey: signal?.key || null,
         attentionAt: signal?.at || null,
-        snoozed: isSnoozeInForce(session.snooze, signal, now),
+        snoozed,
         activeRun,
       };
     })()
@@ -528,7 +532,7 @@ router.post('/api/sessions/:id/snooze', requireSafeSessionParam, (req, res) => {
   try {
     const sessionId = String(req.params.id || '').trim();
     const rawUntil = req.body?.until;
-    const until = rawUntil === null || rawUntil === undefined || rawUntil === 'needed' ? null : Number(rawUntil);
+    const until = rawUntil === null || rawUntil === undefined || rawUntil === 'needed' ? null : typeof rawUntil === 'number' ? rawUntil : NaN;
     if (until !== null && (!Number.isFinite(until) || until <= Date.now())) {
       res.status(400).json({ success: false, error: 'until must be a future timestamp or null' });
       return;
@@ -563,8 +567,10 @@ router.post('/api/sessions/:id/unsnooze', requireSafeSessionParam, (req, res) =>
 router.post('/api/sessions/:id/read', requireSafeSessionParam, (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
-    const readAt = Number.isFinite(Number(req.body?.readAt)) ? Number(req.body.readAt) : Date.now();
-    const summary = markSessionReadForMobile(id, readAt);
+    const readAt = req.body?.readAt;
+    const rendered = getSession(id).history.find((msg) => req.body?.messageId ? msg.messageId === req.body.messageId : msg.timestamp === req.body?.readAt);
+    if (!rendered || !(Number(rendered.timestamp) > 0) || !Number.isFinite(readAt) || readAt <= 0) { res.status(400).json({ error: 'Rendered message required' }); return; }
+    const summary = markSessionReadForMobile(id, Math.min(readAt, Number(rendered.timestamp)));
     broadcastWS({ type: 'session_read', sessionId: id, readAt: summary?.mobileLastReadAt || readAt });
     res.json({ success: true, session: summary });
   } catch (e) {
