@@ -58,24 +58,14 @@ async function runTutorial(opts) {
   return reason;
 }
 
-async function runMeetAndGreet(opts) {
-  const profile = await showMeetPanel(opts);
-  window.__promOnboardingProfile = profile || {};
-}
-
-async function runMemoryConfirm(opts) {
-  const profile = (opts?.devTest ? window.__promOnboardingProfile : readMeetDraft()) || {};
-  await showMemoryConfirm(profile, { devTest: !!opts?.devTest });
-  if (opts?.devTest) delete window.__promOnboardingProfile;
-  else clearMeetDraft();
-}
-
 const DEV_ORDER = ['model', 'meet', 'memory_confirm', 'tutorial', 'done'];
 
 async function runFlow(opts = {}) {
   const status = await fetchJson('/api/onboarding/status?surface=' + surface());
   if (!status) return { ran: false, reason: 'status_unavailable' };
 
+  const userId = status.userId;
+  let devProfile;
   let current = opts.devTest ? 'model' : status.nextStep;
   if (!current || current === 'done') return { ran: false, reason: 'already_done' };
 
@@ -88,8 +78,15 @@ async function runFlow(opts = {}) {
         // Without a model, meet & greet can't work; dev test jumps to the tour.
         if (opts.devTest && reason !== 'connected') { current = 'tutorial'; continue; }
       }
-      else if (current === 'meet')           await runMeetAndGreet(opts);
-      else if (current === 'memory_confirm') await runMemoryConfirm(opts);
+      else if (current === 'meet') {
+        const profile = await showMeetPanel({ ...opts, userId });
+        if (opts.devTest) devProfile = profile;
+      }
+      else if (current === 'memory_confirm') {
+        const profile = opts.devTest ? devProfile : readMeetDraft(userId);
+        await showMemoryConfirm(profile || {}, { devTest: !!opts.devTest });
+        if (!opts.devTest) clearMeetDraft();
+      }
       else if (current === 'tutorial')       await runTutorial(opts);
       else break;
 
@@ -97,7 +94,7 @@ async function runFlow(opts = {}) {
         current = DEV_ORDER[DEV_ORDER.indexOf(current) + 1] || 'done';
       } else {
         const next = await fetchJson('/api/onboarding/status?surface=' + surface(), undefined, 2, 200);
-        if (!next?.nextStep || next.nextStep === current) throw new Error('Could not confirm setup progress.');
+        if (!next?.nextStep || next.userId !== userId || next.nextStep === current) throw new Error('Could not confirm setup progress.');
         current = next.nextStep;
       }
     }

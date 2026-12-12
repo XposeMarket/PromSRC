@@ -413,6 +413,7 @@ export async function handleChatUntraced(
     hardDeny: handleChatGoalPolicy?.permissions.hardDenyEnabled !== false,
   } : undefined;
   const buildExecuteToolDeps = (toolCallId = ''): any => ({
+    requestingChatSessionId: executionMode === 'interactive' ? sessionId : null,
     cronScheduler: _cronScheduler,
     handleChat,
     runInteractiveTurn,

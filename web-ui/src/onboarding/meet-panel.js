@@ -7,16 +7,20 @@
 const COMPLETE_RE = /\[ONBOARDING_COMPLETE\]\s*([\s\S]*?)\s*\[\/ONBOARDING_COMPLETE\]/;
 
 const draftKey = 'prom.onboarding.meet.profile';
-export function readMeetDraft() {
-  if (window.__promOnboardingProfile) return window.__promOnboardingProfile;
-  try { return JSON.parse(sessionStorage.getItem(draftKey)); } catch { return null; }
+export function readMeetDraft(userId) {
+  if (!userId) return null;
+  let draft = window.__promOnboardingProfile;
+  if (!draft) {
+    try { draft = JSON.parse(sessionStorage.getItem(draftKey)); } catch { return null; }
+  }
+  return draft?.userId === userId ? draft.profile : null;
 }
 export function clearMeetDraft() {
   delete window.__promOnboardingProfile;
   try { sessionStorage.removeItem(draftKey); } catch {}
 }
 
-export function showMeetPanel({devTest = false} = {}) {
+export function showMeetPanel({devTest = false, userId} = {}) {
   async function complete() {
     if (devTest) return;
     const r = await fetch('/api/onboarding/meet/complete', { method: 'POST', signal: AbortSignal.timeout(20000) });
@@ -85,7 +89,7 @@ export function showMeetPanel({devTest = false} = {}) {
       resolve(null);
     });
 
-    let pending = !devTest && readMeetDraft();
+    let pending = !devTest && readMeetDraft(userId);
     function offerSave() {
       root.style.display = '';
       root.querySelector('.prom-onb-title').textContent = 'Your introduction is ready';
@@ -121,9 +125,10 @@ export function showMeetPanel({devTest = false} = {}) {
       try {
         pending = await driveMeetSession(sessionId);
         if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw new Error('The interview did not return a profile.');
-        if (!devTest) {
-          window.__promOnboardingProfile = pending;
-          try { sessionStorage.setItem(draftKey, JSON.stringify(pending)); } catch {}
+        if (!devTest && userId) {
+          const draft = { userId, profile: pending };
+          window.__promOnboardingProfile = draft;
+          try { sessionStorage.setItem(draftKey, JSON.stringify(draft)); } catch {}
         }
         await saveProfile();
       } catch (error) { root.remove(); reject(error); }

@@ -11,7 +11,6 @@ const before = JSON.stringify(config.llm);
 const other = routes.resolveChatModelRouteSource('second').state;
 for (const file of ['handlers/default-tools','capabilities/team-agent-executor']) {
   const src = fs.readFileSync(`src/gateway/agents-runtime/${file}.ts`, 'utf8');
-  assert.match(src, /switchCurrentChatModel\(sessionId, parsed\)/);
   assert.doesNotMatch(src, /mainChatRoutePatch\(/);
 }
 assert.throws(() => routes.switchCurrentChatModel('', {providerId:'ollama',model:'local'}));
@@ -61,15 +60,23 @@ async function checkMissingRequester() {
   const files = fs.readdirSync(store);
   const handlers = [require('./agents-runtime/handlers/default-tools').handleDefaultTool,
     require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute];
-  for (const handle of handlers) for (const sessionId of ['default', undefined]) {
-    const out = await handle({name:'set_current_model', args:{model:'ollama/local'}, sessionId, deps:{}, workspacePath:dir});
+  for (const handle of handlers) for (const sessionId of [undefined, 'job-session']) {
+    const deps = sessionId ? { requestingChatSessionId: null } : {};
+    const out = await handle({name:'set_current_model', args:{model:'ollama/local'}, sessionId, deps, workspacePath:dir});
     assert.deepEqual(fs.readdirSync(store), files, 'missing requester must not create a session file');
     assert.equal(out.error, true);
     const receipt = JSON.parse(out.result);
     assert.equal(receipt.chat_route_updated, false);
     assert.match(receipt.error, /Settings.*set_agent_model/);
   }
-  console.log('No requester: both handlers refuse without writing a session');
+  for (const [i, handle] of handlers.entries()) {
+    const model = `default-chat-${i}`;
+    const out = await handle({name:'set_current_model', args:{model:`ollama/${model}`}, sessionId:'default', deps:{}, workspacePath:dir});
+    assert.equal(JSON.parse(out.result).chat_route_updated, true, 'the default main chat must switch');
+    assert.ok(session.evictSessionFromCache('default'));
+    assert.equal(session.getChatModelRoute('default')?.model, model);
+  }
+  console.log('Both handlers: no requester writes no session; the default main chat switches and persists');
 }
 checkMissingRequester().catch(error => { console.error(error); process.exitCode = 1; });
 

@@ -1697,7 +1697,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         }
 
         try {
-          switchCurrentChatModel(sessionId, parsed);
+          switchCurrentChatModel(deps.requestingChatSessionId === null ? undefined : deps.requestingChatSessionId ?? sessionId, parsed);
           const chatRouteUpdated = true;
           return {
             name,

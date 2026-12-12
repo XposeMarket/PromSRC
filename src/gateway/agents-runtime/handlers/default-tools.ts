@@ -871,7 +871,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           }
 
           try {
-            switchCurrentChatModel(sessionId, parsed);
+            switchCurrentChatModel(deps.requestingChatSessionId === null ? undefined : deps.requestingChatSessionId ?? sessionId, parsed);
             const chatRouteUpdated = true;
             return {
               name,

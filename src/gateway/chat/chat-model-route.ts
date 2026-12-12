@@ -132,7 +132,7 @@ export function validateChatModelRoute(route: Omit<ChatModelRoute, 'version' | '
 
 /** A live switch is a selector change, not a write to global Settings. */
 export function switchCurrentChatModel(sessionId: string | undefined, target: {providerId: string; model: string}) {
-  if (!sessionId?.trim() || sessionId.trim() === 'default') {
+  if (!sessionId?.trim()) {
     throw new Error('A requesting chat session is required. For the global default, use Settings or set_agent_model(main_chat).');
   }
   const previous = resolveChatModelRouteSource(sessionId).state.effective;
