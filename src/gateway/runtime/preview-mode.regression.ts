@@ -67,6 +67,11 @@ async function main(): Promise<void> {
 
   // Secondary guard: every gate label is still wired (source check, not the primary test).
   const startupSrc = fs.readFileSync(path.join(__dirname, '../core/startup.ts'), 'utf-8');
+  // Both timers are installed by this one scheduler. No unguarded call may be added.
+  assert.equal(pm.skipInPreview('provider-warmup', ON), true);
+  assert.equal(pm.skipInPreview('provider-warmup', {}), false);
+  assert.match(startupSrc, /if\s*\(!skipInPreview\('provider-warmup'\)\)\s*scheduleStartupProviderWarmup\(\);/);
+  assert.equal(startupSrc.match(/\bscheduleStartupProviderWarmup\(\);/g)?.length, 1);
   for (const label of ['runtime-recovery', 'mcp-servers', 'cron-scheduler', 'auto-settle', 'heartbeat', 'brain', 'telegram', 'audit-materializer', 'user-chrome-relay', 'tailscale-funnel']) {
     assert.ok(startupSrc.includes(`skipInPreview('${label}')`), `startup.ts missing skipInPreview('${label}')`);
   }
