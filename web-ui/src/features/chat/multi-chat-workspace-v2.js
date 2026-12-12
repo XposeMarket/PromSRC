@@ -705,7 +705,7 @@ function renderTabStrip() {
 // Sources follow the visible main chat; only a two-pane split needs a choice.
 function allSourceTabs() {
   const main = currentMainSessionId();
-  const side = nativeSideOpenFor(state.sideSessionId) ? state.sideSessionId : '';
+  const side = window.sideChatSplitOpen ? clean(window.activeSideChatId) : '';
   return [...new Set([main, side].filter(Boolean))].map(sessionId =>
     state.tabs.find(tab => tab.sessionId === sessionId) || { sessionId });
 }
@@ -768,14 +768,15 @@ function refreshSources() {
     if (!row) {
       row = document.createElement('button');
       row.type = 'button';
-      row.innerHTML = '<small></small><span></span><b></b>';
+      row.innerHTML = `<svg aria-hidden="true" width="20" height="16" viewBox="0 0 20 16"><rect x="1" y="1" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="${i ? 11 : 2.5}" y="2.5" width="6.5" height="11" rx="1"/></svg><div><span></span><small></small></div><b></b>`;
       sourcePicker.append(row);
     }
     row.dataset.sourceChat = sid;
-    row.children[0].textContent = side;
-    row.children[1].textContent = title;
-    row.children[2].textContent = n || '';
-    row.title = `${title} · ${n} active agents`;
+    row.querySelector('span').textContent = title;
+    row.querySelector('small').textContent = `${side} pane`;
+    const agents = `${n} agent${n === 1 ? '' : 's'}`;
+    row.querySelector('b').textContent = n ? agents : '';
+    row.title = `${title} · ${agents}`;
   });
   const rect = trigger.getBoundingClientRect();
   sourcePicker.style.top = `${rect.bottom + 6}px`;
@@ -1046,7 +1047,7 @@ function installWorkspace() {
   });
   document.addEventListener('click', handleSessionRowModifierClick, true);
   document.addEventListener('click', handleSourceTriggerCapture, true);
-  window.addEventListener('resize', () => closeSourcePicker());
+  window.addEventListener('resize', () => closeSourcePicker(true));
   document.addEventListener('keydown', event => {
     if (sourcePicker && event.key === 'Escape') {
       event.preventDefault();

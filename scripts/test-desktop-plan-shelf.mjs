@@ -134,6 +134,14 @@ try {
   if (theme) assert.equal(await page.locator('html').getAttribute('data-theme-choice'), theme);
   const borderless = async locator => assert.equal(await locator.evaluate(el => getComputedStyle(el).borderWidth), '0px');
   await borderless(slot);
+  const spinner = async () => {
+    const ring = slot.locator('.progress-spinner');
+    assert.equal(await ring.isVisible(), true);
+    assert.equal(await ring.evaluate(el => el.getAnimations().some(a => a.playState === 'running')), true);
+  };
+  await spinner();
+  assert.equal(await slot.locator('button svg').count(), 1);
+  await slot.getByText('Step 2 of 3').waitFor();
   await shot("after-plan");
   await page.evaluate(() => {
     const host = document.getElementById('chat-question-popover');
@@ -193,6 +201,7 @@ try {
   await slot.locator('button').click();
   assert.equal(await slot.locator('.progress-item').count(), 0);
   await slot.getByText('Check spacing around the composer').waitFor();
+  await spinner();
   await shot('compact');
   await slot.locator('button').click();
   await browser.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(960, 650));
@@ -208,7 +217,7 @@ try {
     ).runtimeProgressState.items[1].status = "done";
     f.renderProgressPanel();
   });
-  await slot.getByText("2/3").waitFor();
+  await slot.getByText('Step 3 of 3').waitFor();
   await page.locator("#chat-input").fill("/");
   await page.evaluate(() => window.planFixture.renderSlashCommandPopover("/"));
   await page
@@ -223,7 +232,7 @@ try {
   await page.locator("#chat-input").fill("");
   await page.evaluate(() => window.planFixture.renderSlashCommandPopover(""));
   await page.locator(".queued-remove-btn").click();
-  await slot.getByText("2/3").waitFor();
+  await slot.getByText('Step 3 of 3').waitFor();
   assert.equal(await page.locator(".queued-item").count(), 0);
   await page.evaluate(() => {
     window._sessionThinking[window.activeChatSessionId] = false;
@@ -309,13 +318,15 @@ try {
   await page.locator('.side-chat-pane .desktop-plan-card').getByText('Review changes').waitFor();
   await badge.click();
   const rows = page.locator('.desktop-source-picker button');
-  assert.deepEqual(await rows.locator('b').allTextContents(), ['2','1']);
+  assert.deepEqual(await rows.locator('b').allTextContents(), ['2 agents','1 agent']);
+  assert.deepEqual(await rows.locator('small').allTextContents(), ['Left pane','Right pane']);
+  assert.equal(await rows.locator('svg').count(), 2);
   assert.equal(await page.getByText('Retry loading',{exact:true}).count(),0);
   await borderless(page.locator('.desktop-source-picker'));
   await borderless(page.locator('.side-chat-pane .desktop-plan-card'));
   await shot('split');
   await event(right,'review-a',true); await count(2);
-  assert.deepEqual(await rows.locator('b').allTextContents(), ['2','']);
+  assert.deepEqual(await rows.locator('b').allTextContents(), ['2 agents','']);
   for (const id of [right,left]) {
     if (id === left) await badge.click();
     await page.locator(`[data-source-chat="${id}"]`).click();
@@ -329,6 +340,17 @@ try {
   await badge.click(); assert.equal(await rows.count(),2);
   await page.keyboard.press('Escape'); assert.equal(await rows.count(),0);
   await page.evaluate(() => window.__PROM_MULTI_CHAT_WORKSPACE.closeSide());
+  await page.evaluate(({right,left}) => {
+    window.sideChatLinks = [{id:right,parentSessionId:left,title:'Review changes'}];
+    window.showSideChatSplit(right);
+  }, {right,left});
+  await event(right,'native-side'); await count(1);
+  await badge.click(); await rows.nth(1).click();
+  await page.evaluate(() => window.openSourcePanelWork('background','native-side'));
+  await page.locator('.background-agent-side-pane').waitFor({timeout:3000});
+  assert.equal(await page.evaluate(() => window.backgroundAgentDetailId), 'native-side');
+  await page.evaluate(() => window.closeBackgroundAgentDetail());
+  await page.locator('#source-panel-close').click();
   await tab(hidden); await count(1);
   await badge.click(); await page.locator('#right-panel.open').waitFor();
   assert.equal(await rows.count(),0);

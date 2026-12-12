@@ -15275,7 +15275,7 @@ function renderChatMessages() {
   const voicePendingHtml = renderVoicePendingTurns();
   const sideActive = window.sideChatSplitOpen && !!getActiveSideChatLink();
   const backgroundAgentRecord = window.backgroundAgentDetailId
-    ? backgroundSpawnDetailRecord(window.backgroundAgentDetailId)
+    ? currentDetailRecord(window.backgroundAgentDetailId)
     : null;
   if (window.backgroundAgentDetailId && !backgroundAgentRecord) {
     window.backgroundAgentDetailId = '';
@@ -17228,12 +17228,15 @@ function renderInlineRuntimePlanHtml(progressState, compact = false) {
   const items = getRuntimePlanItems(progressState);
   if (!items.length) return '';
   const done = items.filter(item => ['done', 'skipped'].includes(normalizeProgressStatus(item.status))).length;
-  const current = items.find(item => normalizeProgressStatus(item.status) === 'in_progress') || items[progressState.activeIndex];
-  const title = done === items.length ? 'Plan complete' : current ? 'Plan in progress' : 'Plan';
+  const active = items.findIndex(item => normalizeProgressStatus(item.status) === 'in_progress');
+  const next = items.findIndex(item => !['done', 'skipped'].includes(normalizeProgressStatus(item.status)));
+  const index = active >= 0 ? active : next;
+  const current = items[index];
   return `<div class="inline-runtime-plan" aria-live="polite">
     <button type="button" class="inline-runtime-plan-head" aria-expanded="${!compact}">
-      <span>${escHtml(compact && current && done < items.length ? current.text : title)}</span>
-      <span>${done}/${items.length}</span>
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="var(--t-accent,var(--brand))" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 3l2 2 3-4M10 3h7M1 9l2 2 3-4M10 9h7M1 15l2 2 3-4M10 15h7"/></svg>Plan
+      ${compact && current ? `<span class="plan-current">${active >= 0 ? '<i class="progress-spinner" aria-hidden="true"></i>' : ''}${escHtml(current.text)}</span>` : ''}
+      <span class="plan-position">${done === items.length ? 'Complete' : `Step ${index + 1} of ${items.length}`}</span>
     </button>
     ${compact ? '' : `<div class="inline-runtime-plan-list">${renderChecklistItemsHTML(items, { maxText: 160 })}</div>`}
   </div>`;
@@ -19298,7 +19301,7 @@ function renderBackgroundAgentDetail() {
     if (document.hidden) return;
     const id = String(window.backgroundAgentDetailId || '').trim();
     if (!id) return;
-    const record = backgroundSpawnDetailRecord(id);
+    const record = currentDetailRecord(id);
     const pane = document.querySelector('.background-agent-side-pane');
     if (!record || !pane || pane.dataset.chatPaneKey !== `side:background:${id}`) {
       if (!record) window.backgroundAgentDetailId = '';
@@ -19328,9 +19331,16 @@ function renderBackgroundAgentDetail() {
   });
 }
 
-function openBackgroundAgentDetail(id) {
+let detailOwner;
+function currentDetailRecord(id) {
+  if (!detailOwner || detailOwner.id !== id) return backgroundSpawnDetailRecord(id);
+  return detailOwner.main === window.activeChatSessionId ? backgroundSpawnDetailRecord(id, detailOwner.sessionId) : null;
+}
+
+function openBackgroundAgentDetail(id, sessionId = window.activeChatSessionId) {
   const cleanId = String(id || '').trim();
-  if (!cleanId || !backgroundSpawnDetailRecord(cleanId)) return;
+  if (!cleanId || !backgroundSpawnDetailRecord(cleanId, sessionId)) return;
+  detailOwner = { id: cleanId, main: window.activeChatSessionId, sessionId };
   window.sideChatSplitOpen = false;
   setDesktopSecondaryChatRuntime('');
   window.backgroundAgentDetailId = cleanId;
@@ -20779,7 +20789,7 @@ function openSourcePanelWork(type, id) {
     return;
   }
   if (cleanType === 'background') {
-    openBackgroundAgentDetail(cleanId);
+    openBackgroundAgentDetail(cleanId, sourcePanelActiveSessionId());
     return;
   }
   if (typeof window.openPrometheusLink === 'function') window.openPrometheusLink(`/tasks/${encodeURIComponent(cleanId)}`);
