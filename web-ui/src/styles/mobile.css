@@ -15552,7 +15552,7 @@ body.pm-mobile-active.pm-chat-voice-active .pm-chat-voice-inline .pm-voice-mode-
 :root[data-theme] body.pm-mobile-active .pm-drawer .pm-session-row.is-working:not(.pm-session-new):not(.pm-channel-entry),
 :root[data-theme] body.pm-mobile-active .pm-drawer .pm-session-row.is-unread:not(.pm-session-new):not(.pm-channel-entry),
 :root[data-theme] body.pm-mobile-active .pm-drawer .pm-session-row.is-active-session:not(.pm-session-new):not(.pm-channel-entry) {
-  min-height: 0 !important;
+  min-height: var(--pm-drawer-row-height, 0px) !important;
   padding: 8px !important;
   border-radius: 8px !important;
   border-width: 0 !important;
@@ -15910,8 +15910,20 @@ body.pm-mobile-active .pm-drawer-bottom-actions > .pm-haptic-host > .pm-haptic-s
 
 /* Imported source artwork is a title-line affordance on mobile. It must not
    change the drawer or row width: only the title's inline content gets the
-   small, packaged mark. The last-message time stays on the existing metadata
-   line and is pinned to its lower-right edge. */
+   small, packaged mark. Keep the original tap target without a message line. */
+.pm-drawer .pm-session-row:is([data-session-id], .pm-project-row):not(.pm-search-result-row) {
+  --pm-drawer-row-height: 50px;
+  box-sizing: border-box;
+  justify-content: center;
+}
+.pm-session-row-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
 body.pm-mobile-active .pm-drawer .pm-session-row .pm-session-row-top {
   gap: 8px;
 }

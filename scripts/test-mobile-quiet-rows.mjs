@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+const source = readFileSync(new URL('../web-ui/src/mobile/mobile-shell.js', import.meta.url), 'utf8');
+const rows = source.slice(source.indexOf('function _drawerRowMeta('), source.indexOf('function _searchResultButtonHtml('));
+const ctx = { escapeHtml: String, _mobileSessionModelLogo: () => '', _mobileImportedSourceLogo: () => '', _isActiveDrawerSession: () => false, _mobileSessionTimeLabel: () => '1h ago', _sessionStateMeta: s => ({stateLabel:s.status, stateClass:'', activeRun:s.active}), _drawerExpandedProjectIds:new Set(), _isProjectPinned:()=>false, ICONS:{folder:''}, _projectSessionRows:()=>'', timeAgo:()=> '1h ago' };
+vm.runInNewContext(rows, ctx);
+const session = {id:'row',title:'Quiet',preview:'DO NOT DISPLAY',lastMessageAt:1000,status:'Unread'};
+const chat = ctx._sessionButtonHtml(session);
+assert.match(chat,/Quiet.*Unread.*1h ago/s);
+assert.doesNotMatch(chat,/DO NOT DISPLAY|pm-session-preview/);
+const child = ctx._sessionButtonHtml({...session,active:true,status:'Working'}, {projectChild:true});
+assert.match(child,/pm-project-chat-row.*Working/s);
+assert.doesNotMatch(child,/DO NOT DISPLAY|1h ago/);
+assert.doesNotMatch(ctx._projectButtonHtml({id:'p',sessions:[session],updatedAt:1000}),/DO NOT DISPLAY/);
+assert.match(ctx._sessionButtonHtml({...session,voiceRoom:{participants:[{label:'Guest'}]}}),/Guest/);
+assert.match(source.slice(source.indexOf('function _searchResultButtonHtml(')),/pm-session-preview/);

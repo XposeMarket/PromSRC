@@ -1752,14 +1752,6 @@ function _drawerGatewayStatusTone(status) {
   return 'unknown';
 }
 
-function _shouldShowMobileGatewayContext() {
-  // The computer label disambiguates the unified "All" view. In a selected
-  // computer view it is redundant, so keep the session rows focused on chat.
-  return isMobileGatewayCatalogEnabled()
-    && loadGatewayCatalog().length > 1
-    && getGatewayFilter().mode === 'all';
-}
-
 function _renderDrawerGatewayFilterPanel() {
   const panel = _drawerEl?.querySelector?.('#pm-drawer-gateway-filter');
   if (!panel) return;
@@ -2812,6 +2804,10 @@ function _mobileSessionModelLogo(session) {
   return brand ? `<img class="pm-session-model-logo pm-session-model-logo--${brand.key}" src="${brand.asset}" alt="${brand.label} model" width="14" height="14" decoding="async">` : '';
 }
 
+function _drawerRowMeta(status, time) {
+  return status || time ? `<span class="pm-session-row-meta">${status || ''}${time}</span>` : '';
+}
+
 function _projectButtonHtml(project) {
   const id = String(project?.id || '');
   const title = String(project?.name || 'Project');
@@ -2819,10 +2815,7 @@ function _projectButtonHtml(project) {
   const isPinned = _isProjectPinned(project);
   const logo = project?.externalImport ? _mobileImportedSourceLogo({ externalImport: project.externalImport }) : '';
   const activity = Number(project?.updatedAt || project?.createdAt || 0);
-  const latestSession = (Array.isArray(project?.sessions) ? project.sessions : [])
-    .slice()
-    .sort((a, b) => Number(b?.lastMessageAt || b?.updatedAt || b?.createdAt || 0) - Number(a?.lastMessageAt || a?.updatedAt || a?.createdAt || 0))[0];
-  const projectPreview = String(latestSession?.preview || '').trim();
+  const time = activity > 0 ? `<time class="pm-session-time">${escapeHtml(timeAgo(activity))}</time>` : '';
   let working;
   for (const child of project.sessions || []) {
     const state = _sessionStateMeta(child);
@@ -2830,8 +2823,7 @@ function _projectButtonHtml(project) {
   }
   return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}">
     <div class="pm-session-row pm-project-row" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
-      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${working?.stateLabel || ''}</span>
-      ${(projectPreview || activity > 0) ? `<span class="pm-session-subline">${projectPreview ? `<span class="pm-session-preview">${escapeHtml(projectPreview)}</span>` : ''}${activity > 0 ? `<time class="pm-session-time">${escapeHtml(timeAgo(activity))}</time>` : ''}</span>` : ''}
+      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(working?.stateLabel, time)}</span>
     </div>
     ${_projectSessionRows(project)}
   </div>`;
@@ -2839,12 +2831,6 @@ function _projectButtonHtml(project) {
 
 function _sessionButtonHtml(session, options = {}) {
   const title = String(session?.title || session?.id || 'New chat');
-  const preview = String(session?.preview || '').trim();
-  const normalizedTitle = title.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
-  const normalizedPreview = preview.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
-  const visiblePreview = normalizedPreview && normalizedPreview !== normalizedTitle
-    ? preview
-    : '';
   const state = _sessionStateMeta(session);
   const imported = !!(session?.externalImport && typeof session.externalImport === 'object');
   const importedClass = imported ? ' is-imported-session' : '';
@@ -2856,16 +2842,11 @@ function _sessionButtonHtml(session, options = {}) {
   const roomRoster = Array.isArray(session?.voiceRoom?.participants)
     ? session.voiceRoom.participants.map((participant) => String(participant?.label || '').trim()).filter(Boolean).join(' · ')
     : '';
-  const showGatewayContext = _shouldShowMobileGatewayContext();
-  const showGatewayName = showGatewayContext && session?.gatewayName;
-  const secondaryText = String(roomRoster || visiblePreview || '').trim();
-  const secondaryClass = roomRoster ? 'pm-session-gateway' : 'pm-session-preview';
-  // Origin channel (Desktop / Telegram / Mobile) is intentionally not shown
-  // in the sessions list — keep title, state, roster, and preview only.
+  const time = timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : '';
   return `
     <button class="pm-session-row${state.stateClass}${activeClass}${importedClass}${options.projectChild ? ' pm-project-chat-row' : ''}" type="button" data-session-id="${escapeHtml(session.id)}" data-session-channel="${escapeHtml(session?.channel || '')}" data-session-state="${state.stateName}"${ariaCurrent}>
-      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${state.stateLabel}</span>
-      ${(secondaryText || timestamp) ? `<span class="pm-session-subline">${secondaryText ? `<span class="${secondaryClass}">${escapeHtml(secondaryText)}</span>` : ''}${timestamp ? `<time class="pm-session-time" datetime="${new Date(Number(session.lastMessageAt || session.lastActiveAt || session.createdAt)).toISOString()}">${escapeHtml(timestamp)}</time>` : ''}</span>` : ''}
+      <span class="pm-session-row-top"><span class="pm-session-title-line">${sourceLogo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${_drawerRowMeta(state.stateLabel, time)}</span>
+      ${roomRoster ? `<span class="pm-session-subline"><span class="pm-session-gateway">${escapeHtml(roomRoster)}</span></span>` : ''}
     </button>
   `;
 }

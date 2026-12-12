@@ -18,7 +18,7 @@ import { chromium } from 'playwright';
 const WEB_UI = path.resolve('web-ui');
 const near = (a, b, msg, tol = 1) => assert.ok(Math.abs(a - b) <= tol, `${msg} (${a} vs ${b})`);
 const icon = '<svg width="18" height="18" viewBox="0 0 24 24"><path d="M4 12h16"/></svg>';
-const row = (title, extra = '') => `<button class="pm-session-row ${extra}" type="button"><span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-session-title">${title}</span></span></span><span class="pm-session-subline"><span class="pm-session-preview">Preview text</span><time class="pm-session-time">1d ago</time></span></button>`;
+const row = (title, extra = '') => `<button class="pm-session-row ${extra}" data-session-id="${title}" type="button"><span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-session-title">${title}</span></span><span class="pm-session-row-meta">${extra === 'is-unread' ? '<span class="pm-session-state">Unread</span>' : ''}<time class="pm-session-time">1d ago</time></span></span></button>`;
 const nav = (label) => `<button class="pm-drawer-item" type="button"><span class="pm-icon">${icon}</span><span class="pm-flex">${label}</span><span class="pm-chev">${icon}</span></button>`;
 const drawerHtml = `
   <aside class="pm-drawer open" style="width:390px">
