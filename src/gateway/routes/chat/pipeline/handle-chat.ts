@@ -406,6 +406,8 @@ export async function handleChatUntraced(
   const isHandleChatGoalContinuation = isMainChatGoalContinuation(message);
   const activeGoalAtTurnStart = snapshotMainChatGoal(sessionId);
   const turnOwnsActiveGoal = activeGoalAtTurnStart?.status === 'active';
+  let goalLifecycleClosed = false;
+  const goalPlanReminder = 'If the objective is verified, call complete_goal with note and steps_taken even if stale steps remain. For a genuine blocker after exhausting safe alternatives, call block_goal. Otherwise continue the active step.';
   const handleChatGoalPolicy = isHandleChatGoalContinuation ? resolveMainChatGoalPolicy() : null;
   const handleChatGoalExecutionPolicy = isHandleChatGoalContinuation ? {
     mode: 'goal_autonomous' as const,
@@ -4533,7 +4535,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const rawAssistantText = String(response.content || '').trim();
       const candidateText = String(reply || rawAssistantText || '').trim();
       const manualPlanHasOpenSteps =
-        progressState.manualStepAdvance
+        !goalLifecycleClosed && progressState.manualStepAdvance
         && progressState.items.length >= 2
         && getProgressRemaining() > 0;
       const shouldForceBrowserRetry =
@@ -4655,7 +4657,7 @@ Do not produce prose. Use the canonical thread tool now.` });
               : 'Execute the next required action now.',
             'If that step is now truly complete, call complete_plan_step with concrete evidence in note.',
             'Example: complete_plan_step({"note":"Step 2 done: opened X live search for openclaw/claude and verified non-FYP results."})',
-            'Only provide the final answer after all declared steps are completed.',
+            turnOwnsActiveGoal ? goalPlanReminder : 'Only provide the final answer after all declared steps are completed.',
           ].join('\n'),
         });
         continue;
@@ -4791,7 +4793,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         messages.push({
           role: 'user',
           content: [
-            `CRITICAL: You must complete plan step ${currentStepNumber}: "${currentStepText}"`,
+            turnOwnsActiveGoal ? goalPlanReminder : `CRITICAL: You must complete plan step ${currentStepNumber}: "${currentStepText}"`,
             '',
             'Your previous reply attempted to finalize or narrated intent without tool calls.',
             'Do not answer in prose. Your next assistant message must contain tool calls only.',
@@ -5724,7 +5726,10 @@ Do not produce prose. Use the canonical thread tool now.` });
         allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, resultText, !completion.accepted));
         sendSSE('tool_result', { action: toolName, result: resultText, error: !completion.accepted, stepNum: allToolResults.length, extra: { accepted: completion.accepted, goal: completion.goal } });
         messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: resultText });
-        if (completion.accepted) tools = [];
+        if (completion.accepted) {
+          goalLifecycleClosed = true;
+          tools = [];
+        }
         resetProgressRoundStats();
         continue;
       }
@@ -5751,6 +5756,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, resultText, false));
         sendSSE('tool_result', { action: toolName, result: resultText, error: false, stepNum: allToolResults.length, extra: { goal: blocked } });
         messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: resultText });
+        goalLifecycleClosed = blocked?.status === 'blocked';
         tools = [];
         resetProgressRoundStats();
         continue;

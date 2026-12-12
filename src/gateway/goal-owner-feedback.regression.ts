@@ -20,6 +20,10 @@ async function main() {
     assert.match(feedback, /turnOwnsActiveGoal\s*\? ' Once the Goal objective is verified, call complete_goal.*steps_taken.*block_goal.*\s*: ' Finish only after every step is complete\.'/);
     assert.ok(source.includes('if (!note || !stepsTaken.length)'));
     assert.ok(source.includes('!missingRequirement || !attemptedAlternatives.length'));
+    assert.ok(source.includes('!goalLifecycleClosed && progressState.manualStepAdvance'));
+    assert.equal(source.match(/turnOwnsActiveGoal \? goalPlanReminder/g)?.length,2);
+    assert.ok(source.includes("goalLifecycleClosed = blocked?.status === 'blocked'"));
+    assert.match(source,/if \(completion.accepted\) \{\s*goalLifecycleClosed = true;/);
     const sid = 'goal_owner_test';
     const id = g.handleMainChatGoalCommand(sid, '/goal Verify test artifact').goal!.id;
     g.recordMainChatGoalTurnPlanProgress(sid, {source:'declared',activeIndex:1,items:[{text:'Check artifact',status:'done',note:'Digest verified'},{text:'Obsolete second check',status:'in_progress'}]},id);
