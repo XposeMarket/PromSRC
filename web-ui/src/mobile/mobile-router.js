@@ -245,6 +245,7 @@ export function mobileNavigate(route) {
   }
 }
 
+// Ignore a second hashchange after popstate while leaving for Settings.
 let leavingForSettings = false;
 function openMobileSettings(section = '') {
   const tab = String(section || '').trim();
@@ -261,8 +262,6 @@ function openMobileSettings(section = '') {
     if (parentUrl) {
       try { window.history.replaceState(window.history.state, '', parentUrl); } catch {}
     }
-    // A second hashchange after popstate must not start loading the parent
-    // route while this document is already navigating to Settings.
     leavingForSettings = true;
     try { window.location.assign(handoffUrl); } catch (error) { leavingForSettings = false; throw error; }
     return true;
@@ -591,8 +590,8 @@ function render() {
     if (renderGeneration === mobileRenderGeneration && slot.isConnected !== false) {
       slot.dataset.mobileRouteState = 'ready';
       slot.removeAttribute('aria-busy');
-      if (page !== 'pair') window.dispatchEvent(new Event('pm-route-ready'));
       runPendingPhoneTutorial();
+      if (page !== 'pair') window.dispatchEvent(new Event('pm-route-ready'));
     }
     return result;
   }).catch((error) => {
