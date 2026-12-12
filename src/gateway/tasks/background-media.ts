@@ -3,19 +3,15 @@ import path from 'node:path';
 import { isPathInWorkspace } from '../../tools/workspace-context';
 
 // Index matching delimiters once per paragraph, so an unmatched opener never
-// scans the rest of the paragraph. An odd escape consumes the first backtick.
+// scans the rest of the paragraph. Only openers interpret backslash escapes.
 function spanEnds(text: string): Map<number, number> {
-  const runs: { start: number; length: number }[] = [];
-  for (const m of text.matchAll(/`+/g)) {
-    let i = m.index!;
-    while (i > 0 && text[i - 1] === '\\') i--;
-    const escaped = (m.index! - i) % 2;
-    if (m[0].length > escaped) runs.push({ start: m.index! + escaped, length: m[0].length - escaped });
-  }
+  const runs = Array.from(text.matchAll(/`+/g));
   const next = new Map<number, number>(), ends = new Map<number, number>();
   for (let i = runs.length - 1; i >= 0; i--) {
-    const { start, length } = runs[i];
-    const end = next.get(length);
+    const start = runs[i].index!, length = runs[i][0].length;
+    let j = start;
+    while (j > 0 && text[j - 1] === '\\') j--;
+    const end = next.get(length - (start - j) % 2);
     if (end !== undefined) ends.set(start, end);
     next.set(length, start + length);
   }
@@ -51,7 +47,7 @@ export function backgroundMedia(text: string, cwd: string | undefined, root: str
     let start = 0, out = '', m: RegExpExecArray | null;
     while ((m = token.exec(s))) {
       if (m[0][0] === '`') {
-        token.lastIndex = ends.get(m.index) ?? (m[0].length > 1 ? ends.get(m.index + 1) : undefined) ?? token.lastIndex;
+        token.lastIndex = ends.get(m.index) ?? token.lastIndex;
         continue;
       }
       const raw = m[2] ?? m[3] ?? m[4];
@@ -65,17 +61,19 @@ export function backgroundMedia(text: string, cwd: string | undefined, root: str
   };
 
   // Fences and paragraph breaks bound inline spans. Leave fenced bytes untouched.
-  let fence = '', start = 0, out = '';
-  for (const m of text.matchAll(/^(?: {0,3}>(?:[ \t]{0,4}>)*[ \t]?)? {0,3}(`{3,}|~{3,})([^\r\n]*)|^(?<!\r)[ \t]*\r?$/gm)) {
-    const [line, marker, tail] = m;
+  let fence = '', fenceDepth = 0, start = 0, out = '';
+  for (const m of text.matchAll(/^( {0,3}>(?:[ \t]{0,4}>)*[ \t]?)? {0,3}(`{3,}|~{3,})([^\r\n]*)|^(?<!\r)[ \t]*\r?$/gm)) {
+    const [line, quote, marker, tail] = m;
+    const depth = quote?.match(/>/g)?.length ?? 0;
     if (fence) {
-      if (!marker?.startsWith(fence) || tail.trim()) continue;
+      if (!marker?.startsWith(fence) || depth !== fenceDepth || tail.trim()) continue;
       out += text.slice(start, m.index! + line.length);
       fence = '';
     } else {
       if (marker?.startsWith('`') && tail.includes('`')) continue;
       out += inline(text.slice(start, m.index)) + line;
       fence = marker ?? '';
+      fenceDepth = depth;
     }
     start = m.index! + line.length;
   }

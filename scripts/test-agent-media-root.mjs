@@ -26,6 +26,8 @@ try {
   assert.equal(repair('![a `b` c](a.png "t `y`")'), '![a `b` c](game%232/a.png "t `y`")');
   const escaped = 'see \\` then `' + link + '`';
   assert.equal(fix(escaped + ' ' + link), escaped + ' ' + expected);
+  const spans = '`a\\` then `' + link + '`';
+  assert.equal(fix(spans + ' ' + link), spans + ' ' + expected, 'backslash does not escape a code-span closer');
   const malformed = '!['.repeat(100 * 1024);
   let worst = 0;
   for (let i = 0; i < 5; i++) {
@@ -40,6 +42,8 @@ try {
   assert.equal(repair('![x](my shot.png)'), '![x](game%232/my%20shot.png)');
   const quoted = '> ```md\n> ' + link + '\n> ```\n';
   assert.equal(fix(quoted + link), quoted + expected);
+  const nestedMarker = '> ~~~\n> > ~~~\n> ' + link + '\n> ~~~\n';
+  assert.equal(fix(nestedMarker + link), nestedMarker + expected, 'deeper quote marker is fence content');
   for (const dest of ['<my shot.png>', 'my%20shot.png']) assert.equal(repair(`![x](${dest})`), '![x](game%232/my%20shot.png)');
   assert.equal(repair('![x](<x).png>)'), '![x](game%232/x%29.png)');
   for (const dest of ['%2E%2E/game%232/a.png', '%2Fa.png', 'bad%ZZ.png']) assert.equal(repair(`![x](${dest})`), `![x](${dest})`);
