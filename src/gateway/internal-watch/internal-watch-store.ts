@@ -194,6 +194,47 @@ function saveStore(store: InternalWatchStoreData): void {
   fs.renameSync(tmp, p);
 }
 
+// Heartbeats alone carry no delivery state. Stage one async replacement per tick;
+// a cancellation, match, new baseline or newer tick must always win over this copy.
+const idleInFlight = new Set<string>();
+export async function persistIdleChecks(idle: InternalWatch[], checkedAt: string): Promise<void> {
+  if (!idle.length) return;
+  const file = getWatchStorePath();
+  if (idleInFlight.has(file)) return;
+  idleInFlight.add(file);
+  try { await stageIdleChecks(file, idle, checkedAt); }
+  finally { idleInFlight.delete(file); }
+}
+
+async function stageIdleChecks(file: string, idle: InternalWatch[], checkedAt: string): Promise<void> {
+  const before = await fs.promises.stat(file, { bigint: true });
+  const store: InternalWatchStoreData = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+  const byId = new Map(idle.map(w => [w.id, w]));
+  let touched = false;
+  for (const w of store.watches) {
+    const old = byId.get(w.id);
+    if (!old || w.status !== 'active' || w.updatedAt !== old.updatedAt || w.createdAt !== old.createdAt
+      || w.pendingMatchObservation || w.pendingRestartInterruption || (w.lastCheckedAt && w.lastCheckedAt >= checkedAt)) continue;
+    w.lastCheckedAt = w.updatedAt = checkedAt;
+    touched = true;
+  }
+  if (!touched) return;
+  store.updatedAt = new Date().toISOString();
+  const tmp = `${file}.tmp-${crypto.randomUUID()}`;
+  try {
+    await fs.promises.writeFile(tmp, JSON.stringify(store, null, 2), { encoding: 'utf8', flag: 'wx' });
+    // Same synchronous commit boundary as saveStore, with no await between guard and rename.
+    const now = fs.statSync(file, { bigint: true });
+    if (file !== getWatchStorePath() || before.ino !== now.ino || before.mtimeNs !== now.mtimeNs
+      || before.ctimeNs !== now.ctimeNs || before.size !== now.size) return;
+    fs.renameSync(tmp, file);
+    return;
+  } finally {
+    await fs.promises.unlink(tmp).catch(() => {});
+  }
+}
+
+
 export function createInternalWatch(input: {
   id?: string;
   label?: string;
