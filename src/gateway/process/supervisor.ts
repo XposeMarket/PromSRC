@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import { literalNativeArgv, observedWindowsBatch, ARGV_SUFFIX } from './literal-command';
+import { CommandTiming } from './command-timing';
+import { literalNativeArgv, needsCleanSearchStdin, observedWindowsBatch, ARGV_SUFFIX } from './literal-command';
 import fs from 'fs';
 import path from 'path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
@@ -145,25 +146,24 @@ export function resolveCommandEnv(): NodeJS.ProcessEnv {
 // pipeline, subexpression, comment, array comma, or splat stays on PowerShell.
 // Set PROMETHEUS_DISABLE_DIRECT_EXEC=1 to turn this off.
 const DIRECT_EXEC_ALLOWLIST = new Set(['git', 'node', 'rg']);
-// No ~ (home expansion differs between shells), no @ (splat), no , (array),
-// no $ ` ' ; | & < > ( ) { } # (variables, quoting, operators, comments).
-// * and ? are fine: PowerShell never globs arguments to native executables.
-const DIRECT_BARE_TOKEN = /^[A-Za-z0-9_.:\/\\=+%*?-]+$/;
-const DIRECT_QUOTED_TOKEN = /^"[^"$`]*"$/;
 const directExeCache = new Map<string, { at: number; path: string | null }>();
 
-/** Split a command into argv if (and only if) it is safe to run without a shell. */
+/** Only complete literal argv tokens; never interpret a shell script piecemeal. */
 export function parseDirectExecCommand(command: string): string[] | null {
-  const text = String(command || '').trim();
-  if (!text || /[\r\n]/.test(text)) return null;
-  const tokens = text.match(/"[^"]*"|[^\s"]+/g);
-  if (!tokens || tokens.join(' ').length !== text.replace(/\s+/g, ' ').length) return null;
+  const text = command.trim();
+  if (!text || /[\r\n\x00\u2018-\u201e]/.test(text) || /^["']/.test(text)) return null;
+  // Unlike split-on-spaces this preserves whitespace inside quoted tokens.
+  // Embedded double quotes and empty arguments differ on Windows PowerShell 5.1.
+  const word = /(?:'(?:[^'"]|'')+'|"[^"$`]+"|[A-Za-z0-9_.:\/\\=+%*?-]+)(?=[ \t]|$)/y;
   const argv: string[] = [];
-  for (const token of tokens) {
-    if (DIRECT_QUOTED_TOKEN.test(token)) { argv.push(token.slice(1, -1)); continue; }
-    if (!DIRECT_BARE_TOKEN.test(token)) return null;
-    if (token === '--%') return null;
-    argv.push(token);
+  let offset = 0;
+  while (offset < text.length) {
+    word.lastIndex = offset;
+    const token = word.exec(text)?.[0];
+    if (!token || token === '--%') return null;
+    argv.push(token[0] === "'" ? token.slice(1, -1).replace(/''/g, "'") : token[0] === '"' ? token.slice(1, -1) : token);
+    offset = word.lastIndex;
+    while (text[offset] === ' ' || text[offset] === '\t') offset++;
   }
   const exe = argv[0].toLowerCase().replace(/\.exe$/, '');
   if (!DIRECT_EXEC_ALLOWLIST.has(exe)) return null;
@@ -198,7 +198,7 @@ function getDirectInvocation(command: string, requestedShell: ProcessShell | und
   return { requestedShell: 'auto', shellKind: 'powershell', shell: exePath, args: argv.slice(1), direct: true };
 }
 
-function getShellInvocation(command: string, requestedShell?: ProcessShell): { requestedShell: ProcessShell; shellKind: Exclude<ProcessShell, 'auto'>; shell: string; args: string[] } {
+function getShellInvocation(command: string, requestedShell?: ProcessShell, timing?: CommandTiming): { requestedShell: ProcessShell; shellKind: Exclude<ProcessShell, 'auto'>; shell: string; args: string[] } {
   const shellKind = resolveShell(requestedShell, command);
   if (process.platform === 'win32') {
     if (shellKind === 'cmd') {
@@ -222,7 +222,7 @@ function getShellInvocation(command: string, requestedShell?: ProcessShell): { r
       // makes Select-Object stop upstream, PowerShell kills the native process and
       // sets $LASTEXITCODE = -1 (reported as 4294967295) with an empty $Error even
       // though the output is complete. Treat -1 with no recorded error as success.
-      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', buildWindowsPowerShellWrapper(command)],
+      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', buildWindowsPowerShellWrapper(command, timing)],
     };
   }
   if (shellKind === 'powershell') {
@@ -238,8 +238,10 @@ function getShellInvocation(command: string, requestedShell?: ProcessShell): { r
  * Windows PowerShell 5.1 -Command wrapper: UTF-8 output plus truthful exit codes.
  * Exported for regression tests.
  */
-export function buildWindowsPowerShellWrapper(command: string): string {
-  return `try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; $PSDefaultParameterValues['Get-Content:Encoding'] = 'UTF8'; $PSDefaultParameterValues['Select-String:Encoding'] = 'UTF8' } catch {}\n$Error.Clear()\n${observedWindowsBatch(command) ?? command}\n$__pmOk = $?; $__pmNative = ($Error.Count -gt 0 -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*'); if (-not $__pmOk) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -eq -1 -and $Error.Count -eq 0) { exit 0 }; if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if ($__pmNative) { exit 0 }; exit 1 }; exit 0`;
+export function buildWindowsPowerShellWrapper(command: string, timing?: CommandTiming): string {
+  const start = timing ? timing.marker('start') + '\n' : '';
+  const end = timing ? timing.marker('end') + '; ' : '';
+  return `try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; $PSDefaultParameterValues['Get-Content:Encoding'] = 'UTF8'; $PSDefaultParameterValues['Select-String:Encoding'] = 'UTF8' } catch {}\n$Error.Clear()\n${start}${observedWindowsBatch(command, end) ?? command}\n$__pmOk = $?; ${end}$__pmNative = ($Error.Count -gt 0 -and "$($Error[0].FullyQualifiedErrorId)" -like 'NativeCommandError*'); if (-not $__pmOk) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -eq -1 -and $Error.Count -eq 0) { exit 0 }; if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if ($__pmNative) { exit 0 }; exit 1 }; exit 0`;
 }
 
 function killProcessTree(child: ChildProcessWithoutNullStreams): void {
@@ -373,6 +375,7 @@ export class ProcessSupervisor {
     if (!command) throw new Error('command is required');
     const cwd = path.resolve(String(input.cwd || getConfig().getWorkspacePath() || process.cwd()));
     const runId = `run_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const timing = new CommandTiming(runId);
     const startedAt = nowIso();
     // Shell/terminal commands can invoke git status or other reads indirectly
     // (including npm scripts); disabling optional index refresh is harmless for
@@ -388,7 +391,7 @@ export class ProcessSupervisor {
     })() : input.pty === true ? null : getDirectInvocation(command, input.shell, commandEnv);
     const invocation = input.interactive && input.pty === true
       ? { requestedShell: 'auto' as const, shellKind: input.interactive.kind, shell: input.interactive.shell, args: [...input.interactive.args] }
-      : directInvocation || getShellInvocation(command, input.shell);
+      : directInvocation || getShellInvocation(command, input.shell, input.pty ? undefined : timing);
     const record: ProcessRunRecord = {
       runId,
       sessionId: input.sessionId,
@@ -450,12 +453,18 @@ export class ProcessSupervisor {
     // the ~400 ms startup is off the critical path. Same wrapper, fresh process
     // per command. Only for runs that don't need stdin themselves.
     const wantsStdin = input.stdinMode === 'pipe' || input.input != null;
-    let warmChild = !directInvocation && !wantsStdin && invocation.shellKind === 'powershell' && process.platform === 'win32'
+    const windowsPS = !directInvocation && invocation.shellKind === 'powershell' && process.platform === 'win32';
+    // A spare's bootstrap pipe is inherited even after EOF. An rg command with
+    // no path searches that pipe instead of cwd. For scripts, preserve the
+    // exact source (including intentional pipelines) and use ignored stdin.
+    const useSpare = windowsPS && !wantsStdin && !needsCleanSearchStdin(command);
+    timing.launching();
+    let warmChild = useSpare
       ? claimWarmPowerShell(invocation.shell, commandEnv, cwd)
       : null;
     if (warmChild) {
       try {
-        sendWarmScript(warmChild, cwd, buildWindowsPowerShellWrapper(command));
+        sendWarmScript(warmChild, cwd, invocation.args[invocation.args.length - 1]);
         record.shellCommand = `${invocation.shell} [warm] ${command}`;
       } catch {
         // The per-command script file could not be written: run cold instead.
@@ -505,6 +514,8 @@ export class ProcessSupervisor {
     };
 
     const onChunk = (kind: 'stdout' | 'stderr', text: string) => {
+      if (!text) return;
+      timing.output();
       if (captureOutput) {
         (kind === 'stdout' ? stdoutCapture : stderrCapture).append(text);
       }
@@ -522,7 +533,8 @@ export class ProcessSupervisor {
     };
 
     child.stdout.setEncoding('utf8').on('data', (text) => onChunk('stdout', text));
-    child.stderr.setEncoding('utf8').on('data', (text) => onChunk('stderr', text));
+    child.stderr.setEncoding('utf8').on('data', (text) => onChunk('stderr', windowsPS ? timing.filterStderr(text) : text));
+    child.once('exit', () => timing.exited());
     child.on('error', (err) => {
       stderrCapture.append(String(err?.message || err));
       forcedReason = 'spawn_error';
@@ -563,9 +575,11 @@ export class ProcessSupervisor {
 
     let resolveWait: (exit: ProcessRunExit) => void = () => {};
     const waitPromise = new Promise<ProcessRunExit>((resolve) => { resolveWait = resolve; });
-    const finishRun = async (code: number | null, signal: NodeJS.Signals | null) => {
+    const finishRun = async (code: number | null, signal: NodeJS.Signals | null, forced = false) => {
         if (settled) return;
         settled = true;
+        if (!forced) timing.closed();
+        onChunk('stderr', timing.flush());
         outputBatch.flush();
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (noOutputTimer) clearTimeout(noOutputTimer);
@@ -624,7 +638,11 @@ export class ProcessSupervisor {
           });
         }
         this.active.delete(runId);
+        const phases = timing.report(directInvocation ? 'direct' : warmChild ? 'warm-ps' : windowsPS ? 'cold-ps' : 'shell', forced);
         resolveWait(exit);
+        if (phases.totalMs! >= 500 || process.env.PROMETHEUS_COMMAND_TIMING === '1') {
+          console.info('[command-timing] ' + JSON.stringify(phases));
+        }
     };
     child.on('close', (code, signal) => { void finishRun(code, signal); });
 
@@ -646,7 +664,7 @@ export class ProcessSupervisor {
           forcedCloseTimer = setTimeout(() => {
             try { child.stdout.destroy(); } catch {}
             try { child.stderr.destroy(); } catch {}
-            void finishRun(child.exitCode, child.signalCode);
+            void finishRun(child.exitCode, child.signalCode, true);
           }, 3_000);
         }
       },

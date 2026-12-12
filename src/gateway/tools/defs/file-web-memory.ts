@@ -11,7 +11,7 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'workspace_read',
-        description: 'Locate files with grep/search, inspect size with stats, then read a range. Tree/list/batch reads have default budgets.',
+        description: 'Prefer this over shell cat/type/Get-Content for files: read a range with read, multiple files with batch_read, locate with grep/search. Tree/list/batch reads have default budgets.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -117,16 +117,16 @@ export function getFileWebMemoryTools(): any[] {
       type: 'function',
       function: {
         name: 'workspace_run',
-        description: 'Run bounded commands or start a supervised process and use its runId. Default permissions prompt outside the workspace. Lite allows computer-wide access subject to hard blocks.',
+        description: 'Run bounded commands or start a supervised process and use its runId. Prefer workspace_read or read_files_batch when available for file reads. Default permissions prompt outside the workspace. Lite allows computer-wide access subject to hard blocks.',
         parameters: {
           type: 'object',
           required: ['action'],
           properties: {
             action: { type: 'string', enum: ['run', 'start', 'status', 'log', 'wait', 'kill', 'submit'], description: 'Command/process action.' },
-            command: { type: 'string', description: 'Raw shell command. Simple Windows batches report per-step exits. Do not combine with program/argv or search.' },
+            command: { type: 'string', description: 'Use for shell syntax. For one Windows git/node/rg command prefer program+argv or search instead. Use cwd rather than cd; pass an explicit path to rg (e.g. .). Never combine forms.' },
             program: { type: 'string', enum: ['git','node','rg'], description: 'Windows captured run: native executable with literal argv. Prefer for paths, spaces, nested quotes or inline code.' },
             argv: { type:'array', items:{type:'string'}, description:'Exact arguments to program; no shell escaping.' },
-            search: {type:'object', required:['text'], additionalProperties:false, properties:{ text:{type:'string'}, directory:{type:'string'}, glob:{type:'string'}, regex:{type:'boolean'} }, description:'Windows rg search, literal by default. Example: {text:"needle",directory:"src",glob:"*.ts"}.' },
+            search: {type:'object', required:['text'], additionalProperties:false, properties:{ text:{type:'string'}, directory:{type:'string'}, glob:{type:'string'}, regex:{type:'boolean'} }, description:'Direct Windows rg search, literal by default; directory defaults to cwd. Example: {text:"needle",directory:"src",glob:"*.ts"}.' },
             parallel_safe: { type: 'boolean', description: 'For independent, non-elevated run/start calls only. Set true with a distinct parallel_key when the command does not depend on another result or compete for the same mutable resource.' },
             parallel_key: { type: 'string', description: 'Logical resource touched by an independent run/start call, such as repo-a or service-b. Calls with the same key stay serial.' },
             cwd: { type: 'string', description: 'Working directory relative to the workspace, or an absolute computer path. Outside-workspace paths require approval in default permissions and run directly in Lite permissions.' },
