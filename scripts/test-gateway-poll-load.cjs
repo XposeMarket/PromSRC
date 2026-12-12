@@ -1,4 +1,5 @@
 'use strict';
+require('tsx/cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -73,8 +74,8 @@ async function main() {
   bridge.setSessionChannelHint('hinted', { channel: 'telegram', userId: 22 });
   seed('bridged', 'telegram', 50);
   bridge.setSessionChannelHint('bridged', { channel: 'telegram', userId: 11 });
-  // Create these transcripts later so each auto-resume sees a new, cold winner.
-  for (const [id, time] of [['web_legacy', 110], ['web_mixed', 120]]) {
+  // The newer legacy chat becomes eligible only after index repair.
+  for (const [id, time] of [['web_legacy', 130], ['web_mixed', 120]]) {
     summaries[id] = { id, channel: 'web', lastOrigin: { channel: 'web' }, messageCount: 2, createdAt: 1, lastActiveAt: time };
   }
   summaries.web_mixed.resumeChannel = 'telegram';
@@ -82,28 +83,49 @@ async function main() {
   fs.writeFileSync(path.join(dir, '_index.json'), JSON.stringify({ summaries, updatedAt: Date.now() }));
   const channel = Object.create(TelegramChannel.prototype);
   channel.listResumeSessions = () => { throw Error('auto-resume built the full menu'); };
-  assert.equal(channel.getTelegramSessionId(11), 'bridged');
+  const coldPaths = new Set(Array.from({ length: 120 }, (_, i) => path.join(dir, `mobile_${i}.json`)));
+  const blocked = [];
+  const originals = { readFileSync: fs.readFileSync, statSync: fs.statSync };
+  try {
+    for (const [key, original] of Object.entries(originals)) {
+      fs[key] = function(file, ...args) {
+        if (coldPaths.has(String(file))) {
+          blocked.push(`${key}: ${file}`); // Lookup catches unreadable candidates; record attempts too.
+          throw new Error(blocked.at(-1));
+        }
+        return original.call(this, file, ...args);
+      };
+    }
+    assert.equal(channel.getTelegramSessionId(11), 'bridged');
+    assert.equal(blocked.length, 0, `unexpected cold transcript I/O: ${blocked[0]}`);
+  } finally { Object.assign(fs, originals); }
   bridge.linkTelegramSession(11, 'mobile_5');
   assert.equal(channel.getTelegramSessionId(11), 'mobile_5');
   bridge.unlinkTelegramSession(11);
   bridge.setSessionChannelHint('bridged', { channel: 'telegram', userId: 22 });
   assert.equal(channel.getTelegramSessionId(11), 'telegram_11_new');
   assert.equal(channel.getTelegramSessionId(33), 'telegram_33');
-  let winner;
-  for (const [id, time] of [['no_row', 105], ['web_legacy', 110], ['web_mixed', 120]]) {
-    const channelName = id === 'no_row' ? 'telegram' : 'web';
-    const history = [{ role: 'user', content: 'hello', timestamp: time - 1, channel: channelName === 'web' ? 'telegram' : 'web' },
+  for (const id of ['web_legacy', 'web_mixed']) {
+    const time = summaries[id].lastActiveAt;
+    const history = [{ role: 'user', content: 'hello', timestamp: time - 1, channel: 'telegram' },
       { role: 'user', content: 'continued on web', timestamp: time, channel: 'web' }];
-    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ id, channel: channelName, lastActiveAt: time, history }));
-    bridge.unlinkTelegramSession(11);
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ id, channel: 'web', lastActiveAt: time, history }));
     assert.equal(sessions.getLoadedSession(id), undefined);
-    winner = channel.getTelegramSessionId(11);
-    assert.equal(winner, id);
   }
   for (let i = 0; i < 120; i++) assert.equal(sessions.getLoadedSession('mobile_' + i), undefined);
+  bridge.unlinkTelegramSession(11);
+  assert.equal(channel.getTelegramSessionId(11), 'web_mixed');
+  assert.equal(sessions.getLoadedSession('web_legacy'), undefined);
+  sessions.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 50, offset: 0 });
+  await sessions.waitForSessionIndexRepair();
+  assert.equal(sessions.getSessionSummaryById('web_legacy')?.resumeChannel, 'telegram');
+  assert.equal(sessions.getLoadedSession('web_legacy'), undefined);
+  bridge.unlinkTelegramSession(11);
+  const winner = channel.getTelegramSessionId(11);
+  assert.equal(winner, 'web_legacy');
   const picker = Object.create(TelegramChannel.prototype);
   assert.equal(picker.listResumeSessionsByChannel('telegram', 11)[0]?.sessionId, winner);
-  console.log('Telegram: zero unrelated mobile chats hydrated; recency, missing index row, owner, hints, fallback and linked path passed');
+  console.log('Telegram: no unrelated cold I/O; shortlist, owner, hints, linked path, backfill and picker parity passed');
 }
 main().then(() => finish(0), error => { console.error(error); finish(1); });
 function finish(code) { fs.rmSync(root, { recursive: true, force: true }); process.exit(code); }
