@@ -20,7 +20,7 @@ import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField
 import { initHarnessSidebar, harnessProjectsHtml, harnessFilterButtonHtml, isSessionVisibleForHarnessFilter, isHarnessVisible } from '../chat/external-agent-sidebar.js';
 import {
   getGateway,
-  gatewayDisplayName, getGatewayFilter,
+  gatewayDisplayName, getGatewayFilter, getActiveGatewayId,
   setGatewayFilter,
   loadGatewayCatalog,
   gatewayStatusLabel,
@@ -46,6 +46,57 @@ const PM_PINNED_PROJECTS_KEY = 'pm_mobile_pinned_projects';
 let _pinnedSessionMigrationPromise = null;
 let _drawerPinnedSessions = null;
 let _drawerProjects = [];
+let _projectSnapshot = [];
+let _projectScope = '';
+function _projectGateway() {
+  return String(window.__pmMobileActiveGatewayId || (isMobileGatewayCatalogEnabled() && getActiveGatewayId()) || '');
+}
+function _currentProjectScope() {
+  const gateway = _projectGateway();
+  return gateway ? `gateway:${gateway}` : `origin:${window.__pmMobileActiveGatewayOrigin || location.origin}`;
+}
+function _clearDrawerProjects() {
+  _projectSnapshot = [];
+  _drawerProjects = [];
+  _projectScope = '';
+  _drawerEl?.querySelector('#pm-drawer-project-list')?.replaceChildren();
+}
+window.addEventListener('pm-device-revoked', _clearDrawerProjects);
+
+// Join by raw id only inside this project's gateway. Until a fresh project
+// list arrives, a catalog row can introduce a new project or a moved chat.
+// Never write synthetic groups or transient run state into the snapshot.
+function _projectView(snapshot, page, gatewayId, pinned) {
+  const groups = new Map(snapshot.map(p => [String(p.id), { ...p, sessions: [] }]));
+  const members = new Map();
+  const live = new Map();
+  for (const p of snapshot) {
+    for (const row of p.sessions || []) {
+      if (row?.id && !members.has(row.id)) members.set(row.id, { owner: String(p.id), row });
+    }
+  }
+  for (const s of [...(pinned || []), ...page.sessions]) {
+    if (s.gatewayId && s.gatewayId !== gatewayId) continue;
+    const id = s.targetSessionId || s.id;
+    live.set(id, s);
+    if (!s.projectId || page.projectsResolved) continue;
+    const owner = String(s.projectId);
+    if (!groups.has(owner)) groups.set(owner, { id: owner, name: s.projectName || 'Project', sessions: [] });
+    members.set(id, { owner, row: members.get(id)?.row || { id } });
+  }
+  const runs = page.projectRuns?.get(gatewayId);
+  for (const [id, { owner, row }] of members) {
+    const current = live.get(id);
+    const child = { ...row, ...current, id };
+    if (runs instanceof Set) {
+      child.activeRunKnown = true;
+      child.activeRun = runs.has(id) || current?.activeRun === true && page.sessions.includes(current);
+    }
+    if (gatewayId) child.drawerId = targetNamespacedId(gatewayId, id);
+    groups.get(owner).sessions.push(child);
+  }
+  return [...groups.values()];
+}
 let _drawerDefaultModel = null;
 const _drawerExpandedProjectIds = new Set();
 
@@ -110,11 +161,12 @@ async function _toggleProjectPin(project) {
 async function _loadDrawerProjects() {
   try {
     const data = await mobileGatewayFetch('/api/projects');
-    const rows = Array.isArray(data) ? data : (Array.isArray(data?.projects) ? data.projects : []);
-    return rows.filter((project) => project && project.id);
+    const rows = Array.isArray(data) ? data : data?.projects;
+    if (!Array.isArray(rows) || rows.some(p => !p?.id || (p.sessions != null && !Array.isArray(p.sessions)))) return null;
+    return rows;
   } catch (err) {
     console.warn('[mobile drawer] Failed to load projects', err);
-    return [];
+    return null;
   }
 }
 
@@ -841,11 +893,15 @@ async function _loadDrawerSessionPage({ loadSessions, reset = false } = {}) {
         const list = Array.isArray(data?.sessions)
           ? data.sessions
           : (Array.isArray(data?.mobile) ? data.mobile : []);
-        page = { sessions: list, total: list.length, offset, hasMore: false };
+        page = { sessions: list, total: list.length, offset, hasMore: false, gateways: data?.mobilePage?.gateways };
       } else {
         page = { sessions: [], total: 0, offset, hasMore: false };
       }
 
+      if (state !== _drawerPageStateFor()) return state;
+      state.projectsResolved = false;
+      state.projectRuns = new Map((page?.gateways || []).map(g => [g.gateway?.gatewayId, g.activeSessionIds]));
+      if (page?.activeSessionIds instanceof Set) state.projectRuns.set(_projectGateway(), page.activeSessionIds);
       const incoming = _hydrateDrawerSessionStates(
         (Array.isArray(page?.sessions) ? page.sessions : [])
           .filter((session) => !_isDrawerHiddenRuntimeSession(session)),
@@ -2080,7 +2136,10 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
   const head = renderDrawer?.querySelector('#pm-drawer-session-head');
   const sessionList = renderDrawer?.querySelector('#pm-mobile-session-list');
   if (!head || !sessionList || typeof loadSessions !== 'function') return;
-  const isCurrent = () => renderSeq === _drawerRenderSeq && renderDrawer === _drawerEl;
+  const scope = _currentProjectScope();
+  if (_projectScope !== scope) { _clearDrawerProjects(); _projectScope = scope; }
+  const isCurrent = () => renderSeq === _drawerRenderSeq && renderDrawer === _drawerEl
+    && scope === _projectScope && scope === _currentProjectScope();
   const scrollEl = renderDrawer?.querySelector('.pm-drawer-scroll') || renderDrawer;
   const preservedScrollTop = preserveScroll ? Math.max(0, Number(scrollEl?.scrollTop) || 0) : null;
   const restoreScroll = () => {
@@ -2152,9 +2211,11 @@ async function _renderDrawerSessions({ onOpenSession, loadSessions, searchSessio
       _drawerDefaultModel = { provider, model: String(llm.providers?.[provider]?.model || '').trim() };
       renderContent();
     }).catch((err) => console.warn('[mobile drawer] Could not load the default model logo', err));
+    const requestedPage = _drawerPageStateFor();
     _loadDrawerProjects().then((projects) => {
-      if (!isCurrent()) return;
-      _drawerProjects = projects;
+      if (!isCurrent() || !projects || requestedPage !== _drawerPageStateFor()) return;
+      _projectSnapshot = projects;
+      requestedPage.projectsResolved = true;
       renderContent();
     }).catch((err) => console.warn('[mobile drawer] Could not render projects', err));
     if (_drawerSessionView !== 'settled') {
@@ -2203,26 +2264,25 @@ function _isActiveDrawerSession(sessionId) {
 
 
 function _sessionPageHtml(pageState, emptyText) {
-  if (_isDrawerPriorityMode()) return _prioritySessionPageHtml(pageState);
   const sessions = Array.isArray(pageState?.sessions) ? pageState.sessions : [];
   if (!sessions.length && pageState?.loading) return '<div class="pm-session-empty">Loading...</div>';
   if (!sessions.length && pageState?.error) return '<div class="pm-session-empty">Could not load sessions.</div>';
   // Filter out pinned sessions — they appear in the dedicated pinned section above
   const projectSessionIds = new Set(_drawerProjects.flatMap((project) => (project.sessions || []).map((session) => String(session?.id || ''))));
-  const drawerProjectIds = new Set(_drawerProjects.map((project) => String(project?.id || '')).filter(Boolean));
+  const gatewayId = _projectGateway();
   // Gateway-catalog rows carry a namespaced id (gw_<gateway>::<id>); the raw id
   // lives in targetSessionId. A catalog row's projectId only counts when the
   // drawer shows that project (projects load from the active gateway only), so a
   // project chat on another gateway stays visible under Sessions.
-  const inProject = (session) => session?.source === 'project'
-    || projectSessionIds.has(String(session?.id || ''))
-    || projectSessionIds.has(String(session?.targetSessionId || ''))
-    || (!!session?.projectId && (!session?.gatewayId || drawerProjectIds.has(String(session.projectId))));
+  const inProject = (session) => (!session?.gatewayId || session.gatewayId === gatewayId)
+    && (projectSessionIds.has(String(session?.targetSessionId || session?.id || ''))
+      || (_drawerSessionView === 'settled' && (session?.projectId || session?.source === 'project')));
 
   const visibleSessions = sessions.filter((session) => !_isDrawerHiddenRuntimeSession(session) && isSessionVisibleForHarnessFilter(session));
   const unpinned = _drawerSessionView === 'settled'
     ? visibleSessions.filter((session) => !inProject(session))
     : visibleSessions.filter((session) => !_isPinned(session?.id) && !inProject(session));
+  if (_isDrawerPriorityMode()) return _prioritySessionPageHtml({ ...pageState, sessions: unpinned });
   // Some gateway versions omit total/hasMore even when they return a full
   // page. Keep the explicit Load more affordance visible in that case; one
   // final click simply confirms there is no additional page.
@@ -2481,7 +2541,9 @@ function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSession
       const sessionChannel = btn.getAttribute('data-session-channel') || '';
       _patchDrawerSessionState(sessionId, { mobileUnread: false });
       closeDrawer();
-      if (typeof onOpenSession === 'function') onOpenSession(sessionId, sessionChannel);
+      const target = btn.classList.contains('pm-project-chat-row') && btn.closest('[data-project-id]')
+        ? targetNamespacedId(_projectGateway(), sessionId) || sessionId : sessionId;
+      if (typeof onOpenSession === 'function') onOpenSession(target, sessionChannel);
     };
     // A native switch overlay can turn the end of an iOS scroll into a click.
     // Keep rows native so WebKit suppresses activation after a drag, and only
@@ -2646,6 +2708,8 @@ function _renderDrawerProjects() {
   const projectsEl = _drawerEl?.querySelector('#pm-drawer-project-list');
   if (!projectsEl) return;
   if (_drawerSessionView === 'settled') { projectsEl.innerHTML = ''; return; }
+  _drawerProjects = _projectScope === _currentProjectScope()
+    ? _projectView(_projectSnapshot, _drawerPageStateFor(), _projectGateway(), _drawerPinnedSessions) : [];
   const projects = isHarnessVisible('prometheus') ? _drawerProjects : [];
   // After the last Prometheus project: one collapsible section per connected harness.
   const pageSessions = _drawerPageStateFor().sessions || [];
@@ -2723,7 +2787,7 @@ function _projectSessionRows(project) {
   // A pinned project chat lives in the Pinned section instead of its project
   // group; unpinning returns it here.
   const rows = _hydrateDrawerSessionStates(sessions
-    .filter((session) => !_isPinned(session?.id))
+    .filter((session) => !_isPinned(session?.drawerId || session?.id) && !_isPinned(session?.id))
     .map((session) => {
       const row = { ...session, projectId: project.id, projectName: project.name };
       return row;
@@ -2759,9 +2823,14 @@ function _projectButtonHtml(project) {
     .slice()
     .sort((a, b) => Number(b?.lastMessageAt || b?.updatedAt || b?.createdAt || 0) - Number(a?.lastMessageAt || a?.updatedAt || a?.createdAt || 0))[0];
   const projectPreview = String(latestSession?.preview || '').trim();
+  let working;
+  for (const child of project.sessions || []) {
+    const state = _sessionStateMeta(child);
+    if (state.activeRun) { working = state; break; }
+  }
   return `<div class="pm-project-group${isOpen ? ' is-open' : ''}${isPinned ? ' is-pinned-project' : ''}" data-project-id="${escapeHtml(id)}">
     <div class="pm-session-row pm-project-row" data-project-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
-      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}</span></span></span>
+      <span class="pm-session-row-top"><span class="pm-session-title-line"><span class="pm-project-folder-icon pm-i" aria-hidden="true">${ICONS.folder}</span>${logo}<span class="pm-session-title">${escapeHtml(title)}</span></span>${working?.stateLabel || ''}</span>
       ${(projectPreview || activity > 0) ? `<span class="pm-session-subline">${projectPreview ? `<span class="pm-session-preview">${escapeHtml(projectPreview)}</span>` : ''}${activity > 0 ? `<time class="pm-session-time">${escapeHtml(timeAgo(activity))}</time>` : ''}</span>` : ''}
     </div>
     ${_projectSessionRows(project)}
@@ -3237,6 +3306,7 @@ function _openProjectSettingsSheet(project) {
 async function _openProjectPickerSheet(sessionId, sessionTitle) {
   _closeSessionSheetImmediate();
   var projects = await _loadDrawerProjects();
+  if (!projects) { window.pmToast?.('Could not load projects. Try again.', 'error'); return; }
 
   var scrim = document.createElement('div');
   scrim.id = 'pm-sess-sheet-scrim';
@@ -3502,6 +3572,13 @@ export function openDrawer() {
     clearTimeout(_drawerCloseResetTimer);
     _drawerCloseResetTimer = null;
     _resetDrawerSearch();
+  }
+  // A newly mounted shell has no previous DOM to slide in. Restore the
+  // known tree immediately, without probing the network during the slide.
+  if (_projectScope && _projectScope !== _currentProjectScope()) _clearDrawerProjects();
+  if (_projectScope && !_drawerSearch && _drawerCallbacks && !_drawerEl.querySelector('#pm-drawer-project-list > *')) {
+    _renderDrawerProjects();
+    _wireDrawerSessionControls(_drawerCallbacks);
   }
   document.body.classList.add('pm-mobile-drawer-open');
   _drawerEl.classList.add('open');

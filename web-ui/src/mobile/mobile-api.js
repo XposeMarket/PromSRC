@@ -1999,6 +1999,7 @@ export async function loadMobileSessionPage({ limit = MOBILE_SESSION_PAGE_SIZE, 
       .filter(Boolean),
   );
   const activeRunKnown = Array.isArray(runStatus?.activeSessionIds);
+  page.activeSessionIds = activeRunKnown ? activeSessionIds : null;
   page.sessions = page.sessions.map((session) => ({
     ...session,
     activeRun: session.activeRun === true || activeSessionIds.has(String(session.id || '')),
