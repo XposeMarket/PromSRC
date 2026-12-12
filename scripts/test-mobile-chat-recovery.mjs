@@ -796,3 +796,57 @@ assert.match(auditMaterializer, /prometheus_audit_materializer/, 'audit child mu
 assert.match(auditMaterializer, /--max-old-space-size=/, 'audit child must have an explicit heap cap');
 
 console.log('[mobile-chat-recovery] recovery/replay/reload contract passed');
+
+// Exercise actual mobile mic handlers with deterministic browser event ordering.
+{
+  const runtime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
+  const code = runtime.slice(runtime.indexOf('let chatSpeech = null;'), runtime.indexOf('const cleanupChatPageBeforeDictation'));
+  let tap, current, blocked, listening = false, fail = false;
+  const timers = new Map();
+  const input = { value: '', focus() {} };
+  const noop = () => {};
+  class Speech {
+    start() { current = this; if (fail) throw Error('busy'); }
+    abort() { this.onend(); }
+    stop() { this.onend(); }
+  }
+  const env = {
+    input, navigator: { language: 'en' }, window: { webkitSpeechRecognition: Speech },
+    micBtn: { addEventListener(_, fn) { tap = fn; }, classList: { add() { listening = true; }, remove() { listening = false; } } },
+    registerReloadBlocker(fn) { blocked = fn; }, pmToast: noop, clearComposerControlHold: noop,
+    syncComposerAfterProgrammaticTextChange: noop, updateComposerExpandedState: noop,
+    createDictationAccumulator: () => ({ update: x => x }), messageComposerEdit: true,
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+  };
+  const send = Function(...Object.keys(env), `let resetChatDictationComposerState; ${code}\nreturn resetChatDictationComposerState;`)(...Object.values(env));
+  const tick = () => { assert.equal(timers.size, 1); const [fn] = timers.keys(); timers.delete(fn); fn(); };
+  const idle = () => { assert.equal(blocked(), false); assert.equal(listening, false); assert.equal(timers.size, 0); };
+  tap(); current.onstart(); current.onresult({ results: 'one' }); tap(); idle();
+  tap(); current.onstart(); current.onresult({ results: 'two' }); assert.equal(input.value, 'two'); send(); idle();
+  for (const error of ['audio-capture', 'not-allowed', 'network', 'aborted']) {
+    tap(); const old = current; old.abort = noop; old.onerror({ error }); idle();
+    tap(); assert.notEqual(current, old); current.onstart(); old.onend(); old.onresult({ results: 'late' });
+    assert.equal(input.value, 'two'); assert.equal(listening, true); send(); idle();
+  }
+  fail = true; tap(); idle(); fail = false; tap(); tick(); idle();
+  tap(); current.onstart(); current.onerror({ error: 'no-speech' }); tick(); current.onstart();
+  current.onend(); tick(); current.onstart(); current.onresult({ results: 'again' });
+  assert.equal(input.value, 'again'); send(); idle();
+}
+
+// A focused WebKit tap may not generate a compatibility click after pointerdown.
+{
+  const runtime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
+  const start = runtime.indexOf('for (const control of [attachBtn, micBtn])');
+  assert.ok(start > 0);
+  const handlers = {};
+  let clicks = 0, prevented = 0;
+  const mic = { addEventListener(k, f) { handlers[k] = f; }, click() { clicks++; } };
+  const input = {};
+  Function('attachBtn','micBtn','input','document',runtime.slice(start,runtime.indexOf('preserveComposerFocusOnPointer(attachBtn', start)))(null,mic,input,{activeElement:null});
+  const finger = {identifier:1,clientX:10,clientY:20};
+  const down = () => handlers.touchstart({touches:[finger]});
+  const up = (x=10) => handlers.touchend({changedTouches:[{...finger,clientX:x}],touches:[],cancelable:true,preventDefault(){prevented++;}});
+  down(); up(); up(); down(); handlers.touchcancel(); up(); down(); up(40);
+  assert.equal(clicks,1); assert.equal(prevented,2);
+}
