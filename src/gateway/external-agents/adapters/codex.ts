@@ -142,6 +142,7 @@ function planLabel(planType: unknown): string {
 /** Codex error text when a stored thread id no longer exists. */
 export function looksLikeMissingThread(message: string, threadId: string): boolean {
   const id = threadId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`^thread not found: ${id}[.!:]?$`).test(message.trim())) return true;
   const thread = `thread(?: id)?(?:(?:\\s*:\\s*|\\s+)${id})?`;
   return new RegExp(`^(?:(?:no rollout found for|unknown|missing|no such) ${thread}|${thread} (?:not found|does not exist|is missing))[.!:]?$`, 'i').test(message.trim());
 }

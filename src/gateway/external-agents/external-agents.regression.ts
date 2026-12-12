@@ -52,7 +52,12 @@ async function main(): Promise<void> {
   const readLog = (): any[] => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '')
     .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
 
-  const { CodexAdapter, mapCodexServerRequest, plainCodexError } = await import('./adapters/codex');
+  const { CodexAdapter, looksLikeMissingThread, mapCodexServerRequest, plainCodexError } = await import('./adapters/codex');
+  const requestedId = '01923456-789a-7000-8000-abcdef123456';
+  const diagnostic = `thread not found: ${requestedId}`;
+  assert.ok(looksLikeMissingThread(diagnostic, requestedId), diagnostic);
+  assert.ok(!looksLikeMissingThread(diagnostic, requestedId.toUpperCase()));
+  assert.ok(!looksLikeMissingThread(`${diagnostic} metadata`, requestedId));
   // Real Codex 0.163 hands a provider refusal through as JSON text: the chat shows the message inside it, and what to do.
   const refusal = JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error', message: "The 'gpt-x' model is not supported when using Codex with a ChatGPT account.", code: 'model_not_found' } });
   assert.strictEqual(plainCodexError(refusal), "The 'gpt-x' model is not supported when using Codex with a ChatGPT account. Choose another model for this chat, or update Codex.");
