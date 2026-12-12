@@ -7801,6 +7801,16 @@ function sessionStubFromServer(s) {
     settledAt: Number(s.settledAt || 0) || null,
     settled: s.settled === true || Number(s.settledAt || 0) > 0,
     activeRun: s.activeRun === true,
+    // Server-decided attention (question / approval / failed run) and snooze.
+    needsYou: s.needsYou === true,
+    attentionReason: s.attentionReason || null,
+    attentionKey: s.attentionKey || null,
+    attentionAt: Number(s.attentionAt || 0) || null,
+    snoozed: s.snoozed === true,
+    snooze: s.snooze && typeof s.snooze === 'object' ? s.snooze : null,
+    // Shared read marker (written by desktop and mobile alike).
+    readAt: Number(s.mobileLastReadAt || 0) || null,
+    lastAssistantAt: Number(s.lastAssistantAt || 0) || null,
     createdAt: s.createdAt || Date.now(),
     updatedAt: s.lastActiveAt || s.createdAt || Date.now(),
     lastMessageAt: s.lastMessageAt || s.lastActiveAt || s.createdAt || Date.now(),
@@ -7816,6 +7826,19 @@ function sessionStubFromServer(s) {
     automated: channel !== 'web',
     _needsServerLoad: true,
   });
+}
+
+// One read state across devices. Only chats the server has a read marker for
+// are reconciled; older chats keep their local state instead of all turning
+// unread at once.
+function applySharedReadState(sess) {
+  if (!sess || String(sess.id) === String(window.activeChatSessionId || '')) return;
+  const readAt = Number(sess.readAt || 0);
+  const assistantAt = Number(sess.lastAssistantAt || 0);
+  if (!readAt || !assistantAt) return;
+  // Only ever CLEAR here. New replies already mark chats unread live, and
+  // re-marking from older markers would flood chats read before this existed.
+  if (assistantAt <= readAt) sess.unread = false;
 }
 
 function mergeServerSessionSummaries(summaries) {
@@ -7877,7 +7900,16 @@ function mergeServerSessionSummaries(summaries) {
         settledAt: serverStub.settledAt || null,
         settled: serverStub.settled === true,
         activeRun,
+        needsYou: serverStub.needsYou,
+        attentionReason: serverStub.attentionReason,
+        attentionKey: serverStub.attentionKey,
+        attentionAt: serverStub.attentionAt,
+        snoozed: serverStub.snoozed,
+        snooze: serverStub.snooze,
+        readAt: serverStub.readAt,
+        lastAssistantAt: serverStub.lastAssistantAt,
       });
+      applySharedReadState(existing);
       const hasHistoryButNoProcessLog = Array.isArray(existing.history) && existing.history.length > 0
         && (!Array.isArray(existing.processLog) || existing.processLog.length === 0);
       if (serverUpdatedAt > localUpdatedAt + 250 || !Array.isArray(existing.history) || existing.history.length === 0 || hasHistoryButNoProcessLog) {
@@ -7885,6 +7917,7 @@ function mergeServerSessionSummaries(summaries) {
       }
     } else {
       const newSession = { ...serverStub, activeRun };
+      applySharedReadState(newSession);
       window.chatSessions.push(newSession);
       byId.set(sessionId, newSession);
     }
@@ -9167,6 +9200,13 @@ function markSessionRead(sessionId) {
   const sess = window.chatSessions.find(s => s.id === sessionId);
   if (!sess || sess.unread !== true) return false;
   sess.unread = false;
+  sess.readAt = Date.now();
+  // Shared marker: reading here clears the chat on mobile and other windows too.
+  fetch(`/api/sessions/${encodeURIComponent(sessionId)}/read`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }).catch(() => {});
   saveChatSessions();
   window.scheduleSessionListRefresh?.();
   return true;

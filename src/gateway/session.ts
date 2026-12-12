@@ -390,7 +390,10 @@ export interface Session {
   sidebarOrder?: number;
   /** Manual visibility state. Settling never removes or transforms history. */
   settledAt?: number;
+  /** Read marker shared by every surface (historically named for mobile). */
   mobileLastReadAt?: number;
+  /** "Not now": hidden from attention lists until it expires or something new needs the user. */
+  snooze?: SessionSnooze;
   pendingMemoryFlush?: boolean;
   pendingCompaction?: boolean;
   contextTokenEstimate?: number;
@@ -427,6 +430,27 @@ export interface Session {
   externalAgent?: ExternalAgentBinding;
 }
 
+/**
+ * Snooze state. `until` null means "until it needs me". `ackKey` is the
+ * attention key (pending question/approval/failure) that was already showing
+ * when the user snoozed; that same item must not wake the chat again.
+ */
+export interface SessionSnooze {
+  at: number;
+  until: number | null;
+  ackKey?: string;
+}
+
+export function normalizeSessionSnooze(raw: any): SessionSnooze | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const at = Number(raw.at);
+  if (!Number.isFinite(at) || at <= 0) return undefined;
+  const until = raw.until === null || raw.until === undefined ? null : Number(raw.until);
+  if (until !== null && (!Number.isFinite(until) || until <= 0)) return undefined;
+  const ackKey = typeof raw.ackKey === 'string' && raw.ackKey.trim() ? raw.ackKey.trim().slice(0, 200) : undefined;
+  return { at, until, ...(ackKey ? { ackKey } : {}) };
+}
+
 export interface SessionMutationScope {
   allowedFiles?: string[];
   allowedDirs?: string[];
@@ -446,6 +470,7 @@ export interface SessionSummary {
   settled?: boolean;
   mobileLastReadAt?: number;
   mobileUnread?: boolean;
+  snooze?: SessionSnooze;
   activeRun?: boolean;
   messageCount: number;
   title: string;
@@ -1465,6 +1490,7 @@ function buildSessionSummary(session: Session): SessionSummary {
     settled: Number.isFinite(Number(session.settledAt)) && Number(session.settledAt) > 0,
     mobileLastReadAt,
     mobileUnread: getMobileUnreadState(lastAssistantAt, mobileLastReadAt),
+    snooze: normalizeSessionSnooze(session.snooze),
     activeRun: false,
     messageCount: Array.isArray(session.history) ? session.history.length : 0,
     title,
@@ -1564,6 +1590,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       settled: !!settledAt,
       mobileLastReadAt,
       mobileUnread: getMobileUnreadState(lastAssistantAt, mobileLastReadAt),
+      snooze: normalizeSessionSnooze(data?.snooze),
       activeRun: false,
       messageCount: history.length,
       title,
@@ -1851,6 +1878,7 @@ function readSessionFileForSearch(sessionId: string): Session | null {
       sidebarOrder: normalizeSidebarOrder(data?.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
       settledAt: Number.isFinite(Number(data?.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
       mobileLastReadAt: Number.isFinite(Number(data?.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
+      snooze: normalizeSessionSnooze(data?.snooze),
       pendingMemoryFlush: data?.pendingMemoryFlush === true,
       pendingCompaction: data?.pendingCompaction === true,
       contextTokenEstimate: Number.isFinite(Number(data?.contextTokenEstimate)) ? Number(data.contextTokenEstimate) : undefined,
@@ -2738,6 +2766,7 @@ export function getSession(id: string): Session {
         sidebarOrder: normalizeSidebarOrder(data.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
         settledAt: Number.isFinite(Number(data.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
         mobileLastReadAt: Number.isFinite(Number(data.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
+        snooze: normalizeSessionSnooze(data.snooze),
         pendingMemoryFlush: data.pendingMemoryFlush === true,
         pendingCompaction: data.pendingCompaction === true,
         contextTokenEstimate: Number.isFinite(Number(data.contextTokenEstimate))
@@ -2877,6 +2906,8 @@ export function addMessage(id: string, msg: ChatMessage, options: AddMessageOpti
   // live connector traffic cannot remain hidden in the normal sidebar. This
   // is the inverse of manual settling, not an auto-settle policy.
   if (msg.role === 'user' && session.settledAt) session.settledAt = undefined;
+  // Replying to a chat is the clearest sign it is wanted again.
+  if (msg.role === 'user' && session.snooze) session.snooze = undefined;
   const sessionPolicy = resolveSessionPolicy();
   const maxMessages = Number.isFinite(Number(options.maxMessages)) && Number(options.maxMessages) >= 10
     ? Math.floor(Number(options.maxMessages))
@@ -4158,6 +4189,27 @@ export function settleSession(id: string, settled = true): SessionSummary | null
 
 export function unsettleSession(id: string): SessionSummary | null {
   return settleSession(id, false);
+}
+
+/** Snooze a chat. `until` null = until it needs the user; `ackKey` = attention already acknowledged. */
+export function setSessionSnooze(id: string, until: number | null, ackKey?: string): SessionSummary | null {
+  const sessionId = String(id || '').trim();
+  if (!sessionId) return null;
+  const session = getSession(sessionId);
+  session.snooze = normalizeSessionSnooze({ at: Date.now(), until, ackKey });
+  flushSession(sessionId);
+  updateSessionSummaryInMemory(session);
+  return buildSessionSummary(session);
+}
+
+export function clearSessionSnooze(id: string): SessionSummary | null {
+  const sessionId = String(id || '').trim();
+  if (!sessionId) return null;
+  const session = getSession(sessionId);
+  session.snooze = undefined;
+  flushSession(sessionId);
+  updateSessionSummaryInMemory(session);
+  return buildSessionSummary(session);
 }
 
 /**

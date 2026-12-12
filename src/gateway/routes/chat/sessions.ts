@@ -21,7 +21,7 @@ import {
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
-import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
+import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, setSessionSnooze, clearSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
@@ -92,9 +92,54 @@ import {
 import { isLiveRunningRuntime, boundedPositiveInt, sanitizeHistoryForUiResponse, sessionProcessLogFromHistory, sanitizeProcessEntryForUi } from './shared';
 import { estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
 
+export type SessionAttentionReason = 'question' | 'approval' | 'failed';
+export interface SessionAttentionSignal { reason: SessionAttentionReason; key: string; at: number }
+
+function toEpoch(value: any): number {
+  const n = typeof value === 'number' ? value : Date.parse(String(value || ''));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * What each chat owes the user right now, keyed by session id. Questions and
+ * approvals come from the live queues; a failed run is a main-chat runtime that
+ * was interrupted and is waiting to be recovered. The key identifies the exact
+ * item so a snooze can acknowledge it without suppressing the next one.
+ */
+export function collectSessionAttentionSignals(): Map<string, SessionAttentionSignal> {
+  const out = new Map<string, SessionAttentionSignal>();
+  const put = (sessionId: any, signal: SessionAttentionSignal) => {
+    const id = String(sessionId || '').trim();
+    if (!id || out.has(id)) return;
+    out.set(id, signal);
+  };
+  try {
+    for (const r of getPrometheusQuestionQueue().listPending() as any[]) put(r?.sessionId, { reason: 'question', key: `q:${r?.id}`, at: toEpoch(r?.createdAt) });
+  } catch {}
+  try {
+    for (const r of getApprovalQueue().listPending() as any[]) put(r?.sessionId, { reason: 'approval', key: `a:${r?.id}`, at: toEpoch(r?.createdAt) });
+  } catch {}
+  try {
+    for (const rt of listInterruptedRuntimes() as any[]) {
+      if (rt?.kind !== 'main_chat' && rt?.kind !== 'main_chat_goal') continue;
+      put(rt?.sessionId, { reason: 'failed', key: `f:${rt?.id}`, at: toEpoch(rt?.interruptedAt || rt?.updatedAt) });
+    }
+  } catch {}
+  return out;
+}
+
+/** Snooze stays in force until it expires or a NEW attention item arrives. Unread replies never wake it. */
+export function isSnoozeInForce(snooze: any, signal: SessionAttentionSignal | undefined, now = Date.now()): boolean {
+  if (!snooze || typeof snooze !== 'object' || !(Number(snooze.at) > 0)) return false;
+  if (snooze.until !== null && snooze.until !== undefined && Number(snooze.until) <= now) return false;
+  if (signal && signal.key !== snooze.ackKey) return false;
+  return true;
+}
+
 export function markActiveRunsOnSessionList<T extends any>(input: T): T {
   // Presentation only: no request details, and no inference from a paused plan.
-  const waiting = new Set([...getPrometheusQuestionQueue().listPending(), ...getApprovalQueue().listPending()].map(r => r.sessionId));
+  const signals = collectSessionAttentionSignals();
+  const now = Date.now();
   const activeSessionIds = new Set(
     listLiveRuntimes()
       .filter((runtime: any) => (
@@ -109,7 +154,22 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
     // The live-runtime registry is authoritative. Do not carry a persisted
     // activeRun bit forward after the runtime has finished, or a stale flag
     // can make the sidebar show Working on the wrong chat after a switch.
-    ? { ...session, needsYou: waiting.has(session.id), activeRun: activeSessionIds.has(String(session.id || '')) }
+    ? (() => {
+      const id = String(session.id || '');
+      const activeRun = activeSessionIds.has(id);
+      let signal = signals.get(id);
+      // A run that is going again is no longer a failure the user owes anything.
+      if (signal?.reason === 'failed' && activeRun) signal = undefined;
+      return {
+        ...session,
+        needsYou: !!signal,
+        attentionReason: signal?.reason || null,
+        attentionKey: signal?.key || null,
+        attentionAt: signal?.at || null,
+        snoozed: isSnoozeInForce(session.snooze, signal, now),
+        activeRun,
+      };
+    })()
     : session;
 
   if (Array.isArray(input)) return input.map(mark) as T;
@@ -468,6 +528,55 @@ router.post('/api/sessions/:id/unsettle', requireSafeSessionParam, (req, res) =>
     }
     console.error('[/api/sessions/:id/unsettle POST] Error:', error);
     res.status(500).json({ success: false, error: error?.message || 'Failed to reopen session' });
+  }
+});
+
+router.post('/api/sessions/:id/snooze', requireSafeSessionParam, (req, res) => {
+  try {
+    const sessionId = String(req.params.id || '').trim();
+    const rawUntil = req.body?.until;
+    const until = rawUntil === null || rawUntil === undefined || rawUntil === 'needed' ? null : Number(rawUntil);
+    if (until !== null && (!Number.isFinite(until) || until <= Date.now())) {
+      res.status(400).json({ success: false, error: 'until must be a future timestamp or null' });
+      return;
+    }
+    // Acknowledge whatever is already waiting so that same item cannot wake it.
+    const ackKey = collectSessionAttentionSignals().get(sessionId)?.key;
+    const summary = setSessionSnooze(sessionId, until, ackKey);
+    const [marked] = markActiveRunsOnSessionList([summary]);
+    broadcastWS({ type: 'session_state_changed', sessionId, state: 'snoozed', session: marked, source: 'manual' });
+    res.json({ success: true, state: 'snoozed', session: marked });
+  } catch (error: any) {
+    console.error('[/api/sessions/:id/snooze POST] Error:', error);
+    res.status(500).json({ success: false, error: error?.message || 'Failed to snooze session' });
+  }
+});
+
+router.post('/api/sessions/:id/unsnooze', requireSafeSessionParam, (req, res) => {
+  try {
+    const sessionId = String(req.params.id || '').trim();
+    const summary = clearSessionSnooze(sessionId);
+    const [marked] = markActiveRunsOnSessionList([summary]);
+    broadcastWS({ type: 'session_state_changed', sessionId, state: 'active', session: marked, source: 'manual' });
+    res.json({ success: true, state: 'active', session: marked });
+  } catch (error: any) {
+    console.error('[/api/sessions/:id/unsnooze POST] Error:', error);
+    res.status(500).json({ success: false, error: error?.message || 'Failed to unsnooze session' });
+  }
+});
+
+// One read marker for every surface: desktop and mobile both write it, so a
+// chat read on one device stops showing as unread on the others.
+router.post('/api/sessions/:id/read', requireSafeSessionParam, (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const readAt = Number.isFinite(Number(req.body?.readAt)) ? Number(req.body.readAt) : Date.now();
+    const summary = markSessionReadForMobile(id, readAt);
+    broadcastWS({ type: 'session_read', sessionId: id, readAt: summary?.mobileLastReadAt || readAt });
+    res.json({ success: true, session: summary });
+  } catch (e: any) {
+    console.error('[/api/sessions/:id/read POST] Error:', e);
+    res.status(500).json({ error: e.message || 'Failed to mark session read' });
   }
 });
 
