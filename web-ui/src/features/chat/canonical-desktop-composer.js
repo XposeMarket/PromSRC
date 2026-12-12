@@ -19,6 +19,7 @@ const MAIN_COMPOSER_SELECTOR = '#chat-view > .chat-input-area:not([data-canonica
 const MAIN_ONLY_SELECTOR = [
   '#main-goal-strip',
   '#desktop-composer-shelf',
+  '#desktop-plan-slot',
   '#chat-design-selection-pills',
   '#chat-skill-trigger-pill',
   '#chat-question-popover',
@@ -65,13 +66,13 @@ function syncDesktopComposerLayout(composer) {
   const messagesRect = messages.getBoundingClientRect();
   const composerRect = composer.getBoundingClientRect();
   const shelf = composer.querySelector('#desktop-composer-shelf');
-  const dock = shelf && document.getElementById('background-spawn-dock');
+  const plan = composer.querySelector('.desktop-plan-card');
   // The pending question card floats above the composer, outside its box.
   const question = composer.querySelector('#chat-question-popover');
   const edge = Math.min(composerRect.top,
     shelf?.offsetHeight ? shelf.getBoundingClientRect().top : Infinity,
     question?.offsetHeight ? question.getBoundingClientRect().top : Infinity,
-    dock?.offsetHeight ? dock.getBoundingClientRect().top : Infinity);
+    plan?.offsetHeight ? plan.getBoundingClientRect().top : Infinity);
   const overlap = Math.max(0, messagesRect.bottom - edge);
   // Keep the original breathing room for short composers, then grow the
   // clearance when attachments, queue rows, or a taller textarea expand it.
@@ -109,15 +110,8 @@ function observeDesktopComposer(composer) {
   if (!(composer instanceof HTMLElement) || observedDesktopComposers.has(composer)) return;
   observedDesktopComposers.add(composer);
   desktopComposerResizeObserver?.observe(composer);
-  const shelf = composer.querySelector('#desktop-composer-shelf');
-  if (shelf && desktopComposerResizeObserver) {
-    const dock = document.getElementById('background-spawn-dock');
-    const observer = new ResizeObserver(() => {
-      window.updateBackgroundSpawnDockOffset?.();
-      queueDesktopComposerLayoutSync();
-    });
-    const question = composer.querySelector('#chat-question-popover');
-    [composer, shelf, question, dock].filter(Boolean).forEach(node => observer.observe(node));
+  for (const node of composer.querySelectorAll('#desktop-composer-shelf, #chat-question-popover, .desktop-plan-card')) {
+    desktopComposerResizeObserver?.observe(node);
   }
   syncDesktopComposerLayout(composer);
 }
@@ -369,6 +363,13 @@ function canonicalizeComposer(legacy) {
   else configureSideComposerControls(clone, legacy);
 
   legacy.replaceWith(clone);
+  if (clone.closest('.side-chat-pane:not(.background-agent-side-pane)')) {
+    const plan = document.createElement('div');
+    plan.className = 'desktop-plan-card';
+    plan.hidden = true;
+    clone.prepend(plan);
+    window.syncDesktopPlanSlot?.();
+  }
   if (legacy.dataset.secondarySurface !== 'background-agent') {
     setTimeout(() => {
       try { window.refreshActiveChatModelRoute?.(clone.dataset.composerSessionId); } catch {}

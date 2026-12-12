@@ -1,24 +1,32 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { _electron } from "playwright";
 const root = path.resolve("web-ui"),
   origin = "http://desktop-plan.test",
   out = process.env.PLAN_SHOTS;
 
-const browser = await chromium.launch();
+const browser = await _electron.launch({args:[path.resolve('scripts/desktop-plan-electron.cjs')]});
 try {
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 800 },
-    serviceWorkers: "block",
-  });
+  const page = await browser.firstWindow();
+  page.on('console', msg => { if (msg.type() === 'error') console.warn(msg.location().url, msg.text().slice(0,130)); });
+  await page.routeWebSocket('**', socket => socket.close());
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
+    if (url.hostname === 'fonts.googleapis.com') return route.fulfill({contentType:'text/css',body:''});
     if (url.origin !== origin) return route.abort();
     const p = url.pathname;
+    if (p === '/vendor/dompurify/purify.min.js') return route.fulfill({path:path.resolve('node_modules/dompurify/dist/purify.min.js')});
+    if (p === '/static/assets/prometheus-one/p1-mark-ring.png') return route.fulfill({path:path.join(root,'src/assets/prometheus-one/p1-mark-ring.png')});
+    if (['/assets/Prometheus.png','/assets/icons8-sound-wave-50.apng.png'].includes(p)) return route.fulfill({path:path.resolve('.'+p)});
+    const id = p.match(/^\/api\/sessions\/(desktop-plan-preview|review|research)$/)?.[1];
+    if (id) {
+      const title = {'desktop-plan-preview':'Desktop chat layout',review:'Review changes',research:'Research'}[id];
+      return route.fulfill({json:{session:{id,title,history:[{role:'user',content:title,timestamp:Date.now()-60000}],processLog:[],activeRun:true}}});
+    }
     if (p.startsWith("/api/"))
       return route.fulfill({
         json:
@@ -36,10 +44,12 @@ try {
         contentType: "text/javascript",
         body:
           readFileSync(f, "utf8") +
-          "\nwindow.planFixture={getSessionStreamState,getActiveQueuedPrompts,renderChatMessages,renderQueuedPromptsPanel,renderBackgroundSpawnDock,renderSlashCommandPopover,renderProgressPanel};",
+          "\nwindow.planFixture={getSessionStreamState,getActiveQueuedPrompts,renderChatMessages,renderQueuedPromptsPanel,renderBackgroundSpawnDock,renderSlashCommandPopover,renderProgressPanel,pushBackgroundSpawnEvent,completeBackgroundSpawnLane,sourcePanelActiveSessionId};",
       });
     return route.fulfill({ path: f });
   });
+  const theme = process.env.PLAN_THEME;
+  if (theme) await page.addInitScript(id => { if (window === window.top) localStorage.setItem('prometheus_theme', id); }, theme);
   await page.goto(origin + "/?desktop=1");
   await page.waitForFunction(() => !!window.planFixture);
   await page.waitForTimeout(650);
@@ -67,8 +77,7 @@ try {
     const st = f.getSessionStreamState(id);
     Object.assign(st, {
       turnStartedAt: Date.now() - 24000,
-      streamingAIText:
-        "IÃ¢â‚¬â„¢m checking how the plan sits alongside the other composer controls.",
+      streamingAIText: '',
       finalResponseStarted: true,
       runtimeProgressState: {
         source: "declared",
@@ -115,19 +124,36 @@ try {
   };
   await toolbar(true);
   await beside('.agent-toggle .chat-attach-btn');
-  const integrated = async () => {
+  const detached = async () => {
     const shell = await area.boundingBox(),
       plan = await slot.boundingBox();
-    assert.ok(
-      plan.y >= shell.y && plan.y + plan.height <= shell.y + shell.height,
-    );
-    assert.equal(
-      await slot.locator("..").evaluate((e) => getComputedStyle(e).boxShadow),
-      "none",
-    );
+    assert.ok(Math.abs(plan.width - shell.width) <= 2);
+    assert.ok(Math.abs(shell.y - plan.y - plan.height - 10) <= 2);
   };
-  await integrated();
+  await detached();
+  if (theme) assert.equal(await page.locator('html').getAttribute('data-theme-choice'), theme);
+  const borderless = async locator => assert.equal(await locator.evaluate(el => getComputedStyle(el).borderWidth), '0px');
+  await borderless(slot);
+  const spinner = async () => {
+    const ring = slot.locator('.progress-spinner');
+    assert.equal(await ring.isVisible(), true);
+    assert.equal(await ring.evaluate(el => el.getAnimations().some(a => a.playState === 'running')), true);
+  };
+  await spinner();
+  assert.equal(await slot.locator('button svg').count(), 1);
+  await slot.getByText('Step 2 of 3').waitFor();
   await shot("after-plan");
+  await page.evaluate(() => {
+    const host = document.getElementById('chat-question-popover');
+    host.innerHTML = '<div class="chat-question-card chat-question-card-pending">Choose a layout</div>';
+    host.style.display = 'block';
+  });
+  assert.equal(await slot.isVisible(), false);
+  await page.evaluate(() => {
+    const host = document.getElementById('chat-question-popover');
+    host.replaceChildren(); host.style.display = 'none';
+  });
+  assert.equal(await slot.isVisible(), true);
   await page.evaluate(() => {
     const f = window.planFixture;
     f.getActiveQueuedPrompts().push({
@@ -164,22 +190,25 @@ try {
     );
   };
   const check = async () => {
-    await above("#background-spawn-dock", "#desktop-plan-slot");
+    assert.equal(await page.locator('#background-spawn-dock').count(), 0);
+    assert.equal(await page.locator('#drawerToggle').getAttribute('data-agent-count'), '1');
     await above("#desktop-plan-slot", ".queued-item-text");
     await above(".queued-item-text", "#chat-input");
     await page.locator(".queued-steer-btn").click({ trial: true });
   };
   await check();
   await shot("after-combined");
-  await page.locator("[data-bg-collapse-all]").click();
-  await check();
-  await page.locator("[data-bg-open-all]").click();
-  await check();
-  await page.setViewportSize({ width: 900, height: 650 });
+  await slot.locator('button').click();
+  assert.equal(await slot.locator('.progress-item').count(), 0);
+  await slot.getByText('Check spacing around the composer').waitFor();
+  await spinner();
+  await shot('compact');
+  await slot.locator('button').click();
+  await browser.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(960, 650));
   await check();
   await toolbar(false);
   await beside('.chat-attach-btn');
-  await integrated();
+  await detached();
   await check();
   await page.evaluate(() => {
     const f = window.planFixture;
@@ -188,7 +217,7 @@ try {
     ).runtimeProgressState.items[1].status = "done";
     f.renderProgressPanel();
   });
-  await slot.getByText("2/3").waitFor();
+  await slot.getByText('Step 3 of 3').waitFor();
   await page.locator("#chat-input").fill("/");
   await page.evaluate(() => window.planFixture.renderSlashCommandPopover("/"));
   await page
@@ -203,7 +232,7 @@ try {
   await page.locator("#chat-input").fill("");
   await page.evaluate(() => window.planFixture.renderSlashCommandPopover(""));
   await page.locator(".queued-remove-btn").click();
-  await slot.getByText("2/3").waitFor();
+  await slot.getByText('Step 3 of 3').waitFor();
   assert.equal(await page.locator(".queued-item").count(), 0);
   await page.evaluate(() => {
     window._sessionThinking[window.activeChatSessionId] = false;
@@ -222,6 +251,8 @@ try {
   await access.click();
   await area.getByRole('dialog', { name: 'Composer permissions' }).waitFor();
   await page.keyboard.press('Escape');
+  // The fixed height contract below measures the default theme, not palette-specific padding.
+  if (theme) await page.evaluate(() => window.PROM_THEME_ENGINE.setTheme('p1'));
   await shot("empty");
   if (out) await area.screenshot({ path: path.join(out, 'composer.png') });
   const input = page.locator("#chat-input");
@@ -243,6 +274,87 @@ try {
   await page.route('**/api/settings/security', route => route.fulfill({ json: { toolPermissionMode: 'default' } }));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await area.getByRole('button', { name: 'Permissions: Default', exact: true }).waitFor();
+  await browser.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(1440, 920));
+  if (theme) await page.evaluate(id => window.PROM_THEME_ENGINE.setTheme(id), theme);
+  const badge = page.locator('#drawerToggle');
+  const count = async n => page.waitForFunction(n => Number(document.querySelector('#drawerToggle').dataset.agentCount || 0) === n, n);
+  const left = 'desktop-plan-preview', right = 'review', hidden = 'research';
+  await page.evaluate(({left,right,hidden}) => {
+    const w = window.__PROM_MULTI_CHAT_WORKSPACE;
+    const f = window.planFixture;
+    for (const [id, title] of [[left,'Desktop chat layout'], [right,'Review changes'], [hidden,'Research']]) {
+      const history = [{role:'user', content:title, ts:Date.now()}];
+      if (id !== left) window.chatSessions.push({id,title,history,messages:history,processLog:[],createdAt:Date.now()});
+      window._sessionThinking[id] = true;
+      const st = f.getSessionStreamState(id);
+      st.turnStartedAt = Date.now() - 19000;
+      st.runtimeProgressState = {source:'declared',activeIndex:1,items:[
+        {text:'Inspect the current layout',status:'done'},
+        {text:id === left ? 'Verify tab switching' : title,status:'in_progress'},
+        {text:'Capture the results',status:'pending'}]};
+    }
+    w.openInNewTab(right,'Review changes');
+  }, {left,right,hidden});
+  const active = async id => page.waitForFunction(id => window.activeChatSessionId === id, id);
+  const tab = async id => { await page.locator(`[data-tab-open="${id}"]`).click(); await active(id); };
+  const event = (sessionId,bgId,done=false) => page.evaluate(({sessionId,bgId,done}) => {
+    const f = window.planFixture;
+    f[done ? 'completeBackgroundSpawnLane' : 'pushBackgroundSpawnEvent']({sessionId,bgId,eventType:'status',state:done?'completed':'running',task:'Check '+bgId});
+  },{sessionId,bgId,done});
+  await active(right);
+  await count(0);
+  await event(right,'review-a'); await event(right,'review-b'); await count(2);
+  await page.evaluate(id => window.__PROM_MULTI_CHAT_WORKSPACE.openInNewTab(id,'Research'), hidden);
+  await active(hidden); await event(hidden,'excluded'); await count(1);
+  await event(right,'review-b',true); await event(left,'extra');
+  await tab(right); await count(1);
+  await tab(left); await count(2);
+  await slot.getByText('Verify tab switching').waitFor();
+  await slot.locator('button').click();
+  for (const id of [right,left,right,left]) { await tab(id); await count(id === left ? 2 : 1); }
+  assert.equal(await slot.locator('button').getAttribute('aria-expanded'),'false');
+  await page.evaluate(id => window.__PROM_MULTI_CHAT_WORKSPACE.openSide(id), right);
+  await count(3);
+  await page.locator('.side-chat-pane .desktop-plan-card').getByText('Review changes').waitFor();
+  await badge.click();
+  const rows = page.locator('.desktop-source-picker button');
+  assert.deepEqual(await rows.locator('b').allTextContents(), ['2 agents','1 agent']);
+  assert.deepEqual(await rows.locator('small').allTextContents(), ['Left pane','Right pane']);
+  assert.equal(await rows.locator('svg').count(), 2);
+  assert.equal(await page.getByText('Retry loading',{exact:true}).count(),0);
+  await borderless(page.locator('.desktop-source-picker'));
+  await borderless(page.locator('.side-chat-pane .desktop-plan-card'));
+  await shot('split');
+  await event(right,'review-a',true); await count(2);
+  assert.deepEqual(await rows.locator('b').allTextContents(), ['2 agents','']);
+  for (const id of [right,left]) {
+    if (id === left) await badge.click();
+    await page.locator(`[data-source-chat="${id}"]`).click();
+    await page.locator('#right-panel.open').waitFor();
+    await page.evaluate(() => window.refreshSourcePanel());
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate(() => [window.activeChatSessionId,window.__prometheusSourcePanelContext.sessionId,window.planFixture.sourcePanelActiveSessionId()]),[left,id,id]);
+  }
+  await page.locator('#source-panel-close').click();
+  await event(left,'layout',true); await event(left,'extra',true); await count(0);
+  await badge.click(); assert.equal(await rows.count(),2);
+  await page.keyboard.press('Escape'); assert.equal(await rows.count(),0);
+  await page.evaluate(() => window.__PROM_MULTI_CHAT_WORKSPACE.closeSide());
+  await page.evaluate(({right,left}) => {
+    window.sideChatLinks = [{id:right,parentSessionId:left,title:'Review changes'}];
+    window.showSideChatSplit(right);
+  }, {right,left});
+  await event(right,'native-side'); await count(1);
+  await badge.click(); await rows.nth(1).click();
+  await page.evaluate(() => window.openSourcePanelWork('background','native-side'));
+  await page.locator('.background-agent-side-pane').waitFor({timeout:3000});
+  assert.equal(await page.evaluate(() => window.backgroundAgentDetailId), 'native-side');
+  await page.evaluate(() => window.closeBackgroundAgentDetail());
+  await page.locator('#source-panel-close').click();
+  await tab(hidden); await count(1);
+  await badge.click(); await page.locator('#right-panel.open').waitFor();
+  assert.equal(await rows.count(),0);
+  console.log('PASS: Electron tabs, hidden lifecycle, split plans, live picker, both Sources contexts, zero and exit');
   assert.deepEqual(errors, []);
   console.log(
     "PASS: desktop plan, queue, agent toggle, slash suggestions, narrow window, progress update and cleanup",

@@ -314,13 +314,13 @@ if (!/function reorderTabs\(/.test(multiChat) || !/state\.tabs\.splice\(to,\s*0,
   throw new Error('chat tabs must support drag reordering');
 }
 const allSourceTabs = extractFunction(multiChat, 'function allSourceTabs()', 'function showSourceSelector');
-if (!/currentMainSessionId\(\)/.test(allSourceTabs) || !/nativeSideOpenFor\(state\.sideSessionId\)/.test(allSourceTabs)) {
+if (!/currentMainSessionId\(\)/.test(allSourceTabs) || !/window\.sideChatSplitOpen \? clean\(window\.activeSideChatId\) : ''/.test(allSourceTabs) || !/new Set\(\[main, side\]\.filter\(Boolean\)\)/.test(allSourceTabs)) {
   throw new Error('Sources selector must offer exactly the two visible panes; tabs in the background follow normal chat sources');
 }
 if (!/function clearSourceSelection\(\)/.test(multiChat) || !/globalThis\.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID = ''/.test(multiChat)) {
   throw new Error('closing the split or switching chats must release the pinned Sources chat');
 }
-if (!/showSourceSelector\(\{ openDrawerAfter: kind === 'drawer' \}\)/.test(multiChat)) {
+if (!/function handleSourceTriggerCapture[\s\S]*?#drawerToggle[\s\S]*?allSourceTabs\(\).length !== 2[\s\S]*?showSourceSelector\(\)/.test(multiChat)) {
   throw new Error('opening the Sources drawer without a selected chat must force the chat selector first');
 }
 if (!/__PROM_SOURCE_PANEL_SELECTED_SESSION_ID/.test(multiChat) || !/__PROM_SOURCE_PANEL_SELECTED_SESSION_ID/.test(sourceContext)) {
