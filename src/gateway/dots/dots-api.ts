@@ -176,9 +176,9 @@ async function call(pathname: string, init: { method?: string; body?: unknown; s
 }
 
 export function parseDot(raw: any): DotInfo | null {
-  const id = String(raw?.id || '').trim();
-  const roomId = String(raw?.messaging_room_id || '').trim();
-  if (!id || !ROOM_ID.test(roomId)) return null;
+  const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
+  const roomId = typeof raw?.messaging_room_id === 'string' ? raw.messaging_room_id.trim() : '';
+  if (!id || !ROOM_ID.test(roomId)) throw new DotsApiError('Unexpected Dot directory format.');
   const status = String(raw?.status || '').trim() || 'active';
   if (/^(deleted|archived)$/i.test(status)) return null;
   const avatarUrl = String(raw?.avatar_url || '').trim();
