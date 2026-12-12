@@ -970,6 +970,8 @@ router.get('/api/sessions/:id/context-window', requireSafeSessionParam, async (r
       estimateStoredThreadFootprint(id, session, profile, observationSnapshot),
       aggregateSessionModelUsage(id),
     ]);
+    // The meter may have timed out or the user switched threads during the scan.
+    if (res.destroyed || res.writableEnded) return;
     const toolUsage = observationSnapshot.usage;
     const currentState = buildContextWindowCurrentState({
       sessionId: id,

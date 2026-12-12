@@ -5,6 +5,7 @@ import { getConfig } from '../../config/config';
 import { listTaskSummaries, loadTask } from '../tasks/task-store';
 import {
   getActiveInternalWatches,
+  persistIdleChecks,
   updateInternalWatch,
   type InternalWatch,
 } from './internal-watch-store';
@@ -489,6 +490,7 @@ export class InternalWatchRunner {
 
   private async tick(): Promise<void> {
     const now = Date.now();
+    const idle: InternalWatch[] = [];
     for (const watch of getActiveInternalWatches().slice(0, 50)) {
       if (this.runningWatchIds.has(watch.id)) continue;
       try {
@@ -553,10 +555,9 @@ export class InternalWatchRunner {
           const deliverySessionId = resolveWatchDeliverySessionId(watch, obs);
           this.broadcast({ type: 'internal_watch_waiting', watchId: watch.id, watch, sessionId: deliverySessionId, originSessionId: watch.origin.sessionId });
         } else {
-          updateInternalWatch(watch.id, {
-            lastCheckedAt: new Date().toISOString(),
-            lastObservation: { ...obs, text: obs.text ? `[${String(obs.text).length} chars]` : undefined },
-          });
+          const lastObservation = { ...obs, text: obs.text ? `[${String(obs.text).length} chars]` : undefined };
+          if (JSON.stringify(watch.lastObservation) === JSON.stringify(lastObservation)) idle.push(watch);
+          else updateInternalWatch(watch.id, { lastCheckedAt: new Date().toISOString(), lastObservation });
         }
       } catch (err: any) {
         updateInternalWatch(watch.id, {
@@ -565,6 +566,7 @@ export class InternalWatchRunner {
         });
       }
     }
+    await persistIdleChecks(idle, new Date(now).toISOString());
   }
 
   private async fireRestartInterruption(watch: InternalWatch): Promise<void> {
