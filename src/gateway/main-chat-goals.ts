@@ -560,13 +560,13 @@ export function findResumableGoalTurnPlan(goal: MainChatGoalState): MainChatGoal
   const plans = goal.turnPlans || [];
   if (!plans.length) return null;
   const checkpointPlanId = String(goal.restartCheckpoint?.planId || '').trim();
-  const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
   if (!shouldResumeExistingTurnPlan(goal)) {
     if (goal.status !== 'active') return null;
-    if (checkpointPlan?.source === 'declared') return checkpointPlan;
-    const latest = plans.at(-1);
-    return latest?.source === 'declared' && isOpenGoalTurnPlan(latest) ? latest : null;
+    const isEligibleGoalPlan = (p: MainChatGoalTurnPlan) => p.source === 'declared' && isOpenGoalTurnPlan(p);
+    return plans.find((p) => p.id === checkpointPlanId && isEligibleGoalPlan(p))
+      ?? [...plans].reverse().find(isEligibleGoalPlan) ?? null;
   }
+  const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
   if (checkpointPlan) return checkpointPlan;
   const nextTurn = Number(goal.turnsUsed || 0) + 1;
   const exact = [...plans].reverse().find((plan) => Number(plan.turnNumber) === nextTurn && isOpenGoalTurnPlan(plan));

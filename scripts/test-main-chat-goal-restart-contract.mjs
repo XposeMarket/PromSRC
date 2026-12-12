@@ -149,6 +149,15 @@ try {
   };
   assert.equal(goalRuntime.findResumableGoalTurnPlan(mixedSourceGoal)?.id, 'newer_decoy_plan',
     'productive continuation must skip a preflight checkpoint and restore the newer declared plan');
+  const completedC = { ...originalPlan, id: 'C', status: 'complete' };
+  assert.equal(goalRuntime.findResumableGoalTurnPlan({
+    ...mixedSourceGoal, turnPlans: [...mixedSourceGoal.turnPlans, completedC],
+  })?.id, 'newer_decoy_plan', 'a completed tail must not hide the open declared plan after a preflight checkpoint');
+  const withoutCheckpoint = { ...boundary.goal, restartCheckpoint: undefined };
+  assert.equal(goalRuntime.findResumableGoalTurnPlan({ ...withoutCheckpoint, turnPlans: [completedC] }), null,
+    'a completed declared plan alone must not resume');
+  assert.equal(goalRuntime.findResumableGoalTurnPlan(withoutCheckpoint)?.id, 'newer_decoy_plan',
+    'without a checkpoint the newest open declared plan must win');
 
   sessions.flushSession(sessionId);
   const durable = JSON.parse(fs.readFileSync(path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus', 'sessions', `${sessionId}.json`), 'utf8'));
