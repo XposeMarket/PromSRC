@@ -19,12 +19,22 @@ function withoutSkillEmoji<T extends Record<string, any>>(skill: T | undefined):
   return rest as T;
 }
 
-router.get('/api/skills', async (req, res) => {
+router.get('/api/skills', async (req, res, next) => {
   recoverSkillsIfEmpty();
   if (req.query.refresh === '1' || req.query.refresh === 'true') _sm.scanSkills();
 
   const full = req.query.full === '1';
-  const skills = _sm.getAll().map(s => full ? ({
+  const catalog = _sm.getAll();
+  let history: Awaited<ReturnType<SkillsManager['recentChangesBySkill']>> | undefined;
+  if (full) {
+    try {
+      history = await _sm.recentChangesBySkill(catalog.map(s => s.id), 5);
+    } catch (error) {
+      next(error);
+      return;
+    }
+  }
+  const skills = catalog.map(s => full ? ({
     id: s.id,
     name: s.name,
     description: s.description,
@@ -45,7 +55,7 @@ router.get('/api/skills', async (req, res) => {
     safety: s.safety,
     eligibility: s.eligibility,
     validation: s.validation,
-    recentChanges: _sm.listChangeLedger(s.id, 5),
+    recentChanges: history?.get(s.id) ?? [],
     eligible: true,
     eligibleReason: undefined as string | undefined,
   }) : slimSkillList([s])[0]);
