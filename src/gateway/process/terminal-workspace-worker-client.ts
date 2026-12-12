@@ -23,6 +23,9 @@ export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
   return async (input: TerminalWorkspaceTrackerInput): Promise<ManagedTerminalWorkspaceTracker | null> => {
     const runId = String(input.runId || '').trim();
     if (!runId) return null;
+    // A fourth begin has no affinity yet. Wait for the first free worker rather
+    // than committing it to a queue that may be blocked until its deadline.
+    while (lanes.every(item => item.pending > 0)) await Promise.race(lanes.map(item => item.queue));
     const lane = lanes.reduce((best, item) => item.pending < best.pending ||
       (item.pending === best.pending && item.leases < best.leases) ? item : best);
     if (lane.idle) clearTimeout(lane.idle);

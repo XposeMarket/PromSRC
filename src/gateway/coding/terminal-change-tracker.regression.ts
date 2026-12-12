@@ -442,6 +442,7 @@ async function runOverlappingTrackers(): Promise<void> {
     assert.equal(owners.size, 1);
     assert.equal((await quick)[0]?.runId, 'user');
     assert.equal(await second!.finalize(), null);
+    assert.equal((await quick)[2], null, 'fourth command uses first free worker, not the blocked one');
   } finally { resume(); await pending; }
   assert.equal(released.size, 3);
   const next = await begin(input('next'));
@@ -509,4 +510,7 @@ async function main(): Promise<void> {
   console.log('[terminal-change-tracker] Git, read-only classification, dirty-baseline, failed-edit, revert, rename, ignored, non-Git, bounded command hints, and process lifecycle cases passed');
 }
 
-void main();
+// An unresolved Promise alone does not keep Node alive. Never report a green
+// run if the broker deadlocks and all referenced handles have gone away.
+process.exitCode = 1;
+void main().then(() => { process.exitCode = 0; }, error => { console.error(error); });
