@@ -1110,6 +1110,9 @@ async function runSubagentChatTurn(
   };
 
   try {
+    // Resolve before arming the timer: a synchronous policy failure would
+    // otherwise leave an unobserved rejecting timeout behind.
+    const turnOptions = { directSubagentChat: true, toolFilter: resolveAgentToolFilter(agentId) } as const;
     resetInactivityTimeout();
     const result = await Promise.race([
       _runInteractiveTurn(
@@ -1126,7 +1129,7 @@ async function runSubagentChatTurn(
         undefined,
         effectiveModel.model || undefined,
         // Same tool system as main chat; an allowed_tools list makes it a minimal agent.
-        { directSubagentChat: true, toolFilter: resolveAgentToolFilter(agentId) },
+        turnOptions,
       ),
       timeoutErr,
     ]).finally(() => {
