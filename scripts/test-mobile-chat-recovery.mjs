@@ -833,3 +833,20 @@ console.log('[mobile-chat-recovery] recovery/replay/reload contract passed');
   current.onend(); tick(); current.onstart(); current.onresult({ results: 'again' });
   assert.equal(input.value, 'again'); send(); idle();
 }
+
+// A focused WebKit tap may not generate a compatibility click after pointerdown.
+{
+  const runtime = read('web-ui/src/mobile/mobile-chat-page-runtime.js');
+  const start = runtime.indexOf('for (const control of [attachBtn, micBtn])');
+  assert.ok(start > 0);
+  const handlers = {};
+  let clicks = 0, prevented = 0;
+  const mic = { addEventListener(k, f) { handlers[k] = f; }, click() { clicks++; } };
+  const input = {};
+  Function('attachBtn','micBtn','input','document',runtime.slice(start,runtime.indexOf('preserveComposerFocusOnPointer(attachBtn', start)))(null,mic,input,{activeElement:null});
+  const finger = {identifier:1,clientX:10,clientY:20};
+  const down = () => handlers.touchstart({touches:[finger]});
+  const up = (x=10) => handlers.touchend({changedTouches:[{...finger,clientX:x}],touches:[],cancelable:true,preventDefault(){prevented++;}});
+  down(); up(); up(); down(); handlers.touchcancel(); up(); down(); up(40);
+  assert.equal(clicks,1); assert.equal(prevented,2);
+}

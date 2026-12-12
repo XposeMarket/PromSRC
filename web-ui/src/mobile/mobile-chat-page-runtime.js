@@ -9288,20 +9288,24 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   // Safari can move focus during the compatibility mouse events after touchend,
   // even when pointerdown was cancelled. Consume a focused tap at release and
   // activate once, synchronously. Ignore swipes, multi-touch and cancelled taps.
-  let attachTouchStart;
-  attachBtn?.addEventListener('touchstart', (event) => {
-    attachTouchStart = document.activeElement === input && event.touches.length === 1 ? event.touches[0] : null;
-  }, { passive: true });
-  attachBtn?.addEventListener('touchcancel', () => { attachTouchStart = null; });
-  attachBtn?.addEventListener('touchend', (event) => {
-    const start = attachTouchStart, end = event.changedTouches[0];
-    attachTouchStart = null;
-    if (!start || !end || end.identifier !== start.identifier || event.touches.length || !event.cancelable) return;
-    event.preventDefault();
-    if (Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) > 10) return;
-    if (document.activeElement !== input) input.focus({ preventScroll: true });
-    attachBtn.click();
-  }, { passive: false });
+  for (const control of [attachBtn, micBtn]) {
+    let touchStart;
+    control?.addEventListener('touchstart', (event) => {
+      // A retry can start unfocused. Opening the composer moves the mic
+      // before WebKit dispatches its compatibility click, so own that tap too.
+      touchStart = (control === micBtn || document.activeElement === input) && event.touches.length === 1 ? event.touches[0] : null;
+    }, { passive: true });
+    control?.addEventListener('touchcancel', () => { touchStart = null; });
+    control?.addEventListener('touchend', (event) => {
+      const start = touchStart, end = event.changedTouches[0];
+      touchStart = null;
+      if (!start || !end || end.identifier !== start.identifier || event.touches.length || !event.cancelable) return;
+      event.preventDefault();
+      if (Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) > 10) return;
+      if (control === attachBtn && document.activeElement !== input) input.focus({ preventScroll: true });
+      control.click();
+    }, { passive: false });
+  }
   preserveComposerFocusOnPointer(attachBtn, 'attach');
   preserveComposerFocusOnPointer(micBtn, 'dictation');
   const composerModelBadge = page.querySelector('.pm-composer-model-badge');
