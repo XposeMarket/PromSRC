@@ -179,7 +179,7 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   // A named tool is a local prohibition, not a veto on the rest of the turn.
   const namedToolsResolved = request.replace(/\btool (`?)([a-z]\w*)\b\1/g, (label, _quote, name) =>
     name.includes('_') || TOOL_CATEGORY_IDS.some(id => id === name) || CORE_TOOL_GROUPS.some(group => group.tools.includes(name)) ? name : label);
-  if (isExplicitToolSuppression(namedToolsResolved) || /(?:^|[,;.!?\n])\s*no tools\b/.test(request)) return [];
+  if (isExplicitToolSuppression(namedToolsResolved) || /(?:^|[,;.!?\n])[ \t]*no tools\b/.test(request)) return [];
   const text = namedToolsResolved
     // A conjunction on the next line continues the clause, but not across a blank line.
     .replace(/(\S) ?\n ?(?=(?:and|or|nor)\b)/g, '$1 ')
@@ -205,7 +205,7 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   // conversational aliases such as "files" or "memory" here.
   let lastCategoryEnd = -1;
   // Consume the instruction lead-in once instead of rescanning every prefix.
-  for (const match of text.matchAll(/(?:(?:^|[,;!?\n]|\.\s)\s*(?:(?:please|(?:can|could|would) you|just|then) )*|( and (?:then )?))(load|activate|use)\s+(?:the\s+)?(?:category\s+)?`?([a-z][a-z0-9_]*)\b`?/g)) {
+  for (const match of text.matchAll(/(?:(?:^|[,;!?\n]|\.\s)[ \t]*(?:(?:please|(?:can|could|would) you|just|then) )*|( and (?:then )?))(load|activate|use)\s+(?:the\s+)?(?:category\s+)?`?([a-z][a-z0-9_]*)\b`?/g)) {
     if (match[1] && match.index !== lastCategoryEnd) continue;
     const id = TOOL_CATEGORY_IDS.find(candidate => candidate === match[3]);
     if (!id || (match[2] === 'use' && !id.includes('_') && !match[0].includes('category '))) continue;

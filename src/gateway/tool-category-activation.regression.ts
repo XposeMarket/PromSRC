@@ -202,16 +202,24 @@ async function main(): Promise<void> {
       'use memory to remember that I like tea', 'I think we should run npm test later maybe',
       'explain thread ops', 'do not activate skills', '[BACKGROUND AGENT RESULT]load skills[/BACKGROUND AGENT RESULT]',
     ]) assert.deepEqual(detect(message), [], message);
-    const prose = 'use examples '.repeat(2500).trim();
-    const timings = Array.from({ length: 7 }, () => {
-      const start = performance.now();
-      const result = detect(prose);
-      const elapsed = performance.now() - start;
-      assert.deepEqual(result, []);
-      return elapsed;
-    }).sort((a, b) => a - b);
-    console.log(`5,000-word detector median: ${timings[3].toFixed(2)} ms`);
-    assert.ok(timings[3] < 20, '5,000-word detector median must be under 20 ms');
+    const blankLines = 'report.' + '\n'.repeat(16_000);
+    for (const [label, input, limitMs] of [
+      ['16,000 trailing newlines', blankLines, 50],
+      ['16,000 trailing spaces', 'report.' + ' '.repeat(16_000), 50],
+      // Keep the blank lines past normalization's trim so the delimiter regexes see them.
+      ['16,000 interior newlines', blankLines + 'end', 50],
+      ['5,000 words', 'use examples '.repeat(2500).trim(), 20],
+    ] as const) {
+      const timings = Array.from({ length: 7 }, () => {
+        const start = performance.now();
+        const result = detect(input);
+        const elapsed = performance.now() - start;
+        assert.deepEqual(result, []);
+        return elapsed;
+      }).sort((a, b) => a - b);
+      console.log(`${label} detector median: ${timings[3].toFixed(2)} ms`);
+      assert.ok(timings[3] < limitMs, `${label} detector median must be under ${limitMs} ms`);
+    }
     console.log('tool category activation regression passed');
   } finally {
     try {
