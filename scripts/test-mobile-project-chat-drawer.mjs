@@ -54,7 +54,7 @@ const cold = view([], page, 'gw_a');
 assert.deepEqual(cold.map(p => p.name), ['OUTSIDE DC']);
 assert.equal(cold[0].sessions[0].id, 'a');
 assert.equal(cold[0].sessions[0].drawerId, 'gw_a::a');
-const card = new Function('_sessionStateMeta','_drawerExpandedProjectIds','_isProjectPinned','escapeHtml','ICONS','_projectSessionRows', `${extractFunction(shell, '_projectButtonHtml')}; return _projectButtonHtml;`)(s => ({activeRun:s.activeRun,stateLabel:'[spinner]'}), new Set(), () => false, String, {folder:''}, () => '');
+const card = new Function('_sessionStateMeta','_drawerExpandedProjectIds','_isProjectPinned','escapeHtml','ICONS','_projectSessionRows', `${extractFunction(shell, '_drawerRowMeta')}; ${extractFunction(shell, '_projectButtonHtml')}; return _projectButtonHtml;`)(s => ({activeRun:s.activeRun,stateLabel:'[spinner]'}), new Set(), () => false, String, {folder:''}, () => '');
 for (const ids of [['a','p1'],['p1'],[]]) {
   page.projectRuns.set('gw_a', new Set(ids));
   const [p] = view([project], page, 'gw_a');
