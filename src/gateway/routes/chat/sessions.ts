@@ -527,7 +527,8 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       });
       return;
     }
-    const stored = getSession(id).history;
+    const session = getSession(id);
+    const stored = session.history;
     const durableHistory = Array.isArray(stored) ? stored : [];
     const mobile = isMobileHistorySyncRequest(req);
     const branch = req.body?.resetCompaction === true;
@@ -540,6 +541,21 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
         res.status(409).json({ success: false, error: error.message });
         return;
       }
+      if (offset && rawHistory.length) {
+        const incoming = new Set(rawHistory.map(historyMessageCursorKey));
+        for (let i = 0; i < offset; ++i) {
+          if (incoming.has(historyMessageCursorKey(durableHistory[i]))) {
+            offset = i;
+            break;
+          }
+        }
+      }
+    } else if (!mobile && branch && rawHistory.length) {
+      const first = durableHistory.find(row => !isInternalBackgroundResult(row));
+      if (first && historyMessageCursorKey(first) !== historyMessageCursorKey(rawHistory[0])) {
+        res.status(409).json({ success: false, error: 'History changed. Reload this chat before editing.' });
+        return;
+      }
     }
     const existingHistory = offset ? durableHistory.slice(offset) : durableHistory;
     const merged = mergeHistoryWithExistingMessageMetadata(existingHistory, rawHistory, {
@@ -548,11 +564,22 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       preferIncomingTrace: req.body?.repairTranscriptTrace === true && !isMobileHistorySyncRequest(req),
     });
     const history = offset ? durableHistory.slice(0, offset).concat(merged) : merged;
+    const previous = {
+      history: stored,
+      latestContextSummary: session.latestContextSummary,
+      contextStartIndex: session.contextStartIndex,
+      contextStartMessageId: session.contextStartMessageId,
+      contextSummaryUpdatedAt: session.contextSummaryUpdatedAt,
+      contextTokenEstimate: session.contextTokenEstimate,
+      pendingCompaction: session.pendingCompaction,
+      pendingMemoryFlush: session.pendingMemoryFlush,
+    };
     replaceHistory(id, history as any, {
       resetCompaction: req.body?.resetCompaction === true,
       historyChangeSource: isMobileVisualStateSyncRequest(req) ? 'mobile_visual_state' : 'replace_history',
     });
     if (!flushSession(id)) {
+      Object.assign(session, previous);
       res.status(503).json({ success: false, error: 'Could not persist chat history.' });
       return;
     }

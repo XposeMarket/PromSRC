@@ -141,6 +141,19 @@ async function main() {
   assert.equal(byId.d_paused.status, 'running', 'paused/user_pause dispatch is not settled');
 
   const makeRunner = (id: string) => new BackgroundTaskRunner(id, (async () => assert.fail('unexpected model call')) as any, () => {}, null);
+  const original = makeTask('blocked original');
+  taskStore.updateTaskStatus(original.id, 'paused');
+  const beforeHandoff = taskStore.loadTask(original.id);
+  const repair = makeTask('repair handoff');
+  repair.status = 'running';
+  repair.proposalExecution = { mode: 'dev_src_self_edit_repair', projectRoot: root, buildRequired: false,
+    repairContext: { resumeOriginalTaskId: original.id } };
+  taskStore.saveTask(repair);
+  const handoff = (makeRunner(repair.id) as any)._finalizeDevSrcSelfEditRepairHandoff(repair, 'verified');
+  BackgroundTaskRunner.cancelTask(repair.id, 'cancel during router import');
+  assert.deepEqual(await handoff, { handled: true, ok: false });
+  assert.deepEqual(taskStore.loadTask(original.id), beforeHandoff, 'cancelled repair must not mutate original');
+
   const setup = makeTask('setup failed');
   const broken = makeRunner(setup.id);
   (broken as any)._startRegistered = async () => { throw new Error('setup failed'); };

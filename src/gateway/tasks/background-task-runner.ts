@@ -1341,6 +1341,9 @@ export class BackgroundTaskRunner {
     const now = Date.now();
     const nextBuildCommand = String(proposalExecution.buildVerifiedCommand || repairContext?.canonicalBuildCommand || 'npm run build').trim() || 'npm run build';
 
+    const { launchBackgroundTaskRunner } = await import('./task-router');
+    if (pauseRequests.has(task.id) || loadTask(task.id)?.status !== 'running') return { handled: true, ok: false };
+
     const reloadedOriginalTask = loadTask(originalTask.id) || originalTask;
     reloadedOriginalTask.agentWorkspace = repairWorkspaceRoot;
     reloadedOriginalTask.status = 'queued';
@@ -1424,8 +1427,6 @@ export class BackgroundTaskRunner {
 
     this._broadcast('task_panel_update', { taskId: reloadedOriginalTask.id });
 
-    const { launchBackgroundTaskRunner } = await import('./task-router');
-    if (pauseRequests.has(task.id) || loadTask(task.id)?.status !== 'running') return { handled: true, ok: false };
     launchBackgroundTaskRunner(reloadedOriginalTask.id);
 
     return {

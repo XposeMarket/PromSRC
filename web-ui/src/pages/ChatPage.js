@@ -7971,7 +7971,7 @@ async function _loadSessionFromServer(id, options = {}) {
     const mergedHistory = mergeServerAndLocalHistory(historyToMerge, serverHistory);
     historyRef.splice(0, historyRef.length, ...mergedHistory);
     sess.history = historyRef;
-    applyDesktopInitialHistoryPage(sess, s);
+    applyDesktopInitialHistoryPage(sess, s, localHistory.length);
     const serverProcessLog = Array.isArray(s.processLog) ? s.processLog : [];
     const currentProcessLog = Array.isArray(sess.processLog) ? sess.processLog : processLogRef;
     const processLogToMerge = currentProcessLog === processLogRef
@@ -8755,6 +8755,7 @@ async function openTerminalSession(id, source = 'terminal') {
         source,
         voiceRoom: s.voiceRoom || null,
       };
+      applyDesktopInitialHistoryPage(existing, s);
       window.chatSessions.unshift(existing);
       saveChatSessions();
     } else {
@@ -16012,7 +16013,13 @@ async function rerunEditedUserMessage(originalIndex, nextText) {
 
   if (window.activeChatSessionId !== sid) return;
   if (!await syncActiveSessionHistoryToServer(history.slice(0, originalIndex), { resetCompaction: true })) return;
-  if (window.activeChatSessionId !== sid) return;
+  if (window.activeChatSessionId !== sid) {
+    sess.history.splice(originalIndex);
+    window.editingUserMessageIndex = -1;
+    saveChatSessions();
+    showToast('Edit not sent: you switched chats.', '', 'info');
+    return;
+  }
   const variants = ensurePromptVariantsForEdit(originalIndex) || [];
   const editedUser = {
     ...cloneChatMessageForBranch(userMsg),
@@ -16052,19 +16059,17 @@ async function switchPromptVariant(originalIndex, targetIndex, ev) {
   if (selected.assistant) replacement.push(cloneChatMessageForBranch(selected.assistant));
   if (Array.isArray(selected.tail)) replacement.push(...selected.tail.map(cloneChatMessageForBranch).filter(Boolean));
   const sid = window.activeChatSessionId;
-  if (!await syncActiveSessionHistoryToServer(history.slice(0, originalIndex).concat(replacement), { resetCompaction: true })) return;
-  if (window.activeChatSessionId !== sid) return;
-  history.splice(originalIndex, history.length - originalIndex, ...replacement);
-  const sess = getChatSessionById(window.activeChatSessionId);
-  if (sess) {
-    sess.history = history;
-    applyAutoSessionTitleOnce(sess, history);
-    sess.updatedAt = Date.now();
+  const sess = getChatSessionById(sid);
+  if (!sess || !await syncActiveSessionHistoryToServer(history.slice(0, originalIndex).concat(replacement), { resetCompaction: true })) return;
+  sess.history.splice(originalIndex, sess.history.length - originalIndex, ...replacement);
+  applyAutoSessionTitleOnce(sess, sess.history);
+  sess.updatedAt = Date.now();
+  if (window.activeChatSessionId === sid) {
+    window.chatHistory = sess.history;
+    window.editingUserMessageIndex = -1;
   }
-  window.chatHistory = history;
-  window.editingUserMessageIndex = -1;
   saveChatSessions();
-  renderChatMessages();
+  if (window.activeChatSessionId === sid) renderChatMessages();
 }
 
 function updatePromptVariantAfterRerun(userIndex) {

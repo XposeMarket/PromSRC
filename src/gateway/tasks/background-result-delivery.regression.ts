@@ -109,6 +109,33 @@ async function child() {
       assert.deepEqual(ids(), durable.map(m => m.messageId));
       assert.equal(save({ historyWindowCursor, history: page.items }), 200);
       assert.deepEqual(ids(), durable.map(m => m.messageId));
+      for (const resetCompaction of [false, true]) {
+        assert.equal(save({ historyWindowCursor, history: rows, resetCompaction }), 200);
+        assert.deepEqual(ids(), durable.map(m => m.messageId), 'refresh cursor must not duplicate loaded prefix');
+      }
+      const beforeConflict = structuredClone(sessions.getSession(windowId).history);
+      assert.equal(save({ history: page.items, resetCompaction: true }), 409, 'partial branch without cursor');
+      assert.deepEqual(sessions.getSession(windowId).history, beforeConflict);
+      assert.equal(save({ history: rows, resetCompaction: true }), 200, 'full branch without cursor');
+      assert.deepEqual(ids(), durable.map(m => m.messageId));
+
+      const compaction = { latestContextSummary: 'summary', contextStartIndex: 3, contextStartMessageId: 'm2',
+        contextSummaryUpdatedAt: 1234, contextTokenEstimate: 500, pendingCompaction: true, pendingMemoryFlush: true };
+      Object.assign(sessions.getSession(windowId), compaction);
+      const beforeFailure = structuredClone(sessions.getSession(windowId).history);
+      // A directory in place of the session file makes the real atomic rename fail.
+      const sessionPath = sessions.getSessionPath(windowId);
+      fs.renameSync(sessionPath, sessionPath + '.saved');
+      fs.mkdirSync(sessionPath);
+      try {
+        assert.equal(save({ history: rows.slice(0, 4), resetCompaction: true }), 503);
+        const after = sessions.getSession(windowId);
+        assert.deepEqual(after.history, beforeFailure, 'failed flush must restore history');
+        for (const [key, value] of Object.entries(compaction)) assert.equal(after[key], value, key);
+      } finally {
+        fs.rmdirSync(sessionPath);
+        fs.renameSync(sessionPath + '.saved', sessionPath);
+      }
       assert.equal(save({ historyWindowCursor, history: page.items.slice(0, 4), resetCompaction: true }), 200);
       assert.deepEqual(ids(), durable.slice(0, 25).map(m => m.messageId));
       assert.equal(save({ historyWindowCursor, history: [], resetCompaction: true }), 200);
