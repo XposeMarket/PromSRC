@@ -147,6 +147,7 @@ import {
 type RuntimeProgressStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
 
 export type RuntimeProgressItem = {
+  note?: string;
   id: string;
   text: string;
   status: RuntimeProgressStatus;
