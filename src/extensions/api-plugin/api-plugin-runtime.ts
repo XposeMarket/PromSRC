@@ -7,7 +7,7 @@
  * the manifest's approved https hosts (public addresses only, redirects never
  * followed), and scrubbed from anything returned to the model.
  */
-import { jobWaitParameter, readJobStatus } from './remote-job-wait.js';
+import { jobStatusPath, jobWaitParameter, readJobStatus } from './remote-job-wait.js';
 import { getConfig } from '../../config/config.js';
 import { boundPluginCredentialPin } from '../../connections/plugin-credential-binding.js';
 import { pluginCredentialState } from '../../security/plugin-credential-state.js';
@@ -142,6 +142,18 @@ async function executeSingleRequest(
   if (!bases[baseName]) return fail(`api must be one of ${Object.keys(bases).join(', ')}.`);
   const denied = deniedApiRule(spec, method, path);
   if (denied) return fail(`${name} blocks ${method} ${path.split('?')[0]} (plugin rule "${denied}"). Use the service's own site for this, or ask the owner to change the plugin.`);
+
+  // This JSON transport waits for EOF. A fal queue SSE status feed can stay
+  // open indefinitely. Read one snapshot of the same job instead; re-enter
+  // validation (including both deny rules) and never replay a submission.
+  const pathname = path.split('?')[0];
+  if (descriptor.id === 'fal' && method === 'GET' && bases[baseName] === 'https://queue.fal.run'
+      && pathname.endsWith('/status/stream')) {
+    const snapshot = pathname.slice(0, -'/stream'.length);
+    if (jobStatusPath('fal', method, snapshot)) {
+      return executeSingleRequest(descriptor, rawKey, { ...args, path: snapshot + path.slice(pathname.length), query: undefined }, transport, signal, observed);
+    }
+  }
 
   const hasBody = args?.body !== undefined && args?.body !== null && method !== 'GET' && method !== 'HEAD';
   let payload: string | undefined;
