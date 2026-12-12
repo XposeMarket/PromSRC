@@ -7,13 +7,13 @@
 const COMPLETE_RE = /\[ONBOARDING_COMPLETE\]\s*([\s\S]*?)\s*\[\/ONBOARDING_COMPLETE\]/;
 
 const draftKey = 'prom.onboarding.meet.profile';
+const draftUserId = userId => userId || 'local';
 export function readMeetDraft(userId) {
-  if (!userId) return null;
   let draft = window.__promOnboardingProfile;
   if (!draft) {
     try { draft = JSON.parse(sessionStorage.getItem(draftKey)); } catch { return null; }
   }
-  return draft?.userId === userId ? draft.profile : null;
+  return draft?.userId === draftUserId(userId) ? draft.profile : null;
 }
 export function clearMeetDraft() {
   delete window.__promOnboardingProfile;
@@ -125,8 +125,8 @@ export function showMeetPanel({devTest = false, userId} = {}) {
       try {
         pending = await driveMeetSession(sessionId);
         if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw new Error('The interview did not return a profile.');
-        if (!devTest && userId) {
-          const draft = { userId, profile: pending };
+        if (!devTest) {
+          const draft = { userId: draftUserId(userId), profile: pending };
           window.__promOnboardingProfile = draft;
           try { sessionStorage.setItem(draftKey, JSON.stringify(draft)); } catch {}
         }
