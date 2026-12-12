@@ -847,6 +847,8 @@ body:not(.pm-mobile-active) .chat-session-item .chat-session-top-time {
   white-space: nowrap;
   transition: opacity .12s ease;
 }
+body:not(.pm-mobile-active) .chat-session-item .chat-snooze-btn { right: 56px; }
+body:not(.pm-mobile-active) .chat-session-item .chat-snooze-btn,
 body:not(.pm-mobile-active) .chat-session-item .chat-pin-btn {
   opacity: 0;
   pointer-events: none;
@@ -930,6 +932,8 @@ body:not(.pm-mobile-active) .chat-session-item:focus-within .chat-session-top-ti
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
   font-size: 10.5px;
 }
+body:not(.pm-mobile-active) .chat-session-item:hover .chat-snooze-btn,
+body:not(.pm-mobile-active) .chat-session-item:focus-within .chat-snooze-btn,
 body:not(.pm-mobile-active) .chat-session-item:hover .chat-pin-btn,
 body:not(.pm-mobile-active) .chat-session-item:focus-within .chat-pin-btn {
   opacity: 1;
@@ -993,6 +997,12 @@ body:not(.pm-mobile-active) .chat-session-item:focus-within .chat-settle-btn {
 #pinned-chats-list .chat-pin-btn {
   top: 4px;
   right: 4px;
+  width: 18px;
+  height: 18px;
+}
+body:not(.pm-mobile-active) #pinned-chats-list .chat-snooze-btn {
+  top: 4px;
+  right: 56px;
   width: 18px;
   height: 18px;
 }
@@ -1060,6 +1070,9 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-session-opti
 body:not(.pm-mobile-active) #sidebar .chat-session-item:is(:hover, :focus-within, .is-menu-open) {
   --row-time-display: none;
   --row-action-space: 46px;
+}
+body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-snooze-btn):is(:hover, :focus-within) {
+  --row-action-space: 70px;
 }
 @media (max-width: 900px) {
   body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-session-options-trigger) {
