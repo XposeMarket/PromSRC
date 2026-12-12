@@ -1109,32 +1109,32 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
   gap: 8px;
   margin: 4px 8px 8px;
   padding: 7px 8px 7px 10px;
-  border: 1px solid color-mix(in srgb, var(--brand, #f97316) 30%, var(--line, transparent));
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--line, transparent));
   border-radius: 9px;
-  background: color-mix(in srgb, var(--brand, #f97316) 8%, transparent);
+  background: color-mix(in srgb, var(--brand) 8%, transparent);
   font-size: 12px;
   color: var(--sidebar-muted, var(--muted));
 }
 .sidebar-attention-strip[hidden] { display: none; }
 .sidebar-attention-strip b { color: var(--text); font-weight: 700; white-space: nowrap; }
 .sidebar-attention-strip .attn-strip-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-attention-strip .attn-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--brand, #f97316); }
+.sidebar-attention-strip .attn-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--brand); }
 .sidebar-attention-strip .attn-dot.is-ready { background: #3fb67b; }
 .attn-strip-next {
   flex: none;
   border: 0;
   border-radius: 6px;
   padding: 3px 8px;
-  background: color-mix(in srgb, var(--brand, #f97316) 18%, transparent);
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
   color: var(--text);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
-.attn-strip-next:hover { background: color-mix(in srgb, var(--brand, #f97316) 28%, transparent); }
+.attn-strip-next:hover { background: color-mix(in srgb, var(--brand) 28%, transparent); }
 
 .session-wait-badge.attn-question,
-.session-wait-badge.attn-approval { background: color-mix(in srgb, var(--brand, #f97316) 16%, transparent); color: var(--brand, #f97316); }
+.session-wait-badge.attn-approval { background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand); }
 .session-wait-badge.attn-failed { background: rgba(229, 72, 77, 0.14); color: #e5484d; }
 .session-wait-badge.attn-ready { background: rgba(63, 182, 123, 0.14); color: #3fb67b; }
 .session-attn-badge.attn-snoozed { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); color: var(--sidebar-muted, var(--muted)); }
@@ -1162,7 +1162,7 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
   font-weight: 600;
   color: var(--sidebar-muted, var(--muted));
 }
-.priority-section--needs > .priority-section-toggle .priority-section-count { color: var(--brand, #f97316); }
+.priority-section--needs > .priority-section-toggle .priority-section-count { color: var(--brand); }
 
 .priority-working-row {
   display: flex;
@@ -1198,7 +1198,7 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
 .priority-more-btn:hover,
 .pinned-more-btn:hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
 
-.chat-snooze-btn.active { color: var(--brand, #f97316); }
+.chat-snooze-btn.active { color: var(--brand); }
 
 .pm-undo-toast {
   position: fixed;
@@ -1222,7 +1222,7 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
   border: 0;
   border-radius: 6px;
   padding: 4px 10px;
-  background: color-mix(in srgb, var(--brand, #f97316) 18%, transparent);
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
   color: var(--text, #f4f4f5);
   font: inherit;
   font-weight: 700;
