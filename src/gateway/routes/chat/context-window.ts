@@ -144,44 +144,41 @@ export function safeTokenSessionFileName(sessionId: string): string {
 
 export const rawToolTokenCache = new Map<string, { size: number; mtimeMs: number; tokens: number }>();
 
-export function estimateToolObservationRawTokens(sessionId: string, profile: { tokenizer: any }): { tokens: number; bytes: number; files: number } {
-  let tokens = 0;
-  let bytes = 0;
-  let files = 0;
-  try {
-    const dir = path.join(getConfig().getConfigDir(), 'tool-observations', 'raw', safeTokenSessionFileName(sessionId));
-    if (!fs.existsSync(dir)) return { tokens, bytes, files };
-    for (const name of fs.readdirSync(dir)) {
-      const full = path.join(dir, name);
+export async function estimateToolObservationRawTokens(sessionId: string, profile: { tokenizer: any }) {
+  const totals = { tokens: 0, bytes: 0, files: 0 };
+  const dir = path.join(getConfig().getConfigDir(), 'tool-observations', 'raw', safeTokenSessionFileName(sessionId));
+  let names: string[];
+  try { names = await fs.promises.readdir(dir); } catch { return totals; }
+  // Even cache hits used to stat hundreds of files synchronously per changed
+  // thread. Keep only a few reads in flight, not one promise per directory entry.
+  let next = 0;
+  async function scan() {
+    while (next < names.length) {
+      const full = path.join(dir, names[next++]);
       let st: fs.Stats;
-      try { st = fs.statSync(full); } catch { continue; }
+      try { st = await fs.promises.stat(full); } catch { continue; }
       if (!st.isFile()) continue;
-      files += 1;
-      bytes += st.size;
-      // Raw tool-result files are immutable once written; re-reading and
-      // tokenizing every one on each context-window poll cost ~1s of main
-      // thread per poll on long sessions. Cache by path + size + mtime.
-      const cacheKey = `${full}\u0000${String(profile.tokenizer || '')}`;
-      const cachedTokens = rawToolTokenCache.get(cacheKey);
-      if (cachedTokens && cachedTokens.size === st.size && cachedTokens.mtimeMs === st.mtimeMs) {
-        tokens += cachedTokens.tokens;
+      totals.files++;
+      totals.bytes += st.size;
+      const key = `${full}\u0000${String(profile.tokenizer || '')}`;
+      const hit = rawToolTokenCache.get(key);
+      if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+        totals.tokens += hit.tokens;
         continue;
       }
-      let fileTokens = 0;
       try {
-        fileTokens = estimateTextTokensForModel(fs.readFileSync(full, 'utf-8'), profile.tokenizer);
-      } catch {
-        fileTokens = Math.ceil(st.size / 3.5);
-      }
-      tokens += fileTokens;
-      rawToolTokenCache.set(cacheKey, { size: st.size, mtimeMs: st.mtimeMs, tokens: fileTokens });
-      if (rawToolTokenCache.size > 20_000) {
-        const oldest = rawToolTokenCache.keys().next().value;
-        if (oldest !== undefined) rawToolTokenCache.delete(oldest);
-      }
+        const tokens = estimateTextTokensForModel(await fs.promises.readFile(full, 'utf8'), profile.tokenizer);
+        totals.tokens += tokens;
+        rawToolTokenCache.set(key, { size: st.size, mtimeMs: st.mtimeMs, tokens });
+        if (rawToolTokenCache.size > 20_000) {
+          const oldest = rawToolTokenCache.keys().next().value;
+          if (oldest !== undefined) rawToolTokenCache.delete(oldest);
+        }
+      } catch { totals.tokens += Math.ceil(st.size / 3.5); }
     }
-  } catch {}
-  return { tokens, bytes, files };
+  }
+  await Promise.all(Array.from({ length: Math.min(4, names.length) }, scan));
+  return totals;
 }
 
 export function estimateStoredThreadFootprint(
@@ -205,16 +202,29 @@ export function estimateStoredThreadFootprint(
     String(profile?.tokenizer ?? ''),
   ].join('|');
   const cachedFootprint = storedThreadFootprintCache.get(sessionId);
-  if (cachedFootprint && cachedFootprint.key === footprintKey) return cachedFootprint.value;
+  if (cachedFootprint && cachedFootprint.key === footprintKey) return Promise.resolve(cachedFootprint.value);
   const value = computeStoredThreadFootprint(sessionId, session, profile, observationSnapshot);
-  if (storedThreadFootprintCache.size > 200) storedThreadFootprintCache.clear();
+  // Share matching polls while pending. A late failure must not evict a newer revision.
+  if (storedThreadFootprintCache.size >= 200 && !cachedFootprint) {
+    const oldest = storedThreadFootprintCache.keys().next().value;
+    if (oldest !== undefined) storedThreadFootprintCache.delete(oldest);
+  }
   storedThreadFootprintCache.set(sessionId, { key: footprintKey, value });
+  // Keep just the numeric result, not a settled promise carrying request-local context.
+  void value.then(result => {
+    if (storedThreadFootprintCache.get(sessionId)?.value === value) {
+      storedThreadFootprintCache.set(sessionId, { key: footprintKey, value: result });
+    }
+  }, () => {
+    if (storedThreadFootprintCache.get(sessionId)?.value === value) storedThreadFootprintCache.delete(sessionId);
+  });
   return value;
 }
 
-const storedThreadFootprintCache = new Map<string, { key: string; value: ReturnType<typeof computeStoredThreadFootprint> }>();
+type PendingFootprint = ReturnType<typeof computeStoredThreadFootprint>;
+const storedThreadFootprintCache = new Map<string, { key: string; value: PendingFootprint | Awaited<PendingFootprint> }>();
 
-function computeStoredThreadFootprint(
+async function computeStoredThreadFootprint(
   sessionId: string,
   session: any,
   profile: { tokenizer: any },
@@ -243,7 +253,7 @@ function computeStoredThreadFootprint(
   }
   const sessionJsonTokens = estimateJsonTokensForModel(session, profile);
   const toolObservationStoredTokens = observationSnapshot.storedObservationTokens;
-  const raw = estimateToolObservationRawTokens(sessionId, profile);
+  const raw = await estimateToolObservationRawTokens(sessionId, profile);
   return {
     visibleChatTokens,
     processEntryTokens,

@@ -1,3 +1,4 @@
+import { isResumeChannel, persistedResumeChannel, type ResumeChannel } from './session-resume-channel';
 /**
  * session.ts - Simple session state for Prometheus v2
  *
@@ -452,6 +453,7 @@ export interface SessionSummary {
   preview: string;
   /** Origin of the most recent user-facing turn, for inline session lists. */
   lastOrigin?: SessionOriginSummary;
+  resumeChannel?: ResumeChannel | null; // undefined = legacy row, null = no picker channel
   creativeMode?: CreativeMode | null;
   canvasProjectRoot?: string | null;
   canvasProjectLabel?: string | null;
@@ -1186,6 +1188,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     // index fast path by falling back to the known session channel instead of
     // forcing a full transcript-corpus rebuild during the first list request.
     lastOrigin: normalizeSessionOriginSummary(input?.lastOrigin, channel),
+    resumeChannel: input.resumeChannel === null || isResumeChannel(input.resumeChannel) ? input.resumeChannel : undefined,
     creativeMode: normalizeCreativeMode(input?.creativeMode),
     canvasProjectRoot: typeof input?.canvasProjectRoot === 'string' && input.canvasProjectRoot.trim()
       ? input.canvasProjectRoot
@@ -1470,6 +1473,7 @@ function buildSessionSummary(session: Session): SessionSummary {
     title,
     preview,
     lastOrigin: getLatestSessionOrigin(session.history, channel),
+    resumeChannel: persistedResumeChannel(session.id, session.channel, session.history),
     creativeMode: session.creativeMode || null,
     canvasProjectRoot: session.canvasProjectRoot || null,
     canvasProjectLabel: session.canvasProjectLabel || null,
@@ -1569,6 +1573,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       title,
       preview,
       lastOrigin: getLatestSessionOrigin(history, channel),
+      resumeChannel: persistedResumeChannel(sessionId, data?.channel || channel, history),
       creativeMode: normalizeCreativeMode(data?.creativeMode),
       canvasProjectRoot: typeof data?.canvasProjectRoot === 'string' && data.canvasProjectRoot.trim()
         ? data.canvasProjectRoot
@@ -1612,7 +1617,7 @@ function isStaleIndexedSummary(summary: SessionSummary): boolean {
   if (isCommandTitleText(summary.title)) return true;
   if (!(summary.messageCount > 0)) return false;
   const preview = String(summary.preview || '').trim();
-  return summary.lastModel === undefined
+  return summary.resumeChannel === undefined || summary.lastModel === undefined
     || !summary.lastMessageAt
     || !preview
     // Legacy rows copied the title into the preview. A one-message chat

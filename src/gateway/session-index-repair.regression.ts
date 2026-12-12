@@ -62,12 +62,12 @@ async function main(): Promise<void> {
     // index renames. Background reconcile must re-add it.
     writeSession(sessionDir, 'web_crash_orphan', {
       channel: 'web', createdAt: now - 2_000, lastActiveAt: now - 2_000,
-      history: [{ role: 'user', content: 'saved right before a crash', timestamp: now - 2_000 }, assistant],
+      history: [{ role: 'user', channel: 'telegram', content: 'saved right before a crash', timestamp: now - 2_000 }, assistant],
     }, now);
 
     const indexRow = (id: string, extra: Record<string, unknown>) => ({
       id, channel: 'web', createdAt: now - 10_000, lastActiveAt: now - 1_000, lastMessageAt: now - 1_000,
-      lastModelVersion: 2, lastModel: { providerId: 'anthropic', model: 'claude-opus-5-5' }, ...extra,
+      resumeChannel: null, lastModelVersion: 2, lastModel: { providerId: 'anthropic', model: 'claude-opus-5-5' }, ...extra,
     });
     const indexPath = path.join(sessionDir, '_index.json');
     fs.writeFileSync(indexPath, JSON.stringify({
@@ -102,6 +102,7 @@ async function main(): Promise<void> {
     assert.equal(index.summaries.web_one_msg.title, longText.slice(0, 60), 'one-message preview==title row is not re-read');
     assert.equal(index.summaries.web_healthy.title, 'hello there', 'healthy rows are left as-is');
     assert.equal(index.summaries.web_old_unindexed, undefined, 'older unindexed transcripts are not scanned in');
+    assert.equal(index.summaries.web_crash_orphan?.resumeChannel, 'telegram', 'recovered row indexes its picker channel');
     assert.ok(index.summaries.web_crash_orphan, 'transcript newer than the index is recovered into it');
     assert.ok(index.summaries.web_live, 'a live save during reconcile is not lost');
 
