@@ -54,9 +54,14 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
   async function apply() {
     if (await commit(levels[+range.value].value) === false) paint(start);
   }
+  // Keyboard steps only preview; pointer release or Enter commits.
+  let dragging = false;
   range.oninput = () => paint(+range.value);
-  range.onchange = apply;
-  range.onpointercancel = () => paint(start);
+  range.onpointerdown = () => { dragging = true; };
+  range.onpointerup = () => { if (dragging) { dragging = false; apply(); } };
+  range.onchange = () => { if (dragging) { dragging = false; apply(); } };
+  range.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } };
+  range.onpointercancel = () => { dragging = false; paint(start); };
   paint(start);
 }
 
@@ -211,6 +216,7 @@ export function permissionPreview(foot, root, shield, close) {
         panel.inert = true;
         if (await shield.applyMode(selected)) { if (panel.isConnected) close(); return; }
         note.textContent = 'Change not confirmed. Reopen permissions to refresh.';
+        panel.inert = false;
       });
       rail(track, modes, current, preview, 'Permissions'); preview(current);
     } catch { note.textContent = 'Could not read permissions. Open Settings → Security.'; }

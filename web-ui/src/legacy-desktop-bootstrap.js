@@ -3196,7 +3196,7 @@ function _renderDesktopSwitcherQuick(state, controller = _desktopSwitcherControl
   // Don't make cloud models wait on local model discovery.
   Promise.all(groups.filter(g => g.provider !== 'ollama').map(load)).then(draw);
   const local = groups.find(g => g.provider === 'ollama');
-  if (local) load(local).then(() => { if (main.querySelector('.ep-picker')?.dataset.tab === 'ollama' || main.querySelector('.ep-search input')?.value) draw(); });
+  if (local) load(local).then(() => { if (!_desktopPickerBusy(main) && (main.querySelector('.ep-picker')?.dataset.tab === 'ollama' || main.querySelector('.ep-search input')?.value)) draw(); });
 }
 
 async function _renderDesktopSwitcherProviders(state, controller = _desktopSwitcherController()) {
@@ -3302,6 +3302,15 @@ function _renderDesktopSwitcherSpeed(state, controller = _desktopSwitcherControl
   }));
 }
 
+// A redraw remounts the picker, so leave it alone while the user is inside it.
+function _desktopPickerBusy(main) {
+  const picker = main?.querySelector('.ep-picker');
+  if (!picker) return false;
+  if (picker.querySelector('.ep-permissions')) return true;
+  const focused = document.activeElement;
+  return Boolean(focused && picker.contains(focused) && !focused.matches('.ep-search input'));
+}
+
 function _openDesktopSwitcher(controller) {
   const popover = controller?.popover;
   if (!popover) return;
@@ -3315,7 +3324,7 @@ function _openDesktopSwitcher(controller) {
     if (openToken !== _desktopSwitcherOpenToken) return;
     if (controller.popover?.style.display === 'none') return;
     if (controller.popover?.dataset.modelSwitcherView !== 'quick') return;
-    if (!controller.main?.querySelector('.ep-picker')?.inert) _renderDesktopSwitcherQuick(state, controller);
+    if (!controller.main?.querySelector('.ep-picker')?.inert && !_desktopPickerBusy(controller.main)) _renderDesktopSwitcherQuick(state, controller);
   }).catch((err) => {
     if (openToken !== _desktopSwitcherOpenToken) return;
     if (controller.popover?.style.display === 'none') return;
