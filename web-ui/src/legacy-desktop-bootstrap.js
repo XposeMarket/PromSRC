@@ -3308,7 +3308,7 @@ function _desktopPickerBusy(main) {
   if (!picker) return false;
   if (picker.querySelector('.ep-permissions')) return true;
   const focused = document.activeElement;
-  return Boolean(focused && picker.contains(focused) && !focused.matches('.ep-search input'));
+  return Boolean(focused && picker.contains(focused) && !focused.closest('.ep-search, .ep-tabs'));
 }
 
 function _openDesktopSwitcher(controller) {

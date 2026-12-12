@@ -44,7 +44,7 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
   range.setAttribute('aria-label', title);
   const labels = node(root, 'div', 'ep-labels');
   const controls = levels.map(({ label }, i) => button(labels, '', label, `${title}: ${label}`, () => { paint(i); apply(); }));
-  const start = Math.max(0, levels.findIndex(l => l.value === value));
+  let start = Math.max(0, levels.findIndex(l => l.value === value));
   function paint(i) {
     range.value = String(i);
     range.setAttribute('aria-valuetext', levels[i].label);
@@ -52,7 +52,10 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
     controls.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
   }
   async function apply() {
-    if (await commit(levels[+range.value].value) === false) paint(start);
+    const next = +range.value;
+    if (next === start) return;
+    if (await commit(levels[next].value) === false) paint(start);
+    else start = next;
   }
   // Keyboard steps only preview; pointer release or Enter commits.
   let dragging = false;
@@ -60,7 +63,8 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
   range.onpointerdown = () => { dragging = true; };
   range.onpointerup = () => { if (dragging) { dragging = false; apply(); } };
   range.onchange = () => { if (dragging) { dragging = false; apply(); } };
-  range.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } };
+  range.onblur = () => { dragging = false; };
+  range.onkeydown = e => { dragging = false; if (e.key === 'Enter') { e.preventDefault(); apply(); } };
   range.onpointercancel = () => { dragging = false; paint(start); };
   paint(start);
 }
@@ -70,6 +74,7 @@ export function mountPicker(host, opts) {
   const previous = host.querySelector('.ep-picker');
   const query = previous?.querySelector('input[type=search]')?.value || '';
   const oldTab = previous?.dataset.tab;
+  const tabFocus = [...(previous?.querySelectorAll('.ep-tabs button') || [])].indexOf(document.activeElement);
   const root = document.createElement('div');
   root.className = 'ep-picker';
   host.replaceChildren(root);
@@ -187,7 +192,7 @@ export function mountPicker(host, opts) {
   }
   opts.extra?.(foot, root);
   draw();
-  input.focus({ preventScroll: true });
+  (tabs.querySelectorAll('button')[tabFocus] || input).focus({ preventScroll: true });
   return root;
 }
 
@@ -214,9 +219,11 @@ export function permissionPreview(foot, root, shield, close) {
       }
       const apply = button(panel, 'ep-review', '', 'Apply permissions to all chats', async () => {
         panel.inert = true;
-        if (await shield.applyMode(selected)) { if (panel.isConnected) close(); return; }
+        try {
+          if (await shield.applyMode(selected)) { if (panel.isConnected) close(); return; }
+        } catch { /* Unknown result: never retry a permission change automatically. */ }
+        finally { panel.inert = false; }
         note.textContent = 'Change not confirmed. Reopen permissions to refresh.';
-        panel.inert = false;
       });
       rail(track, modes, current, preview, 'Permissions'); preview(current);
     } catch { note.textContent = 'Could not read permissions. Open Settings → Security.'; }
