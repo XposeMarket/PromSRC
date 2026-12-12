@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { literalCommand, ARGV_SUFFIX } from '../process/literal-command';
+import { literalCommand, literalStatements, ARGV_SUFFIX } from '../process/literal-command';
 import path from 'path';
 import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
@@ -550,12 +550,18 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
       // ['-e', '...']), describe one command. Rejecting it cost a full model
       // round trip every time (harness bench 2026-11-30). The shell form is the
       // primary one, and deny/approval checks run on exactly what executes.
-      if (action === 'run' && commandUsed && args.command && (args.program != null || args.argv != null || args.search != null)) {
-        delete args.program; delete args.argv; delete args.search;
+      if (action === 'run' && commandUsed && args.command && args.search == null && typeof args.program === 'string' && Array.isArray(args.argv)) {
+        const source = String(args.command).trim();
+        const rows = literalStatements(source);
+        const expected = [args.program, ...args.argv];
+        if (rows?.length === 1 && rows[0].text === source && !/^["']/.test(source)
+          && rows[0].words.length === expected.length && rows[0].words.every((word, i) => word === expected[i])) {
+          delete args.program; delete args.argv;
+        }
       }
       // A literal run never uses a shell: a placeholder shell ("powershell") sent
       // with program/argv is not a conflicting request.
-      if (!args.command && (args.program != null || args.search != null) && typeof args.shell === 'string' && !args.elevated && !args.pty && !args.stdin && !args.visible) delete args.shell;
+      if (!args.command && (args.program != null || args.search != null) && (args.shell === 'powershell' || args.shell === '') && !args.elevated && !args.pty && !args.stdin && !args.visible) delete args.shell;
     }
 
     if (args.program != null || args.argv != null || args.search != null) {
