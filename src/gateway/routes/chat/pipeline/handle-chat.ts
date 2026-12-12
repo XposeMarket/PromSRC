@@ -5965,6 +5965,9 @@ Do not produce prose. Use the canonical thread tool now.` });
         }
 
         if (progressState.manualStepAdvance) {
+          if (turnOwnsActiveGoal && !isTaskSession && note && progressState.items[stepCursor]) {
+            progressState.items[stepCursor].note = note.replace(/\s+/g, ' ').slice(0, 700);
+          }
           advanceProgressStep('step_done');
         }
 
@@ -5976,9 +5979,6 @@ Do not produce prose. Use the canonical thread tool now.` });
           tool_call_id: toolCallId || undefined,
           content: completionSummary,
         });
-        if (turnOwnsActiveGoal && !isTaskSession && note && progressState.items[stepCursor]) {
-          progressState.items[stepCursor].note = note.replace(/\s+/g, ' ').slice(0, 700);
-        }
         markProgressStepResult(true, toolName);
         resetProgressRoundStats();
         continue;

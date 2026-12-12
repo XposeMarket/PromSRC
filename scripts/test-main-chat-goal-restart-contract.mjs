@@ -135,6 +135,15 @@ try {
   assert.equal(resumed.goal?.restartCheckpoint?.planId, originalPlan.id);
   assert.equal(resumed.goal?.restartCheckpoint?.activeStepIndex, 1);
 
+  const boundary = goalRuntime.recordMainChatGoalContinuationBoundary(sessionId, resumed.goal.id, {
+    successfulToolCalls: 1, meaningfulToolCalls: 1, failedToolCalls: 0,
+  });
+  assert.ok(boundary.shouldContinue);
+  assert.equal(boundary.goal.restartCheckpoint.planId, originalPlan.id);
+  assert.equal(goalRuntime.findResumableGoalTurnPlan(boundary.goal)?.id, originalPlan.id,
+    'productive continuation must restore the checkpoint plan, not the newer decoy');
+  assert.match(goalRuntime.buildMainChatGoalContinuationPrompt(boundary.goal), /evidence: inspection complete/);
+
   sessions.flushSession(sessionId);
   const durable = JSON.parse(fs.readFileSync(path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus', 'sessions', `${sessionId}.json`), 'utf8'));
   assert.equal(durable.mainChatGoal.restartCheckpoint.planId, originalPlan.id, 'flushed session must durably retain plan identity');

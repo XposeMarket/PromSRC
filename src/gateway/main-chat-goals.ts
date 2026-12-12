@@ -557,18 +557,16 @@ function shouldResumeExistingTurnPlan(goal: MainChatGoalState): boolean {
 }
 
 export function findResumableGoalTurnPlan(goal: MainChatGoalState): MainChatGoalTurnPlan | null {
-  if (!shouldResumeExistingTurnPlan(goal)) {
-    // A productive boundary advances turnsUsed without closing the durable plan.
-    const latest = goal.turnPlans?.at(-1);
-    return goal.status === 'active' && latest?.source === 'declared' && isOpenGoalTurnPlan(latest) ? latest : null;
-  }
-  const plans = Array.isArray(goal.turnPlans) ? [...goal.turnPlans] : [];
+  const plans = goal.turnPlans || [];
   if (!plans.length) return null;
   const checkpointPlanId = String(goal.restartCheckpoint?.planId || '').trim();
-  if (checkpointPlanId) {
-    const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
-    if (checkpointPlan) return checkpointPlan;
+  const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
+  if (!shouldResumeExistingTurnPlan(goal)) {
+    // A productive boundary keeps the checkpoint even when a newer plan exists.
+    const candidate = checkpointPlan || plans.at(-1);
+    return goal.status === 'active' && candidate?.source === 'declared' && isOpenGoalTurnPlan(candidate) ? candidate : null;
   }
+  if (checkpointPlan) return checkpointPlan;
   const nextTurn = Number(goal.turnsUsed || 0) + 1;
   const exact = [...plans].reverse().find((plan) => Number(plan.turnNumber) === nextTurn && isOpenGoalTurnPlan(plan));
   if (exact) return exact;

@@ -5,7 +5,8 @@ import path from 'node:path';
 
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-owner-feedback-'));
-  process.env.PROMETHEUS_DATA_DIR = root;
+  for (const key of ['PROMETHEUS_APP_DATA_DIR', 'PROMETHEUS_DATA_DIR', 'APPDATA', 'USERPROFILE', 'HOME']) process.env[key] = root;
+  process.env.PROMETHEUS_CONFIG_PATH = path.join(root, 'config.json');
   process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
   try {
     process.env.PROMETHEUS_APP_ROOT = root;
@@ -26,15 +27,33 @@ async function main() {
     assert.match(source,/if \(completion.accepted\) \{\s*goalLifecycleClosed = true;/);
     const sid = 'goal_owner_test';
     const id = g.handleMainChatGoalCommand(sid, '/goal Verify test artifact').goal!.id;
-    g.recordMainChatGoalTurnPlanProgress(sid, {source:'declared',activeIndex:1,items:[{text:'Check artifact',status:'done',note:'Digest verified'},{text:'Obsolete second check',status:'in_progress'}]},id);
+    const { SkillsManager } = require('./skills-runtime/skills-manager');
+    require('./routes/chat.router').initChatRouter({ skillsManager: new SkillsManager(root), telegramChannel: null, cronScheduler: null });
+    const client = require('../agents/ollama-client').getOllamaClient();
+    const { handleChat } = require('./routes/chat/pipeline/handle-chat');
+    const calls = [
+      ['declare_plan', { steps: ['Check artifact digest', 'Check artifact size'] }],
+      ['complete_plan_step', { note: 'Digest verified' }],
+      ['complete_plan_step', { note: 'Size verified' }],
+    ] as const;
+    let round = 0;
+    client.chatWithThinking = async () => {
+      const call = calls[round++];
+      return call ? { message: { role: 'assistant', content: '', tool_calls: [{ id: `call_${round}`, type: 'function', function: { name: call[0], arguments: call[1] } }] } }
+        : { message: { role: 'assistant', content: 'Artifact checks finished.' } };
+    };
+    await handleChat('Check the artifact digest and size', sid, () => {});
+    assert.ok(sessions.flushSession(sid));
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'sessions', sid + '.json'), 'utf8')).mainChatGoal;
+    assert.deepEqual(saved.turnPlans[0].steps.map(({ id, status, note }: any) => [id, status, note]), [
+      ['p1', 'done', 'Digest verified'], ['p2', 'done', 'Size verified'],
+    ]);
     assert.equal(g.recordMainChatGoalDeniedAction(sid,{toolName:'fixture',reason:'Denied fixture',safeAlternative:'Read local artifact'})?.deniedActions?.at(-1)?.toolName,'fixture');
     for (let n=0;n<2;n++) {
       const boundary = g.recordMainChatGoalContinuationBoundary(sid,id,{successfulToolCalls:1,meaningfulToolCalls:1,failedToolCalls:0});
       assert.ok(boundary.shouldContinue);
-      assert.match(g.buildMainChatGoalContinuationPrompt(boundary.goal!),/evidence: Digest verified/);
-      assert.equal(g.findResumableGoalTurnPlan(boundary.goal!)?.activeIndex,1);
+      assert.equal(g.findResumableGoalTurnPlan(boundary.goal!), null, 'completed plan must not reopen');
     }
-    assert.match(source,/progressState\.items\[stepCursor\]\.note = note/);
     assert.ok(source.includes('note: item.note') && source.includes('note: step.note'));
     const attempt = {note:'Artifact verified',stepsTaken:['Checked digest']};
     assert.equal((await g.completeMainChatGoalFromOwner(sid,'wrong',attempt)).accepted,false);
@@ -42,7 +61,7 @@ async function main() {
     const result = await g.completeMainChatGoalFromOwner(sid,id,attempt);
     assert.equal(result.accepted,true);
     assert.equal(result.goal?.status,'done');
-    assert.deepEqual(result.goal?.turnPlans?.[0].steps.map(s=>s.status),['done','skipped']);
+    assert.deepEqual(result.goal?.turnPlans?.[0].steps.map(s=>s.status),['done','done']);
     assert.equal((await g.completeMainChatGoalFromOwner(sid,id,attempt)).accepted,false);
     assert.ok(sessions.flushSession(sid));
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'sessions',sid+'.json'),'utf8')).mainChatGoal.status,'done');
@@ -57,4 +76,4 @@ async function main() {
     console.log('goal owner feedback, denial record, isolation, stale ID, completion persistence and blocker: PASS');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+main().then(() => process.exit(0), e => { console.error(e); process.exit(1); });
