@@ -18,6 +18,22 @@ try {
   assert.equal(fix(link.replace('/', '\\')), expected);
   for (const s of ['![x](../tower.png)', '![x](/captures/tower.png)', '![x](https://example.org/tower.png)', '![x](missing.png)', '`'+link+'`', '```md\n'+link+'\n```']) assert.equal(fix(s), s);
   assert.equal(backgroundMedia(link, cwd, path.join(root,'another')), link);
+  const special = path.join(root, 'game#2');
+  fs.mkdirSync(special);
+  for (const name of ['a.png', 'my shot.png', 'x).png']) fs.writeFileSync(path.join(special, name), 'image');
+  const repair = s => backgroundMedia(s, special, root);
+  assert.equal(repair('![x](a.png "a title")'), '![x](game%232/a.png "a title")');
+  for (const dest of ['<my shot.png>', 'my%20shot.png']) assert.equal(repair(`![x](${dest})`), '![x](game%232/my%20shot.png)');
+  assert.equal(repair('![x](<x).png>)'), '![x](game%232/x%29.png)');
+  for (const dest of ['%2E%2E/game%232/a.png', '%2Fa.png', 'bad%ZZ.png']) assert.equal(repair(`![x](${dest})`), `![x](${dest})`);
+  for (const code of ['before ``one\n`two ' + link + '\nend``', `~~~md\n~~~~ not a closer\n${link}\n~~~~  `]) {
+    for (const newline of ['\n', '\r\n']) {
+      const literal = code.replaceAll('\n', newline) + newline;
+      assert.equal(fix(literal + link), literal + expected);
+    }
+  }
+  const missing = Array.from({ length: 33 }, (_, i) => `![x](missing${i}.png)\n`).join('');
+  assert.equal(fix(missing + link), missing + expected);
   fs.mkdirSync(path.join(root,'captures'));
   fs.writeFileSync(path.join(root,'captures','tower.png'), 'existing');
   assert.equal(fix(link), link);

@@ -1768,7 +1768,18 @@ export function backgroundStatus(backgroundId: string): EphemeralBackgroundStatu
   return backgroundPublicStatus(rec);
 }
 
+const statusMedia = new WeakMap<EphemeralBackgroundRecord, { source: string; result: string }>();
 function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgroundStatus {
+  let result = rec.result;
+  if (result?.includes('![')) {
+    const cached = statusMedia.get(rec);
+    if (cached?.source === result) result = cached.result;
+    else {
+      const source = result;
+      result = backgroundMedia(source, rec.workDir, getConfig().getWorkspacePath());
+      statusMedia.set(rec, { source, result });
+    }
+  }
   return {
     id: rec.id,
     state: rec.state,
@@ -1793,7 +1804,7 @@ function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgr
     startedAt: rec.startedAt,
     completedAt: rec.completedAt,
     // Also repair pre-fix executions when reopening an agent sheet.
-    result: rec.result?.includes('![') ? backgroundMedia(rec.result, rec.workDir, getConfig().getWorkspacePath()) : rec.result,
+    result,
     error: rec.error,
     mergedAt: rec.mergedAt,
   };
