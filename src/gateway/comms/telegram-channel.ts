@@ -32,6 +32,7 @@ import { isPublicDistributionBuild } from '../../runtime/distribution.js';
 import { resolveGatewayAuthToken } from '../gateway-auth';
 import { getLinkedSession, unlinkTelegramSession, getLastMainSessionId, linkTelegramSession, setModelBusy, setSessionChannelHint, getSessionChannelHint } from './broadcaster';
 import { getCreativeMode, getSession, sessionExists, type Session } from '../session';
+import { latestTelegramResumeId } from './telegram-auto-resume';
 import { getProject, listProjects, type Project } from '../projects/project-store.js';
 import {
   registerLiveRuntime,
@@ -543,7 +544,8 @@ export class TelegramChannel {
       return linked;
     }
 
-    const latestTelegram = this.listResumeSessionsByChannel('telegram', userId)[0]?.sessionId;
+    const latestTelegram = latestTelegramResumeId(userId, session =>
+      this.isResumeCandidateSession(session, userId) && this.getResumeSessionChannel(session) === 'telegram');
     if (latestTelegram) {
       linkTelegramSession(userId, latestTelegram);
       if (typeof chatId === 'number' && Number.isFinite(chatId)) {

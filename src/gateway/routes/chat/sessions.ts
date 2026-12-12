@@ -794,8 +794,10 @@ router.get('/api/sessions/:id/context-window', requireSafeSessionParam, async (r
     const currentInputTokens = messageTokens + toolTokens;
     const session = getSession(id);
     const observationSnapshot = readToolObservationSnapshot(id, 512, profile.tokenizer);
-    const storedThread = estimateStoredThreadFootprint(id, session, profile, observationSnapshot);
-    const modelUsage = await aggregateSessionModelUsage(id);
+    const [storedThread, modelUsage] = await Promise.all([
+      estimateStoredThreadFootprint(id, session, profile, observationSnapshot),
+      aggregateSessionModelUsage(id),
+    ]);
     const toolUsage = observationSnapshot.usage;
     const currentState = buildContextWindowCurrentState({
       sessionId: id,

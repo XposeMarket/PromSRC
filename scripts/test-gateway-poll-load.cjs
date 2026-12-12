@@ -1,0 +1,91 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-poll-load-'));
+for (const key of ['PROMETHEUS_APP_DATA_DIR', 'PROMETHEUS_DATA_DIR', 'PROMETHEUS_WORKSPACE_DIR', 'HOME', 'USERPROFILE', 'APPDATA']) process.env[key] = root;
+process.env.PROMETHEUS_CONFIG_PATH = path.join(root, 'config.json');
+
+async function main() {
+  const config = require('../src/config/config.ts').getConfig();
+  config.getConfigDir = config.getWorkspacePath = () => root;
+  const sessions = require('../src/gateway/session.ts');
+  const meter = require('../src/gateway/routes/chat/context-window.ts');
+  const { TelegramChannel } = require('../src/gateway/comms/telegram-channel.ts');
+  const bridge = require('../src/gateway/comms/broadcaster.ts');
+  const dir = sessions.getSessionStorageDirectory();
+  assert.equal(dir, path.join(root, 'sessions'));
+  const raw = path.join(root, 'tool-observations', 'raw', 'long_thread');
+  fs.mkdirSync(raw, { recursive: true });
+  const text = 'abcdefghij'.repeat(1000);
+  for (let i = 0; i < 229; i++) fs.writeFileSync(path.join(raw, String(i)), text);
+  fs.mkdirSync(path.join(raw, 'ignore-subdirectory'));
+  const original = fs.promises.readFile;
+  let reads = 0, active = 0, peak = 0, ticks = 0;
+  fs.promises.readFile = async function(file, ...args) {
+    if (path.dirname(String(file)) !== raw) return original.call(this, file, ...args);
+    reads++; peak = Math.max(peak, ++active);
+    try { return await original.call(this, file, ...args); } finally { active--; }
+  };
+  const session = { history: [], lastActiveAt: 1 };
+  const get = (tokenizer = 'heuristic') => meter.estimateStoredThreadFootprint('long_thread', session, { tokenizer }, { storedObservationTokens: 27 });
+  const pulse = setInterval(() => ticks++, 1);
+  const sync = {};
+  for (const key of ['readdirSync', 'readFileSync', 'statSync']) {
+    sync[key] = fs[key];
+    fs[key] = function(file, ...args) {
+      if (String(file).startsWith(raw)) throw new Error('sync raw I/O: ' + key);
+      return sync[key].call(this, file, ...args);
+    };
+  }
+  let result;
+  try {
+    const values = await Promise.all([get(), get(), get(), get()]);
+    result = values[0];
+    assert.ok(values.every(value => value === result));
+    assert.equal(result.rawToolResultFiles, 229);
+    assert.equal(result.rawToolResultBytes, 229 * text.length);
+    assert.equal(result.rawToolResultTokens, 229 * 2500);
+    assert.equal(result.fullStoredThreadTokens, result.sessionJsonTokens + 27 + 229 * 2500);
+    assert.equal(reads, 229);
+    assert.ok(peak <= 4 && ticks > 0);
+  } finally { clearInterval(pulse); Object.assign(fs, sync); fs.promises.readFile = original; }
+  console.log(`meter: 4 polls, ${reads} raw reads, peak ${peak}, ${ticks} heartbeat ticks`);
+  fs.writeFileSync(path.join(raw, '0'), 'short');
+  session.lastActiveAt++;
+  assert.equal((await get()).rawToolResultTokens, 228 * 2500 + 2);
+  assert.equal((await get('llama')).rawToolResultTokens, 228 * Math.ceil(text.length / 3.4) + 2);
+  assert.deepEqual(await meter.estimateToolObservationRawTokens('missing', { tokenizer: 'heuristic' }), { files: 0, tokens: 0, bytes: 0 });
+
+  const summaries = {};
+  function seed(id, channel, time, role = 'user') {
+    const row = { id, channel, createdAt: 1, lastActiveAt: time, messageCount: 1 };
+    summaries[id] = row;
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ ...row, history: [{ role, content: 'hello', timestamp: time }] }));
+  }
+  for (let i = 0; i < 120; i++) seed('mobile_' + i, 'mobile', 999);
+  seed('telegram_11_old', 'telegram', 10);
+  seed('telegram_11_new', 'telegram', 30);
+  seed('telegram_22_other', 'telegram', 80);
+  seed('telegram_11_empty', 'telegram', 90, 'assistant');
+  seed('hinted', 'web', 100);
+  bridge.setSessionChannelHint('hinted', { channel: 'telegram', userId: 22 });
+  seed('bridged', 'telegram', 50);
+  bridge.setSessionChannelHint('bridged', { channel: 'telegram', userId: 11 });
+  delete summaries.telegram_11_new;
+  fs.writeFileSync(path.join(dir, '_index.json'), JSON.stringify({ summaries, updatedAt: Date.now() }));
+  const channel = Object.create(TelegramChannel.prototype);
+  channel.listResumeSessions = () => { throw Error('auto-resume built the full menu'); };
+  assert.equal(channel.getTelegramSessionId(11), 'bridged');
+  bridge.linkTelegramSession(11, 'mobile_5');
+  assert.equal(channel.getTelegramSessionId(11), 'mobile_5');
+  bridge.unlinkTelegramSession(11);
+  bridge.setSessionChannelHint('bridged', { channel: 'telegram', userId: 22 });
+  assert.equal(channel.getTelegramSessionId(11), 'telegram_11_new');
+  assert.equal(channel.getTelegramSessionId(33), 'telegram_33');
+  for (let i = 0; i < 120; i++) assert.equal(sessions.getLoadedSession('mobile_' + i), undefined);
+  console.log('Telegram: zero unrelated mobile chats hydrated; recency, missing index row, owner, hints, fallback and linked path passed');
+}
+main().then(() => finish(0), error => { console.error(error); finish(1); });
+function finish(code) { fs.rmSync(root, { recursive: true, force: true }); process.exit(code); }
