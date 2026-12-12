@@ -24,6 +24,21 @@ async function main() {
   const turn = await adapter.runTurn({ ...base, text: mode }); assert.equal(turn.status, 'completed');
   assert.match(turn.finalText, mode === 'PERMISSION' ? /selected/ : mode === 'QUESTION' ? /answered/ : /accepted/);
  }
+ const fixtureCommand = (args: string[] = []) => ({ command: process.execPath, args: [path.join(__dirname, 'testkit/fake-acp.mjs'), ...args], source: 'fixture' });
+ const claw = new AcpAdapter('openclaw', { resolve: () => fixtureCommand() });
+ const failed = await claw.runTurn({ ...base, text: 'OPENCLAW_ERROR' });
+ assert.equal(failed.status, 'failed');
+ assert.equal(failed.error, 'Failed to authenticate');
+ assert.equal(failed.finalText, 'Partial reply.');
+ const quote = await claw.runTurn({ ...base, text: 'OPENCLAW_QUOTE' });
+ assert.equal(quote.status, 'completed');
+ assert.match(quote.finalText, /\[OpenClaw interruption\] Failed to authenticate is a diagnostic\./);
+ assert.equal((await claw.runTurn({ ...base, text: 'OPENCLAW_STOP' })).status, 'interrupted');
+ assert.equal((await adapter.runTurn({ ...base, text: 'OPENCLAW_ERROR' })).status, 'completed');
+ const silent = new AcpAdapter('hermes', { resolve: () => fixtureCommand(['--silent']), startupTimeoutMs: 250 });
+ const check = await silent.verify();
+ assert.equal(check.status, 'error');
+ assert.match(check.statusText, /timed out.*initializ/i);
  const missing = await adapter.runTurn({ ...base, upstreamSessionId: 'missing' }); assert.equal(missing.upstreamMissing, true);
  assert.equal((await adapter.runTurn({ ...base, text: 'CRASH' })).status, 'failed');
  let expired = false;
