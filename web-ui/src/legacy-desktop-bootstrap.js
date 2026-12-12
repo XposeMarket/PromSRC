@@ -383,15 +383,11 @@ function showMoreSessions() {
 function requestSessionSearch(query) {
   const rawQuery = String(query || '').trim();
   if (_sessionSearchTimer) clearTimeout(_sessionSearchTimer);
-  if (!rawQuery) {
-    _sessionSearchResults = [];
-    _sessionSearchLoading = false;
-    _sessionSearchError = '';
-    return;
-  }
   const seq = ++_sessionSearchSeq;
-  _sessionSearchLoading = true;
+  _sessionSearchResults = [];
+  _sessionSearchLoading = Boolean(rawQuery);
   _sessionSearchError = '';
+  if (!rawQuery) return;
   _sessionSearchTimer = setTimeout(async () => {
     try {
       const params = new URLSearchParams({ q: rawQuery, limit: '100', scope: 'all', includeAutomated: '1', state: _settledViewOpen ? 'settled' : 'active' });
@@ -1756,8 +1752,9 @@ function toggleSettledSessionsView() {
   document.getElementById('sidebarPriorityToggle')?.setAttribute('aria-pressed', 'false');
   _settledViewOpen = true;
   _sessionSearchQuery = '';
-  _sessionSearchResults = [];
-  _sessionSearchError = '';
+  requestSessionSearch('');
+  const search = document.getElementById('session-search');
+  if (search) search.value = '';
   _settledSessionsOffset = 0;
   _settledSessionsHasMore = false;
   renderSessionsList();
@@ -1767,8 +1764,9 @@ function toggleSettledSessionsView() {
 function closeSettledSessionsView() {
   _settledViewOpen = false;
   _sessionSearchQuery = '';
-  _sessionSearchResults = [];
-  _sessionSearchError = '';
+  requestSessionSearch('');
+  const search = document.getElementById('session-search');
+  if (search) search.value = '';
   renderSessionsList();
 }
 
@@ -2060,7 +2058,6 @@ function _renderPriorityPanel(el) {
   const activeSessions = (window.chatSessions || [])
     .filter((s) => _isPrioritySession(s) && !_isAgentContactSession(s))
     .sort((a, b) => _prioritySessionActivityTime(b) - _prioritySessionActivityTime(a));
-  ensureSidebarBranchMetadata(activeSessions.slice(0, 80));
   // Priority attention is not paginated behind newer ordinary chats. Every
   // working or unread session must remain visible in the Priority section.
   const prioritySessions = activeSessions.filter(_isPriorityAttentionSession);
@@ -2073,6 +2070,7 @@ function _renderPriorityPanel(el) {
     )
   ));
   const displayedChronologicalSessions = chronologicalCandidates.slice(0, _sessionShowCount);
+  ensureSidebarBranchMetadata([...prioritySessions, ...displayedChronologicalSessions]);
   const hasMorePrioritySessions = chronologicalCandidates.length > _sessionShowCount;
   const priorityHtml = prioritySessions.map((session) => renderChatSessionCard(session, {
     priority: true,
@@ -2101,7 +2099,7 @@ function _renderPriorityPanel(el) {
   const priorityControls = `
     ${hasMorePrioritySessions ? `<button class="sessions-show-more-btn" onclick="showMoreSessions()" style="width:100%;margin-top:8px;padding:8px 12px;background:rgba(249,115,22,0.12);border:1px solid rgba(249,115,22,0.30);color:var(--text);border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all 0.15s ease" onmouseover="this.style.background='rgba(249,115,22,0.20)'" onmouseout="this.style.background='rgba(249,115,22,0.12)'">+ Show more (${chronologicalCandidates.length - _sessionShowCount} more)</button>` : ''}
     <button class="sessions-show-more-btn settled-entry-btn" onclick="toggleSettledSessionsView()" style="width:100%;margin-top:8px;padding:8px 12px;background:transparent;border:1px solid var(--line);color:var(--sidebar-muted, var(--muted));border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all 0.15s ease" onmouseover="this.style.background='color-mix(in srgb, var(--pm-gold, var(--brand)) 10%, transparent)'" onmouseout="this.style.background='transparent'">Settled</button>`;
-  priorityContent.innerHTML = prioritySection + chronologicalSection + priorityControls;
+  setSidebarHtmlIfChanged(priorityContent, prioritySection + chronologicalSection + priorityControls);
   syncPriorityBell();
   void el;
 }
