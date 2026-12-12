@@ -76,7 +76,7 @@ import { clearTaskRunBinding, completeNextOpenTaskStep, getTaskRunBinding, mirro
 import { BackgroundTaskRunner } from '../../../tasks/background-task-runner';
 import { addVoiceWorkgroupWorker, loadVoiceWorkgroup } from '../../../voice/voice-workgroup-store';
 import { decidePostActionObservation, summarizeBrowserObservationState, summarizeDesktopObservationState, type PostActionObservationDecision, type BrowserObservationPageState, type DesktopObservationPacketState } from '../../../observation-policy';
-import { blockMainChatGoalFromOwner, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner } from '../../../main-chat-goals';
+import { blockMainChatGoalFromOwner, findResumableGoalTurnPlan, isMainChatGoalContinuation, recordMainChatGoalTurnPlanProgress, recordMainChatGoalDeniedAction, resolveMainChatGoalPolicy, snapshotMainChatGoal, completeMainChatGoalFromOwner } from '../../../main-chat-goals';
 import { listManagedTeams } from '../../../teams/managed-teams';
 import { setCurrentInternalWatchTurnContext } from '../../../internal-watch/internal-watch-policy';
 import { canExecuteToolCallsInParallel, executeToolCallsInParallel, findRepeatedToolCalls, partitionToolCallsForParallelExecution, type ParallelToolCall } from '../../../../tools/parallel-tool-calls.js';
@@ -1250,6 +1250,7 @@ export async function handleChatUntraced(
         index,
         text: item.text,
         status: item.status,
+        ...(turnOwnsActiveGoal && item.note ? { note: item.note } : {}),
       })),
     };
     sendSSE('progress_state', payload);
@@ -1571,26 +1572,10 @@ export async function handleChatUntraced(
   const seedProgressFromStoredGoalPlan = (): boolean => {
     if (!isHandleChatGoalContinuation) return false;
     const goal = snapshotMainChatGoal(sessionId);
-    const plans = Array.isArray(goal?.turnPlans) ? [...goal.turnPlans] : [];
-    if (!goal || !plans.length) return false;
-    const reasonText = [
-      goal.lastReason,
-      goal.pausedReason,
-      goal.failureReason,
-    ].map((part: any) => String(part || '').toLowerCase()).join(' ');
-    const shouldResumePlan = goal.lastVerdict === 'failed'
-      || /\b(interrupted|gateway_restart|gateway_crash|restart|request canceled|request cancelled|canceled|cancelled|abort|aborted|stopped|runtime failure|runtime error)\b/.test(reasonText);
-    if (!shouldResumePlan) return false;
-    const isOpenPlan = (plan: any) => plan && !['complete', 'blocked'].includes(String(plan.status || '').toLowerCase());
+    if (!goal || goal.status !== 'active') return false;
     const nextTurn = Number(goal.turnsUsed || 0) + 1;
-    const checkpointPlanId = String(goal.restartCheckpoint?.planId || '').trim();
-    const checkpointPlan = checkpointPlanId
-      ? plans.find((item: any) => String(item?.id || '') === checkpointPlanId && isOpenPlan(item))
-      : null;
-    const plan = checkpointPlan
-      || [...plans].reverse().find((item: any) => Number(item?.turnNumber) === nextTurn && isOpenPlan(item))
-      || [...plans].reverse().find((item: any) => Number(item?.turnNumber) === Number(goal.turnsUsed || 0) && isOpenPlan(item))
-      || [...plans].reverse().find((item: any) => isOpenPlan(item));
+    const plan = findResumableGoalTurnPlan(goal);
+    const checkpointPlan = plan && goal.restartCheckpoint?.planId === plan.id ? plan : null;
     const rawSteps = Array.isArray(plan?.steps) ? plan.steps : [];
     if (!plan || rawSteps.length < 2) return false;
     const items = rawSteps
@@ -1605,6 +1590,7 @@ export async function handleChatUntraced(
           id: String(step?.id || `g${Number(plan.turnNumber) || nextTurn}_s${index + 1}`),
           text,
           status,
+          note: step.note,
         } as RuntimeProgressItem;
       })
       .filter(Boolean) as RuntimeProgressItem[];
@@ -5812,7 +5798,9 @@ Do not produce prose. Use the canonical thread tool now.` });
         allToolResults.push(makeInstrumentedToolResult(toolName, planArgs, planSummary, false));
         sendSSE('tool_result', { action: toolName, result: planSummary, error: false, stepNum: allToolResults.length });
         const planActiveBehavior = plannedSteps.length >= 2
-          ? 'Now: work the steps in order. complete_plan_step is now available for this turn. Keep each step in_progress until it is truly done, then call complete_plan_step with concrete evidence of what you did. Do not re-declare the plan mid-turn. Finish only after every step is complete.'
+          ? 'Now: work the steps in order. complete_plan_step is now available for this turn. Keep each step in_progress until it is truly done, then call complete_plan_step with concrete evidence of what you did. Do not re-declare the plan mid-turn.' + (turnOwnsActiveGoal
+            ? ' Once the Goal objective is verified, call complete_goal with the note and steps_taken even if stale plan items remain. Use block_goal only for genuine blockers after exhausting safe alternatives.'
+            : ' Finish only after every step is complete.')
           : '';
         messages.push({
           role: 'tool',
@@ -5982,6 +5970,9 @@ Do not produce prose. Use the canonical thread tool now.` });
           tool_call_id: toolCallId || undefined,
           content: completionSummary,
         });
+        if (turnOwnsActiveGoal && !isTaskSession && note && progressState.items[stepCursor]) {
+          progressState.items[stepCursor].note = note.replace(/\s+/g, ' ').slice(0, 700);
+        }
         markProgressStepResult(true, toolName);
         resetProgressRoundStats();
         continue;

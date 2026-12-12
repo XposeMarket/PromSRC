@@ -55,7 +55,7 @@ assert.match(chat, /turnOwnsActiveGoal && progressState\.source === 'declared'/,
 assert.match(chat, /broadcastMainChatGoalState\(sessionId, 'plan_updated'/, 'persisted plan changes must refresh desktop and mobile Goal pills immediately');
 assert.match(chat, /goal\.restartCheckpoint\?\.activeStepIndex/, 'restart recovery must restore the checkpointed active plan step');
 assert.match(chat, /Synthetic Goal prompts are runtime control input, not user-authored chat/, 'internal Goal prompts must not be persisted as visible user messages');
-assert.match(chat, /Gateway restarted — goal continuing\./, 'restart recovery must emit only a compact lifecycle notice');
+assert.match(chat, /Gateway restarted\. Goal continuing\./, 'restart recovery must emit only a compact lifecycle notice');
 assert.match(chat, /goalRestartCheckpointId/, 'restart lifecycle notices must deduplicate by checkpoint identity');
 assert.match(chat, /PROGRESS_LIFECYCLE_TOOLS/, 'Goal lifecycle tools must not append synthetic work-plan steps');
 assert.match(chat, /PLAN_STEP_TERMINAL_TOOLS/, 'terminal-first workspace commands must be considered for plan evidence');

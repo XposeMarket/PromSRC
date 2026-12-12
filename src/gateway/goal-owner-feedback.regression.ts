@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-owner-feedback-'));
+  process.env.PROMETHEUS_DATA_DIR = root;
+  process.env.PROMETHEUS_WORKSPACE_DIR = path.join(root, 'workspace');
+  try {
+    process.env.PROMETHEUS_APP_ROOT = root;
+    const sessionsConfig = (await import('../config/config')).getConfig();
+    const dir = sessionsConfig.getConfigDir();
+    assert.ok(dir.startsWith(root), `Not an isolated test directory: ${dir}`);
+    // Use the same CommonJS module graph as the gateway's internal session import.
+    const sessions: typeof import('./session') = require('./session');
+    const g: typeof import('./main-chat-goals') = require('./main-chat-goals');
+    const source = fs.readFileSync(path.join(__dirname, 'routes/chat/pipeline/handle-chat.ts'), 'utf8');
+    const feedback = source.slice(source.indexOf('const planActiveBehavior'), source.indexOf('messages.push(', source.indexOf('const planActiveBehavior')));
+    assert.match(feedback, /turnOwnsActiveGoal\s*\? ' Once the Goal objective is verified, call complete_goal.*steps_taken.*block_goal.*\s*: ' Finish only after every step is complete\.'/);
+    assert.ok(source.includes('if (!note || !stepsTaken.length)'));
+    assert.ok(source.includes('!missingRequirement || !attemptedAlternatives.length'));
+    const sid = 'goal_owner_test';
+    const id = g.handleMainChatGoalCommand(sid, '/goal Verify test artifact').goal!.id;
+    g.recordMainChatGoalTurnPlanProgress(sid, {source:'declared',activeIndex:1,items:[{text:'Check artifact',status:'done',note:'Digest verified'},{text:'Obsolete second check',status:'in_progress'}]},id);
+    assert.equal(g.recordMainChatGoalDeniedAction(sid,{toolName:'fixture',reason:'Denied fixture',safeAlternative:'Read local artifact'})?.deniedActions?.at(-1)?.toolName,'fixture');
+    for (let n=0;n<2;n++) {
+      const boundary = g.recordMainChatGoalContinuationBoundary(sid,id,{successfulToolCalls:1,meaningfulToolCalls:1,failedToolCalls:0});
+      assert.ok(boundary.shouldContinue);
+      assert.match(g.buildMainChatGoalContinuationPrompt(boundary.goal!),/evidence: Digest verified/);
+      assert.equal(g.findResumableGoalTurnPlan(boundary.goal!)?.activeIndex,1);
+    }
+    assert.match(source,/progressState\.items\[stepCursor\]\.note = note/);
+    assert.ok(source.includes('note: item.note') && source.includes('note: step.note'));
+    const attempt = {note:'Artifact verified',stepsTaken:['Checked digest']};
+    assert.equal((await g.completeMainChatGoalFromOwner(sid,'wrong',attempt)).accepted,false);
+    assert.equal(g.blockMainChatGoalFromOwner(sid,'wrong',{reason:'Missing fixture',missingRequirement:'Fixture',attemptedAlternatives:['Local copy']})?.status,'active');
+    const result = await g.completeMainChatGoalFromOwner(sid,id,attempt);
+    assert.equal(result.accepted,true);
+    assert.equal(result.goal?.status,'done');
+    assert.deepEqual(result.goal?.turnPlans?.[0].steps.map(s=>s.status),['done','skipped']);
+    assert.equal((await g.completeMainChatGoalFromOwner(sid,id,attempt)).accepted,false);
+    assert.ok(sessions.flushSession(sid));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'sessions',sid+'.json'),'utf8')).mainChatGoal.status,'done');
+    const other = 'goal_blocked_test';
+    const otherId = g.handleMainChatGoalCommand(other,'/goal Verify remote fixture').goal!.id;
+    const blocker = g.blockMainChatGoalFromOwner(other,otherId,{reason:'Fixture server unavailable',missingRequirement:'Server access',attemptedAlternatives:['No local copy']});
+    assert.equal(blocker?.status,'blocked');
+    assert.match(blocker?.blockedReason || '',/Server access.*No local copy/);
+    assert.equal(g.recordMainChatGoalContinuationBoundary(other,otherId,{successfulToolCalls:1,meaningfulToolCalls:1,failedToolCalls:0}).shouldContinue,false);
+    assert.equal(g.snapshotMainChatGoal(sid)?.status,'done');
+    sessions.flushSession(other);
+    console.log('goal owner feedback, denial record, isolation, stale ID, completion persistence and blocker: PASS');
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});
