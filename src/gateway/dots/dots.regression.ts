@@ -24,6 +24,8 @@ const repliesArrived = () => Promise.all(pendingReplies.splice(0));
 process.exitCode = 1; // A stranded promise cannot pass by letting the process fall idle.
 /** Fault switches for the fake backend. */
 const flags = { dropPostAnswer: false, getStatus: 0, postStatus: 0, rejectOnce: 0, edgeBlock: false, htmlRejectStatus: 0, htmlRejectCount: 0 };
+let directoryReads = 0;
+let directoryResponse: object | undefined;
 let forcedRefreshes = 0;
 /** The forced refresh fails like a dropped connection would. */
 let refreshFails = false;
@@ -49,6 +51,8 @@ room.push(msg('user-raul', 'thanks'));
   // Cloudflare's bot check: 403 with an HTML page.
   if (flags.edgeBlock) return { ok: false, status: 403, headers: { get: (name: string) => (name === 'content-type' ? 'text/html; charset=UTF-8' : name === 'cf-mitigated' ? 'challenge' : null) }, text: async () => '<!DOCTYPE html><html><title>Just a moment...</title></html>' };
   if (u.pathname === '/backend-api/tbo') {
+    directoryReads += 1;
+    if (directoryResponse) return json(directoryResponse);
     return json({ items: [{ id: 'dot-1', display_name: 'tbo', messaging_room_id: ROOM, is_primary: true, status: 'active' }, { id: 'gone', display_name: 'old', messaging_room_id: 'abcdefgh1234', status: 'deleted' }] });
   }
   if (u.pathname === `/backend-api/messaging/rooms/${ROOM}/messages` && (init.method || 'GET') === 'GET') {
@@ -97,7 +101,7 @@ let cursorCalls = 0;
   const { OpenAIDotsAdapter, DOT_PENDING_TEXT, DOT_ALREADY_TEXT, DOT_UNCHECKED_TEXT } = require('../external-agents/adapters/openai-dots') as typeof import('../external-agents/adapters/openai-dots');
 
   // Parsing.
-  assert.equal(api.parseDot({ id: 'x', messaging_room_id: 'bad room!' }), null);
+  assert.throws(() => api.parseDot({ id: 'x', messaging_room_id: 'bad room!' }), /Unexpected Dot directory format/);
   const parsed = api.parseDotMessage({ id: 'm', created_at: '2026-11-18T03:12:34Z', account_user_id: 'calpico-member-1', content: { text: '', attachments: [{}] } });
   assert.equal(parsed?.fromDot, true);
   assert.match(parsed?.text || '', /1 attachment, open ChatGPT to view/);
@@ -115,6 +119,19 @@ let cursorCalls = 0;
   };
   api.setDotsAuthForTests(fixtureAuth);
   registry.setExternalAgentAdapterForTests(adapter, 'openai-dots');
+  directoryResponse = { items: [{}] };
+  assert.equal((await adapter.verify()).status, 'error', 'malformed directory row');
+  directoryResponse = undefined;
+  const readsBeforeRetry = directoryReads;
+  assert.deepEqual((await sync.getDots()).map(dot => dot.id), ['dot-1']);
+  assert.equal(directoryReads, readsBeforeRetry + 1, 'a non-forced read retries after a malformed row');
+  directoryResponse = { items: ['archived', 'deleted'].map(status => ({ id: status, messaging_room_id: ROOM, status })) };
+  assert.deepEqual(await sync.getDots(true), [], 'valid excluded records make an empty directory');
+  directoryResponse = { items: [] };
+  assert.equal((await adapter.verify()).status, 'unsupported', 'valid empty directory');
+  directoryResponse = { detail: 'unexpected response' };
+  assert.equal((await adapter.verify()).status, 'error', 'malformed directory must be retried');
+  directoryResponse = undefined;
   const snap = await registry.enableExternalAgent('openai-dots');
   assert.equal(snap?.status, 'ready');
   assert.equal(snap?.kind, 'contact');
