@@ -8,7 +8,7 @@
  */
 import crypto from 'crypto';
 import { DotsApiError, hasOpenAISignIn, isDotsAuthError, listRoomMessages, sendRoomMessage, type DotMessage } from '../../dots/dots-api';
-import { addUncertainSend, cancelDotsSync, clearUncertainSend, flushDotsState, getDots, getSeenIds, getUncertainSends, markUncertainLanded, rememberSeen, rememberSent, setDotRoomBusy } from '../../dots/dots-sync';
+import { addUncertainSend, cancelDotsSync, clearUncertainSend, flushDotsState, getDots, getSeenIds, getUncertainSends, holdDotRoom, markUncertainLanded, rememberSeen, rememberSent } from '../../dots/dots-sync';
 import type { ExternalAgentAdapter, ExternalAgentVerifyResult, ExternalTurnInput, ExternalTurnResult } from '../types';
 
 const POLL_MS = 2_500;
@@ -78,7 +78,6 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
     const pollMs = this.timing.pollMs ?? POLL_MS;
     const quietMs = this.timing.quietMs ?? QUIET_MS;
     const deadline = Date.now() + (this.timing.replyWaitMs ?? REPLY_WAIT_MS);
-    setDotRoomBusy(roomId, true);
     const seenIds: string[] = [];
     const replies: DotMessage[] = [];
     // Replies are marked seen only once the chat has saved them, and the room stays busy until
@@ -90,7 +89,7 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
       if (released) return;
       released = true;
       if (safety) clearTimeout(safety);
-      if (!acknowledge) { setDotRoomBusy(roomId, false); return; }
+      if (!acknowledge) { freeRoom(); return; }
       try { rememberSeen(roomId, [...seenIds, ...replies.map((r) => r.id)]); } catch { /* the sync may show a reply twice, never loses one */ }
       // The chat has saved that the earlier send arrived: only now do the same words count as a new message.
       if (consumeOnPersist) { try { clearUncertainSend(roomId, token); } catch { /* kept: the next send is answered "already arrived" again */ } }
@@ -99,7 +98,7 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
       // with backoff; readers in this process already see the unsaved state, so the room is released.
       void flushDotsState()
         .catch((error: any) => console.warn('[dots] acknowledgement not saved yet:', String(error?.message || error).slice(0, 200)))
-        .finally(() => setDotRoomBusy(roomId, false));
+        .finally(freeRoom);
     };
     const afterPersist = (): void => release(true);
     const armSafety = (): void => { safety = setTimeout(() => release(false), RELEASE_SAFETY_MS); safety.unref?.(); };
@@ -118,6 +117,7 @@ export class OpenAIDotsAdapter implements ExternalAgentAdapter {
     input.signal.addEventListener('abort', stopWait, { once: true });
     const deadlineTimer = setTimeout(stopWait, Math.max(0, deadline - Date.now()));
     deadlineTimer.unref?.();
+    const freeRoom = holdDotRoom(roomId);
     try {
       input.emit({ type: 'state', phase: 'running' });
       const sentAt = Date.now();
