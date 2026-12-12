@@ -52,7 +52,12 @@ async function main(): Promise<void> {
   const readLog = (): any[] => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '')
     .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
 
-  const { CodexAdapter, mapCodexServerRequest, plainCodexError } = await import('./adapters/codex');
+  const { CodexAdapter, looksLikeMissingThread, mapCodexServerRequest, plainCodexError } = await import('./adapters/codex');
+  const requestedId = '01923456-789a-7000-8000-abcdef123456';
+  const diagnostic = `thread not found: ${requestedId}`;
+  assert.ok(looksLikeMissingThread(diagnostic, requestedId), diagnostic);
+  assert.ok(!looksLikeMissingThread(diagnostic, requestedId.toUpperCase()));
+  assert.ok(!looksLikeMissingThread(`${diagnostic} metadata`, requestedId));
   // Real Codex 0.163 hands a provider refusal through as JSON text: the chat shows the message inside it, and what to do.
   const refusal = JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error', message: "The 'gpt-x' model is not supported when using Codex with a ChatGPT account.", code: 'model_not_found' } });
   assert.strictEqual(plainCodexError(refusal), "The 'gpt-x' model is not supported when using Codex with a ChatGPT account. Choose another model for this chat, or update Codex.");
@@ -221,6 +226,15 @@ async function main(): Promise<void> {
       assert.strictEqual(missing.upstreamMissing, true);
       assert.match(String(missing.error), /can't find this session/);
       assert.ok(!readLog().some((m) => m.method === 'thread/start'), 'a missing session is never silently replaced');
+      const resumeErrors = [];
+      for (const [id, diagnostic] of [['bad-config', 'Configured profile not found'], ['bad-metadata', 'missing thread metadata'], ['bad-option', 'unknown thread option']]) {
+        const result = await restarted.runTurn({
+          sessionId: 's1', upstreamSessionId: id, cwd: workspace, text: 'retry', signal: new AbortController().signal,
+          emit: () => undefined, requestUser: async () => ({ optionId: 'cancel' }),
+        });
+        resumeErrors.push({ diagnostic, error: result.error, status: result.status, upstreamMissing: result.upstreamMissing });
+      }
+      assert.deepStrictEqual(resumeErrors, resumeErrors.map(({ diagnostic }) => ({ diagnostic, error: diagnostic, status: 'failed', upstreamMissing: undefined })));
       await restarted.shutdown();
     }
 
@@ -701,13 +715,15 @@ async function runSessionChecks(ctx: Record<string, any>): Promise<void> {
     assert.strictEqual(again.externalAgent.status, 'completed');
 
     // Upstream session missing: explicit message, never silently replaced.
-    sessions.setSessionExternalAgent('ea_codex', { ...sessions.getSessionExternalAgent('ea_codex')!, upstreamSessionId: 'missing-1' });
+    sessions.setSessionExternalAgent('ea_codex', { ...sessions.getSessionExternalAgent('ea_codex')!, upstreamSessionId: 'missing-1', projectContextHash: 'a'.repeat(64) });
     await adapter.shutdown();
     const missing = await runner.runExternalAgentTurn({ sessionId: 'ea_codex', message: 'x', sendSSE: () => undefined }, sessions.getSessionExternalAgent('ea_codex')!);
     assert.match(missing.text, /can't find this session/);
     assert.strictEqual(sessions.getSessionExternalAgent('ea_codex')!.upstreamSessionId, 'missing-1');
     assert.strictEqual(sessions.getSessionExternalAgent('ea_codex')!.lastTurn?.upstreamMissing, true, 'missing-session recovery survives normalization and reload');
-    assert.ok(!runner.startFreshUpstreamSession('ea_codex')!.upstreamSessionId, 'fresh only on explicit request');
+    const fresh = runner.startFreshUpstreamSession('ea_codex')!;
+    assert.ok(!fresh.upstreamSessionId, 'fresh only on explicit request');
+    assert.equal(fresh.projectContextHash, undefined, 'fresh session needs its own project instructions');
   } finally {
     await adapter.shutdown().catch(() => undefined);
     registry.setExternalAgentAdapterForTests(null);

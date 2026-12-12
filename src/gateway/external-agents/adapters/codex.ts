@@ -140,8 +140,11 @@ function planLabel(planType: unknown): string {
 }
 
 /** Codex error text when a stored thread id no longer exists. */
-export function looksLikeMissingThread(message: string): boolean {
-  return /not\s*found|no\s+such|unknown\s+thread|does\s+not\s+exist|no rollout|missing/i.test(String(message || ''));
+export function looksLikeMissingThread(message: string, threadId: string): boolean {
+  const id = threadId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`^thread not found: ${id}[.!:]?$`).test(message.trim())) return true;
+  const thread = `thread(?: id)?(?:(?:\\s*:\\s*|\\s+)${id})?`;
+  return new RegExp(`^(?:(?:no rollout found for|unknown|missing|no such) ${thread}|${thread} (?:not found|does not exist|is missing))[.!:]?$`, 'i').test(message.trim());
 }
 
 export class CodexAdapter implements ExternalAgentAdapter {
@@ -633,7 +636,7 @@ export class CodexAdapter implements ExternalAgentAdapter {
           held.threads.add(threadId);
         } catch (error: any) {
           const message = short(error?.message || error);
-          if (looksLikeMissingThread(message)) {
+          if (looksLikeMissingThread(message, threadId)) {
             return { upstreamSessionId: threadId, status: 'failed', finalText: '', error: "Codex can't find this session any more.", upstreamMissing: true };
           }
           throw error;
