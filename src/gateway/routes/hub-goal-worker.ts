@@ -5,7 +5,7 @@ import type { GoalScan, GoalRow } from './hub-goals';
 
 // One cold transcript at a time. Never send history, tool output or attachments to the gateway.
 if (parentPort && workerData?.kind === 'hub-goal-scan') {
-  const { root, ids, empty } = workerData as GoalScan;
+  const { root, ids, empty, metrics } = workerData as GoalScan;
   const rows = new Map<string, GoalRow>();
   const negative = new Map<string, string>();
   for (const id of ids) {
@@ -23,16 +23,17 @@ if (parentPort && workerData?.kind === 'hub-goal-scan') {
       }
       const data = JSON.parse(raw);
       const reports = new Map<string, Record<string, number>>();
-      for (const message of Array.isArray(data?.history) ? data.history : []) {
+      for (const message of metrics && Array.isArray(data?.history) ? data.history : []) {
         const report = message?.goalCompletionReport;
         const goalId = String(report?.goalId || '').trim();
         if (!goalId) continue;
         reports.set(goalId, Object.fromEntries(['elapsedMs', 'totalTokens', 'totalCostMicros', 'startedAt', 'completedAt']
           .map(field => [field, Math.max(0, Number(report[field] || 0))])));
       }
-      if (!data?.mainChatGoal && !data?.mainChatGoalHistory?.length && !reports.size) negative.set(id, key);
+      if (!data?.mainChatGoal && !data?.mainChatGoalHistory?.length && metrics && !reports.size) negative.set(id, key);
       else rows.set(id, { mainChatGoal: data.mainChatGoal, mainChatGoalHistory: data.mainChatGoalHistory, reports });
     } catch { /* A missing, unsafe or torn transcript does not hide the remaining goals. */ }
+    finally { parentPort.postMessage('progress'); }
   }
   parentPort.postMessage({ rows, negative });
 }

@@ -1103,7 +1103,7 @@ router.get('/api/hub/goals', async (_req: Request, res: Response) => {
 
 router.get('/api/hub/achievements', async (_req: Request, res: Response) => {
   try {
-    const { records: goals } = await readHubGoals();
+    const { records: goals } = await readHubGoals(false);
     res.json({ success: true, achievements: [], goals });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });

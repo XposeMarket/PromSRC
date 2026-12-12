@@ -30,6 +30,10 @@ async function run() {
   fs.writeFileSync(file('_index'), JSON.stringify({summaries, updatedAt: Date.now()}));
   const warm = sessions.getSession('web_2');
   warm.mainChatGoalHistory = [record('memory', warm.id)];
+  warm.history.push(null, ...[5, 17].map(totalTokens => ({ goalCompletionReport: { goalId: 'memory', totalTokens } })));
+  const guardedHistory = Array(10000).fill({ role: 'assistant', content: 'done', timestamp: 1,
+    get goalCompletionReport() { throw Error('walked unneeded history for metrics'); } });
+  sessions.getSession('web_1').history = guardedHistory;
   const old = fs.readFileSync;
   let syncReads = 0, ticks = 0;
   fs.readFileSync = function(name, ...args) {
@@ -37,12 +41,24 @@ async function run() {
     return old.call(this, name, ...args);
   };
   const timer = setInterval(() => ticks++, 2);
-  let result;
+  const setTimer = global.setTimeout;
+  let result, refreshes = 0;
   try {
+    global.setTimeout = (...args) => {
+      const handle = setTimer(...args);
+      if (args[1] === 60000) {
+        const refresh = handle.refresh.bind(handle);
+        handle.refresh = () => { refreshes++; return refresh(); };
+      }
+      return handle;
+    };
     const first = readHubGoals();
     assert.equal(first, readHubGoals());
+    assert.ok(sessions.evictSessionFromCache(warm.id));
     result = await first;
-  } finally { clearInterval(timer); fs.readFileSync = old; }
+  } finally { clearInterval(timer); fs.readFileSync = old; global.setTimeout = setTimer; }
+  assert.ok(refreshes > 1, 'worker progress must refresh the stall timeout');
+  assert.equal(result.goals.find(x => x.id === 'memory').goalMetrics.totalTokens, 17);
   assert.equal(syncReads, 0); assert.ok(ticks > 0);
   assert.deepEqual(result.records.map(x => x.id).sort(), ['current','memory','past']);
   assert.equal(result.goals.find(x => x.id === 'past').goalMetrics.totalTokens, 42);
@@ -50,6 +66,8 @@ async function run() {
   assert.equal(sessions.getLoadedSession('web_3'), undefined);
   fs.writeFileSync(file('web_10'), JSON.stringify({history:[], mainChatGoalHistory:[record('new','web_10')]}));
   assert.ok((await readHubGoals()).records.some(x => x.id === 'new'));
+  sessions.getSession('web_3').history = guardedHistory;
+  assert.ok((await readHubGoals(false)).records.some(x => x.id === 'past'));
   console.log(`Hub: 250 sessions, ${syncReads} synchronous transcript reads, ${ticks} ticks, changed and loaded goals and metrics passed`);
   const runs = path.join(root,'runs'); fs.mkdirSync(runs);
   const store = new PlannedChatRunStore(runs, 101, pid => pid === 101 || pid === 102);
