@@ -10,6 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import type { LLMProvider, ChatMessage, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage, ProviderID } from './LLMProvider';
+import { responsesTurnAnchor } from './responses-turn-anchor';
 import { pruneHistoryImages } from './history-image-prune';
 import { contentToString, splitOnCacheMarker, stripCacheMarker } from './content-utils';
 import { getConfig } from '../config/config';
@@ -548,7 +549,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    return { message, thinking: thinking || undefined, usage };
 	  }
 
-	  private buildResponsesInput(messages: ChatMessage[], model = '', account = ''): { instructions: string; input: any[] } {
+	  private buildResponsesInput(messages: ChatMessage[], model = '', account = '', turnUserOrdinal?: number): { instructions: string; input: any[] } {
 	    const leadingDeveloper = !!model && appendsInstructionsAfterInput(model);
 	    const firstSystem = leadingDeveloper ? messages.find(m => m.role === 'system') : undefined;
 	    const { stable, volatile } = splitOnCacheMarker(firstSystem ? contentToString(firstSystem.content) : '');
@@ -622,11 +623,11 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    if (!leadingDeveloper || !instructions) return { instructions, input };
 	    // GPT-6.2+ appends top-level instructions after input, outside the cached
 	    // prefix. Lead with the stable prompt as a developer item and splice the
-	    // per-turn tail right before the latest user message, as Codex does.
+	    // per-turn tail at the turn boundary, as Codex does.
 	    const lead = stripCacheMarker(stable).trim();
 	    if (!lead || !volatile.trim()) return { instructions: '', input: [{ role: 'developer', content: instructions }, ...input] };
 	    const tail = [stripCacheMarker(volatile).trim(), ...systemParts.slice(1)].filter(Boolean).join('\n\n');
-	    const latestUser = input.map(item => item.role).lastIndexOf('user');
+	    const latestUser = responsesTurnAnchor(input, turnUserOrdinal);
 	    const at = latestUser >= 0 ? latestUser : input.length;
 	    return { instructions: '', input: [{ role: 'developer', content: lead }, ...input.slice(0, at), { role: 'developer', content: tail }, ...input.slice(at)] };
 	  }
@@ -690,7 +691,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	      const candidate = attempts[index];
 	      const auth = candidate.token ? `Bearer ${candidate.token}` : '';
 	      account = auth ? createHash('sha256').update(auth).digest('hex').slice(0, 16) : '';
-	      const built = this.buildResponsesInput(messages, model, account);
+	      const built = this.buildResponsesInput(messages, model, account, options?.turnUserOrdinal);
 	      // Fresh input per candidate; on GPT-6.2+ the system prompt is already the
 	      // leading developer item, so no top-level instructions are sent.
 	      body.input = built.input;

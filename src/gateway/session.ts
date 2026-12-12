@@ -1,5 +1,5 @@
+import { isResumeChannel, persistedResumeChannel, type ResumeChannel } from './session-resume-channel';
 import { normalizeSessionSnooze, type SessionSnooze } from './session-snooze';
-
 /**
  * session.ts - Simple session state for Prometheus v2
  *
@@ -456,6 +456,7 @@ export interface SessionSummary {
   preview: string;
   /** Origin of the most recent user-facing turn, for inline session lists. */
   lastOrigin?: SessionOriginSummary;
+  resumeChannel?: ResumeChannel | null; // undefined = legacy row, null = no picker channel
   creativeMode?: CreativeMode | null;
   canvasProjectRoot?: string | null;
   canvasProjectLabel?: string | null;
@@ -1095,7 +1096,7 @@ function normalizeMainChatGoal(input: any, sessionId: string): MainChatGoalState
   };
 }
 
-function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGoalState[] {
+export function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGoalState[] {
   if (!Array.isArray(input)) return [];
   const seen = new Set<string>();
   return input
@@ -1191,6 +1192,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     // index fast path by falling back to the known session channel instead of
     // forcing a full transcript-corpus rebuild during the first list request.
     lastOrigin: normalizeSessionOriginSummary(input?.lastOrigin, channel),
+    resumeChannel: input.resumeChannel === null || isResumeChannel(input.resumeChannel) ? input.resumeChannel : undefined,
     creativeMode: normalizeCreativeMode(input?.creativeMode),
     canvasProjectRoot: typeof input?.canvasProjectRoot === 'string' && input.canvasProjectRoot.trim()
       ? input.canvasProjectRoot
@@ -1476,6 +1478,7 @@ function buildSessionSummary(session: Session): SessionSummary {
     title,
     preview,
     lastOrigin: getLatestSessionOrigin(session.history, channel),
+    resumeChannel: persistedResumeChannel(session.id, session.channel, session.history),
     creativeMode: session.creativeMode || null,
     canvasProjectRoot: session.canvasProjectRoot || null,
     canvasProjectLabel: session.canvasProjectLabel || null,
@@ -1576,6 +1579,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       title,
       preview,
       lastOrigin: getLatestSessionOrigin(history, channel),
+      resumeChannel: persistedResumeChannel(sessionId, data?.channel || channel, history),
       creativeMode: normalizeCreativeMode(data?.creativeMode),
       canvasProjectRoot: typeof data?.canvasProjectRoot === 'string' && data.canvasProjectRoot.trim()
         ? data.canvasProjectRoot
@@ -1619,7 +1623,7 @@ function isStaleIndexedSummary(summary: SessionSummary): boolean {
   if (isCommandTitleText(summary.title)) return true;
   if (!(summary.messageCount > 0)) return false;
   const preview = String(summary.preview || '').trim();
-  return summary.lastModel === undefined
+  return summary.resumeChannel === undefined || summary.lastModel === undefined
     || !summary.lastMessageAt
     || !preview
     // Legacy rows copied the title into the preview. A one-message chat
@@ -2547,12 +2551,16 @@ export function archiveMainChatGoal(sessionId: string, goal: MainChatGoalState |
   saveSession(sessionId);
 }
 
-export function listMainChatGoalRecords(options: { includeHistory?: boolean } = {}): Array<MainChatGoalState & {
+export function listMainChatGoalRecords(options: {
+  includeHistory?: boolean;
+  /** Hub supplies an isolated projection; never fall back to synchronous disk reads on misses. */
+  projection?: { summaries: SessionSummary[]; rows: Map<string, Pick<Session, 'mainChatGoal' | 'mainChatGoalHistory'>> };
+} = {}): Array<MainChatGoalState & {
   current: boolean;
   sessionTitle: string;
   sessionLastActiveAt: number;
 }> {
-  const summaries = listSessionSummaries();
+  const summaries = options.projection?.summaries ?? listSessionSummaries();
   const out: Array<MainChatGoalState & { current: boolean; sessionTitle: string; sessionLastActiveAt: number }> = [];
   const globalSeen = new Set<string>();
   const pushGoalForSummary = (summary: SessionSummary, goal: MainChatGoalState | null | undefined, current: boolean) => {
@@ -2575,7 +2583,7 @@ export function listMainChatGoalRecords(options: { includeHistory?: boolean } = 
     // Historical goals are useful context, but loading every session file can
     // stall the Hub on long-lived installs. Scan the recent sessions only.
     for (const summary of summaries.slice(0, 250)) {
-      const session = readSessionFileForSearch(summary.id);
+      const session = options.projection ? options.projection.rows.get(summary.id) : readSessionFileForSearch(summary.id);
       if (!session) continue;
       pushGoalForSummary(summary, session.mainChatGoal, true);
       for (const goal of session.mainChatGoalHistory || []) {
@@ -3988,7 +3996,7 @@ async function drainSessionSnapshots(): Promise<void> {
   }
 }
 
-function saveSession(id: string): void {
+export function saveSession(id: string): void {
   const session = sessions.get(id);
   if (!session) return;
   markSessionCacheWeightDirty(id);

@@ -1,6 +1,6 @@
 import { taskLiveViews } from '../../../task-live-view';
 import { pendingReviewerRounds } from './reviewer-rounds';
-import { findResumableChatPlan } from '../../../tasks/planned-chat-runs';
+import { resolveResumableChatPlan } from '../../../tasks/planned-chat-runs';
 
 
 import { inferReferenceImageMimeType } from './context-preparation';
@@ -1634,7 +1634,7 @@ export async function handleChatUntraced(
   if (seedProgressFromStoredGoalPlan()) {
     tools = buildProviderToolSurface(initialGenerationOverride).provider;
   } else if (!backgroundPlanToolsActive && !hasDurableTaskPlan) {
-    const prior = findResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
+    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
     if (prior) {
       declaredPlanSummary = prior.title;
       resumedPlanContext = `Continue this saved plan without repeating completed steps:\n${prior.runtimeProgress.items.map((item, i) => `${i + 1}. [${item.status}] ${item.text}`).join('\n')}`;
@@ -2861,6 +2861,9 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
   } else {
     messages.push({ role: 'user', content: message });
   }
+  // Later observations and live steers can also use role=user. They must not
+  // pull the per-turn developer context past already-sent tool rounds.
+  const turnUserOrdinal = messages.filter(m => m.role === 'user').length - 1;
   const queueSupervisionControl = (content: string): void => {
     messages.push({ role: 'user', content: `[SUPERVISION CONTROL — INTERNAL]
 ${content}
@@ -4052,6 +4055,8 @@ Do not produce prose. Use the canonical thread tool now.` });
         }
       }
       const generationOptions: any = {
+        // Compaction replaces history with a summary and one continuation user.
+        turnUserOrdinal: midWorkflowCompactionsThisTurn ? 0 : turnUserOrdinal,
         tools: roundTools,
         temperature: 0.3,
         num_ctx: roundContextWindow,

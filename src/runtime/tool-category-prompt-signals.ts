@@ -317,6 +317,16 @@ export function detectPromptSignalToolCategories(input: string): Set<PromptSigna
     if (variants.some((variant) => evaluatePromptSignals(variant, text).matched)) categories.add(category);
   }
 
+  // A time-qualified topic can sit between the verb and plural noun. Bound
+  // both gaps to one clause instead of scoring every verb × time × noun.
+  if (/\b(?:go through|review|read|look through|check|summarize|search|pull up)\b[^.!?;\n]{0,36}\b(?:recent|previous|earlier|past|last)\s+(?:[\w-]+\s+){0,4}(?:chats|threads|conversations)\b/i.test(text)
+    && !evaluatePromptSignals({ noneOf: [...OTHER_APP_THREAD_EXCLUSIONS, ...CODE_UI_CHAT_THREAD_NOUNS,
+      'discord chats', 'slack chats', 'whatsapp chats', 'telegram chats', 'twitter threads', 'x threads',
+      'email threads', 'slack threads', 'reddit threads', 'worker threads', 'pr review threads', 'gmail threads',
+      'github threads', 'discord conversations', 'slack conversations', 'email conversations'] }, text).excluded) {
+    categories.add('automation_sessions');
+  }
+
   // Clock-only scheduling language is grammatical rather than lexical (for
   // example, "start the report at 5:30 PM"). Keep this narrow structural rule
   // beside the declarative matcher instead of weakening `anyOf` with "at".

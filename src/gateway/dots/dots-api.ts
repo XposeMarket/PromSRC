@@ -176,9 +176,9 @@ async function call(pathname: string, init: { method?: string; body?: unknown; s
 }
 
 export function parseDot(raw: any): DotInfo | null {
-  const id = String(raw?.id || '').trim();
-  const roomId = String(raw?.messaging_room_id || '').trim();
-  if (!id || !ROOM_ID.test(roomId)) return null;
+  const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
+  const roomId = typeof raw?.messaging_room_id === 'string' ? raw.messaging_room_id.trim() : '';
+  if (!id || !ROOM_ID.test(roomId)) throw new DotsApiError('Unexpected Dot directory format.');
   const status = String(raw?.status || '').trim() || 'active';
   if (/^(deleted|archived)$/i.test(status)) return null;
   const avatarUrl = String(raw?.avatar_url || '').trim();
@@ -215,8 +215,8 @@ export function parseDotMessage(raw: any): DotMessage | null {
 
 export async function listDots(signal?: AbortSignal): Promise<DotInfo[]> {
   const data = await call('/backend-api/tbo?limit=25&include_room_preview=false', { signal });
-  const items = Array.isArray(data?.items) ? data.items : [];
-  return items.map(parseDot).filter((dot: DotInfo | null): dot is DotInfo => !!dot);
+  if (!Array.isArray(data?.items)) throw new DotsApiError('Unexpected Dot directory format.');
+  return data.items.map(parseDot).filter((dot: DotInfo | null): dot is DotInfo => !!dot);
 }
 
 /** Newest `limit` messages of a dot's room, oldest first. */

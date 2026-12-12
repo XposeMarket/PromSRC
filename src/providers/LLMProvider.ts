@@ -81,6 +81,8 @@ export type ModelStreamEvent =
 export interface ChatOptions {
   /** Runtime workload kind for provider stable-prefix caching; unknown keeps short TTL. */
   cacheWorkload?: string;
+  /** Zero-based user ordinal starting the active turn, not a wire parameter. */
+  turnUserOrdinal?: number;
   temperature?: number;
   max_tokens?: number;
   num_ctx?: number;

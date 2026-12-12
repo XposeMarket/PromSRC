@@ -3848,17 +3848,19 @@ async function syncNativeBrowserSurface(options = {}) {
 
 async function fetchChatSessionSummariesWithRetry() {
   const url = '/api/sessions?scope=all&includeAutomated=1&limit=160&offset=0';
-  // Electron can paint the renderer before the gateway has completed its
-  // warmup. Keep the first-load failure from looking like the user's history
-  // disappeared; retry a few times before falling back to the normal refresh
-  // timer.
+  // Don't discard a slow, healthy first response under load. Keep the original
+  // 14.5s request + 2.7s backoff ceiling and four tries for fast warmup failures.
+  const deadline = performance.now() + 17_200;
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const timeoutMs = 2500 + attempt * 750;
-    const data = await fetchJsonWithTimeout(url, timeoutMs);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    const data = await fetchJsonWithTimeout(url, Math.min(5000, remaining));
     if (data && Array.isArray(data.sessions) && (data.sessions.length > 0 || Number(data.total || 0) === 0)) {
       return data;
     }
-    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400 + attempt * 500));
+    const delay = 400 + attempt * 500;
+    if (attempt === 3 || performance.now() + delay >= deadline) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
   }
   return null;
 }
@@ -7278,7 +7280,8 @@ function historyForServer(history = window.chatHistory || []) {
 
 async function syncActiveSessionHistoryToServer(history = window.chatHistory || [], options = {}) {
   const sid = String(window.activeChatSessionId || '').trim();
-  if (!sid) return;
+  if (!sid) return false;
+  const page = getChatSessionById(sid)?.historyPage;
   try {
     const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/history`, {
       method: 'POST',
@@ -7286,11 +7289,15 @@ async function syncActiveSessionHistoryToServer(history = window.chatHistory || 
       body: JSON.stringify({
         history: historyForServer(history),
         resetCompaction: options.resetCompaction === true,
+        historyWindowCursor: page?.hasOlder ? (page.olderCursor || '') : undefined,
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return true;
   } catch (err) {
     console.warn('[ChatPage] failed to sync edited session history:', err);
+    showToast('Chat changes were not saved. Reload this chat before editing again.', '', 'error');
+    return false;
   }
 }
 
@@ -7971,7 +7978,7 @@ async function _loadSessionFromServer(id, options = {}) {
     const mergedHistory = mergeServerAndLocalHistory(historyToMerge, serverHistory);
     historyRef.splice(0, historyRef.length, ...mergedHistory);
     sess.history = historyRef;
-    applyDesktopInitialHistoryPage(sess, s);
+    applyDesktopInitialHistoryPage(sess, s, localHistory.length);
     const serverProcessLog = Array.isArray(s.processLog) ? s.processLog : [];
     const currentProcessLog = Array.isArray(sess.processLog) ? sess.processLog : processLogRef;
     const processLogToMerge = currentProcessLog === processLogRef
@@ -8093,6 +8100,17 @@ async function loadChatSessions() {
     setDraftChatSession(startupSessionId);
   }
   syncActiveChat();
+  // Sidebar recovery belongs to the window, not startup navigation. A chat
+  // click during the first request must not skip installing the poll.
+  if (window._sessionListRefreshTimer) clearInterval(window._sessionListRefreshTimer);
+  window._sessionListRefreshTimer = setInterval(async () => {
+    try {
+      const data = await fetchJsonWithTimeout('/api/sessions?scope=all&includeAutomated=1&limit=160&offset=0', 5000);
+      if (!Array.isArray(data?.sessions) || !data.sessions.length) return;
+      mergeServerSessionSummaries(data.sessions);
+      window.renderSessionsList?.();
+    } catch {}
+  }, 45000);
 
   let serverSessions = [];
   try {
@@ -8169,22 +8187,6 @@ async function loadChatSessions() {
   } else {
     resetDesktopVoiceRoomState();
   }
-
-  // Periodically refresh one unified timeline to surface activity from every
-  // connected transport if a websocket frame was missed.
-  if (window._sessionListRefreshTimer) clearInterval(window._sessionListRefreshTimer);
-  window._sessionListRefreshTimer = setInterval(async () => {
-    try {
-      const data = await fetchJsonWithTimeout('/api/sessions?scope=all&includeAutomated=1&limit=160&offset=0', 2500);
-      if (data) {
-        const svr = Array.isArray(data.sessions) ? data.sessions : [];
-        if (svr.length > 0) {
-          mergeServerSessionSummaries(svr);
-          if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
-        }
-      }
-    } catch {}
-  }, 45000);
 }
 
 function getActiveMainChatGoal() {
@@ -8755,6 +8757,7 @@ async function openTerminalSession(id, source = 'terminal') {
         source,
         voiceRoom: s.voiceRoom || null,
       };
+      applyDesktopInitialHistoryPage(existing, s);
       window.chatSessions.unshift(existing);
       saveChatSessions();
     } else {
@@ -16012,6 +16015,14 @@ async function rerunEditedUserMessage(originalIndex, nextText) {
     await waitForSessionIdle(sid);
   }
 
+  if (window.activeChatSessionId !== sid) return;
+  if (!await syncActiveSessionHistoryToServer(history.slice(0, originalIndex), { resetCompaction: true })) return;
+  if (window.activeChatSessionId !== sid) {
+    sess.history.splice(originalIndex);
+    saveChatSessions();
+    showToast('Edit not sent: you switched chats.', '', 'info');
+    return;
+  }
   const variants = ensurePromptVariantsForEdit(originalIndex) || [];
   const editedUser = {
     ...cloneChatMessageForBranch(userMsg),
@@ -16031,7 +16042,6 @@ async function rerunEditedUserMessage(originalIndex, nextText) {
   window.editingUserMessageIndex = -1;
   saveChatSessions();
   renderChatMessages();
-  await syncActiveSessionHistoryToServer(history.slice(0, originalIndex), { resetCompaction: true });
   await sendChat(makeQueuedChatTurn(nextText), { reuseExistingUserIndex: originalIndex });
 }
 
@@ -16051,18 +16061,18 @@ async function switchPromptVariant(originalIndex, targetIndex, ev) {
   const replacement = [nextUser];
   if (selected.assistant) replacement.push(cloneChatMessageForBranch(selected.assistant));
   if (Array.isArray(selected.tail)) replacement.push(...selected.tail.map(cloneChatMessageForBranch).filter(Boolean));
-  history.splice(originalIndex, history.length - originalIndex, ...replacement);
-  const sess = getChatSessionById(window.activeChatSessionId);
-  if (sess) {
-    sess.history = history;
-    applyAutoSessionTitleOnce(sess, history);
-    sess.updatedAt = Date.now();
+  const sid = window.activeChatSessionId;
+  const sess = getChatSessionById(sid);
+  if (!sess || !await syncActiveSessionHistoryToServer(history.slice(0, originalIndex).concat(replacement), { resetCompaction: true })) return;
+  sess.history.splice(originalIndex, sess.history.length - originalIndex, ...replacement);
+  applyAutoSessionTitleOnce(sess, sess.history);
+  sess.updatedAt = Date.now();
+  if (window.activeChatSessionId === sid) {
+    window.chatHistory = sess.history;
+    window.editingUserMessageIndex = -1;
   }
-  window.chatHistory = history;
-  window.editingUserMessageIndex = -1;
   saveChatSessions();
-  renderChatMessages();
-  await syncActiveSessionHistoryToServer(history, { resetCompaction: true });
+  if (window.activeChatSessionId === sid) renderChatMessages();
 }
 
 function updatePromptVariantAfterRerun(userIndex) {

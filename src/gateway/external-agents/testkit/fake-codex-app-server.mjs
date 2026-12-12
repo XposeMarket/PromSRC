@@ -188,7 +188,10 @@ function handle(message) {
       return reply({ thread: { id: threadId }, model: 'fake-model', modelProvider: 'openai', cwd: params.cwd });
     }
     case 'thread/resume':
-      if (String(params.threadId || '').startsWith('missing')) return fail(`thread not found: ${params.threadId}`);
+      if (params.threadId === 'bad-config') return fail('Configured profile not found');
+      if (params.threadId === 'bad-metadata') return fail('missing thread metadata');
+      if (params.threadId === 'bad-option') return fail('unknown thread option');
+      if (String(params.threadId || '').startsWith('missing')) return fail(`no rollout found for thread id ${params.threadId}`);
       loaded.add(params.threadId);
       resumedReplay.add(params.threadId);
       return reply({ thread: { id: params.threadId }, model: 'fake-model', modelProvider: 'openai' });

@@ -140,6 +140,47 @@ async function main() {
   assert.equal(byId.d_cancelled.status, 'failed', 'cancelled task dispatch settles failed');
   assert.equal(byId.d_paused.status, 'running', 'paused/user_pause dispatch is not settled');
 
+  const makeRunner = (id: string) => new BackgroundTaskRunner(id, (async () => assert.fail('unexpected model call')) as any, () => {}, null);
+  const original = makeTask('blocked original');
+  taskStore.updateTaskStatus(original.id, 'paused');
+  const beforeHandoff = taskStore.loadTask(original.id);
+  const repair = makeTask('repair handoff');
+  repair.status = 'running';
+  repair.proposalExecution = { mode: 'dev_src_self_edit_repair', projectRoot: root, buildRequired: false,
+    repairContext: { resumeOriginalTaskId: original.id } };
+  taskStore.saveTask(repair);
+  const handoff = (makeRunner(repair.id) as any)._finalizeDevSrcSelfEditRepairHandoff(repair, 'verified');
+  BackgroundTaskRunner.cancelTask(repair.id, 'cancel during router import');
+  assert.deepEqual(await handoff, { handled: true, ok: false });
+  assert.deepEqual(taskStore.loadTask(original.id), beforeHandoff, 'cancelled repair must not mutate original');
+
+  const setup = makeTask('setup failed');
+  const broken = makeRunner(setup.id);
+  (broken as any)._startRegistered = async () => { throw new Error('setup failed'); };
+  await assert.rejects(broken.start(), /setup failed/);
+  assert.equal(BackgroundTaskRunner.isRunning(setup.id), false);
+
+  for (const stage of ['repair', 'promotion']) {
+    const task = makeTask(`stop during ${stage}`);
+    task.currentStepIndex = task.plan.length;
+    taskStore.saveTask(task);
+    const runner = makeRunner(task.id);
+    let promotions = 0;
+    (runner as any)._finalizeDevSrcSelfEditRepairHandoff = async () => {
+      if (stage === 'repair') BackgroundTaskRunner.cancelTask(task.id, stage);
+      return { handled: false };
+    };
+    (runner as any)._finalizeDevSrcSelfEditPromotion = async () => {
+      promotions++;
+      BackgroundTaskRunner.cancelTask(task.id, stage);
+      return { ok: true };
+    };
+    await runner.start();
+    assert.equal(promotions, stage === 'repair' ? 0 : 1);
+    assert.equal(taskStore.loadTask(task.id)?.status, 'failed');
+    assert.equal(taskStore.loadTask(task.id)?.finalSummary, stage);
+    assert.equal(BackgroundTaskRunner.isRunning(task.id), false);
+  }
   console.log('task-cancel-terminal regression: PASS');
 }
 

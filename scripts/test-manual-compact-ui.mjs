@@ -324,7 +324,9 @@ assert.match(desktopPage, /if \(source === 'server' && isManualCompactRow\(msg\)
 }
 assert.ok(desktopSend.indexOf('manualCompactSendBlockReason(') < desktopSend.indexOf('if (isSessionThinking(thisSessionId))'),
   'desktop gate runs before queue/steer');
-assert.ok(mobileRuntime.indexOf('if (handleMobileManualCompactSubmit(text, activeSid)) return;') < mobileRuntime.indexOf('sendMessage(text, { selectedSkillIds, selectedSkillRefs })'));
+const commandGate = mobileRuntime.indexOf('if (handleMobileManualCompactSubmit(text, activeSid)) return;');
+const composerSend = mobileRuntime.search(/\bsendMessage\(text,\s*\{\s*selectedSkillIds,\s*selectedSkillRefs\b/);
+assert.ok(commandGate >= 0 && composerSend > commandGate, 'mobile command gate exists and precedes composer send');
 assert.match(mobileRuntime, /if \(!options\.fromQueue && mobileManualCompact\(\)\.sendBlockReason\(busySessionId\)\)/);
 assert.ok(mobileRuntime.indexOf('mobileManualCompact().sendBlockReason(busySessionId)') < mobileRuntime.indexOf('const enqueueDurably = async'),
   'mobile gate runs before durable queue/steer');

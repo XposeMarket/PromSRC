@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildTools, normalizeToolArgsForTool } from './tool-builder';
+
 import {
   TOOL_CATEGORY_REPRESENTATIVE_TOOLS,
   verifyToolCategorySurface,
@@ -20,6 +20,8 @@ async function main(): Promise<void> {
 
   try {
     const sessionApi = await import('./session');
+    assert.ok(sessionApi.getSessionStorageDirectory().startsWith(root + path.sep), 'session storage must be disposable');
+    const { buildTools, normalizeToolArgsForTool } = await import('./tool-builder');
     const { handleRequestToolCategory } = await import('./tool-category-request');
     const sessionId = 'tool_category_activation_regression';
     const category = 'browser_automation';
@@ -123,6 +125,101 @@ async function main(): Promise<void> {
       'the rebuild after automatic rollback must no longer advertise the failed category',
     );
 
+    const { TOOL_CATEGORY_IDS, TOOL_CATEGORY_MANIFEST, getRuntimeToolCategoryIds, normalizeManifestToolCategory } = await import('../runtime/tool-category-manifest');
+    const { detectStrongToolCategoryIntent: detect, canAutoLoadToolCategory } = await import('../runtime/tool-category-strong-intent');
+    const { detectKeywordToolCategories: hints } = await import('../runtime/tool-category-keyword-router');
+    const { autoActivateToolCategories } = await import('./tool-category-auto-activation');
+    const commands: Partial<Record<typeof TOOL_CATEGORY_IDS[number], string>> = {
+      browser_automation: 'open localhost:3000', desktop_automation: 'capture my screen',
+      agents_and_teams: 'create a managed team', workspace_write: 'run npm test',
+      advanced_memory: 'review my memory claims', media_assets: 'download the video from https://example.org/a.mp4',
+      media_generation: 'generate an image of a lake', automations: 'open the automation dashboard',
+      automation_scheduling: 'schedule a job', automation_tasks: 'list my running tasks',
+      automation_recovery: 'recover the interrupted request',
+      automation_sessions: 'Go through the recent audit chats as well as do your own audit on everything',
+      runtime_admin: 'restart the Prometheus gateway', integration_admin: 'list my MCP servers',
+      proposal_admin: 'edit the pending proposal', composite_tools: 'list my saved composites',
+      creative_basic: 'open the creative canvas', creative_image: 'show the image layers',
+      creative_video: 'open the video editor', creative_hyperframes: 'render the HyperFrames project',
+      creative_quality: 'check the render for text overflow', skills: 'audit my installed skills',
+      model_management: 'switch to Astra', business: 'list my business entities',
+    };
+    const misses: string[] = [];
+    for (const id of TOOL_CATEGORY_IDS) {
+      for (const alias of TOOL_CATEGORY_MANIFEST[id].aliases) assert.equal(normalizeManifestToolCategory(alias), id);
+      const explicit = detect(`load ${id}`);
+      const sid = `matrix_${id}`;
+      const response = handleRequestToolCategory({ category: id }, sid);
+      const visible = getRuntimeToolCategoryIds().includes(id);
+      assert.equal(response.error, !visible || id === 'prometheus_source_write', id);
+      if (!canAutoLoadToolCategory(id)) {
+        assert.deepEqual(explicit, [], id);
+        console.log(id, visible ? 'explicit only / dynamic' : 'hidden');
+        continue;
+      }
+      const command = commands[id];
+      assert.ok(command, id);
+      const loaded = autoActivateToolCategories(`${sid}_auto`, command, 0, undefined, { strongIntent: true }).map(x => x.category);
+      assert.ok(sessionApi.getActivatedToolCategories(sid).has(id));
+      const surface = buildTools(toolBuilderDeps, sessionApi.getActivatedToolCategories(`${sid}_auto`));
+      if (id !== 'automations') {
+        for (const wrapper of TOOL_CATEGORY_REPRESENTATIVE_TOOLS[id] || []) assert.deepEqual(detect(`use ${wrapper}`), [id], wrapper);
+      }
+      const result = verifyToolCategorySurface(id, surface, { unboundedTools: surface });
+      console.log(id, `hint=${hints(command).has(id)} explicit=${explicit} auto=${loaded} surface=${result.ok || result.reason}`);
+      if (explicit.join() !== id || loaded.join() !== id || !result.ok) misses.push(id);
+      if (detect(`Don't ${command}`).length || detect(`Explain how to ${command}`).length) misses.push(`negative:${id}`);
+    }
+    assert.deepEqual(misses, []);
+    assert.deepEqual(detect(`AUDITTTTT\n\n${commands.automation_sessions}\n\nFix whatever makes sense`), ['automation_sessions']);
+    assert.deepEqual(detect('Please read my last two design conversations'), ['automation_sessions']);
+    assert.deepEqual(detect('Use the Thread Ops tool'), ['automation_sessions']);
+    assert.deepEqual(detect('Do not use the browser, just open the video editor'), ['creative_video']);
+    assert.deepEqual(detect('load skills and activate creative_quality and use browser_act'), ['skills', 'creative_quality']);
+    for (const [message, id] of [
+      ['Could you please load skills?', 'skills'],
+      ["Don't open localhost:3000\n\nGenerate an image of a lake", 'media_generation'],
+      ['Do not use the tool browser_act, just open the video editor', 'creative_video'],
+      ["Don't load the tool browser_act, generate an image of a lake", 'media_generation'],
+      ["don't open the browser, just check my running tasks", 'automation_tasks'],
+      ['no need to check the browser, but run git status', 'workspace_write'],
+      ['Thread ops tool please', 'automation_sessions'], ['thread ops tool', 'automation_sessions'],
+      ['use thread ops', 'automation_sessions'], ['Run git diff on the pull request', 'workspace_write'],
+      ['read my recent Prometheus chats about Slack', 'automation_sessions'],
+      ['read the last 3 chats', 'automation_sessions'],
+      ['do not use the tool timer, just open the video editor', 'creative_video'],
+      ["Don't open the browser\n\nor generate an image", 'media_generation'],
+    ]) assert.deepEqual(detect(message), [id], message);
+    for (const message of [
+      'This regression checks whether we load skills', 'The app must not load skills',
+      'read my recent Slack threads', 'show me my recent slack threads', 'load business data',
+      'show my recent threads in Slack', 'read the last 3 chats from Discord',
+      "Don't open the browser\nor generate an image", "Don't open the browser\nand generate an image",
+      "Don't open the browser\nnor generate an image",
+      'Use thread ops as the example in the regression doc', 'Check my running tasks component in the source code',
+      'do not use any tools, open localhost:3000', 'no tools, run npm test',
+      "why didn't thread ops load", 'the thread ops tool is broken in the router code',
+      'use memory to remember that I like tea', 'I think we should run npm test later maybe',
+      'explain thread ops', 'do not activate skills', '[BACKGROUND AGENT RESULT]load skills[/BACKGROUND AGENT RESULT]',
+    ]) assert.deepEqual(detect(message), [], message);
+    const blankLines = 'report.' + '\n'.repeat(16_000);
+    for (const [label, input, limitMs] of [
+      ['16,000 trailing newlines', blankLines, 50],
+      ['16,000 trailing spaces', 'report.' + ' '.repeat(16_000), 50],
+      // Keep the blank lines past normalization's trim so the delimiter regexes see them.
+      ['16,000 interior newlines', blankLines + 'end', 50],
+      ['5,000 words', 'use examples '.repeat(2500).trim(), 20],
+    ] as const) {
+      const timings = Array.from({ length: 7 }, () => {
+        const start = performance.now();
+        const result = detect(input);
+        const elapsed = performance.now() - start;
+        assert.deepEqual(result, []);
+        return elapsed;
+      }).sort((a, b) => a - b);
+      console.log(`${label} detector median: ${timings[3].toFixed(2)} ms`);
+      assert.ok(timings[3] < limitMs, `${label} detector median must be under ${limitMs} ms`);
+    }
     console.log('tool category activation regression passed');
   } finally {
     try {
