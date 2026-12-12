@@ -119,7 +119,14 @@ async function main() {
     const id = sid('success');
     seed(id, 6);
     const before = session.getSession(id).history.length;
-    const out = await requestManualCompact(id, body('cmp-s1'));
+    let committedReceipts = 0;
+    session.setSessionWriteObserver(saved => {
+      if (saved === id && statusRow(id, 'cmp-s1')?.compactStatus === 'success') committedReceipts++;
+    });
+    let out;
+    try { out = await requestManualCompact(id, body('cmp-s1')); }
+    finally { session.setSessionWriteObserver(null); }
+    assert.equal(committedReceipts, 1, 'checkpoint and success receipt must share one required write');
     assert.equal(out.status, 'success');
     assert.equal(out.message, compactLabels.success);
     assert.equal(fake.calls.length, 1, 'exactly one provider call');
@@ -335,6 +342,22 @@ async function main() {
     const text = fs.readFileSync(path.join(ROOT, 'src/gateway/routes/chat.router.ts'), 'utf8');
     assert.ok(/router\.post\('\/api\/chat\/manual-compact',\s*manualCompactHttp\)/.test(text));
     return { route: 'POST /api/chat/manual-compact' };
+  });
+
+  await scenario('S13 terminal write failure: history does not stay running', async () => {
+    const id = sid('terminal-write');
+    session.getSession(id);
+    const rename = fs.renameSync;
+    let writes = 0;
+    fs.renameSync = (from, to) => {
+      if (path.basename(String(to)) === `${id}.json` && ++writes === 2) throw new Error('injected terminal write failure');
+      rename(from, to);
+    };
+    try { await assert.rejects(requestManualCompact(id, body('cmp-s13')), e => e.code === 503); }
+    finally { fs.renameSync = rename; }
+    assert.equal(writes, 2);
+    assert.equal(statusRow(id, 'cmp-s13')?.compactStatus, 'failed');
+    assert.equal(manualCompactions.has(id), false);
   });
 
   const failed = results.filter((r) => r.status !== 'pass');

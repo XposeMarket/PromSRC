@@ -793,8 +793,13 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   } else {
     await load({ force: true });
   }
-  refreshTimer = setInterval(() => load({ force: true }).catch(() => {}), 5000);
+  const refreshVisible = () => {
+    if (!document.hidden && filterEl.isConnected) load({ force: true }).catch(() => {});
+  };
+  document.addEventListener('visibilitychange', refreshVisible);
+  refreshTimer = setInterval(refreshVisible, 15000);
   page._pmCleanup = () => {
+    document.removeEventListener('visibilitychange', refreshVisible);
     if (refreshTimer) clearInterval(refreshTimer);
     if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
     taskEventNames.forEach((eventName) => wsEventBus.off(eventName, onTaskEvent));

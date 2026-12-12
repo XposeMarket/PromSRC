@@ -11,6 +11,7 @@ import { getReferenceService } from '../../resources/reference-service';
 import {
   ChatHistoryCursorError,
   historyMessageCursorKey,
+  historyWindowOffset,
   paginateChatHistory,
 } from '../../chat/history-cursor';
 import {
@@ -21,8 +22,9 @@ import {
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
-import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
+import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, saveSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, setSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
+import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
@@ -92,9 +94,54 @@ import {
 import { isLiveRunningRuntime, boundedPositiveInt, sanitizeHistoryForUiResponse, sessionProcessLogFromHistory, sanitizeProcessEntryForUi } from './shared';
 import { estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
 
+type QueueRecord = { id?: unknown; sessionId?: unknown; createdAt?: unknown };
+type RuntimeRecord = QueueRecord & { kind?: unknown; interruptedAt?: unknown; updatedAt?: unknown };
+
+function toEpoch(value: unknown): number {
+  const n = typeof value === 'number' ? value : Date.parse(String(value || ''));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * What each chat owes the user right now, keyed by session id. Questions and
+ * approvals come from the live queues; a failed run is a main-chat runtime that
+ * was interrupted and is waiting to be recovered. The key identifies the exact
+ * item so a snooze can acknowledge it without suppressing the next one.
+ */
+function collectSessionAttentionSignals(activeIds = new Set(listLiveRuntimes().filter(isLiveRunningRuntime).map(r => String(r.sessionId)))) {
+  const out = new Map<string, SessionAttentionSignal[]>();
+  const put = (sessionId: unknown, signal: SessionAttentionSignal) => {
+    const id = String(sessionId || '').trim();
+    if (!id) return;
+    const pending = out.get(id);
+    if (pending) pending.push(signal);
+    else out.set(id, [signal]);
+  };
+  try {
+    for (const r of getPrometheusQuestionQueue().listPending() as QueueRecord[]) put(r?.sessionId, { reason: 'question', key: `q:${r?.id}`, at: toEpoch(r?.createdAt) });
+  } catch {}
+  try {
+    for (const r of getApprovalQueue().listPending() as QueueRecord[]) put(r?.sessionId, { reason: 'approval', key: `a:${r?.id}`, at: toEpoch(r?.createdAt) });
+  } catch {}
+  try {
+    for (const rt of listInterruptedRuntimes() as RuntimeRecord[]) {
+      if (rt?.kind !== 'main_chat' && rt?.kind !== 'main_chat_goal') continue;
+      if (activeIds.has(String(rt.sessionId))) continue;
+      put(rt?.sessionId, { reason: 'failed', key: `f:${rt?.id}`, at: toEpoch(rt?.interruptedAt || rt?.updatedAt) });
+    }
+  } catch {}
+  return out;
+}
+
+function highestPrioritySignal(signals: SessionAttentionSignal[]) {
+  const rank = (s: SessionAttentionSignal) => s.reason === 'question' ? 0 : 1;
+  return signals.reduce<SessionAttentionSignal | undefined>((best, s) =>
+    !best || rank(s) > rank(best) || (rank(s) === rank(best) && s.at > best.at) ? s : best, undefined);
+}
+
 export function markActiveRunsOnSessionList<T extends any>(input: T): T {
   // Presentation only: no request details, and no inference from a paused plan.
-  const waiting = new Set([...getPrometheusQuestionQueue().listPending(), ...getApprovalQueue().listPending()].map(r => r.sessionId));
+  const now = Date.now();
   const activeSessionIds = new Set(
     listLiveRuntimes()
       .filter((runtime: any) => (
@@ -105,11 +152,33 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
       .map((runtime: any) => String(runtime.sessionId)),
   );
 
+  const signals = collectSessionAttentionSignals(activeSessionIds);
   const mark = (session: any) => session && typeof session === 'object'
     // The live-runtime registry is authoritative. Do not carry a persisted
     // activeRun bit forward after the runtime has finished, or a stale flag
     // can make the sidebar show Working on the wrong chat after a switch.
-    ? { ...session, needsYou: waiting.has(session.id), activeRun: activeSessionIds.has(String(session.id || '')) }
+    ? (() => {
+      const id = String(session.id || '');
+      const activeRun = activeSessionIds.has(id);
+      const pending = signals.get(id) || [];
+      const incoming = session.snooze ? pending.filter(s => !isSnoozeInForce(session.snooze, s, now)) : pending;
+      const snoozed = !incoming.length && isSnoozeInForce(session.snooze, undefined, now);
+      const signal = highestPrioritySignal(incoming.length ? incoming : pending);
+      if (session.snooze && !snoozed) {
+        try { setSessionSnooze(id, false); }
+        catch (err) { console.warn(`[/api/sessions] Snooze cleanup for ${id} will retry:`, err); }
+      }
+      return {
+        ...session,
+        snooze: snoozed ? session.snooze : undefined,
+        needsYou: !!signal,
+        attentionReason: signal?.reason || null,
+        attentionKey: signal?.key || null,
+        attentionAt: signal?.at || null,
+        snoozed,
+        activeRun,
+      };
+    })()
     : session;
 
   if (Array.isArray(input)) return input.map(mark) as T;
@@ -471,6 +540,57 @@ router.post('/api/sessions/:id/unsettle', requireSafeSessionParam, (req, res) =>
   }
 });
 
+router.post('/api/sessions/:id/snooze', requireSafeSessionParam, (req, res) => {
+  try {
+    const sessionId = String(req.params.id || '').trim();
+    const rawUntil = req.body?.until;
+    const until = rawUntil === null || rawUntil === undefined || rawUntil === 'needed' ? null : typeof rawUntil === 'number' ? rawUntil : NaN;
+    if (until !== null && (!Number.isFinite(until) || until <= Date.now())) {
+      res.status(400).json({ success: false, error: 'until must be a future timestamp or null' });
+      return;
+    }
+    // Acknowledge whatever is already waiting so that same item cannot wake it.
+    const pending = collectSessionAttentionSignals().get(sessionId) || [];
+    const summary = setSessionSnooze(sessionId, until, highestPrioritySignal(pending)?.key, pending.map(s => s.key));
+    const [marked] = markActiveRunsOnSessionList([summary]);
+    broadcastWS({ type: 'session_state_changed', sessionId, state: 'snoozed', session: marked, source: 'manual' });
+    res.json({ success: true, state: 'snoozed', session: marked });
+  } catch (error) {
+    console.error('[/api/sessions/:id/snooze POST] Error:', error);
+    res.status(500).json({ success: false, error: (error as Error)?.message || 'Failed to snooze session' });
+  }
+});
+
+router.post('/api/sessions/:id/unsnooze', requireSafeSessionParam, (req, res) => {
+  try {
+    const sessionId = String(req.params.id || '').trim();
+    const summary = setSessionSnooze(sessionId, false);
+    const [marked] = markActiveRunsOnSessionList([summary]);
+    broadcastWS({ type: 'session_state_changed', sessionId, state: 'active', session: marked, source: 'manual' });
+    res.json({ success: true, state: 'active', session: marked });
+  } catch (error) {
+    console.error('[/api/sessions/:id/unsnooze POST] Error:', error);
+    res.status(500).json({ success: false, error: (error as Error)?.message || 'Failed to unsnooze session' });
+  }
+});
+
+// One read marker for every surface: desktop and mobile both write it, so a
+// chat read on one device stops showing as unread on the others.
+router.post('/api/sessions/:id/read', requireSafeSessionParam, (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const readAt = req.body?.readAt;
+    const rendered = getSession(id).history.find((msg) => req.body?.messageId ? msg.messageId === req.body.messageId : msg.timestamp === req.body?.readAt);
+    if (!rendered || !(Number(rendered.timestamp) > 0) || !Number.isFinite(readAt) || readAt <= 0) { res.status(400).json({ error: 'Rendered message required' }); return; }
+    const summary = markSessionReadForMobile(id, Math.min(readAt, Number(rendered.timestamp)));
+    broadcastWS({ type: 'session_read', sessionId: id, readAt: summary?.mobileLastReadAt || readAt });
+    res.json({ success: true, session: summary });
+  } catch (e) {
+    console.error('[/api/sessions/:id/read POST] Error:', e);
+    res.status(500).json({ error: (e as Error)?.message || 'Failed to mark session read' });
+  }
+});
+
 router.post('/api/sessions/:id/mobile-read', requireSafeSessionParam, (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
@@ -514,7 +634,11 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       res.status(409).json({ success: false, code: 'COMPACT_BUSY', error: COMPACT_BUSY });
       return;
     }
-    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    if (!Array.isArray(req.body?.history)) {
+      res.status(400).json({ success: false, error: 'Expected a history array.' });
+      return;
+    }
+    const rawHistory = req.body.history;
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {
       res.status(409).json({
         success: false,
@@ -522,17 +646,65 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       });
       return;
     }
-    const existingHistory = Array.isArray(getSession(id).history) ? getSession(id).history : [];
-    const history = mergeHistoryWithExistingMessageMetadata(existingHistory, rawHistory, {
-      preserveAllExisting: isMobileHistorySyncRequest(req),
+    const session = getSession(id);
+    const stored = session.history;
+    const durableHistory = Array.isArray(stored) ? stored : [];
+    const mobile = isMobileHistorySyncRequest(req);
+    const branch = req.body?.resetCompaction === true;
+    let offset = 0;
+    if (!mobile && req.body.historyWindowCursor != null) {
+      try {
+        offset = historyWindowOffset(id, durableHistory, req.body.historyWindowCursor);
+      } catch (error) {
+        if (!(error instanceof ChatHistoryCursorError)) throw error;
+        res.status(409).json({ success: false, error: error.message });
+        return;
+      }
+      if (offset && rawHistory.length) {
+        const rowKey = (row: { role?: unknown; clientRequestId?: unknown; id?: unknown }) => `${row?.role === 'assistant' || row?.role === 'ai' ? 'assistant' : 'user'}|${historyMessageCursorKey(row)}`;
+        const firstKey = rowKey(rawHistory[0]);
+        let match = -1;
+        for (let i = 0; i < offset; ++i) {
+          if (rowKey(durableHistory[i]) !== firstKey) continue;
+          if (match !== -1) {
+            res.status(409).json({ success: false, error: 'History changed. Reload this chat before editing.' });
+            return;
+          }
+          match = i;
+        }
+        if (match !== -1) offset = match;
+      }
+    }
+    const existingHistory = offset ? durableHistory.slice(offset) : durableHistory;
+    const merged = mergeHistoryWithExistingMessageMetadata(existingHistory, rawHistory, {
+      preserveAllExisting: isMobileHistorySyncRequest(req) || (!branch && (offset > 0 || rawHistory.length < existingHistory.length)),
       preferIncomingContent: req.body?.repairTranscriptText === true && !isMobileHistorySyncRequest(req),
       preferIncomingTrace: req.body?.repairTranscriptTrace === true && !isMobileHistorySyncRequest(req),
     });
+    const history = offset ? durableHistory.slice(0, offset).concat(merged) : merged;
+    const previous = {
+      history: stored,
+      lastActiveAt: session.lastActiveAt,
+      lastAssistantAt: session.lastAssistantAt,
+      title: session.title,
+      latestContextSummary: session.latestContextSummary,
+      contextStartIndex: session.contextStartIndex,
+      contextStartMessageId: session.contextStartMessageId,
+      contextSummaryUpdatedAt: session.contextSummaryUpdatedAt,
+      contextTokenEstimate: session.contextTokenEstimate,
+      pendingCompaction: session.pendingCompaction,
+      pendingMemoryFlush: session.pendingMemoryFlush,
+    };
     replaceHistory(id, history as any, {
       resetCompaction: req.body?.resetCompaction === true,
       historyChangeSource: isMobileVisualStateSyncRequest(req) ? 'mobile_visual_state' : 'replace_history',
     });
-    flushSession(id);
+    if (!flushSession(id)) {
+      Object.assign(session, previous);
+      saveSession(id);
+      res.status(503).json({ success: false, error: 'Could not persist chat history.' });
+      return;
+    }
     res.json({ success: true });
   } catch (e: any) {
     console.error('[/api/sessions/:id/history POST] Error:', e);
@@ -794,8 +966,10 @@ router.get('/api/sessions/:id/context-window', requireSafeSessionParam, async (r
     const currentInputTokens = messageTokens + toolTokens;
     const session = getSession(id);
     const observationSnapshot = readToolObservationSnapshot(id, 512, profile.tokenizer);
-    const storedThread = estimateStoredThreadFootprint(id, session, profile, observationSnapshot);
-    const modelUsage = await aggregateSessionModelUsage(id);
+    const [storedThread, modelUsage] = await Promise.all([
+      estimateStoredThreadFootprint(id, session, profile, observationSnapshot),
+      aggregateSessionModelUsage(id),
+    ]);
     const toolUsage = observationSnapshot.usage;
     const currentState = buildContextWindowCurrentState({
       sessionId: id,

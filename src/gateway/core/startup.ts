@@ -965,7 +965,9 @@ export async function runStartup(deps: StartupDeps): Promise<LiveRuntimeSnapshot
 
   const bootWorkspace = getConfig().getWorkspacePath() || (getConfig().getConfig() as any).workspace?.path || '';
   if (bootWorkspace) {
-    scheduleStartupProviderWarmup();
+    // A provider connection check may send a real model request. A disposable
+    // preview must not schedule these at boot or keep probing while unattended.
+    if (!skipInPreview('provider-warmup')) scheduleStartupProviderWarmup();
 
     if (!skipInPreview('audit-materializer')) try {
       startAuditMaterializer({

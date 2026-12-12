@@ -18,7 +18,7 @@ const NO_ACCESS_TEXT = 'This Google account does not have Antigravity access. Ch
 const ACP_STARTUP_TIMEOUT_MS = 90000;
 const ACP_SESSION_TIMEOUT_MS = 60000;
 const CAPS: ExternalAgentCapabilities = { resume: false, interrupt: true, approvals: true, images: false, modelList: false };
-interface Options { resolve?: () => ResolvedCommand | null; onOutgoing?: (message: any) => void }
+interface Options { startupTimeoutMs?: number; resolve?: () => ResolvedCommand | null; onOutgoing?: (message: any) => void }
 type AcpModel = { id: string; label: string; efforts?: string[] };
 interface AcpCatalog {
   models: AcpModel[];
@@ -114,7 +114,7 @@ export class AcpAdapter implements ExternalAgentAdapter {
   }
   private async initialize(client: JsonRpcStdioClient) {
     await client.start();
-    const result = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'prometheus', version: '1' } }, ACP_STARTUP_TIMEOUT_MS);
+    const result = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'prometheus', version: '1' } }, this.options.startupTimeoutMs ?? ACP_STARTUP_TIMEOUT_MS);
     if (result?.protocolVersion !== 1) throw new Error('Unsupported ACP protocol version.');
     this.capabilities.resume = result.agentCapabilities?.loadSession === true;
     return result;
@@ -155,7 +155,12 @@ export class AcpAdapter implements ExternalAgentAdapter {
         return { status: 'ready', statusText: `${this.name} connected and signed in.`, ...version, capabilities: { ...this.capabilities } };
       }
       return { status: 'ready', statusText: `${this.name} ACP connected. Account readiness is checked by the agent on first send.`, ...version, capabilities: { ...this.capabilities } };
-    } catch { return { status: 'error', statusText: `Cannot connect to ${this.name} ACP. Check its own installation, sign-in${this.id === 'openclaw' ? ' and Gateway pairing' : ''}.`, capabilities: this.capabilities }; }
+    } catch (error) {
+      const timedOut = error instanceof Error && error.message === 'initialize timed out.';
+      const statusText = timedOut ? `${this.name} ACP timed out during initialization. Check its startup logs and try again.`
+        : `Cannot connect to ${this.name} ACP. Check its own installation, sign-in${this.id === 'openclaw' ? ' and Gateway pairing' : ''}.`;
+      return { status: 'error', statusText, capabilities: this.capabilities };
+    }
     finally { await client.stop(); this.clients.delete(client); }
   }
   async listModels(context: { cwd: string; upstreamSessionId?: string }) {
@@ -168,6 +173,9 @@ export class AcpAdapter implements ExternalAgentAdapter {
   async runTurn(input: ExternalTurnInput): Promise<ExternalTurnResult> {
     let upstream = input.upstreamSessionId || '';
     let text = '';
+    const interruptionPrefix = '[OpenClaw interruption] ';
+    let pendingInterruption = '';
+    const appendText = (chunk: string) => { text += chunk; input.emit({ type: 'text_delta', text: chunk }); };
     let acceptingUpdates = false;
     const lifetime = new AbortController();
     const command = this.resolve();
@@ -184,8 +192,13 @@ export class AcpAdapter implements ExternalAgentAdapter {
         // Edits the agent reports as done build the end-of-turn file card.
         const touched = noteFiles(update);
         if (touched.length) input.emit({ type: 'file_change', files: touched });
-        if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
-          text += update.content.text; input.emit({ type: 'text_delta', text: update.content.text });
+        if (update.sessionUpdate === 'agent_message_chunk') {
+          if (pendingInterruption) { appendText(pendingInterruption); pendingInterruption = ''; }
+          if (update.content?.type !== 'text') return;
+          // OpenClaw 2026.11 emits a final diagnostic chunk even when session/prompt reports end_turn.
+          const chunk = update.content.text;
+          if (this.id === 'openclaw' && typeof chunk === 'string' && chunk.startsWith(interruptionPrefix)) pendingInterruption = chunk;
+          else appendText(chunk);
         } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') {
           input.emit({ type: 'reasoning_delta', text: update.content.text });
         } else if (update.sessionUpdate === 'tool_call') {
@@ -275,6 +288,10 @@ export class AcpAdapter implements ExternalAgentAdapter {
       const result = await client.request('session/prompt', { sessionId: upstream, prompt: [{ type: 'text', text: input.text }] });
       lifetime.abort();
       const interrupted = input.signal.aborted || result?.stopReason === 'cancelled';
+      if (pendingInterruption && !interrupted) {
+        return { upstreamSessionId: upstream, status: 'failed', finalText: text, error: pendingInterruption.slice(interruptionPrefix.length), ...(input.model ? { model: input.model } : {}) };
+      }
+      if (pendingInterruption) appendText(pendingInterruption);
       const complete = result?.stopReason === 'end_turn';
       return { upstreamSessionId: upstream, status: interrupted ? 'interrupted' : complete ? 'completed' : 'failed', finalText: text, ...(input.model ? { model: input.model } : {}), ...(!interrupted && !complete ? { error: `${this.name} stopped (${String(result?.stopReason || 'unknown')}).` } : {}) };
     } catch (error: any) {
@@ -282,7 +299,7 @@ export class AcpAdapter implements ExternalAgentAdapter {
       const account = this.id === 'antigravity' ? accountProblem(error) : null;
       const accountText = account === 'signed_out' ? `${this.name} is not signed in. ${this.loginHint(command)}, then send again.` : account === 'no_access' ? NO_ACCESS_TEXT : '';
       return { upstreamSessionId: upstream, status: input.signal.aborted ? 'interrupted' : 'failed', finalText: text,
-        error: missing ? `${this.name} could not find the original session.` : accountText || `${this.name} could not complete this turn. Check its own account, configuration and connection.`, ...(missing ? { upstreamMissing: true } : {}) };
+        error: missing ? `${this.name} could not find the original session.` : pendingInterruption.slice(interruptionPrefix.length) || accountText || `${this.name} could not complete this turn. Check its own account, configuration and connection.`, ...(missing ? { upstreamMissing: true } : {}) };
     } finally {
       acceptingUpdates = false; lifetime.abort(); input.signal.removeEventListener('abort', stop);
       if (stopTimer) clearTimeout(stopTimer);

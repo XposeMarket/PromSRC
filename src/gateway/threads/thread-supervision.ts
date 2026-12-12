@@ -834,11 +834,15 @@ export function resolveThreadSupervisionReview(input: {
 export function notifyThreadSupervision(record: ThreadSupervision, broadcast?: (data: any) => void): void {
   if (record.notifiedAt || !['complete', 'blocked', 'failed'].includes(record.status)) return;
   const heading = record.status === 'complete' ? 'completed' : record.status === 'blocked' ? 'needs attention' : 'failed';
-  const summary = String(record.finalSummary || record.finalVerificationReason || '').replace(/\s+/g, ' ').trim();
+  // Review reasons and evidence are diagnostics, not copy for chat, previews or speech.
+  const summary = record.status === 'complete' ? 'Open the thread to see the result.'
+    : record.status === 'blocked' ? 'Open the thread to see what’s blocking progress.'
+    : 'Open the thread to see what went wrong.';
+  const notice = `${record.targetTitle} ${heading}. ${summary}`;
   try {
     addMessage(record.ownerSessionId, {
       role: 'assistant',
-      content: `[Managed thread ${heading}: ${record.targetTitle}]\n${record.finalSummary || record.finalVerificationReason || ''}`.trim(),
+      content: notice,
       timestamp: Date.now(),
       messageKind: 'managed_thread_event',
       channel: 'system',
@@ -860,7 +864,7 @@ export function notifyThreadSupervision(record: ThreadSupervision, broadcast?: (
           sessionId: record.targetSessionId,
           title: record.targetTitle,
           label: `Thread ${heading}`,
-          subtitle: String(record.finalSummary || record.finalVerificationReason || 'Open the Prometheus thread').replace(/\s+/g, ' ').slice(0, 140),
+          subtitle: summary,
           status: record.status,
         }],
       }],
@@ -892,9 +896,7 @@ export function notifyThreadSupervision(record: ThreadSupervision, broadcast?: (
         kind: record.status === 'complete' ? 'complete' : 'paused',
         critical: true,
         status: record.status,
-        text: summary
-          ? `${record.targetTitle} ${heading}. ${summary}`
-          : `${record.targetTitle} ${heading}.`,
+        text: notice,
         finalResult: summary,
         timestamp: Date.now(),
       });

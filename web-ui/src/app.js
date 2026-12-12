@@ -1058,11 +1058,34 @@ if (document.readyState === 'loading') {
 }
 
 // ── More popover ──────────────────────────────────────────────
+function initSidebarKeyboard() {
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar) return;
+  for (const item of sidebar.querySelectorAll('.nav-item, .more-popover-item')) {
+    item.setAttribute('role', 'button');
+    item.tabIndex = 0;
+    item.addEventListener('keydown', (event) => {
+      if (event.target !== item || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) item.click();
+    });
+  }
+  const trigger = document.getElementById('moreNavBtn');
+  trigger?.setAttribute('aria-controls', 'morePopover');
+  closeMorePopover();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSidebarKeyboard, { once: true });
+else initSidebarKeyboard();
+
 export function toggleMorePopover(event) {
   if (event) event.stopPropagation();
   const popover = document.getElementById('morePopover');
   if (!popover) return;
   const isOpen = popover.classList.toggle('open');
+  popover.inert = !isOpen;
+  document.getElementById('moreNavBtn')?.setAttribute('aria-expanded', String(isOpen));
   if (isOpen) {
     // Position the fixed popover next to the trigger button
     const trigger = document.getElementById('moreNavBtn');
@@ -1076,7 +1099,12 @@ export function toggleMorePopover(event) {
 
 export function closeMorePopover() {
   const popover = document.getElementById('morePopover');
-  if (popover) popover.classList.remove('open');
+  if (!popover || (popover.inert && !popover.classList.contains('open'))) return;
+  const trigger = document.getElementById('moreNavBtn');
+  if (popover.contains(document.activeElement)) trigger?.focus({ preventScroll: true });
+  popover.classList.remove('open');
+  popover.inert = true;
+  trigger?.setAttribute('aria-expanded', 'false');
 }
 
 // ── Sidebar segment tabs ──────────────────────────────────────

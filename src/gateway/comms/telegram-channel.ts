@@ -32,6 +32,8 @@ import { isPublicDistributionBuild } from '../../runtime/distribution.js';
 import { resolveGatewayAuthToken } from '../gateway-auth';
 import { getLinkedSession, unlinkTelegramSession, getLastMainSessionId, linkTelegramSession, setModelBusy, setSessionChannelHint, getSessionChannelHint } from './broadcaster';
 import { getCreativeMode, getSession, sessionExists, type Session } from '../session';
+import { isResumeChannel, persistedResumeChannel, type ResumeChannel as ResumeChannelKey } from '../session-resume-channel';
+import { latestTelegramResumeId } from './telegram-auto-resume';
 import { getProject, listProjects, type Project } from '../projects/project-store.js';
 import {
   registerLiveRuntime,
@@ -140,7 +142,7 @@ interface StopTargetEntry {
   detail?: string;
 }
 
-type ResumeChannelKey = 'telegram' | 'discord' | 'whatsapp' | 'terminal';
+
 
 type ResumeScope = 'all' | 'ch' | 'pr' | 'channel' | 'project';
 
@@ -543,7 +545,8 @@ export class TelegramChannel {
       return linked;
     }
 
-    const latestTelegram = this.listResumeSessionsByChannel('telegram', userId)[0]?.sessionId;
+    const latestTelegram = latestTelegramResumeId(userId, session =>
+      this.isResumeCandidateSession(session, userId) && this.getResumeSessionChannel(session) === 'telegram');
     if (latestTelegram) {
       linkTelegramSession(userId, latestTelegram);
       if (typeof chatId === 'number' && Number.isFinite(chatId)) {
@@ -2022,21 +2025,7 @@ export class TelegramChannel {
 
   private getResumeSessionChannel(session: Session): ResumeChannelKey | null {
     const hint = getSessionChannelHint(session.id);
-    if (hint?.channel === 'telegram' || hint?.channel === 'discord' || hint?.channel === 'whatsapp' || hint?.channel === 'terminal') {
-      return hint.channel;
-    }
-    if (session.channel === 'telegram' || session.id.startsWith('telegram_')) return 'telegram';
-    if (session.channel === 'terminal' || session.id.startsWith('cli_') || session.id.startsWith('terminal_')) return 'terminal';
-    if (session.id.startsWith('discord_')) return 'discord';
-    if (session.id.startsWith('whatsapp_')) return 'whatsapp';
-
-    const messageChannel = session.history
-      ?.map((msg) => String(msg.channel || '').toLowerCase())
-      .find((ch) => ch === 'telegram' || ch === 'discord' || ch === 'whatsapp' || ch === 'terminal');
-    if (messageChannel === 'telegram' || messageChannel === 'discord' || messageChannel === 'whatsapp' || messageChannel === 'terminal') {
-      return messageChannel;
-    }
-    return null;
+    return isResumeChannel(hint?.channel) ? hint.channel : persistedResumeChannel(session.id, session.channel, session.history);
   }
 
   private isResumeSessionVisibleToUser(session: Session, userId: number): boolean {

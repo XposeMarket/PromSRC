@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { assertSafeChatRequest } from '../web-ui/src/features/chat/secret-format-guard.js';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -10,6 +11,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 function loadApiForTest() {
   let source = read('web-ui/src/api.js');
   source = source.replace(/^import\s+\{\s*API\s*\}\s+from\s+'\.\/state\.js';\s*$/m, '');
+  source = source.replace("import { assertSafeChatRequest } from './features/chat/secret-format-guard.js';", '');
   source = source.replace(/\bexport\s+/g, '');
   source = source.split('// ─── Endpoint Constants')[0];
 
@@ -24,6 +26,7 @@ function loadApiForTest() {
     localStorage,
   };
   const context = {
+    assertSafeChatRequest,
     API: 'https://phone.example',
     window,
     localStorage,

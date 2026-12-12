@@ -1,3 +1,5 @@
+import { isResumeChannel, persistedResumeChannel, type ResumeChannel } from './session-resume-channel';
+import { normalizeSessionSnooze, type SessionSnooze } from './session-snooze';
 /**
  * session.ts - Simple session state for Prometheus v2
  *
@@ -390,7 +392,8 @@ export interface Session {
   sidebarOrder?: number;
   /** Manual visibility state. Settling never removes or transforms history. */
   settledAt?: number;
-  mobileLastReadAt?: number;
+  mobileLastReadAt?: number; // shared read marker for every surface
+  snooze?: SessionSnooze;
   pendingMemoryFlush?: boolean;
   pendingCompaction?: boolean;
   contextTokenEstimate?: number;
@@ -446,12 +449,14 @@ export interface SessionSummary {
   settled?: boolean;
   mobileLastReadAt?: number;
   mobileUnread?: boolean;
+  snooze?: SessionSnooze;
   activeRun?: boolean;
   messageCount: number;
   title: string;
   preview: string;
   /** Origin of the most recent user-facing turn, for inline session lists. */
   lastOrigin?: SessionOriginSummary;
+  resumeChannel?: ResumeChannel | null; // undefined = legacy row, null = no picker channel
   creativeMode?: CreativeMode | null;
   canvasProjectRoot?: string | null;
   canvasProjectLabel?: string | null;
@@ -1091,7 +1096,7 @@ function normalizeMainChatGoal(input: any, sessionId: string): MainChatGoalState
   };
 }
 
-function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGoalState[] {
+export function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGoalState[] {
   if (!Array.isArray(input)) return [];
   const seen = new Set<string>();
   return input
@@ -1178,6 +1183,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     settled: input?.settled === true || (Number.isFinite(Number(input?.settledAt)) && Number(input.settledAt) > 0),
     mobileLastReadAt: Number.isFinite(Number(input?.mobileLastReadAt)) ? Number(input.mobileLastReadAt) : undefined,
     mobileUnread: input?.mobileUnread === true,
+    snooze: normalizeSessionSnooze(input?.snooze),
     activeRun: input?.activeRun === true,
     messageCount: Number.isFinite(messageCount) ? Math.max(0, Math.floor(messageCount)) : 0,
     title: String(input?.title || '(empty)').slice(0, 60) || '(empty)',
@@ -1186,6 +1192,7 @@ function normalizeSessionSummary(input: any): SessionSummary | null {
     // index fast path by falling back to the known session channel instead of
     // forcing a full transcript-corpus rebuild during the first list request.
     lastOrigin: normalizeSessionOriginSummary(input?.lastOrigin, channel),
+    resumeChannel: input.resumeChannel === null || isResumeChannel(input.resumeChannel) ? input.resumeChannel : undefined,
     creativeMode: normalizeCreativeMode(input?.creativeMode),
     canvasProjectRoot: typeof input?.canvasProjectRoot === 'string' && input.canvasProjectRoot.trim()
       ? input.canvasProjectRoot
@@ -1465,11 +1472,13 @@ function buildSessionSummary(session: Session): SessionSummary {
     settled: Number.isFinite(Number(session.settledAt)) && Number(session.settledAt) > 0,
     mobileLastReadAt,
     mobileUnread: getMobileUnreadState(lastAssistantAt, mobileLastReadAt),
+    snooze: normalizeSessionSnooze(session.snooze),
     activeRun: false,
     messageCount: Array.isArray(session.history) ? session.history.length : 0,
     title,
     preview,
     lastOrigin: getLatestSessionOrigin(session.history, channel),
+    resumeChannel: persistedResumeChannel(session.id, session.channel, session.history),
     creativeMode: session.creativeMode || null,
     canvasProjectRoot: session.canvasProjectRoot || null,
     canvasProjectLabel: session.canvasProjectLabel || null,
@@ -1564,11 +1573,13 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       settled: !!settledAt,
       mobileLastReadAt,
       mobileUnread: getMobileUnreadState(lastAssistantAt, mobileLastReadAt),
+      snooze: normalizeSessionSnooze(data?.snooze),
       activeRun: false,
       messageCount: history.length,
       title,
       preview,
       lastOrigin: getLatestSessionOrigin(history, channel),
+      resumeChannel: persistedResumeChannel(sessionId, data?.channel || channel, history),
       creativeMode: normalizeCreativeMode(data?.creativeMode),
       canvasProjectRoot: typeof data?.canvasProjectRoot === 'string' && data.canvasProjectRoot.trim()
         ? data.canvasProjectRoot
@@ -1612,7 +1623,7 @@ function isStaleIndexedSummary(summary: SessionSummary): boolean {
   if (isCommandTitleText(summary.title)) return true;
   if (!(summary.messageCount > 0)) return false;
   const preview = String(summary.preview || '').trim();
-  return summary.lastModel === undefined
+  return summary.resumeChannel === undefined || summary.lastModel === undefined
     || !summary.lastMessageAt
     || !preview
     // Legacy rows copied the title into the preview. A one-message chat
@@ -1851,6 +1862,7 @@ function readSessionFileForSearch(sessionId: string): Session | null {
       sidebarOrder: normalizeSidebarOrder(data?.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
       settledAt: Number.isFinite(Number(data?.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
       mobileLastReadAt: Number.isFinite(Number(data?.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
+      snooze: normalizeSessionSnooze(data?.snooze),
       pendingMemoryFlush: data?.pendingMemoryFlush === true,
       pendingCompaction: data?.pendingCompaction === true,
       contextTokenEstimate: Number.isFinite(Number(data?.contextTokenEstimate)) ? Number(data.contextTokenEstimate) : undefined,
@@ -2539,12 +2551,16 @@ export function archiveMainChatGoal(sessionId: string, goal: MainChatGoalState |
   saveSession(sessionId);
 }
 
-export function listMainChatGoalRecords(options: { includeHistory?: boolean } = {}): Array<MainChatGoalState & {
+export function listMainChatGoalRecords(options: {
+  includeHistory?: boolean;
+  /** Hub supplies an isolated projection; never fall back to synchronous disk reads on misses. */
+  projection?: { summaries: SessionSummary[]; rows: Map<string, Pick<Session, 'mainChatGoal' | 'mainChatGoalHistory'>> };
+} = {}): Array<MainChatGoalState & {
   current: boolean;
   sessionTitle: string;
   sessionLastActiveAt: number;
 }> {
-  const summaries = listSessionSummaries();
+  const summaries = options.projection?.summaries ?? listSessionSummaries();
   const out: Array<MainChatGoalState & { current: boolean; sessionTitle: string; sessionLastActiveAt: number }> = [];
   const globalSeen = new Set<string>();
   const pushGoalForSummary = (summary: SessionSummary, goal: MainChatGoalState | null | undefined, current: boolean) => {
@@ -2567,7 +2583,7 @@ export function listMainChatGoalRecords(options: { includeHistory?: boolean } = 
     // Historical goals are useful context, but loading every session file can
     // stall the Hub on long-lived installs. Scan the recent sessions only.
     for (const summary of summaries.slice(0, 250)) {
-      const session = readSessionFileForSearch(summary.id);
+      const session = options.projection ? options.projection.rows.get(summary.id) : readSessionFileForSearch(summary.id);
       if (!session) continue;
       pushGoalForSummary(summary, session.mainChatGoal, true);
       for (const goal of session.mainChatGoalHistory || []) {
@@ -2738,6 +2754,7 @@ export function getSession(id: string): Session {
         sidebarOrder: normalizeSidebarOrder(data.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
         settledAt: Number.isFinite(Number(data.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
         mobileLastReadAt: Number.isFinite(Number(data.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
+        snooze: normalizeSessionSnooze(data.snooze),
         pendingMemoryFlush: data.pendingMemoryFlush === true,
         pendingCompaction: data.pendingCompaction === true,
         contextTokenEstimate: Number.isFinite(Number(data.contextTokenEstimate))
@@ -2877,6 +2894,7 @@ export function addMessage(id: string, msg: ChatMessage, options: AddMessageOpti
   // live connector traffic cannot remain hidden in the normal sidebar. This
   // is the inverse of manual settling, not an auto-settle policy.
   if (msg.role === 'user' && session.settledAt) session.settledAt = undefined;
+  if (msg.role === 'user' && session.snooze) session.snooze = undefined; // replying wakes a snoozed chat
   const sessionPolicy = resolveSessionPolicy();
   const maxMessages = Number.isFinite(Number(options.maxMessages)) && Number(options.maxMessages) >= 10
     ? Math.floor(Number(options.maxMessages))
@@ -3630,7 +3648,7 @@ export function markSessionReadForMobile(id: string, readAt: number = Date.now()
   if (!sessionId) return null;
   const session = getSession(sessionId);
   const timestamp = Number.isFinite(Number(readAt)) ? Number(readAt) : Date.now();
-  session.mobileLastReadAt = Math.max(Number(session.mobileLastReadAt || 0) || 0, timestamp);
+  session.mobileLastReadAt = Math.min(Date.now(), getLastMessageTimestamp(session.history) || 0, Math.max(Number(session.mobileLastReadAt || 0) || 0, timestamp));
   saveSession(sessionId);
   // Session lists read the index; don't make them wait for the debounced save.
   updateSessionSummaryInMemory(session);
@@ -3978,7 +3996,7 @@ async function drainSessionSnapshots(): Promise<void> {
   }
 }
 
-function saveSession(id: string): void {
+export function saveSession(id: string): void {
   const session = sessions.get(id);
   if (!session) return;
   markSessionCacheWeightDirty(id);
@@ -4017,14 +4035,17 @@ export function flushSession(id: string): boolean {
     // Compact JSON, matching the async snapshot path. Pretty-printing a 20 MB
     // thread roughly doubles serialize + write time on the shutdown path.
     writeFileAtomicSync(getSessionPath(id), JSON.stringify(scrubSession(session)));
-    sessionPersistedRevisions.set(id, revision);
-    upsertSessionSummary(session);
-    notifySessionWritten(id);
-    return true;
   } catch (err) {
     console.warn(`[session] Failed to flush session ${id}:`, err);
     return false;
   }
+  sessionPersistedRevisions.set(id, revision);
+  try { upsertSessionSummary(session); } catch (err) {
+    console.warn(`[session] Saved ${id}; retrying session index:`, err);
+    try { upsertSessionSummary(session); } catch (retryErr) { console.warn('[session] Index retry failed:', retryErr); }
+  }
+  notifySessionWritten(id);
+  return true;
 }
 
 // Warm handoff: a draining gateway tells the replacement which session files
@@ -4160,6 +4181,19 @@ export function unsettleSession(id: string): SessionSummary | null {
   return settleSession(id, false);
 }
 
+/** Snooze (`until` null = until needed) or clear it with `until` false. */
+export function setSessionSnooze(id: string, until: number | null | false, ackKey?: string, ackKeys?: string[]): SessionSummary | null {
+  const session = String(id || '').trim() ? getSession(String(id).trim()) : null;
+  if (!session) return null;
+  const prior = session.snooze;
+  session.snooze = until === false ? undefined : normalizeSessionSnooze({ at: Date.now(), until, ackKey, ackKeys });
+  try {
+    if (!flushSession(session.id)) throw new Error('Could not persist session snooze');
+  } catch (error) { session.snooze = prior; throw error; }
+  updateSessionSummaryInMemory(session);
+  return buildSessionSummary(session);
+}
+
 /**
  * Explicitly restores the unread state for a chat in the mobile inbox. This is
  * intentionally separate from `markSessionReadForMobile`: read timestamps are
@@ -4186,18 +4220,27 @@ export function setChatModelRoute(id: string, route: Omit<ChatModelRoute, 'versi
   const session = getSession(id);
   const next = normalizeChatModelRoute({ ...route, version: 1, updatedAt: Date.now() });
   if (!next) throw new Error('A provider and model are required for this chat route.');
-  session.chatModelRoute = next;
-  session.lastActiveAt = Date.now();
-  flushSession(id);
+  persistChatRoute(session, id, next);
   return next;
 }
 
 export function clearChatModelRoute(id: string): void {
   const session = getSession(id);
-  if (!session.chatModelRoute) return;
-  session.chatModelRoute = undefined;
+  if (session.chatModelRoute) persistChatRoute(session, id, undefined);
+}
+
+function persistChatRoute(session: Session, id: string, route: ChatModelRoute | undefined): void {
+  const previous = session.chatModelRoute;
+  const at = session.lastActiveAt;
+  session.chatModelRoute = route;
   session.lastActiveAt = Date.now();
-  flushSession(id);
+  try {
+    if (!flushSession(id)) throw new Error('Could not save the chat model route.');
+  } catch (error) {
+    session.chatModelRoute = previous;
+    session.lastActiveAt = at;
+    throw error;
+  }
 }
 
 export function activateToolCategory(

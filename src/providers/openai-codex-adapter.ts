@@ -17,6 +17,7 @@ import fs from 'fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'path';
 import type { LLMProvider, ChatMessage, ContentPart, ChatOptions, ChatResult, GenerateOptions, GenerateResult, ModelInfo, ModelUsage } from './LLMProvider';
+import { responsesTurnAnchor } from './responses-turn-anchor';
 import { pruneHistoryImages } from './history-image-prune';
 import { loadTokens, getValidToken, refreshTokens, buildCodexCloudflareHeaders } from '../auth/openai-oauth';
 import { isRetryableAccountFailure } from '../auth/provider-account-pool';
@@ -602,7 +603,7 @@ export class OpenAICodexAdapter implements LLMProvider {
       const account = headers['ChatGPT-Account-ID'] || headers['ChatGPT-Account-Id'] || activeAccountId || '';
       let instructions = defaultInstructions;
       const input = this.buildInput(prunedMessages, requestedModel, account);
-      const latestUser = input.map(item => item.role).lastIndexOf('user');
+      const latestUser = responsesTurnAnchor(input, options?.turnUserOrdinal);
       const leadingDeveloper = appendsInstructionsAfterInput(requestedModel);
       if (stable.trim() && volatile.trim() && (latestUser >= 0 || leadingDeveloper)) {
         instructions = stripCacheMarker(stable).trim();

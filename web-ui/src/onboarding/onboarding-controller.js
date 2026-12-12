@@ -18,7 +18,7 @@
 
 import { showTutorial }      from './tutorial-overlay.js';
 import { showModelPicker }   from './model-picker.js';
-import { showMeetPanel }     from './meet-panel.js';
+import { showMeetPanel, readMeetDraft, clearMeetDraft }     from './meet-panel.js';
 import { showMemoryConfirm } from './memory-confirm.js';
 
 let running = null;
@@ -52,21 +52,10 @@ async function postJson(url, body = {}) {
 }
 
 async function runTutorial(opts) {
-  if (!opts?.devTest) await postJson('/api/onboarding/tutorial-shown');
+  if (!opts?.devTest && !await postJson('/api/onboarding/tutorial-shown')) throw new Error('Could not save the tour start.');
   const reason = await showTutorial();
-  if (!opts?.devTest) await postJson('/api/onboarding/tutorial-complete', { skipped: reason === 'skipped' });
+  if (!opts?.devTest && !await postJson('/api/onboarding/tutorial-complete', { skipped: reason === 'skipped' })) throw new Error('Could not save tour progress.');
   return reason;
-}
-
-async function runMeetAndGreet() {
-  const profile = await showMeetPanel();
-  window.__promOnboardingProfile = profile || {};
-}
-
-async function runMemoryConfirm(opts) {
-  const profile = window.__promOnboardingProfile || {};
-  await showMemoryConfirm(profile, { devTest: !!opts?.devTest });
-  delete window.__promOnboardingProfile;
 }
 
 const DEV_ORDER = ['model', 'meet', 'memory_confirm', 'tutorial', 'done'];
@@ -75,6 +64,8 @@ async function runFlow(opts = {}) {
   const status = await fetchJson('/api/onboarding/status?surface=' + surface());
   if (!status) return { ran: false, reason: 'status_unavailable' };
 
+  const userId = status.userId;
+  let devProfile;
   let current = opts.devTest ? 'model' : status.nextStep;
   if (!current || current === 'done') return { ran: false, reason: 'already_done' };
 
@@ -87,8 +78,15 @@ async function runFlow(opts = {}) {
         // Without a model, meet & greet can't work; dev test jumps to the tour.
         if (opts.devTest && reason !== 'connected') { current = 'tutorial'; continue; }
       }
-      else if (current === 'meet')           await runMeetAndGreet(opts);
-      else if (current === 'memory_confirm') await runMemoryConfirm(opts);
+      else if (current === 'meet') {
+        const profile = await showMeetPanel({ ...opts, userId });
+        if (opts.devTest) devProfile = profile;
+      }
+      else if (current === 'memory_confirm') {
+        const profile = opts.devTest ? devProfile : readMeetDraft(userId);
+        await showMemoryConfirm(profile || {}, { devTest: !!opts.devTest });
+        if (!opts.devTest) clearMeetDraft();
+      }
       else if (current === 'tutorial')       await runTutorial(opts);
       else break;
 
@@ -96,10 +94,15 @@ async function runFlow(opts = {}) {
         current = DEV_ORDER[DEV_ORDER.indexOf(current) + 1] || 'done';
       } else {
         const next = await fetchJson('/api/onboarding/status?surface=' + surface(), undefined, 2, 200);
-        if (!next || next.nextStep === current) break; // never loop on a step that didn't persist
+        if (!next?.nextStep || next.userId !== userId || next.nextStep === current) throw new Error('Could not confirm setup progress.');
         current = next.nextStep;
       }
     }
+  } catch (error) {
+    const message = `${error.message || 'Setup paused.'} Reload to resume setup.`;
+    if (typeof window.showToast === 'function') window.showToast('Setup paused', message, 'warn', 9000);
+    else window.alert(message);
+    return { ran: false, reason: 'setup_paused' };
   } finally {
     document.body.classList.remove('prom-onboarding-active');
   }

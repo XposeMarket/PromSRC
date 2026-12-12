@@ -109,10 +109,8 @@ try {
   assert.match(backgroundRunnerSource, /queueBackgroundResultForForeground\(record\)/, 'background completion must queue a live foreground event');
   assert.match(chatSource, /steer\.kind === 'background_agent_result'/, 'foreground chat must recognize typed background-result events');
   assert.match(chatSource, /await injectPendingChatSteers\(\)/, 'the finalization race gate must drain live completion events before synthesis');
-  const steerRoute = chatSource.slice(
-    chatSource.indexOf("router.post('/api/chat/steer'"),
-    chatSource.indexOf("router.get('/api/push/public-key'"),
-  );
+  const steerRoute = fs.readFileSync(path.join(root, 'src/gateway/routes/chat/steer.ts'), 'utf8');
+  assert.ok(steerRoute.includes("router.post('/api/chat/steer'"));
   assert.match(steerRoute, /isSteerableChatRuntimeKind\(runtime\.kind\)/, 'the HTTP steer route must target goal runtimes');
 
   const goalRunner = chatSource.slice(

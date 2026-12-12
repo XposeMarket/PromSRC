@@ -136,12 +136,16 @@ function resolveClaude(): ResolvedCommand | null {
     ...findOnPath('claude'),
   ]);
 }
-function ownAuthStatus(command: ResolvedCommand): Promise<boolean> {
+function ownAuthStatus(command: ResolvedCommand): Promise<boolean | null> {
   return new Promise((resolve) => execFile(command.command, [...command.args, 'auth', 'status', '--json'],
     { windowsHide: true, shell: false, timeout: 8000, maxBuffer: 64 * 1024, encoding: 'utf8' },
     (error, stdout) => {
-      if (error) return resolve(false);
-      try { resolve(JSON.parse(stdout).loggedIn === true); } catch { resolve(false); }
+      try {
+        const status = JSON.parse(stdout).loggedIn;
+        // Claude exits 1 for its signed-out JSON response. A failed probe has no account verdict.
+        if (status === false && (!error || error.code === 1)) return resolve(false);
+        resolve(!error && status === true ? true : null);
+      } catch { resolve(null); }
     }));
 }
 function executable(command: ResolvedCommand): string {
@@ -161,8 +165,10 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
   async verify(): Promise<ExternalAgentVerifyResult> {
     const command = this.resolve();
     if (!command) return { status: 'not_installed', statusText: 'Claude Code is not installed on this computer.', capabilities: CAPS };
+    const status = await (this.options.status || ownAuthStatus)(command).catch(() => null);
+    if (status === null) return { status: 'error', statusText: 'Claude Code could not report its account status. Run claude auth status, then Check again.', capabilities: CAPS };
+    if (!status) return { status: 'signed_out', statusText: 'Sign in using Claude Code, then Check again.', capabilities: CAPS };
     try {
-      if (!(await (this.options.status || ownAuthStatus)(command))) return { status: 'signed_out', statusText: 'Sign in using Claude Code, then Check again.', capabilities: CAPS };
       if (!this.options.query) await importDriver();
       return { status: 'ready', statusText: 'Connected to your Claude Code installation', capabilities: CAPS };
     } catch { return { status: 'error', statusText: 'The Claude Code driver could not load. Check the installation and try again.', capabilities: CAPS }; }
@@ -186,7 +192,7 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
     } finally { clearTimeout(timer); close(); this.active.delete(key); }
   }
   async runTurn(input: ExternalTurnInput): Promise<ExternalTurnResult> {
-    let sessionId = input.upstreamSessionId || crypto.randomUUID();
+    let sessionId = input.upstreamSessionId || '';
     const lifetime = new AbortController();
     let runtime: any;
     let text = '';
@@ -208,8 +214,12 @@ export class ClaudeCodeAdapter implements ExternalAgentAdapter {
       const query = this.options.query || (await importDriver()).createQuery;
       if (input.signal.aborted) return { upstreamSessionId: sessionId, status: 'interrupted', finalText: '' };
       // A first session ID is allocated before query creation, so a crash can never silently fork.
+      if (!sessionId) sessionId = crypto.randomUUID();
       input.onSessionBound?.(sessionId);
-      if (input.signal.aborted) return { upstreamSessionId: sessionId, status: 'interrupted', finalText: '' };
+      if (input.signal.aborted) {
+        if (!input.upstreamSessionId) input.onSessionBound?.('');
+        return { upstreamSessionId: input.upstreamSessionId || '', status: 'interrupted', finalText: '' };
+      }
       input.emit({ type: 'state', phase: input.upstreamSessionId ? 'resuming' : 'starting' });
       const canUseTool = async (name: string, args: Record<string, any>, options: { signal?: AbortSignal }) => {
         const abort = new AbortController();

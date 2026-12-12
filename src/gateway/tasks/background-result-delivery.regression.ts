@@ -88,6 +88,64 @@ async function child() {
       const routes = require(path.join(source, 'src/gateway/routes/chat/sessions.ts'));
       assert.deepEqual(routes.timelineHistoryMessages(history).map((row: any) => row.content), [original.content, ordinary.content]);
       const cursor = require(path.join(source, 'src/gateway/chat/history-cursor.ts'));
+      // Exercise the registered POST handler in this disposable gateway store.
+      const router = require('express').Router();
+      routes.registerSessionsDetailRoutes(router, { requireSafeSessionParam: () => {} });
+      const post = router.stack.find((r: any) => r.route.path === '/api/sessions/:id/history' && r.route.methods.post).route.stack.at(-1).handle;
+      const windowId = 'desktop_window_test';
+      const rows = Array.from({ length: 100 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', messageId: `m${i}`, timestamp: i + 1, content: `row ${i}` }));
+      const hidden = { ...rows[0], messageId: 'hidden', messageKind: 'background_agent_result' };
+      const durable = [hidden, ...rows];
+      sessions.replaceHistory(windowId, durable);
+      const page = cursor.paginateChatHistory(windowId, durable, { limit: 80 });
+      const historyWindowCursor = page.pageInfo.olderCursor;
+      const save = (body: any) => {
+        let code = 200;
+        post({ params: { id: windowId }, headers: {}, body }, { status(n: number) { code = n; return this; }, json() {} });
+        return code;
+      };
+      const ids = () => sessions.getSession(windowId).history.map((m: any) => m.messageId);
+      assert.equal(save({ history: page.items }), 200, 'older desktop client');
+      assert.deepEqual(ids(), durable.map(m => m.messageId));
+      assert.equal(save({ historyWindowCursor, history: page.items }), 200);
+      assert.deepEqual(ids(), durable.map(m => m.messageId));
+      for (const resetCompaction of [false, true]) {
+        assert.equal(save({ historyWindowCursor, history: rows, resetCompaction }), 200);
+        assert.deepEqual(ids(), durable.map(m => m.messageId), 'refresh cursor must not duplicate loaded prefix');
+      }
+      assert.equal(save({ history: rows, resetCompaction: true }), 200, 'full branch without cursor');
+      assert.deepEqual(ids(), durable.map(m => m.messageId));
+
+      const compaction = { lastActiveAt: 123, latestContextSummary: 'summary', contextStartIndex: 3, contextStartMessageId: 'm2',
+        contextSummaryUpdatedAt: 1234, contextTokenEstimate: 500, pendingCompaction: true, pendingMemoryFlush: true };
+      Object.assign(sessions.getSession(windowId), compaction);
+      const beforeFailure = structuredClone(sessions.getSession(windowId).history);
+      // A directory in place of the session file makes the real atomic rename fail.
+      const sessionPath = sessions.getSessionPath(windowId);
+      fs.renameSync(sessionPath, sessionPath + '.saved');
+      fs.mkdirSync(sessionPath);
+      try {
+        assert.equal(save({ history: rows.slice(0, 4), resetCompaction: true }), 503);
+        const after = sessions.getSession(windowId);
+        assert.deepEqual(after.history, beforeFailure, 'failed flush must restore history');
+        for (const [key, value] of Object.entries(compaction)) assert.equal(after[key], value, key);
+      } finally {
+        fs.rmdirSync(sessionPath);
+        fs.renameSync(sessionPath + '.saved', sessionPath);
+      }
+      assert.equal(save({ historyWindowCursor, history: page.items.slice(0, 4), resetCompaction: true }), 200);
+      assert.deepEqual(ids(), durable.slice(0, 25).map(m => m.messageId));
+      assert.equal(save({ historyWindowCursor, history: [], resetCompaction: true }), 200);
+      assert.deepEqual(ids(), durable.slice(0, 21).map(m => m.messageId), 'edit at first loaded row retains hidden evidence and prefix');
+      assert.equal(save({ historyWindowCursor, history: [], resetCompaction: true }), 409, 'stale cursor');
+      assert.equal(save({}), 400);
+      assert.equal(ids().length, 21);
+      const turn = ['user', 'assistant'].map(role => ({ role, content: role, clientRequestId: 'shared-turn' }));
+      sessions.replaceHistory(windowId, turn);
+      const replyPage = cursor.paginateChatHistory(windowId, turn, { limit: 1 });
+      assert.equal(save({ historyWindowCursor: replyPage.pageInfo.olderCursor, history: replyPage.items, resetCompaction: true }), 200);
+      assert.deepEqual(sessions.getSession(windowId).history.map((row: any) => row.role), ['user', 'assistant'],
+        'shared clientRequestId must not rewind past the unloaded user row');
       const lastPage = cursor.paginateChatHistory(parent, history, { limit: 1 });
       assert.equal(lastPage.pageInfo.totalCount, 2);
       assert.deepEqual(lastPage.items, [ordinary]);

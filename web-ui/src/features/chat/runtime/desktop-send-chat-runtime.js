@@ -170,11 +170,13 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     const input = document.getElementById('chat-input');
     const sendBtn = document.getElementById('send-btn');
     if (typeof waitForChatFileStaging === 'function') await waitForChatFileStaging();
+    if (options.composerSessionId && window.activeChatSessionId !== options.composerSessionId) return;
     const queuedTurn = queuedMessage == null ? null : normalizeQueuedChatTurn(queuedMessage);
     const raw = queuedTurn ? queuedTurn.message : getChatComposerValue();
     const message = String(raw || '').trim();
     if (!queuedTurn && hasPendingPrometheusQuestion(window.activeChatSessionId)) {
-      await submitPendingPrometheusQuestionFromComposer(message, input);
+      const questionSessionId = window.activeChatSessionId;
+      if (await submitPendingPrometheusQuestionFromComposer(message, input)) options.onAccepted?.(questionSessionId);
       return;
     }
     if (!message) return;
@@ -199,7 +201,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     const selectedSkillIds = mergeSlashCommandSkillIds(message, queuedTurn
       ? normalizeSelectedSkillIds(queuedTurn.selectedSkillIds || queuedTurn.forcedSkillIds || queuedTurn.matchedSkillIds)
       : normalizeSelectedSkillIds(selectedComposerSkillIds));
-    const forcedSessionId = String(options.sessionIdOverride || '').trim();
+    const forcedSessionId = String(options.sessionIdOverride || options.composerSessionId || '').trim();
     if (!forcedSessionId && !queuedTurn && desktopNewChatContext.projectId && isDesktopNewChatDraft()) {
       try {
         await beginDesktopProjectChatSession();
@@ -304,6 +306,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         renderChatMessages();
         releaseChatSendLock(sendLock);
         forgetLocalMainChatRequest(thisSessionId, clientRequestId);
+        options.onAccepted?.(thisSessionId);
         return;
       } catch (error) {
         releaseChatSendLock(sendLock);
@@ -471,6 +474,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
           clearChatComposerAfterSend(input, thisSessionId);
           releaseChatSendLock(sendLock);
           forgetLocalMainChatRequest(thisSessionId, clientRequestId);
+          options.onAccepted?.(thisSessionId);
           return;
         }
       }
@@ -480,6 +484,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
           clearChatComposerAfterSend(input, thisSessionId);
           releaseChatSendLock(sendLock);
           forgetLocalMainChatRequest(thisSessionId, clientRequestId);
+          options.onAccepted?.(thisSessionId);
           return;
         }
       }
@@ -517,6 +522,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       updateQueuedPromptUI();
       releaseChatSendLock(sendLock);
       forgetLocalMainChatRequest(thisSessionId, clientRequestId);
+      options.onAccepted?.(thisSessionId);
       // Busy composer mode 'steer': the turn was just queued; steer that exact item now.
       // On failure the item stays queued (steerQueuedPrompt only removes it on success).
       if (shouldAutoSteerBusyTurn({ mode: busyOverride || getCachedBusyComposerMode(), isQueuedReplay: !!queuedTurn, sessionBusy: true })
@@ -1032,6 +1038,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         throw new Error(refusal || `HTTP ${res.status}`);
       }
       chatRequestAccepted = true;
+      options.onAccepted?.(thisSessionId);
 
       streamTraceId = String(res.headers.get('x-prometheus-trace-id') || '').trim().slice(0, 160);
       markChatPerformance('chat_request_accepted', { traceId: streamTraceId });
@@ -1758,6 +1765,13 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
               const model = String(event.model || modelRef).trim();
               const provider = String(event.providerId || '').trim();
               const label = formatModelDisplayName(model || 'main model', provider);
+              if (event.source === 'chat_override') {
+                pushProgressLine(`Next turn in this chat: ${label}`);
+                window.refreshActiveChatModelRoute?.(thisSessionId, { force: true });
+                showToast('Model for next turn', modelRef, 'success', 5000);
+                renderIfViewingThisSession();
+                break;
+              }
               pushProgressLine(`Main chat model set to ${provider ? `${provider}/` : ''}${model}`);
               streamState.activeModelBadge = { label, reason: 'main chat default', provider };
               try { window.refreshActiveChatModelRoute?.(thisSessionId, { force: true }); } catch {}
