@@ -11,6 +11,7 @@ import {
   esc, skIcon, skSection, skCard, skRow, skSwitch, skSegmented, skFold, skFoldBody, skButton, skEmpty, skNote,
   wireKit, openSheet, closeSheets, openModelPicker, closeModelPicker, modelSlotState, buildPickerGroups, createChangeTracker,
 } from './settings-kit.js';
+import { rail } from '../components/effort-picker.js';
 import { renderProviderLogo } from '../components/provider-logo.js';
 import { hubProviderLogo } from '../components/hub-provider-logo.js';
 import { formatModelDisplayName } from '../model-display.js';
@@ -431,6 +432,20 @@ export function render() {
   const showRows = setUpProviders().length > 0 || hasSavedModels();
   root.innerHTML = '<p class="sk-lede">Choose what Prometheus runs on. Anything you don\'t set here uses your main chat model.</p>'
     + renderAccounts() + (showRows ? renderMain() + renderJobs() : '');
+  const segmented = root.querySelector('[data-seg="main-reasoning"]');
+  if (segmented) {
+    const wrap = document.createElement('div');
+    wrap.className = 'ep-inline';
+    segmented.replaceWith(wrap); wrap.append(segmented);
+    const f = pickerFooter(defFor('main'))()?.reasoning;
+    if (f) rail(wrap, f.options, f.value, value => {
+      writeReasoning(defFor('main'), value);
+      segmented.querySelectorAll('button').forEach(b => {
+        b.classList.toggle('on', b.dataset.value === value);
+        b.setAttribute('aria-checked', String(b.dataset.value === value));
+      });
+    });
+  }
   if (scroller) scroller.scrollTop = top;
   if (focusKey) root.querySelector(`[data-pick="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
@@ -506,11 +521,12 @@ async function writeSlot(def, value) {
     ensureOption(io.model, value.model, value.model);
     io.model.value = value.model;
   }
+  const effort = value.reasoning ?? carry.reasoning ?? '';
   if (def.kind === 'amd') {
-    deps.syncAmdReasoning(def.key, carry.reasoning || '');
+    deps.syncAmdReasoning(def.key, effort);
     deps.syncAmdSpeed(def.key, carry.speed || 'standard');
-  } else if (def.kind === 'goal') deps.syncGoalRoutingReasoning(def.key, carry.reasoning || '');
-  else deps.syncBrainReasoning(def.key, carry.reasoning || '');
+  } else if (def.kind === 'goal') deps.syncGoalRoutingReasoning(def.key, effort);
+  else deps.syncBrainReasoning(def.key, effort);
   trackSlot(def, before);
 }
 
@@ -595,7 +611,10 @@ function openPicker(id, anchor) {
     value: current,
     same,
     footer: pickerFooter(def),
-    onPick: (next) => { writeSlot(def, next).then(() => render()); },
+    effortPicker: true,
+    label: saved?.label,
+    levels: (provider, model) => slotIO(def.kind, def.key).reasoning ? reasoningChoices(provider, model) : [],
+    onPick: (next) => writeSlot(def, next).then(() => render()),
     onReasoning: (v) => { writeReasoning(def, v); queueRender(); },
     onFast: (on) => { writeFast(def, on); queueRender(); },
     onAccount: (v) => { writeAccount(def, v); queueRender(); },
