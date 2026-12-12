@@ -215,8 +215,8 @@ export function parseDotMessage(raw: any): DotMessage | null {
 
 export async function listDots(signal?: AbortSignal): Promise<DotInfo[]> {
   const data = await call('/backend-api/tbo?limit=25&include_room_preview=false', { signal });
-  const items = Array.isArray(data?.items) ? data.items : [];
-  return items.map(parseDot).filter((dot: DotInfo | null): dot is DotInfo => !!dot);
+  if (!Array.isArray(data?.items)) throw new DotsApiError('Unexpected Dot directory format.');
+  return data.items.map(parseDot).filter((dot: DotInfo | null): dot is DotInfo => !!dot);
 }
 
 /** Newest `limit` messages of a dot's room, oldest first. */
