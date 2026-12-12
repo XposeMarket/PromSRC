@@ -103,6 +103,20 @@ function resolveAnchorIndex(history: any[], payload: CursorPayload): number {
   ), matches[0]);
 }
 
+// A read can fall back to an approximate index. A destructive branch write
+// cannot: stale cursors must not select a different prefix after a rewrite.
+export function historyWindowOffset(sessionId: string, history: any[], cursor: string): number {
+  const { anchor, indexHint } = decodeChatHistoryCursor(cursor, sessionId);
+  let visible = 0;
+  for (let i = 0; i < history.length; ++i) {
+    if (isInternalBackgroundResult(history[i])) continue;
+    if (visible++ !== indexHint) continue;
+    if (historyMessageCursorKey(history[i]) === anchor) return i;
+    break;
+  }
+  throw new ChatHistoryCursorError('History changed. Reload this chat before editing.');
+}
+
 export function paginateChatHistory(
   sessionId: string,
   history: any[],

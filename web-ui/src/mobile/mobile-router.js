@@ -245,6 +245,8 @@ export function mobileNavigate(route) {
   }
 }
 
+// Ignore a second hashchange after popstate while leaving for Settings.
+let leavingForSettings = false;
 function openMobileSettings(section = '') {
   const tab = String(section || '').trim();
   const modal = document.getElementById('settings-modal');
@@ -260,7 +262,8 @@ function openMobileSettings(section = '') {
     if (parentUrl) {
       try { window.history.replaceState(window.history.state, '', parentUrl); } catch {}
     }
-    window.location.assign(handoffUrl);
+    leavingForSettings = true;
+    try { window.location.assign(handoffUrl); } catch (error) { leavingForSettings = false; throw error; }
     return true;
   }
   document.body.classList.add('pm-mobile-overlay-open');
@@ -540,6 +543,7 @@ function render() {
     } catch {}
   }
 
+  const isCurrentRender = () => renderGeneration === mobileRenderGeneration && slot.isConnected !== false;
   return loadMobileRouteOwner(routeOwner).then((owner) => {
     // Navigation may win while a route owner is still crossing the network.
     if (renderGeneration !== mobileRenderGeneration) return undefined;
@@ -547,7 +551,7 @@ function render() {
     case 'pair':
       return owner.renderPairPage(slot, { code: activePairCode, addMode: arg === 'add', navigate: mobileNavigate });
     case 'gateways': return owner.renderMobileGatewaysPage(slot, { navigate: mobileNavigate });
-    case 'chat':      return owner.renderChatPage(slot, { navigate: mobileNavigate, sessionId: arg ? decodeURIComponent(arg) : null, voiceRoomTranscript: String(extra?.[0] || '').toLowerCase() === 'voice-room' });
+    case 'chat':      return owner.renderChatPage(slot, { isCurrentRender, navigate: mobileNavigate, sessionId: arg ? decodeURIComponent(arg) : null, voiceRoomTranscript: String(extra?.[0] || '').toLowerCase() === 'voice-room' });
     case 'voice':     return owner.renderVoicePage(slot, { navigate: mobileNavigate, sessionId: arg ? decodeURIComponent(arg) : null, autoStart: !!arg });
     case 'schedule':
       if (String(arg || '').toLowerCase() === 'edit' && extra?.[0]) {
@@ -567,7 +571,7 @@ function render() {
     case 'tasks':     return owner.renderTasksPage(slot, { navigate: mobileNavigate, taskId: arg ? decodeURIComponent(arg) : '' });
     case 'settings':
       if (document.getElementById('settings-modal')) {
-        const chatRender = owner.renderChatPage(slot, { navigate: mobileNavigate, sessionId: null });
+        const chatRender = owner.renderChatPage(slot, { isCurrentRender, navigate: mobileNavigate, sessionId: null });
         openMobileSettings(arg ? decodeURIComponent(arg) : '');
         return chatRender;
       }
@@ -581,13 +585,14 @@ function render() {
     case 'proposals': return owner.renderProposalsPage(slot, { proposalId: arg ? decodeURIComponent(arg) : '', navigate: mobileNavigate });
     case 'creative':  return owner.renderCreativePage(slot, { navigate: mobileNavigate });
     case 'more':      return owner.renderMorePage(slot, { section: arg || '', navigate: mobileNavigate });
-    default:          return owner.renderChatPage(slot, { navigate: mobileNavigate });
+    default:          return owner.renderChatPage(slot, { isCurrentRender, navigate: mobileNavigate });
     }
   }).then((result) => {
     if (renderGeneration === mobileRenderGeneration && slot.isConnected !== false) {
       slot.dataset.mobileRouteState = 'ready';
       slot.removeAttribute('aria-busy');
       runPendingPhoneTutorial();
+      if (page !== 'pair') window.dispatchEvent(new Event('pm-route-ready'));
     }
     return result;
   }).catch((error) => {
@@ -666,6 +671,7 @@ function renderMobileBootError(err) {
 }
 
 function safeRender() {
+  if (leavingForSettings) return true;
   try {
     const result = render();
     if (result && typeof result.catch === 'function') {
@@ -746,7 +752,10 @@ window.addEventListener('hashchange', safeRender);
 window.addEventListener('popstate', safeRender);
 window.addEventListener('pm-device-revoked', safeRender);
 window.addEventListener('online', recoverMobileBootSurface);
-window.addEventListener('pageshow', recoverMobileBootSurface);
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) leavingForSettings = false;
+  recoverMobileBootSurface();
+});
 // A bfcache-restored page does not re-render; pick up a pending replay here.
 window.addEventListener('pageshow', () => runPendingPhoneTutorial());
 window.addEventListener('focus', () => {

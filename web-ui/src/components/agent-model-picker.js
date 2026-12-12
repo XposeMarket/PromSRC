@@ -361,6 +361,10 @@ export function registerAgentModelPickerOnSaved(prefix, callback) {
 }
 
 // Pre-warm caches so the first hydrated picker uses the credentialed provider list.
-_fetchCatalog(false);
-_fetchLlm(false);
-fetchCredentialedModelProviderIds();
+// Mobile chat has a separate gateway-aware badge. Its agent picker hydrates
+// on demand; importing this shared helper must not prefetch a second catalog.
+if (!globalThis.document?.body?.classList?.contains('pm-mobile-active') && !globalThis.document?.documentElement?.classList?.contains('mobile-settings-handoff')) {
+  _fetchCatalog(false);
+  _fetchLlm(false);
+  fetchCredentialedModelProviderIds();
+}

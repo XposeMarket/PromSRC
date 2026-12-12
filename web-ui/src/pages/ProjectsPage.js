@@ -145,10 +145,7 @@ async function loadProjects() {
         changed = true;
       }
     });
-    if (changed) {
-      window.saveChatSessions?.();
-      window.renderSessionsList?.();
-    }
+    if (changed) window.saveChatSessions?.();
     window.renderSessionsList?.();
     renderProjectsList();
     // The card may have opened before the list arrived (cold load into a project chat).
@@ -168,16 +165,12 @@ function projectImportedLogo(project) {
   return typeof window.renderImportedSourceLogo === 'function' ? window.renderImportedSourceLogo(sessionLike) : '';
 }
 
-function renderProjectChatRow(project) {
+function renderProjectChatRow({ project, isOpen, pinned, projectTimestamp }, byId) {
   const id = escHtmlLocal(project.id);
-  const isOpen = _expandedProjectIds.has(String(project.id));
-  const pinned = projectPinned(project);
   const importedLogo = projectImportedLogo(project);
   const importedClass = importedLogo ? ' imported-project' : '';
-  const projectTimestamp = projectLastActivity(project);
-  window.ensureSidebarBranchMetadata?.(project.sessions || []);
-  const children = (project.sessions || []).slice().sort((a, b) => projectSessionLastActivity(b) - projectSessionLastActivity(a)).map((session) => {
-    const cached = Array.isArray(window.chatSessions) ? window.chatSessions.find((item) => String(item?.id || '') === String(session?.id || '')) : null;
+  const children = !isOpen ? '' : (project.sessions || []).slice().sort((a, b) => projectSessionLastActivity(b) - projectSessionLastActivity(a)).map((session) => {
+    const cached = byId.get(String(session?.id || ''));
     // The project API is a snapshot. Prefer the live local session object so
     // working/unread/preview metadata changes appear in the sidebar without a
     // reload while a project chat is streaming.
@@ -194,18 +187,32 @@ function renderProjectChatRow(project) {
       <button class="chat-session-action-btn chat-pin-btn project-chat-pin-btn${pinned ? ' active' : ''}" type="button" data-project-row-action="pin-project" data-project-id="${id}" title="${pinned ? 'Unpin' : 'Pin'} project" aria-label="${pinned ? 'Unpin' : 'Pin'} project">${renderProjectStarIcon(pinned)}</button>
       <div class="job-item-head job-item-head--pinned"><div class="job-item-title-wrap"><div class="job-item-title project-chat-project-title"><span class="project-chat-icon-line">${folder}${importedLogo}</span><span class="project-chat-project-name">${escHtmlLocal(project.name)}</span></div></div></div>
     </div>
-    <div class="project-chat-children"${isOpen ? '' : ' hidden'}>${children || '<div class="project-empty-session">No chats yet.</div>'}</div>
+    <div class="project-chat-children"${isOpen ? '' : ' hidden'}>${!isOpen ? '' : children || '<div class="project-empty-session">No chats yet.</div>'}</div>
   </div>`;
 }
 
 window.renderProjectChatRows = function({ pinned = false, query = '' } = {}) {
   const q = String(query || '').trim().toLowerCase();
-  return _projects
-    .filter((project) => pinned ? projectPinned(project) : true)
-    .filter((project) => !q || projectMatchesFilter(project, q))
-    .sort((a, b) => (projectPinned(b) ? Number(b.pinnedAt || 0) : projectLastActivity(b)) - (projectPinned(a) ? Number(a.pinnedAt || 0) : projectLastActivity(a)))
-    .map(renderProjectChatRow)
-    .join('');
+  const pins = new Set(localProjectPins());
+  const groups = _projects.filter(project => !q || projectMatchesFilter(project, q)).map(project => {
+    const id = String(project.id);
+    const isPinned = Number(project.pinnedAt || 0) > 0 || pins.has(id);
+    const projectTimestamp = projectLastActivity(project);
+    return { project, pinned: isPinned, isOpen: _expandedProjectIds.has(id), projectTimestamp,
+      order: isPinned ? Number(project.pinnedAt || 0) : projectTimestamp };
+  }).filter(group => !pinned || group.pinned).sort((a, b) => b.order - a.order);
+  // One request across expanded groups. Fetching from each closed row made each
+  // response redraw the sidebar just to start the next hidden project's request.
+  const visible = groups.flatMap(group => group.isOpen ? group.project.sessions || [] : []);
+  const byId = new Map();
+  if (visible.length) {
+    window.ensureSidebarBranchMetadata?.(visible);
+    for (const session of window.chatSessions || []) {
+      const id = String(session?.id || '');
+      if (!byId.has(id)) byId.set(id, session);
+    }
+  }
+  return groups.map(group => renderProjectChatRow(group, byId)).join('');
 };
 
 // The bell/priority rail keeps project chats visible as their own groups. The

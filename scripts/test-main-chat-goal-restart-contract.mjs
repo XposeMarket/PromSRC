@@ -55,7 +55,7 @@ assert.match(chat, /turnOwnsActiveGoal && progressState\.source === 'declared'/,
 assert.match(chat, /broadcastMainChatGoalState\(sessionId, 'plan_updated'/, 'persisted plan changes must refresh desktop and mobile Goal pills immediately');
 assert.match(chat, /goal\.restartCheckpoint\?\.activeStepIndex/, 'restart recovery must restore the checkpointed active plan step');
 assert.match(chat, /Synthetic Goal prompts are runtime control input, not user-authored chat/, 'internal Goal prompts must not be persisted as visible user messages');
-assert.match(chat, /Gateway restarted — goal continuing\./, 'restart recovery must emit only a compact lifecycle notice');
+assert.match(chat, /Gateway restarted\. Goal continuing\./, 'restart recovery must emit only a compact lifecycle notice');
 assert.match(chat, /goalRestartCheckpointId/, 'restart lifecycle notices must deduplicate by checkpoint identity');
 assert.match(chat, /PROGRESS_LIFECYCLE_TOOLS/, 'Goal lifecycle tools must not append synthetic work-plan steps');
 assert.match(chat, /PLAN_STEP_TERMINAL_TOOLS/, 'terminal-first workspace commands must be considered for plan evidence');
@@ -134,6 +134,30 @@ try {
   assert.equal(resumed.goal?.restartCheckpoint?.phase, 'resuming');
   assert.equal(resumed.goal?.restartCheckpoint?.planId, originalPlan.id);
   assert.equal(resumed.goal?.restartCheckpoint?.activeStepIndex, 1);
+
+  const boundary = goalRuntime.recordMainChatGoalContinuationBoundary(sessionId, resumed.goal.id, {
+    successfulToolCalls: 1, meaningfulToolCalls: 1, failedToolCalls: 0,
+  });
+  assert.ok(boundary.shouldContinue);
+  assert.equal(boundary.goal.restartCheckpoint.planId, originalPlan.id);
+  assert.equal(goalRuntime.findResumableGoalTurnPlan(boundary.goal)?.id, originalPlan.id,
+    'productive continuation must restore the checkpoint plan, not the newer decoy');
+  assert.match(goalRuntime.buildMainChatGoalContinuationPrompt(boundary.goal), /evidence: inspection complete/);
+  const mixedSourceGoal = {
+    ...boundary.goal,
+    turnPlans: boundary.goal.turnPlans.map((plan) => plan.id === originalPlan.id ? { ...plan, source: 'preflight' } : plan),
+  };
+  assert.equal(goalRuntime.findResumableGoalTurnPlan(mixedSourceGoal)?.id, 'newer_decoy_plan',
+    'productive continuation must skip a preflight checkpoint and restore the newer declared plan');
+  const completedC = { ...originalPlan, id: 'C', status: 'complete' };
+  assert.equal(goalRuntime.findResumableGoalTurnPlan({
+    ...mixedSourceGoal, turnPlans: [...mixedSourceGoal.turnPlans, completedC],
+  })?.id, 'newer_decoy_plan', 'a completed tail must not hide the open declared plan after a preflight checkpoint');
+  const withoutCheckpoint = { ...boundary.goal, restartCheckpoint: undefined };
+  assert.equal(goalRuntime.findResumableGoalTurnPlan({ ...withoutCheckpoint, turnPlans: [completedC] }), null,
+    'a completed declared plan alone must not resume');
+  assert.equal(goalRuntime.findResumableGoalTurnPlan(withoutCheckpoint)?.id, 'newer_decoy_plan',
+    'without a checkpoint the newest open declared plan must win');
 
   sessions.flushSession(sessionId);
   const durable = JSON.parse(fs.readFileSync(path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus', 'sessions', `${sessionId}.json`), 'utf8'));

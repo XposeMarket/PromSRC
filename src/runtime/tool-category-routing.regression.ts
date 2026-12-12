@@ -66,6 +66,7 @@ const CASES: Case[] = [
   // Dec 9 2026: reading earlier Prometheus chats must point at thread ops.
   { id: 'session-planning-threads-dec9', message: 'Can we look at the original reference art vs the current world and stuff. Review the planning threads etc', expected: ['automation_sessions'] },
   { id: 'session-chat-that-started', message: 'Read the chat that started it.', expected: ['automation_sessions'] },
+  { id: 'session-recent-audits', message: 'AUDITTTTT\n\nGo through the recent audit chats as well as do your own audit on everything\n\nFix whatever makes sense', expected: ['automation_sessions'] },
   { id: 'session-review-other-chats', message: 'Review our other chats about the world map.', expected: ['automation_sessions'] },
   { id: 'session-thread-ops-bare', message: 'Thread ops tool', expected: ['automation_sessions'] },
   { id: 'session-planning-thread-discord', message: 'Summarize the planning thread about the Discord integration', expected: ['automation_sessions'] },

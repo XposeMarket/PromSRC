@@ -41,6 +41,9 @@ const exactCases: Array<{ message: string; expected: string[] }> = [
   { message: 'Read the chat that started it.', expected: ['automation_sessions'] },
   { message: 'Review the orchestrator thread and the original chat.', expected: ['automation_sessions'] },
   { message: 'Review our other chats about the world map.', expected: ['automation_sessions'] },
+  { message: 'Go through the recent audit chats', expected: ['automation_sessions'] },
+  { message: 'Read the last two design conversations', expected: ['automation_sessions'] },
+  { message: 'Check earlier release threads', expected: ['automation_sessions'] },
   { message: 'Thread ops tool', expected: ['automation_sessions'] },
   // Other-app names inside a Prometheus thread request do not block it; only
   // "discord thread/chat/channel" and PR review threads are other-app threads.
@@ -77,6 +80,9 @@ for (const item of exactCases) {
 }
 
 const CODE_UI_SESSION_NEGATIVES = [
+  'Go through recent worker threads',
+  'Review recent Slack threads',
+  'Go through recent Discord chats',
   'Review the chat composer code',
   'Review this chat UI on mobile',
   'Read the chat input component and fix the bug',

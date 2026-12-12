@@ -653,6 +653,7 @@ function _installPairedFetchAuthGuard() {
   } catch {}
 }
 
+const pendingCatalogReads = new Map();
 export async function gatewayFetchJson(entryOrId, path, options = {}) {
   const entry = typeof entryOrId === 'string' ? getGateway(entryOrId) : entryOrId;
   if (!entry?.gatewayId || !entry.origin) {
@@ -678,6 +679,27 @@ export async function gatewayFetchJson(entryOrId, path, options = {}) {
   }
   if (!String(path || '').startsWith('/')) throw new Error('Gateway path must be absolute.');
   const url = `${normalizeGatewayOrigin(entry.origin)}${path}`;
+  // Check target status and grant above for every caller, even a joiner.
+  if (String(options.method || 'GET').toUpperCase() !== 'GET') pendingCatalogReads.clear();
+  if (!options.signal && !options.headers && !options.body && !options.method
+      && Object.keys(options).every(key => ['allowProbe', 'timeoutMs'].includes(key))
+      && /^\/api\/(?:gateway\/descriptor$|mobile\/gateway\/catalog\?|mobile\/chat\/runs\?view=ids$|sessions\?)/.test(path)) {
+    const key = JSON.stringify([entry.gatewayId, url, options.timeoutMs, options.allowProbe]);
+    let read = pendingCatalogReads.get(key);
+    if (!read || read.token !== token) {
+      const current = { token, promise: dispatchCatalogRequest(entry, url, token, options) };
+      pendingCatalogReads.set(key, current);
+      const clear = () => { if (pendingCatalogReads.get(key) === current) pendingCatalogReads.delete(key); };
+      current.promise.then(clear, clear);
+      read = current;
+    }
+    const data = await read.promise;
+    return data == null ? data : JSON.parse(JSON.stringify(data));
+  }
+  return dispatchCatalogRequest(entry, url, token, options);
+}
+
+async function dispatchCatalogRequest(entry, url, token, options) {
   const headers = new Headers(options.headers || {});
   if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   headers.set('X-Pairing-Token', token);
@@ -907,7 +929,7 @@ async function _loadOnlineSelectedGatewayEntries() {
 
 async function _loadGatewayActiveSessionIds(entry) {
   try {
-    const status = await gatewayFetchJson(entry, '/api/mobile/chat/runs');
+    const status = await gatewayFetchJson(entry, '/api/mobile/chat/runs?view=ids');
     return {
       known: Array.isArray(status?.activeSessionIds),
       ids: new Set(

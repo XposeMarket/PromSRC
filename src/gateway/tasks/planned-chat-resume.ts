@@ -1,6 +1,6 @@
 import { collectNeedsYouItems } from '../needs-you-collect';
 
-import { getPlannedChatRunDetail, listPlannedChatRuns, recordPlannedChatProgress, recordPlannedChatActivity, finishPlannedChatRun, resumePlannedChatRun } from './planned-chat-runs';
+import { CHECKPOINT_STILL_SAVING, waitForPlannedChatResume, getPlannedChatRunDetail, listPlannedChatRuns, recordPlannedChatProgress, recordPlannedChatActivity, finishPlannedChatRun, resumePlannedChatRun } from './planned-chat-runs';
 import { listLiveRuntimes, registerLiveRuntime, finishLiveRuntime } from '../live-runtime-registry';
 import { sessionExists } from '../session';
 import { runInteractiveTurn as defaultRunInteractiveTurn } from '../routes/chat/pipeline/interactive-turn';
@@ -8,6 +8,7 @@ import { runInteractiveTurn as defaultRunInteractiveTurn } from '../routes/chat/
 const resuming = new Set<string>();
 /** Continue the original chat through its normal admission/approval pipeline. */
 export async function continuePlannedChat(id: string, runTurn?: typeof import('../routes/chat/pipeline/interactive-turn').runInteractiveTurn): Promise<{ success: boolean; error?: string; sessionId?: string }> {
+  if (!await waitForPlannedChatResume(id)) return { success: false, error: CHECKPOINT_STILL_SAVING };
   const row = getPlannedChatRunDetail(id);
   if (!row || !sessionExists(row.sessionId)) return { success: false, error: 'Original chat not found.' };
   const sid = row.sessionId;

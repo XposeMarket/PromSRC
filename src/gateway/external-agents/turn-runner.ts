@@ -381,8 +381,8 @@ export async function runExternalAgentTurn(params: ExternalTurnRunParams, bindin
     ...(result.fallbackModel ? { selectedModel: result.fallbackModel } : {}),
     // A missing upstream session is kept so the user can explicitly start a new one.
     ...(result.upstreamSessionId ? { upstreamSessionId: result.upstreamSessionId } : {}),
-    // A failed turn may not have delivered the context, so it is sent again next time.
-    ...(contextHash && result.status !== 'failed' && !result.upstreamMissing ? { projectContextHash: contextHash } : {}),
+    // Setup can be interrupted after binding the session but before sending its prompt.
+    ...(contextHash && result.status === 'completed' && !result.upstreamMissing ? { projectContextHash: contextHash } : {}),
     lastTurn: {
       status: result.status,
       ...(result.upstreamMissing ? { upstreamMissing: true } : {}),
@@ -436,6 +436,6 @@ export async function runExternalAgentTurn(params: ExternalTurnRunParams, bindin
 export function startFreshUpstreamSession(sessionId: string): ExternalAgentBinding | null {
   const binding = getSessionExternalAgent(sessionId);
   if (!binding || activeExternalSessions.has(sessionId)) return null;
-  const { upstreamSessionId: _drop, lastTurn: _last, ...rest } = binding;
+  const { upstreamSessionId: _drop, projectContextHash: _hash, lastTurn: _last, ...rest } = binding;
   return setSessionExternalAgent(sessionId, { ...rest }) || null;
 }

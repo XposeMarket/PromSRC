@@ -556,15 +556,18 @@ function shouldResumeExistingTurnPlan(goal: MainChatGoalState): boolean {
   return /\b(interrupted|gateway_restart|gateway_crash|restart|request canceled|request cancelled|canceled|cancelled|abort|aborted|stopped|runtime failure|runtime error|judge returned unparseable output)\b/.test(reason);
 }
 
-function findResumableGoalTurnPlan(goal: MainChatGoalState): MainChatGoalTurnPlan | null {
-  if (!shouldResumeExistingTurnPlan(goal)) return null;
-  const plans = Array.isArray(goal.turnPlans) ? [...goal.turnPlans] : [];
+export function findResumableGoalTurnPlan(goal: MainChatGoalState): MainChatGoalTurnPlan | null {
+  const plans = goal.turnPlans || [];
   if (!plans.length) return null;
   const checkpointPlanId = String(goal.restartCheckpoint?.planId || '').trim();
-  if (checkpointPlanId) {
-    const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
-    if (checkpointPlan) return checkpointPlan;
+  if (!shouldResumeExistingTurnPlan(goal)) {
+    if (goal.status !== 'active') return null;
+    const isEligibleGoalPlan = (p: MainChatGoalTurnPlan) => p.source === 'declared' && isOpenGoalTurnPlan(p);
+    return plans.find((p) => p.id === checkpointPlanId && isEligibleGoalPlan(p))
+      ?? [...plans].reverse().find(isEligibleGoalPlan) ?? null;
   }
+  const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
+  if (checkpointPlan) return checkpointPlan;
   const nextTurn = Number(goal.turnsUsed || 0) + 1;
   const exact = [...plans].reverse().find((plan) => Number(plan.turnNumber) === nextTurn && isOpenGoalTurnPlan(plan));
   if (exact) return exact;
@@ -732,7 +735,7 @@ export function buildMainChatGoalContinuationPrompt(goal: MainChatGoalState): st
   const hasDeclaredGoalPlan = Array.isArray(goal.turnPlans) && goal.turnPlans.some((plan) => Array.isArray(plan.steps) && plan.steps.length >= 2);
   const planInstruction = resumablePlan
     ? [
-        `This is autonomous goal turn ${Number(resumablePlan.turnNumber) || nextTurn}, resuming an interrupted unfinished turn plan.`,
+        `This is autonomous goal turn ${nextTurn}, resuming the unfinished plan from turn ${resumablePlan.turnNumber}.`,
         'Do NOT call declare_plan at the start. The stored plan is already active in the progress UI. Continue at the first step that is not done/skipped, call complete_plan_step with concrete evidence as each step finishes, and only declare a replacement plan if the stored plan is obsolete or impossible.',
         '',
         'Stored active turn plan:',
@@ -1021,12 +1024,13 @@ export async function completeMainChatGoalFromOwner(
     missingAcceptanceCriteria: [],
     verificationGaps: [],
   };
+  const ownerPlan = findResumableGoalTurnPlan(current);
   const appliedGoal = applyMainChatGoalOutcome(sessionId, expectedGoalId, verification);
   const goal = appliedGoal?.status === 'done'
     ? updateMainChatGoal(sessionId, (latest) => {
         if (!latest || latest.id !== expectedGoalId || latest.status !== 'done') return latest;
         const plans = Array.isArray(latest.turnPlans) ? latest.turnPlans.map((plan) => ({ ...plan, steps: [...(plan.steps || [])] })) : [];
-        const planIndex = plans.map((plan) => Number(plan.turnNumber) === Number(latest.turnsUsed) && plan.status === 'complete').lastIndexOf(true);
+        const planIndex = plans.map((plan) => (ownerPlan ? plan.id === ownerPlan.id : Number(plan.turnNumber) === Number(latest.turnsUsed)) && plan.status === 'complete').lastIndexOf(true);
         if (planIndex < 0) return latest;
         const now = Date.now();
         plans[planIndex] = {

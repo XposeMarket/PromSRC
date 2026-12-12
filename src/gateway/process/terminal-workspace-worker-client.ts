@@ -5,69 +5,100 @@ import type {
   TerminalWorkspaceTrackerInput,
 } from '../coding/terminal-change-tracker';
 
-/** The shell is already a child process; this worker keeps workspace scans off the gateway loop. */
-const broker = new RuntimeWorkerBroker({
-  name: 'terminal-workspace',
-  entryBasename: 'terminal-workspace-worker',
-  defaultJobTimeoutMs: 120_000,
-  maxMessageBytes: 8 * 1024 * 1024,
-  // A baseline must remain in the worker until its command exits, even if the
-  // command is quiet for a long time.
-  idleTtlMs: 0,
-});
-
-let queued: Promise<unknown> = Promise.resolve();
-let activeTrackers = 0;
-
-function releaseTracker(): void {
-  activeTrackers = Math.max(0, activeTrackers - 1);
-  if (activeTrackers === 0) broker.unref();
-}
-
-function runSerial<T>(kind: string, payload: unknown): Promise<T> {
-  const next = queued.then(() => {
-    broker.ref();
-    return broker.run<T>(kind, payload);
-  });
-  queued = next.catch(() => undefined);
-  return next;
-}
-
 export interface ManagedTerminalWorkspaceTracker {
   workspacePath: string;
   finalize(): Promise<TerminalWorkspaceChangeResult | null>;
 }
 
-export async function createManagedTerminalWorkspaceTracker(
-  input: TerminalWorkspaceTrackerInput,
-): Promise<ManagedTerminalWorkspaceTracker | null> {
-  const runId = String(input.runId || '').trim();
-  if (!runId) return null;
-  let scopedWorkspacePath = path.resolve(input.workspacePath);
-  try {
-    const result = await runSerial<{ active: boolean; workspacePath?: string }>('begin', { runId, input });
-    if (result?.active && result.workspacePath) scopedWorkspacePath = path.resolve(result.workspacePath);
-    if (!result?.active) {
-      if (activeTrackers === 0) broker.unref();
+type Broker = Pick<RuntimeWorkerBroker, 'run' | 'ref' | 'unref' | 'shutdown'>;
+
+/** A worker owns its baselines. Serialize IPC per worker, not across the entire
+ * gateway. Reserve a slot synchronously, before awaiting begin, and keep both
+ * ends of the lease on the same worker even if other commands finish first. */
+export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
+  const lanes = Array.from({ length: 3 }, (_, index) => ({
+    broker: makeBroker(index), index, leases: 0, pending: 0,
+    queue: Promise.resolve() as Promise<unknown>, idle: undefined as NodeJS.Timeout | undefined,
+  }));
+  type Lane = typeof lanes[number];
+  // Set iteration is FIFO, with constant-time removal for cancelled waiters.
+  const waiters = new Set<(lane: Lane) => void>();
+  return async (input: TerminalWorkspaceTrackerInput, signal?: AbortSignal): Promise<ManagedTerminalWorkspaceTracker | null> => {
+    const runId = String(input.runId || '').trim();
+    if (!runId || signal?.aborted) return null;
+    const free = lanes.reduce((best, item) => item.pending < best.pending ||
+      (item.pending === best.pending && item.leases < best.leases) ? item : best);
+    if (!free.pending) return begin(free, input, runId);
+    return new Promise(resolve => {
+      const abort = () => { waiters.delete(admit); resolve(null); };
+      const admit = (lane: Lane) => {
+        signal?.removeEventListener('abort', abort);
+        // Reserve synchronously so a new arrival cannot steal the handoff.
+        resolve(begin(lane, input, runId));
+      };
+      waiters.add(admit);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  };
+
+  async function begin(lane: Lane, input: TerminalWorkspaceTrackerInput, runId: string): Promise<ManagedTerminalWorkspaceTracker | null> {
+    if (lane.idle) clearTimeout(lane.idle);
+    lane.leases++;
+    const release = () => {
+      if (--lane.leases) return;
+      lane.broker.unref();
+      // Only the original warm slot lives indefinitely. Never retire an idle
+      // broker while a quiet long-running shell still needs its baseline.
+      if (lane.index) {
+        lane.idle = setTimeout(() => {
+          if (!lane.leases) void lane.broker.shutdown().catch(() => undefined);
+        }, 30_000);
+        lane.idle.unref();
+      }
+    };
+    function serial<T>(kind: string, payload: unknown): Promise<T> {
+      lane.pending++;
+      const next = lane.queue.then(() => {
+        lane.broker.ref();
+        return lane.broker.run<T>(kind, payload);
+      }).finally(() => {
+        if (--lane.pending === 0) {
+          const nextWaiter = waiters.values().next().value;
+          if (nextWaiter) { waiters.delete(nextWaiter); nextWaiter(lane); }
+        }
+      });
+      lane.queue = next.catch(() => undefined);
+      return next;
+    }
+    let workspacePath: string;
+    try {
+      const result = await serial<{ active: boolean; workspacePath?: string }>('begin', { runId, input });
+      if (!result?.active) { release(); return null; }
+      workspacePath = path.resolve(result.workspacePath || input.workspacePath);
+    } catch (error) {
+      release();
+      console.warn(`[ProcessSupervisor] workspace baseline unavailable for ${runId}:`, error instanceof Error ? error.message : error);
       return null;
     }
-    activeTrackers += 1;
-  } catch (error: any) {
-    console.warn(`[ProcessSupervisor] workspace baseline unavailable for ${runId}:`, error?.message || error);
-    if (activeTrackers === 0) broker.unref();
-    return null;
+    let finalized = false;
+    return {
+      workspacePath,
+      async finalize() {
+        if (finalized) return null;
+        finalized = true;
+        try {
+          return await serial<TerminalWorkspaceChangeResult | null>('finalize', { runId });
+        } finally { release(); }
+      },
+    };
   }
-  let finalized = false;
-  return {
-    workspacePath: scopedWorkspacePath,
-    async finalize() {
-      if (finalized) return null;
-      finalized = true;
-      try {
-        return await runSerial<TerminalWorkspaceChangeResult | null>('finalize', { runId });
-      } finally {
-        releaseTracker();
-      }
-    },
-  };
 }
+
+// Construction is cheap: RuntimeWorkerBroker forks lazily on the first job.
+export const createManagedTerminalWorkspaceTracker = terminalTrackerPool(index => new RuntimeWorkerBroker({
+  name: index ? `terminal-workspace-${index + 1}` : 'terminal-workspace',
+  entryBasename: 'terminal-workspace-worker',
+  defaultJobTimeoutMs: 120_000,
+  maxMessageBytes: 8 * 1024 * 1024,
+  idleTtlMs: 0,
+}));

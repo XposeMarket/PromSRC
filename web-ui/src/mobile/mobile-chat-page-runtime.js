@@ -931,6 +931,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     mountSecureAccessDock(secureAccessHost, {
       fetchJson: (path, opts = {}) => mobileGatewayFetch(path, opts),
       sessionId: secureAccessSessionAtMount,
+      isSessionIdle: () => !__pmChat.activeRuns?.[requestedSession]?.busy && !_readMobileActiveRun(requestedSession),
       getSessionId: () => String(requestedSession || '').trim(),
       onResolved: createSecureAccessContinuation((text, meta) => {
         if (String(requestedSession || '').trim() !== meta.sessionId) return;
@@ -2411,7 +2412,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     // the embedded native haptic switch.
     const pill = page.querySelector('.pm-model-badge') || page.querySelector('.pm-online');
     if (!pill) return;
-    if (gatewayStatusInFlight) return;
+    if (gatewayStatusInFlight || document.hidden || mobilePageDisposed) return;
     gatewayStatusInFlight = true;
     const wasOffline = pill.classList.contains('offline');
     loadGatewayStatus({ timeoutMs: 30000 })

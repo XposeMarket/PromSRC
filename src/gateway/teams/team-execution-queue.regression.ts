@@ -31,6 +31,17 @@ async function main(): Promise<void> {
   assert.deepEqual(order, ['first:start', 'first:end', 'second:start', 'second:end', 'third:start', 'third:end']);
   assert.equal(queue.snapshot().teams.length, 0);
 
+  const fail = () => { throw new Error('receipt failed'); };
+  const never = () => assert.fail('work ran after failed start');
+  await assert.rejects(queue.run('broken', never, { onStarted: fail }), /receipt failed/);
+  const previous = queue.run('broken', async () => 'previous');
+  const broken = queue.run('broken', never, { onStarted: fail });
+  const rejected = queue.run('broken', never, { onStarted: async () => fail() });
+  const next = queue.run('broken', () => 'next');
+  await Promise.all([assert.rejects(broken, /receipt failed/), assert.rejects(rejected, /receipt failed/)]);
+  assert.deepEqual(await Promise.all([previous, next]), ['previous', 'next']);
+  assert.deepEqual(queue.snapshot().teams, []);
+
   const limited = new TeamExecutionQueue(0);
   const active = limited.run('team-b', async () => {
     await delay(5);

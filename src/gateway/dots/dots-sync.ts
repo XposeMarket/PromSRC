@@ -339,10 +339,20 @@ export function dotLandedText(text: string): string {
   return `_Your message${quoted} did reach your dot, even though the send looked like it failed. No need to send it again._`;
 }
 
-const busyRooms = new Set<string>();
+const busyRooms = new Map<string, number>();
 const syncingRooms = new Set<string>();
-export function setDotRoomBusy(roomId: string, busy: boolean): void {
-  if (busy) busyRooms.add(roomId); else busyRooms.delete(roomId);
+
+/** A saved turn can still be flushing its acknowledgement when the next turn starts. */
+export function holdDotRoom(roomId: string): () => void {
+  busyRooms.set(roomId, (busyRooms.get(roomId) ?? 0) + 1);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const remaining = (busyRooms.get(roomId) ?? 1) - 1;
+    if (remaining) busyRooms.set(roomId, remaining);
+    else busyRooms.delete(roomId);
+  };
 }
 
 export function dotsEnabled(): boolean {

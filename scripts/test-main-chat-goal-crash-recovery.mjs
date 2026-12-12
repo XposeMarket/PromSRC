@@ -82,7 +82,11 @@ runtimes.updateLiveRuntimeCheckpoint(pausedRuntimeId, {
   goalId: pausedStarted.goal.id,
   message: 'Read-only inspection was in flight when the owner watchdog paused the goal.',
 });
-goals.handleMainChatGoalCommand(pausedSessionId, '/goal pause no_measurable_progress');
+// A user-issued /goal pause must never auto-resume. Exercise the actual watchdog instead.
+const boundary = goals.recordMainChatGoalContinuationBoundary(pausedSessionId, pausedStarted.goal.id, {
+  successfulToolCalls: 0, meaningfulToolCalls: 0, failedToolCalls: 0,
+});
+if (boundary.goal?.status !== 'paused' || boundary.reason !== 'no_measurable_progress' || boundary.goal.userStoppedAt) throw new Error('Expected an automatic watchdog pause');
 sessions.flushSession(pausedSessionId);
 runtimes.markActiveRuntimesInterrupted('gateway_crash');
 `;
@@ -241,7 +245,7 @@ try {
     'startup must pass an exact empty-or-populated target list instead of triggering a broad goal scan',
   );
 
-  const mobile = fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-pages.js'), 'utf8');
+  const mobile = fs.readFileSync(path.join(root, 'web-ui/src/mobile/mobile-chat-page-runtime.js'), 'utf8');
   assert.match(
     mobile,
     /crash_recovered/,

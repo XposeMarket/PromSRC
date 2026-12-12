@@ -16,6 +16,7 @@ import path from 'node:path';
 import { isPreviewMode } from '../runtime/preview-mode';
 import { saveBackgroundExecution, readBackgroundExecutions, readBackgroundExecution, claimBackgroundExecutionRecord, deleteBackgroundExecution } from './background-execution-store';
 import { formatResumeEvidence, recordToolCall, recordToolResult, shouldDeleteExecutionSnapshot, shouldScopeBackgroundRun } from './background-tool-ledger';
+import { backgroundMedia } from './background-media';
 import { recomputeFollowUpScope } from './background-follow-up-scope';
 import { followUpAdmissionKey } from './background-follow-up-identity';
 import { getSessionToolCeiling, intersectToolCeiling } from '../agents-runtime/tool-ceiling';
@@ -1139,7 +1140,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         ));
         record.fileChanges = (chatResult as any)?.fileChanges || undefined;
         // handleChat returns a ChatResult object — extract .text, not the whole object
-        const finalText = String((chatResult as any)?.text ?? chatResult ?? '').trim();
+        const finalText = backgroundMedia(String((chatResult as any)?.text ?? chatResult ?? '').trim(), record.workDir, getConfig().getWorkspacePath());
         if (abortSignal.aborted && (abortSignal as any).reason && !record.operatorCancelled) {
           record.continuationHistory = getSession(sessionId).history.slice();
           persistBackgroundReceipt(record);
@@ -1211,7 +1212,7 @@ function startBackgroundExecution(record: EphemeralBackgroundRecord, prompt: str
         usageContext: { sessionId: record.id, agentId: 'background_agent' },
       });
       const text = String(out?.message?.content || '').trim();
-      record.result = text || 'Background task completed with no textual output.';
+      record.result = backgroundMedia(text, record.workDir, getConfig().getWorkspacePath()) || 'Background task completed with no textual output.';
       record.state = 'completed';
       record.completedAt = Date.now();
       emitBackgroundAgentEvent(record, 'final', { text: record.result }, runtimeSessionId);
@@ -1767,7 +1768,18 @@ export function backgroundStatus(backgroundId: string): EphemeralBackgroundStatu
   return backgroundPublicStatus(rec);
 }
 
+const statusMedia = new WeakMap<EphemeralBackgroundRecord, { source: string; result: string }>();
 function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgroundStatus {
+  let result = rec.result;
+  if (result?.includes('![')) {
+    const cached = statusMedia.get(rec);
+    if (cached?.source === result) result = cached.result;
+    else {
+      const source = result;
+      result = backgroundMedia(source, rec.workDir, getConfig().getWorkspacePath());
+      statusMedia.set(rec, { source, result });
+    }
+  }
   return {
     id: rec.id,
     state: rec.state,
@@ -1791,7 +1803,8 @@ function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgr
     stream: backgroundAgentStreamSummary(rec.backgroundStream),
     startedAt: rec.startedAt,
     completedAt: rec.completedAt,
-    result: rec.result,
+    // Also repair pre-fix executions when reopening an agent sheet.
+    result,
     error: rec.error,
     mergedAt: rec.mergedAt,
   };

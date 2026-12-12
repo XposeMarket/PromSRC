@@ -173,11 +173,18 @@ router.get('/api/mobile/chat/stream/:sessionId', requireSafeSessionParam, (req, 
   }
 });
 
-router.get('/api/mobile/chat/runs', (_req, res) => {
+router.get('/api/mobile/chat/runs', (req, res) => {
   try {
-    const runtimes = listLiveRuntimes()
-      .filter((runtime) => isLiveRunningRuntime(runtime) && (runtime.kind === 'main_chat' || runtime.kind === 'main_chat_goal'))
-      .map(summarizeMobileRuntime)
+    const live = listLiveRuntimes()
+      .filter((runtime) => isLiveRunningRuntime(runtime) && (runtime.kind === 'main_chat' || runtime.kind === 'main_chat_goal'));
+    // Drawer reconciliation never needs checkpoint sanitization or serialization.
+    if (req.query.view === 'ids') {
+      live.sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0));
+      const activeSessionIds = Array.from(new Set(live.map(runtime => String(runtime.sessionId || '')).filter(Boolean)));
+      res.json({ success: true, activeSessionIds });
+      return;
+    }
+    const runtimes = live.map(summarizeMobileRuntime)
       .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0));
     res.json({
       success: true,
