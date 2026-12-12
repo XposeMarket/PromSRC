@@ -1,0 +1,83 @@
+name: Mac 1.0.18 test downloads
+on:
+  push:
+    branches: [test/mac-1018]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: macos-15}
+          - {arch: x64, runner: macos-15-intel}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: '0'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 42131f63be5ec48848c4a6eec7955ba5d4f91d36
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: |
+          test "$(node -p process.arch)" = "$ARCH"
+          npm ci --no-audit --no-fund
+          npx playwright install chromium
+      - name: Compile
+        run: |
+          npm run build:desktop-helper:mac
+          npm run prepare:public:desktop
+          npm run bundle:public-skills
+      - name: Package test app only
+        run: |
+          npx electron-builder --mac dir --${ARCH} --config electron-builder-public.yml --publish=never -c.mac.forceCodeSigning=false -c.mac.notarize=false -c.mac.identity=null
+          APP=$(find release-public -name Prometheus.app -type d | head -1)
+          test -d "$APP/Contents/Resources/app"
+          mkdir stage
+          mv "$APP" stage/
+          ln -s /Applications stage/Applications
+          cp bin/prometheus-desktop-helper stage/Prometheus.app/Contents/Resources/
+          codesign --force --deep --sign - stage/Prometheus.app
+          codesign --verify --deep --strict stage/Prometheus.app
+      - name: Native smoke checks
+        run: |
+          cd stage/Prometheus.app/Contents/Resources
+          test -d bundled-skills && test -d playwright-browsers
+          test -f app/electron/main.js
+          echo '{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}' | ./prometheus-desktop-helper | grep -E '"pong" *: *true'
+          cd app
+          ../node/node - <<'JS'
+          const assert = require('node:assert/strict'), fs = require('node:fs');
+          assert.equal(process.arch, process.env.ARCH); assert.equal(require('./package.json').version,'1.0.18');
+          new (require('better-sqlite3'))(':memory:').close(); require('node-pty'); require('onnxruntime-node');
+          for (const name of ['ffmpeg','ffprobe']) require('node:child_process').execFileSync(require(`@${name}-installer/${name}`).path,['-version']);
+          process.env.PLAYWRIGHT_BROWSERS_PATH = require('path').resolve('../playwright-browsers');
+          fs.accessSync(require('playwright-core').chromium.executablePath(),fs.constants.X_OK);
+          JS
+      - name: Verify disk image
+        run: |
+          dmg=Prometheus-1.0.18-test-$ARCH.dmg
+          hdiutil create -srcfolder stage -volname 'Prometheus Test' -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" | tee SHA256.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prometheus-1.0.18-test-${{ matrix.arch }}
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            *.dmg
+            SHA256.txt
