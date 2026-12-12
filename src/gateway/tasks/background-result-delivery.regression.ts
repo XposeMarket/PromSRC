@@ -88,6 +88,34 @@ async function child() {
       const routes = require(path.join(source, 'src/gateway/routes/chat/sessions.ts'));
       assert.deepEqual(routes.timelineHistoryMessages(history).map((row: any) => row.content), [original.content, ordinary.content]);
       const cursor = require(path.join(source, 'src/gateway/chat/history-cursor.ts'));
+      // Exercise the registered POST handler in this disposable gateway store.
+      const router = require('express').Router();
+      routes.registerSessionsDetailRoutes(router, { requireSafeSessionParam: () => {} });
+      const post = router.stack.find((r: any) => r.route.path === '/api/sessions/:id/history' && r.route.methods.post).route.stack.at(-1).handle;
+      const windowId = 'desktop_window_test';
+      const rows = Array.from({ length: 100 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', messageId: `m${i}`, timestamp: i + 1, content: `row ${i}` }));
+      const hidden = { ...rows[0], messageId: 'hidden', messageKind: 'background_agent_result' };
+      const durable = [hidden, ...rows];
+      sessions.replaceHistory(windowId, durable);
+      const page = cursor.paginateChatHistory(windowId, durable, { limit: 80 });
+      const historyWindowCursor = page.pageInfo.olderCursor;
+      const save = (body: any) => {
+        let code = 200;
+        post({ params: { id: windowId }, headers: {}, body }, { status(n: number) { code = n; return this; }, json() {} });
+        return code;
+      };
+      const ids = () => sessions.getSession(windowId).history.map((m: any) => m.messageId);
+      assert.equal(save({ history: page.items }), 200, 'older desktop client');
+      assert.deepEqual(ids(), durable.map(m => m.messageId));
+      assert.equal(save({ historyWindowCursor, history: page.items }), 200);
+      assert.deepEqual(ids(), durable.map(m => m.messageId));
+      assert.equal(save({ historyWindowCursor, history: page.items.slice(0, 4), resetCompaction: true }), 200);
+      assert.deepEqual(ids(), durable.slice(0, 25).map(m => m.messageId));
+      assert.equal(save({ historyWindowCursor, history: [], resetCompaction: true }), 200);
+      assert.deepEqual(ids(), durable.slice(0, 21).map(m => m.messageId), 'edit at first loaded row retains hidden evidence and prefix');
+      assert.equal(save({ historyWindowCursor, history: [], resetCompaction: true }), 409, 'stale cursor');
+      assert.equal(save({}), 400);
+      assert.equal(ids().length, 21);
       const lastPage = cursor.paginateChatHistory(parent, history, { limit: 1 });
       assert.equal(lastPage.pageInfo.totalCount, 2);
       assert.deepEqual(lastPage.items, [ordinary]);

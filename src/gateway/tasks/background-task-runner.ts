@@ -721,6 +721,20 @@ export class BackgroundTaskRunner {
     }
 
     activeRunners.add(taskId);
+    try {
+      await this._startRegistered(task);
+    } finally {
+      const runtimeId = this.runtimeId;
+      this.runtimeId = undefined;
+      activeRunners.delete(taskId);
+      pauseRequests.delete(taskId);
+      taskAbortSignals.delete(taskId);
+      if (runtimeId) finishLiveRuntime(runtimeId);
+    }
+  }
+
+  private async _startRegistered(task: TaskRecord): Promise<void> {
+    const { taskId } = this;
     pauseRequests.delete(taskId);
     const runtimeId = registerLiveRuntime({
       kind: task.scheduleId || task.taskKind === 'scheduled' ? 'scheduled_task' : task.parentTaskId || task.subagentProfile || task.teamSubagent ? 'subagent' : 'background_task',
@@ -814,11 +828,6 @@ export class BackgroundTaskRunner {
       this._broadcast('task_failed', { taskId, reason: failure });
       throw err;
     } finally {
-      finishLiveRuntime(runtimeId);
-      this.runtimeId = undefined;
-      activeRunners.delete(taskId);
-      pauseRequests.delete(taskId);
-      taskAbortSignals.delete(taskId);
       // A finished task closes the in-app browser tabs it opened (the tab on
       // screen stays). Paused or waiting tasks keep theirs.
       let endStatus = '';
@@ -1416,6 +1425,7 @@ export class BackgroundTaskRunner {
     this._broadcast('task_panel_update', { taskId: reloadedOriginalTask.id });
 
     const { launchBackgroundTaskRunner } = await import('./task-router');
+    if (pauseRequests.has(task.id) || loadTask(task.id)?.status !== 'running') return { handled: true, ok: false };
     launchBackgroundTaskRunner(reloadedOriginalTask.id);
 
     return {
@@ -1477,6 +1487,7 @@ export class BackgroundTaskRunner {
     }
 
     try {
+      if (pauseRequests.has(task.id) || loadTask(task.id)?.status !== 'running') return { ok: false };
       const promotion = promoteDevSrcSelfEditWorkspace({
         projectRoot,
         liveProjectRoot,
@@ -2466,7 +2477,18 @@ export class BackgroundTaskRunner {
               flushSession(sessionId);
               return;
             }
-	            const repairHandoffResult = await this._finalizeDevSrcSelfEditRepairHandoff(task, finalMsg);
+	            const canFinish = () => !abortSignal.aborted && !pauseRequests.has(taskId) && loadTask(taskId)?.status === 'running';
+              if (!canFinish()) {
+                if (pauseRequests.has(taskId) && loadTask(taskId)?.status === 'running') continue;
+                flushSession(sessionId);
+                return;
+              }
+              const repairHandoffResult = await this._finalizeDevSrcSelfEditRepairHandoff(task, finalMsg);
+              if (!canFinish()) {
+                if (pauseRequests.has(taskId) && loadTask(taskId)?.status === 'running') continue;
+                flushSession(sessionId);
+                return;
+              }
 	            if (repairHandoffResult.handled) {
 	              if (!repairHandoffResult.ok) {
 	                flushSession(sessionId);
@@ -2477,6 +2499,11 @@ export class BackgroundTaskRunner {
 	              }
 	            }
 	            const promotionResult = await this._finalizeDevSrcSelfEditPromotion(task);
+              if (!canFinish()) {
+                if (pauseRequests.has(taskId) && loadTask(taskId)?.status === 'running') continue;
+                flushSession(sessionId);
+                return;
+              }
 	            if (!promotionResult.ok) {
 	              flushSession(sessionId);
 	              return;
