@@ -20,14 +20,28 @@ export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
     broker: makeBroker(index), index, leases: 0, pending: 0,
     queue: Promise.resolve() as Promise<unknown>, idle: undefined as NodeJS.Timeout | undefined,
   }));
-  return async (input: TerminalWorkspaceTrackerInput): Promise<ManagedTerminalWorkspaceTracker | null> => {
+  type Lane = typeof lanes[number];
+  // Set iteration is FIFO, with constant-time removal for cancelled waiters.
+  const waiters = new Set<(lane: Lane) => void>();
+  return async (input: TerminalWorkspaceTrackerInput, signal?: AbortSignal): Promise<ManagedTerminalWorkspaceTracker | null> => {
     const runId = String(input.runId || '').trim();
-    if (!runId) return null;
-    // A fourth begin has no affinity yet. Wait for the first free worker rather
-    // than committing it to a queue that may be blocked until its deadline.
-    while (lanes.every(item => item.pending > 0)) await Promise.race(lanes.map(item => item.queue));
-    const lane = lanes.reduce((best, item) => item.pending < best.pending ||
+    if (!runId || signal?.aborted) return null;
+    const free = lanes.reduce((best, item) => item.pending < best.pending ||
       (item.pending === best.pending && item.leases < best.leases) ? item : best);
+    if (!free.pending) return begin(free, input, runId);
+    return new Promise(resolve => {
+      const abort = () => { waiters.delete(admit); resolve(null); };
+      const admit = (lane: Lane) => {
+        signal?.removeEventListener('abort', abort);
+        // Reserve synchronously so a new arrival cannot steal the handoff.
+        resolve(begin(lane, input, runId));
+      };
+      waiters.add(admit);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  };
+
+  async function begin(lane: Lane, input: TerminalWorkspaceTrackerInput, runId: string): Promise<ManagedTerminalWorkspaceTracker | null> {
     if (lane.idle) clearTimeout(lane.idle);
     lane.leases++;
     const release = () => {
@@ -47,7 +61,12 @@ export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
       const next = lane.queue.then(() => {
         lane.broker.ref();
         return lane.broker.run<T>(kind, payload);
-      }).finally(() => { lane.pending--; });
+      }).finally(() => {
+        if (--lane.pending === 0) {
+          const nextWaiter = waiters.values().next().value;
+          if (nextWaiter) { waiters.delete(nextWaiter); nextWaiter(lane); }
+        }
+      });
       lane.queue = next.catch(() => undefined);
       return next;
     }
@@ -72,7 +91,7 @@ export function terminalTrackerPool(makeBroker: (index: number) => Broker) {
         } finally { release(); }
       },
     };
-  };
+  }
 }
 
 // Construction is cheap: RuntimeWorkerBroker forks lazily on the first job.

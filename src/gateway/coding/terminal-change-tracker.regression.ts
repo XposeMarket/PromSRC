@@ -9,7 +9,7 @@ import { ProcessSupervisor } from '../process/supervisor';
 import { ProcessRunStore } from '../process/store';
 import { shouldTrackTerminalWorkspaceChanges } from '../terminal-service';
 import { terminalTrackerPool } from '../process/terminal-workspace-worker-client';
-import { visitHeadBlobs } from './terminal-git-batch';
+import { batchDiffs, visitHeadBlobs } from './terminal-git-batch';
 
 function git(cwd: string, args: string[]): string {
   return String(execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }) || '');
@@ -355,6 +355,22 @@ async function runProcessSupervisorCase(): Promise<void> {
   }
 }
 
+function runBatchRecordBoundaries(): void {
+  const header = 'diff --git a/before/1 b/after/1';
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    const line = `embedded${separator}${header}`;
+    const preview = batchDiffs([
+      { display: 'first', before: Buffer.from('old\n'), after: Buffer.from(`${line}\ntail\n`) },
+      { display: 'unchanged', before: null, after: null },
+      { display: 'last', before: Buffer.from('x\ny\n'), after: Buffer.from('z\n') },
+    ], 4096);
+    assert.deepEqual([...preview], [
+      [0, `--- a/first\n+++ b/first\n@@ -1 +1,2 @@\n-old\n+${line}\n+tail\n`],
+      [2, '--- a/last\n+++ b/last\n@@ -1,2 +1 @@\n-x\n-y\n+z\n'],
+    ], 'all added and removed lines must stay in their own record');
+  }
+}
+
 function runBurstCase(): void {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-burst-'));
   const trace = path.join(os.tmpdir(), `${path.basename(root)}-git.jsonl`);
@@ -449,6 +465,36 @@ async function runOverlappingTrackers(): Promise<void> {
   assert.equal((await next!.finalize())?.runId, 'next', 'rejection must not poison the next run');
 }
 
+async function runFifoWaiters(): Promise<void> {
+  const started: string[] = [];
+  const finish = new Map<number, () => void>();
+  const begin = terminalTrackerPool(index => ({
+    ref() {}, unref() {}, async shutdown() {},
+    async run<T>(_kind: string, payload: unknown) {
+      started.push((payload as { runId: string }).runId);
+      await new Promise<void>(resolve => finish.set(index, resolve));
+      return { active: false } as T;
+    },
+  }));
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  const cancel = new AbortController();
+  const ids = ['held0', 'held1', 'held2', 'first', 'cancelled', 'second', 'third'];
+  const jobs = ids.map(runId => begin({ runId, workspacePath: process.cwd() }, runId === 'cancelled' ? cancel.signal : undefined));
+  cancel.abort();
+  assert.equal(await jobs[4], null);
+  await tick();
+  const expected = ids.slice(0, 3);
+  assert.deepEqual(started, expected);
+  for (const id of ['first', 'second', 'third']) {
+    finish.get(0)!();
+    await tick();
+    expected.push(id);
+    assert.deepEqual(started, expected, 'one free lane admits only the oldest remaining waiter');
+  }
+  finish.forEach(resolve => resolve());
+  await Promise.all(jobs);
+}
+
 async function main(): Promise<void> {
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games\\figure-8-drift\\index.html'; $raw=Get-Content $f -Raw; $script=[regex]::Match($raw,'x').Value; Write-Output $script"), false, 'known read-only PowerShell inspection must not snapshot the workspace');
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games;archive\\index.html'; $raw=Get-Content $f -Raw; Write-Output $raw"), false, 'quoted semicolons must not turn a known read-only PowerShell sequence into a workspace snapshot');
@@ -498,6 +544,8 @@ async function main(): Promise<void> {
     assert.equal(shouldTrackTerminalWorkspaceChanges(mutating), true, `possibly-mutating command must stay tracked: ${mutating}`);
   }
 
+  runBatchRecordBoundaries();
+  await runFifoWaiters();
   await runOverlappingTrackers();
   runBurstCase();
   runGitWorkspaceCase();

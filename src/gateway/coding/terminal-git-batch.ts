@@ -89,7 +89,7 @@ export function batchDiffs(pairs: DiffInput[], limit: number): Map<number, strin
       if (error.status !== 1 || error.code || !Buffer.isBuffer(error.stdout)) return parsed;
       raw = error.stdout.toString('utf8').replace(/\r\n/g, '\n');
     }
-    for (const part of raw.split(/^diff --git /m).slice(1)) {
+    for (const part of raw.split(/(?:^|(?<=\n))diff --git /).slice(1)) {
       const header = /^a\/before\/(\d+) b\/after\/\1\n/.exec(part);
       if (!header) return new Map();
       const index = Number(header[1]);
