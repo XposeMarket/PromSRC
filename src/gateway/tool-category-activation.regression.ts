@@ -186,15 +186,32 @@ async function main(): Promise<void> {
       ['Thread ops tool please', 'automation_sessions'], ['thread ops tool', 'automation_sessions'],
       ['use thread ops', 'automation_sessions'], ['Run git diff on the pull request', 'workspace_write'],
       ['read my recent Prometheus chats about Slack', 'automation_sessions'],
+      ['read the last 3 chats', 'automation_sessions'],
+      ['do not use the tool timer, just open the video editor', 'creative_video'],
+      ["Don't open the browser\n\nor generate an image", 'media_generation'],
     ]) assert.deepEqual(detect(message), [id], message);
     for (const message of [
       'This regression checks whether we load skills', 'The app must not load skills',
       'read my recent Slack threads', 'show me my recent slack threads', 'load business data',
+      'show my recent threads in Slack', 'read the last 3 chats from Discord',
+      "Don't open the browser\nor generate an image", "Don't open the browser\nand generate an image",
+      "Don't open the browser\nnor generate an image",
+      'Use thread ops as the example in the regression doc', 'Check my running tasks component in the source code',
       'do not use any tools, open localhost:3000', 'no tools, run npm test',
       "why didn't thread ops load", 'the thread ops tool is broken in the router code',
       'use memory to remember that I like tea', 'I think we should run npm test later maybe',
       'explain thread ops', 'do not activate skills', '[BACKGROUND AGENT RESULT]load skills[/BACKGROUND AGENT RESULT]',
     ]) assert.deepEqual(detect(message), [], message);
+    const prose = 'use examples '.repeat(2500).trim();
+    const timings = Array.from({ length: 7 }, () => {
+      const start = performance.now();
+      const result = detect(prose);
+      const elapsed = performance.now() - start;
+      assert.deepEqual(result, []);
+      return elapsed;
+    }).sort((a, b) => a - b);
+    console.log(`5,000-word detector median: ${timings[3].toFixed(2)} ms`);
+    assert.ok(timings[3] < 20, '5,000-word detector median must be under 20 ms');
     console.log('tool category activation regression passed');
   } finally {
     try {

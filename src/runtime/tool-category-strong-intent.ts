@@ -1,3 +1,4 @@
+import { CORE_TOOL_GROUPS } from './role-instructions';
 import { isExplicitToolSuppression, stripInjectedMessageBlocks } from './tool-category-keyword-router';
 import { classifyToolFromManifest, TOOL_CATEGORY_IDS, type ToolCategoryId } from './tool-category-manifest';
 
@@ -146,7 +147,7 @@ const OPERATIONS: Array<[ToolCategoryId, RegExp]> = [
   ['automations', /^(?:open|show|inspect) (?:my |the )?automations? dashboard\b/],
   ['automation_tasks', /^(?:show|list|check|inspect|cancel) (?:my |the |all )*(?:running|background|active|failed) tasks?\b/],
   ['automation_recovery', /^(?:recover|resume|retry) (?:my |the |an? )?(?:interrupted|stalled|stuck) (?:request|run|task)s?\b/],
-  ['automation_sessions', /^(?:go through|look through|check|read|review|search|find|summarize|open|show) (?:me )?(?:my |our |the |your )?(?:recent|previous|prior|other|last|older|past|settled|active) (?:[\w-]+ ){0,3}?(?:chats?|conversations?|threads?)\b/],
+  ['automation_sessions', /^(?:go through|look through|check|read|review|search|find|summarize|open|show) (?:me )?(?:my |our |the |your )?(?:recent|previous|prior|other|last|older|past|settled|active) (?:[\w-]+ ){0,3}?(?:chats?|conversations?|threads?)\b(?: (?:in|from) [\w-]+)?/],
   ['automation_sessions', /^(?:use|load|activate) (?:the )?(?:prometheus )?thread ops\b|^(?:the )?(?:prometheus )?thread ops tool(?:,? please)?[.!?]*$/],
   ['runtime_admin', /^(?:restart|diagnose|inspect) (?:the )?prometheus (?:gateway|runtime)\b|^(?:collect|create) (?:a |the )?diagnostic packet\b/],
   ['integration_admin', /^(?:list|show|add|configure|remove|inspect) (?:my |the |a |an )?(?:connected )?mcp servers?\b/],
@@ -177,9 +178,11 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   const request = normalize(stripped.text.replace(/^(?:AUDIT+|REVIEW|TASK|REQUEST)[! :]*\r?\n\s*\r?\n/i, ''));
   // A named tool is a local prohibition, not a veto on the rest of the turn.
   const namedToolsResolved = request.replace(/\btool (`?)([a-z]\w*)\b\1/g, (label, _quote, name) =>
-    name.includes('_') || TOOL_CATEGORY_IDS.some(id => id === name) ? name : label);
+    name.includes('_') || TOOL_CATEGORY_IDS.some(id => id === name) || CORE_TOOL_GROUPS.some(group => group.tools.includes(name)) ? name : label);
   if (isExplicitToolSuppression(namedToolsResolved) || /(?:^|[,;.!?\n])\s*no tools\b/.test(request)) return [];
   const text = namedToolsResolved
+    // A conjunction on the next line continues the clause, but not across a blank line.
+    .replace(/(\S) ?\n ?(?=(?:and|or|nor)\b)/g, '$1 ')
     .replace(/\b(?:don'?t|do not|never|avoid|no need to)\s+(?:open|visit|navigate to|browse to|go to|load|activate|capture|screenshot|take|control|switch|change|schedule|generate|create|make|render|draw|send|post|start|delegate|use|call|run|launch|check|go through|read|list|review|show|restart|edit|download|audit|recover)\b[^,;!?\n]*?(?=\s+(?:but|instead|then)\b|[.](?:\s|$)|[,;!?\n]|$)/g, ' ')
     // The whole negated clause goes, up to punctuation or a contrast word, so
     // "do not call media_generate to generate an image" and "do not use
@@ -201,12 +204,11 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   // fall through to the generic creative_* tool classifier. Do not resolve
   // conversational aliases such as "files" or "memory" here.
   let lastCategoryEnd = -1;
-  for (const match of text.matchAll(/\b(load|activate|use)\s+(?:the\s+)?(?:category\s+)?`?([a-z][a-z0-9_]*)\b`?/g)) {
-    const prefix = text.slice(0, match.index);
-    const clauseStart = /(?:^|[,;!?\n]|\.\s)\s*(?:(?:please|(?:can|could|would) you|just|then) )*$/.test(prefix);
-    if (!clauseStart && !(lastCategoryEnd >= 0 && /^ and (?:then )?$/.test(prefix.slice(lastCategoryEnd)))) continue;
-    const id = TOOL_CATEGORY_IDS.find(candidate => candidate === match[2]);
-    if (!id || (match[1] === 'use' && !id.includes('_') && !match[0].includes('category '))) continue;
+  // Consume the instruction lead-in once instead of rescanning every prefix.
+  for (const match of text.matchAll(/(?:(?:^|[,;!?\n]|\.\s)\s*(?:(?:please|(?:can|could|would) you|just|then) )*|( and (?:then )?))(load|activate|use)\s+(?:the\s+)?(?:category\s+)?`?([a-z][a-z0-9_]*)\b`?/g)) {
+    if (match[1] && match.index !== lastCategoryEnd) continue;
+    const id = TOOL_CATEGORY_IDS.find(candidate => candidate === match[3]);
+    if (!id || (match[2] === 'use' && !id.includes('_') && !match[0].includes('category '))) continue;
     if (!id.includes('_') && !match[0].includes('category ') && !/^(?:$|[.,;!?\n]| (?:and|then|please)\b)/.test(text.slice(match.index! + match[0].length))) continue;
     lastCategoryEnd = match.index! + match[0].length;
     add(id);
@@ -232,6 +234,7 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
     for (const [category, pattern] of OPERATIONS) {
       const target = pattern.exec(command)?.[0];
       if (!target) continue;
+      if (devDiscussion && (category === 'automation_tasks' || category === 'automation_sessions')) continue;
       if (category === 'automation_sessions' && /\b(?:slack|discord|telegram|whatsapp|gmail|reddit|twitter|email|forum|cpu|worker)\b/.test(target)) continue;
       add(category);
     }
