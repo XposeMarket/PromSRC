@@ -436,6 +436,6 @@ export async function runExternalAgentTurn(params: ExternalTurnRunParams, bindin
 export function startFreshUpstreamSession(sessionId: string): ExternalAgentBinding | null {
   const binding = getSessionExternalAgent(sessionId);
   if (!binding || activeExternalSessions.has(sessionId)) return null;
-  const { upstreamSessionId: _drop, lastTurn: _last, ...rest } = binding;
+  const { upstreamSessionId: _drop, projectContextHash: _hash, lastTurn: _last, ...rest } = binding;
   return setSessionExternalAgent(sessionId, { ...rest }) || null;
 }

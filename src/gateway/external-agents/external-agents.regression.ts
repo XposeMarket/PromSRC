@@ -221,13 +221,15 @@ async function main(): Promise<void> {
       assert.strictEqual(missing.upstreamMissing, true);
       assert.match(String(missing.error), /can't find this session/);
       assert.ok(!readLog().some((m) => m.method === 'thread/start'), 'a missing session is never silently replaced');
-      const configError = await restarted.runTurn({
-        sessionId: 's1', upstreamSessionId: 'bad-config', cwd: workspace, text: 'retry', signal: new AbortController().signal,
-        emit: () => undefined, requestUser: async () => ({ optionId: 'cancel' }),
-      });
-      assert.equal(configError.status, 'failed');
-      assert.equal(configError.upstreamMissing, undefined);
-      assert.match(String(configError.error), /configured profile not found/i);
+      const resumeErrors = [];
+      for (const [id, diagnostic] of [['bad-config', 'Configured profile not found'], ['bad-metadata', 'missing thread metadata'], ['bad-option', 'unknown thread option']]) {
+        const result = await restarted.runTurn({
+          sessionId: 's1', upstreamSessionId: id, cwd: workspace, text: 'retry', signal: new AbortController().signal,
+          emit: () => undefined, requestUser: async () => ({ optionId: 'cancel' }),
+        });
+        resumeErrors.push({ diagnostic, error: result.error, status: result.status, upstreamMissing: result.upstreamMissing });
+      }
+      assert.deepStrictEqual(resumeErrors, resumeErrors.map(({ diagnostic }) => ({ diagnostic, error: diagnostic, status: 'failed', upstreamMissing: undefined })));
       await restarted.shutdown();
     }
 
@@ -708,13 +710,15 @@ async function runSessionChecks(ctx: Record<string, any>): Promise<void> {
     assert.strictEqual(again.externalAgent.status, 'completed');
 
     // Upstream session missing: explicit message, never silently replaced.
-    sessions.setSessionExternalAgent('ea_codex', { ...sessions.getSessionExternalAgent('ea_codex')!, upstreamSessionId: 'missing-1' });
+    sessions.setSessionExternalAgent('ea_codex', { ...sessions.getSessionExternalAgent('ea_codex')!, upstreamSessionId: 'missing-1', projectContextHash: 'a'.repeat(64) });
     await adapter.shutdown();
     const missing = await runner.runExternalAgentTurn({ sessionId: 'ea_codex', message: 'x', sendSSE: () => undefined }, sessions.getSessionExternalAgent('ea_codex')!);
     assert.match(missing.text, /can't find this session/);
     assert.strictEqual(sessions.getSessionExternalAgent('ea_codex')!.upstreamSessionId, 'missing-1');
     assert.strictEqual(sessions.getSessionExternalAgent('ea_codex')!.lastTurn?.upstreamMissing, true, 'missing-session recovery survives normalization and reload');
-    assert.ok(!runner.startFreshUpstreamSession('ea_codex')!.upstreamSessionId, 'fresh only on explicit request');
+    const fresh = runner.startFreshUpstreamSession('ea_codex')!;
+    assert.ok(!fresh.upstreamSessionId, 'fresh only on explicit request');
+    assert.equal(fresh.projectContextHash, undefined, 'fresh session needs its own project instructions');
   } finally {
     await adapter.shutdown().catch(() => undefined);
     registry.setExternalAgentAdapterForTests(null);

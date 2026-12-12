@@ -189,6 +189,8 @@ function handle(message) {
     }
     case 'thread/resume':
       if (params.threadId === 'bad-config') return fail('Configured profile not found');
+      if (params.threadId === 'bad-metadata') return fail('missing thread metadata');
+      if (params.threadId === 'bad-option') return fail('unknown thread option');
       if (String(params.threadId || '').startsWith('missing')) return fail(`no rollout found for thread id ${params.threadId}`);
       loaded.add(params.threadId);
       resumedReplay.add(params.threadId);
