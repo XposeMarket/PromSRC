@@ -109,9 +109,17 @@ console.log(`Public skill bundle regression passed: ${shipped.length} public ski
     fs.writeFileSync(path.join(input, 'example.py'), 'x = 1  \r\n');
     const binary = Buffer.from([0, 13, 10, 255]);
     fs.writeFileSync(path.join(input, 'opaque.bin'), binary);
+    const utf16 = Buffer.from('\ufeffWrite-Host "café"\r\n', 'utf16le');
+    const legacy = Buffer.from('# café\r\n', 'latin1');
+    fs.writeFileSync(path.join(input, 'windows.ps1'), utf16);
+    fs.writeFileSync(path.join(input, 'legacy.py'), legacy);
+    fs.writeFileSync(path.join(input, '.gitignore'), 'cache/\r\n');
     execFileSync(process.execPath, ['scripts/prepare-public-build.js', '--skills-only'], { cwd: fixture });
     assert.equal(fs.readFileSync(path.join(output, 'SKILL.md'), 'utf8'), 'first\nsecond\n');
     assert.equal(fs.readFileSync(path.join(output, 'example.py'), 'utf8'), 'x = 1  \n');
     assert.deepEqual(fs.readFileSync(path.join(output, 'opaque.bin')), binary);
+    assert.deepEqual(fs.readFileSync(path.join(output, 'windows.ps1')), utf16);
+    assert.deepEqual(fs.readFileSync(path.join(output, 'legacy.py')), legacy);
+    assert.equal(fs.readFileSync(path.join(output, '.gitignore'), 'utf8'), 'cache/\n');
   } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
 }

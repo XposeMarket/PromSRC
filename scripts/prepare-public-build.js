@@ -202,7 +202,15 @@ function copyFileForPublicBuild(src, dest, options = {}) {
     return;
   }
 
-  let text = fs.readFileSync(src, 'utf-8');
+  const bytes = fs.readFileSync(src);
+  let text = bytes.toString('utf8');
+  // Extensions alone cannot distinguish UTF-8 from e.g. Windows PowerShell
+  // UTF-16 scripts. Protect newly normalized resources without changing
+  // the established decoding and whitespace policy for docs/manifests.
+  if (lf && !trim && (bytes.includes(0) || !Buffer.from(text, 'utf8').equals(bytes))) {
+    writeFileIfChanged(dest, bytes);
+    return;
+  }
   if (lf) text = text.replace(/\r\n/g, '\n');
   writeFileIfChanged(dest, trim ? text.replace(/[ \t]+$/gm, '') : text);
 }
