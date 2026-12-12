@@ -1091,7 +1091,7 @@ function normalizeMainChatGoal(input: any, sessionId: string): MainChatGoalState
   };
 }
 
-function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGoalState[] {
+export function normalizeMainChatGoalHistory(input: any, sessionId: string): MainChatGoalState[] {
   if (!Array.isArray(input)) return [];
   const seen = new Set<string>();
   return input
@@ -2539,12 +2539,16 @@ export function archiveMainChatGoal(sessionId: string, goal: MainChatGoalState |
   saveSession(sessionId);
 }
 
-export function listMainChatGoalRecords(options: { includeHistory?: boolean } = {}): Array<MainChatGoalState & {
+export function listMainChatGoalRecords(options: {
+  includeHistory?: boolean;
+  /** Hub supplies an isolated projection; never fall back to synchronous disk reads on misses. */
+  projection?: { summaries: SessionSummary[]; rows: Map<string, Pick<Session, 'mainChatGoal' | 'mainChatGoalHistory'>> };
+} = {}): Array<MainChatGoalState & {
   current: boolean;
   sessionTitle: string;
   sessionLastActiveAt: number;
 }> {
-  const summaries = listSessionSummaries();
+  const summaries = options.projection?.summaries ?? listSessionSummaries();
   const out: Array<MainChatGoalState & { current: boolean; sessionTitle: string; sessionLastActiveAt: number }> = [];
   const globalSeen = new Set<string>();
   const pushGoalForSummary = (summary: SessionSummary, goal: MainChatGoalState | null | undefined, current: boolean) => {
@@ -2567,7 +2571,7 @@ export function listMainChatGoalRecords(options: { includeHistory?: boolean } = 
     // Historical goals are useful context, but loading every session file can
     // stall the Hub on long-lived installs. Scan the recent sessions only.
     for (const summary of summaries.slice(0, 250)) {
-      const session = readSessionFileForSearch(summary.id);
+      const session = options.projection ? options.projection.rows.get(summary.id) : readSessionFileForSearch(summary.id);
       if (!session) continue;
       pushGoalForSummary(summary, session.mainChatGoal, true);
       for (const goal of session.mainChatGoalHistory || []) {
