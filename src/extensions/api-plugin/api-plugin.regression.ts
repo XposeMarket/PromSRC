@@ -113,6 +113,28 @@ async function main(): Promise<void> {
   const statusPath = '/fal-ai/fixture/requests/job-id/status';
   const read = (wait_ms: number, method = 'GET', signal?: AbortSignal) =>
     runtime.executeApiPluginRequest(queue, 'fal-good-key-1', { path: statusPath, method, wait_ms }, { fetchImpl, lookup }, signal);
+  const streamPath = `${statusPath}/stream`;
+  const observe = (descriptor: typeof queue, path: string, method = 'GET') => runtime.executeApiPluginRequest(
+    descriptor, 'fal-good-key-1', { path, method, query: { logs: 1 } }, { fetchImpl, lookup });
+  const start = calls.length;
+  responder = call => call.url.includes('/stream?')
+    ? new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: {}\n\n')); } }))
+    : json(200, { status: 'IN_QUEUE' });
+  assert.match((await observe(queue, streamPath)).result, /IN_QUEUE/);
+  assert.deepEqual(calls.slice(start).map(c => [c.method, c.url]), [['GET', `https://queue.fal.run${statusPath}?logs=1`]]);
+  for (const path of [streamPath, statusPath]) {
+    const blocked = { ...queue, api: { ...queue.api!, deny: [`GET ${path}`] } };
+    assert.match((await observe(blocked, streamPath)).result, /blocks GET/);
+  }
+  assert.equal(calls.length, start + 1, 'both original and effective deny rules enforced');
+  responder = () => json(200, {});
+  await observe(queue, streamPath, 'POST');
+  await observe(falDescriptor, streamPath);
+  await observe(queue, '/other/status/stream');
+  assert.deepEqual(calls.slice(start + 1).map(c => [c.method, c.url]), [
+    ['POST', `https://queue.fal.run${streamPath}?logs=1`], ['GET', `https://api.fal.ai/v1${streamPath}?logs=1`],
+    ['GET', 'https://queue.fal.run/other/status/stream?logs=1'],
+  ]);
   let polls = 0;
   responder = () => json(200, { status: ++polls === 1 ? 'IN_PROGRESS' : 'COMPLETED', response_url: '/result' });
   assert.match((await read(9000)).result, /COMPLETED/);

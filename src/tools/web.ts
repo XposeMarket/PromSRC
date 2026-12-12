@@ -1477,7 +1477,7 @@ const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg
 const MAX_X_IMAGE_DOWNLOADS = 12;
 const MAX_X_VIDEO_DOWNLOADS = 4;
 const MAX_X_MEDIA_ANALYSES = 8;
-const MAX_X_IMAGE_DOWNLOAD_CONCURRENCY = 4;
+const MAX_X_DOWNLOAD_CONCURRENCY = 4;
 const MAX_X_MEDIA_ANALYSIS_CONCURRENCY = 2;
 
 function isXUrl(url: string): boolean {
@@ -1853,17 +1853,27 @@ async function buildXMediaReport(
     reportWebFetchProgress(progress, 'extracting_media', `Extracting ${mediaLabel}...`);
   }
 
-  const imageDownloadResults = await mapWithConcurrency(
-    imageJobs.slice(0, MAX_X_IMAGE_DOWNLOADS),
-    MAX_X_IMAGE_DOWNLOAD_CONCURRENCY,
-    async (job) => {
-      const result = await xFetchDeps.executeDownloadUrl({
-        url: job.url,
-        output_dir: 'downloads/x_fetch_media/images',
-      });
-      return { job, result };
-    },
-  );
+  const images = imageJobs.slice(0, MAX_X_IMAGE_DOWNLOADS);
+  const videos = videoJobs.slice(0, MAX_X_VIDEO_DOWNLOADS);
+  const imageDownloadResults: { job: (typeof images)[number]; result: ToolResult }[] = [];
+  const videoDownloadResults: { job: (typeof videos)[number]; result: ToolResult }[] = [];
+  let nextImage = 0;
+  const slots = Math.min(MAX_X_DOWNLOAD_CONCURRENCY, images.length + Number(videos.length > 0));
+  await Promise.all(Array.from({ length: slots }, async (_, slot) => {
+    // One worker handles videos serially, then joins the shared image queue.
+    if (slot === 0) {
+      for (const job of videos) {
+        const result = await xFetchDeps.executeDownloadMedia({ url: job.url, output_dir: 'downloads/x_fetch_media', audio_only: false });
+        videoDownloadResults.push({ job, result });
+      }
+    }
+    while (nextImage < images.length) {
+      const index = nextImage++;
+      const job = images[index];
+      const result = await xFetchDeps.executeDownloadUrl({ url: job.url, output_dir: 'downloads/x_fetch_media/images' });
+      imageDownloadResults[index] = { job, result };
+    }
+  }));
 
   for (const { job, result } of imageDownloadResults) {
     if (!result.success) {
@@ -1883,12 +1893,7 @@ async function buildXMediaReport(
     });
   }
 
-  for (const job of videoJobs.slice(0, MAX_X_VIDEO_DOWNLOADS)) {
-    const result = await xFetchDeps.executeDownloadMedia({
-      url: job.url,
-      output_dir: 'downloads/x_fetch_media',
-      audio_only: false,
-    });
+  for (const { job, result } of videoDownloadResults) {
     if (!result.success) {
       errors.push(`download_media(${job.url}): ${result.error || 'failed'}`);
       failedSourceUrls.add(job.url);
