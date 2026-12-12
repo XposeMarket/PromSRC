@@ -64,7 +64,7 @@
     "test:timer-stranded": "tsx src/gateway/timer-stranded.regression.ts && tsx src/gateway/timers/timer-turn-owner.regression.ts && tsx src/gateway/timers/timer-steer-reminders.regression.ts",
     "test:task-verifier": "tsx src/gateway/task-verifier.regression.ts",
     "test:restart-notice-encoding": "tsx src/gateway/restart-notice-encoding.regression.ts",
-    "test:mobile-connection-budget": "node scripts/test-mobile-connection-budget.mjs",
+    "test:mobile-connection-budget": "node scripts/test-mobile-connection-budget.mjs && node scripts/test-mobile-startup-budget.mjs",
     "test:mobile-project-chat-drawer": "node scripts/test-mobile-project-chat-drawer.mjs",
     "test:mobile-drawer-tabbar": "node scripts/test-mobile-drawer-tabbar.mjs",
     "test:mobile-chat-tab-restore": "node scripts/test-mobile-chat-tab-restore.mjs",

@@ -132,11 +132,6 @@ function markMobileLifecycle(stage, details = {}) {
 
 installToolActivityExpansionPersistence();
 import {
-  renderAgentModelPicker as _renderAgentModelPicker,
-  agentModelPickerHydrate,
-  registerAgentModelPickerOnSaved,
-} from '../components/agent-model-picker.js';
-import {
   renderAgentVoicePicker as _renderAgentVoicePicker,
   agentVoicePickerHydrate,
   registerAgentVoicePickerOnSaved,
@@ -161,7 +156,20 @@ function _cleanMobileCompletionText(value, max = 180) {
     .slice(0, max);
 }
 
+const pendingCompletions = new Map();
+window.addEventListener('pm-route-ready', () => {
+  const queued = [...pendingCompletions.values()];
+  pendingCompletions.clear();
+  for (const notice of queued) _showMobileCompletionToast(notice);
+});
+window.addEventListener('pm-device-revoked', () => pendingCompletions.clear());
 function _showMobileCompletionToast({ key, title, summary, route } = {}) {
+  if (window.__pmMobilePairingActive) return;
+  if (document.getElementById('pm-page')?.dataset.mobileRouteState === 'loading') {
+    pendingCompletions.set(key, { key, title, summary, route });
+    if (pendingCompletions.size > 6) pendingCompletions.delete(pendingCompletions.keys().next().value);
+    return;
+  }
   if (!document.body?.classList?.contains('pm-mobile-active')) return;
   const target = String(route || '').trim();
   const toastKey = String(key || `${title}:${summary}:${target}`).trim();
@@ -11248,8 +11256,9 @@ function loadMobileChatPageRenderer() {
   return mobileChatPageRendererPromise;
 }
 export async function renderChatPage(page, { navigate, sessionId = null, voiceRoomTranscript = false }) {
+  const [renderer] = await Promise.all([loadMobileChatPageRenderer(), loadMobileChatRendererRuntime(), _ensureMobileQuestionController()]);
+  if (page.dataset?.mobilePage && !['chat', 'settings'].includes(page.dataset.mobilePage)) return;
   void loadMobilePluginControls();
-  const renderer = await loadMobileChatPageRenderer();
   return renderer(page, { navigate, sessionId, voiceRoomTranscript });
 }
 
@@ -12611,7 +12620,6 @@ export {
   _pmCssEscape,
   _pmHumanApproval,
   _pmRenderTaskJournal,
-  _renderAgentModelPicker,
   _renderAgentVoicePicker,
   _renderChatAttachmentPreviews,
   _renderMobileAgentChatBubble,
@@ -12627,7 +12635,6 @@ export {
   _voiceDebug,
   _wireMobileChatEnhancements,
   _wireMobileProcessRunActions,
-  agentModelPickerHydrate,
   agentVoicePickerHydrate,
   approveMobileProposal,
   attachMobileButtonHaptic,
@@ -12676,7 +12683,6 @@ export {
   pauseTeam,
   pmHaptic,
   pmToast,
-  registerAgentModelPickerOnSaved,
   registerAgentVoicePickerOnSaved,
   renderMobileHeader,
   resumeTeam,

@@ -245,6 +245,7 @@ export function mobileNavigate(route) {
   }
 }
 
+let leavingForSettings = false;
 function openMobileSettings(section = '') {
   const tab = String(section || '').trim();
   const modal = document.getElementById('settings-modal');
@@ -260,7 +261,10 @@ function openMobileSettings(section = '') {
     if (parentUrl) {
       try { window.history.replaceState(window.history.state, '', parentUrl); } catch {}
     }
-    window.location.assign(handoffUrl);
+    // A second hashchange after popstate must not start loading the parent
+    // route while this document is already navigating to Settings.
+    leavingForSettings = true;
+    try { window.location.assign(handoffUrl); } catch (error) { leavingForSettings = false; throw error; }
     return true;
   }
   document.body.classList.add('pm-mobile-overlay-open');
@@ -587,6 +591,7 @@ function render() {
     if (renderGeneration === mobileRenderGeneration && slot.isConnected !== false) {
       slot.dataset.mobileRouteState = 'ready';
       slot.removeAttribute('aria-busy');
+      if (page !== 'pair') window.dispatchEvent(new Event('pm-route-ready'));
       runPendingPhoneTutorial();
     }
     return result;
@@ -666,6 +671,7 @@ function renderMobileBootError(err) {
 }
 
 function safeRender() {
+  if (leavingForSettings) return true;
   try {
     const result = render();
     if (result && typeof result.catch === 'function') {
@@ -746,7 +752,10 @@ window.addEventListener('hashchange', safeRender);
 window.addEventListener('popstate', safeRender);
 window.addEventListener('pm-device-revoked', safeRender);
 window.addEventListener('online', recoverMobileBootSurface);
-window.addEventListener('pageshow', recoverMobileBootSurface);
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) leavingForSettings = false;
+  recoverMobileBootSurface();
+});
 // A bfcache-restored page does not re-render; pick up a pending replay here.
 window.addEventListener('pageshow', () => runPendingPhoneTutorial());
 window.addEventListener('focus', () => {

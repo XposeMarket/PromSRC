@@ -396,7 +396,8 @@ export function initHarnessSidebar({ surface = 'desktop', request, rerender, new
     onExternalAgentsChange(notify);
     onHarnessSidebarChange(() => { try { st.hooks.rerender?.(); } catch { /* UI only */ } });
   }
-  void loadExternalAgents();
+  // The mobile chat row force-refreshes agents on mount, after target binding.
+  if (surface !== 'mobile' || !/^(?:#mobile(?:\/chat(?:\/.*)?)?)?$/.test(window.location.hash)) void loadExternalAgents();
   void refreshHarnessSessionMap(true);
 }
 

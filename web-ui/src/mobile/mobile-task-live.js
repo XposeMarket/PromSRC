@@ -499,6 +499,7 @@ export function mountTaskLive(page, currentSession, request) {
         timer = setTimeout(
           loop,
           document.hidden ? 4000 : gen !== epoch && !pending ? 0 : feedError ? 1100 :
+            !state && !hint && !window.__pmChat?.activeRuns?.[sid]?.busy ? 15000 :
             state && !(folded && stage === 'chat') && state.surfaces.includes(selected)
               ? Math.max(45, (selected === 'desktop' ? 360 : stage === 'chat' ? 275 : 190) - (performance.now() - started)) : 1800,
         );

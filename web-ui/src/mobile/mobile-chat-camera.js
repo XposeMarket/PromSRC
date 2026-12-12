@@ -683,7 +683,7 @@ void main() {
 
   async function startPairingQrScan() {
     // On a legacy mobile handoff the decoder loads alongside the shell.
-    if (!window.jsQR && window.__PROM_QR_READY) await window.__PROM_QR_READY;
+    if (!window.jsQR) await (window.__PROM_QR_READY || window.__PROM_ENSURE_QR?.());
     const hasNativeQrDecoder = typeof window.BarcodeDetector === 'function';
     const hasBundledQrDecoder = typeof window.jsQR === 'function';
     if (!hasNativeQrDecoder && !hasBundledQrDecoder) {

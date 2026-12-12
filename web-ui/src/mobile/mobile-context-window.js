@@ -97,13 +97,13 @@ function _scheduleRefresh(sessionId, delayMs = 500) {
   }, Math.max(0, due - now));
 }
 
-function _scheduleFreshnessRefresh(delayMs = MOBILE_CONTEXT_REFRESH_INTERVAL_MS) {
+function _scheduleFreshnessRefresh(delayMs = _open || _liveTurn?.active ? MOBILE_CONTEXT_REFRESH_INTERVAL_MS : 30000) {
   if (_freshnessTimer) clearTimeout(_freshnessTimer);
   if (!document.getElementById('pm-ctx-chip')) return;
   _freshnessTimer = setTimeout(() => {
     _freshnessTimer = 0;
     const sessionId = String(typeof _getSessionId === 'function' ? _getSessionId() : _lastSessionId || '').trim();
-    const refresh = document.visibilityState === 'hidden' || !sessionId
+    const refresh = document.visibilityState === 'hidden' || !sessionId || !document.getElementById('pm-ctx-chip')
       ? Promise.resolve()
       : _refresh(sessionId);
     Promise.resolve(refresh)
@@ -113,6 +113,7 @@ function _scheduleFreshnessRefresh(delayMs = MOBILE_CONTEXT_REFRESH_INTERVAL_MS)
 }
 
 function _resetLiveTurn(sessionId) {
+  _scheduleFreshnessRefresh(MOBILE_CONTEXT_REFRESH_INTERVAL_MS);
   const sid = String(sessionId || '').trim();
   _liveTurn = sid ? {
     sessionId: sid,
@@ -388,6 +389,7 @@ function _renderPlan() {
 }
 
 async function _refresh(sessionId, { force = false, provider = '', accountId = '' } = {}) {
+  if (document.visibilityState === 'hidden' || !document.getElementById('pm-ctx-chip')) return;
   const seq = ++_refreshSeq;
   const sid = String(sessionId || _lastSessionId || '').trim();
   _lastSessionId = sid;
@@ -531,6 +533,7 @@ function _close() {
 }
 
 function _open_(getSessionId) {
+  _scheduleFreshnessRefresh(MOBILE_CONTEXT_REFRESH_INTERVAL_MS);
   const pop = document.getElementById('pm-ctx-popover');
   const chip = document.getElementById('pm-ctx-chip');
   if (!pop || !chip) return;
@@ -548,6 +551,13 @@ function _open_(getSessionId) {
   document.addEventListener('pointerdown', _outsideHandler, true);
 }
 
+function resumeContextWindow() {
+  if (!document.hidden && document.getElementById('pm-ctx-chip')) {
+    _scheduleRefresh(_getSessionId?.() || _lastSessionId, 100);
+    _scheduleFreshnessRefresh();
+  }
+}
+
 export function wireMobileContextWindow(page, { getSessionId, getProvider, getAccountId } = {}) {
   const chip = page.querySelector('#pm-ctx-chip');
   const toggle = page.querySelector('#pm-ctx-toggle');
@@ -556,6 +566,7 @@ export function wireMobileContextWindow(page, { getSessionId, getProvider, getAc
   _getProvider = typeof getProvider === 'function' ? getProvider : null;
   _getAccountId = typeof getAccountId === 'function' ? getAccountId : null;
   _bindModelChangeListener(getSessionId);
+  document.addEventListener('visibilitychange', resumeContextWindow);
   window.__pmMobileContextTurnStart = (detail = {}) => _resetLiveTurn(String(detail?.sessionId || (typeof getSessionId === 'function' ? getSessionId() : '') || ''));
   window.__pmMobileContextTurnDone = (detail = {}) => _settleLiveTurn(String(detail?.sessionId || (typeof getSessionId === 'function' ? getSessionId() : '') || ''));
   window.__pmMobileContextStreamEvent = (evt = {}, detail = {}) => {

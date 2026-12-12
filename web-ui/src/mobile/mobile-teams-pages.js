@@ -24,7 +24,6 @@ import {
   _renderMobileGoalPill,
   _renderMobileMarkdown,
   _renderMobileProcess,
-  _renderAgentModelPicker,
   _wireMobileApprovalActionButton,
   _restoreTemporaryMobileSubagentVoiceProfile,
   _setTemporaryMobileSubagentVoiceProfile,
@@ -53,8 +52,6 @@ import {
   pmToast,
   renderMobileHeader,
   renderVoicePage,
-  agentModelPickerHydrate,
-  registerAgentModelPickerOnSaved,
   resumeTeam,
   saveTeamContextReference,
   startTeamRun,
@@ -63,6 +60,7 @@ import {
   wireHeaderActions,
   wsEventBus,
 } from './mobile-pages.js';
+import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 
 /* ---------------- TEAMS OVERVIEW ---------------- */
 function teamTileHtml(t) {

@@ -155,7 +155,7 @@ assert.equal(sent.length, 1);
 // Pending login card: approve is login only.
 calls.length = 0;
 const lc = mod.mountPendingLoginCard(host, { credential: { id: 'c9', label: 'Demo', origin: 'https://demo.example', pendingLogin: true }, fetchJson: fakeFetch({ 'POST /api/secure-access/credentials/c9/login/submit': { phase: 'submitted_outcome_unknown', transferred: true } }) });
-[...lc.el.querySelectorAll('button')].find((b) => b.textContent === 'Approve sign-in').click();
+[...lc.el.querySelectorAll('button')].find((b) => b.textContent === 'Use login').click();
 await flush(); await flush();
 assert.deepEqual(JSON.parse(calls[0].opts.body), { confirm: true });
 lc.destroy();

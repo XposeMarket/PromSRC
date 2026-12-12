@@ -613,6 +613,7 @@ function setSettingsTab(tab) {
   const pageTitle = document.getElementById('settings-page-title');
   if (pageTitle) pageTitle.textContent = titles[tab] || 'General';
   const pendingLoads = [];
+  if (isPhoneHandoff()) loadSettingsExtras(tab);
 
   tabs.forEach(t => {
     const btn = document.getElementById(`settings-tab-${t}`);
@@ -3566,15 +3567,31 @@ async function openSettings(tab) {
   let importPanelOpen = false;
   try { importPanelOpen = localStorage.getItem('prometheus.chrome-profile-import.open') === '1'; } catch {}
   if (importToggle) importToggle.checked = importPanelOpen;
-  toggleChromeProfileImportPanel(importPanelOpen);
+  if (!isPhoneHandoff()) toggleChromeProfileImportPanel(importPanelOpen);
+  loadedPhoneExtras.clear();
   const targetTab = tab || window.settingsTab || 'system';
   // The inline shim always forwards a tab; it records whether the caller
   // actually asked for one so phones can open on the Settings home list.
   const explicitTab = typeof window.__promSettingsExplicitTab === 'boolean' ? window.__promSettingsExplicitTab : !!tab;
   window.__promSettingsExplicitTab = undefined;
-  setSettingsTab(targetTab);
-  try { initSettingsMobileNav({ startOnHome: !explicitTab }); } catch (error) { console.warn('[settings] mobile nav init failed', error); }
-  const bootJobs = [
+  const homeOnly = isPhoneHandoff() && !explicitTab && window.matchMedia?.('(max-width: 760px)').matches;
+  if (homeOnly) ensureVoiceSettingsTab();
+  else setSettingsTab(targetTab);
+  try { initSettingsMobileNav({ startOnHome: !explicitTab }); } catch (error) { console.warn('[settings] mobile nav init failed', error); if (homeOnly) setSettingsTab(targetTab); }
+  if (!isPhoneHandoff()) loadSettingsExtras();
+}
+
+const loadedPhoneExtras = new Set();
+function isPhoneHandoff() {
+  return document.documentElement.classList.contains('mobile-settings-handoff');
+}
+function loadSettingsExtras(tab) {
+  if (tab && loadedPhoneExtras.has(tab)) return;
+  if (tab) loadedPhoneExtras.add(tab);
+  // A phone opens on the section index. Initialize controls only when first
+  // visited, without replacing edited form values on Back and re-entry.
+  const bootJobs = [];
+  if (!tab || tab === 'system') bootJobs.push(
     api('/api/status', { timeoutMs: 5000 }).then((status) => {
       const runtimeModelEl = document.getElementById('settings-runtime-model');
       const runtimeGatewayEl = document.getElementById('settings-runtime-gateway');
@@ -3583,6 +3600,8 @@ async function openSettings(tab) {
       if (runtimeGatewayEl) runtimeGatewayEl.textContent = status.gateway || '-';
       if (runtimeOllamaEl) runtimeOllamaEl.textContent = status.ollama ? 'Online' : 'Offline';
     }).catch(() => {}),
+  );
+  if (!tab || tab === 'security') bootJobs.push(
     api('/api/settings/paths', { timeoutMs: 5000 }).then((paths) => {
       const workspaceEl = document.getElementById('settings-workspace-path');
       const allowedEl = document.getElementById('settings-allowed-paths');
@@ -3594,6 +3613,9 @@ async function openSettings(tab) {
     }).catch(() => {
       window._settingsPathsLoadedToUI = false;
     }),
+  );
+  if (tab === 'search') toggleChromeProfileImportPanel(!!document.getElementById('settings-browser-profile-import-toggle')?.checked);
+  if (!tab || tab === 'search') bootJobs.push(
     loadSearchSettingsSummary().then(() => {
       const providerEl = document.getElementById('settings-provider');
       const rigorEl = document.getElementById('settings-search-rigor');
@@ -3610,9 +3632,9 @@ async function openSettings(tab) {
     loadChromeProfileSettings().catch(() => {}),
     loadChromeSigninSync().catch(() => {}),
     mountInAppBrowserSettings(document.getElementById('settings-inapp-browser-rows')).catch(() => {}),
-    loadSessionCompactionSettings().catch(() => {}),
-    loadAutoSettleSettings().catch(() => {}),
-  ];
+  );
+  if (!tab || tab === 'models') bootJobs.push(loadSessionCompactionSettings().catch(() => {}));
+  if (!tab) bootJobs.push(loadAutoSettleSettings().catch(() => {}));
   Promise.allSettled(bootJobs).catch(() => {});
 }
 
