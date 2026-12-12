@@ -18,7 +18,7 @@ for (const html of [mobileDocument, generatedMobileDocument]) {
 const entry = read('web-ui/src/mobile/mobile-entry.js');
 assert.match(entry, /__PROM_ENSURE_QR = \(\) => window\.__PROM_QR_READY \|\|= loadExternalScript\('\/vendor\/jsqr\/jsQR\.js'\)/, 'the scanner must share one lazy decoder load');
 assert.match(entry, /if \(!result\.ok\)[\s\S]{0,160}__PROM_QR_READY = null/, 'a failed decoder download must be retryable');
-assert.match(scannerOwner, /if \(!window\.jsQR\) await \(window\.__PROM_QR_READY \|\| window\.__PROM_ENSURE_QR\?\.\(\)\)/, 'scanning must await the Safari fallback');
+assert.match(scannerOwner, /if \(!cameraPairScanDetector && !window\.jsQR\) await \(window\.__PROM_QR_READY \|\| window\.__PROM_ENSURE_QR\?\.\(\)\)/, 'scanning must await the Safari fallback');
 assert.ok(fs.existsSync(path.join(root, 'generated/public-web-ui/vendor/jsqr/jsQR.js')), 'production must ship the fallback');
 assert.match(scannerOwner, /BarcodeDetector/, 'pairing scanner must retain the native BarcodeDetector fast path');
 assert.match(scannerOwner, /jsQR/, 'pairing scanner must retain the jsQR fallback path');

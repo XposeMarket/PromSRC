@@ -682,14 +682,7 @@ void main() {
   }
 
   async function startPairingQrScan() {
-    // On a legacy mobile handoff the decoder loads alongside the shell.
-    if (!window.jsQR) await (window.__PROM_QR_READY || window.__PROM_ENSURE_QR?.());
     const hasNativeQrDecoder = typeof window.BarcodeDetector === 'function';
-    const hasBundledQrDecoder = typeof window.jsQR === 'function';
-    if (!hasNativeQrDecoder && !hasBundledQrDecoder) {
-      pmToast('QR scanning is unavailable in this browser. Use Gateway Connections → Add gateway and enter the short-lived pair code.', 'info');
-      return false;
-    }
     cameraPairScanDetector = null;
     if (hasNativeQrDecoder) {
       try {
@@ -698,6 +691,8 @@ void main() {
         cameraPairScanDetector = null;
       }
     }
+    if (!cameraPairScanDetector && !window.jsQR) await (window.__PROM_QR_READY || window.__PROM_ENSURE_QR?.());
+    const hasBundledQrDecoder = typeof window.jsQR === 'function';
     if (!cameraPairScanDetector && !hasBundledQrDecoder) {
       pmToast('This camera does not expose a safe QR decoder. Use the pair-code fallback.', 'info');
       return false;

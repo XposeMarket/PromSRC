@@ -11255,9 +11255,9 @@ function loadMobileChatPageRenderer() {
   }
   return mobileChatPageRendererPromise;
 }
-export async function renderChatPage(page, { navigate, sessionId = null, voiceRoomTranscript = false }) {
+export async function renderChatPage(page, { navigate, sessionId = null, voiceRoomTranscript = false, isCurrentRender = () => true }) {
   const [renderer] = await Promise.all([loadMobileChatPageRenderer(), loadMobileChatRendererRuntime(), _ensureMobileQuestionController()]);
-  if (page.dataset?.mobilePage && !['chat', 'settings'].includes(page.dataset.mobilePage)) return;
+  if (!isCurrentRender() || (page.dataset?.mobilePage && !['chat', 'settings'].includes(page.dataset.mobilePage))) return;
   void loadMobilePluginControls();
   return renderer(page, { navigate, sessionId, voiceRoomTranscript });
 }

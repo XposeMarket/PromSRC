@@ -33,7 +33,7 @@ const source = mobile('mobile-api');
 let target='first', grant='fixture', calls=0, fail=false, now=0;
 const events = {};
 const context = {
-  window:{addEventListener:(k,fn)=>{events[k]=fn;}}, Date:{now:()=>now}, setTimeout(){},
+  URL, _isCurrentMobileRequestTarget:()=>true, window:{location:{origin:'https://first.example'},addEventListener:(k,fn)=>{events[k]=fn;}}, Date:{now:()=>now}, setTimeout(){},
   assertSafeChatRequest(){}, _assertMobileRequestTarget(){}, _mobileGatewayCacheScope:()=>target,
   _buildUrl:path=>path, _mobileRequestToken:()=>grant,
   async dispatchMobileRequest(){calls++; if(fail) throw Error('unavailable'); return {calls};},
@@ -92,3 +92,48 @@ sid = 'b'; timers.loop(); assert.equal(polls, 3);
 idle = false; timers.loop(); timers.loop(); assert.equal(polls, 5);
 idle = true; timers.loop(); timers.logins.set('fixture', {}); timers.loop(); assert.equal(polls, 7);
 console.log('PASS: gateway join isolation; idle, active, session-switch and pending-login cadence');
+
+// A restart response puts a shared read into backoff. Switch both PC and grant
+// before releasing the retry; returning to A must require a fresh read.
+{
+  let active = 'a', release, entered;
+  const backoff = new Promise(resolve => { entered = resolve; });
+  const requests = [];
+  const ctx = { URL, Headers, AbortController, FormData, window: { location: { origin: 'https://a.example' } },
+    _mobileGatewayCacheScope: () => active, _buildUrl: p => `https://${active}.example${p}`,
+    _mobileRequestToken: () => `grant-${active}`, _isCurrentMobileRequestTarget: () => false,
+    _assertMobileRequestTarget() {}, assertSafeChatRequest() {}, clearTimeout() {},
+    setTimeout(fn, ms) { if (ms === 500) { release = fn; entered(); } },
+    async fetch(url, opts) {
+      const pc = new URL(url).hostname;
+      requests.push([pc, opts.headers.get('X-Pairing-Token')]);
+      return requests.length === 1 ? Response.json({ code: 'GATEWAY_RESTARTING' }, { status: 503 }) : Response.json({ pc });
+    },
+  };
+  vm.runInNewContext(source.slice(source.indexOf('const mobileReads ='), source.indexOf('async function mfetchWithRetry')), ctx);
+  const pending = ctx.mfetch(path);
+  await backoff;
+  active = 'b'; release();
+  assert.equal((await pending).pc, 'a.example', 'retry must stay on gateway A');
+  assert.deepEqual(requests, Array(2).fill(['a.example', 'grant-a']));
+  active = 'a'; await ctx.mfetch(path);
+  assert.equal(requests.length, 3, 'discard result completed while B was active');
+}
+
+// Both chats reuse the same page element while waiting on one cold import.
+{
+  let generation = 0, ready;
+  const mounted = [], chunk = new Promise(resolve => { ready = resolve; });
+  const ctx = { loadMobileChatPageRenderer: () => chunk, loadMobileChatRendererRuntime() {},
+    _ensureMobileQuestionController() {}, loadMobilePluginControls() {} };
+  const pages = mobile('mobile-pages');
+  vm.runInNewContext(pages.slice(pages.indexOf('async function renderChatPage('), pages.indexOf('/* ---------------- VOICE ---------------- */', pages.indexOf('async function renderChatPage('))), ctx);
+  const page = { dataset: { mobilePage: 'chat' } };
+  const open = sessionId => { const g = ++generation; return ctx.renderChatPage(page, { sessionId, isCurrentRender: () => g === generation }); };
+  const a = open('A'), b = open('B');
+  ready((_, { sessionId }) => mounted.push(sessionId));
+  await Promise.all([a, b]);
+  assert.deepEqual(mounted, ['B']);
+  assert.match(mobile('mobile-router'), /case 'chat':\s+return owner\.renderChatPage\(slot, \{ isCurrentRender/);
+}
+console.log('PASS: pinned backoff retry, stale cache eviction, and cold chat switch');

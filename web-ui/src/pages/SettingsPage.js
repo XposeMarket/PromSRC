@@ -3569,6 +3569,7 @@ async function openSettings(tab) {
   if (importToggle) importToggle.checked = importPanelOpen;
   if (!isPhoneHandoff()) toggleChromeProfileImportPanel(importPanelOpen);
   loadedPhoneExtras.clear();
+  pathsLoad = {};
   const targetTab = tab || window.settingsTab || 'system';
   // The inline shim always forwards a tab; it records whether the caller
   // actually asked for one so phones can open on the Settings home list.
@@ -3585,9 +3586,33 @@ const loadedPhoneExtras = new Set();
 function isPhoneHandoff() {
   return document.documentElement.classList.contains('mobile-settings-handoff');
 }
+let pathsLoad = {};
+function loadSettingsPaths() {
+  if (window._settingsPathsLoadedToUI || pathsLoad.pending) return pathsLoad.pending;
+  const load = pathsLoad;
+  const status = document.getElementById('settings-paths-status');
+  const retry = document.getElementById('settings-paths-retry');
+  const fields = ['workspace-path', 'allowed-paths', 'blocked-paths'].map(id => document.getElementById(`settings-${id}`));
+  for (const field of fields) if (field) field.disabled = true;
+  if (status) status.textContent = 'Loading folders…';
+  if (retry) { retry.hidden = true; retry.onclick = loadSettingsPaths; }
+  load.pending = api('/api/settings/paths', { timeoutMs: 5000 }).then(paths => {
+    if (load !== pathsLoad) return;
+    const values = [paths.workspace_path || '', (paths.allowed_paths || []).join('\n'), (paths.blocked_paths || []).join('\n')];
+    fields.forEach((field, i) => { if (field) { field.value = values[i]; field.disabled = false; } });
+    window._settingsPathsLoadedToUI = true;
+    loadedPhoneExtras.add('security');
+    if (status) status.textContent = '';
+  }).catch(() => {
+    if (load !== pathsLoad) return;
+    if (status) status.textContent = 'Could not load folder settings.';
+    if (retry) retry.hidden = false;
+  }).finally(() => { load.pending = null; });
+  return load.pending;
+}
 function loadSettingsExtras(tab) {
   if (tab && loadedPhoneExtras.has(tab)) return;
-  if (tab) loadedPhoneExtras.add(tab);
+  if (tab && tab !== 'security') loadedPhoneExtras.add(tab);
   // A phone opens on the section index. Initialize controls only when first
   // visited, without replacing edited form values on Back and re-entry.
   const bootJobs = [];
@@ -3601,19 +3626,7 @@ function loadSettingsExtras(tab) {
       if (runtimeOllamaEl) runtimeOllamaEl.textContent = status.ollama ? 'Online' : 'Offline';
     }).catch(() => {}),
   );
-  if (!tab || tab === 'security') bootJobs.push(
-    api('/api/settings/paths', { timeoutMs: 5000 }).then((paths) => {
-      const workspaceEl = document.getElementById('settings-workspace-path');
-      const allowedEl = document.getElementById('settings-allowed-paths');
-      const blockedEl = document.getElementById('settings-blocked-paths');
-      if (workspaceEl) workspaceEl.value = paths.workspace_path || '';
-      if (allowedEl) allowedEl.value = (paths.allowed_paths || []).join('\n');
-      if (blockedEl) blockedEl.value = (paths.blocked_paths || []).join('\n');
-      window._settingsPathsLoadedToUI = true;
-    }).catch(() => {
-      window._settingsPathsLoadedToUI = false;
-    }),
-  );
+  if (!tab || tab === 'security') bootJobs.push(loadSettingsPaths());
   if (tab === 'search') toggleChromeProfileImportPanel(!!document.getElementById('settings-browser-profile-import-toggle')?.checked);
   if (!tab || tab === 'search') bootJobs.push(
     loadSearchSettingsSummary().then(() => {
@@ -3633,7 +3646,6 @@ function loadSettingsExtras(tab) {
     loadChromeSigninSync().catch(() => {}),
     mountInAppBrowserSettings(document.getElementById('settings-inapp-browser-rows')).catch(() => {}),
   );
-  if (!tab || tab === 'models') bootJobs.push(loadSessionCompactionSettings().catch(() => {}));
   if (!tab) bootJobs.push(loadAutoSettleSettings().catch(() => {}));
   Promise.allSettled(bootJobs).catch(() => {});
 }
@@ -5268,9 +5280,8 @@ function buildSettingsBulkPayloadForTab(tab) {
         workspaceToolMode: getWorkspaceToolModeFromUI(),
       },
     };
-    if (window._settingsPathsLoadedToUI) {
-      payload.paths = buildSettingsPathsPayload();
-    }
+    if (!window._settingsPathsLoadedToUI) throw new Error('Folder settings have not loaded. Retry loading folders before saving.');
+    payload.paths = buildSettingsPathsPayload();
     return payload;
   }
   if (activeTab === 'models') {

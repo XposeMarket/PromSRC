@@ -2,6 +2,7 @@
 // Run: node scripts/test-secure-access-ui.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import path from 'node:path';
 import { webcrypto } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -261,4 +262,29 @@ for (const replaces of [undefined, 'cred_existing']) {
   card.destroy(); h.remove();
 }
 console.log('PASS paired fresh entry and blocked replacement');
+// Run the Security section load and Save payload builder against actual form controls.
+{
+  const src = read('web-ui/src/pages/SettingsPage.js');
+  const section = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+  const { document } = parseHTML(read('web-ui/index.html'));
+  const field = id => document.getElementById(`settings-${id}`);
+  let attempts = 0;
+  const ctx = { document, window: { _settingsSecurityLoadedToUI: true, _settingsPathsLoadedToUI: false },
+    getTerminalPermissionModeFromUI: () => 'default', getWorkspaceToolModeFromUI: () => 'prometheus',
+    api: async () => { if (++attempts === 1) throw Error('timeout'); return { allowed_paths: ['original'] }; } };
+  vm.runInNewContext(section('const loadedPhoneExtras', 'function closeSettings') + section('function getSettingsValue', 'function buildSearchTabPayload') + section('function buildSettingsBulkPayloadForTab', 'function settingsTabLabel'), ctx);
+  ctx.loadSettingsExtras('security'); await flush();
+  assert.equal(vm.runInNewContext("loadedPhoneExtras.has('security')", ctx), false, 'failed Security read must remain retryable');
+  assert.equal(ctx.window._settingsPathsLoadedToUI, false);
+  assert.match(field('paths-status').textContent, /could not load/i);
+  assert.equal(field('paths-retry').hidden, false);
+  assert.throws(() => ctx.buildSettingsBulkPayloadForTab('security'), /retry loading folders/i);
+  await field('paths-retry').onclick();
+  assert.equal(field('allowed-paths').value, 'original');
+  field('allowed-paths').value = 'edited'; ctx.loadSettingsExtras('security');
+  assert.equal(attempts, 2);
+  assert.deepEqual([...ctx.buildSettingsBulkPayloadForTab('security').paths.allowed_paths], ['edited']);
+  assert.doesNotMatch(section('function loadSettingsExtras', 'function closeSettings'), /loadSessionCompactionSettings/, 'Models already loads compaction settings');
+}
+console.log('PASS: failed Security load blocks Save, Retry restores editable paths');
 process.exit(0);

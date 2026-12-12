@@ -194,15 +194,17 @@ async function mfetch(path, opts = {}) {
       || /^\/api\/sessions(?:\?|$|\/[^/]+\/context-(?:pressure|window)$)/.test(path))) {
     return dispatchMobileRequest(path, opts);
   }
-  const key = JSON.stringify([_mobileGatewayCacheScope(), _buildUrl(path)]);
+  const cacheKey = () => JSON.stringify([_mobileGatewayCacheScope(), _buildUrl(path)]);
+  const key = cacheKey();
   const token = _mobileRequestToken();
   let entry = mobileReads.get(key);
   if (!entry || entry.token !== token || entry.until <= Date.now()) {
-    const read = { token, until: Infinity, pending: dispatchMobileRequest(path, opts) };
+    const pinned = { token, local: _isCurrentMobileRequestTarget(), base: new URL(_buildUrl('/'), window.location.origin) };
+    const read = { token, until: Infinity, pending: dispatchMobileRequest(path, { _pinnedGateway: pinned }) };
     mobileReads.set(key, read);
     const drop = () => { if (mobileReads.get(key) === read) mobileReads.delete(key); };
     read.pending.then(data => {
-      if (!metadata || !data || data.success === false) return drop();
+      if (!metadata || !data || data.success === false || key !== cacheKey() || token !== _mobileRequestToken()) return drop();
       read.until = Date.now() + 900;
       setTimeout(drop, 900);
     }, drop);
