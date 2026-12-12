@@ -17,6 +17,20 @@ async function main() {
   const watches = Array.from({length:6}, (_,i) => make(i));
   const file = path.join(root,'internal-watch','watches.json');
   const raw = JSON.parse(fs.readFileSync(file,'utf8'));
+  const [legacy, healthy] = raw.watches;
+  delete legacy.updatedAt;
+  raw.watches.unshift(null);
+  fs.writeFileSync(file, JSON.stringify(raw));
+  const checkedAt = new Date().toISOString();
+  await api.persistIdleChecks(api.getActiveInternalWatches(), checkedAt);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')).watches;
+  assert.ok(!saved.includes(null));
+  for (const { id } of [legacy, healthy]) {
+    const watch = saved.find((w: { id: string }) => w.id === id);
+    assert.equal(watch?.lastCheckedAt, checkedAt);
+    assert.equal(watch?.updatedAt, checkedAt);
+  }
+  raw.watches = saved;
   for (let i=0;i<202;i++) raw.watches.push({...raw.watches[0], id:`done${i}`, status:'cancelled', onMatch:'x'.repeat(2000)});
   fs.writeFileSync(file,JSON.stringify(raw,null,2));
   const sync = fs.writeFileSync, write = fs.promises.writeFile;

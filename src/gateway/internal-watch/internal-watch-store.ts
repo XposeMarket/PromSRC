@@ -170,15 +170,19 @@ function normalizeWatch(raw: any): InternalWatch | null {
   };
 }
 
+function parseStore(text: string): InternalWatchStoreData {
+  const parsed = JSON.parse(text);
+  const watches = Array.isArray(parsed?.watches)
+    ? parsed.watches.map(normalizeWatch).filter(Boolean) as InternalWatch[]
+    : [];
+  return { watches, updatedAt: String(parsed?.updatedAt || new Date().toISOString()) };
+}
+
 function loadStore(): InternalWatchStoreData {
   const p = getWatchStorePath();
   if (!fs.existsSync(p)) return defaultStore();
   try {
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
-    const watches = Array.isArray(parsed?.watches)
-      ? parsed.watches.map(normalizeWatch).filter(Boolean) as InternalWatch[]
-      : [];
-    return { watches, updatedAt: String(parsed?.updatedAt || new Date().toISOString()) };
+    return parseStore(fs.readFileSync(p, 'utf-8'));
   } catch {
     return defaultStore();
   }
@@ -208,7 +212,7 @@ export async function persistIdleChecks(idle: InternalWatch[], checkedAt: string
 
 async function stageIdleChecks(file: string, idle: InternalWatch[], checkedAt: string): Promise<void> {
   const before = await fs.promises.stat(file, { bigint: true });
-  const store: InternalWatchStoreData = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+  const store = parseStore(await fs.promises.readFile(file, 'utf8'));
   const byId = new Map(idle.map(w => [w.id, w]));
   let touched = false;
   for (const w of store.watches) {
