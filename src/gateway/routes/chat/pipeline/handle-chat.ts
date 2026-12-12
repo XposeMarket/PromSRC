@@ -1,6 +1,6 @@
 import { taskLiveViews } from '../../../task-live-view';
 import { pendingReviewerRounds } from './reviewer-rounds';
-import { findResumableChatPlan } from '../../../tasks/planned-chat-runs';
+import { resolveResumableChatPlan } from '../../../tasks/planned-chat-runs';
 
 
 import { inferReferenceImageMimeType } from './context-preparation';
@@ -1634,7 +1634,7 @@ export async function handleChatUntraced(
   if (seedProgressFromStoredGoalPlan()) {
     tools = buildProviderToolSurface(initialGenerationOverride).provider;
   } else if (!backgroundPlanToolsActive && !hasDurableTaskPlan) {
-    const prior = findResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
+    const prior = await resolveResumableChatPlan(sessionId, message, runtimeOptions?.predecessorRuntimeId);
     if (prior) {
       declaredPlanSummary = prior.title;
       resumedPlanContext = `Continue this saved plan without repeating completed steps:\n${prior.runtimeProgress.items.map((item, i) => `${i + 1}. [${item.status}] ${item.text}`).join('\n')}`;

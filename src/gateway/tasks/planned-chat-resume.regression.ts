@@ -12,8 +12,36 @@ async function main() {
  const sid = 'mobile_resume_fixture'; sessions.getSession(sid); sessions.addMessage(sid, { role: 'user', content: 'Do the original work', timestamp: Date.now() });
  for(let i=0;i<100 && !sessions.sessionExists(sid);i++) await sleep();
  const progress = { source: 'declared', taskSummary: 'Recovery fixture', activeIndex: 1, items: [{text:'Done work',status:'done'},{text:'Remaining work',status:'in_progress'}] };
- plans.recordPlannedChatProgress('old', sid, progress, 'Recovery fixture'); plans.finishPlannedChatRun('old','failed');
- for(let i=0;i<100 && plans.getPlannedChatRunDetail('old')?.status!=='paused';i++) await sleep();
+ // Hold the second atomic rename: after owner retirement, list() can infer paused
+ // from the *first* checkpoint even though the next step and finish are queued.
+ const io: typeof import('node:fs/promises') = require('node:fs/promises');
+ const rename = io.rename;
+ let releaseWrite!: () => void, entered!: () => void, writes = 0;
+ const gate = new Promise<void>(resolve => { releaseWrite = resolve; });
+ const held = new Promise<void>(resolve => { entered = resolve; });
+ const deadline = setTimeout(() => { console.error('held checkpoint test stalled'); process.exit(1); }, 15000);
+ io.rename = async (from, to) => {
+   if (path.dirname(String(to)) === path.join(root, 'planned-chat-runs') && ++writes === 2) { entered(); await gate; }
+   await rename(from, to);
+ };
+ try {
+   plans.recordPlannedChatProgress('old', sid, { ...progress, activeIndex: 0, items: [{text:'Done work',status:'in_progress'},{text:'Remaining work',status:'pending'}] }, 'Recovery fixture');
+   plans.recordPlannedChatProgress('old', sid, progress, 'Recovery fixture'); plans.finishPlannedChatRun('old','failed');
+   await held;
+   assert.equal(plans.getPlannedChatRunDetail('old').runtimeProgress.activeIndex, 0, 'fixture has a stale first checkpoint');
+   let early = false;
+   const typed = plans.resolveResumableChatPlan(sid,'Continue').then((row: unknown) => { early = true; return row; });
+   const action = plans.waitForPlannedChatResume('chat-plan:old').then(() => { early = true; });
+   assert.equal(await plans.resolveResumableChatPlan('other','Continue'),undefined);
+   assert.equal(await plans.resolveResumableChatPlan(sid,'Start a new assignment'),undefined);
+   await new Promise<void>(resolve => setImmediate(resolve));
+   assert.equal(early,false,'no recovery path may consume the intermediate row');
+   releaseWrite();
+   assert.equal((await typed).runtimeProgress.activeIndex,1);
+   await action;
+   assert.equal(plans.getPlannedChatRunDetail('old').runtimeProgress.activeIndex,1);
+   console.log('PASS held checkpoint: Continue and Tasks ordered, independent prompts unaffected');
+ } finally { releaseWrite(); io.rename = rename; clearTimeout(deadline); }
  for (const text of ['Continue writing the email, not the deployment', 'Resume editing the memo', 'Pick up groceries']) assert.equal(plans.findResumableChatPlan(sid, text), undefined);
  for (const text of ['Continue','Resume the plan.', 'Continue the paused plan.']) assert.equal(plans.findResumableChatPlan(sid, text)?.runtimeId, 'old');
  let calls=0; let release!:()=>void; let emit:any;
@@ -89,7 +117,7 @@ async function main() {
  assert.equal(cutoff.usageLimitPaused,true); assert(usageEvents.some(([e,p])=>e==='progress_state' && p.reason==='usage_limit_paused' && p.activeIndex===1));
  assert.equal(rounds,3,'no extra provider call to summarize a usage cutoff'); assert(cutoff.toolResults?.length);
  plans.finishPlannedChatRun('usage-old','completed'); // A final chat reply is not a finished checklist.
- for(let i=0;i<100 && plans.getPlannedChatRunDetail('usage-old')?.status!=='paused';i++)await sleep();
+ // No wait: exercise immediate continuation, not the derived paused status.
  try {
    Date.now=()=>t0+4*86400000; const events:Array<[string,any]>=[]; let calls=0;
    client.chatWithThinking=async(_m:any,_r:any,opts:any)=>{
@@ -116,4 +144,5 @@ async function main() {
  assert(!plans.listPlannedChatRuns(pending).find((r:any)=>r.sessionId===sid).supportedActions.includes('resume'),'pending approval hides Resume');
  console.log('PASS original-thread Resume, saved context, one card, duplicate/terminal/missing guards, Stop cancellation, shutdown pause, normalized approval guard');
 }
+process.exitCode = 1; // A stranded promise is not a pass.
 main().then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});

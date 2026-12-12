@@ -135,6 +135,17 @@ export class PlannedChatRunStore {
   // so queued activity can never overwrite newer progress/finish state.
   private chains = new Map<string, Promise<void>>();
   private known = new Set<string>();
+  // Keep the session association until the last queued write lands, even after
+  // finish() has removed the live owner and stopped accepting activity.
+  private writerSessions = new Map<string, string>();
+  async waitForWrites(sessionId: string, runtimeId?: string) {
+    const pending: Promise<void>[] = [];
+    for (const [id, chain] of this.chains) {
+      if (runtimeId !== undefined ? id === runtimeId : this.writerSessions.get(id) === sessionId) pending.push(chain);
+    }
+    // Snapshot only: never subscribe to future work or wait inside a writer.
+    await Promise.all(pending);
+  }
   /** Bounded finish intent (last 200): late progress/resume/activity for these runs is a no-op even with no record. */
   private finished = new Set<string>();
   private pending = new Map<string, PlannedRunActivity[]>();
@@ -146,7 +157,11 @@ export class PlannedChatRunStore {
     const prev = this.chains.get(runtimeId) || Promise.resolve();
     const next: Promise<void> = prev.then(job).catch(error => { console.warn('[planned-chat] Could not persist run:', error); });
     this.chains.set(runtimeId, next);
-    void next.then(() => { if (this.chains.get(runtimeId) === next) this.chains.delete(runtimeId); });
+    void next.then(() => {
+      if (this.chains.get(runtimeId) !== next) return;
+      this.chains.delete(runtimeId);
+      if (!this.known.has(runtimeId)) this.writerSessions.delete(runtimeId);
+    });
     return next;
   }
   private async readAsync(id: string): Promise<PlannedChatRun | undefined> {
@@ -207,6 +222,7 @@ export class PlannedChatRunStore {
     if (this.finished.has(runtimeId)) return Promise.resolve();
     const items = this.normalizeProgress(payload);
     if (!items) return Promise.resolve();
+    this.writerSessions.set(runtimeId, sessionId);
     return this.enqueue(runtimeId, () => this.writeProgress(runtimeId, sessionId, payload, items, fallbackTitle, resumedFromRuntimeId, originPrompt, carry));
   }
   /** Read-merge-write for one progress update. Must run inside runtimeId's chain; never enqueues itself. */
@@ -234,6 +250,7 @@ export class PlannedChatRunStore {
   /** Reserves destination ordering synchronously: the source read runs inside runtimeId's chain, so a finish() called meanwhile lands after this write. */
   resume(priorRuntimeId: string, runtimeId: string, sessionId: string): Promise<void> {
     if (this.finished.has(runtimeId)) return Promise.resolve();
+    this.writerSessions.set(runtimeId, sessionId);
     return this.enqueue(runtimeId, async () => {
       const prior = await this.readAsync(priorRuntimeId);
       if (!prior) return;
@@ -366,13 +383,32 @@ export function getPlannedChatRunDetail(id: string, pending: PendingRequest[] = 
 }
 
 
+const CONTINUATION = /^(?:continue|resume|pick up|keep going)(?:\s+(?:the |this |that )?(?:paused |previous )?(?:plan|task))?[.!]?$/i;
+
+/** Read after the outgoing owner's queued checkpoint, not merely its retirement. */
+export async function resolveResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string) {
+  if (predecessorRuntimeId === undefined && !CONTINUATION.test(message.trim())) return undefined;
+  await store().waitForWrites(sessionId, predecessorRuntimeId);
+  return findResumableChatPlan(sessionId, message, predecessorRuntimeId);
+}
+
+/** The Tasks action must recheck eligibility after the clicked run and any newer plan have settled. */
+export async function waitForPlannedChatResume(id: string) {
+  const runtimeId = String(id || '').replace(/^chat-plan:/, '');
+  if (!runtimeId) return;
+  const current = store();
+  await current.waitForWrites('', runtimeId);
+  const row = current.get(runtimeId);
+  if (row) await current.waitForWrites(row.sessionId);
+}
+
 /** Explicit continuation only; unrelated messages never adopt a previous plan. */
 export function findResumableChatPlan(sessionId: string, message: string, predecessorRuntimeId?: string) {
   if (predecessorRuntimeId !== undefined) {
     const prior = store().get(predecessorRuntimeId);
     return prior?.sessionId === sessionId && prior.status !== 'cancelled' ? prior : undefined;
   }
-  if (!/^(?:continue|resume|pick up|keep going)(?:\s+(?:the |this |that )?(?:paused |previous )?(?:plan|task))?[.!]?$/i.test(message.trim())) return undefined;
+  if (!CONTINUATION.test(message.trim())) return undefined;
   const newest = listPlannedChatRuns().find(row => row.sessionId === sessionId);
   if (newest?.status === 'paused') return store().get(newest.runtimeId);
   return newest?.status === 'running' && newest.resumedFromRuntimeId ? store().get(newest.runtimeId) : undefined;
