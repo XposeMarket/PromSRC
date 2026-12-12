@@ -527,25 +527,27 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       });
       return;
     }
-    const existingHistory = Array.isArray(getSession(id).history) ? getSession(id).history : [];
+    const stored = getSession(id).history;
+    const durableHistory = Array.isArray(stored) ? stored : [];
     const mobile = isMobileHistorySyncRequest(req);
     const branch = req.body?.resetCompaction === true;
     let offset = 0;
     if (!mobile && req.body.historyWindowCursor != null) {
       try {
-        offset = historyWindowOffset(id, existingHistory, req.body.historyWindowCursor);
+        offset = historyWindowOffset(id, durableHistory, req.body.historyWindowCursor);
       } catch (error) {
         if (!(error instanceof ChatHistoryCursorError)) throw error;
         res.status(409).json({ success: false, error: error.message });
         return;
       }
     }
-    const merged = mergeHistoryWithExistingMessageMetadata(existingHistory.slice(offset), rawHistory, {
-      preserveAllExisting: mobile || (!branch && (offset > 0 || rawHistory.length < existingHistory.length)),
+    const existingHistory = offset ? durableHistory.slice(offset) : durableHistory;
+    const merged = mergeHistoryWithExistingMessageMetadata(existingHistory, rawHistory, {
+      preserveAllExisting: isMobileHistorySyncRequest(req) || (!branch && (offset > 0 || rawHistory.length < existingHistory.length)),
       preferIncomingContent: req.body?.repairTranscriptText === true && !isMobileHistorySyncRequest(req),
       preferIncomingTrace: req.body?.repairTranscriptTrace === true && !isMobileHistorySyncRequest(req),
     });
-    const history = offset ? existingHistory.slice(0, offset).concat(merged) : merged;
+    const history = offset ? durableHistory.slice(0, offset).concat(merged) : merged;
     replaceHistory(id, history as any, {
       resetCompaction: req.body?.resetCompaction === true,
       historyChangeSource: isMobileVisualStateSyncRequest(req) ? 'mobile_visual_state' : 'replace_history',
