@@ -110,6 +110,33 @@ async function main(): Promise<void> {
     assert.equal(data.x_media.downloaded_files.length, 1);
   }
 
+  // Mixed target: video must start while photos are outstanding, never on a plain read.
+  fxBody = { tweet: { id: ID, media: { ...photoBody.tweet.media, videos: [{ url: 'https://video.twimg.com/x.mp4' }] } } };
+  {
+    const plain = await run({});
+    assert.equal(plain.calls.downloadUrl + plain.calls.downloadMedia + plain.calls.analyze, 0);
+    const restoreFetch = installFetchStub({ oembed: 0, fx: 0 });
+    const restoreDeps = installDeps({ thread: 0, downloadUrl: 0, downloadMedia: 0, analyze: 0 });
+    const { executeDownloadUrl: image, executeDownloadMedia: video } = xFetchDeps;
+    let active = 0, peak = 0, overlap = false;
+    xFetchDeps.executeDownloadUrl = async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      active--;
+      return image();
+    };
+    xFetchDeps.executeDownloadMedia = async () => {
+      overlap = active > 0;
+      peak = Math.max(peak, active + 1);
+      return video();
+    };
+    try {
+      const result = await executeWebFetch({ url: STATUS, include_media: true });
+      assert.ok(overlap && peak === 3, `expected two images and video in flight, peak=${peak}`);
+      assert.deepEqual(result.data?.x_media.downloaded_files.map((f: { kind: string }) => f.kind), ['image','image','video']);
+    } finally { restoreDeps(); restoreFetch(); }
+  }
+
   // 3. No metadata (FxTwitter 404): yt-dlp status-URL fallback attempted exactly once.
   fxBody = null;
   {

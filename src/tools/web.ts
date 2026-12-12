@@ -1853,17 +1853,16 @@ async function buildXMediaReport(
     reportWebFetchProgress(progress, 'extracting_media', `Extracting ${mediaLabel}...`);
   }
 
-  const imageDownloadResults = await mapWithConcurrency(
-    imageJobs.slice(0, MAX_X_IMAGE_DOWNLOADS),
-    MAX_X_IMAGE_DOWNLOAD_CONCURRENCY,
-    async (job) => {
-      const result = await xFetchDeps.executeDownloadUrl({
-        url: job.url,
-        output_dir: 'downloads/x_fetch_media/images',
-      });
-      return { job, result };
-    },
-  );
+  // Reserve one of four slots for yt-dlp; keep videos serial and results in source order.
+  const [imageDownloadResults, videoDownloadResults] = await Promise.all([
+    mapWithConcurrency(imageJobs.slice(0, MAX_X_IMAGE_DOWNLOADS),
+      MAX_X_IMAGE_DOWNLOAD_CONCURRENCY - Number(videoJobs.length > 0), async job => ({
+        job, result: await xFetchDeps.executeDownloadUrl({ url: job.url, output_dir: 'downloads/x_fetch_media/images' }),
+      })),
+    mapWithConcurrency(videoJobs.slice(0, MAX_X_VIDEO_DOWNLOADS), 1, async job => ({
+      job, result: await xFetchDeps.executeDownloadMedia({ url: job.url, output_dir: 'downloads/x_fetch_media', audio_only: false }),
+    })),
+  ]);
 
   for (const { job, result } of imageDownloadResults) {
     if (!result.success) {
@@ -1883,12 +1882,7 @@ async function buildXMediaReport(
     });
   }
 
-  for (const job of videoJobs.slice(0, MAX_X_VIDEO_DOWNLOADS)) {
-    const result = await xFetchDeps.executeDownloadMedia({
-      url: job.url,
-      output_dir: 'downloads/x_fetch_media',
-      audio_only: false,
-    });
+  for (const { job, result } of videoDownloadResults) {
     if (!result.success) {
       errors.push(`download_media(${job.url}): ${result.error || 'failed'}`);
       failedSourceUrls.add(job.url);

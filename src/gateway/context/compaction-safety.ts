@@ -166,9 +166,8 @@ export function selectCompactionBatch(
     const includeFinalMetadata = end === messageCount;
     if (fits(end, includeFinalMetadata)) return { end, includeFinalMetadata };
   }
-  for (let end = messageCount; end > start; end--) {
-    if (fits(end, false)) return { end, includeFinalMetadata: false };
-  }
+  // All shorter prefixes were already checked without metadata.
+  if (messageCount > start && fits(messageCount, false)) return { end: messageCount, includeFinalMetadata: false };
   return null;
 }
 
@@ -211,26 +210,32 @@ export async function runCompactionTransaction<T>(
   let nextMessage = 0;
   let metadataIncluded = false;
   let passCount = 0;
-  const sourceFor = (end: number, includeMetadata: boolean) => input.renderSource?.(input.messages.slice(nextMessage, end), includeMetadata) ?? JSON.stringify(input.messages.slice(nextMessage, end));
-  const promptFor = (end: number, includeMetadata: boolean) => {
-    const target = adaptiveCompactionTargetTokens(estimateTextTokensForModel(sourceFor(end, includeMetadata), input.tokenizer), estimateTextTokensForModel(previousSummary, input.tokenizer), input.numPredict);
-    return input.renderPrompt(input.messages.slice(nextMessage, end), previousSummary, includeMetadata) + `\n\n[ADAPTIVE_LENGTH]\nAim for about ${target} tokens; this is guidance, not a hard limit. Preserve pending tasks, decisions, constraints and recovery artifacts from the full prior handoff and new material. Output capacity: ${input.numPredict} tokens. Shorten meaningfully without dropping continuity.`;
-  };
+
 
   while (nextMessage < input.messages.length || !metadataIncluded) {
     if (input.isAborted?.()) return { compacted: false, reason: 'aborted' };
-    const selected = nextMessage < input.messages.length
-      ? selectCompactionBatch(nextMessage, input.messages.length, (end, includeMetadata) =>
-        compactionPromptFits(promptFor(end, includeMetadata), tokenBudget, input.tokenizer))
-      : null;
-    const end = selected?.end ?? nextMessage;
-    const includeMetadata = selected ? selected.includeFinalMetadata : nextMessage === input.messages.length;
-    if (nextMessage < input.messages.length && !selected) return { compacted: false, reason: 'input_budget' };
-    const batch = input.messages.slice(nextMessage, end);
-    const sourceTokens = estimateTextTokensForModel(input.renderSource?.(batch, includeMetadata) ?? JSON.stringify(batch), input.tokenizer);
     const previousTokens = estimateTextTokensForModel(previousSummary, input.tokenizer);
-    const prompt = promptFor(end, includeMetadata);
-    if (!compactionPromptFits(prompt, tokenBudget, input.tokenizer)) return { compacted: false, reason: 'input_budget' };
+    // Keep only the accepted candidate, scoped to this pass. Send exactly what fit.
+    let prompt = '';
+    let sourceTokens = 0;
+    const fits = (end: number, metadata: boolean) => {
+      const batch = input.messages.slice(nextMessage, end);
+      const tokens = estimateTextTokensForModel(input.renderSource?.(batch, metadata) ?? JSON.stringify(batch), input.tokenizer);
+      // Aim lower for large repetitive transcripts, not for the prior handoff.
+      // Keep the conservative deadline estimate and real provider limits unchanged.
+      const target = Math.min(adaptiveCompactionTargetTokens(tokens, previousTokens, input.numPredict),
+        Math.floor(3_000 + tokens * 0.025 + previousTokens * 0.04));
+      const candidate = input.renderPrompt(batch, previousSummary, metadata) + `\n\n[ADAPTIVE_LENGTH]\nAim for about ${target} tokens; this is guidance, not a hard limit. Preserve pending tasks, decisions, constraints and recovery artifacts from the full prior handoff and new material. Output capacity: ${input.numPredict} tokens. State each fact once; favor continuity over brevity.`;
+      if (!compactionPromptFits(candidate, tokenBudget, input.tokenizer)) return false;
+      prompt = candidate;
+      sourceTokens = tokens;
+      return true;
+    };
+    const selected = nextMessage < input.messages.length
+      ? selectCompactionBatch(nextMessage, input.messages.length, fits)
+      : fits(nextMessage, true) ? { end: nextMessage, includeFinalMetadata: true } : null;
+    if (!selected) return { compacted: false, reason: 'input_budget' };
+    const { end, includeFinalMetadata: includeMetadata } = selected;
 
     let summary = normalizeCompactionSummary(await input.summarize(prompt));
     if (input.isAborted?.()) return { compacted: false, reason: 'aborted' };
