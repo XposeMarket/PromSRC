@@ -84,5 +84,5 @@ assert.match(taskMobile, /supportedActions\?\.includes\('resume'\)/);
 assert.match(taskMobile, /data-task-action="resume"/);
 const chatPipeline = fs.readFileSync(new URL('../src/gateway/routes/chat/pipeline/handle-chat.ts', import.meta.url), 'utf8');
 assert.match(chatPipeline, /if \(!progressState\.manualStepAdvance && progressState\.items\.length >= 2\)/, 'declared plans must not auto-complete at final reply');
-assert.match(chatPipeline, /findResumableChatPlan\(sessionId, message\)/);
+assert.match(chatPipeline, /await resolveResumableChatPlan\(sessionId, message, runtimeOptions\?\.predecessorRuntimeId\)/);
 console.log('PASS desktop/mobile Resume guards and declared-plan finalization contract');
