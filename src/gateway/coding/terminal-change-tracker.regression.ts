@@ -8,6 +8,8 @@ import { collectTurnFileChangesFromProcessEntries } from '../file-change-summary
 import { ProcessSupervisor } from '../process/supervisor';
 import { ProcessRunStore } from '../process/store';
 import { shouldTrackTerminalWorkspaceChanges } from '../terminal-service';
+import { terminalTrackerPool } from '../process/terminal-workspace-worker-client';
+import { visitHeadBlobs } from './terminal-git-batch';
 
 function git(cwd: string, args: string[]): string {
   return String(execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }) || '');
@@ -353,6 +355,99 @@ async function runProcessSupervisorCase(): Promise<void> {
   }
 }
 
+function runBurstCase(): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-burst-'));
+  const trace = path.join(os.tmpdir(), `${path.basename(root)}-git.jsonl`);
+  const prior = process.env.GIT_TRACE2_EVENT;
+  try {
+    git(root, ['init', '-q']);
+    git(root, ['config', 'user.email', 'tests@example.invalid']);
+    git(root, ['config', 'user.name', 'Tests']);
+    git(root, ['config', 'core.autocrlf', 'false']);
+    write(root, 'a space $&.txt', 'one\n');
+    write(root, 'b.bin', 'before\0binary');
+    write(root, 'c.txt', 'gone\n');
+    write(root, 'd.txt', 'old\n');
+    write(root, 'e.txt', '');
+    git(root, ['add', '.']);
+    git(root, ['commit', '-qm', 'base']);
+    const blobs = new Map<string, Buffer>();
+    visitHeadBlobs(root, 'HEAD', ['a space $&.txt', 'missing', 'b.bin', 'e.txt'], 512,
+      () => { throw new Error('unexpected single-path fallback'); }, (name, buf) => blobs.set(name, buf));
+    assert.deepEqual([...blobs.keys()], ['a space $&.txt', 'b.bin', 'e.txt']);
+    assert.equal(blobs.get('b.bin')?.toString(), 'before\0binary');
+    assert.equal(blobs.get('e.txt')?.length, 0);
+    const tracker = createTerminalWorkspaceTracker({ workspacePath: root, cwd: root, command: 'node review.js' })!;
+    write(root, 'a space $&.txt', 'two\n');
+    write(root, 'b.bin', 'after\0binary');
+    fs.unlinkSync(path.join(root, 'c.txt'));
+    write(root, 'd.txt', 'diff --git a/before/1 b/after/1\nnew');
+    write(root, 'e.txt', 'was empty\n');
+    for (let i = 0; i < 250; i++) write(root, `review/f-${String(i).padStart(3, '0')}`, `added ${i}\n`);
+    process.env.GIT_TRACE2_EVENT = trace.replace(/\\/g, '/');
+    const result = tracker.finalize();
+    assert.equal(result.workspaceChanges.length, 200);
+    assert.equal(result.truncated, true);
+    assert.equal(changed(result, 'a space $&.txt')?.diffPreview, '--- a/a space $&.txt\n+++ b/a space $&.txt\n@@ -1 +1 @@\n-one\n+two\n');
+    assert.equal(changed(result, 'b.bin')?.binary, true);
+    assert.equal(changed(result, 'c.txt')?.deletions, 1);
+    assert.match(changed(result, 'd.txt')?.diffPreview || '', /\+diff --git a\/before\/1 b\/after\/1\n\+new\n\\ No newline/);
+    assert.equal(changed(result, 'e.txt')?.status, 'modified');
+    assert.equal(result.workspaceChanges[199].displayPath, 'review/f-194');
+    assert.match(result.workspaceChanges[199].diffPreview || '', /\+added 194/);
+    const starts = fs.readFileSync(trace, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line))
+      .filter(event => event.event === 'start' && !event.sid.includes('/'));
+    assert.ok(starts.length >= 4 && starts.length <= 7, `unexpected Git process count: ${starts.length}`);
+    console.log(`[terminal-change-tracker] 255 changes, ${starts.length} Git launches, 200 sorted previews`);
+  } finally {
+    if (prior === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = prior;
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(trace, { force: true });
+  }
+}
+
+async function runOverlappingTrackers(): Promise<void> {
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const owners = new Map<string, number>();
+  const busy = new Set<number>();
+  const released = new Set<number>();
+  const begin = terminalTrackerPool(index => ({
+    ref() { released.delete(index); }, unref() { released.add(index); }, async shutdown() {},
+    async run<T>(kind: string, raw: unknown): Promise<T> {
+      assert.ok(!busy.has(index));
+      busy.add(index);
+      const { runId } = raw as { runId: string };
+      try {
+        if (kind === 'begin') {
+          if (runId === 'inactive') return { active: false } as T;
+          owners.set(runId, index);
+          return { active: true } as T;
+        }
+        assert.equal(owners.get(runId), index, 'must finalize at the worker holding the baseline');
+        if (runId === 'slow') { await held; throw new Error('timeout'); }
+        owners.delete(runId);
+        return { runId } as T;
+      } finally { busy.delete(index); }
+    },
+  }));
+  const input = (runId: string) => ({ runId, workspacePath: process.cwd() });
+  const [first, second, third] = await Promise.all(['slow', 'user', 'agent'].map(id => begin(input(id))));
+  assert.equal(new Set(owners.values()).size, 3);
+  const pending = assert.rejects(first!.finalize(), /timeout/);
+  try {
+    const quick = Promise.all([second!.finalize(), third!.finalize(), begin(input('inactive'))]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual([...busy], [0], 'other runs finish before the held worker');
+    assert.equal(owners.size, 1);
+    assert.equal((await quick)[0]?.runId, 'user');
+    assert.equal(await second!.finalize(), null);
+  } finally { resume(); await pending; }
+  assert.equal(released.size, 3);
+  const next = await begin(input('next'));
+  assert.equal((await next!.finalize())?.runId, 'next', 'rejection must not poison the next run');
+}
+
 async function main(): Promise<void> {
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games\\figure-8-drift\\index.html'; $raw=Get-Content $f -Raw; $script=[regex]::Match($raw,'x').Value; Write-Output $script"), false, 'known read-only PowerShell inspection must not snapshot the workspace');
   assert.equal(shouldTrackTerminalWorkspaceChanges("$f='games;archive\\index.html'; $raw=Get-Content $f -Raw; Write-Output $raw"), false, 'quoted semicolons must not turn a known read-only PowerShell sequence into a workspace snapshot');
@@ -402,6 +497,8 @@ async function main(): Promise<void> {
     assert.equal(shouldTrackTerminalWorkspaceChanges(mutating), true, `possibly-mutating command must stay tracked: ${mutating}`);
   }
 
+  await runOverlappingTrackers();
+  runBurstCase();
   runGitWorkspaceCase();
   runOutOfWorkspaceRepoCase();
   runNonGitWorkspaceCase();

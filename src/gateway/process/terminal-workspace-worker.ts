@@ -69,7 +69,7 @@ async function beginTracker(runId: string, rawInput: Parameters<typeof createTer
 async function finalizeTracker(runId: string): Promise<unknown> {
   const entry = trackers.get(runId);
   trackers.delete(runId);
-  if (!entry) return null;
+  if (!entry) throw new Error(`Terminal baseline unavailable for ${runId}; worker restarted or tracker already finalized`);
   const { tracker } = entry;
   const generation = entry.generation === null ? null : await settledGeneration(tracker.workspacePath);
   const unchanged = generation !== null && generation === entry.generation;
