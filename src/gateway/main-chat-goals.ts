@@ -562,9 +562,10 @@ export function findResumableGoalTurnPlan(goal: MainChatGoalState): MainChatGoal
   const checkpointPlanId = String(goal.restartCheckpoint?.planId || '').trim();
   const checkpointPlan = plans.find((plan) => plan.id === checkpointPlanId && isOpenGoalTurnPlan(plan));
   if (!shouldResumeExistingTurnPlan(goal)) {
-    // A productive boundary keeps the checkpoint even when a newer plan exists.
-    const candidate = checkpointPlan || plans.at(-1);
-    return goal.status === 'active' && candidate?.source === 'declared' && isOpenGoalTurnPlan(candidate) ? candidate : null;
+    if (goal.status !== 'active') return null;
+    if (checkpointPlan?.source === 'declared') return checkpointPlan;
+    const latest = plans.at(-1);
+    return latest?.source === 'declared' && isOpenGoalTurnPlan(latest) ? latest : null;
   }
   if (checkpointPlan) return checkpointPlan;
   const nextTurn = Number(goal.turnsUsed || 0) + 1;

@@ -143,6 +143,12 @@ try {
   assert.equal(goalRuntime.findResumableGoalTurnPlan(boundary.goal)?.id, originalPlan.id,
     'productive continuation must restore the checkpoint plan, not the newer decoy');
   assert.match(goalRuntime.buildMainChatGoalContinuationPrompt(boundary.goal), /evidence: inspection complete/);
+  const mixedSourceGoal = {
+    ...boundary.goal,
+    turnPlans: boundary.goal.turnPlans.map((plan) => plan.id === originalPlan.id ? { ...plan, source: 'preflight' } : plan),
+  };
+  assert.equal(goalRuntime.findResumableGoalTurnPlan(mixedSourceGoal)?.id, 'newer_decoy_plan',
+    'productive continuation must skip a preflight checkpoint and restore the newer declared plan');
 
   sessions.flushSession(sessionId);
   const durable = JSON.parse(fs.readFileSync(path.join(process.env.PROMETHEUS_DATA_DIR, '.prometheus', 'sessions', `${sessionId}.json`), 'utf8'));
