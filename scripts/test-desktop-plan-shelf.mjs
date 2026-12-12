@@ -48,6 +48,8 @@ try {
       });
     return route.fulfill({ path: f });
   });
+  const theme = process.env.PLAN_THEME;
+  if (theme) await page.addInitScript(id => { if (window === window.top) localStorage.setItem('prometheus_theme', id); }, theme);
   await page.goto(origin + "/?desktop=1");
   await page.waitForFunction(() => !!window.planFixture);
   await page.waitForTimeout(650);
@@ -129,6 +131,9 @@ try {
     assert.ok(Math.abs(shell.y - plan.y - plan.height - 10) <= 2);
   };
   await detached();
+  if (theme) assert.equal(await page.locator('html').getAttribute('data-theme-choice'), theme);
+  const borderless = async locator => assert.equal(await locator.evaluate(el => getComputedStyle(el).borderWidth), '0px');
+  await borderless(slot);
   await shot("after-plan");
   await page.evaluate(() => {
     const host = document.getElementById('chat-question-popover');
@@ -237,6 +242,8 @@ try {
   await access.click();
   await area.getByRole('dialog', { name: 'Composer permissions' }).waitFor();
   await page.keyboard.press('Escape');
+  // The fixed height contract below measures the default theme, not palette-specific padding.
+  if (theme) await page.evaluate(() => window.PROM_THEME_ENGINE.setTheme('p1'));
   await shot("empty");
   if (out) await area.screenshot({ path: path.join(out, 'composer.png') });
   const input = page.locator("#chat-input");
@@ -259,6 +266,7 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await area.getByRole('button', { name: 'Permissions: Default', exact: true }).waitFor();
   await browser.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(1440, 920));
+  if (theme) await page.evaluate(id => window.PROM_THEME_ENGINE.setTheme(id), theme);
   const badge = page.locator('#drawerToggle');
   const count = async n => page.waitForFunction(n => Number(document.querySelector('#drawerToggle').dataset.agentCount || 0) === n, n);
   const left = 'desktop-plan-preview', right = 'review', hidden = 'research';
@@ -303,6 +311,8 @@ try {
   const rows = page.locator('.desktop-source-picker button');
   assert.deepEqual(await rows.locator('b').allTextContents(), ['2','1']);
   assert.equal(await page.getByText('Retry loading',{exact:true}).count(),0);
+  await borderless(page.locator('.desktop-source-picker'));
+  await borderless(page.locator('.side-chat-pane .desktop-plan-card'));
   await shot('split');
   await event(right,'review-a',true); await count(2);
   assert.deepEqual(await rows.locator('b').allTextContents(), ['2','']);
