@@ -110,31 +110,38 @@ async function main(): Promise<void> {
     assert.equal(data.x_media.downloaded_files.length, 1);
   }
 
-  // Mixed target: video must start while photos are outstanding, never on a plain read.
-  fxBody = { tweet: { id: ID, media: { ...photoBody.tweet.media, videos: [{ url: 'https://video.twimg.com/x.mp4' }] } } };
+  // Mixed target: a quick video frees its slot for photo four while photos 1–3 are held.
+  const photos = ['a', 'b', 'c', 'd'].map(name => ({ url: `https://pbs.twimg.com/media/${name}.jpg` }));
+  fxBody = { tweet: { id: ID, media: { photos, videos: [{ url: 'https://video.twimg.com/x.mp4' }] } } };
   {
     const plain = await run({});
     assert.equal(plain.calls.downloadUrl + plain.calls.downloadMedia + plain.calls.analyze, 0);
     const restoreFetch = installFetchStub({ oembed: 0, fx: 0 });
     const restoreDeps = installDeps({ thread: 0, downloadUrl: 0, downloadMedia: 0, analyze: 0 });
     const { executeDownloadUrl: image, executeDownloadMedia: video } = xFetchDeps;
-    let active = 0, peak = 0, overlap = false;
+    let started = 0, finished = 0, photosAtVideoFinish = -1, finishedAtFourthStart = -1;
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
     xFetchDeps.executeDownloadUrl = async () => {
-      peak = Math.max(peak, ++active);
-      await new Promise(resolve => setTimeout(resolve, 40));
-      active--;
-      return image();
+      // Drain this round of download microtasks before letting the first three photos finish.
+      if (++started === 1) setImmediate(release);
+      if (started <= 3) await hold;
+      else finishedAtFourthStart = finished;
+      const result = await image();
+      finished++;
+      return result;
     };
     xFetchDeps.executeDownloadMedia = async () => {
-      overlap = active > 0;
-      peak = Math.max(peak, active + 1);
-      return video();
+      const result = await video();
+      photosAtVideoFinish = started;
+      return result;
     };
     try {
       const result = await executeWebFetch({ url: STATUS, include_media: true });
-      assert.ok(overlap && peak === 3, `expected two images and video in flight, peak=${peak}`);
-      assert.deepEqual(result.data?.x_media.downloaded_files.map((f: { kind: string }) => f.kind), ['image','image','video']);
-    } finally { restoreDeps(); restoreFetch(); }
+      assert.equal(photosAtVideoFinish, 3, 'three photos should share the pool with the video');
+      assert.equal(finishedAtFourthStart, 0, 'photo four should claim the freed video slot');
+      assert.deepEqual(result.data?.x_media.downloaded_files.map((f: { url: string }) => f.url), [...photos.map(p => p.url), STATUS]);
+    } finally { release(); restoreDeps(); restoreFetch(); }
   }
 
   // 3. No metadata (FxTwitter 404): yt-dlp status-URL fallback attempted exactly once.
