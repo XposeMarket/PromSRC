@@ -103,12 +103,7 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: '0'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-      AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+      WINDOWS_SIGNING_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,21 +117,30 @@ jobs:
           python-version: '3.11'
       - run: npm ci
       - run: npx playwright install chromium
-      - name: Build public Windows installer and verify unpacked output
+      - name: Install Windows signing module
+        shell: powershell
+        run: Install-Module TrustedSigning -RequiredVersion 0.4.1 -Scope CurrentUser -Repository PSGallery -Force -ErrorAction Stop
+      - name: Prepare public Windows app and helper
         run: |
           npm run prepare:public:desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:desktop-helper:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx electron-builder --win --config electron-builder-public.yml --publish=never
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run verify:public-release
-      # Placeholder only: wire Azure Trusted Signing into electron-builder's
-      # signing hook BEFORE enabling it. Signing only an already-generated
-      # installer would invalidate latest.yml hashes and blockmaps.
-      - name: Windows Azure Trusted Signing placeholder (not enabled)
-        if: ${{ env.AZURE_TENANT_ID != '' && env.AZURE_CLIENT_ID != '' && env.AZURE_CLIENT_SECRET != '' && env.AZURE_SIGNING_ENDPOINT != '' && env.AZURE_SIGNING_ACCOUNT != '' && env.AZURE_CERTIFICATE_PROFILE != '' }}
-        run: Write-Output 'Azure credentials configured; signing integration remains deliberately disabled. See RELEASING.md.'
+      - name: Package and sign Windows artifacts
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+        run: |
+          foreach ($name in 'WINDOWS_SIGNING_PUBLISHER','AZURE_TENANT_ID','AZURE_CLIENT_ID','AZURE_CLIENT_SECRET','AZURE_SIGNING_ENDPOINT','AZURE_SIGNING_ACCOUNT','AZURE_CERTIFICATE_PROFILE') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing signing configuration: $name" }
+          }
+          .\node_modules\.bin\electron-builder.cmd --win --config electron-builder-public-win.cjs --publish=never
+      - name: Verify signed Windows artifacts
+        run: npm run verify:public-release
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows

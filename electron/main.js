@@ -443,11 +443,6 @@ if (IS_PACKAGED_RUNTIME && IS_PUBLIC_BUILD) {
     autoUpdater.autoRunAppAfterInstall = true;
     // applyUpdaterPreferences below restores the persisted Stable/Beta choice.
     autoUpdater.allowDowngrade = false;
-    // Public Windows packages are intentionally unsigned in this
-    // distribution. The canonical updater still requires an explicit user
-    // confirmation, a protected state backup, release validation, and a
-    // matching SHA-512 digest before installation.
-    autoUpdater.verifyUpdateCodeSignature = false;
     applyUpdaterPreferences();
     autoUpdater.setFeedURL?.({ provider: 'github', owner: 'XposeMarket', repo: 'prometheus-releases' });
     autoUpdater.logger          = null;   // suppress console noise; surface via events only
@@ -649,6 +644,13 @@ async function verifyDownloadedRelease(info) {
   }
   const verified = await canonicalUpdaterApi.verifyFileSha512(candidate, digest);
   if (!verified) throw new Error('Downloaded release SHA-512 verification failed.');
+  if (process.platform === 'win32') {
+    // Re-check cached downloads at the canonical install gate as well.
+    const config = await autoUpdater.configOnDisk.value;
+    const publishers = [config?.publisherName].flat().filter(name => typeof name === 'string' && name.trim());
+    if (!publishers.length) throw new Error('Packaged updater publisher is missing.');
+    await require('./windows-update-publisher').verifyWindowsPublisher(publishers, candidate);
+  }
   updaterSha512Verified = true;
   return true;
 }
