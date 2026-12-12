@@ -73,7 +73,7 @@ async function main(): Promise<void> {
     fs.writeFileSync(indexPath, JSON.stringify({
       updatedAt: indexTime,
       summaries: {
-        web_healthy: indexRow('web_healthy', { messageCount: 2, title: 'hello there', preview: 'Fixed.' }),
+        web_healthy: indexRow('web_healthy', { snooze: { at: indexTime, until: null, ackKey: 'q:old' }, messageCount: 2, title: 'hello there', preview: 'Fixed.' }),
         web_stale: indexRow('web_stale', { messageCount: 2, title: 'stale chat', preview: 'Fixed.', lastModelVersion: 1 }),
         web_one_msg: indexRow('web_one_msg', { messageCount: 1, title: longText.slice(0, 60), preview: longText }),
       },
@@ -84,6 +84,7 @@ async function main(): Promise<void> {
 
     const started = Date.now();
     const first = sessionApi.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 50, offset: 0 });
+    assert.deepEqual(first.sessions.find(s => s.id === 'web_healthy')?.snooze, { at: indexTime, until: null, ackKey: 'q:old' }, 'boot recovers snooze from the persisted index');
     assert.deepEqual(
       first.sessions.map((s) => s.id).sort(),
       ['web_healthy', 'web_one_msg', 'web_stale'],

@@ -27,12 +27,19 @@ expanded.clear(); rows.length=requests.length=0; w.renderProjectChatRows(); asse
 let writes=0;
 const content={childElementCount:1,set innerHTML(value){writes++;this.html=value;}};
 const panel={};
-w.chatSessions=Array.from({length:120},(_,i)=>({id:`id${i}`,at:i,attention:i===0}));
-const priority=vm.createContext({window:w, document:{getElementById:id=>id==='sidebar-priority-content'?content:id==='sidebar-priority-panel'?panel:null},_isPrioritySession:()=>true,_isAgentContactSession:()=>false,_isPriorityAttentionSession:s=>s.attention,_prioritySessionActivityTime:s=>s.at,isTopLevelWebChatSession:()=>true,ensureSidebarBranchMetadata:w.ensureSidebarBranchMetadata,_sessionShowCount:10,renderChatSessionCard:s=>s.id,_priorityDayLabel:()=> 'today',_prioritySection:(_,html)=>html,syncPriorityBell(){} });
+const { groupAttention, isEmptyNewChat, READY_VISIBLE_LIMIT } = await import('../web-ui/src/features/chat/thread-attention.js');
+const priority=vm.createContext({window:w, document:{getElementById:id=>id==='sidebar-priority-content'?content:id==='sidebar-priority-panel'?panel:null},
+  groupAttention,isEmptyNewChat,READY_VISIBLE_LIMIT,_priorityReadyExpanded:false,hideAttentionStrip(){},_scheduleAttentionGraceRender(){},
+  _isPrioritySession:()=>true,_isAgentContactSession:()=>false,_isSessionWorking:s=>s.working,_renderWorkingRow:s=>s.id,
+  _prioritySessionActivityTime:s=>s.at,isTopLevelWebChatSession:()=>true,ensureSidebarBranchMetadata:w.ensureSidebarBranchMetadata,
+  _sessionShowCount:10,renderChatSessionCard:s=>s.id,_priorityDayLabel:()=> 'today',_prioritySection:(_,html)=>html,syncPriorityBell(){} });
 vm.runInContext(section(shell,'function setSidebarHtmlIfChanged(', 'function renderSessionsList(')+section(shell,'function _renderPriorityPanel(', 'function sidebarSessionIdsInList('),priority);
+w.chatSessions=[]; priority._renderPriorityPanel(); assert.equal(requests.pop().length,0); assert.match(content.html,/Nothing needs you/);
+w.chatSessions=Array.from({length:120},(_,i)=>({id:`id${i}`,title:`Chat ${i}`,at:i,needsYou:i===0,working:i===1,snoozed:i===2,unread:i>=3 && i<=6}));
 priority._renderPriorityPanel(); priority._renderPriorityPanel();
-assert.equal(writes,1,'same content should keep focused controls mounted'); assert.equal(requests[0].length,11); assert.ok(requests[0].includes('id0'));
-w.chatSessions[119].id='changed'; priority._renderPriorityPanel(); assert.equal(writes,2); assert.match(content.html,/changed/);
+assert.equal(writes,2,'same content should keep focused controls mounted');
+assert.deepEqual([...requests[0]].sort(),['id0','id1','id2','id6','id5','id4',...w.chatSessions.slice(-10).map(s=>s.id)].sort(),'fetch metadata only for displayed attention and chronological rows');
+w.chatSessions[119].id='changed'; priority._renderPriorityPanel(); assert.equal(writes,3); assert.match(content.html,/changed/);
 let timer,resolveFetch,paints=0;
 const search=vm.createContext({_sessionSearchSeq:0,_sessionSearchTimer:null,_settledViewOpen:false,_sessionSearchQuery:'',_sessionSearchResults:[],_sessionSearchLoading:false,_sessionSearchError:'',URLSearchParams, setTimeout(fn){timer=fn;return 1;},clearTimeout(){timer=null;},fetch:()=>new Promise(r=>{resolveFetch=r;}),renderSessionsList(){paints++;},document:{getElementById:()=>null},loadSettledSessions(){}});
 vm.runInContext(section(shell,'function requestSessionSearch(', '// ---- Channel classification')+section(shell,'function toggleSettledSessionsView(', 'function _renderSettledSessionsList('),search);
