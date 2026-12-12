@@ -546,7 +546,9 @@ function startNeedsYouLive() {
 }
 
 // --- Fetch & Render ----------------------------------------------------------
+let bgtListRevision = 0;
 async function refreshBgTasks() {
+  const revision = ++bgtListRevision;
   startNeedsYouLive();
   if (bgtOpenPanelStale && bgtOpenTaskId) {
     bgtOpenPanelStale = false;
@@ -560,12 +562,17 @@ async function refreshBgTasks() {
     api('/api/thread-supervisions?includeTerminal=true&limit=100', { timeoutMs: 8000 }),
     api('/api/needs-you', { timeoutMs: 8000 }),
   ]);
-  if (tasksResult.status === 'fulfilled' && tasksResult.value?.success) {
+  if (revision !== bgtListRevision) return;
+  // Clearing the input can reuse the unfiltered list without a new request.
+  // Never install an older filtered response during that debounce window.
+  const currentQuery = bgtSearchQuery.trim().toLowerCase();
+  if (tasksResult.status === 'fulfilled' && tasksResult.value?.success && (!serverQuery || serverQuery === currentQuery)) {
     const value = tasksResult.value;
     bgtTasks = value.tasks || [];
     // Older gateways ignore ?finished and send everything without totals.
     bgtListMeta = typeof value.finishedTotal === 'number' && value.finishedCounts ? value : null;
     bgtServerQuery = bgtListMeta ? serverQuery : '';
+    if (!serverQuery && currentQuery) bgtScheduleServerSearch();
   } else if (tasksResult.status === 'rejected') {
     console.error('[BGT] refreshBgTasks error:', tasksResult.reason);
   }
@@ -1909,8 +1916,7 @@ _taskEvents.forEach(evt => {
       bgtToast('\u2713 Task complete', msg.summary ? msg.summary.slice(0,120) : '');
       // Backend task_done.automatedSession is the single source of truth for cron/scheduled auto sessions.
     } else if (evt === 'task_failed') {
-    } else if (evt === 'task_failed') {
-      bgtToast('\u2715 Task failed', msg.error ? msg.error.slice(0,120) : '');
+      bgtToast('\u2715 Task failed', String(msg?.error?.message || msg?.error || '').slice(0, 120));
     } else if (evt === 'task_needs_assistance') {
       bgtToast('Task paused', msg.reason ? String(msg.reason).slice(0, 120) : 'Needs assistance');
     }

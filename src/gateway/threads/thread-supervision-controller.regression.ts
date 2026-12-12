@@ -33,6 +33,35 @@ try {
     return supervisionApi.updateThreadSupervisionsBatch([{ id: record.id, patch }])[0];
   };
 
+  for (const status of ['blocked', 'failed', 'complete'] as const) {
+    const ownerSessionId = `notice_owner_${status}`;
+    const targetSessionId = `notice_target_${status}`;
+    makeSession(ownerSessionId, 'Notice owner');
+    makeSession(targetSessionId, 'Bridge recovery');
+    const initial = supervisionApi.createThreadSupervision({ ownerSessionId, targetSessionId, targetTitle: 'Bridge recovery', objective: 'Check notices' });
+    const terminal = supervisionApi.updateThreadSupervision(initial.id, {
+      status, finalVerificationReason: 'INTERNAL reason',
+      finalSummary: status === 'failed' ? undefined : 'INTERNAL reason\nINTERNAL evidence',
+    })!;
+    const events: any[] = [];
+    const notify = () => supervisionApi.notifyThreadSupervision(supervisionApi.getThreadSupervision(initial.id)!, event => events.push(event));
+    notify();
+    notify();
+    const messages = sessionApi.getSession(ownerSessionId).history;
+    assert.equal(messages.length, 1);
+    const message = messages[0];
+    const voice = events.filter(event => event.type === 'voice_worker_update');
+    assert.equal(voice.length, 1);
+    assert.equal(voice[0].text, message.content);
+    assert.match(String(message.content), /Bridge recovery/);
+    assert.match(String(message.content), status === 'blocked' ? /needs attention/ : status === 'failed' ? /failed/ : /completed/);
+    const link = message.richArtifacts?.[0];
+    assert.ok(link?.type === 'thread_links');
+    assert.equal(link.items[0]?.sessionId, targetSessionId);
+    assert.doesNotMatch(JSON.stringify([message, voice]), /INTERNAL|\[Managed thread/);
+    assert.equal(supervisionApi.getThreadSupervision(initial.id)?.finalVerificationReason, terminal.finalVerificationReason);
+  }
+
   makeSession('owner_restart', 'Restart owner');
   makeSession('target_restart', 'Restart target');
   let restarted = supervisionApi.createThreadSupervision({
