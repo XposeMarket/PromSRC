@@ -1,6 +1,7 @@
 /* ═══ Settings kit (web-ui/src/settings/settings-kit.js) ═══════════════════
    Grouped sections: a small heading, one card of rows, one row per setting.
    Theme tokens only, so every skin (light and dark) keeps working. */
+#settings-paths-retry[hidden],
 #settings-modal .sk-store[hidden],
 #settings-modal [hidden].sk-sub { display: none !important; }
 #settings-modal.sk-rebuilt .settings-page-footer { display: none; }

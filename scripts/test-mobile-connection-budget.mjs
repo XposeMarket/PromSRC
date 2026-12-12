@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 const api = fs.readFileSync('web-ui/src/mobile/mobile-api.js','utf8');
-const functionText = api.slice(api.indexOf('async function mfetch('),api.indexOf('async function mfetchWithRetry('));
+const functionText = api.slice(api.indexOf('const mobileReads ='),api.indexOf('async function mfetchWithRetry('));
 async function run(fetchImpl, opts={}) {
  let clock=0,timers=new Map(),next=0,attempts=0;
  const context={Headers,FormData,AbortController,Error,Event,JSON,Math,Number,String,Date:{now:()=>clock},
- _assertMobileRequestTarget(){},_mobileRequestToken:()=>'',_buildUrl:x=>x,_isCurrentMobileRequestTarget:()=>true,clearDeviceToken(){},window:{dispatchEvent(){}},
+ assertSafeChatRequest(){},_assertMobileRequestTarget(){},_mobileRequestToken:()=>'',_buildUrl:x=>x,_isCurrentMobileRequestTarget:()=>true,clearDeviceToken(){},window:{dispatchEvent(){}},
  setTimeout(fn,ms){const id=++next;timers.set(id,{fn,ms});if(ms<1000){clock+=ms;queueMicrotask(()=>{if(timers.delete(id))fn()})}return id},clearTimeout:id=>timers.delete(id),
  fetch:async(...args)=>{attempts++;return fetchImpl({args,timers,advance:ms=>clock+=ms})}};
  vm.createContext(context);vm.runInContext(functionText+';globalThis.call=mfetch;',context);

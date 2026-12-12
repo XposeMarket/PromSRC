@@ -171,14 +171,59 @@ export function buildMobileGatewayWsUrl(path, params = {}) {
   return httpUrl.toString();
 }
 
+// Only ordinary, identical metadata reads share work. Never share cancellation,
+// deadlines, writes, retries, pinned requests or recovery payloads.
+const mobileReads = new Map();
+const metadataReads = new Set(['/api/settings/agent-model-defaults', '/api/settings/provider', '/api/projects', '/api/extensions/catalog?kind=provider',
+  '/api/settings/credentialed-model-providers', '/api/usage/limits', '/api/external-agents', '/api/external-agents/session-map']);
+function invalidateMobileReads() { mobileReads.clear(); }
+if (typeof window !== 'undefined') {
+  for (const event of ['pm-model-changed', 'pm-device-revoked', 'pageshow', 'online']) {
+    window.addEventListener?.(event, invalidateMobileReads);
+  }
+}
 async function mfetch(path, opts = {}) {
   assertSafeChatRequest(path, opts.body);
   if (!opts._pinnedGateway) _assertMobileRequestTarget();
+  if (String(opts.method || 'GET').toUpperCase() !== 'GET') {
+    invalidateMobileReads();
+    try { return await dispatchMobileRequest(path, opts); } finally { invalidateMobileReads(); }
+  }
+  const metadata = metadataReads.has(path);
+  if (Object.keys(opts).length || !(metadata || path === '/api/mobile/chat/runs?view=ids'
+      || /^\/api\/sessions(?:\?|$|\/[^/]+\/context-(?:pressure|window)$)/.test(path))) {
+    return dispatchMobileRequest(path, opts);
+  }
+  const cacheKey = () => JSON.stringify([_mobileGatewayCacheScope(), _buildUrl(path)]);
+  const key = cacheKey();
+  const token = _mobileRequestToken();
+  let entry = mobileReads.get(key);
+  if (!entry || entry.token !== token || entry.until <= Date.now()) {
+    const pinned = { token, stillActive: () => key === cacheKey(), local: _isCurrentMobileRequestTarget(), base: new URL(_buildUrl('/'), window.location.origin) };
+    const read = { token, until: Infinity, pending: dispatchMobileRequest(path, { _pinnedGateway: pinned }) };
+    mobileReads.set(key, read);
+    const drop = () => { if (mobileReads.get(key) === read) mobileReads.delete(key); };
+    read.pending.then(data => {
+      if (!metadata || !data || data.success === false || key !== cacheKey() || token !== _mobileRequestToken()) return drop();
+      read.until = Date.now() + 900;
+      setTimeout(drop, 900);
+    }, drop);
+    entry = read;
+  }
+  // Callers decorate session and provider data independently.
+  const result = await entry.pending;
+  return result == null ? result : JSON.parse(JSON.stringify(result));
+}
+
+async function dispatchMobileRequest(path, opts) {
   const method = String(opts.method || 'GET').trim().toUpperCase() || 'GET';
   const canRetryGatewayRestart = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
   const gatewayRestartAttempt = Math.max(0, Math.floor(Number(opts._gatewayRestartAttempt || 0) || 0));
   const pinned = opts._pinnedGateway;
-  const token = pinned ? pinned.token : _mobileRequestToken();
+  // Refresh a retry's grant only while its pinned gateway identity and URL still match.
+  const refreshGrant = pinned && gatewayRestartAttempt > 0 && pinned.stillActive();
+  if (refreshGrant) _assertMobileRequestTarget();
+  const token = pinned && !refreshGrant ? pinned.token : _mobileRequestToken();
   const localAtDispatch = pinned ? pinned.local : _isCurrentMobileRequestTarget();
   const headers = new Headers(opts.headers || {});
   if (!headers.has('Content-Type') && opts.body && !(opts.body instanceof FormData)) headers.set('Content-Type', 'application/json');
@@ -2159,7 +2204,7 @@ export async function loadMobileChatHistoryPage(sessionId, options = {}) {
 
 
 export async function loadMobileChatRunStatuses() {
-  return mfetch('/api/mobile/chat/runs');
+  return mfetch('/api/mobile/chat/runs?view=ids');
 }
 
 export async function markMobileChatSessionRead(sessionId, readAt = Date.now()) {

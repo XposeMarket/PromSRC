@@ -1262,3 +1262,33 @@ body.pm-mobile-active :is(.pm-team-tile,.pm-team-preview).is-roster-working { ou
 @media (prefers-reduced-motion:no-preference) { .is-roster-working { animation:pm-roster-glow 1.8s ease-in-out infinite alternate; } }
 @keyframes pm-roster-glow { to { box-shadow:0 0 18px color-mix(in srgb,var(--pm-accent) 65%,transparent); } }
 body.pm-mobile-active .pm-drawer .pm-session-row.is-needs-you .pm-session-state { display:inline-flex; color:var(--pm-red); font-weight:700; }
+
+/* Keep every task destination visible without a sideways swipe. */
+#pm-tasks-body #pm-tasks-filter {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 4px;
+  margin-inline: 0;
+  flex-shrink: 0;
+}
+#pm-tasks-body #pm-tasks-filter > button {
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 0;
+  font-size: clamp(12px, 3.5vw, 14px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 620px) {
+  #pm-tasks-body #pm-tasks-filter { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+body.pm-mobile-active #pm-page #pm-ctx-chip {
+  width: 44px;
+  height: 44px;
+  margin-top: -7px;
+  right: 14px;
+}
+body.pm-mobile-active #pm-page .pm-header .pm-icon-btn:is([data-action="settings"], [data-action="new-chat"]) {
+  min-height: 44px;
+  min-width: 44px;
+}

@@ -613,6 +613,7 @@ function setSettingsTab(tab) {
   const pageTitle = document.getElementById('settings-page-title');
   if (pageTitle) pageTitle.textContent = titles[tab] || 'General';
   const pendingLoads = [];
+  if (isPhoneHandoff()) loadSettingsExtras(tab);
 
   tabs.forEach(t => {
     const btn = document.getElementById(`settings-tab-${t}`);
@@ -3566,15 +3567,56 @@ async function openSettings(tab) {
   let importPanelOpen = false;
   try { importPanelOpen = localStorage.getItem('prometheus.chrome-profile-import.open') === '1'; } catch {}
   if (importToggle) importToggle.checked = importPanelOpen;
-  toggleChromeProfileImportPanel(importPanelOpen);
+  if (!isPhoneHandoff()) toggleChromeProfileImportPanel(importPanelOpen);
+  loadedPhoneExtras.clear();
+  pathsLoad = {};
   const targetTab = tab || window.settingsTab || 'system';
   // The inline shim always forwards a tab; it records whether the caller
   // actually asked for one so phones can open on the Settings home list.
   const explicitTab = typeof window.__promSettingsExplicitTab === 'boolean' ? window.__promSettingsExplicitTab : !!tab;
   window.__promSettingsExplicitTab = undefined;
-  setSettingsTab(targetTab);
-  try { initSettingsMobileNav({ startOnHome: !explicitTab }); } catch (error) { console.warn('[settings] mobile nav init failed', error); }
-  const bootJobs = [
+  const homeOnly = isPhoneHandoff() && !explicitTab && window.matchMedia?.('(max-width: 760px)').matches;
+  if (homeOnly) ensureVoiceSettingsTab();
+  else setSettingsTab(targetTab);
+  try { initSettingsMobileNav({ startOnHome: !explicitTab }); } catch (error) { console.warn('[settings] mobile nav init failed', error); if (homeOnly) setSettingsTab(targetTab); }
+  if (!isPhoneHandoff()) loadSettingsExtras();
+}
+
+const loadedPhoneExtras = new Set();
+function isPhoneHandoff() {
+  return document.documentElement.classList.contains('mobile-settings-handoff');
+}
+let pathsLoad = {};
+function loadSettingsPaths() {
+  if (window._settingsPathsLoadedToUI || pathsLoad.pending) return pathsLoad.pending;
+  const load = pathsLoad;
+  const status = document.getElementById('settings-paths-status');
+  const retry = document.getElementById('settings-paths-retry');
+  const fields = ['workspace-path', 'allowed-paths', 'blocked-paths'].map(id => document.getElementById(`settings-${id}`));
+  for (const field of fields) if (field) field.disabled = true;
+  if (status) status.textContent = 'Loading folders…';
+  if (retry) { retry.hidden = true; retry.onclick = loadSettingsPaths; }
+  load.pending = api('/api/settings/paths', { timeoutMs: 5000 }).then(paths => {
+    if (load !== pathsLoad) return;
+    const values = [paths.workspace_path || '', (paths.allowed_paths || []).join('\n'), (paths.blocked_paths || []).join('\n')];
+    fields.forEach((field, i) => { if (field) { field.value = values[i]; field.disabled = false; } });
+    window._settingsPathsLoadedToUI = true;
+    loadedPhoneExtras.add('security');
+    if (status) status.textContent = '';
+  }).catch(() => {
+    if (load !== pathsLoad) return;
+    if (status) status.textContent = 'Could not load folder settings.';
+    if (retry) retry.hidden = false;
+  }).finally(() => { load.pending = null; });
+  return load.pending;
+}
+function loadSettingsExtras(tab) {
+  if (tab && loadedPhoneExtras.has(tab)) return;
+  if (tab && tab !== 'security') loadedPhoneExtras.add(tab);
+  // A phone opens on the section index. Initialize controls only when first
+  // visited, without replacing edited form values on Back and re-entry.
+  const bootJobs = [];
+  if (!tab || tab === 'system') bootJobs.push(
     api('/api/status', { timeoutMs: 5000 }).then((status) => {
       const runtimeModelEl = document.getElementById('settings-runtime-model');
       const runtimeGatewayEl = document.getElementById('settings-runtime-gateway');
@@ -3583,17 +3625,10 @@ async function openSettings(tab) {
       if (runtimeGatewayEl) runtimeGatewayEl.textContent = status.gateway || '-';
       if (runtimeOllamaEl) runtimeOllamaEl.textContent = status.ollama ? 'Online' : 'Offline';
     }).catch(() => {}),
-    api('/api/settings/paths', { timeoutMs: 5000 }).then((paths) => {
-      const workspaceEl = document.getElementById('settings-workspace-path');
-      const allowedEl = document.getElementById('settings-allowed-paths');
-      const blockedEl = document.getElementById('settings-blocked-paths');
-      if (workspaceEl) workspaceEl.value = paths.workspace_path || '';
-      if (allowedEl) allowedEl.value = (paths.allowed_paths || []).join('\n');
-      if (blockedEl) blockedEl.value = (paths.blocked_paths || []).join('\n');
-      window._settingsPathsLoadedToUI = true;
-    }).catch(() => {
-      window._settingsPathsLoadedToUI = false;
-    }),
+  );
+  if (!tab || tab === 'security') bootJobs.push(loadSettingsPaths());
+  if (tab === 'search') toggleChromeProfileImportPanel(!!document.getElementById('settings-browser-profile-import-toggle')?.checked);
+  if (!tab || tab === 'search') bootJobs.push(
     loadSearchSettingsSummary().then(() => {
       const providerEl = document.getElementById('settings-provider');
       const rigorEl = document.getElementById('settings-search-rigor');
@@ -3610,9 +3645,8 @@ async function openSettings(tab) {
     loadChromeProfileSettings().catch(() => {}),
     loadChromeSigninSync().catch(() => {}),
     mountInAppBrowserSettings(document.getElementById('settings-inapp-browser-rows')).catch(() => {}),
-    loadSessionCompactionSettings().catch(() => {}),
-    loadAutoSettleSettings().catch(() => {}),
-  ];
+  );
+  if (!tab) bootJobs.push(loadAutoSettleSettings().catch(() => {}));
   Promise.allSettled(bootJobs).catch(() => {});
 }
 
@@ -5246,9 +5280,8 @@ function buildSettingsBulkPayloadForTab(tab) {
         workspaceToolMode: getWorkspaceToolModeFromUI(),
       },
     };
-    if (window._settingsPathsLoadedToUI) {
-      payload.paths = buildSettingsPathsPayload();
-    }
+    if (!window._settingsPathsLoadedToUI) throw new Error('Folder settings have not loaded. Retry loading folders before saving.');
+    payload.paths = buildSettingsPathsPayload();
     return payload;
   }
   if (activeTab === 'models') {

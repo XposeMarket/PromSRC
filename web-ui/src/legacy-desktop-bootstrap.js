@@ -4621,6 +4621,12 @@ window.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => {
     const isRenderWorker = window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled === true;
     if (typeof applyTheme === 'function') applyTheme(getInitialTheme());
+    // The phone handoff is a Settings-only document. Keep live settings events,
+    // but do not mount a hidden desktop chat or start its sidebar/stats loops.
+    if (!isRenderWorker && document.documentElement.classList.contains('mobile-settings-handoff')) {
+      connectWS();
+      return;
+    }
     if (!isRenderWorker && typeof setupProcessAndRightScrollTracking === 'function') setupProcessAndRightScrollTracking();
     if (!isRenderWorker && typeof updateHeartbeatUI === 'function') updateHeartbeatUI();
     if (!isRenderWorker) connectWS();
