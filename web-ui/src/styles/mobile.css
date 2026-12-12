@@ -19016,9 +19016,7 @@ body.pm-mobile-active .pm-drawer-priority-toggle.is-active {
 .pm-drawer-priority-toggle.has-attention .pm-drawer-priority-dot { opacity: 1; transform: scale(1); }
 body.pm-mobile-active .pm-drawer-brand { margin-right: 142px; }
 
-/* Priority mode layout (mirrors desktop Priority panel). Projects fold into
-   the flat inbox, so their tree is hidden while the mode is on. */
-body.pm-mobile-active .pm-drawer.is-priority-mode #pm-drawer-project-list,
+/* Priority sorts the regular inbox. Project chats keep their own tree. */
 body.pm-mobile-active .pm-drawer.is-priority-mode #pm-drawer-session-head { display: none !important; }
 .pm-drawer-priority-section { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
 .pm-drawer-priority-list { display: flex; flex-direction: column; gap: 8px; }

@@ -1001,6 +1001,7 @@ export async function loadMobileGatewaySessionPage({ limit = 20, offset = 0, sta
       return {
         ...result,
         gateway: entry,
+        activeSessionIds: activeRunStatus.known ? activeRunStatus.ids : null,
         sessions: sessions.map((session) => ({
           ...session,
           targetSessionId: String(session.id || '').trim(),
