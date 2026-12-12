@@ -542,7 +542,7 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
         return;
       }
       if (offset && rawHistory.length) {
-        const rowKey = (row: any) => `${row?.role === 'assistant' || row?.role === 'ai' ? 'assistant' : 'user'}|${historyMessageCursorKey(row)}`;
+        const rowKey = (row: { role?: unknown; clientRequestId?: unknown; id?: unknown }) => `${row?.role === 'assistant' || row?.role === 'ai' ? 'assistant' : 'user'}|${historyMessageCursorKey(row)}`;
         const firstKey = rowKey(rawHistory[0]);
         let match = -1;
         for (let i = 0; i < offset; ++i) {
