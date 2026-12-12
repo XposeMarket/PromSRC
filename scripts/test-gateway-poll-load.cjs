@@ -73,6 +73,11 @@ async function main() {
   bridge.setSessionChannelHint('hinted', { channel: 'telegram', userId: 22 });
   seed('bridged', 'telegram', 50);
   bridge.setSessionChannelHint('bridged', { channel: 'telegram', userId: 11 });
+  // Create these transcripts later so each auto-resume sees a new, cold winner.
+  for (const [id, time] of [['web_legacy', 110], ['web_mixed', 120]]) {
+    summaries[id] = { id, channel: 'web', lastOrigin: { channel: 'web' }, messageCount: 2, createdAt: 1, lastActiveAt: time };
+  }
+  summaries.web_mixed.resumeChannel = 'telegram';
   delete summaries.telegram_11_new;
   fs.writeFileSync(path.join(dir, '_index.json'), JSON.stringify({ summaries, updatedAt: Date.now() }));
   const channel = Object.create(TelegramChannel.prototype);
@@ -84,7 +89,20 @@ async function main() {
   bridge.setSessionChannelHint('bridged', { channel: 'telegram', userId: 22 });
   assert.equal(channel.getTelegramSessionId(11), 'telegram_11_new');
   assert.equal(channel.getTelegramSessionId(33), 'telegram_33');
+  let winner;
+  for (const [id, time] of [['no_row', 105], ['web_legacy', 110], ['web_mixed', 120]]) {
+    const channelName = id === 'no_row' ? 'telegram' : 'web';
+    const history = [{ role: 'user', content: 'hello', timestamp: time - 1, channel: channelName === 'web' ? 'telegram' : 'web' },
+      { role: 'user', content: 'continued on web', timestamp: time, channel: 'web' }];
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ id, channel: channelName, lastActiveAt: time, history }));
+    bridge.unlinkTelegramSession(11);
+    assert.equal(sessions.getLoadedSession(id), undefined);
+    winner = channel.getTelegramSessionId(11);
+    assert.equal(winner, id);
+  }
   for (let i = 0; i < 120; i++) assert.equal(sessions.getLoadedSession('mobile_' + i), undefined);
+  const picker = Object.create(TelegramChannel.prototype);
+  assert.equal(picker.listResumeSessionsByChannel('telegram', 11)[0]?.sessionId, winner);
   console.log('Telegram: zero unrelated mobile chats hydrated; recency, missing index row, owner, hints, fallback and linked path passed');
 }
 main().then(() => finish(0), error => { console.error(error); finish(1); });

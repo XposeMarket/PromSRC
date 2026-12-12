@@ -4,13 +4,26 @@ import { getConfig } from '../../config/config';
 import { getLoadedSession, getSession, getSessionSummaryById, type Session } from '../session';
 import { getSessionChannelHint } from './broadcaster';
 
+// Before background index repair (or for an unindexed file), scan only for a
+// possible match. Keep one result per path; a changed transcript is rechecked.
+const legacyChecks = new Map<string, { size: number; mtimeMs: number; possible: boolean }>();
+function legacyMayBeTelegram(file: string): boolean {
+  const { size, mtimeMs } = fs.statSync(file);
+  const cached = legacyChecks.get(file);
+  if (cached && cached.size === size && cached.mtimeMs === mtimeMs) return cached.possible;
+  const possible = /"channel"\s*:\s*"telegram"/i.test(fs.readFileSync(file, 'utf8'));
+  legacyChecks.set(file, { size, mtimeMs, possible });
+  return possible;
+}
+
 /** Unlinked inbound messages need one ID, not a resume menu or a hydrated chat archive.
  * Enumerate names so native Telegram files survive a missing/stale sidebar index.
  * Hints and summaries only shortlist: always recheck visibility on the actual chat.
  */
 export function latestTelegramResumeId(userId: number, eligible: (session: Session) => boolean): string | undefined {
   let files: string[];
-  try { files = fs.readdirSync(path.join(getConfig().getConfigDir(), 'sessions')); }
+  const dir = path.join(getConfig().getConfigDir(), 'sessions');
+  try { files = fs.readdirSync(dir); }
   catch { return undefined; }
   let best: string | undefined;
   let newest = -Infinity;
@@ -23,7 +36,8 @@ export function latestTelegramResumeId(userId: number, eligible: (session: Sessi
       const loaded = getLoadedSession(id);
       if (!loaded && !id.startsWith('telegram_') && getSessionChannelHint(id)?.channel !== 'telegram') {
         const summary = getSessionSummaryById(id);
-        if (summary?.channel !== 'telegram' && summary?.lastOrigin?.channel !== 'telegram') continue;
+        if (summary?.resumeChannel !== 'telegram' && summary?.channel !== 'telegram' && summary?.lastOrigin?.channel !== 'telegram'
+          && !(summary?.resumeChannel === undefined && legacyMayBeTelegram(path.join(dir, file)))) continue;
       }
       const session = loaded ?? getSession(id);
       if (!eligible(session)) continue;
