@@ -113,13 +113,10 @@ async function child() {
         assert.equal(save({ historyWindowCursor, history: rows, resetCompaction }), 200);
         assert.deepEqual(ids(), durable.map(m => m.messageId), 'refresh cursor must not duplicate loaded prefix');
       }
-      const beforeConflict = structuredClone(sessions.getSession(windowId).history);
-      assert.equal(save({ history: page.items, resetCompaction: true }), 409, 'partial branch without cursor');
-      assert.deepEqual(sessions.getSession(windowId).history, beforeConflict);
       assert.equal(save({ history: rows, resetCompaction: true }), 200, 'full branch without cursor');
       assert.deepEqual(ids(), durable.map(m => m.messageId));
 
-      const compaction = { latestContextSummary: 'summary', contextStartIndex: 3, contextStartMessageId: 'm2',
+      const compaction = { lastActiveAt: 123, latestContextSummary: 'summary', contextStartIndex: 3, contextStartMessageId: 'm2',
         contextSummaryUpdatedAt: 1234, contextTokenEstimate: 500, pendingCompaction: true, pendingMemoryFlush: true };
       Object.assign(sessions.getSession(windowId), compaction);
       const beforeFailure = structuredClone(sessions.getSession(windowId).history);
@@ -143,6 +140,12 @@ async function child() {
       assert.equal(save({ historyWindowCursor, history: [], resetCompaction: true }), 409, 'stale cursor');
       assert.equal(save({}), 400);
       assert.equal(ids().length, 21);
+      const turn = ['user', 'assistant'].map(role => ({ role, content: role, clientRequestId: 'shared-turn' }));
+      sessions.replaceHistory(windowId, turn);
+      const replyPage = cursor.paginateChatHistory(windowId, turn, { limit: 1 });
+      assert.equal(save({ historyWindowCursor: replyPage.pageInfo.olderCursor, history: replyPage.items, resetCompaction: true }), 200);
+      assert.deepEqual(sessions.getSession(windowId).history.map((row: any) => row.role), ['user', 'assistant'],
+        'shared clientRequestId must not rewind past the unloaded user row');
       const lastPage = cursor.paginateChatHistory(parent, history, { limit: 1 });
       assert.equal(lastPage.pageInfo.totalCount, 2);
       assert.deepEqual(lastPage.items, [ordinary]);

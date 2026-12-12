@@ -3978,7 +3978,7 @@ async function drainSessionSnapshots(): Promise<void> {
   }
 }
 
-function saveSession(id: string): void {
+export function saveSession(id: string): void {
   const session = sessions.get(id);
   if (!session) return;
   markSessionCacheWeightDirty(id);

@@ -16015,7 +16015,6 @@ async function rerunEditedUserMessage(originalIndex, nextText) {
   if (!await syncActiveSessionHistoryToServer(history.slice(0, originalIndex), { resetCompaction: true })) return;
   if (window.activeChatSessionId !== sid) {
     sess.history.splice(originalIndex);
-    window.editingUserMessageIndex = -1;
     saveChatSessions();
     showToast('Edit not sent: you switched chats.', '', 'info');
     return;

@@ -22,7 +22,7 @@ import {
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
-import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
+import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, saveSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
@@ -542,19 +542,18 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
         return;
       }
       if (offset && rawHistory.length) {
-        const incoming = new Set(rawHistory.map(historyMessageCursorKey));
+        const rowKey = (row: any) => `${row?.role === 'assistant' || row?.role === 'ai' ? 'assistant' : 'user'}|${historyMessageCursorKey(row)}`;
+        const firstKey = rowKey(rawHistory[0]);
+        let match = -1;
         for (let i = 0; i < offset; ++i) {
-          if (incoming.has(historyMessageCursorKey(durableHistory[i]))) {
-            offset = i;
-            break;
+          if (rowKey(durableHistory[i]) !== firstKey) continue;
+          if (match !== -1) {
+            res.status(409).json({ success: false, error: 'History changed. Reload this chat before editing.' });
+            return;
           }
+          match = i;
         }
-      }
-    } else if (!mobile && branch && rawHistory.length) {
-      const first = durableHistory.find(row => !isInternalBackgroundResult(row));
-      if (first && historyMessageCursorKey(first) !== historyMessageCursorKey(rawHistory[0])) {
-        res.status(409).json({ success: false, error: 'History changed. Reload this chat before editing.' });
-        return;
+        if (match !== -1) offset = match;
       }
     }
     const existingHistory = offset ? durableHistory.slice(offset) : durableHistory;
@@ -566,6 +565,9 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
     const history = offset ? durableHistory.slice(0, offset).concat(merged) : merged;
     const previous = {
       history: stored,
+      lastActiveAt: session.lastActiveAt,
+      lastAssistantAt: session.lastAssistantAt,
+      title: session.title,
       latestContextSummary: session.latestContextSummary,
       contextStartIndex: session.contextStartIndex,
       contextStartMessageId: session.contextStartMessageId,
@@ -580,6 +582,7 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
     });
     if (!flushSession(id)) {
       Object.assign(session, previous);
+      saveSession(id);
       res.status(503).json({ success: false, error: 'Could not persist chat history.' });
       return;
     }
