@@ -18,7 +18,7 @@
 
 import { showTutorial }      from './tutorial-overlay.js';
 import { showModelPicker }   from './model-picker.js';
-import { showMeetPanel }     from './meet-panel.js';
+import { showMeetPanel, readMeetDraft, clearMeetDraft }     from './meet-panel.js';
 import { showMemoryConfirm } from './memory-confirm.js';
 
 let running = null;
@@ -64,9 +64,10 @@ async function runMeetAndGreet(opts) {
 }
 
 async function runMemoryConfirm(opts) {
-  const profile = window.__promOnboardingProfile || {};
+  const profile = (opts?.devTest ? window.__promOnboardingProfile : readMeetDraft()) || {};
   await showMemoryConfirm(profile, { devTest: !!opts?.devTest });
-  delete window.__promOnboardingProfile;
+  if (opts?.devTest) delete window.__promOnboardingProfile;
+  else clearMeetDraft();
 }
 
 const DEV_ORDER = ['model', 'meet', 'memory_confirm', 'tutorial', 'done'];

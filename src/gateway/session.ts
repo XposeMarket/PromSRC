@@ -4017,14 +4017,17 @@ export function flushSession(id: string): boolean {
     // Compact JSON, matching the async snapshot path. Pretty-printing a 20 MB
     // thread roughly doubles serialize + write time on the shutdown path.
     writeFileAtomicSync(getSessionPath(id), JSON.stringify(scrubSession(session)));
-    sessionPersistedRevisions.set(id, revision);
-    upsertSessionSummary(session);
-    notifySessionWritten(id);
-    return true;
   } catch (err) {
     console.warn(`[session] Failed to flush session ${id}:`, err);
     return false;
   }
+  sessionPersistedRevisions.set(id, revision);
+  try { upsertSessionSummary(session); } catch (err) {
+    console.warn(`[session] Saved ${id}; retrying session index:`, err);
+    try { upsertSessionSummary(session); } catch (retryErr) { console.warn('[session] Index retry failed:', retryErr); }
+  }
+  notifySessionWritten(id);
+  return true;
 }
 
 // Warm handoff: a draining gateway tells the replacement which session files

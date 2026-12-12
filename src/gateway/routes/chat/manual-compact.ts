@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { mainChatTurnCoordinator } from '../../chat/turn-coordinator';
 import { captureChatTurnRouteSnapshot } from '../../chat/chat-model-route';
 import { COMPACT_BUSY, compactLabels, manualCompactions, type CompactReply } from '../../chat/manual-compact-state';
-import { getSession, flushSession, getHistoryForApiCall, getWorkingContextForContext, getRecentToolObservationsForContext, type ChatMessage } from '../../session';
+import { getSession, evictSessionFromCache, flushSession, getHistoryForApiCall, getWorkingContextForContext, getRecentToolObservationsForContext, type ChatMessage } from '../../session';
 import { assertSafeStorageId } from '../../storage/storage-paths';
 import { gatewayRuntimeAdmission } from '../../runtime-admission';
 import { listInterruptedRuntimes, listLiveRuntimes } from '../../live-runtime-registry';
@@ -37,7 +37,7 @@ export async function requestManualCompact(sid: string, body: ManualCompactReque
   // A running row with no in-memory owner is orphaned: heal it terminal and never replay it as running.
   if (prior && !owner) { prior.compactStatus = 'failed'; prior.content = compactLabels.failed;
     if (!flushSession(sid)) {
-      prior.compactStatus = 'running'; prior.content = compactLabels.running;
+      evictSessionFromCache(sid);
       throw new Refused(503, 'Could not save compaction status.');
     }
     return { status: 'failed', message: compactLabels.failed }; }
@@ -83,7 +83,7 @@ export async function requestManualCompact(sid: string, body: ManualCompactReque
     if (!row) { row = { role: 'assistant', messageKind: 'manual_compact_status', messageId: statusId, compactStatus: result, content: compactLabels[result], timestamp: Date.now() }; hist.push(row); }
     row.compactStatus = result; row.content = compactLabels[result];
     if (!flushSession(sid)) {
-      row.compactStatus = 'running'; row.content = compactLabels.running;
+      evictSessionFromCache(sid);
       throw new Refused(503, 'Could not persist compaction status. Reload the conversation to check it.');
     }
     return { status: result, message: row.content };

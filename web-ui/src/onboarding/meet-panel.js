@@ -6,6 +6,16 @@
 
 const COMPLETE_RE = /\[ONBOARDING_COMPLETE\]\s*([\s\S]*?)\s*\[\/ONBOARDING_COMPLETE\]/;
 
+const draftKey = 'prom.onboarding.meet.profile';
+export function readMeetDraft() {
+  if (window.__promOnboardingProfile) return window.__promOnboardingProfile;
+  try { return JSON.parse(sessionStorage.getItem(draftKey)); } catch { return null; }
+}
+export function clearMeetDraft() {
+  delete window.__promOnboardingProfile;
+  try { sessionStorage.removeItem(draftKey); } catch {}
+}
+
 export function showMeetPanel({devTest = false} = {}) {
   async function complete() {
     if (devTest) return;
@@ -75,7 +85,24 @@ export function showMeetPanel({devTest = false} = {}) {
       resolve(null);
     });
 
+    let pending = !devTest && readMeetDraft();
+    function offerSave() {
+      root.style.display = '';
+      root.querySelector('.prom-onb-title').textContent = 'Your introduction is ready';
+      root.querySelector('.prom-onb-caption').textContent = 'Save your progress to review your interview answers.';
+      skipBtn.disabled = true;
+      startBtn.disabled = false;
+      startBtn.textContent = 'Retry save';
+    }
+    async function saveProfile() {
+      startBtn.disabled = true;
+      try { await complete(); } catch { offerSave(); return; }
+      dismiss();
+      resolve(pending);
+    }
+    if (pending) offerSave();
     startBtn.addEventListener('click', async () => {
+      if (pending) return saveProfile();
       startBtn.disabled = skipBtn.disabled = true;
       startBtn.textContent = 'Setting up…';
       let sessionId;
@@ -90,12 +117,16 @@ export function showMeetPanel({devTest = false} = {}) {
         startBtn.textContent = 'Try again';
         return;
       }
-      dismiss();
+      root.style.display = 'none';
       try {
-        const profile = await driveMeetSession(sessionId);
-        await complete();
-        resolve(profile);
-      } catch (error) { reject(error); }
+        pending = await driveMeetSession(sessionId);
+        if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw new Error('The interview did not return a profile.');
+        if (!devTest) {
+          window.__promOnboardingProfile = pending;
+          try { sessionStorage.setItem(draftKey, JSON.stringify(pending)); } catch {}
+        }
+        await saveProfile();
+      } catch (error) { root.remove(); reject(error); }
     });
   });
 }

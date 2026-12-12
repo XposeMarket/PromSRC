@@ -344,6 +344,22 @@ async function main() {
     return { route: 'POST /api/chat/manual-compact' };
   });
 
+  await scenario('S13 terminal write failure: history does not stay running', async () => {
+    const id = sid('terminal-write');
+    session.getSession(id);
+    const rename = fs.renameSync;
+    let writes = 0;
+    fs.renameSync = (from, to) => {
+      if (path.basename(String(to)) === `${id}.json` && ++writes === 2) throw new Error('injected terminal write failure');
+      rename(from, to);
+    };
+    try { await assert.rejects(requestManualCompact(id, body('cmp-s13')), e => e.code === 503); }
+    finally { fs.renameSync = rename; }
+    assert.equal(writes, 2);
+    assert.equal(statusRow(id, 'cmp-s13')?.compactStatus, 'failed');
+    assert.equal(manualCompactions.has(id), false);
+  });
+
   const failed = results.filter((r) => r.status !== 'pass');
   const report = { root: ROOT, dataRoot: DATA_ROOT, total: results.length, passed: results.length - failed.length, failed: failed.length, results };
   console.log('MANUAL_COMPACT_REPORT ' + JSON.stringify(report));

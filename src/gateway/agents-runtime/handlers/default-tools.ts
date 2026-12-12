@@ -888,7 +888,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
               error: false,
             };
           } catch (err: any) {
-            return { name, args, result: `set_current_model error: ${err.message}`, error: true };
+            return { name, args, result: JSON.stringify({ chat_route_updated: false, error: err.message }), error: true };
           }
         }
 

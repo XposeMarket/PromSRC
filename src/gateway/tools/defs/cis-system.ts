@@ -484,7 +484,7 @@ export function getCisSystemTools(): any[] {
       function: {
         name: 'set_current_model',
         description:
-          'Switch only this chat to provider/model starting next turn. Persists a per-chat override, not the global Main Chat default or agent templates. The current turn keeps its original route.',
+          'Switch this chat to provider/model from the next turn. For the global default, use Settings or set_agent_model(main_chat).',
         parameters: {
           type: 'object',
           required: ['model'],

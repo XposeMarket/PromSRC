@@ -39,3 +39,46 @@ try {
   factory.setProviderOverrideForTesting(null);
   config.llm.providers.openai_codex = original;
 }
+
+// Fail only the derived index write; the receipt must match a fresh disk load.
+const rename = fs.renameSync;
+let indexAttempts = 0;
+fs.renameSync = (from, to) => {
+  if (path.basename(String(to)) === '_index.json' && ++indexAttempts === 1) throw new Error('injected index failure');
+  rename(from, to);
+};
+try {
+  const reported = routes.switchCurrentChatModel('first', {providerId:'ollama', model:'after-index-error'});
+  assert.deepEqual(session.getChatModelRoute('first'), reported);
+  assert.ok(session.evictSessionFromCache('first'));
+  assert.deepEqual(session.getChatModelRoute('first'), reported);
+  assert.equal(indexAttempts, 2);
+  console.log('Index-only failure: receipt, cache and reloaded route agree');
+} finally { fs.renameSync = rename; }
+
+async function checkMissingRequester() {
+  const store = session.getSessionStorageDirectory();
+  const files = fs.readdirSync(store);
+  const handlers = [require('./agents-runtime/handlers/default-tools').handleDefaultTool,
+    require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute];
+  for (const handle of handlers) for (const sessionId of ['default', undefined]) {
+    const out = await handle({name:'set_current_model', args:{model:'ollama/local'}, sessionId, deps:{}, workspacePath:dir});
+    assert.deepEqual(fs.readdirSync(store), files, 'missing requester must not create a session file');
+    assert.equal(out.error, true);
+    const receipt = JSON.parse(out.result);
+    assert.equal(receipt.chat_route_updated, false);
+    assert.match(receipt.error, /Settings.*set_agent_model/);
+  }
+  console.log('No requester: both handlers refuse without writing a session');
+}
+checkMissingRequester().catch(error => { console.error(error); process.exitCode = 1; });
+
+const defs = fs.readFileSync('src/gateway/tools/defs/cis-system.ts', 'utf8');
+const description = defs.match(/name: 'set_current_model',\s*description:\s*'([^']+)'/)?.[1];
+const guidance = fs.readFileSync('src/gateway/prompt-context.ts', 'utf8').split('\n').filter(line => line.includes('set_current_model'));
+assert.equal(guidance.length, 3);
+for (const copy of [description, ...guidance]) {
+  assert.match(copy || '', /this chat.*next turn/i);
+  assert.match(copy || '', /global default.*Settings or set_agent_model\(main_chat\)/);
+}
+console.log('Tool description and three prompt hints distinguish chat switches from global defaults');
