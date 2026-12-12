@@ -30,6 +30,9 @@ async function main() {
  assert.equal(failed.status, 'failed');
  assert.equal(failed.error, 'Failed to authenticate');
  assert.equal(failed.finalText, 'Partial reply.');
+ const image = await claw.runTurn({ ...base, text: 'OPENCLAW_IMAGE' });
+ assert.equal(image.status, 'completed');
+ assert.equal(image.finalText, 'Partial.[OpenClaw interruption] Failed to authenticate');
  const quote = await claw.runTurn({ ...base, text: 'OPENCLAW_QUOTE' });
  assert.equal(quote.status, 'completed');
  assert.match(quote.finalText, /\[OpenClaw interruption\] Failed to authenticate is a diagnostic\./);

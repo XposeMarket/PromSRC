@@ -192,8 +192,9 @@ export class AcpAdapter implements ExternalAgentAdapter {
         // Edits the agent reports as done build the end-of-turn file card.
         const touched = noteFiles(update);
         if (touched.length) input.emit({ type: 'file_change', files: touched });
-        if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        if (update.sessionUpdate === 'agent_message_chunk') {
           if (pendingInterruption) { appendText(pendingInterruption); pendingInterruption = ''; }
+          if (update.content?.type !== 'text') return;
           // OpenClaw 2026.11 emits a final diagnostic chunk even when session/prompt reports end_turn.
           const chunk = update.content.text;
           if (this.id === 'openclaw' && typeof chunk === 'string' && chunk.startsWith(interruptionPrefix)) pendingInterruption = chunk;

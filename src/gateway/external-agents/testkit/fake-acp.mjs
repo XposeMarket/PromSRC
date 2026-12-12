@@ -29,8 +29,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
  if (m.method === 'session/prompt') {
    promptId = m.id; mode = m.params.prompt[0].text; update('WRONG SESSION', 'other-session');
    if (mode.startsWith('OPENCLAW_')) {
-     update('Partial reply.');
+     update(mode === 'OPENCLAW_IMAGE' ? 'Partial.' : 'Partial reply.');
      update('[OpenClaw interruption] Failed to authenticate');
+     if (mode === 'OPENCLAW_IMAGE') send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' } } } });
      if (mode === 'OPENCLAW_QUOTE') update(' is a diagnostic.');
      return result(m.id, { stopReason: mode === 'OPENCLAW_STOP' ? 'cancelled' : 'end_turn' });
    }
