@@ -673,6 +673,7 @@ export function mountSecureAccessDock(host, opts = {}) {
     }
   }
   let wasConnected = false;
+  let nextIdleCheck = 0;
   function loop() {
     clearTimeout(timer);
     if (destroyed) return;
@@ -681,9 +682,15 @@ export function mountSecureAccessDock(host, opts = {}) {
     else if (wasConnected) { api.destroy(); return; }
     if (typeof opts.getSessionId === 'function') {
       const live = String(opts.getSessionId() || '').trim();
-      if (live && live !== sessionId) { clearCards(); sessionId = live; }
+      if (live && live !== sessionId) { clearCards(); sessionId = live; nextIdleCheck = 0; }
     }
-    if (isRendered(host.parentElement || host) || cards.size || logins.size) refresh();
+    // Only the mobile dock supplies an idle signal. Check for a new turn every
+    // tick, but leave active forms, login requests and desktop cadence alone.
+    const idle = !cards.size && !logins.size && opts.isSessionIdle?.() === true;
+    if ((!idle || Date.now() >= nextIdleCheck) && (isRendered(host.parentElement || host) || cards.size || logins.size)) {
+      nextIdleCheck = idle ? Date.now() + 10000 : 0;
+      refresh();
+    }
     timer = setTimeout(loop, intervalMs);
   }
   const onVisible = () => { if (globalThis.document?.visibilityState === 'visible') refresh(); };

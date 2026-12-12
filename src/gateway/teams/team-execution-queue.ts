@@ -54,16 +54,12 @@ export class TeamExecutionQueue {
     options: { onStarted?: () => void } = {},
   ): Promise<T> {
     const normalizedTeamId = String(teamId || '').trim();
-    if (!normalizedTeamId) {
-      options.onStarted?.();
-      return Promise.resolve().then(work);
-    }
+    if (!normalizedTeamId) return Promise.resolve().then(() => options.onStarted?.()).then(work);
 
     const queue = this.pending.get(normalizedTeamId) || [];
     if (!this.activeTeams.has(normalizedTeamId) && queue.length === 0) {
       this.activeTeams.add(normalizedTeamId);
-      options.onStarted?.();
-      return this.execute(normalizedTeamId, { work, resolve: () => {}, reject: () => {}, onStarted: undefined }, true);
+      return this.execute(normalizedTeamId, { work, resolve: () => {}, reject: () => {}, onStarted: options.onStarted });
     }
 
     if (queue.length >= this.maxPendingPerTeam) {
@@ -108,14 +104,11 @@ export class TeamExecutionQueue {
   private async execute<T>(
     teamId: string,
     entry: QueueEntry<T>,
-    direct: boolean,
   ): Promise<T> {
     try {
+      const started = entry.onStarted?.();
+      if (started !== undefined) await started;
       return await entry.work();
-    } catch (error) {
-      if (direct) throw error;
-      entry.reject(error);
-      throw error;
     } finally {
       this.drain(teamId);
     }
@@ -132,8 +125,7 @@ export class TeamExecutionQueue {
     if (queue.length === 0) this.pending.delete(teamId);
     else this.pending.set(teamId, queue);
 
-    next.onStarted?.();
-    void this.execute(teamId, next, false)
+    void this.execute(teamId, next)
       .then(next.resolve)
       .catch(next.reject);
   }

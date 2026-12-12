@@ -39,7 +39,10 @@ assert.ok(POLL_LOOP_WARNING_THRESHOLD >= 10 && POLL_LOOP_CRITICAL_THRESHOLD > PO
 const router = readChatRouterSource();
 assert.match(router, /isPollingToolCall\(toolName, args\)/, 'checkLoopDetection must route polls to the stale-result counter');
 assert.match(router, /notePollResult\(toolName, toolArgs, toolResult\?\.result\)/, 'poll results must feed the stale-result counter');
-assert.match(router, /toolName\.startsWith\('desktop_'\) \|\| isPollingToolCall\(toolName, toolArgs\)/, 'duplicate-call skip must exempt polls');
+assert.match(router, /const allowsRepeatedCall = [^;]+isPollingToolCall\(name, args\)/, 'repeated-call predicate must exempt polls');
+assert.match(router, /const allowsRepeatedCall = [^;]+name\.startsWith\('desktop_'\)\s*\|\|/, 'desktop polls must remain exempt from duplicate guards');
+assert.match(router, /if \(allowsRepeatedCall\(entry.toolName, entry.toolArgs\)\) return false;/, 'batch duplicate guard must use the poll exemption');
+assert.match(router, /const allowRepeatedTool = allowsRepeatedCall\(toolName, toolArgs\)/, 'serial duplicate guard must use the poll exemption');
 
 // 2. Background tool payloads carry counts + paths, never diff bodies.
 const bigDiff = 'x'.repeat(20_000);

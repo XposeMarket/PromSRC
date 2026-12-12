@@ -20,8 +20,8 @@ import { listBackgroundStatuses } from '../tasks/task-runner.js';
 import { estimateModelUsageCost, resolveModelPricing } from '../../providers/model-pricing.js';
 import { readToolAudit } from '../hub-tool-audit';
 import { readAllToolObservationsAsync } from '../tool-observations';
-import { getAllMainChatGoalRecords } from '../main-chat-goals';
-import { getSession, listSessionSummaries, type SessionSummary } from '../session';
+import { readHubGoals } from './hub-goals';
+import { listSessionSummaries, type SessionSummary } from '../session';
 import {
   applySkillCuratorSuggestion,
   listSkillCuratorActivity,
@@ -1087,37 +1087,9 @@ router.get('/api/hub/skills/:id/resources/content', (req: Request, res: Response
   }
 });
 
-function readGoalCompletionMetrics(goal: any, sessionsById: Map<string, any>): Record<string, number> | null {
-  const sessionId = String(goal?.sessionId || '').trim();
-  const goalId = String(goal?.id || '').trim();
-  if (!sessionId || !goalId) return null;
-  let session = sessionsById.get(sessionId);
-  if (session === undefined) {
-    try { session = getSession(sessionId); } catch { session = null; }
-    sessionsById.set(sessionId, session);
-  }
-  const history = Array.isArray(session?.history) ? session.history : [];
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    const report = history[index]?.goalCompletionReport;
-    if (!report || String(report.goalId || '').trim() !== goalId) continue;
-    return {
-      elapsedMs: Math.max(0, Number(report.elapsedMs || 0)),
-      totalTokens: Math.max(0, Number(report.totalTokens || 0)),
-      totalCostMicros: Math.max(0, Number(report.totalCostMicros || 0)),
-      startedAt: Math.max(0, Number(report.startedAt || 0)),
-      completedAt: Math.max(0, Number(report.completedAt || 0)),
-    };
-  }
-  return null;
-}
-
-router.get('/api/hub/goals', (_req: Request, res: Response) => {
+router.get('/api/hub/goals', async (_req: Request, res: Response) => {
   try {
-    const sessionsById = new Map<string, any>();
-    const goals = getAllMainChatGoalRecords().map((goal: any) => ({
-      ...goal,
-      goalMetrics: readGoalCompletionMetrics(goal, sessionsById),
-    }));
+    const { goals } = await readHubGoals();
     const counts = goals.reduce((acc: Record<string, number>, goal: any) => {
       const key = String(goal.status || 'unknown');
       acc[key] = (acc[key] || 0) + 1;
@@ -1129,9 +1101,9 @@ router.get('/api/hub/goals', (_req: Request, res: Response) => {
   }
 });
 
-router.get('/api/hub/achievements', (_req: Request, res: Response) => {
+router.get('/api/hub/achievements', async (_req: Request, res: Response) => {
   try {
-    const goals = getAllMainChatGoalRecords();
+    const { records: goals } = await readHubGoals(false);
     res.json({ success: true, achievements: [], goals });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });

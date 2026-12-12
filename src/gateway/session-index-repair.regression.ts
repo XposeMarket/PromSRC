@@ -62,18 +62,18 @@ async function main(): Promise<void> {
     // index renames. Background reconcile must re-add it.
     writeSession(sessionDir, 'web_crash_orphan', {
       channel: 'web', createdAt: now - 2_000, lastActiveAt: now - 2_000,
-      history: [{ role: 'user', content: 'saved right before a crash', timestamp: now - 2_000 }, assistant],
+      history: [{ role: 'user', channel: 'telegram', content: 'saved right before a crash', timestamp: now - 2_000 }, assistant],
     }, now);
 
     const indexRow = (id: string, extra: Record<string, unknown>) => ({
       id, channel: 'web', createdAt: now - 10_000, lastActiveAt: now - 1_000, lastMessageAt: now - 1_000,
-      lastModelVersion: 2, lastModel: { providerId: 'anthropic', model: 'claude-opus-5-5' }, ...extra,
+      resumeChannel: null, lastModelVersion: 2, lastModel: { providerId: 'anthropic', model: 'claude-opus-5-5' }, ...extra,
     });
     const indexPath = path.join(sessionDir, '_index.json');
     fs.writeFileSync(indexPath, JSON.stringify({
       updatedAt: indexTime,
       summaries: {
-        web_healthy: indexRow('web_healthy', { messageCount: 2, title: 'hello there', preview: 'Fixed.' }),
+        web_healthy: indexRow('web_healthy', { snooze: { at: indexTime, until: null, ackKey: 'q:old' }, messageCount: 2, title: 'hello there', preview: 'Fixed.' }),
         web_stale: indexRow('web_stale', { messageCount: 2, title: 'stale chat', preview: 'Fixed.', lastModelVersion: 1 }),
         web_one_msg: indexRow('web_one_msg', { messageCount: 1, title: longText.slice(0, 60), preview: longText }),
       },
@@ -84,6 +84,7 @@ async function main(): Promise<void> {
 
     const started = Date.now();
     const first = sessionApi.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 50, offset: 0 });
+    assert.deepEqual(first.sessions.find(s => s.id === 'web_healthy')?.snooze, { at: indexTime, until: null, ackKey: 'q:old' }, 'boot recovers snooze from the persisted index');
     assert.deepEqual(
       first.sessions.map((s) => s.id).sort(),
       ['web_healthy', 'web_one_msg', 'web_stale'],
@@ -102,6 +103,7 @@ async function main(): Promise<void> {
     assert.equal(index.summaries.web_one_msg.title, longText.slice(0, 60), 'one-message preview==title row is not re-read');
     assert.equal(index.summaries.web_healthy.title, 'hello there', 'healthy rows are left as-is');
     assert.equal(index.summaries.web_old_unindexed, undefined, 'older unindexed transcripts are not scanned in');
+    assert.equal(index.summaries.web_crash_orphan?.resumeChannel, 'telegram', 'recovered row indexes its picker channel');
     assert.ok(index.summaries.web_crash_orphan, 'transcript newer than the index is recovered into it');
     assert.ok(index.summaries.web_live, 'a live save during reconcile is not lost');
 

@@ -27,7 +27,6 @@ import {
   _normalizeVoiceEchoText,
   _openMobileSources,
   _pmRenderTaskJournal,
-  _renderAgentModelPicker,
   _renderAgentVoicePicker,
   _renderMobileAgentChatBubble,
   _renderMobileFileChanges,
@@ -38,7 +37,6 @@ import {
   _uploadMobileChatAttachments,
   _voiceDebug,
   _wireMobileProcessRunActions,
-  agentModelPickerHydrate,
   agentVoicePickerHydrate,
   attachMobileButtonHaptic,
   detachMobileResource,
@@ -56,7 +54,6 @@ import {
   loadSubagentRuns,
   loadSubagentSystemPrompt,
   pmToast,
-  registerAgentModelPickerOnSaved,
   registerAgentVoicePickerOnSaved,
   renderMobileHeader,
   sendSubagentRunRecovery,
@@ -68,6 +65,7 @@ import {
   wireHeaderActions,
   wsEventBus,
 } from './mobile-pages.js';
+import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 
 import {
   _formatDuration,

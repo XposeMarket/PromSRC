@@ -252,6 +252,8 @@ export function isLegacySceneGraphCompositionPayload(args: any): boolean {
 }
 
 export interface ExecuteToolDeps {
+  /** null when the execution session does not represent a requesting chat. */
+  requestingChatSessionId?: string | null;
   cronScheduler: any;
   broadcastWS: (data: any) => void;
   sendSSE?: (event: string, data: any) => void;
@@ -1751,7 +1753,8 @@ export function setToolExecutionOverrideForTesting(override: ToolExecutionOverri
   toolExecutionOverrideForTesting = override;
 }
 
-export async function executeTool(name: string, args: any, workspacePath: string, deps: ExecuteToolDeps, sessionId: string = 'default'): Promise<ToolResult> {
+export async function executeTool(name: string, args: any, workspacePath: string, deps: ExecuteToolDeps, sessionId?: string): Promise<ToolResult> {
+  if (deps.requestingChatSessionId === undefined) deps = { ...deps, requestingChatSessionId: sessionId ?? null };
   // Trace span on the current turn (no-op outside a traced turn).
   const { withSpan } = require('../observability/turn-trace') as typeof import('../observability/turn-trace');
   return withSpan(

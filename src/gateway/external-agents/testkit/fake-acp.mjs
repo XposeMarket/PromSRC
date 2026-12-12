@@ -17,6 +17,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
  if (antigravity && m.method === 'session/new') return signedOut ? send({ id: m.id, error: { code: -32000, message: 'Authentication required' } }) : result(m.id, { sessionId, configOptions: agyOptions() });
  if (m.method === 'session/set_config_option') { if (m.params.configId === 'model') agyModel = m.params.value; return result(m.id, { configOptions: agyOptions() }); }
  if (m.method === 'session/close') return result(m.id, {});
+ if (m.method === 'initialize' && process.argv.includes('--silent')) return;
  if (m.method === 'initialize') return result(m.id, { protocolVersion: 1, agentInfo: { name: 'cursor', version: 'fixture' }, agentCapabilities: { loadSession: true } });
  const models = { currentModelId: 'fixture-a', availableModels: [{ modelId: 'fixture-a', name: 'Fixture A' }, { modelId: 'fixture-b', name: 'Fixture B' }] };
  if (m.method === 'session/new') return result(m.id, { sessionId, models });
@@ -27,6 +28,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
  }
  if (m.method === 'session/prompt') {
    promptId = m.id; mode = m.params.prompt[0].text; update('WRONG SESSION', 'other-session');
+   if (mode.startsWith('OPENCLAW_')) {
+     update(mode === 'OPENCLAW_IMAGE' ? 'Partial.' : 'Partial reply.');
+     update('[OpenClaw interruption] Failed to authenticate');
+     if (mode === 'OPENCLAW_IMAGE') send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/gif', data: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' } } } });
+     if (mode === 'OPENCLAW_QUOTE') update(' is a diagnostic.');
+     return result(m.id, { stopReason: mode === 'OPENCLAW_STOP' ? 'cancelled' : 'end_turn' });
+   }
    if (mode === 'CRASH') return process.exit(1);
    if (mode === 'WAIT') return;
    if (mode === 'QUESTION') return send({ id: question, method: 'cursor/ask_question', params: { questions: [{ id: 'q', prompt: 'Choose', options: [{ id: 'a', label: 'A' }] }] } });

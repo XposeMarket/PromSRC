@@ -32,6 +32,12 @@ if (mobileSurface) {
     import('./ws.js'),
     import('./app.js'),
   ]);
+  if (!document.documentElement.classList.contains('mobile-settings-handoff')) {
+    installDesktopChatDocks();
+  }
+}
+
+function installDesktopChatDocks() {
   // Protected access cards in desktop/web chat (metadata polling only).
   window.__PROM_DESKTOP_MODULES_READY
     .then(() => import('./features/secure-access/secure-access-desktop-dock.js'))

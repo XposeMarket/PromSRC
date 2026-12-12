@@ -1363,7 +1363,7 @@ export const CATEGORY_POLICIES: Record<string, string> = {
   creative_hyperframes: TOOL_BLOCKS.creative_mode,
   creative_quality: TOOL_BLOCKS.media_quality,
   skills: TOOL_BLOCKS.skills,
-  model_management: 'MODEL MANAGEMENT: set_current_model("provider/model") switches the live chat model; get_agent_models/set_agent_model manage agent model defaults; provider_accounts manages saved provider accounts. Reusable agent model templates are managed by the user in Settings. switch_model (core) only changes the tier for the rest of this turn.',
+  model_management: 'MODEL MANAGEMENT: set_current_model("provider/model") switches this chat from the next turn. For the global default use Settings or set_agent_model(main_chat). get_agent_models lists routes; provider_accounts manages accounts. Agent templates live in Settings. switch_model changes the tier for this turn only.',
   business: 'BUSINESS: list/read/write structured business entities and append entity events for clients, contacts, projects, vendors, and social accounts. business_context_mode(action:"enable"|"disable"|"status") switches BUSINESS.md injection for this session.',
 };
 
@@ -1397,7 +1397,7 @@ const TOOL_CATEGORY_MATCH_HINTS: Record<string, string> = {
   creative_hyperframes: 'use creative_hyperframes_ops for HyperFrames and HTML motion clip/template tools for source-backed animated videos.',
   creative_quality: 'use creative_quality_ops for frame renders, layout checks, text fit, contrast, overlaps, timing, and clip validation.',
   skills: 'author and maintain reusable skills with skill_ops: create/create_bundle, import/export/update bundles, update_metadata, manifest_write, resource read/write/delete/list, inspect, audit_all, and repair_metadata. Core skill tools are only skill_list and skill_read.',
-  model_management: 'switch the live chat model with set_current_model, or administer agent model routing and saved provider accounts: get_agent_models, set_agent_model, provider_accounts (list/rename/set_default/remove).',
+  model_management: 'set_current_model switches this chat from the next turn. For the global default use Settings or set_agent_model(main_chat). Inspect routes with get_agent_models; manage accounts with provider_accounts.',
   business: 'manage structured entity files: list_entities, read_entity, write_entity, and append_entity_event for clients, contacts, projects, vendors, and social accounts.',
 };
 
@@ -1513,7 +1513,7 @@ function buildToolsContextUncached(activatedCategories: Set<string>, options?: {
   const teamsRouting = audience === 'main' || audience === 'autonomous' ? DIRECT_TEAM_CORE_POLICY : AGENT_TEAMS_POINTER;
   const modelRouting = audience === 'main'
     ? `\n\n[MODEL ROUTING] Default: primary model (powerful, for complex work). Call switch_model(tier, reason) once the available evidence shows the remaining work is clearly lighter; you may inspect or read first, and there is no first-or-second-call deadline. If uncertain, stay on the primary model. Switching later in the same turn is valid.
-  → If the user asks to change the AI's current/live primary model, call set_current_model("provider/model") (model_management category; calling it loads it). Do not use set_agent_model for that; set_agent_model is only for future-agent defaults/routes.
+  → To switch this chat from the next turn, call set_current_model("provider/model"). For the global default use Settings or set_agent_model(main_chat).
   → 'low' (speed): single command, file read/summary, write_note only, quick lookups.
   → 'medium' (careful): multi-step analysis or structured work that doesn't need full primary model power.
   → Stay on primary: ${isPublicDistributionBuild() ? 'proposal work, deep reasoning, auth/security/build, anything expensive if wrong.' : 'src/ edits, proposals, deep reasoning, auth/security/build, anything expensive if wrong.'}

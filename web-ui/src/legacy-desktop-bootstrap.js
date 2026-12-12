@@ -1,5 +1,20 @@
 import { desktopModelLabel } from './components/desktop-model-label.js';
 import { groupModelsByFamily } from './model-family-grouping.js';
+import {
+  groupAttention,
+  isEmptyNewChat,
+  attentionLabel,
+  returnedAgo,
+  showUndoToast,
+  PINNED_VISIBLE_LIMIT,
+  READY_VISIBLE_LIMIT,
+} from './features/chat/thread-attention.js';
+// Attention actions (snooze, strip, Next, keys) load as their own chunk to keep the entry small.
+let _attnUi = null;
+const _snoozeButtonHtml = (s) => _attnUi?.snoozeButtonHtml(s) || '';
+const _renderWorkingRow = (s) => _attnUi?.renderWorkingRow(s) || '';
+const _renderAttentionStrip = (groups) => _attnUi?.renderAttentionStrip(groups);
+const hideAttentionStrip = () => _attnUi?.hideAttentionStrip();
 
 // ═══ CHAT PAGE — EXTRACTED to src/pages/ChatPage.js (F3f) ═══
 // Sessions, sendChat, renderChatMessages, process log, progress panel,
@@ -258,7 +273,11 @@ let _settledSessionsLoading = false;
 let _settledViewOpen = false;
 let _priorityPanelOpen = false;
 let _sidebarSearchOpen = false;
-const _priorityCollapsedSections = new Set();
+// Working and Snoozed are the groups the user looks at least: they start collapsed.
+const _priorityCollapsedSections = new Set(['Working', 'Snoozed']);
+let _priorityReadyExpanded = false;
+let _pinnedExpanded = false;
+let _attentionGraceTimer = null;
 const _priorityCollapsedProjects = new Set();
 window.isPriorityProjectCollapsed = (id) => _priorityCollapsedProjects.has(String(id || '').trim());
 let _channelsViewOpen = false;
@@ -286,8 +305,71 @@ function _isSessionWorking(session) {
 }
 
 function _isPriorityAttentionSession(session) {
+  if (session?.snoozed === true) return false;
   return _isPrioritySession(session) && (session?.needsYou === true || _isSessionWorking(session) || session?.unread === true);
 }
+
+// Reason badge: says WHY a chat needs the user, not just that it does.
+function _attentionBadgeHtml(s) {
+  if (s?.snoozed === true) return '<span class="session-attn-badge attn-snoozed">Snoozed</span>';
+  if (s?.needsYou === true) {
+    const reason = ['question', 'approval', 'failed'].includes(s.attentionReason) ? s.attentionReason : 'question';
+    return `<span class="session-wait-badge attn-${reason}">${attentionLabel(reason)}</span>`;
+  }
+  return '';
+}
+
+function _scheduleAttentionGraceRender(ms) {
+  if (!ms || _attentionGraceTimer) return;
+  _attentionGraceTimer = setTimeout(() => {
+    _attentionGraceTimer = null;
+    renderSessionsList();
+  }, ms + 60);
+}
+
+function _attentionCandidates() {
+  return (window.chatSessions || []).filter((s) => _isPrioritySession(s) && !_isAgentContactSession(s));
+}
+
+function togglePinnedExpanded(event) {
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
+  _pinnedExpanded = !_pinnedExpanded;
+  renderSessionsList();
+}
+
+function togglePriorityReadyMore(event) {
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
+  _priorityReadyExpanded = !_priorityReadyExpanded;
+  renderSessionsList();
+}
+
+import('./features/chat/thread-attention-ui.js').then((ui) => {
+  _attnUi = ui;
+  ui.configureAttentionUi({
+  render: () => renderSessionsList(),
+  sessionById: (id) => _sessionById(id),
+  settledSessions: () => _settledSessions,
+  candidates: _attentionCandidates,
+  isWorking: _isSessionWorking,
+  openSession: (id) => openSession(id),
+  escHtml: (value) => escHtml(value),
+  setHtml: (node, html) => setSidebarHtmlIfChanged(node, html),
+  hidePreview: () => hideSessionHoverPreview(),
+  toast: (...args) => { if (typeof showToast === 'function') showToast(...args); },
+  });
+  ui.installAttentionKeys();
+  Object.assign(window, {
+    openNextAttention: ui.openNextAttention,
+    sendAndGoNext: ui.sendAndGoNext,
+    snoozeChatSession: ui.snoozeChatSession,
+    unsnoozeChatSession: ui.unsnoozeChatSession,
+  });
+  if (document.getElementById('jobs-list')) renderSessionsList();
+}).catch((error) => console.warn('[sidebar] attention actions unavailable:', error));
+Object.assign(window, { togglePinnedExpanded, togglePriorityReadyMore });
+
 
 function _priorityAttentionSessions() {
   return (window.chatSessions || []).filter(_isPriorityAttentionSession);
@@ -383,15 +465,11 @@ function showMoreSessions() {
 function requestSessionSearch(query) {
   const rawQuery = String(query || '').trim();
   if (_sessionSearchTimer) clearTimeout(_sessionSearchTimer);
-  if (!rawQuery) {
-    _sessionSearchResults = [];
-    _sessionSearchLoading = false;
-    _sessionSearchError = '';
-    return;
-  }
   const seq = ++_sessionSearchSeq;
-  _sessionSearchLoading = true;
+  _sessionSearchResults = [];
+  _sessionSearchLoading = Boolean(rawQuery);
   _sessionSearchError = '';
+  if (!rawQuery) return;
   _sessionSearchTimer = setTimeout(async () => {
     try {
       const params = new URLSearchParams({ q: rawQuery, limit: '100', scope: 'all', includeAutomated: '1', state: _settledViewOpen ? 'settled' : 'active' });
@@ -1186,26 +1264,14 @@ function confirmSessionHoverSettle(id, title) {
         session.settled = true;
       }
       renderSessionsList();
-      if (typeof showToast === 'function') showToast('Chat settled', 'It is still saved and available below Show More.', 'success');
+      showUndoToast('Chat settled', () => confirmSessionHoverUnsettle(sessionId));
     } catch (error) {
       if (typeof showToast === 'function') showToast('Could not settle chat', error?.message || 'The chat is still active.', 'error');
     }
   };
-  const pinned = !!(session?.pinnedAt || _pinnedChats.includes(sessionId));
-  if (!pinned) {
-    submit(false);
-    return;
-  }
-  const message = `Settle “${title || 'this chat'}”? It is pinned and will move out of the normal sidebar. Its history will be kept.`;
-  if (typeof window.showConfirm === 'function') {
-    window.showConfirm(message, () => submit(true), null, {
-      title: 'Settle pinned chat?',
-      confirmText: 'Settle chat',
-      cancelText: 'Keep chat',
-    });
-    return;
-  }
-  if (window.confirm(message)) submit(true);
+  // No confirm step: settling is reversible, so it happens at once with Undo.
+  void title;
+  submit(!!(session?.pinnedAt || _pinnedChats.includes(sessionId)));
 }
 
 async function confirmSessionHoverUnsettle(id) {
@@ -1332,6 +1398,7 @@ async function toggleChatPin(id, ev) {
     const data = await res.json();
     const session = (window.chatSessions || []).find(item => String(item.id) === String(id));
     if (session) session.pinnedAt = data?.session?.pinnedAt || null;
+    if (!shouldPin && !ev?.pmUndo) showUndoToast('Chat unpinned', () => toggleChatPin(id, { pmUndo: true, stopPropagation() {} }));
   } catch (err) {
     const currentIdx = _pinnedChats.indexOf(id);
     if (shouldPin && currentIdx !== -1) _pinnedChats.splice(currentIdx, 1);
@@ -1756,8 +1823,9 @@ function toggleSettledSessionsView() {
   document.getElementById('sidebarPriorityToggle')?.setAttribute('aria-pressed', 'false');
   _settledViewOpen = true;
   _sessionSearchQuery = '';
-  _sessionSearchResults = [];
-  _sessionSearchError = '';
+  requestSessionSearch('');
+  const search = document.getElementById('session-search');
+  if (search) search.value = '';
   _settledSessionsOffset = 0;
   _settledSessionsHasMore = false;
   renderSessionsList();
@@ -1767,8 +1835,9 @@ function toggleSettledSessionsView() {
 function closeSettledSessionsView() {
   _settledViewOpen = false;
   _sessionSearchQuery = '';
-  _sessionSearchResults = [];
-  _sessionSearchError = '';
+  requestSessionSearch('');
+  const search = document.getElementById('session-search');
+  if (search) search.value = '';
   renderSessionsList();
 }
 
@@ -1869,11 +1938,13 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const model = _prioritySessionModel(s);
   const branch = renderSidebarBranchIndicator(s, 'priority');
   const isWorking = !s.needsYou && _isSessionWorking(s);
-  const priorityStatus = s.needsYou ? '<span class="session-wait-badge">Needs you</span>' : isWorking
+  const attention = options.attention || null;
+  const priorityStatus = (s.needsYou || s.snoozed) ? _attentionBadgeHtml(s) : isWorking
     ? '<span class="priority-chat-status priority-chat-working">Working</span>'
     : s.unread
-      ? '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>'
+      ? (attention ? '<span class="session-wait-badge attn-ready">Ready</span>' : '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>')
       : '';
+  const timeLabel = attention?.returnedAt ? returnedAgo(attention.returnedAt) : timeAgo(sessionTimestamp);
   const folderIcon = '<svg class="priority-chat-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"></path><path d="M3.5 9.5h17"></path></svg>';
   const settleLabel = isSettled ? 'Reopen chat' : 'Settle chat';
   const settleAction = isSettled
@@ -1887,8 +1958,9 @@ function renderPriorityChatSessionCard(s, options = {}) {
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
           <span class="priority-chat-title">${escHtml(title)}</span>
         </div>
-        <span class="priority-chat-time" title="Last activity">${timeAgo(sessionTimestamp)}</span>
+        <span class="priority-chat-time" title="${attention ? 'When it came back to you' : 'Last activity'}">${timeLabel}</span>
         <div class="priority-chat-actions" aria-label="Chat actions">
+          ${isSettled ? '' : _snoozeButtonHtml(s)}
           <button class="chat-session-action-btn chat-settle-btn${isSettled ? ' active' : ''}" type="button" onclick="event.preventDefault();event.stopPropagation();${settleAction}" title="${settleLabel}" aria-label="${settleLabel}">${CHAT_SETTLE_ICON}</button>
           <button class="chat-session-action-btn chat-pin-btn${isPinned ? ' active' : ''}" type="button" onclick="toggleChatPin('${s.id}', event)" title="${isPinned ? 'Unpin' : 'Pin'} chat" aria-label="${isPinned ? 'Unpin' : 'Pin'} chat">${SKILL_STAR_ICON(isPinned)}</button>
         </div>
@@ -1929,11 +2001,17 @@ function renderChatSessionCard(s, options = {}) {
   const sessionMeta = [
     s.isProposal ? '<span class="session-auto-badge" style="background:var(--brand)">Proposal</span>' : '',
     sourceBadge ? `<span class="badge badge-queued">${escHtml(sourceBadge)}</span>` : '',
-    s.needsYou ? '<span class="session-wait-badge">Needs you</span>' : isWorking ? '<span class="session-working-badge">Working</span>' : '',
   ].filter(Boolean).join('');
   const unreadDot = s.unread && !s.needsYou && !isWorking && !_isImportedSession(s)
     ? '<span class="session-unread-dot" title="Unread" aria-label="Unread"></span>'
     : '';
+  // Attention sits on the title line (no extra row): reason badge, Ready, or a quiet spinner.
+  const attentionInline = (s.needsYou || s.snoozed)
+    ? _attentionBadgeHtml(s)
+    : isWorking
+      ? '<span class="attn-spinner" title="Working" aria-label="Working"></span>'
+      : (s.unread && !_isImportedSession(s) && !isSettled ? '<span class="session-wait-badge attn-ready">Ready</span>' : '');
+  const showSnooze = !isSettled && (s.snoozed === true || s.needsYou === true || (s.unread === true && !isWorking));
   const nestedClass = options.projectNested ? ' project-chat-session-card' : '';
   // Settle / move / remove-from-project live in the hover popover's options menu, not on the row.
   const chatProjectOwned = !!(projectId || s.projectName || searchResult?.projectName);
@@ -1943,6 +2021,7 @@ function renderChatSessionCard(s, options = {}) {
   return `
     <div class="job-item chat-session-item${nestedClass}${chatProjectOwned ? ' chat-in-project' : ''} ${s.id === window.activeChatSessionId ? 'active' : ''}${s.needsYou ? ' is-needs-you' : isWorking ? ' is-working' : ''}${s.unread && !s.needsYou && !isWorking ? ' unread' : ''}${isPinned ? ' pinned-chat' : ''}${isSettled ? ' settled-chat' : ''}${_isImportedSession(s) ? ' imported-session-card' : ''}" data-session-hover-preview data-session-id="${escHtml(s.id)}" data-session-channel="${escHtml(String(s.channel || 'web'))}" data-session-title="${escHtml(s.title || 'New chat')}" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()" onpointerenter="queueSessionHoverPreview(this)" onpointerleave="scheduleSessionHoverPreviewClose()" onclick="if (consumeSidebarClick(event)) return; ${openHandler}">
       ${renderImportedSourceMeta(s, sessionTimestamp)}
+      ${showSnooze ? _snoozeButtonHtml(s) : ''}
       <button class="chat-session-action-btn chat-pin-btn${isPinned ? ' active' : ''}" onclick="toggleChatPin('${s.id}', event)" title="${isPinned ? 'Unpin' : 'Pin'} chat" aria-label="${isPinned ? 'Unpin' : 'Pin'} chat">${SKILL_STAR_ICON(isPinned)}</button>
       ${projectDeleteAction}
       <button class="chat-session-options-trigger" type="button" title="Chat options" aria-label="Chat options" aria-haspopup="menu" aria-expanded="false" onclick="openChatSessionOptions(this, event)">&#8943;</button>
@@ -1951,6 +2030,7 @@ function renderChatSessionCard(s, options = {}) {
           ${unreadDot}
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
           <div class="job-item-title"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></div>
+          ${attentionInline}
         </div>
       </div>
       ${sessionMeta ? `<div class="job-item-meta">${sessionMeta}</div>` : ''}
@@ -2030,13 +2110,16 @@ function endSidebarSessionDrag() {
   _sidebarDraggedSessionId = '';
 }
 
-function _prioritySection(title, body, count = 0) {
+function _prioritySection(title, body, count = 0, options = {}) {
   if (!body) return '';
   const key = String(title || '').trim();
   const collapsed = _priorityCollapsedSections.has(key);
-  return `<section class="priority-section sidebar-section${collapsed ? ' is-collapsed' : ''}" data-priority-section="${escHtml(key)}">
+  const countHtml = options.showCount && count > 0
+    ? ` <span class="priority-section-count">${options.spinner ? '<span class="attn-spinner" aria-hidden="true"></span>' : ''}${count}</span>`
+    : '';
+  return `<section class="priority-section sidebar-section${collapsed ? ' is-collapsed' : ''}${options.tone ? ` priority-section--${options.tone}` : ''}" data-priority-section="${escHtml(key)}">
     <button class="section-title sidebar-section-toggle priority-section-toggle" type="button" onclick="togglePrioritySection(event)" aria-expanded="${collapsed ? 'false' : 'true'}">
-      <span>${escHtml(key)}</span>
+      <span>${escHtml(key)}${countHtml}</span>
       <span class="sidebar-section-decoration" aria-hidden="true"><span class="sidebar-section-icon">✦</span></span>
     </button>
     <div class="priority-section-list">${body}</div>
@@ -2052,6 +2135,7 @@ function _renderPriorityPanel(el) {
   if (!priorityPanel || !priorityContent) return;
 
   priorityPanel.hidden = false;
+  hideAttentionStrip();
   if (pinnedSection) pinnedSection.style.display = 'none';
   if (projectsSection) projectsSection.style.display = 'none';
   if (sessionsSection) sessionsSection.style.display = 'none';
@@ -2060,12 +2144,16 @@ function _renderPriorityPanel(el) {
   const activeSessions = (window.chatSessions || [])
     .filter((s) => _isPrioritySession(s) && !_isAgentContactSession(s))
     .sort((a, b) => _prioritySessionActivityTime(b) - _prioritySessionActivityTime(a));
-  ensureSidebarBranchMetadata(activeSessions.slice(0, 80));
   // Priority attention is not paginated behind newer ordinary chats. Every
   // working or unread session must remain visible in the Priority section.
-  const prioritySessions = activeSessions.filter(_isPriorityAttentionSession);
+  // Split by what each chat needs from the user, sorted by when it came back.
+  const attention = groupAttention(activeSessions, { isWorking: _isSessionWorking });
+  _scheduleAttentionGraceRender(attention.graceMs);
+  const attentionIds = new Set([...attention.needs, ...attention.ready, ...attention.working, ...attention.snoozed]
+    .map((entry) => String(entry.session.id)));
   const chronologicalCandidates = activeSessions.filter((session) => (
-    !_isPriorityAttentionSession(session)
+    !attentionIds.has(String(session.id))
+    && !isEmptyNewChat(session, window.activeChatSessionId)
     && (
       isTopLevelWebChatSession(session)
         || String(session?.projectId || '').trim()
@@ -2073,13 +2161,24 @@ function _renderPriorityPanel(el) {
     )
   ));
   const displayedChronologicalSessions = chronologicalCandidates.slice(0, _sessionShowCount);
+  const readyShown = _priorityReadyExpanded ? attention.ready : attention.ready.slice(0, READY_VISIBLE_LIMIT);
+  const displayedAttention = [...attention.needs, ...readyShown, ...attention.working, ...attention.snoozed];
+  ensureSidebarBranchMetadata([...displayedAttention.map(entry => entry.session), ...displayedChronologicalSessions]);
   const hasMorePrioritySessions = chronologicalCandidates.length > _sessionShowCount;
-  const priorityHtml = prioritySessions.map((session) => renderChatSessionCard(session, {
+  const attentionCard = (entry) => renderChatSessionCard(entry.session, {
     priority: true,
-    projectId: session.projectId || '',
-    projectNested: Boolean(session.projectId),
-    projectLabel: session.projectName || '',
-  })).join('');
+    attention: entry,
+    projectId: entry.session.projectId || '',
+    projectNested: Boolean(entry.session.projectId),
+    projectLabel: entry.session.projectName || '',
+  });
+  const needsHtml = attention.needs.map(attentionCard).join('');
+  let readyHtml = readyShown.map(attentionCard).join('');
+  if (attention.ready.length > READY_VISIBLE_LIMIT) {
+    readyHtml += `<button class="priority-more-btn" type="button" onclick="togglePriorityReadyMore(event)">${_priorityReadyExpanded ? 'Show fewer' : `+${attention.ready.length - readyShown.length} more`}</button>`;
+  }
+  const workingHtml = attention.working.map((entry) => _renderWorkingRow(entry.session)).join('');
+  const snoozedHtml = attention.snoozed.map(attentionCard).join('');
 
   // Priority mode is intentionally a flat inbox. Project membership remains
   // visible on each card through its folder/project metadata, but project
@@ -2096,12 +2195,16 @@ function _renderPriorityPanel(el) {
     sessions.map(session => renderChatSessionCard(session, { priority: true })).join(''),
     sessions.length,
   )).join('');
-  const prioritySection = _prioritySection('Priority', priorityHtml || '<div class="priority-empty">No priority chats.</div>', prioritySessions.length);
+  const attentionSections = _prioritySection('Needs you', needsHtml, attention.needs.length, { showCount: true, tone: 'needs' })
+    + _prioritySection('Ready to review', readyHtml, attention.ready.length, { showCount: true, tone: 'ready' })
+    + _prioritySection('Working', workingHtml, attention.working.length, { showCount: true, spinner: true, tone: 'working' });
+  const prioritySection = attentionSections || '<div class="priority-empty">Nothing needs you.</div>';
+  const snoozedSection = _prioritySection('Snoozed', snoozedHtml, attention.snoozed.length, { showCount: true, tone: 'snoozed' });
   const chronologicalSection = dayHtml || '<div class="priority-empty">No active chats yet.</div>';
   const priorityControls = `
     ${hasMorePrioritySessions ? `<button class="sessions-show-more-btn" onclick="showMoreSessions()" style="width:100%;margin-top:8px;padding:8px 12px;background:rgba(249,115,22,0.12);border:1px solid rgba(249,115,22,0.30);color:var(--text);border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all 0.15s ease" onmouseover="this.style.background='rgba(249,115,22,0.20)'" onmouseout="this.style.background='rgba(249,115,22,0.12)'">+ Show more (${chronologicalCandidates.length - _sessionShowCount} more)</button>` : ''}
     <button class="sessions-show-more-btn settled-entry-btn" onclick="toggleSettledSessionsView()" style="width:100%;margin-top:8px;padding:8px 12px;background:transparent;border:1px solid var(--line);color:var(--sidebar-muted, var(--muted));border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all 0.15s ease" onmouseover="this.style.background='color-mix(in srgb, var(--pm-gold, var(--brand)) 10%, transparent)'" onmouseout="this.style.background='transparent'">Settled</button>`;
-  priorityContent.innerHTML = prioritySection + chronologicalSection + priorityControls;
+  setSidebarHtmlIfChanged(priorityContent, prioritySection + chronologicalSection + priorityControls + snoozedSection);
   syncPriorityBell();
   void el;
 }
@@ -2252,7 +2355,19 @@ function renderSessionsList() {
   const harnessSidebar = window.__promHarnessSidebar;
   if (harnessSidebar) sorted = sorted.filter((s) => harnessSidebar.visible(s));
 
-  const pinned = sorted.filter(s => _pinnedChats.includes(s.id));
+  // The regular list stays chronological. Attention shows as one strip on top
+  // plus a reason badge on each row; snoozed chats wait in a footer, and
+  // untouched "New chat" rows are not worth a line.
+  const attentionGroups = groupAttention(_attentionCandidates(), { isWorking: _isSessionWorking });
+  _scheduleAttentionGraceRender(attentionGroups.graceMs);
+  _renderAttentionStrip(attentionGroups);
+  const snoozedRows = _sessionSearchQuery ? [] : sorted.filter((s) => s.snoozed === true);
+  if (!_sessionSearchQuery) {
+    sorted = sorted.filter((s) => s.snoozed !== true && !isEmptyNewChat(s, window.activeChatSessionId));
+  }
+  const allPinned = sorted.filter(s => _pinnedChats.includes(s.id));
+  const pinnedLimited = !_pinnedExpanded && !_sessionSearchQuery && allPinned.length > PINNED_VISIBLE_LIMIT;
+  const pinned = pinnedLimited ? allPinned.slice(0, PINNED_VISIBLE_LIMIT) : allPinned;
   const unpinned = sorted.filter(s => !_pinnedChats.includes(s.id));
   const displayedUnpinned = unpinned.slice(0, _sessionShowCount);
   const hasMore = unpinned.length > _sessionShowCount;
@@ -2266,7 +2381,10 @@ function renderSessionsList() {
   // the tab button is gone and the tab variable boots as 'jobs', which hid both sections.
   if (pinnedSection && pinnedListEl) {
     if (pinned.length) {
-      setSidebarHtmlIfChanged(pinnedListEl, pinned.map(renderChatSessionCard).join(''));
+      const pinnedMore = allPinned.length > PINNED_VISIBLE_LIMIT && !_sessionSearchQuery
+        ? `<button class="pinned-more-btn" type="button" onclick="togglePinnedExpanded(event)">${_pinnedExpanded ? 'Show fewer' : `Show ${allPinned.length - pinned.length} more`}</button>`
+        : '';
+      setSidebarHtmlIfChanged(pinnedListEl, pinned.map(renderChatSessionCard).join('') + pinnedMore);
       pinnedSection.style.display = '';
     } else {
       setSidebarHtmlIfChanged(pinnedListEl, '');
@@ -2317,6 +2435,9 @@ function renderSessionsList() {
   content += `<button class="sessions-show-more-btn settled-entry-btn" onclick="toggleSettledSessionsView()" style="width:100%;margin-top:8px;padding:8px 12px;background:transparent;border:1px solid var(--line);color:var(--sidebar-muted, var(--muted));border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Manrope',sans-serif;transition:all 0.15s ease" onmouseover="this.style.background='color-mix(in srgb, var(--pm-gold, var(--brand)) 10%, transparent)'" onmouseout="this.style.background='transparent'">
     Settled
   </button>`;
+  if (snoozedRows.length) {
+    content += _prioritySection('Snoozed', snoozedRows.map(renderChatSessionCard).join(''), snoozedRows.length, { showCount: true, tone: 'snoozed' });
+  }
 
   // Sidebar search lists chats only; skills no longer show or load here (Dec 2026).
 
@@ -4500,6 +4621,12 @@ window.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => {
     const isRenderWorker = window.__PROM_CREATIVE_RENDER_CONTEXT?.enabled === true;
     if (typeof applyTheme === 'function') applyTheme(getInitialTheme());
+    // The phone handoff is a Settings-only document. Keep live settings events,
+    // but do not mount a hidden desktop chat or start its sidebar/stats loops.
+    if (!isRenderWorker && document.documentElement.classList.contains('mobile-settings-handoff')) {
+      connectWS();
+      return;
+    }
     if (!isRenderWorker && typeof setupProcessAndRightScrollTracking === 'function') setupProcessAndRightScrollTracking();
     if (!isRenderWorker && typeof updateHeartbeatUI === 'function') updateHeartbeatUI();
     if (!isRenderWorker) connectWS();

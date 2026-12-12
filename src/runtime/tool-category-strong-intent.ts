@@ -1,5 +1,6 @@
+import { CORE_TOOL_GROUPS } from './role-instructions';
 import { isExplicitToolSuppression, stripInjectedMessageBlocks } from './tool-category-keyword-router';
-import { classifyToolFromManifest, type ToolCategoryId } from './tool-category-manifest';
+import { classifyToolFromManifest, TOOL_CATEGORY_IDS, type ToolCategoryId } from './tool-category-manifest';
 
 /**
  * High-confidence tool-category intent: the only tier allowed to LOAD a
@@ -38,7 +39,8 @@ export const MAX_STRONG_INTENT_CATEGORIES = 2;
 function normalize(input: unknown): string {
   return String(input || '')
     .replace(/[’]/g, "'")
-    .replace(/\s+/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
     .trim()
     .toLowerCase();
 }
@@ -137,6 +139,29 @@ const RULES: StrongRule[] = [
   },
 ];
 
+// Deliberately anchored to an instruction, not a mention in a discussion.
+const OPERATIONS: Array<[ToolCategoryId, RegExp]> = [
+  ['workspace_write', /^(?:run|execute) (?:npm|pnpm|yarn|npx|git|cargo|pytest)\b/],
+  ['advanced_memory', /^(?:review|list|show|inspect) (?:my |the )?(?:pending )?memory claims\b|^consolidate (?:my |the )?memories\b/],
+  ['media_assets', /^(?:download|analyze|inspect) (?:this |the |my |attached )*(?:photo|image|video|audio|clip|pdf)\b/],
+  ['automations', /^(?:open|show|inspect) (?:my |the )?automations? dashboard\b/],
+  ['automation_tasks', /^(?:show|list|check|inspect|cancel) (?:my |the |all )*(?:running|background|active|failed) tasks?\b/],
+  ['automation_recovery', /^(?:recover|resume|retry) (?:my |the |an? )?(?:interrupted|stalled|stuck) (?:request|run|task)s?\b/],
+  ['automation_sessions', /^(?:go through|look through|check|read|review|search|find|summarize|open|show) (?:me )?(?:my |our |the |your )?(?:recent|previous|prior|other|last|older|past|settled|active) (?:[\w-]+ ){0,3}?(?:chats?|conversations?|threads?)\b(?: (?:in|from) [\w-]+)?/],
+  ['automation_sessions', /^(?:use|load|activate) (?:the )?(?:prometheus )?thread ops\b|^(?:the )?(?:prometheus )?thread ops tool(?:,? please)?[.!?]*$/],
+  ['runtime_admin', /^(?:restart|diagnose|inspect) (?:the )?prometheus (?:gateway|runtime)\b|^(?:collect|create) (?:a |the )?diagnostic packet\b/],
+  ['integration_admin', /^(?:list|show|add|configure|remove|inspect) (?:my |the |a |an )?(?:connected )?mcp servers?\b/],
+  ['proposal_admin', /^(?:edit|update|revise|create) (?:my |the |a )?pending proposal\b/],
+  ['composite_tools', /^(?:show|list|run|inspect|edit) (?:my |the )?saved composites?\b/],
+  ['creative_basic', /^(?:open|create|inspect) (?:my |the |a )?creative (?:canvas|project|editor)\b/],
+  ['creative_image', /^(?:show|list|merge|inspect|reorder) (?:the |my )?image layers\b/],
+  ['creative_video', /^(?:open|use) (?:the )?video editor\b|^(?:trim|split) (?:the |this )?clip (?:at|on|to)\b/],
+  ['creative_hyperframes', /^(?:open|render|export|edit|lint) (?:my |the |this )?hyperframes (?:project|clip|composition)\b/],
+  ['creative_quality', /^(?:check|inspect|test) (?:my |the |this )?(?:render|video|composition) for (?:text overflow|audio sync|caption timing|overlaps)\b/],
+  ['skills', /^(?:audit|update|inspect|repair|validate) (?:my |the |all )*(?:installed|bundled|workspace) skills?\b/],
+  ['business', /^(?:list|show|find|update|create) (?:my |the |a )?(?:business entit(?:y|ies)|client records?|vendor records?)\b/],
+];
+
 // Explicit wrapper names are unambiguous: "use creative_video_ops", "call
 // browser_act". Category ids count too ("load desktop_automation").
 const EXPLICIT_NAME = /\b[a-z]+(?:_[a-z0-9]+){1,4}\b/g;
@@ -150,15 +175,22 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   const stripped = stripInjectedMessageBlocks(input);
   // Negated tool-use clauses ("do not call media_generate", "never use the
   // browser") are removed before every matching pass.
-  const text = normalize(stripped.text)
-    .replace(/\b(?:don'?t|do not|never|avoid)\s+(?:open|visit|navigate to|browse to|go to|load)\s+\S+/g, ' ')
+  const request = normalize(stripped.text.replace(/^(?:AUDIT+|REVIEW|TASK|REQUEST)[! :]*\r?\n\s*\r?\n/i, ''));
+  // A named tool is a local prohibition, not a veto on the rest of the turn.
+  const namedToolsResolved = request.replace(/\btool (`?)([a-z]\w*)\b\1/g, (label, _quote, name) =>
+    name.includes('_') || TOOL_CATEGORY_IDS.some(id => id === name) || CORE_TOOL_GROUPS.some(group => group.tools.includes(name)) ? name : label);
+  if (isExplicitToolSuppression(namedToolsResolved) || /(?:^|[,;.!?\n])[ \t]*no tools\b/.test(request)) return [];
+  const text = namedToolsResolved
+    // A conjunction on the next line continues the clause, but not across a blank line.
+    .replace(/(\S) ?\n ?(?=(?:and|or|nor)\b)/g, '$1 ')
+    .replace(/\b(?:don'?t|do not|never|avoid|no need to)\s+(?:open|visit|navigate to|browse to|go to|load|activate|capture|screenshot|take|control|switch|change|schedule|generate|create|make|render|draw|send|post|start|delegate|use|call|run|launch|check|go through|read|list|review|show|restart|edit|download|audit|recover)\b[^,;!?\n]*?(?=\s+(?:but|instead|then)\b|[.](?:\s|$)|[,;!?\n]|$)/g, ' ')
     // The whole negated clause goes, up to punctuation or a contrast word, so
     // "do not call media_generate to generate an image" and "do not use
     // browser_act or media_generate" load nothing, while "..., just open the
     // browser" after a comma is still read.
     .replace(/\b(?:don'?t|do not|never|without|avoid|no need to|stop)\s+(?:use|call|run|using|calling|running|open|opening)\s+(?:the\s+|a\s+|any\s+)?[a-z]+(?:_[a-z0-9]+){1,4}\b[^.,;!?\n]*?(?=\s+(?:but|instead|then)\b|[.,;!?\n]|$)/g, ' ');
   if (!text) return [];
-  if (isExplicitToolSuppression(text)) return [];
+
   if (MEANING_QUESTION.test(text)) return [];
   const devDiscussion = DEV_DISCUSSION.test(text);
   const surfaceDiscussion = SURFACE_DISCUSSION.test(text);
@@ -167,6 +199,20 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
     if (!category || !canAutoLoadToolCategory(category) || found.includes(category)) return;
     found.push(category);
   };
+
+  // A category is not a tool. In particular creative_quality would otherwise
+  // fall through to the generic creative_* tool classifier. Do not resolve
+  // conversational aliases such as "files" or "memory" here.
+  let lastCategoryEnd = -1;
+  // Consume the instruction lead-in once instead of rescanning every prefix.
+  for (const match of text.matchAll(/(?:(?:^|[,;!?\n]|\.\s)[ \t]*(?:(?:please|(?:can|could|would) you|just|then) )*|( and (?:then )?))(load|activate|use)\s+(?:the\s+)?(?:category\s+)?`?([a-z][a-z0-9_]*)\b`?/g)) {
+    if (match[1] && match.index !== lastCategoryEnd) continue;
+    const id = TOOL_CATEGORY_IDS.find(candidate => candidate === match[3]);
+    if (!id || (match[2] === 'use' && !id.includes('_') && !match[0].includes('category '))) continue;
+    if (!id.includes('_') && !match[0].includes('category ') && !/^(?:$|[.,;!?\n]| (?:and|then|please)\b)/.test(text.slice(match.index! + match[0].length))) continue;
+    lastCategoryEnd = match.index! + match[0].length;
+    add(id);
+  }
 
   // Explicit tool/category names win even in dev discussion only when they are
   // phrased as an instruction to use them.
@@ -179,10 +225,20 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
       if (!/\b(?:use|call|run|load|activate|with|via|using)\s+(?:the\s+)?$/.test(before)) continue;
       // "do not call browser_act", "never use desktop_input"
       if (/\b(?:don'?t|do not|never|without|avoid|no need to|stop)\b[^.!?\n]{0,16}$/.test(text.slice(Math.max(0, index - 40), index))) continue;
-      add(classifyToolFromManifest(name));
+      if (!TOOL_CATEGORY_IDS.some(id => id === name)) add(classifyToolFromManifest(name));
     }
   }
 
+  if (!surfaceDiscussion) {
+    const command = text.trim().replace(/^[,;.]?\s*(?:(?:can|could|would) you |please |just |but |instead |then ){0,3}/, '');
+    for (const [category, pattern] of OPERATIONS) {
+      const target = pattern.exec(command)?.[0];
+      if (!target) continue;
+      if (devDiscussion && (category === 'automation_tasks' || category === 'automation_sessions')) continue;
+      if (category === 'automation_sessions' && /\b(?:slack|discord|telegram|whatsapp|gmail|reddit|twitter|email|forum|cpu|worker)\b/.test(target)) continue;
+      add(category);
+    }
+  }
   for (const rule of RULES) {
     if (devDiscussion && rule.allowInDevDiscussion !== true) continue;
     if (surfaceDiscussion && rule.skipOnSurfaceDiscussion) continue;

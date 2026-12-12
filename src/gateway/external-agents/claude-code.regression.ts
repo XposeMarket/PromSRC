@@ -40,10 +40,26 @@ async function main() {
   assert.equal(permission.behavior, 'deny');
   assert.equal(closes, 2); assert.equal(adapter.isRunning(), false);
   const abort = new AbortController(); abort.abort();
-  assert.equal((await adapter.runTurn({ ...base, signal: abort.signal })).status, 'interrupted');
+  const stopped = await adapter.runTurn({ ...base, signal: abort.signal });
+  assert.equal(stopped.status, 'interrupted');
+  assert.equal(stopped.upstreamSessionId, '', 'a new chat has no upstream session until launch');
+  const stoppedResume = await adapter.runTurn({ ...base, upstreamSessionId: first.upstreamSessionId, signal: abort.signal });
+  assert.equal(stoppedResume.upstreamSessionId, first.upstreamSessionId);
+  const duringBinding = new AbortController();
+  const neverStarted = await adapter.runTurn({ ...base, signal: duringBinding.signal, onSessionBound: (id) => { bound = id; duringBinding.abort(); } });
+  assert.equal(neverStarted.upstreamSessionId, '');
+  assert.equal(bound, '', 'remove the provisional binding when stopped before launch');
   assert.equal(inputs.length, 2);
   assert.equal((await new ClaudeCodeAdapter({ resolve: () => null }).verify()).status, 'not_installed');
   assert.equal((await new ClaudeCodeAdapter({ resolve: () => command, status: async () => false, query }).verify()).status, 'signed_out');
+  const probe = (output: object, code: number) => new ClaudeCodeAdapter({
+    resolve: () => ({ source: 'fixture', command: process.execPath, args: ['-e', `console.log(${JSON.stringify(JSON.stringify(output))}); process.exitCode = ${code}`, '--'] }),
+    query,
+  }).verify();
+  assert.equal((await probe({ loggedIn: false }, 1)).status, 'signed_out');
+  assert.equal((await probe({ loggedIn: true }, 0)).status, 'ready');
+  assert.equal((await probe({}, 0)).status, 'error');
+  assert.equal((await probe({}, 2)).status, 'error');
   await adapter.shutdown();
   // Import the installed real SDK without invoking query or launching the CLI.
   const load = new Function('return import("@prometheus/claude-driver")');

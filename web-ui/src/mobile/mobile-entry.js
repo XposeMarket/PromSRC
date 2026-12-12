@@ -30,6 +30,14 @@ function loadExternalScript(src) {
   });
 }
 
+window.__PROM_ENSURE_QR = () => window.__PROM_QR_READY ||= loadExternalScript('/vendor/jsqr/jsQR.js').then(result => {
+  if (!result.ok) {
+    document.querySelector('script[src="/vendor/jsqr/jsQR.js"]')?.remove();
+    window.__PROM_QR_READY = null;
+  }
+  return result;
+});
+
 // Pairing and secondary routes do not need the markdown vendor payload. Chat
 // starts it in parallel with its owner chunk and rerenders when it is ready.
 window.__PROM_ENSURE_MARKDOWN_LIBS = () => {
@@ -50,3 +58,13 @@ window.__PROM_MOBILE_ROUTER_READY = import('./mobile-router.js').catch((error) =
   console.error('[mobile] router import failed:', error);
   throw error;
 });
+
+// WebKit can re-request modulepreload hints on dynamic import. Start only the
+// inert renderer factories here; the router still owns mounting and pairing.
+try {
+  if (localStorage.getItem('pm_device_token') && !new URLSearchParams(location.search).has('pair')
+      && /^(?:#mobile(?:\/chat(?:\/.*)?)?)?$/.test(location.hash) && /^\/mobile\/?$/.test(location.pathname)) {
+    void Promise.allSettled([import('./mobile-chat-page-runtime.js'), import('./mobile-chat-renderer-runtime.js'),
+      import('../features/chat/questions/question-controller.js'), import('../features/chat/questions/mobile-question-transport.js')]);
+  }
+} catch { /* Private storage unavailable: normal router path. */ }

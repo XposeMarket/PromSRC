@@ -115,6 +115,7 @@ export class OllamaClient {
       onModelEvent?: (event: ModelStreamEvent) => void;
       onWorkerStage?: (stage: string, fields?: Record<string, number | string | boolean>) => void;
       cacheWorkload?: string;
+      turnUserOrdinal?: number;
       workerPriority?: 'interactive' | 'background';
       abortSignal?: AbortSignal;
       omitIntradayNotes?: boolean;
@@ -138,6 +139,7 @@ export class OllamaClient {
       abortSignal: options?.abortSignal,
       omitIntradayNotes: options?.omitIntradayNotes,
       cacheWorkload: options?.cacheWorkload,
+      turnUserOrdinal: options?.turnUserOrdinal,
     });
     if (!areModelCallWorkersEnabled()) return direct();
     const identity = getProviderRuntimeIdentity(activeProvider);
@@ -161,6 +163,7 @@ export class OllamaClient {
         speed: options?.speed,
         omitIntradayNotes: options?.omitIntradayNotes,
         cacheWorkload: options?.cacheWorkload,
+        turnUserOrdinal: options?.turnUserOrdinal,
       },
     };
     try {
@@ -266,6 +269,7 @@ export class OllamaClient {
       abortSignal?: AbortSignal;
       /** Per-call provider override — used by switch_model tool for turn-scoped routing. Does NOT mutate global config. */
       provider?: LLMProvider;
+      turnUserOrdinal?: number;
       /** Strip [TODAY_NOTES] from system prompt — set when switch_model is active to reduce context bloat. */
       omitIntradayNotes?: boolean;
       usageContext?: { sessionId?: string; agentId?: string; traceId?: string; promptManifest?: RuntimePromptManifestContext };

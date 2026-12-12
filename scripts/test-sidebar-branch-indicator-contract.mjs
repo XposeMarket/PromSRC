@@ -27,7 +27,8 @@ assert.match(desktopBootstrap, /renderSidebarBranchIndicator\(session, 'default'
 assert.match(desktopBootstrap, /const branch = renderSidebarBranchIndicator\(s, 'priority'\)/);
 assert.match(desktopBootstrap, /function renderPriorityProviderLogo\(session\)/);
 assert.match(desktopBootstrap, /\$\{renderPriorityProviderLogo\(s\)\}/);
-assert.match(desktopBootstrap, /ensureSidebarBranchMetadata\(activeSessions\.slice\(0, 80\)\)/);
+// test-desktop-sidebar-work.mjs renders Priority and checks the exact metadata batch.
+assert.match(desktopBootstrap, /function ensureSidebarBranchMetadata[\s\S]*?\.slice\(0, 80\)/);
 
 assert.match(componentsCss, /\.chat-session-top-meta\s*\{/);
 assert.match(componentsCss, /\.sidebar-branch-indicator\s*\{/);

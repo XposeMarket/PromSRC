@@ -619,7 +619,7 @@ function _wireDrawerSwipeGesture() {
   };
 }
 export async function refreshMobileDrawerSessions({ force = false } = {}) {
-  if (!_drawerEl || !_drawerCallbacks) return;
+  if (!_drawerEl || !_drawerCallbacks || window.__pmMobilePairingActive || !_isDrawerOpen()) return;
   if (_drawerSearch) return;
   if (_drawerRefreshing && !force) return;
   _drawerRefreshing = true;
@@ -1794,10 +1794,11 @@ function _mountDrawerGatewayFilterPanel() {
 export function createMobileShell({ activeTab, onNavigate, onNewChat, onOpenSession, loadSessions, searchSessions }) {
   const root = document.getElementById('mobile-root');
   _shellOnNavigate = onNavigate;
-  initHarnessSidebar({
+  if (!window.__pmMobilePairingActive) initMobileModelBadge();
+  if (!window.__pmMobilePairingActive) initHarnessSidebar({
     surface: 'mobile',
     request: mobileGatewayFetch,
-    rerender: () => { if (_drawerEl?.isConnected && _drawerCallbacks) _renderDrawerSessions({ ..._drawerCallbacks, preserveScroll: true }).catch(() => {}); },
+    rerender: () => { if (_isDrawerOpen() && _drawerEl?.isConnected && _drawerCallbacks) _renderDrawerSessions({ ..._drawerCallbacks, preserveScroll: true }).catch(() => {}); },
     newChat: async () => { closeDrawer(); await _drawerCallbacks?.onNewChat?.(); },
   });
   const existingApp = root?.querySelector(':scope > #pm-app');
@@ -1977,13 +1978,12 @@ export function createMobileShell({ activeTab, onNavigate, onNewChat, onOpenSess
   // can re-render the session list later (e.g. when the drawer is reopened after
   // a new chat was created). Without this, refreshMobileDrawerSessions() early-returns.
   _drawerCallbacks = { onOpenSession, loadSessions, searchSessions, onNewChat };
-  _renderDrawerSessions({ onOpenSession, loadSessions, searchSessions, onNewChat });
+  // openDrawer reconciles the latest list; a closed drawer must not probe all PCs.
   _wireDrawerPullToRefresh();
   _wireDrawerSwipeGesture();
 
   document.addEventListener('keydown', _escHandler, { passive: true });
   _renderInstallSlot();
-  initMobileModelBadge();
 
   // Page slot (header + body live in here, replaced per page)
   const page = el(`<div class="pm-page" id="pm-page" style="display:flex;flex-direction:column;flex:1;min-height:0;"></div>`);
@@ -2541,7 +2541,7 @@ function _renderDrawerSearchState({ onOpenSession, loadSessions, searchSessions,
     sessions.hidden = false;
     results.hidden = true;
     list.innerHTML = '';
-    _renderDrawerSessions({ onOpenSession, loadSessions, searchSessions, onNewChat });
+    if (_isDrawerOpen()) _renderDrawerSessions({ onOpenSession, loadSessions, searchSessions, onNewChat });
     return;
   }
 
@@ -3496,7 +3496,7 @@ function _isDrawerOpen() {
 }
 
 export function openDrawer() {
-  if (!_drawerEl || !_scrimEl) return;
+  if (!_drawerEl || !_scrimEl || window.__pmMobilePairingActive) return;
   if (_drawerCloseResetTimer) {
     // Reopened before the previous close finished: apply its pending reset now.
     clearTimeout(_drawerCloseResetTimer);
@@ -3513,13 +3513,8 @@ export function openDrawer() {
     // The previously rendered list stays visible while the drawer slides in.
     _drawerOpenWorkTimers = [
       setTimeout(() => {
-        if (_isDrawerOpen() && _drawerCallbacks) _renderDrawerSessions(_drawerCallbacks).catch(() => {});
-      }, settleMs),
-      // Always reconcile against the gateway when the drawer opens. A recovered
-      // run may have changed state while the mobile client was disconnected.
-      setTimeout(() => {
         if (_isDrawerOpen()) refreshMobileDrawerSessions({ force: true }).catch(() => {});
-      }, settleMs + 180),
+      }, settleMs),
     ];
   }
 }

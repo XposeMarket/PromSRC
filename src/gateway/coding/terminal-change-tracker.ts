@@ -1,4 +1,5 @@
 import { gitStatusArgs, parseGitStatus } from './git-status';
+import { batchDiffs, visitHeadBlobs, type DiffInput } from './terminal-git-batch';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -50,6 +51,15 @@ interface FileFingerprint {
   baselineKind: 'git-head' | 'turn-snapshot' | 'none';
   baselineId?: string;
   baselineSnapshot?: WorkspaceSnapshotRecord;
+}
+
+interface PendingChange {
+  path: string;
+  displayPath: string;
+  status: TerminalWorkspaceChangeStatus;
+  before?: FileFingerprint;
+  after?: FileFingerprint;
+  oldPath?: string;
 }
 
 interface FileMapCapture {
@@ -786,15 +796,25 @@ export class TerminalWorkspaceTracker {
    * blob at begin, so add that entry with a content fingerprint compatible
    * with fileFingerprint() (keeps rename pairing and no-op detection exact).
    */
-  private synthesizeHeadBaselines(candidates: Set<string>): void {
-    if (!this.gitRoot || !this.baselineHead) return;
+  private synthesizeHeadBaselines(candidates: Set<string>, cache: Map<string, Buffer>): void {
+    const root = this.gitRoot;
+    if (!root || !this.baselineHead) return;
+    const needed: string[] = [];
     for (const relativeToGit of candidates) {
-      const absolute = path.resolve(this.gitRoot, relativeToGit);
+      const absolute = path.resolve(root, relativeToGit);
       const key = compareKey(absolute);
       if (this.baseline.files.has(key) || this.missingBaselines.has(key)) continue;
       if (!isInside(this.workspacePath, absolute) || excludedFilePath(path.relative(this.workspacePath, absolute))) continue;
-      const content = readGitHeadContent(this.gitRoot, this.baselineHead, normalizeRelative(relativeToGit));
-      if (!content) continue;
+      needed.push(normalizeRelative(relativeToGit));
+    }
+    let remaining = MAX_HASH_BYTES;
+    visitHeadBlobs(root, this.baselineHead, needed, MAX_DIFF_BYTES, file => readGitHeadContent(root, this.baselineHead, file), (file, content) => {
+      const absolute = path.resolve(root, file);
+      const key = compareKey(absolute);
+      if (content.length <= remaining) {
+        cache.set(key, Buffer.from(content));
+        remaining -= content.length;
+      }
       this.baseline.files.set(key, {
         absolutePath: absolute,
         relativePath: normalizeRelative(path.relative(this.workspacePath, absolute)),
@@ -806,7 +826,7 @@ export class TerminalWorkspaceTracker {
         tracked: true,
         baselineKind: 'git-head',
       });
-    }
+    });
   }
 
   /**
@@ -824,6 +844,7 @@ export class TerminalWorkspaceTracker {
       };
     }
     this.finalized = true;
+    const headContents = new Map<string, Buffer>();
     let after: FileMapCapture;
     if (options.unchanged) {
       after = this.baseline;
@@ -836,7 +857,7 @@ export class TerminalWorkspaceTracker {
         ...gitChangedSince(this.gitRoot, this.baselineHead, headNow),
       ]);
       after = captureGitFiles(this.workspacePath, this.gitRoot, this.baselineHead, new Set<string>(), this.commandPathHints, candidates);
-      this.synthesizeHeadBaselines(candidates);
+      this.synthesizeHeadBaselines(candidates, headContents);
     } else {
       // Files under managed roots that the baseline captured explicitly (a
       // hinted skill file, possibly from a reused earlier baseline) must be
@@ -847,7 +868,13 @@ export class TerminalWorkspaceTracker {
       after = captureDirectoryFiles(this.workspacePath, '', [...this.commandPathHints, ...managedKnown], this.managedRoots);
     }
     if (!options.unchanged) this.afterCapture = after;
-    const changes: TerminalWorkspaceChange[] = [];
+    // Pair and order everything, but never spawn Git to preview discarded rows.
+    const changes = new Map<string, PendingChange>();
+    const add = (before: FileFingerprint | undefined, after: FileFingerprint | undefined, status: TerminalWorkspaceChangeStatus, oldPath?: string) => {
+      const file = after || before!;
+      const current = file.absolutePath;
+      changes.set(compareKey(current), { before, after, path: current, displayPath: displayPath(this.workspacePath, current), status, oldPath });
+    };
     const beforeByFingerprint = new Map<string, FileFingerprint[]>();
     const afterByFingerprint = new Map<string, FileFingerprint[]>();
     for (const file of this.baseline.files.values()) {
@@ -898,22 +925,22 @@ export class TerminalWorkspaceTracker {
         const afterFile = newOnly[index];
         pairedRemoved.add(compareKey(beforeFile.absolutePath));
         pairedAdded.add(compareKey(afterFile.absolutePath));
-        changes.push(this.buildChange(beforeFile, afterFile, 'renamed', beforeFile.absolutePath));
+        add(beforeFile, afterFile, 'renamed', beforeFile.absolutePath);
       }
     }
 
     for (const [key, beforeFile] of this.baseline.files.entries()) {
       const afterFile = after.files.get(key);
       if (!afterFile || beforeFile.fingerprint === afterFile.fingerprint || pairedRemoved.has(key)) continue;
-      changes.push(this.buildChange(beforeFile, afterFile, 'modified'));
+      add(beforeFile, afterFile, 'modified');
     }
     for (const [key, file] of added.entries()) {
       if (pairedAdded.has(key)) continue;
-      changes.push(this.buildChange(this.missingBaselines.get(key), file, 'added'));
+      add(this.missingBaselines.get(key), file, 'added');
     }
     for (const [key, file] of removed.entries()) {
       if (pairedRemoved.has(key)) continue;
-      changes.push(this.buildChange(file, undefined, 'deleted'));
+      add(file, undefined, 'deleted');
     }
 
     const snapshots = [
@@ -922,9 +949,8 @@ export class TerminalWorkspaceTracker {
       ...uniqueSnapshots(Array.from(this.missingBaselines.values())),
     ].filter((value): value is WorkspaceSnapshotRef => Boolean(value));
     const dedupedSnapshots = Array.from(new Map(snapshots.map((ref) => [ref.id, ref])).values());
-    const dedupedChanges = Array.from(new Map(changes.map((change) => [compareKey(change.path), change])).values())
-      .sort((a, b) => a.displayPath.localeCompare(b.displayPath));
-    const reportedChanges = dedupedChanges.slice(0, MAX_REPORTED_CHANGES);
+    const dedupedChanges = Array.from(changes.values()).sort((a, b) => a.displayPath.localeCompare(b.displayPath));
+    const reportedChanges = this.previewChanges(dedupedChanges.slice(0, MAX_REPORTED_CHANGES), headContents);
     const touched = new Set(reportedChanges.flatMap(c => [c.path, ...(c.oldPath ? [c.oldPath] : [])]).map(compareKey));
     // Never re-read a terminal result to decide what the command produced. Its after-scan
     // observed individual files, not a full directory restore scope or a partial hash.
@@ -949,32 +975,50 @@ export class TerminalWorkspaceTracker {
     };
   }
 
-  private buildChange(before: FileFingerprint | undefined, after: FileFingerprint | undefined, status: TerminalWorkspaceChangeStatus, oldPath?: string): TerminalWorkspaceChange {
-    const currentPath = after?.absolutePath || before?.absolutePath || '';
-    const beforeContent = before
-      ? (before.baselineSnapshot?.kind === 'directory'
-        ? readDirectorySnapshotContent(before.baselineSnapshot, before.absolutePath)
-        : before.baselineSnapshot ? readSnapshotContent(before.baselineSnapshot, before.absolutePath) : this.gitRoot && before.baselineKind === 'git-head'
-        ? readGitHeadContent(this.gitRoot, this.baselineHead, normalizeRelative(path.relative(this.gitRoot, before.absolutePath)))
-        : readFileContent(before.absolutePath))
-      : null;
-    const afterContent = after ? readFileContent(after.absolutePath) : null;
-    const binary = isBinary(beforeContent, afterContent);
-    const diff = binary ? '' : makeDiff(displayPath(this.workspacePath, currentPath), beforeContent, afterContent);
-    const stats = diffStats(diff);
-    const baselineKind = before?.baselineKind || 'none';
-    return {
-      path: currentPath,
-      displayPath: displayPath(this.workspacePath, currentPath),
-      status,
-      insertions: stats.insertions,
-      deletions: stats.deletions,
-      ...(oldPath && status === 'renamed' ? { oldPath } : {}),
-      ...(diff ? { diffPreview: diff.slice(0, MAX_DIFF_PREVIEW) } : {}),
-      ...(binary || stats.binary ? { binary: true } : {}),
-      baselineKind,
-      ...(before?.baselineId ? { baselineId: before.baselineId } : {}),
-    };
+  private previewChanges(rows: PendingChange[], cache: Map<string, Buffer>): TerminalWorkspaceChange[] {
+    const result: TerminalWorkspaceChange[] = [];
+    const root = this.gitRoot;
+    for (let start = 0; start < rows.length;) {
+      let bytes = 0, end = start;
+      while (end < rows.length && bytes < 3 * 1024 * 1024) {
+        const { before, after } = rows[end++];
+        bytes += (before?.size || 0) + (after?.size || 0);
+      }
+      const group = rows.slice(start, end);
+      start = end;
+      const uncached = new Map<string, Buffer>();
+      if (root) {
+        const paths = group.flatMap(({ before }) => before?.baselineKind === 'git-head' && !cache.has(compareKey(before.absolutePath))
+          ? [normalizeRelative(path.relative(root, before.absolutePath))] : []);
+        visitHeadBlobs(root, this.baselineHead, paths, MAX_DIFF_BYTES, file => readGitHeadContent(root, this.baselineHead, file),
+          (file, data) => uncached.set(compareKey(path.resolve(root, file)), data));
+      }
+      const pairs: DiffInput[] = [];
+      const indices = group.map(({ before, after, displayPath: display }) => {
+        const a = !before ? null : before.baselineSnapshot?.kind === 'directory'
+          ? readDirectorySnapshotContent(before.baselineSnapshot, before.absolutePath)
+          : before.baselineSnapshot ? readSnapshotContent(before.baselineSnapshot, before.absolutePath)
+          : root && before.baselineKind === 'git-head' ? cache.get(compareKey(before.absolutePath)) || uncached.get(compareKey(before.absolutePath)) || null
+          : readFileContent(before.absolutePath);
+        const b = after ? readFileContent(after.absolutePath) : null;
+        if (isBinary(a, b)) return -1;
+        if ((a || Buffer.alloc(0)).equals(b || Buffer.alloc(0))) return -2;
+        return pairs.push({ display, before: a, after: b }) - 1;
+      });
+      const diffs = batchDiffs(pairs, MAX_DIFF_BYTES);
+      group.forEach(({ before, status, path, displayPath, oldPath }, i) => {
+        const index = indices[i], pair = pairs[index];
+        const diff = index === -1 ? '' : index === -2 ? '\n' : diffs.get(index) ?? makeDiff(displayPath, pair.before, pair.after);
+        const stats = diffStats(diff);
+        result.push({ path, displayPath, status, insertions: stats.insertions, deletions: stats.deletions,
+          ...(oldPath && status === 'renamed' ? { oldPath } : {}),
+          ...(diff ? { diffPreview: diff.slice(0, MAX_DIFF_PREVIEW) } : {}),
+          ...(index === -1 || stats.binary ? { binary: true } : {}),
+          baselineKind: before?.baselineKind || 'none', ...(before?.baselineId ? { baselineId: before.baselineId } : {}),
+        });
+      });
+    }
+    return result;
   }
 }
 
