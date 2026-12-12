@@ -766,7 +766,7 @@ export async function refreshMobileModelBadge(force = false, modelChangeDetail =
   // mobile_default draft route is only a temporary per-chat override; keeping
   // it here would immediately overwrite the new global model with the old
   // header label and stale reasoning level.
-  if (String(modelChangeDetail?.sourceEventType || '') === 'main_model_changed') {
+  if (String(modelChangeDetail?.sourceEventType || '') === 'main_model_changed' && modelChangeDetail?.source !== 'chat_override') {
     _mobileDraftModelRoute = null;
     _rememberChatRoute('', null);
     _llmCache = null;

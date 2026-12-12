@@ -6,8 +6,13 @@
 
 const COMPLETE_RE = /\[ONBOARDING_COMPLETE\]\s*([\s\S]*?)\s*\[\/ONBOARDING_COMPLETE\]/;
 
-export function showMeetPanel() {
-  return new Promise((resolve) => {
+export function showMeetPanel({devTest = false} = {}) {
+  async function complete() {
+    if (devTest) return;
+    const r = await fetch('/api/onboarding/meet/complete', { method: 'POST', signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error('Could not save the introduction.');
+  }
+  return new Promise((resolve, reject) => {
     const root = document.createElement('div');
     root.id = 'prom-onboarding-root';
     root.innerHTML = `
@@ -60,29 +65,37 @@ export function showMeetPanel() {
     }
 
     skipBtn.addEventListener('click', async () => {
-      try { await fetch('/api/onboarding/meet/complete', { method: 'POST' }); } catch {}
+      startBtn.disabled = skipBtn.disabled = true;
+      try { await complete(); } catch {
+        skipBtn.textContent = 'Could not save. Retry skip';
+        startBtn.disabled = skipBtn.disabled = false;
+        return;
+      }
       dismiss();
       resolve(null);
     });
 
     startBtn.addEventListener('click', async () => {
-      startBtn.disabled = true;
+      startBtn.disabled = skipBtn.disabled = true;
       startBtn.textContent = 'Setting up…';
       let sessionId;
       try {
-        const r = await fetch('/api/onboarding/meet/start', { method: 'POST' });
+        const r = await fetch('/api/onboarding/meet/start', { method: 'POST', signal: AbortSignal.timeout(20000) });
         if (!r.ok) throw new Error('meet/start failed: ' + r.status);
         const data = await r.json();
         sessionId = data.sessionId;
       } catch (e) {
         console.warn('[onboarding] could not start meet:', e);
-        startBtn.disabled = false;
+        startBtn.disabled = skipBtn.disabled = false;
         startBtn.textContent = 'Try again';
         return;
       }
       dismiss();
-      const profile = await driveMeetSession(sessionId);
-      resolve(profile);
+      try {
+        const profile = await driveMeetSession(sessionId);
+        await complete();
+        resolve(profile);
+      } catch (error) { reject(error); }
     });
   });
 }
@@ -91,7 +104,7 @@ export function showMeetPanel() {
 // chat UI, switches to it, kicks off the conversation, listens for widget
 // answers and for the completion block, then resolves.
 function driveMeetSession(sessionId) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     // Register the session in the chat UI so it shows up in the sidebar.
     window.chatSessions = window.chatSessions || [];
     if (!window.chatSessions.find(s => s.id === sessionId)) {
@@ -117,14 +130,16 @@ function driveMeetSession(sessionId) {
       const { slot, value } = ev?.detail || {};
       if (!value) return;
       const text = slot ? `[${slot}] ${value}` : String(value);
-      sendUserMessage(text, sessionId);
+      if (window.activeChatSessionId === sessionId) sendUserMessage(text, sessionId).catch(fail);
     };
     window.addEventListener('prom-onboarding-answer', widgetHandler);
 
     // Watch the active session's history for the [ONBOARDING_COMPLETE] block.
     let resolved = false;
+    const deadline = Date.now() + 15 * 60_000;
     const pollTimer = setInterval(() => {
       if (resolved) return;
+      if (window.activeChatSessionId !== sessionId || Date.now() >= deadline) return fail();
       const sess = (window.chatSessions || []).find(s => s.id === sessionId);
       if (!sess?.history) return;
       // Only assistant turns can emit the marker.
@@ -145,24 +160,29 @@ function driveMeetSession(sessionId) {
       }
     }, 1500);
 
-    function finish(profile) {
+    function fail() { finish(null, true); }
+    function finish(profile, failed = false) {
       if (resolved) return;
       resolved = true;
       clearInterval(pollTimer);
       window.removeEventListener('prom-onboarding-answer', widgetHandler);
-      fetch('/api/onboarding/meet/complete', { method: 'POST' }).catch(() => {});
+      clearTimeout(kickoff);
+      if (failed) return reject(new Error('The introduction did not finish.'));
       resolve(profile);
     }
 
     // Kick off the conversation. A short trigger message gets Prom started; the
     // server-side onboarding system prompt does the rest.
-    setTimeout(() => sendUserMessage('Hi!', sessionId), 350);
+    const kickoff = setTimeout(() => {
+      if (window.activeChatSessionId !== sessionId) return fail();
+      sendUserMessage('Hi!', sessionId).catch(fail);
+    }, 350);
   });
 }
 
 // Fills the chat input and triggers send. Falls back to direct fetch if the
 // chat UI isn't available for some reason.
-function sendUserMessage(text, sessionId) {
+async function sendUserMessage(text, sessionId) {
   if (window.activeChatSessionId !== sessionId) {
     window.activeChatSessionId = sessionId;
     if (typeof window.syncActiveChat === 'function') window.syncActiveChat();
@@ -171,15 +191,15 @@ function sendUserMessage(text, sessionId) {
   if (input && typeof window.sendChat === 'function') {
     input.value = text;
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    try { window.sendChat(); return; }
-    catch (e) { console.warn('[onboarding] sendChat failed:', e); }
+    return window.sendChat();
   }
   // Fallback: hit /api/chat directly. The transcript won't auto-render, but
   // the backend still processes it and the polling watcher will pick up the
   // completion block via the synced session history.
-  fetch('/api/chat', {
+  const response = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: text, sessionId }),
-  }).catch(e => console.warn('[onboarding] direct chat post failed:', e));
+  });
+  if (!response.ok) throw new Error('Could not start the chat.');
 }

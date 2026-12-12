@@ -5,9 +5,8 @@ import path from 'path';
 import { resolveGatewayRestartScope } from '../../../runtime/supervisor-restart-request';
 import { lockFreeGitReadOptions } from '../../../runtime/git-read';
 import { getConfig, getAgentById } from '../../../config/config';
-import { mainChatRoutePatch } from '../../../config/main-chat-route.js';
+import { switchCurrentChatModel } from '../../chat/chat-model-route';
 import { parseProviderModelRef } from '../../../agents/model-routing.js';
-import { resetProvider } from '../../../providers/factory.js';
 import { handleRequestToolCategory } from '../../tool-category-request';
 import { appendAuditEntry } from '../../audit-log';
 import { getMCPManager } from '../../mcp-manager';
@@ -17,7 +16,7 @@ import { listManagedTeams, getManagedTeam, appendTeamRoomMessage, updateTeamMemb
 import { scheduleTeamMemberAutoWake } from '../../teams/team-member-room';
 import { routeTeamEvent } from '../../teams/team-event-router';
 import { getSessionChannelHint } from '../../comms/broadcaster';
-import { addMessage, flushSession, getChatModelRoute, setChatModelRoute } from '../../session';
+import { addMessage, flushSession } from '../../session';
 import { buildConnectorStatus } from '../../tool-builder';
 import { readRawToolResultRange } from '../../tool-result-envelope';
 import { ensurePrometheusExtensionRuntimeLoaded } from '../../../extensions/extension-bootstrap';
@@ -872,20 +871,8 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           }
 
           try {
-            const cm = getConfig();
-            const current = cm.getConfig() as any;
-            cm.updateConfig(mainChatRoutePatch(current, { provider: parsed.providerId, model: parsed.model }) as any);
-            resetProvider();
-            // A per-chat route (mobile/desktop model selector) outranks the global
-            // Main Chat route. Without updating it, the switch reports success but
-            // this chat keeps running on its old model.
-            let chatRouteUpdated = false;
-            try {
-              if (sessionId && getChatModelRoute(sessionId)) {
-                setChatModelRoute(sessionId, { providerId: parsed.providerId, model: parsed.model } as any);
-                chatRouteUpdated = true;
-              }
-            } catch { /* no live session for this caller */ }
+            switchCurrentChatModel(sessionId, parsed);
+            const chatRouteUpdated = true;
             return {
               name,
               args,
@@ -896,7 +883,7 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
                 model: parsed.model,
                 reason: reason || null,
                 chat_route_updated: chatRouteUpdated,
-                note: 'Main Chat Agent route updated; the next model call in this live chat will use it.',
+                note: 'Only this chat changed. The new route takes effect next turn.',
               }, null, 2),
               error: false,
             };

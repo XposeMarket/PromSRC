@@ -52,14 +52,14 @@ async function postJson(url, body = {}) {
 }
 
 async function runTutorial(opts) {
-  if (!opts?.devTest) await postJson('/api/onboarding/tutorial-shown');
+  if (!opts?.devTest && !await postJson('/api/onboarding/tutorial-shown')) throw new Error('Could not save the tour start.');
   const reason = await showTutorial();
-  if (!opts?.devTest) await postJson('/api/onboarding/tutorial-complete', { skipped: reason === 'skipped' });
+  if (!opts?.devTest && !await postJson('/api/onboarding/tutorial-complete', { skipped: reason === 'skipped' })) throw new Error('Could not save tour progress.');
   return reason;
 }
 
-async function runMeetAndGreet() {
-  const profile = await showMeetPanel();
+async function runMeetAndGreet(opts) {
+  const profile = await showMeetPanel(opts);
   window.__promOnboardingProfile = profile || {};
 }
 
@@ -96,10 +96,15 @@ async function runFlow(opts = {}) {
         current = DEV_ORDER[DEV_ORDER.indexOf(current) + 1] || 'done';
       } else {
         const next = await fetchJson('/api/onboarding/status?surface=' + surface(), undefined, 2, 200);
-        if (!next || next.nextStep === current) break; // never loop on a step that didn't persist
+        if (!next?.nextStep || next.nextStep === current) throw new Error('Could not confirm setup progress.');
         current = next.nextStep;
       }
     }
+  } catch (error) {
+    const message = `${error.message || 'Setup paused.'} Reload to resume setup.`;
+    if (typeof window.showToast === 'function') window.showToast('Setup paused', message, 'warn', 9000);
+    else window.alert(message);
+    return { ran: false, reason: 'setup_paused' };
   } finally {
     document.body.classList.remove('prom-onboarding-active');
   }

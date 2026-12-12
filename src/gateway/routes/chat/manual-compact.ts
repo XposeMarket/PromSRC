@@ -35,7 +35,12 @@ export async function requestManualCompact(sid: string, body: ManualCompactReque
   const prior = getSession(sid).history.find(m => m.messageId === statusId && m.messageKind === 'manual_compact_status');
   if (prior?.compactStatus && prior.compactStatus !== 'running') return { status: prior.compactStatus, message: prior.content };
   // A running row with no in-memory owner is orphaned: heal it terminal and never replay it as running.
-  if (prior && !owner) { prior.compactStatus = 'failed'; prior.content = compactLabels.failed; flushSession(sid); return { status: 'failed', message: compactLabels.failed }; }
+  if (prior && !owner) { prior.compactStatus = 'failed'; prior.content = compactLabels.failed;
+    if (!flushSession(sid)) {
+      prior.compactStatus = 'running'; prior.content = compactLabels.running;
+      throw new Refused(503, 'Could not save compaction status.');
+    }
+    return { status: 'failed', message: compactLabels.failed }; }
   if (owner || session.mainChatGoal?.status === 'active' || mobileQueueBlocksNewTurn(sid)
     || [...listLiveRuntimes(), ...listInterruptedRuntimes()].some(r => r.sessionId === sid && (r.kind === 'main_chat' || r.kind === 'main_chat_goal')))
     throw new Refused(409, COMPACT_BUSY);
@@ -70,12 +75,17 @@ export async function requestManualCompact(sid: string, body: ManualCompactReque
         } finally { admission.release(); }
       } catch (error) { console.warn('[manual-compact] Compaction unavailable:', (error as Error).message); }
     }
+    // recordSessionCompaction already committed the success row and checkpoint atomically.
+    if (result === 'success') return { status: result, message: compactLabels.success };
     // Settle the durable row by id, never the (possibly replaced) object captured at start.
     const hist = getSession(sid).history;
     let row = hist.find(m => m.messageId === statusId && m.messageKind === 'manual_compact_status');
     if (!row) { row = { role: 'assistant', messageKind: 'manual_compact_status', messageId: statusId, compactStatus: result, content: compactLabels[result], timestamp: Date.now() }; hist.push(row); }
     row.compactStatus = result; row.content = compactLabels[result];
-    if (!flushSession(sid)) throw new Refused(503, 'Could not persist compaction status. Reload the conversation to check it.');
+    if (!flushSession(sid)) {
+      row.compactStatus = 'running'; row.content = compactLabels.running;
+      throw new Refused(503, 'Could not persist compaction status. Reload the conversation to check it.');
+    }
     return { status: result, message: row.content };
   }).finally(() => { manualCompactions.delete(sid); mainChatTurnCoordinator.release(lease); });
   manualCompactions.set(sid, { id, done });

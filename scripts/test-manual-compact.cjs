@@ -119,7 +119,14 @@ async function main() {
     const id = sid('success');
     seed(id, 6);
     const before = session.getSession(id).history.length;
-    const out = await requestManualCompact(id, body('cmp-s1'));
+    let committedReceipts = 0;
+    session.setSessionWriteObserver(saved => {
+      if (saved === id && statusRow(id, 'cmp-s1')?.compactStatus === 'success') committedReceipts++;
+    });
+    let out;
+    try { out = await requestManualCompact(id, body('cmp-s1')); }
+    finally { session.setSessionWriteObserver(null); }
+    assert.equal(committedReceipts, 1, 'checkpoint and success receipt must share one required write');
     assert.equal(out.status, 'success');
     assert.equal(out.message, compactLabels.success);
     assert.equal(fake.calls.length, 1, 'exactly one provider call');

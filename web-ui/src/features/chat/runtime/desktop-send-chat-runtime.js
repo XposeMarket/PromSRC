@@ -1758,6 +1758,13 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
               const model = String(event.model || modelRef).trim();
               const provider = String(event.providerId || '').trim();
               const label = formatModelDisplayName(model || 'main model', provider);
+              if (event.source === 'chat_override') {
+                pushProgressLine(`Next turn in this chat: ${label}`);
+                window.refreshActiveChatModelRoute?.(thisSessionId, { force: true });
+                showToast('Model for next turn', modelRef, 'success', 5000);
+                renderIfViewingThisSession();
+                break;
+              }
               pushProgressLine(`Main chat model set to ${provider ? `${provider}/` : ''}${model}`);
               streamState.activeModelBadge = { label, reason: 'main chat default', provider };
               try { window.refreshActiveChatModelRoute?.(thisSessionId, { force: true }); } catch {}

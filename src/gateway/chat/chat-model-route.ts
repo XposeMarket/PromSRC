@@ -1,7 +1,7 @@
 import { getConfig } from '../../config/config';
 import { isKnownProviderId } from '../../providers/provider-registry.js';
 import { normalizeReasoningEffort, normalizeSpeed } from '../../providers/reasoning-capabilities';
-import { getChatModelRoute, type ChatModelRoute } from '../session';
+import { getChatModelRoute, setChatModelRoute, type ChatModelRoute } from '../session';
 import { captureTurnRouteSnapshot, type ResolvedTurnRouteSource, type TurnRouteSnapshot } from './turn-route-snapshot';
 
 export type ChatModelRouteState = {
@@ -128,4 +128,19 @@ export function validateChatModelRoute(route: Omit<ChatModelRoute, 'version' | '
     state.error = String(error?.message || error);
   }
   return state;
+}
+
+/** A live switch is a selector change, not a write to global Settings. */
+export function switchCurrentChatModel(sessionId: string | undefined, target: {providerId: string; model: string}) {
+  if (!sessionId?.trim()) throw new Error('A live chat is required to change models.');
+  const previous = resolveChatModelRouteSource(sessionId).state.effective;
+  const { providerId, model } = target;
+  const route = { providerId, model, ...(previous.providerId === providerId ? {
+    accountId: previous.accountId,
+    reasoningEffort: normalizeReasoningEffort(providerId, model, previous.reasoningEffort),
+    speed: normalizeSpeed(providerId, model, previous.speed),
+  } : {}) };
+  const checked = validateChatModelRoute(route);
+  if (checked.availability !== 'ready') throw new ChatModelRouteUnavailableError(checked);
+  return setChatModelRoute(sessionId, route);
 }

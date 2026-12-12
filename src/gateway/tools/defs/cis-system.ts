@@ -484,10 +484,7 @@ export function getCisSystemTools(): any[] {
       function: {
         name: 'set_current_model',
         description:
-          'Switch the current primary LLM provider/model for this live chat and persist it in .prometheus/config.json. ' +
-          'Use this when the user asks to switch the current AI/model now, e.g. "switch over to Grok 4.3" or "make GPT-5.5 the current model". ' +
-          'This updates llm.provider, llm.providers[provider].model, and models.primary; it is not an agent default/template change. ' +
-          'The next model call in the current turn and future turns will use the new current model.',
+          'Switch only this chat to provider/model starting next turn. Persists a per-chat override, not the global Main Chat default or agent templates. The current turn keeps its original route.',
         parameters: {
           type: 'object',
           required: ['model'],
