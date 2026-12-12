@@ -12,44 +12,46 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { ensureAgentWorkspace, getAgentById, getConfig } from '../../config/config';
+import { resolveAgentWorkspace, getAgentById, getConfig } from '../../config/config';
 
 function cleanToolList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return Array.from(new Set(value.map((entry) => String(entry || '').trim()).filter(Boolean)));
-}
-
-function readAgentConfigFile(agentId: string, agent: any): any | null {
-  const roots = new Set<string>();
-  try {
-    if (agent) roots.add(path.join(ensureAgentWorkspace(agent), 'config.json'));
-  } catch { /* best effort */ }
-  try {
-    const cfg = getConfig().getConfig() as any;
-    const workspaceRoot = String(cfg?.workspace?.path || getConfig().getWorkspacePath?.() || '').trim();
-    if (workspaceRoot) roots.add(path.join(workspaceRoot, '.prometheus', 'subagents', agentId, 'config.json'));
-  } catch { /* best effort */ }
-  roots.add(path.join(process.cwd(), '.prometheus', 'subagents', agentId, 'config.json'));
-  for (const file of roots) {
-    try {
-      if (!fs.existsSync(file)) continue;
-      return JSON.parse(fs.readFileSync(file, 'utf-8'));
-    } catch { /* try next root */ }
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.trim())) {
+    throw new Error('Invalid agent tool policy list.');
   }
-  return null;
+  return Array.from(new Set(value.map(item => item.trim())));
 }
 
-/**
- * Returns the agent's explicit tool allowlist, or undefined when the agent should get the
- * full main-chat tool system. The per-agent config.json wins over the agent definition.
- */
+/** Undefined means unrestricted. Never return it merely because a policy read failed. */
 export function resolveAgentToolFilter(agentId: string | undefined | null): string[] | undefined {
   const id = String(agentId || '').trim();
   if (!id) return undefined;
-  let agent: any = null;
-  try { agent = getAgentById(id); } catch { agent = null; }
-  const fromConfigFile = cleanToolList(readAgentConfigFile(id, agent)?.allowed_tools);
-  if (fromConfigFile.length > 0) return fromConfigFile;
-  const fromDefinition = cleanToolList(agent?.allowed_tools);
-  return fromDefinition.length > 0 ? fromDefinition : undefined;
+  try {
+    const agent = getAgentById(id);
+    const roots = new Set<string>();
+    if (agent) roots.add(path.join(resolveAgentWorkspace(agent), 'config.json'));
+    const cfg = getConfig();
+    const root = String(cfg.getConfig()?.workspace?.path || cfg.getWorkspacePath?.() || '').trim();
+    if (root) roots.add(path.join(root, '.prometheus', 'subagents', id, 'config.json'));
+    roots.add(path.join(process.cwd(), '.prometheus', 'subagents', id, 'config.json'));
+    for (const file of roots) {
+      let raw: string;
+      try { raw = fs.readFileSync(file, 'utf8'); }
+      catch (error: any) { if (error?.code === 'ENOENT') continue; throw error; }
+      const policy = JSON.parse(raw);
+      if (!policy || typeof policy !== 'object' || Array.isArray(policy)) throw new Error('Invalid policy');
+      const tools = cleanToolList(policy.allowed_tools);
+      if (tools.length) return tools;
+      if (!agent) {
+        if (!Array.isArray(policy.allowed_tools)) throw new Error('Unknown agent');
+        return undefined; // explicit empty list, not a failed lookup
+      }
+      break;
+    }
+    if (!agent) throw new Error('Unknown agent');
+    const fallback = cleanToolList('allowed_tools' in agent ? agent.allowed_tools : undefined);
+    return fallback.length ? fallback : undefined;
+  } catch {
+    throw new Error(`Cannot load tool policy for agent ${id}. Check the agent definition and config.json before retrying.`);
+  }
 }
