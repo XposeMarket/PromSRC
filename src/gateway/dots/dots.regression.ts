@@ -19,6 +19,9 @@ const DOT_AUTHOR = 'calpico-member-35613763';
 let seq = 0;
 const room: any[] = [];
 const sends: any[] = [];
+const pendingReplies: Promise<void>[] = [];
+const repliesArrived = () => Promise.all(pendingReplies.splice(0));
+process.exitCode = 1; // A stranded promise cannot pass by letting the process fall idle.
 /** Fault switches for the fake backend. */
 const flags = { dropPostAnswer: false, getStatus: 0, postStatus: 0, rejectOnce: 0, edgeBlock: false, htmlRejectStatus: 0, htmlRejectCount: 0 };
 let forcedRefreshes = 0;
@@ -69,8 +72,12 @@ room.push(msg('user-raul', 'thanks'));
     const mine = msg('user-raul', body.content.text, { request_id: body.request_id });
     room.push(mine);
     // The dot answers in two messages a moment later.
-    setTimeout(() => { room.push(msg(DOT_AUTHOR, 'On it.', { message_metadata: { turn_trigger: 'chatgpt_messaging' } })); }, 30);
-    setTimeout(() => { room.push(msg(DOT_AUTHOR, 'Done: PR #899 rebased.', { message_metadata: { turn_trigger: 'chatgpt_messaging' } })); }, 60);
+    for (const [delay, text] of [[30, 'On it.'], [60, 'Done: PR #899 rebased.']] as const) {
+      pendingReplies.push(new Promise<void>((resolve) => setTimeout(() => {
+        room.push(msg(DOT_AUTHOR, text, { message_metadata: { turn_trigger: 'chatgpt_messaging' } }));
+        resolve();
+      }, delay)));
+    }
     // The message was accepted, but the answer never reaches Prometheus.
     if (flags.dropPostAnswer) { flags.dropPostAnswer = false; throw new Error('socket hang up'); }
     return json({ message: mine });
@@ -165,10 +172,29 @@ let cursorCalls = 0;
   // No reply within the wait: honest pending text, the late reply arrives via sync.
   const quiet = new OpenAIDotsAdapter({ pollMs: 5, quietMs: 50, replyWaitMs: 1 });
   registry.setExternalAgentAdapterForTests(quiet, 'openai-dots');
-  const late = await runner.runExternalAgentTurn({ sessionId: sid, message: 'ping', sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
-  assert.equal(late.text, DOT_PENDING_TEXT);
-  await new Promise((r) => setTimeout(r, 120));
+  const statePath = path.join(require('../../config/config').getConfig().getConfigDir(), 'dots', 'state.json');
+  const rename = fs.promises.rename;
+  let release!: () => void, reached!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const ackBlocked = new Promise<void>((resolve) => { reached = resolve; });
+  const watchdog = setTimeout(() => { throw new Error('ping acknowledgement did not reach disk'); }, 15_000);
+  fs.promises.rename = async (from, to) => {
+    if (to === statePath && sends.at(-1)?.content.text === 'ping') { reached(); await hold; }
+    return rename(from, to);
+  };
+  try {
+    const late = await runner.runExternalAgentTurn({ sessionId: sid, message: 'ping', sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
+    assert.equal(late.text, DOT_PENDING_TEXT);
+    await Promise.all([ackBlocked, repliesArrived()]);
+    assert.equal((await sync.syncAllDots(true)).added, 0, 'poll waits out an unsaved acknowledgement');
+  } finally {
+    clearTimeout(watchdog);
+    fs.promises.rename = rename;
+    release();
+  }
+  await acked();
   assert.equal((await sync.syncAllDots(true)).added, 2);
+  assert.equal((await sync.syncAllDots(true)).added, 0, 'late replies appear exactly once');
 
   // A dot post that arrived before a turn is still mirrored afterwards (matched by id, not by time).
   registry.setExternalAgentAdapterForTests(adapter, 'openai-dots');
@@ -187,7 +213,22 @@ let cursorCalls = 0;
   await runner.runExternalAgentTurn({ sessionId: sid, message: 'plain words', sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
   assert.match(JSON.stringify(sends[sends.length - 1]), /plain words/);
   assert.doesNotMatch(JSON.stringify(sends[sends.length - 1]), /Project context from Prometheus|pnpm/);
-  await sync.syncAllDots(true);
+  // The previous turn has returned but its asynchronous acknowledgement is still pending.
+  // Start the next turn immediately and poll while it streams the second reply.
+  const beforeOverlap = session.getSession(sid).history.length;
+  let poll: ReturnType<typeof sync.syncAllDots> | undefined;
+  const next = await runner.runExternalAgentTurn({ sessionId: sid, message: 'next message', sendSSE: (event, data) => {
+    if (event === 'token' && /Done:/.test(data.text)) poll = sync.syncAllDots(true);
+  } }, session.getSessionExternalAgent(sid)!);
+  assert.equal(next.text, 'On it.\n\nDone: PR #899 rebased.');
+  assert.ok(poll, 'the next reply triggered a poll');
+  const overlap = await poll;
+  const appended = session.getSession(sid).history.length - beforeOverlap;
+  console.log(`dots overlap: poll added ${overlap.added}, chat appended ${appended}`);
+  assert.equal(overlap.added, 0, 'an earlier acknowledgement cannot release the next turn');
+  assert.equal(appended, 2, 'one user message and one combined reply');
+  await acked();
+  assert.equal((await sync.syncAllDots(true)).added, 0, 'the final acknowledgement suppresses replay');
 
   // A send whose answer was lost is not posted twice when the same message is sent again.
   flags.dropPostAnswer = true;
@@ -199,6 +240,7 @@ let cursorCalls = 0;
   assert.equal(room.filter((m) => m.content.text === 'dup check').length, 1);
   assert.match(retried.text, /Done: PR #899 rebased\./);
   // The user's own message never comes back as a ChatGPT message.
+  await acked();
   assert.equal((await sync.syncAllDots(true)).added, 0);
   assert.equal(session.getSession(sid).history.filter((m: any) => m.content === 'dup check' && m.channelLabel === 'ChatGPT').length, 0);
 
@@ -206,16 +248,17 @@ let cursorCalls = 0;
   flags.dropPostAnswer = true;
   const dropped2 = await runner.runExternalAgentTurn({ sessionId: sid, message: 'dup check two', sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
   assert.equal(dropped2.externalAgent.status, 'failed');
-  await new Promise((r) => setTimeout(r, 150));
+  await Promise.all([repliesArrived(), acked()]);
   assert.equal((await sync.syncAllDots(true)).added, 2, 'the sync shows the reply while the send is still unanswered');
   const retried2 = await runner.runExternalAgentTurn({ sessionId: sid, message: 'dup check two', sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
   assert.equal(sends.filter((body) => body.content.text === 'dup check two').length, 1);
   assert.equal(retried2.text, DOT_ALREADY_TEXT);
+  await acked();
   assert.equal((await sync.syncAllDots(true)).added, 0);
 
   const run = (message: string) => runner.runExternalAgentTurn({ sessionId: sid, message, sendSSE: () => undefined }, session.getSessionExternalAgent(sid)!);
   const posted = (text: string) => sends.filter((body) => body.content.text === text).length;
-  const settle = async () => { await new Promise((r) => setTimeout(r, 150)); await sync.syncAllDots(true); };
+  const settle = async () => { await Promise.all([repliesArrived(), acked()]); await sync.syncAllDots(true); };
 
   // A retry long after the lost answer is still not posted twice: an unanswered send has no time limit.
   flags.dropPostAnswer = true;
@@ -503,6 +546,13 @@ let cursorCalls = 0;
   assert.equal(listed(), true, 'turning OpenAI Dots back on lists the same chat again');
   store.updateExternalAgentEntry('openai-dots', { enabled: false });
 
+  await sync.flushDotsState();
+  // The real turn runner opens recall SQLite. Windows cannot unlink a live database.
+  const memory = require('../memory-index/index') as typeof import('../memory-index/index');
+  await memory.shutdownMemoryIndexRefreshWorker();
+  memory.closeSqliteMemoryConnections();
+  (require('../memory-index/recall-index') as typeof import('../memory-index/recall-index')).closeRecallIndex(process.env.PROMETHEUS_WORKSPACE_DIR!);
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   console.log('dots regression: ok (fake chatgpt.com backend, fixture sign-in)');
   process.exit(0);
 })().catch((error) => { console.error(error); process.exit(1); });
