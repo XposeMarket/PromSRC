@@ -202,10 +202,11 @@ fs.mkdirSync(process.env.PROMETHEUS_WORKSPACE_DIR, { recursive: true });
   agents.setExternalAgentStorePathForTests(path.join(root, 'external-agents.json'));
   agents.updateExternalAgentEntry('codex', { enabled: true, lastStatus: 'ready', lastStatusText: 'Connected' });
   const sent: string[] = [];
+  let interrupted = false;
   registry.setExternalAgentAdapterForTests({
     id: 'codex', name: 'Codex', tile: 'codex', capabilities: {},
     detect: async () => ({ found: true }), verify: async () => ({ status: 'ready' }), shutdown: async () => undefined,
-    runTurn: async (input: any) => { sent.push(input.text); input.onSessionBound?.('up_1'); return { upstreamSessionId: 'up_1', status: 'completed', finalText: 'ok' }; },
+    runTurn: async (input: any) => { sent.push(input.text); input.onSessionBound?.('up_1'); return { upstreamSessionId: 'up_1', status: interrupted ? 'interrupted' : 'completed', finalText: interrupted ? '' : 'ok' }; },
   } as any);
   try {
     const hsid = 'sess_projects_v2_harness_ctx';
@@ -247,6 +248,14 @@ fs.mkdirSync(process.env.PROMETHEUS_WORKSPACE_DIR, { recursive: true });
     assert.match(sent[5], /were removed\. Stop applying them\.[\s\S]*\n\nfifth$/, 'the agent is told the context was removed');
     await turn('sixth');
     assert.equal(sent[6], 'sixth', 'and is told only once');
+    store.updateProject(ctxProject.id, { instructions: 'Run the linter.' } as any);
+    interrupted = true;
+    await turn('stopped during setup');
+    interrupted = false;
+    await turn('retry');
+    assert.match(sent[8], /Run the linter\.[\s\S]*\n\nretry$/, 'a stopped turn may never have delivered the context');
+    await turn('continue');
+    assert.equal(sent[9], 'continue');
     const saved = (session.getSession(hsid).history || []).filter((m: any) => m.role === 'user').map((m: any) => String(m.content));
     assert.ok(saved.length > 0 && saved.every((text: string) => !text.includes('Project context from Prometheus')), 'the saved chat keeps only what the user typed');
   } finally {

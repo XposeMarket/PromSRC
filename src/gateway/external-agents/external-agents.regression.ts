@@ -221,6 +221,13 @@ async function main(): Promise<void> {
       assert.strictEqual(missing.upstreamMissing, true);
       assert.match(String(missing.error), /can't find this session/);
       assert.ok(!readLog().some((m) => m.method === 'thread/start'), 'a missing session is never silently replaced');
+      const configError = await restarted.runTurn({
+        sessionId: 's1', upstreamSessionId: 'bad-config', cwd: workspace, text: 'retry', signal: new AbortController().signal,
+        emit: () => undefined, requestUser: async () => ({ optionId: 'cancel' }),
+      });
+      assert.equal(configError.status, 'failed');
+      assert.equal(configError.upstreamMissing, undefined);
+      assert.match(String(configError.error), /configured profile not found/i);
       await restarted.shutdown();
     }
 

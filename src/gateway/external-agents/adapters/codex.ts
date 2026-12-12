@@ -141,7 +141,7 @@ function planLabel(planType: unknown): string {
 
 /** Codex error text when a stored thread id no longer exists. */
 export function looksLikeMissingThread(message: string): boolean {
-  return /not\s*found|no\s+such|unknown\s+thread|does\s+not\s+exist|no rollout|missing/i.test(String(message || ''));
+  return /\b(?:no rollout found for thread|(?:unknown|missing|no such) thread\b|thread(?: id)?(?: [\da-f-]+)? (?:not found|does not exist|is missing))\b/i.test(message);
 }
 
 export class CodexAdapter implements ExternalAgentAdapter {
