@@ -22,12 +22,15 @@ const deps = {
   '../../verification-flow': { getApprovalQueue: () => ({ listPending: () => approvals }) },
   '../../prometheus-questions': { getPrometheusQuestionQueue: () => ({ listPending: () => questions }) },
   '../../live-runtime-registry': { listLiveRuntimes: () => [], listInterruptedRuntimes: () => failures },
+  '../../core/json-response': { sendJsonText: (_req,res,text) => res.json(JSON.parse(text)) },
   '../../session': store, '../../session-snooze': require('../src/gateway/session-snooze.ts'),
   '../../comms/broadcaster': { broadcastWS() {} }, './shared': { isLiveRunningRuntime: () => true },
 };
 const routes = {};
 const src = fs.readFileSync(new URL('../src/gateway/routes/chat/sessions.ts', import.meta.url), 'utf8');
 new Function('exports', 'require', ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(routes, key => deps[key] || {});
+const gets = new Map();
+routes.registerSessionsRoutes({ get(url, handler){ gets.set(url,handler); }, post(){} }, {});
 const posts = new Map();
 routes.registerSessionsDetailRoutes({ get(){}, delete(){}, put(){}, patch(){}, post(url, ...handlers){ posts.set(url, handlers.at(-1)); } }, {});
 function post(route, body) {
@@ -72,13 +75,24 @@ try {
   questions.push({sessionId:id,id:'old',createdAt:t});
   assert.equal(post('snooze',{}).data.session.snoozed,true);
   approvals.push({sessionId:id,id:'approval',createdAt:t-100});
-  assert.equal(routes.collectSessionAttentionSignals().get(id).reason,'approval','approval beats acknowledged question');
-  failures.push({sessionId:id,id:'failed',kind:'main_chat',interruptedAt:t+1});
-  assert.equal(routes.collectSessionAttentionSignals().get(id).reason,'failed','newer failure wins');
   const list=()=>routes.markActiveRunsOnSessionList([{id,snooze:store.getSession(id).snooze}])[0];
+  assert.equal(list().attentionReason,'approval','approval beats acknowledged question');
+  failures.push({sessionId:id,id:'failed',kind:'main_chat',interruptedAt:t+1});
+  assert.equal(list().attentionReason,'failed','newer failure wins');
   assert.equal(list().snoozed,false); approvals.length=failures.length=0;
   assert.equal(list().snoozed,false,'resolved wake cannot resurrect snooze');
   store.setSessionSnooze(id,t); assert.equal(list().snoozed,false); assert.equal(store.getSession(id).snooze,undefined);
+
+  questions.length=0;
+  approvals.push({sessionId:id,id:'pending',createdAt:t});
+  assert.equal(post('snooze',{}).data.session.snoozed,true);
+  assert.equal(list().snoozed,true,'pending approval is acknowledged');
+  questions.push({sessionId:id,id:'new',createdAt:Date.now()});
+  const woken=list();
+  assert.equal(woken.snoozed,false,'new question wakes despite higher-ranked acknowledged approval');
+  assert.equal(woken.attentionKey,'q:new');
+  assert.equal(post('snooze',{}).data.session.snoozed,true,'snoozing again acknowledges both pending items');
+  assert.equal(post('unsnooze',{}).code,200);
 
   // Force the actual atomic transcript rename to fail: its target is a directory.
   const file=store.getSessionPath(id); fs.unlinkSync(file); fs.mkdirSync(file);
@@ -88,5 +102,22 @@ try {
   await ui.snoozeChatSession(id);
   assert.equal(errorToast?.[2],'error','failed flush shows error'); assert.equal(hasPendingUndo(),false);
   assert.equal(store.getSession(id).snooze,undefined,'failed flush rolls back memory');
+  fs.rmdirSync(file);
+  const other='web_healthy';
+  store.addMessage(other,{role:'user',content:'healthy',timestamp:t});
+  assert.equal(store.flushSession(other),true);
+  store.setSessionSnooze(id,t); fs.unlinkSync(file); fs.mkdirSync(file);
+  const getList=async()=>{
+    const res={code:200,status(n){this.code=n;return this;},json(data){this.data=data;}};
+    await gets.get('/api/sessions')({query:{full:'1'}},res);
+    return res;
+  };
+  const response=await getList();
+  assert.equal(response.code,200,'one failed cleanup must not break GET /api/sessions');
+  assert.ok(response.data.sessions.some(s=>s.id===other));
+  assert.equal(response.data.sessions.find(s=>s.id===id).snoozed,false);
+  assert.ok(store.getSession(id).snooze,'failed cleanup remains eligible for retry');
+  assert.ok(post('unsnooze',{}).code>=400,'explicit cleanup still reports a write failure');
+  fs.rmdirSync(file); await getList(); assert.equal(store.getSession(id).snooze,undefined);
 } finally { await store.flushPendingSessionWrites(); }
 console.log('thread-attention boundaries passed');

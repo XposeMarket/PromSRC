@@ -2161,7 +2161,9 @@ function _renderPriorityPanel(el) {
     )
   ));
   const displayedChronologicalSessions = chronologicalCandidates.slice(0, _sessionShowCount);
-  ensureSidebarBranchMetadata([...prioritySessions, ...displayedChronologicalSessions]);
+  const readyShown = _priorityReadyExpanded ? attention.ready : attention.ready.slice(0, READY_VISIBLE_LIMIT);
+  const displayedAttention = [...attention.needs, ...readyShown, ...attention.working, ...attention.snoozed];
+  ensureSidebarBranchMetadata([...displayedAttention.map(entry => entry.session), ...displayedChronologicalSessions]);
   const hasMorePrioritySessions = chronologicalCandidates.length > _sessionShowCount;
   const attentionCard = (entry) => renderChatSessionCard(entry.session, {
     priority: true,
@@ -2171,7 +2173,6 @@ function _renderPriorityPanel(el) {
     projectLabel: entry.session.projectName || '',
   });
   const needsHtml = attention.needs.map(attentionCard).join('');
-  const readyShown = _priorityReadyExpanded ? attention.ready : attention.ready.slice(0, READY_VISIBLE_LIMIT);
   let readyHtml = readyShown.map(attentionCard).join('');
   if (attention.ready.length > READY_VISIBLE_LIMIT) {
     readyHtml += `<button class="priority-more-btn" type="button" onclick="togglePriorityReadyMore(event)">${_priorityReadyExpanded ? 'Show fewer' : `+${attention.ready.length - readyShown.length} more`}</button>`;

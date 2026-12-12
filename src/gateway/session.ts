@@ -4179,11 +4179,11 @@ export function unsettleSession(id: string): SessionSummary | null {
 }
 
 /** Snooze (`until` null = until needed) or clear it with `until` false. */
-export function setSessionSnooze(id: string, until: number | null | false, ackKey?: string): SessionSummary | null {
+export function setSessionSnooze(id: string, until: number | null | false, ackKey?: string, ackKeys?: string[]): SessionSummary | null {
   const session = String(id || '').trim() ? getSession(String(id).trim()) : null;
   if (!session) return null;
   const prior = session.snooze;
-  session.snooze = until === false ? undefined : normalizeSessionSnooze({ at: Date.now(), until, ackKey });
+  session.snooze = until === false ? undefined : normalizeSessionSnooze({ at: Date.now(), until, ackKey, ackKeys });
   try {
     if (!flushSession(session.id)) throw new Error('Could not persist session snooze');
   } catch (error) { session.snooze = prior; throw error; }

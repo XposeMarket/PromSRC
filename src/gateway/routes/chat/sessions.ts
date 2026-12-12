@@ -108,14 +108,14 @@ function toEpoch(value: unknown): number {
  * was interrupted and is waiting to be recovered. The key identifies the exact
  * item so a snooze can acknowledge it without suppressing the next one.
  */
-export function collectSessionAttentionSignals(activeIds = new Set(listLiveRuntimes().filter(isLiveRunningRuntime).map(r => String(r.sessionId)))): Map<string, SessionAttentionSignal> {
-  const out = new Map<string, SessionAttentionSignal>();
+function collectSessionAttentionSignals(activeIds = new Set(listLiveRuntimes().filter(isLiveRunningRuntime).map(r => String(r.sessionId)))) {
+  const out = new Map<string, SessionAttentionSignal[]>();
   const put = (sessionId: unknown, signal: SessionAttentionSignal) => {
     const id = String(sessionId || '').trim();
-    const prior = out.get(id);
-    const rank = (s: SessionAttentionSignal) => s.reason === 'question' ? 0 : 1;
-    if (!id || (prior && (rank(prior) > rank(signal) || (rank(prior) === rank(signal) && prior.at >= signal.at)))) return;
-    out.set(id, signal);
+    if (!id) return;
+    const pending = out.get(id);
+    if (pending) pending.push(signal);
+    else out.set(id, [signal]);
   };
   try {
     for (const r of getPrometheusQuestionQueue().listPending() as QueueRecord[]) put(r?.sessionId, { reason: 'question', key: `q:${r?.id}`, at: toEpoch(r?.createdAt) });
@@ -131,6 +131,12 @@ export function collectSessionAttentionSignals(activeIds = new Set(listLiveRunti
     }
   } catch {}
   return out;
+}
+
+function highestPrioritySignal(signals: SessionAttentionSignal[]) {
+  const rank = (s: SessionAttentionSignal) => s.reason === 'question' ? 0 : 1;
+  return signals.reduce<SessionAttentionSignal | undefined>((best, s) =>
+    !best || rank(s) > rank(best) || (rank(s) === rank(best) && s.at > best.at) ? s : best, undefined);
 }
 
 export function markActiveRunsOnSessionList<T extends any>(input: T): T {
@@ -154,9 +160,14 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
     ? (() => {
       const id = String(session.id || '');
       const activeRun = activeSessionIds.has(id);
-      const signal = signals.get(id);
-      const snoozed = isSnoozeInForce(session.snooze, signal, now);
-      if (session.snooze && !snoozed) setSessionSnooze(id, false);
+      const pending = signals.get(id) || [];
+      const incoming = session.snooze ? pending.filter(s => !isSnoozeInForce(session.snooze, s, now)) : pending;
+      const snoozed = !incoming.length && isSnoozeInForce(session.snooze, undefined, now);
+      const signal = highestPrioritySignal(incoming.length ? incoming : pending);
+      if (session.snooze && !snoozed) {
+        try { setSessionSnooze(id, false); }
+        catch (err) { console.warn(`[/api/sessions] Snooze cleanup for ${id} will retry:`, err); }
+      }
       return {
         ...session,
         snooze: snoozed ? session.snooze : undefined,
@@ -539,8 +550,8 @@ router.post('/api/sessions/:id/snooze', requireSafeSessionParam, (req, res) => {
       return;
     }
     // Acknowledge whatever is already waiting so that same item cannot wake it.
-    const ackKey = collectSessionAttentionSignals().get(sessionId)?.key;
-    const summary = setSessionSnooze(sessionId, until, ackKey);
+    const pending = collectSessionAttentionSignals().get(sessionId) || [];
+    const summary = setSessionSnooze(sessionId, until, highestPrioritySignal(pending)?.key, pending.map(s => s.key));
     const [marked] = markActiveRunsOnSessionList([summary]);
     broadcastWS({ type: 'session_state_changed', sessionId, state: 'snoozed', session: marked, source: 'manual' });
     res.json({ success: true, state: 'snoozed', session: marked });

@@ -7,6 +7,7 @@ export interface SessionSnooze {
   at: number;
   until: number | null;
   ackKey?: string;
+  ackKeys?: string[]; // Other signals already pending when this chat was snoozed.
 }
 
 export function normalizeSessionSnooze(raw: unknown): SessionSnooze | undefined {
@@ -17,7 +18,8 @@ export function normalizeSessionSnooze(raw: unknown): SessionSnooze | undefined 
   const until = source.until === null || source.until === undefined ? null : Number(source.until);
   if (until !== null && (!Number.isFinite(until) || until <= 0)) return undefined;
   const ackKey = typeof source.ackKey === 'string' && source.ackKey.trim() ? source.ackKey.trim().slice(0, 200) : undefined;
-  return { at, until, ...(ackKey ? { ackKey } : {}) };
+  const ackKeys = Array.isArray(source.ackKeys) ? source.ackKeys.filter((k): k is string => typeof k === 'string' && k !== ackKey) : [];
+  return { at, until, ...(ackKey ? { ackKey } : {}), ...(ackKeys.length ? { ackKeys } : {}) };
 }
 
 export interface SessionAttentionSignal { reason: 'question' | 'approval' | 'failed'; key: string; at: number }
@@ -27,6 +29,6 @@ export function isSnoozeInForce(snooze: unknown, signal: SessionAttentionSignal 
   const s = normalizeSessionSnooze(snooze);
   if (!s) return false;
   if (s.until !== null && s.until <= now) return false;
-  if (signal && signal.key !== s.ackKey) return false;
+  if (signal && signal.key !== s.ackKey && !s.ackKeys?.includes(signal.key)) return false;
   return true;
 }
