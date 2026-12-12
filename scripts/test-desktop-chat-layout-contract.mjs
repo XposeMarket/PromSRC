@@ -314,7 +314,7 @@ if (!/function reorderTabs\(/.test(multiChat) || !/state\.tabs\.splice\(to,\s*0,
   throw new Error('chat tabs must support drag reordering');
 }
 const allSourceTabs = extractFunction(multiChat, 'function allSourceTabs()', 'function showSourceSelector');
-if (!/currentMainSessionId\(\)/.test(allSourceTabs) || !/nativeSideOpenFor\(state\.sideSessionId\)/.test(allSourceTabs)) {
+if (!/currentMainSessionId\(\)/.test(allSourceTabs) || !/window\.sideChatSplitOpen \? clean\(window\.activeSideChatId\) : ''/.test(allSourceTabs) || !/new Set\(\[main, side\]\.filter\(Boolean\)\)/.test(allSourceTabs)) {
   throw new Error('Sources selector must offer exactly the two visible panes; tabs in the background follow normal chat sources');
 }
 if (!/function clearSourceSelection\(\)/.test(multiChat) || !/globalThis\.__PROM_SOURCE_PANEL_SELECTED_SESSION_ID = ''/.test(multiChat)) {
