@@ -9,6 +9,7 @@ async function test() {
     secret = false,
     revoked = false,
     desktopAllowed = false,
+    duringDelivery = () => {},
     duringCapture = () => {};
   const inputs: any[] = [];
   const views = new TaskLiveViews(() => running);
@@ -42,6 +43,8 @@ async function test() {
         };
       },
       deliver: async (_sid, _f, input, valid) => {
+        await Promise.resolve();
+        duringDelivery();
         valid();
         inputs.push(input);
       },
@@ -92,6 +95,14 @@ async function test() {
     assert.equal((await call('input', { ...browser, frame: desktopShot.id, kind: 'click', x: .5, y: .5 })).status, 409);
     assert.equal((await call('input', { ...desk, frame: desktopShot.id, kind: 'click', x: .5, y: .5 })).status, 200);
     assert.deepEqual(inputs.pop(), { kind: 'click', x: -50, y: 45 });
+    const pending = await (await call('frame', desk)).json() as any;
+    duringDelivery = () => { desktopAllowed = false; };
+    const pendingClick = { ...desk, frame: pending.id, kind: 'click', x: .5, y: .5 };
+    assert.equal((await call('input', pendingClick)).status, 409, 'withdrawn grant blocks in-flight input');
+    assert.equal(inputs.length, 0);
+    duringDelivery = () => {};
+    desktopAllowed = true;
+    assert.equal((await call('input', pendingClick)).status, 409, 'regrant does not revive a consumed frame');
     duringCapture = () => { desktopAllowed = false; };
     const withdrawn = await call('frame', desk);
     assert.equal(withdrawn.status, 409);
