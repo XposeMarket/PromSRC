@@ -1,3 +1,5 @@
+import { mountPicker, levelsFor, permissionPreview } from './components/effort-picker.js';
+import { supportsFastSpeed as pickerFast } from './reasoning-capabilities.js';
 import { desktopModelLabel } from './components/desktop-model-label.js';
 import { groupModelsByFamily } from './model-family-grouping.js';
 import {
@@ -2520,11 +2522,7 @@ function _documentedReasoningCapability(provider, model) {
 
 function _supportsFastSpeed(provider, model) {
   if (window.__promAgentModelSwitcher?.active()) return false; // harnesses own their speed
-  const name = String(model || '').trim().toLowerCase().split('/').filter(Boolean).pop() || '';
-  // Fast mode: Fable/Mythos 5.2 and Opus 5 / 5.5 (removed on Opus 4.7 and 4.8).
-  if (provider === 'anthropic') return /^claude-(?:(?:fable|mythos)-5-2|opus-5(?:-5)?)(?:-|$)/.test(name);
-  if (provider === 'openai' || provider === 'openai_codex') return /^(?:gpt-5\.6(?:-(?:sol|terra|luna))?|gpt-5\.5|gpt-5\.4(?:-mini)?|gpt-5\.2|gpt-5\.1|gpt-5(?:-mini)?|gpt-4\.1(?:-mini|-nano)?|gpt-4o(?:-mini)?|o3|o4-mini)(?:-\d{4}.*|$)/.test(name);
-  return false;
+  return pickerFast(provider, model);
 }
 
 function syncProviderReasoningControls(provider) {
@@ -3153,101 +3151,52 @@ function _renderDesktopSwitcherQuick(state, controller = _desktopSwitcherControl
   const main = controller.main;
   if (!main) return;
   if (controller.popover) controller.popover.dataset.modelSwitcherView = 'quick';
-  const levels = EFFORT_CAPABLE_PROVIDERS.has(state.provider) ? _effortLevelsForProvider(state.provider, state.model) : [];
-  const activeIndex = Math.max(0, levels.findIndex((item) => item.v === state.reasoningEffort));
-  const effortProgress = levels.length ? (((activeIndex + 0.5) / levels.length) * 100).toFixed(3) : 0;
-  const modelLabel = typeof window.formatModelDisplayName === 'function'
-    ? window.formatModelDisplayName(state.model, state.provider) || state.model || 'Model'
-    : state.model || 'Model';
-  main.innerHTML = `
-    <button type="button" class="model-switcher-advanced" data-switcher-advanced>Advanced <span>›</span></button>
-    ${levels.length ? `<div class="model-switcher-effort-slider" style="--effort-progress:${effortProgress}%" role="group" aria-label="Reasoning effort">${levels.map((level, index) => `<button type="button" class="model-switcher-effort-segment${index < activeIndex ? ' filled' : ''}${index === activeIndex ? ' active' : ''}" data-quick-effort="${escHtml(level.v)}" aria-label="${escHtml(level.label)}" aria-pressed="${index === activeIndex ? 'true' : 'false'}"><i></i></button>`).join('')}</div>` : '<div class="model-switcher-quick-empty">This model has no adjustable reasoning level.</div>'}
-    <div class="model-switcher-quick-label"><strong>${escHtml(modelLabel)}</strong><span>${escHtml(levels[activeIndex]?.label || 'Default')}</span><i>⌄</i></div>`;
-  const advancedButton = main.querySelector('[data-switcher-advanced]');
-  const openAdvanced = (event) => {
-    event?.preventDefault();
-    event?.stopPropagation();
-    _desktopSwitcherClearDetail(controller);
+  // External harnesses retain their own catalog, families and effort policy.
+  if (state.agentModels || window.__promAgentModelSwitcher?.active()) {
     _renderDesktopSwitcherMain(state, controller);
-  };
-  // The composer has outside-click handling of its own. Open on pointer-down
-  // and suppress the follow-up click so that handler cannot consume Advanced
-  // before the panel is swapped. Keep click for keyboard activation.
-  advancedButton?.addEventListener('pointerdown', openAdvanced);
-  advancedButton?.addEventListener('click', openAdvanced);
-  const slider = main.querySelector('.model-switcher-effort-slider');
-  const quickEffortButtons = [...main.querySelectorAll('[data-quick-effort]')];
-  let previewIndex = activeIndex;
-  let isDragging = false;
-  let suppressPointerClick = false;
-  const updateEffortPreview = (index) => {
-    const nextIndex = Math.max(0, Math.min(levels.length - 1, index));
-    if (previewIndex === nextIndex) return;
-    previewIndex = nextIndex;
-    const progress = (((nextIndex + 0.5) / levels.length) * 100).toFixed(3);
-    if (slider) slider.style.setProperty('--effort-progress', `${progress}%`);
-    quickEffortButtons.forEach((button, buttonIndex) => {
-      const selected = buttonIndex === nextIndex;
-      button.classList.toggle('active', selected);
-      button.classList.toggle('filled', buttonIndex < nextIndex);
-      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    });
-    const label = main.querySelector('.model-switcher-quick-label span');
-    if (label) label.textContent = levels[nextIndex]?.label || 'Default';
-  };
-  const effortIndexForPointer = (clientX) => {
-    if (!slider || levels.length < 2) return 0;
-    const rect = slider.getBoundingClientRect();
-    const progress = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    return Math.round(progress * (levels.length - 1));
-  };
-  const saveQuickEffort = async (index) => {
-    const effort = levels[index]?.v || '';
-    if (!effort) return;
-    if (index === activeIndex) { _closeModelSwitcher(controller); return; }
-    try {
-      await setActiveChatModelRoute({ providerId: state.provider, model: state.model, reasoningEffort: effort || undefined, speed: state.speed }, controller.sessionId);
-      _closeModelSwitcher(controller);
-    } catch (err) { showToast('Could not save reasoning effort', String(err?.message || err), 'error'); }
-  };
-  if (slider) {
-    slider.addEventListener('pointerdown', (event) => {
-      if (event.button != null && event.button !== 0) return;
-      event.preventDefault();
-      isDragging = true;
-      suppressPointerClick = true;
-      slider.classList.add('is-dragging');
-      slider.setPointerCapture?.(event.pointerId);
-      updateEffortPreview(effortIndexForPointer(event.clientX));
-    });
-    slider.addEventListener('pointermove', (event) => {
-      if (isDragging) updateEffortPreview(effortIndexForPointer(event.clientX));
-    });
-    slider.addEventListener('pointerup', async (event) => {
-      if (!isDragging) return;
-      isDragging = false;
-      slider.classList.remove('is-dragging');
-      if (slider.hasPointerCapture?.(event.pointerId)) slider.releasePointerCapture(event.pointerId);
-      await saveQuickEffort(previewIndex);
-    });
-    slider.addEventListener('pointercancel', (event) => {
-      if (!isDragging) return;
-      isDragging = false;
-      suppressPointerClick = false;
-      slider.classList.remove('is-dragging');
-      if (slider.hasPointerCapture?.(event.pointerId)) slider.releasePointerCapture(event.pointerId);
-      updateEffortPreview(activeIndex);
-    });
+    controller.popover.dataset.modelSwitcherView = 'quick';
+    return;
   }
-  quickEffortButtons.forEach((button, index) => button.addEventListener('click', async (event) => {
-    if (suppressPointerClick) {
-      suppressPointerClick = false;
-      event.preventDefault();
-      return;
-    }
-    updateEffortPreview(index);
-    await saveQuickEffort(index);
-  }));
+  const ticket = main._effortTicket = Symbol();
+  const session = getActiveChatModelRouteSessionId(controller.sessionId);
+  const valid = () => main._effortTicket === ticket && controller.popover.style.display !== 'none'
+    && controller.popover.dataset.modelSwitcherView === 'quick' && !window.__promAgentModelSwitcher?.active();
+  const close = () => _closeModelSwitcher(controller);
+  const groups = state.credentialed.map(provider => ({ provider, name: _desktopSwitcherProviderLabel(provider, state.catalog), models: [] }));
+  const options = levelsFor(state.provider, state.model);
+  const display = (id, provider) => window.formatModelDisplayName?.(id, provider) || id;
+  const draw = () => {
+    if (!valid() || main.querySelector('.ep-picker')?.inert) return;
+    const rect = controller.wrap.getBoundingClientRect();
+    main.style.setProperty('--ep-space', `${Math.max(200, Math.min(490, rect.top - 22))}px`);
+    const root = mountPicker(main, {
+      groups, current: { provider: state.provider, model: state.model }, close,
+      label: display(state.model, state.provider),
+      reasoning: { options, value: state.reasoningEffort },
+      fast: { supported: pickerFast(state.provider, state.model), checked: state.speed === 'fast' },
+      same: state.route?.mode === 'explicit' ? { label: 'Use Main Chat Default', note: window.mainModelLabel?.(state) } : null,
+      pick: async next => {
+        if (!valid() || !session || session !== getActiveChatModelRouteSessionId(controller.sessionId)) throw new Error('Reopen the picker in the active chat.');
+        if (!next.provider) return followMainChatDefault(session);
+        const sameProvider = next.provider === state.provider;
+        const effort = next.reasoning ?? (sameProvider && levelsFor(next.provider, next.model).some(l => l.value === state.reasoningEffort) ? state.reasoningEffort : '');
+        const speed = pickerFast(next.provider, next.model) ? next.speed || (sameProvider ? state.speed : undefined) : undefined;
+        await setActiveChatModelRoute({ providerId: next.provider, model: next.model, reasoningEffort: effort || undefined, speed }, session);
+      },
+      extra: (foot, panel) => permissionPreview(foot, panel, controller.wrap.closest('[data-composer-session-id]')?.querySelector('prom-chat-access') || document.querySelector('prom-chat-access'), close),
+    });
+    const bounds = controller.popover.getBoundingClientRect();
+    controller.popover.style.translate = `${Math.max(0, 12 - bounds.left + (parseFloat(controller.popover.style.translate) || 0))}px 0`;
+    root.querySelector('.ep-check')?.closest('.ep-row')?.scrollIntoView({ block: 'nearest' });
+  };
+  const load = async group => {
+    const ids = await _desktopSwitcherModelsFor(group.provider, state);
+    group.models = ids.map(id => ({ id, label: display(id, group.provider) }));
+  };
+  // Don't make cloud models wait on local model discovery.
+  Promise.all(groups.filter(g => g.provider !== 'ollama').map(load)).then(draw);
+  const local = groups.find(g => g.provider === 'ollama');
+  if (local) load(local).then(() => { if (!_desktopPickerBusy(main) && (main.querySelector('.ep-picker')?.dataset.tab === 'ollama' || main.querySelector('.ep-search input')?.value)) draw(); });
 }
 
 async function _renderDesktopSwitcherProviders(state, controller = _desktopSwitcherController()) {
@@ -3353,10 +3302,21 @@ function _renderDesktopSwitcherSpeed(state, controller = _desktopSwitcherControl
   }));
 }
 
+// A redraw remounts the picker, so leave it alone while the user is inside it.
+function _desktopPickerBusy(main) {
+  const picker = main?.querySelector('.ep-picker');
+  if (!picker) return false;
+  if (picker.querySelector('.ep-permissions')) return true;
+  const focused = document.activeElement;
+  return Boolean(focused && picker.contains(focused) && !focused.matches('.ep-search input'));
+}
+
 function _openDesktopSwitcher(controller) {
   const popover = controller?.popover;
   if (!popover) return;
   const openToken = ++_desktopSwitcherOpenToken;
+  controller.main?.replaceChildren();
+  popover.style.translate = '';
   popover.style.display = 'flex';
   _desktopSwitcherClearDetail(controller);
   _renderDesktopSwitcherQuick(_desktopSwitcherStateFromCache(controller.sessionId), controller);
@@ -3364,7 +3324,7 @@ function _openDesktopSwitcher(controller) {
     if (openToken !== _desktopSwitcherOpenToken) return;
     if (controller.popover?.style.display === 'none') return;
     if (controller.popover?.dataset.modelSwitcherView !== 'quick') return;
-    _renderDesktopSwitcherQuick(state, controller);
+    if (!controller.main?.querySelector('.ep-picker')?.inert && !_desktopPickerBusy(controller.main)) _renderDesktopSwitcherQuick(state, controller);
   }).catch((err) => {
     if (openToken !== _desktopSwitcherOpenToken) return;
     if (controller.popover?.style.display === 'none') return;
