@@ -38,7 +38,8 @@ export const MAX_STRONG_INTENT_CATEGORIES = 2;
 function normalize(input: unknown): string {
   return String(input || '')
     .replace(/[’]/g, "'")
-    .replace(/\s+/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
     .trim()
     .toLowerCase();
 }
@@ -145,8 +146,8 @@ const OPERATIONS: Array<[ToolCategoryId, RegExp]> = [
   ['automations', /^(?:open|show|inspect) (?:my |the )?automations? dashboard\b/],
   ['automation_tasks', /^(?:show|list|check|inspect|cancel) (?:my |the |all )*(?:running|background|active|failed) tasks?\b/],
   ['automation_recovery', /^(?:recover|resume|retry) (?:my |the |an? )?(?:interrupted|stalled|stuck) (?:request|run|task)s?\b/],
-  ['automation_sessions', /^(?:go through|look through|check|read|review|search|find|summarize|open|show) (?:me )?(?:my |our |the |your )?(?:recent|previous|prior|other|last|older|past|settled|active) (?:[\w-]+ ){0,3}(?:chats?|conversations?|threads?)\b/],
-  ['automation_sessions', /^(?:use|load|activate) (?:the )?(?:prometheus )?thread ops\b/],
+  ['automation_sessions', /^(?:go through|look through|check|read|review|search|find|summarize|open|show) (?:me )?(?:my |our |the |your )?(?:recent|previous|prior|other|last|older|past|settled|active) (?:[\w-]+ ){0,3}?(?:chats?|conversations?|threads?)\b/],
+  ['automation_sessions', /^(?:use|load|activate) (?:the )?(?:prometheus )?thread ops\b|^(?:the )?(?:prometheus )?thread ops tool(?:,? please)?[.!?]*$/],
   ['runtime_admin', /^(?:restart|diagnose|inspect) (?:the )?prometheus (?:gateway|runtime)\b|^(?:collect|create) (?:a |the )?diagnostic packet\b/],
   ['integration_admin', /^(?:list|show|add|configure|remove|inspect) (?:my |the |a |an )?(?:connected )?mcp servers?\b/],
   ['proposal_admin', /^(?:edit|update|revise|create) (?:my |the |a )?pending proposal\b/],
@@ -173,9 +174,13 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   const stripped = stripInjectedMessageBlocks(input);
   // Negated tool-use clauses ("do not call media_generate", "never use the
   // browser") are removed before every matching pass.
-  if (isExplicitToolSuppression(normalize(stripped.text))) return [];
-  const text = normalize(stripped.text.replace(/^(?:AUDIT+|REVIEW|TASK|REQUEST)[! :]*\r?\n\s*\r?\n/i, ''))
-    .replace(/\b(?:don'?t|do not|never|avoid|no need to)\s+(?:open|visit|navigate to|browse to|go to|load|activate|capture|screenshot|take|control|switch|change|schedule|generate|create|make|render|draw|send|post|start|delegate|use|call|run|launch|check|go through|read|list|review|show|restart|edit|download|audit|recover)\b[^,;!?]*?(?=\s+(?:but|instead|then)\b|[.](?:\s|$)|[,;!?]|$)/g, ' ')
+  const request = normalize(stripped.text.replace(/^(?:AUDIT+|REVIEW|TASK|REQUEST)[! :]*\r?\n\s*\r?\n/i, ''));
+  // A named tool is a local prohibition, not a veto on the rest of the turn.
+  const namedToolsResolved = request.replace(/\btool (`?)([a-z]\w*)\b\1/g, (label, _quote, name) =>
+    name.includes('_') || TOOL_CATEGORY_IDS.some(id => id === name) ? name : label);
+  if (isExplicitToolSuppression(namedToolsResolved) || /(?:^|[,;.!?\n])\s*no tools\b/.test(request)) return [];
+  const text = namedToolsResolved
+    .replace(/\b(?:don'?t|do not|never|avoid|no need to)\s+(?:open|visit|navigate to|browse to|go to|load|activate|capture|screenshot|take|control|switch|change|schedule|generate|create|make|render|draw|send|post|start|delegate|use|call|run|launch|check|go through|read|list|review|show|restart|edit|download|audit|recover)\b[^,;!?\n]*?(?=\s+(?:but|instead|then)\b|[.](?:\s|$)|[,;!?\n]|$)/g, ' ')
     // The whole negated clause goes, up to punctuation or a contrast word, so
     // "do not call media_generate to generate an image" and "do not use
     // browser_act or media_generate" load nothing, while "..., just open the
@@ -195,10 +200,15 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
   // A category is not a tool. In particular creative_quality would otherwise
   // fall through to the generic creative_* tool classifier. Do not resolve
   // conversational aliases such as "files" or "memory" here.
+  let lastCategoryEnd = -1;
   for (const match of text.matchAll(/\b(load|activate|use)\s+(?:the\s+)?(?:category\s+)?`?([a-z][a-z0-9_]*)\b`?/g)) {
+    const prefix = text.slice(0, match.index);
+    const clauseStart = /(?:^|[,;!?\n]|\.\s)\s*(?:(?:please|(?:can|could|would) you|just|then) )*$/.test(prefix);
+    if (!clauseStart && !(lastCategoryEnd >= 0 && /^ and (?:then )?$/.test(prefix.slice(lastCategoryEnd)))) continue;
     const id = TOOL_CATEGORY_IDS.find(candidate => candidate === match[2]);
     if (!id || (match[1] === 'use' && !id.includes('_') && !match[0].includes('category '))) continue;
-    if (!id.includes('_') && !match[0].includes('category ') && !/^(?:$|[.,;!?]| (?:and|then|please)\b)/.test(text.slice(match.index! + match[0].length))) continue;
+    if (!id.includes('_') && !match[0].includes('category ') && !/^(?:$|[.,;!?\n]| (?:and|then|please)\b)/.test(text.slice(match.index! + match[0].length))) continue;
+    lastCategoryEnd = match.index! + match[0].length;
     add(id);
   }
 
@@ -217,11 +227,13 @@ export function detectStrongToolCategoryIntent(input: unknown): ToolCategoryId[]
     }
   }
 
-  if (!devDiscussion && !surfaceDiscussion) {
+  if (!surfaceDiscussion) {
     const command = text.trim().replace(/^[,;.]?\s*(?:(?:can|could|would) you |please |just |but |instead |then ){0,3}/, '');
     for (const [category, pattern] of OPERATIONS) {
-      if (category === 'automation_sessions' && /\b(?:slack|discord|telegram|whatsapp|gmail|reddit|twitter|email|forum|cpu|worker)\b/.test(command)) continue;
-      if (pattern.test(command)) add(category);
+      const target = pattern.exec(command)?.[0];
+      if (!target) continue;
+      if (category === 'automation_sessions' && /\b(?:slack|discord|telegram|whatsapp|gmail|reddit|twitter|email|forum|cpu|worker)\b/.test(target)) continue;
+      add(category);
     }
   }
   for (const rule of RULES) {

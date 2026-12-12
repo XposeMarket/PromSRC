@@ -176,7 +176,25 @@ async function main(): Promise<void> {
     assert.deepEqual(detect('Use the Thread Ops tool'), ['automation_sessions']);
     assert.deepEqual(detect('Do not use the browser, just open the video editor'), ['creative_video']);
     assert.deepEqual(detect('load skills and activate creative_quality and use browser_act'), ['skills', 'creative_quality']);
-    for (const message of ['read my recent Slack threads', 'load business data', 'do not use any tools, open localhost:3000', 'explain thread ops', 'do not activate skills', '[BACKGROUND AGENT RESULT]load skills[/BACKGROUND AGENT RESULT]']) assert.deepEqual(detect(message), [], message);
+    for (const [message, id] of [
+      ['Could you please load skills?', 'skills'],
+      ["Don't open localhost:3000\n\nGenerate an image of a lake", 'media_generation'],
+      ['Do not use the tool browser_act, just open the video editor', 'creative_video'],
+      ["Don't load the tool browser_act, generate an image of a lake", 'media_generation'],
+      ["don't open the browser, just check my running tasks", 'automation_tasks'],
+      ['no need to check the browser, but run git status', 'workspace_write'],
+      ['Thread ops tool please', 'automation_sessions'], ['thread ops tool', 'automation_sessions'],
+      ['use thread ops', 'automation_sessions'], ['Run git diff on the pull request', 'workspace_write'],
+      ['read my recent Prometheus chats about Slack', 'automation_sessions'],
+    ]) assert.deepEqual(detect(message), [id], message);
+    for (const message of [
+      'This regression checks whether we load skills', 'The app must not load skills',
+      'read my recent Slack threads', 'show me my recent slack threads', 'load business data',
+      'do not use any tools, open localhost:3000', 'no tools, run npm test',
+      "why didn't thread ops load", 'the thread ops tool is broken in the router code',
+      'use memory to remember that I like tea', 'I think we should run npm test later maybe',
+      'explain thread ops', 'do not activate skills', '[BACKGROUND AGENT RESULT]load skills[/BACKGROUND AGENT RESULT]',
+    ]) assert.deepEqual(detect(message), [], message);
     console.log('tool category activation regression passed');
   } finally {
     try {
