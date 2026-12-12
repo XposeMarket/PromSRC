@@ -189,16 +189,30 @@ const TEXT_EXTENSIONS = new Set([
   '.yml',
 ]);
 
+// These resources need stable line endings, not the whitespace trimming used for docs.
+const SKILL_LF_ONLY = new Set(['.py', '.svg', '.sh', '.jsx', '.ps1', '.tsx', '.gitignore']);
+
 function copyFileForPublicBuild(src, dest, options = {}) {
   mkdirp(path.dirname(dest));
-
-  if (!options.normalizeText || !TEXT_EXTENSIONS.has(path.extname(src).toLowerCase())) {
+  const ext = path.extname(src).toLowerCase();
+  const trim = options.normalizeText && TEXT_EXTENSIONS.has(ext);
+  const lf = options.skillText && (trim || SKILL_LF_ONLY.has(ext || path.basename(src)));
+  if (!trim && !lf) {
     writeFileIfChanged(dest, fs.readFileSync(src));
     return;
   }
 
-  const text = fs.readFileSync(src, 'utf-8');
-  writeFileIfChanged(dest, text.replace(/[ \t]+$/gm, ''));
+  const bytes = fs.readFileSync(src);
+  let text = bytes.toString('utf8');
+  // Extensions alone cannot distinguish UTF-8 from e.g. Windows PowerShell
+  // UTF-16 scripts. Protect newly normalized resources without changing
+  // the established decoding and whitespace policy for docs/manifests.
+  if (lf && !trim && (bytes.includes(0) || !Buffer.from(text, 'utf8').equals(bytes))) {
+    writeFileIfChanged(dest, bytes);
+    return;
+  }
+  if (lf) text = text.replace(/\r\n/g, '\n');
+  writeFileIfChanged(dest, trim ? text.replace(/[ \t]+$/gm, '') : text);
 }
 
 function copyRecursive(src, dest, options = {}) {
@@ -314,7 +328,7 @@ function bundleSkills() {
     }
 
     const destSkillDir = path.join(destSkills, skill.id);
-    copyRecursive(skill.dir, destSkillDir, { normalizeText: true });
+    copyRecursive(skill.dir, destSkillDir, { normalizeText: true, skillText: true });
 
     // Imported skills may keep Prometheus bundle metadata as an overlay in
     // workspace/skills/.manifests. Public bundled skills need that metadata
@@ -323,7 +337,7 @@ function bundleSkills() {
     const destManifest = path.join(destSkillDir, 'skill.json');
     const overlayManifest = path.join(srcManifests, `${skill.id}.skill.json`);
     if (!fs.existsSync(destManifest) && fs.existsSync(overlayManifest)) {
-      copyFileForPublicBuild(overlayManifest, destManifest, { normalizeText: true });
+      copyFileForPublicBuild(overlayManifest, destManifest, { normalizeText: true, skillText: true });
     }
 
     const excluded = skill.excludedResources;

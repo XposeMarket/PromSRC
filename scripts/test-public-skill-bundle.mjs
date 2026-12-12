@@ -90,3 +90,36 @@ try {
 }
 
 console.log(`Public skill bundle regression passed: ${shipped.length} public skills, ${hidden.size} personal/dev kept out, no owner-specific content.`);
+
+// Exercise the actual generator even on LF-only checkouts, without touching the real bundle.
+{
+  const { tmpdir } = await import('node:os');
+  const { execFileSync } = await import('node:child_process');
+  const fixture = fs.mkdtempSync(path.join(tmpdir(), 'public-skill-eol-'));
+  try {
+    const input = path.join(fixture, 'workspace/skills/sample');
+    const output = path.join(fixture, 'generated/bundled-skills/sample');
+    fs.mkdirSync(input, { recursive: true });
+    fs.mkdirSync(path.join(fixture, 'scripts'));
+    for (const file of ['prepare-public-build.js', 'public-skill-policy.js']) {
+      fs.copyFileSync(path.join(repo, 'scripts', file), path.join(fixture, 'scripts', file));
+    }
+    fs.writeFileSync(path.join(input, 'skill.json'), '{"id":"sample","visibility":"public"}\r\n');
+    fs.writeFileSync(path.join(input, 'SKILL.md'), 'first  \r\nsecond\n');
+    fs.writeFileSync(path.join(input, 'example.py'), 'x = 1  \r\n');
+    const binary = Buffer.from([0, 13, 10, 255]);
+    fs.writeFileSync(path.join(input, 'opaque.bin'), binary);
+    const utf16 = Buffer.from('\ufeffWrite-Host "café"\r\n', 'utf16le');
+    const legacy = Buffer.from('# café\r\n', 'latin1');
+    fs.writeFileSync(path.join(input, 'windows.ps1'), utf16);
+    fs.writeFileSync(path.join(input, 'legacy.py'), legacy);
+    fs.writeFileSync(path.join(input, '.gitignore'), 'cache/\r\n');
+    execFileSync(process.execPath, ['scripts/prepare-public-build.js', '--skills-only'], { cwd: fixture });
+    assert.equal(fs.readFileSync(path.join(output, 'SKILL.md'), 'utf8'), 'first\nsecond\n');
+    assert.equal(fs.readFileSync(path.join(output, 'example.py'), 'utf8'), 'x = 1  \n');
+    assert.deepEqual(fs.readFileSync(path.join(output, 'opaque.bin')), binary);
+    assert.deepEqual(fs.readFileSync(path.join(output, 'windows.ps1')), utf16);
+    assert.deepEqual(fs.readFileSync(path.join(output, 'legacy.py')), legacy);
+    assert.equal(fs.readFileSync(path.join(output, '.gitignore'), 'utf8'), 'cache/\n');
+  } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
+}

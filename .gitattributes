@@ -14,3 +14,6 @@ generated/public-web-ui/**/*.html text eol=lf
 generated/public-web-ui/**/*.json text eol=lf
 generated/public-web-ui/**/*.svg text eol=lf
 generated/public-web-ui/**/*.webmanifest text eol=lf
+
+# Match the public skill generator without forcing binary resources to text.
+generated/bundled-skills/** text=auto eol=lf
