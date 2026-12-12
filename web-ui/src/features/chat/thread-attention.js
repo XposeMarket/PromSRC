@@ -123,6 +123,45 @@ export function attentionStripText(groups) {
   return parts.join(' · ');
 }
 
+// ---- Server fields + shared read marker ----
+
+/** Attention/snooze/read fields copied from a server session summary. */
+export function attentionFieldsFromServer(s = {}) {
+  return {
+    needsYou: s.needsYou === true,
+    attentionReason: s.attentionReason || null,
+    attentionKey: s.attentionKey || null,
+    attentionAt: num(s.attentionAt) || null,
+    snoozed: s.snoozed === true,
+    snooze: s.snooze && typeof s.snooze === 'object' ? s.snooze : null,
+    readAt: num(s.mobileLastReadAt) || null, // one read marker for every surface
+    lastAssistantAt: num(s.lastAssistantAt) || null,
+  };
+}
+
+/**
+ * Reconcile local unread with the shared server marker. Only ever CLEARS:
+ * new replies already mark chats unread live, and re-marking from older
+ * markers would flood chats that were read before the marker was shared.
+ */
+export function applySharedReadState(sess, activeId = '') {
+  if (!sess || String(sess.id) === String(activeId || '')) return;
+  const readAt = num(sess.readAt);
+  const assistantAt = num(sess.lastAssistantAt);
+  if (readAt && assistantAt && assistantAt <= readAt) sess.unread = false;
+}
+
+export function postSharedRead(sessionId) {
+  if (typeof fetch === 'function') {
+    fetch(`/api/sessions/${encodeURIComponent(sessionId)}/read`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }).catch(() => {});
+  }
+  return Date.now();
+}
+
 // ---- Undo (replaces confirm dialogs for settle / snooze / unpin) ----
 
 let lastUndo = null;

@@ -21,8 +21,9 @@ import {
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
-import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, setSessionSnooze, clearSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
+import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, setSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
+import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
@@ -92,10 +93,10 @@ import {
 import { isLiveRunningRuntime, boundedPositiveInt, sanitizeHistoryForUiResponse, sessionProcessLogFromHistory, sanitizeProcessEntryForUi } from './shared';
 import { estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
 
-export type SessionAttentionReason = 'question' | 'approval' | 'failed';
-export interface SessionAttentionSignal { reason: SessionAttentionReason; key: string; at: number }
+type QueueRecord = { id?: unknown; sessionId?: unknown; createdAt?: unknown };
+type RuntimeRecord = QueueRecord & { kind?: unknown; interruptedAt?: unknown; updatedAt?: unknown };
 
-function toEpoch(value: any): number {
+function toEpoch(value: unknown): number {
   const n = typeof value === 'number' ? value : Date.parse(String(value || ''));
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
@@ -108,32 +109,24 @@ function toEpoch(value: any): number {
  */
 export function collectSessionAttentionSignals(): Map<string, SessionAttentionSignal> {
   const out = new Map<string, SessionAttentionSignal>();
-  const put = (sessionId: any, signal: SessionAttentionSignal) => {
+  const put = (sessionId: unknown, signal: SessionAttentionSignal) => {
     const id = String(sessionId || '').trim();
     if (!id || out.has(id)) return;
     out.set(id, signal);
   };
   try {
-    for (const r of getPrometheusQuestionQueue().listPending() as any[]) put(r?.sessionId, { reason: 'question', key: `q:${r?.id}`, at: toEpoch(r?.createdAt) });
+    for (const r of getPrometheusQuestionQueue().listPending() as QueueRecord[]) put(r?.sessionId, { reason: 'question', key: `q:${r?.id}`, at: toEpoch(r?.createdAt) });
   } catch {}
   try {
-    for (const r of getApprovalQueue().listPending() as any[]) put(r?.sessionId, { reason: 'approval', key: `a:${r?.id}`, at: toEpoch(r?.createdAt) });
+    for (const r of getApprovalQueue().listPending() as QueueRecord[]) put(r?.sessionId, { reason: 'approval', key: `a:${r?.id}`, at: toEpoch(r?.createdAt) });
   } catch {}
   try {
-    for (const rt of listInterruptedRuntimes() as any[]) {
+    for (const rt of listInterruptedRuntimes() as RuntimeRecord[]) {
       if (rt?.kind !== 'main_chat' && rt?.kind !== 'main_chat_goal') continue;
       put(rt?.sessionId, { reason: 'failed', key: `f:${rt?.id}`, at: toEpoch(rt?.interruptedAt || rt?.updatedAt) });
     }
   } catch {}
   return out;
-}
-
-/** Snooze stays in force until it expires or a NEW attention item arrives. Unread replies never wake it. */
-export function isSnoozeInForce(snooze: any, signal: SessionAttentionSignal | undefined, now = Date.now()): boolean {
-  if (!snooze || typeof snooze !== 'object' || !(Number(snooze.at) > 0)) return false;
-  if (snooze.until !== null && snooze.until !== undefined && Number(snooze.until) <= now) return false;
-  if (signal && signal.key !== snooze.ackKey) return false;
-  return true;
 }
 
 export function markActiveRunsOnSessionList<T extends any>(input: T): T {
@@ -546,22 +539,22 @@ router.post('/api/sessions/:id/snooze', requireSafeSessionParam, (req, res) => {
     const [marked] = markActiveRunsOnSessionList([summary]);
     broadcastWS({ type: 'session_state_changed', sessionId, state: 'snoozed', session: marked, source: 'manual' });
     res.json({ success: true, state: 'snoozed', session: marked });
-  } catch (error: any) {
+  } catch (error) {
     console.error('[/api/sessions/:id/snooze POST] Error:', error);
-    res.status(500).json({ success: false, error: error?.message || 'Failed to snooze session' });
+    res.status(500).json({ success: false, error: (error as Error)?.message || 'Failed to snooze session' });
   }
 });
 
 router.post('/api/sessions/:id/unsnooze', requireSafeSessionParam, (req, res) => {
   try {
     const sessionId = String(req.params.id || '').trim();
-    const summary = clearSessionSnooze(sessionId);
+    const summary = setSessionSnooze(sessionId, false);
     const [marked] = markActiveRunsOnSessionList([summary]);
     broadcastWS({ type: 'session_state_changed', sessionId, state: 'active', session: marked, source: 'manual' });
     res.json({ success: true, state: 'active', session: marked });
-  } catch (error: any) {
+  } catch (error) {
     console.error('[/api/sessions/:id/unsnooze POST] Error:', error);
-    res.status(500).json({ success: false, error: error?.message || 'Failed to unsnooze session' });
+    res.status(500).json({ success: false, error: (error as Error)?.message || 'Failed to unsnooze session' });
   }
 });
 
@@ -574,9 +567,9 @@ router.post('/api/sessions/:id/read', requireSafeSessionParam, (req, res) => {
     const summary = markSessionReadForMobile(id, readAt);
     broadcastWS({ type: 'session_read', sessionId: id, readAt: summary?.mobileLastReadAt || readAt });
     res.json({ success: true, session: summary });
-  } catch (e: any) {
+  } catch (e) {
     console.error('[/api/sessions/:id/read POST] Error:', e);
-    res.status(500).json({ error: e.message || 'Failed to mark session read' });
+    res.status(500).json({ error: (e as Error)?.message || 'Failed to mark session read' });
   }
 });
 

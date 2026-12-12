@@ -61,6 +61,14 @@ assert.equal(isEmptyNewChat({ id: 'x', title: 'New chat', messageCount: 2 }), fa
 assert.equal(isEmptyNewChat({ id: 'x', title: 'New chat', pinnedAt: T }), false);
 assert.equal(returnedAgo(T - 6 * 60_000, T), 'back 6m');
 
+// 5b. Shared read marker only clears.
+const readSess = { id: 's', unread: true, ...mod.attentionFieldsFromServer({ mobileLastReadAt: T, lastAssistantAt: T - 1 }) };
+mod.applySharedReadState(readSess, 'other');
+assert.equal(readSess.unread, false, 'read on another device clears unread');
+const newerReply = { id: 's2', unread: false, ...mod.attentionFieldsFromServer({ mobileLastReadAt: T - 5, lastAssistantAt: T }) };
+mod.applySharedReadState(newerReply, 'other');
+assert.equal(newerReply.unread, false, 'never re-marks unread from the server marker');
+
 // 6. Undo registry.
 let undone = 0;
 registerUndo('x', () => { undone += 1; }, { now: T, ttlMs: 1000 });
@@ -73,10 +81,14 @@ assert.equal(await runLastUndo(T + 5000), false, 'expired undo does nothing');
 
 // 7. Server wake rule + routes (source contract; the gateway module needs a full runtime to import).
 const routes = fs.readFileSync(path.join(root, 'src/gateway/routes/chat/sessions.ts'), 'utf8');
-const wake = routes.match(/export function isSnoozeInForce[\s\S]*?\n}\n/)?.[0];
-assert.ok(wake, 'isSnoozeInForce exists');
+// session-snooze.ts is dependency-free TypeScript; strip types and evaluate it.
+const snoozeSrc = fs.readFileSync(path.join(root, 'src/gateway/session-snooze.ts'), 'utf8');
+const ts = await import('typescript');
+const js = ts.default.transpileModule(snoozeSrc, { compilerOptions: { module: ts.default.ModuleKind.CommonJS } }).outputText;
+const cjs = { exports: {} };
 // eslint-disable-next-line no-new-func
-const isSnoozeInForce = new Function(`${wake.replace(/: any|: SessionAttentionSignal \| undefined|: boolean|export /g, '')}; return isSnoozeInForce;`)();
+new Function('module', 'exports', js)(cjs, cjs.exports);
+const { isSnoozeInForce } = cjs.exports;
 const snooze = { at: T, until: null, ackKey: 'q:1' };
 assert.equal(isSnoozeInForce(snooze, { reason: 'question', key: 'q:1' }, T), true, 'the same question does not wake it');
 assert.equal(isSnoozeInForce(snooze, { reason: 'question', key: 'q:2' }, T), false, 'a new question wakes it');
