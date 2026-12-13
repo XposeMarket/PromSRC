@@ -1,6 +1,8 @@
 import { getConfig } from '../config/config';
 
-export const MODEL_PRICING_VERSION = '2026-09-astra-estimates-v1';
+// Bump whenever a rate changes: rows written under an older version are
+// repriced at read time (usageRowCostMicros), so history matches current rates.
+export const MODEL_PRICING_VERSION = '2026-12-claude-5x-v2';
 
 export interface ResolvedModelPricing {
   provider: string;
@@ -64,7 +66,13 @@ const BUILT_IN_RULES: PricingRule[] = [
   // Official 5.2 rates; precede the legacy Fable family fallback.
   { provider: /^anthropic$/i, model: /^claude-(?:fable|mythos)-5-2(?:-|$)/i, input: 8.00, output: 40.00, cacheRead: 0.20, cacheWrite: 10.00 },
   { provider: /^anthropic$/i, model: /fable/i, input: 10.00, output: 50.00, cacheRead: 1.00, cacheWrite: 12.50 },
-  { provider: /^anthropic$/i, model: /opus-4-(6|7|8)|opus-4\.(6|7|8)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25 },
+  // Official rates, platform.claude.com/docs/en/about-claude/pricing (Dec 2026).
+  // Must precede the legacy /opus/ and /sonnet/ fallbacks (Opus 4/4.1, Sonnet 4.x prices).
+  { provider: /^anthropic$/i, model: /opus-5[-.]5(?:-|$)/i, input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 5.00 },
+  { provider: /^anthropic$/i, model: /opus-5(?:$|-\d{8}|-latest)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25 },
+  { provider: /^anthropic$/i, model: /sonnet-5[-.]5(?:-|$)/i, input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 2.50 },
+  { provider: /^anthropic$/i, model: /sonnet-5(?:$|-\d{8}|-latest)/i, input: 2.00, output: 10.00, cacheRead: 0.20, cacheWrite: 2.50 },
+  { provider: /^anthropic$/i, model: /opus-4-(5|6|7|8)|opus-4\.(5|6|7|8)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25 },
   { provider: /^anthropic$/i, model: /opus/i, input: 15.00, output: 75.00, cacheRead: 1.50, cacheWrite: 18.75 },
   { provider: /^anthropic$/i, model: /sonnet/i, input: 3.00, output: 15.00, cacheRead: 0.30, cacheWrite: 3.75 },
   // Haiku 5.5 short-prompt tier (<=100K): $0.10/$0.50. Long prompts bill $0.50/$2.50.
@@ -273,6 +281,36 @@ export function estimateContextCostMicros(tokensValue: unknown, provider: unknow
   const tokens = normalizeTokenCount(tokensValue);
   const pricing = resolveModelPricing(provider, model);
   return roundMicros(tokens, pricing.inputMicrosPerToken);
+}
+
+/**
+ * Cost of one stored usage row at current rates. Rows priced under the current
+ * MODEL_PRICING_VERSION keep their stored cost (it may carry provider-specific
+ * adjustments); older rows are repriced from their token counts so a rate fix
+ * (e.g. Opus 5.5 billed at the legacy Opus 4 price) also corrects history.
+ */
+export function usageRowCostMicros(row: {
+  provider?: unknown; model?: unknown; actualModel?: unknown;
+  inputTokens?: unknown; outputTokens?: unknown; reasoningTokens?: unknown;
+  cacheReadTokens?: unknown; cacheWriteTokens?: unknown; cacheWrite1hTokens?: unknown;
+  totalCostMicros?: unknown; pricingVersion?: unknown;
+}): number {
+  const stored = Number(row?.totalCostMicros);
+  const version = String(row?.pricingVersion || '');
+  // Current-table rows, and rows that carry a cost from elsewhere (no version
+  // stamp, e.g. imported ledgers), keep their stored cost.
+  const hasStored = row?.totalCostMicros !== undefined && row?.totalCostMicros !== null && Number.isFinite(stored) && stored >= 0;
+  if (hasStored && (!version || version === MODEL_PRICING_VERSION)) return Math.round(stored);
+  return estimateModelUsageCost({
+    provider: row?.provider,
+    model: String(row?.actualModel || '').trim() || row?.model,
+    inputTokens: row?.inputTokens,
+    outputTokens: row?.outputTokens,
+    reasoningTokens: row?.reasoningTokens,
+    cacheReadTokens: row?.cacheReadTokens,
+    cacheWriteTokens: row?.cacheWriteTokens,
+    cacheWrite1hTokens: row?.cacheWrite1hTokens,
+  }).totalCostMicros;
 }
 
 export function costMicrosToUsd(microsValue: unknown): number {

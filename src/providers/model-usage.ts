@@ -5,7 +5,7 @@ import path from 'path';
 import type { UsageLifetimeTotal } from './model-usage-index';
 import { getConfig } from '../config/config';
 import type { ChatMessage, ContentPart, ModelUsage } from './LLMProvider';
-import { estimateModelUsageCost } from './model-pricing';
+import { estimateModelUsageCost, usageRowCostMicros } from './model-pricing';
 
 export interface ModelUsageEvent {
   timestamp: string;
@@ -601,6 +601,8 @@ export interface UsageWindowTotal {
   provider: string;
   accountId: string;
   totalTokens: number;
+  /** Estimated cost at current list prices (usageRowCostMicros). */
+  costMicros: number;
   calls: number;
   timestamp: string;
 }
@@ -641,10 +643,11 @@ export function readModelUsageTotalsSince(cutoff: number): Promise<UsageWindowTo
       const totalKey = `${provider}\u0000${accountId}`;
       let total = totals.get(totalKey);
       if (!total) {
-        total = { provider, accountId, totalTokens: 0, calls: 0, timestamp: event.timestamp };
+        total = { provider, accountId, totalTokens: 0, costMicros: 0, calls: 0, timestamp: event.timestamp };
         totals.set(totalKey, total);
       }
       total.totalTokens += Number(event.totalTokens) || 0;
+      total.costMicros += usageRowCostMicros(event);
       total.calls += 1;
     });
     return Array.from(totals.values());

@@ -2549,10 +2549,13 @@ async function testProviderConnection(providerOverride) {
   setProviderStatusMessage(provider, 'info', 'Testing...');
 
   if (provider === 'openai') {
-    const ok = await refreshOpenAIModels(false);
+    // Test also stores a freshly pasted key once OpenAI accepts it, like a
+    // pasted Claude key, so it no longer depends on the page-level Save.
+    const ok = await refreshOpenAIModels(false, { save: true });
     // On failure keep the specific reason refreshOpenAIModels already showed
     // (rejected key, no credits, timeout) instead of a generic message.
-    if (ok) setProviderStatusMessage(provider, 'success', 'Connected');
+    if (ok === 'saved') setProviderStatusMessage(provider, 'success', 'Connected and saved. OpenAI models are now in the model picker.');
+    else if (ok) setProviderStatusMessage(provider, 'success', 'Connected');
     return;
   }
 
@@ -2587,16 +2590,32 @@ function updateOpenAIModelDropdown(models) {
   if (current) sel.value = current;
 }
 
-async function refreshOpenAIModels(silent = false) {
+async function refreshOpenAIModels(silent = false, { save = false } = {}) {
   const statusEl = document.getElementById('provider-status-msg-openai');
   // Blank or masked field: the server tests the key already stored for this account.
   const apiKey = document.getElementById('settings-openai-key')?.value?.trim() || '';
   if (!silent) setSettingsStatus(statusEl, 'info', 'Fetching model list…');
   try {
+    const accountId = getSelectedProviderAccountId('openai');
+    const label = document.getElementById(getProviderAccountLabelId('openai'))?.value?.trim() || '';
     const data = await api('/api/openai/models', {
       method: 'POST',
-      body: JSON.stringify({ api_key: apiKey, accountId: getSelectedProviderAccountId('openai') }),
+      body: JSON.stringify({ api_key: apiKey, accountId, ...(save ? { save: true, label } : {}) }),
     });
+    if (data?.success && data?.saved) {
+      // Mirror the stored account locally (masked) and refresh every picker's provider list.
+      const cache = window._llmSettingsCache || (window._llmSettingsCache = { providers: {} });
+      cache.providers = cache.providers || {};
+      const cfg = cache.providers.openai && typeof cache.providers.openai === 'object' ? cache.providers.openai : {};
+      const accounts = { ...(cfg.accounts || {}) };
+      const savedId = data.accountId || accountId || 'default';
+      accounts[savedId] = { ...(accounts[savedId] || {}), id: savedId, label: data.label || accounts[savedId]?.label || 'OpenAI API key', authType: 'api_key', status: 'connected', api_key: '••••••••' };
+      const keepDefault = cfg.defaultAccountId && cfg.defaultAccountId !== savedId && accounts[cfg.defaultAccountId]?.api_key;
+      cache.providers.openai = { ...cfg, accounts, defaultAccountId: keepDefault ? cfg.defaultAccountId : savedId };
+      const keyInput = document.getElementById('settings-openai-key');
+      if (keyInput) keyInput.value = '••••••••';
+      fetchCredentialedModelProviderIds(true).catch(() => {});
+    }
     if (!data?.success) {
       // Background refreshes stay quiet; Test/Refresh show the exact reason.
       if (!silent) setSettingsStatus(statusEl, 'error', data?.error || 'Failed to fetch models');
@@ -2605,7 +2624,7 @@ async function refreshOpenAIModels(silent = false) {
     const models = (data?.models || []).map(m => typeof m === 'string' ? m : (m.name || String(m)));
     updateOpenAIModelDropdown(models);
     setSettingsStatus(statusEl, models.length ? 'success' : 'info', models.length ? `${models.length} model(s) available` : 'Connected');
-    return true;
+    return data?.saved ? 'saved' : true;
   } catch (e) {
     setSettingsStatus(statusEl, 'error', e.message);
     return false;

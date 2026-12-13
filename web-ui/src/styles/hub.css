@@ -1664,6 +1664,17 @@
   border-color: rgba(16,185,129,0.45);
   background: rgba(16,185,129,0.14);
 }
+.usage-provider-badge.api {
+  color: var(--warn, #d97706);
+  border-color: color-mix(in srgb, var(--warn, #d97706) 45%, transparent);
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, transparent);
+}
+.usage-spend { display: flex; flex-direction: column; gap: 4px; }
+.usage-spend-main { display: flex; align-items: baseline; gap: 6px; }
+.usage-spend-value { font-size: 20px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.usage-spend-label { font-size: 11px; color: var(--muted); }
+.usage-spend-row { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--muted); }
+.usage-spend-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .usage-provider-note,
 .usage-provider-foot {
   font-size: 11px;

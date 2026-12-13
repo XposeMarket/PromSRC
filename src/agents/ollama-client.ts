@@ -316,6 +316,7 @@ export class OllamaClient {
       inputTokens: estimatedProviderInputTokens,
       outputTokens: estimateMessagesTokens([result.message]) + estimateTextTokens(result.thinking),
     });
+    if (!usage.accountId) usage.accountId = getProviderRuntimeIdentity(activeProvider)?.accountId || '';
     appendModelUsageEvent({
       provider: activeProvider.id,
       model,
@@ -380,6 +381,7 @@ export class OllamaClient {
       inputTokens: estimateTextTokens(`${options?.system || ''}\n${prompt}`),
       outputTokens: estimateTextTokens(result.response) + estimateTextTokens(result.thinking),
     });
+    if (!usage.accountId) usage.accountId = getProviderRuntimeIdentity(activeProvider)?.accountId || '';
     appendModelUsageEvent({
       provider: activeProvider.id,
       model,

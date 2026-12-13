@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { ModelUsageEvent } from './model-usage';
+import { usageRowCostMicros } from './model-pricing';
 
 const CHUNK = 64 * 1024;
 /** Prefix hash detects truncate-then-regrow replacement even when ino/birthtime are reused. */
@@ -17,7 +18,7 @@ export interface UsageLifetimeTotal {
   totalTokens: number;
   totalCostMicros: number;
 }
-const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'totalCostMicros'] as const;
+const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const;
 /**
  * Recent token sums are kept per 15-minute slot of each row's own timestamp. Every
  * real UTC offset is a multiple of 15 minutes, so any local midnight (the usage
@@ -26,8 +27,9 @@ const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTo
 export const USAGE_SLOT_MS = 15 * 60_000;
 /** Slots older than this are dropped; an older window falls back to a ledger scan. */
 export const USAGE_SLOT_RETENTION_MS = 62 * 86_400_000;
-interface SlotTotal { provider: string; accountId: string; totalTokens: number; calls: number; newestMs: number; newest: string }
-export interface IndexedWindowTotal { provider: string; accountId: string; totalTokens: number; calls: number; timestamp: string }
+interface SlotTotal { provider: string; accountId: string; totalTokens: number; costMicros: number; calls: number; newestMs: number; newest: string }
+/** `costMicros` is at current list prices (usageRowCostMicros). */
+export interface IndexedWindowTotal { provider: string; accountId: string; totalTokens: number; costMicros: number; calls: number; timestamp: string }
 const slotFloorFor = (now: number) => Math.floor((now - USAGE_SLOT_RETENTION_MS) / USAGE_SLOT_MS) * USAGE_SLOT_MS;
 interface Index {
   totals: Map<string, UsageLifetimeTotal>;
@@ -96,14 +98,17 @@ async function updateIndex(file: string): Promise<Index> {
           }
           total.calls++;
           for (const counter of counters) total[counter] += Number(event[counter]) || 0;
+          const costMicros = usageRowCostMicros(event);
+          total.totalCostMicros += costMicros;
           const at = Date.parse(event.timestamp);
           if (at >= index.slotFloor) {
             const slotStart = at - (((at % USAGE_SLOT_MS) + USAGE_SLOT_MS) % USAGE_SLOT_MS);
             let slot = index.slots.get(slotStart);
             if (!slot) { slot = new Map(); index.slots.set(slotStart, slot); }
             let sum = slot.get(key);
-            if (!sum) { sum = { provider, accountId, totalTokens: 0, calls: 0, newestMs: at, newest: event.timestamp }; slot.set(key, sum); }
+            if (!sum) { sum = { provider, accountId, totalTokens: 0, costMicros: 0, calls: 0, newestMs: at, newest: event.timestamp }; slot.set(key, sum); }
             sum.totalTokens += Number(event.totalTokens) || 0;
+            sum.costMicros += costMicros;
             sum.calls++;
             if (at > sum.newestMs) { sum.newestMs = at; sum.newest = event.timestamp; }
           }
@@ -155,11 +160,12 @@ export async function readIndexedUsageTotalsSince(file: string, cutoff: number, 
       const total = totals.get(key);
       if (!total) { totals.set(key, { ...sum }); continue; }
       total.totalTokens += sum.totalTokens;
+      total.costMicros += sum.costMicros;
       total.calls += sum.calls;
       if (sum.newestMs > total.newestMs) { total.newestMs = sum.newestMs; total.newest = sum.newest; }
     }
   }
-  return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, calls: t.calls, timestamp: t.newest }));
+  return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, costMicros: t.costMicros, calls: t.calls, timestamp: t.newest }));
 }
 
 export async function readIndexedSessionUsage(file: string, session: string, attempt = 0): Promise<ModelUsageEvent[]> {
