@@ -699,6 +699,7 @@ export async function renderHubPage(page, { navigate } = {}) {
   ]);
   if (!page.isConnected) return;
   const grid = page.querySelector('[data-limits-grid]'), status = page.querySelector('[data-limits-status]');
+  (await import('../components/billing-sync.js')).mountBillingSync(grid);
   let busy = false, loaded = false;
   const refresh = async () => {
     if (busy || !grid.isConnected) return;

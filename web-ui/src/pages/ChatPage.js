@@ -1,3 +1,4 @@
+import { contextCredit, paintCredit } from '../components/context-credits.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
@@ -1226,7 +1227,6 @@ const chatContextWindowState = {
   cacheSessionId: '',
 };
 const chatContextWindowStatesBySession = new Map();
-// /api/usage/limits returns all providers; scope at paint time, not request time.
 const planLimits = { data: null, at: 0, pending: null, warmed: false };
 
 function getChatContextWindowElements(target = null) {
@@ -1633,7 +1633,7 @@ function getChatContextPlanAccountId(target = null) {
     : (String(window._activeChatModelRouteSessionId || '') === String(window.activeChatSessionId || ''))
       ? window._activeChatModelRoute?.effective
       : null;
-  return String(route?.accountId || route?.account_id || window._activeAccountId || '').trim();
+  return String(route?.accountId || route?.account_id || (!route && sid === String(window.activeChatSessionId || '').trim() ? window._activeAccountId : '') || '').trim();
 }
 
 function renderChatContextPlanUsage(target = null) {
@@ -1645,15 +1645,13 @@ function renderChatContextPlanUsage(target = null) {
   const providerId = getChatContextPlanProviderId(target);
   const accountId = getChatContextPlanAccountId(target);
   const providers = (result && Array.isArray(result.providers)) ? result.providers : [];
-  // Prefer the provider/account backing the active chat model route, not a
-  // stale global status provider (that was why Grok still showed OpenAI weekly).
+  const credit = result?.credits && contextCredit(result, providerId, accountId);
+  if (credit) return paintCredit(body, wrap, credit);
   const matches = providers.filter((p) => String(p.provider || '').toLowerCase() === providerId);
   const prov = (accountId
     ? matches.find((p) => String(p.account_id || p.accountId || '') === accountId)
     : null)
-    || matches.find((p) => Array.isArray(p.windows) && p.windows.length)
-    || matches[0]
-    || null;
+    || (accountId && ['anthropic','openai'].includes(providerId) ? null : matches.find(p => p.windows?.length) || matches[0]);
 
   if (!prov) {
     body.textContent = planLimits.pending ? 'Loading plan usage…' : 'Plan usage unavailable';
