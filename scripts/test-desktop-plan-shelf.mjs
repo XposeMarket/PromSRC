@@ -147,26 +147,57 @@ try {
     window._activeProvider = 'openai_codex';
     window._activeModel = 'gpt-6.3-astra';
   });
-  const checkReasoning = async (name) => {
-    await page.locator('#model-switcher-btn').click();
+  // #1216 replaced the old switcher with the .ep-picker quick view. Each check
+  // proves the composer layout (grid or flex), then really clicks the first
+  // picker control whose midpoint is inside the plan box. A plan that occludes
+  // the control fails Playwright's hit test here.
+  const checkReasoning = async (name, layoutDisplay) => {
     const picker = page.locator('#model-switcher-popover');
-    await picker.locator('.model-switcher-effort-slider').waitFor();
+    for (let i = 0; i < 2 && !(await picker.isVisible()); i++) {
+      await page.locator('#model-switcher-btn').click();
+      await page.waitForTimeout(150);
+    }
+    await picker.locator('.ep-picker').waitFor();
+    assert.equal(await area.evaluate(el => getComputedStyle(el).display), layoutDisplay, `${name}: composer layout`);
     await shot(name);
-    const advanced = picker.locator('[data-switcher-advanced]');
     const planBox = await slot.boundingBox();
-    const buttonBox = await advanced.boundingBox();
-    const midY = buttonBox.y + buttonBox.height / 2;
-    assert.ok(midY > planBox.y && midY < planBox.y + planBox.height, 'Advanced overlaps the plan');
-    await advanced.click();
-    await advanced.waitFor({state:'hidden'});
+    const midInPlan = box => !!box && box.width > 0 && box.height > 0 && box.y + box.height / 2 > planBox.y && box.y + box.height / 2 < planBox.y + planBox.height;
+    let target = null, selectorUsed = null;
+    for (const selector of ['.ep-tabs button', '.ep-search input', '.ep-track input[type=range]']) {
+      const loc = picker.locator(selector);
+      for (let i = 0, n = await loc.count(); i < n && !target; i++) {
+        if (midInPlan(await loc.nth(i).boundingBox())) target = loc.nth(i);
+      }
+      if (target) { selectorUsed = selector; break; }
+    }
+    assert.ok(target, `${name}: no picker control sits inside the plan box`);
+    const isSlider = selectorUsed === '.ep-track input[type=range]';
+    const tabBefore = await picker.locator('.ep-picker').getAttribute('data-tab');
+    // The slider's left edge is the Default thumb: a real click there keeps the value.
+    if (isSlider) await target.click({ position: { x: 8, y: (await target.boundingBox()).height / 2 } });
+    else await target.click();
+    await picker.locator('.ep-picker').waitFor({ state: 'visible' });
+    const focused = await target.evaluate(el => el === document.activeElement).catch(() => false);
+    const tabChanged = (await picker.locator('.ep-picker').getAttribute('data-tab')) !== tabBefore;
+    assert.ok(focused || tabChanged, `${name}: picker control neither focused nor changed tab`);
+    if (isSlider) assert.equal(await target.evaluate(el => el.value), '0');
     await page.locator('#model-switcher-btn').click();
-    await picker.waitFor({state:'hidden'});
+    await picker.waitFor({ state: 'hidden' });
   };
-  await checkReasoning('reasoning-grid');
+  // Both layouts run over a collapsed plan; each check re-expands it and asserts that.
+  const planButton = slot.locator('button[aria-expanded]').first();
+  const ensurePlan = async (expanded) => {
+    if ((await planButton.getAttribute('aria-expanded')) !== String(expanded)) await planButton.click();
+    assert.equal(await planButton.getAttribute('aria-expanded'), String(expanded));
+  };
+  await toolbar(false);
+  await ensurePlan(false);
+  await checkReasoning('reasoning-grid', 'grid');
+  await ensurePlan(true);
   await toolbar(true);
-  await slot.locator('button').click();
-  await checkReasoning('reasoning-over-plan');
-  await slot.locator('button').click();
+  await ensurePlan(false);
+  await checkReasoning('reasoning-over-plan', 'flex');
+  await ensurePlan(true);
   await toolbar(false);
   await page.evaluate(() => {
     const host = document.getElementById('chat-question-popover');
