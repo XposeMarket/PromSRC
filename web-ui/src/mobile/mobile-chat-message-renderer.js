@@ -133,7 +133,9 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const finalFrameReceived = m._pmFinalReceived === true;
     const terminalFrameReceived = finalFrameReceived || m._done === true;
     const messageIsLive = m.streaming === true && !terminalFrameReceived;
-    const traceFrozenForSteer = m._steerFrozenTrace === true;
+    // Recovered chat boundaries lack the optimistic client-only flag.
+    const traceFrozenForSteer = m._steerFrozenTrace === true
+      || (m.workflowPart === 'before_interruption' && /^chat_steer_/i.test(String(m.workflowGroupId || '')));
     const showLiveWorkflowTrace = messageIsLive && hasLiveTraceEntries && !traceFrozenForSteer;
     const liveTraceHtml = showLiveWorkflowTrace
       ? _renderMobileGroupedTrace(m.liveTraceEntries, { streaming: true, openLiveCurrent: isVoiceTraceTurn })

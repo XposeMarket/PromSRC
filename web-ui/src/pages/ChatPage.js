@@ -13812,7 +13812,8 @@ function desktopWorkflowTraceEntriesForMessage(message) {
     const thoughtKind = isDesktopTraceThoughtType(type)
       ? desktopTraceThoughtKind({ ...traceEntry, type, extra })
       : '';
-    const key = `${type}|${thoughtKind}|${normalizedText}|${previewData.slice(0, 120)}`;
+    // Analyzed images share a label and can share a long directory or data URI prefix.
+    const key = `${type}|${thoughtKind}|${normalizedText}|${previewData}`;
     if (seen.has(key)) return;
     seen.add(key);
     if (type === 'compaction') {
