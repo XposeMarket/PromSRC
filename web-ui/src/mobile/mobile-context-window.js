@@ -344,6 +344,7 @@ function _renderContext(data) {
   }
 }
 
+import { contextCredit, paintCredit } from '../components/context-credits.js';
 function _renderPlan() {
   const wrap = document.getElementById('pm-ctx-plan');
   const body = document.getElementById('pm-ctx-plan-body');
@@ -351,12 +352,13 @@ function _renderPlan() {
   const providers = (_planData && Array.isArray(_planData.providers)) ? _planData.providers : [];
   const activeProvider = String(_activeProvider || '').toLowerCase();
   const activeAccount = String(_activeAccountId || '').trim();
+  const credit = contextCredit(_planData,activeProvider,activeAccount);
+  if (credit) return paintCredit(body,wrap,credit);
   const matches = providers.filter((p) => String(p.provider).toLowerCase() === activeProvider);
   const prov = (activeAccount
     ? matches.find((p) => String(p.account_id || '') === activeAccount)
     : null)
-    || matches.find((p) => Array.isArray(p.windows) && p.windows.length)
-    || matches[0];
+    || (activeAccount && ['anthropic','openai'].includes(activeProvider) ? null : matches.find(p => p.windows?.length) || matches[0]);
   if (!prov) { wrap.hidden = true; body.innerHTML = ''; return; }
 
   const windows = Array.isArray(prov.windows) ? prov.windows : [];
@@ -398,6 +400,7 @@ async function _refresh(sessionId, { force = false, provider = '', accountId = '
   if (force) {
     _planFetchAt = 0;
     _planData = null;
+    _renderPlan();
     if (providerOverride) _activeProvider = providerOverride;
     else if (typeof _getProvider === 'function') _activeProvider = String(_getProvider() || '').trim().toLowerCase();
     else _activeProvider = '';
@@ -451,7 +454,9 @@ async function _refresh(sessionId, { force = false, provider = '', accountId = '
   try {
     if (sessionId && sessionId !== 'mobile_default' && (!providerOverride || !accountOverride)) {
       const routeData = await mobileGatewayFetch(`/api/sessions/${encodeURIComponent(sessionId)}/model-route`).catch(() => null);
+      if (seq !== _refreshSeq) return;
       const effective = routeData?.chatModelRoute?.effective || {};
+      if (!accountOverride && effective.providerId) _activeAccountId = '';
       if (!providerOverride && effective.providerId) _activeProvider = String(effective.providerId).trim().toLowerCase();
       if (!accountOverride && effective.accountId) _activeAccountId = String(effective.accountId).trim();
     }
@@ -459,16 +464,17 @@ async function _refresh(sessionId, { force = false, provider = '', accountId = '
       const scopedProvider = typeof _getProvider === 'function' ? String(_getProvider() || '').trim().toLowerCase() : '';
       const scopedAccount = typeof _getAccountId === 'function' ? String(_getAccountId() || '').trim() : '';
       if (!_activeProvider && scopedProvider) _activeProvider = scopedProvider;
-      if (!_activeAccountId && scopedAccount) _activeAccountId = scopedAccount;
+      if (!_activeAccountId && scopedAccount && scopedProvider === _activeProvider) _activeAccountId = scopedAccount;
       if (!_activeProvider || !_activeAccountId) {
         const p = await mobileGatewayFetch('/api/settings/provider');
+        if (seq !== _refreshSeq) return;
         if (!_activeProvider) _activeProvider = String(p?.llm?.provider || '').toLowerCase();
         if (!_activeAccountId) {
           const providerId = _activeProvider || String(p?.llm?.provider || '').toLowerCase();
           const providerCfg = p?.llm?.providers?.[providerId] || {};
           _activeAccountId = String(
-            p?.llm?.accountId
-            || providerCfg.defaultAccountId
+            providerCfg.defaultAccountId
+            || (p?.llm?.provider === providerId && p?.llm?.accountId)
             || '',
           ).trim();
         }
@@ -477,6 +483,7 @@ async function _refresh(sessionId, { force = false, provider = '', accountId = '
     const now = Date.now();
     if (force || !_planData || now - _planFetchAt > 60000) {
       const lim = await mobileGatewayFetch('/api/usage/limits');
+      if (seq !== _refreshSeq) return;
       if (lim && lim.success !== false) { _planData = lim; _planFetchAt = now; }
     }
     if (seq === _refreshSeq) _renderPlan();

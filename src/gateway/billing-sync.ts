@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 const providers = ['anthropic','openai'] as const;
 type Provider = typeof providers[number];
 type Credit = {kind:'Purchased'|'Promotional'|'API'; cents:number; expires?:string; expiringCents?:number};
-type Entry = {org?:string; credits?:Credit[]; checked?:number; attempted?:number; status:string; enabled:boolean};
+type Entry = {accountId?:string; org?:string; credits?:Credit[]; checked?:number; attempted?:number; status:string; enabled:boolean};
 type State = Partial<Record<Provider,Entry>>;
 const minute = 60000;
 const validMoney = (n:unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
@@ -34,7 +34,7 @@ export function createBillingSync(d:{dir:string; owner:()=>string|null; availabl
         for (const p of providers) {
           const item = data[p], snapshot = clean(p,item);
           if (item?.enabled === true && snapshot && validMoney(item.checked) && validMoney(item.attempted)) {
-            state[p] = {...snapshot,enabled:true,checked:item.checked,attempted:item.attempted,status:['ok','login','mismatch','unavailable'].includes(item.status) ? item.status : 'unavailable'};
+            state[p] = {...snapshot,accountId:typeof item.accountId === 'string' ? item.accountId : undefined,enabled:true,checked:item.checked,attempted:item.attempted,status:['ok','login','mismatch','unavailable'].includes(item.status) ? item.status : 'unavailable'};
           }
         }
       } catch (e:any) { if (e.code !== 'ENOENT') { owner = null; throw e; } }
@@ -76,12 +76,12 @@ export function createBillingSync(d:{dir:string; owner:()=>string|null; availabl
       return status;
     } finally { running = false; }
   }
-  async function action(provider:unknown, op:unknown, org?:unknown) {
+  async function action(provider:unknown, op:unknown, org?:unknown, accountId?:string) {
     if (!load() || !providers.includes(provider as Provider)) throw Error('Invalid provider');
     const p = provider as Provider, item = state[p];
     if (op === 'disconnect') { const next = {...state}; delete next[p]; save(next); return 'off'; }
     if (op === 'enable' && item && !item.enabled && item.status === 'ok' && item.org === org && d.now()-(item.checked || 0)<10*minute) {
-      save({...state,[p]:{...item,enabled:true}}); return 'enabled';
+      save({...state,[p]:{...item,accountId,enabled:true}}); return 'enabled';
     }
     if (op !== 'refresh') throw Error('Invalid action');
     if (!item) state[p] = {status:'pending',enabled:false};

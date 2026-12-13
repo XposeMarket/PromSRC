@@ -130,7 +130,7 @@ export const router = Router();
 
 import { mountBillingSync } from './billing-sync';
 const CONFIG_DIR_PATH = getConfig().getConfigDir();
-mountBillingSync(router, CONFIG_DIR_PATH);
+const contextCredits = mountBillingSync(router, CONFIG_DIR_PATH);
 
 function getUpdateStateRoot(): string {
   return path.resolve(String(process.env.PROMETHEUS_DATA_DIR || path.dirname(CONFIG_DIR_PATH)));
@@ -382,7 +382,9 @@ router.get('/api/usage/limits', async (_req, res) => {
   try {
     const ids = listCredentialedModelProviderIds();
     const data = await getProviderUsageLimits(ids);
-    res.json({ success: true, ...data });
+    let credits: ReturnType<typeof contextCredits> = [];
+    try { credits = contextCredits().filter(c => ids.includes(c.provider)); } catch { /* limits survive an unreadable credit cache */ }
+    res.set('Cache-Control','no-store').json({ success: true, ...data, credits });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }

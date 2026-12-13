@@ -30,8 +30,13 @@ try {
  let s=createBillingSync(deps);
  for(let i=0;i<15;i++)s.view();await s.tick();assert.equal(calls,0);
  await s.action('openai','refresh');assert.equal(await s.action('openai','refresh'),'cooldown');
- await assert.rejects(s.action('openai','enable','Other')); await s.action('openai','enable','Studio');
- s=createBillingSync(deps);assert.equal(s.view().items.openai.enabled,true);
+ await assert.rejects(s.action('openai','enable','Other')); await s.action('openai','enable','Studio','work');
+ s=createBillingSync(deps);assert.equal(s.view().items.openai.enabled,true); assert.equal(s.view().items.openai.accountId,'work');
+ const {contextCredit} = await import('data:text/javascript;base64,'+fs.readFileSync('web-ui/src/components/context-credits.js').toString('base64'));
+ const limits={credits:[{provider:'anthropic',id:'key',checked:now,org:'Team',cents:7719},{provider:'openai',id:'work',primary:true,checked:now,cents:0,org:'Studio',stale:true}]};
+ assert.match(contextCredit(limits,'anthropic','key').title,/77\.19 left/);
+ for(const [p,a] of [['anthropic','sub'],['anthropic',''],['openai_codex','work'],['openai','other']]) assert.equal(contextCredit(limits,p,a),null);
+ assert.match(contextCredit(limits,'openai','').title,/0\.00 last known/);
  now+=899999;await s.tick();assert.equal(calls,1);now++;await s.tick();assert.equal(calls,2);
  active=false;now+=7199999;await s.tick();assert.equal(calls,2);now++;result=zero;await s.tick();assert.equal(calls,3);
  assert.equal(s.view().items.openai.status,'mismatch');assert.equal(s.view().items.openai.credits[0].cents,8343);
