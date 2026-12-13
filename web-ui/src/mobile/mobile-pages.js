@@ -3356,7 +3356,13 @@ function _mergeMobileAssistantTurnDetails(target, source, { preserveTargetText =
       const type = String(item.type || item.kind || '').toLowerCase();
       const action = String(item.action || item.toolName || extra.action || extra.toolName || item.activity?.action || '').trim().toLowerCase();
       const text = String(item.text || item.content || item.message || '').replace(/\s+/g, ' ').trim();
-      const preview = String(item.preview?.dataUrl || item.dataUrl || '').slice(0, 120);
+      const preview = String(item.preview?.dataUrl || item.dataUrl || '').trim();
+      // A single call can yield multiple images. Match live and restored URLs
+      // in the same form, without truncating the distinguishing filename.
+      if (type === 'vision' && preview) {
+        keys.push(`vision:${buildMobileVisionPreviewUrl(preview) || preview}`);
+        return keys;
+      }
       if (callId) keys.push(`call:${type}|${callId}`);
       if (callId || action || text || preview) keys.push(`sig:${type}|${callId}|${action}|${text}|${preview}`);
       // Media descriptors (generated images/videos, files, artifacts) carry no
@@ -5420,7 +5426,8 @@ function _mobileWorkflowTraceEntriesForMessage(message) {
       if (!previewData) return;
     }
     const thoughtKind = _mobileTraceThoughtKind({ ...entry, type, extra });
-    const key = `${type}|${callId}|${thoughtKind}|${normalizedText}|${previewData.slice(0, 120)}`;
+    const previewIdentity = type === 'vision' && previewData ? buildMobileVisionPreviewUrl(previewData) || previewData : previewData;
+    const key = `${type}|${callId}|${thoughtKind}|${normalizedText}|${previewIdentity}`;
     if (seen.has(key)) return;
     seen.add(key);
     if (type === 'compaction') {
