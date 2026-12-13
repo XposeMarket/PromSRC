@@ -144,6 +144,31 @@ try {
   await slot.getByText('Step 2 of 3').waitFor();
   await shot("after-plan");
   await page.evaluate(() => {
+    window._activeProvider = 'openai_codex';
+    window._activeModel = 'gpt-6.3-astra';
+  });
+  const checkReasoning = async (name) => {
+    await page.locator('#model-switcher-btn').click();
+    const picker = page.locator('#model-switcher-popover');
+    await picker.locator('.model-switcher-effort-slider').waitFor();
+    await shot(name);
+    const advanced = picker.locator('[data-switcher-advanced]');
+    const planBox = await slot.boundingBox();
+    const buttonBox = await advanced.boundingBox();
+    const midY = buttonBox.y + buttonBox.height / 2;
+    assert.ok(midY > planBox.y && midY < planBox.y + planBox.height, 'Advanced overlaps the plan');
+    await advanced.click();
+    await advanced.waitFor({state:'hidden'});
+    await page.locator('#model-switcher-btn').click();
+    await picker.waitFor({state:'hidden'});
+  };
+  await checkReasoning('reasoning-grid');
+  await toolbar(true);
+  await slot.locator('button').click();
+  await checkReasoning('reasoning-over-plan');
+  await slot.locator('button').click();
+  await toolbar(false);
+  await page.evaluate(() => {
     const host = document.getElementById('chat-question-popover');
     host.innerHTML = '<div class="chat-question-card chat-question-card-pending">Choose a layout</div>';
     host.style.display = 'block';

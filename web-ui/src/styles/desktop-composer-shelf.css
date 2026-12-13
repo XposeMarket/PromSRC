@@ -12,6 +12,11 @@
   border: none; background: transparent; clip-path: none; border-radius: 0; box-shadow: none;
 }
 #desktop-composer-shelf > .queued-prompts-panel { padding: 3px 5px; }
+/* The themed flex toolbar traps even the z-index:100 picker at layer 2.
+   Keep the plan below that layer only while the model switcher is open. */
+.chat-input-area:has(.model-switcher-popover[style*="display: flex"]) > .desktop-plan-card {
+  z-index: 1;
+}
 .chat-input-area > .desktop-plan-card {
   position:absolute; inset:auto -1px calc(100% + 11px); z-index:3; box-sizing:border-box;
   border:none; border-radius:22px; padding:12px 17px;
