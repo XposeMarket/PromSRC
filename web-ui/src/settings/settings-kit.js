@@ -15,6 +15,8 @@
  * unit-tested by scripts/test-settings-kit.mjs.
  */
 
+import { mountPicker } from '../components/effort-picker.js';
+
 export function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
@@ -330,7 +332,7 @@ export function closeSheets() {
  */
 export function openModelPicker(opts = {}) {
   closeModelPicker();
-  const anchor = opts.anchor;
+  let anchor = opts.anchor;
   const phone = isPhone();
   const pop = document.createElement('div');
   pop.className = `sk-pop${phone ? ' sk-pop-phone' : ''}`;
@@ -392,8 +394,8 @@ export function openModelPicker(opts = {}) {
     renderFoot();
     if (!opts.stayOpen) closeModelPicker();
   };
-  renderList();
-  renderFoot();
+  const desktop = !phone && opts.effortPicker;
+  if (!desktop) { renderList(); renderFoot(); }
   wireKit(pop);
   list.addEventListener('click', (event) => pick(event.target.closest('.sk-opt')));
   foot.addEventListener('sk-seg', (event) => {
@@ -407,6 +409,7 @@ export function openModelPicker(opts = {}) {
   foot.addEventListener('sk-switch', (event) => opts.onFast?.(!!event.detail.checked));
   input.addEventListener('input', () => { query = input.value; renderList(); });
   pop.addEventListener('keydown', (event) => {
+    if (desktop) return;
     const items = options();
     if (event.key === 'Escape') { event.stopPropagation(); closeModelPicker(); anchor?.focus?.(); return; }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -434,7 +437,7 @@ export function openModelPicker(opts = {}) {
   const place = () => {
     if (phone || !anchor) return;
     const r = anchor.getBoundingClientRect();
-    const width = Math.max(300, Math.min(360, r.width + 40));
+    const width = desktop ? 390 : Math.max(300, Math.min(360, r.width + 40));
     const vh = window.innerHeight;
     const below = vh - r.bottom - 14;
     const above = r.top - 14;
@@ -448,10 +451,15 @@ export function openModelPicker(opts = {}) {
     const height = Math.min(natural, maxH);
     pop.style.top = goBelow ? `${r.bottom + 6}px` : `${Math.max(8, r.top - height - 6)}px`;
   };
+  if (desktop) mountPicker(pop, {
+    ...opts, ...opts.footer?.(), current, pick: opts.onPick, place,
+    close: () => { closeModelPicker(); anchor?.focus?.({ preventScroll: true }); },
+  });
   place();
   const onDoc = (event) => { if (!pop.contains(event.target) && !anchor?.contains(event.target)) closeModelPicker(); };
   const onScroll = (event) => { if (!pop.contains(event.target)) closeModelPicker(); };
   setTimeout(() => {
+    if (!pop.isConnected) return;
     document.addEventListener('mousedown', onDoc, true);
     document.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', closeModelPicker, { once: true });
@@ -459,6 +467,7 @@ export function openModelPicker(opts = {}) {
     pop.querySelector('.sk-opt.on')?.scrollIntoView?.({ block: 'nearest' });
   }, 0);
   pop.__skClose = () => {
+    window.removeEventListener('resize', closeModelPicker);
     document.removeEventListener('mousedown', onDoc, true);
     document.removeEventListener('scroll', onScroll, true);
     anchor?.classList.remove('open');
@@ -467,7 +476,14 @@ export function openModelPicker(opts = {}) {
     pop.remove();
     opts.onClose?.();
   };
-  return { el: pop, close: closeModelPicker };
+  return { el: pop, close: closeModelPicker, reanchor(next) {
+    if (!pop.isConnected || !desktop) return;
+    if (!next?.isConnected || !next.getClientRects().length) { closeModelPicker(); return; }
+    anchor = next;
+    anchor.classList.add('open');
+    anchor.setAttribute('aria-expanded', 'true');
+    place();
+  } };
 }
 
 export function closeModelPicker() {

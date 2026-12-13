@@ -100,6 +100,16 @@ export function installComposerControls(tag, commands, request, advanced, refres
         read();
       });
       modes.forEach(b=>b.onclick=async()=>{++revision;modes.forEach(x=>x.disabled=true);try{const data=await request('/api/settings/security',{method:'POST',body:JSON.stringify({toolPermissionMode:b.dataset.mode})});if(!data.success||data.toolPermissionMode!==b.dataset.mode)throw Error();show(data.toolPermissionMode);panel.hidePopover();}catch{await read();status.textContent='Change not confirmed. Check the current setting.';}});
+      if (!mobile) {
+        const activeMode = () => modes.find(b => !b.disabled && b.getAttribute('aria-pressed') === 'true')?.dataset.mode;
+        this.readMode = async () => { await read(); return activeMode(); };
+        this.applyMode = async mode => {
+          const option = modes.find(b => b.dataset.mode === mode && !b.disabled);
+          if (!option || !this.isConnected) return false;
+          await option.onclick();
+          return option.getAttribute('aria-pressed') === 'true' && !status.textContent;
+        };
+      }
       root.querySelector('#advanced').onclick=()=>{panel.hidePopover();advanced();};
       this.onFocus=()=>{catalog();if(!panel.matches(':popover-open'))read();};catalog();read();window.addEventListener('focus',this.onFocus);
     }
