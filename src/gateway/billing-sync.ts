@@ -49,7 +49,7 @@ export function createBillingSync(d:{dir:string; owner:()=>string|null; availabl
     state = next;
   }
   function view() {
-    if (!load()) return {desktop:false,items:{},signedOut:true};
+    if (!load()) return {desktop:false,items:{} as State,signedOut:true};
     const items:State = {};
     for (const p of providers) {
       const item = state[p];
