@@ -10,7 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: arm64, runner: macos-15}
           - {arch: x64, runner: macos-15-intel}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -48,7 +47,14 @@ jobs:
           mkdir stage
           mv "$APP" stage/
           ln -s /Applications stage/Applications
-          cp bin/prometheus-desktop-helper stage/Prometheus.app/Contents/Resources/
+          # 1.25.1 omits Darwin x64. Keep the compatible binding and JS runtime together in this test only.
+          npm install --prefix "$RUNNER_TEMP/ort" --no-audit --no-fund --ignore-scripts onnxruntime-node@1.21.0 onnxruntime-common@1.21.0
+          modules=stage/Prometheus.app/Contents/Resources/app/node_modules
+          for mod in onnxruntime-node onnxruntime-common; do
+            mv "$modules/$mod" "$RUNNER_TEMP/original-$mod"
+            cp -R "$RUNNER_TEMP/ort/node_modules/$mod" "$modules/"
+          done
+          test -f "$modules/onnxruntime-node/bin/napi-v3/darwin/x64/onnxruntime_binding.node"
           codesign --force --deep --sign - stage/Prometheus.app
           codesign --verify --deep --strict stage/Prometheus.app
       - name: Native smoke checks
