@@ -128,7 +128,9 @@ import {
 
 export const router = Router();
 
+import { mountBillingSync } from './billing-sync';
 const CONFIG_DIR_PATH = getConfig().getConfigDir();
+mountBillingSync(router, CONFIG_DIR_PATH);
 
 function getUpdateStateRoot(): string {
   return path.resolve(String(process.env.PROMETHEUS_DATA_DIR || path.dirname(CONFIG_DIR_PATH)));

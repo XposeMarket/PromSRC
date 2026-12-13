@@ -1629,7 +1629,9 @@ function wireHeader() {
   }
 }
 
+import { mountBillingSync } from '../components/billing-sync.js';
 export function hubPageActivate() {
+  mountBillingSync(document.getElementById('hub-providers-section'));
   wireHeader();
   if (!_heatmap.year) {
     const now = new Date();

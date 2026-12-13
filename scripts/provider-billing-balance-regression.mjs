@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+require('tsx/cjs');
+const {createBillingSync} = require('../src/gateway/billing-sync.ts');
+const {inspectBilling,urls,readBilling} = require('../electron/billing-snapshot.js');
+const node = innerText => ({innerText});
+const table = {innerText:'Remaining balance\tExpires on',querySelectorAll:()=>[{querySelectorAll:()=>['API credit (Max)','$77.19 of $100.00','API','Dec 20, 2026, 7:00 PM EST'].map(node)}]};
+const doc = (text,menu) => ({body:node(text),querySelectorAll:s=>s==='table'?[table]:[node(menu)]});
+const claude = doc('Credit balance\n$77.20\nA\nIndividual Org\nBilling\nCredit balance\nPurchased credits are used by the API.\n$0.00\n$77.19 promotional credit available\n','A\nIndividual Org');
+const value = inspectBilling('anthropic',urls.anthropic,claude,urls.anthropic);
+assert.deepEqual(value.credits,[{kind:'Purchased',cents:0},{kind:'Promotional',cents:7719,expires:'Dec 20, 2026'}]);
+const parse = (text,org='Studio',url=urls.openai) => inspectBilling('openai',urls.openai,doc(text,`S\n${org}\nOrganization`),url);
+const sample = parse('API credit balance\n$83.43\nNext expiration: $12.00 on Jan 2, 2027.\nWallet\n$100.00');
+assert.equal(sample.credits[0].cents,8343); assert.equal(sample.credits[0].expiringCents,1200);
+const zero = parse('Credit remaining\n$0.00','Personal'); assert.equal(zero.credits[0].cents,0);
+for(const text of ['','Wallet\n$32.00','API credit balance\n$5.00\nCredit remaining\n$0.00','API credit balance\n€2.00']) assert.equal(parse(text).status,'unavailable');
+assert.equal(parse('Sign in to continue').status,'login');assert.equal(parse('API credit balance\n$1.00','Studio','https://example.org').status,'login');
+assert.equal((await readBilling('unknown')).status,'unavailable');
+let closed=false;
+class Failed { webContents={on(){},setAudioMuted(){},setWindowOpenHandler(){},loadURL:async()=>{throw Error('offline')},isDestroyed:()=>false,close:()=>{closed=true}}; }
+assert.equal((await readBilling('openai',Failed,'test')).status,'unavailable'); assert.ok(closed);
+const dir = fs.mkdtempSync(path.join(os.tmpdir(),'billing-test-'));
+try {
+ let now=Date.now(), owner='a', available=true, calls=0, active=true, result=sample;
+ const deps = {dir,owner:()=>owner,available:()=>available,now:()=>now,active:async()=>new Set(active?['openai']:[]),read:async()=>{calls++;return result}};
+ let s=createBillingSync(deps);
+ for(let i=0;i<15;i++)s.view();await s.tick();assert.equal(calls,0);
+ await s.action('openai','refresh');assert.equal(await s.action('openai','refresh'),'cooldown');
+ await assert.rejects(s.action('openai','enable','Other')); await s.action('openai','enable','Studio');
+ s=createBillingSync(deps);assert.equal(s.view().items.openai.enabled,true);
+ now+=899999;await s.tick();assert.equal(calls,1);now++;await s.tick();assert.equal(calls,2);
+ active=false;now+=7199999;await s.tick();assert.equal(calls,2);now++;result=zero;await s.tick();assert.equal(calls,3);
+ assert.equal(s.view().items.openai.status,'mismatch');assert.equal(s.view().items.openai.credits[0].cents,8343);
+ owner='b';assert.deepEqual(s.view().items,{});owner='a';available=false;now+=7200000;await s.tick();assert.equal(calls,3);assert.equal(s.view().desktop,false);
+ available=true;result={status:'login'};await s.action('openai','refresh');assert.equal(s.view().items.openai.status,'login');
+ let finish;now+=60000;result=new Promise(r=>{finish=r});const pending=s.action('openai','refresh');assert.equal(await s.action('openai','refresh'),'busy');await s.action('openai','disconnect');finish(sample);await pending;
+ assert.deepEqual(createBillingSync(deps).view().items,{});assert.equal(fs.readFileSync(path.join(dir,fs.readdirSync(dir)[0]),'utf8'),'{}');
+ console.log('PASS: billing labels, grants, zero, expiry, host guards, cleanup, silent schedule, isolation, stale, restart, concurrent disconnect');
+}finally{fs.rmSync(dir,{recursive:true,force:true})}

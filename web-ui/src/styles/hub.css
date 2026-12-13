@@ -1619,6 +1619,14 @@
   font-size: 14px;
   line-height: 1;
 }
+.bill-sync { margin:18px 0; color:var(--text); font-size:13px; line-height:1.45; overflow-wrap:anywhere; }
+.bill-sync h3 { font-size:14px; margin:0; }
+.bill-sync p,.bill-sync small { color:var(--muted); font-size:12px; }
+.bill-sync p { margin:5px 0 12px; }
+.bill-sync b { font-size:18px; font-variant-numeric:tabular-nums; }
+.bill-sync .hu-controls { margin-top:auto; width:auto; }
+.bill-sync a { font-size:12px; color:inherit; padding:8px 3px; }
+.bill-sync .usage-provider-card { min-width:0; }
 .hub-providers-refresh:hover { color: var(--text); border-color: var(--brand); }
 
 .hub-providers-grid {

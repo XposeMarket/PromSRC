@@ -5266,6 +5266,9 @@ async function runNativeOperation(pathName, payload, run) {
 }
 
 async function routeNativeBrowserRpc(pathName, payload) {
+  // Not a tab operation: never wake, select, or navigate the user's active view.
+  if (pathName === '/billing-snapshot') return require('./billing-snapshot').readBilling(
+    payload?.provider, WebContentsView, partitionForNativeProfile(NATIVE_BROWSER_DEFAULT_PROFILE));
   // Open-type calls carry the user's browser settings; apply when changed.
   if (payload?.policy && typeof payload.policy === 'object' && String(payload.policy.stamp || '') !== nativeBrowserPolicyStamp) {
     applyNativeBrowserPolicy(payload.policy);
