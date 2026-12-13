@@ -63,7 +63,7 @@ export function rail(parent, levels, value, commit, title = 'Reasoning effort') 
   range.onpointerdown = () => { dragging = true; };
   range.onpointerup = () => { if (dragging) { dragging = false; apply(); } };
   range.onchange = () => { if (dragging) { dragging = false; apply(); } };
-  range.onblur = () => { dragging = false; };
+  range.onblur = () => { if (dragging) { dragging = false; paint(start); } };
   range.onkeydown = e => { dragging = false; if (e.key === 'Enter') { e.preventDefault(); apply(); } };
   range.onpointercancel = () => { dragging = false; paint(start); };
   paint(start);
@@ -74,7 +74,7 @@ export function mountPicker(host, opts) {
   const previous = host.querySelector('.ep-picker');
   const query = previous?.querySelector('input[type=search]')?.value || '';
   const oldTab = previous?.dataset.tab;
-  const tabFocus = [...(previous?.querySelectorAll('.ep-tabs button') || [])].indexOf(document.activeElement);
+  const tabFocus = previous?.querySelector('.ep-tabs')?.contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
   const root = document.createElement('div');
   root.className = 'ep-picker';
   host.replaceChildren(root);
@@ -192,7 +192,7 @@ export function mountPicker(host, opts) {
   }
   opts.extra?.(foot, root);
   draw();
-  (tabs.querySelectorAll('button')[tabFocus] || input).focus({ preventScroll: true });
+  ([...tabs.children].find(b => b.dataset.id === tabFocus) || input).focus({ preventScroll: true });
   return root;
 }
 

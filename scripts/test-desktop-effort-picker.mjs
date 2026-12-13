@@ -29,3 +29,27 @@ for (const area of ['.ep-tabs', '.ep-search', '.ep-rail']) {
 permissions = true;
 document.activeElement = null;
 assert.equal(busy(host), true);
+
+import { parseHTML } from 'linkedom';
+import { mountPicker, rail } from '../web-ui/src/components/effort-picker.js';
+const dom = parseHTML('<html><body></body></html>');
+globalThis.document = dom.document;
+dom.HTMLElement.prototype.focus = function () { dom.document.activeElement = this; };
+const panel = dom.document.body;
+const render = providers => mountPicker(panel, { groups: providers, current: { provider: 'openai' } });
+render(groups);
+panel.querySelector('[data-id="openai_codex"]').focus();
+render([{provider:'ollama', name:'Local', models:[]}, ...groups]);
+assert.equal(dom.document.activeElement.dataset.id, 'openai_codex');
+render(groups.slice(0,1));
+assert.equal(dom.document.activeElement.type, 'search');
+let writes = 0;
+rail(panel, modes, 'default', () => { writes++; });
+const slider = panel.querySelector('.ep-track input');
+slider.onpointerdown(); slider.value = '1'; slider.oninput();
+assert.equal(slider.getAttribute('aria-valuetext'), 'Lite');
+slider.onblur(); slider.onpointerup(); slider.onchange();
+assert.equal(slider.value, '0');
+assert.equal(slider.getAttribute('aria-valuetext'), 'Default');
+assert.equal(panel.querySelector('.ep-labels [aria-pressed=true]').textContent, 'Default');
+assert.equal(writes, 0);
