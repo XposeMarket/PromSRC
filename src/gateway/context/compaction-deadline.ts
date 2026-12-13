@@ -58,6 +58,10 @@ export async function withCompactionDeadline<T>(
 const MID_WORKFLOW_RETRY_COOLDOWN_MS = 5 * 60_000;
 const midWorkflowCompactionBackoff = new Map<string, { projectedTokens: number; failures: number; at: number }>();
 
+export function midWorkflowFailureCount(sessionId: string): number {
+  return midWorkflowCompactionBackoff.get(sessionId)?.failures ?? 0;
+}
+
 export function midWorkflowCompactionRetryAllowed(
   sessionId: string,
   projectedTokens: number,
@@ -71,7 +75,11 @@ export function midWorkflowCompactionRetryAllowed(
   // Near the real provider window the next request may fail outright, so retry
   // sooner there, but still at most once a minute rather than every round.
   // Growth must not bypass this: near the window every round grows.
-  if (contextWindowTokens > 0 && projectedTokens >= Math.floor(contextWindowTokens * 0.95)) return now - last.at >= 60_000;
+  if (contextWindowTokens > 0 && projectedTokens >= Math.floor(contextWindowTokens * 0.95)) {
+    // Widen repeated stalls only while there is still room for another round.
+    const urgent = projectedTokens >= Math.floor(contextWindowTokens * 0.99);
+    return now - last.at >= 60_000 * (urgent ? 1 : Math.min(3, last.failures));
+  }
   const growth = Math.max(8_000, Math.floor(Math.max(0, triggerTokens) * 0.05)) * Math.min(2, last.failures);
   return projectedTokens >= last.projectedTokens + growth;
 }

@@ -9,7 +9,7 @@ import { getSession, getWorkingContextForContext, recordSessionCompaction } from
 import { appendDurableCommentaryContext } from '../../../context/commentary-context';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile, type ContextBudget, type ModelContextProfile } from '../../../context/model-context';
 import { adaptiveCompactionTargetTokens, compactionInputBudgetTokens, runCompactionTransaction } from '../../../context/compaction-safety';
-import { compactionDeadlineMs, midWorkflowCompactionRetryAllowed, recordMidWorkflowCompactionOutcome, withCompactionDeadline } from '../../../context/compaction-deadline';
+import { compactionDeadlineMs, midWorkflowFailureCount, midWorkflowCompactionRetryAllowed, recordMidWorkflowCompactionOutcome, withCompactionDeadline } from '../../../context/compaction-deadline';
 import { recordCompactionRequestPressure } from '../../../context/compaction-pressure';
 import { type TurnRouteSnapshot } from '../../../chat/turn-route-snapshot';
 import { createToolObservationsFromResults, formatToolStateSummaryForContext } from '../../../tool-observations';
@@ -193,6 +193,7 @@ export async function runContextCompactor(input: ContextCompactorRunInput): Prom
   try {
     const result = await withCompactionDeadline(async (signal) => runCompactionTransaction({
       messages: input.recentWindow,
+      workflowFailures: input.strategy === 'mid_workflow_token_budget' ? midWorkflowFailureCount(input.sessionId) : undefined,
       previousSummary: input.previousSummary,
       maxWords: input.maxWords,
       numCtx: input.numCtx,

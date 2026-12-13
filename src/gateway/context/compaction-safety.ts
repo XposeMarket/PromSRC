@@ -187,6 +187,8 @@ export interface CompactionTransactionInput<T> {
   maxWords: number;
   numCtx: number;
   numPredict: number;
+  /** Only active tool loops: undefined keeps manual and rolling guidance unchanged. */
+  workflowFailures?: number;
   tokenizer?: TokenizerFamily;
   renderPrompt: (messages: T[], previousSummary: string, includeMetadata: boolean) => string;
   renderSource?: (messages: T[], includeMetadata: boolean) => string;
@@ -223,9 +225,15 @@ export async function runCompactionTransaction<T>(
       const tokens = estimateTextTokensForModel(input.renderSource?.(batch, metadata) ?? JSON.stringify(batch), input.tokenizer);
       // Aim lower for large repetitive transcripts, not for the prior handoff.
       // Keep the conservative deadline estimate and real provider limits unchanged.
+      const workflow = input.workflowFailures !== undefined;
+      const retry = (input.workflowFailures ?? 0) > 0;
       const target = Math.min(adaptiveCompactionTargetTokens(tokens, previousTokens, input.numPredict),
-        Math.floor(3_000 + tokens * 0.025 + previousTokens * 0.04));
-      const candidate = input.renderPrompt(batch, previousSummary, metadata) + `\n\n[ADAPTIVE_LENGTH]\nAim for about ${target} tokens; this is guidance, not a hard limit. Preserve pending tasks, decisions, constraints and recovery artifacts from the full prior handoff and new material. Output capacity: ${input.numPredict} tokens. State each fact once; favor continuity over brevity.`;
+        Math.floor(3_000 + tokens * 0.025 + previousTokens * 0.04),
+        workflow ? Math.floor(1_200 + tokens * (retry ? 0.006 : 0.012) + previousTokens * 0.04) : Infinity);
+      const guidance = workflow
+        ? 'Write a compact resume note, not a running log. Rewrite the previous summary rather than appending to it. Group completed checks by outcome and reference their artifacts instead of reproducing logs, code, or repeated timelines. Keep unresolved blockers, user constraints, active changes, failed approaches and exact next steps.'
+        : 'favor continuity over brevity.';
+      const candidate = input.renderPrompt(batch, previousSummary, metadata) + `\n\n[ADAPTIVE_LENGTH]\nAim for about ${target} tokens; this is guidance, not a hard limit. Preserve pending tasks, decisions, constraints and recovery artifacts from the full prior handoff and new material. Output capacity: ${input.numPredict} tokens. State each fact once; ${guidance}`;
       if (!compactionPromptFits(candidate, tokenBudget, input.tokenizer)) return false;
       prompt = candidate;
       sourceTokens = tokens;

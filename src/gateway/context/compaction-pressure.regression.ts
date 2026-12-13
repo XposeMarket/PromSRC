@@ -5,7 +5,7 @@ import { buildContextWindowPressure } from './context-window-pressure';
 import { getCompactionRequestPressure, recordCompactionRequestPressure } from './compaction-pressure';
 import {
   COMPACTION_DEADLINE_CEILING_MS, COMPACTION_DEADLINE_FLOOR_MS, compactionDeadlineMs,
-  midWorkflowCompactionRetryAllowed, recordMidWorkflowCompactionOutcome, withCompactionDeadline,
+  midWorkflowFailureCount, midWorkflowCompactionRetryAllowed, recordMidWorkflowCompactionOutcome, withCompactionDeadline,
 } from './compaction-deadline';
 import { adaptiveCompactionTargetTokens, runCompactionTransaction } from './compaction-safety';
 
@@ -104,9 +104,14 @@ async function main(): Promise<void> {
   assert.equal(midWorkflowCompactionRetryAllowed('backoff', 258_400, 236_144, t0 + 3_000, 272_000), false, 'near-window retries are still rate limited');
   assert.equal(midWorkflowCompactionRetryAllowed('backoff', 272_000, 236_144, t0 + 3_000, 272_000), false, 'growth does not bypass the near-window rate limit');
   assert.equal(midWorkflowCompactionRetryAllowed('backoff', 272_000, 236_144, t0 + 62_000, 272_000), true, 'near-window retry allowed after a minute');
-  assert.equal(midWorkflowCompactionRetryAllowed('backoff', 258_400, 236_144, t0 + 62_000, 272_000), true, 'near the provider window a retry comes sooner');
+  assert.equal(midWorkflowFailureCount('backoff'), 2);
+  assert.equal(midWorkflowFailureCount('other-backoff'), 0);
+  assert.equal(midWorkflowCompactionRetryAllowed('backoff', 258_400, 236_144, t0 + 62_000, 272_000), false, 'second failure must not loop every minute');
+  assert.equal(midWorkflowCompactionRetryAllowed('backoff', 258_400, 236_144, t0 + 122_000, 272_000), true);
+  assert.equal(midWorkflowCompactionRetryAllowed('backoff', 269_280, 236_144, t0 + 62_000, 272_000), true, 'retain the urgent escape');
   recordMidWorkflowCompactionOutcome('backoff', 262_000, true, t0 + 4_000);
   assert.equal(midWorkflowCompactionRetryAllowed('backoff', 100, 236_144, t0 + 5_000), true, 'success clears backoff');
+  assert.equal(midWorkflowFailureCount('backoff'), 0);
   assert.match(pipeline, /midWorkflowCompactionRetryAllowed\(input\.sessionId/);
   assert.match(pipeline, /input\.abortSignal\?\.signal, deadlineMs\)/);
   console.log('PASS compaction pressure: incident, auto/manual, calibration, isolation/revisions, eviction, cancellation/deadline, scaled deadline, retry backoff and integration wiring');
