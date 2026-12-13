@@ -21,6 +21,7 @@ import { mountSavedAccessSettings } from '../features/secure-access/secure-acces
 import { openProtectedPluginCard } from '../features/secure-access/protected-plugin-card.js';
 import { postJson as postJsonConsent } from '../features/secure-access/secure-access-core.js';
 import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogItems, isCredentialedModelProviderId } from '../components/model-provider-credentials.js';
+import { mirrorSavedOpenAIAccount } from '../settings/openai-key-connect.js';
 import { normalizeAgentVoiceProfile } from '../components/agent-voice-picker.js';
 import { startRedoOnboardingFlow } from '../onboarding/redo-onboarding.js';
 import { showTutorial } from '../onboarding/tutorial-overlay.js';
@@ -2549,13 +2550,10 @@ async function testProviderConnection(providerOverride) {
   setProviderStatusMessage(provider, 'info', 'Testing...');
 
   if (provider === 'openai') {
-    // Test also stores a freshly pasted key once OpenAI accepts it, like a
-    // pasted Claude key, so it no longer depends on the page-level Save.
-    const ok = await refreshOpenAIModels(false, { save: true });
+    const ok = await refreshOpenAIModels(false, { save: true }); // Test also stores a freshly pasted key once it verifies.
     // On failure keep the specific reason refreshOpenAIModels already showed
     // (rejected key, no credits, timeout) instead of a generic message.
-    if (ok === 'saved') setProviderStatusMessage(provider, 'success', 'Connected and saved. OpenAI models are now in the model picker.');
-    else if (ok) setProviderStatusMessage(provider, 'success', 'Connected');
+    if (ok) setProviderStatusMessage(provider, 'success', ok === 'saved' ? 'Connected and saved. OpenAI models are now in the model picker.' : 'Connected');
     return;
   }
 
@@ -2596,26 +2594,10 @@ async function refreshOpenAIModels(silent = false, { save = false } = {}) {
   const apiKey = document.getElementById('settings-openai-key')?.value?.trim() || '';
   if (!silent) setSettingsStatus(statusEl, 'info', 'Fetching model list…');
   try {
-    const accountId = getSelectedProviderAccountId('openai');
-    const label = document.getElementById(getProviderAccountLabelId('openai'))?.value?.trim() || '';
-    const data = await api('/api/openai/models', {
-      method: 'POST',
-      body: JSON.stringify({ api_key: apiKey, accountId, ...(save ? { save: true, label } : {}) }),
-    });
-    if (data?.success && data?.saved) {
-      // Mirror the stored account locally (masked) and refresh every picker's provider list.
-      const cache = window._llmSettingsCache || (window._llmSettingsCache = { providers: {} });
-      cache.providers = cache.providers || {};
-      const cfg = cache.providers.openai && typeof cache.providers.openai === 'object' ? cache.providers.openai : {};
-      const accounts = { ...(cfg.accounts || {}) };
-      const savedId = data.accountId || accountId || 'default';
-      accounts[savedId] = { ...(accounts[savedId] || {}), id: savedId, label: data.label || accounts[savedId]?.label || 'OpenAI API key', authType: 'api_key', status: 'connected', api_key: '••••••••' };
-      const keepDefault = cfg.defaultAccountId && cfg.defaultAccountId !== savedId && accounts[cfg.defaultAccountId]?.api_key;
-      cache.providers.openai = { ...cfg, accounts, defaultAccountId: keepDefault ? cfg.defaultAccountId : savedId };
-      const keyInput = document.getElementById('settings-openai-key');
-      if (keyInput) keyInput.value = '••••••••';
-      fetchCredentialedModelProviderIds(true).catch(() => {});
-    }
+    const accountId = getSelectedProviderAccountId('openai'), label = document.getElementById(getProviderAccountLabelId('openai'))?.value?.trim() || '';
+    const data = await api('/api/openai/models', { method: 'POST', body: JSON.stringify({ api_key: apiKey, accountId, ...(save ? { save: true, label } : {}) }) });
+    // Saved server-side: mirror it (masked) and refresh every picker's provider list.
+    if (data?.success && data?.saved) { mirrorSavedOpenAIAccount(data, accountId); fetchCredentialedModelProviderIds(true).catch(() => {}); }
     if (!data?.success) {
       // Background refreshes stay quiet; Test/Refresh show the exact reason.
       if (!silent) setSettingsStatus(statusEl, 'error', data?.error || 'Failed to fetch models');

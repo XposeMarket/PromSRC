@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     const lastYear = new Date(Date.now() - 400 * 86400000).toISOString();
     const rows = [
       // Subscription history (no account id, old price table).
-      { timestamp: now, provider: 'anthropic', model: 'claude-opus-5-5', accountId: '', callType: 'chat', ...opusRow, totalTokens: 125432, source: 'provider', totalCostMicros: 233418, pricingVersion: '2026-09-astra-estimates-v1' },
+      { timestamp: now, accountId: '', callType: 'chat', ...opusRow, totalTokens: 125432, source: 'provider', totalCostMicros: 233418, pricingVersion: '2026-09-astra-estimates-v1' },
       // API-key account, today, current table.
       { timestamp: now, provider: 'anthropic', model: 'claude-opus-5-5', accountId: 'claude_key', callType: 'chat', inputTokens: 1000, outputTokens: 1000, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2000, source: 'provider', totalCostMicros: 24000, pricingVersion: pricing.MODEL_PRICING_VERSION },
       // API-key account, long ago: lifetime only.
