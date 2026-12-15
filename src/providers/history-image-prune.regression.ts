@@ -2,7 +2,10 @@
 // re-sent on all 38 later calls (~90 MB of request bodies, heap 1.5 -> 2.5 GB).
 import assert from 'node:assert/strict';
 import type { ChatMessage } from './LLMProvider';
-import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, PRUNED_IMAGE_TEXT, pruneHistoryImages } from './history-image-prune';
+import {
+  DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_BYTES, FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERSIZE, PRUNED_IMAGE_TEXT,
+  imageWireBytes, isRuntimeImageMessage, pruneHistoryImages,
+} from './history-image-prune';
 
 const img = (tag: string) => ({ type: 'image_url' as const, image_url: { url: `data:image/png;base64,${tag}${'A'.repeat(2000)}` } });
 const vision = (tag: string): ChatMessage => ({ role: 'user', content: [img(tag), { type: 'text', text: `[SYSTEM: Browser screenshot ${tag}]` }] as any });
@@ -212,9 +215,91 @@ const direct = (...images: any[]): ChatMessage => ({ role: 'user', content: [
   assert.deepEqual(pruneHistoryImages(overflow, 2), limited);
   assert.equal(pruneHistoryImages(overflow, 0).messages, overflow);
   const big = { type: 'input_image', image_url: 'B'.repeat(7 * 1024 * 1024) };
+  // In order: the first 7 MiB fits, the second would pass 12 MiB and closes the
+  // batch, so the small image after it is not sent ahead of it either.
   const byteCap = pruneHistoryImages([asst('a'), direct(big, big, img('small'))], 2);
-  assert.equal(byteCap.prunedImages, 1);
-  assert.equal((byteCap.messages[1].content as any[])[1].text, FIRST_VIEW_OVERFLOW);
+  assert.equal(byteCap.prunedImages, 2);
+  const capParts = byteCap.messages[1].content as any[];
+  assert.equal(capParts[1], big);
+  assert.equal(capParts[2].text, FIRST_VIEW_OVERFLOW);
+  assert.equal(capParts[3].text, FIRST_VIEW_OVERFLOW);
+}
+
+// First view is oldest-first: a 10-image fresh group shows images 1-8 in order
+// and marks 9-10 explicitly; the next assistant step keeps only the newest 2 shown.
+{
+  const ten = Array.from({ length: 10 }, (_, n) => img(`g${n + 1}x`));
+  const first = [{ role: 'user', content: 'compare all' } as ChatMessage, asst('r'), tool('r'), direct(...ten)];
+  const r = pruneHistoryImages(first, 2);
+  const parts = (r.messages[3].content as any[]).slice(1);
+  for (let n = 0; n < 8; n += 1) assert.equal(parts[n], ten[n], `image ${n + 1} shown in order`);
+  assert.deepEqual(parts.slice(8).map((p: any) => p.text), [FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERFLOW]);
+  assert.equal(r.prunedImages, 2);
+  const next = pruneHistoryImages([...first, asst('n')], 2);
+  const nextParts = (next.messages[3].content as any[]).slice(1);
+  assert.deepEqual(nextParts.filter((p: any) => p.type === 'image_url'), [ten[6], ten[7]], 'keep the newest 2 that were shown');
+  assert.deepEqual(nextParts.slice(8).map((p: any) => p.text), [FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERFLOW], 'never-shown images stay omitted');
+  assert.equal(nextParts.filter((p: any) => p.text === PRUNED_IMAGE_TEXT).length, 6);
+  // Saved references are runtime images too, nested tool results count in order.
+  const saved: ChatMessage = { role: 'user', content: [{ type: 'text', text: '[SAVED_REFERENCE_OBSERVATION] Flyer\nVersion 1.' }, img('ref1x'), img('ref2x'), img('ref3x')] as any };
+  const nested: ChatMessage = { role: 'tool', tool_call_id: 'r', content: [{ type: 'tool_result', tool_use_id: 'r', content: [img('nest1x'), img('nest2x')] }] as any };
+  const mixed = [{ role: 'user', content: 'go' } as ChatMessage, asst('r'), nested, saved];
+  assert.equal(pruneHistoryImages(mixed, 2).prunedImages, 0, 'five fresh images all shown');
+  const later = JSON.stringify(pruneHistoryImages([...mixed, asst('z')], 2).messages);
+  assert.ok(later.includes('ref3xAAA') && later.includes('ref2xAAA') && !later.includes('ref1xAAA') && !later.includes('nest2xAAA'));
+}
+
+// Oversized / unknown forms. One image above the hard byte limit is never sent,
+// with its own note, and does not consume the batch; supported reference forms
+// (https URLs, source.url) are tiny on the wire and are kept as they are.
+{
+  const huge = { type: 'image_url', image_url: { url: `data:image/png;base64,${'H'.repeat(13 * 1024 * 1024)}` } };
+  const https = { type: 'image_url', image_url: { url: 'https://example.invalid/shot.png' } };
+  const sourceUrl = { type: 'image', source: { type: 'url', url: 'https://example.invalid/ref.jpg' } };
+  const responsesForm = { type: 'input_image', image_url: 'https://example.invalid/r.png' };
+  const unknownSmall = { type: 'image', source: { type: 'file', file_id: 'file_123' } };
+  const unknownHuge = { type: 'image', source: { type: 'bytes', bytes: 'U'.repeat(13 * 1024 * 1024) } };
+  const r = pruneHistoryImages([asst('a'), direct(huge, https, sourceUrl, responsesForm, unknownSmall, unknownHuge, img('after'))], 2);
+  const parts = (r.messages[1].content as any[]).slice(1);
+  assert.equal(parts[0].text, FIRST_VIEW_OVERSIZE, 'newest oversize image gets an explicit omission');
+  assert.equal(parts[1], https);
+  assert.equal(parts[2], sourceUrl);
+  assert.equal(parts[3], responsesForm);
+  assert.equal(parts[4], unknownSmall, 'an unfamiliar small form is measured, not rejected');
+  assert.equal(parts[5].text, FIRST_VIEW_OVERSIZE, 'an unfamiliar form can never bypass the byte limit');
+  assert.equal(parts[6].image_url.url.includes('after'), true);
+  assert.equal(r.prunedImages, 2);
+  // Later steps never resurrect an over-limit image through keep-newest.
+  const huger = pruneHistoryImages([asst('a'), direct(img('before'), huge), asst('b')], 2);
+  const hugerParts = (huger.messages[1].content as any[]).slice(1);
+  assert.equal(hugerParts[1].text, FIRST_VIEW_OVERSIZE);
+  assert.ok(hugerParts[0].image_url.url.includes('before'));
+  assert.ok(imageWireBytes(huge) > FIRST_VIEW_BYTES && imageWireBytes(unknownHuge) > FIRST_VIEW_BYTES);
+  assert.ok(imageWireBytes(https) < 100 && imageWireBytes(unknownSmall) < 100);
+}
+
+// Message eligibility is exact. Only tool results after the last assistant and
+// messages with a runtime image tag get a first view; a person's own caption
+// that looks like a tag is a real user turn and its upload stays protected.
+{
+  const tagged: ChatMessage = { role: 'user', content: [{ type: 'text', text: '[BUG_REPORT] compare these' }, img('up1x'), img('up2x'), img('up3x')] as any };
+  assert.equal(isRuntimeImageMessage(tagged), false);
+  const { isRuntimeUserMessage } = require('./history-image-prune');
+  assert.equal(isRuntimeUserMessage(tagged), false, 'an upload with a tag-like caption is the real user turn');
+  assert.equal(isRuntimeUserMessage({ role: 'user', content: '[ATTACHMENT_VISION_SUMMARY]\nx' }), true, 'text-only runtime notes keep the broad match');
+  for (const tag of ['[SYSTEM: Browser screenshot]', '[MEDIA_DIRECT_OBSERVATION]\nx', '[SAVED_REFERENCE_OBSERVATION] t', '[CREATIVE_DIRECT_FRAME_OBSERVATION]\nx', '[CREATIVE_REFERENCE_FRAME_OBSERVATION]\nx']) {
+    assert.equal(isRuntimeImageMessage({ role: 'user', content: [{ type: 'text', text: tag }, img('t')] }), true, tag);
+  }
+  assert.equal(isRuntimeImageMessage({ role: 'user', content: [{ type: 'text', text: '[MEDIA_DIRECT_OBSERVATIONS] spoof' }, img('t')] }), false);
+  const history: ChatMessage[] = [tagged];
+  for (let i = 0; i < 5; i += 1) history.push(asst(`b${i}`), tool(`b${i}`), vision(`bs${i}`));
+  const out = JSON.stringify(pruneHistoryImages(history, 2).messages);
+  for (const t of ['up1x', 'up2x', 'up3x']) assert.ok(out.includes(`${t}AAAA`), `upload ${t} kept`);
+  // A tool result that precedes the last assistant is history, not a first view.
+  const old: ChatMessage = { role: 'tool', tool_call_id: 'o', content: [img('o1x'), img('o2x'), img('o3x')] as any };
+  const r = pruneHistoryImages([{ role: 'user', content: 'go' }, asst('o'), old, { role: 'assistant', content: 'thinking out loud' }], 2);
+  assert.equal(r.prunedImages, 1);
+  assert.ok(!JSON.stringify(r.messages).includes('o1xAAAA'));
 }
 
 async function freshWire() {
@@ -222,11 +307,10 @@ async function freshWire() {
   const { OpenAICodexAdapter } = await import('./openai-codex-adapter');
   const { OpenAICompatAdapter } = await import('./openai-compat-adapter');
   const sharp = (await import('sharp')).default;
-  const images = await Promise.all([1,2,3,4,5,6].map(async n => {
-    const bytes = await sharp({create:{width:8,height:8,channels:3,background:{r:n*30,g:0,b:0}}}).png().toBuffer();
+  const images = await Promise.all([1,2,3,4,5,6,7,8,9,10].map(async n => {
+    const bytes = await sharp({create:{width:8,height:8,channels:3,background:{r:n*20,g:0,b:0}}}).png().toBuffer();
     return {type:'image_url', image_url:{url:`data:image/png;base64,${bytes.toString('base64')}`}};
   }));
-  const history: ChatMessage[] = [{role:'user',content:'compare'}, asst('batch'), tool('batch'), ...images.map(i => direct(i))];
   const anthropic = new AnthropicAdapter({providerId:'anthropic',apiKey:'test'} as any);
   (anthropic as any).buildHeaders = () => ({'content-type':'application/json'});
   const codex = new OpenAICodexAdapter('offline');
@@ -241,17 +325,25 @@ async function freshWire() {
         if (client === codex) return new Response('data: '+JSON.stringify({type:'response.completed',response:{output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n');
         return Response.json({id:'m',type:'message',role:'assistant',model,content:[{type:'text',text:'ok'}],stop_reason:'end_turn',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}],usage:{input_tokens:1,output_tokens:1}});
       };
-      for (const next of [false,true]) {
-        await client.chat(next ? [...history, asst('next'), tool('next')] : history, model);
-        const parts = (body.input || body.messages).flatMap((m:any) => Array.isArray(m.content) ? m.content : []);
-        const colors = [];
-        for (const p of parts.filter((x:any) => ['image_url','input_image','image'].includes(x.type))) {
-          const data = p.source?.data || (p.image_url?.url || p.image_url).split(',')[1];
-          colors.push(Math.round((await sharp(Buffer.from(data,'base64')).raw().toBuffer())[0]/30));
+      // 6 separate direct messages fit the first view; 10 images in one group
+      // overflow it: images 1-8 go out in order and 9-10 carry an explicit note
+      // on the wire, then only the newest 2 shown (7-8) remain.
+      for (const [size, firstView, after] of [[6, [1,2,3,4,5,6], [5,6]], [10, [1,2,3,4,5,6,7,8], [7,8]]] as const) {
+        const group = size === 6 ? images.slice(0, 6).map(i => direct(i)) : [direct(...images)];
+        const history: ChatMessage[] = [{role:'user',content:'compare'}, asst('batch'), tool('batch'), ...group];
+        for (const next of [false,true]) {
+          await client.chat(next ? [...history, asst('next'), tool('next')] : history, model);
+          const parts = (body.input || body.messages).flatMap((m:any) => Array.isArray(m.content) ? m.content : []);
+          const colors = [];
+          for (const p of parts.filter((x:any) => ['image_url','input_image','image'].includes(x.type))) {
+            const data = p.source?.data || (p.image_url?.url || p.image_url).split(',')[1];
+            colors.push(Math.round((await sharp(Buffer.from(data,'base64')).raw().toBuffer())[0]/20));
+          }
+          assert.deepEqual(colors, next ? after : firstView, `${model} ${size} next=${next}`);
+          assert.equal(JSON.stringify(body).split(FIRST_VIEW_OVERFLOW).length - 1, size - firstView.length, `${model} ${size} overflow notes`);
         }
-        assert.deepEqual(colors, next ? [5,6] : [1,2,3,4,5,6], model);
+        console.log(`${model}: verified ordered wire images ${firstView.join(',')} then ${after.join(',')}`);
       }
-      console.log(`${model}: verified ordered wire images 1–6 then 5–6`);
     }
   } finally { globalThis.fetch = original; }
 }
