@@ -1,3 +1,4 @@
+import { Changes, withCommit, readCommit, editing, pendingExists, loadBatch, discardBatch, rebase, spill } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -119,7 +120,9 @@ export interface ResourceProvenanceEvent {
   metadata?: Record<string, unknown>;
 }
 
-interface ResourceState {
+export interface ResourceState {
+  commitId?: string;
+  recovered?: string[];
   schemaVersion: 1;
   resources: ResourceRecord[];
   versions: ResourceVersion[];
@@ -321,6 +324,10 @@ function taskJournalVersionRetention(): number {
 // stores on the same file flushed and reparsed the whole (~20 MB) registry
 // every time they alternated, which stalled cron ticks for seconds.
 interface RegistryHolder {
+  changes?: Changes;
+  release?: () => void;
+  checkedAt?: number;
+  readFailed?: boolean;
   verifiedGeneration?: string;
   live: { key: string; state: ResourceState } | null;
   dirty: boolean;
@@ -400,7 +407,19 @@ function getStateIndex(state: ResourceState): ResourceStateIndex {
 
 // One pending writer per registry file; a second store instance (or a reload)
 // flushes it first so nothing reads stale data. Flushed on exit too.
-const pendingRegistryWriters = new Map<string, { flushSync(): void }>();
+const pendingRegistryWriters = new Map<string, ResourceStore>();
+export async function drainRegistryWrites(): Promise<void> {
+  drainTaskJournalSyncs();
+  for (const writer of Array.from(pendingRegistryWriters.values())) {
+    for (let i = 0; ; i++) {
+      try { writer.flushSync(); break; }
+      catch (e: any) {
+        if (i >= 5 || !['EPERM','EACCES','EBUSY','EAGAIN'].includes(e.code)) { writer.savePending(); break; }
+        await new Promise(resolve => setTimeout(resolve, 50 * 2 ** i + Math.random() * 25));
+      }
+    }
+  }
+}
 function flushPendingRegistryWrites(registryPath: string, except?: unknown): void {
   const writer = pendingRegistryWriters.get(registryPath);
   if (writer && writer !== except) {
@@ -415,7 +434,9 @@ async function removeFilesInBatches(files: string[]): Promise<void> {
 process.once('exit', () => {
   try { drainTaskJournalSyncs(); } catch { /* best effort on exit */ }
   for (const writer of Array.from(pendingRegistryWriters.values())) {
-    try { writer.flushSync(); } catch { /* best effort on exit */ }
+    try { writer.flushSync(); } catch {
+      try { writer.savePending(); } catch { console.error('[Resources] Exit failed to persist pending registry updates'); }
+    }
   }
 });
 const RESOURCE_ID_RE = /^res_[A-Za-z0-9_-]{10,}$/;
@@ -526,6 +547,7 @@ function redactResourceLocator(value: ResourceLocator): ResourceLocator {
 
 function sanitizeResourceState(state: ResourceState): ResourceState {
   return {
+    ...commitFields(state),
     schemaVersion: 1,
     resources: (Array.isArray(state.resources) ? state.resources : []).filter(isResourceRecord).map((resource) => ({
       ...resource,
@@ -655,6 +677,13 @@ function safeJsonClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function commitFields(state: Partial<ResourceState>) {
+  const uuid = /^[0-9a-f-]{36}$/;
+  return {
+    ...(typeof state.commitId === 'string' && uuid.test(state.commitId) ? {commitId: state.commitId} : {}),
+    ...(Array.isArray(state.recovered) ? {recovered: state.recovered.filter(x => typeof x === 'string' && uuid.test(x))} : {}),
+  };
+}
 function emptyState(): ResourceState {
   return { schemaVersion: 1, resources: [], versions: [], links: [], provenance: [] };
 }
@@ -724,20 +753,30 @@ export class ResourceStore {
    */
   private readState(): ResourceState {
     if (this.live && this.dirty) return this.live.state;
+    if (!this.holder.checkedAt || Date.now() - this.holder.checkedAt > 1000) {
+      if (pendingExists(this.rootDir)) this.recover();
+      this.holder.checkedAt = Date.now();
+    }
     const key = this.fileKey();
-    if (key && this.live && this.live.key === key) return this.live.state;
+    if (key && this.live && this.live.key === key && !this.holder.readFailed) return this.live.state;
     this.holder.verifiedGeneration = undefined;
     flushPendingRegistryWrites(this.registryPath, this);
     const state = this.loadStateFromDisk();
     lastTaskJournalSyncHashes.clear(); // reloaded registry: drop cached sync hashes
     this.live = { key, state };
+    this.holder.changes = new Changes(state);
     return state;
   }
 
-  private loadStateFromDisk(): ResourceState {
+  private loadStateFromDisk(strict = false): ResourceState {
     try {
+      this.holder.readFailed = false;
       const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) as Partial<ResourceState>;
+      if (strict && (!Array.isArray(raw.resources) || !Array.isArray(raw.versions) || !Array.isArray(raw.links) || !Array.isArray(raw.provenance))) {
+        throw Error('Incomplete registry; refusing to replay pending writes');
+      }
       return sanitizeResourceState({
+        ...commitFields(raw),
         schemaVersion: 1,
         resources: Array.isArray(raw.resources) ? raw.resources.filter(isResourceRecord) : [],
         versions: Array.isArray(raw.versions) ? raw.versions : [],
@@ -745,7 +784,11 @@ export class ResourceStore {
         provenance: Array.isArray(raw.provenance) ? raw.provenance : [],
       });
     } catch (error: any) {
-      if (error?.code !== 'ENOENT') console.warn('[Resources] Registry read failed:', redactResourceText(error?.message || error));
+      if (error?.code !== 'ENOENT') {
+        this.holder.readFailed = true;
+        if (strict) throw error;
+        console.warn('[Resources] Registry read failed');
+      }
       return emptyState();
     }
   }
@@ -760,6 +803,11 @@ export class ResourceStore {
   }
 
   private writeState(state: ResourceState): void {
+    if (this.holder.readFailed) throw Error('Registry unreadable; refusing replacement');
+    if (!this.holder.release) {
+      this.ensureStorageDirs();
+      this.holder.release = editing(this.rootDir);
+    }
     this.live = { key: this.live?.key || '', state };
     this.dirty = true;
     pendingRegistryWriters.set(this.registryPath, this);
@@ -791,39 +839,85 @@ export class ResourceStore {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (!this.dirty || !this.live) return;
-    const checkBase = () => {
-      if (this.holder.failedFlushes && this.live?.key && this.live.key !== this.fileKey()) {
-        throw new Error('Resource registry changed externally while a write was pending');
-      }
-    };
-    checkBase();
-    const verified = this.holder.verifiedGeneration;
-    this.holder.verifiedGeneration = undefined;
-    const advance = verified && verified === this.live.key && verified === registryGeneration(this.registryPath);
     this.ensureStorageDirs();
-    const pruned = this.pruneState(this.live.state);
-    // Every mutation path redacts at write time and loadStateFromDisk()
-    // sanitizes once on read, so the live state is already safe to persist.
-    // Re-sanitizing here deep-copied and regex-scanned the whole registry on
-    // every flush (~0.5s and ~100 MB of garbage at 28 MB), which drove the
-    // gateway heap to the 4 GB memory-recycle threshold.
-    const state = this.live.state;
-    const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    try {
-      fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
-      const written = advance ? registryGeneration(tempPath) : undefined;
-      checkBase();
-      fs.renameSync(tempPath, this.registryPath);
-      this.holder.verifiedGeneration = publishedGeneration(written, this.registryPath);
-    } catch (error: any) {
-      try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
-      this.dirty = true;
-      throw error;
-    }
+    withCommit(this.rootDir, (other, pending) => this.publish(other, pending));
+  }
+
+  savePending(): void {
+    if (!this.dirty || !this.live) return;
+    const batch = this.holder.changes!.batch(this.live.state);
+    batch.changes = sanitizeResourceState(batch.changes);
+    spill(this.rootDir, batch);
+    this.finishWrite();
+    this.live = null;
+    this.holder.checkedAt = undefined;
+    this.holder.verifiedGeneration = undefined;
+    console.warn('[Resources] Registry changes saved for recovery');
+  }
+
+  private finishWrite(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
     this.dirty = false;
     this.holder.failedFlushes = 0;
+    this.holder.release?.();
+    this.holder.release = undefined;
     pendingRegistryWriters.delete(this.registryPath);
-    this.live.key = this.holder.verifiedGeneration ?? this.fileKey();
+  }
+
+  private recover(): void {
+    withCommit(this.rootDir, (other, pending) => {
+      if (pending.length) this.publish(other, pending);
+    });
+  }
+
+  private publish(other: boolean, pending: string[]): void {
+    const base = this.fileKey();
+    const local = this.live;
+    const verified = this.holder.verifiedGeneration;
+    this.holder.verifiedGeneration = undefined;
+    const head = base && base !== 'missing' ? readCommit(this.registryPath) : undefined;
+    const fresh = local && base && local.key === base && !pending.length && head === local.state.commitId;
+    if (!base) throw Error('Cannot verify registry generation');
+    // Pruning replaces arrays. Do not mutate the pending image on failed publication.
+    const state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
+    if (!fresh) {
+      const seen = new Set(state.recovered);
+      for (const name of pending) {
+        const batch = loadBatch(this.rootDir, name);
+        if (seen.has(batch.id)) continue;
+        batch.changes = sanitizeResourceState(batch.changes);
+        rebase(state, batch);
+        seen.add(batch.id);
+      }
+      if (seen.size) state.recovered = Array.from(seen);
+      if (local && this.dirty) {
+        if (local.key !== base && (!state.commitId || state.commitId === local.state.commitId)) {
+          throw Error('Resource registry changed externally while a write was pending');
+        }
+        rebase(state, this.holder.changes!.batch(local.state));
+      }
+      lastTaskJournalSyncHashes.clear();
+    }
+    const pruned = other || pending.length ? [] : this.pruneState(state);
+    const { commitId: previous, ...body } = state;
+    const next = { commitId: crypto.randomUUID(), ...body };
+    const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tempPath, JSON.stringify(next), {encoding:'utf8', flag:'wx', mode:0o600});
+      const written = fresh && verified === base ? registryGeneration(tempPath) : undefined;
+      if (base !== this.fileKey()) throw Error('Resource registry changed externally during commit');
+      fs.renameSync(tempPath, this.registryPath);
+      this.holder.verifiedGeneration = publishedGeneration(written, this.registryPath);
+    } catch (error) {
+      try { fs.rmSync(tempPath, { force: true }); } catch { /* best effort */ }
+      throw error;
+    }
+    const committed = fresh ? Object.assign(local.state, next) : next;
+    this.live = {key:this.holder.verifiedGeneration ?? this.fileKey(), state:committed};
+    this.holder.changes = new Changes(committed);
+    this.finishWrite();
+    for (const name of pending) discardBatch(this.rootDir, name);
     if (pruned.length) void removeFilesInBatches(pruned);
   }
 
@@ -960,6 +1054,7 @@ export class ResourceStore {
     try {
       const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) as Partial<ResourceState>;
       const sanitized = sanitizeResourceState({
+        ...commitFields(raw),
         schemaVersion: 1,
         resources: Array.isArray(raw.resources) ? raw.resources.filter(isResourceRecord) : [],
         versions: Array.isArray(raw.versions) ? raw.versions : [],
@@ -971,6 +1066,8 @@ export class ResourceStore {
       // Install exactly the state we checked. In particular do not reload and
       // scrub the same bytes again when attaching the first legacy link.
       if (!generation || this.live?.key !== generation) lastTaskJournalSyncHashes.clear();
+      this.holder.readFailed = false;
+      this.holder.changes = new Changes(sanitized);
       this.live = { key: generation ?? '', state: sanitized };
       this.holder.verifiedGeneration = generation;
       if (!changed) return { changed: false };
@@ -1128,6 +1225,7 @@ export class ResourceStore {
     const threadId = assertSafeStorageId(input.threadId, 'thread');
     const active = state.links.find((link) => link.threadId === threadId && link.resourceId === resource.id && !link.detachedAt);
     if (active) {
+      this.holder.changes!.touch(active);
       if (version) active.versionId = version.id;
       if (input.pinned !== undefined) active.pinned = input.pinned;
       return active;
@@ -1205,6 +1303,7 @@ export class ResourceStore {
     let created = !existing;
     let versionCreated = false;
     if (existing) {
+      this.holder.changes!.touch(existing);
       existing.updatedAt = timestamp;
       existing.status = 'available';
       if (normalizedInput.title) existing.title = normalizeTitle(normalizedInput.title, existing.title);
@@ -1718,6 +1817,7 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     this.getResource(state, resourceId, { allowDeleted: true });
     if (link.detachedAt) return safeJsonClone(link);
+    this.holder.changes!.touch(link);
     link.detachedAt = nowIso();
     link.detachedBy = redactResourceText(actor);
     this.appendProvenance(state, { resourceId, eventType: 'detached', actor, threadId: safeThreadId });
@@ -1733,6 +1833,8 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     const resource = this.getResource(state, resourceId);
     if (link.pinned === Boolean(pinned)) return safeJsonClone(link);
+    this.holder.changes!.touch(link);
+    this.holder.changes!.touch(resource);
     link.pinned = Boolean(pinned);
     resource.updatedAt = nowIso();
     this.appendProvenance(state, { resourceId, eventType: 'attached', actor, threadId: safeThreadId, metadata: { pinned: link.pinned } });
@@ -1744,6 +1846,7 @@ export class ResourceStore {
     const state = this.readState();
     const resource = this.getResource(state, resourceId, { allowDeleted: status === 'deleted' });
     if (resource.status === status) return safeJsonClone(resource);
+    this.holder.changes!.touch(resource);
     resource.status = status;
     resource.updatedAt = nowIso();
     if (status === 'deleted') resource.deletedAt = resource.updatedAt;
@@ -1771,6 +1874,7 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     const resource = this.getResource(state, resourceId, { allowDeleted: true });
     if (resource.status !== 'deleted') {
+      this.holder.changes!.touch(resource);
       resource.status = 'deleted';
       resource.deletedAt = resource.deletedAt || nowIso();
       resource.updatedAt = resource.deletedAt;

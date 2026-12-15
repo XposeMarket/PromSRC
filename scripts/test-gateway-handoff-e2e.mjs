@@ -48,7 +48,8 @@ const exitDiagnosticsPath = path.join(root, '.prometheus', 'logs', 'gateway-exit
 const HUNG = process.argv.includes('--hung') || process.env.PROMETHEUS_HANDOFF_E2E_SCENARIO === 'hung';
 const HUNG_AFTER_DRAIN_TICKS = 20;
 const HUNG_STALL_MS = 8_000;
-const SYNTHETIC_MS = HUNG ? 600_000 : 45_000;
+const SEVEN = process.argv.includes('--seven') && !HUNG;
+const SYNTHETIC_MS = HUNG ? 600_000 : SEVEN ? 90_000 : 45_000;
 const port = await findFreePort();
 const base = `http://127.0.0.1:${port}`;
 const logLines = [];
@@ -162,6 +163,7 @@ try {
       PROMETHEUS_DISABLE_GATEWAY_SUPERVISOR: '0',
       PROMETHEUS_GATEWAY_USE_COMPILED: '1',
       PROMETHEUS_HANDOFF_SYNTHETIC_RUNTIME_MS: String(SYNTHETIC_MS),
+      PROMETHEUS_HANDOFF_SYNTHETIC_SEVEN: SEVEN ? '1' : '0',
       PROMETHEUS_QUICK_RESTART_DELAY_MS: '100',
       PROMETHEUS_GATEWAY_STALL_AUTORESTART: '0',
       PROMETHEUS_GATEWAY_MEMORY_AUTORESTART: '0',
@@ -199,7 +201,11 @@ try {
     const entry = Object.values(ledger?.runtimes || {}).find((r) => r.taskId === 'handoff-synthetic-fixture' && r.status === 'running');
     return entry?.id || null;
   }, 30_000);
-  log(`synthetic runtime ${syntheticId} running in A`);
+  const carried = await waitFor('all original runtime ids', () => {
+    const ids = Object.values(readLedger()?.runtimes || {}).filter(r => r.taskId?.startsWith('handoff-synthetic-fixture') && r.status === 'running' && Number(r.pid) === pidA).map(r => r.id);
+    return ids.length === (SEVEN ? 7 : 1) ? ids : null;
+  }, 30000);
+  log(`${carried.length} synthetic runtimes running in A`);
 
   const wsA = await openWs();
   await waitFor('ticks from A over WS', () => wsA.received.some((m) => m.type === 'handoff_synthetic_tick'), 10_000);
@@ -226,8 +232,7 @@ try {
 
   await waitFor('B mirrors the carried runtime in its ledger', () => {
     const ledger = readLedger();
-    const entry = ledger?.runtimes?.[syntheticId];
-    return entry && entry.status === 'running' && Number(entry.pid) === pidA ? entry : null;
+    return carried.every(id => ledger?.runtimes?.[id]?.status === 'running' && Number(ledger.runtimes[id].pid) === pidA) ? true : null;
   }, 30_000);
   log('B ledger shows the synthetic runtime carried under pid A');
   assert.equal(fs.existsSync(path.join(stateDir, 'runtimes', 'handoff-hosts', `${pidA}.json`)), true, 'host manifest present during drain');
@@ -257,14 +262,14 @@ try {
   const wsB = await openWs();
   const relayed = await waitFor('A\'s ticks relayed through B', () => {
     const ticks = wsB.received.filter((m) => m.type === 'handoff_synthetic_tick' && Number(m.pid) === pidA);
-    return ticks.length >= 2 ? ticks : null;
+    return carried.every(id => new Set(ticks.filter(m => m.runtimeId === id).map(m => m.tick)).size >= 2) ? ticks.filter(m=>m.runtimeId===syntheticId) : null;
   }, 30_000);
   assert.ok(relayed[relayed.length - 1].tick > relayed[0].tick, 'relayed ticks keep advancing');
   log(`B relayed ${relayed.length} tick(s) that originated in A`);
 
   await waitFor('synthetic runtime finished and dropped from B\'s ledger', () => {
     const ledger = readLedger();
-    return ledger && !ledger.runtimes?.[syntheticId] ? true : null;
+    return ledger?.runtimes && carried.every(id => !ledger.runtimes[id] && wsB.received.some(m => m.type === 'handoff_synthetic_done' && m.runtimeId === id && Number(m.pid) === pidA && !m.aborted)) ? true : null;
   }, SYNTHETIC_MS + 30_000, 1_000);
   assert.ok(wsB.received.some((m) => m.type === 'handoff_synthetic_done' && Number(m.pid) === pidA), 'completion broadcast from A reached B\'s client');
   log('synthetic runtime completed in A and was retired from B\'s ledger');

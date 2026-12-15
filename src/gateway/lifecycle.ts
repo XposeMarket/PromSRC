@@ -982,7 +982,7 @@ function armHandoffForceExit(maxDrainMs: number): void {
   setLongTimeout(() => {
     console.error(`[lifecycle] Draining gateway is still alive ${Math.round((maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS) / 60_000)} min after its listener closed (drain cap ${Math.round(maxDrainMs / 60_000)} min); checkpointing remaining runtimes and forcing exit.`);
     // Hard deadline: finalization below must not keep this process alive.
-    const hardExit = setTimeout(() => process.exit(0), HANDOFF_FORCE_EXIT_HARD_MS);
+    const hardExit = setTimeout(() => process.exit(1), HANDOFF_FORCE_EXIT_HARD_MS);
     hardExit.unref?.();
     if (handoffFinalization) {
       console.error('[lifecycle] Handoff drain finalization is already running; waiting for it (bounded) instead of finalizing twice.');
@@ -997,7 +997,7 @@ function armHandoffForceExit(maxDrainMs: number): void {
       }
       await finalizeHandoffDrain(interruptedIds);
     });
-    void finalization?.finally(() => setTimeout(() => process.exit(0), 250));
+    void finalization?.finally(() => setTimeout(() => process.exit(handoffFinalizationFailed ? 1 : 0), 250));
   }, maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS, { unref: true });
 }
 
@@ -1010,12 +1010,14 @@ const HANDOFF_FORCE_EXIT_HARD_MS = 10_000;
  * before it finished.
  */
 let handoffFinalization: Promise<void> | null = null;
+let handoffFinalizationFailed = false;
 
 /** Claim and start the finalization; null when another path already owns it. */
 function claimHandoffFinalization(run: () => Promise<void>): Promise<void> | null {
   if (handoffFinalization) return null;
   handoffFinalization = run().catch((e: any) => {
-    console.warn('[lifecycle] Handoff finalization error:', e?.message || e);
+    handoffFinalizationFailed = true;
+    console.error('[lifecycle] Handoff finalization failed; not reporting clean drain:', e?.code || 'FINALIZATION_FAILED');
   });
   return handoffFinalization;
 }
@@ -1035,6 +1037,7 @@ async function finalizeHandoffDrain(interruptedIds: string[]): Promise<void> {
   try { await _lifecycleState.shutdownHooks.flushSessions?.(); } catch (e: any) {
     console.warn('[lifecycle] Handoff session flush error:', e.message);
   }
+  await (await import('./resources/resource-store.js')).drainRegistryWrites();
   try { await completeGatewayHandoffHost(interruptedIds); } catch (e: any) {
     console.warn('[lifecycle] Handoff completion error:', e.message);
   }
@@ -1290,7 +1293,10 @@ async function restartAfterFailedHandoff(): Promise<boolean> {
     console.error(`[lifecycle] Failed replacement: retaining predecessor (listening=${listening}, runtimes=${running}). No agents interrupted; handoff channel remains available.`);
     return false;
   }
-  const finalization = claimHandoffFinalization(() => completeGatewayHandoffHost([]));
+  const finalization = claimHandoffFinalization(async () => {
+    await (await import('./resources/resource-store.js')).drainRegistryWrites();
+    await completeGatewayHandoffHost([]);
+  });
   if (!finalization) {
     await handoffFinalization;
     return true;
@@ -1372,8 +1378,8 @@ async function runGatewayHandoffDrain(host: { waitForClient(ms: number): Promise
   });
   if (!finalization) return;
   await finalization;
-  console.log('[lifecycle] Drained gateway exiting.');
-  setTimeout(() => process.exit(0), 250);
+  if (!handoffFinalizationFailed) console.log('[lifecycle] Drained gateway exiting.');
+  setTimeout(() => process.exit(handoffFinalizationFailed ? 1 : 0), 250);
 }
 
 // ─── Graceful Restart ─────────────────────────────────────────────────────────
@@ -1496,6 +1502,7 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     }),
   ]);
   if (shutdownTimer) clearTimeout(shutdownTimer);
+  await (await import('./resources/resource-store.js')).drainRegistryWrites();
 
   // If Electron spawned this gateway, let Electron own the replacement process.
   // That keeps packaged apps on the correct executable, env, data dir, and UI reload path.
