@@ -6854,9 +6854,21 @@ function sanitizeChatMessageForDurableStorage(msg) {
   return next;
 }
 
+/**
+ * Old builds invented a local "Delivered update" chat for every delivery_send
+ * from a task run or background worker. Those updates now live in the task's
+ * Evidence tab (or the spawning chat), so the leftover stubs are dropped.
+ */
+function isOrphanDeliveryStubSession(session) {
+  return !!session
+    && session.automated === true
+    && String(session.title || '') === 'Delivered update'
+    && /^(task_|background_)/.test(String(session.id || ''));
+}
+
 function sanitizeChatSessionsForStorage(sessions) {
   return Array.isArray(sessions)
-    ? sessions.filter(hasPersistableChatSessionContent).map((session) => sanitizeChatSessionForStorage(session))
+    ? sessions.filter((session) => hasPersistableChatSessionContent(session) && !isOrphanDeliveryStubSession(session)).map((session) => sanitizeChatSessionForStorage(session))
     : [];
 }
 
@@ -7790,7 +7802,7 @@ function loadStoredSessionStubsForStartup() {
       return [];
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeStoredSessionStub) : [];
+    return Array.isArray(parsed) ? parsed.filter((entry) => !isOrphanDeliveryStubSession(entry)).map(normalizeStoredSessionStub) : [];
   } catch {
     return [];
   }
@@ -45659,10 +45671,19 @@ wsEventBus.on('delivery_notification', (msg) => {
   const content = parts.join('\n\n').trim();
   if (!content) return;
   let sess = (window.chatSessions || []).find((s) => s.id === sid);
+  const taskId = String(msg.taskId || '').trim();
+  if (!sess && taskId) {
+    // A task run's update lives in that task's Evidence tab (Tasks page), not
+    // in an invented chat that nobody can trace back to the task.
+    const taskTitle = String(msg.taskTitle || '').trim();
+    if (typeof bgtToast === 'function') bgtToast(taskTitle ? `Update · ${taskTitle.slice(0, 60)}` : 'Task update', text || fileName || 'Saved to the task\'s Evidence tab');
+    return;
+  }
   if (!sess) {
+    const firstLine = text.split('\n').map((line) => line.replace(/[#*_`>]/g, '').trim()).find(Boolean) || '';
     sess = {
       id: sid || `delivery_${Date.now()}`,
-      title: 'Delivered update',
+      title: String(msg.sessionTitle || '').trim() || (firstLine ? firstLine.slice(0, 60) : 'Delivered update'),
       history: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),

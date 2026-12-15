@@ -1,4 +1,6 @@
 import { readTaskNoteEvidence, taskJournalNoteEvidence } from '../tasks/task-note-evidence';
+import { taskDeliveryBackfill } from '../tasks/task-delivery-evidence';
+import { getSession as getDeliverySession, sessionExists as deliverySessionExists } from '../session';
 import { listPlannedChatRuns, getPlannedChatRunDetail } from '../tasks/planned-chat-runs';
 import { parseBgTaskListWindow, windowBgTaskList } from '../tasks/bg-task-list-window';
 import { continuePlannedChat } from '../tasks/planned-chat-resume';
@@ -501,6 +503,25 @@ router.get('/api/new-chat/glance', async (_req, res) => {
   }
 });
 
+/** delivery_send updates saved in a task_<id> session before they became evidence rows. */
+function taskHistoryDeliveries(taskId: string): any[] {
+  try {
+    const sid = `task_${taskId}`;
+    if (!deliverySessionExists(sid)) return [];
+    return taskDeliveryBackfill(taskId, getDeliverySession(sid)?.history || []);
+  } catch {
+    return [];
+  }
+}
+
+/** Oldest first: the Evidence renderer shows newest on top by reversing. */
+function chronologicalEvidence(entries: any[]): any[] {
+  return entries
+    .map((entry, index) => ({ entry, index, t: Number(entry?.t || entry?.timestamp || 0) }))
+    .sort((a, b) => (a.t && b.t ? a.t - b.t : 0) || a.index - b.index)
+    .map(({ entry }) => entry);
+}
+
 router.get('/api/bg-tasks/:id', async (req, res) => {
   if (String(req.params.id || '').startsWith('chat-plan:')) {
     const planned = getPlannedChatRunDetail(req.params.id, collectNeedsYouItems());
@@ -513,7 +534,7 @@ router.get('/api/bg-tasks/:id', async (req, res) => {
   if (!task) { res.status(404).json({ success: false, error: 'Task not found' }); return; }
   // Include evidence bus snapshot if available
   const bus = getEvidenceBusSnapshot(req.params.id);
-  const evidenceBus = { ...bus, entries: [...(bus?.entries || []), ...taskJournalNoteEvidence(task)] };
+  const evidenceBus = { ...bus, entries: chronologicalEvidence([...(bus?.entries || []), ...taskJournalNoteEvidence(task), ...taskHistoryDeliveries(task.id)]) };
   res.json({ success: true, task, evidenceBus });
 });
 
@@ -527,7 +548,7 @@ router.get('/api/bg-tasks/:id/evidence', async (req, res) => {
   }
   const bus = getEvidenceBusSnapshot(req.params.id);
   const task = loadTask(req.params.id);
-  res.json({ success: true, taskId: req.params.id, entries: [...(bus?.entries || []), ...taskJournalNoteEvidence(task || {})], updatedAt: bus?.updatedAt });
+  res.json({ success: true, taskId: req.params.id, entries: chronologicalEvidence([...(bus?.entries || []), ...taskJournalNoteEvidence(task || {}), ...(task ? taskHistoryDeliveries(task.id) : [])]), updatedAt: bus?.updatedAt });
 });
 
 function skillSlugFromTitle(title: string): string {
