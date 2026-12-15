@@ -354,6 +354,53 @@ try {
   assert.equal(legacyStore.sanitizePersistedState().changed, true);
   assert.equal(fs.readFileSync(path.join(legacyRoot, 'registry.json'), 'utf8').includes(secret), false);
 
+  // One verified registry spans workspace stores but not imports or failures.
+  {
+  const file = path.join(legacyRoot, 'registry.json');
+  const other = createResourceStore({ rootDir: legacyRoot, workspacePath: workspace });
+  let scans = 0;
+  for (const target of [legacyStore, other]) {
+    const original = target.sanitizePersistedState.bind(target);
+    target.sanitizePersistedState = () => { scans++; return original(); };
+  }
+  const brief = [{ content: 'https://example.org/brief' }];
+  for (let i = 0; i < 6; i++) {
+    const target = i % 2 ? other : legacyStore;
+    assert.equal(target.migrateLegacyHistory(`agent_${i}`, brief).attached, 1);
+    target.flushSync();
+  }
+  assert.equal(scans, 0, 'explicit cleanup already validated this generation');
+  other.sanitizePersistedState();
+  assert.equal(scans, 1, 'explicit maintenance never skips');
+  const clean = fs.readFileSync(file, 'utf8');
+  const stamp = fs.statSync(file);
+  const imported = clean.replace('Legacy secret source', 'Bearer imported_test');
+  assert.equal(imported.length, clean.length);
+  assert.notEqual(imported, clean);
+  fs.writeFileSync(`${file}.import`, imported);
+  fs.utimesSync(`${file}.import`, stamp.atime, stamp.mtime);
+  fs.renameSync(`${file}.import`, file);
+  assert.equal(other.migrateLegacyHistory('after_import', brief).attached, 1);
+  other.flushSync();
+  assert.equal(scans, 2);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('imported_test'));
+  const saved = fs.readFileSync(file);
+  fs.writeFileSync(file, '{');
+  assert.equal(other.migrateLegacyHistory('retry_scan', brief).attached, 0);
+  assert.equal(fs.readFileSync(file,'utf8'), '{');
+  fs.writeFileSync(file, saved);
+  assert.equal(other.migrateLegacyHistory('retry_scan', brief).attached, 1);
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => { if (to === file) throw new Error('test lock'); rename(from, to); };
+    assert.throws(() => other.migrateLegacyHistory('retry_write', brief), /test lock/);
+  } finally { fs.renameSync = rename; }
+  const priorScans = scans;
+  assert.equal(legacyStore.migrateLegacyHistory('retry_write', brief).attached, 1);
+  assert.equal(scans, priorScans + 1, 'failed publication invalidates proof');
+  legacyStore.flushSync();
+  }
+
   const telemetryNames = new Set(store.getTelemetry().map((event) => event.event));
   for (const name of ['attach', 'read', 'cache_hit', 'cache_miss', 'relevance', 'detach', 'delete', 'version_created'] as const) {
     assert.ok(telemetryNames.has(name), `missing telemetry event: ${name}`);

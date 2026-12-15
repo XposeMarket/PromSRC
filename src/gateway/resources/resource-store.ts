@@ -1,3 +1,5 @@
+import { registryGeneration, publishedGeneration } from './registry-generation.js';
+
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -319,6 +321,7 @@ function taskJournalVersionRetention(): number {
 // stores on the same file flushed and reparsed the whole (~20 MB) registry
 // every time they alternated, which stalled cron ticks for seconds.
 interface RegistryHolder {
+  verifiedGeneration?: string;
   live: { key: string; state: ResourceState } | null;
   dirty: boolean;
   flushTimer: NodeJS.Timeout | null;
@@ -712,12 +715,7 @@ export class ResourceStore {
   }
 
   private fileKey(): string {
-    try {
-      const stat = fs.statSync(this.registryPath);
-      return `${stat.mtimeMs}:${stat.size}`;
-    } catch {
-      return 'missing';
-    }
+    return registryGeneration(this.registryPath) ?? '';
   }
 
   /**
@@ -727,7 +725,8 @@ export class ResourceStore {
   private readState(): ResourceState {
     if (this.live && this.dirty) return this.live.state;
     const key = this.fileKey();
-    if (this.live && this.live.key === key) return this.live.state;
+    if (key && this.live && this.live.key === key) return this.live.state;
+    this.holder.verifiedGeneration = undefined;
     flushPendingRegistryWrites(this.registryPath, this);
     const state = this.loadStateFromDisk();
     lastTaskJournalSyncHashes.clear(); // reloaded registry: drop cached sync hashes
@@ -792,14 +791,15 @@ export class ResourceStore {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (!this.dirty || !this.live) return;
-    // A replacement gateway may have committed while this writer was waiting.
-    // Avoid replaying an observed stale snapshot, including during exit.
     const checkBase = () => {
       if (this.holder.failedFlushes && this.live?.key && this.live.key !== this.fileKey()) {
         throw new Error('Resource registry changed externally while a write was pending');
       }
     };
     checkBase();
+    const verified = this.holder.verifiedGeneration;
+    this.holder.verifiedGeneration = undefined;
+    const advance = verified && verified === this.live.key && verified === registryGeneration(this.registryPath);
     this.ensureStorageDirs();
     const pruned = this.pruneState(this.live.state);
     // Every mutation path redacts at write time and loadStateFromDisk()
@@ -811,8 +811,10 @@ export class ResourceStore {
     const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
     try {
       fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
+      const written = advance ? registryGeneration(tempPath) : undefined;
       checkBase();
       fs.renameSync(tempPath, this.registryPath);
+      this.holder.verifiedGeneration = publishedGeneration(written, this.registryPath);
     } catch (error: any) {
       try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
       this.dirty = true;
@@ -821,7 +823,7 @@ export class ResourceStore {
     this.dirty = false;
     this.holder.failedFlushes = 0;
     pendingRegistryWriters.delete(this.registryPath);
-    this.live.key = this.fileKey();
+    this.live.key = this.holder.verifiedGeneration ?? this.fileKey();
     if (pruned.length) void removeFilesInBatches(pruned);
   }
 
@@ -950,9 +952,11 @@ export class ResourceStore {
    * Reads never call this; migration/maintenance may rewrite only sanitized
    * metadata and provenance, preserving immutable snapshot identities.
    */
-  sanitizePersistedState(): { changed: boolean } {
+  sanitizePersistedState(): { changed: boolean; failed?: boolean } {
+    this.holder.verifiedGeneration = undefined;
     this.flushSync();
-    if (!fs.existsSync(this.registryPath)) return { changed: false };
+    const generation = registryGeneration(this.registryPath);
+    if (generation === 'missing') { this.live = null; return { changed: false }; }
     try {
       const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) as Partial<ResourceState>;
       const sanitized = sanitizeResourceState({
@@ -962,13 +966,21 @@ export class ResourceStore {
         links: Array.isArray(raw.links) ? raw.links : [],
         provenance: Array.isArray(raw.provenance) ? raw.provenance : [],
       });
-      if (JSON.stringify(raw) === JSON.stringify(sanitized)) return { changed: false };
+      const changed = JSON.stringify(raw) !== JSON.stringify(sanitized);
+      if (generation !== registryGeneration(this.registryPath)) return { changed: false, failed: true };
+      // Install exactly the state we checked. In particular do not reload and
+      // scrub the same bytes again when attaching the first legacy link.
+      if (!generation || this.live?.key !== generation) lastTaskJournalSyncHashes.clear();
+      this.live = { key: generation ?? '', state: sanitized };
+      this.holder.verifiedGeneration = generation;
+      if (!changed) return { changed: false };
       this.writeState(sanitized);
       this.flushSync();
       return { changed: true };
     } catch (error: any) {
-      console.warn('[Resources] Registry sanitization skipped:', redactResourceText(error?.message || error));
-      return { changed: false };
+      this.holder.verifiedGeneration = undefined;
+      console.warn('[Resources] Registry sanitization skipped:', error?.code || 'invalid registry');
+      return { changed: false, failed: true };
     }
   }
 
@@ -1937,7 +1949,13 @@ export class ResourceStore {
       if (recent.length >= 2) fs.writeFileSync(markerPath, JSON.stringify({ migratedAt: nowIso(), threadId: safeThreadId, attached: 0, skipped: 0 }), 'utf8');
       return { attached: 0, skipped: 0 };
     }
-    this.sanitizePersistedState();
+    // Preserve the previous flush boundary. Never trust an imported file,
+    // a failed validation or the durable per-thread markers as registry proof.
+    this.flushSync();
+    const verified = this.holder.verifiedGeneration;
+    if (!verified || verified !== registryGeneration(this.registryPath)) {
+      if (this.sanitizePersistedState().failed) return { attached: 0, skipped: recent.length };
+    }
     let attached = 0;
     let skipped = 0;
     for (const message of Array.isArray(history) ? history.slice(-500) : []) {
