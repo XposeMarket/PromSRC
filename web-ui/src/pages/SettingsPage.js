@@ -568,7 +568,20 @@ function mountDesktopSavedAccess() {
   });
 }
 
+// Never change the selected controller while its Save/Discard bar owns a draft.
+function keepSettingsDraft() {
+  const bar = document.getElementById('settings-savebar');
+  if (!bar || bar.hidden || !bar.getClientRects().length) return false;
+  const status = bar.querySelector('.sk-savebar-text span');
+  if (status && bar.dataset.state === 'dirty') status.textContent = 'Save or discard your changes before leaving this page.';
+  bar.tabIndex = -1;
+  bar.focus({ preventScroll: true });
+  return true;
+}
+window.keepSettingsDraft = keepSettingsDraft;
+
 function setSettingsTab(tab) {
+  if (keepSettingsDraft()) return false;
   if (tab === 'credentials') tab = 'search';
   // Saved access lives in Security; mobile deep links (#mobile/settings/saved-access)
   // hand off here through openMobileSettings.
@@ -712,6 +725,7 @@ async function loadVoiceSettings() {
 }
 
 async function replayOnboardingTutorial() {
+  if (keepSettingsDraft()) return;
   const statusEl = document.getElementById('settings-onboarding-status');
   setSettingsStatus(statusEl, 'info', 'Opening tutorial...');
   try {
@@ -729,6 +743,7 @@ async function replayOnboardingTutorial() {
 }
 
 async function runOnboardingDevTest() {
+  if (keepSettingsDraft()) return;
   const statusEl = document.getElementById('settings-onboarding-status');
   setSettingsStatus(statusEl, 'info', 'Opening onboarding dev test...');
   try {
@@ -740,6 +755,7 @@ async function runOnboardingDevTest() {
 }
 
 function redoOnboardingFromSettings() {
+  if (keepSettingsDraft()) return;
   closeSettings();
   startRedoOnboardingFlow();
 }
@@ -3549,6 +3565,7 @@ async function importSelectedChromeProfile() {
 }
 
 async function openSettings(tab) {
+  if (keepSettingsDraft()) return false;
   _scheduleSettingsVisibilityRefresh();
   document.getElementById('settings-modal').style.display = 'flex';
   document.body.classList.add('settings-page-open');
@@ -3651,6 +3668,7 @@ function loadSettingsExtras(tab) {
 }
 
 function closeSettings() {
+  if (keepSettingsDraft()) return false;
   // Navigate while Settings still covers the document; never paint desktop.
   if (returnFromMobileSettings(window.location)) return;
   setSettingsSaveFeedback();
