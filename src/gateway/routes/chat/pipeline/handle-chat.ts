@@ -1169,6 +1169,7 @@ export async function handleChatUntraced(
   const turnCanvasFiles = new Set<string>();
   let learningTurnCaptured = false;
   captureUnfinishedLearningTurn = () => {
+    if (!learningTurnCaptured) require('../../../brain-learning/intake').endEpisode(turnTiming, allToolResults, [], false, workspacePath);
     if (!learningTurnCaptured) recordLearningTurn({ workspacePath, sessionId, executionMode,
       request: message, finalResponse: '', toolResults: allToolResults,
       routing: getSkillRoutingReport(sessionId), gatewayTurnId: turnTiming.turnId });
@@ -1191,8 +1192,8 @@ export async function handleChatUntraced(
       finalResponse,
       toolResults: allToolResults,
     });
-    // Learning loop capture: persist offered vs read skills + correction signals.
-    recordLearningTurn({
+    // Only an authenticated, native owner admission can join this receipt.
+    const capturedTurn = recordLearningTurn({
       workspacePath,
       sessionId,
       executionMode,
@@ -1202,6 +1203,7 @@ export async function handleChatUntraced(
       routing: getSkillRoutingReport(sessionId),
       gatewayTurnId: turnTiming.turnId,
     });
+    require('../../../brain-learning/intake').endEpisode(turnTiming, allToolResults, capturedTurn?.offered.map(o => o.id) || [], !!capturedTurn, workspacePath);
     return finalResponse;
   };
   let allThinking = '';

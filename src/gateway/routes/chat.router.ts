@@ -2463,6 +2463,14 @@ router.post('/api/chat', async (req, res) => {
 
   const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim() || 'http';
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  // Proof stays on this exact admission object, never in a request flag or queued payload.
+  if (!requestedWorkspace && !benchmarkToolFilter && !benchmarkPromptMemoryMode && !req.body.callerContext && !findProjectBySessionId(resolvedSessionId)) {
+    try {
+      if (require('./secure-access.router').ownerSurfaceState(req).canApprove) {
+        require('../brain-learning/intake').stampOrigin(turnTiming, clientRequestId || turnTiming.turnId);
+      }
+    } catch { /* No proof, no learning. */ }
+  }
   await runAdmittedMainChatTurn({
     body: req.body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
     requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,

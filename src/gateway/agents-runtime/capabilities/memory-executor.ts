@@ -62,48 +62,18 @@ function migrateMemoryContent(raw: string): { content: string; archived: string[
   return { content: ensureMemoryBulletIds(kept.join('\n')).content, archived };
 }
 
-/** Atomic replace: write a unique tmp file, then rename over the target (copy+unlink fallback on Windows EPERM/EEXIST). */
-function atomicWriteMemoryFile(target: string, content: string): void {
-  const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+import { commitProfile } from '../../brain-learning/profile-commit';
+import { digest } from '../../brain-learning/journal';
+
+function commitMemoryFile(memoryPath: string, content: string, archived: string[], original: string): string | null {
   try {
-    fs.writeFileSync(tmp, content, 'utf-8');
-  } catch (err) {
-    try { fs.unlinkSync(tmp); } catch { /* best effort */ }
-    throw err;
-  }
-  try {
-    fs.renameSync(tmp, target);
-  } catch (err: any) {
-    if (err?.code !== 'EPERM' && err?.code !== 'EEXIST') {
-      try { fs.unlinkSync(tmp); } catch { /* best effort */ }
-      throw err;
-    }
-    try { fs.copyFileSync(tmp, target); } finally { try { fs.unlinkSync(tmp); } catch { /* best effort */ } }
-  }
+    commitProfile(memoryPath, content, archived, {
+      id: digest([memoryPath, original, content, archived]), expected: digest(original), check: () => true,
+    });
+    return null;
+  } catch (err: any) { return String(err?.message || err); }
 }
 
-/**
- * Archive FIRST, then write the source atomically. If the archive append throws, the
- * source is left byte-identical and the error is returned (callers must return error:true).
- * Returns null on success.
- */
-function commitMemoryFile(memoryPath: string, content: string, archived: string[]): string | null {
-  try {
-    if (archived.length) {
-      const archivePath = archivePathFor(memoryPath);
-      fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-      const header = fs.existsSync(archivePath)
-        ? ''
-        : `# ${path.basename(memoryPath)} archive\n\nReplaced, superseded and deleted memory bullets. Never injected into prompts.\n\n`;
-      fs.appendFileSync(archivePath, `${header}${archived.join('\n')}\n`, 'utf-8');
-    }
-    const current = fs.existsSync(memoryPath) ? fs.readFileSync(memoryPath, 'utf-8') : '';
-    if (content !== current) atomicWriteMemoryFile(memoryPath, content);
-    return null;
-  } catch (err: any) {
-    return String(err?.message || err);
-  }
-}
 
 export const MEMORY_FILE_SYNC_GATE_TIMEOUT_MS = 2000;
 
@@ -122,7 +92,7 @@ export const MEMORY_FILE_SYNC_GATE_TIMEOUT_MS = 2000;
  *    be read, or maintenance already holds the gate, the drop is skipped and
  *    the queued refresh converges instead.
  */
-async function syncMemoryFileIndexes(memoryPath: string): Promise<void> {
+export async function syncMemoryFileIndexes(memoryPath: string): Promise<void> {
   const root = path.dirname(memoryPath);
   try { require('../../memory-index/recall-index').reindexRecallMemoryFile(root, memoryPath); } catch { /* the periodic recall rescan catches up */ }
   let queueRefresh = true;
@@ -601,7 +571,8 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           fs.writeFileSync(memoryPath, `# ${filename}\n\n---\n`, 'utf-8');
         }
         const today = new Date().toISOString().split('T')[0];
-        const migrated = migrateMemoryContent(fs.readFileSync(memoryPath, 'utf-8'));
+        const raw = fs.readFileSync(memoryPath, 'utf-8');
+        const migrated = migrateMemoryContent(raw);
         const { tagKnownMemoryTopics } = await import('../../memory-index/memory-topics.js');
         const taggedContent = filename === 'MEMORY.md' ? tagKnownMemoryTopics(content, migrated.content) : content;
         const write = writeMemoryFact(migrated.content, category, taggedContent, today);
@@ -610,7 +581,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           archived.push(`- ${old.id ? `[m:${old.id}] ` : ''}${old.text} [archived ${today}: superseded by m:${write.id}]`);
           for (const child of (old.lines || []).slice(1)) archived.push(child);
         }
-        { const commitErr = commitMemoryFile(memoryPath, write.content, archived); if (commitErr) return { name, args, result: `memory_write failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+        { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_write failed; ${filename} unchanged: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         // Do not leave a stale active row retrievable after a contradiction or poison write.
         await syncMemoryFileIndexes(memoryPath);
@@ -645,7 +616,8 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         if (!fs.existsSync(memoryPath)) return { name, args, result: `memory_update: ${filename} not found at ${memoryPath}`, error: true };
 
         const today = new Date().toISOString().split('T')[0];
-        const migrated = migrateMemoryContent(fs.readFileSync(memoryPath, 'utf-8'));
+        const raw = fs.readFileSync(memoryPath, 'utf-8');
+        const migrated = migrateMemoryContent(raw);
         const archived = [...migrated.archived];
         const fileContent = migrated.content;
         let targetId = idArg;
@@ -675,7 +647,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         if (poisoned) {
           // A poisoned candidate is retained and flagged; it never displaces the existing bullet.
           const write = writeMemoryFact(fileContent, found.category, content, today);
-          { const commitErr = commitMemoryFile(memoryPath, write.content, archived); if (commitErr) return { name, args, result: `memory_update failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+          { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_update failed; ${filename} unchanged: ${commitErr}`, error: true }; }
           if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
           await syncMemoryFileIndexes(memoryPath);
           return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: kept "${found.text}". Candidate was flagged as untrusted instruction-like content and was not allowed to supersede the existing fact.`, error: false };
@@ -690,7 +662,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           archived.push(`- ${old.id ? `[m:${old.id}] ` : ''}${old.text} [archived ${today}: superseded by m:${targetId}]`);
           for (const child of old.lines.slice(1)) archived.push(child);
         }
-        { const commitErr = commitMemoryFile(memoryPath, swept.content, archived); if (commitErr) return { name, args, result: `memory_update failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+        { const commitErr = commitMemoryFile(memoryPath, swept.content, archived, raw); if (commitErr) return { name, args, result: `memory_update failed; ${filename} unchanged: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
         return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: ${found.text} -> ${content}.`, error: false };
@@ -709,7 +681,8 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         catch (err: any) { return { name, args, result: `memory_delete blocked: ${String(err?.message || err)}`, error: true }; }
         if (!fs.existsSync(memoryPath)) return { name, args, result: `memory_delete: ${filename} not found at ${memoryPath}`, error: true };
         const today = new Date().toISOString().split('T')[0];
-        const migrated = migrateMemoryContent(fs.readFileSync(memoryPath, 'utf-8'));
+        const raw = fs.readFileSync(memoryPath, 'utf-8');
+        const migrated = migrateMemoryContent(raw);
         const archived = [...migrated.archived];
         let next = migrated.content;
         let label = '';
@@ -728,7 +701,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           for (const child of (deleted.removedLines || []).slice(1)) archived.push(child);
           label = `[${category}]: ${content}`;
         }
-        { const commitErr = commitMemoryFile(memoryPath, next, archived); if (commitErr) return { name, args, result: `memory_delete failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+        { const commitErr = commitMemoryFile(memoryPath, next, archived, raw); if (commitErr) return { name, args, result: `memory_delete failed; ${filename} unchanged: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
         return { name, args, result: `Deleted from ${filename} ${label}.`, error: false };
@@ -744,7 +717,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         if (!fs.existsSync(memoryPath)) return { name, args, result: `${filename} not found at ${memoryPath}`, error: true };
         const raw = fs.readFileSync(memoryPath, 'utf-8');
         const migrated = migrateMemoryContent(raw);
-        if (migrated.content !== raw || migrated.archived.length) { const commitErr = commitMemoryFile(memoryPath, migrated.content, migrated.archived); if (commitErr) return { name, args, result: `memory_read: could not write migrated ${filename}: ${commitErr}`, error: true }; if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath)); await syncMemoryFileIndexes(memoryPath); }
+        if (migrated.content !== raw || migrated.archived.length) { const commitErr = commitMemoryFile(memoryPath, migrated.content, migrated.archived, raw); if (commitErr) return { name, args, result: `memory_read: could not write migrated ${filename}: ${commitErr}`, error: true }; if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath)); await syncMemoryFileIndexes(memoryPath); }
         return { name, args, result: renderMemoryIdsForPrompt(migrated.content), error: false };
       }
       case 'memory_search': {

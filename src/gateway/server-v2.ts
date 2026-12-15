@@ -1117,6 +1117,7 @@ app.use('/', requireGatewayAuth, requireAccountAccess, extensionsRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, canvasRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, resourcesRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, projectsRouter);
+require('./session').onSessionDeleted((id: string) => require('./brain-learning/intake').revokeSession(id));
 app.use('/', requireGatewayAuth, requireAccountAccess, memoryRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, obsidianRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, hubRouter);
