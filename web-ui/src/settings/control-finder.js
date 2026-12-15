@@ -1,7 +1,7 @@
 // Index product copy only. Never scrape inputs, selected option text, keys or account names.
 const catalog = [
-  ['system','settings-busy-composer-mode','Messages while working','queue steer send busy chat'],
-  ['system','settings-auto-settle-after','Auto-settle inactive chats','archive old conversations'],
+  ['chat','settings-busy-composer-mode','Messages while working','queue steer send busy chat'],
+  ['chat','settings-auto-settle-after','Auto-settle inactive chats','archive old conversations'],
   ['system','settings-auto-update-toggle','Automatic updates','install release'],
   ['system','settings-update-channel','Update channel','release version'],
   ['appearance','appearance-global-contrast','Contrast','accessibility borders'],

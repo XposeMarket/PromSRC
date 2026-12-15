@@ -598,9 +598,10 @@ function setSettingsTab(tab) {
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
-  const tabs = ['system', 'appearance', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+  const tabs = ['system', 'appearance', 'chat', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
   const titles = {
     system: 'General',
+    chat: 'Chat & composer',
     appearance: 'Appearance',
     heartbeat: 'Heartbeat',
     search: 'Search',
@@ -633,9 +634,11 @@ function setSettingsTab(tab) {
         if (t === 'appearance' && typeof window.renderAppearanceSettings === 'function') window.renderAppearanceSettings();
         if (t === 'system') {
           pendingLoads.push(loadDesktopUpdateSettings());
+          pendingLoads.push(loadAgentsImportsPage());
+        }
+        if (t === 'chat') {
           wireAutoSettleControls();
           pendingLoads.push(loadAutoSettleSettings());
-          pendingLoads.push(loadAgentsImportsPage());
         }
         if (t === 'heartbeat') {
           if (!window.heartbeatSettingsLoaded) pendingLoads.push(loadHeartbeatSettings());
@@ -5270,9 +5273,9 @@ function buildSessionSettingsPayload() {
 
 function buildSettingsBulkPayloadForTab(tab) {
   const activeTab = String(tab || '').trim();
-  if (activeTab === 'system') {
+  if (activeTab === 'chat') {
     const mode = document.getElementById('settings-busy-composer-mode');
-    if (!mode || mode.disabled) throw new Error('General settings have not loaded. Reopen General and try again.');
+    if (!mode || mode.disabled) throw new Error('Reopen Chat & composer to load settings.');
     return { session: { busyComposerMode: mode.value, autoSettle: buildAutoSettlePayloadFromUI() } };
   }
   if (activeTab === 'search') {
@@ -5369,7 +5372,7 @@ async function saveSettings(options = {}) {
     const activeTab = getActiveSettingsTab();
     resetModelsSaveProgress();
     const bulkPayload = buildSettingsBulkPayloadForTab(activeTab);
-    if (activeTab === 'system' && bulkPayload.session?.autoSettle?.afterDays === 'custom') {
+    if (activeTab === 'chat' && bulkPayload.session?.autoSettle?.afterDays === 'custom') {
       const activationMode = await askAutoSettleActivationMode();
       if (!activationMode) {
         resetBtn();
@@ -5412,7 +5415,7 @@ async function saveSettings(options = {}) {
       await _saveRemoteAccess({ throwOnError: true });
       savedAnything = true;
     }
-    if (activeTab === 'system') {
+    if (activeTab === 'chat') {
       _markSettingsCacheBusted('settings-system');
       await loadAutoSettleSettings().catch(() => {});
       if (saveResponse?.autoSettleRun) {
@@ -6044,7 +6047,8 @@ const SETTINGS_PAGE_CONTROLLERS = {
   search: createFieldPageController('settings-panel-search', {
     reload: () => loadCredFields(),
   }),
-  system: createFieldPageController('settings-panel-system', {
+  system: { changes: () => [] },
+  chat: createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },
   }),

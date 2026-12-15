@@ -3726,8 +3726,10 @@
       </label>
       <div id="settings-tabstrip" class="settings-tabstrip">
         <div class="settings-nav-group-label">Personal</div>
-        <button id="settings-tab-system" class="settings-tab-item" data-settings-hint="Account, updates and chat behavior" data-settings-search="general system appearance chat messages busy queue steer account onboarding updates developer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
+        <button id="settings-tab-system" class="settings-tab-item" data-settings-hint="Account, updates and imports" data-settings-search="general system appearance chat messages busy queue steer account onboarding updates developer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
         <button id="settings-tab-appearance" class="settings-tab-item" data-settings-hint="Theme, contrast and backgrounds" data-settings-search="appearance themes theme colors background embers opacity customize contrast accessibility" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
+        <button type="button" id="settings-tab-chat" class="settings-tab-item" data-settings-hint="Queue, steer and settle inactive chats" data-settings-search="general chat composer messages busy queue steer send auto settle archive inactive" onclick="setSettingsTab('chat')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Chat &amp; composer</span></button>
+
         <div class="settings-nav-group-label">Intelligence</div>
         <button id="settings-tab-models" class="settings-tab-item" data-settings-hint="Defaults, reasoning and roles" data-settings-search="models ai providers reasoning effort speed by role defaults" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models &amp; providers</span></button>
         <button id="settings-tab-agents" class="settings-tab-item" data-settings-hint="Subagents and their defaults" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
@@ -3753,21 +3755,7 @@
       </div>
 
       <div id="settings-panel-system" class="settings-system-panel">
-        <section class="settings-section">
-          <div class="settings-section-heading"><h2>Chat messages</h2></div>
-          <div class="settings-section-panel">
-            <div class="settings-row settings-busy-composer-row">
-              <div class="settings-row-copy">
-                <label class="settings-row-label" for="settings-busy-composer-mode">When I send a message while Prom is working</label>
-                <div class="settings-row-help">Keep it queued for the next turn, or send it into the current turn immediately. Ctrl+Enter (⌘+Enter on Mac) does the other one for a single message.</div>
-              </div>
-              <select disabled id="settings-busy-composer-mode" class="settings-row-select">
-                <option value="queue">Keep queued (default)</option>
-                <option value="steer">Steer immediately</option>
-              </select>
-            </div>
-          </div>
-        </section>
+        <div class="settings-section"><button type="button" class="settings-inline-link" onclick="setSettingsTab('chat')">Queue, steer and auto-settle settings →</button></div>
         <section class="settings-section">
           <div class="settings-section-heading">
             <h2>Account</h2>
@@ -3863,6 +3851,24 @@
           <!-- Agents & imports (stage 1). Rendered by web-ui/src/settings/agents-imports.js;
                the same module renders the mobile settings section. -->
           <div id="settings-agents-imports" class="settings-agents-imports"></div>
+        </section>
+
+      </div>
+      <div id="settings-panel-chat" class="settings-system-panel" style="display:none">
+        <section class="settings-section">
+          <div class="settings-section-heading"><h2>Sending messages</h2></div>
+          <div class="settings-section-panel">
+            <div class="settings-row settings-busy-composer-row">
+              <div class="settings-row-copy">
+                <label class="settings-row-label" for="settings-busy-composer-mode">When I send a message while Prom is working</label>
+                <div class="settings-row-help">Queue it for the next turn or steer the current one. Ctrl+Enter (⌘+Enter on Mac) does the opposite for one message.</div>
+              </div>
+              <select disabled id="settings-busy-composer-mode" class="settings-row-select">
+                <option value="queue">Keep queued (default)</option>
+                <option value="steer">Steer immediately</option>
+              </select>
+            </div>
+          </div>
         </section>
 
         <section class="settings-section settings-auto-settle-section">

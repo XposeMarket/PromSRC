@@ -26,13 +26,13 @@ try {
     await import('/src/pages/SettingsPage.js');
     document.querySelector('#settings-modal').style.display='flex';
     const nav=await import('/src/settings/settings-mobile-nav.js');nav.initSettingsMobileNav({startOnHome:false});
-    window.setSettingsTab('system'); await window.loadAutoSettleSettings();
+    window.setSettingsTab('chat'); await window.loadAutoSettleSettings();
   });
   const select=page.locator('#settings-busy-composer-mode');await select.focus();await select.press('s');assert.equal(await select.inputValue(),'steer');
   await page.locator('.sk-savebar:visible').waitFor();
   if(width===390){await page.locator('.smh-back').click();assert.equal(await page.locator('#settings-modal.smh-page').count(),1,'Back must retain edits');}
   await page.evaluate(()=>{window.setSettingsTab('appearance');window.closeSettings()});
-  assert.equal(await page.evaluate(()=>window.settingsTab),'system');assert.equal(await select.inputValue(),'steer');
+  assert.equal(await page.evaluate(()=>window.settingsTab),'chat');assert.equal(await select.inputValue(),'steer');
   assert.equal(await page.locator('.sk-savebar:visible').count(),1);
   await page.locator('[data-savebar=discard]').click();await page.locator('.sk-savebar').waitFor({state:'hidden'});
   assert.equal(await select.inputValue(),'queue');assert.deepEqual(writes,[]);
