@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read = file => readFileSync(new URL('../web-ui/'+file,import.meta.url),'utf8');
+const html=read('index.html'), shell=read('src/legacy-desktop-bootstrap.js');
+assert.match(html, /popovertarget="quick-system-stats"[^>]*>System<\/button>\s*<span id="quick-system-stats" popover>/);
+assert.match(shell, /<button type="button" class="job-item-title"[^>]*aria-current=[^>]*><span class="sidebar-title-ink">\$\{escHtml\(s.title/);
+assert.match(read('src/styles/components-sidebar.css'), /button\.job-item-title:focus-visible/);
+assert.match(read('src/mobile/mobile-model-badge.js'), /advancedLabel: 'Switch model'/);
+const css=read('src/styles/mobile.css');
+assert.match(css, /#pm-reasoning-advanced\s*\{[^}]*min-height: 44px/);
+assert.match(css, /\.pm-session-title-line \.pm-session-title\s*\{[^}]*-webkit-line-clamp: 2/);
+console.log('PASS keyboard chat entry, optional telemetry, multiline drawer and touch switch');
