@@ -12,6 +12,7 @@ import { installGameProjectCards } from './components/game-project-card.js';
 import { extractCardFences, hasCardFence, installPromCards, renderDataCard, citeChips, extractInlineCards, withoutInlineCards, INLINE_CARD_RE } from './cards/index.js';
 import { imageActions } from './image-actions-markup.js';
 import { resolveWorkspaceFileLinks } from './workspace-file-links.js';
+import { installInlineImageStates, retryInlineImage } from './inline-image-states.js';
 export { withoutInlineCards };
 
 // ─── HTML Escaping ─────────────────────────────────────────────
@@ -1386,52 +1387,11 @@ function openInlineMediaLightbox({ src, name }) {
   document.body.appendChild(box);
 }
 
-// Cache-busting retry URL for an inline image: replaces any earlier `r=` marker.
-export function inlineImageRetryUrl(src, attempt = Date.now()) {
-  const raw = String(src || '');
-  if (!raw || /^(data|blob):/i.test(raw)) return raw;
-  const hashAt = raw.indexOf('#');
-  const hash = hashAt >= 0 ? raw.slice(hashAt) : '';
-  let base = (hashAt >= 0 ? raw.slice(0, hashAt) : raw).replace(/([?&])r=[^&]*(&|$)/, (m, lead, tail) => (tail ? lead : '')).replace(/[?&]$/, '');
-  return `${base}${base.includes('?') ? '&' : '?'}r=${encodeURIComponent(String(attempt))}${hash}`;
-}
-
-// Backoff for automatic image retries; after these the figure waits for a click.
-export const INLINE_IMAGE_RETRY_DELAYS_MS = [2000, 6000, 15000];
-
 if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {
   window.__promInlineMediaWired = true;
-  // Load state for inline images (installed before any message renders, so no
-  // load event is missed). Pending images reserve a box via CSS; failures show
-  // a retry box and retry with backoff, e.g. while the gateway restarts.
-  const retryInlineImage = (img, figure) => {
-    if (!img.isConnected) return;
-    figure.classList.remove('is-failed');
-    figure.classList.add('is-retrying');
-    img.src = inlineImageRetryUrl(img.getAttribute('src'));
-  };
-  document.addEventListener('load', (event) => {
-    const img = event.target;
-    if (!(img instanceof HTMLImageElement) || !img.classList.contains('prom-inline-media')) return;
-    const figure = img.closest('.prom-inline-figure');
-    figure?.classList.remove('is-failed', 'is-retrying');
-    figure?.classList.add('is-loaded');
-    delete img.dataset.retries;
-  }, true);
-  document.addEventListener('error', (event) => {
-    const img = event.target;
-    if (!(img instanceof HTMLImageElement) || !img.classList.contains('prom-inline-media')) return;
-    const figure = img.closest('.prom-inline-figure');
-    if (!figure) return;
-    figure.classList.remove('is-loaded', 'is-retrying');
-    figure.classList.add('is-failed');
-    const tries = Number(img.dataset.retries || 0);
-    if (tries >= INLINE_IMAGE_RETRY_DELAYS_MS.length) return;
-    img.dataset.retries = String(tries + 1);
-    setTimeout(() => { if (figure.classList.contains('is-failed')) retryInlineImage(img, figure); }, INLINE_IMAGE_RETRY_DELAYS_MS[tries]);
-  }, true);
+  installInlineImageStates();
   const activate = (event) => {
-    // The retry box (::after) sits over the image, so clicks land on the figure.
+    // A failed image's retry box (::after) sits over it, so clicks land on the figure.
     const failedFigure = event.target?.closest?.('.prom-inline-figure.is-failed:not(.is-video)');
     const img = failedFigure?.querySelector('img.prom-inline-media') || event.target?.closest?.('img.prom-inline-media');
     if (!img) return;

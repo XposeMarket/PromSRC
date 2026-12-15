@@ -5,39 +5,47 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
-const utils = read('web-ui/src/utils.js');
+const mod = await import(pathToFileURL(path.join(root, 'web-ui/src/inline-image-states.js')).href);
+const { inlineImageRetryUrl, INLINE_IMAGE_STATES_CSS, INLINE_IMAGE_RETRY_DELAYS_MS, installInlineImageStates } = mod;
 
-// --- retry URL helper (evaluated from the real source) ---
-const fnSrc = utils.match(/export function inlineImageRetryUrl\([\s\S]*?\n}\n/)?.[0];
-assert.ok(fnSrc, 'inlineImageRetryUrl exists in utils.js');
-const inlineImageRetryUrl = new Function(`${fnSrc.replace('export ', '')}; return inlineImageRetryUrl;`)();
+// --- retry URL ---
 assert.equal(inlineImageRetryUrl('/api/canvas/inline?path=a%2Fb.png', 7), '/api/canvas/inline?path=a%2Fb.png&r=7');
 assert.equal(inlineImageRetryUrl('/api/canvas/inline?path=a.png&r=7', 8), '/api/canvas/inline?path=a.png&r=8', 'replaces an earlier retry marker');
 assert.equal(inlineImageRetryUrl('/api/canvas/inline?r=1&path=a.png', 2), '/api/canvas/inline?path=a.png&r=2');
 assert.equal(inlineImageRetryUrl('/api/canvas/inline?path=a.png&pt=tok#x', 3), '/api/canvas/inline?path=a.png&pt=tok&r=3#x', 'keeps the mobile pairing token and hash');
 assert.equal(inlineImageRetryUrl('/x.png', 1), '/x.png?r=1');
 assert.equal(inlineImageRetryUrl('data:image/png;base64,AA', 1), 'data:image/png;base64,AA');
+assert.ok(INLINE_IMAGE_RETRY_DELAYS_MS.length >= 2, 'retries more than once before waiting for a click');
 
-// --- state wiring: listeners run in the capture phase and are installed at module load ---
-assert.match(utils, /document\.addEventListener\('load', \(event\) => \{[\s\S]*?classList\.add\('is-loaded'\)[\s\S]*?\}, true\);/);
-assert.match(utils, /document\.addEventListener\('error', \(event\) => \{[\s\S]*?classList\.add\('is-failed'\)[\s\S]*?INLINE_IMAGE_RETRY_DELAYS_MS\[tries\][\s\S]*?\}, true\);/);
-assert.match(utils, /closest\?\.\('\.prom-inline-figure\.is-failed:not\(\.is-video\)'\)/, 'a click on the failed box retries instead of opening the viewer');
+// --- CSS: delayed pending box, failed box hides the broken icon, both surfaces worded ---
+assert.match(INLINE_IMAGE_STATES_CSS, /:not\(\.is-loaded\)[^{]*\{animation:prom-inline-pending-w 0s linear \.25s forwards/);
+assert.match(INLINE_IMAGE_STATES_CSS, /prom-inline-pending-h\{to\{min-height:180px\}\}/);
+assert.match(INLINE_IMAGE_STATES_CSS, /visibility:hidden/);
+assert.match(INLINE_IMAGE_STATES_CSS, /Click to retry/);
+assert.match(INLINE_IMAGE_STATES_CSS, /\.pm-mobile-active[^{]*\{content:'Image didn\\2019t load\. Tap to retry'\}/);
 
-// --- desktop and mobile CSS carry the same pending/failed states ---
-const block = (css) => {
-  const s = css.indexOf('.prom-inline-figure:not(.is-video) { position: relative; }');
-  const e = css.indexOf(".prom-inline-figure.is-retrying:not(.is-video)::after", s);
-  assert.ok(s >= 0 && e > s, 'image state block present');
-  return css.slice(s, e).replace(/Click|Tap/g, 'ACT');
+// --- install: idempotent, one style tag, capture-phase listeners ---
+const listeners = [];
+const appended = [];
+const doc = {
+  head: { appendChild: (n) => appended.push(n) },
+  createElement: () => ({}),
+  addEventListener: (type, fn, capture) => listeners.push({ type, capture }),
 };
-const desktop = block(read('web-ui/src/styles/components.css'));
-const mobile = block(read('web-ui/src/styles/mobile.css'));
-assert.equal(desktop, mobile, 'desktop and mobile inline image states stay in sync');
-assert.match(desktop, /:not\(\.is-loaded\)[\s\S]*min-height: 180px/, 'pending images reserve a box');
-assert.match(desktop, /visibility: hidden/, 'broken-image icon and alt text are hidden behind the retry box');
+installInlineImageStates(doc);
+installInlineImageStates(doc);
+assert.equal(appended.length, 1, 'style injected once');
+assert.equal(appended[0].id, 'prom-inline-image-states');
+assert.deepEqual(listeners.map((l) => `${l.type}:${l.capture}`).sort(), ['error:true', 'load:true']);
+
+// --- utils.js installs it at module load and a click on a failed figure retries ---
+const utils = read('web-ui/src/utils.js');
+assert.match(utils, /import \{ installInlineImageStates, retryInlineImage \} from '\.\/inline-image-states\.js';/);
+assert.match(utils, /window\.__promInlineMediaWired = true;\n  installInlineImageStates\(\);/);
+assert.match(utils, /closest\?\.\('\.prom-inline-figure\.is-failed:not\(\.is-video\)'\)[\s\S]{0,400}retryInlineImage\(img, failedFigure\); return; \}/);
 
 console.log('inline image states: ok');
