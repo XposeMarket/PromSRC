@@ -114,6 +114,7 @@ function applyMode() {
 }
 
 export function showMobileSettingsHome() {
+  if (window.keepSettingsDraft?.()) return;
   mode = 'home';
   buildHomeList();
   applyMode();

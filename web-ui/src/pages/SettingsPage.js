@@ -33,7 +33,7 @@ import { mountProviderAccountsList } from '../settings/provider-accounts-list.js
 import { initSettingsMobileNav, showMobileSettingsPage } from '../settings/settings-mobile-nav.js';
 import { installControlFinder } from '../settings/control-finder.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
-import { createSaveBar, createChangeTracker, openSheet, closeSheets, wireKit, esc as skEsc, skIcon } from '../settings/settings-kit.js';
+import { keepSettingsDraft, syncSettingsSaveBar, createSaveBar, createChangeTracker, openSheet, closeSheets, wireKit, esc as skEsc, skIcon } from '../settings/settings-kit.js';
 import { mountModelsPage, refreshModelsPage, modelsChanges, modelsSaveNote, saveModelsPage, discardModelsPage } from '../settings/models-page.js';
 import { pairingAdminApi, refreshPairingQR, refreshPairingPending, refreshPairedDevices, _startPairingPolling, pairingChallenge, pairingBrowserAdminToken, setPairingBrowserAdminToken } from '../settings/pairing-devices.js';
 
@@ -569,7 +569,10 @@ function mountDesktopSavedAccess() {
   });
 }
 
+window.keepSettingsDraft = keepSettingsDraft;
+
 function setSettingsTab(tab) {
+  if (keepSettingsDraft()) return false;
   if (tab === 'credentials') tab = 'search';
   // Saved access lives in Security; mobile deep links (#mobile/settings/saved-access)
   // hand off here through openMobileSettings.
@@ -715,6 +718,7 @@ async function loadVoiceSettings() {
 }
 
 async function replayOnboardingTutorial() {
+  if (keepSettingsDraft()) return;
   const statusEl = document.getElementById('settings-onboarding-status');
   setSettingsStatus(statusEl, 'info', 'Opening tutorial...');
   try {
@@ -732,6 +736,7 @@ async function replayOnboardingTutorial() {
 }
 
 async function runOnboardingDevTest() {
+  if (keepSettingsDraft()) return;
   const statusEl = document.getElementById('settings-onboarding-status');
   setSettingsStatus(statusEl, 'info', 'Opening onboarding dev test...');
   try {
@@ -743,6 +748,7 @@ async function runOnboardingDevTest() {
 }
 
 function redoOnboardingFromSettings() {
+  if (keepSettingsDraft()) return;
   closeSettings();
   startRedoOnboardingFlow();
 }
@@ -3552,6 +3558,7 @@ async function importSelectedChromeProfile() {
 }
 
 async function openSettings(tab) {
+  if (keepSettingsDraft()) return false;
   _scheduleSettingsVisibilityRefresh();
   document.getElementById('settings-modal').style.display = 'flex';
   document.body.classList.add('settings-page-open');
@@ -3655,6 +3662,7 @@ function loadSettingsExtras(tab) {
 }
 
 function closeSettings() {
+  if (keepSettingsDraft()) return false;
   // Navigate while Settings still covers the document; never paint desktop.
   if (returnFromMobileSettings(window.location)) return;
   setSettingsSaveFeedback();
@@ -6202,23 +6210,7 @@ function ensureSettingsSaveBar() {
 }
 
 function updateSettingsSaveBar() {
-  const bar = ensureSettingsSaveBar();
-  if (!bar) return;
-  const controller = SETTINGS_PAGE_CONTROLLERS[getActiveSettingsTab()];
-  const labels = controller ? controller.changes() : [];
-  if (!labels.length) { bar.hide(); return; }
-  const wasHidden = bar.el.hidden;
-  bar.show(labels, controller.note?.() || '');
-  // The page has room below its last row while the bar shows; if the control
-  // just changed sits under the bar, move it clear.
-  if (wasHidden) {
-    const main = bar.el.parentElement;
-    const active = document.activeElement;
-    if (main && active && main.contains(active) && !bar.el.contains(active)) {
-      const overlap = active.getBoundingClientRect().bottom - (bar.el.getBoundingClientRect().top - 12);
-      if (overlap > 0) main.scrollTop += overlap;
-    }
-  }
+  syncSettingsSaveBar(ensureSettingsSaveBar(), SETTINGS_PAGE_CONTROLLERS[getActiveSettingsTab()]);
 }
 
 async function reloadModelsStore() {
