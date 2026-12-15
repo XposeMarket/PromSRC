@@ -194,7 +194,7 @@
     window.filterSettingsTabs = function filterSettingsTabs(value) {
       const query = String(value || '').trim().toLowerCase();
       document.querySelectorAll('#settings-tabstrip .settings-tab-item').forEach((btn) => {
-        const haystack = `${btn.textContent || ''} ${btn.getAttribute('data-settings-search') || ''}`.toLowerCase();
+        const haystack = `${btn.textContent || ''} ${btn.dataset.settingsHint || ''} ${btn.getAttribute('data-settings-search') || ''}`.toLowerCase();
         btn.hidden = !!query && !haystack.includes(query);
       });
       document.querySelectorAll('#settings-tabstrip .settings-nav-group-label').forEach((label) => {
@@ -3726,22 +3726,21 @@
       </label>
       <div id="settings-tabstrip" class="settings-tabstrip">
         <div class="settings-nav-group-label">Personal</div>
-        <button id="settings-tab-system" class="settings-tab-item" data-settings-search="general system appearance chat messages busy queue steer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
-        <button id="settings-tab-appearance" class="settings-tab-item" data-settings-search="appearance themes theme colors background embers opacity customize" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
-        <button id="settings-tab-models" class="settings-tab-item" data-settings-search="models ai providers" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models</span></button>
-        <button id="settings-tab-search" class="settings-tab-item" data-settings-search="search web research credentials keys api tokens" onclick="setSettingsTab('search')"><span class="settings-nav-icon" data-settings-nav-icon="search" aria-hidden="true"></span><span>Search</span></button>
-        <button id="settings-tab-security" class="settings-tab-item" data-settings-search="security permissions paths workspace tools terminal file shell" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Security</span></button>
-        <button id="settings-tab-agents" class="settings-tab-item" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
-        <button id="settings-tab-heartbeat" class="settings-tab-item" data-settings-search="heartbeat automation" onclick="setSettingsTab('heartbeat')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Heartbeat</span></button>
-        <button id="settings-tab-channels" class="settings-tab-item" data-settings-search="channels notifications telegram discord whatsapp" onclick="setSettingsTab('channels')"><span class="settings-nav-icon" data-settings-nav-icon="send" aria-hidden="true"></span><span>Channels</span></button>
-
-        <div class="settings-nav-group-label">Integrations</div>
-        <button id="settings-tab-integrations" class="settings-tab-item" data-settings-search="integrations webhooks mcp" onclick="setSettingsTab('integrations')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Integrations</span></button>
-        <button id="settings-tab-pairing" class="settings-tab-item" data-settings-search="pairing mobile devices remote access" onclick="setSettingsTab('pairing')"><span class="settings-nav-icon" data-settings-nav-icon="key" aria-hidden="true"></span><span>Pairing</span><span id="settings-pairing-pending-badge" style="display:none">0</span></button>
-
-        <div class="settings-nav-group-label">Coding</div>
-        <button id="settings-tab-migration" class="settings-tab-item" data-settings-search="migration import export" onclick="setSettingsTab('migration')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Migration</span></button>
-        <button id="settings-tab-shortcuts" class="settings-tab-item" data-settings-search="shortcuts keyboard hotkeys" onclick="setSettingsTab('shortcuts')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></button>
+        <button id="settings-tab-system" class="settings-tab-item" data-settings-hint="Account, updates and chat behavior" data-settings-search="general system appearance chat messages busy queue steer account onboarding updates developer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
+        <button id="settings-tab-appearance" class="settings-tab-item" data-settings-hint="Theme, contrast and backgrounds" data-settings-search="appearance themes theme colors background embers opacity customize contrast accessibility" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
+        <div class="settings-nav-group-label">Intelligence</div>
+        <button id="settings-tab-models" class="settings-tab-item" data-settings-hint="Defaults, reasoning and roles" data-settings-search="models ai providers reasoning effort speed by role defaults" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models &amp; providers</span></button>
+        <button id="settings-tab-agents" class="settings-tab-item" data-settings-hint="Subagents and their defaults" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
+        <button id="settings-tab-heartbeat" class="settings-tab-item" data-settings-hint="Heartbeat timing and instructions" data-settings-search="heartbeat automation interval timer" onclick="setSettingsTab('heartbeat')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Automation</span></button>
+        <div class="settings-nav-group-label">Connections</div>
+        <button id="settings-tab-search" class="settings-tab-item" data-settings-hint="Profiles, sign-ins and search engines" data-settings-search="search web research credentials keys api tokens browser profiles sign-ins logins tab sleep blocking" onclick="setSettingsTab('search')"><span class="settings-nav-icon" data-settings-nav-icon="search" aria-hidden="true"></span><span>Browser &amp; search</span></button>
+        <button id="settings-tab-shortcuts" class="settings-tab-item" data-settings-hint="Sites Prom can open by name" data-settings-search="shortcuts keyboard hotkeys keyboard shortcuts website sites urls" onclick="setSettingsTab('shortcuts')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Website shortcuts</span></button>
+        <button id="settings-tab-integrations" class="settings-tab-item" data-settings-hint="Integrations, MCP and webhooks" data-settings-search="integrations webhooks mcp connected apps plugins" onclick="setSettingsTab('integrations')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Connected apps</span></button>
+        <button id="settings-tab-channels" class="settings-tab-item" data-settings-hint="Messaging and notifications" data-settings-search="channels notifications telegram discord whatsapp alerts" onclick="setSettingsTab('channels')"><span class="settings-nav-icon" data-settings-nav-icon="send" aria-hidden="true"></span><span>Channels</span></button>
+        <button id="settings-tab-pairing" class="settings-tab-item" data-settings-hint="Pairing and remote access" data-settings-search="pairing mobile devices remote access" onclick="setSettingsTab('pairing')"><span class="settings-nav-icon" data-settings-nav-icon="key" aria-hidden="true"></span><span>Devices</span><span id="settings-pairing-pending-badge" style="display:none">0</span></button>
+        <div class="settings-nav-group-label">System</div>
+        <button id="settings-tab-security" class="settings-tab-item" data-settings-hint="Permissions, tools and saved access" data-settings-search="security permissions paths workspace tools terminal file shell privacy saved access" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Privacy &amp; security</span></button>
+        <button id="settings-tab-migration" class="settings-tab-item" data-settings-hint="Import conversations in General" data-settings-search="migration import export imports conversations" onclick="setSettingsTab('migration')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Imports</span></button>
       </div>
     </aside>
     <main class="settings-page-main">
