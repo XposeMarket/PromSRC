@@ -1717,14 +1717,15 @@ function getSessionLastMessageAt(s) {
 }
 
 function getSessionSortTime(s) {
-  const sidebarOrder = Number(s?.sidebarOrder);
-  if (Number.isFinite(sidebarOrder)) return sidebarOrder;
   // Manual sidebar ranks use a millisecond*1000 clock so adjacent reorder
-  // operations can share the same timestamp. Keep the activity fallback in
-  // that same unit; otherwise a new local chat (plain milliseconds) sorts
-  // behind every existing manually-ranked chat until the next server refresh.
-  const activity = getSessionLastMessageAt(s) || Number(s?.createdAt || 0) || 0;
-  return activity * 1000;
+  // operations can share the same timestamp. Keep activity in that same unit.
+  // Every chat gets a rank at creation, so a rank alone froze the list (pinned
+  // chats never rose on new messages). A drag rank holds only until the chat
+  // has newer activity; then recency wins. Matches sessionSidebarRank on the server.
+  const activity = (getSessionLastMessageAt(s) || Number(s?.createdAt || 0) || 0) * 1000;
+  const raw = s?.sidebarOrder;
+  const sidebarOrder = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+  return Number.isFinite(sidebarOrder) ? Math.max(sidebarOrder, activity) : activity;
 }
 // ChatPage (a separate ES module) sorts the session registry with the same
 // ordering; expose it so both modules agree.

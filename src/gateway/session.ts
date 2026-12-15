@@ -1284,6 +1284,18 @@ function normalizeSidebarOrder(input: any): number | undefined {
   return Math.max(Number.MIN_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(value)));
 }
 
+/**
+ * Sidebar position. Every chat gets a rank at creation and a drag rewrites it,
+ * so ranking by it alone froze lists (pinned chats never rose on new messages).
+ * A rank now holds only until the chat has newer activity, then recency wins.
+ * Ranks use a ms*1000 clock, so activity is scaled the same way.
+ */
+export function sessionSidebarRank(summary: { sidebarOrder?: number; lastMessageAt?: number; lastActiveAt?: number; createdAt?: number }): number {
+  const order = normalizeSidebarOrder(summary?.sidebarOrder);
+  const activity = Number(summary?.lastMessageAt || summary?.lastActiveAt || summary?.createdAt || 0) || 0;
+  return order === undefined ? activity * 1000 : Math.max(order, activity * 1000);
+}
+
 function normalizeExternalAgentSummary(input: any): ExternalAgentSummary | undefined {
   if (!input || typeof input !== 'object' || !isExternalAgentId(input.agentId)) return undefined;
   const cwd = String(input.cwd || '').trim().slice(0, 1000);
@@ -1796,13 +1808,8 @@ function getSortedSessionSummaries(
     .filter((summary) => !pinnedOnly || Number(summary.pinnedAt || 0) > 0)
     .filter((summary) => summary.messageCount > 0 || !!summary.pinnedAt)
     .sort((a, b) => {
-      const aOrder = normalizeSidebarOrder(a.sidebarOrder);
-      const bOrder = normalizeSidebarOrder(b.sidebarOrder);
-      if (aOrder !== undefined || bOrder !== undefined) {
-        if (aOrder === undefined) return 1;
-        if (bOrder === undefined) return -1;
-        if (aOrder !== bOrder) return bOrder - aOrder;
-      }
+      const rankDelta = sessionSidebarRank(b) - sessionSidebarRank(a);
+      if (rankDelta) return rankDelta;
       const aPinned = Number(a.pinnedAt || 0);
       const bPinned = Number(b.pinnedAt || 0);
       if (!!aPinned !== !!bPinned) return bPinned ? 1 : -1;
