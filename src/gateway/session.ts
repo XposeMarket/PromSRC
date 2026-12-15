@@ -569,6 +569,8 @@ let sessionIndexRepairCheckAttempted = false;
 // after it may have missed their index commit (crash between the two renames).
 let sessionIndexDiskMtimeMs = 0;
 let sidebarOrderSequence = 0;
+export { sessionSidebarRank } from './session-sidebar-rank';
+import { pickStoredSidebarOrder, sessionSidebarRank, sidebarReorderBase } from './session-sidebar-rank';
 
 function allocateSidebarOrder(): number {
   sidebarOrderSequence = (sidebarOrderSequence + 1) % 1000;
@@ -1568,7 +1570,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       lastMessageAt,
       lastAssistantAt,
       pinnedAt: Number.isFinite(Number(data?.pinnedAt)) && Number(data.pinnedAt) > 0 ? Number(data.pinnedAt) : undefined,
-      sidebarOrder: normalizeSidebarOrder(data?.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
+      sidebarOrder: pickStoredSidebarOrder(loadSessionIndex().summaries[sessionId]?.sidebarOrder, data?.sidebarOrder),
       settledAt,
       settled: !!settledAt,
       mobileLastReadAt,
@@ -1796,13 +1798,8 @@ function getSortedSessionSummaries(
     .filter((summary) => !pinnedOnly || Number(summary.pinnedAt || 0) > 0)
     .filter((summary) => summary.messageCount > 0 || !!summary.pinnedAt)
     .sort((a, b) => {
-      const aOrder = normalizeSidebarOrder(a.sidebarOrder);
-      const bOrder = normalizeSidebarOrder(b.sidebarOrder);
-      if (aOrder !== undefined || bOrder !== undefined) {
-        if (aOrder === undefined) return 1;
-        if (bOrder === undefined) return -1;
-        if (aOrder !== bOrder) return bOrder - aOrder;
-      }
+      const rankDelta = sessionSidebarRank(b) - sessionSidebarRank(a);
+      if (rankDelta) return rankDelta;
       const aPinned = Number(a.pinnedAt || 0);
       const bPinned = Number(b.pinnedAt || 0);
       if (!!aPinned !== !!bPinned) return bPinned ? 1 : -1;
@@ -1859,7 +1856,7 @@ function readSessionFileForSearch(sessionId: string): Session | null {
       lastActiveAt: Number.isFinite(Number(data?.lastActiveAt)) ? Number(data.lastActiveAt) : Date.now(),
       lastAssistantAt: Number.isFinite(Number(data?.lastAssistantAt)) ? Number(data.lastAssistantAt) : undefined,
       pinnedAt: Number.isFinite(Number(data?.pinnedAt)) && Number(data.pinnedAt) > 0 ? Number(data.pinnedAt) : undefined,
-      sidebarOrder: normalizeSidebarOrder(data?.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
+      sidebarOrder: pickStoredSidebarOrder(loadSessionIndex().summaries[sessionId]?.sidebarOrder, data?.sidebarOrder),
       settledAt: Number.isFinite(Number(data?.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
       mobileLastReadAt: Number.isFinite(Number(data?.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
       snooze: normalizeSessionSnooze(data?.snooze),
@@ -2751,7 +2748,7 @@ export function getSession(id: string): Session {
         lastActiveAt: data.lastActiveAt || Date.now(),
         lastAssistantAt: Number.isFinite(Number(data.lastAssistantAt)) ? Number(data.lastAssistantAt) : undefined,
         pinnedAt: Number.isFinite(Number(data.pinnedAt)) && Number(data.pinnedAt) > 0 ? Number(data.pinnedAt) : undefined,
-        sidebarOrder: normalizeSidebarOrder(data.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
+        sidebarOrder: pickStoredSidebarOrder(loadSessionIndex().summaries[sessionId]?.sidebarOrder, data.sidebarOrder),
         settledAt: Number.isFinite(Number(data.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
         mobileLastReadAt: Number.isFinite(Number(data.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
         snooze: normalizeSessionSnooze(data.snooze),
@@ -4142,11 +4139,8 @@ export function reorderSessionSidebar(
   const orderedIds = [...movedIds, ...availableIds.filter((id) => !movedIds.includes(id))];
 
   const index = loadSessionIndex();
-  const maxExistingOrder = available.reduce((max, summary) => {
-    const value = normalizeSidebarOrder(summary.sidebarOrder);
-    return value === undefined ? max : Math.max(max, value);
-  }, 0);
-  const base = Math.max(Date.now() * 1000, maxExistingOrder + orderedIds.length + 1);
+  // Effective-rank base; only moved rows may push it into the future (see sidebarReorderBase).
+  const base = sidebarReorderBase(available, movedIds, Date.now());
   movedIds.forEach((id, position) => {
     const order = base + movedIds.length - position;
     const summary = index.summaries[id];
