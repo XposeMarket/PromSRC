@@ -2,13 +2,22 @@
 // Google Analytics 4 (GA4) OAuth connector.
 //
 // SETUP REQUIRED:
-//   1. Google Cloud Console → Enable "Google Analytics Data API"
+//   1. Google Cloud Console → Enable "Google Analytics Data API" (reports) and
+//      "Google Analytics Admin API" (property listing) in the OAuth client's project
 //   2. OAuth credentials → Desktop app (or reuse GMAIL_CLIENT_ID)
 //   3. Scopes: analytics.readonly
 //   4. Set env vars: GA4_CLIENT_ID and GA4_CLIENT_SECRET (or reuse GMAIL_CLIENT_ID/SECRET)
 //   5. Set GA4_PROPERTY_ID (find in GA4 → Admin → Property Settings)
 
 import { OAuthConnector, OAuthConnectorConfig, ConnectorTokens } from '../oauth-base.js';
+
+// Provider error bodies can echo project/account detail; report status and safe guidance only.
+function ga4Error(label: string, status: number, api: 'Data' | 'Admin'): Error {
+  const hint = status === 403
+    ? ` Enable the Google Analytics ${api} API in the Google Cloud project that owns this OAuth client, and confirm the signed-in account can access the GA4 property.`
+    : '';
+  return new Error(`${label} ${status}.${hint}`);
+}
 
 export class GoogleAnalyticsConnector extends OAuthConnector {
   constructor(configDir: string) {
@@ -84,7 +93,7 @@ export class GoogleAnalyticsConnector extends OAuthConnector {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`GA4 API error ${res.status}: ${await res.text().catch(() => '')}`);
+    if (!res.ok) throw ga4Error('GA4 API error', res.status, 'Data');
     return res.json();
   }
 
@@ -100,7 +109,7 @@ export class GoogleAnalyticsConnector extends OAuthConnector {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`GA4 realtime error ${res.status}: ${await res.text().catch(() => '')}`);
+    if (!res.ok) throw ga4Error('GA4 realtime error', res.status, 'Data');
     const data = await res.json() as any;
     const active = parseInt(data?.rows?.[0]?.metricValues?.[0]?.value || '0', 10);
     return { activeUsers: active };
@@ -117,7 +126,7 @@ export class GoogleAnalyticsConnector extends OAuthConnector {
       const url = new URL('https://analyticsadmin.googleapis.com/v1beta/accountSummaries');
       if (pageToken) url.searchParams.set('pageToken', pageToken);
       const res = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error(`GA4 account summaries failed: ${res.status}`);
+      if (!res.ok) throw ga4Error('GA4 account summaries failed:', res.status, 'Admin');
       const data = await res.json() as any;
       for (const account of data.accountSummaries || []) {
         for (const p of account.propertySummaries || []) {

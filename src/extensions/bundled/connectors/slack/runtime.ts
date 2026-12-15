@@ -67,8 +67,8 @@ const ext: PrometheusExtensionDefinition = {
 
     api.registerTool({
       name: 'connector_slack_search',
-      description: '[Slack] Search messages across the Slack workspace.',
-      parameters: { type: 'object', required: ['query'], properties: { query: { type: 'string', description: 'Search query (supports Slack search modifiers: from:, in:, before:, after:)' }, count: { type: 'number', description: 'Number of results (default: 20)' } } },
+      description: '[Slack] Unavailable: Slack message search needs a user token, which Prometheus does not request. Returns that error without calling Slack; use connector_slack_get_history instead.',
+      parameters: { type: 'object', required: ['query'], properties: { query: { type: 'string', description: 'Search query (not sent; search is unavailable)' }, count: { type: 'number', description: 'Number of results (ignored)' } } },
       connectorId: ID, capability: 'chat',
       execute: (args: any) => withConn(async (c) => {
         let results: any[];

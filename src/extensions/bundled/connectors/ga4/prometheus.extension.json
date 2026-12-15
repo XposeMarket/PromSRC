@@ -33,7 +33,7 @@
     "authType": "oauth",
     "statusMode": "oauth_connector",
     "docsUrl": "https://console.cloud.google.com/",
-    "docsHint": "Google Cloud Console -> Enable Analytics Data API -> Desktop app credentials. Property selection is verified after sign-in; the legacy property field remains an advanced runtime override.",
+    "docsHint": "Google Cloud Console -> Enable Google Analytics Data API (reports) and Google Analytics Admin API (property listing) -> Desktop app credentials. Property selection is verified after sign-in; the legacy property field remains an advanced runtime override.",
     "callback": {
       "port": 19429,
       "path": "/auth/callback/ga4"

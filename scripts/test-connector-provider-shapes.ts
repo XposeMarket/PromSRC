@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import ts from 'typescript';
 import { getConnector, initConnectorRegistry } from '../src/integrations/connector-registry.js';
 import { buildConnectorOAuthBridges } from '../src/connections/connector-oauth-bridges.js';
+import { PluginConnectionPlanResolver } from '../src/connections/plugin-plan-resolver.js';
 import notion from '../src/extensions/bundled/connectors/notion/runtime.js';
 import github from '../src/extensions/bundled/connectors/github/runtime.js';
 import vercel from '../src/extensions/bundled/connectors/vercel/runtime.js';
@@ -55,7 +56,13 @@ async function main() {
     reply({accountSummaries:[{propertySummaries:[{property:'properties/2'}]}]});
     assert.deepEqual((await analytics.listProperties()).map((p:any)=>p.name),['properties/1','properties/2']);
     assert.equal(last().url.searchParams.get('pageToken'),'next');
-    replies.push(new Response('',{status:403})); await assert.rejects(analytics.listProperties(), /403/);
+    // 403s name the API to enable (Admin for property listing, Data for reports) and never echo provider bodies.
+    const leak='provider-body-secret';
+    const safe403=(api:string)=>(e:any)=>{assert.match(e.message,/403/);assert.match(e.message,new RegExp(`Google Analytics ${api} API`));assert.equal(e.message.includes(leak),false);return true;};
+    replies.push(new Response(leak,{status:403})); await assert.rejects(analytics.listProperties(), safe403('Admin'));
+    replies.push(new Response(leak,{status:403})); await assert.rejects(analytics.runReport({metrics:['sessions'],propertyId:'123'}), safe403('Data'));
+    replies.push(new Response(leak,{status:403})); await assert.rejects(analytics.getRealtimeUsers('123'), safe403('Data'));
+    replies.push(new Response(leak,{status:500})); await assert.rejects(analytics.runReport({metrics:['sessions'],propertyId:'123'}), (e:any)=>{assert.match(e.message,/500/);assert.equal(e.message.includes(leak),false);return true;});
     reply({rows:[{metricValues:[{value:'17'}]}]});
     assert.equal((await analytics.getRealtimeUsers('123')).activeUsers,17);
     assert.equal(JSON.parse(last().body).dimensions,undefined);
@@ -94,6 +101,39 @@ async function main() {
     assert.ok(botScopes.includes('chat:write')); assert.equal(botScopes.includes('search:read'),false);
     assert.equal(authorize.has('user_scope'),false);
     assert.equal(typeof slack.normalizeTokenResponse,'undefined');
+    slack.cancelFlow();
+    // Real plugin plan resolver: default/read-only plans never request chat:write; only the
+    // explicit messages.post write opt-in adds it, and always as a bot scope.
+    const resolver = new PluginConnectionPlanResolver(() => []);
+    const slackFlowScopes = (scopes?: string[]) => {
+      const params = new URL(slack.startFlow(undefined, scopes).authUrl).searchParams; slack.cancelFlow();
+      assert.equal(params.has('user_scope'),false);
+      const list = (params.get('scope') || '').split(/[ ,]+/).filter(Boolean);
+      assert.equal(list.includes('search:read'),false);
+      return list;
+    };
+    for (const requestedCapabilities of [[], ['channels.read','messages.read'], ['messages.post']]) {
+      const plan = await resolver.resolve({serviceId:'slack', requestedCapabilities, readOnly:true});
+      assert.equal(plan.strategy.readOnly,true);
+      assert.equal(plan.strategy.capabilities.includes('messages.post'),false);
+      assert.equal(plan.strategy.capabilities.includes('search.read'),false);
+      assert.equal(plan.requestedScopes?.includes('chat:write'),false);
+      assert.deepEqual(plan.requestedScopes, plan.strategy.authentication?.scopes);
+      assert.equal(slackFlowScopes(plan.requestedScopes).includes('chat:write'),false);
+    }
+    const postPlan = await resolver.resolve({serviceId:'slack', requestedCapabilities:['messages.read','messages.post'], readOnly:false});
+    assert.equal(postPlan.strategy.readOnly,false);
+    assert.ok(postPlan.strategy.capabilities.includes('messages.post'));
+    assert.ok(postPlan.requestedScopes?.includes('chat:write'));
+    assert.equal(postPlan.requestedScopes?.some((s:string)=>/search|user/.test(s) && s!=='users:read'),false);
+    assert.ok(slackFlowScopes(postPlan.requestedScopes).includes('chat:write'));
+    const readWritePlan = await resolver.resolve({serviceId:'slack', requestedCapabilities:['messages.read'], readOnly:false});
+    assert.equal(readWritePlan.requestedScopes?.includes('chat:write'),false);
+    assert.equal(postPlan.strategy.capabilityContracts?.some((c:any)=>c.id==='search.read'),false);
+    const slackManifest = JSON.parse(readFileSync('src/extensions/bundled/connectors/slack/prometheus.extension.json','utf8'));
+    assert.doesNotMatch(JSON.stringify({d:slackManifest.description,ui:slackManifest.ui,c:slackManifest.connection}),/search/i);
+    assert.ok(slackManifest.ownership.tools.includes('connector_slack_search'));
+    assert.match(tools.get('connector_slack_search').description,/Unavailable/);
     const n0=calls.length;
     const slackSearch = await tools.get('connector_slack_search').execute({query:'deploy'});
     assert.equal(slackSearch.error,true); assert.match(String(slackSearch.result),/Slack message search needs a user token, which Prometheus does not request yet\./);
@@ -123,10 +163,32 @@ async function main() {
     };
     replies.push(new Response('',{status:201})); await tik.uploadVideo(video,{mode:'draft'}); assert.equal(last().method,'PUT');
     const env=tools.get('connector_vercel_env');
-    for(const envs of [[{key:'TEST',id:'1'},{key:'TEST',id:'2'}],[{key:'TEST',id:'3',target:['production','preview']}]]) {
+    const envCtx={getCredential:(k:string)=>k==='apiKey'?'fixture':undefined};
+    // Refusals: one GET, no DELETE, and no hint at a nonexistent ID parameter.
+    for(const [envs,target,why] of [
+      [[{key:'TEST',id:'1'},{key:'TEST',id:'2'}],'preview',/not found for preview/],
+      [[{key:'TEST',id:'3',target:['production','preview']}],'preview',/shared across production, preview/],
+      [[{key:'TEST',id:'4',target:['preview']},{key:'TEST',id:'5',target:['preview','development']}],'preview',/ambiguous/],
+      [[{key:'TEST',id:'6',target:['production']},{key:'TEST',id:'7',target:['preview']}],undefined,/ambiguous.*Pass target/],
+      [[{key:'TEST',id:'8',target:['production','preview']}],undefined,/shared/],
+      [[{key:'TEST',id:'9',target:[]}],undefined,/shared across custom or unknown/],
+      [[{key:'OTHER',id:'10',target:['preview']}],'preview',/not found/],
+    ] as Array<[any[],string|undefined,RegExp]>) {
       reply({envs}); const n=calls.length;
-      const result=await env.execute({action:'delete',key:'TEST',projectId:'fixture',target:'preview'},{getCredential:(k:string)=>k==='apiKey'?'fixture':undefined});
-      assert.equal(result.error,true);assert.equal(calls.length,n+1);assert.equal(last().method,'GET');
+      const result=await env.execute({action:'delete',key:'TEST',projectId:'fixture',target},envCtx);
+      assert.equal(result.error,true);assert.match(String(result.result),why);assert.doesNotMatch(String(result.result),/\bID\b|\bid\b/);
+      assert.equal(calls.length,n+1);assert.equal(last().method,'GET');
+    }
+    // Same key on other targets is filtered out first; exactly one single-target record is deleted.
+    for(const [envs,target,id] of [
+      [[{key:'TEST',id:'11',target:['production']},{key:'TEST',id:'12',target:['preview']},{key:'OTHER',id:'13',target:['preview']}],'preview','12'],
+      [[{key:'TEST',id:'14',target:'development'}],'development','14'],
+      [[{key:'TEST',id:'15',target:['production']}],undefined,'15'],
+    ] as Array<[any[],string|undefined,string]>) {
+      reply({envs}); reply({}); const n=calls.length;
+      const result=await env.execute({action:'delete',key:'TEST',projectId:'fixture',target},envCtx);
+      assert.notEqual(result.error,true,String(result.result));
+      assert.equal(calls.length,n+2);assert.equal(last().method,'DELETE');assert.equal(last().url.pathname,`/v9/projects/fixture/env/${id}`);
     }
     // Load the X executor with no access to the real OAuth store or xurl.
     const source=readFileSync('src/extensions/bundled/connectors/x/x-api-client.ts','utf8');

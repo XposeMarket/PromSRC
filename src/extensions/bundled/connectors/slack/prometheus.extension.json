@@ -3,7 +3,7 @@
   "permissions": { "network": { "hosts": ["slack.com"] }, "sideEffects": "external" },
   "kind": "connector",
   "name": "Slack",
-  "description": "Connect Slack so Prometheus can read channels, search history, and send messages with approval.",
+  "description": "Connect Slack so Prometheus can read channels and message history, and send messages with approval.",
   "category": "Messaging",
   "enabledByDefault": true,
   "docsUrl": "https://api.slack.com/apps",
@@ -30,10 +30,6 @@
       {
         "icon": "@",
         "label": "Monitor mentions and direct messages"
-      },
-      {
-        "icon": "?",
-        "label": "Search message history"
       }
     ]
   },
@@ -96,11 +92,14 @@
       "id": "slack-oauth",
       "adapter": "connector-oauth",
       "priority": 110,
-      "capabilities": ["channels.read", "messages.read", "search.read"],
+      "capabilities": ["channels.read", "messages.read"],
       "readOnlyDefault": true,
       "authentication": {
         "type": "oauth2",
         "scopes": ["channels:history", "channels:read", "users:read", "files:read", "im:history"],
+        "capabilityScopes": {
+          "messages.post": ["chat:write"]
+        },
         "authorizationUrl": "https://slack.com/oauth/v2/authorize",
         "tokenUrl": "https://slack.com/api/oauth.v2.access",
         "pkceRequired": false,
@@ -113,9 +112,8 @@
     }],
     "requestedCapabilities": [
       { "id": "channels.read", "label": "Read channels", "description": "Read public and private channel history available to the connection.", "risk": "read" },
-      { "id": "messages.read", "label": "Read messages", "description": "Search and inspect Slack messages.", "risk": "read" },
-      { "id": "search.read", "label": "Search Slack", "description": "Search message history in the selected workspace.", "risk": "read" },
-      { "id": "messages.post", "label": "Post messages", "description": "Posting is an explicit external write.", "risk": "write" }
+      { "id": "messages.read", "label": "Read messages", "description": "Inspect Slack channel and direct message history.", "risk": "read" },
+      { "id": "messages.post", "label": "Post messages", "description": "Posting is an explicit external write; selecting it requests the chat:write bot scope.", "risk": "write" }
     ],
     "verification": ["oauth.authentication", "account.identity", "resource.scope", "safe-read"],
     "toolPolicy": { "defaultExposure": "read-only", "unknownTools": "blocked" }
