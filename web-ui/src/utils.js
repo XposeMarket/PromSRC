@@ -12,6 +12,7 @@ import { installGameProjectCards } from './components/game-project-card.js';
 import { extractCardFences, hasCardFence, installPromCards, renderDataCard, citeChips, extractInlineCards, withoutInlineCards, INLINE_CARD_RE } from './cards/index.js';
 import { imageActions } from './image-actions-markup.js';
 import { resolveWorkspaceFileLinks } from './workspace-file-links.js';
+import { installInlineImageStates, retryInlineImage } from './inline-image-states.js';
 export { withoutInlineCards };
 
 // ─── HTML Escaping ─────────────────────────────────────────────
@@ -1407,11 +1408,16 @@ function openInlineMediaLightbox({ src, name }) {
 
 if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {
   window.__promInlineMediaWired = true;
+  installInlineImageStates();
   const activate = (event) => {
-    const img = event.target?.closest?.('img.prom-inline-media');
+    // A failed image's retry box (::after) sits over it, so clicks land on the figure.
+    const failedFigure = event.target?.closest?.('.prom-inline-figure.is-failed:not(.is-video)');
+    const img = failedFigure?.querySelector('img.prom-inline-media') || event.target?.closest?.('img.prom-inline-media');
     if (!img) return;
     if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+    if (failedFigure && event.target?.closest?.('.prom-image-actions')) return;
     event.preventDefault();
+    if (failedFigure) { img.dataset.retries = '0'; retryInlineImage(img, failedFigure); return; }
     const path = img.getAttribute('data-workspace-path') || '';
     const detail = {
       kind: 'image',
