@@ -73,12 +73,7 @@ function buildApiCandidateUrls(path) {
 }
 
 function shouldRetryApiRequest(err) {
-  const name = String(err?.name || '');
-  const message = String(err?.message || '');
-  return (
-    name === 'AbortError' ||
-    /Failed to fetch|NetworkError|Load failed|Request timed out/i.test(message)
-  );
+  return err?.name === 'AbortError' || /Failed to fetch|NetworkError|Load failed|Request timed out/i.test(err?.message);
 }
 
 // Coalesce identical in-flight GETs.  The desktop shell has several legacy
@@ -144,7 +139,6 @@ async function apiRequest(path, opts = {}) {
         headers: mergedHeaders,
         signal: controller.signal,
       });
-      if (r.status === 304 && fetchOpts.headers?.['If-None-Match']) return { notModified: true };
       if (!r.ok) {
         const body = await r.text().catch(() => '');
         throw new Error(`API ${r.status}: ${getApiErrorMessage(body)}`);

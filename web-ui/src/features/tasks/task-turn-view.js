@@ -96,7 +96,7 @@ export function mountTurn(root,api,markdown,phone=false) {
     try {
       const request = suffix => api(path+suffix,{singleAttempt:true,cache:'no-store',headers:!suffix && revision ? {'If-None-Match':`"${revision}"`} : {}});
       const page = await request(append && cursor ? '?cursor='+encodeURIComponent(cursor) : '');
-      if (!visible() || page?.notModified) return;
+      if (!visible()) return;
       if (!Array.isArray(page.rows) || !page.revision || (append && revision !== page.revision)) throw Error('Invalid page');
       if (append || revision !== page.revision) {
         const expanded = append ? rows.concat(page.rows) : page.rows.slice();
@@ -118,7 +118,8 @@ export function mountTurn(root,api,markdown,phone=false) {
       }
       status.textContent = page.partial ? 'Partial history · Some activity is unavailable.' : rows.length ? '' : 'No activity recorded yet.';
       more.hidden = !cursor; more.textContent = 'Show more'; host.sync?.();
-    } catch {
+    } catch (error) {
+      if (!append && revision && /^API 304:/.test(error.message)) return;
       status.textContent = 'Could not refresh this turn.'; more.textContent = 'Reload'; more.hidden = false; cursor = null; revision = null; host.sync?.();
     } finally {
       busy = false; more.disabled = false;
