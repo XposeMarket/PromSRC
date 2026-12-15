@@ -1,4 +1,5 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
+import { syncPhoneFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 
 import { renderTaskTool, renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
@@ -411,8 +412,8 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   page.innerHTML = `
     ${renderMobileHeader({ title: 'Tasks', online: true, extras, hideBrand: true })}
     <div class="pm-body" id="pm-tasks-body">
-      <div class="pm-tabs" id="pm-tasks-filter" style="margin-top:4px;overflow-x:auto;justify-content:flex-start;">
-        ${PM_TASK_FILTERS.map((f) => `<button class="${f.key === 'running' ? 'active' : ''}" data-filter="${f.key}">${escapeHtml(f.label)}<span data-indicator="${f.key}"></span></button>`).join('')}
+      <div class="pm-tabs" id="pm-tasks-filter" role="group" aria-label="Task status" style="margin-top:4px;overflow-x:auto;justify-content:flex-start;gap:14px;">
+        ${PM_TASK_FILTERS.map((f) => `<button type="button" style="min-height:44px;font-size:13px" class="${f.key === 'running' ? 'active' : ''}" data-filter="${f.key}">${escapeHtml(f.label)}<span data-indicator="${f.key}"></span></button>`).join('')}
       </div>
       <div id="pm-tasks-list">${_tasksSkeleton()}</div>
     </div>
@@ -460,9 +461,11 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       if (el) el.innerHTML = taskHeaderIndicator(f.key, counts[f.key]);
     }
 
+    syncPhoneFilters(filterEl, currentFilter, counts);
     const nyEntries = currentFilter === 'needs_you' ? needsYouEntries(needsYouItems) : [];
     const tasks = allTasks.filter(t => filterOf(t) === currentFilter && !(t.sourceKind === 'planned_chat' && t.status === 'awaiting_user_input' && needsYouItems.some(item => item.sessionId === t.sessionId)));
-    if (!tasks.length && !nyEntries.length) {
+    const hasOlder = serverFinishedCounts && listMeta.hasMoreFinished && ['complete', 'failed'].includes(currentFilter) && counts[currentFilter] > 0;
+    if (!tasks.length && !nyEntries.length && !hasOlder) {
       lastPaintSignature = '';
       listEl.innerHTML = `<div class="pm-empty"><div class="pm-empty-icon">${ICONS.clipboard}</div>${currentFilter === 'needs_you' ? '<h2>Nothing needs you right now.</h2><p>Questions, approvals and login requests will show up here.</p>' : '<h2>No tasks here</h2><p>Background tasks and agent runs will appear here.</p>'}</div>`;
       return;
@@ -470,7 +473,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
 
     const visibleTasks = tasks.slice(0, visibleLimit);
     // Rows in this tab that exist on the gateway but are not loaded yet (older finished history).
-    const unloadedInTab = serverFinishedCounts && listMeta.hasMoreFinished && ['complete', 'failed'].includes(currentFilter)
+    const unloadedInTab = hasOlder
       ? Math.max(0, (counts[currentFilter] || 0) - tasks.length)
       : 0;
     const remainingInTab = Math.max(0, tasks.length - visibleLimit) + unloadedInTab;
