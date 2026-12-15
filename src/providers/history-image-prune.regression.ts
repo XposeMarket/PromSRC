@@ -2,7 +2,7 @@
 // re-sent on all 38 later calls (~90 MB of request bodies, heap 1.5 -> 2.5 GB).
 import assert from 'node:assert/strict';
 import type { ChatMessage } from './LLMProvider';
-import { DEFAULT_HISTORY_IMAGE_KEEP, PRUNED_IMAGE_TEXT, pruneHistoryImages } from './history-image-prune';
+import { DEFAULT_HISTORY_IMAGE_KEEP, FIRST_VIEW_OVERFLOW, PRUNED_IMAGE_TEXT, pruneHistoryImages } from './history-image-prune';
 
 const img = (tag: string) => ({ type: 'image_url' as const, image_url: { url: `data:image/png;base64,${tag}${'A'.repeat(2000)}` } });
 const vision = (tag: string): ChatMessage => ({ role: 'user', content: [img(tag), { type: 'text', text: `[SYSTEM: Browser screenshot ${tag}]` }] as any });
@@ -194,7 +194,69 @@ for (const guard of [
   assert.equal(isRuntimeUserMessage({ role: 'user', content: '[ATTACHMENT_VISION_SUMMARY]\nx' }), true);
 }
 
-adapterE2E().then(() => {
+const direct = (...images: any[]): ChatMessage => ({ role: 'user', content: [
+  { type: 'text', text: '[MEDIA_DIRECT_OBSERVATION]\nVisual inputs from analyze_image.' }, ...images,
+] });
+{
+  const group = [attachments3(), asst('read'), tool('read'), direct(img('a'), img('b'), img('c')),
+    vision('d'), { role: 'tool', tool_call_id: 'read', content: [{ type: 'tool_result', content: [img('e'), img('f')] }] } as any];
+  const before = JSON.stringify(group);
+  assert.equal(pruneHistoryImages(group, 2).messages, group);
+  assert.equal(count(pruneHistoryImages([...group, asst('next')], 2).messages), 5);
+  assert.equal(count(pruneHistoryImages([...group, { role: 'user', content: 'next' }], 2).messages), 2);
+  assert.equal(JSON.stringify(group), before);
+  const overflow = [...group, direct(img('g'), img('h'), img('i'))];
+  const limited = pruneHistoryImages(overflow, 2);
+  assert.equal(count(limited.messages), 11);
+  assert.ok(JSON.stringify(limited.messages).includes(FIRST_VIEW_OVERFLOW));
+  assert.deepEqual(pruneHistoryImages(overflow, 2), limited);
+  assert.equal(pruneHistoryImages(overflow, 0).messages, overflow);
+  const big = { type: 'input_image', image_url: 'B'.repeat(7 * 1024 * 1024) };
+  const byteCap = pruneHistoryImages([asst('a'), direct(big, big, img('small'))], 2);
+  assert.equal(byteCap.prunedImages, 1);
+  assert.equal((byteCap.messages[1].content as any[])[1].text, FIRST_VIEW_OVERFLOW);
+}
+
+async function freshWire() {
+  const { AnthropicAdapter } = await import('./anthropic-adapter');
+  const { OpenAICodexAdapter } = await import('./openai-codex-adapter');
+  const { OpenAICompatAdapter } = await import('./openai-compat-adapter');
+  const sharp = (await import('sharp')).default;
+  const images = await Promise.all([1,2,3,4,5,6].map(async n => {
+    const bytes = await sharp({create:{width:8,height:8,channels:3,background:{r:n*30,g:0,b:0}}}).png().toBuffer();
+    return {type:'image_url', image_url:{url:`data:image/png;base64,${bytes.toString('base64')}`}};
+  }));
+  const history: ChatMessage[] = [{role:'user',content:'compare'}, asst('batch'), tool('batch'), ...images.map(i => direct(i))];
+  const anthropic = new AnthropicAdapter({providerId:'anthropic',apiKey:'test'} as any);
+  (anthropic as any).buildHeaders = () => ({'content-type':'application/json'});
+  const codex = new OpenAICodexAdapter('offline');
+  (codex as any).getHeaders = async () => ({'Content-Type':'application/json'});
+  const compat = new OpenAICompatAdapter({providerId:'openai',endpoint:'https://example.invalid',apiKey:'test'});
+  const original = globalThis.fetch;
+  try {
+    for (const [client, model] of [[anthropic,'claude-haiku-5-5'],[codex,'gpt-6.3-astra'],[compat,'gpt-4o']] as const) {
+      let body: any;
+      globalThis.fetch = async (_url, init) => {
+        body = JSON.parse(String(init?.body));
+        if (client === codex) return new Response('data: '+JSON.stringify({type:'response.completed',response:{output:[{type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n');
+        return Response.json({id:'m',type:'message',role:'assistant',model,content:[{type:'text',text:'ok'}],stop_reason:'end_turn',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}],usage:{input_tokens:1,output_tokens:1}});
+      };
+      for (const next of [false,true]) {
+        await client.chat(next ? [...history, asst('next'), tool('next')] : history, model);
+        const parts = (body.input || body.messages).flatMap((m:any) => Array.isArray(m.content) ? m.content : []);
+        const colors = [];
+        for (const p of parts.filter((x:any) => ['image_url','input_image','image'].includes(x.type))) {
+          const data = p.source?.data || (p.image_url?.url || p.image_url).split(',')[1];
+          colors.push(Math.round((await sharp(Buffer.from(data,'base64')).raw().toBuffer())[0]/30));
+        }
+        assert.deepEqual(colors, next ? [5,6] : [1,2,3,4,5,6], model);
+      }
+      console.log(`${model}: verified ordered wire images 1–6 then 5–6`);
+    }
+  } finally { globalThis.fetch = original; }
+}
+
+adapterE2E().then(freshWire).then(() => {
   console.log('history-image-prune regression: PASS');
 }).catch((err) => {
   console.error(err);

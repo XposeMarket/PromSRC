@@ -10,7 +10,8 @@
  *   - images in the latest REAL user message (a user turn that is not a
  *     runtime-injected "[SYSTEM: ...]" vision message) are always kept, so a
  *     user's own attachments stay visible for the whole turn;
- *   - of the remaining images, the newest `keep` are kept;
+ *   - deliver this tool batch first (bounded separately); its images also
+ *     consume history slots. On the next assistant step only `keep` survive;
  *   - older ones become a short text note, so the model knows an image was
  *     there and can re-capture it if needed.
  * Messages are copied, never mutated. Deterministic, so the cached prompt
@@ -19,6 +20,16 @@
 import type { ChatMessage } from './LLMProvider';
 
 export const DEFAULT_HISTORY_IMAGE_KEEP = 2;
+// Wire bytes, not decoded bytes. Direct observations are also normalized to
+// a 2000px long edge upstream. Never resize or mutate the source here.
+const FIRST_VIEW_IMAGES = 8;
+const FIRST_VIEW_BYTES = 12 * 1024 * 1024;
+export const FIRST_VIEW_OVERFLOW = '[visual batch limit: image not shown; inspect this item separately or at a smaller size]';
+
+function wireBytes(part: any): number {
+  const value = part.image_url?.url ?? part.image_url ?? part.source?.data ?? part.source?.url ?? part.data;
+  return typeof value === 'string' ? Buffer.byteLength(value) : FIRST_VIEW_BYTES + 1;
+}
 export const PRUNED_IMAGE_TEXT = '[earlier image removed from this request to save context; re-capture it if you need to see it again]';
 
 export function historyImageKeepFromEnv(): number {
@@ -114,24 +125,24 @@ function countImages(content: unknown): number {
 }
 
 /**
- * Rewrite a content array, replacing image parts whose running index (counted
- * newest-first via `nextIndex`) is >= keep with a text note.
+ * Replace omitted images in place in a request copy, retaining their labels.
  */
-function pruneContent(content: any[], shouldPrune: () => boolean): { content: any[]; changed: boolean } {
+function pruneContent(content: any[], omission: (part: any) => string | undefined): { content: any[]; changed: boolean } {
   let changed = false;
   // Walk backwards so indices count newest-first, then restore order.
   const out: any[] = new Array(content.length);
   for (let i = content.length - 1; i >= 0; i -= 1) {
     const part = content[i];
     if (isImagePart(part)) {
-      if (shouldPrune()) {
-        out[i] = { type: 'text', text: PRUNED_IMAGE_TEXT };
+      const text = omission(part);
+      if (text) {
+        out[i] = { type: 'text', text };
         changed = true;
       } else {
         out[i] = part;
       }
     } else if (part?.type === 'tool_result' && Array.isArray(part.content)) {
-      const nested = pruneContent(part.content, shouldPrune);
+      const nested = pruneContent(part.content, omission);
       out[i] = nested.changed ? { ...part, content: nested.content } : part;
       changed = changed || nested.changed;
     } else {
@@ -174,20 +185,34 @@ export function pruneHistoryImages(
 
   let keptUnprotected = 0;
   let prunedImages = 0;
-  let currentAge = 0;
-  const shouldPrune = () => {
-    // Age bound first: an old unprotected image never takes a count slot.
-    if (maxAge > 0 && currentAge > maxAge) { prunedImages += 1; return true; }
-    if (keptUnprotected < keep) { keptUnprotected += 1; return false; }
-    prunedImages += 1;
-    return true;
-  };
+  // The suffix following the last assistant request is the only group not
+  // yet inspected. Rebuilding a retry must make the exact same selection.
+  // Never carry first-view eligibility over a new human turn.
+  let freshCount = 0;
+  let freshBytes = 0;
   const out = list.slice();
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const m = list[i];
     if (i === protectedIndex || !Array.isArray(m?.content) || countImages(m.content) === 0) continue;
-    currentAge = assistantsAfter[i];
-    const pruned = pruneContent(m.content as any[], shouldPrune);
+    const age = assistantsAfter[i];
+    const fresh = age === 0 && i > protectedIndex &&
+      (isRuntimeUserMessage(m) || (m.role === 'tool' && seenAssistants > 0));
+    const pruned = pruneContent(m.content as any[], (part) => {
+      if (fresh) {
+        const bytes = wireBytes(part);
+        if (freshCount >= FIRST_VIEW_IMAGES || bytes > FIRST_VIEW_BYTES - freshBytes) {
+          prunedImages += 1;
+          return FIRST_VIEW_OVERFLOW;
+        }
+        freshCount += 1;
+        freshBytes += bytes;
+      } else if ((maxAge > 0 && age > maxAge) || keptUnprotected >= keep) {
+        prunedImages += 1;
+        return PRUNED_IMAGE_TEXT;
+      }
+      keptUnprotected += 1;
+      return undefined;
+    });
     if (pruned.changed) out[i] = { ...m, content: pruned.content as any };
   }
   return { messages: prunedImages ? out : list, totalImages, prunedImages };
