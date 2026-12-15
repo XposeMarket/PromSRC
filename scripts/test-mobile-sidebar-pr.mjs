@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const read = f => readFileSync(new URL('../web-ui/src/' + f, import.meta.url), 'utf8');
+const js = read('mobile/mobile-drawer-branches.js');
+assert.ok(read('legacy-desktop-bootstrap.js').includes(js.match(/const glyph = '(.*)';/)[1]));
+assert.match(read('mobile/mobile-shell.js'), /_syncDrawerBranches\(\);\s+_drawerEl.querySelectorAll/);
+const { createDrawerBranches } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+let io, calls = [], current = 'a', icons = [];
+globalThis.IntersectionObserver = class { constructor(fn) { io = this; this.fn = fn; } observe() {} disconnect() {} };
+globalThis.document = { createElement: () => ({ setAttribute(k,v) { this[k] = v; } }), querySelector: () => null };
+const rows = ['one','two','remote::one','hidden'].map(sessionId => ({ dataset: {sessionId}, after: icon => { assert.equal(icon.type,'button'); assert.equal(icon['aria-haspopup'],'dialog'); icons.push([sessionId,icon['aria-label']]); } }));
+const root = { querySelectorAll: s => s.includes('data-session') ? rows : [], contains: () => true };
+const run = () => io.fn(rows.map((target,i) => ({ target, isIntersecting: i < 3 })), io);
+const tick = () => new Promise(r => setImmediate(r));
+const controls = createDrawerBranches({ scope: () => current, parseTargetNamespacedId: id => id.includes('::') && { gatewayId:'remote', targetId:'one' }, getGateway: () => ({execution:{enabled:true}}),
+  mobileGatewayFetch: async path => { calls.push(decodeURIComponent(path)); return { sessions: [{sessionId:'one',connected:true,branch:'local'}, {sessionId:'two',connected:false,branch:'stale'}] }; },
+  gatewayFetchJson: async (_, path) => { calls.push(path); return { sessions: [{sessionId:'one',connected:true,branch:'remote'}] }; } });
+controls.observe(root); run(); run(); await tick();
+assert.deepEqual(calls, ['/api/coding/session-metadata?sessionIds=one,two','/api/coding/session-metadata?sessionIds=one']);
+assert.deepEqual(icons,[['one','Working on Workspace, branch local'],['remote::one','Working on Workspace, branch remote']]);
+run(); await tick(); assert.equal(calls.length,2);
+controls.reset(); icons = []; controls.observe(root); run(); current = 'b'; await tick(); assert.equal(icons.length,0);
+console.log('PASS mobile drawer branch parity, visibility, batching, isolation, negative cache and stale reads');

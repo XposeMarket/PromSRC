@@ -2330,6 +2330,7 @@ function _wireDrawerLongPress(callbacks) {
   if (_drawerEl._pmLongPressContextMenu) _drawerEl.removeEventListener('contextmenu', _drawerEl._pmLongPressContextMenu, true);
 
   var onDown = function(e) {
+    if (e.target.closest?.('.pm-drawer-branch')) return;
     var sessionBtn = _resolveSessionButton(e.target);
     if (!sessionBtn) return;
     // Disable WebKit's text-selection gesture before its long-press threshold.
@@ -2526,6 +2527,7 @@ function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSession
       }
     });
   });
+  _syncDrawerBranches();
   _drawerEl.querySelectorAll('[data-session-id]').forEach((btn) => {
     const openSession = () => {
       const sessionId = btn.getAttribute('data-session-id');
@@ -2612,6 +2614,7 @@ function _renderDrawerSearchState({ onOpenSession, loadSessions, searchSessions,
     const renderMatches = (items) => {
       const hydratedItems = _hydrateDrawerSessionStates(items);
       list.innerHTML = hydratedItems.map((s) => _searchResultButtonHtml(s, query)).join('');
+      _syncDrawerBranches();
       list.querySelectorAll('[data-session-id]').forEach((btn) => {
         const openSession = () => {
           const sessionId = btn.getAttribute('data-session-id');
@@ -3556,6 +3559,17 @@ function _isDrawerOpen() {
   return document.body.classList.contains('pm-mobile-drawer-open');
 }
 
+let drawerBranches;
+function _syncDrawerBranches() {
+  if (!_isDrawerOpen()) return;
+  import('./mobile-drawer-branches.js').then(({ createDrawerBranches }) => {
+    if (!_isDrawerOpen()) return;
+    drawerBranches ||= createDrawerBranches({ parseTargetNamespacedId, mobileGatewayFetch, gatewayFetchJson, getGateway, scope: _currentProjectScope });
+    drawerBranches.observe(_drawerEl);
+  }).catch(() => {});
+}
+window.addEventListener('pm-device-revoked', () => { drawerBranches?.reset(); drawerBranches = null; });
+
 export function openDrawer() {
   if (!_drawerEl || !_scrimEl || window.__pmMobilePairingActive) return;
   if (_drawerCloseResetTimer) {
@@ -3581,6 +3595,7 @@ export function openDrawer() {
     // The previously rendered list stays visible while the drawer slides in.
     _drawerOpenWorkTimers = [
       setTimeout(() => {
+        _syncDrawerBranches();
         if (_isDrawerOpen()) refreshMobileDrawerSessions({ force: true }).catch(() => {});
       }, settleMs),
     ];
@@ -3588,6 +3603,7 @@ export function openDrawer() {
 }
 
 export function closeDrawer() {
+  drawerBranches?.stop();
   _drawerOpenWorkTimers.forEach(clearTimeout);
   _drawerOpenWorkTimers = [];
   if (!_drawerEl || !_scrimEl) {
