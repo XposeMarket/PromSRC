@@ -37,7 +37,7 @@ export interface Case {
 export interface Operation {id:string; caseId:string; before:string; after:string; at:number; action:'apply'|'undo'; state:'prepared'|'committed'|'verified'|'conflict'|'uncertain'; target:string; artifact:string; item?:string; archive?:string; date?:string; family?:string; proof?:string; previous?:string[]}
 export interface State {
   schema:1; scope:string; gen:string; mode:Mode; enabled:Lane[]; events:Episode[]; cases:Case[]; operations:Operation[];
-  cursor:number; inspected:number; gaps:number; cold:number; rotation:number; deferred:number; lastReview:number; lastPrompt:number;
+  cursor:number; inspected:number; gaps:number; cold:number; rotation:number; deferred:number; lastReview:number; lastPrompt:number; dispatch?:{at:number;gen:string;state:'reserved'|'invalid'|'complete'|'uncertain'};
 }
 // Small, installation-private index. No prompts, output text, candidate bodies, secrets or authority tokens.
 // Writes are synchronous inside one gateway and never span a model call, index refresh, or remote action.
