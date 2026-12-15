@@ -2032,7 +2032,7 @@ function renderChatSessionCard(s, options = {}) {
         <div class="job-item-title-wrap">
           ${unreadDot}
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
-          <div class="job-item-title"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></div>
+          <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>
           ${attentionInline}
         </div>
       </div>

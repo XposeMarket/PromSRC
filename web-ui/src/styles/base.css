@@ -258,6 +258,33 @@ body {
   white-space: nowrap;
 }
 
+#system-pill button {
+  cursor: pointer;
+  padding: 4px 7px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font: 500 12px var(--t-font-sans, sans-serif);
+  -webkit-app-region: no-drag;
+  anchor-name: --system-trigger;
+}
+#quick-system-stats {
+  margin: 0;
+  inset: 44px 16px auto auto;
+  padding: 10px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+}
+@supports (top: anchor(bottom)) {
+  #quick-system-stats { position-anchor: --system-trigger; top: calc(anchor(bottom) + 6px); right: anchor(right); }
+}
+#system-pill button:focus-visible, #model-switcher-btn:focus-visible, #send-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 body.right-canvas-open #system-pill {
   display: none !important;
 }
