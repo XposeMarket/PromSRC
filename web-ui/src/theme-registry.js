@@ -576,7 +576,7 @@
       const row = !bottom && [...el.querySelectorAll('.msg-shell,.pm-msg,.turn-thread > *')].find(node=>node.getBoundingClientRect().bottom>top);
       if (bottom || row) anchors.push({el,bottom,row,y:row && row.getBoundingClientRect().top});
     }
-    paint(root,values); applied = key; reduced = values.motion === 'reduce';
+    paint(root,values); applied = key; reduced = values.motion === 'reduce'; syncMotion();
     if (anchors.length) requestAnimationFrame(()=>{
       if (key!==applied) return;
       for (const {el,bottom,row,y} of anchors) {
@@ -601,7 +601,16 @@
   function reduceMotion() {
     return reduced || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   }
-  window.PROM_READING = Object.freeze({fields,read,paint,save,reduceMotion});
+  function syncMotion() {
+    const root = document.documentElement;
+    if (reduceMotion()) root?.setAttribute?.('data-read-motion','reduce');
+    else root?.removeAttribute?.('data-read-motion');
+  }
+  const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  if (media?.addEventListener) media.addEventListener('change',syncMotion);
+  else media?.addListener?.(syncMotion);
+  window.addEventListener?.('pageshow',syncMotion);
+  window.PROM_READING = Object.freeze({fields,read,paint,save,reduceMotion,syncMotion});
   window.addEventListener?.('pageshow',sync);
   window.addEventListener?.('storage',event=>{ if (!event.key || event.key === key) sync(); });
   sync();

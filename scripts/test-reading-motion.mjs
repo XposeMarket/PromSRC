@@ -9,3 +9,7 @@ r.save({motion:'reduce'},null);assert.equal(r.reduceMotion(),true);assert.equal(
 r.save({},raw);assert.equal(r.reduceMotion(),false);assert.equal(attrs.has('data-read-motion'),false);
 assert.throws(()=>r.save({motion:'force-animation'},null));
 console.log('PASS motion OS floor, local choice, reset, never force animation');
+const carousel=fs.readFileSync('web-ui/src/cards/focused-carousel.js','utf8');
+assert.match(carousel,/PROM_READING/);
+assert.equal(attrs.has('data-read-motion'),false);system=true;win.PROM_READING.syncMotion();assert.equal(attrs.get('data-read-motion'),'reduce');
+system=false;win.PROM_READING.syncMotion();assert.equal(attrs.has('data-read-motion'),false);
