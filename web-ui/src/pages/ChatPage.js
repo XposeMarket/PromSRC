@@ -2156,6 +2156,8 @@ function getCanvasPanelMaximumWidth() {
 function clampCanvasPanelToWorkspace() {
   const rightPanel = document.getElementById('right-panel');
   if (!rightPanel || !rightPanel.classList.contains('canvas-open')) return false;
+  // A hidden chat column means the panel intentionally fills the workspace.
+  if (document.body?.classList.contains('immersive-center-hidden')) return false;
   const maximumWidth = getCanvasPanelMaximumWidth();
   const currentWidth = rightPanel.getBoundingClientRect().width || rightPanel.offsetWidth || 0;
   if (!Number.isFinite(maximumWidth) || !currentWidth || currentWidth <= maximumWidth) return false;
@@ -4508,9 +4510,14 @@ function shouldHideCenterColumnForImmersivePanels() {
     || Number.parseFloat(rightPanel.style.width)
     || Number.parseFloat(rightPanel.style.minWidth)
     || 0;
+  // Same reserve getCanvasPanelMaximumWidth() keeps, so a panel dragged to its
+  // maximum still leaves the chat column visible instead of hiding it.
   const minimumCenterWidth = isCreativeModeLocked()
     ? CANVAS_CHAT_COLUMN_HARD_MIN_WIDTH
-    : CANVAS_CHAT_COLUMN_MIN_WIDTH;
+    : Math.min(
+      CANVAS_CHAT_COLUMN_MIN_WIDTH,
+      Math.max(CANVAS_CHAT_COLUMN_HARD_MIN_WIDTH, Math.floor(workspaceWidth * 0.46)),
+    );
   return (workspaceWidth - rightPanelWidth) < minimumCenterWidth;
 }
 
@@ -4526,11 +4533,21 @@ function syncCenterColumnVisibility() {
   }
   const rightPanel = document.getElementById('right-panel');
   const workspace = document.getElementById('workspace');
-  if (shouldHide && rightPanel && workspace && isCreativeModeLocked()) {
+  const browserImmersive = canvasOpen && isBrowserCanvasSurfaceActive() && !isCreativeModeLocked();
+  // While the user drags the panel edge, the drag owns the width; the fill or
+  // restore below runs once on release.
+  const dragging = document.getElementById('rp-resize')?.classList.contains('dragging') === true;
+  if (shouldHide && rightPanel && workspace && (isCreativeModeLocked() || (browserImmersive && !dragging))) {
+    // With the chat column hidden, the panel takes the whole workspace. Leaving
+    // it at its old width left a dead gap on the right (browser + open sidebar).
     const workspaceWidth = workspace.getBoundingClientRect().width || workspace.clientWidth || 0;
     if (workspaceWidth) {
       setRightPanelWidth(workspaceWidth, { minimumWidth: 1, preserveChatColumn: false });
     }
+  } else if (!shouldHide && wasHidden && rightPanel && browserImmersive && !dragging) {
+    // The chat column is back (for example the sidebar collapsed): cap the
+    // browser panel to the normal maximum again.
+    clampCanvasPanelToWorkspace();
   } else if (wasHidden && rightPanel && canvasOpen && isCreativeModeLocked()) {
     // Returning the Chat column (for example when the sidebar is collapsed)
     // also restores the normal capped creative width.
@@ -17840,6 +17857,27 @@ function renderSkillTriggerIcon() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.7 5.2L19 10l-5.3 1.8L12 17l-1.7-5.2L5 10l5.3-1.8L12 3z"/><path d="M19 16l.7 2.1L22 19l-2.3.9L19 22l-.7-2.1L16 19l2.3-.9L19 16z"/></svg>`;
 }
 
+// The related-skills pill always spans exactly the composer row, whatever the
+// chat column width (browser panel open, sidebar open, narrow window).
+let skillTriggerPillGeometryObserver = null;
+function syncSkillTriggerPillGeometry() {
+  const pill = document.getElementById('chat-skill-trigger-pill');
+  if (!pill || pill.style.display === 'none') return;
+  const row = pill.parentElement?.querySelector(':scope > .chat-input-row');
+  const host = pill.offsetParent;
+  if (!row || !host) return;
+  const rowRect = row.getBoundingClientRect();
+  const hostRect = host.getBoundingClientRect();
+  if (!rowRect.width) return;
+  pill.style.setProperty('--skill-pill-left', `${Math.round(rowRect.left - hostRect.left - (host.clientLeft || 0))}px`);
+  pill.style.setProperty('--skill-pill-width', `${Math.round(rowRect.width)}px`);
+  if (!skillTriggerPillGeometryObserver && typeof ResizeObserver === 'function') {
+    skillTriggerPillGeometryObserver = new ResizeObserver(() => syncSkillTriggerPillGeometry());
+    skillTriggerPillGeometryObserver.observe(row);
+    skillTriggerPillGeometryObserver.observe(host);
+  }
+}
+
 function hideSkillTriggerPill() {
   const pill = document.getElementById('chat-skill-trigger-pill');
   if (!pill) return;
@@ -17952,6 +17990,7 @@ function renderSkillTriggerPill(value = '') {
   });
 
   pill.style.display = 'flex';
+  syncSkillTriggerPillGeometry();
   if (shouldPop) {
     pill.classList.remove('pop');
     void pill.offsetWidth;

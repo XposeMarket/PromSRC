@@ -311,6 +311,10 @@ window.refreshAccountDisplay = function refreshAccountDisplay() {
     else rightPanel.style.removeProperty('transition');
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup', onUp);
+    // The drag owned the width; now let the layout settle (a hidden chat column
+    // makes the panel fill the workspace).
+    window._syncPageViewPositions?.();
+    window.queueNativeBrowserSurfaceSync?.({ force: true });
   }
 
   handle.addEventListener('mousedown', (event) => {
