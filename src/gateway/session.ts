@@ -569,6 +569,8 @@ let sessionIndexRepairCheckAttempted = false;
 // after it may have missed their index commit (crash between the two renames).
 let sessionIndexDiskMtimeMs = 0;
 let sidebarOrderSequence = 0;
+export { sessionSidebarRank } from './session-sidebar-rank';
+import { sessionSidebarRank } from './session-sidebar-rank';
 
 function allocateSidebarOrder(): number {
   sidebarOrderSequence = (sidebarOrderSequence + 1) % 1000;
@@ -1282,18 +1284,6 @@ function normalizeSidebarOrder(input: any): number | undefined {
   const value = Number(input);
   if (!Number.isFinite(value)) return undefined;
   return Math.max(Number.MIN_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(value)));
-}
-
-/**
- * Sidebar position. Every chat gets a rank at creation and a drag rewrites it,
- * so ranking by it alone froze lists (pinned chats never rose on new messages).
- * A rank now holds only until the chat has newer activity, then recency wins.
- * Ranks use a ms*1000 clock, so activity is scaled the same way.
- */
-export function sessionSidebarRank(summary: { sidebarOrder?: number; lastMessageAt?: number; lastActiveAt?: number; createdAt?: number }): number {
-  const order = normalizeSidebarOrder(summary?.sidebarOrder);
-  const activity = Number(summary?.lastMessageAt || summary?.lastActiveAt || summary?.createdAt || 0) || 0;
-  return order === undefined ? activity * 1000 : Math.max(order, activity * 1000);
 }
 
 function normalizeExternalAgentSummary(input: any): ExternalAgentSummary | undefined {
