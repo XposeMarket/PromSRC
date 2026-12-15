@@ -1,0 +1,103 @@
+import { createHash } from 'node:crypto';
+import { containsRecognizableSecret } from '../../security/secret-format-guard';
+import { linkedTurnMessages } from './task-turn-link';
+
+type Kind = 'request'|'steer'|'restart'|'answer'|'commentary'|'summary'|'tool'|'progress'|'result'|'error';
+type Row = {id:string; kind:Kind; text:string; call?:string};
+type Run = {id:string; sourceKind?:string; runtimeId?:string; sessionId?:string; status?:string; resumedFromRuntimeId?:string;
+  originPrompt?:string; originalAssignment?:string; finalSummary?:string; journal?:readonly {type:string; content:string}[]; activity?:readonly {name:string; kind:string}[]};
+const hash = (s:string) => createHash('sha256').update(s).digest('hex').slice(0,24);
+const action = (s:unknown) => typeof s === 'string' && /^[\w.-]{1,100}$/.test(s) ? s : 'Tool';
+const hidden = (x:any) => x?.private || x?.hidden || x?.internal || (x?.visibility != null && !['user','visible','summary'].includes(x.visibility))
+  || (x?.reasoningKind != null && x.reasoningKind !== 'summary');
+
+/** Only public display fields. Never return trace.extra, tool payloads, task prompt envelopes or recovery context. */
+export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:string)=>Run|undefined = ()=>undefined) {
+  const rows:Row[] = [];
+  let partial = false, remaining = 2_000_000;
+  function add(kind:Kind, value:unknown, call?:unknown) {
+    if (typeof value !== 'string' || !value.trim()) return;
+    if (remaining <= 0 || rows.length >= 10000) { partial = true; return; }
+    const cap = Math.min(12000, remaining);
+    let text = value.length > 2_000_000 || containsRecognizableSecret(value) || /(?:password|api[_-]?key|authorization|access_token|cookie)\s*[:=]|\bBearer\s+\S+/i.test(value) ? '[Sensitive content omitted]' : value;
+    if (text.length > cap) { text = text.slice(0,cap)+'…'; partial = true; }
+    remaining -= text.length;
+    rows.push({id:`${rows.length}:${kind}`,kind,text,...(typeof call === 'string' && call ? {call:hash(call)} : {})});
+  }
+  function trace(entry:any) {
+    const extra = entry?.extra;
+    if (!entry || hidden(entry) || hidden(extra)) return;
+    if (entry.type === 'think' && extra?.visibility === 'user' && extra.reasoningKind === 'summary') add('summary',entry.text);
+    if (entry.type === 'tool') add('tool',action(extra?.action || extra?.toolName),extra?.toolCallId);
+    if (entry.type === 'progress' && !extra?.args && !extra?.input) add('progress',entry.text,extra?.toolCallId);
+    if (entry.type === 'result' || entry.type === 'error') add(entry.type,entry.type === 'error' ? 'Tool failed' : 'Tool completed',extra?.toolCallId);
+  }
+  function fallback() {
+    rows.length = 0; remaining = 2_000_000; partial = true;
+    add('request',task.originalAssignment || (task.sourceKind === 'planned_chat' ? task.originPrompt : undefined));
+    if (task.sourceKind === 'planned_chat') {
+      for (const e of task.activity || []) if (e.kind === 'tool') add('tool',action(e.name));
+    } else if (!task.sourceKind) {
+      for (const e of task.journal || []) {
+        if (typeof e?.content !== 'string') continue;
+        if (e.type === 'status_push') add('steer',/^Task steer from [\w.-]+: ([\s\S]+)/.exec(e.content)?.[1]);
+        if (e.type === 'tool_call') add('tool',action(e.content.split('(',1)[0]));
+        if (e.type === 'tool_result') e.content.endsWith(' [ERROR]') ? add('error','Tool failed') : add('result','Tool completed');
+      }
+      add('answer',task.finalSummary);
+    }
+  }
+  function collect() {
+    if (task.sourceKind !== 'planned_chat' || !task.sessionId) return false;
+    const chain = [task], seen = new Set([task.runtimeId]);
+    while (chain[0].resumedFromRuntimeId) {
+      const id = chain[0].resumedFromRuntimeId;
+      if (seen.has(id) || chain.length >= 16) return false;
+      const prior = previous(id);
+      if (!prior || prior.runtimeId !== id || prior.sessionId !== task.sessionId || prior.sourceKind !== 'planned_chat') return false;
+      seen.add(id); chain.unshift(prior);
+    }
+    let lastIndex = -1;
+    for (const run of chain) {
+      if (!run.runtimeId || run.id !== `chat-plan:${run.runtimeId}`) return false;
+      const target = {sessionId:task.sessionId, runtimeId:run.runtimeId};
+      const matching = history.filter(m=>m?.taskTurnRuntimeId === run.runtimeId);
+      if (!matching.length || history.indexOf(matching[0]) <= lastIndex) return false;
+      lastIndex = history.lastIndexOf(matching[matching.length-1]);
+      const continuation = run !== chain[0];
+      // Automatic recovery writes no synthetic user message. Validate the remaining rows against its own stream.
+      const synthetic = continuation && matching[0].role !== 'user';
+      if (synthetic) matching.unshift({role:'user',taskTurnRuntimeId:run.runtimeId,taskTurnStreamId:matching[0].taskTurnStreamId});
+      const linked = linkedTurnMessages(target,task.sessionId,matching);
+      if (!linked || linked.some(hidden)) return false;
+      if (continuation) add('restart','Work resumed');
+      if (!synthetic) add(continuation ? 'steer' : 'request',linked[0].content);
+      for (const m of linked.slice(1)) {
+        if (m.role === 'user') { add('steer',m.content); continue; }
+        if (Array.isArray(m.liveTraceEntries)) m.liveTraceEntries.forEach(trace);
+        if (m.liveTraceCompacted) partial = true;
+        add(m.workflowPart === 'before_interruption' || run !== task ? 'commentary' : 'answer',m.content);
+      }
+    }
+    return rows[0]?.kind === 'request' && rows[rows.length-1]?.kind === 'answer';
+  }
+  if (!collect()) {
+    if (!rows.length || rows[0].kind !== 'request' || task.resumedFromRuntimeId) fallback();
+    else partial = true;
+  }
+  return {partial,rows,revision:hash(JSON.stringify([task.id,partial,rows]))};
+}
+
+export function turnPage(view:ReturnType<typeof projectTaskTurn>, cursor?:string) {
+  const start = cursor === undefined ? 0 : Number(cursor.split(':')[1]);
+  if (cursor !== undefined && (!Number.isSafeInteger(start) || start < 1 || start >= view.rows.length || cursor !== `${view.revision}:${start}`)) return null;
+  let size = 0;
+  const rows:Row[] = [];
+  for (let i=start; i<view.rows.length && rows.length<50; i++) {
+    size += Buffer.byteLength(JSON.stringify(view.rows[i])) + 1;
+    if (size > 96000) break;
+    rows.push(view.rows[i]);
+  }
+  const end = start + rows.length;
+  return {...view,rows,next:end < view.rows.length ? `${view.revision}:${end}` : null};
+}

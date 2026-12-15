@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { projectTaskTurn, turnPage } from '../src/gateway/tasks/task-turn-public';
+const run={sourceKind:'planned_chat',id:'chat-plan:r',runtimeId:'r',sessionId:'a',status:'completed'};
+const row=(role:string,content:string)=>({role,content,taskTurnRuntimeId:'r',taskTurnStreamId:'s',thinking:'NEVER'});
+const token='sk-proj-'+'x'.repeat(40);
+const history:any[]=[{...row('user','NEVER'),taskTurnRuntimeId:'other'},row('user','request'),{...row('assistant',''),workflowPart:'before_interruption',liveTraceEntries:[{type:'think',text:'NEVER',extra:{visibility:'user',reasoningKind:'private'}},{type:'think',text:'summary',extra:{visibility:'user',reasoningKind:'summary'}},{type:'tool',text:'run',extra:{action:'inspect',args:'NEVER',toolCallId:'a'}},{type:'result',text:token,extra:{toolCallId:'a'}}]}, {...row('user','change'),workflowPart:'interruption',steerEventId:'123'},row('assistant','done')];
+const project=(data=history,task:any=run)=>projectTaskTurn(task,data);
+const view=project();assert.equal(view.partial,false);assert.deepEqual(view.rows.map(r=>r.kind),['request','summary','tool','result','steer','answer']);assert(!JSON.stringify(view).includes('NEVER'));assert(!JSON.stringify(view).includes(token));
+assert.equal(project([],run).partial,true);assert.equal(project(history.slice(0,-1)).partial,true);
+const older={...run,runtimeId:'old',id:'chat-plan:old'};
+const restarted={...run,resumedFromRuntimeId:'old'};
+const resumed=projectTaskTurn(restarted,[{...row('user','original'),taskTurnRuntimeId:'old'},row('assistant','done')],()=>older);
+assert.deepEqual(resumed.rows.map(r=>r.kind),['request','restart','answer']);
+assert.equal(projectTaskTurn(restarted,history,()=>({...older,sessionId:'foreign'})).partial,true);
+const many=project([row('user','start'),{...row('assistant','end'),liveTraceEntries:Array.from({length:120},(_,i)=>({type:'progress',text:'public '+i}))}]);
+const first=turnPage(many);assert.equal(first?.rows.length,50);assert(first?.next);assert.equal(turnPage(many,first.next)?.rows[0].text,'public 49');assert.equal(turnPage(view,first.next),null);
+assert.equal(turnPage(view,'bogus'),null);
+const bg=projectTaskTurn({id:'task',originalAssignment:'work',prompt:'NEVER',journal:[{type:'reasoning',content:'NEVER'},{type:'status_push',content:'Task steer from task_panel: change'}],finalSummary:'complete'},history);assert.deepEqual(bg.rows.map(r=>r.kind),['request','steer','answer']);assert(!JSON.stringify(bg).includes('NEVER'));
+console.log('PASS bounded public projection, private exclusions, sibling, missing, restart, stale page, journal');
+
+const long = project([row('user','a'.repeat(15000)),row('assistant','ok')]);
+assert(long.partial);assert(Buffer.byteLength(JSON.stringify(turnPage(long)))<98000);
+const secret = project([row('user',token),row('assistant','Authorization: abc')]);
+assert(!JSON.stringify(secret).includes(token));assert(!JSON.stringify(secret).includes('abc"'));
+assert(projectTaskTurn(restarted,history,()=>({...older,resumedFromRuntimeId:'r'})).partial);
+const warm = [...Array.from({length:7200},()=>({content:'a'.repeat(1024),role:'user'})),...history];
+project(warm);const started=performance.now();assert.deepEqual(project(warm),view);
+const elapsed=performance.now()-started;console.log('7MiB warm projection ms',elapsed);assert(elapsed<150);
