@@ -1093,6 +1093,9 @@ export class AnthropicAdapter implements LLMProvider {
       try {
         const result = await this.chatOnAccount(accountId, messages, model, options);
         if (candidates.length > 1) noteAnthropicAccountServed(accountId);
+        // The account that actually served the call (after any failover), so
+        // usage and API spend land on the right Claude account.
+        if (accountId) result.usage = { ...(result.usage || {}), accountId };
         return result;
       } catch (err: any) {
         // Only an HTTP rejection that belongs to the account carries accountFailover;
@@ -1872,6 +1875,9 @@ export class AnthropicAdapter implements LLMProvider {
     return {
       response: contentToString(result.message.content),
       thinking: result.thinking,
+      // chat() stamped usage.accountId with the account that served the call
+      // (after any failover); pass it on so generate rows land on that account.
+      ...(result.usage ? { usage: result.usage } : {}),
     };
   }
 

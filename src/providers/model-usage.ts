@@ -5,7 +5,7 @@ import path from 'path';
 import type { UsageLifetimeTotal } from './model-usage-index';
 import { getConfig } from '../config/config';
 import type { ChatMessage, ContentPart, ModelUsage } from './LLMProvider';
-import { estimateModelUsageCost } from './model-pricing';
+import { estimateModelUsageCost, getPricingSnapshot, usageRowCostMicros } from './model-pricing';
 
 export interface ModelUsageEvent {
   timestamp: string;
@@ -601,6 +601,8 @@ export interface UsageWindowTotal {
   provider: string;
   accountId: string;
   totalTokens: number;
+  /** Estimated cost at current list prices (usageRowCostMicros). */
+  costMicros: number;
   calls: number;
   timestamp: string;
 }
@@ -626,12 +628,15 @@ const WINDOW_SCAN_HORIZON_MS = 35 * 86400000;
  */
 export function readModelUsageTotalsSince(cutoff: number): Promise<UsageWindowTotal[]> {
   const file = usageLogPath();
-  const key = `${file}\u0000${cutoff}`;
+  // Costs depend on config price overrides, so a pricing change misses this cache. One snapshot
+  // keys the cache and prices every row of this read, so a mid-scan change cannot mix prices.
+  const pricing = getPricingSnapshot();
+  const key = `${file}\u0000${cutoff}\u0000${pricing.signature}`;
   const cached = _windowTotals;
   // A scan that is still running is always shared; the 15 seconds count from when it finished.
   if (cached && cached.key === key && (!cached.settledAt || Date.now() - cached.settledAt < WINDOW_TOTALS_TTL_MS)) return cached.value;
   const value = readUsageOrEmpty(async () => {
-    const indexed = await readIndexedUsageTotalsSince(file, cutoff);
+    const indexed = await readIndexedUsageTotalsSince(file, cutoff, Date.now(), pricing);
     if (indexed) return indexed;
     const totals = new Map<string, UsageWindowTotal>();
     await scanRecentUsage(file, Math.min(cutoff, Date.now() - WINDOW_SCAN_HORIZON_MS), (event) => {
@@ -641,10 +646,11 @@ export function readModelUsageTotalsSince(cutoff: number): Promise<UsageWindowTo
       const totalKey = `${provider}\u0000${accountId}`;
       let total = totals.get(totalKey);
       if (!total) {
-        total = { provider, accountId, totalTokens: 0, calls: 0, timestamp: event.timestamp };
+        total = { provider, accountId, totalTokens: 0, costMicros: 0, calls: 0, timestamp: event.timestamp };
         totals.set(totalKey, total);
       }
       total.totalTokens += Number(event.totalTokens) || 0;
+      total.costMicros += usageRowCostMicros(event, pricing);
       total.calls += 1;
     });
     return Array.from(totals.values());

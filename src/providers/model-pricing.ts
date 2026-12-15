@@ -1,6 +1,9 @@
 import { getConfig } from '../config/config';
 
-export const MODEL_PRICING_VERSION = '2026-09-astra-estimates-v1';
+// Bump whenever a rate changes, and mark exactly the changed rules `repriced`
+// (clearing the previous version's marks): older stored rows for those models
+// are repriced at read time (usageRowCostMicros); every other row keeps its cost.
+export const MODEL_PRICING_VERSION = '2026-12-claude-5x-v2';
 
 export interface ResolvedModelPricing {
   provider: string;
@@ -34,6 +37,8 @@ type PricingRule = {
   cacheWrite?: number;
   reasoning?: number;
   source?: ResolvedModelPricing['source'];
+  /** Rate changed in the current MODEL_PRICING_VERSION: older stored rows are repriced on read. */
+  repriced?: boolean;
 };
 
 // Rates are USD per 1M tokens. Because cost is stored in micro-dollars,
@@ -64,6 +69,15 @@ const BUILT_IN_RULES: PricingRule[] = [
   // Official 5.2 rates; precede the legacy Fable family fallback.
   { provider: /^anthropic$/i, model: /^claude-(?:fable|mythos)-5-2(?:-|$)/i, input: 8.00, output: 40.00, cacheRead: 0.20, cacheWrite: 10.00 },
   { provider: /^anthropic$/i, model: /fable/i, input: 10.00, output: 50.00, cacheRead: 1.00, cacheWrite: 12.50 },
+  // Official rates, platform.claude.com/docs/en/about-claude/pricing (Dec 2026).
+  // Must precede the legacy /opus/ and /sonnet/ fallbacks (Opus 4/4.1, Sonnet 4.x prices).
+  // repriced: these rates changed in 2026-12-claude-5x-v2, so older stored rows for
+  // these models are repriced at read time (usageRowCostMicros). No other row is.
+  { provider: /^anthropic$/i, model: /opus-5[-.]5(?:-|$)/i, input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 5.00, repriced: true },
+  { provider: /^anthropic$/i, model: /opus-5(?:$|-\d{8}|-latest)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25, repriced: true },
+  { provider: /^anthropic$/i, model: /sonnet-5[-.]5(?:-|$)/i, input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 2.50, repriced: true },
+  { provider: /^anthropic$/i, model: /sonnet-5(?:$|-\d{8}|-latest)/i, input: 2.00, output: 10.00, cacheRead: 0.20, cacheWrite: 2.50, repriced: true },
+  { provider: /^anthropic$/i, model: /opus-4[-.]5(?:-|$)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25, repriced: true },
   { provider: /^anthropic$/i, model: /opus-4-(6|7|8)|opus-4\.(6|7|8)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25 },
   { provider: /^anthropic$/i, model: /opus/i, input: 15.00, output: 75.00, cacheRead: 1.50, cacheWrite: 18.75 },
   { provider: /^anthropic$/i, model: /sonnet/i, input: 3.00, output: 15.00, cacheRead: 0.30, cacheWrite: 3.75 },
@@ -101,11 +115,53 @@ function normalizeRate(value: unknown): number | null {
   return n;
 }
 
-function readConfigPricing(provider: string, model: string): Partial<ResolvedModelPricing> | null {
+/**
+ * Price inputs for one read: the built-in table version plus a detached, deep-frozen
+ * copy of the config price overrides, and the signature derived from those same bytes.
+ * A ledger scan takes one snapshot and prices every row from it, so a config change
+ * during the scan can never mix two price sets into one cached sum.
+ */
+export interface ModelPricingSnapshot {
+  readonly version: string;
+  readonly overrides: Readonly<Record<string, unknown>>;
+  readonly signature: string;
+}
+
+function readLiveOverrideModels(): any {
+  const cfg = getConfig().getConfig() as any;
+  const pricing = cfg?.usage_pricing || cfg?.model_pricing || cfg?.pricing;
+  return pricing?.models || pricing?.model_prices || {};
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value as object)) deepFreeze((value as any)[key]);
+  }
+  return value;
+}
+
+let lastSnapshot: ModelPricingSnapshot | null = null;
+
+/** Reads the config overrides once; the result never changes and shares nothing with config. */
+export function getPricingSnapshot(): ModelPricingSnapshot {
+  let json = '';
+  try { json = JSON.stringify(readLiveOverrideModels()) || ''; } catch { /* no config: built-in prices only */ }
+  const signature = `${MODEL_PRICING_VERSION}\u0000${json}`;
+  // Snapshots are deep-frozen, so an unchanged config reuses the last one instead of re-parsing.
+  if (lastSnapshot?.signature === signature) return lastSnapshot;
+  let overrides: Record<string, unknown> = {};
   try {
-    const cfg = getConfig().getConfig() as any;
-    const pricing = cfg?.usage_pricing || cfg?.model_pricing || cfg?.pricing;
-    const models = pricing?.models || pricing?.model_prices || {};
+    const parsed = json ? JSON.parse(json) : {};
+    if (parsed && typeof parsed === 'object') overrides = parsed;
+  } catch { /* unparseable: built-in prices only */ }
+  lastSnapshot = Object.freeze({ version: MODEL_PRICING_VERSION, overrides: deepFreeze(overrides), signature });
+  return lastSnapshot;
+}
+
+function readConfigPricing(provider: string, model: string, snapshot?: ModelPricingSnapshot): Partial<ResolvedModelPricing> | null {
+  try {
+    const models: any = snapshot ? snapshot.overrides : readLiveOverrideModels();
     const raw =
       models?.[`${provider}/${model}`]
       || models?.[`${provider}:${model}`]
@@ -130,6 +186,16 @@ function readConfigPricing(provider: string, model: string): Partial<ResolvedMod
   }
 }
 
+/**
+ * Identifies everything a stored row's read-time cost depends on besides the row
+ * itself: the built-in table version and the user/config price overrides. Caches of
+ * summed costs (the usage index, window totals) rebuild when it changes. Scans use
+ * getPricingSnapshot() so the signature and every row's price come from one read.
+ */
+export function modelPricingSignature(): string {
+  return getPricingSnapshot().signature;
+}
+
 function isLocalProvider(provider: string): boolean {
   return /^(ollama|llama_cpp|lm_studio)$/i.test(provider);
 }
@@ -141,10 +207,11 @@ function findBuiltInRule(provider: string, model: string): PricingRule | null {
   }) || null;
 }
 
-export function resolveModelPricing(providerValue: unknown, modelValue: unknown): ResolvedModelPricing {
+/** With `snapshot`, prices come only from it (no config read). */
+export function resolveModelPricing(providerValue: unknown, modelValue: unknown, snapshot?: ModelPricingSnapshot): ResolvedModelPricing {
   const provider = normalizeProvider(providerValue) || 'unknown';
   const model = normalizeModel(modelValue) || 'unknown';
-  const configured = readConfigPricing(provider, model);
+  const configured = readConfigPricing(provider, model, snapshot);
   if (configured) {
     const input = configured.inputMicrosPerToken ?? 0;
     const output = configured.outputMicrosPerToken ?? input;
@@ -226,8 +293,8 @@ export function estimateModelUsageCost(input: {
   cacheReadTokens?: unknown;
   cacheWriteTokens?: unknown;
   cacheWrite1hTokens?: unknown;
-}): ModelUsageCostEstimate {
-  const pricing = resolveModelPricing(input.provider, input.model);
+}, snapshot?: ModelPricingSnapshot): ModelUsageCostEstimate {
+  const pricing = resolveModelPricing(input.provider, input.model, snapshot);
   const inputTokens = normalizeTokenCount(input.inputTokens);
   if (pricing.source === 'built_in_estimate' && /^(openai|openai_codex)$/.test(pricing.provider) && /^gpt-6\.(?:1-terra|2-(?:astra|sol)|3-astra)(?:-|$)/i.test(pricing.model)) {
     const long = inputTokens > 272000;
@@ -273,6 +340,53 @@ export function estimateContextCostMicros(tokensValue: unknown, provider: unknow
   const tokens = normalizeTokenCount(tokensValue);
   const pricing = resolveModelPricing(provider, model);
   return roundMicros(tokens, pricing.inputMicrosPerToken);
+}
+
+/**
+ * True when a row stored under an older pricing version must be repriced: its
+ * model matches a built-in rule whose rate changed in this version (Opus 5.5 was
+ * billed at the legacy Opus 4 price, etc.) and no user/config price applies.
+ */
+function rowNeedsRepricing(provider: unknown, model: unknown, version: string, snapshot?: ModelPricingSnapshot): boolean {
+  if (version === (snapshot?.version ?? MODEL_PRICING_VERSION)) return false;
+  const p = normalizeProvider(provider);
+  const m = normalizeModel(model);
+  if (!p || !m || findBuiltInRule(p, m)?.repriced !== true) return false;
+  return !readConfigPricing(p, m, snapshot);
+}
+
+/**
+ * Cost of one stored usage row. A stored cost is kept, except for rows priced
+ * under an older table whose model's built-in rate changed in this version
+ * (rowNeedsRepricing): those are repriced from their token counts so the rate
+ * fix also corrects history. Every other row keeps the cost it was written with.
+ * Rows without a stored cost are estimated. Scans pass one getPricingSnapshot() for
+ * every row so no row reads config and the whole sum matches the snapshot signature.
+ */
+export function usageRowCostMicros(row: {
+  provider?: unknown; model?: unknown; actualModel?: unknown;
+  inputTokens?: unknown; outputTokens?: unknown; reasoningTokens?: unknown;
+  cacheReadTokens?: unknown; cacheWriteTokens?: unknown; cacheWrite1hTokens?: unknown;
+  totalCostMicros?: unknown; pricingVersion?: unknown; pricingSource?: unknown;
+}, snapshot?: ModelPricingSnapshot): number {
+  const stored = Number(row?.totalCostMicros);
+  const version = String(row?.pricingVersion || '');
+  const model = String(row?.actualModel || '').trim() || row?.model;
+  // Rows without a version stamp carry a cost from elsewhere (e.g. imported ledgers): keep it.
+  const hasStored = row?.totalCostMicros !== undefined && row?.totalCostMicros !== null && Number.isFinite(stored) && stored >= 0;
+  // A row priced from a user/config override keeps that cost, even after the override is removed.
+  if (hasStored && String(row?.pricingSource || '') === 'config') return Math.round(stored);
+  if (hasStored && (!version || !rowNeedsRepricing(row?.provider, model, version, snapshot))) return Math.round(stored);
+  return estimateModelUsageCost({
+    provider: row?.provider,
+    model,
+    inputTokens: row?.inputTokens,
+    outputTokens: row?.outputTokens,
+    reasoningTokens: row?.reasoningTokens,
+    cacheReadTokens: row?.cacheReadTokens,
+    cacheWriteTokens: row?.cacheWriteTokens,
+    cacheWrite1hTokens: row?.cacheWrite1hTokens,
+  }, snapshot).totalCostMicros;
 }
 
 export function costMicrosToUsd(microsValue: unknown): number {

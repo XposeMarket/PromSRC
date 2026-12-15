@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { ModelUsageEvent } from './model-usage';
+import { getPricingSnapshot, usageRowCostMicros, type ModelPricingSnapshot } from './model-pricing';
 
 const CHUNK = 64 * 1024;
 /** Prefix hash detects truncate-then-regrow replacement even when ino/birthtime are reused. */
@@ -17,7 +18,7 @@ export interface UsageLifetimeTotal {
   totalTokens: number;
   totalCostMicros: number;
 }
-const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens', 'totalCostMicros'] as const;
+const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const;
 /**
  * Recent token sums are kept per 15-minute slot of each row's own timestamp. Every
  * real UTC offset is a multiple of 15 minutes, so any local midnight (the usage
@@ -26,8 +27,9 @@ const counters = ['inputTokens', 'outputTokens', 'reasoningTokens', 'cacheReadTo
 export const USAGE_SLOT_MS = 15 * 60_000;
 /** Slots older than this are dropped; an older window falls back to a ledger scan. */
 export const USAGE_SLOT_RETENTION_MS = 62 * 86_400_000;
-interface SlotTotal { provider: string; accountId: string; totalTokens: number; calls: number; newestMs: number; newest: string }
-export interface IndexedWindowTotal { provider: string; accountId: string; totalTokens: number; calls: number; timestamp: string }
+interface SlotTotal { provider: string; accountId: string; totalTokens: number; costMicros: number; calls: number; newestMs: number; newest: string }
+/** `costMicros` is at current list prices (usageRowCostMicros). */
+export interface IndexedWindowTotal { provider: string; accountId: string; totalTokens: number; costMicros: number; calls: number; timestamp: string }
 const slotFloorFor = (now: number) => Math.floor((now - USAGE_SLOT_RETENTION_MS) / USAGE_SLOT_MS) * USAGE_SLOT_MS;
 interface Index {
   totals: Map<string, UsageLifetimeTotal>;
@@ -41,6 +43,8 @@ interface Index {
   mtime: number;
   sessions: Map<string, number[]>;
   count: number;
+  /** Signature of the one pricing snapshot every summed cost was computed under. */
+  pricing: string;
 }
 const indexes = new Map<string, Index>();
 const pending = new Map<string, Promise<Index>>();
@@ -56,15 +60,18 @@ async function headHash(handle: fs.promises.FileHandle, length: number): Promise
 }
 
 /** Compact byte ranges only: never retain historical event payloads in the gateway heap. */
-async function updateIndex(file: string): Promise<Index> {
+async function updateIndex(file: string, snapshot: ModelPricingSnapshot): Promise<Index> {
   const handle = await fs.promises.open(file, 'r');
   try {
     const st = await handle.stat();
     let index = indexes.get(file);
     const headNow = index ? await headHash(handle, index.headLength) : '';
+    // Indexed costs depend on config price overrides: adding or removing one rebuilds the sums.
+    // One snapshot prices every chunk of this scan, so a mid-scan config change cannot mix prices.
+    const pricing = snapshot.signature;
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
-      || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime)) {
-      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0 };
+      || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime) || index.pricing !== pricing) {
+      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing };
       indexes.set(file, index);
     }
     let position = index.offset;
@@ -96,14 +103,17 @@ async function updateIndex(file: string): Promise<Index> {
           }
           total.calls++;
           for (const counter of counters) total[counter] += Number(event[counter]) || 0;
+          const costMicros = usageRowCostMicros(event, snapshot);
+          total.totalCostMicros += costMicros;
           const at = Date.parse(event.timestamp);
           if (at >= index.slotFloor) {
             const slotStart = at - (((at % USAGE_SLOT_MS) + USAGE_SLOT_MS) % USAGE_SLOT_MS);
             let slot = index.slots.get(slotStart);
             if (!slot) { slot = new Map(); index.slots.set(slotStart, slot); }
             let sum = slot.get(key);
-            if (!sum) { sum = { provider, accountId, totalTokens: 0, calls: 0, newestMs: at, newest: event.timestamp }; slot.set(key, sum); }
+            if (!sum) { sum = { provider, accountId, totalTokens: 0, costMicros: 0, calls: 0, newestMs: at, newest: event.timestamp }; slot.set(key, sum); }
             sum.totalTokens += Number(event.totalTokens) || 0;
+            sum.costMicros += costMicros;
             sum.calls++;
             if (at > sum.newestMs) { sum.newestMs = at; sum.newest = event.timestamp; }
           }
@@ -124,10 +134,11 @@ async function updateIndex(file: string): Promise<Index> {
   } finally { await handle.close(); }
 }
 
-export async function ensureSessionUsageIndex(file: string): Promise<Index> {
+/** `snapshot` lets a caller price the index with the snapshot it already keyed a cache on. */
+export async function ensureSessionUsageIndex(file: string, snapshot?: ModelPricingSnapshot): Promise<Index> {
   const existing = pending.get(file);
-  if (existing) { await existing; return ensureSessionUsageIndex(file); }
-  const operation = updateIndex(file);
+  if (existing) { await existing; return ensureSessionUsageIndex(file, snapshot); }
+  const operation = updateIndex(file, snapshot || getPricingSnapshot());
   pending.set(file, operation);
   try { return await operation; }
   catch (error) { indexes.delete(file); throw error; }
@@ -139,9 +150,9 @@ export async function ensureSessionUsageIndex(file: string): Promise<Index> {
  * incremental index (only bytes appended since the last read are parsed). Returns null when
  * the index cannot answer exactly: an unaligned cutoff or one older than the slot retention.
  */
-export async function readIndexedUsageTotalsSince(file: string, cutoff: number, now = Date.now()): Promise<IndexedWindowTotal[] | null> {
+export async function readIndexedUsageTotalsSince(file: string, cutoff: number, now = Date.now(), snapshot?: ModelPricingSnapshot): Promise<IndexedWindowTotal[] | null> {
   if (!Number.isFinite(cutoff) || cutoff % USAGE_SLOT_MS !== 0) return null;
-  const index = await ensureSessionUsageIndex(file);
+  const index = await ensureSessionUsageIndex(file, snapshot);
   const floor = slotFloorFor(now);
   if (floor > index.slotFloor) {
     for (const start of index.slots.keys()) if (start < floor) index.slots.delete(start);
@@ -155,11 +166,12 @@ export async function readIndexedUsageTotalsSince(file: string, cutoff: number, 
       const total = totals.get(key);
       if (!total) { totals.set(key, { ...sum }); continue; }
       total.totalTokens += sum.totalTokens;
+      total.costMicros += sum.costMicros;
       total.calls += sum.calls;
       if (sum.newestMs > total.newestMs) { total.newestMs = sum.newestMs; total.newest = sum.newest; }
     }
   }
-  return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, calls: t.calls, timestamp: t.newest }));
+  return Array.from(totals.values(), (t) => ({ provider: t.provider, accountId: t.accountId, totalTokens: t.totalTokens, costMicros: t.costMicros, calls: t.calls, timestamp: t.newest }));
 }
 
 export async function readIndexedSessionUsage(file: string, session: string, attempt = 0): Promise<ModelUsageEvent[]> {
