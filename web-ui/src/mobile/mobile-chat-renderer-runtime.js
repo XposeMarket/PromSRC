@@ -1284,22 +1284,24 @@ export function createMobileChatRendererRuntime(context = {}) {
       const remove = removable ? `<button type="button" class="pm-attach-remove" data-remove-attachment="${i}" aria-label="Remove attachment">×</button>` : '';
       if (f.kind === 'image' && (f.dataUrl || f.workspacePath)) {
         const src = f.dataUrl || _aSrc(f.workspacePath);
+        const source = globalThis.__promMobilePreviewAttrs?.(src, escapeHtml) || `src="${escapeHtml(src)}"`;
         const mediaAttrs = !removable
           ? ` data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-download="${escapeHtml(f.workspacePath ? `/api/canvas/download?path=${encodeURIComponent(String(f.workspacePath || ''))}` : src)}" data-name="${name}" data-path="${escapeHtml(String(f.workspacePath || ''))}"`
           : '';
         if (plainImagePreviews) {
-          return `<button type="button" class="pm-message-image-preview"${mediaAttrs}><img src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async"></button>`;
+          return `<button type="button" class="pm-message-image-preview"${mediaAttrs}><img ${source} alt="" loading="lazy" decoding="async"></button>`;
         }
         const tag = removable ? 'div' : 'button type="button"';
-        return `<${tag} class="pm-attach-chip image${removable ? '' : ' openable'}"${mediaAttrs}>${remove}<img src="${escapeHtml(src)}" alt=""><span><strong>${name}</strong><em>${meta}</em></span></${removable ? 'div' : 'button'}>`;
+        return `<${tag} class="pm-attach-chip image${removable ? '' : ' openable'}"${mediaAttrs}>${remove}<img ${source} alt=""><span><strong>${name}</strong><em>${meta}</em></span></${removable ? 'div' : 'button'}>`;
       }
       if (f.kind === 'video' && (f.dataUrl || f.workspacePath)) {
         const src = f.dataUrl || _aSrc(f.workspacePath);
+        const source = globalThis.__promMobilePreviewAttrs?.(src, escapeHtml, true) || `src="${escapeHtml(src)}"`;
         const mediaAttrs = !removable
           ? ` data-pm-media data-kind="video" data-src="${escapeHtml(src)}" data-download="${escapeHtml(f.workspacePath ? `/api/canvas/download?path=${encodeURIComponent(String(f.workspacePath || ''))}` : src)}" data-name="${name}" data-path="${escapeHtml(String(f.workspacePath || ''))}"`
           : '';
         const tag = removable ? 'div' : 'button type="button"';
-        return `<${tag} class="pm-attach-chip video${removable ? '' : ' openable'}"${mediaAttrs}>${remove}<video src="${escapeHtml(src)}" muted playsinline preload="metadata"></video><span><strong>${name}</strong><em>${meta}</em></span></${removable ? 'div' : 'button'}>`;
+        return `<${tag} class="pm-attach-chip video${removable ? '' : ' openable'}"${mediaAttrs}>${remove}<video ${source} muted playsinline preload="metadata"></video><span><strong>${name}</strong><em>${meta}</em></span></${removable ? 'div' : 'button'}>`;
       }
       return `<div class="pm-attach-chip">${remove}<span class="pm-attach-file">${ICONS.clipboard}</span><span><strong>${name}</strong><em>${meta}</em></span></div>`;
     }).join('');

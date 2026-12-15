@@ -1363,13 +1363,19 @@ function resolveWorkspaceImageSources(html) {
     const alt = altMatch ? altMatch[1] : '';
     const pathAttr = escapeAttr(decoded);
     const caption = alt ? `<span class="prom-inline-caption">${alt}</span>` : '';
+    const mobile = typeof window !== 'undefined' && window.__promMobilePreviewAttrs;
     if (INLINE_VIDEO_RE.test(decoded)) {
       const saveIcon = `<button type="button" class="prom-inline-save" aria-label="Save video" title="Save video" data-save-src="${escapeAttr(url)}" data-workspace-path="${pathAttr}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg></button>`;
+      const poster = mobile && mobile(url, escapeAttr, true);
+      if (poster && poster.startsWith('data-pm-preview')) {
+        return `<span class="prom-inline-figure is-video"><span style="display:grid;position:relative"><video class="prom-inline-media" ${poster} playsinline preload="none" data-workspace-path="${pathAttr}"></video><button type="button" data-pm-play aria-label="Play video" style="position:absolute;inset:0;margin:auto;border:0;border-radius:50%;width:52px;height:52px;background:rgba(0,0,0,.7);color:white;font-size:22px">▶</button></span><span class="prom-inline-video-row">${caption || '<span></span>'}${saveIcon}</span></span>`;
+      }
       // #t=0.1 makes iOS paint a first frame instead of a black box.
       return `<span class="prom-inline-figure is-video"><video class="prom-inline-media" src="${escapeAttr(url)}#t=0.1" controls playsinline preload="metadata" data-workspace-path="${pathAttr}" data-base-src="${escapeAttr(url)}"></video><span class="prom-inline-video-row">${caption || '<span></span>'}${saveIcon}</span></span>`;
     }
-    const rest = attrs.replace(/\s(?:loading|class)="[^"]*"/gi, '');
-    return `<span class="prom-inline-figure"><img${rest} src="${escapeAttr(url)}" class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${pathAttr}" role="button" tabindex="0">${caption}${typeof document !== 'undefined' && !document.body?.classList.contains('pm-mobile-active') ? imageActions : ''}</span>`;
+    const rest = attrs.replace(/\s(?:loading|class|data-src|data-pm-preview|srcset)="[^"]*"/gi, '');
+    const sourceAttrs = mobile ? mobile(url, escapeAttr) : `src="${escapeAttr(url)}"`;
+    return `<span class="prom-inline-figure"><img${rest} ${sourceAttrs} class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${pathAttr}" role="button" tabindex="0">${caption}${typeof document !== 'undefined' && !document.body?.classList.contains('pm-mobile-active') ? imageActions : ''}</span>`;
   });
 }
 
@@ -1409,7 +1415,7 @@ if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {
     const path = img.getAttribute('data-workspace-path') || '';
     const detail = {
       kind: 'image',
-      src: img.currentSrc || img.src,
+      src: img.dataset.src || img.currentSrc || img.src,
       path,
       name: img.getAttribute('alt') || path.split(/[\\/]/).pop() || 'Image',
     };
@@ -1488,6 +1494,7 @@ export function renderMd(text, options = {}) {
   if (!text) return '';
   const source = String(text);
   const cacheable = source.length <= RENDER_MD_CACHEABLE_MAX_CHARS
+    && !(typeof window !== 'undefined' && window.__promMobilePreviewAttrs && /!\[|<img\b/i.test(source))
     && !/```(chart|svg|html|mermaid)\n/.test(source)
     && !hasCardFence(source)
     && !(INLINE_CARD_RE.lastIndex = 0, INLINE_CARD_RE.test(source))
