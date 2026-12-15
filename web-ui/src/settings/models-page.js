@@ -268,7 +268,7 @@ function renderAccounts() {
     const choices = ['anthropic', 'openai_codex', 'gemini', 'openai', 'ollama'].filter((id) => addableProviders().includes(id));
     const actions = choices.map((id) => `<button type="button" class="sk-choice" data-add="${esc(id)}">${providerLogo(id, 18)}<span><b>${esc(providerName(id))}</b><small>${esc(PROVIDER_INFO[id]?.add || '')}</small></span></button>`).join('')
       + `<button type="button" class="sk-choice sk-choice-more" data-add="">${skIcon('plus')}<span><b>Something else</b><small>Perplexity, xAI, LM Studio, llama.cpp</small></span></button>`;
-    return skSection({ title: 'Accounts' }) + skCard(skEmpty({
+    return skSection({ id: 'model-section-providers', title: 'Provider accounts' }) + skCard(skEmpty({
       title: 'Connect a model to get started',
       body: 'Prometheus needs at least one AI provider. Sign in with a subscription you already have, use an API key, or run a model on this computer.',
       actions,
@@ -288,7 +288,7 @@ function renderAccounts() {
       <div class="sk-strip" aria-hidden="true">${addable.slice(0, 3).map((id) => providerLogo(id, 15)).join('')}${addable.length > 3 ? '<span>and more</span>' : ''}</div>
       ${skButton('Add', { kind: 'primary', attrs: 'data-add=""' })}
     </div>` : '';
-  return skSection({ title: 'Accounts' }) + skCard(rows + addRow, { cls: 'sk-accounts' });
+  return skSection({ id: 'model-section-providers', title: 'Provider accounts' }) + skCard(rows + addRow, { cls: 'sk-accounts' });
 }
 
 function pickTrigger({ id, provider, model, inherit = 'Same as main chat', label = '', sub = '' }) {
@@ -399,7 +399,7 @@ function renderMain() {
     skRow({ label: 'Fast mode', desc: fast ? 'Quicker replies. Uses your allowance faster.' : 'Not offered for this model', control: skSwitch({ checked: fast && main.speed === 'fast', disabled: !fast, label: 'Fast mode', attrs: 'data-main-fast' }) }),
     renderMemoryRows(),
   ];
-  return skSection({ title: 'Main chat', hint: 'What you talk to. New chats start here.' }) + skCard(rows.join(''), { cls: 'sk-main' });
+  return skSection({ id: 'model-section-defaults', title: 'Main chat', hint: 'Defaults for new chats' }) + skCard(rows.join(''), { cls: 'sk-main' });
 }
 
 function presetButton() {
@@ -421,18 +421,38 @@ function renderJobs() {
     + skCard(head + jobs + roles + system, { cls: 'sk-jobs' });
 }
 
+function sectionLinks(showRows) {
+  if (!showRows) return '';
+  const sections = { defaults: 'Defaults', providers: 'Providers', roles: 'By role', system: 'System' };
+  return `<nav class="sk-model-nav" aria-label="Model sections">${Object.entries(sections).map(([id,label]) =>
+    `<button type="button" data-model-section="${id}">${label}</button>`).join('')}</nav>`;
+}
+
+function jumpToSection(id) {
+  const disclosure = id === 'roles' || id === 'system';
+  const target = root.querySelector(disclosure ? `[data-fold="${id}"]` : `#model-section-${id}`);
+  if (!target) return;
+  if (disclosure && target.getAttribute('aria-expanded') === 'false') target.click();
+  if (!disclosure) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start', behavior: 'instant' });
+}
+
 let activePicker = null;
 export function render() {
   if (!root || !deps) return;
   renderQueued = false;
   const scroller = root.closest('.settings-page-main');
   const top = scroller ? scroller.scrollTop : 0;
-  const focusKey = document.activeElement?.closest?.('#settings-models-v2') ? (document.activeElement.getAttribute('data-pick') || '') : '';
+  const active = root.contains(document.activeElement) ? document.activeElement : null;
+  const focusKey = active?.getAttribute('data-pick');
+  const focusAttr = ['data-model-section', 'data-fold'].find(attr => active?.hasAttribute(attr));
+  const heading = active?.id?.startsWith('model-section-') ? active.id : '';
   // Nothing connected: a fresh install shows only the connect-a-model state;
   // an install with saved model choices keeps showing them (as unavailable).
   const showRows = setUpProviders().length > 0 || hasSavedModels();
   root.innerHTML = '<p class="sk-lede">Choose what Prometheus runs on. Anything you don\'t set here uses your main chat model.</p>'
-    + renderAccounts() + (showRows ? renderMain() + renderJobs() : '');
+    + sectionLinks(showRows) + (showRows ? renderMain() : '') + renderAccounts() + (showRows ? renderJobs() : '');
   const segmented = root.querySelector('[data-seg="main-reasoning"]');
   if (segmented) {
     const wrap = document.createElement('div');
@@ -450,6 +470,11 @@ export function render() {
   if (scroller) scroller.scrollTop = top;
   // Account and model discovery replace the entire row while search stays open.
   activePicker?.handle.reanchor(root.querySelector(`[data-pick="${CSS.escape(activePicker.id)}"]`));
+  if (focusAttr) root.querySelector(`[${focusAttr}="${CSS.escape(active.getAttribute(focusAttr))}"]`)?.focus({ preventScroll: true });
+  if (heading) {
+    const next = root.querySelector(`#${CSS.escape(heading)}`);
+    if (next) { next.tabIndex = -1; next.focus({ preventScroll: true }); }
+  }
   if (focusKey) root.querySelector(`[data-pick="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -645,6 +670,8 @@ function trackContext() {
 /* ─── Events ──────────────────────────────────────────────────────────────── */
 
 function onClick(event) {
+  const link = event.target.closest('[data-model-section]');
+  if (link) { jumpToSection(link.dataset.modelSection); return; }
   const pick = event.target.closest('[data-pick]');
   if (pick) { openPicker(pick.getAttribute('data-pick'), pick); return; }
   const manage = event.target.closest('[data-manage]');

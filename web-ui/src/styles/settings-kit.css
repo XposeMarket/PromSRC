@@ -555,3 +555,11 @@ body:is(.electron-win32, .electron-linux):not(.pm-mobile-active) #settings-modal
 #settings-modal #settings-panel-security .sa-btn.sa-pri { width: auto; flex: none; }
 #settings-modal #settings-panel-security .sa-btn[disabled] { opacity: .55; cursor: default; }
 @media (max-width: 760px) { #settings-modal #settings-panel-security .sa-btn { min-height: 44px; } }
+
+/* Model settings: in-page links, not a second set of tabs. */
+#settings-modal .sk-model-nav { display:flex; flex-wrap:wrap; gap:4px; margin:12px 0; border-bottom:1px solid var(--border); }
+#settings-modal .sk-model-nav button { font:inherit; font-size:13px; font-weight:600; color:var(--text); background:transparent; border:0; border-radius:8px; padding:0 12px; min-height:38px; cursor:pointer; }
+#settings-modal .sk-model-nav button:hover { background:color-mix(in srgb,var(--text) 7%,transparent); }
+#settings-models-v2 :is([id^="model-section-"],[data-fold]) { scroll-margin-top:18px; }
+#settings-modal #settings-models-v2 :is(.sk-model-nav button,[id^="model-section-"],[data-fold]):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+@media(max-width:760px){#settings-modal .sk-model-nav button { min-height:44px; flex:1 0 auto; padding:0 6px; }}
