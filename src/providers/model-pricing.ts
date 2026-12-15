@@ -144,6 +144,22 @@ function readConfigPricing(provider: string, model: string): Partial<ResolvedMod
   }
 }
 
+/**
+ * Identifies everything a stored row's read-time cost depends on besides the row
+ * itself: the built-in table version and the user/config price overrides. Caches of
+ * summed costs (the usage index, window totals) rebuild when it changes. Computed
+ * once per read, never per row.
+ */
+export function modelPricingSignature(): string {
+  let overrides = '';
+  try {
+    const cfg = getConfig().getConfig() as any;
+    const pricing = cfg?.usage_pricing || cfg?.model_pricing || cfg?.pricing;
+    overrides = JSON.stringify(pricing?.models || pricing?.model_prices || {}) || '';
+  } catch { /* no config: built-in prices only */ }
+  return `${MODEL_PRICING_VERSION}\u0000${overrides}`;
+}
+
 function isLocalProvider(provider: string): boolean {
   return /^(ollama|llama_cpp|lm_studio)$/i.test(provider);
 }
@@ -313,13 +329,15 @@ export function usageRowCostMicros(row: {
   provider?: unknown; model?: unknown; actualModel?: unknown;
   inputTokens?: unknown; outputTokens?: unknown; reasoningTokens?: unknown;
   cacheReadTokens?: unknown; cacheWriteTokens?: unknown; cacheWrite1hTokens?: unknown;
-  totalCostMicros?: unknown; pricingVersion?: unknown;
+  totalCostMicros?: unknown; pricingVersion?: unknown; pricingSource?: unknown;
 }): number {
   const stored = Number(row?.totalCostMicros);
   const version = String(row?.pricingVersion || '');
   const model = String(row?.actualModel || '').trim() || row?.model;
   // Rows without a version stamp carry a cost from elsewhere (e.g. imported ledgers): keep it.
   const hasStored = row?.totalCostMicros !== undefined && row?.totalCostMicros !== null && Number.isFinite(stored) && stored >= 0;
+  // A row priced from a user/config override keeps that cost, even after the override is removed.
+  if (hasStored && String(row?.pricingSource || '') === 'config') return Math.round(stored);
   if (hasStored && (!version || !rowNeedsRepricing(row?.provider, model, version))) return Math.round(stored);
   return estimateModelUsageCost({
     provider: row?.provider,

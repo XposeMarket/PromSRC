@@ -5,7 +5,7 @@ import path from 'path';
 import type { UsageLifetimeTotal } from './model-usage-index';
 import { getConfig } from '../config/config';
 import type { ChatMessage, ContentPart, ModelUsage } from './LLMProvider';
-import { estimateModelUsageCost, usageRowCostMicros } from './model-pricing';
+import { estimateModelUsageCost, modelPricingSignature, usageRowCostMicros } from './model-pricing';
 
 export interface ModelUsageEvent {
   timestamp: string;
@@ -628,7 +628,8 @@ const WINDOW_SCAN_HORIZON_MS = 35 * 86400000;
  */
 export function readModelUsageTotalsSince(cutoff: number): Promise<UsageWindowTotal[]> {
   const file = usageLogPath();
-  const key = `${file}\u0000${cutoff}`;
+  // Costs depend on config price overrides, so a pricing change misses this cache.
+  const key = `${file}\u0000${cutoff}\u0000${modelPricingSignature()}`;
   const cached = _windowTotals;
   // A scan that is still running is always shared; the 15 seconds count from when it finished.
   if (cached && cached.key === key && (!cached.settledAt || Date.now() - cached.settledAt < WINDOW_TOTALS_TTL_MS)) return cached.value;

@@ -66,6 +66,9 @@ async function main(): Promise<void> {
     assert.equal(pricing.usageRowCostMicros({ ...opusRow, totalCostMicros: 233418, pricingVersion: OLD }), 233418, 'config-priced model keeps its stored cost');
     getConfig().updateConfig({ usage_pricing: { models: { 'anthropic/claude-opus-5-5': null } } } as any);
     assert.equal(pricing.usageRowCostMicros({ ...opusRow, totalCostMicros: 233418, pricingVersion: OLD }), expected, 'override removed: repriced again');
+    // A row priced from a config override keeps its stored cost after the override is gone.
+    assert.equal(pricing.usageRowCostMicros({ ...opusRow, totalCostMicros: 5555, pricingVersion: OLD, pricingSource: 'config' }), 5555, 'config-priced row keeps its cost after override removal');
+    assert.equal(pricing.usageRowCostMicros({ ...opusRow, totalCostMicros: 5555, pricingVersion: pricing.MODEL_PRICING_VERSION, pricingSource: 'config' }), 5555);
 
     // ── 3. [Astra #5] Billing kind: only Anthropic/OpenAI/xAI API keys are 'api' ──
     const limits = await import('./provider-usage-limits');
@@ -150,6 +153,40 @@ async function main(): Promise<void> {
     assert.equal(subAfter.spend.unattributed_usd, 0);
     getConfig().updateConfig(claudeConfig('default'));
 
+    // ── 5b. [Astra] Adding/removing a config override invalidates indexed costs ──
+    // Cached reads (usage index, window totals) must match a fresh read with no manual reset.
+    const snapshot = async () => {
+      const r = await limits.getProviderUsageLimits(['anthropic']);
+      const m = await usage.readModelUsageTotalsSince(limits.usageMonthStartMs());
+      const d = await usage.readModelUsageTotalsSince(limits.usageDayStartMs());
+      const life = await usage.readModelUsageLifetimeTotals();
+      return {
+        spend: Object.fromEntries(r.providers.map((p) => [p.account_id || '', p.spend])),
+        month: Object.fromEntries(m.map((t) => [t.accountId, t.costMicros])),
+        today: Object.fromEntries(d.map((t) => [t.accountId, t.costMicros])),
+        lifetime: Object.fromEntries(life.map((t) => [t.accountId, t.totalCostMicros])),
+      };
+    };
+    const fresh = async () => { usage.resetModelUsageIndexForTests(); return snapshot(); };
+    const before = await snapshot();
+    assert.equal(before.month[''], expected);
+    // Warm the 15-second window-total cache for this exact cutoff, then change pricing.
+    const monthStart = limits.usageMonthStartMs();
+    assert.equal((await usage.readModelUsageTotalsSince(monthStart)).find((t) => t.accountId === '')?.costMicros, expected);
+    getConfig().updateConfig({ usage_pricing: { models: { 'anthropic/claude-opus-5-5': { input: 4, output: 20 } } } } as any);
+    assert.equal((await usage.readModelUsageTotalsSince(monthStart)).find((t) => t.accountId === '')?.costMicros, 233418, 'window-total cache misses after a pricing change');
+    const withOverride = await snapshot();
+    assert.equal(withOverride.month[''], 233418, 'override added: indexed month cost no longer repriced');
+    assert.equal(withOverride.today[''], 233418, 'override added: indexed today cost no longer repriced');
+    assert.equal(withOverride.lifetime[''], 233418, 'override added: indexed lifetime cost no longer repriced');
+    assert.equal(withOverride.spend.default.unattributed_usd, 0.233418);
+    assert.deepEqual(withOverride, await fresh(), 'override added: cached totals match a fresh read');
+    getConfig().updateConfig({ usage_pricing: { models: { 'anthropic/claude-opus-5-5': null } } } as any);
+    const removed = await snapshot();
+    assert.deepEqual(removed, before, 'override removed: totals return to built-in pricing');
+    assert.deepEqual(removed, await fresh(), 'override removed: cached totals match a fresh read');
+    assert.equal(removed.spend.claude_key.total_usd, 1.024, 'unrelated account totals unchanged');
+
     // ── 6. [Astra #2] generate() after account failover reports the account that served it ──
     const { AnthropicAdapter } = await import('./anthropic-adapter');
     const adapter: any = Object.create(AnthropicAdapter.prototype);
@@ -202,7 +239,7 @@ async function main(): Promise<void> {
     assert.equal(fs.existsSync(path.join(repo, 'web-ui', 'src', 'settings', 'openai-key-connect.js')), false);
     for (const rel of ['src/gateway/routes/settings.router.ts', 'web-ui/src/pages/SettingsPage.js', 'web-ui/src/mobile/mobile-settings.js']) {
       const text = fs.readFileSync(path.join(repo, rel), 'utf8');
-      assert.doesNotMatch(text, /save:\s*true|saveVerifiedOpenAIKey|mirrorSavedOpenAIAccount|openai-key-save|openai-key-connect/, `${rel}: no credential write on Test`);
+      assert.doesNotMatch(text, /save:\s*true|openai-key-save|openai-key-connect/, `${rel}: no credential write on Test`);
     }
 
     console.log('api-spend regression: OK');

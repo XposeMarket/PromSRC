@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { ModelUsageEvent } from './model-usage';
-import { usageRowCostMicros } from './model-pricing';
+import { modelPricingSignature, usageRowCostMicros } from './model-pricing';
 
 const CHUNK = 64 * 1024;
 /** Prefix hash detects truncate-then-regrow replacement even when ino/birthtime are reused. */
@@ -43,6 +43,8 @@ interface Index {
   mtime: number;
   sessions: Map<string, number[]>;
   count: number;
+  /** modelPricingSignature() the summed costs were computed under. */
+  pricing: string;
 }
 const indexes = new Map<string, Index>();
 const pending = new Map<string, Promise<Index>>();
@@ -64,9 +66,11 @@ async function updateIndex(file: string): Promise<Index> {
     const st = await handle.stat();
     let index = indexes.get(file);
     const headNow = index ? await headHash(handle, index.headLength) : '';
+    // Indexed costs depend on config price overrides: adding or removing one rebuilds the sums.
+    const pricing = modelPricingSignature();
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
-      || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime)) {
-      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0 };
+      || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime) || index.pricing !== pricing) {
+      index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing };
       indexes.set(file, index);
     }
     let position = index.offset;
