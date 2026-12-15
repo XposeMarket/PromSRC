@@ -202,7 +202,7 @@ assert.equal(transcriptFileChanges(legacyWorkerOnly, 'mobile_parent'), null, 'le
 const legacyMixed = { checkpoint: { id: 'turn_main' }, groups: [workerGroup('a', 'Hermes', 'src/w1.ts'), { id: 'main', source: 'main', label: 'Main', fileChanges: changes('src/main.ts') }] };
 assert.deepEqual(transcriptFileChanges(legacyMixed, 'chat_123').files.map((f) => f.path), ['src/main.ts']);
 assert.equal(transcriptFileChanges(legacyMixed, 'chat_123').checkpoint.id, 'turn_main');
-assert.match(read('web-ui/src/mobile/mobile-chat-message-renderer.js'), /_renderMobileFileChanges\(sheet\?\.agentId \? m\.fileChanges : transcriptFileChanges\(m\.fileChanges, __pmChat\.activeSessionId\)\)/, 'mobile parent transcript filters; worker sheet does not');
+assert.match(read('web-ui/src/mobile/mobile-chat-message-renderer.js'), /_renderMobileFileChanges\(sheet\?\.agentId \? m\.fileChanges : transcriptFileChanges\(m\.fileChanges, __pmChat\.activeSessionId\), \{ expanded: Boolean\(sheet\?\.agentId\) \}\)/, 'mobile parent transcript filters and collapses; worker sheet stays expanded and unfiltered');
 assert.doesNotMatch(mobileRenderer, /_renderMobileFileChanges\(parentOwned/, 'worker bubble never applies the parent filter');
 for (const source of [desktop, mobilePages]) assert.match(source, /checkpoint: group\.id === 'main' \? checkpoint : null/, 'top-level checkpoint only for main');
 assert.match(desktop, /backgroundRecordWithOwnFileChanges\(sourceRecord, desktopBackgroundFileChanges\)/);

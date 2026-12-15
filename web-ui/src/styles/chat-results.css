@@ -50,3 +50,14 @@ html body #mobile-root #pm-app #pm-page:has(#pm-chat-thread) header.pm-header::b
 html[data-tone=light] body #chat-messages .msg.user .msg-body {background:color-mix(in srgb,var(--brand) 10%,var(--bg))!important;color:var(--text)!important}
 html[data-tone=light] body #chat-messages .msg.user .msg-content,html body #chat-messages .markdown-body p[data-result-type] > a[data-workspace-file] {color:var(--text)!important}
 body #pm-chat-thread .p1-change-log > summary {color:color-mix(in srgb,var(--pm-text) 32%,var(--pm-muted))}
+
+/* A user message is a filled surface, not an outlined control. Legacy themes
+   also draw rings with inset shadows and decorative pseudo-elements. */
+html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble) {
+  border:0!important;
+  box-shadow:none!important;
+}
+html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble)::before,
+html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble)::after {
+  content:none!important;
+}
