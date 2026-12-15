@@ -12,6 +12,7 @@ import {
   appendSubagentChatMessage,
   getSubagentChatContextState,
   getSubagentChatHistory,
+  setSubagentChatContextState,
   toLiteChatMessage,
   toStoredChatMessage,
 } from './subagent-chat-store';
@@ -175,6 +176,21 @@ try {
     assert.equal(getSubagentChatHistory('legleg', 10).length, 2);
     assert.equal(fs.statSync(legacyFile).mtimeMs, legacyMtime, 'legacy not rewritten on repeat read');
     assert.equal(fs.statSync(primaryFile).mtimeMs, primaryMtime, 'primary not rewritten on repeat read');
+  }
+
+  // Compaction summaries are persisted whole (was cut to 12,000 chars), so an
+  // agent chat reloads the same handoff the compactor produced.
+  {
+    const longSummary = `HEAD ${'s'.repeat(30_000)} TAIL`;
+    setSubagentChatContextState('summ', { latestContextSummary: longSummary, contextSummaryUpdatedAt: 456 }, [
+      { role: 'user', content: 'after compaction', ts: 3000 },
+    ]);
+    const reloaded = getSubagentChatContextState('summ');
+    assert.equal(reloaded.latestContextSummary, longSummary, 'long summary round-trips uncut');
+    assert.equal(reloaded.contextSummaryUpdatedAt, 456);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(chats, 'summ.json'), 'utf8')).latestContextSummary.length, longSummary.length);
+    appendSubagentChatMessage('summ', { role: 'agent', content: 'next reply' });
+    assert.equal(getSubagentChatContextState('summ').latestContextSummary, longSummary, 'append keeps the whole summary');
   }
 
   console.log('subagent-chat-compaction regression: PASS');

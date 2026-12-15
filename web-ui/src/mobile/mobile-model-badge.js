@@ -1106,6 +1106,8 @@ function _renderReasoningBody(provider, cfg, { onAdvanced = _openSwitchSheet, on
     controlId: 'pm-reasoning-control',
     liveLabelId: 'pm-reasoning-live-label',
     advancedId: 'pm-reasoning-advanced',
+    advancedLabel: 'Switch model',
+    advancedAriaLabel: 'Switch model or provider, change speed and reasoning',
     includeAdvanced: typeof onAdvanced === 'function',
     ...(agentState ? { options: options || [], modelLabel: agentState.label } : {}),
   }));

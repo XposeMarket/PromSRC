@@ -25,6 +25,7 @@ export {
   normalizeBackgroundAgentWork,
   persistBackgroundAgentWork,
   readBackgroundAgentWork,
+  releaseBackgroundAgentWorkQuota,
   resolveBackgroundAgentIdentity,
   writeBackgroundAgentWork,
 } from './features/chat/core/background-agent-work.js';

@@ -152,6 +152,32 @@ async function main(): Promise<void> {
     assert.equal(partial.message.tool_calls?.length, 2);
     assert.equal(partial.message.providerReplay, undefined, 'incomplete stream must not produce a replay');
 
+    const ask = () => single.chat([{ role: 'user', content: 'go' }], 'gpt-6.3-astra', { tools });
+    mockFetch(() => sse([{ type: 'response.output_item.added', output_index: 0, item: fcA }]));
+    await assert.rejects(ask(), /unfinished tool calls/);
+    const added = { type: 'response.output_item.added', output_index: 0, item: { ...fcA, status: 'in_progress' } };
+    for (const end of [{ type: 'response.completed', response: { output: [] } },
+      { type: 'response.output_item.done', output_index: 0, item: { ...fcA, status: 'incomplete' } }]) {
+      mockFetch(() => sse([added, end]));
+      await assert.rejects(ask(), /unfinished tool calls/);
+    }
+    mockFetch(() => sse([added, added, { type: 'response.output_item.done', output_index: 0, item: { ...fcA, arguments: '{}' } }]));
+    assert.deepEqual((await ask()).message.tool_calls?.map(t => t.function.arguments), ['{}']);
+    for (const type of ['error', 'response.failed', 'response.incomplete']) {
+      mockFetch(() => sse([{ type: 'response.output_item.added', output_index: 0, item: fcA },
+        { type, response: { error: { code: 'server_error', message: 'private' } } }]));
+      await assert.rejects(ask(), (e: Error) => e.message.includes(`${type}: server_error`) && !e.message.includes('private'));
+    }
+    mockFetch(() => sse([{ type: 'response.output_item.done', output_index: 0, item: { ...msg, phase: 'final_answer' } },
+      { type: 'response.completed', response: { output: [] } }]));
+    assert.equal((await ask()).message.content, 'Checking.');
+    for (const events of [[], [{ type: 'response.completed', response: { output: [] } }]]) {
+      mockFetch(() => sse(events));
+      const empty = await ask();
+      assert.equal(empty.message.content, '');
+      assert.equal(empty.message.tool_calls, undefined);
+    }
+
     // F2: account pool (factory: no apiKey, only getAuthCandidates) fails over
     //     on 401 and stamps the replay with the account that answered.
     const hash = (token: string) => createHash('sha256').update(`Bearer ${token}`).digest('hex').slice(0, 16);

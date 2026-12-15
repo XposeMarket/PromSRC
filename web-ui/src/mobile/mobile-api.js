@@ -1,3 +1,4 @@
+import { previewAttrs } from './inline-previews.js';
 import { assertSafeChatRequest } from '../features/chat/secret-format-guard.js';
 // Mobile API shim — adapts Prometheus gateway endpoints into the shapes
 // expected by mobile-pages.js. Keep this layer thin; do not put rendering here.
@@ -1849,6 +1850,9 @@ function _normalizeSessionSummary(s) {
     lastActiveAt: Number(s?.lastActiveAt || s?.updatedAt || Date.now()),
     lastAssistantAt: Number(s?.lastAssistantAt || 0) || null,
     pinnedAt: Number(s?.pinnedAt || 0) || null,
+    // Server drag rank. Dropping it made every refreshed list fall back to
+    // recency alone, so a pinned or regular drag reverted on the next fetch.
+    sidebarOrder: s?.sidebarOrder != null && s?.sidebarOrder !== '' && Number.isFinite(Number(s.sidebarOrder)) ? Number(s.sidebarOrder) : null,
     // Project membership is attached by the gateway list routes. Keep it so the
     // drawer can file a project chat under its project only (and never also in
     // the plain chat list while the cached project list is still stale).
@@ -2440,6 +2444,7 @@ export function buildInlineMediaUrl(relPath) {
 // paths through this hook so they carry the gateway origin + pairing token.
 if (typeof window !== 'undefined') {
   window.__promResolveWorkspaceMediaUrl = (relPath) => buildInlineMediaUrl(relPath);
+  window.__promMobilePreviewAttrs = previewAttrs;
   // Chat video-project cards (components/video-project-card.js) call the
   // paired gateway through this so they carry the pairing token.
   window.__promVideoProjectFetch = (path, opts = {}) => mfetch(path, opts);

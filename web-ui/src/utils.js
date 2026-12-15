@@ -540,6 +540,7 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
   const viewport = document.getElementById('mm-viewport');
   const stage = document.getElementById('mm-stage');
   const graphEl = document.getElementById('mm-graph');
+  const shell = viewport.parentElement;
   const mermaidSource = graphEl.textContent || '';
   const baseMermaidThemeVariables = ${mermaidThemeVariables};
   const zoomInBtn = document.getElementById('mm-zoom-in');
@@ -558,9 +559,17 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
   function normalizeSvgSize() {
     const svg = stage.querySelector('svg');
     const vb = svg && svg.viewBox && svg.viewBox.baseVal ? svg.viewBox.baseVal : null;
-    if (!svg || !vb || !vb.width || !vb.height) return;
+    if (!svg || !vb) return;
+    // A hidden chat can produce a placeholder viewBox. Measure in SVG units,
+    // never screen pixels (the stage may already be zoomed).
+    const box = svg.getBBox();
+    if (box.width && box.height && (box.width > vb.width + 1 || box.height > vb.height + 1)) {
+      svg.setAttribute('viewBox', [box.x - 8, box.y - 8, box.width + 16, box.height + 16].join(' '));
+    }
+    if (!vb.width || !vb.height) return;
     svg.setAttribute('width', String(vb.width));
     svg.setAttribute('height', String(vb.height));
+    svg.style.display = 'block';
   }
 
   function graphBounds() {
@@ -573,14 +582,20 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
   }
 
   function fitToViewport() {
+    const vw = viewport.clientWidth;
+    if (!vw) return;
+    normalizeSvgSize();
     const bounds = graphBounds();
     if (!bounds) return;
-    const vw = Math.max(1, viewport.clientWidth);
-    const vh = Math.max(1, viewport.clientHeight);
     const padding = 28;
+    // Let the resize bridge grow tall charts, without feeding iframe height
+    // back into the requested size. Keep compact charts compact.
+    const natural = bounds.height * Math.min(1, (vw - padding) / bounds.width);
+    shell.style.height = clamp(Math.ceil(natural + padding), 220, 760) + 'px';
+    const vh = viewport.clientHeight;
     const fitScale = Math.min((vw - padding) / bounds.width, (vh - padding) / bounds.height);
-    scale = clamp(Number.isFinite(fitScale) && fitScale > 0 ? fitScale : 1, 0.15, 2.4);
-    minScale = Math.max(0.1, scale * 0.35);
+    scale = fitScale > 0 ? Math.min(fitScale, 1.25) : 1;
+    minScale = scale * 0.35;
     maxScale = Math.max(2.5, scale * 12);
     tx = (vw - bounds.width * scale) / 2;
     ty = (vh - bounds.height * scale) / 2;
@@ -704,6 +719,7 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
         : Promise.resolve(mm.init(undefined, graphEl));
       window.addEventListener('prometheus:visual-theme-change',(event)=>{
         const next=event.detail||{};
+        graphEl.removeAttribute('data-processed');
         graphEl.textContent=mermaidSource;
         mm.initialize({startOnLoad:false,theme:'base',securityLevel:'strict',htmlLabels:false,themeVariables:Object.assign({},baseMermaidThemeVariables,{
           primaryColor:next.surface||baseMermaidThemeVariables.primaryColor,
@@ -723,17 +739,14 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
           clusterBorder:next.border||baseMermaidThemeVariables.clusterBorder,
         })});
         const rerun=mm.run?mm.run({querySelector:'#mm-graph'}):Promise.resolve(mm.init(undefined,graphEl));
-        Promise.resolve(rerun).then(()=>{normalizeSvgSize();fitToViewport();}).catch(showRenderError);
+        Promise.resolve(rerun).then(fitToViewport).catch(showRenderError);
       });
       return Promise.resolve(run);
     })
     .then(() => {
       if (!stage.querySelector('svg')) throw new Error('No SVG output');
-      requestAnimationFrame(() => {
-        normalizeSvgSize();
-        fitToViewport();
-        setTimeout(fitToViewport, 80);
-      });
+      requestAnimationFrame(fitToViewport);
+      document.fonts?.ready.then(fitToViewport);
     })
     .catch(showRenderError);
 })();
@@ -1351,13 +1364,19 @@ function resolveWorkspaceImageSources(html) {
     const alt = altMatch ? altMatch[1] : '';
     const pathAttr = escapeAttr(decoded);
     const caption = alt ? `<span class="prom-inline-caption">${alt}</span>` : '';
+    const mobile = typeof window !== 'undefined' && window.__promMobilePreviewAttrs;
     if (INLINE_VIDEO_RE.test(decoded)) {
       const saveIcon = `<button type="button" class="prom-inline-save" aria-label="Save video" title="Save video" data-save-src="${escapeAttr(url)}" data-workspace-path="${pathAttr}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg></button>`;
+      const poster = mobile && mobile(url, escapeAttr, true);
+      if (poster && poster.startsWith('data-pm-preview')) {
+        return `<span class="prom-inline-figure is-video"><span style="display:grid;position:relative"><video class="prom-inline-media" ${poster} playsinline preload="none" data-workspace-path="${pathAttr}"></video><button type="button" data-pm-play aria-label="Play video" style="position:absolute;inset:0;margin:auto;border:0;border-radius:50%;width:52px;height:52px;background:rgba(0,0,0,.7);color:white;font-size:22px">▶</button></span><span class="prom-inline-video-row">${caption || '<span></span>'}${saveIcon}</span></span>`;
+      }
       // #t=0.1 makes iOS paint a first frame instead of a black box.
       return `<span class="prom-inline-figure is-video"><video class="prom-inline-media" src="${escapeAttr(url)}#t=0.1" controls playsinline preload="metadata" data-workspace-path="${pathAttr}" data-base-src="${escapeAttr(url)}"></video><span class="prom-inline-video-row">${caption || '<span></span>'}${saveIcon}</span></span>`;
     }
-    const rest = attrs.replace(/\s(?:loading|class)="[^"]*"/gi, '');
-    return `<span class="prom-inline-figure"><img${rest} src="${escapeAttr(url)}" class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${pathAttr}" role="button" tabindex="0">${caption}${typeof document !== 'undefined' && !document.body?.classList.contains('pm-mobile-active') ? imageActions : ''}</span>`;
+    const rest = attrs.replace(/\s(?:loading|class|data-src|data-pm-preview|srcset)="[^"]*"/gi, '');
+    const sourceAttrs = mobile ? mobile(url, escapeAttr) : `src="${escapeAttr(url)}"`;
+    return `<span class="prom-inline-figure"><img${rest} ${sourceAttrs} class="prom-inline-media" loading="lazy" decoding="async" data-workspace-path="${pathAttr}" role="button" tabindex="0">${caption}${typeof document !== 'undefined' && !document.body?.classList.contains('pm-mobile-active') ? imageActions : ''}</span>`;
   });
 }
 
@@ -1402,7 +1421,7 @@ if (typeof document !== 'undefined' && !window.__promInlineMediaWired) {
     const path = img.getAttribute('data-workspace-path') || '';
     const detail = {
       kind: 'image',
-      src: img.currentSrc || img.src,
+      src: img.dataset.src || img.currentSrc || img.src,
       path,
       name: img.getAttribute('alt') || path.split(/[\\/]/).pop() || 'Image',
     };
@@ -1481,6 +1500,7 @@ export function renderMd(text, options = {}) {
   if (!text) return '';
   const source = String(text);
   const cacheable = source.length <= RENDER_MD_CACHEABLE_MAX_CHARS
+    && !(typeof window !== 'undefined' && window.__promMobilePreviewAttrs && /!\[|<img\b/i.test(source))
     && !/```(chart|svg|html|mermaid)\n/.test(source)
     && !hasCardFence(source)
     && !(INLINE_CARD_RE.lastIndex = 0, INLINE_CARD_RE.test(source))

@@ -490,6 +490,32 @@ export function closeModelPicker() {
   document.querySelectorAll('.sk-pop').forEach((node) => (node.__skClose ? node.__skClose() : node.remove()));
 }
 
+// Keep focus on the controller that owns the outstanding draft.
+export function keepSettingsDraft() {
+  const bar = document.getElementById('settings-savebar');
+  if (!bar || bar.hidden || !bar.getClientRects().length) return false;
+  const status = bar.querySelector('.sk-savebar-text span');
+  if (status && bar.dataset.state === 'dirty') status.textContent = 'Save or discard before leaving.';
+  bar.tabIndex = -1;
+  bar.focus({ preventScroll: true });
+  return true;
+}
+
+export function syncSettingsSaveBar(bar, controller) {
+  if (!bar) return;
+  const labels = controller ? controller.changes() : [];
+  if (!labels.length) { bar.hide(); return; }
+  const wasHidden = bar.el.hidden;
+  bar.show(labels, controller.note?.() || '');
+  // Keep the edited control clear when the bar first appears.
+  const main = bar.el.parentElement;
+  const active = document.activeElement;
+  if (wasHidden && main && active && main.contains(active) && !bar.el.contains(active)) {
+    const overlap = active.getBoundingClientRect().bottom - (bar.el.getBoundingClientRect().top - 12);
+    if (overlap > 0) main.scrollTop += overlap;
+  }
+}
+
 /**
  * The single save bar. One instance lives at the bottom of the settings column;
  * pages call show(labels) / hide(). Save and Discard call the active page.

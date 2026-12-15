@@ -30,6 +30,12 @@ const glance = buildNewChatGlance({
   ],
   name: 'Raul',
 });
+assert.deepEqual(glance.activeGoals, []);
+const goals = ['active', 'paused', 'done', 'blocked', 'cleared', 'active'].map((status, i) => ({
+  status, sessionId: `chat${i}`, current: i !== 5, goal: 'Build\nthis', privateState: 'not for the glance',
+}));
+assert.deepEqual(buildNewChatGlance({ tasks: [], needsYou: [], usage: [], goals }).activeGoals,
+  [{ sessionId: 'chat0', title: 'Build this' }]);
 assert.equal(glance.runningCount, 4);
 assert.deepEqual(glance.running.map((r) => r.id), ['b', 'c', 'd']);
 assert.equal(glance.running[0].title, 'Newest run');

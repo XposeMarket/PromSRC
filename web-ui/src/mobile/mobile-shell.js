@@ -2426,6 +2426,9 @@ function _wireDrawerLongPress(callbacks) {
 function _renderDrawerPinnedSessions(pageState, pinnedOverride = null) {
   var pinnedEl = _drawerEl && _drawerEl.querySelector('#pm-drawer-pinned-list');
   if (!pinnedEl) return;
+  // The Settled view lists settled pinned chats in its own page. Active pins shown
+  // here were treated as settled by the context sheet and offered a wrong Unsettle.
+  if (_drawerSessionView === 'settled') { pinnedEl.innerHTML = ''; return; }
   // Union the durable pinned list with pinned rows on the current page, so a
   // chat pinned since the last pinned fetch (or a fresher copy of its run
   // state) is never dropped.
@@ -2438,24 +2441,20 @@ function _renderDrawerPinnedSessions(pageState, pinnedOverride = null) {
   var sessions = _hydrateDrawerSessionStates(sourceSessions);
   var localOrder = _getPinnedSessionIds();
   var pinnedSessions = sessions.filter(function(session) {
+    // A settled pinned chat lives in the Settled view until it is reopened;
+    // the kept pinned list must not show it as active.
+    if (session && (session.settled === true || Number(session.settledAt || 0) > 0)) return false;
     return !_isDrawerHiddenRuntimeSession(session) && _isPinned(session && session.id) && isSessionVisibleForHarnessFilter(session);
   });
   pinnedSessions.sort(function(a, b) {
-    // Server sidebarOrder (shared with desktop drag) beats pin time.
-    var orderDelta = Number(b && b.sidebarOrder || 0) - Number(a && a.sidebarOrder || 0);
-    if (orderDelta) return orderDelta;
+    // Most recent activity first. A drag rank (server sidebarOrder, shared with
+    // desktop) holds only until a chat gets a newer message.
+    var rankDelta = _drawerSessionRank(b) - _drawerSessionRank(a);
+    if (rankDelta) return rankDelta;
     var timeDelta = Number(b && b.pinnedAt || 0) - Number(a && a.pinnedAt || 0);
     if (timeDelta) return timeDelta;
     return localOrder.indexOf(String(a && a.id)) - localOrder.indexOf(String(b && b.id));
   });
-  // A manual drag order (long-press, then drag) wins over pin time. Chats
-  // pinned after the last drag appear first, above the arranged ones.
-  var manualOrder = _getManualPinnedOrder();
-  if (manualOrder.length) {
-    var arranged = _sortSessionsByIds(pinnedSessions.filter(function(s) { return manualOrder.indexOf(String(s && s.id)) >= 0; }), manualOrder);
-    var fresh = pinnedSessions.filter(function(s) { return manualOrder.indexOf(String(s && s.id)) < 0; });
-    pinnedSessions = fresh.concat(arranged);
-  }
   if (!pinnedSessions.length) { pinnedEl.innerHTML = ''; return; }
   pinnedEl.innerHTML =
     '<div class="pm-drawer-pinned-section">' +
@@ -3032,6 +3031,13 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
   if (settleBtn) settleBtn.addEventListener('click', async function() {
     pmHaptic(10);
     settleBtn.disabled = true;
+    // Settled pinned chats leave the kept pinned list right away. It survives
+    // page resets, so without this the chat stayed under Pinned until the
+    // pinned refetch landed (or forever if that request failed).
+    var markSettled = function() {
+      if (itemType === 'project' || settled || !Array.isArray(_drawerPinnedSessions)) return;
+      _drawerPinnedSessions = _drawerPinnedSessions.filter(function(s) { return String(s && s.id || '') !== String(sessionId); });
+    };
     var run = function(confirmPinned) {
       return itemType === 'project'
         ? mobileGatewayFetch('/api/projects/' + encodeURIComponent(sessionId), { method: 'PATCH', body: JSON.stringify({ settled: !settled }) })
@@ -3041,7 +3047,10 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
         });
     };
     try {
-      await run(false);
+      // Settling is reversible (Unsettle in the Settled view), so a pinned chat
+      // settles at once like on desktop instead of a native confirm dialog.
+      await run(pinned === true);
+      markSettled();
       if (settled) _drawerSessionView = 'active';
       close();
       if (_drawerEl && _drawerCallbacks) {
@@ -3055,6 +3064,7 @@ function _openSessionContextSheet(sessionId, sessionTitle, callbacks, anchor = n
       if (needsPinnedConfirmation && window.confirm('This chat is pinned. Settle it anyway? Its history will be kept.')) {
         try {
           await run(true);
+          markSettled();
           close();
           if (_drawerEl && _drawerCallbacks) {
             _resetDrawerPageState();
@@ -4622,6 +4632,15 @@ function _drawerSessionTime(session) {
   return Number(session?.lastMessageAt || session?.lastActiveAt || session?.updatedAt || session?.createdAt || 0) || 0;
 }
 
+// Same rank as the server's sessionSidebarRank: sidebarOrder uses a ms*1000
+// clock and wins only until the chat has newer activity.
+function _drawerSessionRank(session) {
+  const activity = _drawerSessionTime(session) * 1000;
+  const raw = session?.sidebarOrder;
+  const order = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+  return Number.isFinite(order) ? Math.max(order, activity) : activity;
+}
+
 function _drawerPriorityDayLabel(timestamp) {
   const date = new Date(timestamp > 0 ? timestamp : Date.now());
   const now = new Date();
@@ -4704,13 +4723,6 @@ function _toggleDrawerPriorityMode() {
   if (_drawerCallbacks) _wireDrawerSessionControls(_drawerCallbacks);
   const scrollEl = _drawerEl?.querySelector('.pm-drawer-scroll');
   if (scrollEl) scrollEl.scrollTop = 0;
-}
-
-function _getManualPinnedOrder() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PM_PINNED_MANUAL_ORDER_KEY) || '[]');
-    return Array.isArray(raw) ? raw.map((id) => String(id || '')).filter(Boolean) : [];
-  } catch { return []; }
 }
 
 function _sortSessionsByIds(list, ids) {
@@ -4903,16 +4915,23 @@ function _finishDrawerSessionReorder() {
 
 async function _persistDrawerSessionOrder(kind, ids) {
   if (kind === 'pinned') {
-    // Pinned order used to live only in this phone's localStorage, so a list
-    // refresh that loaded pins the saved order didn't know (or a reload on
-    // another device) put the dragged chat back. Persist it on the server too.
-    try { localStorage.setItem(PM_PINNED_MANUAL_ORDER_KEY, JSON.stringify(ids)); } catch {}
-    const base = Date.now() * 1000 + ids.length + 1;
+    // The drag order lives on the server (sidebarOrder) so every device agrees,
+    // and it yields to recency once a chat gets a newer message. A frozen
+    // phone-local order kept pinned chats from ever moving, so it is gone.
+    try { localStorage.removeItem(PM_PINNED_MANUAL_ORDER_KEY); } catch {}
+    // The pinned render prefers the page copy of a chat over the kept pinned copy,
+    // so the new rank goes on every cached copy or the drag snaps back on render.
+    const copies = [
+      ...(Array.isArray(_drawerPinnedSessions) ? _drawerPinnedSessions : []),
+      ...(_drawerSessionPaging?.all?.sessions || []),
+      ...(_drawerSessionPaging?.settled?.sessions || []),
+    ].filter((s) => ids.includes(String(s?.id || '')));
+    // Like the server base: only the dragged rows' own (possibly skewed) activity lifts it.
+    const top = copies.reduce((max, s) => Math.max(max, _drawerSessionRank(s)), Date.now() * 1000);
+    const base = top + ids.length + 1;
     const rank = new Map(ids.map((id, index) => [id, base - index]));
-    if (Array.isArray(_drawerPinnedSessions)) {
-      _drawerPinnedSessions.forEach((s) => { if (rank.has(String(s?.id || ''))) s.sidebarOrder = rank.get(String(s.id)); });
-      _drawerPinnedSessions = _sortSessionsByIds(_drawerPinnedSessions, ids);
-    }
+    copies.forEach((s) => { s.sidebarOrder = rank.get(String(s.id)); });
+    if (Array.isArray(_drawerPinnedSessions)) _drawerPinnedSessions = _sortSessionsByIds(_drawerPinnedSessions, ids);
   } else if (kind !== 'sessions') return;
   const state = kind === 'sessions' ? _drawerPageStateFor() : null;
   if (Array.isArray(state?.sessions)) {
@@ -4922,9 +4941,10 @@ async function _persistDrawerSessionOrder(kind, ids) {
     const reordered = _sortSessionsByIds(state.sessions.filter((session) => positions.has(String(session?.id || ''))), ids);
     slots.forEach((slot, index) => { state.sessions[slot] = reordered[index]; });
   }
-  const pinnedIds = kind === 'pinned' ? [] : (Array.isArray(_drawerPinnedSessions) ? _drawerPinnedSessions : []).map((s) => String(s?.id || '')).filter(Boolean);
+  // POST only the dragged section's ids. Pinned rows live in their own pinnedOnly section,
+  // and the server treats every posted id as moved, so untouched pins must not ride along.
   const groups = new Map();
-  [...pinnedIds, ...ids].forEach((id) => {
+  ids.forEach((id) => {
     const parsed = parseTargetNamespacedId(id);
     const key = parsed ? parsed.gatewayId : '';
     if (!groups.has(key)) groups.set(key, []);

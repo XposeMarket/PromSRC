@@ -59,7 +59,7 @@ try {
   await page.locator('#codex-disconnected-state').waitFor({state:'visible'});
   assert.deepEqual(posts, [{accountId:'default'},{accountId:'default'}]);
   assert.equal(await button.isVisible(), false);
-  const choices = await page.locator('#settings-panel-system > section:first-child #settings-busy-composer-mode option').evaluateAll(options => options.map(o=>o.value));
+  const choices = await page.locator('#settings-panel-chat > section:first-child #settings-busy-composer-mode option').evaluateAll(options => options.map(o=>o.value));
   assert.deepEqual(choices,['queue','steer']);
   let savedMode = 'queue'; const saves = [];
   await page.route('**/api/settings/session', route => route.fulfill({json:{session:{busyComposerMode:savedMode,autoSettle:{afterDays:14}}}}));
@@ -67,7 +67,7 @@ try {
     const body = route.request().postDataJSON(); saves.push(body); savedMode = body.session.busyComposerMode;
     return route.fulfill({json:{success:true}});
   });
-  await page.evaluate(() => { window.settingsTab='system'; window.addProcessEntry=()=>{}; window.updateQuickModeUI=()=>{}; });
+  await page.evaluate(() => { window.settingsTab='chat'; window.addProcessEntry=()=>{}; window.updateQuickModeUI=()=>{}; });
   const choice = page.locator('#settings-busy-composer-mode');
   for (const mode of ['steer','queue']) {
     await page.evaluate(() => window.loadAutoSettleSettings());

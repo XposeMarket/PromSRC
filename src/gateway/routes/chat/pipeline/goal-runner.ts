@@ -1,4 +1,8 @@
-import { getHistory, getSessionExternalAgent } from '../../../session';
+import { flushSession, getSession, getSessionExternalAgent } from '../../../session';
+import { isInternalBackgroundResult } from '../../../history-reconciliation';
+import { mainChatTurnCoordinator } from '../../../chat/turn-coordinator';
+import { getPrometheusQuestionQueue } from '../../../prometheus-questions';
+import { getApprovalQueue } from '../../../verification-flow';
 import { type TurnFileTouch } from '../../../file-change-summary';
 import { buildMainChatGoalContinuationPrompt, getAllMainChatGoalRecords, handleMainChatGoalCommand, stopMainChatGoalByUser, canAutomaticallyResumeMainChatGoal, maybeSummarizeMainChatGoal, recordMainChatGoalRuntimeFailure, recordMainChatGoalContinuationBoundary, resolveMainChatGoalPolicy, snapshotMainChatGoal } from '../../../main-chat-goals';
 import { broadcastWS, setModelBusy } from '../../../comms/broadcaster';
@@ -29,9 +33,23 @@ export function configureGoalRunnerDependencies(deps: GoalRunnerDependencies): v
 }
 
 
+function hasHumanWait(sid: string): boolean {
+  return getPrometheusQuestionQueue().listPending().some(q => q.sessionId === sid)
+    || getApprovalQueue().listPending().some(a => a.sessionId === sid);
+}
+
+
+const pendingWake = new Map<string, { id: string; source: string }>();
 export function startMainChatGoalRunner(sessionId: string, source = 'goal_command'): void {
   const sid = String(sessionId || '').trim();
-  if (!sid || activeMainChatGoalRuns.has(sid)) return;
+  if (!sid) return;
+  if (activeMainChatGoalRuns.has(sid)) {
+    if (source === 'post_user_turn' || source === 'goal_command' || source.startsWith('goal_action:')) {
+      const goal = snapshotMainChatGoal(sid);
+      if (goal?.status === 'active') pendingWake.set(sid, { id: goal.id, source });
+    }
+    return;
+  }
   // Goal mode is a native Prometheus loop; a chat run by a connected agent never starts it.
   if (getSessionExternalAgent(sid)) {
     console.warn(`[ExternalAgent] Goal runner skipped for session ${sid}: bound to a connected agent.`);
@@ -46,11 +64,14 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
     try {
       while (true) {
         const current = snapshotMainChatGoal(sid);
-        if (!current || current.status !== 'active') {
+        if (!current || current.id !== initial.id || current.status !== 'active' || !canAutomaticallyResumeMainChatGoal(current)
+          || hasHumanWait(sid) || !resolveMainChatGoalPolicy().enabled || getSessionExternalAgent(sid)) {
           broadcastMainChatGoalState(sid, 'runner_stopped', { reason: current?.status || 'no_goal' });
           return;
         }
 
+        // A normal next iteration already services a wake for this goal.
+        if (pendingWake.get(sid)?.id === current.id) pendingWake.delete(sid);
         // Admission is visible immediately. Context/model preparation can take
         // seconds, but it is still part of the active Goal turn rather than a
         // silent gap after the command acknowledgement.
@@ -182,11 +203,38 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
             goalTurnNumber,
             goalTurnId: `${current.id}:turn:${goalTurnNumber}:iteration:${goalIterationNumber}`,
           });
+          if (abortSignal.aborted || result.usageLimitPaused || hasHumanWait(sid)) return;
+          if (result.terminalFailure === 'missing_final' && result.emptyResponseExhausted) {
+            // Stay inside this runtime and the single runner claim through backoff.
+            // Restart recovery can therefore see the owner even while asleep.
+            const ownsRetry = () => {
+              const state = snapshotMainChatGoal(sid);
+              return state?.id === current.id && state.status === 'active' && canAutomaticallyResumeMainChatGoal(state)
+                && !abortSignal.aborted && !mainChatTurnCoordinator.isActive(sid) && !hasHumanWait(sid)
+                && !hasNewInput(sid, turnStartedAt) && !getSessionExternalAgent(sid);
+            };
+            if (!ownsRetry()) return;
+            const failure = recordMainChatGoalRuntimeFailure(sid, current.id, 'Model returned no answer after retries', 'empty_response');
+            if (!failure || failure.id !== current.id) return;
+            const durable = flushSession(sid);
+            const retryMs = Math.min(30_000, 1500 * 2 ** (failure.consecutiveRuntimeFailures - 1));
+            const retry = durable && failure.status === 'active';
+            const message = !durable ? 'Could not save the Goal checkpoint. Automatic recovery stopped.'
+              : retry ? `${failure.lastReason} Continuing from saved progress in ${retryMs / 1000}s.` : failure.failureReason;
+            broadcastMainChatGoalState(sid, retry ? 'continuation_scheduled' : 'runtime_failure', { goal: failure, message, reason: 'empty_response' });
+            broadcastWS({ type: 'main_chat_goal_sse', sessionId: sid, event: 'info', message });
+            if (!retry) return;
+            await delayMs(retryMs);
+            if (!ownsRetry() || snapshotMainChatGoal(sid)?.consecutiveRuntimeFailures !== failure.consecutiveRuntimeFailures) return;
+            continue;
+          }
         } catch (err: any) {
+          if (abortSignal.aborted || hasHumanWait(sid) || hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid)) return;
           const failed = recordMainChatGoalRuntimeFailure(sid, current.id, err?.message || String(err));
           broadcastMainChatGoalState(sid, 'runtime_failure', { error: err?.message || String(err), goal: failed });
           if (!failed || failed.status !== 'active') return;
           await delayMs(750);
+          if (abortSignal.aborted || hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid)) return;
           continue;
         } finally {
           setModelBusy(false);
@@ -218,13 +266,7 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
         // Steers are mirrored into durable chat history for the normal workflow
         // UI, but they were already injected into this runtime. Only a genuinely
         // separate user turn should suppress the next autonomous goal iteration.
-        const queuedUserInput = getHistory(sid, 12).some((message) => (
-          message.role === 'user'
-          && Number(message.timestamp || 0) > turnStartedAt
-          && String(message.channel || '') !== 'system'
-          && String(message.channelLabel || '').trim().toLowerCase() !== 'steer'
-          && String((message as any).workflowPart || '').trim().toLowerCase() !== 'interruption'
-        ));
+        const queuedUserInput = hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid);
         if (queuedUserInput) {
           broadcastMainChatGoalState(sid, 'continuation_suppressed', { reason: 'user_input_queued' });
           return;
@@ -255,12 +297,29 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           broadcastMainChatGoalState(sid, 'summarized', { goal: summarized });
         }
         await delayMs(350);
+        if (hasNewInput(sid, turnStartedAt) || mainChatTurnCoordinator.isActive(sid)) return;
       }
     } finally {
       activeMainChatGoalRuns.delete(sid);
-      broadcastMainChatGoalState(sid, 'runner_idle');
+      const wake = pendingWake.get(sid);
+      pendingWake.delete(sid);
+      const goal = wake && snapshotMainChatGoal(sid);
+      if (wake && goal && goal.id === wake.id && goal.status === 'active' && canAutomaticallyResumeMainChatGoal(goal)
+        && !hasHumanWait(sid) && !mainChatTurnCoordinator.isActive(sid) && !getSessionExternalAgent(sid) && resolveMainChatGoalPolicy().enabled) {
+        startMainChatGoalRunner(sid, wake.source);
+      } else broadcastMainChatGoalState(sid, 'runner_idle');
     }
   })();
+}
+
+function hasNewInput(sid: string, since: number): boolean {
+  // A worker receipt is model context, not another human turn. Never infer
+  // this from text: a user can paste a worker transcript verbatim.
+  return getSession(sid).history.some(message => message.role === 'user'
+    && Number(message.timestamp || 0) > since && !isInternalBackgroundResult(message)
+    && String(message.channel || '') !== 'system'
+    && String(message.channelLabel || '').trim().toLowerCase() !== 'steer'
+    && String((message as any).workflowPart || '').trim().toLowerCase() !== 'interruption');
 }
 
 export function resumeMainChatGoalsInterruptedForRestart(targetSessionIds?: string[]): string[] {
@@ -291,7 +350,13 @@ export function resumeMainChatGoalsInterruptedForRestart(targetSessionIds?: stri
     if (checkpointPhase === 'crash_recovered') {
       broadcastMainChatGoalState(sessionId, 'startup_crash_recovered', { goal });
     }
-    const result = handleMainChatGoalCommand(sessionId, '/goal resume');
+    if (activeMainChatGoalRuns.has(sessionId) || mainChatTurnCoordinator.isActive(sessionId)
+      || hasHumanWait(sessionId) || getSessionExternalAgent(sessionId)) continue;
+    // A previous restart checkpoint can outlive a later deliberate wait.
+    if (goal.status === 'paused' && pausedReason && !/^(gateway_restart|gateway_crash|restart|prom_apply_dev_changes)\b/.test(pausedReason)) continue;
+    const interruptedAt = Number(goal.restartCheckpoint?.runtimeStartedAt || goal.restartCheckpoint?.createdAt || 0);
+    if (interruptedAt && hasNewInput(sessionId, interruptedAt)) continue;
+    const result = handleMainChatGoalCommand(sessionId, '/goal resume', 'startup');
     if (result.goal?.status === 'active') {
       startMainChatGoalRunner(sessionId, 'startup_auto_resume');
       broadcastMainChatGoalState(sessionId, 'startup_auto_resume', { goal: result.goal });

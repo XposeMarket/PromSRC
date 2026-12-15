@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const html=fs.readFileSync('web-ui/index.html','utf8');
+const js=fs.readFileSync('web-ui/src/pages/SettingsPage.js','utf8');
+for(const id of ['notifications','storage','developer']) assert.ok(html.includes(`id="settings-tab-${id}"`),id);
+for(const id of ['settings-ch-notify-enabled','settings-channel-select','settings-external-import','settings-auto-settle-after','sk-fold-system-dev']) assert.equal(html.split(`id="${id}"`).length,2,id);
+assert.ok(js.includes("wireKit(document.getElementById('settings-panel-system'))"), 'General must still wire its developer fold after Chat moves');
+assert.ok(js.includes('if (keepSettingsDraft()) return false'));
+assert.ok(js.indexOf('if (keepSettingsDraft()) return false') < js.indexOf('const alertsOnly'));
+assert.match(js,/if \(alertsOnly\) tab = 'channels'/);
+assert.match(html,/id="settings-channel-connection"[\s\S]*?id="settings-tg-token"[\s\S]*?id="channel-notification-settings"/);
+assert.match(html,/data-settings-jump="chat:settings-auto-settle-after"/);
+assert.match(html,/setSettingsTab\('migration'\)/);
+console.log('Settings destinations keep one channel, archive, import and developer form');
