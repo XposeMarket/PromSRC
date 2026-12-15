@@ -257,7 +257,13 @@ export function pruneHistoryImages(
   const budgets = new Map<number, { count: number; bytes: number }>();
   for (let index = slots.length - 1; index >= 0; index -= 1) {
     const slot = slots[index];
-    if (!slot.firstView) continue;
+    if (!slot.firstView) {
+      // A human steer ends first-view eligibility, not the per-image wire limit.
+      const source = list[slot.message];
+      if (!slot.protected && (source.role === 'tool' || isRuntimeImageMessage(source))
+        && imageWireBytes(slot.part) > FIRST_VIEW_BYTES) decision[index] = FIRST_VIEW_OVERSIZE;
+      continue;
+    }
     const budget = budgets.get(slot.age) ?? { count: 0, bytes: 0 };
     budgets.set(slot.age, budget);
     const bytes = imageWireBytes(slot.part);

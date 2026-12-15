@@ -281,6 +281,15 @@ const direct = (...images: any[]): ChatMessage => ({ role: 'user', content: [
   const huger = pruneHistoryImages([asst('a'), direct(img('before'), huge), asst('b')], 2);
   const hugerParts = (huger.messages[1].content as any[]).slice(1);
   assert.equal(hugerParts[1].text, FIRST_VIEW_OVERSIZE);
+  for (const result of [direct(huge), { ...tool('a'), content: [huge] } as ChatMessage]) {
+    for (const between of [[], [asst('b')]]) {
+      const input: ChatMessage[] = [asst('a'), result, ...between, { role: 'user', content: [{ type: 'text', text: 'steer' }, huge] as any }];
+      const replay = pruneHistoryImages(input, 2).messages;
+      assert.equal((replay[1].content as any[]).at(-1).text, FIRST_VIEW_OVERSIZE);
+      assert.equal(replay.at(-1), input.at(-1), 'authored upload protected');
+      assert.equal(pruneHistoryImages(input, 0).messages, input);
+    }
+  }
   assert.ok(hugerParts[0].image_url.url.includes('before'));
   assert.ok(imageWireBytes(huge) > FIRST_VIEW_BYTES && imageWireBytes(unknownHuge) > FIRST_VIEW_BYTES);
   assert.ok(imageWireBytes(https) < 100 && imageWireBytes(unknownSmall) < 100);
