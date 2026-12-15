@@ -8,6 +8,18 @@ import path from 'path';
 import { typedTextLanded, typingDrainBudgetMs, typingPointFor, showAgentPointer } from './desktop-background-dispatch';
 
 async function main() {
+  const { waitForTypedText } = await import('./desktop/window-actions.js');
+  const field = (automation_id: string, value: string) => ({ available: true, editable: true, automation_id, value });
+  for (const text of ['first\nlast', 'url\n', 'a\tb\tc']) {
+    let t = 0;
+    const result = await waitForTypedText(field('1', ''), text, undefined,
+      async () => text.includes('\t') ? (t < 700 ? field('2', 'b') : field('3', 'c')) : field('1', t < 700 ? 'first' : 'first\nlast'),
+      async () => text === 'url\n' && t >= 900 ? 2 : 1, () => t, async ms => { t += ms; });
+    assert.ok(result.waitedMs >= (text === 'url\n' ? 1100 : 900));
+    assert.equal(result.landed, undefined);
+    if (text.includes('\t')) assert.equal(result.after.automation_id, '3');
+  }
+
   const typed = 'Hey Raul, this is Prom driving your desktop.\n\nLine two of the demo.\nLine three ends here.';
   // The Dec 15 demo: only the first 39-44 characters had arrived when focus was restored.
   assert.strictEqual(typedTextLanded('Hey Raul, this is Prom driving your desk', typed), false, 'partial delivery is not success');

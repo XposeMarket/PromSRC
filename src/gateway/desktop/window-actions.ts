@@ -157,6 +157,7 @@ export async function desktopWindowTypeForeground(
     value_changed: before.value !== after.value,
     ...(drained.landed === undefined ? {} : { text_landed: drained.landed }),
     drain_ms: drained.waitedMs,
+    ...(foregroundNow && foregroundNow !== prep.window.handle ? { note: 'Foreground changed. Check both windows before retrying.' } : {}),
   };
   if (drained.landed === false) {
     return desktopFailure('WINDOW_ACTION_FAILED', `Typing was not confirmed: after ${drained.waitedMs}ms the focused control does not end with the typed text (sent ${payload.length} characters). Part of it may be missing or may have gone to another window. Check the field before retrying.`, assertion);
@@ -166,34 +167,37 @@ export async function desktopWindowTypeForeground(
 
 
 /** Poll the focused control until the typed text shows up (bounded). */
-async function waitForTypedText(
+export async function waitForTypedText(
   before: DesktopFocusedControlEvidence,
   text: string,
   signal?: AbortSignal,
+  inspect = inspectFocusedControl,
+  foreground = async () => Number((await (await backgroundHelper())?.foregroundWindow(signal).catch(() => null))?.handle) || 0,
+  now = Date.now,
+  pause = desktopAbortableDelay,
 ): Promise<{ after: DesktopFocusedControlEvidence; landed?: boolean; waitedMs: number }> {
-  const started = Date.now();
-  const beforeValue = before.value || '';
+  const started = now();
   const budget = typingDrainBudgetMs(text.length);
-  let after = await inspectFocusedControl(signal);
+  const segment = text.split(/[\r\n\t]/).pop() || '';
+  let previous = '', stableSince = started;
   for (;;) {
-    // A failed UIA read is not evidence either way: retry briefly before giving up as unverifiable.
-    if (!after.available && Date.now() - started < Math.min(budget, 1_500)) {
-      await desktopAbortableDelay(100, signal);
-      after = await inspectFocusedControl(signal);
-      continue;
+    const after = await inspect(signal);
+    const changed = (before.automation_id && after.automation_id && before.automation_id !== after.automation_id)
+      || (before.role && after.role && before.role !== after.role);
+    const moving = segment !== text || !!changed;
+    const focus = JSON.stringify([moving ? await foreground() : 0, after.automation_id, after.role, after.bounds, after.value]);
+    const tick = now(), waitedMs = tick - started;
+    if (focus !== previous) { previous = focus; stableSince = tick; }
+    const match = after.available && after.editable && after.value !== before.value && typedTextLanded(after.value || '', segment);
+    // Never take an intermediate tab stop or a submitted line for proof of delivery.
+    if (match && (!moving || (tick - stableSince >= 200 && waitedMs >= Math.min(800, budget / 2)))) {
+      return { after, waitedMs, landed: moving ? undefined : true };
     }
-    // Tab and submit can move focus. Never report a different field as a failed write.
-    if (/[\r\n\t]/.test(text) || (before.automation_id && after.automation_id && before.automation_id !== after.automation_id)
-      || (before.role && after.role && before.role !== after.role)) return { after, waitedMs: Date.now() - started };
-    let landed = after.available ? typedTextLanded(after.value || '', text) : undefined;
-    // Same text typed twice: an unchanged value proves nothing yet.
-    if (landed === true && beforeValue && after.value === beforeValue) landed = false;
-    if (landed !== false) return { after, landed, waitedMs: Date.now() - started };
-    // Controls without a ValuePattern never show text: nothing to wait for.
-    if (after.value === beforeValue && !after.value && Date.now() - started > 700) return { after, landed: undefined, waitedMs: Date.now() - started };
-    if (Date.now() - started >= budget) return { after, landed: false, waitedMs: Date.now() - started };
-    await desktopAbortableDelay(100, signal);
-    after = await inspectFocusedControl(signal);
+    if (waitedMs >= budget && (!moving || tick - stableSince >= 200 || waitedMs >= budget + 1000)) {
+      const comparable = !moving && after.available && after.editable && !!after.value && !!segment.trim();
+      return { after, waitedMs, landed: comparable ? false : undefined };
+    }
+    await pause(100, signal);
   }
 }
 
