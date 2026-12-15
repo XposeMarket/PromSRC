@@ -9,3 +9,6 @@ assert.equal(rosterWork({running:true,recentRunsDone:0,recentRunsTotal:3}).progr
 assert.equal(rosterWork({running:true,recentRunsDone:9,recentRunsTotal:3}).progress,'');
 assert.equal(rosterWork({status:'needs_assistance',running:true}).state,'Needs attention');
 console.log('PASS roster attention, known outcomes, real progress and private-field exclusions');
+assert.equal(rosterWork({running:true,escalations:{open:1,escalatedToUser:1}}).state,'Needs you');
+assert.equal(rosterWork({running:true,escalations:{open:2,escalatedToUser:0}}).state,'Working');
+assert.equal(rosterWork({pendingChanges:[{}],escalations:{escalatedToUser:2}}).state,'Needs you · 1 change to review');

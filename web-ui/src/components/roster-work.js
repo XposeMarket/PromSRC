@@ -5,7 +5,9 @@ export function rosterWork(item) {
   const changes = Array.isArray(item.pendingChanges) ? item.pendingChanges.length : 0;
   const last = item.lastRun || {};
   const status = item.status || last.status;
-  const state = changes ? `${changes} change${changes===1?'':'s'} to review`
+  const review = changes ? `${changes} change${changes===1?'':'s'} to review` : '';
+  const state = item.escalations?.escalatedToUser > 0 ? ['Needs you',review].filter(Boolean).join(' · ')
+    : changes ? review
     : ['needs_assistance','awaiting_user_input','stalled'].includes(status) ? 'Needs attention'
     : status==='running' || item.running || item.liveStartedAt || last.inProgress ? 'Working'
     : item.manager?.paused || status==='paused' ? 'Paused'
