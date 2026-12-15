@@ -264,7 +264,7 @@ html[data-read-width] body:not(.pm-mobile-active):not(.side-chat-split-active) #
 html[data-read-width] body:not(.pm-mobile-active):not(.side-chat-split-active) #chat-view:not(.chat-empty) > #chat-messages .msg-shell {--chat-content-max-width:var(--read-width)!important;--chat-column-width:min(var(--read-width),calc(100% - 40px - var(--chat-surface-gutter,0px) - var(--chat-surface-gutter,0px)))!important}
 .reading-preview[data-read-width="narrow"]{max-width:68%}.reading-preview[data-read-width="standard"]{max-width:85%}
 html[data-read-density] #pm-chat-thread{gap:var(--read-gap)!important}
-html[data-read-density] :is(#chat-messages > .msg,.turn-thread > .turn-answer,.turn-thread > .turn-user){margin-block-end:var(--read-gap)!important}
+html[data-read-density] :is(#chat-messages > .msg-shell,.turn-thread > .turn-answer,.turn-thread > .turn-user){margin-block-end:var(--read-gap)!important}
 html[data-read-size] :is(#chat-messages,#pm-chat-thread,.task-turn) :is(.msg-content.markdown-body,.live-turn-md,.pm-bubble,.pm-bubble > .markdown-body,.pm-live-md,.msg.user .msg-body,.turn-answer,.turn-user > div,.turn-compose textarea),html[data-read-size] :is(#chat-input,#chat-composer-rich-preview){font-size:var(--read-size)!important}
 html[data-read-size] :is(#pm-composer-input,#pm-app .turn-compose textarea){font-size:max(16px,var(--read-size))!important}
 html[data-read-textfont] :is(#chat-messages,#pm-chat-thread,.task-turn) :is(.msg-content.markdown-body,.live-turn-md,.pm-bubble,.pm-bubble > .markdown-body,.pm-live-md,.msg.user .msg-body,.turn-answer,.turn-user > div,.turn-compose textarea),html[data-read-textfont] :is(#chat-input,#chat-composer-rich-preview,#pm-composer-input){font-family:var(--read-text)!important}

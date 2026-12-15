@@ -572,7 +572,7 @@
       if (!el.clientHeight || el.scrollHeight <= el.clientHeight) continue;
       const bottom = el.scrollHeight-el.scrollTop-el.clientHeight < 6;
       const top = el.getBoundingClientRect().top;
-      const row = !bottom && [...el.querySelectorAll('.msg,.pm-msg,.turn-thread > *')].find(node=>node.getBoundingClientRect().bottom>top);
+      const row = !bottom && [...el.querySelectorAll('.msg-shell,.pm-msg,.turn-thread > *')].find(node=>node.getBoundingClientRect().bottom>top);
       if (bottom || row) anchors.push({el,bottom,row,y:row && row.getBoundingClientRect().top});
     }
     paint(root,values); applied = key;
