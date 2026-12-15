@@ -8,7 +8,7 @@ const { createDrawerBranches } = await import('data:text/javascript;base64,' + B
 let io, calls = [], current = 'a', icons = [];
 globalThis.IntersectionObserver = class { constructor(fn) { io = this; this.fn = fn; } observe() {} disconnect() {} };
 globalThis.document = { createElement: () => ({ setAttribute(k,v) { this[k] = v; } }), querySelector: () => null };
-const rows = ['one','two','remote::one','hidden'].map(sessionId => ({ dataset: {sessionId}, querySelector: s => s.endsWith('title-line') ? { after: icon => icons.push([sessionId,icon['aria-label']]) } : null }));
+const rows = ['one','two','remote::one','hidden'].map(sessionId => ({ dataset: {sessionId}, after: icon => { assert.equal(icon.type,'button'); assert.equal(icon['aria-haspopup'],'dialog'); icons.push([sessionId,icon['aria-label']]); } }));
 const root = { querySelectorAll: s => s.includes('data-session') ? rows : [], contains: () => true };
 const run = () => io.fn(rows.map((target,i) => ({ target, isIntersecting: i < 3 })), io);
 const tick = () => new Promise(r => setImmediate(r));

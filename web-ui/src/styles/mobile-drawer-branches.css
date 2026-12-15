@@ -1,7 +1,11 @@
 .pm-drawer .pm-drawer-branch {
-  display: inline-grid; place-items: center; flex: 0 0 32px; height: 36px; margin: -10px -4px;
+  display: grid; place-items: center; width: 40px; height: 40px; flex: none;
+  position: relative; z-index: 1; margin: -40px 4px 0 auto; padding: 0; background: transparent; border: 0;
   color: var(--pm-gold, var(--brand)); cursor: pointer;
 }
+.pm-drawer .pm-session-row:has(+ .pm-drawer-branch) { padding-inline-end: 46px; }
+.pm-drawer .pm-drawer-branch:focus-visible { outline: 2px solid currentColor; }
+
 .pm-drawer .pm-drawer-branch svg {
   width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round; pointer-events: none;

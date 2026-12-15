@@ -2,16 +2,17 @@
 const glyph = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.25"></circle><circle cx="18" cy="19" r="2.25"></circle><circle cx="18" cy="5" r="2.25"></circle><path d="M6 7.25v5.25a4.5 4.5 0 0 0 4.5 4.5H18M6 7.25v1.5A4.5 4.5 0 0 0 10.5 13H18V7.25"></path></svg>';
 
 function paint(row, data) {
-  const old = row.querySelector('.pm-drawer-branch');
+  const old = row.nextElementSibling?.matches('.pm-drawer-branch') ? row.nextElementSibling : null;
   if (!data) return old?.remove();
   const project = data.projectName || data.repositoryName || 'Workspace';
   const label = `Working on ${project}, branch ${data.branch}`;
   if (old?.getAttribute('aria-label') === label) return;
   old?.remove();
-  const icon = document.createElement('span');
+  const icon = document.createElement('button');
   icon.className = 'pm-drawer-branch';
   icon.innerHTML = glyph;
-  icon.setAttribute('role', 'img');
+  icon.type = 'button';
+  icon.setAttribute('aria-haspopup', 'dialog');
   icon.setAttribute('aria-label', label);
   icon.title = label;
   icon.onclick = event => {
@@ -28,7 +29,7 @@ function paint(row, data) {
     document.body.append(dialog);
     dialog.showModal();
   };
-  row.querySelector('.pm-session-title-line')?.after(icon);
+  row.after(icon);
 }
 
 export function createDrawerBranches({ parseTargetNamespacedId, mobileGatewayFetch, gatewayFetchJson, getGateway, scope }) {
