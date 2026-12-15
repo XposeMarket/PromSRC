@@ -102,7 +102,7 @@ async function apiRequest(path, opts = {}) {
   const candidates = buildApiCandidateUrls(path);
   let lastError = null;
   const timeoutMs = Number(opts.timeoutMs || 10000);
-  const { timeoutMs: _timeoutMs, dedupe: _dedupe, ...fetchOpts } = opts;
+  const { timeoutMs: _timeoutMs, dedupe: _dedupe, singleAttempt, ...fetchOpts } = opts;
   const parentSignal = fetchOpts.signal;
   const body = fetchOpts.body;
   const shouldStringifyBody = body
@@ -144,6 +144,7 @@ async function apiRequest(path, opts = {}) {
         headers: mergedHeaders,
         signal: controller.signal,
       });
+      if (r.status === 304 && fetchOpts.headers?.['If-None-Match']) return { notModified: true };
       if (!r.ok) {
         const body = await r.text().catch(() => '');
         throw new Error(`API ${r.status}: ${getApiErrorMessage(body)}`);
@@ -152,7 +153,7 @@ async function apiRequest(path, opts = {}) {
     } catch (err) {
       if (parentSignal?.aborted) throw err;
       lastError = err?.name === 'AbortError' ? new Error('Request timed out') : err;
-      if (!shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
+      if (singleAttempt || !shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
     } finally {
       clearTimeout(timeout);
       parentSignal?.removeEventListener?.('abort', onParentAbort);

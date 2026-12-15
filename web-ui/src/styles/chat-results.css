@@ -61,3 +61,27 @@ html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-c
 html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble)::after {
   content:none!important;
 }
+
+/* Scoped conversation inside Tasks, never the active chat. */
+.task-turn {display:flex;flex-direction:column;min-width:0;gap:10px;color:var(--text);font:inherit;overflow-wrap:anywhere}
+.task-turn :is([role=status],[role=alert],.turn-event,.turn-summary){font-size:13px;line-height:1.55;color:var(--muted)}
+.task-turn :is([role=status],[role=alert]):empty {display:none}
+.task-turn .turn-thread{display:flex;flex-direction:column;gap:14px;max-height:54dvh;overflow:auto;overscroll-behavior:contain;padding:5px 4px;min-width:0;font-size:14px;line-height:1.55}
+.task-turn .turn-thread>*{flex:none;min-width:0;max-width:100%}
+.task-turn .turn-thread .turn-user{align-self:flex-end;max-width:90%;margin:0;padding:0;display:block;width:fit-content}
+.task-turn .turn-user :is(.msg-body,.pm-bubble){white-space:pre-wrap;max-width:100%;padding:10px 14px;border:0!important;box-shadow:none!important;border-radius:18px;background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text);font-size:14px}
+.task-turn .turn-user :is(.msg-body,.pm-bubble)::before,.task-turn .turn-user :is(.msg-body,.pm-bubble)::after{content:none!important}
+.task-turn .turn-answer{font-size:14px;line-height:1.6;color:var(--text)}
+.task-turn .turn-thread summary{display:flex;align-items:center;gap:8px;cursor:pointer;min-height:40px!important;color:var(--text)}
+.task-turn summary::before{content:'›';font-size:19px;color:var(--muted)}
+.task-turn details[open]>summary::before{transform:rotate(90deg)}
+.task-turn .turn-compose{display:flex;align-items:end;gap:8px;padding:6px 6px 6px 14px;border-radius:23px;background:color-mix(in srgb,var(--text) 7%,transparent);border:1px solid var(--line)}
+.task-turn .turn-compose textarea{min-width:0;flex:1;resize:vertical;padding:10px 0;max-height:140px;color:var(--text);border:none;background:transparent;font:inherit;font-size:16px;line-height:24px}
+.task-turn .turn-compose button,.task-turn .turn-more{border:none;border-radius:24px;min-width:44px;min-height:44px;background:var(--text);color:var(--panel);font:inherit;font-weight:600;cursor:pointer}
+.task-turn .turn-compose button{font-size:22px}.task-turn button:disabled{opacity:.45;cursor:default}
+.task-turn :focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.task-turn .turn-compose:focus-within{outline:2px solid var(--brand);outline-offset:2px}
+.task-turn .turn-compose textarea:focus{outline:none;resize:none}
+.task-turn .tool-activity-tool-icon{width:16px;height:16px;flex:none}
+.task-turn .turn-compose{scroll-margin-bottom:calc(96px + env(safe-area-inset-bottom))}
+@media(max-width:640px){.task-turn .turn-thread summary{min-height:44px!important}.task-turn .turn-thread{max-height:45dvh}}

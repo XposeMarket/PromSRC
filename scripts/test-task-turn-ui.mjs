@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { taskTurnRows, turnHost } from '../web-ui/src/features/tasks/task-turn-view.js';
+const rows = [{kind:'request',text:'<img onerror=bad>'},{kind:'tool',text:'Read',call:'a'},{kind:'tool',text:'Read',call:'b'},{kind:'result',text:'ok',call:'b'},{kind:'steer',text:'change'},{kind:'answer',text:'done'}];
+for(const phone of [true,false]) {
+ const html=taskTurnRows(rows,phone,s=>s);
+ assert(!html.includes('<img'));assert(html.includes('&lt;img'));assert(html.includes(phone?'pm-bubble':'msg-body'));
+ assert(html.indexOf('change')>html.indexOf('Read'));assert(html.indexOf('done')>html.indexOf('change'));
+ assert.equal((html.match(/<details/g)||[]).length,2);assert(html.includes('ok'));
+ assert(!turnHost({id:'chat-plan:r',status:'complete',runtimeId:'r'}).includes('textarea'));
+ assert(turnHost({id:'chat-plan:r',status:'running',runtimeId:'r'}).includes('textarea'));
+ assert(!turnHost({id:'chat-plan:r',status:'running',runtimeId:'wrong'}).includes('textarea'));
+}
+console.log('PASS turn roles, escaped text, independent paired tools, immutable and stale composer');
+
+import { readFileSync } from 'node:fs';
+const read = file => readFileSync(new URL('../'+file,import.meta.url),'utf8');
+for (const [page,entry] of [['index','desktop'],['mobile','mobile']]) {
+  const html = read(`web-ui/${page}.html`).replace(/<!--[\s\S]*?-->/g,'');
+  const links = [...html.matchAll(/<link\b[^>]*\bhref=["']\/?src\/styles\/([^"'?#]+\.css)/gi)].map(m=>m[1]);
+  const css = read(`web-ui/src/styles/${entry}-entry.css`).replace(/\/\*[\s\S]*?\*\//g,'');
+  const imports = [...css.matchAll(/@import\s+['"]\.\/([^'"]+\.css)['"]/g)].map(m=>m[1]);
+  assert(links.includes('chat-results.css')); assert.deepEqual(imports,links,`${entry} production CSS order`);
+  if (process.argv.includes('--built')) {
+    const built = read(`generated/public-web-ui/${page}.html`);
+    const file = built.match(new RegExp(`build/styles/${entry}-[\\w-]+\\.css`))?.[0];
+    assert(file); const bundle = read('generated/public-web-ui/'+file);
+    for(const selector of ['.turn-compose','.p1-change-log',entry==='mobile'?'.pm-msg.from-user':'.msg.user']) assert(bundle.includes(selector),selector);
+  }
+  console.log(entry,links.length,'stylesheets in order');
+}

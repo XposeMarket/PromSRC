@@ -2,7 +2,9 @@ import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js'
 import { syncPhoneFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 
-import { renderTaskTool, renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
+import { api } from '../api.js';
+import { turnHost, mountTurn, retainTurn } from '../features/tasks/task-turn-view.js';
+import { renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
 import { preserveRequestCards } from '../features/tasks/preserve-request-cards.js';
 
 
@@ -350,20 +352,6 @@ function _pmRenderLiveCard(t, { isOpen = false, body = '' } = {}) {
   </article>`;
 }
 
-function _pmRenderActivity(rows, taskId) {
-  if (!rows.length) return '<div class="pm-card-body">No activity recorded yet.</div>';
-  return `<div class="pm-lr-activity" data-pm-task-journal>${rows.map((row, idx) => {
-    const time = row.t ? `<span class="pm-lr-act-time">${escapeHtml(_formatTimeAgo(row.t))}</span>` : '';
-    if (row.type === 'hidden') {
-      return `<details class="pm-lr-hidden"><summary>Hiding ${row.count} update${row.count === 1 ? '' : 's'} · Show</summary>${row.rows.map(r => `<div class="pm-lr-act is-status">${escapeHtml(String(r.text || r.kind || '').slice(0, 240))}</div>`).join('')}</details>`;
-    }
-    if (row.type === 'tool') {
-      return renderTaskTool(row, _renderMobileMarkdown, time, `${taskId}:${idx}`);
-    }
-    if (row.type === 'error') return `<div class="pm-lr-act is-error"><div class="pm-lr-act-line"><strong>Error</strong>${row.name ? ` <code>${escapeHtml(row.name)}</code>` : ''}${time}</div><div>${escapeHtml(String(row.text || '').slice(0, 400))}</div></div>`;
-    return `<div class="pm-lr-act is-status"><div class="pm-lr-act-line">${escapeHtml(String(row.text || '').slice(0, 300))}${time}</div></div>`;
-  }).join('')}</div>`;
-}
 
 function _pmRenderProgressList(progress) {
   if (!progress.total) return '<div class="pm-card-body">No plan steps recorded yet.</div>';
@@ -379,7 +367,7 @@ function _pmRenderTaskDetail(listTask, detail, detailEvidence, tab) {
   const tabs = ['overview', 'activity', 'evidence'].map(key => `<button type="button" class="${tab === key ? 'active' : ''}" data-task-tab="${key}" data-task-id="${id}">${key[0].toUpperCase()}${key.slice(1)}</button>`).join('');
   let content = '';
   if (tab === 'activity') {
-    content = `<section>${_pmRenderActivity(view.activity, merged.id)}</section>`;
+    content = turnHost(merged);
   } else if (tab === 'evidence') {
     const artifacts = view.artifacts.length ? `<section><div class="pm-card-head">Artifacts</div><ul class="pm-lr-artifacts">${view.artifacts.map(a => `<li>${escapeHtml(String(a?.path || a?.name || a || '').slice(0, 240))}</li>`).join('')}</ul></section>` : '';
     content = `<section><div class="pm-card-head">Evidence</div>${_pmRenderTaskEvidence(view.evidence)}</section>${artifacts}`;
@@ -507,6 +495,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       nearBottom: (journalEl.scrollHeight - journalEl.scrollTop - journalEl.clientHeight) < 48,
     } : null;
 
+    const restoreTurn = retainTurn(listEl);
     const restoreTools = rememberTaskTools(listEl);
     const restoreRequestCards = preserveRequestCards(listEl, nyEntries);
     listEl.innerHTML = visibleTasks.map(t => {
@@ -525,7 +514,9 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       listEl.insertAdjacentHTML('afterbegin', nyEntries.map(nyEntryHtml).join(''));
     }
     restoreRequestCards();
+    restoreTurn();
     restoreTools();
+    mountTurn(listEl, api, _renderMobileMarkdown, true);
     wireNyEntries();
     wireTaskCards();
     const nextJournal = listEl.querySelector('[data-pm-task-journal]');
