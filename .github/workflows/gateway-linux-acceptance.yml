@@ -1,0 +1,56 @@
+name: Gateway Linux acceptance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/gateway-linux-acceptance.yml'
+      - 'scripts/test-gateway-*.mjs'
+      - 'scripts/gateway-load-app.cjs'
+      - 'src/gateway/resources/**'
+      - 'src/gateway/process/**'
+      - 'src/gateway/lifecycle.ts'
+      - 'src/gateway/runtime/gateway-handoff*'
+  push:
+    branches: [fix/load-acceptance]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Assemble pending dependencies for the CI proposal only
+        if: github.event_name == 'pull_request' && github.head_ref == 'ci/gateway-linux-acceptance'
+        run: |
+          git -c user.name=acceptance -c user.email=fixture@example.invalid merge --no-edit --no-ff 2bd62b03799432fb8c0e18cbf0280def7b02a410 179febc24f006b43c2e875bff3c1949685927eee 6aa58f06d5235b4ab85ecb29b41c38bd13c4ff18
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install test runtime
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm rebuild node-pty electron --ignore-scripts=false
+          npx --no-install playwright install --with-deps webkit
+      - name: Build from source
+        run: |
+          npm run sync:web-ui
+          npm run build:backend
+      - name: Registry, terminal ownership and process history
+        run: |
+          node --import tsx src/gateway/resources/registry-handoff.regression.ts
+          node --import tsx src/gateway/process/store-bootstrap.regression.ts
+          node --import tsx src/gateway/process/store-handoff.regression.ts
+          node --import tsx scripts/bench-registry-migration.ts
+          npm run test:gateway-handoff-safe-abort
+          npm run test:gateway-restart-churn
+      - name: Six migrations and mobile question in isolated Electron and WebKit
+        run: xvfb-run -a node scripts/gateway-load-app.cjs
+      - name: Seven live runtimes
+        run: node scripts/test-gateway-handoff-e2e.mjs --seven
+      - name: Hung predecessor
+        run: node scripts/test-gateway-handoff-e2e.mjs --hung
