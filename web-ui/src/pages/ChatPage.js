@@ -6865,6 +6865,7 @@ let lastSavedChatSessions = null;
 // Without it the same content re-ran full save -> compact -> minimal on every
 // flush (a ~120 ms freeze every few seconds while the quota stayed full).
 let lastQuotaLimitedChatSessions = null;
+let quotaRetryAfter = 0;
 const chatSessionsSaveScheduler = createSessionPersistenceScheduler({ save: saveChatSessions });
 function scheduleSaveChatSessions(options) { chatSessionsSaveScheduler.schedule(options); }
 function flushChatSessionsSave() { chatSessionsSaveScheduler.flush(); }
@@ -6873,13 +6874,14 @@ function saveChatSessions() {
   let serialized = null;
   try {
     serialized = JSON.stringify(sanitized);
-    if (serialized === lastSavedChatSessions || serialized === lastQuotaLimitedChatSessions) return;
+    if (serialized === lastSavedChatSessions || (serialized === lastQuotaLimitedChatSessions && Date.now() < quotaRetryAfter)) return;
     localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
     lastSavedChatSessions = serialized;
     lastQuotaLimitedChatSessions = null;
   } catch (err) {
     if (err && (err.name === 'QuotaExceededError' || /quota/i.test(String(err.message || err)))) {
       lastQuotaLimitedChatSessions = serialized;
+      quotaRetryAfter = Infinity; // A compact save is durable; only total failure needs another attempt.
       // The background-agent cache is rebuildable from the gateway; shrink it
       // before truncating the durable session index.
       if (serialized && releaseBackgroundAgentWorkQuota() > 0) {
@@ -6921,6 +6923,7 @@ function saveChatSessions() {
           lastSavedChatSessions = minimalSerialized;
           // Emergency index is durable only; leave live history intact.
         } catch (minimalErr) {
+          quotaRetryAfter = Date.now() + 30_000; // Retry unchanged content on a later flush, not every tick.
           console.error('[ChatPage] unable to persist chat sessions after quota compaction; continuing without local persistence.', minimalErr);
         }
       }

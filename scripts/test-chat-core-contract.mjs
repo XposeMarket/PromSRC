@@ -9,6 +9,16 @@ async function importSource(relativePath) {
   return import(pathToFileURL(path.join(root, relativePath)).href);
 }
 
+// Exercise the actual persistence ladder with a controllable clock and quota.
+{
+  const source = fs.readFileSync(path.join(root, 'web-ui/src/pages/ChatPage.js'), 'utf8');
+  const ladder = source.slice(source.indexOf('let lastSavedChatSessions ='), source.indexOf('function isSessionTitleCommandMessage'));
+  let now = 1, attempts = 0, saved;
+  const flush = new Function('window', 'localStorage', 'Date', 'console', 'createSessionPersistenceScheduler', 'sanitizeChatSessionsForStorage', 'releaseBackgroundAgentWorkQuota', 'CHAT_SESSIONS_KEY', ladder + '\nreturn saveChatSessions;')(
+    {chatSessions:[{id:'retry'}]}, {setItem(_, s){ attempts++; if (now < 100) throw new Error('quota'); saved = s; }}, {now:()=>now}, {warn(){},error(){}}, ()=>({}), s=>s, ()=>0, 'test');
+  flush(); flush(); assert.equal(attempts, 3);
+  now += 31000; flush(); flush(); assert.equal(attempts, 4); assert.equal(JSON.parse(saved)[0].id, 'retry');
+}
 const pairs = [
   ['web-ui/src/features/chat/core/final-response.js', 'generated/public-web-ui/static/features/chat/core/final-response.js'],
   ['web-ui/src/features/chat/core/error-presentation.js', 'generated/public-web-ui/static/features/chat/core/error-presentation.js'],
