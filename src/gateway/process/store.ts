@@ -281,6 +281,7 @@ export class ProcessRunStore {
     }));
   }
 
+  private scanStartedAt = Date.now();
   private async restore(names: string[]): Promise<boolean> {
     const saved = await readIdentities(this.rootDir, new Set(names));
     if (!saved) return false;
@@ -293,6 +294,15 @@ export class ProcessRunStore {
         if (!r || !this.matches(r, rows.get(r.runId))) return false;
         checked.push(r);
       }
+    }
+    // An externally replaced historical record can change both rank and owner.
+    // Reconcile before publishing any session index; never parse all logs synchronously.
+    const older = Array.from(rows.keys()).slice(newest.length);
+    for (let i = 0; i < older.length; i += 64) {
+      await Promise.all(older.slice(i, i + 64).map(async id => {
+        const stat = await fs.promises.stat(this.recordPath(id)).catch(() => null);
+        if (!stat || Math.max(stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs) >= saved.scannedAt) rows.delete(id);
+      }));
     }
     const missing = names.filter(name => !rows.has(name.slice(0, -5)));
     const order: string[] = [];
@@ -314,7 +324,7 @@ export class ProcessRunStore {
 
   private async saveIndex(): Promise<void> {
     if (this.index.size < 1000) return;
-    await saveIdentities(this.rootDir, this.sortedOrder().slice(), this.index);
+    await saveIdentities(this.rootDir, this.sortedOrder().slice(), this.index, this.scanStartedAt);
   }
 
   private async scan(names: string[]) {

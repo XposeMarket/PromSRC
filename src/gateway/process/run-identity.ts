@@ -19,7 +19,11 @@ export async function readIdentities(root: string, names: Set<string>) {
     const text = await fs.promises.readFile(target, 'utf8');
     const hash = crypto.createHash('sha256');
     const rows = new Map<string, RunIdentity>();
-    let offset = 0, removed = 0, last = Infinity;
+    const header = text.slice(0, text.indexOf('\n') + 1);
+    const scannedAt = Number(header);
+    if (!Number.isSafeInteger(scannedAt) || scannedAt <= 0 || scannedAt > Date.now()) return;
+    hash.update(header);
+    let offset = header.length, removed = 0, last = Infinity;
     while (offset < text.length) {
       const end = text.indexOf('\n', offset);
       if (end < 0) break;
@@ -41,11 +45,11 @@ export async function readIdentities(root: string, names: Set<string>) {
       await yieldTurn();
     }
     if (hash.digest('hex') !== text.slice(offset)) return;
-    return { rows, removed };
+    return { rows, removed, scannedAt };
   } catch { return; }
 }
 
-export async function saveIdentities(root: string, ids: string[], entries: Map<string, RunIdentity>) {
+export async function saveIdentities(root: string, ids: string[], entries: Map<string, RunIdentity>, scannedAt: number) {
   const target = path.join(root, file);
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   let owned = false;
@@ -54,7 +58,10 @@ export async function saveIdentities(root: string, ids: string[], entries: Map<s
     owned = true;
     try {
       const hash = crypto.createHash('sha256');
-      let size = 0, last = Infinity;
+      const header = `${scannedAt}\n`;
+      hash.update(header);
+      await fd.writeFile(header);
+      let size = header.length, last = Infinity;
       for (let i = 0; i < ids.length; i += 2048) {
         const block = [];
         for (const id of ids.slice(i, i + 2048)) {

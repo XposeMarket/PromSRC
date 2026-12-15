@@ -22,8 +22,10 @@ async function main() {
   assert.equal(warm.listRecordsForSession('c3')[0].runId,'r3');
   assert.ok((warm as any).recordCache.has('r2'));
   const data=fs.readFileSync(idx,'utf8');assert.doesNotMatch(data,/PRIVATE_|"r2"/);
-  seed.writeRecord(make(7,'moved'));seed.writeRecord(make(2100));fs.unlinkSync(seed.recordPath('r5'));
+  seed.writeRecord({...make(7,'moved'),startedAt:new Date(1700000002099).toISOString()});seed.writeRecord(make(2100));fs.unlinkSync(seed.recordPath('r5'));
   const next=await boot(); assert.equal(next.listRecords(1)[0].runId,'r2100');assert.equal(next.loadRecord('r5'),null);
+  assert.equal(next.listRecordsForSession('moved')[0]?.runId,'r7');
+  assert.ok(next.listRecords(3).some(r => r.runId === 'r7'));
   assert.equal(next.listRecordsForSession('c7')[0]?.sessionId,'moved');
   seed.writeRecord({...make(10,'private'),codingSessionId:'other'});
   assert.equal((await boot()).listRecordsForSession('c10').length,0);
