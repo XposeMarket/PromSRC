@@ -272,8 +272,15 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       : raw;
     if (serverTurn) {
       if (serverTurn.content === raw.content && serverTurn.role === raw.role && historyMessageMergeKey(serverTurn) === historyMessageMergeKey(raw)) {
-        merged.taskTurnRuntimeId = serverTurn.taskTurnRuntimeId;
-        merged.taskTurnStreamId = serverTurn.taskTurnStreamId;
+        // A binding includes the original row kind and public trace. A compact
+        // client snapshot must not promote a steer to the opening request.
+        for (const field of ['taskTurnRuntimeId', 'taskTurnStreamId', 'workflowPart', 'workflowStreamId',
+          'workflowGroupId', 'workflowBoundarySeq', 'steerEventId', 'clientSteerId', 'messageKind',
+          'interruptionCheckpoint', 'channel', 'liveTraceEntries', 'liveTraceCompacted', 'liveTraceTotalCount',
+          'visibility', 'private', 'hidden', 'internal', 'reasoningKind']) {
+          if (Object.prototype.hasOwnProperty.call(serverTurn, field)) merged[field] = serverTurn[field];
+          else delete merged[field];
+        }
       } else {
         delete merged.taskTurnRuntimeId;
         delete merged.taskTurnStreamId;
