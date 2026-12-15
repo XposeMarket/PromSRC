@@ -35,7 +35,11 @@
   color: var(--gl-text);
   -webkit-tap-highlight-color: transparent;
 }
-.pm-glance-row + .pm-glance-row { border-top: 1px solid var(--gl-line); }
+.pm-glance-card > * + *, .pm-glance-goals .pm-glance-row + .pm-glance-row { border-top: 1px solid var(--gl-line); }
+.pm-glance-goals summary::-webkit-details-marker { display: none; }
+.pm-glance-goals[open] summary .pm-glance-chev { transform: rotate(90deg); }
+.pm-glance-goals > div { max-height: min(25vh, 200px); overflow-y: auto; border-top: 1px solid var(--gl-line); }
+.pm-glance-goals > div button { min-height: 44px; font-size: 13px; justify-content: space-between; overflow-wrap: anywhere; }
 .pm-glance-row:hover, .pm-glance-row:focus-visible { background: color-mix(in srgb, var(--gl-text) 5%, transparent); }
 .pm-glance-row:focus-visible { outline: 2px solid var(--gl-accent); outline-offset: -2px; }
 .pm-glance-lead { flex: none; width: 52px; display: flex; align-items: center; justify-content: center; }

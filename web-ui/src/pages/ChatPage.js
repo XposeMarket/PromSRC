@@ -14836,6 +14836,8 @@ function renderSplitPaneWelcomeHtml(projectWelcome = null) {
 
 // New-chat landing (F2): rows open Tasks; data refreshes each time a new chat renders (30s cache).
 function openNewChatGlanceTarget(event) {
+  const sid = event.target?.closest?.('[data-glance-session]')?.dataset.glanceSession;
+  if (sid) return openPrometheusThreadLink(sid);
   if (glanceTarget(event) && typeof window.setMode === 'function') window.setMode('bgtasks');
 }
 window.openNewChatGlanceTarget = openNewChatGlanceTarget;

@@ -1781,7 +1781,9 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   _installMobileTimestampReveal(threadEl, handleMobileMessageAction);
   threadEl?.addEventListener('click', (event) => {
     // New-chat glance rows (running / needs you) open the Tasks tab.
-    if (event.target?.closest?.('.pm-mobile-empty-chat [data-glance-open]')) window.location.hash = '#mobile/tasks';
+    const goalSession = event.target?.closest?.('.pm-mobile-empty-chat [data-glance-session]')?.dataset.glanceSession;
+    if (goalSession) window.location.hash = `#mobile/chat/${encodeURIComponent(goalSession)}`;
+    else if (event.target?.closest?.('.pm-mobile-empty-chat [data-glance-open]')) window.location.hash = '#mobile/tasks';
   });
   if (requestedSession === MOBILE_CHAT_SESSION_ID) {
     _loadMobileNewChatGlance().catch(() => {});
