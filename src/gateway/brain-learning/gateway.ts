@@ -40,6 +40,31 @@ const fields: Record<string, string[]> = {
   examples: ['id'],
   label: ['id', 'event', 'label'],
 };
+// Trusted text for the native owner window. Bound to the exact case id and
+// version: a stale or mismatched version is refused, never substituted.
+export function preview(svc: Coordinator, id?: string, version?: string) {
+  const s = svc.j.view();
+  const base = { generation: s.gen, mode: s.mode, enabled: s.enabled };
+  if (id === undefined && version === undefined) return base;
+  if (typeof id !== 'string' || typeof version !== 'string' || !id || !version || s.mode === 'off')
+    throw Error('Stale decision');
+  const c = svc.list().find((x) => x.id === id);
+  if (!c || !c.version || c.version !== version) throw Error('Stale decision');
+  return {
+    ...base,
+    case: {
+      id: c.id,
+      version: c.version,
+      lane: c.lane,
+      kind: c.kind,
+      phase: c.phase,
+      target: 'target' in c ? c.target : undefined,
+      before: c.before,
+      after: c.after,
+      reason: c.reason,
+    },
+  };
+}
 export function request(svc: Coordinator, body?: any) {
   const { j } = svc;
   let examples;

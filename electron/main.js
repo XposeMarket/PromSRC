@@ -5474,7 +5474,10 @@ handleTrustedMain('owner-consent:request', async (_event, payload = {}) => {
   // Pairing uses its separate native IPC. Do not expand this bridge to other owner operations.
   if (!routePath.startsWith('/api/secure-access/') && !require('./plugin-owner-transport').pluginOwnerRoute(method, routePath)) throw new Error('This action does not use owner approval.');
   // request() also requires an exact native consent action before opening any window.
-  const header = await ownerConsent.request({ method, path: routePath, body, detail: String(payload?.detail || '') });
+  // Brain decisions: the native window derives its text from the signed body and a
+  // version-bound gateway preview, so renderer-supplied detail is not forwarded.
+  const detail = routePath === '/api/secure-access/brain' ? '' : String(payload?.detail || '');
+  const header = await ownerConsent.request({ method, path: routePath, body, detail });
   return header ? { approved: true, header } : { approved: false };
 });
 handleTrustedMain('owner-consent:status', () => ({ supported: ownerConsent.supported() }));

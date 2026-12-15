@@ -41,6 +41,73 @@ const CONSENT_PATHS = [
   [/^\/api\/pairing\/devices\/[^/]+\/owner-approval$/, 'Let this paired phone approve protected access'],
 ];
 
+// Brain decisions: the window text is derived from the signed body and, for case
+// decisions, from a gateway preview bound to that case id + version. Renderer-supplied
+// detail is never shown for this route.
+const BRAIN_PATH = '/api/secure-access/brain';
+const BRAIN_LANES = { memory: 'Memory', skills: 'Skills', workflow: 'Workflows' };
+const BRAIN_MODES = { off: 'Off', observe: 'Observe', approved: 'Owner approval' };
+const BRAIN_CASE = {
+  apply: 'Apply this Brain change',
+  undo: 'Undo this saved Brain change',
+  decline: 'Decline this Brain suggestion',
+  snooze: 'Snooze this Brain suggestion for 7 days',
+  withdraw: 'Withdraw this Brain handoff',
+  resolve: 'Close this Brain workflow review (no fix is claimed)',
+};
+const BRAIN_OTHER = {
+  configure: 'Change Brain settings',
+  review: 'Run a Brain review now',
+  offers: 'Show recent skill offers for review',
+  reportOffer: 'Report a skill offer as irrelevant',
+  later: 'Show later comparable tasks',
+  assess: 'Record the outcome of a later task',
+  examples: 'Show evidence examples',
+  label: 'Label evidence relevance',
+};
+const clip = (text, n) => { const s = String(text == null ? '' : text); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; };
+const laneNames = (list) => (Array.isArray(list) && list.length ? list.map(l => BRAIN_LANES[l] || 'Unknown lane').join(', ') : 'none');
+function parseBrainBody(body) {
+  let b;
+  try { b = JSON.parse(String(body || '')); } catch { throw new Error('Brain approval request is not valid.'); }
+  if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.action !== 'string' ||
+      !(Object.hasOwn(BRAIN_CASE, b.action) || Object.hasOwn(BRAIN_OTHER, b.action))) throw new Error('Brain approval request is not valid.');
+  return b;
+}
+/** Window text from the signed body plus a gateway preview; never from the renderer. */
+function brainConsentView(b, preview) {
+  if (!preview || typeof preview !== 'object' || preview.generation !== b.generation)
+    throw new Error('Brain review changed. Refresh before approving.');
+  if (Object.hasOwn(BRAIN_CASE, b.action)) {
+    const c = preview.case;
+    if (!c || typeof b.id !== 'string' || typeof b.version !== 'string' || !b.version || c.id !== b.id || c.version !== b.version)
+      throw new Error('Brain review changed. Refresh before approving.');
+    const lines = [`Lane: ${laneNames([c.lane])} \u00b7 ${clip(c.kind, 40)}${c.target ? ` \u00b7 ${clip(c.target, 80)}` : ''}`];
+    if (b.action === 'apply') lines.push(`Current:\n${clip(c.before || '(none)', 600)}`, `After applying:\n${clip(c.after || '(none)', 600)}`);
+    else if (b.action === 'undo') lines.push(`Current:\n${clip(c.after || '(none)', 600)}`, `After undo:\n${clip(c.before || '(none)', 600)}`);
+    else if (c.reason) lines.push(clip(c.reason, 300));
+    return { action: BRAIN_CASE[b.action], lanes: [c.lane], detail: lines.join('\n\n') };
+  }
+  const enabled = Array.isArray(preview.enabled) ? preview.enabled : [];
+  if (b.action === 'configure') {
+    if (!Object.hasOwn(BRAIN_MODES, b.mode) || !Array.isArray(b.enabled) || b.enabled.some(l => !Object.hasOwn(BRAIN_LANES, l)))
+      throw new Error('Brain approval request is not valid.');
+    const lanes = b.mode === 'off' ? [] : [...new Set(b.enabled)];
+    return {
+      action: `Set Brain to ${BRAIN_MODES[b.mode]}`,
+      lanes,
+      detail: `Lanes: ${laneNames(lanes)} (now: ${BRAIN_MODES[preview.mode] || 'unknown'}, ${laneNames(enabled)})` +
+        (b.mode === 'off' ? '\n\nOff clears review history and undo links. Saved changes stay in place.' : ''),
+    };
+  }
+  const lanes = ['reportOffer', 'offers'].includes(b.action) ? ['skills'] : enabled;
+  const parts = [`Lanes: ${laneNames(lanes)}`];
+  if (b.action === 'reportOffer') parts.push(`Skill: ${clip(b.skill, 80)}`);
+  if (b.action === 'assess') parts.push(`Result: ${clip(b.result, 40)}`);
+  if (b.action === 'label') parts.push(`Label: ${clip(b.label, 40)}`);
+  return { action: BRAIN_OTHER[b.action], lanes, detail: parts.join('\n') };
+}
+
 function consentAction(method, routePath) {
   if (String(method).toUpperCase() !== 'POST') return '';
   const hit = CONSENT_PATHS.find(([re]) => re.test(routePath));
@@ -73,8 +140,8 @@ body{margin:0;font:14px system-ui,sans-serif;background:#111;color:#eee;display:
 h1{font-size:16px;margin:0}p{margin:0;color:#bbb}canvas{background:#222;border-radius:8px}
 input{font:18px monospace;letter-spacing:4px;padding:8px;border-radius:6px;border:1px solid #555;background:#000;color:#fff;text-transform:uppercase}
 .row{display:flex;gap:8px}button{padding:8px 14px;border-radius:6px;border:1px solid #555;background:#222;color:#eee}
-button.pri{background:#2563eb;border-color:#2563eb}#err{color:#f87171;min-height:1em}</style></head><body>
-<h1>${esc(action)}</h1>${detail ? `<p>${esc(detail)}</p>` : ''}
+button.pri{background:#2563eb;border-color:#2563eb}#err{color:#f87171;min-height:1em}p.d{white-space:pre-wrap;max-height:240px;overflow:auto;color:#ddd}</style></head><body>
+<h1>${esc(action)}</h1>${detail ? `<p class="d">${esc(detail)}</p>` : ''}
 <p>Only you can approve this. Type the code below to confirm. Prom and its tools cannot see this window.</p>
 <canvas id="c" width="260" height="64" aria-hidden="true"></canvas>
 <form id="f" autocomplete="off"><input id="i" maxlength="6" autofocus aria-label="Approval code" spellcheck="false">
@@ -125,18 +192,37 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
     return { ok: true };
   });
 
+  async function brainPreview(b) {
+    const q = Object.hasOwn(BRAIN_CASE, b.action) && typeof b.id === 'string' && typeof b.version === 'string'
+      ? `?id=${encodeURIComponent(b.id)}&version=${encodeURIComponent(b.version)}` : '';
+    try {
+      const res = await fetch(`${getGatewayUrl()}${BRAIN_PATH}/preview${q}`, {
+        redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
+        headers: { Cookie: `prom_sa_owner=${ownerToken}` },
+      });
+      return res.ok ? await res.json() : null;
+    } catch { return null; }
+  }
   /** Returns a consent header value, or null when the human cancelled/failed/timed out. */
   async function request({ method, path: routePath, body, detail }) {
-    const action = consentAction(method, String(routePath || ''));
+    let action = consentAction(method, String(routePath || ''));
     if (!action) throw new Error('This action does not use owner approval.');
     if (!supported()) throw new Error('Owner approval is unavailable while remote debugging is enabled.');
     if (active) throw new Error('Another owner approval is already open.');
+    let shown = String(detail || '').slice(0, 160);
+    if (String(method).toUpperCase() === 'POST' && routePath === BRAIN_PATH) {
+      // The signed body decides what is shown; the renderer's description is discarded.
+      const b = parseBrainBody(body);
+      const view = brainConsentView(b, await brainPreview(b));
+      action = view.action;
+      shown = view.detail;
+    }
     // Lock desktop automation BEFORE the window exists. If the gateway did not accept the lock, fail closed.
     if (!(await postLock(true))) throw new Error('Owner approval could not lock desktop automation.');
     const code = randomCode();
     const parent = getParent && getParent();
     const window = new BrowserWindow({
-      width: 420, height: 380, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      width: 420, height: routePath === BRAIN_PATH ? 560 : 380, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       title: WINDOW_TITLE, alwaysOnTop: true, show: false, autoHideMenuBar: true, backgroundColor: '#111111',
       parent: parent && !parent.isDestroyed() ? parent : undefined, modal: !!(parent && !parent.isDestroyed()),
       webPreferences: { preload: path.join(__dirname, 'owner-consent-preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false },
@@ -158,10 +244,10 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
       active = { window, code, attempts: 0, finish };
       window.on('closed', () => finish(false));
       window.once('ready-to-show', () => { if (!window.isDestroyed()) { window.show(); window.focus(); } });
-      window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(consentHtml(action, String(detail || '').slice(0, 160), code))).catch(() => finish(false));
+      window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(consentHtml(action, shown, code))).catch(() => finish(false));
     });
   }
   return { supported, request: args => exclusive(() => request(args)), withPluginLock, isOpen: () => reserved, windowTitle: WINDOW_TITLE };
 }
 
-module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, WINDOW_TITLE, CONSENT_PATHS };
+module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, brainConsentView, parseBrainBody, WINDOW_TITLE, CONSENT_PATHS };

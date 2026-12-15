@@ -17,6 +17,7 @@ async function main() {
     token = randomBytes(32).toString('hex'),
     base = '/api/secure-access/brain';
   app.use(express.json({ verify: (req: any, _res, b) => (req.rawBody = b) }));
+  app.post('/api/owner-consent/lock', (_req, res) => res.json({ ok: true }));
   setConsentKeySourceForTests(() => token);
   const proof = {
     ownerToken: () => token,
@@ -78,6 +79,107 @@ async function main() {
     assert.equal((await call('paired-owner', apply)).status, 200);
     assert.equal((await call('paired-owner', apply)).status, 409);
     assert(fs.readFileSync(path.join(root, 'USER.md'), 'utf8').includes('Use Celsius'));
+
+    // Native owner window: text comes from the signed body and a version-bound
+    // gateway preview. Renderer-supplied detail is ignored and cannot widen consent.
+    const { createOwnerConsent } = require('../../../electron/owner-consent.js');
+    const handlers = new Map<string, any>();
+    let shown = '';
+    let windows = 0;
+    class FakeWindow {
+      d = false;
+      webContents = { setWindowOpenHandler() {}, on() {} };
+      constructor() {
+        windows++;
+      }
+      setContentProtection() {}
+      on() {}
+      once() {}
+      isDestroyed() {
+        return this.d;
+      }
+      destroy() {
+        this.d = true;
+      }
+      async loadURL(u: string) {
+        shown = decodeURIComponent(u.slice(u.indexOf(',') + 1));
+        const code = /const k="([A-Z0-9]{6})"/.exec(shown)![1];
+        setImmediate(() => handlers.get('owner-consent:submit')({ sender: this.webContents }, code));
+      }
+    }
+    const native = createOwnerConsent({
+      BrowserWindow: FakeWindow,
+      app: { commandLine: { hasSwitch: () => false } },
+      ipcMain: { handle: (name: string, fn: any) => handlers.set(name, fn) },
+      ownerToken: token,
+      getGatewayUrl: () => origin,
+      getParent: () => null,
+    });
+    const id2 = j.admit({ origin: 'owner', session: 's', turn: 'b', task: 'b', stamp: 2, message: 'Use metric units by default' })!;
+    sources.set(id2, 'Use metric units by default');
+    j.finish(id2, { errors: [], offered: [], read: [], outcome: 'unknown' });
+    const g2 = j.view().gen;
+    const listed: any = await (await call('paired-owner', { action: 'review', generation: g2 })).json();
+    const target = listed.cases.find((c: any) => c.phase === 'open' && c.after.includes('Use metric'));
+    assert(target, 'a reviewable memory case exists');
+    const applyBody = { action: 'apply', generation: g2, id: target.id, version: target.version };
+    const declineBody = { action: 'decline', generation: g2, id: target.id, version: target.version };
+    const profile = () => fs.readFileSync(path.join(root, 'USER.md'), 'utf8');
+    const before = profile();
+    // 1. The renderer claims "apply" but the signed body is a decline: the window shows the decline.
+    const declineHeader = await native.request({
+      method: 'POST',
+      path: base,
+      body: JSON.stringify(declineBody),
+      detail: 'Apply: remember Use metric units by default',
+    });
+    assert(shown.includes('Decline this Brain suggestion'));
+    assert(!shown.includes('Apply: remember'), 'renderer detail is never shown for Brain decisions');
+    assert(shown.includes('Lane: Memory'));
+    // 2. That consent cannot authorize a different operation (apply) on the same case.
+    const swapped = await call('desktop', applyBody, declineHeader);
+    assert.equal(swapped.status, 403, 'consent for a decline cannot authorize an apply');
+    assert.equal(profile(), before);
+    // 3. A forged or stale version opens no window and mints no consent.
+    const opened = windows;
+    await assert.rejects(
+      native.request({ method: 'POST', path: base, body: JSON.stringify({ ...applyBody, version: 'forged' }), detail: '' }),
+      /changed/,
+    );
+    await assert.rejects(
+      native.request({ method: 'POST', path: base, body: JSON.stringify({ ...applyBody, generation: 'old' }), detail: '' }),
+      /changed/,
+    );
+    assert.equal(windows, opened, 'no approval window for a mismatched preview');
+    assert.equal((await call('desktop', undefined, '', base + '/preview?id=' + target.id + '&version=forged')).status, 409);
+    assert.equal((await call('agent', undefined, '', base + '/preview')).status, 403);
+    // 4. The apply window shows the exact change from the gateway preview, not renderer text.
+    const applyHeader = await native.request({
+      method: 'POST',
+      path: base,
+      body: JSON.stringify(applyBody),
+      detail: 'Snooze this suggestion',
+    });
+    assert(shown.includes('Apply this Brain change'));
+    assert(shown.includes('After applying:') && shown.includes('Use metric units by default'));
+    assert(!shown.includes('Snooze this suggestion'));
+    // Settings: heading and lanes come from the body.
+    await assert.rejects(
+      native.request({ method: 'POST', path: base, body: JSON.stringify({ action: 'configure', generation: g2, mode: 'root', enabled: [] }), detail: '' }),
+      /not valid/,
+    );
+    await native.request({
+      method: 'POST',
+      path: base,
+      body: JSON.stringify({ action: 'configure', generation: g2, mode: 'observe', enabled: ['memory'] }),
+      detail: 'Turn Brain off',
+    });
+    assert(shown.includes('Set Brain to Observe') && shown.includes('Lanes: Memory ('));
+    assert(!shown.includes('Turn Brain off'));
+    const applied = await call('desktop', applyBody, applyHeader);
+    assert.equal(applied.status, 200);
+    assert(profile().includes('Use metric units by default'));
+    console.log('PASS native consent: body-derived action and lanes, version-bound preview, mismatched detail cannot authorize');
     console.log(
       'PASS HTTP: no plain, agent, timer or channel authority; exact desktop proof, paired owner, replay and scope fences',
     );
