@@ -16,3 +16,7 @@ data.set(key,snapshot);listeners.storage({key});assert.equal(attrs.get('data-rea
 r.save({},snapshot);assert.equal(data.size,0);assert.equal(attrs.size,0);
 ctx.localStorage.setItem=()=>{throw Error('denied')};assert.throws(()=>r.save({size:'17'},null));assert.equal(attrs.size,0);
 console.log('PASS reading defaults, conflict, blocked storage, invalid input, reset and resume');
+const css=fs.readFileSync('web-ui/src/styles/refined-markdown.css','utf8');
+const chat=fs.readFileSync('web-ui/src/pages/ChatPage.js','utf8');
+assert(chat.includes('class="msg-shell ${displayRole}'));
+assert(css.includes('#chat-messages > .msg-shell'),'density must reach the actual desktop message wrapper');
