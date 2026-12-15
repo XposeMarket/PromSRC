@@ -9000,6 +9000,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   input?.addEventListener('blur', () => setTimeout(updateComposerExpandedState, 0));
   input?.addEventListener('scroll', () => _pmUpdateComposerRichPreview(page, input));
   input?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || (e.key === 'Enter' && e.repeat)) return;
     const skillSuggestions = _pmSkillComposerSuggestions(input);
     const suggestions = skillSuggestions.length ? skillSuggestions : _pmSlashCommandSuggestions(input);
     const popoverOpen = !page.querySelector('#pm-chat-slash-popover')?.hidden && suggestions.length > 0;
@@ -9105,11 +9106,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     syncMobileSideSheetViewport();
   });
   sideInput?.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      if (typeof sideComposer?.requestSubmit === 'function') sideComposer.requestSubmit();
-      else sideComposer?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-    }
+    // As in main phone chat, Return creates a line. Only the explicit Send submits.
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     if (event.key === 'Escape') closeMobileSideChatSheet();
   });
   sideThreadEl?.addEventListener('click', (event) => {
