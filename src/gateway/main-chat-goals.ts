@@ -302,7 +302,7 @@ function statusLine(goal: MainChatGoalState | null): string {
   return bits.join('\n');
 }
 
-export function handleMainChatGoalCommand(sessionId: string, message: string): MainChatGoalCommandResult {
+export function handleMainChatGoalCommand(sessionId: string, message: string, source: 'manual' | 'startup' = 'manual'): MainChatGoalCommandResult {
   const policy = resolveMainChatGoalPolicy();
   const raw = String(message || '').trim();
   if (!/^\/goal(?:\s|$)/i.test(raw)) {
@@ -343,7 +343,7 @@ export function handleMainChatGoalCommand(sessionId: string, message: string): M
         pausedReason: undefined,
         blockedReason: undefined,
         failureReason: undefined,
-        consecutiveRuntimeFailures: 0,
+        consecutiveRuntimeFailures: source === 'startup' ? goal.consecutiveRuntimeFailures : 0,
         restartCheckpoint: goal.restartCheckpoint ? {
           ...goal.restartCheckpoint,
           phase: 'resuming',
@@ -810,6 +810,7 @@ export function buildMainChatGoalContinuationPrompt(goal: MainChatGoalState): st
     'This autonomous goal turn uses the normal main-chat tool route. Core tools such as request_tool_category, skill_list, skill_read, and declare_plan are available; complete_plan_step is injected after declare_plan or when a stored manual plan is resumed. If the current step needs tools that are not currently visible, call request_tool_category with the right category before describing tool use. For workspace files/directories/builds/games, use request_tool_category({"category":"workspace_write","scope":"turn"}) when workspace_read/workspace_edit/workspace_run tools are needed. If the active workspace mode is terminal-first and native file wrappers are unavailable, use workspace_run (or run_command/terminal) and rely on its workspace change result for evidence. Do not narrate or claim a tool call unless you actually call the tool.',
     '',
     'Goal continuation note:',
+    ...(goal.consecutiveRuntimeFailures ? ['Do not replay completed actions. Verify persisted results and reconcile uncertain side effects read-only before continuing.'] : []),
     goal.nextStepDirective || '(Continue the most useful concrete work toward the goal.)',
     '',
     'Last lifecycle reason:',
@@ -1177,13 +1178,24 @@ export function recordMainChatGoalContinuationBoundary(
   return { goal, shouldContinue: shouldContinue && goal?.status === 'active', reason: decisionReason };
 }
 
-export function recordMainChatGoalRuntimeFailure(sessionId: string, expectedGoalId: string, reason: string): MainChatGoalState | null {
+export function recordMainChatGoalRuntimeFailure(sessionId: string, expectedGoalId: string, reason: string, kind: 'runtime' | 'empty_response' = 'runtime'): MainChatGoalState | null {
   const policy = resolveMainChatGoalPolicy();
   return updateMainChatGoal(sessionId, (goal) => {
     if (!goal || goal.id !== expectedGoalId || goal.status !== 'active') return goal;
     const failures = goal.consecutiveRuntimeFailures + 1;
     const failed = failures >= policy.maxConsecutiveRuntimeFailures;
     const now = Date.now();
+    if (kind === 'empty_response') {
+      // No plan step failed. Keep the same iteration, evidence and open plan.
+      const detail = `${reason} (${failures}/${policy.maxConsecutiveRuntimeFailures}).`;
+      const directive = 'Verify the latest receipts and current state before acting. Never replay completed writes, sends or commands. Reconcile uncertain effects read-only; if unverifiable, block rather than duplicate them. Continue the first unfinished step.';
+      return {
+        ...goal, consecutiveRuntimeFailures: failures, updatedAt: now,
+        lastReason: detail, lastVerdict: failed ? 'failed' : 'continue',
+        nextStepDirective: directive,
+        ...(failed ? { status: 'failed' as const, failureReason: `${detail} Automatic recovery exhausted. Use /goal resume to retry.` } : {}),
+      };
+    }
     const resumablePlan = findResumableGoalTurnPlan(goal);
     const turnNumber = Number(resumablePlan?.turnNumber || 0) || goal.turnsUsed + 1;
     const plans = Array.isArray(goal.turnPlans) ? [...goal.turnPlans] : undefined;
