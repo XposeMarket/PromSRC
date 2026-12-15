@@ -451,7 +451,7 @@ function _renderBrainCards() {
           <div style="font-size:12px;color:var(--muted);margin-bottom:5px">${escHtml(job.description || '')}</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:11px;color:var(--muted);margin-bottom:5px">
             <div><strong>Next:</strong> ${nextRun}</div>
-            <div><strong>Last:</strong> ${lastRun}${lastOutcome(job) ? ` · ${lastOutcome(job)}` : ''}</div>
+            <div><strong>Last:</strong> ${lastRun}</div>
           </div>
           <div style="font-size:11px;color:var(--muted)">${job.schedule || ''}</div>
           ${extra}

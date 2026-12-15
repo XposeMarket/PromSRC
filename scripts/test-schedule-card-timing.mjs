@@ -5,3 +5,13 @@ for(const [cron,expected] of [['0 9 * * 1-5','Weekdays at 9:00 AM'],['15 0 * * 0
 assert.match(scheduleTiming({run_at:'2026-07-01T16:00:00Z',timezone:'America/New_York'}),/12:00 PM.*America\/New_York/);
 assert.equal(scheduleTiming({}),'Manual schedule');assert.equal(lastOutcome({last_error:'private detail'}),'Failed');assert.equal(lastOutcome({last_run:123}), '');
 console.log('PASS schedule card cadence, timezone, unknown rules and outcomes');
+
+// Aborts have an explanation in lastError; that is not a second outcome.
+import { readFileSync } from 'node:fs';
+const page = readFileSync(new URL('../web-ui/src/pages/SchedulePage.js',import.meta.url),'utf8');
+const render = new Function('brainStatus','escHtml','_toggleHtml','lastOutcome',page.slice(page.indexOf('function _renderBrainCards()'),page.indexOf('// --- CRON JOB CARDS'))+';return _renderBrainCards();');
+for (const outcome of ['aborted','failed','success']) {
+  const html = render({thought:{id:'brain_thought',name:'Thought',lastOutcome:outcome,lastError:'Run ended by operator'}},String,()=>'',lastOutcome);
+  assert.match(html,/Run ended by operator/);
+  assert.deepEqual(html.match(/\b(aborted|failed|completed)\b/gi),[outcome==='success'?'completed':outcome]);
+}
