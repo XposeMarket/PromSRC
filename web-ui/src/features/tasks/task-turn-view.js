@@ -30,6 +30,7 @@ export function turnHost(task) {
   return `<section class="task-turn" data-turn-id="${esc(task.id)}" data-live="${['running','awaiting_user_input','queued'].includes(task.status)}">
     <div role="status">Loading activity…</div><div class="turn-thread" tabindex="0" aria-label="Task conversation"></div>
     <button type="button" class="turn-more" hidden>Show more</button>
+    <div class="turn-held" role="note" hidden></div>
     ${active?`<form class="turn-compose" data-runtime="${esc(task.runtimeId)}"><textarea aria-label="Steer this turn" placeholder="Message this turn…" rows="1" maxlength="32000"></textarea><button type="submit" disabled aria-label="Send steer">↑</button></form><small role="alert"></small>`:''}</section>`;
 }
 
@@ -54,7 +55,25 @@ export function mountTurn(root,api,markdown,phone=false) {
   const thread = host.querySelector('.turn-thread'), form = host.querySelector('form');
   let revision, cursor, rows = [], busy = false, timer;
   const visible = () => host.isConnected && host.getClientRects().length && scope === gateway() && !document.hidden;
-  const draft = drafts.get(key) || {text:''};
+  const runtime = form?.dataset.runtime;
+  const entries = drafts.get(key) || new Map();
+  const draft = entries.get(runtime) || {text:''};
+  function hold() {
+    const held = host.querySelector('.turn-held');
+    const lines = [];
+    for (const [owner,item] of entries) {
+      if (owner === runtime || !item.text) continue;
+      const note = item.notice || (item.sending ? 'Checking delivery…' : 'Draft from a previous execution.');
+      lines.push(`${note} Copy only:\n${item.text}`);
+      if (item.sending) item.update = hold;
+    }
+    held.textContent = lines.join('\n\n'); held.hidden = !lines.length;
+  }
+  hold();
+  function remember() {
+    if (draft.text) entries.set(runtime,draft); else entries.delete(runtime);
+    if (entries.size) drafts.set(key,entries); else drafts.delete(key);
+  }
   if (form) {
     const input = form.querySelector('textarea'), send = form.querySelector('button'), alert = host.querySelector('[role=alert]');
     const update = () => {
@@ -68,7 +87,7 @@ export function mountTurn(root,api,markdown,phone=false) {
     });
     function sync() { send.disabled = !input.value.trim() || draft.sending || draft.uncertain || !revision; }
     host.sync = sync;
-    input.oninput = () => { draft.text = input.value; drafts.set(key,draft); sync(); };
+    input.oninput = () => { draft.text = input.value; remember(); sync(); };
     input.onkeydown = event => {
       if (!phone && event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!send.disabled) form.requestSubmit(); }
     };
@@ -78,7 +97,7 @@ export function mountTurn(root,api,markdown,phone=false) {
       try {
         const result = await api(path+'/steer',{method:'POST',singleAttempt:true,body:{expectedRuntimeId:form.dataset.runtime,clientSteerId:crypto.randomUUID(),message:input.value}});
         if (!result?.success) throw Error('Unconfirmed');
-        draft.text = ''; draft.notice = ''; drafts.delete(key); load();
+        draft.text = ''; draft.notice = ''; remember(); load();
       } catch (error) {
         draft.uncertain = true;
         draft.notice = /API 409/.test(error.message) ? 'Turn changed. Draft kept. Open chat to check this run.' : 'Delivery unconfirmed. Draft kept. Check the chat before sending again.';

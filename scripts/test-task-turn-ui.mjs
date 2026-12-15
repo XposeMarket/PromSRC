@@ -28,3 +28,32 @@ for (const [page,entry] of [['index','desktop'],['mobile','mobile']]) {
   }
   console.log(entry,links.length,'stylesheets in order');
 }
+
+// Finish on either side of an unconfirmed POST; remount twice on the same task and once elsewhere.
+const { mountTurn } = await import('../web-ui/src/features/tasks/task-turn-view.js');
+globalThis.window={}; globalThis.document={hidden:false}; globalThis.requestAnimationFrame=fn=>fn();
+const phase = () => new Promise(resolve=>setImmediate(resolve));
+for (const late of [false,true]) {
+  let release, posts=0;
+  const api = async (url,opts) => {
+    if (!opts.method) return {revision:'rev',rows:[]};
+    posts++; assert(opts.singleAttempt); await new Promise(resolve=>{release=resolve});throw Error('API 409: changed');
+  };
+  const mount = (runtime,id='fixture'+late) => {
+    const input={value:'',style:{}},button={},held={},status={},alert={},thread={contains:()=>false,querySelectorAll:()=>[]};
+    const form=runtime?{dataset:{runtime,action:'planned'},querySelector:s=>s==='button'?button:input}:null;
+    const host={dataset:{turnId:id,live:'false'},isConnected:true,getClientRects:()=>[{}],querySelector:s=>({'[role=status]':status,'[role=alert]':alert,'.turn-held':held,'.turn-thread':thread,'.turn-more':{},form})[s]};
+    mountTurn({querySelector:()=>host},api,x=>x,true);
+    return {host,input,held,form};
+  };
+  const a=mount('a'); await phase();a.input.value='draft A';a.input.oninput();
+  const sending=a.form.onsubmit({preventDefault(){}});assert.equal(posts,1);
+  if(!late){release();await sending;}
+  a.host.isConnected=false;const finished=mount(null);
+  if(late){release();await sending;}
+  assert.match(finished.held.textContent,/draft A/);assert.match(finished.held.textContent,/Turn changed/);
+  const b=mount('b');await phase();assert.equal(b.input.value,'');b.input.value='draft B';b.input.oninput();
+  const again=mount('b');assert.equal(again.input.value,'draft B');assert.match(again.held.textContent,/draft A/);
+  assert(!mount(null,'other').held.textContent);assert.equal(posts,1);
+}
+console.log('PASS completion before/after conflict, independent drafts across remounts and no cross-task leak');
