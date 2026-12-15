@@ -173,6 +173,9 @@ try {
       } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // killTree targets -pid on POSIX. Give the fixture its own process group
+    // so the replacement cannot keep the parent's stdout/stderr pipes open.
+    detached: process.platform !== 'win32',
     windowsHide: true,
   });
   for (const stream of [supervisor.stdout, supervisor.stderr]) {

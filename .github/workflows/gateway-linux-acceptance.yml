@@ -16,7 +16,8 @@ permissions:
   contents: read
 jobs:
   acceptance:
-    runs-on: ubuntu-24.04
+    # Electron 33 uses unprivileged user namespaces on Jammy.
+    runs-on: ubuntu-22.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -46,23 +47,40 @@ jobs:
           node --import tsx src/gateway/resources/registry-handoff.regression.ts
           node --import tsx src/gateway/process/store-bootstrap.regression.ts
           node --import tsx src/gateway/process/store-handoff.regression.ts
-          node --import tsx scripts/bench-registry-migration.ts
+          if [[ "$GITHUB_HEAD_REF" == ci/gateway-linux-acceptance ]]; then
+            control="$RUNNER_TEMP/load-control"
+            git worktree add --detach "$control" a8f7de4162adb47cd2ec228ca4af3b0dcf7e6969
+            ln -s "$PWD/node_modules" "$control/node_modules"
+            cp scripts/bench-registry-migration.ts "$control/scripts/"
+            (cd "$control" && node --import tsx scripts/bench-registry-migration.ts) > "$RUNNER_TEMP/control.txt"
+            echo "::notice title=Control scrub::$(tr '\n' ' ' < "$RUNNER_TEMP/control.txt")"
+          fi
+          node --import tsx scripts/bench-registry-migration.ts > "$RUNNER_TEMP/candidate.txt"
+          echo "::notice title=Candidate scrub::$(tr '\n' ' ' < "$RUNNER_TEMP/candidate.txt")"
           npm run test:gateway-handoff-safe-abort
           npm run test:gateway-restart-churn
       - name: Six migrations and mobile question in isolated Electron and WebKit
         run: |
-          # Use the runner's trusted, installed setuid helper. Do not turn off Chromium sandboxing.
-          if test -u /opt/google/chrome/chrome-sandbox; then
-            ln -sf /opt/google/chrome/chrome-sandbox node_modules/electron/dist/chrome-sandbox
-          fi
+          export DEBUG=pw:browser
+          ldd node_modules/electron/dist/electron | grep 'not found' && exit 1 || true
           set -o pipefail
           xvfb-run -a node scripts/gateway-load-app.cjs 2>&1 | tee "$RUNNER_TEMP/app.log" || {
-            tail -30 "$RUNNER_TEMP/app.log" | while IFS= read -r line; do echo "::error title=App acceptance::$line"; done
+            grep -Ei 'fatal|error|failed|assert|missing' "$RUNNER_TEMP/app.log" | head -10 | while IFS= read -r line; do echo "::error title=App acceptance::$line"; done
             exit 1
           }
       - name: Seven live runtimes
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/test-gateway-handoff-e2e.mjs --seven
+        run: |
+          set -o pipefail
+          node scripts/test-gateway-handoff-e2e.mjs --seven 2>&1 | tee "$RUNNER_TEMP/seven.log" || {
+            tail -20 "$RUNNER_TEMP/seven.log" | while IFS= read -r line; do echo "::error title=Seven runtimes::$line"; done
+            exit 1
+          }
       - name: Hung predecessor
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/test-gateway-handoff-e2e.mjs --hung
+        run: |
+          set -o pipefail
+          node scripts/test-gateway-handoff-e2e.mjs --hung 2>&1 | tee "$RUNNER_TEMP/hung.log" || {
+            tail -20 "$RUNNER_TEMP/hung.log" | while IFS= read -r line; do echo "::error title=Hung predecessor::$line"; done
+            exit 1
+          }
