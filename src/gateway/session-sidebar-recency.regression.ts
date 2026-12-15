@@ -115,6 +115,77 @@ async function main(): Promise<void> {
       ['recency_skew_c', 'recency_skew_a', 'recency_skew_e', 'recency_skew_d', 'recency_skew_b'],
       'rows with activity ahead of the clock outranked the drag');
 
+    // Mobile regular drag, actual request: run the real _persistDrawerSessionOrder and replay its
+    // POST on the server. An untouched pin with activity 60 s ahead used to ride along in the body;
+    // the server treats every posted id as moved, so the dragged rows were lifted past that pin's
+    // future activity and froze above every later message.
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const mobileSrc = fs.readFileSync(path.join(repoRoot, 'web-ui/src/mobile/mobile-shell.js'), 'utf-8');
+    const catalogSrc = fs.readFileSync(path.join(repoRoot, 'web-ui/src/mobile/mobile-gateway-catalog.js'), 'utf-8');
+    const extractFn = (src: string, header: string) => {
+      const start = src.indexOf(header);
+      assert.ok(start >= 0, `missing ${header}`);
+      const end = src.indexOf('\n}\n', start);
+      assert.ok(end > start, `unterminated ${header}`);
+      return src.slice(start, end + 2);
+    };
+    const parseTargetNamespacedId = new Function(
+      `${extractFn(catalogSrc, 'export function parseTargetNamespacedId(').replace(/^export /, '')}\nreturn parseTargetNamespacedId;`,
+    )();
+    const mreqFutureAt = Date.now() + 60_000;
+    for (const id of ['mreq_pin_a', 'mreq_pin_b', 'mreq_plain_a', 'mreq_plain_b', 'mreq_plain_c']) await say(id, `hello ${id}`);
+    sessionApi.addMessage('mreq_pin_future', { role: 'user', content: 'pin clock ahead', timestamp: mreqFutureAt });
+    sessionApi.flushSession('mreq_pin_future');
+    for (const id of ['mreq_pin_a', 'mreq_pin_b', 'mreq_pin_future']) sessionApi.setSessionPinned(id, true);
+    const mreqPinned = () => list(true).filter((id) => id.startsWith('mreq_'));
+    const pinnedBefore = mreqPinned();
+    assert.deepEqual(pinnedBefore, ['mreq_pin_future', 'mreq_pin_b', 'mreq_pin_a']);
+    const summaries = () => (sessionApi.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 100, offset: 0 } as any) as any).sessions as any[];
+    const pinnedRows = summaries().filter((s) => pinnedBefore.includes(s.id)).map((s) => ({ ...s }));
+    const pageState = { sessions: ['mreq_plain_c', 'mreq_plain_b', 'mreq_plain_a'].map((id) => ({ id })) };
+    const posts: Array<{ gateway: string; path: string; body: any }> = [];
+    const persist = new Function(
+      'PM_PINNED_MANUAL_ORDER_KEY', 'localStorage', '_drawerPinnedSessions', '_drawerSessionPaging', '_drawerSessionRank',
+      '_sortSessionsByIds', '_drawerPageStateFor', 'parseTargetNamespacedId', 'mobileGatewayFetch', 'getGateway', 'gatewayFetchJson',
+      `${extractFn(mobileSrc, 'async function _persistDrawerSessionOrder(')}\nreturn _persistDrawerSessionOrder;`,
+    )(
+      'pm-pinned-order', { removeItem() {} }, pinnedRows, { all: { sessions: [] }, settled: { sessions: [] } },
+      () => Date.now() * 1000,
+      (rows: any[], ids: string[]) => {
+        const byId = new Map(rows.map((s) => [String(s?.id || ''), s]));
+        const placed = new Set(ids);
+        return [...ids.map((id) => byId.get(id)).filter(Boolean), ...rows.filter((s) => !placed.has(String(s?.id || '')))];
+      },
+      () => pageState, parseTargetNamespacedId,
+      async (p: string, o: any) => { posts.push({ gateway: '', path: p, body: JSON.parse(o.body) }); },
+      (id: string) => ({ id, execution: { enabled: true } }),
+      async (target: any, p: string, o: any) => { posts.push({ gateway: target.id, path: p, body: JSON.parse(o.body) }); },
+    ) as (kind: string, ids: string[]) => Promise<void>;
+    const draggedIds = ['mreq_plain_a', 'mreq_plain_c', 'mreq_plain_b'];
+    await persist('sessions', draggedIds);
+    assert.deepEqual(posts.map((post) => post.path), ['/api/sessions/reorder'], 'regular drag sent an unexpected request set');
+    assert.deepEqual(posts[0].body.sessionIds, draggedIds, 'regular drag POST must carry only the dragged section ids');
+    for (const id of pinnedBefore) assert.ok(!posts[0].body.sessionIds.includes(id), `regular drag POST included untouched pin ${id}`);
+    assert.deepEqual(pageState.sessions.map((s) => s.id), draggedIds, 'regular drag no longer reorders the page state');
+    // Replay the exact body on the server.
+    sessionApi.reorderSessionSidebar(posts[0].body.sessionIds, { channel: 'web', state: posts[0].body.state });
+    const afterDrag = summaries();
+    for (const id of draggedIds) {
+      const row = afterDrag.find((s) => s.id === id);
+      assert.ok(Number(row.sidebarOrder) < mreqFutureAt * 1000, `dragged ${id} was lifted to the untouched pin's future activity`);
+    }
+    assert.deepEqual(mreqPinned(), pinnedBefore, 'a regular drag changed the pinned order');
+    assert.deepEqual(list(false).filter((id) => draggedIds.includes(id)), draggedIds, 'the regular drag order did not stick');
+    await say('mreq_plain_b', 'genuine message after the mobile drag');
+    assert.deepEqual(list(false).filter((id) => draggedIds.includes(id)), ['mreq_plain_b', 'mreq_plain_a', 'mreq_plain_c'],
+      'the next genuine message did not rise above the dragged rows');
+    assert.deepEqual(mreqPinned(), pinnedBefore, 'pinned order changed after the next message');
+    // Per gateway: remote ids group to their own gateway without the local pins.
+    posts.length = 0;
+    await persist('sessions', ['gw1::remote_b', 'mreq_plain_a', 'gw1::remote_a']);
+    assert.deepEqual(posts.map((post) => [post.gateway, post.body.sessionIds]),
+      [['gw1', ['remote_b', 'remote_a']], ['', ['mreq_plain_a']]], 'regular drag was not grouped per gateway');
+
     // Desktop and mobile use the same rank; mobile no longer freezes pins locally.
     const repo = path.resolve(__dirname, '..', '..');
     const read = (rel: string) => fs.readFileSync(path.join(repo, rel), 'utf-8');

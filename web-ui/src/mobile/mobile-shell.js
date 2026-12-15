@@ -4941,9 +4941,10 @@ async function _persistDrawerSessionOrder(kind, ids) {
     const reordered = _sortSessionsByIds(state.sessions.filter((session) => positions.has(String(session?.id || ''))), ids);
     slots.forEach((slot, index) => { state.sessions[slot] = reordered[index]; });
   }
-  const pinnedIds = kind === 'pinned' ? [] : (Array.isArray(_drawerPinnedSessions) ? _drawerPinnedSessions : []).map((s) => String(s?.id || '')).filter(Boolean);
+  // POST only the dragged section's ids. Pinned rows live in their own pinnedOnly section,
+  // and the server treats every posted id as moved, so untouched pins must not ride along.
   const groups = new Map();
-  [...pinnedIds, ...ids].forEach((id) => {
+  ids.forEach((id) => {
     const parsed = parseTargetNamespacedId(id);
     const key = parsed ? parsed.gatewayId : '';
     if (!groups.has(key)) groups.set(key, []);
