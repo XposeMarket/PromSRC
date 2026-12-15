@@ -449,6 +449,7 @@
 </script>
 <canvas id="ember-canvas" aria-hidden="true"></canvas>
 <div id="mobile-root" hidden></div>
+<div id="chat-reply-status" role="status" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap"></div>
 <script>
   (() => {
     try {
@@ -2480,7 +2481,7 @@
   </header>
   <!-- CHAT VIEW (default) -->
   <div id="chat-view">
-    <div id="chat-messages">
+    <div id="chat-messages" role="log" aria-label="Conversation" aria-live="off">
       <div class="chat-welcome" id="chat-welcome">
         <div class="chat-welcome-icon"><img src="/assets/Prometheus.png" style="width:90px;height:90px;object-fit:contain;opacity:0.90;"></div>
         <h2>Prometheus One</h2>

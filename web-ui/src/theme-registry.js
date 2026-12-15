@@ -520,6 +520,20 @@
     paletteKeys: PALETTE_KEYS,
   });
 
+  // Both shells load this bootstrap. Never copy streamed text into the live region.
+  ;(function replyAnnouncements() {
+    const seen = new WeakSet();
+    window.announceChatReply = (turn, visible) => {
+      if (!turn || seen.has(turn)) return;
+      seen.add(turn);
+      const region = document.getElementById('chat-reply-status');
+      const active = () => !document.hidden && visible() && !document.querySelector?.('#settings-modal:not([hidden])')?.getClientRects().length;
+      if (!region || !active()) return;
+      region.textContent = '';
+      requestAnimationFrame(() => { if (active()) region.textContent = 'Reply ready.'; });
+    };
+  })();
+
   // Paint the saved theme before any stylesheet resolves, on every surface.
   // Shell code re-applies later through the same function, so this is idempotent.
   if (hasDocument) {

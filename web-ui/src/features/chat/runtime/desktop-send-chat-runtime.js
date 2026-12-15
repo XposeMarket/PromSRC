@@ -949,6 +949,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
 	      liveTraceEntries: Array.isArray(streamState.liveTraceEntries) ? streamState.liveTraceEntries.slice() : undefined,
 	    });
 	    finalAssistantTurnCommitted = true;
+	    window.announceChatReply?.(commitFinalAssistantTurn, () => window.activeChatSessionId === thisSessionId && isSessionVisibleInChatSurface(thisSessionId));
 	    clearBackgroundSpawnDockForSession(thisSessionId);
 	    renderIfViewingThisSession();
 	    return true;

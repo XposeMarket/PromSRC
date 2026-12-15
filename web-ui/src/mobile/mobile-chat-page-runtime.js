@@ -734,7 +734,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     ${header}
     ${renderMobileContextChip()}
     <div class="pm-body pm-chat-body" id="pm-chat-body">
-      <div class="pm-chat-thread" id="pm-chat-thread"></div>
+      <div class="pm-chat-thread" id="pm-chat-thread" role="log" aria-label="Conversation" aria-live="off"></div>
     </div>
     <button type="button" class="pm-scroll-latest" id="pm-scroll-latest" hidden aria-label="Jump to latest message">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15l5.5-5.5" /></svg>
@@ -6969,6 +6969,9 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     _clearMobileActiveRun(finalizeSid);
     _markMobileSessionRunning(finalizeSid, false);
     if (planFinalize) _finalizeMobileMainPlanForTurn(finalizeSid);
+    if (markRead && aiTurn._pmFinalReceived && !aiTurn._pmAbortAcknowledged && _mobileAssistantHasVisibleAnswer(aiTurn)) {
+      window.announceChatReply?.(aiTurn, () => page.isConnected && _isMobileChatSessionVisibleToUser(finalizeSid));
+    }
     if (markRead && _isMobileChatSessionVisibleToUser(finalizeSid)) {
       markMobileChatSessionRead(finalizeSid, Date.now()).catch(() => {});
     }
