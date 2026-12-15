@@ -208,7 +208,9 @@ function writeChatFile(agentId: string, messages: SubagentChatMessage[], state: 
     agentId,
     traceStorageVersion: AGENT_CHAT_TRACE_STORAGE_VERSION,
     messages: messages.slice(-MAX_MESSAGES_PER_AGENT).map((message) => toStoredChatMessage(message as any)),
-    ...(state.latestContextSummary ? { latestContextSummary: state.latestContextSummary.slice(0, 12_000) } : {}),
+    // Stored whole, like main-chat sessions (session.ts persists latestContextSummary uncut).
+    // A 12k-char cut here silently shortened agent-chat compaction handoffs on every reload.
+    ...(state.latestContextSummary ? { latestContextSummary: state.latestContextSummary } : {}),
     ...(state.contextSummaryUpdatedAt ? { contextSummaryUpdatedAt: state.contextSummaryUpdatedAt } : {}),
   }, null, 2));
 }
