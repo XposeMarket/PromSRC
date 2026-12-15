@@ -7908,10 +7908,12 @@ function chatSessionSortTime(s) {
   if (typeof window.getSessionSortTime === 'function') {
     try { return Number(window.getSessionSortTime(s)) || 0; } catch {}
   }
+  // Same rank as legacy-desktop-bootstrap getSessionSortTime: a drag rank holds
+  // only until the chat has newer activity.
   const sidebarOrder = Number(s?.sidebarOrder);
-  if (s?.sidebarOrder !== null && s?.sidebarOrder !== undefined && Number.isFinite(sidebarOrder)) return sidebarOrder;
-  const activity = Number(s?.lastMessageAt || s?.lastActiveAt || s?.updatedAt || s?.createdAt || 0) || 0;
-  return activity * 1000;
+  const activity = (Number(s?.lastMessageAt || s?.lastActiveAt || s?.updatedAt || s?.createdAt || 0) || 0) * 1000;
+  if (s?.sidebarOrder !== null && s?.sidebarOrder !== undefined && Number.isFinite(sidebarOrder)) return Math.max(sidebarOrder, activity);
+  return activity;
 }
 
 // Fetch a single session's full history from the server and populate the stub.
