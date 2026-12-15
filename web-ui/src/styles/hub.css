@@ -1798,3 +1798,10 @@
 @keyframes hu-point-in { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
 @media(prefers-reduced-motion:reduce) { .hu-point-popover { animation:none; } }
 @media(max-width:600px) { .hu-panel-head { align-items:flex-start;flex-wrap:wrap;gap:0; } .hu-model-control { flex:1 1 180px; } .hu-point-popover { width:260px; } }
+
+.hub-direct { display:flex; flex-wrap:wrap; gap:4px 12px; padding-block:4px; border-block:1px solid var(--line); }
+.hub-direct button { font:inherit; font-weight:600; font-size:14px; color:var(--text); background:transparent; border:0; padding:6px 8px; min-height:40px; cursor:pointer; border-radius:8px; }
+.hub-direct button:hover { background:var(--panel-2); }
+.hub-direct button:focus-visible { outline:2px solid var(--brand); outline-offset:1px; }
+.pm-hub-analytics .hub-direct { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:2px; border-color:var(--pm-border); }
+.pm-hub-analytics .hub-direct button { min-height:44px; text-align:left; color:var(--pm-text); overflow-wrap:anywhere; }
