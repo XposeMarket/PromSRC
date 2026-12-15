@@ -32,7 +32,7 @@ import { formatModelDisplayName, relabelModelSelect } from '../model-display.js'
 import { mountProviderAccountsList } from '../settings/provider-accounts-list.js';
 import { initSettingsMobileNav, showMobileSettingsPage } from '../settings/settings-mobile-nav.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
-import { createSaveBar, createChangeTracker, openSheet, closeSheets, wireKit, esc as skEsc, skIcon } from '../settings/settings-kit.js';
+import { keepSettingsDraft, syncSettingsSaveBar, createSaveBar, createChangeTracker, openSheet, closeSheets, wireKit, esc as skEsc, skIcon } from '../settings/settings-kit.js';
 import { mountModelsPage, refreshModelsPage, modelsChanges, modelsSaveNote, saveModelsPage, discardModelsPage } from '../settings/models-page.js';
 import { pairingAdminApi, refreshPairingQR, refreshPairingPending, refreshPairedDevices, _startPairingPolling, pairingChallenge, pairingBrowserAdminToken, setPairingBrowserAdminToken } from '../settings/pairing-devices.js';
 
@@ -568,16 +568,6 @@ function mountDesktopSavedAccess() {
   });
 }
 
-// Never change the selected controller while its Save/Discard bar owns a draft.
-function keepSettingsDraft() {
-  const bar = document.getElementById('settings-savebar');
-  if (!bar || bar.hidden || !bar.getClientRects().length) return false;
-  const status = bar.querySelector('.sk-savebar-text span');
-  if (status && bar.dataset.state === 'dirty') status.textContent = 'Save or discard your changes before leaving this page.';
-  bar.tabIndex = -1;
-  bar.focus({ preventScroll: true });
-  return true;
-}
 window.keepSettingsDraft = keepSettingsDraft;
 
 function setSettingsTab(tab) {
@@ -6216,23 +6206,7 @@ function ensureSettingsSaveBar() {
 }
 
 function updateSettingsSaveBar() {
-  const bar = ensureSettingsSaveBar();
-  if (!bar) return;
-  const controller = SETTINGS_PAGE_CONTROLLERS[getActiveSettingsTab()];
-  const labels = controller ? controller.changes() : [];
-  if (!labels.length) { bar.hide(); return; }
-  const wasHidden = bar.el.hidden;
-  bar.show(labels, controller.note?.() || '');
-  // The page has room below its last row while the bar shows; if the control
-  // just changed sits under the bar, move it clear.
-  if (wasHidden) {
-    const main = bar.el.parentElement;
-    const active = document.activeElement;
-    if (main && active && main.contains(active) && !bar.el.contains(active)) {
-      const overlap = active.getBoundingClientRect().bottom - (bar.el.getBoundingClientRect().top - 12);
-      if (overlap > 0) main.scrollTop += overlap;
-    }
-  }
+  syncSettingsSaveBar(ensureSettingsSaveBar(), SETTINGS_PAGE_CONTROLLERS[getActiveSettingsTab()]);
 }
 
 async function reloadModelsStore() {
