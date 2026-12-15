@@ -2229,8 +2229,8 @@ function renderModelsUsage() {
 }
 async function refreshModelsUsage() {
   const wrap = document.getElementById('settings-models-usage');
-  const grid = document.getElementById('settings-models-usage-grid');
-  if (!wrap || !grid) return;
+  const grid = document.getElementById('settings-models-usage-grid'); if (!wrap || !grid) return;
+  (await import('../components/billing-sync.js')).mountBillingSync(grid);
 
   const freshness = document.getElementById('settings-usage-freshness');
   if (!grid.hasChildNodes() && !grid.dataset.usageLoaded) {
