@@ -55,6 +55,49 @@ async function main(): Promise<void> {
     sessionApi.unsettleSession('recency_pin_old');
     assert.deepEqual(activePinned(), ['recency_pin_old', 'recency_pin_new'], 'a reopened pinned chat did not return to Pinned');
 
+    // A drag writes only the index. After the transcripts leave the cache, settle/unsettle
+    // rehydrates from disk; the stale transcript order must not overwrite the drag.
+    sessionApi.reorderSessionSidebar(['recency_pin_new', 'recency_pin_old'], { channel: 'web', state: 'all' });
+    assert.deepEqual(activePinned(), ['recency_pin_new', 'recency_pin_old']);
+    sessionApi.evictSessionFromCache('recency_pin_new');
+    sessionApi.evictSessionFromCache('recency_pin_old');
+    sessionApi.settleSession('recency_pin_new', true);
+    sessionApi.unsettleSession('recency_pin_new');
+    assert.deepEqual(activePinned(), ['recency_pin_new', 'recency_pin_old'], 'a cache-cold settle/unsettle restored the stale transcript order');
+    sessionApi.evictSessionFromCache('recency_pin_new');
+    assert.equal(sessionApi.getSession('recency_pin_new').sidebarOrder,
+      (sessionApi.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 50, offset: 0 } as any) as any)
+        .sessions.find((s: any) => s.id === 'recency_pin_new').sidebarOrder,
+      'cold hydration preferred the transcript order over the index');
+
+    // An unrelated row a minute ahead of the clock must not lift dragged rows with it:
+    // that froze them above every later message. The next genuine message still rises.
+    const futureAt = Date.now() + 60_000;
+    sessionApi.addMessage('recency_future', { role: 'user', content: 'bad clock', timestamp: futureAt });
+    sessionApi.flushSession('recency_future');
+    sessionApi.evictSessionFromCache('recency_future');
+    sessionApi.evictSessionFromCache('recency_pin_old');
+    const syncRead = fs.readFileSync;
+    const reads: string[] = [];
+    (fs as any).readFileSync = function (file: any, ...rest: any[]) {
+      reads.push(path.basename(String(file)));
+      return (syncRead as any).call(fs, file, ...rest);
+    };
+    try {
+      sessionApi.reorderSessionSidebar(['recency_plain_new', 'recency_plain_old'], { channel: 'web', state: 'all' });
+    } finally {
+      (fs as any).readFileSync = syncRead;
+    }
+    assert.deepEqual(reads.filter((file) => /^recency_(future|pin_old|pin_new)\.json$/.test(file)), [], 'reorder read unrelated transcripts');
+    const rows = (sessionApi.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 50, offset: 0 } as any) as any).sessions;
+    const dragged = rows.find((s: any) => s.id === 'recency_plain_new');
+    assert.ok(Number(dragged.sidebarOrder) < futureAt * 1000, 'an unrelated future row poisoned the drag rank');
+    assert.ok(Number(dragged.sidebarOrder) < (Date.now() + 1) * 1000, 'the drag rank was lifted past the clock by an unmoved row');
+    assert.deepEqual(list(false).slice(0, 3), ['recency_future', 'recency_plain_new', 'recency_plain_old']);
+    await say('recency_pin_old', 'genuine message after the drag');
+    assert.deepEqual(list(false).slice(0, 4), ['recency_future', 'recency_pin_old', 'recency_plain_new', 'recency_plain_old'],
+      'the next genuine message did not rise above dragged rows');
+
     assert.equal(sessionApi.sessionSidebarRank({ sidebarOrder: 5_000, lastMessageAt: 10 }), 10_000);
     assert.equal(sessionApi.sessionSidebarRank({ sidebarOrder: 50_000, lastMessageAt: 10 }), 50_000);
     assert.equal(sessionApi.sessionSidebarRank({ lastMessageAt: 10 }), 10_000);
@@ -68,7 +111,7 @@ async function main(): Promise<void> {
       sessionApi.flushSession(id);
     });
     sessionApi.reorderSessionSidebar(['recency_skew_c', 'recency_skew_a'], { channel: 'web', state: 'all' });
-    assert.deepEqual(list(false).slice(0, 5),
+    assert.deepEqual(list(false).filter((id) => id !== 'recency_future').slice(0, 5),
       ['recency_skew_c', 'recency_skew_a', 'recency_skew_e', 'recency_skew_d', 'recency_skew_b'],
       'rows with activity ahead of the clock outranked the drag');
 
@@ -82,11 +125,19 @@ async function main(): Promise<void> {
     // Mobile: settled rows never render under Pinned, and settling drops the kept pinned row at once.
     assert.match(mobile, /var pinnedSessions = sessions\.filter\(function\(session\) \{[\s\S]{0,300}session\.settled === true/);
     assert.match(mobile, /await run\(pinned === true\);\s*markSettled\(\);/);
+    // Settled view: no active pins (the sheet would offer Unsettle on them).
+    assert.match(mobile, /function _renderDrawerPinnedSessions\([^)]*\) \{[\s\S]{0,400}if \(_drawerSessionView === 'settled'\) \{ pinnedEl\.innerHTML = ''; return; \}/);
+    // A pinned drag ranks the page copies too (the pinned render prefers them).
+    assert.match(mobile, /async function _persistDrawerSessionOrder[\s\S]{0,900}_drawerSessionPaging\?\.all\?\.sessions[\s\S]{0,900}copies\.forEach\(\(s\) => \{ s\.sidebarOrder = rank\.get/);
+    // The list normalizer keeps the server rank.
+    assert.match(read('web-ui/src/mobile/mobile-api.js'), /function _normalizeSessionSummary\(s\) \{[\s\S]{0,1200}sidebarOrder: s\?\.sidebarOrder != null/);
     assert.match(read('web-ui/src/legacy-desktop-bootstrap.js'), /function getSessionSortTime\(s\)[\s\S]{0,800}Math\.max\(sidebarOrder, activity\)/);
     assert.match(read('web-ui/src/pages/ChatPage.js'), /return Math\.max\(sidebarOrder, activity\);/);
     console.log('session sidebar recency regression: ok');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    // Async transcript-audit writes can still land in the temp root. Cleanup is best
+    // effort so a racing write can neither fail a passing run nor mask a real assertion.
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
   }
 }
 

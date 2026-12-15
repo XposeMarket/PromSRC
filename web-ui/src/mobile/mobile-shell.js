@@ -2426,6 +2426,9 @@ function _wireDrawerLongPress(callbacks) {
 function _renderDrawerPinnedSessions(pageState, pinnedOverride = null) {
   var pinnedEl = _drawerEl && _drawerEl.querySelector('#pm-drawer-pinned-list');
   if (!pinnedEl) return;
+  // The Settled view lists settled pinned chats in its own page. Active pins shown
+  // here were treated as settled by the context sheet and offered a wrong Unsettle.
+  if (_drawerSessionView === 'settled') { pinnedEl.innerHTML = ''; return; }
   // Union the durable pinned list with pinned rows on the current page, so a
   // chat pinned since the last pinned fetch (or a fresher copy of its run
   // state) is never dropped.
@@ -4916,12 +4919,19 @@ async function _persistDrawerSessionOrder(kind, ids) {
     // and it yields to recency once a chat gets a newer message. A frozen
     // phone-local order kept pinned chats from ever moving, so it is gone.
     try { localStorage.removeItem(PM_PINNED_MANUAL_ORDER_KEY); } catch {}
-    const base = Date.now() * 1000 + ids.length + 1;
+    // The pinned render prefers the page copy of a chat over the kept pinned copy,
+    // so the new rank goes on every cached copy or the drag snaps back on render.
+    const copies = [
+      ...(Array.isArray(_drawerPinnedSessions) ? _drawerPinnedSessions : []),
+      ...(_drawerSessionPaging?.all?.sessions || []),
+      ...(_drawerSessionPaging?.settled?.sessions || []),
+    ].filter((s) => ids.includes(String(s?.id || '')));
+    // Like the server base: only the dragged rows' own (possibly skewed) activity lifts it.
+    const top = copies.reduce((max, s) => Math.max(max, _drawerSessionRank(s)), Date.now() * 1000);
+    const base = top + ids.length + 1;
     const rank = new Map(ids.map((id, index) => [id, base - index]));
-    if (Array.isArray(_drawerPinnedSessions)) {
-      _drawerPinnedSessions.forEach((s) => { if (rank.has(String(s?.id || ''))) s.sidebarOrder = rank.get(String(s.id)); });
-      _drawerPinnedSessions = _sortSessionsByIds(_drawerPinnedSessions, ids);
-    }
+    copies.forEach((s) => { s.sidebarOrder = rank.get(String(s.id)); });
+    if (Array.isArray(_drawerPinnedSessions)) _drawerPinnedSessions = _sortSessionsByIds(_drawerPinnedSessions, ids);
   } else if (kind !== 'sessions') return;
   const state = kind === 'sessions' ? _drawerPageStateFor() : null;
   if (Array.isArray(state?.sessions)) {

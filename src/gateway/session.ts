@@ -570,7 +570,7 @@ let sessionIndexRepairCheckAttempted = false;
 let sessionIndexDiskMtimeMs = 0;
 let sidebarOrderSequence = 0;
 export { sessionSidebarRank } from './session-sidebar-rank';
-import { sessionSidebarRank } from './session-sidebar-rank';
+import { pickStoredSidebarOrder, sessionSidebarRank, sidebarReorderBase } from './session-sidebar-rank';
 
 function allocateSidebarOrder(): number {
   sidebarOrderSequence = (sidebarOrderSequence + 1) % 1000;
@@ -1570,7 +1570,7 @@ function buildSessionSummaryFromData(sessionId: string, data: any): SessionSumma
       lastMessageAt,
       lastAssistantAt,
       pinnedAt: Number.isFinite(Number(data?.pinnedAt)) && Number(data.pinnedAt) > 0 ? Number(data.pinnedAt) : undefined,
-      sidebarOrder: normalizeSidebarOrder(data?.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
+      sidebarOrder: pickStoredSidebarOrder(loadSessionIndex().summaries[sessionId]?.sidebarOrder, data?.sidebarOrder),
       settledAt,
       settled: !!settledAt,
       mobileLastReadAt,
@@ -1856,7 +1856,7 @@ function readSessionFileForSearch(sessionId: string): Session | null {
       lastActiveAt: Number.isFinite(Number(data?.lastActiveAt)) ? Number(data.lastActiveAt) : Date.now(),
       lastAssistantAt: Number.isFinite(Number(data?.lastAssistantAt)) ? Number(data.lastAssistantAt) : undefined,
       pinnedAt: Number.isFinite(Number(data?.pinnedAt)) && Number(data.pinnedAt) > 0 ? Number(data.pinnedAt) : undefined,
-      sidebarOrder: normalizeSidebarOrder(data?.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
+      sidebarOrder: pickStoredSidebarOrder(loadSessionIndex().summaries[sessionId]?.sidebarOrder, data?.sidebarOrder),
       settledAt: Number.isFinite(Number(data?.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
       mobileLastReadAt: Number.isFinite(Number(data?.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
       snooze: normalizeSessionSnooze(data?.snooze),
@@ -2748,7 +2748,7 @@ export function getSession(id: string): Session {
         lastActiveAt: data.lastActiveAt || Date.now(),
         lastAssistantAt: Number.isFinite(Number(data.lastAssistantAt)) ? Number(data.lastAssistantAt) : undefined,
         pinnedAt: Number.isFinite(Number(data.pinnedAt)) && Number(data.pinnedAt) > 0 ? Number(data.pinnedAt) : undefined,
-        sidebarOrder: normalizeSidebarOrder(data.sidebarOrder ?? loadSessionIndex().summaries[sessionId]?.sidebarOrder),
+        sidebarOrder: pickStoredSidebarOrder(loadSessionIndex().summaries[sessionId]?.sidebarOrder, data.sidebarOrder),
         settledAt: Number.isFinite(Number(data.settledAt)) && Number(data.settledAt) > 0 ? Number(data.settledAt) : undefined,
         mobileLastReadAt: Number.isFinite(Number(data.mobileLastReadAt)) ? Number(data.mobileLastReadAt) : undefined,
         snooze: normalizeSessionSnooze(data.snooze),
@@ -4139,10 +4139,8 @@ export function reorderSessionSidebar(
   const orderedIds = [...movedIds, ...availableIds.filter((id) => !movedIds.includes(id))];
 
   const index = loadSessionIndex();
-  // Base on the effective rank (order or activity*1000): a row whose activity is at or
-  // past this clock tick (fast machine, skewed timestamp) must not outrank the drag.
-  const maxExistingRank = available.reduce((max, summary) => Math.max(max, sessionSidebarRank(summary)), 0);
-  const base = Math.max(Date.now() * 1000, maxExistingRank + orderedIds.length + 1);
+  // Effective-rank base; only moved rows may push it into the future (see sidebarReorderBase).
+  const base = sidebarReorderBase(available, movedIds, Date.now());
   movedIds.forEach((id, position) => {
     const order = base + movedIds.length - position;
     const summary = index.summaries[id];
