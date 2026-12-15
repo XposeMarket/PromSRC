@@ -539,6 +539,7 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
   const viewport = document.getElementById('mm-viewport');
   const stage = document.getElementById('mm-stage');
   const graphEl = document.getElementById('mm-graph');
+  const shell = viewport.parentElement;
   const mermaidSource = graphEl.textContent || '';
   const baseMermaidThemeVariables = ${mermaidThemeVariables};
   const zoomInBtn = document.getElementById('mm-zoom-in');
@@ -557,9 +558,17 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
   function normalizeSvgSize() {
     const svg = stage.querySelector('svg');
     const vb = svg && svg.viewBox && svg.viewBox.baseVal ? svg.viewBox.baseVal : null;
-    if (!svg || !vb || !vb.width || !vb.height) return;
+    if (!svg || !vb) return;
+    // A hidden chat can produce a placeholder viewBox. Measure in SVG units,
+    // never screen pixels (the stage may already be zoomed).
+    const box = svg.getBBox();
+    if (box.width && box.height && (box.width > vb.width + 1 || box.height > vb.height + 1)) {
+      svg.setAttribute('viewBox', [box.x - 8, box.y - 8, box.width + 16, box.height + 16].join(' '));
+    }
+    if (!vb.width || !vb.height) return;
     svg.setAttribute('width', String(vb.width));
     svg.setAttribute('height', String(vb.height));
+    svg.style.display = 'block';
   }
 
   function graphBounds() {
@@ -572,14 +581,20 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
   }
 
   function fitToViewport() {
+    const vw = viewport.clientWidth;
+    if (!vw) return;
+    normalizeSvgSize();
     const bounds = graphBounds();
     if (!bounds) return;
-    const vw = Math.max(1, viewport.clientWidth);
-    const vh = Math.max(1, viewport.clientHeight);
     const padding = 28;
+    // Let the resize bridge grow tall charts, without feeding iframe height
+    // back into the requested size. Keep compact charts compact.
+    const natural = bounds.height * Math.min(1, (vw - padding) / bounds.width);
+    shell.style.height = clamp(Math.ceil(natural + padding), 220, 760) + 'px';
+    const vh = viewport.clientHeight;
     const fitScale = Math.min((vw - padding) / bounds.width, (vh - padding) / bounds.height);
-    scale = clamp(Number.isFinite(fitScale) && fitScale > 0 ? fitScale : 1, 0.15, 2.4);
-    minScale = Math.max(0.1, scale * 0.35);
+    scale = fitScale > 0 ? Math.min(fitScale, 1.25) : 1;
+    minScale = scale * 0.35;
     maxScale = Math.max(2.5, scale * 12);
     tx = (vw - bounds.width * scale) / 2;
     ty = (vh - bounds.height * scale) / 2;
@@ -703,6 +718,7 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
         : Promise.resolve(mm.init(undefined, graphEl));
       window.addEventListener('prometheus:visual-theme-change',(event)=>{
         const next=event.detail||{};
+        graphEl.removeAttribute('data-processed');
         graphEl.textContent=mermaidSource;
         mm.initialize({startOnLoad:false,theme:'base',securityLevel:'strict',htmlLabels:false,themeVariables:Object.assign({},baseMermaidThemeVariables,{
           primaryColor:next.surface||baseMermaidThemeVariables.primaryColor,
@@ -722,17 +738,14 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
           clusterBorder:next.border||baseMermaidThemeVariables.clusterBorder,
         })});
         const rerun=mm.run?mm.run({querySelector:'#mm-graph'}):Promise.resolve(mm.init(undefined,graphEl));
-        Promise.resolve(rerun).then(()=>{normalizeSvgSize();fitToViewport();}).catch(showRenderError);
+        Promise.resolve(rerun).then(fitToViewport).catch(showRenderError);
       });
       return Promise.resolve(run);
     })
     .then(() => {
       if (!stage.querySelector('svg')) throw new Error('No SVG output');
-      requestAnimationFrame(() => {
-        normalizeSvgSize();
-        fitToViewport();
-        setTimeout(fitToViewport, 80);
-      });
+      requestAnimationFrame(fitToViewport);
+      document.fonts?.ready.then(fitToViewport);
     })
     .catch(showRenderError);
 })();
