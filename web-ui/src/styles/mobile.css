@@ -18858,6 +18858,27 @@ body.pm-mobile-active .pm-composer .pm-skill-trigger-pill .pm-skill-trigger-prev
 .prom-inline-save.is-error { color: var(--prom-danger, #ef4444); }
 @keyframes prom-save-pulse { 50% { opacity: .9; } }
 .prom-inline-figure.is-video { position: relative; }
+/* Images: pending/failed states (see the matching block in components.css). */
+.prom-inline-figure:not(.is-video) { position: relative; }
+.prom-inline-figure:not(.is-video):not(.is-loaded) { animation: prom-inline-pending-w 0s linear .25s forwards; }
+.prom-inline-figure:not(.is-video):not(.is-loaded) .prom-inline-media {
+  animation: prom-inline-pending-h 0s linear .25s forwards, prom-inline-pulse 1.6s ease-in-out .25s infinite;
+}
+@keyframes prom-inline-pending-w { to { min-width: min(320px, 100%); } }
+@keyframes prom-inline-pending-h { to { min-height: 180px; } }
+@keyframes prom-inline-pulse { 50% { opacity: .55; } }
+.prom-inline-figure:is(.is-failed, .is-retrying):not(.is-video) { animation: none; min-width: min(320px, 100%); }
+/* Hide Chromium's broken-image icon + alt text; the ::after box replaces it. */
+.prom-inline-figure:is(.is-failed, .is-retrying):not(.is-video) .prom-inline-media { animation: none; min-height: 180px; visibility: hidden; }
+.prom-inline-figure:is(.is-failed, .is-retrying):not(.is-video)::after {
+  content: 'Image didn\2019t load. Tap to retry';
+  position: absolute; left: 0; right: 0; top: 0; height: 182px;
+  display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 16px; box-sizing: border-box;
+  border-radius: 14px; border: 1px solid var(--prom-border, rgba(127,127,127,.22));
+  background: var(--prom-surface-secondary, rgba(127,127,127,.08));
+  color: var(--prom-muted, rgba(127,127,127,.9)); font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.prom-inline-figure.is-retrying:not(.is-video)::after { content: 'Retrying\2026'; cursor: progress; }
 .prom-inline-figure.is-video.is-failed::after {
   content: 'Video didn\2019t load. Tap to retry';
   position: absolute; left: 0; right: 0; top: 0; height: min(200px, 40vh);
