@@ -1954,10 +1954,12 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
 
 .chat-skill-trigger-pill {
   position: absolute;
-  left: 50%;
+  /* Exactly the composer row's span; syncSkillTriggerPillGeometry() measures it. */
+  left: var(--skill-pill-left, 0px);
+  width: var(--skill-pill-width, 100%);
+  box-sizing: border-box;
   bottom: calc(100% + 10px);
-  transform: translateX(-50%);
-  max-width: min(720px, calc(100vw - 40px));
+  max-width: none;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1984,13 +1986,15 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   animation: skill-trigger-pill-pop 360ms cubic-bezier(.22,1.34,.36,1);
 }
 .chat-skill-trigger-pill.expanded {
-  width: min(680px, calc(100vw - 40px));
   align-items: flex-start;
   border-radius: 18px;
 }
 .skill-trigger-summary {
   min-width: 0;
-  flex: 1 1 auto;
+  /* Basis 0: the pill has a fixed (composer) width, so the summary shrinks and
+     truncates its previews instead of wrapping the close button to a new line. */
+  flex: 1 1 0;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2173,9 +2177,9 @@ body.background-agent-detail-active:not(.pm-mobile-active) .chat-new-context-pop
   border-color: color-mix(in srgb, var(--brand) 42%, var(--line));
 }
 @keyframes skill-trigger-pill-pop {
-  0% { opacity: 0; transform: translateX(-50%) translateY(8px) scale(0.96); }
-  70% { opacity: 1; transform: translateX(-50%) translateY(-2px) scale(1.015); }
-  100% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+  0% { opacity: 0; transform: translateY(8px) scale(0.96); }
+  70% { opacity: 1; transform: translateY(-2px) scale(1.015); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 .chat-input-area:hover,
 .chat-input-area:focus-within {
