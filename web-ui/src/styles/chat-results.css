@@ -84,4 +84,8 @@ html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-c
 .task-turn .turn-compose textarea:focus{outline:none;resize:none}
 .task-turn .tool-activity-tool-icon{width:16px;height:16px;flex:none}
 .task-turn .turn-compose{scroll-margin-bottom:calc(96px + env(safe-area-inset-bottom))}
+#bgt-chat-bar[hidden]{display:none!important}
+.task-turn .turn-compose button span{font-size:13px;display:block;white-space:normal;max-width:92px;line-height:1.25}
+.task-turn .turn-held{white-space:pre-wrap;max-height:120px;overflow:auto;color:var(--muted);font-size:13px}
+
 @media(max-width:640px){.task-turn .turn-thread summary{min-height:44px!important}.task-turn .turn-thread{max-height:45dvh}}

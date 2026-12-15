@@ -387,7 +387,7 @@ function _pmRenderTaskDetail(listTask, detail, detailEvidence, tab) {
         ${action ? `<button class="pm-btn ghost" data-task-action="${action.action}" data-task-id="${id}">${escapeHtml(action.label)}</button>` : ''}
         ${['failed', 'complete'].includes(_pmTaskFilter(merged.status)) ? `<button class="pm-btn ghost danger" data-task-action="delete" data-task-id="${id}">${ICONS.trash} Remove</button>` : ''}
       </div>
-      ${view.canMessage ? `<div class="pm-lr-composer"><textarea class="pm-textarea" data-task-reply="${id}" rows="2" placeholder="Message this task..."></textarea><button class="pm-btn primary" data-task-send="${id}">Send</button></div>` : ''}`;
+      ${tab !== 'activity' && view.canMessage ? `<div class="pm-lr-composer"><textarea class="pm-textarea" data-task-reply="${id}" rows="2" placeholder="Message this task..."></textarea><button class="pm-btn primary" data-task-send="${id}">Send</button></div>` : ''}`;
   return `<div class="pm-tabs pm-lr-tabs">${tabs}</div><div class="pm-lr-tab-body">${content}</div>${composer}`;
 }
 

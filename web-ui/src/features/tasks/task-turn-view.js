@@ -26,11 +26,17 @@ export function taskTurnRows(rows,phone,markdown) {
   }).join('');
 }
 export function turnHost(task) {
-  const active = task.status === 'running' && task.runtimeId && task.id === `chat-plan:${task.runtimeId}`;
+  const planned = String(task.id).startsWith('chat-plan:');
+  const target = task.activityTarget;
+  const resume = task.status === 'paused' && target?.action === 'resume';
+  const active = planned ? task.status === 'running' && task.runtimeId && task.id === `chat-plan:${task.runtimeId}`
+    : /^[a-f0-9]{64}$/.test(target?.identity || '') && (resume || (task.status === 'running' && target.action === 'steer'));
+  const prompt = planned ? 'Message this turn' : resume ? 'Reply and resume' : 'Message this task';
   return `<section class="task-turn" data-turn-id="${esc(task.id)}" data-live="${['running','awaiting_user_input','queued'].includes(task.status)}">
     <div role="status">Loading activity…</div><div class="turn-thread" tabindex="0" aria-label="Task conversation"></div>
     <button type="button" class="turn-more" hidden>Show more</button>
-    ${active?`<form class="turn-compose" data-runtime="${esc(task.runtimeId)}"><textarea aria-label="Steer this turn" placeholder="Message this turn…" rows="1" maxlength="32000"></textarea><button type="submit" disabled aria-label="Send steer">↑</button></form><small role="alert"></small>`:''}</section>`;
+    <div class="turn-held" hidden></div>
+    ${active?`<form class="turn-compose" data-runtime="${esc(planned ? task.runtimeId : target.identity)}" data-action="${planned ? 'planned' : target.action}"><textarea aria-label="${prompt}" placeholder="${prompt}…" rows="1" maxlength="32000"></textarea><button type="submit" disabled aria-label="${resume ? prompt : 'Send steer'}">${resume ? '<span>Reply and resume</span>' : '↑'}</button></form><small role="alert"></small>`:''}</section>`;
 }
 
 // Keep the same composer node through list or panel repaints, never the main chat's state.
@@ -54,7 +60,12 @@ export function mountTurn(root,api,markdown,phone=false) {
   const thread = host.querySelector('.turn-thread'), form = host.querySelector('form');
   let revision, cursor, rows = [], busy = false, timer;
   const visible = () => host.isConnected && host.getClientRects().length && scope === gateway() && !document.hidden;
-  const draft = drafts.get(key) || {text:''};
+  const previous = drafts.get(key);
+  if (previous?.text && previous.runtime !== form?.dataset.runtime) {
+    const held = host.querySelector('.turn-held'); held.hidden = false;
+    held.textContent = 'Unsent draft from a previous execution (copy only): '+previous.text;
+  }
+  const draft = previous && previous.runtime === form?.dataset.runtime ? previous : {text:'',runtime:form?.dataset.runtime};
   if (form) {
     const input = form.querySelector('textarea'), send = form.querySelector('button'), alert = host.querySelector('[role=alert]');
     const update = () => {
@@ -68,7 +79,12 @@ export function mountTurn(root,api,markdown,phone=false) {
     });
     function sync() { send.disabled = !input.value.trim() || draft.sending || draft.uncertain || !revision; }
     host.sync = sync;
-    input.oninput = () => { draft.text = input.value; drafts.set(key,draft); sync(); };
+    function fit() {
+      input.style.height = 'auto';
+      input.style.height = Math.min(140, input.scrollHeight + 2) + 'px';
+    }
+    requestAnimationFrame(fit);
+    input.oninput = () => { draft.text = input.value; drafts.set(key,draft); fit(); sync(); };
     input.onkeydown = event => {
       if (!phone && event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!send.disabled) form.requestSubmit(); }
     };
@@ -76,12 +92,18 @@ export function mountTurn(root,api,markdown,phone=false) {
       event.preventDefault(); if (send.disabled || !visible() || draft.sending || draft.uncertain) return;
       draft.update = update; draft.sending = true; input.readOnly = true; sync();
       try {
-        const result = await api(path+'/steer',{method:'POST',singleAttempt:true,body:{expectedRuntimeId:form.dataset.runtime,clientSteerId:crypto.randomUUID(),message:input.value}});
+        const {action,runtime} = form.dataset;
+        const planned = action === 'planned';
+        const body = planned ? {expectedRuntimeId:runtime,clientSteerId:crypto.randomUUID(),message:input.value}
+          : {expectedActivity:{action,identity:runtime},message:input.value};
+        const result = await api(path+(planned?'/steer':'/message'),{method:'POST',singleAttempt:true,body});
         if (!result?.success) throw Error('Unconfirmed');
-        draft.text = ''; draft.notice = ''; drafts.delete(key); load();
+        draft.text = ''; draft.notice = ''; if (drafts.get(key) === draft) drafts.delete(key);
+        if (action === 'resume') { draft.uncertain = true; draft.notice = 'Reply sent. Check Overview for the resumed run.'; }
+        load();
       } catch (error) {
         draft.uncertain = true;
-        draft.notice = /API 409/.test(error.message) ? 'Turn changed. Draft kept. Open chat to check this run.' : 'Delivery unconfirmed. Draft kept. Check the chat before sending again.';
+        draft.notice = form.dataset.action !== 'planned' ? 'Task changed or delivery unconfirmed. Draft kept. Check Overview.' : /API 409/.test(error.message) ? 'Turn changed. Draft kept. Open chat to check this run.' : 'Delivery unconfirmed. Draft kept. Check the chat before sending again.';
       } finally {
         draft.sending = false; draft.update(); delete draft.update;
       }

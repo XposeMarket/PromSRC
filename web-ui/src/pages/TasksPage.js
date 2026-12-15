@@ -910,6 +910,8 @@ function bgtSetPanelTab(tab) {
   if (!body) return;
   body.querySelectorAll('[data-bgt-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.bgtTab === bgtPanelTab));
   body.querySelectorAll('[data-bgt-pane]').forEach(pane => { pane.style.display = pane.dataset.bgtPane === bgtPanelTab ? '' : 'none'; });
+  const legacy = document.getElementById('bgt-chat-bar');
+  if (legacy) legacy.hidden = bgtPanelTab === 'activity';
   if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd);
 }
 

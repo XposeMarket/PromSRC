@@ -28,3 +28,12 @@ for (const [page,entry] of [['index','desktop'],['mobile','mobile']]) {
   }
   console.log(entry,links.length,'stylesheets in order');
 }
+
+const activityTarget = {identity:'b'.repeat(64),action:'resume'};
+const paused = {id:'worker',status:'paused',activityTarget};
+assert.match(turnHost(paused),/Reply and resume/);
+assert(!turnHost({...paused,status:'complete'}).includes('textarea'));
+assert(!turnHost({...paused,status:'running'}).includes('textarea'));
+assert(!turnHost({...paused,activityTarget:null}).includes('textarea'));
+assert.match(turnHost({...paused,status:'running',activityTarget:{...activityTarget,action:'steer'}}),/Message this task/);
+console.log('PASS background task composer eligibility');
