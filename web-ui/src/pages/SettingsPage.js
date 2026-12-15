@@ -612,7 +612,8 @@ function setSettingsTab(tab) {
     pairing: 'Pairing',
   };
   const pageTitle = document.getElementById('settings-page-title');
-  if (pageTitle) pageTitle.textContent = titles[tab] || 'General';
+  const railLabel = document.getElementById(`settings-tab-${tab}`)?.querySelector('.settings-nav-icon + span');
+  if (pageTitle) pageTitle.textContent = railLabel?.textContent?.trim() || titles[tab] || 'General';
   const pendingLoads = [];
   if (isPhoneHandoff()) loadSettingsExtras(tab);
 
@@ -691,10 +692,11 @@ function ensureVoiceSettingsTab() {
   tab.id = 'settings-tab-voice';
   tab.className = modelTab?.className || 'settings-tab';
   tab.type = 'button';
-  tab.dataset.settingsSearch = 'voice talk speak realtime microphone';
+  tab.dataset.settingsHint = 'Microphone, speech and playback';
+  tab.dataset.settingsSearch = 'voice talk speak realtime microphone dictation audio';
   tab.innerHTML = `<span class="settings-nav-icon" data-settings-nav-icon="mic" aria-hidden="true">${renderSettingsIcon('mic', 15)}</span><span>Voice</span>`;
   tab.addEventListener('click', () => setSettingsTab('voice'));
-  if (modelTab?.parentElement) modelTab.parentElement.insertBefore(tab, modelTab.nextSibling);
+  if (modelTab?.parentElement) modelTab.parentElement.insertBefore(tab, modelTab.previousElementSibling);
   const panel = document.createElement('div');
   panel.id = 'settings-panel-voice';
   panel.style.display = 'none';
