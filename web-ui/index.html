@@ -179,14 +179,22 @@
     const SETTINGS_TAB_ALIASES = { 'saved-access': 'security', 'secure-access': 'security' };
     const applySettingsTabFallback = function applySettingsTabFallback(rawTab) {
       const tab = SETTINGS_TAB_ALIASES[String(rawTab || '').trim()] || rawTab;
-      const activeTab = SETTINGS_TABS.includes(tab) ? (tab === 'migration' ? 'system' : tab) : 'system';
+      // Voice is lazy; other destinations can ship with the rail before this module loads.
+      const tabs = new Set([...SETTINGS_TABS, 'voice']);
+      for (const button of document.querySelectorAll?.('#settings-tabstrip .settings-tab-item[id^="settings-tab-"]') || []) {
+        tabs.add(button.id.slice('settings-tab-'.length));
+      }
+      const activeTab = tabs.has(tab) && tab !== 'migration' ? tab : 'system';
+      const panelTab = activeTab === 'notifications' ? 'channels' : activeTab;
+      const connection = document.getElementById('settings-channel-connection');
+      if (connection) connection.hidden = activeTab === 'notifications';
       if (tab === 'migration') window.settingsLegacyMigrationNotice = true;
       window.settingsTab = activeTab;
-      SETTINGS_TABS.forEach((candidate) => {
+      tabs.forEach((candidate) => {
         const btn = document.getElementById(`settings-tab-${candidate}`);
         const panel = document.getElementById(`settings-panel-${candidate}`);
         if (btn) btn.classList.toggle('active', candidate === activeTab);
-        if (panel) panel.style.display = candidate === activeTab ? 'block' : 'none';
+        if (panel) panel.style.display = candidate === panelTab ? 'block' : 'none';
       });
       return activeTab;
     };
