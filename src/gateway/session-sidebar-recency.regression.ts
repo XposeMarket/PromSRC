@@ -120,15 +120,29 @@ async function main(): Promise<void> {
     // the server treats every posted id as moved, so the dragged rows were lifted past that pin's
     // future activity and froze above every later message.
     const repoRoot = path.resolve(__dirname, '..', '..');
-    const mobileSrc = fs.readFileSync(path.join(repoRoot, 'web-ui/src/mobile/mobile-shell.js'), 'utf-8');
-    const catalogSrc = fs.readFileSync(path.join(repoRoot, 'web-ui/src/mobile/mobile-gateway-catalog.js'), 'utf-8');
-    const extractFn = (src: string, header: string) => {
+    // Checkouts may carry CRLF (Windows autocrlf); normalize before extraction so the
+    // '\n}\n' terminator search works on either ending.
+    const normalizeEol = (src: string) => src.replace(/\r\n?/g, '\n');
+    const mobileSrcRaw = fs.readFileSync(path.join(repoRoot, 'web-ui/src/mobile/mobile-shell.js'), 'utf-8');
+    const catalogSrcRaw = fs.readFileSync(path.join(repoRoot, 'web-ui/src/mobile/mobile-gateway-catalog.js'), 'utf-8');
+    const mobileSrc = normalizeEol(mobileSrcRaw);
+    const catalogSrc = normalizeEol(catalogSrcRaw);
+    const extractFn = (rawSrc: string, header: string) => {
+      const src = normalizeEol(rawSrc);
       const start = src.indexOf(header);
       assert.ok(start >= 0, `missing ${header}`);
       const end = src.indexOf('\n}\n', start);
       assert.ok(end > start, `unterminated ${header}`);
       return src.slice(start, end + 2);
     };
+    // Both line endings must extract the identical function.
+    const toLf = (src: string) => normalizeEol(src);
+    const toCrlf = (src: string) => normalizeEol(src).replace(/\n/g, '\r\n');
+    for (const [src, header] of [[mobileSrcRaw, 'async function _persistDrawerSessionOrder('], [catalogSrcRaw, 'export function parseTargetNamespacedId(']] as const) {
+      const lf = extractFn(toLf(src), header);
+      assert.ok(!lf.includes('\r'), `${header} extraction kept a CR`);
+      assert.equal(extractFn(toCrlf(src), header), lf, `${header} extracted differently from a CRLF checkout`);
+    }
     const parseTargetNamespacedId = new Function(
       `${extractFn(catalogSrc, 'export function parseTargetNamespacedId(').replace(/^export /, '')}\nreturn parseTargetNamespacedId;`,
     )();
@@ -143,7 +157,7 @@ async function main(): Promise<void> {
     const summaries = () => (sessionApi.listSessionSummaries({ channel: 'web', scope: 'all', state: 'all', limit: 100, offset: 0 } as any) as any).sessions as any[];
     const pinnedRows = summaries().filter((s) => pinnedBefore.includes(s.id)).map((s) => ({ ...s }));
     const pageState = { sessions: ['mreq_plain_c', 'mreq_plain_b', 'mreq_plain_a'].map((id) => ({ id })) };
-    const posts: Array<{ gateway: string; path: string; body: any }> = [];
+    const posts: Array<{ gateway: string; path: string; method: string; body: any }> = [];
     const persist = new Function(
       'PM_PINNED_MANUAL_ORDER_KEY', 'localStorage', '_drawerPinnedSessions', '_drawerSessionPaging', '_drawerSessionRank',
       '_sortSessionsByIds', '_drawerPageStateFor', 'parseTargetNamespacedId', 'mobileGatewayFetch', 'getGateway', 'gatewayFetchJson',
@@ -157,18 +171,40 @@ async function main(): Promise<void> {
         return [...ids.map((id) => byId.get(id)).filter(Boolean), ...rows.filter((s) => !placed.has(String(s?.id || '')))];
       },
       () => pageState, parseTargetNamespacedId,
-      async (p: string, o: any) => { posts.push({ gateway: '', path: p, body: JSON.parse(o.body) }); },
+      async (p: string, o: any) => { posts.push({ gateway: '', path: p, method: o.method, body: JSON.parse(o.body) }); },
       (id: string) => ({ id, execution: { enabled: true } }),
-      async (target: any, p: string, o: any) => { posts.push({ gateway: target.id, path: p, body: JSON.parse(o.body) }); },
+      async (target: any, p: string, o: any) => { posts.push({ gateway: target.id, path: p, method: o.method, body: JSON.parse(o.body) }); },
     ) as (kind: string, ids: string[]) => Promise<void>;
     const draggedIds = ['mreq_plain_a', 'mreq_plain_c', 'mreq_plain_b'];
     await persist('sessions', draggedIds);
-    assert.deepEqual(posts.map((post) => post.path), ['/api/sessions/reorder'], 'regular drag sent an unexpected request set');
+    assert.equal(posts.length, 1, 'regular drag sent an unexpected request set');
     assert.deepEqual(posts[0].body.sessionIds, draggedIds, 'regular drag POST must carry only the dragged section ids');
+    assert.deepEqual(posts[0], {
+      gateway: '', path: '/api/sessions/reorder', method: 'POST',
+      body: { sessionIds: draggedIds, channel: 'mobile', state: 'all' },
+    }, 'regular drag request was not the complete POST /api/sessions/reorder body');
     for (const id of pinnedBefore) assert.ok(!posts[0].body.sessionIds.includes(id), `regular drag POST included untouched pin ${id}`);
     assert.deepEqual(pageState.sessions.map((s) => s.id), draggedIds, 'regular drag no longer reorders the page state');
-    // Replay the exact body on the server.
-    sessionApi.reorderSessionSidebar(posts[0].body.sessionIds, { channel: 'web', state: posts[0].body.state });
+    // Replay the captured body exactly as the real POST /api/sessions/reorder route parses it
+    // (channel validated against its list, state collapsed to settled|all). Pin that parsing
+    // to the route source so the replay cannot drift from the server.
+    const routeSrc = normalizeEol(fs.readFileSync(path.join(repoRoot, 'src/gateway/routes/chat/sessions.ts'), 'utf-8'));
+    const routeStart = routeSrc.indexOf("router.post('/api/sessions/reorder', (req, res) => {");
+    assert.ok(routeStart >= 0, 'missing POST /api/sessions/reorder route');
+    const route = routeSrc.slice(routeStart, routeSrc.indexOf('\n});\n', routeStart));
+    assert.match(route, /const requestedChannel = String\(req\.body\?\.channel \|\| 'web'\)\.trim\(\);/);
+    assert.match(route, /const validChannels = \[[^\]]*'mobile'[^\]]*\];/);
+    assert.match(route, /reorderSessionSidebar\(\s*Array\.isArray\(req\.body\?\.sessionIds\) \? req\.body\.sessionIds : \[\],\s*\{\s*channel: requestedChannel as any,\s*state: req\.body\?\.state === 'settled' \? 'settled' : 'all',/);
+    const validChannels = JSON.parse(route.match(/const validChannels = (\[[^\]]*\]);/)![1].replace(/'/g, '"')) as string[];
+    const replayReorder = (body: any) => {
+      const requestedChannel = String(body?.channel || 'web').trim();
+      assert.ok(validChannels.includes(requestedChannel), `server would reject channel ${requestedChannel}`);
+      return sessionApi.reorderSessionSidebar(Array.isArray(body?.sessionIds) ? body.sessionIds : [], {
+        channel: requestedChannel as any, state: body?.state === 'settled' ? 'settled' : 'all',
+      });
+    };
+    const ordered = replayReorder(posts[0].body);
+    assert.ok(draggedIds.every((id) => ordered.some((s: any) => s.id === id)), 'server did not apply the mobile-channel drag');
     const afterDrag = summaries();
     for (const id of draggedIds) {
       const row = afterDrag.find((s) => s.id === id);
@@ -183,8 +219,10 @@ async function main(): Promise<void> {
     // Per gateway: remote ids group to their own gateway without the local pins.
     posts.length = 0;
     await persist('sessions', ['gw1::remote_b', 'mreq_plain_a', 'gw1::remote_a']);
-    assert.deepEqual(posts.map((post) => [post.gateway, post.body.sessionIds]),
-      [['gw1', ['remote_b', 'remote_a']], ['', ['mreq_plain_a']]], 'regular drag was not grouped per gateway');
+    assert.deepEqual(posts, [
+      { gateway: 'gw1', path: '/api/sessions/reorder', method: 'POST', body: { sessionIds: ['remote_b', 'remote_a'], channel: 'mobile', state: 'all' } },
+      { gateway: '', path: '/api/sessions/reorder', method: 'POST', body: { sessionIds: ['mreq_plain_a'], channel: 'mobile', state: 'all' } },
+    ], 'regular drag was not grouped per gateway');
 
     // Desktop and mobile use the same rank; mobile no longer freezes pins locally.
     const repo = path.resolve(__dirname, '..', '..');
