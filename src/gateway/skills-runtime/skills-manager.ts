@@ -105,6 +105,8 @@ export interface SkillChangeMetadata {
   evidence?: string[];
   appliedBy?: string;
   reason?: string;
+  /** Trusted caller only: revalidate exact normalized bytes immediately before replacement. */
+  verifyOverlay?: (serialized: string) => boolean;
   triggerPositivePrompts?: string[];
   triggerNegativePrompts?: string[];
   promptSignalPositivePrompts?: string[];
@@ -1079,7 +1081,9 @@ export class SkillsManager {
       id: skillId,
     };
     assertSkillScanAllowed(scanSkillText(JSON.stringify(normalized, null, 2), 'skill.json overlay'), `Manifest overlay for "${skillId}"`);
-    fs.writeFileSync(overlayPath, JSON.stringify(normalized, null, 2) + '\n', 'utf-8');
+    const serialized = JSON.stringify(normalized, null, 2) + '\n';
+    if (fs.lstatSync(path.dirname(overlayPath)).isSymbolicLink() || (metadata?.verifyOverlay && !metadata.verifyOverlay(serialized))) throw Error('Overlay changed before commit');
+    require('../state-file-quarantine').writeFileAtomicSync(overlayPath, serialized);
     this.scanSkills();
     const updated = this.get(skillId);
     if (!updated) throw new Error(`Manifest written but skill "${skillId}" could not be loaded`);

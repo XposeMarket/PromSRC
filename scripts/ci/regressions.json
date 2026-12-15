@@ -126,6 +126,26 @@
       "seconds": 5
     },
     {
+      "name": "Verify scoped Brain intake, PromBench gates, owner decisions, canonical readback and recovery",
+      "run": [
+        "npx tsx src/gateway/brain-learning/brain.regression.ts",
+        "npx tsx src/gateway/brain-learning/bench.regression.ts",
+        "npx tsx src/gateway/brain-learning/intake.regression.ts",
+        "npx tsx src/gateway/brain-learning/coverage.regression.ts",
+        "npx tsx src/gateway/brain-learning/writer.regression.ts",
+        "npx tsx src/gateway/brain-learning/shadow.regression.ts",
+        "npx tsx src/gateway/brain-learning/previews.regression.ts",
+        "npx tsx src/gateway/brain-learning/approval.regression.ts",
+        "npx tsx src/gateway/brain-learning/skill.regression.ts",
+        "npx tsx src/gateway/brain-learning/access.regression.ts",
+        "npx tsx src/gateway/brain-learning/later.regression.ts",
+        "npx tsx src/gateway/brain-learning/pipeline.regression.ts",
+        "npx tsx src/gateway/brain-learning/limits.regression.ts",
+        "npx tsx src/gateway/brain-learning/handoff.regression.ts"
+      ],
+      "seconds": 38
+    },
+    {
       "name": "Verify memory contradiction, freshness, deletion and poisoned recall",
       "run": "npm run test:memory-recall",
       "seconds": 1

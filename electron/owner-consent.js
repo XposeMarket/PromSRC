@@ -17,6 +17,7 @@ const path = require('path');
 const WINDOW_TITLE = 'Prometheus owner approval';
 const CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY3479';
 const CONSENT_PATHS = [
+  [/^\/api\/secure-access\/brain$/, 'Confirm this Brain setting or review decision'],
   [/^\/api\/protected-plugins\/x\/delete$/, 'Delete saved X app credentials and stop local access'],
   [/^\/api\/protected-plugins\/connection\/[^/]+\/delete$/, 'Delete saved plugin credentials and stop local access'],
   [/^\/api\/protected-plugins\/x\/disconnect$/, 'Disconnect X and clear local tokens'],

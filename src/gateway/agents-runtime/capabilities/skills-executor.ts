@@ -666,7 +666,7 @@ export const skillsCapabilityExecutor: CapabilityExecutor = {
           }
           if (action === 'status') {
             const status = getSkillCuratorStatus(ctx.workspacePath, { limit: args.limit, cursor: args.cursor, statusFilter: args.statusFilter || args.status_filter, skillId: args.skillId || args.skill_id, includeContent: args.includeContent === true || args.include_content === true });
-            return { name, args, result: JSON.stringify(status, null, 2), error: false };
+            return { name, args, result: JSON.stringify({ ...status, learning: require('../../brain-learning/gateway').publicStatus(ctx.workspacePath) }, null, 2), error: false };
           }
           if (action === 'run') {
             const rawMode = String(args.mode || 'dry-run').trim();

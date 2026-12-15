@@ -2429,15 +2429,12 @@ router.post('/api/chat', async (req, res) => {
     }
   }
 
-  const startSseResponse = () => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    try { (res as any).flushHeaders?.(); } catch {}
-    try { res.write(': connected\n\n'); } catch {}
-  };
-  startSseResponse();
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  try { res.flushHeaders?.(); } catch {}
+  try { res.write(': connected\n\n'); } catch {}
   turnTiming.mark('sse_started');
 
   if (admission.kind === 'duplicate') {
@@ -2463,14 +2460,7 @@ router.post('/api/chat', async (req, res) => {
 
   const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim() || 'http';
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  // Proof stays on this exact admission object, never in a request flag or queued payload.
-  if (!requestedWorkspace && !benchmarkToolFilter && !benchmarkPromptMemoryMode && !req.body.callerContext && !findProjectBySessionId(resolvedSessionId)) {
-    try {
-      if (require('./secure-access.router').ownerSurfaceState(req).canApprove) {
-        require('../brain-learning/intake').stampOrigin(turnTiming, clientRequestId || turnTiming.turnId);
-      }
-    } catch { /* No proof, no learning. */ }
-  }
+  require('../brain-learning/intake').stampChat(req, turnTiming, resolvedSessionId, clientRequestId, requestedWorkspace || benchmarkToolFilter || benchmarkPromptMemoryMode || turnOrigin.source === 'local_benchmark');
   await runAdmittedMainChatTurn({
     body: req.body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
     requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,

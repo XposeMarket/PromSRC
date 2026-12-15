@@ -35,12 +35,6 @@ import { inferTeamNoteContext } from './team-agent-helpers';
 import { appendEntityEvent, listEntities, readEntity, writeEntity } from '../../business/entity-store';
 import { formatIntradayNoteSourceLine, inferIntradayNoteSource } from '../../intraday-note-source';
 
-/** Archive lives beside the source file: memory-archive/<FILE>.archive.md. Never injected or indexed. */
-function archivePathFor(memoryPath: string): string {
-  const base = path.basename(memoryPath, '.md');
-  return path.join(path.dirname(memoryPath), 'memory-archive', `${base}.archive.md`);
-}
-
 function archivePathLabel(filename: string): string {
   return `memory-archive/${filename.replace(/\.md$/i, '')}.archive.md`;
 }
@@ -566,13 +560,11 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         let memoryPath = '';
         try { memoryPath = resolveMemoryPath(workspacePath, filename, sessionId); }
         catch (err: any) { return { name, args, result: `memory_write blocked: ${String(err?.message || err)}`, error: true }; }
-        if (!fs.existsSync(memoryPath)) {
-          fs.mkdirSync(path.dirname(memoryPath), { recursive: true });
-          fs.writeFileSync(memoryPath, `# ${filename}\n\n---\n`, 'utf-8');
-        }
+        const exists = fs.existsSync(memoryPath);
+        if (!exists) fs.mkdirSync(path.dirname(memoryPath), { recursive: true });
         const today = new Date().toISOString().split('T')[0];
-        const raw = fs.readFileSync(memoryPath, 'utf-8');
-        const migrated = migrateMemoryContent(raw);
+        const raw = exists ? fs.readFileSync(memoryPath, 'utf-8') : '';
+        const migrated = migrateMemoryContent(exists ? raw : `# ${filename}\n\n---\n`);
         const { tagKnownMemoryTopics } = await import('../../memory-index/memory-topics.js');
         const taggedContent = filename === 'MEMORY.md' ? tagKnownMemoryTopics(content, migrated.content) : content;
         const write = writeMemoryFact(migrated.content, category, taggedContent, today);
@@ -581,7 +573,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           archived.push(`- ${old.id ? `[m:${old.id}] ` : ''}${old.text} [archived ${today}: superseded by m:${write.id}]`);
           for (const child of (old.lines || []).slice(1)) archived.push(child);
         }
-        { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_write failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+        { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_write not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         // Do not leave a stale active row retrievable after a contradiction or poison write.
         await syncMemoryFileIndexes(memoryPath);
@@ -647,7 +639,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
         if (poisoned) {
           // A poisoned candidate is retained and flagged; it never displaces the existing bullet.
           const write = writeMemoryFact(fileContent, found.category, content, today);
-          { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_update failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+          { const commitErr = commitMemoryFile(memoryPath, write.content, archived, raw); if (commitErr) return { name, args, result: `memory_update not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
           if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
           await syncMemoryFileIndexes(memoryPath);
           return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: kept "${found.text}". Candidate was flagged as untrusted instruction-like content and was not allowed to supersede the existing fact.`, error: false };
@@ -662,7 +654,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           archived.push(`- ${old.id ? `[m:${old.id}] ` : ''}${old.text} [archived ${today}: superseded by m:${targetId}]`);
           for (const child of old.lines.slice(1)) archived.push(child);
         }
-        { const commitErr = commitMemoryFile(memoryPath, swept.content, archived, raw); if (commitErr) return { name, args, result: `memory_update failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+        { const commitErr = commitMemoryFile(memoryPath, swept.content, archived, raw); if (commitErr) return { name, args, result: `memory_update not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
         return { name, args, result: `Updated ${scope} ${filename} [${found.category}] m:${targetId}: ${found.text} -> ${content}.`, error: false };
@@ -701,7 +693,7 @@ export const memoryCapabilityExecutor: CapabilityExecutor = {
           for (const child of (deleted.removedLines || []).slice(1)) archived.push(child);
           label = `[${category}]: ${content}`;
         }
-        { const commitErr = commitMemoryFile(memoryPath, next, archived, raw); if (commitErr) return { name, args, result: `memory_delete failed; ${filename} unchanged: ${commitErr}`, error: true }; }
+        { const commitErr = commitMemoryFile(memoryPath, next, archived, raw); if (commitErr) return { name, args, result: `memory_delete not confirmed; re-read ${filename} before retrying: ${commitErr}`, error: true }; }
         if (filename === 'MEMORY.md') invalidateMemoryAtomSnapshot(path.dirname(memoryPath));
         await syncMemoryFileIndexes(memoryPath);
         return { name, args, result: `Deleted from ${filename} ${label}.`, error: false };

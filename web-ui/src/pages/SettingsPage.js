@@ -15,6 +15,7 @@ import { renderContextSelection, wireContextSelection } from '../context-selecti
  */
 
 import { api } from '../api.js';
+import { mountBrain } from '../settings/brain.js';
 import { escHtml, showToast, showConfirm, log } from '../utils.js';
 import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 import { mountSavedAccessSettings } from '../features/secure-access/secure-access-settings.js';
@@ -574,6 +575,7 @@ function setSettingsTab(tab) {
   // hand off here through openMobileSettings.
   if (tab === 'saved-access') tab = 'security';
   if (tab !== 'security') desktopSavedAccess?.clearDrafts();
+  if (tab !== 'brain') document.querySelector('#settings-modal .bl-root')?.remove();
   if (tab === 'migration') {
     // Keep the old navigation target working while the durable P11-37 flow
     // lives in General. The legacy migration service remains available to
@@ -589,12 +591,12 @@ function setSettingsTab(tab) {
     const main = document.querySelector('#settings-modal .settings-page-main');
     if (main) main.scrollTop = 0;
   }
-  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
+  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', tab === 'brain' || Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
   SETTINGS_PAGE_CONTROLLERS[tab]?.wire?.();
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
-  const tabs = ['system', 'appearance', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+  const tabs = ['system', 'appearance', 'heartbeat', 'search', 'security', 'migration', 'models', 'brain', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
   const titles = {
     system: 'General',
     appearance: 'Appearance',
@@ -603,6 +605,7 @@ function setSettingsTab(tab) {
     security: 'Security',
     migration: 'Migration',
     models: 'Models',
+    brain: 'Brain',
     voice: 'Voice',
     agents: 'Agents',
     channels: 'Channels',
@@ -644,6 +647,7 @@ function setSettingsTab(tab) {
           mountModelsPage(panel, modelsPageDeps());
           pendingLoads.push(loadModelSettings());
         }
+        if (t === 'brain') pendingLoads.push(mountBrain(panel, api));
         if (t === 'voice') pendingLoads.push(loadVoiceSettings());
         if (t === 'agents') pendingLoads.push(loadAgentsTab());
         if (t === 'integrations') pendingLoads.push(loadIntegrationsTab());
@@ -3651,6 +3655,7 @@ function loadSettingsExtras(tab) {
 }
 
 function closeSettings() {
+  document.querySelector('#settings-modal .bl-root')?.remove();
   // Navigate while Settings still covers the document; never paint desktop.
   if (returnFromMobileSettings(window.location)) return;
   setSettingsSaveFeedback();

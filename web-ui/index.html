@@ -168,7 +168,7 @@
     window.__PROM_LOAD_SETTINGS = makeModuleLoader(() => import('./src/pages/SettingsPage.js'));
     window.__PROM_LOAD_CONNECTIONS = makeModuleLoader(() => import('./src/pages/ConnectionsPage.js'));
 
-    const SETTINGS_TABS = ['system', 'appearance', 'heartbeat', 'search', 'credentials', 'security', 'migration', 'models', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+    const SETTINGS_TABS = ['system', 'appearance', 'heartbeat', 'search', 'credentials', 'security', 'migration', 'models', 'brain', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
 
     // Keep the settings shell interactive while the full controller is loading.
     // This is also a graceful fallback if one of the controller's dependencies
@@ -3729,6 +3729,8 @@
         <button id="settings-tab-system" class="settings-tab-item" data-settings-search="general system appearance chat messages busy queue steer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
         <button id="settings-tab-appearance" class="settings-tab-item" data-settings-search="appearance themes theme colors background embers opacity customize" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
         <button id="settings-tab-models" class="settings-tab-item" data-settings-search="models ai providers" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models</span></button>
+        <button id="settings-tab-brain" class="settings-tab-item" data-settings-search="brain learning memory skills workflow review" onclick="setSettingsTab('brain')"><span class="settings-nav-icon" data-settings-nav-icon="zap" aria-hidden="true"></span><span>Brain</span></button>
+
         <button id="settings-tab-search" class="settings-tab-item" data-settings-search="search web research credentials keys api tokens" onclick="setSettingsTab('search')"><span class="settings-nav-icon" data-settings-nav-icon="search" aria-hidden="true"></span><span>Search</span></button>
         <button id="settings-tab-security" class="settings-tab-item" data-settings-search="security permissions paths workspace tools terminal file shell" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Security</span></button>
         <button id="settings-tab-agents" class="settings-tab-item" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
@@ -4249,6 +4251,7 @@
       </div>
     </div>
 
+    <div id="settings-panel-brain" style="display:none;padding:16px"></div>
     <div id="settings-panel-models" class="settings-models-page" style="display:none;padding:14px 16px">
       <!-- The Models page (#settings-models-v2, web-ui/src/settings/models-page.js) is a view over
            these controls. They stay mounted and hidden: every save still reads them unchanged. -->
