@@ -48,6 +48,7 @@ function addProcessEntry(...args) {
 }
 
 const SETTINGS_ICON_PATHS = {
+  bell: '<path d="M6 16V11a6 6 0 0112 0v5l1.5 2h-15zM10 20a2 2 0 004 0"/>' ,
   keyboard: '<rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M7 9h.01"></path><path d="M10 9h.01"></path><path d="M13 9h.01"></path><path d="M16 9h.01"></path><path d="M7 13h.01"></path><path d="M10 13h.01"></path><path d="M13 13h4"></path><path d="M7 17h10"></path>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 2 2"></path><path d="m18 5 2 2"></path>',
   messageSquare: '<path d="M7 17H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v11a1 1 0 0 1-1 1H9l-5 4v-4Z"></path><path d="M8 9h8"></path><path d="M8 13h5"></path>',
@@ -585,11 +586,19 @@ function setSettingsTab(tab) {
     window.settingsLegacyMigrationNotice = true;
     tab = 'system';
   }
+  // Notifications is a focused view of the same app, fields and save transaction.
+  const alertsOnly = tab === 'notifications';
+  if (alertsOnly) tab = 'channels';
+  const destination = alertsOnly ? 'notifications' : tab;
+  const connection = document.getElementById('settings-channel-connection');
+  if (connection) connection.hidden = alertsOnly;
+  const lede = document.getElementById('settings-channel-lede');
+  if (lede) lede.textContent = alertsOnly ? 'Choose a messaging app, then decide what to include when a reply finishes. Connect apps in Channels.' : 'Talk to Prometheus from a chat app you already use. Connect one channel at a time.';
   const previousTab = window.settingsTab;
   window.settingsTab = tab;
   ensureVoiceSettingsTab();
   // A newly opened section starts at its top, not at the previous section's scroll offset.
-  if (previousTab !== tab) {
+  if (previousTab !== tab || tab === 'channels') {
     const main = document.querySelector('#settings-modal .settings-page-main');
     if (main) main.scrollTop = 0;
   }
@@ -598,7 +607,7 @@ function setSettingsTab(tab) {
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
-  const tabs = ['system', 'appearance', 'chat', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
   const titles = {
     system: 'General',
     chat: 'Chat & composer',
@@ -616,7 +625,7 @@ function setSettingsTab(tab) {
     pairing: 'Pairing',
   };
   const pageTitle = document.getElementById('settings-page-title');
-  const railLabel = document.getElementById(`settings-tab-${tab}`)?.querySelector('.settings-nav-icon + span');
+  const railLabel = document.getElementById(`settings-tab-${destination}`)?.querySelector('.settings-nav-icon + span');
   if (pageTitle) pageTitle.textContent = railLabel?.textContent?.trim() || titles[tab] || 'General';
   const pendingLoads = [];
   if (isPhoneHandoff()) loadSettingsExtras(tab);
@@ -625,7 +634,7 @@ function setSettingsTab(tab) {
     const btn = document.getElementById(`settings-tab-${t}`);
     const panel = document.getElementById(`settings-panel-${t}`);
     if (btn) {
-      btn.classList.toggle('active', t === tab);
+      btn.classList.toggle('active', t === destination);
     }
     if (panel) {
         if (t === tab) {
@@ -6047,7 +6056,9 @@ const SETTINGS_PAGE_CONTROLLERS = {
   search: createFieldPageController('settings-panel-search', {
     reload: () => loadCredFields(),
   }),
-  system: { changes: () => [] },
+  system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
+  storage: { changes: () => [] },
+  developer: { changes: () => [] },
   chat: createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },

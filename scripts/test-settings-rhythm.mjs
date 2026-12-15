@@ -36,7 +36,7 @@ const SKINS = [
   { skin: 'daylight', theme: 'light' },
   { skin: 'poseidon', theme: 'dark' },
 ];
-const FILTER_SEQUENCE = [['', 14], ['heartbeat', 1], ['zzqqxx', 0], ['', 14]];
+const FILTER_SEQUENCE = [['', 16], ['heartbeat', 1], ['zzqqxx', 0], ['', 16]];
 const SAMPLE_SHORTCUTS = [
   ['fixture-site-a', 'j / k', 'Move to next / previous item'],
   ['fixture-site-a', 'Control+Enter', 'Send the composed message'],
@@ -247,7 +247,7 @@ async function runDesktop(browser) {
       out.search = await runFilterSequence(page);
       for (const [step, [query, expected]] of out.search.map((s, i) => [s, FILTER_SEQUENCE[i]])) {
         assert.equal(step.visible, expected, `${engine} desktop search "${query}" shows ${expected} entries (got ${step.visible}; hidden: ${step.hiddenIds.join(', ')})`);
-        assert.equal(step.total, 14, `${engine} desktop: 14 navigation entries`);
+        assert.equal(step.total, 16, `${engine} desktop: 16 navigation entries`);
         if (expected > 0) assert.equal(step.firstVisibleHeight, 32, 'visible desktop row keeps its 32px height');
       }
       log(`desktop search ${out.search.map((s) => s.visible).join(' -> ')}`);

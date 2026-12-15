@@ -1,5 +1,11 @@
 // Index product copy only. Never scrape inputs, selected option text, keys or account names.
 const catalog = [
+  ['system','settings-runtime-model','Runtime status','gateway diagnostics developer'],
+  ['system','settings-onboarding-test','Onboarding dry run','developer test setup'],
+  ['system','settings-external-import','Import conversations','storage migration'],
+  ['channels','settings-ch-notify-summary','Include a summary','notification preview privacy'],
+  ['channels','settings-ch-notify-link','Include a chat link','notification privacy'],
+  ['channels','settings-ch-notify-maxchars','Summary length','notifications characters'],
   ['chat','settings-busy-composer-mode','Messages while working','queue steer send busy chat'],
   ['chat','settings-auto-settle-after','Auto-settle inactive chats','archive old conversations'],
   ['system','settings-auto-update-toggle','Automatic updates','install release'],
@@ -44,7 +50,7 @@ function reveal(entry, search) {
   const root = document.getElementById('settings-modal');
   search.value = '';
   search.dispatchEvent(new Event('input', { bubbles:true }));
-  window.setSettingsTab(entry.tab);
+  if (window.setSettingsTab(entry.id.startsWith('settings-ch-notify-') ? 'notifications' : entry.tab) === false) return;
   const panel = document.getElementById(`settings-panel-${entry.tab}`);
   const initialFocus = document.activeElement;
   const until = performance.now()+2500;
@@ -91,6 +97,10 @@ export function installControlFinder() {
   if (!input || !strip) return;
   if (input.dataset.finder) { document.querySelector('#settings-modal .settings-find-results')?.replaceChildren(); return; }
   input.dataset.finder = 'true';
+  document.querySelectorAll('#settings-modal [data-settings-jump]').forEach(button => {
+    const [tab,id] = button.dataset.settingsJump.split(':');
+    button.addEventListener('click', () => reveal({tab,id},input));
+  });
   const results = document.createElement('div');
   results.className = 'settings-find-results';
   results.setAttribute('role','group');
