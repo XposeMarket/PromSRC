@@ -302,6 +302,13 @@ const { checkCompiledBuildFreshness } = require('../../electron/compiled-build-f
   checkCompiledBuildFreshness(rootDir: string): { fresh: boolean; reason: string; checkMs: number };
 };
 
+// require() (not dynamic import()) so handoff/shutdown drains the SAME resource
+// registry instance the running gateway writes to; a dynamic import() under tsx
+// would load a second resource-store whose pending writes are empty.
+function loadResourceStore(): typeof import('./resources/resource-store') {
+  return require('./resources/resource-store') as typeof import('./resources/resource-store');
+}
+
 function resolveDirectGatewayLaunch(root: string): { entry: string; args: string[] } | null {
   const sourceEntry = path.join(root, 'src', 'gateway', 'server-v2.ts');
   const compiledEntry = path.join(root, 'dist', 'gateway', 'server-v2.js');
@@ -1037,7 +1044,7 @@ async function finalizeHandoffDrain(interruptedIds: string[]): Promise<void> {
   try { await _lifecycleState.shutdownHooks.flushSessions?.(); } catch (e: any) {
     console.warn('[lifecycle] Handoff session flush error:', e.message);
   }
-  await (await import('./resources/resource-store.js')).drainRegistryWrites();
+  await loadResourceStore().drainRegistryWrites();
   try { await completeGatewayHandoffHost(interruptedIds); } catch (e: any) {
     console.warn('[lifecycle] Handoff completion error:', e.message);
   }
@@ -1294,7 +1301,7 @@ async function restartAfterFailedHandoff(): Promise<boolean> {
     return false;
   }
   const finalization = claimHandoffFinalization(async () => {
-    await (await import('./resources/resource-store.js')).drainRegistryWrites();
+    await loadResourceStore().drainRegistryWrites();
     await completeGatewayHandoffHost([]);
   });
   if (!finalization) {
@@ -1502,7 +1509,7 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     }),
   ]);
   if (shutdownTimer) clearTimeout(shutdownTimer);
-  await (await import('./resources/resource-store.js')).drainRegistryWrites();
+  await loadResourceStore().drainRegistryWrites();
 
   // If Electron spawned this gateway, let Electron own the replacement process.
   // That keeps packaged apps on the correct executable, env, data dir, and UI reload path.
