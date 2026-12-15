@@ -187,6 +187,84 @@ async function main(): Promise<void> {
     assert.deepEqual(removed, await fresh(), 'override removed: cached totals match a fresh read');
     assert.equal(removed.spend.claude_key.total_usd, 1.024, 'unrelated account totals unchanged');
 
+    // ── 5c. [Astra race] One immutable pricing snapshot prices a whole multi-chunk scan ──
+    // Two identical repriceable Opus 5.5 rows, one per 64 KiB chunk. The override flips
+    // after the first chunk is processed (just before the second chunk read). Each scan
+    // must price both rows the same way: 800 (built-in, 2 x 100 x $4/M) or 3400 (override
+    // keeps the stored 1700 each), never the mixed 2100 that would then sit in the cache.
+    const BUILT_IN = 800, OVERRIDE = 3400;
+    const raceRow = JSON.stringify({ timestamp: new Date().toISOString(), provider: 'anthropic', accountId: 'race', model: 'claude-opus-5-5', callType: 'chat', inputTokens: 100, outputTokens: 0, totalTokens: 100, totalCostMicros: 1700, pricingVersion: OLD });
+    const CHUNK = 64 * 1024;
+    fs.writeFileSync(logPath, raceRow.padEnd(CHUNK - 1) + '\n' + raceRow + '\n');
+    const setOverride = (on: boolean) => getConfig().updateConfig({ usage_pricing: { models: { 'anthropic/claude-opus-5-5': on ? { input: 4, output: 20 } : null } } } as any);
+    const realOpen = fs.promises.open;
+    let flipTo: boolean | null = null;
+    let flipped = 0;
+    (fs.promises as any).open = async function (this: unknown, file: fs.PathLike, ...args: any[]) {
+      const handle = await (realOpen as any).call(this, file, ...args);
+      if (String(file) !== logPath || flipTo === null) return handle;
+      const read = handle.read.bind(handle);
+      let reads = 0;
+      handle.read = async (...readArgs: any[]) => {
+        if (++reads === 2 && flipTo !== null) { setOverride(flipTo); flipped++; }
+        return read(...readArgs);
+      };
+      return handle;
+    };
+    const raceCost = (totals: Array<{ accountId: string; costMicros?: number; totalCostMicros?: number }>) => {
+      const t = totals.find((x) => x.accountId === 'race');
+      return t?.costMicros ?? t?.totalCostMicros;
+    };
+    let unaligned = Date.now() - 3_600_000;
+    if (unaligned % (15 * 60_000) === 0) unaligned += 1;
+    const reads = {
+      lifetime: async () => raceCost(await usage.readModelUsageLifetimeTotals()),
+      month: async () => raceCost(await usage.readModelUsageTotalsSince(limits.usageMonthStartMs())),
+      scan: async () => raceCost(await usage.readModelUsageTotalsSince(unaligned)), // unaligned: ledger window scan, not the index
+    };
+    try {
+      for (const start of [false, true]) {
+        for (const [name, read] of Object.entries(reads)) {
+          setOverride(start);
+          usage.resetModelUsageIndexForTests();
+          flipTo = !start;
+          flipped = 0;
+          const raced = await read();
+          flipTo = null;
+          assert.equal(flipped, 1, `${name}: override flipped mid-scan`);
+          assert.ok(raced === BUILT_IN || raced === OVERRIDE, `${name} (start override=${start}): mid-scan flip must not mix prices, got ${raced}`);
+          // Restore the starting config: the cached read must equal a fresh read.
+          setOverride(start);
+          const cached = await read();
+          usage.resetModelUsageIndexForTests();
+          const freshRead = await read();
+          assert.equal(cached, freshRead, `${name} (start override=${start}): cached read after restore equals a fresh read`);
+          assert.equal(freshRead, start ? OVERRIDE : BUILT_IN);
+        }
+      }
+    } finally {
+      (fs.promises as any).open = realOpen;
+      flipTo = null;
+      setOverride(false);
+      usage.resetModelUsageIndexForTests();
+    }
+    // The snapshot is detached from config and immutable.
+    setOverride(true);
+    const priced = pricing.getPricingSnapshot();
+    assert.ok(Object.isFrozen(priced) && Object.isFrozen(priced.overrides) && Object.isFrozen((priced.overrides as any)['anthropic/claude-opus-5-5']), 'snapshot is deep-frozen');
+    assert.equal(priced.signature, pricing.modelPricingSignature(), 'modelPricingSignature() is the snapshot signature');
+    setOverride(false);
+    assert.equal(pricing.usageRowCostMicros(JSON.parse(raceRow), priced), 1700, 'a snapshot keeps its prices after config changes');
+    assert.equal(pricing.usageRowCostMicros(JSON.parse(raceRow)), 400, 'no snapshot: current config');
+    assert.notEqual(pricing.getPricingSnapshot().signature, priced.signature);
+    // Every scan-path caller passes the snapshot: no per-row config read remains.
+    for (const rel of ['model-usage-index.ts', 'model-usage.ts']) {
+      const text = fs.readFileSync(path.join(__dirname, rel), 'utf8');
+      const calls = text.match(/usageRowCostMicros\([^)]*\)/g) || [];
+      assert.ok(calls.length > 0 && calls.every((c) => /,\s*\w+\)$/.test(c)), `${rel}: usageRowCostMicros callers pass the pricing snapshot: ${calls.join(' | ')}`);
+    }
+
+
     // ── 6. [Astra #2] generate() after account failover reports the account that served it ──
     const { AnthropicAdapter } = await import('./anthropic-adapter');
     const adapter: any = Object.create(AnthropicAdapter.prototype);

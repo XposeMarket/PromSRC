@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { ModelUsageEvent } from './model-usage';
-import { modelPricingSignature, usageRowCostMicros } from './model-pricing';
+import { getPricingSnapshot, usageRowCostMicros, type ModelPricingSnapshot } from './model-pricing';
 
 const CHUNK = 64 * 1024;
 /** Prefix hash detects truncate-then-regrow replacement even when ino/birthtime are reused. */
@@ -43,7 +43,7 @@ interface Index {
   mtime: number;
   sessions: Map<string, number[]>;
   count: number;
-  /** modelPricingSignature() the summed costs were computed under. */
+  /** Signature of the one pricing snapshot every summed cost was computed under. */
   pricing: string;
 }
 const indexes = new Map<string, Index>();
@@ -60,14 +60,15 @@ async function headHash(handle: fs.promises.FileHandle, length: number): Promise
 }
 
 /** Compact byte ranges only: never retain historical event payloads in the gateway heap. */
-async function updateIndex(file: string): Promise<Index> {
+async function updateIndex(file: string, snapshot: ModelPricingSnapshot): Promise<Index> {
   const handle = await fs.promises.open(file, 'r');
   try {
     const st = await handle.stat();
     let index = indexes.get(file);
     const headNow = index ? await headHash(handle, index.headLength) : '';
     // Indexed costs depend on config price overrides: adding or removing one rebuilds the sums.
-    const pricing = modelPricingSignature();
+    // One snapshot prices every chunk of this scan, so a mid-scan config change cannot mix prices.
+    const pricing = snapshot.signature;
     if (!index || index.identity !== identity(st) || st.size < index.offset || st.size < index.size
       || headNow !== index.head || (st.size === index.size && st.mtimeMs !== index.mtime) || index.pricing !== pricing) {
       index = { identity: identity(st), head: '', headLength: 0, offset: 0, size: 0, mtime: 0, sessions: new Map(), totals: new Map(), slots: new Map(), slotFloor: slotFloorFor(Date.now()), count: 0, pricing };
@@ -102,7 +103,7 @@ async function updateIndex(file: string): Promise<Index> {
           }
           total.calls++;
           for (const counter of counters) total[counter] += Number(event[counter]) || 0;
-          const costMicros = usageRowCostMicros(event);
+          const costMicros = usageRowCostMicros(event, snapshot);
           total.totalCostMicros += costMicros;
           const at = Date.parse(event.timestamp);
           if (at >= index.slotFloor) {
@@ -133,10 +134,11 @@ async function updateIndex(file: string): Promise<Index> {
   } finally { await handle.close(); }
 }
 
-export async function ensureSessionUsageIndex(file: string): Promise<Index> {
+/** `snapshot` lets a caller price the index with the snapshot it already keyed a cache on. */
+export async function ensureSessionUsageIndex(file: string, snapshot?: ModelPricingSnapshot): Promise<Index> {
   const existing = pending.get(file);
-  if (existing) { await existing; return ensureSessionUsageIndex(file); }
-  const operation = updateIndex(file);
+  if (existing) { await existing; return ensureSessionUsageIndex(file, snapshot); }
+  const operation = updateIndex(file, snapshot || getPricingSnapshot());
   pending.set(file, operation);
   try { return await operation; }
   catch (error) { indexes.delete(file); throw error; }
@@ -148,9 +150,9 @@ export async function ensureSessionUsageIndex(file: string): Promise<Index> {
  * incremental index (only bytes appended since the last read are parsed). Returns null when
  * the index cannot answer exactly: an unaligned cutoff or one older than the slot retention.
  */
-export async function readIndexedUsageTotalsSince(file: string, cutoff: number, now = Date.now()): Promise<IndexedWindowTotal[] | null> {
+export async function readIndexedUsageTotalsSince(file: string, cutoff: number, now = Date.now(), snapshot?: ModelPricingSnapshot): Promise<IndexedWindowTotal[] | null> {
   if (!Number.isFinite(cutoff) || cutoff % USAGE_SLOT_MS !== 0) return null;
-  const index = await ensureSessionUsageIndex(file);
+  const index = await ensureSessionUsageIndex(file, snapshot);
   const floor = slotFloorFor(now);
   if (floor > index.slotFloor) {
     for (const start of index.slots.keys()) if (start < floor) index.slots.delete(start);
