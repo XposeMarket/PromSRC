@@ -4458,3 +4458,12 @@
 .bgt-lr-avatar.has-logo[data-provider="openai"], .bgt-lr-avatar.has-logo[data-provider="xai"] { padding: 2px; border-radius: 4px; background: #fff; }
 .bgt-lr-avatar.has-logo[data-provider="openai"] .bgt-lr-logo, .bgt-lr-avatar.has-logo[data-provider="xai"] .bgt-lr-logo { width: 16px; height: 16px; color: #111; }
 
+
+/* Task filters preserve mounted interactive requests. */
+#bgt-state-filters { display:flex; flex:none; flex-wrap:wrap; gap:4px; margin:0 0 14px; }
+#bgt-state-filters button { font:inherit; font-size:13px; font-weight:600; padding:7px 12px; border:0; border-radius:9px; background:transparent; color:var(--muted); cursor:pointer; }
+#bgt-state-filters button:hover, #bgt-state-filters button[aria-pressed=true] { color:var(--text); background:color-mix(in srgb,var(--text) 9%,transparent); }
+#bgt-state-filters button:focus-visible { outline:2px solid var(--text); outline-offset:1px; }
+#bgt-state-filters button[data-pending=true]::after { content:''; display:inline-block; margin-left:6px; width:6px; height:6px; border-radius:50%; vertical-align:middle; background:var(--accent, var(--text)); }
+#bgt-board .bgt-col[hidden] { display:none; }
+.bgt-filter-empty { color:var(--muted); font-size:14px; margin:32px auto; }
