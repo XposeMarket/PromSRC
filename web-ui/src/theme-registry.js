@@ -532,6 +532,7 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const key = 'prometheus_reading_v1';
   const fields = {
+    motion:['Motion','reduce'],
     size:['Text size','13','15','17','19','22'], code:['Code size','11','13','15','17','20'],
     spacing:['Line spacing','1.4','1.7','2'], width:['Desktop message width','narrow','standard','wide'],
     wrap:['Code lines','wrap','scroll'], textFont:['Text font','system','serif','sans'],
@@ -575,7 +576,7 @@
       const row = !bottom && [...el.querySelectorAll('.msg,.pm-msg,.turn-thread > *')].find(node=>node.getBoundingClientRect().bottom>top);
       if (bottom || row) anchors.push({el,bottom,row,y:row && row.getBoundingClientRect().top});
     }
-    paint(root,values); applied = key;
+    paint(root,values); applied = key; reduced = values.motion === 'reduce';
     if (anchors.length) requestAnimationFrame(()=>{
       if (key!==applied) return;
       for (const {el,bottom,row,y} of anchors) {
@@ -584,7 +585,7 @@
       }
     });
   }
-  let applied;
+  let applied, reduced = false;
   function sync() {
     try { apply(read().values); } catch { apply({}); }
   }
@@ -597,7 +598,10 @@
     apply(values);
     return {raw,values};
   }
-  window.PROM_READING = Object.freeze({fields,read,paint,save});
+  function reduceMotion() {
+    return reduced || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  }
+  window.PROM_READING = Object.freeze({fields,read,paint,save,reduceMotion});
   window.addEventListener?.('pageshow',sync);
   window.addEventListener?.('storage',event=>{ if (!event.key || event.key === key) sync(); });
   sync();

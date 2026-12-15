@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const source=fs.readFileSync('web-ui/src/theme-registry.js','utf8');
+let system=false,raw=null;const attrs=new Map();const win={window:null,matchMedia:()=>({matches:system}),document:{documentElement:{setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)}},localStorage:{getItem:()=>raw,setItem:(k,v)=>{raw=v},removeItem:()=>{raw=null}}};win.window=win;
+vm.runInNewContext(source.slice(source.indexOf(';(function readingPreferences()')),win);
+const r=win.PROM_READING;assert.equal(r.reduceMotion(),false);system=true;assert.equal(r.reduceMotion(),true);system=false;
+r.save({motion:'reduce'},null);assert.equal(r.reduceMotion(),true);assert.equal(attrs.get('data-read-motion'),'reduce');
+r.save({},raw);assert.equal(r.reduceMotion(),false);assert.equal(attrs.has('data-read-motion'),false);
+assert.throws(()=>r.save({motion:'force-animation'},null));
+console.log('PASS motion OS floor, local choice, reset, never force animation');

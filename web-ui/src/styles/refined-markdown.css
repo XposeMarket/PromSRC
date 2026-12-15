@@ -288,3 +288,11 @@ html[data-read-wrap] :is(#chat-messages,#pm-chat-thread,.task-turn) :is(.markdow
 .reading-options label[hidden]{display:none!important}
 #reading-settings .reading-options select {color:var(--text);background-color:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:14px}
 @media(max-width:600px){#reading-settings .reading-options select{font-size:16px}}
+
+/* Preserve transitions' end events for sheets, launchers and drawers. */
+html[data-read-motion="reduce"] :is(body,body *):not(:where(video,canvas,.creative-stage *,[data-motion-content] *)),
+html[data-read-motion="reduce"] body *:not(:where(.creative-stage *,[data-motion-content] *))::before,
+html[data-read-motion="reduce"] body *:not(:where(.creative-stage *,[data-motion-content] *))::after {
+  animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;
+  transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important;
+}

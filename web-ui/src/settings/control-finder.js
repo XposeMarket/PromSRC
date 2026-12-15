@@ -19,7 +19,7 @@ const catalog = [
   ['system','settings-auto-update-toggle','Automatic updates','install release'],
   ['system','settings-update-channel','Update channel','release version'],
   ['appearance','appearance-global-contrast','Contrast','accessibility borders'],
-  ['appearance','reading-settings','Reading','text size code font spacing width wrapping density accessibility'],
+  ['appearance','reading-settings','Reading','text size code font spacing width wrapping density accessibility motion animations'],
   ['appearance','appearance-loading-words','Loading words','thinking working progress'],
   ['appearance','appearance-system-dark','Dark system theme','automatic night'],
   ['appearance','appearance-system-light','Light system theme','automatic day'],
