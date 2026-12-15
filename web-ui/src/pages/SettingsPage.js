@@ -31,7 +31,7 @@ import { mountInAppBrowserSettings } from '../features/browser-settings/inapp-br
 import { formatModelDisplayName, relabelModelSelect } from '../model-display.js';
 import { mountProviderAccountsList } from '../settings/provider-accounts-list.js';
 import { initSettingsMobileNav, showMobileSettingsPage } from '../settings/settings-mobile-nav.js';
-import { installControlFinder } from '../settings/control-finder.js';
+import { installControlFinder, updateDestinationTitle } from '../settings/control-finder.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
 import { keepSettingsDraft, syncSettingsSaveBar, createSaveBar, createChangeTracker, openSheet, closeSheets, wireKit, esc as skEsc, skIcon } from '../settings/settings-kit.js';
 import { mountModelsPage, refreshModelsPage, modelsChanges, modelsSaveNote, saveModelsPage, discardModelsPage } from '../settings/models-page.js';
@@ -608,25 +608,7 @@ function setSettingsTab(tab) {
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
   const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
-  const titles = {
-    system: 'General',
-    chat: 'Chat & composer',
-    appearance: 'Appearance',
-    heartbeat: 'Heartbeat',
-    search: 'Search',
-    security: 'Security',
-    migration: 'Migration',
-    models: 'Models',
-    voice: 'Voice',
-    agents: 'Agents',
-    channels: 'Channels',
-    integrations: 'Integrations',
-    shortcuts: 'Keyboard shortcuts',
-    pairing: 'Pairing',
-  };
-  const pageTitle = document.getElementById('settings-page-title');
-  const railLabel = document.getElementById(`settings-tab-${destination}`)?.querySelector('.settings-nav-icon + span');
-  if (pageTitle) pageTitle.textContent = railLabel?.textContent?.trim() || titles[tab] || 'General';
+  updateDestinationTitle(destination);
   const pendingLoads = [];
   if (isPhoneHandoff()) loadSettingsExtras(tab);
 

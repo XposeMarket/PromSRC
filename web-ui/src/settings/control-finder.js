@@ -1,4 +1,12 @@
 // Index product copy only. Never scrape inputs, selected option text, keys or account names.
+// Derive headings from the same public labels used for navigation, never account values.
+export function updateDestinationTitle(destination) {
+  const title = document.getElementById('settings-page-title');
+  const item = document.getElementById(`settings-tab-${destination}`);
+  const label = item?.querySelector('.settings-nav-icon + span')?.textContent?.trim();
+  if (title) title.textContent = label || item?.textContent?.trim() || (destination === 'voice' ? 'Voice' : 'General');
+}
+
 const catalog = [
   ['system','settings-runtime-model','Runtime status','gateway diagnostics developer'],
   ['system','settings-onboarding-test','Onboarding dry run','developer test setup'],
