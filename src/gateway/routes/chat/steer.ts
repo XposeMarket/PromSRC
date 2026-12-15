@@ -135,6 +135,8 @@ export function applyChatSteer(
       const groupId = `chat_steer_${steer.event.id}`;
       const liveStream = getMainChatStream(sessionId);
       const streamLive = !!(liveStream && liveStream.active);
+      const taskTurnIdentity = liveStream?.active && liveStream.runtimeId === activeRuntime.id
+        ? { taskTurnRuntimeId: activeRuntime.id, taskTurnStreamId: liveStream.streamId } : {};
       const boundarySeq = streamLive
         ? Math.max(0, Number(liveStream!.nextSeq || 1) - 1)
         : Math.max(0, Math.floor(Number(body.workflowBoundarySeq || 0) || 0));
@@ -152,6 +154,7 @@ export function applyChatSteer(
       if (streamLive && boundarySeq > lowerSeq) {
         const frames = liveStream!.events.filter((f: any) => Number(f.seq) > lowerSeq && Number(f.seq) <= boundarySeq);
         durableBefore = {
+          ...taskTurnIdentity,
           role: 'assistant', content: '', timestamp: timestamp - 1,
           messageId: beforeMessageId,
           workflowGroupId: groupId, workflowPart: 'before_interruption', workflowLabel: 'Tool stream before steer',
@@ -164,6 +167,7 @@ export function applyChatSteer(
         }
       }
       durableSteer = {
+        ...taskTurnIdentity,
         role: 'user', content: displayMessage, timestamp,
         messageId: `chat-steer:${steer.event.id}`,
         steerEventId: steer.event.id,

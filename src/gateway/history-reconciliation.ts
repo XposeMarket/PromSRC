@@ -184,7 +184,12 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
   incomingHistory: any[],
   options: { preserveAllExisting?: boolean; preferIncomingContent?: boolean; preferIncomingTrace?: boolean } = {},
 ): any[] {
-  const incoming = Array.isArray(incomingHistory) ? incomingHistory : [];
+  // Only the gateway may attach a task run to a chat row. Discard even plausible client copies.
+  const incoming = Array.isArray(incomingHistory) ? incomingHistory.map(row => {
+    if (!row || typeof row !== 'object' || !('taskTurnRuntimeId' in row || 'taskTurnStreamId' in row)) return row;
+    const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = row;
+    return clean;
+  }) : [];
   const existing = Array.isArray(existingHistory) ? existingHistory : [];
   if (!incoming.length) return options.preserveAllExisting ? [...existing] : incoming;
   const preserve = options.preserveAllExisting === true;
@@ -243,6 +248,7 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
         if (canonicalKey) representedExistingKeys.add(canonicalKey);
       }
     }
+    const serverTurn = merged?.taskTurnRuntimeId && merged.taskTurnStreamId ? merged : null;
     merged = merged && typeof merged === 'object'
       ? (options.preferIncomingContent || options.preferIncomingTrace) ? {
           ...merged,
@@ -264,6 +270,15 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
           messageId: merged.messageId || (/^mobile-request:/.test(String(raw.messageId || '')) ? undefined : raw.messageId),
         }
       : raw;
+    if (serverTurn) {
+      if (serverTurn.content === raw.content && serverTurn.role === raw.role && historyMessageMergeKey(serverTurn) === historyMessageMergeKey(raw)) {
+        merged.taskTurnRuntimeId = serverTurn.taskTurnRuntimeId;
+        merged.taskTurnStreamId = serverTurn.taskTurnStreamId;
+      } else {
+        delete merged.taskTurnRuntimeId;
+        delete merged.taskTurnStreamId;
+      }
+    }
     if (isInterruptedAssistantMessage(raw)) {
       const rawTs = Number(raw?.timestamp || 0);
       const nearestInterrupted = interruptedExisting.find((msg: any) => !rawTs || !Number(msg?.timestamp || 0) || Math.abs(Number(msg.timestamp) - rawTs) < 10 * 60_000);
