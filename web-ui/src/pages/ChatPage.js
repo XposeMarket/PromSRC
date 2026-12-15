@@ -116,6 +116,7 @@ import {
   mergeBackgroundAgentSteerMessages,
   normalizeBackgroundAgentWork,
   readBackgroundAgentWork,
+  releaseBackgroundAgentWorkQuota,
   resolveBackgroundAgentIdentity,
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
@@ -6860,18 +6861,35 @@ function sanitizeChatSessionsForStorage(sessions) {
 }
 
 let lastSavedChatSessions = null;
+// Full serialization that already went through the quota fallback ladder.
+// Without it the same content re-ran full save -> compact -> minimal on every
+// flush (a ~120 ms freeze every few seconds while the quota stayed full).
+let lastQuotaLimitedChatSessions = null;
 const chatSessionsSaveScheduler = createSessionPersistenceScheduler({ save: saveChatSessions });
 function scheduleSaveChatSessions(options) { chatSessionsSaveScheduler.schedule(options); }
 function flushChatSessionsSave() { chatSessionsSaveScheduler.flush(); }
 function saveChatSessions() {
   const sanitized = sanitizeChatSessionsForStorage(window.chatSessions);
+  let serialized = null;
   try {
-    const serialized = JSON.stringify(sanitized);
-    if (serialized === lastSavedChatSessions) return;
+    serialized = JSON.stringify(sanitized);
+    if (serialized === lastSavedChatSessions || serialized === lastQuotaLimitedChatSessions) return;
     localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
     lastSavedChatSessions = serialized;
+    lastQuotaLimitedChatSessions = null;
   } catch (err) {
     if (err && (err.name === 'QuotaExceededError' || /quota/i.test(String(err.message || err)))) {
+      lastQuotaLimitedChatSessions = serialized;
+      // The background-agent cache is rebuildable from the gateway; shrink it
+      // before truncating the durable session index.
+      if (serialized && releaseBackgroundAgentWorkQuota() > 0) {
+        try {
+          localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
+          lastSavedChatSessions = serialized;
+          lastQuotaLimitedChatSessions = null;
+          return;
+        } catch {}
+      }
       console.warn('[ChatPage] localStorage quota exceeded; saving compact session index without browser frames.');
       const compact = sanitized.map((session) => ({
         ...session,

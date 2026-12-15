@@ -6,6 +6,19 @@ const BACKGROUND_AGENT_WORK_PERSIST_DEBOUNCE_MS = 750;
 let backgroundAgentWorkPersistTimer = null;
 let backgroundAgentWorkPersistPending = false;
 
+// localStorage is one quota for the whole origin (chat sessions, drafts, tabs,
+// pins). This store is only a local cache of runs the gateway also keeps, so it
+// gets a hard size budget: an unbounded 52M-char copy (22 zombie "running"
+// records, one run alone 10 MB) filled the quota and made every other write in
+// the app fail (Dec 15 2026).
+export const BACKGROUND_AGENT_WORK_MAX_CHARS = 3_000_000;
+export const BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS = 500_000;
+const BACKGROUND_AGENT_WORK_RECORD_MAX_CHARS = 750_000;
+const BACKGROUND_AGENT_WORK_TERMINAL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// A run with no update for a week is a lost terminal frame, not a live agent.
+const BACKGROUND_AGENT_WORK_STALE_RUNNING_MS = 7 * 24 * 60 * 60 * 1000;
+const BACKGROUND_AGENT_TERMINAL_STATUSES = new Set(['completed', 'failed', 'timed_out', 'cancelled', 'canceled', 'error', 'stopped']);
+
 export const BACKGROUND_AGENT_NAMES = [
   'Atlas', 'Athena', 'Apollo', 'Artemis', 'Ares', 'Hermes',
   'Hera', 'Helios', 'Iris', 'Nyx', 'Orion', 'Daphne',
@@ -542,19 +555,112 @@ export function readBackgroundAgentWork() {
   }
 }
 
-export function writeBackgroundAgentWork(records = []) {
+function isBackgroundAgentQuotaError(err) {
+  return Boolean(err && (err.name === 'QuotaExceededError' || /quota/i.test(String(err.message || err))));
+}
+
+function backgroundAgentRecordChars(record) {
+  try { return JSON.stringify(record).length; } catch { return Infinity; }
+}
+
+// Drop the oldest buffered rows first (archived rounds, then the older half of
+// the live buffers). Task, status and result always survive.
+function shrinkBackgroundAgentRecord(record, maxChars) {
+  let next = record;
+  let size = backgroundAgentRecordChars(next);
+  while (size > maxChars) {
+    const rounds = Array.isArray(next.rounds) ? next.rounds : [];
+    const events = Array.isArray(next.events) ? next.events : [];
+    const trace = Array.isArray(next.liveTraceEntries) ? next.liveTraceEntries : [];
+    if (rounds.some((round) => round.processEntries?.length || round.liveTraceEntries?.length)) {
+      next = { ...next, rounds: rounds.map((round) => ({ ...round, processEntries: [], liveTraceEntries: [] })) };
+    } else if (events.length || trace.length) {
+      next = {
+        ...next,
+        events: events.slice(Math.ceil(events.length / 2)),
+        liveTraceEntries: trace.slice(Math.ceil(trace.length / 2)),
+      };
+    } else if (next.streamingText) {
+      next = { ...next, streamingText: '' };
+    } else break;
+    size = backgroundAgentRecordChars(next);
+  }
+  return { record: next, size };
+}
+
+/**
+ * Expire stale runs and fit the newest-first list into a character budget.
+ * Newer runs win; an older run that cannot fit is dropped from the local cache.
+ */
+export function fitBackgroundAgentWorkToBudget(records = [], options = {}) {
+  const now = Number(options.now) || Date.now();
+  const maxChars = Math.max(2, Number(options.maxChars) || BACKGROUND_AGENT_WORK_MAX_CHARS);
+  const recordMax = Math.min(maxChars - 2, BACKGROUND_AGENT_WORK_RECORD_MAX_CHARS);
+  const kept = [];
+  let total = 2;
+  for (const record of Array.isArray(records) ? records : []) {
+    if (!record) continue;
+    const age = now - (Number(record.updatedAt) || 0);
+    const terminal = BACKGROUND_AGENT_TERMINAL_STATUSES.has(String(record.status || ''));
+    if (age > (terminal ? BACKGROUND_AGENT_WORK_TERMINAL_TTL_MS : BACKGROUND_AGENT_WORK_STALE_RUNNING_MS)) continue;
+    const { record: fitted, size } = shrinkBackgroundAgentRecord(record, recordMax);
+    if (size > recordMax || total + size + (kept.length ? 1 : 0) > maxChars) continue;
+    total += size + (kept.length ? 1 : 0);
+    kept.push(fitted);
+  }
+  return kept;
+}
+
+// The write failed, so keep serving the in-memory list against whatever is
+// stored. Clearing the cache here made every later read re-parse the whole
+// stored copy (155 ms at 52M chars) and every flush retry the failing write.
+function keepUnsavedBackgroundAgentWork(records) {
+  let stored = null;
+  try { stored = localStorage.getItem(BACKGROUND_AGENT_WORK_KEY); } catch {}
+  return cacheBackgroundAgentWork(stored || '[]', records);
+}
+
+export function writeBackgroundAgentWork(records = [], options = {}) {
   try {
     const normalized = (Array.isArray(records) ? records : [])
       .map(normalizeBackgroundAgentWork)
       .filter(Boolean)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 80);
-    const raw = JSON.stringify(normalized);
-    localStorage.setItem(BACKGROUND_AGENT_WORK_KEY, raw);
-    return cacheBackgroundAgentWork(raw, normalized);
+    let fitted = fitBackgroundAgentWorkToBudget(normalized, options);
+    let raw = JSON.stringify(fitted);
+    try {
+      localStorage.setItem(BACKGROUND_AGENT_WORK_KEY, raw);
+    } catch (err) {
+      if (!isBackgroundAgentQuotaError(err)) throw err;
+      // Another key owns the quota: keep a small slice of the newest runs.
+      fitted = fitBackgroundAgentWorkToBudget(normalized, { ...options, maxChars: BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS });
+      raw = JSON.stringify(fitted);
+      try {
+        localStorage.setItem(BACKGROUND_AGENT_WORK_KEY, raw);
+      } catch (retryErr) {
+        if (!isBackgroundAgentQuotaError(retryErr)) throw retryErr;
+        return keepUnsavedBackgroundAgentWork(fitted);
+      }
+    }
+    return cacheBackgroundAgentWork(raw, fitted);
   } catch {
     return cacheBackgroundAgentWork(null, []);
   }
+}
+
+/**
+ * Make room when another key (chat sessions) hits the origin quota: shrink this
+ * rebuildable cache to the quota-retry budget. Returns the characters freed.
+ */
+export function releaseBackgroundAgentWorkQuota() {
+  const storedChars = () => {
+    try { return (localStorage.getItem(BACKGROUND_AGENT_WORK_KEY) || '').length; } catch { return 0; }
+  };
+  const before = storedChars();
+  if (before <= BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS) return 0;
+  writeBackgroundAgentWork(readBackgroundAgentWork(), { maxChars: BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS });
+  return Math.max(0, before - storedChars());
 }
 
 function cancelBackgroundAgentWorkPersistence() {

@@ -50,16 +50,24 @@ assert.equal(desktopCommands.includes('/models'), false);
 assert.equal(mobileCommands.includes('/models'), true);
 assert.deepEqual(slash.mergeSlashCommandSkillIds('/visual make a chart', ['existing']), ['existing', 'interactive-visuals']);
 
+// Writes expire runs older than the store's TTL, so fixtures use recent times.
+const T0 = Date.now() - 60_000;
 let backgroundRaw = JSON.stringify([
-  { id: 'bg-cache-1', sessionId: 'session-cache', status: 'running', updatedAt: 1 },
+  { id: 'bg-cache-1', sessionId: 'session-cache', status: 'running', updatedAt: T0 + 1 },
 ]);
 let backgroundWriteCount = 0;
+let backgroundQuotaChars = Infinity;
 globalThis.localStorage = {
   getItem(key) {
     return key === 'prometheus_background_agent_work_v1' ? backgroundRaw : null;
   },
   setItem(key, value) {
     if (key === 'prometheus_background_agent_work_v1') {
+      if (String(value).length > backgroundQuotaChars) {
+        const err = new Error('The quota has been exceeded.');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
       backgroundWriteCount += 1;
       backgroundRaw = String(value);
     }
@@ -115,14 +123,14 @@ assert.strictEqual(secondRead, firstRead, 'unchanged serialized background work 
 assert.equal(firstRead[0].id, 'bg-cache-1');
 
 backgroundRaw = JSON.stringify([
-  { id: 'bg-cache-2', sessionId: 'session-cache', status: 'completed', updatedAt: 2 },
+  { id: 'bg-cache-2', sessionId: 'session-cache', status: 'completed', updatedAt: T0 + 2 },
 ]);
 const changedRead = background.readBackgroundAgentWork();
 assert.notStrictEqual(changedRead, secondRead, 'changed serialized background work must invalidate the cache');
 assert.equal(changedRead[0].id, 'bg-cache-2');
 
 const written = background.writeBackgroundAgentWork([
-  { id: 'bg-cache-3', sessionId: 'session-cache', status: 'completed', updatedAt: 3 },
+  { id: 'bg-cache-3', sessionId: 'session-cache', status: 'completed', updatedAt: T0 + 3 },
 ]);
 assert.strictEqual(background.readBackgroundAgentWork(), written, 'writes should seed the same normalized cache used by reads');
 assert.equal(written[0].id, 'bg-cache-3');
@@ -135,7 +143,7 @@ desktopBackground.persistBackgroundAgentWork({
   streamId: 'stream-test',
   lastSeq: 1,
   events: [firstLiveEvent[0]],
-  updatedAt: 4,
+  updatedAt: T0 + 4,
 });
 desktopBackground.persistBackgroundAgentWork({
   id: 'bg-live',
@@ -144,7 +152,7 @@ desktopBackground.persistBackgroundAgentWork({
   streamId: 'stream-test',
   lastSeq: 2,
   events: secondLiveEvent,
-  updatedAt: 5,
+  updatedAt: T0 + 5,
 });
 assert.equal(backgroundWriteCount, writesBeforeDeferredPersist, 'live persistence should be deferred');
 desktopBackground.flushBackgroundAgentWorkPersistence();
@@ -160,7 +168,7 @@ desktopBackground.persistBackgroundAgentWork({
   streamId: 'stream-test',
   lastSeq: 3,
   events: [{ streamId: 'stream-test', seq: 3, type: 'tool', content: 'third' }],
-  updatedAt: 6,
+  updatedAt: T0 + 6,
 });
 desktopBackground.flushBackgroundAgentWorkPersistence();
 assert.deepEqual(
@@ -168,6 +176,63 @@ assert.deepEqual(
   [1, 2, 3],
   'partial monotonic persistence must retain the existing event buffer',
 );
+
+// Size budget (Dec 15 2026: an unbounded 52M-char copy filled the origin quota
+// and made every other localStorage write in the app fail).
+const DAY = 24 * 60 * 60 * 1000;
+const bulkyEvents = (streamId, count, chars) => Array.from({ length: count }, (_, index) => ({
+  streamId, seq: index + 1, type: 'tool', content: `${index + 1}:${'x'.repeat(chars)}`,
+}));
+const budgetFixture = () => [
+  { id: 'bg-big-live', sessionId: 's', status: 'running', updatedAt: T0 + 10, streamId: 'big', events: bulkyEvents('big', 1200, 400) },
+  { id: 'bg-fresh-done', sessionId: 's', status: 'completed', updatedAt: T0 + 9, result: 'kept result' },
+  { id: 'bg-zombie', sessionId: 's', status: 'running', updatedAt: T0 - 30 * DAY },
+  { id: 'bg-ancient-done', sessionId: 's', status: 'completed', updatedAt: T0 - 90 * DAY, result: 'old' },
+];
+const fitted = background.fitBackgroundAgentWorkToBudget(
+  budgetFixture().map(background.normalizeBackgroundAgentWork),
+  { maxChars: 100_000 },
+);
+assert.deepEqual(fitted.map((record) => record.id), ['bg-big-live', 'bg-fresh-done'], 'zombie running and expired runs must be dropped');
+assert.ok(JSON.stringify(fitted).length <= 100_000, 'the stored list must fit the character budget');
+const bigLive = fitted[0];
+assert.ok(bigLive.events.length > 0 && bigLive.events.length < 1200, 'an oversized run keeps only its newest events');
+assert.equal(bigLive.events.at(-1).seq, 1200, 'trimming drops the oldest events, never the newest');
+assert.equal(fitted[1].result, 'kept result', 'result text survives trimming');
+
+const writtenBudget = background.writeBackgroundAgentWork(budgetFixture());
+assert.ok(backgroundRaw.length <= background.BACKGROUND_AGENT_WORK_MAX_CHARS, 'writes apply the default budget');
+assert.ok(!backgroundRaw.includes('bg-zombie'), 'writes drop zombie running records');
+assert.strictEqual(background.readBackgroundAgentWork(), writtenBudget, 'a budgeted write still seeds the read cache');
+
+// Quota full because of another key: retry small, then keep serving memory
+// instead of re-parsing the stored copy and re-failing on every read.
+backgroundRaw = '[]';
+const fullBudgetChars = JSON.stringify(background.fitBackgroundAgentWorkToBudget(
+  budgetFixture().map(background.normalizeBackgroundAgentWork),
+)).length;
+assert.ok(fullBudgetChars > 400_000, 'fixture must exceed the simulated quota at the default budget');
+backgroundQuotaChars = 400_000;
+const quotaRetry = background.writeBackgroundAgentWork(budgetFixture());
+assert.ok(backgroundRaw.length > 2 && backgroundRaw.length <= background.BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS,
+  'a quota failure retries once with the small budget');
+assert.equal(quotaRetry[0].id, 'bg-big-live', 'the quota retry keeps the newest run');
+backgroundQuotaChars = 10;
+const storedBefore = backgroundRaw;
+const unsaved = background.writeBackgroundAgentWork(budgetFixture());
+assert.equal(backgroundRaw, storedBefore, 'a failed write leaves the stored copy alone');
+assert.ok(unsaved.length >= 1, 'a quota failure must not empty the in-memory list');
+assert.strictEqual(background.readBackgroundAgentWork(), unsaved, 'after a quota failure reads reuse memory instead of re-parsing storage');
+assert.ok(quotaRetry.length >= 1);
+
+// Chat sessions hitting the quota can reclaim this rebuildable cache.
+backgroundQuotaChars = Infinity;
+backgroundRaw = JSON.stringify(budgetFixture().map(background.normalizeBackgroundAgentWork));
+const bloated = backgroundRaw.length;
+assert.ok(bloated > background.BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS);
+const freed = background.releaseBackgroundAgentWorkQuota();
+assert.ok(freed > 0 && backgroundRaw.length <= background.BACKGROUND_AGENT_WORK_QUOTA_RETRY_CHARS, 'release shrinks the store to the quota-retry budget');
+assert.equal(background.releaseBackgroundAgentWorkQuota(), 0, 'an already-small store frees nothing');
 
 delete globalThis.localStorage;
 
