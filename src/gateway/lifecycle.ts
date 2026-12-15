@@ -1044,10 +1044,13 @@ async function finalizeHandoffDrain(interruptedIds: string[]): Promise<void> {
   try { await _lifecycleState.shutdownHooks.flushSessions?.(); } catch (e: any) {
     console.warn('[lifecycle] Handoff session flush error:', e.message);
   }
-  await loadResourceStore().drainRegistryWrites();
-  try { await completeGatewayHandoffHost(interruptedIds); } catch (e: any) {
-    console.warn('[lifecycle] Handoff completion error:', e.message);
-  }
+  await drainAndCompleteHost(interruptedIds);
+}
+
+export async function drainAndCompleteHost(ids: string[],
+  drain = () => loadResourceStore().drainRegistryWrites(), complete = completeGatewayHandoffHost): Promise<void> {
+  try { await drain(); }
+  finally { await complete(ids); }
 }
 
 /** The runtime that owns the restart request must not keep running on the old code. */
@@ -1301,14 +1304,14 @@ async function restartAfterFailedHandoff(): Promise<boolean> {
     return false;
   }
   const finalization = claimHandoffFinalization(async () => {
-    await loadResourceStore().drainRegistryWrites();
-    await completeGatewayHandoffHost([]);
+    await drainAndCompleteHost([]);
   });
   if (!finalization) {
     await handoffFinalization;
     return true;
   }
   await finalization;
+  if (handoffFinalizationFailed) { exitAfterOutputFlush(1); return true; }
   const restartContext = readRestartContext();
   if (restartContext?.handoff) {
     const { handoff: _handoff, ...withoutHandoff } = restartContext;
@@ -1509,7 +1512,12 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     }),
   ]);
   if (shutdownTimer) clearTimeout(shutdownTimer);
-  await loadResourceStore().drainRegistryWrites();
+  try { await loadResourceStore().drainRegistryWrites(); }
+  catch {
+    console.error('[lifecycle] Registry persistence failed; exiting with failure');
+    exitAfterOutputFlush(1);
+    return 'exiting';
+  }
 
   // If Electron spawned this gateway, let Electron own the replacement process.
   // That keeps packaged apps on the correct executable, env, data dir, and UI reload path.

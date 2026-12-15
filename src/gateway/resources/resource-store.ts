@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, loadBatch, discardBatch, rebase, spill } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, type Batch, discardBatch, rebase, spill } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -326,7 +326,7 @@ function taskJournalVersionRetention(): number {
 interface RegistryHolder {
   changes?: Changes;
   release?: () => void;
-  checkedAt?: number;
+
   readFailed?: boolean;
   verifiedGeneration?: string;
   live: { key: string; state: ResourceState } | null;
@@ -410,11 +410,16 @@ function getStateIndex(state: ResourceState): ResourceStateIndex {
 const pendingRegistryWriters = new Map<string, ResourceStore>();
 export async function drainRegistryWrites(): Promise<void> {
   drainTaskJournalSyncs();
-  for (const writer of Array.from(pendingRegistryWriters.values())) {
+  const writers = new Map(pendingRegistryWriters);
+  for (const store of singletonStores.values()) if (!writers.has(store.registryPath)) writers.set(store.registryPath,store);
+  for (const writer of writers.values()) {
     for (let i = 0; ; i++) {
       try { writer.flushSync(); break; }
       catch (e: any) {
-        if (i >= 5 || !['EPERM','EACCES','EBUSY','EAGAIN'].includes(e.code)) { writer.savePending(); break; }
+        if (i >= 5 || !['EPERM','EACCES','EBUSY','EAGAIN'].includes(e.code)) {
+          if (!pendingRegistryWriters.has(writer.registryPath)) throw e;
+          writer.savePending(); break;
+        }
         await new Promise(resolve => setTimeout(resolve, 50 * 2 ** i + Math.random() * 25));
       }
     }
@@ -576,6 +581,17 @@ function sanitizeResourceState(state: ResourceState): ResourceState {
   };
 }
 
+function sanitizeBatch(batch: Batch): void {
+  batch.changes = sanitizeResourceState(batch.changes);
+  const before = emptyState();
+  for (const row of batch.before) {
+    if ('threadId' in row) before.links.push(row);
+    else before.resources.push(row);
+  }
+  const safe = sanitizeResourceState(before);
+  batch.before = [...safe.resources, ...safe.links];
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -695,7 +711,7 @@ function isResourceRecord(value: unknown): value is ResourceRecord {
 export class ResourceStore {
   readonly rootDir: string;
   readonly workspaceScope: string;
-  private readonly registryPath: string;
+  readonly registryPath: string;
   private readonly contentDir: string;
   private readonly migrationDir: string;
   private readonly migratedThreads = new Set<string>();
@@ -753,15 +769,16 @@ export class ResourceStore {
    */
   private readState(): ResourceState {
     if (this.live && this.dirty) return this.live.state;
-    if (!this.holder.checkedAt || Date.now() - this.holder.checkedAt > 1000) {
-      if (pendingExists(this.rootDir)) this.recover();
-      this.holder.checkedAt = Date.now();
-    }
-    const key = this.fileKey();
+    let key = this.fileKey();
     if (key && this.live && this.live.key === key && !this.holder.readFailed) return this.live.state;
     this.holder.verifiedGeneration = undefined;
     flushPendingRegistryWrites(this.registryPath, this);
-    const state = this.loadStateFromDisk();
+    let state = this.loadStateFromDisk();
+    for (let attempt = 0; attempt < 2 && key !== this.fileKey(); attempt++) {
+      key = this.fileKey();
+      state = this.loadStateFromDisk();
+    }
+    if (!key || key !== this.fileKey()) { key = ''; this.holder.readFailed = true; }
     lastTaskJournalSyncHashes.clear(); // reloaded registry: drop cached sync hashes
     this.live = { key, state };
     this.holder.changes = new Changes(state);
@@ -838,7 +855,10 @@ export class ResourceStore {
   flushSync(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
-    if (!this.dirty || !this.live) return;
+    if (!this.dirty || !this.live) {
+      if (pendingExists(this.rootDir)) this.recover();
+      return;
+    }
     this.ensureStorageDirs();
     withCommit(this.rootDir, (other, pending) => this.publish(other, pending));
   }
@@ -846,11 +866,10 @@ export class ResourceStore {
   savePending(): void {
     if (!this.dirty || !this.live) return;
     const batch = this.holder.changes!.batch(this.live.state);
-    batch.changes = sanitizeResourceState(batch.changes);
+    sanitizeBatch(batch);
     spill(this.rootDir, batch);
     this.finishWrite();
     this.live = null;
-    this.holder.checkedAt = undefined;
     this.holder.verifiedGeneration = undefined;
     console.warn('[Resources] Registry changes saved for recovery');
   }
@@ -883,14 +902,15 @@ export class ResourceStore {
     const state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
     if (!fresh) {
       const seen = new Set(state.recovered);
-      for (const name of pending) {
-        const batch = loadBatch(this.rootDir, name);
+      const batches = pendingBatches(this.rootDir,pending,sanitizeBatch);
+      const required = new Set(batches.map(b=>b.id));
+      if (required.size > 4096) throw Error('Registry recovery backlog exceeds receipt capacity');
+      for (const batch of batches) {
         if (seen.has(batch.id)) continue;
-        batch.changes = sanitizeResourceState(batch.changes);
         rebase(state, batch);
         seen.add(batch.id);
       }
-      if (seen.size) state.recovered = Array.from(seen);
+      if (seen.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
       if (local && this.dirty) {
         if (local.key !== base && (!state.commitId || state.commitId === local.state.commitId)) {
           throw Error('Resource registry changed externally while a write was pending');
@@ -1062,7 +1082,7 @@ export class ResourceStore {
         provenance: Array.isArray(raw.provenance) ? raw.provenance : [],
       });
       const changed = JSON.stringify(raw) !== JSON.stringify(sanitized);
-      if (generation !== registryGeneration(this.registryPath)) return { changed: false, failed: true };
+      if (!generation || generation !== registryGeneration(this.registryPath)) return { changed: false, failed: true };
       // Install exactly the state we checked. In particular do not reload and
       // scrub the same bytes again when attaching the first legacy link.
       if (!generation || this.live?.key !== generation) lastTaskJournalSyncHashes.clear();
@@ -1306,6 +1326,7 @@ export class ResourceStore {
       this.holder.changes!.touch(existing);
       existing.updatedAt = timestamp;
       existing.status = 'available';
+      delete existing.deletedAt;
       if (normalizedInput.title) existing.title = normalizeTitle(normalizedInput.title, existing.title);
       if (normalizedInput.mimeType) existing.mimeType = normalizedInput.mimeType;
       if (normalizedInput.metadata) existing.metadata = { ...(existing.metadata || {}), ...safeJsonClone(normalizedInput.metadata) };

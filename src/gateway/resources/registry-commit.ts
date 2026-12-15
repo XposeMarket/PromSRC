@@ -21,7 +21,29 @@ export function readCommit(file:string): string | undefined {
 const claimPattern = /^\.registry-(claim|editing)-(\d+)-[0-9a-f-]{36}$/;
 const spillPattern = /^\.registry-pending-([0-9a-f-]{36})$/;
 const limit = 16 * 1024 * 1024;
-function remove(file:string) { try { fs.unlinkSync(file); } catch (e:any) { if(e.code!=='ENOENT') console.warn('[Resources] Registry cleanup deferred'); } }
+const released = new Set<string>();
+function remove(file:string) {
+  try { fs.unlinkSync(file); }
+  catch (e:any) {
+    if(e.code!=='ENOENT') {
+      if(claimPattern.test(path.basename(file))) {
+        const retired=file+'.released';
+        try { fs.renameSync(file,retired); released.delete(file); remove(retired); return; }
+        catch { released.add(file); }
+      }
+      console.warn('[Resources] Registry cleanup deferred');return;
+    }
+  }
+  released.delete(file);
+}
+// A stale PID alone is insufficient evidence. Only retire a live PID's claim
+// if it predates this very process, or this module explicitly released it.
+function releasedClaim(file:string,pid:number) {
+  if(released.has(file))return true;
+  if(pid!==process.pid)return false;
+  try {const birth=fs.statSync(file).birthtimeMs;return birth>0 && birth<performance.timeOrigin-2000;}
+  catch(e:any){return e.code==='ENOENT';}
+}
 export function editing(root:string) {
   const file=path.join(root,`.registry-editing-${process.pid}-${crypto.randomUUID()}`);
   fs.writeFileSync(file,'',{flag:'wx',mode:0o600});
@@ -40,6 +62,8 @@ export function withCommit(root:string, publish:(otherEditors:boolean, pending:s
       const match=claimPattern.exec(name);
       if(!match)continue;
       const pid=Number(match[2]);
+      const candidate=path.join(root,name);
+      if(releasedClaim(candidate,pid)){remove(candidate);continue;}
       try { process.kill(pid,0); } catch(e:any) {
         if(e.code==='ESRCH'){remove(path.join(root,name));continue;}
       }
@@ -55,7 +79,8 @@ export function pendingExists(root:string) {
 }
 
 type Mutable = ResourceRecord | ThreadResourceLink;
-export interface Batch { id:string; changes:ResourceState; before:Mutable[] }
+export interface Batch { id:string; at?:number; changes:ResourceState; before:Mutable[] }
+let lastSpill=0;
 export class Changes {
   private readonly originals=new Map<string,Mutable>();
   private readonly touched=new Map<string,Mutable>();
@@ -118,7 +143,8 @@ export function rebase(target:ResourceState, batch:Batch) {
         rows.push(local);byId.set(local.id,local);continue;
       }
       if(!base)continue;
-      if(disk.status==='deleted'||disk.detachedAt)continue;
+      // Intentional reattachment creates a new ID; never let an old delta revive a tombstone.
+      if(disk.detachedAt||disk.status==='deleted')continue;
       if(disk.workspaceScope!==base.workspaceScope||disk.threadId!==base.threadId||disk.resourceId!==base.resourceId)throw Error('Registry identity conflict');
       for(const [field,value] of Object.entries(local)) {
         if(['__proto__','constructor','prototype','id','workspaceScope','threadId','resourceId'].includes(field))continue;
@@ -140,6 +166,8 @@ export function rebase(target:ResourceState, batch:Batch) {
 }
 
 export function spill(root:string,batch:Batch) {
+  batch.at=lastSpill=Math.max(Date.now(),lastSpill+1);
+  validateBatch(batch,batch.id);
   const text=JSON.stringify(batch);
   if(Buffer.byteLength(text)>limit)throw Error('Pending registry batch exceeds recovery limit');
   const file=path.join(root,`.registry-pending-${batch.id}`);
@@ -157,14 +185,50 @@ export function loadBatch(root:string,name:string):Batch {
   const stat=fs.lstatSync(file);
   if(!stat.isFile()||stat.size>limit)throw Error('Invalid recovery file');
   const b:Batch=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(b.id!==match[1]||!Array.isArray(b.before)||b.changes?.schemaVersion!==1)throw Error('Invalid batch');
+  validateBatch(b,match[1]);
+  b.at??=stat.mtimeMs;
+  return b;
+}
+function validateBatch(b:Batch,id:string) {
+  if(b.id!==id||!Array.isArray(b.before)||b.changes?.schemaVersion!==1||(b.at!==undefined&&!Number.isSafeInteger(b.at)))throw Error('Invalid batch');
+  const resourceId=/^res_[A-Za-z0-9_-]{10,}$/;
+  const mutable=new Map<string,Mutable>();
   for(const [key,prefix] of [['resources','res'],['links','link'],['versions','ver'],['provenance','prov']] as const) {
     const rows=b.changes[key];
-    if(!Array.isArray(rows)||rows.some(r=>!new RegExp(`^${prefix}_[a-f0-9]{32}$`).test(r.id)))throw Error('Invalid recovery row');
+    const pattern=prefix==='res'?resourceId:new RegExp(`^${prefix}_[a-f0-9]{32}$`);
+    const ids=new Set<string>();
+    if(!Array.isArray(rows))throw Error('Invalid recovery list');
+    for(const row of rows){
+      if(!row||typeof row.id!=='string'||!pattern.test(row.id)||ids.has(row.id))throw Error('Invalid recovery row');
+      ids.add(row.id);
+      if(prefix!=='res'&&!resourceId.test((row as ThreadResourceLink).resourceId))throw Error('Invalid recovery reference');
+      if(prefix==='res'||prefix==='link')mutable.set(row.id,row as Mutable);
+    }
   }
   for(const r of b.changes.resources)if(typeof r.workspaceScope!=='string'||!path.isAbsolute(r.workspaceScope)||!r.locator||typeof r.locator.type!=='string')throw Error('Invalid recovery resource');
   for(const link of b.changes.links)if(typeof link.threadId!=='string'||!link.threadId||!/^res_[a-zA-Z0-9_-]{10,}$/.test(link.resourceId))throw Error('Invalid recovery link');
   for(const v of b.changes.versions)if(v.snapshotPath && ![path.join('content',`${v.id}.txt`),path.join('content',`${v.id}.bin`)].includes(v.snapshotPath))throw Error('Invalid recovery snapshot');
-  return b;
+  for(const old of b.before){
+    const row=mutable.get(old.id);
+    if(!row)throw Error('Unexpected before image');
+    mutable.delete(old.id);
+    if('threadId' in row){
+      if(!('threadId' in old)||old.threadId!==row.threadId||old.resourceId!==row.resourceId)throw Error('Invalid previous link');
+    }else if(!('workspaceScope' in old)||old.workspaceScope!==row.workspaceScope||typeof old.locator?.type!=='string'||'threadId' in old)throw Error('Invalid previous resource');
+  }
+}
+export function pendingBatches(root:string,names:string[],sanitize:(batch:Batch)=>void) {
+  const result:Batch[]=[];
+  for(const name of names){
+    try {const batch=loadBatch(root,name);sanitize(batch);result.push(batch);}
+    catch(e:any){
+      if(e.code)throw e; // transient I/O is not evidence of corruption
+      const file=path.join(root,name);
+      const dest=file+'.invalid';
+      fs.renameSync(file,fs.existsSync(dest)?`${dest}.${crypto.randomUUID()}`:dest);
+      console.error('[Resources] Invalid pending registry batch quarantined:',name);
+    }
+  }
+  return result.sort((a,b)=>a.at!-b.at!||a.id.localeCompare(b.id));
 }
 export function discardBatch(root:string,name:string){if(spillPattern.test(name))remove(path.join(root,name));}

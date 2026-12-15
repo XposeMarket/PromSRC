@@ -59,6 +59,8 @@ async function main() {
     store.savePending();
     const name=fs.readdirSync(root).find(n=>n.startsWith('.registry-pending-'))!;
     const backup=fs.readFileSync(path.join(root,name));
+    assert.equal(store.debugState().resources.length,2+2*count,'reads do not replay');
+    store.flushSync();
     assert.equal(store.debugState().resources.length,3+2*count);
     assert.equal(fs.existsSync(path.join(root,name)),false);
     fs.writeFileSync(path.join(root,name),backup);
@@ -78,8 +80,9 @@ async function main() {
     const text=fs.readFileSync(pending,'utf8');assert.ok(!text.includes('PRIVATE_MARKER'));
     const invalid=JSON.parse(text);invalid.changes.versions[0].snapshotPath='../outside.txt';
     fs.writeFileSync(pending,JSON.stringify(invalid));
-    assert.throws(()=>store.debugState(),/Invalid recovery snapshot/);
-    fs.writeFileSync(pending,text);
+    for(let i=0;i<3;i++)assert.ok(store.debugState().links.length);
+    store.flushSync();assert.ok(fs.existsSync(pending+'.invalid'));
+    fs.writeFileSync(pending,text);store.flushSync();
     assert.ok(store.debugState().versions.some(v=>v.id===fresh.version!.id));
     const abandoned=path.join(root,'.registry-claim-2147483646-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
     fs.writeFileSync(abandoned,'');
@@ -93,6 +96,43 @@ async function main() {
     assert.deepEqual(versions.map((v:any)=>v.sequence),[1,2,3]);
     assert.equal(result.resources.find((r:any)=>r.id===shared).currentVersionId,versions[2].id);
     assert.deepEqual(versions.map((v:any)=>fs.readFileSync(path.join(root,v.snapshotPath),'utf8')),['first','third','second']);
+    const legacy='res_legacysecret01';
+    const image={...result.resources.find((r:any)=>r.id===shared),id:legacy,title:'initial',metadata:{token:'PRIVATE_MARKER'}};
+    const seed=(uuid:string,at:number,title:string,before:any[])=>{
+      const row={...image,title,updatedAt:new Date(at).toISOString()};
+      const batch={id:uuid,at,before,changes:{schemaVersion:1,resources:[row],links:[],versions:[],provenance:[]}};
+      fs.writeFileSync(path.join(root,'.registry-pending-'+uuid),JSON.stringify(batch));return row;
+    };
+    const initial=seed('ffffffff-ffff-ffff-ffff-ffffffffffff',1,'initial',[]);
+    seed('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',2,'second',[initial]);
+    store.flushSync();assert.equal(read().resources.find((r:any)=>r.id===legacy).title,'second');
+    assert.ok(!fs.readFileSync(file,'utf8').includes('PRIVATE_MARKER'));
+    const raced=read();const generation=raced.commitId;
+    const original=fs.readFileSync;
+    try {
+      let fired=false;
+      fs.readFileSync=((p:any,...args:any[])=>{
+        if(p===file&&!fired){fired=true;const next={...raced,commitId:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'};fs.writeFileSync(file,JSON.stringify(next));}
+        return (original as any)(p,...args);
+      }) as typeof fs.readFileSync;
+      fs.writeFileSync(file,JSON.stringify({...raced,commitId:generation}));
+      store.registerArtifact('race',{id:'race',title:'race'});store.flushSync();assert.ok(fired);
+    } finally {fs.readFileSync=original;}
+    const unlink=fs.unlinkSync;
+    try {
+      fs.unlinkSync=(p)=>{if(String(p).includes('.registry-claim-')&&!String(p).endsWith('.released'))throw Object.assign(Error('busy'),{code:'EBUSY'});unlink(p);};
+      store.registerArtifact('release',{id:'release',title:'release'});store.flushSync();
+    } finally {fs.unlinkSync=unlink;}
+    assert.ok(!fs.readdirSync(root).some(n=>n.startsWith('.registry-claim-')));
+    await send(1,'add','other');await send(1,'flush');
+    await send(0,'add','a');await send(1,'add','concurrent');await send(1,'flush');await send(0,'flush');
+    const after=read();
+    assert.equal(after.resources.find((r:any)=>r.id===id).status,'deleted');
+    assert.ok(after.links.some((l:any)=>l.threadId==='a' && !l.detachedAt && l.resourceId!==id && after.resources.some((r:any)=>r.id===l.resourceId && r.status==='available')));
+    const {drainAndCompleteHost}=await import('../lifecycle.js');
+    const completed:string[][]=[];
+    await assert.rejects(drainAndCompleteHost(['carried'],async()=>{throw Error('full disk');},async(ids)=>{completed.push(ids!);}),/full disk/);
+    assert.deepEqual(completed,[['carried']]);
     console.log('PASS independent writers, detach/delete dominance, spill replay, disk full, unsafe paths, dead claim, concurrent rounds',count);
   } finally {
     await Promise.all(peers.map(async p=>{if(p.exitCode!==null)return;const done=once(p,'exit');p.disconnect();await done;}));
