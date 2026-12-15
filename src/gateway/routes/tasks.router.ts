@@ -491,7 +491,10 @@ router.get('/api/new-chat/glance', async (_req, res) => {
     } catch { /* usage is optional on the landing */ }
     let projects: any[] = [];
     try { projects = require('../projects/project-store').listProjects(); } catch { /* projects are optional on the landing */ }
-    const glance = buildNewChatGlance({ name: readGlanceName(getConfig().getWorkspacePath()), tasks, needsYou, usage, projects });
+    // Current indexed goals only; never scan historical transcripts on the landing path.
+    const { listMainChatGoalRecords } = require('../session') as typeof import('../session');
+    const goals = listMainChatGoalRecords({ includeHistory: false });
+    const glance = buildNewChatGlance({ name: readGlanceName(getConfig().getWorkspacePath()), tasks, needsYou, usage, projects, goals });
     res.json({ success: true, ...glance });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to build the new-chat glance' });
