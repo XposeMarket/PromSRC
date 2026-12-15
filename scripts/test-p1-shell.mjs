@@ -6,7 +6,9 @@ assert.match(html, /popovertarget="quick-system-stats"[^>]*>System<\/button>\s*<
 assert.match(shell, /<button type="button" class="job-item-title"[^>]*aria-current=[^>]*><span class="sidebar-title-ink">\$\{escHtml\(s.title/);
 assert.match(read('src/styles/components-sidebar.css'), /button\.job-item-title:focus-visible/);
 assert.match(read('src/mobile/mobile-model-badge.js'), /advancedLabel: 'Switch model'/);
-const css=read('src/styles/mobile.css');
+assert.ok(read('mobile.html').includes('/src/styles/mobile-chat-navigation.css'));
+const css=read('src/styles/mobile-chat-navigation.css');
+assert.match(css, /\.pm-drawer-brand \{ visibility: hidden/);
 assert.match(css, /#pm-reasoning-advanced\s*\{[^}]*min-height: 44px/);
 assert.match(css, /\.pm-session-title-line \.pm-session-title\s*\{[^}]*-webkit-line-clamp: 2/);
 console.log('PASS keyboard chat entry, optional telemetry, multiline drawer and touch switch');
