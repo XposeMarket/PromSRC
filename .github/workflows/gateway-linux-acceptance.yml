@@ -26,7 +26,7 @@ jobs:
       - name: Assemble pending dependencies for the CI proposal only
         if: github.event_name == 'pull_request' && github.head_ref == 'ci/gateway-linux-acceptance'
         run: |
-          git -c user.name=acceptance -c user.email=fixture@example.invalid merge --no-edit --no-ff 2bd62b03799432fb8c0e18cbf0280def7b02a410 179febc24f006b43c2e875bff3c1949685927eee 6aa58f06d5235b4ab85ecb29b41c38bd13c4ff18
+          git -c user.name=acceptance -c user.email=fixture@example.invalid merge --no-edit --no-ff 78d24d98052e530d632d3f508147e8e0c2e293e8 179febc24f006b43c2e875bff3c1949685927eee 6aa58f06d5235b4ab85ecb29b41c38bd13c4ff18
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -37,6 +37,7 @@ jobs:
           npm rebuild node-pty electron --ignore-scripts=false
           npx --no-install playwright install --with-deps webkit
       - name: Build from source
+        id: build
         run: |
           npm run sync:web-ui
           npm run build:backend
@@ -49,8 +50,19 @@ jobs:
           npm run test:gateway-handoff-safe-abort
           npm run test:gateway-restart-churn
       - name: Six migrations and mobile question in isolated Electron and WebKit
-        run: xvfb-run -a node scripts/gateway-load-app.cjs
+        run: |
+          # Use the runner's trusted, installed setuid helper. Do not turn off Chromium sandboxing.
+          if test -u /opt/google/chrome/chrome-sandbox; then
+            ln -sf /opt/google/chrome/chrome-sandbox node_modules/electron/dist/chrome-sandbox
+          fi
+          set -o pipefail
+          xvfb-run -a node scripts/gateway-load-app.cjs 2>&1 | tee "$RUNNER_TEMP/app.log" || {
+            tail -30 "$RUNNER_TEMP/app.log" | while IFS= read -r line; do echo "::error title=App acceptance::$line"; done
+            exit 1
+          }
       - name: Seven live runtimes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-gateway-handoff-e2e.mjs --seven
       - name: Hung predecessor
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-gateway-handoff-e2e.mjs --hung
