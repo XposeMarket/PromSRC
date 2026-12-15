@@ -1,0 +1,21 @@
+/* Preserve the header's safe-area spacing and bell/close alignment without a logo. */
+body.pm-mobile-active .pm-drawer .pm-drawer-brand { visibility: hidden; }
+/* Keep the time and live state outside the title's two-line budget. */
+:root[data-theme] body.pm-mobile-active .pm-drawer .pm-session-title-line .pm-session-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.3;
+}
+body.pm-mobile-active .pm-msheet.is-reasoning #pm-reasoning-advanced {
+  min-height: 44px;
+  white-space: normal;
+  line-height: 1.2;
+}
+body.pm-mobile-active :is(.pm-composer-model-badge, #pm-send-btn, .pm-session-row):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
