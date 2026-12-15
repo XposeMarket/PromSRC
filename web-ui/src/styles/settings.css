@@ -3440,7 +3440,7 @@
   text-transform: none;
   color: var(--muted);
 }
-#settings-modal .settings-tab-item { min-height: 36px; border-radius: 9px; font-size: 14px; font-weight: 450; }
+#settings-modal .settings-tab-item { min-height: 32px; border-radius: 9px; font-size: 14px; font-weight: 450; }
 #settings-modal .settings-tab-item.active { background: color-mix(in srgb, var(--text) 8%, transparent); font-weight: 600; color: var(--text); }
 #settings-modal :is(.settings-tab-item, .smh-row):focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 #settings-modal .smh-row { min-height: 62px; height: auto; padding-block: 10px; }
