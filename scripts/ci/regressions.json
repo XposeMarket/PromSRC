@@ -461,6 +461,7 @@
       ],
       "seconds": 4
     },
+    { "name": "Verify process store warm restore matches cold order, privacy and live writes", "run": "npx tsx src/gateway/process/store-bootstrap.regression.ts", "seconds": 10 },
     {
       "name": "Verify sidebar chat metadata stays out of the transcript cache",
       "run": ["npm run test:session-identity-peek", "node scripts/test-desktop-sidebar-title-rail.mjs"],

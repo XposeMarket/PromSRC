@@ -304,21 +304,33 @@ export class ProcessRunStore {
         if (!stat || Math.max(stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs) >= saved.scannedAt) rows.delete(id);
       }));
     }
-    const missing = names.filter(name => !rows.has(name.slice(0, -5)));
-    const order: string[] = [];
-    for (const [id, entry] of rows) {
-      if (!this.index.has(id)) {
-        entry.sessionId = this.pooledChatId(entry.sessionId);
-        entry.codingSessionId = this.pooledChatId(entry.codingSessionId);
-        this.index.set(id, entry);
-        order.push(id);
+    // Publish in readdir order, the order a cold scan inserts runs. The stable sort keeps
+    // that order for equal start times, so warm and cold listRecords(500) cut at the same
+    // run. Unindexed files (unfinished runs, runs newer than the index) are read at their
+    // own position, not appended after every indexed tie. Runs written meanwhile win.
+    let unindexed = 0;
+    for (let i = 0; i < names.length; i += 32) {
+      const chunk = names.slice(i, i + 32);
+      const toRead = chunk.filter(name => !rows.has(name.slice(0, -5)));
+      unindexed += toRead.length;
+      const batch = toRead.length ? await this.readBatch(toRead) : [];
+      const read = new Map(toRead.map((name, k) => [name, batch[k]]));
+      for (const name of chunk) {
+        const entry = rows.get(name.slice(0, -5));
+        if (!entry) {
+          const record = read.get(name);
+          if (record && !this.index.has(record.runId)) this.remember(record, false);
+        } else if (!this.index.has(name.slice(0, -5))) {
+          entry.sessionId = this.pooledChatId(entry.sessionId);
+          entry.codingSessionId = this.pooledChatId(entry.codingSessionId);
+          this.index.set(name.slice(0, -5), entry);
+        }
       }
-      if (order.length % 4096 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+      if (i % 4096 === 0) await new Promise<void>(resolve => setImmediate(resolve));
     }
-    this.sortedIds = order.length === this.index.size ? order : null;
+    this.sortedIds = null;
     for (const r of checked) if (!this.recordCache.has(r.runId) && this.matches(r)) this.remember(r, false);
-    await this.scan(missing);
-    if (removed + missing.length >= 500) await this.saveIndex();
+    if (removed + unindexed >= 500) await this.saveIndex();
     return true;
   }
 
