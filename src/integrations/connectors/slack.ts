@@ -5,7 +5,7 @@
 //   1. Go to https://api.slack.com/apps → Create New App → From scratch
 //   2. OAuth & Permissions → Add scopes: channels:history, channels:read,
 //      chat:write, users:read, search:read, files:read
-//   3. Install to workspace → copy Bot Token
+//   3. Use User Token Scopes for OAuth with search:read; manual bot tokens cannot search.
 //   4. For user OAuth: OAuth & Permissions → Redirect URLs → add http://localhost:19421/auth/callback/slack
 //   5. Set env vars: SLACK_CLIENT_ID and SLACK_CLIENT_SECRET
 
@@ -21,6 +21,7 @@ export class SlackConnector extends OAuthConnector {
       clientId: process.env.SLACK_CLIENT_ID || '',
       clientSecret: process.env.SLACK_CLIENT_SECRET || '',
       scopes: ['channels:history', 'channels:read', 'chat:write', 'users:read', 'search:read', 'files:read', 'im:history'],
+      useOfflineAccess: false,
       usePkce: false,
       callbackPort: 19421,
       callbackPath: '/auth/callback/slack',
@@ -28,16 +29,33 @@ export class SlackConnector extends OAuthConnector {
     super(cfg, configDir);
   }
 
+  protected decorateAuthParams(params: URLSearchParams): void {
+    // search:read requires a user token. Preserve the exact requested subset.
+    const scopes = params.get('scope')?.split(/[ ,]+/).filter(Boolean) || [];
+    if (!scopes.includes('search:read')) return;
+    params.delete('scope');
+    params.set('user_scope', scopes.join(','));
+  }
+
+  protected normalizeTokenResponse(data: any, refresh = false): any {
+    if (!refresh && data?.ok === false) return {};
+    if (refresh && (data?.ok === false || (!data?.access_token && !data?.authed_user?.access_token))) {
+      throw new Error('Slack rejected the token request. Reconnect Slack in Connections.');
+    }
+    const user = data?.authed_user;
+    if (!user?.access_token) return data;
+    return { ...data, access_token: user.access_token, refresh_token: user.refresh_token,
+      expires_in: user.expires_in, scope: user.scope };
+  }
+
   protected async buildTokens(data: Record<string, any>): Promise<ConnectorTokens> {
-    // Slack returns the token nested under authed_user or at top-level
-    const accessToken = data.authed_user?.access_token || data.access_token;
-    const email = data.authed_user?.id;
+    // Never pair a user access token with the bot's rotation credentials.
+    const grant = data.authed_user?.access_token ? data.authed_user : data;
     return {
-      access_token: accessToken,
-      refresh_token: data.refresh_token,
-      expires_at: data.expires_in ? Date.now() + data.expires_in * 1000 : Date.now() + 365 * 24 * 60 * 60 * 1000,
-      account_email: data.authed_user?.email,
-      account_id: email,
+      access_token: grant.access_token,
+      refresh_token: grant.refresh_token,
+      expires_at: grant.expires_in ? Date.now() + grant.expires_in * 1000 : Date.now() + 365 * 24 * 60 * 60 * 1000,
+      account_id: data.authed_user?.id,
       resource_id: data.team?.id,
       resource_name: data.team?.name,
       resource_kind: 'workspace',

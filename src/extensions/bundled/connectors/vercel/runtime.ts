@@ -1124,7 +1124,7 @@ const vercelExtension: PrometheusExtensionDefinition = {
           teamId: { type: 'string', description: 'Optional team ID.' },
           key: { type: 'string', description: 'Environment variable key for set/delete.' },
           value: { type: 'string', description: 'Environment variable value for set.' },
-          target: { type: 'string', enum: ['production', 'preview', 'development'], description: 'Target for set (default production).' },
+          target: { type: 'string', enum: ['production', 'preview', 'development'], description: 'Target for set (default production). On delete, require an exact single-target match.' },
         },
       },
       connectorId: ID,
@@ -1160,7 +1160,13 @@ const vercelExtension: PrometheusExtensionDefinition = {
           if (!key) return fail('key is required for action=delete.');
           const list = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/env`, auth, { teamId });
           if (!list.ok) return apiError('Find Vercel environment variable', list);
-          const env = (list.data?.envs || []).find((item: any) => item.key === key);
+          const matches = (list.data?.envs || []).filter((item: any) => item.key === key);
+          if (matches.length > 1) return fail(`Multiple environment variables match ${key}. Delete by exact environment ID instead.`);
+          const env = matches[0];
+          const target = pickString(args?.target);
+          if (env && target && (!Array.isArray(env.target) || env.target.length !== 1 || env.target[0] !== target)) {
+            return fail(`Cannot delete ${key} for only ${target}: the stored targets do not match.`);
+          }
           if (!env?.id) return fail(`Environment variable ${key} was not found.`);
           const res = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/env/${encodeURIComponent(env.id)}`, auth, {
             method: 'DELETE',

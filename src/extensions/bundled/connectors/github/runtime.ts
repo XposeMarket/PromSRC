@@ -600,8 +600,8 @@ const ext: PrometheusExtensionDefinition = {
           return toolOk(results.map((r: any) => `${r.repository?.full_name}/${r.path} (${r.html_url})`).join('\n'));
         }
         if (type === 'issues') {
-          const results = await c.searchRepos(args.query + ' type:issue', args.per_page || 20);
-          return toolOk(results as any);
+          const results = await c.searchIssues(args.query, args.per_page || 20);
+          return toolOk(results.map((r: any) => `#${r.number} [${r.state}] ${r.title} ${r.html_url}`).join('\n') || 'No issues found.');
         }
         const results = await c.searchRepos(args.query, args.per_page || 20);
         return toolOk(results.map((r: any) => `${r.full_name} — ${r.description || 'no description'} (⭐${r.stargazers_count})`).join('\n'));

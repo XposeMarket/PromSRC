@@ -18,11 +18,17 @@ export class RedditConnector extends OAuthConnector {
       clientId: process.env.REDDIT_CLIENT_ID || '',
       clientSecret: process.env.REDDIT_CLIENT_SECRET || '',
       scopes: ['identity', 'read', 'submit', 'history'],
+      useOfflineAccess: false,
+      tokenAuthMethod: 'basic',
       usePkce: false,
       callbackPort: 19424,
       callbackPath: '/auth/callback/reddit',
     };
     super(cfg, configDir);
+  }
+
+  protected decorateAuthParams(params: URLSearchParams): void {
+    params.set('duration', 'permanent');
   }
 
   protected async buildTokens(data: Record<string, any>): Promise<ConnectorTokens> {
@@ -76,6 +82,7 @@ export class RedditConnector extends OAuthConnector {
   async searchPosts(query: string, subreddit?: string, sort: 'relevance' | 'new' | 'top' = 'relevance', limit = 25): Promise<any[]> {
     const sub = subreddit ? `/r/${subreddit}` : '';
     const params = new URLSearchParams({ q: query, sort, limit: String(limit), type: 'link' });
+    if (subreddit) params.set('restrict_sr', '1');
     const data = await this.redditGet(`${sub}/search?${params}`);
     return data?.data?.children?.map((c: any) => c.data) || [];
   }
@@ -89,13 +96,20 @@ export class RedditConnector extends OAuthConnector {
   }
 
   async submitPost(subreddit: string, title: string, text: string): Promise<any> {
-    return this.redditPost('/api/submit', {
+    const result = await this.redditPost('/api/submit', {
+      api_type: 'json',
       sr: subreddit,
       kind: 'self',
       title,
       text,
       resubmit: 'true',
     });
+    const error = result?.json?.errors?.[0];
+    if (error) throw new Error(`Reddit rejected the post: ${error[0]} ${error[1]}`);
+    if (!result?.json?.data?.url && !result?.json?.data?.id && !result?.json?.data?.name) {
+      throw new Error('Reddit did not confirm the post. Check your profile before retrying.');
+    }
+    return result;
   }
 
   async getUserHistory(username?: string, limit = 25): Promise<any[]> {

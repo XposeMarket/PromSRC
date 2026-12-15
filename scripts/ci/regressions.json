@@ -13,6 +13,8 @@
     }
   },
   "regressions": [
+    { "name": "Connector provider request and response contracts", "run": "npx tsx scripts/test-connector-provider-shapes.ts", "seconds": 4 },
+    { "name": "Gmail profile supplies verified account and outgoing From", "run": "npx tsx scripts/test-gmail-profile-from.ts", "seconds": 3 },
     { "name": "Codex ChatGPT-account fallback never lands on a retired model", "run": "npx tsx src/providers/codex-account-fallback.regression.ts", "seconds": 2 },
     { "name": "Vendor-retired models (Sonnet 4.5, Opus 4.8 fast, grok-build-0.1) are remapped and not offered", "run": "npx tsx src/providers/retired-models.regression.ts", "seconds": 2 },
     { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },

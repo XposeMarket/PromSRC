@@ -149,12 +149,12 @@ async function verifyNativeConnector(id: string): Promise<ConnectorOAuthVerifica
     account = normalizeConnectionAccountIdentity({
       provider: id,
       ...(account || {}),
-      email: profile?.email || account?.email,
+      email: profile?.emailAddress || profile?.email || account?.email,
     }, id);
   } else if (id === 'google_drive' && connector.listFiles) {
     await connector.listFiles('trashed = false', 1);
   } else if (id === 'ga4' && connector.listProperties) {
-    await connector.listProperties();
+    return { account, resources: await resourcesFor(id) };
   } else if (id === 'notion' && connector.getCurrentUser) {
     const user = await connector.getCurrentUser();
     account = normalizeConnectionAccountIdentity({
@@ -185,7 +185,7 @@ async function verifyNativeConnector(id: string): Promise<ConnectorOAuthVerifica
     account = normalizeConnectionAccountIdentity({
       provider: id,
       ...(account || {}),
-      displayName: account?.displayName || portal?.portalName || portal?.name,
+      displayName: account?.displayName || tokens.resource_name || portal?.portalName || portal?.name || (portal?.portalId ? `HubSpot ${portal.portalId}` : undefined),
     }, id);
   } else if (id === 'salesforce' && connector.getIdentity) {
     const identity = await connector.getIdentity();

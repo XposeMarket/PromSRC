@@ -93,7 +93,7 @@ export class GoogleAnalyticsConnector extends OAuthConnector {
     const pid = this.getPropertyId(propertyId);
     const body = {
       metrics: [{ name: 'activeUsers' }],
-      dimensions: [{ name: 'unifiedScreenName' }],
+      // Request the aggregate: summing per-screen users would double count visitors.
     };
     const res = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${pid}:runRealtimeReport`, {
       method: 'POST',
@@ -103,16 +103,29 @@ export class GoogleAnalyticsConnector extends OAuthConnector {
     if (!res.ok) throw new Error(`GA4 realtime error ${res.status}: ${await res.text().catch(() => '')}`);
     const data = await res.json() as any;
     const active = parseInt(data?.rows?.[0]?.metricValues?.[0]?.value || '0', 10);
-    return { activeUsers: active, breakdown: data.rows };
+    return { activeUsers: active };
   }
 
   async listProperties(): Promise<any[]> {
     const token = await this.getValidAccessToken();
-    const res = await fetch('https://analyticsadmin.googleapis.com/v1beta/properties?filter=parent:accounts/-', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return [];
-    const data = await res.json() as any;
-    return data.properties || [];
+    const properties: Array<{ name: string; displayName?: string }> = [];
+    const seen = new Set<string>();
+    let pageToken = '';
+    do {
+      if (seen.has(pageToken)) throw new Error('GA4 returned a repeated page token.');
+      seen.add(pageToken);
+      const url = new URL('https://analyticsadmin.googleapis.com/v1beta/accountSummaries');
+      if (pageToken) url.searchParams.set('pageToken', pageToken);
+      const res = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`GA4 account summaries failed: ${res.status}`);
+      const data = await res.json() as any;
+      for (const account of data.accountSummaries || []) {
+        for (const p of account.propertySummaries || []) {
+          if (p.property) properties.push({ name: p.property, displayName: p.displayName });
+        }
+      }
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+    return properties;
   }
 }

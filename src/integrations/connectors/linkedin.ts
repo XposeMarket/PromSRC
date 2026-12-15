@@ -16,7 +16,7 @@
 import fs from 'fs';
 import { OAuthConnector, OAuthConnectorConfig, ConnectorTokens } from '../oauth-base.js';
 
-export const LINKEDIN_VERSION = process.env.LINKEDIN_API_VERSION || '202509';
+export const LINKEDIN_VERSION = process.env.LINKEDIN_API_VERSION || '202611';
 
 export class LinkedInConnector extends OAuthConnector {
   constructor(configDir: string) {
