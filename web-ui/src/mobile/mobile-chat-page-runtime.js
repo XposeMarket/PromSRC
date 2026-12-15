@@ -728,7 +728,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     showModelBadge: false,
     hideTitle: true,
     hideBrand: true,
-    chatIdentity: true,
     rightActions: `<button class="pm-icon-btn" data-action="new-chat" aria-label="New chat">${ICONS.compose}</button>`,
   });
   page.innerHTML = `
