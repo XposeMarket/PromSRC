@@ -412,23 +412,6 @@ async function renderModels(content, page) {
     setSectionStatus(page, 'Testing provider...');
     try {
       const nextLlm = buildProviderPayload(page, llm);
-      if (nextLlm.provider === 'openai') {
-        // Same route as desktop Test: verifies the key and, when a new key was
-        // pasted, stores it right away so OpenAI shows up in the model pickers.
-        const pasted = val(page, apiKeyInputId('openai'));
-        const r = await mobileGatewayFetch('/api/openai/models', { method: 'POST', body: JSON.stringify({
-          api_key: pasted,
-          accountId: String(llm?.providers?.openai?.defaultAccountId || ''),
-          save: true,
-        }) });
-        if (r?.success && r?.saved) {
-          const keyEl = page.querySelector(`#${CSS.escape(apiKeyInputId('openai'))}`);
-          if (keyEl) keyEl.value = '••••••••';
-        }
-        const count = Array.isArray(r?.models) ? r.models.length : 0;
-        setSectionStatus(page, r?.success ? (r.saved ? `Connected and saved. ${count} models available.` : `Connected. ${count} models returned.`) : (r?.error || 'Could not connect'), r?.success ? 'ok' : 'warn');
-        return;
-      }
       const r = await mobileGatewayFetch('/api/models/test', { method: 'POST', body: JSON.stringify({ llm: nextLlm }) });
       setSectionStatus(page, r.success ? `Connected. ${Array.isArray(r.models) ? r.models.length : 0} models returned.` : (r.error || 'Could not connect'), r.success ? 'ok' : 'warn');
     } catch (err) { setSectionStatus(page, err.message, 'error'); }

@@ -66,11 +66,19 @@ export interface ProviderSpend {
   today_usd: number;
   month_usd: number;
   total_usd: number;
+  /**
+   * All-time cost of this provider's untagged rows (written before the serving
+   * account was recorded). Non-zero only on the default account's entry.
+   */
+  unattributed_usd: number;
   estimated: true;
 }
 
-/** 'api' = pay-as-you-go key (metered spend); 'subscription' = plan login with usage windows. */
-export type ProviderBilling = 'api' | 'subscription';
+/**
+ * 'api' = Anthropic/OpenAI/xAI pay-as-you-go key (metered spend); 'subscription' =
+ * plan login with usage windows; 'local' = local runtime; 'tracked' = anything else.
+ */
+export type ProviderBilling = 'api' | 'subscription' | 'local' | 'tracked';
 
 export interface ProviderUsage {
   provider: string;
@@ -856,26 +864,41 @@ export type MonthUsageRow = Pick<ModelUsageEvent, 'provider' | 'accountId' | 'to
 
 /**
  * Does a usage row belong to `accountId`? Rows written before adapters reported
- * the serving account have no account id; they count toward the provider's
- * default account instead of disappearing from every account card.
+ * the serving account have no account id and never match a named account, so
+ * changing the provider default cannot move them between account cards. They are
+ * reported separately as `spend.unattributed_usd` (see internalSpend).
  */
-export function usageRowMatchesAccount(rowAccountId: unknown, accountId?: string, defaultAccountId?: string): boolean {
+export function usageRowMatchesAccount(rowAccountId: unknown, accountId?: string): boolean {
   if (!accountId) return true;
-  const row = String(rowAccountId || '').trim() || String(defaultAccountId || '').trim();
-  return row === accountId;
+  return String(rowAccountId || '').trim() === accountId;
 }
 
-/** Subscription logins (Claude setup-token, Codex/xAI OAuth) vs metered API keys. */
+/** Runtimes on this machine: no account, no bill. */
+const LOCAL_RUNTIME_IDS = new Set([...LOCAL_PROVIDERS, 'lmstudio', 'llamacpp']);
+
+/**
+ * Subscription logins (Claude setup-token, Codex/xAI OAuth) vs metered API keys.
+ * Only Anthropic, OpenAI and xAI API keys are 'api' (the API key badge + spend);
+ * local runtimes are 'local' and every other provider stays 'tracked'.
+ */
 export function accountBilling(providerId: string, authType?: string): ProviderBilling {
+  const id = String(providerId || '').trim().toLowerCase();
   const auth = String(authType || '').trim().toLowerCase();
-  if (providerId === 'openai_codex') return 'subscription';
-  if (providerId === 'anthropic') return auth === 'api_key' ? 'api' : 'subscription';
-  if (providerId === 'xai') return auth === 'oauth' ? 'subscription' : 'api';
-  return 'api';
+  if (LOCAL_RUNTIME_IDS.has(id)) return 'local';
+  if (id === 'openai_codex') return 'subscription';
+  if (id === 'anthropic') return auth === 'api_key' ? 'api' : 'subscription';
+  if (id === 'xai') return auth === 'oauth' ? 'subscription' : 'api';
+  if (id === 'openai') return 'api';
+  return 'tracked';
 }
 
 const microsToUsd = (micros: number) => Math.round(micros) / 1_000_000;
 
+/**
+ * Spend of one account entry. Untagged rows (no account id) never count toward a
+ * named account; for multi-account providers their all-time cost is reported once,
+ * as `unattributed_usd` on the entry whose id equals `defaultAccountId`.
+ */
 export function internalSpend(
   providerId: string,
   monthRows: MonthUsageRow[],
@@ -884,24 +907,28 @@ export function internalSpend(
   accountId?: string,
   defaultAccountId?: string,
 ): ProviderSpend {
-  const sum = (rows: Array<{ provider: string; accountId?: string } & Record<string, any>>, field: string) => rows.reduce((acc, row) => (
-    String(row.provider) === providerId && usageRowMatchesAccount(row.accountId, accountId, defaultAccountId)
-      ? acc + (Number(row[field]) || 0) : acc), 0);
+  type Row = { provider: string; accountId?: string } & Record<string, any>;
+  const sum = (rows: Row[], field: string, match: (row: Row) => boolean) => rows.reduce((acc, row) => (
+    String(row.provider) === providerId && match(row) ? acc + (Number(row[field]) || 0) : acc), 0);
+  const mine = (row: Row) => usageRowMatchesAccount(row.accountId, accountId);
+  const untagged = (row: Row) => !String(row.accountId || '').trim();
+  const reportsUnattributed = !!accountId && accountId === String(defaultAccountId || '').trim();
   return {
-    today_usd: microsToUsd(sum(todayRows, 'costMicros')),
-    month_usd: microsToUsd(sum(monthRows, 'costMicros')),
-    total_usd: microsToUsd(sum(lifetime as any, 'totalCostMicros')),
+    today_usd: microsToUsd(sum(todayRows, 'costMicros', mine)),
+    month_usd: microsToUsd(sum(monthRows, 'costMicros', mine)),
+    total_usd: microsToUsd(sum(lifetime as any, 'totalCostMicros', mine)),
+    unattributed_usd: reportsUnattributed ? microsToUsd(sum(lifetime as any, 'totalCostMicros', untagged)) : 0,
     estimated: true,
   };
 }
 
-export function internalTokens(providerId: string, events: MonthUsageRow[], accountId?: string, lifetime: UsageLifetimeTotal[] = [], defaultAccountId?: string): ProviderTokenTotals {
+export function internalTokens(providerId: string, events: MonthUsageRow[], accountId?: string, lifetime: UsageLifetimeTotal[] = []): ProviderTokenTotals {
   const monthMs = usageMonthStartMs();
 
   let total = 0, input = 0, output = 0, calls = 0, monthTotal = 0;
   for (const e of events) {
     if (String(e.provider) !== providerId) continue;
-    if (!usageRowMatchesAccount(e.accountId, accountId, defaultAccountId)) continue;
+    if (!usageRowMatchesAccount(e.accountId, accountId)) continue;
     const tt = Number(e.totalTokens || 0);
     const t = Date.parse(e.timestamp || '');
     if (Number.isFinite(t) && t >= monthMs) monthTotal += tt;
@@ -909,7 +936,7 @@ export function internalTokens(providerId: string, events: MonthUsageRow[], acco
   // The index covers all rows; recent events contribute only to the month window.
   for (const a of lifetime) {
     if (String(a.provider) !== providerId) continue;
-    if (!usageRowMatchesAccount(a.accountId, accountId, defaultAccountId)) continue;
+    if (!usageRowMatchesAccount(a.accountId, accountId)) continue;
     total += Number(a.totalTokens || 0);
     input += Number(a.inputTokens || 0);
     output += Number(a.outputTokens || 0);
@@ -917,6 +944,7 @@ export function internalTokens(providerId: string, events: MonthUsageRow[], acco
   }
   return { total, input, output, calls, monthTotal };
 }
+
 
 /**
  * Read Grok CLI local session files and unified logs, then sum token usage.
@@ -1067,7 +1095,7 @@ export async function getProviderUsageLimits(credentialedIds: string[]): Promise
     // Claude's live usage endpoint is not per account: it always describes the
     // subscription login. A Claude API-key account must not show those limits.
     const live = billing === 'api' && id === 'anthropic' ? null : await getLive(id, configDir, account.id);
-    const tokens = internalTokens(id, events, account.id, lifetimeTotals, account.defaultAccountId);
+    const tokens = internalTokens(id, events, account.id, lifetimeTotals);
     const spend = internalSpend(id, events, todayRows, lifetimeTotals, account.id, account.defaultAccountId);
     const activeCodexModel = activeMain.provider === id && activeMain.accountId === account.id ? activeMain.model : '';
     const codexSelection = id === 'openai_codex' && (live || isCodexSparkModel(activeCodexModel))
@@ -1103,6 +1131,7 @@ export async function getProviderUsageLimits(credentialedIds: string[]): Promise
       || tokens.total > 0
       || tokens.calls > 0
       || spend.total_usd > 0
+      || spend.unattributed_usd > 0
       || !!budget
       || !!live?.plan_label;
 

@@ -21,7 +21,6 @@ import { mountSavedAccessSettings } from '../features/secure-access/secure-acces
 import { openProtectedPluginCard } from '../features/secure-access/protected-plugin-card.js';
 import { postJson as postJsonConsent } from '../features/secure-access/secure-access-core.js';
 import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogItems, isCredentialedModelProviderId } from '../components/model-provider-credentials.js';
-import { mirrorSavedOpenAIAccount } from '../settings/openai-key-connect.js';
 import { normalizeAgentVoiceProfile } from '../components/agent-voice-picker.js';
 import { startRedoOnboardingFlow } from '../onboarding/redo-onboarding.js';
 import { showTutorial } from '../onboarding/tutorial-overlay.js';
@@ -2550,10 +2549,10 @@ async function testProviderConnection(providerOverride) {
   setProviderStatusMessage(provider, 'info', 'Testing...');
 
   if (provider === 'openai') {
-    const ok = await refreshOpenAIModels(false, { save: true }); // Test also stores a freshly pasted key once it verifies.
+    const ok = await refreshOpenAIModels(false);
     // On failure keep the specific reason refreshOpenAIModels already showed
     // (rejected key, no credits, timeout) instead of a generic message.
-    if (ok) setProviderStatusMessage(provider, 'success', ok === 'saved' ? 'Connected and saved. OpenAI models are now in the model picker.' : 'Connected');
+    if (ok) setProviderStatusMessage(provider, 'success', 'Connected');
     return;
   }
 
@@ -2588,16 +2587,16 @@ function updateOpenAIModelDropdown(models) {
   if (current) sel.value = current;
 }
 
-async function refreshOpenAIModels(silent = false, { save = false } = {}) {
+async function refreshOpenAIModels(silent = false) {
   const statusEl = document.getElementById('provider-status-msg-openai');
   // Blank or masked field: the server tests the key already stored for this account.
   const apiKey = document.getElementById('settings-openai-key')?.value?.trim() || '';
   if (!silent) setSettingsStatus(statusEl, 'info', 'Fetching model list…');
   try {
-    const accountId = getSelectedProviderAccountId('openai'), label = document.getElementById(getProviderAccountLabelId('openai'))?.value?.trim() || '';
-    const data = await api('/api/openai/models', { method: 'POST', body: JSON.stringify({ api_key: apiKey, accountId, ...(save ? { save: true, label } : {}) }) });
-    // Saved server-side: mirror it (masked) and refresh every picker's provider list.
-    if (data?.success && data?.saved) { mirrorSavedOpenAIAccount(data, accountId); fetchCredentialedModelProviderIds(true).catch(() => {}); }
+    const data = await api('/api/openai/models', {
+      method: 'POST',
+      body: JSON.stringify({ api_key: apiKey, accountId: getSelectedProviderAccountId('openai') }),
+    });
     if (!data?.success) {
       // Background refreshes stay quiet; Test/Refresh show the exact reason.
       if (!silent) setSettingsStatus(statusEl, 'error', data?.error || 'Failed to fetch models');
@@ -2606,7 +2605,7 @@ async function refreshOpenAIModels(silent = false, { save = false } = {}) {
     const models = (data?.models || []).map(m => typeof m === 'string' ? m : (m.name || String(m)));
     updateOpenAIModelDropdown(models);
     setSettingsStatus(statusEl, models.length ? 'success' : 'info', models.length ? `${models.length} model(s) available` : 'Connected');
-    return data?.saved ? 'saved' : true;
+    return true;
   } catch (e) {
     setSettingsStatus(statusEl, 'error', e.message);
     return false;

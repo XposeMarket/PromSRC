@@ -77,7 +77,6 @@ const anthropicStoreSetupToken = (...args: any[]) => require('../../auth/anthrop
 const anthropicSaveTokens = (...args: any[]) => require('../../auth/anthropic-oauth').saveTokens(...args);
 import { normalizeLlmApiKeys } from '../../auth/api-key-normalize';
 import { checkOpenAIApiKey } from '../../auth/openai-api-key-check';
-import { isFreshPastedKey, saveVerifiedOpenAIKey } from './openai-key-save';
 import { detectGpu } from '../gpu-detector';
 import { getApprovalQueue } from '../verification-flow';
 import {
@@ -2580,10 +2579,8 @@ router.post('/api/models/test', async (req, res) => {
   }
 });
 
-// POST /api/openai/models { api_key?, accountId?, save?, label? }: Settings →
-// OpenAI API Test / Refresh Models. Blank or masked key = the account's stored
-// key. save:true (Test) also stores a freshly pasted key once it verifies, so
-// the key no longer depends on the page-level Save.
+// POST /api/openai/models { api_key?, accountId? }: Settings → OpenAI API Test /
+// Refresh Models. Blank or masked key = the account's stored key.
 router.post('/api/openai/models', async (req, res) => {
   try {
     const openaiCfg = ((getConfig().getConfig() as any).llm?.providers?.openai) || {};
@@ -2594,21 +2591,11 @@ router.post('/api/openai/models', async (req, res) => {
     // explicitly chosen account without a key must not borrow it.
     const mayUseProviderKey = !explicitId || explicitId === 'default';
     const stored = accountKey || (mayUseProviderKey ? openaiCfg.api_key : '') || '';
-    const result: any = await checkOpenAIApiKey({
+    res.json(await checkOpenAIApiKey({
       pasted: req.body?.api_key,
       storedKey: String((stored && getConfig().resolveSecret(stored)) || ''),
       endpoint: openaiCfg.endpoint,
-    });
-    if (result.success && req.body?.save === true && isFreshPastedKey(req.body?.api_key)) {
-      const configManager = getConfig();
-      Object.assign(result, saveVerifiedOpenAIKey(req.body.api_key, explicitId, req.body?.label, {
-        config: configManager,
-        vault: getVault(configManager.getConfigDir()),
-        normalizeAccountBlock: normalizeProviderAccountBlock,
-        onAccountsChanged: () => { resetProvider(); },
-      }));
-    }
-    res.json(result);
+    }));
   } catch (err: any) {
     res.json({ success: false, models: [], error: err?.message || String(err) });
   }

@@ -1875,6 +1875,9 @@ export class AnthropicAdapter implements LLMProvider {
     return {
       response: contentToString(result.message.content),
       thinking: result.thinking,
+      // chat() stamped usage.accountId with the account that served the call
+      // (after any failover); pass it on so generate rows land on that account.
+      ...(result.usage ? { usage: result.usage } : {}),
     };
   }
 

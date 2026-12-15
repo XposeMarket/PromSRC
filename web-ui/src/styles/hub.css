@@ -1683,6 +1683,7 @@
 .usage-spend-label { font-size: 11px; color: var(--muted); }
 .usage-spend-row { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--muted); }
 .usage-spend-row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-spend-untagged b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .usage-provider-note,
 .usage-provider-foot {
   font-size: 11px;
