@@ -6024,6 +6024,7 @@ let amdDefaultTemplateId = '';
 // ─── Rebuilt pages: one save bar per page ─────────────────────────────────
 // Each rebuilt page reports its unsaved changes; the bar at the bottom of the
 // settings column saves or discards them through that page's existing code.
+import { createReadingController } from '../settings/reading.js';
 const SETTINGS_PAGE_CONTROLLERS = {
   models: { changes: modelsChanges, note: modelsSaveNote, save: saveModelsPage, discard: discardModelsPage },
   pairing: createFieldPageController('settings-panel-pairing', {
@@ -6053,7 +6054,7 @@ const SETTINGS_PAGE_CONTROLLERS = {
   // footer Save (which saved nothing there) is hidden.
   agents: { changes: () => [] },
   shortcuts: { changes: () => [] },
-  appearance: { changes: () => [] },
+  appearance: createReadingController(updateSettingsSaveBar),
   // Only the webhook fields; the MCP server form keeps its own "Save server".
   integrations: createFieldPageController('settings-panel-integrations', {
     save: () => saveWebhookSettings({ throwOnError: true }),

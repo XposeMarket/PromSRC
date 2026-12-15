@@ -526,3 +526,79 @@
     try { applyAttributes(readSavedTheme() || DEFAULT_ID); } catch {}
   }
 })();
+
+// Device reading preferences: separate from theme imports and appearance normalization.
+;(function readingPreferences() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const key = 'prometheus_reading_v1';
+  const fields = {
+    size:['Text size','13','15','17','19','22'], code:['Code size','11','13','15','17','20'],
+    spacing:['Line spacing','1.4','1.7','2'], width:['Desktop message width','narrow','standard','wide'],
+    wrap:['Code lines','wrap','scroll'], textFont:['Text font','system','serif','sans'],
+    codeFont:['Code font','system','consolas','courier'], density:['Message spacing','compact','relaxed'],
+  };
+  function validate(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Invalid reading preferences');
+    const out = {};
+    for (const [field,value] of Object.entries(input)) {
+      if (!Object.hasOwn(fields,field) || !fields[field].slice(1).includes(value)) throw Error('Unsupported reading preference');
+      out[field] = value;
+    }
+    return out;
+  }
+  function parse(raw) {
+    if (raw === null) return {};
+    const record = JSON.parse(raw);
+    if (record?.version !== 1) throw Error('Unsupported reading preferences version');
+    return validate(record.values);
+  }
+  function read() {
+    const raw = localStorage.getItem(key);
+    return {raw,values:parse(raw)};
+  }
+  function paint(root, values) {
+    for (const field of Object.keys(fields)) {
+      const name = 'data-read-'+field.toLowerCase();
+      if (values[field]) root.setAttribute(name,values[field]); else root.removeAttribute(name);
+    }
+  }
+  function apply(values) {
+    const root = document.documentElement;
+    if (!root?.setAttribute || !root.removeAttribute) return;
+    const key = JSON.stringify(values);
+    if (key === applied) return;
+    const anchors = [];
+    if (document.body) for (const el of document.querySelectorAll?.('#chat-messages,#pm-chat-body,.turn-thread') || []) {
+      if (!el.clientHeight || el.scrollHeight <= el.clientHeight) continue;
+      const bottom = el.scrollHeight-el.scrollTop-el.clientHeight < 6;
+      const top = el.getBoundingClientRect().top;
+      const row = !bottom && [...el.querySelectorAll('.msg,.pm-msg,.turn-thread > *')].find(node=>node.getBoundingClientRect().bottom>top);
+      if (bottom || row) anchors.push({el,bottom,row,y:row && row.getBoundingClientRect().top});
+    }
+    paint(root,values); applied = key;
+    if (anchors.length) requestAnimationFrame(()=>{
+      if (key!==applied) return;
+      for (const {el,bottom,row,y} of anchors) {
+        if (bottom) el.scrollTop=el.scrollHeight;
+        else if (row.isConnected) el.scrollTop+=row.getBoundingClientRect().top-y;
+      }
+    });
+  }
+  let applied;
+  function sync() {
+    try { apply(read().values); } catch { apply({}); }
+  }
+  function save(input,expected) {
+    const values = validate(input);
+    if (read().raw !== expected) throw Error('Reading preferences changed in another window. Discard to reload.');
+    const raw = Object.keys(values).length ? JSON.stringify({version:1,values}) : null;
+    if (raw === null) localStorage.removeItem(key); else localStorage.setItem(key,raw);
+    if (localStorage.getItem(key) !== raw) throw Error('Could not confirm reading preferences.');
+    apply(values);
+    return {raw,values};
+  }
+  window.PROM_READING = Object.freeze({fields,read,paint,save});
+  window.addEventListener?.('pageshow',sync);
+  window.addEventListener?.('storage',event=>{ if (!event.key || event.key === key) sync(); });
+  sync();
+})();
