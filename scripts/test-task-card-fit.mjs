@@ -14,4 +14,7 @@ assert.match(css, /\.bgt-ny-entry \.pq-kicker\s*\{[^}]*white-space:\s*nowrap/);
 for (const part of ['pq-head','pq-footer','chat-approval-actions']) {
   assert.match(css, new RegExp(`\\.bgt-ny-entry :is\\([^)]*\\.${part}\\b[^)]*\\)\\s*\\{[^}]*flex-wrap:\\s*wrap`));
 }
+assert.match(css, /#bgt-board \.bgt-ny-entry \.chat-question-card\s*\{[^}]*box-shadow: none/);
+assert.match(css, /\.bgt-ny-entry-title, & \.bgt-ny-entry-kind \{ display: none/);
+assert.match(css, /\.bgt-ny-entry \.pq-write \{ flex-basis: 100%/);
 console.log('PASS Tasks lane sizing and inline form wrapping');
