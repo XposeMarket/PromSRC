@@ -93,6 +93,15 @@
 #canvas-panel .rp-ib:hover { background: var(--rp-fill); color: var(--rp-text); }
 #canvas-panel .rp-ib[aria-pressed="true"] { color: var(--rp-gold); }
 
+#canvas-panel :is(.rp-ib, .rp-tab, .rp-ctxbar button, .rp-browser-rail button, .rp-browser-rail input):focus-visible {
+  outline: 2px solid var(--rp-text);
+  outline-offset: -3px;
+}
+#canvas-panel :is(.rp-ib, .rp-ctxbar button, .rp-browser-rail button):active:not(:disabled) { background: var(--rp-fill); color: var(--rp-text); }
+@media (forced-colors: active) {
+  #canvas-panel :is(button,input,[role=tab]):focus-visible { outline-color:Highlight; }
+}
+
 /* Row 2: context bar for the active tab kind */
 #canvas-panel .rp-ctxbar {
   height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--rp-line);
