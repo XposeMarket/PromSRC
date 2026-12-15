@@ -6,6 +6,17 @@ import { writeFileAtomicSync } from '../state-file-quarantine';
 export const DAY = 86400000;
 // Identifies admissions made by this process. After a restart no earlier admission can receive its receipt.
 export const BOOT = randomUUID();
+// A foreign boot alone does not prove abandonment: during a warm handoff the
+// previous gateway may still finish its admissions. Only a dead writer's are reclaimed.
+function predecessorAlive(pid?: number) {
+  if (!Number.isSafeInteger(pid) || pid! <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid!, 0);
+    return true;
+  } catch (e: any) {
+    return e?.code === 'EPERM';
+  }
+}
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const lanes = ['memory', 'skills', 'workflow'] as const;
 export type Lane = (typeof lanes)[number];
@@ -69,6 +80,7 @@ export interface Episode {
   receipt?: Receipt;
   inspected?: boolean;
   boot?: string;
+  pid?: number;
   labels?: Record<string, 'relevant' | 'irrelevant'>;
 }
 export interface Case {
@@ -300,7 +312,7 @@ export class Journal {
     return this.transact((s) => {
       let abandoned = 0;
       for (const e of s.events)
-        if (!e.receipt && e.boot !== boot) {
+        if (!e.receipt && e.boot !== boot && !predecessorAlive(e.pid)) {
           e.receipt = { offered: [], read: [], errors: [], outcome: 'unknown', partial: true, routingUnknown: true };
           e.inspected = true;
           s.gaps++;
@@ -379,6 +391,7 @@ export class Journal {
         at: this.clock(),
         gen: s.gen,
         boot: BOOT,
+        pid: process.pid,
       });
       return id;
     });

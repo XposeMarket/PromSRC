@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { DAY, Journal, lanes } from './journal';
 import { review } from './observe';
 import { request } from './gateway';
@@ -13,6 +14,7 @@ let now = Date.UTC(2026, 0, 1);
 const clock = () => now;
 const blank = { offered: [], read: [], errors: [], outcome: 'unknown' as const };
 const disk = (j: Journal) => fs.readFileSync(j.file, 'utf8');
+async function main() {
 try {
   // 1. Restart: an admission interrupted before its terminal receipt.
   const j = new Journal(tmp, 'owner', clock);
@@ -36,6 +38,25 @@ try {
   j.finish(orphan, { ...blank, outcome: 'failed' });
   assert.equal(j.view().events.find((e) => e.id === orphan)!.receipt?.outcome, 'unknown', 'a late receipt cannot rewrite it');
   assert.equal(j.reconcile('restarted-gateway'), 0, 'reconcile is idempotent');
+
+  // Warm handoff: a foreign boot whose writer is still alive is not abandoned.
+  const warm = new Journal(tmp, 'handoff-owner', clock);
+  warm.configure('approved', [...lanes]);
+  const inflight = warm.admit({ origin: 'owner', task: 'w', turn: 'w', session: 'w', stamp: 1, message: 'Use metric' })!;
+  const predecessor = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const stored = JSON.parse(disk(warm));
+  stored.events.find((e: any) => e.id === inflight).pid = predecessor.pid;
+  fs.writeFileSync(warm.file, JSON.stringify(stored));
+  try {
+    assert.equal(warm.reconcile('successor-gateway'), 0, 'a live predecessor keeps its in-flight admission');
+    assert.equal(warm.view().events.find((e) => e.id === inflight)!.receipt, undefined);
+  } finally {
+    const exited = new Promise((r) => predecessor.once('exit', r));
+    predecessor.kill();
+    await exited;
+  }
+  assert.equal(warm.reconcile('successor-gateway'), 1, 'once the predecessor exits its admission is reconciled');
+  assert.equal(warm.view().gaps, 1);
 
   // 2. Capacity: 383 waiting events plus the reconciled orphan fill the store.
   for (let i = 0; i < 383; i++) {
@@ -80,3 +101,8 @@ try {
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
+}
+main().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

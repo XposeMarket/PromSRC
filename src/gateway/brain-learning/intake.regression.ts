@@ -30,7 +30,7 @@ assert.equal(extractReceipt([], [], false).partial, true);
 const mixed = extractReceipt(
   [
     { name: 'export', args: { path: 'report.csv' }, error: true },
-    { name: 'search', args: { query: 'totals' }, error: true },
+    { name: 'search', args: { query: 'monthly totals' }, error: true },
     { name: 'search', args: { query: 'monthly totals' }, error: false },
   ],
   [],
@@ -38,6 +38,40 @@ const mixed = extractReceipt(
 );
 assert.equal(mixed.recovered, false);
 assert.deepEqual(mixed.unresolved, ['export']);
+// Without a known target, the full argument set is the effect: a different query is not a recovery.
+const query = extractReceipt(
+  [
+    { name: 'search', args: { query: 'totals' }, error: true },
+    { name: 'search', args: { query: 'weather' }, error: false },
+  ],
+  [],
+  true,
+);
+assert.equal(query.recovered, false);
+assert.deepEqual(query.unresolved, ['search']);
+// Argument order does not change the identity.
+assert.equal(
+  extractReceipt(
+    [
+      { name: 'search', args: { query: 'totals', limit: 5 }, error: true },
+      { name: 'search', args: { limit: 5, query: 'totals' }, error: false },
+    ],
+    [],
+    true,
+  ).recovered,
+  true,
+);
+// Different actions on the same target are different effects.
+const action = extractReceipt(
+  [
+    { name: 'file_op', args: { action: 'delete', path: 'a.csv' }, error: true },
+    { name: 'file_op', args: { action: 'read', path: 'a.csv' }, error: false },
+  ],
+  [],
+  true,
+);
+assert.equal(action.recovered, false);
+assert.deepEqual(action.unresolved, ['file_op']);
 assert.deepEqual(inspect('Export the monthly totals', '', { ...mixed, routingUnknown: false }), {
   lane: 'workflow',
   kind: 'investigate',

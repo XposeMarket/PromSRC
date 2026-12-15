@@ -79,11 +79,25 @@ export function startEpisode(timing: { turnId: string }, session: string, messag
   }
 }
 const TARGET_ARGS = ['path', 'file', 'filename', 'filePath', 'file_path', 'url', 'to', 'destination', 'target', 'id'];
+const ACTION_ARGS = ['action', 'operation', 'op', 'method', 'mode', 'command', 'kind', 'type'];
+const stable = (value: unknown, depth = 0): unknown => {
+  if (depth > 4 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 32).map((v) => stable(v, depth + 1));
+  return Object.keys(value as object)
+    .sort()
+    .slice(0, 64)
+    .map((k) => [k, stable((value as any)[k], depth + 1)]);
+};
 // In-memory identity only; the receipt keeps tool names, never arguments.
+// An effect is the tool, its action and its target. Without a known target the
+// whole argument set is the identity, so a different query is a different effect.
 export function effectKey(t: LearningToolResult): string {
   const args = t.args && typeof t.args === 'object' ? (t.args as Record<string, unknown>) : {};
-  const key = TARGET_ARGS.find((k) => typeof args[k] === 'string' && args[k]);
-  return key ? JSON.stringify([t.name, key, args[key]]) : JSON.stringify([t.name]);
+  const action = ACTION_ARGS.filter((k) => typeof args[k] === 'string').map((k) => [k, args[k]]);
+  const target = TARGET_ARGS.find((k) => typeof args[k] === 'string' && args[k]);
+  return target
+    ? JSON.stringify([t.name, action, target, args[target]])
+    : JSON.stringify([t.name, 'args', stable(args)]);
 }
 export function extractReceipt(tools: LearningToolResult[], offered: string[], completed: boolean): Receipt {
   const errors = tools.filter((t) => t.error).map((t) => t.name);
