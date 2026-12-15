@@ -194,7 +194,7 @@
     window.filterSettingsTabs = function filterSettingsTabs(value) {
       const query = String(value || '').trim().toLowerCase();
       document.querySelectorAll('#settings-tabstrip .settings-tab-item').forEach((btn) => {
-        const haystack = `${btn.textContent || ''} ${btn.getAttribute('data-settings-search') || ''}`.toLowerCase();
+        const haystack = `${btn.textContent || ''} ${btn.dataset.settingsHint || ''} ${btn.getAttribute('data-settings-search') || ''}`.toLowerCase();
         btn.hidden = !!query && !haystack.includes(query);
       });
       document.querySelectorAll('#settings-tabstrip .settings-nav-group-label').forEach((label) => {
@@ -3728,22 +3728,25 @@
       </label>
       <div id="settings-tabstrip" class="settings-tabstrip">
         <div class="settings-nav-group-label">Personal</div>
-        <button id="settings-tab-system" class="settings-tab-item" data-settings-search="general system appearance chat messages busy queue steer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
-        <button id="settings-tab-appearance" class="settings-tab-item" data-settings-search="appearance themes theme colors background embers opacity customize" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
-        <button id="settings-tab-models" class="settings-tab-item" data-settings-search="models ai providers" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models</span></button>
-        <button id="settings-tab-search" class="settings-tab-item" data-settings-search="search web research credentials keys api tokens" onclick="setSettingsTab('search')"><span class="settings-nav-icon" data-settings-nav-icon="search" aria-hidden="true"></span><span>Search</span></button>
-        <button id="settings-tab-security" class="settings-tab-item" data-settings-search="security permissions paths workspace tools terminal file shell" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Security</span></button>
-        <button id="settings-tab-agents" class="settings-tab-item" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
-        <button id="settings-tab-heartbeat" class="settings-tab-item" data-settings-search="heartbeat automation" onclick="setSettingsTab('heartbeat')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Heartbeat</span></button>
-        <button id="settings-tab-channels" class="settings-tab-item" data-settings-search="channels notifications telegram discord whatsapp" onclick="setSettingsTab('channels')"><span class="settings-nav-icon" data-settings-nav-icon="send" aria-hidden="true"></span><span>Channels</span></button>
+        <button id="settings-tab-system" class="settings-tab-item" data-settings-hint="Account, updates and imports" data-settings-search="general system appearance chat messages busy queue steer account onboarding updates developer" onclick="setSettingsTab('system')"><span class="settings-nav-icon" data-settings-nav-icon="sliders" aria-hidden="true"></span><span>General</span></button>
+        <button id="settings-tab-appearance" class="settings-tab-item" data-settings-hint="Theme, contrast and backgrounds" data-settings-search="appearance themes theme colors background embers opacity customize contrast accessibility" onclick="setSettingsTab('appearance')"><span class="settings-nav-icon" data-settings-nav-icon="palette" aria-hidden="true"></span><span>Appearance</span></button>
+        <button type="button" id="settings-tab-chat" class="settings-tab-item" data-settings-hint="Queue, steer and settle inactive chats" data-settings-search="general chat composer messages busy queue steer send auto settle archive inactive" onclick="setSettingsTab('chat')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Chat &amp; composer</span></button>
+        <button type="button" id="settings-tab-notifications" class="settings-tab-item" data-settings-hint="Reply alerts, summaries and links" data-settings-search="notifications alerts channel summary link mobile desktop reply" onclick="setSettingsTab('notifications')"><span class="settings-nav-icon" data-settings-nav-icon="bell" aria-hidden="true"></span><span>Notifications</span></button>
 
-        <div class="settings-nav-group-label">Integrations</div>
-        <button id="settings-tab-integrations" class="settings-tab-item" data-settings-search="integrations webhooks mcp" onclick="setSettingsTab('integrations')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Integrations</span></button>
-        <button id="settings-tab-pairing" class="settings-tab-item" data-settings-search="pairing mobile devices remote access" onclick="setSettingsTab('pairing')"><span class="settings-nav-icon" data-settings-nav-icon="key" aria-hidden="true"></span><span>Pairing</span><span id="settings-pairing-pending-badge" style="display:none">0</span></button>
-
-        <div class="settings-nav-group-label">Coding</div>
-        <button id="settings-tab-migration" class="settings-tab-item" data-settings-search="migration import export" onclick="setSettingsTab('migration')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Migration</span></button>
-        <button id="settings-tab-shortcuts" class="settings-tab-item" data-settings-search="shortcuts keyboard hotkeys" onclick="setSettingsTab('shortcuts')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></button>
+        <div class="settings-nav-group-label">Intelligence</div>
+        <button id="settings-tab-models" class="settings-tab-item" data-settings-hint="Defaults, reasoning and roles" data-settings-search="models ai providers reasoning effort speed by role defaults" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models &amp; providers</span></button>
+        <button id="settings-tab-agents" class="settings-tab-item" data-settings-hint="Subagents and their defaults" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
+        <button id="settings-tab-heartbeat" class="settings-tab-item" data-settings-hint="Heartbeat timing and instructions" data-settings-search="heartbeat automation interval timer" onclick="setSettingsTab('heartbeat')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Automation</span></button>
+        <div class="settings-nav-group-label">Connections</div>
+        <button id="settings-tab-search" class="settings-tab-item" data-settings-hint="Profiles, sign-ins and search engines" data-settings-search="search web research credentials keys api tokens browser profiles sign-ins logins tab sleep blocking" onclick="setSettingsTab('search')"><span class="settings-nav-icon" data-settings-nav-icon="search" aria-hidden="true"></span><span>Browser &amp; search</span></button>
+        <button id="settings-tab-shortcuts" class="settings-tab-item" data-settings-hint="Sites Prom can open by name" data-settings-search="shortcuts keyboard hotkeys keyboard shortcuts website sites urls" onclick="setSettingsTab('shortcuts')"><span class="settings-nav-icon" data-settings-nav-icon="keyboard" aria-hidden="true"></span><span>Website shortcuts</span></button>
+        <button id="settings-tab-integrations" class="settings-tab-item" data-settings-hint="Integrations, MCP and webhooks" data-settings-search="integrations webhooks mcp connected apps plugins" onclick="setSettingsTab('integrations')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Connected apps</span></button>
+        <button id="settings-tab-channels" class="settings-tab-item" data-settings-hint="Messaging and notifications" data-settings-search="channels notifications telegram discord whatsapp alerts" onclick="setSettingsTab('channels')"><span class="settings-nav-icon" data-settings-nav-icon="send" aria-hidden="true"></span><span>Channels</span></button>
+        <button id="settings-tab-pairing" class="settings-tab-item" data-settings-hint="Pairing and remote access" data-settings-search="pairing mobile devices remote access" onclick="setSettingsTab('pairing')"><span class="settings-nav-icon" data-settings-nav-icon="key" aria-hidden="true"></span><span>Devices</span><span id="settings-pairing-pending-badge" style="display:none">0</span></button>
+        <div class="settings-nav-group-label">System</div>
+        <button id="settings-tab-security" class="settings-tab-item" data-settings-hint="Permissions, tools and saved access" data-settings-search="security permissions paths workspace tools terminal file shell privacy saved access" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Privacy &amp; security</span></button>
+        <button type="button" id="settings-tab-storage" class="settings-tab-item" data-settings-hint="Imports and inactive chats" data-settings-search="storage migration import export imports conversations archive settle" onclick="setSettingsTab('storage')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Storage</span></button>
+        <button type="button" id="settings-tab-developer" class="settings-tab-item" data-settings-hint="Runtime status and onboarding test" data-settings-search="developer diagnostics runtime onboarding dry run" onclick="setSettingsTab('developer')"><span class="settings-nav-icon" data-settings-nav-icon="hammer" aria-hidden="true"></span><span>Developer</span></button>
       </div>
     </aside>
     <main class="settings-page-main">
@@ -3754,23 +3757,25 @@
         </div>
         <button class="settings-close-btn" type="button" onclick="closeSettings()" aria-label="Close settings">Esc</button>
       </div>
-
-      <div id="settings-panel-system" class="settings-system-panel">
-        <section class="settings-section">
-          <div class="settings-section-heading"><h2>Chat messages</h2></div>
+      <div id="settings-panel-storage" class="settings-system-panel" style="display:none">
+        <section class="settings-section"><div class="settings-section-heading"><h2>Conversations</h2></div>
           <div class="settings-section-panel">
-            <div class="settings-row settings-busy-composer-row">
-              <div class="settings-row-copy">
-                <label class="settings-row-label" for="settings-busy-composer-mode">When I send a message while Prom is working</label>
-                <div class="settings-row-help">Keep it queued for the next turn, or send it into the current turn immediately. Ctrl+Enter (⌘+Enter on Mac) does the other one for a single message.</div>
-              </div>
-              <select disabled id="settings-busy-composer-mode" class="settings-row-select">
-                <option value="queue">Keep queued (default)</option>
-                <option value="steer">Steer immediately</option>
-              </select>
-            </div>
+            <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Imports</div><div class="settings-row-help">Bring conversations from another assistant into Prometheus.</div></div><button class="sk-btn" type="button" onclick="setSettingsTab('migration')">Open imports</button></div>
+            <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Inactive chats</div><div class="settings-row-help">Preview which conversations would move out of the active list.</div></div><button class="sk-btn" type="button" data-settings-jump="chat:settings-auto-settle-after">Review auto-settle</button></div>
           </div>
         </section>
+      </div>
+      <div id="settings-panel-developer" class="settings-system-panel" style="display:none">
+        <section class="settings-section"><div class="settings-section-heading"><h2>Testing and diagnostics</h2></div>
+          <div class="settings-section-panel">
+            <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Onboarding dry run</div><div class="settings-row-help">Review the setup flow without saving changes.</div></div><button class="sk-btn" type="button" data-settings-jump="system:settings-onboarding-test">View test</button></div>
+            <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Runtime status</div><div class="settings-row-help">Inspect the current model, gateway and local model service.</div></div><button class="sk-btn" type="button" data-settings-jump="system:settings-runtime-model">View status</button></div>
+          </div>
+        </section>
+      </div>
+
+      <div id="settings-panel-system" class="settings-system-panel">
+        <div class="settings-section"><button type="button" class="settings-inline-link" onclick="setSettingsTab('chat')">Queue, steer and auto-settle settings →</button></div>
         <section class="settings-section">
           <div class="settings-section-heading">
             <h2>Account</h2>
@@ -3820,7 +3825,7 @@
           <div class="settings-section-panel sk-dev-panel" data-sk-instant>
             <button type="button" class="sk-row sk-fold" data-fold="system-dev" aria-expanded="false" aria-controls="sk-fold-system-dev"><span class="sk-who"><span class="sk-copy"><span class="sk-name">Developer</span><span class="sk-desc">Tools for testing Prometheus itself</span></span></span><svg class="sk-ico sk-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
             <div class="sk-sub" id="sk-fold-system-dev" data-fold-body="system-dev" hidden>
-              <div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Onboarding dry run</div><div class="sk-desc">Runs the onboarding flow without saving anything</div></div></div><div class="sk-ctl"><button class="sk-btn" type="button" onclick="runOnboardingDevTest()">Dev test</button></div></div>
+              <div class="sk-row"><div class="sk-who"><div class="sk-copy"><div class="sk-name">Onboarding dry run</div><div class="sk-desc">Runs the onboarding flow without saving anything</div></div></div><div class="sk-ctl"><button class="sk-btn" type="button" id="settings-onboarding-test" onclick="runOnboardingDevTest()">Dev test</button></div></div>
             </div>
           </div>
         </section>
@@ -3866,6 +3871,24 @@
           <!-- Agents & imports (stage 1). Rendered by web-ui/src/settings/agents-imports.js;
                the same module renders the mobile settings section. -->
           <div id="settings-agents-imports" class="settings-agents-imports"></div>
+        </section>
+
+      </div>
+      <div id="settings-panel-chat" class="settings-system-panel" style="display:none">
+        <section class="settings-section">
+          <div class="settings-section-heading"><h2>Sending messages</h2></div>
+          <div class="settings-section-panel">
+            <div class="settings-row settings-busy-composer-row">
+              <div class="settings-row-copy">
+                <label class="settings-row-label" for="settings-busy-composer-mode">When I send a message while Prom is working</label>
+                <div class="settings-row-help">Queue it for the next turn or steer the current one. Ctrl+Enter (⌘+Enter on Mac) does the opposite for one message.</div>
+              </div>
+              <select disabled id="settings-busy-composer-mode" class="settings-row-select">
+                <option value="queue">Keep queued (default)</option>
+                <option value="steer">Steer immediately</option>
+              </select>
+            </div>
+          </div>
         </section>
 
         <section class="settings-section settings-auto-settle-section">
@@ -4938,7 +4961,7 @@
 	</div>
 
 	    <div id="settings-panel-channels" class="sk-page sk-page-legacy" style="display:none;padding:14px 16px">
-      <p class="sk-lede">Talk to Prometheus from a chat app you already use. Connect one channel at a time.</p>
+      <p class="sk-lede" id="settings-channel-lede">Talk to Prometheus from a chat app you already use. Connect one channel at a time.</p>
       <div class="sk-sec"><h2>Channel</h2></div>
       <div class="sk-card">
         <div class="sk-row" data-sk-instant>
@@ -4955,6 +4978,7 @@
           </select></div>
         </div>
       </div>
+      <div id="settings-channel-connection">
 
       <div class="sk-sec"><h2>Connection</h2><span class="sk-hint">Keys stay on this computer</span></div>
       <div class="sk-card">
@@ -5009,6 +5033,7 @@
             <li>Set the webhook verify token and secret if you want incoming messages.</li><li>Add a test recipient, press Test, Save, then Send test.</li></ol>
           </div>
         </div>
+      </div>
       </div>
 
       <div class="sk-sec" id="channel-notification-settings"><h2>When a reply finishes</h2></div>

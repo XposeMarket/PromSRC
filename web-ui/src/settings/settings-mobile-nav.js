@@ -72,7 +72,7 @@ function buildHomeList() {
       .map((span) => span.textContent).join(' ').trim() || node.textContent.replace(/\s+\d+\s*$/, '').trim();
     parts.push(`<button type="button" class="smh-row" data-smh-tab="${escapeAttr(tab)}"${node.hidden ? ' hidden' : ''}>
       <span class="smh-ico" aria-hidden="true">${icon ? icon.innerHTML : (FALLBACK_ICONS[tab] || '')}</span>
-      <span class="smh-lb">${escapeText(label)}</span>
+      <span class="smh-lb">${escapeText(label)}${node.dataset.settingsHint ? `<small>${escapeText(node.dataset.settingsHint)}</small>` : ''}</span>
       <span class="smh-chev" aria-hidden="true">›</span>
     </button>`);
   }
@@ -114,6 +114,7 @@ function applyMode() {
 }
 
 export function showMobileSettingsHome() {
+  if (window.keepSettingsDraft?.()) return;
   mode = 'home';
   buildHomeList();
   applyMode();
