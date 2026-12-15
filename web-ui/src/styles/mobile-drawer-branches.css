@@ -3,7 +3,7 @@
   position: relative; z-index: 1; margin: -40px 4px 0 auto; padding: 0; background: transparent; border: 0;
   color: var(--pm-gold, var(--brand)); cursor: pointer;
 }
-.pm-drawer .pm-session-row:has(+ .pm-drawer-branch) { padding-inline-end: 46px; }
+.pm-drawer .pm-session-row:has(+ .pm-drawer-branch) .pm-session-row-top { margin-right: 44px; max-width: calc(100% - 44px); }
 .pm-drawer .pm-drawer-branch:focus-visible { outline: 2px solid currentColor; }
 
 .pm-drawer .pm-drawer-branch svg {
