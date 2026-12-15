@@ -48,12 +48,13 @@ export function inspect(text: string, profile: string, r: Receipt): Lead | undef
       return { lane: 'memory', kind: m.kind };
     return;
   }
-  const failed = r.errors[0];
-  if (failed && (!r.recovered || /network|timeout|proposal/i.test(failed)))
-    return { lane: 'workflow', kind: 'investigate', target: failed };
+  // Unresolved failures stay visible; a retry of another effect never hides them.
+  const unresolved = r.unresolved ?? (r.recovered ? [] : r.errors);
+  const failed = unresolved[0] ?? r.errors.find((x) => /network|timeout|proposal/i.test(x));
+  if (failed) return { lane: 'workflow', kind: 'investigate', target: failed };
   const late = !r.routingUnknown && r.read.find((id) => !r.offered.includes(id));
   if (late) return { lane: 'skills', kind: 'routing', target: late };
-  if (r.recovered && !r.routingUnknown)
+  if (r.recovered && !unresolved.length && !r.routingUnknown)
     return { lane: 'skills', kind: r.read[0] ? 'procedure' : 'design', target: r.read[0] };
   if (/^(?:create|design) a (?:new )?skill (?:to|for) /i.test(text)) return { lane: 'skills', kind: 'design' };
   if (/^(?:I never saw|the .+ (?:stalls|crashes|fails|is broken)|report a bug\b)/i.test(text))

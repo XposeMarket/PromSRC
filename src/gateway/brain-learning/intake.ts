@@ -78,26 +78,36 @@ export function startEpisode(timing: { turnId: string }, session: string, messag
     /* Best effort, never interrupt the user turn. */
   }
 }
+const TARGET_ARGS = ['path', 'file', 'filename', 'filePath', 'file_path', 'url', 'to', 'destination', 'target', 'id'];
+// In-memory identity only; the receipt keeps tool names, never arguments.
+export function effectKey(t: LearningToolResult): string {
+  const args = t.args && typeof t.args === 'object' ? (t.args as Record<string, unknown>) : {};
+  const key = TARGET_ARGS.find((k) => typeof args[k] === 'string' && args[k]);
+  return key ? JSON.stringify([t.name, key, args[key]]) : JSON.stringify([t.name]);
+}
 export function extractReceipt(tools: LearningToolResult[], offered: string[], completed: boolean): Receipt {
   const errors = tools.filter((t) => t.error).map((t) => t.name);
   const read = tools
     .filter((t) => t.name === 'skill_read' && !t.error)
     .map((t) => String((t.args as any)?.id || (t.args as any)?.skill_id || (t.args as any)?.name || ''));
-  const failed = new Set<string>();
-  const recovered = tools.some((t) => {
-    if (t.error) {
-      failed.add(t.name);
-      return false;
-    }
-    return failed.has(t.name);
-  });
+  // Recovery is tracked per intended effect (tool plus its target), so a later
+  // success of a different tool or target never clears an earlier failure.
+  const pending = new Map<string, string>();
+  let recoveredAny = false;
+  for (const t of tools) {
+    const key = effectKey(t);
+    if (t.error) pending.set(key, t.name);
+    else if (pending.delete(key)) recoveredAny = true;
+  }
+  const unresolved = [...new Set(pending.values())];
   return {
     proposal: proposalLocator(tools),
     offered,
     read,
     errors,
+    unresolved,
     tools: tools.length,
-    recovered,
+    recovered: recoveredAny && !unresolved.length,
     partial: !completed,
     outcome: completed && tools.at(-1)?.error ? 'failed' : 'unknown',
   };
