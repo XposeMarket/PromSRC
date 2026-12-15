@@ -30,3 +30,36 @@
   #settings-modal .sk-row { gap: var(--settings-small); }
   #settings-modal .sk-sub > .sk-row.inset { padding-inline-start: var(--settings-inset); }
 }
+
+/* Match older form rows to the shared kit without changing control ownership. */
+#settings-modal .settings-row-label {
+  display: block;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#settings-modal :is(.settings-row-help, .settings-row-value) {
+  margin-top: 4px;
+  max-width: 65ch;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#settings-modal .settings-row-copy { max-width: 100%; }
+#settings-modal .settings-row-select { max-width: 100%; font: inherit; font-size: 13px; }
+#settings-modal .sk-savebar:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@media (max-width: 760px) {
+  #settings-modal .settings-row { gap: var(--settings-small); padding: 14px; }
+  #settings-modal .settings-row-select { min-height: 44px; font-size: 16px; }
+  #settings-modal .sk-savebar { box-sizing: border-box; }
+  #settings-modal .sk-savebar-text span { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 420px) {
+  #settings-modal .sk-savebar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #settings-modal .sk-savebar[hidden] { display: none; }
+  #settings-modal .sk-savebar-text { grid-column: 1 / -1; }
+  #settings-modal .sk-savebar-text span { display: inline; }
+  #settings-modal .sk-has-savebar > [id^="settings-panel-"] { padding-bottom: calc(160px + env(safe-area-inset-bottom)) !important; }
+}
