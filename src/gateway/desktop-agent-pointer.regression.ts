@@ -50,7 +50,8 @@ async function main() {
   const actions = fs.readFileSync(path.join(root, 'src/gateway/desktop/window-actions.ts'), 'utf8');
   const typeFg = actions.slice(actions.indexOf('export async function desktopWindowTypeForeground'), actions.indexOf('export async function desktopWindowPressKey('));
   assert.match(typeFg, /showAgentPointer\(typingPointFor\(before\.bounds\)/);
-  assert.match(typeFg, /waitForTypedText\(/);
+  assert.match(typeFg, /waitForTypedText\(before, payload/);
+  assert.ok(typeFg.includes('!/[\\r\\n\\t]/.test(payload)'), 'submit/tab focus transitions are not proof of failure');
   assert.match(typeFg, /drained\.landed === false[\s\S]{0,80}desktopFailure\(/, 'unconfirmed typing is reported as a failure, not "Typed N characters"');
   const accessibility = fs.readFileSync(path.join(root, 'src/gateway/desktop/accessibility.ts'), 'utf8');
   assert.match(accessibility, /showAgentPointer\(\{ x: node\.bounds\.x \+ node\.bounds\.width \/ 2/, 'UIA actions show the pointer on the element');

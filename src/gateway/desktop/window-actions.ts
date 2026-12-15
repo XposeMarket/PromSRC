@@ -143,12 +143,12 @@ export async function desktopWindowTypeForeground(
   // SendInput only queues keystrokes. The caller restores the user's foreground
   // window right after this returns, so wait until the text has really landed;
   // otherwise the rest of the queue is delivered to whatever window is in front.
-  const drained = await waitForTypedText(before.value || '', payload, signal);
+  const drained = await waitForTypedText(before, payload, signal);
   const after = drained.after;
   // Focus leaving the target mid-typing (a user click, an app popup) is the other way text goes astray.
   const helper = await backgroundHelper();
   const foregroundNow = helper ? Number((await helper.foregroundWindow(signal).catch(() => null))?.handle) || 0 : 0;
-  if (foregroundNow && foregroundNow !== prep.window.handle && drained.landed !== true) {
+  if (foregroundNow && foregroundNow !== prep.window.handle && drained.landed !== true && !/[\r\n\t]/.test(payload)) {
     return desktopFailure('FOCUS_FAILED', `Typing was not confirmed: ${shortWindowLabel(prep.window)} lost focus while typing (sent ${payload.length} characters). Part of the text may have gone to another window. Check both windows before retrying.`, { focused_control: after, drain_ms: drained.waitedMs });
   }
   const assertion = {
@@ -167,11 +167,12 @@ export async function desktopWindowTypeForeground(
 
 /** Poll the focused control until the typed text shows up (bounded). */
 async function waitForTypedText(
-  beforeValue: string,
+  before: DesktopFocusedControlEvidence,
   text: string,
   signal?: AbortSignal,
 ): Promise<{ after: DesktopFocusedControlEvidence; landed?: boolean; waitedMs: number }> {
   const started = Date.now();
+  const beforeValue = before.value || '';
   const budget = typingDrainBudgetMs(text.length);
   let after = await inspectFocusedControl(signal);
   for (;;) {
@@ -181,6 +182,9 @@ async function waitForTypedText(
       after = await inspectFocusedControl(signal);
       continue;
     }
+    // Tab and submit can move focus. Never report a different field as a failed write.
+    if (/[\r\n\t]/.test(text) || (before.automation_id && after.automation_id && before.automation_id !== after.automation_id)
+      || (before.role && after.role && before.role !== after.role)) return { after, waitedMs: Date.now() - started };
     let landed = after.available ? typedTextLanded(after.value || '', text) : undefined;
     // Same text typed twice: an unchanged value proves nothing yet.
     if (landed === true && beforeValue && after.value === beforeValue) landed = false;
