@@ -3,14 +3,32 @@ const glyph = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5"
 
 function paint(row, data) {
   const old = row.nextElementSibling?.matches('.pm-drawer-branch') ? row.nextElementSibling : null;
-  if (!data) return old?.remove();
+  if (!data) {
+    row.querySelector('.pm-branch-mark')?.remove();
+    return old?.remove();
+  }
   const project = data.projectName || data.repositoryName || 'Workspace';
   const label = `Working on ${project}, branch ${data.branch}`;
   if (old?.getAttribute('aria-label') === label) return;
   old?.remove();
   const icon = document.createElement('button');
   icon.className = 'pm-drawer-branch';
-  icon.innerHTML = glyph;
+  // Keep the accessible action outside the chat button. The visible mark
+  // shares the actual time's flex line, including in multi-line search hits.
+  const mark = document.createElement('span');
+  mark.className = 'pm-branch-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.innerHTML = glyph;
+  mark.onpointerdown = event => event.stopPropagation();
+  mark.onclick = event => {
+    event.stopPropagation();
+    event.preventDefault();
+    icon.click();
+  };
+  row.querySelector('.pm-branch-mark')?.remove();
+  const meta = row.querySelector('.pm-session-time') || row.querySelector('.pm-session-row-meta');
+  if (meta) meta.prepend(mark);
+  else row.querySelector('.pm-session-row-top')?.append(mark);
   icon.type = 'button';
   icon.setAttribute('aria-haspopup', 'dialog');
   icon.setAttribute('aria-label', label);
@@ -43,7 +61,7 @@ export function createDrawerBranches({ parseTargetNamespacedId, mobileGatewayFet
   function reset() {
     stop();
     epoch++;
-    drawer?.querySelectorAll('.pm-drawer-branch').forEach(icon => icon.remove());
+    drawer?.querySelectorAll('.pm-drawer-branch, .pm-branch-mark').forEach(icon => icon.remove());
     cache.clear();
     pending.clear();
   }
