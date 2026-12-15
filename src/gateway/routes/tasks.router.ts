@@ -4,6 +4,12 @@ import { getSession as getDeliverySession, sessionExists as deliverySessionExist
 import { listPlannedChatRuns, getPlannedChatRunDetail } from '../tasks/planned-chat-runs';
 import { parseBgTaskListWindow, windowBgTaskList } from '../tasks/bg-task-list-window';
 import { continuePlannedChat } from '../tasks/planned-chat-resume';
+import { activityTarget, matchesActivityTarget } from '../tasks/activity-target';
+import { listLiveRuntimes } from '../live-runtime-registry';
+
+function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
+  return isImmutableCompletedAgentTask(task) ? null : activityTarget(task, listLiveRuntimes(), BackgroundTaskRunner.isRunning(task.id));
+}
 
 // src/gateway/routes/tasks.router.ts
 // Tasks, Background Tasks, Schedules, Error Response routes
@@ -535,7 +541,7 @@ router.get('/api/bg-tasks/:id', async (req, res) => {
   // Include evidence bus snapshot if available
   const bus = getEvidenceBusSnapshot(req.params.id);
   const evidenceBus = { ...bus, entries: chronologicalEvidence([...(bus?.entries || []), ...taskJournalNoteEvidence(task), ...taskHistoryDeliveries(task.id)]) };
-  res.json({ success: true, task, evidenceBus });
+  res.json({ success: true, task: { ...task, activityTarget: currentActivityTarget(task) }, evidenceBus });
 });
 
 // Evidence bus endpoint — returns the live bus for a task
@@ -1059,7 +1065,7 @@ router.post('/api/bg-tasks/:id/error-response', async (req: any, res: any) => {
 
 // Inject a user message into the task's session — lets the web UI chat directly with the task agent.
 // If the task is paused/needs_assistance, it also resumes it so the agent sees and responds to the message.
-router.post('/api/bg-tasks/:id/message', async (req: any, res: any) => {
+router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], async (req: any, res: any) => {
   const task = loadTask(req.params.id);
   if (!task) { res.status(404).json({ success: false, error: 'Task not found' }); return; }
   if (isImmutableCompletedAgentTask(task)) {
@@ -1069,6 +1075,18 @@ router.post('/api/bg-tasks/:id/message', async (req: any, res: any) => {
   const userMessage = String(req.body?.message || '').trim();
   if (!userMessage) { res.status(400).json({ success: false, error: 'message is required' }); return; }
 
+  if (/\/turn\/message\/?$/i.test(req.path) || Object.prototype.hasOwnProperty.call(req.body, 'expectedActivity')) {
+    if (typeof req.body.message !== 'string' || userMessage.length > 32000 || Object.keys(req.body).some(k => !['message','expectedActivity'].includes(k))) {
+      res.status(400).json({ success:false, error:'Expected a text reply and task target.' }); return;
+    }
+    const current = currentActivityTarget(task);
+    if (!current || task.id !== req.params.id || !matchesActivityTarget(current,req.body.expectedActivity)) {
+      res.status(409).json({ success:false, error:'Task execution changed. Check Activity before sending.' }); return;
+    }
+    // No await between checking the sole execution and steering. Recovery conversations stay in Overview.
+    const result = steerTask(task.id,userMessage,{source:'task_panel',resumeAfterMessage:current.action==='resume'});
+    res.status(result.success ? 200 : 409).json({success:result.success,action:current.action}); return;
+  }
   const recoveryResult = await handleTaskRecoveryMessage(task.id, userMessage, {
     sourceSessionId: task.sessionId || task.originatingSessionId,
     source: 'task_panel',
