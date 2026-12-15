@@ -27,7 +27,7 @@ jobs:
       - name: Assemble pending dependencies for the CI proposal only
         if: github.event_name == 'pull_request' && github.head_ref == 'ci/gateway-linux-acceptance'
         run: |
-          git -c user.name=acceptance -c user.email=fixture@example.invalid merge --no-edit --no-ff 78d24d98052e530d632d3f508147e8e0c2e293e8 179febc24f006b43c2e875bff3c1949685927eee 6aa58f06d5235b4ab85ecb29b41c38bd13c4ff18
+          git -c user.name=acceptance -c user.email=fixture@example.invalid merge --no-edit --no-ff 78d24d98052e530d632d3f508147e8e0c2e293e8 179febc24f006b43c2e875bff3c1949685927eee 6aa58f06d5235b4ab85ecb29b41c38bd13c4ff18 6c7ef3af35c22ee6bad651f9b8887c4ec0c52e18
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -44,6 +44,8 @@ jobs:
           npm run build:backend
       - name: Registry, terminal ownership and process history
         run: |
+          node --import tsx src/gateway/prometheus-questions.cross-process.regression.ts
+          node --import tsx src/gateway/skills-runtime/skills-manager-lazy-scan.regression.ts
           node --import tsx src/gateway/resources/registry-handoff.regression.ts
           node --import tsx src/gateway/process/store-bootstrap.regression.ts
           node --import tsx src/gateway/process/store-handoff.regression.ts
@@ -57,6 +59,14 @@ jobs:
           fi
           node --import tsx scripts/bench-registry-migration.ts > "$RUNNER_TEMP/candidate.txt"
           echo "::notice title=Candidate scrub::$(tr '\n' ' ' < "$RUNNER_TEMP/candidate.txt")"
+          if [[ "$GITHUB_HEAD_REF" == ci/gateway-linux-acceptance ]]; then
+            for lane in "$PWD" "$control"; do
+              (cd "$lane" && node --import tsx scripts/bench-registry-migration.ts) > "$RUNNER_TEMP/repeat.txt"
+              echo "::notice title=Repeat $(basename "$lane")::$(tr '\n' ' ' < "$RUNNER_TEMP/repeat.txt")"
+            done
+            cp scripts/gateway-load-app.cjs "$control/scripts/"
+            (cd "$control" && npm run sync:web-ui && npm run build:backend && LOAD_LABEL=baseline xvfb-run -a node scripts/gateway-load-app.cjs)
+          fi
           npm run test:gateway-handoff-safe-abort
           npm run test:gateway-restart-churn
       - name: Six migrations and mobile question in isolated Electron and WebKit
