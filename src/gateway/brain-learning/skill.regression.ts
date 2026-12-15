@@ -107,6 +107,18 @@ async function main() {
   assert.match(String(read.result), /Check totals and rows\./);
   const installed = svc.list()[0];
   assert.equal(installed.phase, 'saved');
+  // Native owner window for a routing undo uses the coordinator's saved view as-is.
+  const { brainConsentView } = require('../../../electron/owner-consent.js');
+  const gen = j.view().gen;
+  const undoView = brainConsentView(
+    { action: 'undo', generation: gen, id: row.id, version: installed.version },
+    { generation: gen, case: installed },
+  );
+  assert(undoView.lanes.includes('skills'));
+  assert(undoView.detail.includes(`Current:\n${installed.before}`));
+  assert(undoView.detail.includes(`After undo:\n${installed.after}`));
+  assert(installed.before.includes('invoice export'), 'current routing is the live saved trigger set');
+  assert(!installed.after.includes('invoice export'), 'undo restores the prior trigger set');
   svc.decide(row.id, 'undo', installed.version);
   assert(!manager.get(skill)?.triggers.includes('invoice export'));
   const other = new Journal(root, 'second');

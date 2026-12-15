@@ -179,6 +179,31 @@ async function main() {
     const applied = await call('desktop', applyBody, applyHeader);
     assert.equal(applied.status, 200);
     assert(profile().includes('Use metric units by default'));
+    // Undo: the gateway's saved view is already oriented (before = live, after = restored).
+    const state2: any = await (await call('desktop')).json();
+    const saved = state2.cases.find((c: any) => c.id === target.id);
+    assert.equal(saved.phase, 'saved');
+    const undoBody = { action: 'undo', generation: state2.generation, id: saved.id, version: saved.version };
+    const undoHeader = await native.request({ method: 'POST', path: base, body: JSON.stringify(undoBody), detail: '' });
+    assert(shown.includes('Undo this saved Brain change'));
+    const [current, restored] = shown.split('After undo:');
+    assert(restored, 'undo preview names the restored state');
+    assert(current.includes('Use metric units by default'), 'current text is the live saved change');
+    assert(!restored.split('</p>')[0].includes('Use metric units by default'), 'undo result does not show the change it removes');
+    assert.equal((await call('desktop', undoBody, undoHeader)).status, 200);
+    assert(!profile().includes('Use metric units by default'));
+    // Exact text only: an oversized change is refused, never shown truncated.
+    const { brainConsentView, BRAIN_PREVIEW_MAX } = require('../../../electron/owner-consent.js');
+    const big = { id: 'x', version: 'v', lane: 'memory', kind: 'add', before: '', after: 'a'.repeat(BRAIN_PREVIEW_MAX + 1) };
+    assert.throws(
+      () => brainConsentView({ action: 'apply', generation: 'g', id: 'x', version: 'v' }, { generation: 'g', case: big }),
+      /too large/,
+    );
+    const fits = brainConsentView(
+      { action: 'apply', generation: 'g', id: 'x', version: 'v' },
+      { generation: 'g', case: { ...big, after: 'b'.repeat(BRAIN_PREVIEW_MAX - 1) + 'Z' } },
+    );
+    assert(fits.detail.endsWith('b'.repeat(10) + 'Z'), 'bounded text is shown in full');
     console.log('PASS native consent: body-derived action and lanes, version-bound preview, mismatched detail cannot authorize');
     console.log(
       'PASS HTTP: no plain, agent, timer or channel authority; exact desktop proof, paired owner, replay and scope fences',

@@ -45,6 +45,7 @@ const CONSENT_PATHS = [
 // decisions, from a gateway preview bound to that case id + version. Renderer-supplied
 // detail is never shown for this route.
 const BRAIN_PATH = '/api/secure-access/brain';
+const BRAIN_PREVIEW_MAX = 4000;
 const BRAIN_LANES = { memory: 'Memory', skills: 'Skills', workflow: 'Workflows' };
 const BRAIN_MODES = { off: 'Off', observe: 'Observe', approved: 'Owner approval' };
 const BRAIN_CASE = {
@@ -83,9 +84,15 @@ function brainConsentView(b, preview) {
     if (!c || typeof b.id !== 'string' || typeof b.version !== 'string' || !b.version || c.id !== b.id || c.version !== b.version)
       throw new Error('Brain review changed. Refresh before approving.');
     const lines = [`Lane: ${laneNames([c.lane])} \u00b7 ${clip(c.kind, 40)}${c.target ? ` \u00b7 ${clip(c.target, 80)}` : ''}`];
-    if (b.action === 'apply') lines.push(`Current:\n${clip(c.before || '(none)', 600)}`, `After applying:\n${clip(c.after || '(none)', 600)}`);
-    else if (b.action === 'undo') lines.push(`Current:\n${clip(c.after || '(none)', 600)}`, `After undo:\n${clip(c.before || '(none)', 600)}`);
-    else if (c.reason) lines.push(clip(c.reason, 300));
+    if (b.action === 'apply' || b.action === 'undo') {
+      // The gateway view is already oriented for the decision: for a saved case,
+      // before is the live text and after is what undo restores. Show both exactly;
+      // anything too large to show in full is refused rather than silently cut.
+      const before = String(c.before == null ? '' : c.before), after = String(c.after == null ? '' : c.after);
+      if (before.length > BRAIN_PREVIEW_MAX || after.length > BRAIN_PREVIEW_MAX)
+        throw new Error('This change is too large to confirm here. Review it in Settings first.');
+      lines.push(`Current:\n${before || '(none)'}`, `${b.action === 'apply' ? 'After applying' : 'After undo'}:\n${after || '(none)'}`);
+    } else if (c.reason) lines.push(clip(c.reason, 300));
     return { action: BRAIN_CASE[b.action], lanes: [c.lane], detail: lines.join('\n\n') };
   }
   const enabled = Array.isArray(preview.enabled) ? preview.enabled : [];
@@ -250,4 +257,4 @@ function createOwnerConsent({ BrowserWindow, app, ipcMain, ownerToken, getGatewa
   return { supported, request: args => exclusive(() => request(args)), withPluginLock, isOpen: () => reserved, windowTitle: WINDOW_TITLE };
 }
 
-module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, brainConsentView, parseBrainBody, WINDOW_TITLE, CONSENT_PATHS };
+module.exports = { createOwnerConsent, mintConsent, consentAction, consentHtml, brainConsentView, parseBrainBody, WINDOW_TITLE, CONSENT_PATHS, BRAIN_PREVIEW_MAX };
