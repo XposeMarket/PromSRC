@@ -956,7 +956,7 @@ export class ProcessSupervisor {
   async wait(runId: string): Promise<ProcessRunExit | null> {
     const run = this.active.get(runId);
     if (!run) {
-      const record = this.store.loadRecord(runId);
+      const record = this.get(runId);
       if (!record || record.state !== 'exited') return null;
       const logs = this.log(runId);
       return {
@@ -1010,7 +1010,7 @@ export class ProcessSupervisor {
 
   private async markStaleRunsExited(): Promise<void> {
     let corrected = 0;
-    for (const record of this.store.listRecords(500)) {
+    for (const record of this.store.unfinishedRecords()) {
       if (record.state !== 'running' && record.state !== 'starting' && record.state !== 'exiting') continue;
       if (this.active.has(record.runId)) continue;
       if ((!record.supervisorPid || record.supervisorPid === process.pid) && Date.parse(record.startedAt) >= this.initializedAt) continue;

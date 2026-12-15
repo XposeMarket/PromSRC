@@ -17,12 +17,14 @@ async function check() {
     try {
       store.writeRecord({...run.record,runId:'abandoned',startedAt:new Date(0).toISOString(), ...{supervisorPid:2147483646}});
       await new Promise(r=>setTimeout(r,40));
+      for (let i = 0; i < 505; i++) store.writeRecord({ ...run.record, runId: `newer${i}`, sessionId: 'other', state: 'exited', startedAt: new Date(Date.now() + i).toISOString() });
       const replacement = new ProcessSupervisor(new ProcessRunStore(root));
       await replacement.ready();
       assert.equal(replacement.get('abandoned')?.terminationReason,'spawn_error');
       assert.equal(replacement.get(id)?.state,'running','live command misclassified');
       assert.ok(run.write('handoff OK'));run.closeStdin();
       assert.equal((await run.wait()).stdout,'handoff OK');
+      assert.equal((await replacement.wait(id))?.exitCode, 0, 'wait must refresh even outside the newest 500');
       assert.equal(replacement.get(id)?.state,'exited');
       assert.equal(replacement.listForSession('session-a').find(r=>r.runId===id)?.exitCode,0);
       assert.equal(replacement.listForSession('session-b').length,0);

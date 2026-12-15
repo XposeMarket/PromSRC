@@ -170,6 +170,10 @@ export class ProcessRunStore {
   }
 
   /** Diagnostics: runs known to the store, full records held in memory, trim limit and count. */
+  unfinishedRecords(): ProcessRunRecord[] {
+    return Array.from(this.recordCache.values()).filter(isUnfinished);
+  }
+
   residentStats(): { indexed: number; resident: number; limit: number; trims: number } {
     return { indexed: this.index.size, resident: this.recordCache.size, limit: this.residentLimit, trims: this.trimCount };
   }
