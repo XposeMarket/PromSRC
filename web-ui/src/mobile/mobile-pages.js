@@ -7409,7 +7409,7 @@ function _renderMobileApprovalCard(approvalInput = {}, { compact = false } = {})
       <span class="pm-approval-eyebrow">${escapeHtml(pending ? eyebrow : statusLabel)}</span>
       ${expiryText ? `<span class="pm-approval-expiry" data-pm-approval-expires-at="${escapeHtml(String(expiresAt))}">${escapeHtml(expiryText)}</span>` : ''}
     </div>
-    <strong class="pm-chat-approval-title">${escapeHtml(title)}</strong>
+    <strong class="pm-chat-approval-title"${pending ? ' role="alert"' : ''}>${escapeHtml(title)}</strong>
     ${subtitle ? `<div class="pm-approval-sub ${isFinalAction ? '' : 'mono'}">${escapeHtml(subtitle)}</div>` : ''}
     ${renderContentReview(approval)}
     ${human.summary ? `<blockquote class="pm-approval-quote">${escapeHtml(human.summary)}</blockquote>` : ''}

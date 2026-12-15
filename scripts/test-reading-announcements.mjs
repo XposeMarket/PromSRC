@@ -14,3 +14,7 @@ send(a);send(a);assert.equal(callbacks.length,1);callbacks.shift()();assert.equa
 send(b);visible=false;callbacks.shift()();assert.equal(region.textContent,'');visible=true;send(b);assert.equal(callbacks.length,0);
 ctx.document.hidden=true;send({});assert.equal(callbacks.length,0);
 console.log('PASS completion once, suppressed on route change, hidden, no app-wide live region');
+const phone=fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js','utf8');
+assert.match(phone.match(/<div class="pm-mobile-question-popover"[^>]+>/)?.[0] || '',/aria-live="polite"/);
+assert(fs.readFileSync('web-ui/src/mobile/mobile-pages.js','utf8').includes(`class="pm-chat-approval-title"\${pending ? ' role="alert"' : ''}`));
+assert(fs.readFileSync('web-ui/index.html','utf8').includes('id="chat-question-popover" aria-live="polite"'));

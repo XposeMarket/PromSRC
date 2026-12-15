@@ -787,7 +787,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     <form class="pm-composer${isVoiceRoomTranscript ? ' pm-voice-room-transcript-composer' : ''}${!isVoiceRoomTranscript ? ' pm-composer-mode-hidden' : ''}" id="pm-composer" aria-hidden="true" inert>
       <span class="pm-glass-lens" aria-hidden="true"></span>
       <span class="pm-glass-border" aria-hidden="true"></span>
-      <div class="pm-mobile-question-popover" id="pm-mobile-question-popover" hidden></div>
+      <div class="pm-mobile-question-popover" id="pm-mobile-question-popover" aria-live="polite" aria-relevant="additions" hidden></div>
       <div class="pm-chat-slash-popover" id="pm-chat-slash-popover" hidden></div>
       <div class="pm-skill-trigger-pill" id="pm-skill-trigger-pill" hidden aria-live="polite"></div>
       <div class="pm-attach-tray" id="pm-attach-tray" hidden></div>
