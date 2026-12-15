@@ -126,7 +126,7 @@ function _pmIsApprovedExecutionStep(proposal, step) {
 function _pmProposalSteps(proposal) {
   const steps = Array.isArray(proposal?.executionSteps) ? proposal.executionSteps : [];
   if (!steps.length) return '';
-  return `<section class="pm-card pm-more-section"><div class="pm-card-head">Approved Execution Steps</div><div class="pm-proposal-steps">${steps.map((step, idx) => {
+  return `<section class="pm-card pm-more-section"><div class="pm-card-head">Execution steps</div><div class="pm-proposal-steps">${steps.map((step, idx) => {
     const title = String(step?.title || step?.description || `Step ${idx + 1}`);
     const kind = String(step?.kind || '').trim();
     const success = String(step?.successCriteria || step?.success_criteria || '').trim();
