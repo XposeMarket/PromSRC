@@ -1499,7 +1499,11 @@ export function stripChatUiMarkup(text) {
 export function renderMd(text, options = {}) {
   if (!text) return '';
   const source = String(text);
-  const cacheable = source.length <= RENDER_MD_CACHEABLE_MAX_CHARS
+  // A cold phone can paint escaped text before the deferred libraries load.
+  // Never let that provisional paint shadow the markdown-ready redraw.
+  const cacheable = typeof globalThis.marked?.parse === 'function'
+    && typeof globalThis.window?.DOMPurify?.sanitize === 'function'
+    && source.length <= RENDER_MD_CACHEABLE_MAX_CHARS
     && !(typeof window !== 'undefined' && window.__promMobilePreviewAttrs && /!\[|<img\b/i.test(source))
     && !/```(chart|svg|html|mermaid)\n/.test(source)
     && !hasCardFence(source)
