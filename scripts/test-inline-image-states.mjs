@@ -34,7 +34,7 @@ const appended = [];
 const doc = {
   head: { appendChild: (n) => appended.push(n) },
   createElement: () => ({}),
-  addEventListener: (type, fn, capture) => listeners.push({ type, capture }),
+  addEventListener: (type, fn, capture) => listeners.push({ type, fn, capture }),
 };
 installInlineImageStates(doc);
 installInlineImageStates(doc);
@@ -48,4 +48,7 @@ assert.match(utils, /import \{ installInlineImageStates, retryInlineImage \} fro
 assert.match(utils, /window\.__promInlineMediaWired = true;\n  installInlineImageStates\(\);/);
 assert.match(utils, /closest\?\.\('\.prom-inline-figure\.is-failed:not\(\.is-video\)'\)[\s\S]{0,400}retryInlineImage\(img, failedFigure\); return; \}/);
 
+globalThis.HTMLImageElement = class {};
+const preview = Object.assign(new HTMLImageElement(), { classList:{contains:()=>true}, dataset:{src:'/api/canvas/inline?path=photo.png'}, src:'https://example.test/api/canvas/inline?path=photo.png&preview=480', closest:()=>({classList:{remove(){throw Error('preview consumed retry');}}}) });
+listeners.find(l=>l.type==='error').fn({target:preview});
 console.log('inline image states: ok');

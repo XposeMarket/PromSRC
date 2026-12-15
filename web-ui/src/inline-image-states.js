@@ -71,6 +71,13 @@ export function installInlineImageStates(doc = document) {
     const img = inlineImage(event);
     const figure = img?.closest('.prom-inline-figure');
     if (!figure) return;
+    // The target handler still has the original to try after a mobile thumbnail fails.
+    if (img.dataset.src && img.src !== img.dataset.src) {
+      try {
+        const url = new URL(img.src);
+        if (url.pathname === '/api/canvas/inline' && url.searchParams.has('preview')) return;
+      } catch {}
+    }
     figure.classList.remove('is-loaded', 'is-retrying');
     figure.classList.add('is-failed');
     const tries = Number(img.dataset.retries || 0);
