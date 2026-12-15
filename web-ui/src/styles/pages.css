@@ -4313,8 +4313,20 @@
 .bgt-ny-summary { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .bgt-ny-entry .chat-approval-card { margin: 0; min-width: 0; max-width: none; padding: 10px 12px; overflow-wrap: anywhere; box-shadow: none; }
 
-/* Desktop Tasks columns share the board width and shrink with the window instead of a fixed 240-280px. */
-.bgt-col { flex: 1 1 0; min-width: 210px; max-width: 360px; display: flex; flex-direction: column; gap: 0; }
+/* Let the board scroll between lanes before squeezing the forms inside them.
+   Percentages follow the Tasks pane, including when a side panel is open. */
+.bgt-col { flex: 1 1 0; min-width: min(100%, 264px); max-width: 360px; display: flex; flex-direction: column; gap: 0; }
+.bgt-col:has(> [data-bgt-drop-status="needs_assistance"]) {
+  min-width: min(100%, 352px);
+  max-width: 440px;
+}
+.bgt-ny-entry { grid-template-columns: minmax(0, 1fr); }
+.bgt-ny-entry-head { flex-wrap: wrap; }
+.bgt-ny-entry-title { flex-basis: 10ch; }
+.bgt-ny-entry :is(.chat-approval-head, .chat-approval-actions, .pq-head, .pq-footer, .pq-actions) { flex-wrap: wrap; }
+.bgt-ny-entry .pq-kicker { white-space: nowrap; flex-shrink: 0; }
+.bgt-ny-entry .pq-write { flex-basis: 14ch; }
+.bgt-ny-entry .chat-question-card { padding: 8px 0 0; background: transparent; box-shadow: none; }
 
 /* Team escalation text: readable body copy, clamped until clicked (long PICK updates were filling the column). */
 .bgt-ny-message {
