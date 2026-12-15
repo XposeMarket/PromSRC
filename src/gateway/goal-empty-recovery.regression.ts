@@ -58,6 +58,22 @@ async function main() {
     return { prompts, delays, events, state: goals.snapshotMainChatGoal(sid)! };
   }
   reset();
+  for (const source of ['goal_action:resume', 'post_user_turn']) {
+    reset();
+    const wake = await run(n => {
+      if (n === 1) return empty;
+      goals.handleMainChatGoalCommand(sid, '/goal done');
+      return progress;
+    }, () => {
+      if (source === 'post_user_turn') insert('manual');
+      else { goals.handleMainChatGoalCommand(sid, '/goal pause'); goals.handleMainChatGoalCommand(sid, '/goal resume'); }
+      runner.startMainChatGoalRunner(sid, source);
+      runner.startMainChatGoalRunner(sid, source);
+    });
+    assert.equal(wake.prompts.length, 2);
+    assert.equal(wake.state.status, 'done');
+  }
+  reset();
   const recovered = await run(n => {
     if (n === 1) { insert('worker'); insert('steer'); return { ...progress, ...empty }; }
     goals.handleMainChatGoalCommand(sid, '/goal done');

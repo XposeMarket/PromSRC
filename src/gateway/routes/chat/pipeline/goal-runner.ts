@@ -39,9 +39,17 @@ function hasHumanWait(sid: string): boolean {
 }
 
 
+const pendingWake = new Map<string, { id: string; source: string }>();
 export function startMainChatGoalRunner(sessionId: string, source = 'goal_command'): void {
   const sid = String(sessionId || '').trim();
-  if (!sid || activeMainChatGoalRuns.has(sid)) return;
+  if (!sid) return;
+  if (activeMainChatGoalRuns.has(sid)) {
+    if (source === 'post_user_turn' || source === 'goal_command' || source.startsWith('goal_action:')) {
+      const goal = snapshotMainChatGoal(sid);
+      if (goal?.status === 'active') pendingWake.set(sid, { id: goal.id, source });
+    }
+    return;
+  }
   // Goal mode is a native Prometheus loop; a chat run by a connected agent never starts it.
   if (getSessionExternalAgent(sid)) {
     console.warn(`[ExternalAgent] Goal runner skipped for session ${sid}: bound to a connected agent.`);
@@ -62,6 +70,8 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
           return;
         }
 
+        // A normal next iteration already services a wake for this goal.
+        if (pendingWake.get(sid)?.id === current.id) pendingWake.delete(sid);
         // Admission is visible immediately. Context/model preparation can take
         // seconds, but it is still part of the active Goal turn rather than a
         // silent gap after the command acknowledgement.
@@ -291,7 +301,13 @@ export function startMainChatGoalRunner(sessionId: string, source = 'goal_comman
       }
     } finally {
       activeMainChatGoalRuns.delete(sid);
-      broadcastMainChatGoalState(sid, 'runner_idle');
+      const wake = pendingWake.get(sid);
+      pendingWake.delete(sid);
+      const goal = wake && snapshotMainChatGoal(sid);
+      if (wake && goal && goal.id === wake.id && goal.status === 'active' && canAutomaticallyResumeMainChatGoal(goal)
+        && !hasHumanWait(sid) && !mainChatTurnCoordinator.isActive(sid) && !getSessionExternalAgent(sid) && resolveMainChatGoalPolicy().enabled) {
+        startMainChatGoalRunner(sid, wake.source);
+      } else broadcastMainChatGoalState(sid, 'runner_idle');
     }
   })();
 }

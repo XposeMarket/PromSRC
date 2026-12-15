@@ -155,6 +155,14 @@ async function main(): Promise<void> {
     const ask = () => single.chat([{ role: 'user', content: 'go' }], 'gpt-6.3-astra', { tools });
     mockFetch(() => sse([{ type: 'response.output_item.added', output_index: 0, item: fcA }]));
     await assert.rejects(ask(), /unfinished tool calls/);
+    const added = { type: 'response.output_item.added', output_index: 0, item: { ...fcA, status: 'in_progress' } };
+    for (const end of [{ type: 'response.completed', response: { output: [] } },
+      { type: 'response.output_item.done', output_index: 0, item: { ...fcA, status: 'incomplete' } }]) {
+      mockFetch(() => sse([added, end]));
+      await assert.rejects(ask(), /unfinished tool calls/);
+    }
+    mockFetch(() => sse([added, added, { type: 'response.output_item.done', output_index: 0, item: { ...fcA, arguments: '{}' } }]));
+    assert.deepEqual((await ask()).message.tool_calls?.map(t => t.function.arguments), ['{}']);
     for (const type of ['error', 'response.failed', 'response.incomplete']) {
       mockFetch(() => sse([{ type: 'response.output_item.added', output_index: 0, item: fcA },
         { type, response: { error: { code: 'server_error', message: 'private' } } }]));

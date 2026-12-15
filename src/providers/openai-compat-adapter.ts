@@ -910,9 +910,23 @@ export class OpenAICompatAdapter implements LLMProvider {
 
 	    toolCalls = toolCalls.filter(tc => tc?.function?.name);
 	    if (failure) throw new Error(`OpenAI Responses ${failure}`);
-	    if (!sawCompleted && toolCalls.length) {
-	      const finished = new Set([...completedItems.values()].filter(item => item?.type === 'function_call').map(item => item.call_id));
-	      if (toolCalls.some(tc => !finished.has(tc.id))) throw new Error('OpenAI Responses stream ended with unfinished tool calls');
+	    if (toolCalls.length) {
+	      const finished = new Map<string, any>();
+	      for (const item of completedItems.values()) {
+	        if (item?.type !== 'function_call') continue;
+	        if (!item.call_id || !item.name || typeof item.arguments !== 'string' || (item.status != null && item.status !== 'completed') || finished.has(item.call_id))
+	          throw new Error('OpenAI Responses stream ended with unfinished tool calls');
+	        finished.set(item.call_id, item);
+	      }
+	      const seen = new Set<string>();
+	      toolCalls = toolCalls.filter(tc => {
+	        const final = finished.get(tc.id);
+	        if (!final || final.name !== tc.function.name) throw new Error('OpenAI Responses stream ended with unfinished tool calls');
+	        if (seen.has(tc.id)) return false;
+	        seen.add(tc.id);
+	        tc.function.arguments = final.arguments;
+	        return true;
+	      });
 	    }
 	    if (!content.trim() && !toolCalls.length) {
 	      if (sawCompleted && finalItemText) content = finalItemText;
