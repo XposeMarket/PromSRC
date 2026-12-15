@@ -51,6 +51,9 @@ import {
 import { normalizeRuntimeVisionAttachmentsInput, normalizeRuntimeAttachmentPreviewsInput, summarizeMobileRuntime } from './shared';
 import { isMobileQueueRequestId } from '../../chat/mobile-main-chat-queue';
 import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
+import { createHash } from 'node:crypto';
+import { getPlannedChatRunDetail } from '../../tasks/planned-chat-runs';
+import { linkedTurnMessages } from '../../tasks/task-turn-link';
 
 
 
@@ -68,6 +71,8 @@ export interface ChatSteerInternalOptions {
   notifyWaiters?: boolean;
   /** Skip runtimes mirrored from a draining gateway (their reads happen in another process). */
   localRuntimeOnly?: boolean;
+  /** Only the scoped Activity route can supply this server-computed key. */
+  activityReceipt?: string;
 }
 
 export function applyChatSteer(
@@ -87,13 +92,17 @@ export function applyChatSteer(
     }
     const mobileQueueSteer = String(body.source || '').trim() === 'mobile_queue_button';
     const mobileSourceSteer = mobileQueueSteer || body.source === 'mobile_realtime_agent_steer';
-    const clientSteerId = mobileQueueSteer ? String(body.clientSteerId || '').trim().slice(0, 160) : '';
+    const clientSteerId = internal.activityReceipt || (mobileQueueSteer ? String(body.clientSteerId || '').trim().slice(0, 160) : '');
     // A response can be lost after the gateway accepted the steer. Retrying the
     // same queued item must not inject or display it a second time.
     const priorSteer = clientSteerId
       ? getSession(sessionId).history.find((entry: any) => entry?.role === 'user' && entry?.clientSteerId === clientSteerId)
       : null;
     if (priorSteer) {
+      if (internal.activityReceipt && ((priorSteer as any).taskTurnRuntimeId !== body.expectedRuntimeId
+        || !(priorSteer as any).steerEventId || priorSteer.content !== message)) {
+        return { status: 409, body: { success: false, error: 'Message ID conflict' } };
+      }
       return { status: 200, body: { ok: true, success: true, eventId: (priorSteer as any).steerEventId,
         messageId: priorSteer.messageId, timestamp: priorSteer.timestamp,
         workflowGroupId: (priorSteer as any).workflowGroupId, alreadyAccepted: true } };
@@ -258,6 +267,32 @@ export function applyChatSteer(
 export function registerSteerRoutes(router: Router, deps: {
   getMainChatStream: (sessionId: string) => MainChatStreamState | null;
 }): void {
+router.post('/api/bg-tasks/:id/turn/steer', (req, res) => {
+  const body = req.body || {};
+  const { expectedRuntimeId, clientSteerId, message } = body;
+  if (Object.keys(body).some(k => !['expectedRuntimeId','clientSteerId','message'].includes(k))
+      || typeof clientSteerId !== 'string' || !/^[a-zA-Z0-9_-]{16,128}$/.test(clientSteerId)
+      || typeof message !== 'string' || !message.trim() || message.length > 32000) {
+    res.status(400).json({ success:false, error:'A text message and unique message ID are required.' }); return;
+  }
+  const stale = () => res.status(409).json({ success:false, error:'This turn is no longer available. Your draft was not sent.' });
+  if (typeof expectedRuntimeId !== 'string' || !expectedRuntimeId || req.params.id !== `chat-plan:${expectedRuntimeId}`) { stale(); return; }
+  const run = getPlannedChatRunDetail(req.params.id);
+  if (!run || run.id !== req.params.id || run.runtimeId !== expectedRuntimeId || run.status !== 'running') { stale(); return; }
+  const { sessionId } = run;
+  const stream = deps.getMainChatStream(sessionId);
+  if (!stream?.active || stream.runtimeId !== expectedRuntimeId || !stream.streamId) { stale(); return; }
+  const session = getSession(sessionId);
+  const rows = linkedTurnMessages(run, session.id, session.history);
+  if (!rows || rows[0].taskTurnStreamId !== stream.streamId || rows[rows.length-1].role !== 'user') { stale(); return; }
+  // No await between validation, local runtime dispatch, recording and flush. Concurrent
+  // deliveries on this gateway see the same receipt; another gateway has no local stream.
+  const receipt = createHash('sha256').update(JSON.stringify([sessionId,run.id,stream.streamId,clientSteerId])).digest('hex');
+  const result = applyChatSteer({ sessionId, expectedRuntimeId, message, source:'task_activity' }, deps.getMainChatStream,
+    { activityReceipt:`activity:${receipt}`, localRuntimeOnly:true, notifyWaiters:false });
+  res.status(result.status).json(result.status === 200 ? { success:true } : { success:false, error:'Delivery not confirmed. Check Activity before sending again.' });
+});
+
 router.post('/api/chat/steer', (req, res) => {
   if (isMobileQueueRequestId(String(req.body?.clientSteerId || '').trim().slice(0, 160))) {
     res.status(409).json({ success: false, error: 'Manage this item through its mobile queue.' });
