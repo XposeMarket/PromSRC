@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, type Batch, discardBatch, rebase, spill } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, stageRecovery, type Batch, discardBatch, rebase, spill } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -417,8 +417,14 @@ export async function drainRegistryWrites(): Promise<void> {
       try { writer.flushSync(); break; }
       catch (e: any) {
         if (i >= 5 || !['EPERM','EACCES','EBUSY','EAGAIN'].includes(e.code)) {
-          if (!pendingRegistryWriters.has(writer.registryPath)) throw e;
-          writer.savePending(); break;
+          if (!pendingRegistryWriters.has(writer.registryPath)) {
+            console.warn('[Resources] Existing recovery deferred; no local changes pending');
+            break;
+          }
+          try { writer.savePending(); } catch (spillError) {
+            throw new AggregateError([e, spillError], 'Registry commit and recovery write failed');
+          }
+          break;
         }
         await new Promise(resolve => setTimeout(resolve, 50 * 2 ** i + Math.random() * 25));
       }
@@ -819,12 +825,16 @@ export class ResourceStore {
     return this.readState();
   }
 
-  private writeState(state: ResourceState): void {
+  private reserveEdit(): void {
     if (this.holder.readFailed) throw Error('Registry unreadable; refusing replacement');
     if (!this.holder.release) {
       this.ensureStorageDirs();
       this.holder.release = editing(this.rootDir);
     }
+  }
+
+  private writeState(state: ResourceState): void {
+    this.reserveEdit();
     this.live = { key: this.live?.key || '', state };
     this.dirty = true;
     pendingRegistryWriters.set(this.registryPath, this);
@@ -899,18 +909,22 @@ export class ResourceStore {
     const fresh = local && base && local.key === base && !pending.length && head === local.state.commitId;
     if (!base) throw Error('Cannot verify registry generation');
     // Pruning replaces arrays. Do not mutate the pending image on failed publication.
-    const state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
+    let state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
+    const acknowledged: string[] = [];
     if (!fresh) {
       const seen = new Set(state.recovered);
-      const batches = pendingBatches(this.rootDir,pending,sanitizeBatch);
-      const required = new Set(batches.map(b=>b.id));
-      if (required.size > 4096) throw Error('Registry recovery backlog exceeds receipt capacity');
-      for (const batch of batches) {
-        if (seen.has(batch.id)) continue;
-        rebase(state, batch);
-        seen.add(batch.id);
+      const outstanding = new Set(pending.map(name => name.slice('.registry-pending-'.length)));
+      const required = new Set([...seen].filter(id => outstanding.has(id)));
+      for (const id of required) acknowledged.push(`.registry-pending-${id}`);
+      const unseen = pending.filter(name => !required.has(name.slice('.registry-pending-'.length)));
+      for (const batch of pendingBatches(this.rootDir,unseen,sanitizeBatch,4096-required.size)) {
+        const staged = stageRecovery(this.rootDir,state,batch);
+        if (!staged) continue;
+        state = staged;
+        required.add(batch.id);
+        acknowledged.push(`.registry-pending-${batch.id}`);
       }
-      if (seen.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
+      if (seen.size || required.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
       if (local && this.dirty) {
         if (local.key !== base && (!state.commitId || state.commitId === local.state.commitId)) {
           throw Error('Resource registry changed externally while a write was pending');
@@ -937,7 +951,7 @@ export class ResourceStore {
     this.live = {key:this.holder.verifiedGeneration ?? this.fileKey(), state:committed};
     this.holder.changes = new Changes(committed);
     this.finishWrite();
-    for (const name of pending) discardBatch(this.rootDir, name);
+    for (const name of acknowledged) discardBatch(this.rootDir, name);
     if (pruned.length) void removeFilesInBatches(pruned);
   }
 
@@ -1251,7 +1265,9 @@ export class ResourceStore {
       return active;
     }
     const link: ThreadResourceLink = {
-      id: newId('link'),
+      id: resource.locator.type === 'artifact' && resource.locator.artifactId
+        ? `link_${sha256(JSON.stringify([resource.id,threadId,state.links.filter(l=>l.resourceId===resource.id&&l.threadId===threadId&&l.detachedAt).map(l=>l.id).sort()])).slice(0,32)}`
+        : newId('link'),
       threadId,
       resourceId: resource.id,
       versionId: version?.id,
@@ -1300,8 +1316,12 @@ export class ResourceStore {
       : sha256(Buffer.isBuffer(content) ? content : String(content));
     const existing = this.findExisting(state, normalizedInput, contentHash);
     const timestamp = nowIso();
+    this.reserveEdit();
+    const artifact = normalizedInput.locator.type === 'artifact' && normalizedInput.locator.artifactId;
+    // Stable for simultaneous first registration, but never reuse a deleted identity.
+    const previous = artifact && !existing ? state.resources.filter(r => r.workspaceScope === this.workspaceScope && r.kind === normalizedInput.kind && r.locator.type === 'artifact' && r.locator.artifactId === artifact && r.status === 'deleted').map(r => r.id).sort() : [];
     const resource = existing || {
-      id: newId('res'),
+      id: artifact ? `res_${sha256(JSON.stringify([this.workspaceScope,normalizedInput.kind,artifact,previous])).slice(0,32)}` : newId('res'),
       kind: normalizedInput.kind,
       title: normalizeTitle(normalizedInput.title, normalizedInput.locator.url || normalizedInput.locator.path || normalizedInput.kind),
       mimeType: normalizedInput.mimeType,
@@ -1838,6 +1858,7 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     this.getResource(state, resourceId, { allowDeleted: true });
     if (link.detachedAt) return safeJsonClone(link);
+    this.reserveEdit();
     this.holder.changes!.touch(link);
     link.detachedAt = nowIso();
     link.detachedBy = redactResourceText(actor);
@@ -1854,6 +1875,7 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     const resource = this.getResource(state, resourceId);
     if (link.pinned === Boolean(pinned)) return safeJsonClone(link);
+    this.reserveEdit();
     this.holder.changes!.touch(link);
     this.holder.changes!.touch(resource);
     link.pinned = Boolean(pinned);
@@ -1867,6 +1889,7 @@ export class ResourceStore {
     const state = this.readState();
     const resource = this.getResource(state, resourceId, { allowDeleted: status === 'deleted' });
     if (resource.status === status) return safeJsonClone(resource);
+    this.reserveEdit();
     this.holder.changes!.touch(resource);
     resource.status = status;
     resource.updatedAt = nowIso();
@@ -1895,6 +1918,7 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     const resource = this.getResource(state, resourceId, { allowDeleted: true });
     if (resource.status !== 'deleted') {
+      this.reserveEdit();
       this.holder.changes!.touch(resource);
       resource.status = 'deleted';
       resource.deletedAt = resource.deletedAt || nowIso();
@@ -1938,6 +1962,7 @@ export class ResourceStore {
           inheritedFrom: redactResourceText(source),
           inheritedBy: options.inheritedBy ? redactResourceText(options.inheritedBy) : undefined,
         };
+        this.reserveEdit();
         state.links.push(link);
         this.appendProvenance(state, { resourceId: resource.id, eventType: 'inherited', actor: options.actor || 'system', threadId: destination, versionId: link.versionId, metadata: { inheritedFrom: source, inheritedBy: options.inheritedBy } });
         copied.push(this.toSummary(resource, this.getVersion(state, resource, link.versionId), link, state));

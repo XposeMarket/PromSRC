@@ -13,6 +13,8 @@
     }
   },
   "regressions": [
+    { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 20 },
+    { "name": "Verify resource registry timer containment and generation checks", "run": "node --import tsx src/gateway/resources/resource-store.regression.ts", "seconds": 5 },
     { "name": "Codex ChatGPT-account fallback never lands on a retired model", "run": "npx tsx src/providers/codex-account-fallback.regression.ts", "seconds": 2 },
     { "name": "Vendor-retired models (Sonnet 4.5, Opus 4.8 fast, grok-build-0.1) are remapped and not offered", "run": "npx tsx src/providers/retired-models.regression.ts", "seconds": 2 },
     { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },

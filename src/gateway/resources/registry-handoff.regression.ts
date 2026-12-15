@@ -129,6 +129,52 @@ async function main() {
     const after=read();
     assert.equal(after.resources.find((r:any)=>r.id===id).status,'deleted');
     assert.ok(after.links.some((l:any)=>l.threadId==='a' && !l.detachedAt && l.resourceId!==id && after.resources.some((r:any)=>r.id===l.resourceId && r.status==='available')));
+    const liveClaim=path.join(root,`.registry-claim-${peers[0].pid}-eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee`);
+    fs.writeFileSync(liveClaim,'');
+    store.registerArtifact('owner',{id:'owner'});
+    assert.throws(()=>store.flushSync(),/busy/);assert.ok(fs.existsSync(liveClaim));
+    fs.unlinkSync(liveClaim);store.flushSync();
+    const write=fs.writeFileSync;
+    try {
+      fs.writeFileSync=((p:any,...args:any[])=>{
+        if(String(p).includes('.registry-editing-'))throw Object.assign(Error('marker denied'),{code:'EPERM'});
+        return (write as any)(p,...args);
+      }) as typeof fs.writeFileSync;
+      assert.throws(()=>store.registerArtifact('denied',{id:'denied'}),/marker denied/);
+    } finally {fs.writeFileSync=write;}
+    assert.ok(!store.debugState().links.some(l=>l.threadId==='denied'));
+    store.registerArtifact('accepted',{id:'accepted'});store.flushSync();
+    assert.ok(!read().links.some((l:any)=>l.threadId==='denied'));
+    await Promise.all([send(0,'add','overlap'),send(1,'add','overlap')]);
+    await send(0,'flush');await send(1,'flush');
+    assert.equal(read().resources.filter((r:any)=>r.locator.artifactId==='overlap').length,1);
+    assert.equal(read().links.filter((l:any)=>l.threadId==='overlap').length,1);
+    const accepted=read().links.find((l:any)=>l.threadId==='accepted');
+    store.setPinned('accepted',accepted.resourceId,true);store.savePending();
+    const badFile=path.join(root,fs.readdirSync(root).find(n=>/^\.registry-pending-[a-f0-9-]{36}$/.test(n))!);
+    const bad=JSON.parse(fs.readFileSync(badFile,'utf8'));
+    bad.changes.resources[0].title='must not leak';
+    bad.before.find((r:any)=>r.threadId).id=bad.changes.links[0].id='link_'+'0'.repeat(32);
+    fs.writeFileSync(badFile,JSON.stringify(bad));
+    store.registerArtifact('independent',{id:'independent'});store.savePending();
+    store.registerArtifact('dirty',{id:'dirty'});
+    for(let i=0;i<3;i++)store.flushSync();
+    assert.deepEqual(JSON.parse(fs.readFileSync(badFile+'.conflict','utf8')),bad);
+    assert.ok(!read().recovered.includes(bad.id));
+    assert.ok(!read().resources.some((r:any)=>r.title==='must not leak'));
+    for(const t of ['dirty','independent'])assert.ok(read().links.some((l:any)=>l.threadId===t));
+    const prefix='.registry-pending-';
+    for(let i=0;i<4097;i++) {
+      const uid='00000000-0000-0000-0000-'+String(i).padStart(12,'0');
+      fs.writeFileSync(path.join(root,prefix+uid),JSON.stringify({id:uid,at:i,before:[],changes:{schemaVersion:1,resources:[],links:[],versions:[],provenance:[]}}));
+    }
+    store.registerArtifact('backlog',{id:'backlog'});store.flushSync();
+    assert.ok(read().links.some((l:any)=>l.threadId==='backlog'));
+    const remaining=()=>fs.readdirSync(root).filter(n=>n.startsWith(prefix)&&n.length===prefix.length+36).length;
+    assert.ok(remaining()>0&&remaining()<4097);
+    for(let i=0;i<40&&remaining();i++)store.flushSync();
+    assert.equal(remaining(),0);assert.ok(read().recovered.length<=4096);
+
     const {drainAndCompleteHost}=await import('../lifecycle.js');
     const completed:string[][]=[];
     await assert.rejects(drainAndCompleteHost(['carried'],async()=>{throw Error('full disk');},async(ids)=>{completed.push(ids!);}),/full disk/);

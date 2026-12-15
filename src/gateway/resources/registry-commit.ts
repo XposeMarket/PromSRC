@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import type { ResourceState, ResourceRecord, ThreadResourceLink } from './resource-store';
 
 
@@ -40,9 +41,19 @@ function remove(file:string) {
 // if it predates this very process, or this module explicitly released it.
 function releasedClaim(file:string,pid:number) {
   if(released.has(file))return true;
-  if(pid!==process.pid)return false;
-  try {const birth=fs.statSync(file).birthtimeMs;return birth>0 && birth<performance.timeOrigin-2000;}
-  catch(e:any){return e.code==='ENOENT';}
+  let birth:number;
+  try {birth=fs.statSync(file).birthtimeMs;} catch(e:any){return e.code==='ENOENT';}
+  if(!(birth>0) || !Number.isSafeInteger(pid) || pid<=0)return false;
+  if(pid===process.pid)return birth<performance.timeOrigin-2000;
+  // Only probe anomalous contenders. Elapsed time is never takeover evidence.
+  if(Date.now()-birth<30_000 || !path.basename(file).startsWith('.registry-claim-'))return false;
+  try {
+    const options={encoding:'utf8' as const,timeout:1200,windowsHide:true,stdio:['ignore','pipe','ignore'] as ['ignore','pipe','ignore']};
+    const start=process.platform==='win32'
+      ? Number(execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',`[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`],options))
+      : Date.parse(execFileSync('/bin/ps',['-p',String(pid),'-o','lstart='],{...options,env:{...process.env,LC_ALL:'C'}}).trim());
+    return Number.isFinite(start)&&start>birth+2000;
+  } catch {return false;} // unavailable identity remains busy
 }
 export function editing(root:string) {
   const file=path.join(root,`.registry-editing-${process.pid}-${crypto.randomUUID()}`);
@@ -142,7 +153,19 @@ export function rebase(target:ResourceState, batch:Batch) {
         if(base)throw Error('Registry changed externally: missing base row');
         rows.push(local);byId.set(local.id,local);continue;
       }
-      if(!base)continue;
+      if(!base){
+        // Simultaneous first registrations of an artifact share an identity.
+        // Preserve both accepted versions but point at the last published one.
+        if(key==='resources' && 'workspaceScope' in local){
+          if(disk.workspaceScope!==local.workspaceScope || disk.kind!==local.kind || disk.locator?.artifactId!==local.locator.artifactId)throw Error('Registry identity conflict');
+          if(disk.status!=='deleted' && local.currentVersionId && addedVersions.has(local.currentVersionId))disk.currentVersionId=local.currentVersionId;
+          if(local.sensitive)disk.sensitive=true;
+        } else if(key==='links' && 'threadId' in local){
+          if(disk.resourceId!==local.resourceId||disk.threadId!==local.threadId)throw Error('Registry identity conflict');
+          if(!disk.detachedAt && local.versionId && addedVersions.has(local.versionId))disk.versionId=local.versionId;
+        }
+        continue;
+      }
       // Intentional reattachment creates a new ID; never let an old delta revive a tombstone.
       if(disk.detachedAt||disk.status==='deleted')continue;
       if(disk.workspaceScope!==base.workspaceScope||disk.threadId!==base.threadId||disk.resourceId!==base.resourceId)throw Error('Registry identity conflict');
@@ -168,7 +191,7 @@ export function rebase(target:ResourceState, batch:Batch) {
 export function spill(root:string,batch:Batch) {
   batch.at=lastSpill=Math.max(Date.now(),lastSpill+1);
   validateBatch(batch,batch.id);
-  const text=JSON.stringify(batch);
+  const text=JSON.stringify({id:batch.id,at:batch.at,before:batch.before,changes:batch.changes});
   if(Buffer.byteLength(text)>limit)throw Error('Pending registry batch exceeds recovery limit');
   const file=path.join(root,`.registry-pending-${batch.id}`);
   const tmp=`${file}.${crypto.randomUUID()}.tmp`;
@@ -217,18 +240,58 @@ function validateBatch(b:Batch,id:string) {
     }else if(!('workspaceScope' in old)||old.workspaceScope!==row.workspaceScope||typeof old.locator?.type!=='string'||'threadId' in old)throw Error('Invalid previous resource');
   }
 }
-export function pendingBatches(root:string,names:string[],sanitize:(batch:Batch)=>void) {
-  const result:Batch[]=[];
-  for(const name of names){
-    try {const batch=loadBatch(root,name);sanitize(batch);result.push(batch);}
-    catch(e:any){
-      if(e.code)throw e; // transient I/O is not evidence of corruption
-      const file=path.join(root,name);
-      const dest=file+'.invalid';
-      fs.renameSync(file,fs.existsSync(dest)?`${dest}.${crypto.randomUUID()}`:dest);
-      console.error('[Resources] Invalid pending registry batch quarantined:',name);
+function park(root:string,name:string,reason:'invalid'|'conflict') {
+  const file=path.join(root,name);
+  const dest=file+'.'+reason;
+  fs.renameSync(file,fs.existsSync(dest)?`${dest}.${crypto.randomUUID()}`:dest);
+  console.error('[Resources] Pending registry batch parked:',reason,name);
+}
+
+// Only resources and links can be mutated in place during rebase.
+// Stage those objects and all array appends; never copy unrelated snapshot data.
+export function stageRecovery(root:string,state:ResourceState,batch:Batch):ResourceState|undefined {
+  const touched=new Set([...batch.changes.resources,...batch.changes.links].map(r=>r.id));
+  const staged={...state,resources:state.resources.map(r=>touched.has(r.id)?{...r}:r),
+    links:state.links.map(r=>touched.has(r.id)?{...r}:r),versions:state.versions.slice(),provenance:state.provenance.slice()};
+  try {
+    const resources=new Set([...state.resources,...batch.changes.resources].map(r=>r.id));
+    for(const row of [...batch.changes.links,...batch.changes.versions,...batch.changes.provenance]) {
+      if(!resources.has(row.resourceId))throw Error('Missing resource');
     }
+    rebase(staged,batch);
+    return staged;
+  } catch(e) {
+    if(!(e instanceof Error) || !['Missing resource','Registry changed externally: missing base row','Registry identity conflict'].includes(e.message))throw e;
+    park(root,`.registry-pending-${batch.id}`,'conflict');
+    return undefined;
   }
-  return result.sort((a,b)=>a.at!-b.at!||a.id.localeCompare(b.id));
+}
+
+// Keep only ordering metadata across the backlog. The body budget limits a
+// single publication, even when multiple files approach the individual limit.
+export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch)=>void,capacity:number) {
+  if(capacity<=0)return;
+  const order:{name:string;at:number;size:number}[]=[];
+  for(const name of names){
+    try {
+      const file=path.join(root,name);
+      const stat=fs.lstatSync(file);
+      if(!stat.isFile()||stat.size>limit)throw Error('Invalid recovery file');
+      const fd=fs.openSync(file,'r');
+      const buf=Buffer.alloc(96);
+      let header:string;
+      try {header=buf.toString('utf8',0,fs.readSync(fd,buf,0,buf.length,0));} finally {fs.closeSync(fd);}
+      const leading=/^\{"id":"[0-9a-f-]{36}","at":(\d+),/.exec(header);
+      order.push({name,at:leading?Number(leading[1]):loadBatch(root,name).at!,size:stat.size});
+    } catch(e:any){if(e.code)throw e;park(root,name,'invalid');}
+  }
+  let bytes=0;
+  for(const item of order.sort((a,b)=>a.at-b.at||a.name.localeCompare(b.name)).slice(0,Math.min(capacity,1024))){
+    if((bytes+=item.size)>limit*2)break;
+    let batch:Batch;
+    try {batch=loadBatch(root,item.name);sanitize(batch);}
+    catch(e:any){if(e.code)throw e;park(root,item.name,'invalid');continue;}
+    yield batch;
+  }
 }
 export function discardBatch(root:string,name:string){if(spillPattern.test(name))remove(path.join(root,name));}
