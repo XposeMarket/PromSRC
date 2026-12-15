@@ -4,7 +4,7 @@ export function reviewFacts(p) {
   const files = Array.isArray(p.affectedFiles) ? p.affectedFiles : [];
   const deleted = files.filter(f=>f?.action==='delete').length;
   const impact = typeof p.estimatedImpact==='string' ? p.estimatedImpact.trim() : '';
-  const labels = [p.riskTier==='high' && 'High risk', p.requiresBuild===true && 'Requires build',
+  const labels = [p.riskTier==='high' ? 'High risk' : p.riskTier==='low' ? 'Low risk' : '', p.requiresBuild===true && 'Requires build',
     files.length && `${files.length} file${files.length===1?'':'s'}`,
     deleted && `${deleted} deletion${deleted===1?'':'s'}`,
     typeof p.diffPreview==='string' && p.diffPreview.trim() && 'Diff available'];

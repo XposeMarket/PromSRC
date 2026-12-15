@@ -11,3 +11,5 @@ assert.equal(reviewDiff({}),'');
 assert.match(reviewDiff({diffPreview:'</pre><script>'}),/&lt;\/pre&gt;&lt;script&gt;/);
 
 console.log('PASS proposal impact, scope, unknowns, escaping and status');
+assert.match(reviewFacts({riskTier:'low'}),/Low risk/);
+assert.doesNotMatch(reviewFacts({riskTier:'unknown'}),/Low risk|High risk/);
