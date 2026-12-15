@@ -32,6 +32,19 @@ assert.equal(normalizeRequestedSettingsTab(''), '');
   assert.equal(apply('saved-access'), 'security');
   assert.equal(apply('security'), 'security');
   assert.equal(apply('bogus'), 'system');
+  assert.equal(apply('voice'), 'voice', 'lazy voice page must survive cold entry');
+  const panels = new Map(['chat', 'storage', 'developer', 'channels'].map(k => [`settings-panel-${k}`, { style: {} }]));
+  const connection = { hidden: false };
+  fakeDoc.getElementById = id => id === 'settings-channel-connection' ? connection : panels.get(id);
+  fakeDoc.querySelectorAll = () => ['chat', 'storage', 'developer', 'notifications'].map(k => ({ id: `settings-tab-${k}` }));
+  for (const key of ['chat', 'storage', 'developer', 'notifications', 'channels']) {
+    assert.equal(apply(key), key);
+    assert.equal(connection.hidden, key === 'notifications');
+    assert.deepEqual([...panels].filter(([,p]) => p.style.display === 'block').map(([id]) => id), [`settings-panel-${key === 'notifications' ? 'channels' : key}`]);
+  }
+  assert.equal(apply('migration'), 'system');
+  assert.equal(fakeWin.settingsLegacyMigrationNotice, true);
+  assert.equal(apply('unknown'), 'system');
 }
 
 const pwaChat = new URL('http://prometheus.local/?source=pwa#mobile/chat/mobile_123');
