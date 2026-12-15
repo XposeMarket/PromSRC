@@ -46,6 +46,8 @@ export interface ProcessRunRecord {
   pty?: boolean;
   approvalId?: string;
   rerunOf?: string;
+  /** Process that owns persistence, not the shell PID or a control capability. */
+  supervisorPid?: number;
   pid?: number;
   state: ProcessRunState;
   startedAt: string;

@@ -9,6 +9,7 @@ import * as pty from 'node-pty';
 import { getConfig } from '../../config/config';
 import { broadcastWS } from '../comms/broadcaster';
 import { ProcessRunStore } from './store';
+import { isGatewayHandoffPidAlive } from '../runtime/gateway-handoff-protocol';
 import { classifyCommandTermination } from './command-outcome';
 import type { TerminalWorkspaceChangeResult } from '../coding/terminal-change-tracker';
 import { createManagedTerminalWorkspaceTracker, type ManagedTerminalWorkspaceTracker } from './terminal-workspace-worker-client';
@@ -313,7 +314,32 @@ export class ProcessSupervisor {
     }
   }
 
+  private readonly carriedCommands = new Set<string>();
+
+  private refreshCarriedCommands(only?: string): void {
+    if (!this.carriedCommands.size || (only && !this.carriedCommands.has(only))) return;
+    for (const id of only ? [only] : this.carriedCommands) {
+      const record = this.store.refreshOwnedRecord(id);
+      if (!record) continue; // A transient sharing violation is not a completed command.
+      if (!['starting','running','exiting'].includes(record.state)) {
+        this.carriedCommands.delete(id);
+        continue;
+      }
+      if (isGatewayHandoffPidAlive(record.supervisorPid ?? 0)) continue;
+      // Re-read after observing owner death: it may have completed just before exit.
+      const last = this.store.refreshOwnedRecord(id);
+      if (!last) continue;
+      if (!['starting','running','exiting'].includes(last.state)) { this.carriedCommands.delete(id); continue; }
+      if (last.supervisorPid !== record.supervisorPid) continue;
+      try {
+        this.store.writeRecord({...last, state:'exited', completedAt:nowIso(), updatedAt:nowIso(), terminationReason:last.terminationReason || 'spawn_error'});
+        this.carriedCommands.delete(id);
+      } catch (error) { this.warnPersistenceFailure('recovering a carried command', error); }
+    }
+  }
+
   list(limit = 100): ProcessRunRecord[] {
+    this.refreshCarriedCommands();
     const persisted = this.store.listRecords(limit);
     const activeIds = new Set(this.active.keys());
     const activeRecords = Array.from(this.active.values()).map((run) => run.record);
@@ -331,6 +357,7 @@ export class ProcessSupervisor {
    * chat's runs even when 500 newer runs from other chats exist.
    */
   listForSession(sessionId: string, limit = 100): ProcessRunRecord[] {
+    this.refreshCarriedCommands();
     const sid = String(sessionId || '').trim();
     if (!sid) return [];
     const matches = (record: ProcessRunRecord) => String(record.sessionId || '').trim() === sid
@@ -346,6 +373,7 @@ export class ProcessSupervisor {
   }
 
   get(runId: string): ProcessRunRecord | null {
+    this.refreshCarriedCommands(runId);
     return this.active.get(runId)?.record || this.store.loadRecord(runId);
   }
 
@@ -394,6 +422,7 @@ export class ProcessSupervisor {
       : directInvocation || getShellInvocation(command, input.shell, input.pty ? undefined : timing);
     const record: ProcessRunRecord = {
       runId,
+      supervisorPid: process.pid,
       sessionId: input.sessionId,
       toolCallId: input.toolCallId,
       taskId: input.taskId,
@@ -983,7 +1012,14 @@ export class ProcessSupervisor {
     let corrected = 0;
     for (const record of this.store.listRecords(500)) {
       if (record.state !== 'running' && record.state !== 'starting' && record.state !== 'exiting') continue;
-      if (this.active.has(record.runId) || Date.parse(record.startedAt) >= this.initializedAt) continue;
+      if (this.active.has(record.runId)) continue;
+      if ((!record.supervisorPid || record.supervisorPid === process.pid) && Date.parse(record.startedAt) >= this.initializedAt) continue;
+      if (record.supervisorPid) {
+        this.carriedCommands.add(record.runId);
+        this.refreshCarriedCommands(record.runId);
+        if (++corrected % 16 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+        continue;
+      }
       const updated: ProcessRunRecord = {
         ...record,
         state: 'exited',

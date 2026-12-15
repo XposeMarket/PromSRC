@@ -257,6 +257,14 @@ export class ProcessRunStore {
     }
   }
 
+  /** A draining supervisor still owns these files. Never serve its initial image forever. */
+  refreshOwnedRecord(runId: string): ProcessRunRecord | null {
+    const record = this.readRecordFile(runId);
+    if (!record || record.runId !== runId) return null;
+    this.remember(record, false);
+    return record;
+  }
+
   loadRecord(runId: string): ProcessRunRecord | null {
     const cached = this.recordCache.get(runId);
     if (cached) {
