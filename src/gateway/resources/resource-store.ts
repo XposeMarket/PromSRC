@@ -322,6 +322,7 @@ interface RegistryHolder {
   live: { key: string; state: ResourceState } | null;
   dirty: boolean;
   flushTimer: NodeJS.Timeout | null;
+  failedFlushes?: number;
 }
 const registryHolders = new Map<string, RegistryHolder>();
 const registryBackupChecked = new Set<string>();
@@ -763,19 +764,42 @@ export class ResourceStore {
     this.live = { key: this.live?.key || '', state };
     this.dirty = true;
     pendingRegistryWriters.set(this.registryPath, this);
-    if (!this.flushTimer) {
-      this.flushTimer = setTimeout(() => this.flushSync(), REGISTRY_FLUSH_DELAY_MS);
-      this.flushTimer.unref?.();
-    }
+    if (!this.flushTimer) this.scheduleFlush(REGISTRY_FLUSH_DELAY_MS);
+  }
+
+  private scheduleFlush(delay: number): void {
+    this.flushTimer = setTimeout(() => {
+      try { this.flushSync(); }
+      catch (error: any) {
+        // Timer exceptions are fatal to the gateway. Keep the pending writer
+        // for explicit flush/exit even after the automatic retry budget ends.
+        const failures = (this.holder.failedFlushes ?? 0) + 1;
+        this.holder.failedFlushes = failures;
+        const transient = ['EPERM', 'EACCES', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE'].includes(error?.code);
+        const retry = transient && failures <= 4;
+        if (failures === 1 || (transient && failures === 5) || (failures === 2 && !transient)) {
+          console.warn('[Resources] Scheduled registry flush failed; changes pending.',
+            { code: transient ? error.code : 'WRITE_FAILED', retry });
+        }
+        if (retry) this.scheduleFlush(500 * 2 ** (failures - 1));
+      }
+    }, delay);
+    this.flushTimer.unref?.();
   }
 
   /** Persist pending registry changes now (also runs on process exit). */
   flushSync(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
-    if (pendingRegistryWriters.get(this.registryPath) === this) pendingRegistryWriters.delete(this.registryPath);
     if (!this.dirty || !this.live) return;
-    this.dirty = false;
+    // A replacement gateway may have committed while this writer was waiting.
+    // Avoid replaying an observed stale snapshot, including during exit.
+    const checkBase = () => {
+      if (this.holder.failedFlushes && this.live?.key && this.live.key !== this.fileKey()) {
+        throw new Error('Resource registry changed externally while a write was pending');
+      }
+    };
+    checkBase();
     this.ensureStorageDirs();
     const pruned = this.pruneState(this.live.state);
     // Every mutation path redacts at write time and loadStateFromDisk()
@@ -784,15 +808,19 @@ export class ResourceStore {
     // every flush (~0.5s and ~100 MB of garbage at 28 MB), which drove the
     // gateway heap to the 4 GB memory-recycle threshold.
     const state = this.live.state;
-    const tempPath = `${this.registryPath}.${process.pid}.${Date.now()}.tmp`;
+    const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
     try {
       fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
+      checkBase();
       fs.renameSync(tempPath, this.registryPath);
     } catch (error: any) {
       try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
       this.dirty = true;
       throw error;
     }
+    this.dirty = false;
+    this.holder.failedFlushes = 0;
+    pendingRegistryWriters.delete(this.registryPath);
     this.live.key = this.fileKey();
     if (pruned.length) void removeFilesInBatches(pruned);
   }
