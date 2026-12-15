@@ -20,6 +20,8 @@ export class RedditConnector extends OAuthConnector {
       scopes: ['identity', 'read', 'submit', 'history'],
       useOfflineAccess: false,
       tokenAuthMethod: 'basic',
+      // revokeAccess() sends client credentials via applyClientAuthentication, which honours basic.
+      revokeUrl: 'https://www.reddit.com/api/v1/revoke_token',
       usePkce: false,
       callbackPort: 19424,
       callbackPath: '/auth/callback/reddit',

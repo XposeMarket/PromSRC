@@ -100,7 +100,7 @@
       "readOnlyDefault": true,
       "authentication": {
         "type": "oauth2",
-        "scopes": ["channels:history", "channels:read", "users:read", "search:read", "files:read", "im:history"],
+        "scopes": ["channels:history", "channels:read", "users:read", "files:read", "im:history"],
         "authorizationUrl": "https://slack.com/oauth/v2/authorize",
         "tokenUrl": "https://slack.com/api/oauth.v2.access",
         "pkceRequired": false,

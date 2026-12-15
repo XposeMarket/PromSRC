@@ -5,21 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { getConnector, initConnectorRegistry } from '../src/integrations/connector-registry.js';
+import { buildConnectorOAuthBridges } from '../src/connections/connector-oauth-bridges.js';
 import notion from '../src/extensions/bundled/connectors/notion/runtime.js';
 import github from '../src/extensions/bundled/connectors/github/runtime.js';
 import vercel from '../src/extensions/bundled/connectors/vercel/runtime.js';
+import slackRuntime from '../src/extensions/bundled/connectors/slack/runtime.js';
 import * as xNames from '../src/extensions/bundled/connectors/x/x-api-tools.js';
 import { LINKEDIN_VERSION } from '../src/integrations/connectors/linkedin.js';
 
 async function main() {
   const dir = mkdtempSync(join(tmpdir(), 'provider-shapes-'));
   const original = globalThis.fetch;
-  const calls: Array<{url: URL; body: string; method: string}> = [];
+  const calls: Array<{url: URL; body: string; method: string; headers: Record<string, string>}> = [];
   const replies: Response[] = [];
   const reply = (value: unknown) => replies.push(Response.json(value));
   const last = () => calls[calls.length - 1];
   globalThis.fetch = async (url, options) => {
-    calls.push({url: new URL(String(url)), body: typeof options?.body === 'string' ? options.body : '', method: options?.method || 'GET'});
+    calls.push({url: new URL(String(url)), body: typeof options?.body === 'string' ? options.body : '', method: options?.method || 'GET', headers: {...(options?.headers as Record<string, string> || {})}});
     const response = replies.shift();
     assert.ok(response, `Unexpected call: ${url}`);
     return response;
@@ -28,7 +30,7 @@ async function main() {
     initConnectorRegistry(dir);
     const connector = (id: string): any => Object.assign(getConnector(id)!, {isConnected: () => true, getValidAccessToken: async () => 'fixture'});
     const tools = new Map<string, any>();
-    for (const ext of [notion, github, vercel]) ext.register({registerConnector() {}, registerTool(t: any) {tools.set(t.name, t)}} as any);
+    for (const ext of [notion, github, vercel, slackRuntime]) ext.register({registerConnector() {}, registerTool(t: any) {tools.set(t.name, t)}} as any);
     connector('github');
     reply({items:[{number:3, state:'open', title:'example', html_url:'https://example.org/3'}]});
     const issues = await tools.get('connector_github_search').execute({query:'repo:org/project', type:'issues'});
@@ -64,15 +66,42 @@ async function main() {
     reply({json:{errors:[['RATELIMIT','wait']]}}); await assert.rejects(reddit.submitPost('test','title','text'),/RATELIMIT/);
     assert.equal(new URLSearchParams(last().body).get('api_type'),'json');
     reply({json:{data:{id:'123'},errors:[]}}); await reddit.submitPost('test','title','text');
+    // Refresh with basic client auth: Reddit omits refresh_token in the reply, the stored one must survive.
+    reddit.cfg.clientId='fixture-id'; reddit.cfg.clientSecret='fixture-secret';
+    const basic='Basic '+Buffer.from('fixture-id:fixture-secret').toString('base64');
+    const stored={access_token:'old',refresh_token:'keep-r',expires_at:Date.now()-1000,account_id:'r1'};
+    reddit.saveTokens(stored);
+    reply({access_token:'new',token_type:'bearer',expires_in:3600,scope:'identity read submit history'});
+    const refreshed=await reddit.refreshTokens(stored);
+    assert.equal(refreshed.access_token,'new'); assert.equal(refreshed.refresh_token,'keep-r');
+    assert.equal(reddit.loadTokens().refresh_token,'keep-r'); assert.equal(reddit.loadTokens().access_token,'new');
+    assert.equal(last().url.href,'https://www.reddit.com/api/v1/access_token'); assert.equal(last().headers.Authorization,basic);
+    const refreshBody=new URLSearchParams(last().body);
+    assert.equal(refreshBody.get('grant_type'),'refresh_token'); assert.equal(refreshBody.get('refresh_token'),'keep-r');
+    assert.equal(refreshBody.has('client_id'),false); assert.equal(refreshBody.has('client_secret'),false);
+    // Disconnect (connector-oauth adapter -> bridge.revoke) revokes the permanent grant with the same basic client auth.
+    const redditRevoke = buildConnectorOAuthBridges().reddit.revoke;
+    assert.ok(redditRevoke, 'Reddit disconnect must revoke the permanent grant');
+    replies.push(new Response('',{status:200})); await redditRevoke();
+    assert.equal(last().url.href,'https://www.reddit.com/api/v1/revoke_token'); assert.equal(last().method,'POST');
+    assert.equal(last().headers.Authorization,basic);
+    assert.equal(new URLSearchParams(last().body).get('token'),'keep-r'); assert.equal(new URLSearchParams(last().body).has('client_secret'),false);
     const slack = connector('slack');
-    const scope = new URLSearchParams({scope:'channels:read search:read'});
-    slack.decorateAuthParams(scope);
-    assert.equal(scope.get('user_scope'),'channels:read,search:read'); assert.equal(scope.has('scope'),false);
-    const userOnly = slack.normalizeTokenResponse({ok:true, authed_user:{access_token:'user',scope:'search:read'}});
-    assert.equal(userOnly.access_token,'user'); assert.equal(userOnly.scope,'search:read');
-    assert.throws(()=>slack.normalizeTokenResponse({ok:false},true),/Slack rejected/);
+    // Bot-token only: chat:write stays on the bot scope, no user_scope, no search:read.
+    slack.cfg.clientId='fixture-id'; slack.cfg.clientSecret='fixture-secret';
+    const authorize = new URL(slack.startFlow().authUrl).searchParams;
+    const botScopes = (authorize.get('scope') || '').split(/[ ,]+/);
+    assert.ok(botScopes.includes('chat:write')); assert.equal(botScopes.includes('search:read'),false);
+    assert.equal(authorize.has('user_scope'),false);
+    assert.equal(typeof slack.normalizeTokenResponse,'undefined');
+    const n0=calls.length;
+    const slackSearch = await tools.get('connector_slack_search').execute({query:'deploy'});
+    assert.equal(slackSearch.error,true); assert.match(String(slackSearch.result),/Slack message search needs a user token, which Prometheus does not request yet\./);
+    assert.equal(calls.length,n0);
     const grant = await slack.buildTokens({access_token:'bot',refresh_token:'bot-r',authed_user:{id:'me',access_token:'user',refresh_token:'user-r',expires_in:120}});
     assert.equal(grant.refresh_token,'user-r'); assert.equal(grant.account_id,'me');
+    const botGrant = await slack.buildTokens({access_token:'bot',refresh_token:'bot-r',expires_in:43200,authed_user:{id:'me'},team:{id:'T1',name:'Team'}});
+    assert.equal(botGrant.access_token,'bot'); assert.equal(botGrant.refresh_token,'bot-r'); assert.equal(botGrant.resource_id,'T1');
     reply({hub_id:123,hub_domain:'shop.example.org'});
     assert.equal((await connector('hubspot').buildTokens({access_token:'fixture'})).resource_name,'shop.example.org');
     reply({organization_id:'org-1'});

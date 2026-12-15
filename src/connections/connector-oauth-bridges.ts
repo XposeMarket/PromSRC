@@ -231,7 +231,7 @@ export function buildConnectorOAuthBridges(): Readonly<Record<string, ConnectorO
       return { ...metadata, resources };
     },
     verify: () => verifyNativeConnector(id),
-    revoke: ['github', 'gmail', 'google_drive', 'ga4'].includes(id)
+    revoke: ['github', 'gmail', 'google_drive', 'ga4', 'reddit'].includes(id)
       ? async () => { await revokeConnectorAccess(id); }
       : undefined,
     cancel: () => { cancelConnectorOAuth(id); },

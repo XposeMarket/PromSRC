@@ -331,7 +331,7 @@ export abstract class OAuthConnector {
       }
       throw new Error(`${this.cfg.name} token refresh failed (HTTP ${res.status}${code ? `, ${code}` : ''}). This may be temporary; retry shortly.`);
     }
-    const data = this.normalizeTokenResponse(await res.json(), true);
+    const data = await res.json() as any;
     const tokens: ConnectorTokens = {
       ...existing,
       access_token: data.access_token || existing.access_token,
@@ -361,9 +361,6 @@ export abstract class OAuthConnector {
   protected generateChallenge(v: string): string {
     return crypto.createHash('sha256').update(v).digest('base64url');
   }
-
-  /** Normalize provider-specific token envelopes before validating a grant. */
-  protected normalizeTokenResponse(data: any, _refresh = false): any { return data; }
 
   /** Provider-specific authorize URL tweaks (e.g. TikTok's client_key). */
   protected decorateAuthParams(_params: URLSearchParams): void { /* default: none */ }
@@ -609,7 +606,7 @@ export abstract class OAuthConnector {
       return { success: false, error: `Token exchange failed (${res.status}).` };
     }
 
-    const data = this.normalizeTokenResponse(await res.json());
+    const data = await res.json() as any;
     if (activeFlows.get(this.cfg.id) !== flow) return { success: false, error: 'OAuth session cancelled or replaced.' };
 
     if (!data?.access_token || typeof data.access_token !== 'string') {

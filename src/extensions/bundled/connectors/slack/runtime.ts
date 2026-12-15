@@ -71,7 +71,9 @@ const ext: PrometheusExtensionDefinition = {
       parameters: { type: 'object', required: ['query'], properties: { query: { type: 'string', description: 'Search query (supports Slack search modifiers: from:, in:, before:, after:)' }, count: { type: 'number', description: 'Number of results (default: 20)' } } },
       connectorId: ID, capability: 'chat',
       execute: (args: any) => withConn(async (c) => {
-        const results = await c.searchMessages(args.query, args.count || 20);
+        let results: any[];
+        try { results = await c.searchMessages(args.query, args.count || 20); }
+        catch (err: any) { return toolError(err?.message || String(err)); }
         if (!results.length) return toolOk('No messages found matching that query.');
         return toolOk(results.map((m: any) => `[#${m.channel?.name} | ${m.ts}] ${m.username}: ${m.text}\n  ${m.permalink}`).join('\n'));
       }),
