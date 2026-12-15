@@ -728,6 +728,8 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    // Finished output items by output_index, kept verbatim for native replay.
 	    const completedItems = new Map<number, any>();
 	    let sawCompleted = false;
+	    let failure = '';
+	    let finalItemText = '';
 	    const toolCallByItemId = new Map<string, any>();
 	    const toolCallByCallId = new Map<string, any>();
 	    const rememberToolCall = (tc: any, item?: any, outputIndex?: unknown): any => {
@@ -771,6 +773,11 @@ export class OpenAICompatAdapter implements LLMProvider {
 	          try {
 	            const event = JSON.parse(data);
 	            const type = String(event.type || '');
+	            if (type === 'response.failed' || type === 'error' || type === 'response.incomplete') {
+	              // Do not pass a partial call to dispatch, or turn an explicit API error into empty success.
+	              const code = event.response?.error?.code ?? event.code ?? event.error?.code ?? event.response?.incomplete_details?.reason;
+	              failure = `${type}: ${/^[a-z0-9_]{1,64}$/i.test(String(code || '')) ? code : 'unknown'}`;
+	            }
 	            if (type === 'response.output_item.done' && event.item && typeof event.output_index === 'number') {
 	              completedItems.set(event.output_index, event.item);
 	            }
@@ -795,6 +802,7 @@ export class OpenAICompatAdapter implements LLMProvider {
 	              assistantPhase = event.item.phase === 'commentary' || event.item.phase === 'final_answer' ? event.item.phase : assistantPhase;
 	              assistantItemId = String(event.item.id || event.item_id || assistantItemId || '');
 	              assistantOutputIndex = typeof event.output_index === 'number' ? event.output_index : assistantOutputIndex;
+	              if (itemText && assistantPhase === 'final_answer') finalItemText = itemText;
 	              options?.onModelEvent?.({ type: 'assistant_item_done', text: itemText || undefined, itemId: assistantItemId || undefined, outputIndex: assistantOutputIndex, phase: assistantPhase, nativeType: type, provider: this.id, model });
 	            }
 	            if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_summary.delta') {
@@ -901,6 +909,15 @@ export class OpenAICompatAdapter implements LLMProvider {
 	    }
 
 	    toolCalls = toolCalls.filter(tc => tc?.function?.name);
+	    if (failure) throw new Error(`OpenAI Responses ${failure}`);
+	    if (!sawCompleted && toolCalls.length) {
+	      const finished = new Set([...completedItems.values()].filter(item => item?.type === 'function_call').map(item => item.call_id));
+	      if (toolCalls.some(tc => !finished.has(tc.id))) throw new Error('OpenAI Responses stream ended with unfinished tool calls');
+	    }
+	    if (!content.trim() && !toolCalls.length) {
+	      if (sawCompleted && finalItemText) content = finalItemText;
+	      else console.warn(`[OpenAI Responses] No text or tools: ${sawCompleted ? 'empty_completion' : 'missing_terminal_event'}`);
+	    }
 	    // Native replay (as openai-codex-adapter): finished items verbatim in output
 	    // order, only for a completed response whose calls match toolCalls exactly.
 	    const replayBlocks = [...completedItems.entries()].sort(([a], [b]) => a - b).map(([, item]) => item)
