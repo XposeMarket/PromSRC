@@ -10,10 +10,12 @@
  *   - images in the latest REAL user message (not a runtime-injected message)
  *     are always kept, so a user's own attachments stay visible for the turn;
  *   - the fresh batch (images that arrived after the last assistant message, in
- *     tool results or runtime image messages) is shown once, oldest first, up to
- *     FIRST_VIEW_IMAGES images / FIRST_VIEW_BYTES wire bytes. Images past that
- *     budget, and any single image larger than the byte budget, become an
- *     explicit omission note in place;
+ *     tool results or runtime image messages) is shown once: selected newest
+ *     first up to FIRST_VIEW_IMAGES images / FIRST_VIEW_BYTES wire bytes, then
+ *     presented in original order. Images that do not fit (older ones past the
+ *     count, or any that would pass the byte budget while smaller ones still
+ *     fit) and any single image larger than the byte budget become an explicit
+ *     omission note in place;
  *   - from the next assistant step on, only the newest `keep` unprotected
  *     images survive (the fresh batch counts first, it is the newest);
  *   - older ones become a short text note, so the model knows an image was
@@ -247,25 +249,25 @@ export function pruneHistoryImages(
   }
 
   const decision: Array<string | undefined> = new Array(slots.length).fill(undefined);
-  // First view per group, oldest first: admit while both budgets hold. The first
-  // image that does not fit closes the batch so later items never jump ahead of
-  // it. A single image above the byte budget is never sent (hard limit) and says
-  // so explicitly; it does not consume the batch.
-  const budgets = new Map<number, { count: number; bytes: number; full: boolean }>();
-  slots.forEach((slot, index) => {
-    if (!slot.firstView) return;
-    const budget = budgets.get(slot.age) ?? { count: 0, bytes: 0, full: false };
+  // First view per group, selected NEWEST first: admit each image while both
+  // budgets hold; one that does not fit is skipped (explicit note) and older,
+  // smaller images may still fit after it. Admitted images keep their original
+  // order in the request. A single image above the byte budget is never sent
+  // (hard limit) and says so explicitly; it does not consume the batch.
+  const budgets = new Map<number, { count: number; bytes: number }>();
+  for (let index = slots.length - 1; index >= 0; index -= 1) {
+    const slot = slots[index];
+    if (!slot.firstView) continue;
+    const budget = budgets.get(slot.age) ?? { count: 0, bytes: 0 };
     budgets.set(slot.age, budget);
     const bytes = imageWireBytes(slot.part);
     if (bytes > FIRST_VIEW_BYTES) decision[index] = FIRST_VIEW_OVERSIZE;
-    else if (budget.full || budget.count >= FIRST_VIEW_IMAGES || bytes > FIRST_VIEW_BYTES - budget.bytes) {
-      budget.full = true;
-      decision[index] = FIRST_VIEW_OVERFLOW;
-    } else {
+    else if (budget.count >= FIRST_VIEW_IMAGES || bytes > FIRST_VIEW_BYTES - budget.bytes) decision[index] = FIRST_VIEW_OVERFLOW;
+    else {
       budget.count += 1;
       budget.bytes += bytes;
     }
-  });
+  }
   // History, newest first, over images that were shown. The admitted fresh batch
   // is the newest group and occupies `keep` slots first, so on the next
   // assistant step only the newest `keep` of it remain.

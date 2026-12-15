@@ -215,30 +215,38 @@ const direct = (...images: any[]): ChatMessage => ({ role: 'user', content: [
   assert.deepEqual(pruneHistoryImages(overflow, 2), limited);
   assert.equal(pruneHistoryImages(overflow, 0).messages, overflow);
   const big = { type: 'input_image', image_url: 'B'.repeat(7 * 1024 * 1024) };
-  // In order: the first 7 MiB fits, the second would pass 12 MiB and closes the
-  // batch, so the small image after it is not sent ahead of it either.
+  // Newest first: the final small image and the second 7 MiB fit; only the
+  // first 7 MiB (which would pass 12 MiB) is omitted.
   const byteCap = pruneHistoryImages([asst('a'), direct(big, big, img('small'))], 2);
-  assert.equal(byteCap.prunedImages, 2);
+  assert.equal(byteCap.prunedImages, 1);
   const capParts = byteCap.messages[1].content as any[];
-  assert.equal(capParts[1], big);
-  assert.equal(capParts[2].text, FIRST_VIEW_OVERFLOW);
-  assert.equal(capParts[3].text, FIRST_VIEW_OVERFLOW);
+  assert.equal(capParts[1].text, FIRST_VIEW_OVERFLOW);
+  assert.equal(capParts[2], big);
+  assert.ok(capParts[3].image_url.url.includes('small'));
+  // A too-large newer image is skipped, not a stop: older smaller ones still fit.
+  const skip = pruneHistoryImages([asst('a'), direct(img('old1'), img('old2'), big, big)], 2);
+  const skipParts = skip.messages[1].content as any[];
+  assert.equal(skip.prunedImages, 1);
+  assert.equal(skipParts[3].text, FIRST_VIEW_OVERFLOW);
+  assert.equal(skipParts[4], big);
+  assert.ok(skipParts[1].image_url.url.includes('old1') && skipParts[2].image_url.url.includes('old2'));
 }
 
-// First view is oldest-first: a 10-image fresh group shows images 1-8 in order
-// and marks 9-10 explicitly; the next assistant step keeps only the newest 2 shown.
+// First view is selected newest-first: a 10-image fresh group shows images 3-10
+// in original order and marks 1-2 explicitly; the next assistant step keeps
+// only the newest 2 shown (9-10).
 {
   const ten = Array.from({ length: 10 }, (_, n) => img(`g${n + 1}x`));
   const first = [{ role: 'user', content: 'compare all' } as ChatMessage, asst('r'), tool('r'), direct(...ten)];
   const r = pruneHistoryImages(first, 2);
   const parts = (r.messages[3].content as any[]).slice(1);
-  for (let n = 0; n < 8; n += 1) assert.equal(parts[n], ten[n], `image ${n + 1} shown in order`);
-  assert.deepEqual(parts.slice(8).map((p: any) => p.text), [FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERFLOW]);
+  assert.deepEqual(parts.slice(0, 2).map((p: any) => p.text), [FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERFLOW]);
+  for (let n = 2; n < 10; n += 1) assert.equal(parts[n], ten[n], `image ${n + 1} shown in order`);
   assert.equal(r.prunedImages, 2);
   const next = pruneHistoryImages([...first, asst('n')], 2);
   const nextParts = (next.messages[3].content as any[]).slice(1);
-  assert.deepEqual(nextParts.filter((p: any) => p.type === 'image_url'), [ten[6], ten[7]], 'keep the newest 2 that were shown');
-  assert.deepEqual(nextParts.slice(8).map((p: any) => p.text), [FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERFLOW], 'never-shown images stay omitted');
+  assert.deepEqual(nextParts.filter((p: any) => p.type === 'image_url'), [ten[8], ten[9]], 'keep the newest 2 that were shown');
+  assert.deepEqual(nextParts.slice(0, 2).map((p: any) => p.text), [FIRST_VIEW_OVERFLOW, FIRST_VIEW_OVERFLOW], 'never-shown images stay omitted');
   assert.equal(nextParts.filter((p: any) => p.text === PRUNED_IMAGE_TEXT).length, 6);
   // Saved references are runtime images too, nested tool results count in order.
   const saved: ChatMessage = { role: 'user', content: [{ type: 'text', text: '[SAVED_REFERENCE_OBSERVATION] Flyer\nVersion 1.' }, img('ref1x'), img('ref2x'), img('ref3x')] as any };
@@ -326,9 +334,9 @@ async function freshWire() {
         return Response.json({id:'m',type:'message',role:'assistant',model,content:[{type:'text',text:'ok'}],stop_reason:'end_turn',choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}],usage:{input_tokens:1,output_tokens:1}});
       };
       // 6 separate direct messages fit the first view; 10 images in one group
-      // overflow it: images 1-8 go out in order and 9-10 carry an explicit note
-      // on the wire, then only the newest 2 shown (7-8) remain.
-      for (const [size, firstView, after] of [[6, [1,2,3,4,5,6], [5,6]], [10, [1,2,3,4,5,6,7,8], [7,8]]] as const) {
+      // overflow it: the newest 8 (3-10) go out in original order and 1-2 carry
+      // an explicit note on the wire, then only the newest 2 shown (9-10) remain.
+      for (const [size, firstView, after] of [[6, [1,2,3,4,5,6], [5,6]], [10, [3,4,5,6,7,8,9,10], [9,10]]] as const) {
         const group = size === 6 ? images.slice(0, 6).map(i => direct(i)) : [direct(...images)];
         const history: ChatMessage[] = [{role:'user',content:'compare'}, asst('batch'), tool('batch'), ...group];
         for (const next of [false,true]) {

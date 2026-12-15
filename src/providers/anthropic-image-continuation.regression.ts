@@ -186,9 +186,12 @@ async function directObservationReplay() {
     }
     // r7 only added one screenshot: small batches keep the append-only prefix.
     assert.deepEqual(wires[6].slice(0, wires[5].length), wires[5], 'small batch keeps the cached prefix');
-    // r8 wire: the 10-image group sends images 1-8 in order and two explicit notes.
+    // r8 wire: the 10-image group sends the newest 8 (3-10) in order; the two
+    // oldest carry explicit notes ahead of them.
+    const r8 = JSON.stringify(wires[7].at(-1));
     assert.equal(count(wires[7].at(-1), '"type":"image"'), 8);
     assert.equal(count(wires[7].at(-1), FIRST_VIEW_OVERFLOW), 2);
+    assert.ok(r8.lastIndexOf(FIRST_VIEW_OVERFLOW) < r8.indexOf('"type":"image"'), 'oldest two omitted, newest eight shown');
     // Stored inputs are never edited: round 3 still holds its 6 images, round 8
     // its 8 shown images and the 2 overflow notes.
     const stored = (round: number) => (messages.find(m => (m as any).providerReplay?.blocks?.[0]?.signature === `direct-sig-${round}`) as any).providerReplay.anthropic.input;
