@@ -12715,9 +12715,11 @@ function renderFileChangesGroup(data, options = {}) {
   const label = String(options.label || '').trim();
   const checkpointAction = renderWorkspaceCheckpointAction(options.checkpoint || data.checkpoint);
   return `
-    <div class="file-changes-card">
+    <details class="p1-change-log">
+      <summary>${label ? `${escHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</summary>
+      <div class="file-changes-card">
       <div class="file-changes-head">
-        <strong>${label ? `${escHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</strong>
+        <strong>Changes</strong>
         <span class="file-changes-actions">${checkpointAction}<span class="file-changes-total"><span class="ins">+${data.summary.insertions}</span><span class="del">-${data.summary.deletions}</span></span></span>
       </div>
       <div class="file-change-list">
@@ -12729,7 +12731,8 @@ function renderFileChangesGroup(data, options = {}) {
           </details>
         ` : ''}
       </div>
-    </div>
+      </div>
+    </details>
   `;
 }
 

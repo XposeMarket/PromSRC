@@ -3601,7 +3601,7 @@ export function closeDrawer() {
   setTimeout(() => document.dispatchEvent(new CustomEvent('pm-drawer-closed')), _drawerSlideMs() + 40);
 }
 
-export function renderMobileHeader({ title, online = true, showModelBadge = true, leftIcon = 'menu', onLeft, onSettings, extras = '', rightActions = '', hideTitle = false, hideBrand = false }) {
+export function renderMobileHeader({ title, online = true, showModelBadge = true, leftIcon = 'menu', onLeft, onSettings, extras = '', rightActions = '', hideTitle = false, hideBrand = false, chatIdentity = false }) {
   const settingsButton = `<button class="pm-icon-btn" data-action="settings" aria-label="More">${ICONS.dots}</button>`;
   const modelBadge = online && showModelBadge ? `<button type="button" class="pm-online pm-model-badge" aria-live="polite" aria-label="Current model — tap for reasoning, hold to switch model">
           <span class="pm-model-speed-icon" aria-label="Fast mode" title="Fast mode" ${window.__pmModelBadgeFast ? '' : 'hidden'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.4 2 4.5 13h6.7L10.6 22l8.9-11h-6.7L13.4 2Z"/></svg></span>
@@ -3618,6 +3618,7 @@ export function renderMobileHeader({ title, online = true, showModelBadge = true
     <header class="pm-header${hideBrand ? ' pm-header-hide-brand' : ''}">
       <button class="pm-icon-btn" data-action="${leftIcon === 'back' ? 'back' : 'menu'}" aria-label="${leftIcon === 'back' ? 'Back' : 'Menu'}">${ICONS[leftIcon]}</button>
       ${modelBadge}
+      ${chatIdentity && !modelBadge ? `<span class="p1-mobile-id"><svg aria-hidden="true" viewBox="0 0 55 46"><path fill="currentColor" fill-rule="evenodd" d="M2 3H20C39 3 39 31 20 31H10V43H2ZM10 10V24H19.7C29 24 29 10 19.7 10Z M34 13L45 3H52V43H44V14L37 20Z"/></svg>Prometheus One</span>` : ''}
       <div class="pm-header-actions">
         ${headerRightActions}
       </div>

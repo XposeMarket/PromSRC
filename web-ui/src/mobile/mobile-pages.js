@@ -8090,9 +8090,11 @@ function _renderMobileFileChangesGroup(data, options = {}) {
   const label = String(options.label || '').trim();
   const checkpointAction = _renderMobileWorkspaceCheckpointAction(options.checkpoint || data.checkpoint);
   return `
-    <div class="pm-file-changes-card pm-file-changes-card--turn-summary">
+    <details class="p1-change-log">
+      <summary>${label ? `${escapeHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</summary>
+      <div class="pm-file-changes-card pm-file-changes-card--turn-summary">
       <div class="pm-file-changes-head">
-        <strong>${label ? `${escapeHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</strong>
+        <strong>Changes</strong>
         <span class="pm-file-changes-actions">${checkpointAction}<span class="pm-file-changes-total"><em class="ins">+${data.summary.insertions}</em><em class="del">-${data.summary.deletions}</em></span></span>
       </div>
       <div class="pm-file-change-list">
@@ -8104,7 +8106,8 @@ function _renderMobileFileChangesGroup(data, options = {}) {
           </details>
         ` : ''}
       </div>
-    </div>
+      </div>
+    </details>
   `;
 }
 
