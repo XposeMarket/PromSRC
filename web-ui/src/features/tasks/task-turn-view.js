@@ -35,7 +35,7 @@ export function turnHost(task) {
   return `<section class="task-turn" data-turn-id="${esc(task.id)}" data-live="${['running','awaiting_user_input','queued'].includes(task.status)}">
     <div role="status">Loading activity…</div><div class="turn-thread" tabindex="0" aria-label="Task conversation"></div>
     <button type="button" class="turn-more" hidden>Show more</button>
-    <div class="turn-held" hidden></div>
+    <div class="turn-held" role="note" hidden></div>
     ${active?`<form class="turn-compose" data-runtime="${esc(planned ? task.runtimeId : target.identity)}" data-action="${planned ? 'planned' : target.action}"><textarea aria-label="${prompt}" placeholder="${prompt}…" rows="1" maxlength="32000"></textarea><button type="submit" disabled aria-label="${resume ? prompt : 'Send steer'}">${resume ? '<span>Reply and resume</span>' : '↑'}</button></form><small role="alert"></small>`:''}</section>`;
 }
 
@@ -60,12 +60,25 @@ export function mountTurn(root,api,markdown,phone=false) {
   const thread = host.querySelector('.turn-thread'), form = host.querySelector('form');
   let revision, cursor, rows = [], busy = false, timer;
   const visible = () => host.isConnected && host.getClientRects().length && scope === gateway() && !document.hidden;
-  const previous = drafts.get(key);
-  if (previous?.text && previous.runtime !== form?.dataset.runtime) {
-    const held = host.querySelector('.turn-held'); held.hidden = false;
-    held.textContent = 'Unsent draft from a previous execution (copy only): '+previous.text;
+  const runtime = form?.dataset.runtime;
+  const entries = drafts.get(key) || new Map();
+  const draft = entries.get(runtime) || {text:''};
+  function hold() {
+    const held = host.querySelector('.turn-held');
+    const lines = [];
+    for (const [owner,item] of entries) {
+      if (owner === runtime || !item.text) continue;
+      const note = item.notice || (item.sending ? 'Checking delivery…' : 'Draft from a previous execution.');
+      lines.push(`${note} Copy only:\n${item.text}`);
+      if (item.sending) item.update = hold;
+    }
+    held.textContent = lines.join('\n\n'); held.hidden = !lines.length;
   }
-  const draft = previous && previous.runtime === form?.dataset.runtime ? previous : {text:'',runtime:form?.dataset.runtime};
+  hold();
+  function remember() {
+    if (draft.text) entries.set(runtime,draft); else entries.delete(runtime);
+    if (entries.size) drafts.set(key,entries); else drafts.delete(key);
+  }
   if (form) {
     const input = form.querySelector('textarea'), send = form.querySelector('button'), alert = host.querySelector('[role=alert]');
     const update = () => {
@@ -84,7 +97,7 @@ export function mountTurn(root,api,markdown,phone=false) {
       input.style.height = Math.min(140, input.scrollHeight + 2) + 'px';
     }
     requestAnimationFrame(fit);
-    input.oninput = () => { draft.text = input.value; drafts.set(key,draft); fit(); sync(); };
+    input.oninput = () => { draft.text = input.value; remember(); fit(); sync(); };
     input.onkeydown = event => {
       if (!phone && event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!send.disabled) form.requestSubmit(); }
     };
@@ -98,7 +111,7 @@ export function mountTurn(root,api,markdown,phone=false) {
           : {expectedActivity:{action,identity:runtime},message:input.value};
         const result = await api(path+(planned?'/steer':'/message'),{method:'POST',singleAttempt:true,body});
         if (!result?.success) throw Error('Unconfirmed');
-        draft.text = ''; draft.notice = ''; if (drafts.get(key) === draft) drafts.delete(key);
+        draft.text = ''; draft.notice = ''; remember();
         if (action === 'resume') { draft.uncertain = true; draft.notice = 'Reply sent. Check Overview for the resumed run.'; }
         load();
       } catch (error) {
