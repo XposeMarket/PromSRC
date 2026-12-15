@@ -59,6 +59,19 @@ async function main(): Promise<void> {
     assert.equal(sessionApi.sessionSidebarRank({ sidebarOrder: 50_000, lastMessageAt: 10 }), 50_000);
     assert.equal(sessionApi.sessionSidebarRank({ lastMessageAt: 10 }), 10_000);
 
+    // Clock skew: rows whose activity is ahead of the reorder clock (fast machines hit this with
+    // Date.now()+index) still yield to a drag. The base used to ignore activity, so they beat it.
+    const skewIds = ['recency_skew_a', 'recency_skew_b', 'recency_skew_c', 'recency_skew_d', 'recency_skew_e'];
+    const skewAt = Date.now() + 60_000;
+    skewIds.forEach((id, index) => {
+      sessionApi.addMessage(id, { role: 'user', content: `skew ${id}`, timestamp: skewAt + index });
+      sessionApi.flushSession(id);
+    });
+    sessionApi.reorderSessionSidebar(['recency_skew_c', 'recency_skew_a'], { channel: 'web', state: 'all' });
+    assert.deepEqual(list(false).slice(0, 5),
+      ['recency_skew_c', 'recency_skew_a', 'recency_skew_e', 'recency_skew_d', 'recency_skew_b'],
+      'rows with activity ahead of the clock outranked the drag');
+
     // Desktop and mobile use the same rank; mobile no longer freezes pins locally.
     const repo = path.resolve(__dirname, '..', '..');
     const read = (rel: string) => fs.readFileSync(path.join(repo, rel), 'utf-8');

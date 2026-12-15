@@ -4139,11 +4139,10 @@ export function reorderSessionSidebar(
   const orderedIds = [...movedIds, ...availableIds.filter((id) => !movedIds.includes(id))];
 
   const index = loadSessionIndex();
-  const maxExistingOrder = available.reduce((max, summary) => {
-    const value = normalizeSidebarOrder(summary.sidebarOrder);
-    return value === undefined ? max : Math.max(max, value);
-  }, 0);
-  const base = Math.max(Date.now() * 1000, maxExistingOrder + orderedIds.length + 1);
+  // Base on the effective rank (order or activity*1000): a row whose activity is at or
+  // past this clock tick (fast machine, skewed timestamp) must not outrank the drag.
+  const maxExistingRank = available.reduce((max, summary) => Math.max(max, sessionSidebarRank(summary)), 0);
+  const base = Math.max(Date.now() * 1000, maxExistingRank + orderedIds.length + 1);
   movedIds.forEach((id, position) => {
     const order = base + movedIds.length - position;
     const summary = index.summaries[id];
