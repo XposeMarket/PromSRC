@@ -112,6 +112,19 @@
   scrollbar-color: color-mix(in srgb, var(--brand) 35%, transparent) transparent;
 }
 
+#settings-modal .settings-find-results:empty, #settings-modal.smh-page .settings-page-main > .settings-find-results { display: none; }
+#settings-modal .settings-find-results { padding: 6px 12px; color: var(--muted); font-size: 13px; }
+#settings-modal .settings-page-sidebar > .settings-find-results { overflow-y: auto; max-height: 42vh; flex: none; }
+#settings-modal .settings-find-results button {
+  display: block; width: 100%; padding: 10px; min-height: 48px; text-align: start;
+  background: transparent; color: var(--text); border: 0; border-radius: 9px; font: inherit; cursor: pointer;
+}
+#settings-modal .settings-find-results button:is(:hover,:focus-visible) { background: color-mix(in srgb, var(--text) 8%, transparent); }
+#settings-modal .settings-find-results button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+#settings-modal .settings-find-results small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+#settings-modal .smh-grp:not(:has(.smh-row:not([hidden]))) { display: none; }
+#settings-modal .settings-find-target { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: 9px; }
+
 #settings-modal .settings-nav-group-label {
   padding: 11px 9px 5px;
   color: var(--muted);

@@ -31,6 +31,7 @@ import { mountInAppBrowserSettings } from '../features/browser-settings/inapp-br
 import { formatModelDisplayName, relabelModelSelect } from '../model-display.js';
 import { mountProviderAccountsList } from '../settings/provider-accounts-list.js';
 import { initSettingsMobileNav, showMobileSettingsPage } from '../settings/settings-mobile-nav.js';
+import { installControlFinder } from '../settings/control-finder.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
 import { createSaveBar, createChangeTracker, openSheet, closeSheets, wireKit, esc as skEsc, skIcon } from '../settings/settings-kit.js';
 import { mountModelsPage, refreshModelsPage, modelsChanges, modelsSaveNote, saveModelsPage, discardModelsPage } from '../settings/models-page.js';
@@ -3579,6 +3580,7 @@ async function openSettings(tab) {
   if (homeOnly) ensureVoiceSettingsTab();
   else setSettingsTab(targetTab);
   try { initSettingsMobileNav({ startOnHome: !explicitTab }); } catch (error) { console.warn('[settings] mobile nav init failed', error); if (homeOnly) setSettingsTab(targetTab); }
+  installControlFinder();
   if (!isPhoneHandoff()) loadSettingsExtras();
 }
 
