@@ -975,6 +975,7 @@ export async function loadMobileTeams({ force = false } = {}) {
     name: t.name || t.id,
     agents: Array.isArray(t.subagentIds) ? t.subagentIds.length : 0,
     house: i % 2 === 1 ? 'blue' : 'brown',
+    roster: t,
     leadId: (Array.isArray(t.subagentIds) && t.subagentIds[0]) || t.id,
     crewIds: Array.isArray(t.subagentIds) ? t.subagentIds.slice(1, 6) : [],
     running: t.running === true,
