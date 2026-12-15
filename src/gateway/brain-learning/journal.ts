@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeFileAtomicSync } from '../state-file-quarantine';
 
 export const DAY = 86400000;
+// Identifies admissions made by this process. After a restart no earlier admission can receive its receipt.
+export const BOOT = randomUUID();
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const lanes = ['memory', 'skills', 'workflow'] as const;
 export type Lane = (typeof lanes)[number];
@@ -39,6 +41,8 @@ export interface Receipt {
   errors: string[];
   outcome: Outcome;
   recovered?: boolean;
+  /** Tool names whose intended effect failed and was never retried successfully. */
+  unresolved?: string[];
   partial?: boolean;
   routingUnknown?: boolean;
   model?: string;
@@ -64,6 +68,7 @@ export interface Episode {
   purposes: Lane[];
   receipt?: Receipt;
   inspected?: boolean;
+  boot?: string;
   labels?: Record<string, 'relevant' | 'irrelevant'>;
 }
 export interface Case {
@@ -226,11 +231,12 @@ export class Journal {
     }
     fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
     try {
+      const prior = fs.existsSync(this.file) ? fs.readFileSync(this.file, 'utf8') : undefined;
       const s = this.view(),
         result = fn(s);
       const data = JSON.stringify(s);
       if (Buffer.byteLength(data) > 2 * 1024 * 1024) throw Error('Learning capacity exceeded');
-      writeFileAtomicSync(this.file, data);
+      if (data !== prior) writeFileAtomicSync(this.file, data);
       return result;
     } finally {
       fs.unlinkSync(lock);
@@ -263,6 +269,7 @@ export class Journal {
         if (!e.purposes.some((l) => l !== 'memory')) {
           e.receipt!.errors = [];
           delete e.receipt!.recovered;
+          delete e.receipt!.unresolved;
         }
       }
       s.cases = s.cases.filter(
@@ -282,6 +289,46 @@ export class Journal {
         e.inspected = false;
       }
     });
+  }
+  /**
+   * Admissions from an earlier process have no terminal receipt and never will.
+   * Record them as unknown, count each as a gap and make them evictable so they
+   * stop holding capacity. The transaction also persists retention expiry.
+   */
+  reconcile(boot: string = BOOT) {
+    if (!fs.existsSync(this.file)) return 0;
+    return this.transact((s) => {
+      let abandoned = 0;
+      for (const e of s.events)
+        if (!e.receipt && e.boot !== boot) {
+          e.receipt = { offered: [], read: [], errors: [], outcome: 'unknown', partial: true, routingUnknown: true };
+          e.inspected = true;
+          s.gaps++;
+          abandoned++;
+        }
+      return abandoned;
+    });
+  }
+  /** Applies reconcile and on-disk expiry to every scope in this store, including inactive ones. */
+  static maintain(root: string, clock: () => number = Date.now, boot: string = BOOT) {
+    const dir = path.join(root, 'brain-learning-v1');
+    let names: string[] = [];
+    try {
+      if (fs.lstatSync(dir).isSymbolicLink()) return;
+      names = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+      const j: Journal = Object.create(Journal.prototype);
+      Object.assign(j, { file: path.join(dir, name), scope: name.slice(0, -5), clock });
+      try {
+        j.reconcile(boot);
+      } catch {
+        /* Locked or invalid store: retry on the next maintenance tick. */
+      }
+    }
   }
   revoke(session: string) {
     if (!fs.existsSync(this.file)) return;
@@ -331,6 +378,7 @@ export class Journal {
         version: this.fingerprint(input.message),
         at: this.clock(),
         gen: s.gen,
+        boot: BOOT,
       });
       return id;
     });
@@ -342,17 +390,18 @@ export class Journal {
       const ids = (items: string[]) => [...new Set(items.filter((x) => /^[\w.-]{1,80}$/.test(x)))].slice(0, 10);
       if (!row.purposes.includes('skills')) receipt = { ...receipt, offered: [], read: [], routingUnknown: true };
       if (!row.purposes.includes('workflow')) receipt = { ...receipt, proposal: undefined };
-      if (!row.purposes.some((l) => l !== 'memory')) receipt = { ...receipt, errors: [], recovered: false };
+      if (!row.purposes.some((l) => l !== 'memory')) receipt = { ...receipt, errors: [], unresolved: [], recovered: false };
       row.receipt = {
         offered: ids(receipt.offered),
         read: ids(receipt.read),
         errors: ids(receipt.errors),
+        unresolved: receipt.unresolved ? ids(receipt.unresolved) : undefined,
         outcome: receipt.outcome,
-        recovered: !!receipt.recovered,
+        recovered: !!receipt.recovered && !(receipt.unresolved || []).length,
         routingUnknown: !!receipt.routingUnknown,
         partial:
           !!receipt.partial ||
-          [receipt.offered, receipt.read, receipt.errors].some((x) => new Set(x).size > ids(x).length),
+          [receipt.offered, receipt.read, receipt.errors, receipt.unresolved || []].some((x) => new Set(x).size > ids(x).length),
         proposal: /^prop_\d{13}_[0-9a-f]{6}$/.test(receipt.proposal || '') ? receipt.proposal : undefined,
         duration: receipt.duration,
         tools: receipt.tools,

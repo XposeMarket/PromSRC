@@ -141,9 +141,10 @@
         "npx tsx src/gateway/brain-learning/later.regression.ts",
         "npx tsx src/gateway/brain-learning/pipeline.regression.ts",
         "npx tsx src/gateway/brain-learning/limits.regression.ts",
-        "npx tsx src/gateway/brain-learning/handoff.regression.ts"
+        "npx tsx src/gateway/brain-learning/handoff.regression.ts",
+        "npx tsx src/gateway/brain-learning/retention.regression.ts"
       ],
-      "seconds": 38
+      "seconds": 42
     },
     {
       "name": "Verify memory contradiction, freshness, deletion and poisoned recall",
@@ -939,7 +940,7 @@
       "seconds": 30
     },
     {
-      "name": "Verify Settings sidebar filter shows and hides rows (14 to Heartbeat, Brain, none and back to 14), the desktop header shares each panel's content edge in every skin, and phone Keyboard shortcuts fit without horizontal overflow",
+      "name": "Verify Settings sidebar filter shows and hides rows (13 to 1 to 0 to 13), the desktop header shares each panel's content edge in every skin, and phone Keyboard shortcuts fit without horizontal overflow",
       "run": "node scripts/test-settings-rhythm.mjs",
       "seconds": 20
     },
