@@ -8090,9 +8090,11 @@ function _renderMobileFileChangesGroup(data, options = {}) {
   const label = String(options.label || '').trim();
   const checkpointAction = _renderMobileWorkspaceCheckpointAction(options.checkpoint || data.checkpoint);
   return `
-    <div class="pm-file-changes-card pm-file-changes-card--turn-summary">
+    <details class="p1-change-log"${options.expanded ? ' open' : ''}>
+      <summary>${label ? `${escapeHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</summary>
+      <div class="pm-file-changes-card pm-file-changes-card--turn-summary">
       <div class="pm-file-changes-head">
-        <strong>${label ? `${escapeHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</strong>
+        <strong>Changes</strong>
         <span class="pm-file-changes-actions">${checkpointAction}<span class="pm-file-changes-total"><em class="ins">+${data.summary.insertions}</em><em class="del">-${data.summary.deletions}</em></span></span>
       </div>
       <div class="pm-file-change-list">
@@ -8104,19 +8106,20 @@ function _renderMobileFileChangesGroup(data, options = {}) {
           </details>
         ` : ''}
       </div>
-    </div>
+      </div>
+    </details>
   `;
 }
 
 // Parent rows filter legacy worker groups before calling this.
-function _renderMobileFileChanges(fileChanges) {
+function _renderMobileFileChanges(fileChanges, { expanded = true } = {}) {
   const groups = _normalizeMobileFileChangeGroups(fileChanges);
   const checkpoint = _normalizeMobileWorkspaceCheckpoint(fileChanges?.checkpoint);
   if (groups.length) {
     // A top-level checkpoint only ever belongs to `main`, never to a position.
-    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
+    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { expanded, label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
+  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges), { expanded });
 }
 
 // Local copy via the authenticated gateway URL (origin + pairing token), with

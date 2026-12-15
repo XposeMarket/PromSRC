@@ -134,19 +134,21 @@ export function mountPicker(host, opts) {
       const meter = node(row, 'div', 'ep-meter');
       const levels = (opts.levels || levelsFor)(provider, id).filter(l => l.value);
       const hint = node(meter, 'span', 'ep-hint');
-      function preview(index) {
-        hint.textContent = levels[index]?.label || '';
+      const saved = active ? levels.findIndex(l => l.value === reasoning?.value) : -1;
+      function preview(index, showing = true) {
+        hint.textContent = showing && levels[index] ? `Preview: ${levels[index].label}` : '';
         bars.forEach((b, i) => b.classList.toggle('ep-lit', i <= index));
       }
       const bars = levels.map(({ value, label }, i) => {
         const b = button(meter, 'ep-bar', '', `${name}, ${label}`, () => choose({ provider, model: id, reasoning: value }));
         b.dataset.effort = value;
         node(b, 'i', '').style.height = `${5 + i * 2.5}px`;
+        b.setAttribute('aria-pressed', String(i === saved));
         b.onmouseenter = b.onfocus = () => preview(i);
+        b.onblur = b.onmouseleave = () => preview(saved, false);
         return b;
       });
-      row.onmouseleave = () => preview(levels.findIndex(l => l.value === reasoning?.value));
-      row.onmouseleave();
+      preview(saved, false);
       const k = key(provider, id);
       const star = button(meter, 'ep-star', stars.has(k) ? '★' : '☆', `Favorite ${name}`, () => {
         if (stars.has(k)) stars.delete(k); else stars.add(k);
