@@ -94,7 +94,9 @@ LRESULT CALLBACK overlay_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     [[fallthrough]];
   case WM_TIMER: {
     HWND hit = GetAncestor(WindowFromPoint(end), GA_ROOT);
-    if (!p.root || GetForegroundWindow() != p.root ||
+    // Visible-at-point, not foreground: background actions must still mark
+    // their real target window wherever it is actually visible on screen.
+    if (!p.root || !IsWindow(p.root) ||
         (hit != p.root && hit != h) || now - p.at > 3500 ||
         (p.ringOnly && (!p.motion || now - p.at >= CUA_BLOOM_MS))) {
       KillTimer(h, 1);
@@ -198,7 +200,9 @@ void overlay_thread() {
 void show_overlay(POINT pt, HWND root = nullptr, bool clicked = false, bool ringOnly = false) {
   if (!root)
     root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-  if (!root || GetForegroundWindow() != root)
+  // Draw only where the target is the window actually visible at the point, so
+  // the pointer never floats over an unrelated window covering the target.
+  if (!root || GetAncestor(WindowFromPoint(pt), GA_ROOT) != root)
     return;
   {
     std::lock_guard<std::mutex> lock(cua_mutex);

@@ -53,6 +53,7 @@ import {
   parseKeyCombo,
   resolveDesktopDispatch,
   restoreUserFocus,
+  showAgentPointer,
   waitForUserQuiet,
   type DesktopDispatchMode,
 } from '../desktop-background-dispatch.js';
@@ -970,6 +971,10 @@ try {
   markDesktopStateChanged();
   markDesktopWindowChanged(live.window, `accessibility_${action}`, { visual: true, accessibility: true });
   desktopAccessibilitySnapshots.delete(stateId);
+  // UIA actions move no real pointer: show the Prom pointer + click bloom on the element (visual only).
+  if (node.bounds && node.bounds.width > 0 && node.bounds.height > 0) {
+    await showAgentPointer({ x: node.bounds.x + node.bounds.width / 2, y: node.bounds.y + node.bounds.height / 2 }, Math.floor(state.handle), true);
+  }
   return JSON.stringify({
     ok: true, action, state_id: stateId, element_id: elementId, element: { role: node.role, name: node.name }, visited: parsed.visited, lookup: parsed.lookup,
     ...(focusRestored === undefined ? {} : { focus_restored: focusRestored }),

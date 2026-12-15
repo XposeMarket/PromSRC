@@ -141,6 +141,48 @@ export async function guardUserForeground<T>(
   return { result, focusRestored: restored };
 }
 
+/**
+ * Best-effort Prom pointer for actions that move no real pointer (typing, UI
+ * Automation invokes). Never throws and never sends input.
+ */
+export async function showAgentPointer(
+  point: { x: number; y: number } | null | undefined,
+  handle?: number,
+  clicked = false,
+): Promise<void> {
+  if (process.platform !== 'win32' || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+  const helper = getWin32DesktopHelperClient();
+  if (!helper.available) return;
+  try { await helper.showCursor(point.x, point.y, { handle, clicked }); } catch { /* visual only */ }
+}
+
+/** Where to put the pointer for a focused text control: near its first line, not the middle of a big document. */
+export function typingPointFor(bounds: { x: number; y: number; width: number; height: number } | undefined): { x: number; y: number } | null {
+  if (!bounds || !(bounds.width > 0) || !(bounds.height > 0)) return null;
+  return { x: Math.round(bounds.x + Math.min(48, bounds.width / 2)), y: Math.round(bounds.y + Math.min(22, bounds.height / 2)) };
+}
+
+function compactTypedText(value: string): string {
+  // Apps rewrite line endings (\n -> \r\n / \r) and some trim trailing spaces.
+  return String(value || '').replace(/\s+/g, '');
+}
+
+/**
+ * Did the typed text actually land in the control? Compares the tail of the
+ * text (whitespace-insensitive) so a truncated delivery is never reported as
+ * success. Returns undefined when there is nothing comparable to check.
+ */
+export function typedTextLanded(controlValue: string, typed: string, tailChars = 32): boolean | undefined {
+  const want = compactTypedText(typed).slice(-Math.max(1, tailChars));
+  if (!want) return undefined;
+  return compactTypedText(controlValue).includes(want);
+}
+
+/** How long foreground typing may take to drain before we call it incomplete. */
+export function typingDrainBudgetMs(length: number): number {
+  return Math.min(8_000, 900 + Math.max(0, Math.floor(length)) * 15);
+}
+
 /** After a foreground action, hand the user's window and cursor back. */
 export async function restoreUserFocus(
   before: UserInputSnapshot | undefined,
