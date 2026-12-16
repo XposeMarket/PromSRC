@@ -332,7 +332,12 @@ export async function runInteractiveTurn(
     }
     upstreamSendSSE(event, streamData);
   };
+  // Bound at the server write, never inferred from a neighboring turn or client timestamps.
+  const taskStream = localMainChatStream || existingMainChatStream;
+  const taskTurnIdentity = flags?.runtimeId && taskStream?.streamId && taskStream.runtimeId === flags.runtimeId
+    ? { taskTurnRuntimeId: flags.runtimeId, taskTurnStreamId: taskStream.streamId } : {};
   const userMsg = {
+    ...taskTurnIdentity,
     role: 'user' as const,
     content: message,
     timestamp: Date.now(),
@@ -996,6 +1001,7 @@ export async function runInteractiveTurn(
     addMessage(sessionId, {
       role: 'assistant',
       ...assistantRequestIdentity,
+      ...taskTurnIdentity,
       ...chatSteerContinuationIdentity,
       ...goalMessageIdentity,
       ...threadSupervisionMessageIdentity,
@@ -1047,6 +1053,7 @@ export async function runInteractiveTurn(
     addMessage(sessionId, {
       role: 'assistant',
       ...assistantRequestIdentity,
+      ...taskTurnIdentity,
       ...chatSteerContinuationIdentity,
       ...goalMessageIdentity,
       ...threadSupervisionMessageIdentity,
