@@ -15,7 +15,7 @@ const catalog = [
   ['channels','settings-ch-notify-link','Include a chat link','notification privacy'],
   ['channels','settings-ch-notify-maxchars','Summary length','notifications characters'],
   ['chat','settings-busy-composer-mode','Messages while working','queue steer send busy chat'],
-  ['chat','chat-device-options','Chat on this device','follow-ups followups activity detail expand collapse scroll new output'],
+  ['chat','chat-device-options','Chat on this device','follow-ups followups activity detail expand collapse scroll new output keyboard return Enter shortcut send modifier'],
   ['chat','settings-auto-settle-after','Auto-settle inactive chats','archive old conversations'],
   ['system','settings-auto-update-toggle','Automatic updates','install release'],
   ['system','settings-update-channel','Update channel','release version'],

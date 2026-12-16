@@ -473,11 +473,13 @@
         if (saved?.version === 1) values = saved.values;
       } catch {}
       const root = document.documentElement;
-      for (const [key, choice] of Object.entries({followups:'hide',activity:'expanded',follow:'manual'})) {
+      const previous = root.dataset?.chatSend;
+      for (const [key, choice] of Object.entries({send:'modifier',followups:'hide',activity:'expanded',follow:'manual'})) {
         const attr = 'data-chat-'+key;
         if (values?.[key] === choice) root.setAttribute?.(attr,choice);
         else root.removeAttribute?.(attr);
       }
+      if (previous !== root.dataset?.chatSend) window.refreshBusyComposerCopy?.();
     };
     window.refreshChatPreferences();
     window.addEventListener?.('pageshow',window.refreshChatPreferences);

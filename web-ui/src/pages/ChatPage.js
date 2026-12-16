@@ -6659,6 +6659,7 @@ function clearQueuedPrompts() {
   updateQueuedPromptUI();
 }
 
+window.refreshBusyComposerCopy = () => { if (window.isThinking) updateQueuedPromptUI(); };
 function updateQueuedPromptUI() {
   const badge = document.getElementById('queued-prompts-indicator');
   const sendBtn = document.getElementById('send-btn');
@@ -19563,7 +19564,7 @@ document.getElementById('chat-input').addEventListener('keydown', e => {
     clearActiveSlashCommand({ focus: false });
     return;
   }
-  if (sendsChat(e)) {
+  if (sendsChat(e, true)) {
     e.preventDefault();
     stopComposerTranscription({ refocus: false });
     sendChat(null, busySendOptionsForKey(e));
@@ -22501,7 +22502,7 @@ function toggleComposerTranscription() {
   composerTranscriptionFinalText = '';
   composerTranscriptionEnabled = true;
   composerTranscriptionGeneration += 1;
-  showToast('Listening', 'Dictation is writing into the chat box. Press Enter to send.', 'info', 2000);
+  showToast('Listening', 'Dictation is writing into the chat box. Use Send when ready.', 'info', 2000);
   startComposerTranscriptionCycle(Recognition);
 }
 
