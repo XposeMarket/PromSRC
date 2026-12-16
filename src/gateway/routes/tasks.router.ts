@@ -4,7 +4,8 @@ import { getSession as getDeliverySession, sessionExists as deliverySessionExist
 import { listPlannedChatRuns, getPlannedChatRunDetail } from '../tasks/planned-chat-runs';
 import { parseBgTaskListWindow, windowBgTaskList } from '../tasks/bg-task-list-window';
 import { continuePlannedChat } from '../tasks/planned-chat-resume';
-import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend } from '../tasks/activity-target';
+import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend,
+  markActivitySendUndispatched, isActivitySendUndispatched, beginActivitySendDispatch } from '../tasks/activity-target';
 import { listLiveRuntimes } from '../live-runtime-registry';
 
 function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
@@ -1081,7 +1082,10 @@ router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], asyn
     }
     const hash = activitySendHash(text, body.expectedActivity);
     const prior = findActivitySend(task, sendId);
-    if (prior) {
+    // A pending receipt from a send whose recording failed in this process was never dispatched,
+    // so the promised identical retry may reserve it again. Any other pending receipt is uncertain.
+    const reclaim = !!prior && prior.status === 'pending' && prior.hash === hash && isActivitySendUndispatched(task.id, sendId, hash);
+    if (prior && !reclaim) {
       if (prior.hash !== hash) { res.status(409).json({ success:false, code:'send_id_conflict', error:'This send id was already used for a different reply.' }); return; }
       if (prior.status !== 'done') { res.status(409).json({ success:false, code:'delivery_uncertain', error:'This reply may already have been delivered. Check Activity before sending again.' }); return; }
       res.status(prior.code || 200).json({ ...(prior.result || {}), duplicate:true }); return;
@@ -1090,10 +1094,13 @@ router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], asyn
     if (!current || task.id !== req.params.id || !matchesActivityTarget(current,body.expectedActivity)) {
       res.status(409).json({ success:false, error:'Task execution changed. Check Activity before sending.' }); return;
     }
-    if (!recordActivitySend(task.id, { id:sendId, hash, status:'pending', at:Date.now() }, loadTask, saveTask)) {
-      // Without a durable receipt a retry could dispatch twice, so nothing is sent.
+    if (!recordActivitySend(task.id, { id:sendId, hash, status:'pending', at:Date.now() }, loadTask, saveTask, reclaim)) {
+      // Without a durable receipt a retry could dispatch twice, so nothing is sent. The write may still
+      // have landed (e.g. a failed read-back), so remember that this send was never dispatched.
+      markActivitySendUndispatched(task.id, sendId, hash);
       res.status(503).json({ success:false, code:'send_not_recorded', error:'Could not record this reply, so it was not sent. Try again.' }); return;
     }
+    beginActivitySendDispatch(task.id, sendId);
     let steered;
     try { steered = steerTask(task.id,text,{source:'task_panel',resumeAfterMessage:current.action==='resume'}); }
     catch { // Partly applied: keep the receipt pending so retries report uncertainty instead of resending.

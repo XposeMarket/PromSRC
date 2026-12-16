@@ -42,6 +42,16 @@ async function exercise(capacity = false) {
   const raw = async (body:any) => { const r = await fetch(url+'/turn/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return {status:r.status, body:await r.json() as any}; };
   const post = async (expectedActivity:any, clientSendId=nextId(), message='Check') => (await raw({message,expectedActivity,clientSendId})).status;
   const drain = () => registry.consumePendingRuntimeSteersForSession(`task_${t.id}`).length;
+  // Throws EBUSY once on the first read of the task file that contains this send id (after its write).
+  const withBusyReadBack = async <T,>(sendId:string, fn:()=>Promise<T>):Promise<T> => {
+    const realRead = fs.readFileSync; let busy = false;
+    (fs as any).readFileSync = (file:any,...rest:any[]) => {
+      const data = (realRead as any)(file,...rest);
+      if (!busy && String(file).includes(t.id) && String(data).includes(sendId)) { busy = true; const e:any = new Error('resource busy'); e.code='EBUSY'; throw e; }
+      return data;
+    };
+    try { return await fn(); } finally { (fs as any).readFileSync = realRead; assert(busy,'fixture: read-back fault fired'); }
+  };
   try {
     const first = await read(); assert.equal(first.action,'steer');
     if (capacity) {
@@ -136,6 +146,44 @@ async function exercise(capacity = false) {
     try { failed = await raw({message:'Check',expectedActivity:fresh,clientSendId:failId}); } finally { (fs as any).writeFileSync = realWrite; }
     assert.equal(failed.status,503); assert.equal(failed.body.code,'send_not_recorded'); assert.equal(drain(),0,'unrecorded send must not dispatch');
     assert.equal(await post(fresh,failId),200); assert.equal(drain(),1,'retry after recovery sends once');
+    // Steward repro (run_b660c9947b154674): the pending write lands but reading it back fails once (EBUSY).
+    // Dispatch never began, so the promised identical retry sends exactly once, then dedupes.
+    const busyBody = {message:'Check',expectedActivity:fresh,clientSendId:nextId()};
+    const busyFirst = await withBusyReadBack(busyBody.clientSendId, () => raw(busyBody));
+    assert.equal(busyFirst.status,503); assert.equal(busyFirst.body.code,'send_not_recorded'); assert.equal(drain(),0);
+    assert(db.loadTask(t.id).activitySendReceipts.some((r:any)=>r.id===busyBody.clientSendId && r.status==='pending'),'fixture: pending row reached disk');
+    const busyRetry = await raw(busyBody);
+    assert.equal(busyRetry.status,200); assert.notEqual(busyRetry.body.duplicate,true); assert.equal(drain(),1,'retry after a failed read-back sends once');
+    const busyAgain = await raw(busyBody);
+    assert.equal(busyAgain.status,200); assert.equal(busyAgain.body.duplicate,true); assert.equal(drain(),0);
+    // Same fault, then a restart before the retry: nothing proves dispatch never began, so it fails closed.
+    const restartBody = {message:'Check',expectedActivity:fresh,clientSendId:nextId()};
+    assert.equal((await withBusyReadBack(restartBody.clientSendId, () => raw(restartBody))).status,503);
+    db.resetActivityReceiptCacheForTests(); target.resetActivitySendMarkersForTests();
+    const afterRestart = await raw(restartBody);
+    assert.equal(afterRestart.status,409); assert.equal(afterRestart.body.code,'delivery_uncertain'); assert.equal(drain(),0);
+    // The completion write fails after dispatch: the receipt stays pending and a retry never resends.
+    const withLostDone = async <T,>(sendId:string, fn:()=>Promise<T>):Promise<T> => {
+      const writeDone = fs.writeFileSync; let doneFailed = false;
+      (fs as any).writeFileSync = (file:any,data:any,...args:any[]) => {
+        if (String(file).includes(t.id) && typeof data==='string' && data.includes(sendId)
+            && JSON.parse(data).activitySendReceipts?.some((r:any)=>r.id===sendId && r.status==='done')) {
+          doneFailed = true; const e:any = new Error('disk full'); e.code='ENOSPC'; throw e;
+        }
+        return (writeDone as any)(file,data,...args);
+      };
+      try { return await fn(); } finally { (fs as any).writeFileSync = writeDone; assert(doneFailed,'fixture: completion write fault fired'); }
+    };
+    const lostDone = {message:'Check',expectedActivity:fresh,clientSendId:nextId()};
+    assert.equal((await withLostDone(lostDone.clientSendId, () => raw(lostDone))).status,200); assert.equal(drain(),1);
+    const doneRetry = await raw(lostDone);
+    assert.equal(doneRetry.status,409); assert.equal(doneRetry.body.code,'delivery_uncertain'); assert.equal(drain(),0,'lost completion write must not resend');
+    // A reclaimed send whose completion write is then lost: dispatch began, so the retry never resends.
+    const reclaimed = {message:'Check',expectedActivity:fresh,clientSendId:nextId()};
+    assert.equal((await withBusyReadBack(reclaimed.clientSendId, () => raw(reclaimed))).status,503); assert.equal(drain(),0);
+    assert.equal((await withLostDone(reclaimed.clientSendId, () => raw(reclaimed))).status,200); assert.equal(drain(),1);
+    const reclaimedRetry = await raw(reclaimed);
+    assert.equal(reclaimedRetry.body.code,'delivery_uncertain'); assert.equal(drain(),0,'reclaimed send must not dispatch twice');
     // Invalid bodies: missing/short id, missing target, extra keys, non-string message.
     for (const bad of [{message:'Check',expectedActivity:fresh},{message:'Check',expectedActivity:fresh,clientSendId:'x'},
       {message:'Check',clientSendId:nextId()},{message:'Check',expectedActivity:fresh,clientSendId:nextId(),extra:1},
