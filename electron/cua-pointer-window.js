@@ -1,6 +1,7 @@
 // Trusted click-through child above WebContentsView, not a DOM node in a visited site.
 // A page capture is still clean: the handset animates from frame-scoped coordinates.
 const path = require("path");
+const POINTER_IDLE_MS = 6000;
 function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
   let win,
     pending,
@@ -53,7 +54,9 @@ function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
       })
       .catch(clear);
   }
-  function show(view, x, y, colors, clicked = false) {
+  // lingerMs: how long the pointer stays after this action. Agent steps are often
+  // several seconds apart, so the default keeps it on screen between them.
+  function show(view, x, y, colors, clicked = false, lingerMs = 0) {
     try {
       const g = geometry(view),
         parent = ownerOf();
@@ -109,7 +112,7 @@ function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
       }
       pending = { view, x, y, colors, clicked, id: ++seq, key: g.key };
       clearTimeout(timer);
-      timer = setTimeout(clear, 4000);
+      timer = setTimeout(clear, Number(lingerMs) > 0 ? Number(lingerMs) : POINTER_IDLE_MS);
       paint();
     } catch {
       clear();
@@ -118,8 +121,13 @@ function createPointerPresenter(BrowserWindow, ownerOf, geometry) {
   return {
     show,
     clear,
-    changed(view) {
-      if (source === view) clear();
+    // The page under the pointer changed (navigation). delayMs lets a click
+    // that started the navigation finish its ring before the pointer goes.
+    changed(view, delayMs = 0) {
+      if (source !== view) return;
+      if (!(Number(delayMs) > 0)) { clear(); return; }
+      clearTimeout(timer);
+      timer = setTimeout(clear, Number(delayMs));
     },
     check() {
       if (pending && geometry(pending.view)?.key !== pending.key) clear();

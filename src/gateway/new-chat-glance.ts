@@ -15,6 +15,7 @@ export interface NewChatGlance {
   name: string;
   running: GlanceRunning[];
   runningCount: number;
+  activeGoals: { sessionId: string; title: string }[];
   needsYou: { count: number; oldestAt: number; firstLabel: string };
   usage: GlanceUsage[];
   /** Most recently active project, for the quiet-day "Working on X?" prompt. */
@@ -110,12 +111,14 @@ export function buildGlanceRecentProject(projects: any[]): NewChatGlance['recent
   return best ? { id: best.id, name: best.name } : null;
 }
 
-export function buildNewChatGlance(input: { name?: string; tasks: any[]; needsYou: any[]; usage: any[]; projects?: any[]; now?: number }): NewChatGlance {
+export function buildNewChatGlance(input: { name?: string; tasks: any[]; needsYou: any[]; usage: any[]; projects?: any[]; goals?: { sessionId: string; goal: string; status: string; current: boolean }[]; now?: number }): NewChatGlance {
   const running = buildGlanceRunning(input.tasks, input.now);
   return {
     name: String(input.name || ''),
     running: running.items,
     runningCount: running.count,
+    activeGoals: (input.goals || []).filter(g => g.current && g.status === 'active' && g.sessionId && g.goal.trim())
+      .map(g => ({ sessionId: g.sessionId, title: cleanTitle(g.goal) })),
     needsYou: buildGlanceNeedsYou(input.needsYou),
     usage: buildGlanceUsage(input.usage),
     recentProject: buildGlanceRecentProject(input.projects || []),

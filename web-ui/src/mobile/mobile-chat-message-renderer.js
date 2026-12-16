@@ -66,7 +66,11 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     } = resolveContext() || {};
     const msgIndex = Number.isFinite(Number(index)) ? Number(index) : -1;
     const stableRowKey = String(rowKey || `mobile-message:${msgIndex}`);
-    const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m));
+    // Content stays identical when deferred Markdown becomes available. The
+    // keyed reconciler must still replace the temporary escaped row once.
+    const pendingMd = typeof globalThis.marked?.parse !== 'function'
+      || typeof globalThis.window?.DOMPurify?.sanitize !== 'function';
+    const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m)) + (pendingMd ? ':pending-md' : '');
     const trigger = automationTriggerLabel(m, __pmChat.activeSessionId);
     if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div></div>`;
     const workflowLabel = _mobileWorkflowTransitionLabel(m);
@@ -110,7 +114,8 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const statusDividerHtml = '<div class="pm-msg-status-divider" aria-hidden="true"></div>';
     const voiceSpeaker = String(m?.voiceSpeaker || '').trim();
     let inner = voiceSpeaker ? `<div class="pm-voice-room-speaker">${escapeHtml(voiceSpeaker)}</div>` : '';
-    inner += _renderMobileWorkTimer(m, { expanded: sheet?.expanded });
+    const preferTrace = !sheet && (!m.streaming || m._pmFinalReceived || m._done) && m._pmTraceExpanded !== false && globalThis.document?.documentElement?.dataset?.chatActivity === 'expanded';
+    inner += _renderMobileWorkTimer(m, { expanded: preferTrace ? true : sheet?.expanded });
     if (inner) inner += statusDividerHtml;
     const renderedApprovalIds = new Set();
     if (m.approvalRequest) {
@@ -149,7 +154,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     const hasCompletedTrace = _mobileHasCompletedTrace(completedTraceEntries);
     // Side rows do not index the main transcript. Materialize their own trace,
     // never a same-index main turn when the disclosure is tapped.
-    const renderCompletedTraceNow = !!sheet || traceFrozenForSteer || m._pmTraceExpanded === true;
+    const renderCompletedTraceNow = !!sheet || traceFrozenForSteer || m._pmTraceExpanded === true || preferTrace;
     const completedTraceHtml = hasCompletedTrace && renderCompletedTraceNow
       ? _renderMobileGroupedTrace(completedTraceEntries, { streaming: false })
       : '';
@@ -167,7 +172,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // Completed thoughts and tools belong to one collapsed drawer. The
       // timer is its only disclosure control, including for turns recovered
       // from cache after the transport has already finished.
-      inner += `<div class="pm-trace-drawer${sheet?.expanded ? ' open' : ''}" data-trace-completed="1"${renderCompletedTraceNow ? '' : ' data-pm-trace-lazy="1"'}>${completedTraceHtml}</div>`;
+      inner += `<div class="pm-trace-drawer${preferTrace || sheet?.expanded ? ' open' : ''}" data-trace-completed="1"${renderCompletedTraceNow ? '' : ' data-pm-trace-lazy="1"'}>${completedTraceHtml}</div>`;
     }
     const awaitingQuestionAnswer = mobileRowAwaitsQuestionAnswer(m) && !hasPendingImageGeneration;
     if (awaitingQuestionAnswer && (messageIsLive || hasLiveTraceEntries || hasCompletedTrace)) {
@@ -253,7 +258,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     // final render, but do not surface the card while work is still running.
     // Parent rows show only their own edits (older clients saved worker groups
     // here); a worker's own sheet row renders its payload as-is.
-    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(sheet?.agentId ? m.fileChanges : transcriptFileChanges(m.fileChanges, __pmChat.activeSessionId));
+    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(sheet?.agentId ? m.fileChanges : transcriptFileChanges(m.fileChanges, __pmChat.activeSessionId), { expanded: Boolean(sheet?.agentId) });
     inner += _renderMobileThreadLinkArtifacts(m);
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);

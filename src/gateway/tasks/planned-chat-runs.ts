@@ -388,6 +388,9 @@ export function finishPlannedChatRun(runtimeId: string, status: Exclude<PlannedR
 export function listPlannedChatRuns(pending: PendingRequest[] = []) {
   return store().list(new Set(listLiveRuntimes().filter(r => r.kind === 'main_chat').map(r => r.id)), pending);
 }
+/** Exact stored lineage only. Do not scan the entire task list for each Activity page. */
+export function readActivityRun(runtimeId: string) { return store().get(runtimeId); }
+
 /** Full planned run (origin prompt + activity) for the task detail view. id may be `chat-plan:<runtimeId>`. */
 export function getPlannedChatRunDetail(id: string, pending: PendingRequest[] = []) {
   const runtimeId = String(id || '').replace(/^chat-plan:/, '');

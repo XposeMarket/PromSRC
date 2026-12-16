@@ -1,3 +1,118 @@
+const INLINE_DATA_IMAGE_MARKDOWN = /!\[[^\]]*\]\(data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+\)/i;
+
+/**
+ * Older desktop builds fabricated a local row for every delivery_send image,
+ * inlining the image as a base64 markdown data URL (~150 KB each, no id), and
+ * then synced those rows back through POST /api/sessions/:id/history. The
+ * gateway already keeps its own keyed delivery row with a file path, so these
+ * copies are duplicates: hide them from clients and refuse them on sync.
+ * Mirrors web-ui/src/features/chat/runtime/desktop-delivery-row.js.
+ */
+export function isLegacyInlineDeliveryRow(message: any): boolean {
+  if (!message || typeof message !== 'object') return false;
+  if (message.role !== 'assistant' && message.role !== 'ai') return false;
+  if (String(message.messageId || '').trim()) return false;
+  if (String(message.channelLabel || '').trim() !== 'delivery') return false;
+  const kind = String(message.messageKind || '').trim();
+  if (kind && kind !== 'delivery') return false;
+  return INLINE_DATA_IMAGE_MARKDOWN.test(String(message.content || ''));
+}
+
+const INLINE_DATA_IMAGE_MARKDOWN_ALL = new RegExp(INLINE_DATA_IMAGE_MARKDOWN.source, 'gi');
+// The old desktop row used this text when a delivery had no caption.
+const LEGACY_DELIVERY_FALLBACK_TEXT = 'Screenshot/image delivered in Prometheus.';
+const LEGACY_COPY_WINDOW_MS = 10 * 60_000;
+const IMAGE_FILE_EXTENSION = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
+
+function isDeliveredImageFile(file: any): boolean {
+  if (!file) return false;
+  if (typeof file === 'string') return IMAGE_FILE_EXTENSION.test(file.trim());
+  if (file.kind === 'image' || /^image\//i.test(String(file.mimeType || ''))) return true;
+  return IMAGE_FILE_EXTENSION.test(String(file.path || file.name || file.fileName || '').trim());
+}
+
+/** Images (never PDFs or other files) a keyed delivery row holds. */
+function keyedDeliveryImageCapacity(row: any): number {
+  if (!row || typeof row !== 'object' || (row.role !== 'assistant' && row.role !== 'ai')) return 0;
+  if (String(row.messageKind || '').trim() !== 'delivery' || !String(row.messageId || '').trim()) return 0;
+  const files = Array.isArray(row.files) ? row.files.filter(Boolean) : [];
+  if (files.length) return files.filter(isDeliveredImageFile).length;
+  return (Array.isArray(row.canvasFiles) ? row.canvasFiles : []).filter(isDeliveredImageFile).length;
+}
+
+/**
+ * Legacy inline copies that are provably redundant. Each copy is attributed on
+ * its own to the nearest keyed delivery row with the same caption (or the
+ * no-caption fallback) within 10 minutes, so the verdict for one copy never
+ * depends on another copy. A keyed row hides its copies only when it holds at
+ * least as many images as copies attributed to it; with more copies than
+ * images some are not duplicates, so all of them stay (ambiguous rows are
+ * kept). Removing hidden copies therefore never changes another copy's
+ * verdict: GET, sync, hydrate, edit and reload are idempotent. A legacy row
+ * with no counterpart is the only record of that delivery and stays visible.
+ * Every read, page, edit offset and model-history path uses this one rule; the
+ * result is keyed by row object, so pass the raw stored array.
+ */
+export function verifiedLegacyDeliveryCopies(history: any[]): Set<any> {
+  const rows = Array.isArray(history) ? history : [];
+  const copies = new Set<any>();
+  const legacy = rows.filter(isLegacyInlineDeliveryRow);
+  if (!legacy.length) return copies;
+  const keyed = rows
+    .map((row) => ({ row, capacity: keyedDeliveryImageCapacity(row), ts: Number(row?.timestamp) || 0, text: String(row?.content || '').trim() }))
+    .filter((entry) => entry.capacity > 0 && entry.ts > 0);
+  if (!keyed.length) return copies;
+  const attributed = new Map<typeof keyed[number], any[]>();
+  for (const row of legacy) {
+    const ts = Number(row.timestamp) || 0;
+    if (ts <= 0) continue;
+    const text = String(row.content || '').replace(INLINE_DATA_IMAGE_MARKDOWN_ALL, '').trim();
+    let best: typeof keyed[number] | null = null;
+    let bestGap = Number.POSITIVE_INFINITY;
+    for (const entry of keyed) {
+      const gap = Math.abs(ts - entry.ts);
+      const sameCaption = text === entry.text
+        || ((!text || text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
+      if (sameCaption && gap <= LEGACY_COPY_WINDOW_MS && gap < bestGap) { best = entry; bestGap = gap; }
+    }
+    if (best) attributed.set(best, [...(attributed.get(best) || []), row]);
+  }
+  for (const [entry, list] of attributed) {
+    if (list.length <= entry.capacity) for (const row of list) copies.add(row);
+  }
+  return copies;
+}
+
+/** Rows a client, pager, edit offset or model sees: same rule everywhere. */
+export function createVisibleHistoryPredicate(history: any[]): (row: any) => boolean {
+  const copies = verifiedLegacyDeliveryCopies(history);
+  return (row: any) => !isInternalBackgroundResult(row) && !copies.has(row);
+}
+
+export function visibleChatHistory(history: any[]): any[] {
+  const rows = Array.isArray(history) ? history : [];
+  return rows.filter(createVisibleHistoryPredicate(rows));
+}
+
+/**
+ * History sync: drop only incoming legacy copies that a keyed delivery row (in
+ * the sync or already stored) covers. The stored legacy rows the client did not
+ * send still count toward the same keyed row, so a client that only saw some
+ * copies cannot make the rest look covered. A sole copy is kept.
+ */
+export function withoutVerifiedLegacyDeliveryCopies(incoming: any[], stored: any[]): any[] {
+  const rows = Array.isArray(incoming) ? incoming : [];
+  if (!rows.some(isLegacyInlineDeliveryRow)) return rows;
+  const incomingIds = new Set(rows.map((row) => String(row?.messageId || '').trim()).filter(Boolean));
+  const legacyKey = (row: any) => `${Number(row?.timestamp) || 0}|${String(row?.content || '')}`;
+  const incomingLegacy = new Set(rows.filter(isLegacyInlineDeliveryRow).map(legacyKey));
+  const storedContext = (Array.isArray(stored) ? stored : []).filter((row) => (isLegacyInlineDeliveryRow(row)
+    ? !incomingLegacy.has(legacyKey(row))
+    : !incomingIds.has(String(row?.messageId || '').trim())));
+  const copies = verifiedLegacyDeliveryCopies([...rows, ...storedContext]);
+  return copies.size ? rows.filter((row) => !copies.has(row)) : rows;
+}
+
 /** Internal worker evidence belongs in model history, never user intent/UI. */
 export function isInternalBackgroundResult(message: any): boolean {
   return message?.messageKind === 'background_agent_result';
@@ -36,6 +151,8 @@ export function historyMessageMergeKey(msg: any): string {
   // Identical text sent twice is also two turns, so neither request nor text
   // alone is a safe fallback identity.
   if (clientRequestId) return `${role}|client:${clientRequestId}|${content}`;
+  // A timestamp fallback on a saved reply must not be an exact key for an unstamped copy.
+  if (role === 'assistant' && msg.taskTurnRuntimeId) return `${role}|bound:${JSON.stringify([msg.taskTurnRuntimeId,msg.taskTurnStreamId,msg.timestamp,content])}`;
   return `${role}|at:${Number(msg?.timestamp || 0) || 0}|${content}`;
 }
 
@@ -58,15 +175,22 @@ function matchingCanonicalAssistant(existing: any[], incoming: any): any | null 
   const content = String(incoming?.content || '').replace(/\s+/g, ' ').trim();
   const incomingAt = Number(incoming?.workEndedAt || incoming?.timestamp || 0) || 0;
   if (role !== 'assistant' || !requestId || !content) return null;
-  return [...existing].reverse().find((candidate) => {
+  const hits = [...existing].reverse().filter((candidate) => {
     if (candidate?.role !== 'assistant' && candidate?.role !== 'ai') return false;
     const candidateRequestId = String(candidate?.clientRequestId || candidate?._clientRequestId || '').trim();
     if (candidateRequestId && candidateRequestId !== requestId) return false;
+    // A row bound to a task turn is joined only through its own request id;
+    // equal text ('Done.') from another turn never represents it.
+    if (candidate?.taskTurnRuntimeId && candidateRequestId !== requestId) return false;
     const candidateContent = String(candidate?.content || '').replace(/\s+/g, ' ').trim();
     if (!candidateContent || candidateContent !== content) return false;
     const candidateAt = Number(candidate?.workEndedAt || candidate?.timestamp || 0) || 0;
     return !incomingAt || !candidateAt || Math.abs(candidateAt - incomingAt) < 2 * 60_000;
-  }) || null;
+  });
+  // The row carrying the same request id is the source; a request-less legacy
+  // row is only a fallback, so an echo never lands on another turn's answer.
+  return hits.find((candidate) => String(candidate?.clientRequestId || candidate?._clientRequestId || '').trim() === requestId)
+    || hits[0] || null;
 }
 
 /** Same assistant reply stored under two identities (client row lacks the request id). */
@@ -113,6 +237,90 @@ function mergeHistoryMetadataFromPrior(raw: any, prior: any): any {
   const nextBodyFiles = Array.isArray(next?.body?.files) ? next.body.files : [];
   if (!nextBodyFiles.length && priorBodyFiles.length) next.body = { ...(next.body && typeof next.body === 'object' ? next.body : {}), files: priorBodyFiles };
   return next;
+}
+
+import { isDeepStrictEqual } from 'node:util';
+import {
+  TURN_COPY_FIELDS, TURN_PROTECTED_FIELDS as TASK_TURN_PROTECTED_FIELDS,
+  TURN_VISIBILITY_FIELDS as TASK_TURN_VISIBILITY_FIELDS, TURN_NESTED_VISIBILITY_FIELDS, sameTurnCopy,
+} from './tasks/task-turn-link';
+const turnRole = (m: any) => m?.role === 'assistant' || m?.role === 'ai' ? 'assistant' : m?.role === 'user' ? 'user' : '';
+const turnText = (m: any) => String(m?.content || '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Copy the saved row's nested visibility markers (extra.visibility etc.).
+ * `exact` also removes markers the saved row does not have, so a client copy
+ * can neither clear nor add them on a bound row.
+ */
+function carryNestedVisibility(next: any, server: any, exact: boolean): void {
+  const saved = server?.extra && typeof server.extra === 'object' ? server.extra : null;
+  const own = next.extra && typeof next.extra === 'object' ? next.extra : null;
+  let extra: any = null;
+  for (const field of TURN_NESTED_VISIBILITY_FIELDS) {
+    if (saved && Object.prototype.hasOwnProperty.call(saved, field)) {
+      extra = extra || { ...(own || {}) };
+      extra[field] = saved[field];
+    } else if (exact && own && Object.prototype.hasOwnProperty.call(own, field)) {
+      extra = extra || { ...own };
+      delete extra[field];
+    }
+  }
+  if (extra) next.extra = extra;
+}
+
+/** Drop a task-turn binding but keep every saved kind/visibility marker. */
+function unbindTurnRow(target: any, server: any): any {
+  if (!target || typeof target !== 'object') return target;
+  const next: any = { ...target };
+  delete next.taskTurnRuntimeId;
+  delete next.taskTurnStreamId;
+  for (const field of TASK_TURN_VISIBILITY_FIELDS) {
+    if (server && Object.prototype.hasOwnProperty.call(server, field)) next[field] = server[field];
+  }
+  carryNestedVisibility(next, server, false);
+  return next;
+}
+
+const requestIdOf = (m: any) => String(m?.clientRequestId || m?._clientRequestId || '').trim();
+
+/** A different merge key needs a shared request. Text and time only narrow that request's segments. */
+function echoProvesSavedRow(pool: readonly any[], copy: any, saved: any, claimedKeys: ReadonlySet<string>): boolean {
+  const request = requestIdOf(copy);
+  if (!request || request !== requestIdOf(saved) || !saved?.taskTurnRuntimeId || claimedKeys.has(historyMessageMergeKey(saved))) return false;
+  const candidates = pool.filter(row => requestIdOf(row) === request && !claimedKeys.has(historyMessageMergeKey(row)) && sameAssistantReply(copy, row));
+  return candidates.length === 1 && candidates[0] === saved;
+}
+
+/**
+ * Re-apply a task-turn binding only from a saved server row whose identity the
+ * caller already proved (key, canonical echo or same-reply join). Role aliases
+ * and whitespace are normalized; changed text never keeps the binding. The
+ * binding carries its row kind, visibility and trace so client copies cannot
+ * promote, publish or rewrite them. Client ids/trace are never trusted.
+ */
+function applyServerTurnBinding(target: any, server: any): any {
+  if (!target || typeof target !== 'object') return target;
+  const next: any = { ...target };
+  if (!server?.taskTurnRuntimeId || !server.taskTurnStreamId) return next;
+  // Decided on the resulting row against the saved row (never the raw copy):
+  // an empty boundary with identical empty text is still the same row.
+  if (!turnRole(server) || turnRole(server) !== turnRole(next) || turnText(server) !== turnText(next)) {
+    // Hidden/kind fields of the saved row still win; only the binding drops.
+    return unbindTurnRow(next, server);
+  }
+  for (const field of TASK_TURN_PROTECTED_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(server, field)) next[field] = server[field];
+    else delete next[field];
+  }
+  carryNestedVisibility(next, server, true);
+  return next;
+}
+
+/** Prefer whichever side is a verified server binding when two copies collapse. */
+function collapseKeepingBinding(winner: any, other: any): any {
+  const merged = mergeHistoryMetadataFromPrior(winner, other);
+  const bound = winner?.taskTurnRuntimeId ? winner : other?.taskTurnRuntimeId ? other : null;
+  return bound ? applyServerTurnBinding(merged, bound) : merged;
 }
 
 function pruneCrossTurnTraceCopies(history: any[]): any[] {
@@ -184,7 +392,12 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
   incomingHistory: any[],
   options: { preserveAllExisting?: boolean; preferIncomingContent?: boolean; preferIncomingTrace?: boolean } = {},
 ): any[] {
-  const incoming = Array.isArray(incomingHistory) ? incomingHistory : [];
+  // Only the gateway may attach a task run to a chat row. Discard even plausible client copies.
+  const incoming = Array.isArray(incomingHistory) ? incomingHistory.map(row => {
+    if (!row || typeof row !== 'object' || !('taskTurnRuntimeId' in row || 'taskTurnStreamId' in row)) return row;
+    const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = row;
+    return clean;
+  }) : [];
   const existing = Array.isArray(existingHistory) ? existingHistory : [];
   if (!incoming.length) return options.preserveAllExisting ? [...existing] : incoming;
   const preserve = options.preserveAllExisting === true;
@@ -197,22 +410,32 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       const prior = base[duplicateIndex];
       const priorSynthetic = /^mobile-request:/.test(String(prior?.messageId || ''));
       const canonical = priorSynthetic && !String(msg?.messageId || '') ? msg : prior;
-      base[duplicateIndex] = mergeHistoryMetadataFromPrior(canonical, canonical === msg ? prior : msg);
+      base[duplicateIndex] = collapseKeepingBinding(canonical, canonical === msg ? prior : msg);
     } else {
       base.push(msg);
       if (key) byKey.set(key, base.length - 1);
     }
   }
+  // Saved rows that some incoming copy represents by exact merge key. A text-only
+  // echo can never claim these (an exact identity always outranks equal text).
+  const claimedKeys = new Set<string>();
+  for (const raw of incoming) {
+    const key = historyMessageMergeKey(raw);
+    if (key && byKey.has(key)) claimedKeys.add(key);
+  }
   const interruptedExisting = existing.filter(isInterruptedAssistantMessage)
     .filter((msg: any) => Array.isArray(msg?.processEntries) || msg?.toolLog || msg?.fileChanges)
     .sort((a: any, b: any) => Number(b?.timestamp || 0) - Number(a?.timestamp || 0));
   const mergedIncoming: any[] = [];
+  const unprovenJoins = new WeakSet<object>();
   const incomingByKey = new Map<string, number>();
   const representedExistingKeys = new Set<string>();
   for (const raw of incoming) {
     if (!raw || typeof raw !== 'object') { mergedIncoming.push(raw); continue; }
     const priorIndex = byKey.get(historyMessageMergeKey(raw));
     let merged = priorIndex === undefined ? undefined : base[priorIndex];
+    // Exact key: the saved identity is proven. Other joins must prove it below.
+    let provenTurn = priorIndex !== undefined;
     if (options.preferIncomingContent && (raw.role === 'assistant' || raw.role === 'ai')) {
       const requestId = String(raw.clientRequestId || raw._clientRequestId || '').trim();
       const endedAt = Number(raw.workEndedAt || 0) || 0;
@@ -228,6 +451,9 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
         merged = sameTurn.sort((a, b) =>
           (Array.isArray(b.processEntries) ? b.processEntries.length : 0)
           - (Array.isArray(a.processEntries) ? a.processEntries.length : 0))[0];
+        // Same request + end time is one turn only if every candidate agrees on its binding.
+        provenTurn = sameTurn.every((candidate) => candidate?.taskTurnRuntimeId === merged.taskTurnRuntimeId
+          && candidate?.taskTurnStreamId === merged.taskTurnStreamId);
       }
     }
     if (!merged) {
@@ -237,12 +463,14 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       // key and was appended as a duplicate. Join that exact, recent echo and
       // mark the canonical key represented before preserving server-only rows.
       const canonicalAssistant = matchingCanonicalAssistant(existing, raw);
-      if (canonicalAssistant) {
+      if (canonicalAssistant && (!canonicalAssistant.taskTurnRuntimeId || echoProvesSavedRow(existing, raw, canonicalAssistant, claimedKeys))) {
         merged = canonicalAssistant;
+        provenTurn = echoProvesSavedRow(existing, raw, canonicalAssistant, claimedKeys);
         const canonicalKey = historyMessageMergeKey(canonicalAssistant);
         if (canonicalKey) representedExistingKeys.add(canonicalKey);
       }
     }
+    const serverTurn = merged?.taskTurnRuntimeId && merged.taskTurnStreamId ? merged : null;
     merged = merged && typeof merged === 'object'
       ? (options.preferIncomingContent || options.preferIncomingTrace) ? {
           ...merged,
@@ -264,6 +492,18 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
           messageId: merged.messageId || (/^mobile-request:/.test(String(raw.messageId || '')) ? undefined : raw.messageId),
         }
       : raw;
+    // `merged` came from the saved row (key or canonical echo), so its identity
+    // is proven server-side. Keep the binding when the resulting row still has
+    // the saved text and normalized role (e.g. raw trimmed or missing an upload
+    // suffix while the server text is retained); preferred changed text unbinds.
+    if (serverTurn) {
+      merged = !provenTurn ? unbindTurnRow(merged, serverTurn)
+        : applyServerTurnBinding(turnRole(merged) === turnRole(serverTurn)
+          ? { ...merged, role: serverTurn.role } : merged, serverTurn);
+      // The join copied the saved messageId, so its key now looks exact. Remember
+      // that it was never proven so preserve placement cannot rebind it.
+      if (!provenTurn) unprovenJoins.add(merged);
+    }
     if (isInterruptedAssistantMessage(raw)) {
       const rawTs = Number(raw?.timestamp || 0);
       const nearestInterrupted = interruptedExisting.find((msg: any) => !rawTs || !Number(msg?.timestamp || 0) || Math.abs(Number(msg.timestamp) - rawTs) < 10 * 60_000);
@@ -271,23 +511,45 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
     }
     const key = historyMessageMergeKey(merged);
     const duplicateIndex = key ? incomingByKey.get(key) : undefined;
-    if (duplicateIndex !== undefined) mergedIncoming[duplicateIndex] = mergeHistoryMetadataFromPrior(merged, mergedIncoming[duplicateIndex]);
+    if (duplicateIndex !== undefined) {
+      const prior = mergedIncoming[duplicateIndex];
+      mergedIncoming[duplicateIndex] = collapseKeepingBinding(merged, prior);
+      if (unprovenJoins.has(merged) || unprovenJoins.has(prior)) unprovenJoins.add(mergedIncoming[duplicateIndex]);
+    }
     else { mergedIncoming.push(merged); if (key) incomingByKey.set(key, mergedIncoming.length - 1); }
   }
   const result = preserve ? [...base] : [...mergedIncoming];
   if (preserve) {
     // Keep the durable transcript as the ordering spine. Insert missing mobile
     // rows next to their nearest matching snapshot neighbor, never by timestamp.
-    const findIndex = (message: any) => result.findIndex((candidate) => {
+    const findIndex = (message: any) => {
+      // An exact saved identity anywhere outranks an earlier text-only echo:
+      // equal answers in two turns ('Done.') must never trade rows.
       const key = historyMessageMergeKey(message);
-      return (!!key && key === historyMessageMergeKey(candidate))
-        || matchingCanonicalAssistant([candidate], message) === candidate;
-    });
+      if (key) {
+        const exact = result.findIndex((candidate) => key === historyMessageMergeKey(candidate));
+        if (exact >= 0) return exact;
+      }
+      const echoes = result.map((candidate, at) => (matchingCanonicalAssistant([candidate], message) === candidate
+        && (!candidate?.taskTurnRuntimeId || echoProvesSavedRow(existing, message, candidate, claimedKeys)) ? at : -1))
+        .filter((at) => at >= 0);
+      const requestId = requestIdOf(message);
+      return echoes.find((at) => !!requestId && requestIdOf(result[at]) === requestId) ?? echoes[0] ?? -1;
+    };
     for (let index = 0; index < mergedIncoming.length; index += 1) {
       const message = mergedIncoming[index];
       let position = findIndex(message);
       if (position >= 0) {
-        result[position] = mergeHistoryMetadataFromPrior(message, result[position]);
+        const saved = result[position];
+        const key = historyMessageMergeKey(message);
+        const exact = !!key && key === historyMessageMergeKey(saved) && !unprovenJoins.has(message);
+        result[position] = mergeHistoryMetadataFromPrior(message, saved);
+        // The saved row is the only binding source; the incoming copy is not,
+        // and a text-only echo binds only when no other saved row could match.
+        if (saved?.taskTurnRuntimeId) {
+          result[position] = exact || echoProvesSavedRow(existing, message, saved, claimedKeys)
+            ? applyServerTurnBinding(result[position], saved) : unbindTurnRow(result[position], saved);
+        }
         continue;
       }
       const next = mergedIncoming.slice(index + 1).find((candidate) => findIndex(candidate) >= 0);
@@ -299,20 +561,34 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
     const represented = new Set(mergedIncoming.map(historyMessageMergeKey).filter(Boolean));
     for (const serverMessage of base) {
       const key = historyMessageMergeKey(serverMessage);
-      const serverOnly = String(serverMessage?.channel || '') === 'system' || !!serverMessage?.messageKind || !!serverMessage?.goalId || Array.isArray(serverMessage?.processEntries) || !!serverMessage?.toolLog;
+      const serverOnly = (serverMessage?.taskTurnRuntimeId && turnRole(serverMessage) === 'assistant'
+        && mergedIncoming.some(copy => sameAssistantReply(copy, serverMessage))) || String(serverMessage?.channel || '') === 'system' || !!serverMessage?.messageKind || !!serverMessage?.goalId || Array.isArray(serverMessage?.processEntries) || !!serverMessage?.toolLog;
       if (!serverOnly || !key || represented.has(key) || representedExistingKeys.has(key)) continue;
       // Desktop snapshots store assistant rows without the request id the
       // server row carries, so the keys differ. Appending the server copy put
       // old replies after newer turns (out of order + repeated). If the client
       // already has the same reply, it is represented; never append it.
-      const echo = mergedIncoming.find((candidate) => sameAssistantReply(candidate, serverMessage));
+      // A copy whose own key is another saved row is that row, never an echo of
+      // this one: keep this distinct reply (and its trace) as its own row.
+      const echo = mergedIncoming.find((candidate) => {
+        if (!sameAssistantReply(candidate, serverMessage)) return false;
+        if (serverMessage?.taskTurnRuntimeId && !echoProvesSavedRow(existing, candidate, serverMessage, claimedKeys)) return false;
+        if (candidate?.taskTurnRuntimeId && (!requestIdOf(candidate) || requestIdOf(candidate) !== requestIdOf(serverMessage))) return false;
+        const candidateKey = historyMessageMergeKey(candidate);
+        return !(candidateKey && candidateKey !== key && byKey.has(candidateKey));
+      });
       if (echo) {
         const index = mergedIncoming.indexOf(echo);
         const position = result.indexOf(echo);
-        if (position >= 0) result[position] = mergeHistoryMetadataFromPrior({
-          ...echo,
-          clientRequestId: echo.clientRequestId || serverMessage.clientRequestId,
-        }, serverMessage);
+        if (position >= 0) {
+          const joined = mergeHistoryMetadataFromPrior({
+            ...echo,
+            clientRequestId: echo.clientRequestId || serverMessage.clientRequestId,
+          }, serverMessage);
+          result[position] = !serverMessage?.taskTurnRuntimeId ? joined
+            : echoProvesSavedRow(existing, echo, serverMessage, claimedKeys)
+              ? applyServerTurnBinding(joined, serverMessage) : unbindTurnRow(joined, serverMessage);
+        }
         if (index >= 0) mergedIncoming[index] = result[position] ?? echo;
         represented.add(key);
         continue;
@@ -336,8 +612,148 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
     const userPosition = result.indexOf(user);
     result.splice(userPosition + 1, 0, reply);
   }
-  return pruneCrossTurnTraceCopies(repairReappendedAssistantRows(dropIdentitylessUserEchoes(result)))
+  // Restore saved turn order before trace pruning (it depends on row order) and
+  // again after the timestamp repairs, which may move rows.
+  const repaired = pruneCrossTurnTraceCopies(repairReappendedAssistantRows(dropIdentitylessUserEchoes(
+    restoreServerTurnOrder(existing, result))))
     .map((msg: any) => (msg && typeof msg === 'object' ? dedupeMessageMediaLists(msg) : msg));
+  return restoreServerTurnOrder(existing, repaired);
+}
+
+/** Two saved bound rows that are the same message (a duplicated saved copy). */
+function sameBoundCopy(a: { row: any; key: string }, b: { row: any; key: string }): boolean {
+  return a.key === b.key && TURN_COPY_FIELDS.every(field => isDeepStrictEqual(a.row[field], b.row[field]))
+    && TURN_NESTED_VISIBILITY_FIELDS.every(field => isDeepStrictEqual(a.row.extra?.[field], b.row.extra?.[field]));
+}
+
+/**
+ * Saved server order is authoritative for rows bound to a task turn. A client
+ * snapshot can reorder them, and two steers on the same stream boundary carry
+ * equal boundary numbers, so the selector cannot detect that swap itself. Put
+ * each runtime's bound rows back in saved order inside the slots they occupy.
+ * A row that does not match exactly one saved bound row cannot prove its order:
+ * unbind that whole runtime so selection fails closed instead of guessing.
+ */
+export function restoreServerTurnOrder(existing: readonly any[], history: any[]): any[] {
+  if (!Array.isArray(history) || !history.length) return history;
+  const savedByRuntime = new Map<string, Array<{ row: any; key: string }>>();
+  // Check before partitioning by runtime or consuming slots: either operation
+  // can hide the conflicting copy, including one stamped for a different run.
+  const first = new Map<string, { row: any; key: string }>();
+  const ambiguous = new Set<string>();
+  // Saved unbound copies too: the history merge collapses equal keys before this
+  // runs, so an edited or system copy beside a bound row must be checked here.
+  const unboundById = new Map<string, any[]>();
+  for (const row of Array.isArray(existing) ? existing : []) {
+    if (!row || typeof row !== 'object' || (row.taskTurnRuntimeId && row.taskTurnStreamId)) continue;
+    const key = historyMessageMergeKey(row);
+    for (const id of [key ? 'key:' + key : '', row.steerEventId ? 'steer:' + row.steerEventId : ''].filter(Boolean)) {
+      unboundById.set(id, [...(unboundById.get(id) || []), row]);
+    }
+  }
+  for (const row of Array.isArray(existing) ? existing : []) {
+    const runtime = row?.taskTurnRuntimeId;
+    if (!runtime || !row.taskTurnStreamId) continue;
+    const entry = { row, key: historyMessageMergeKey(row) };
+    const identities = entry.key ? ['key:' + entry.key] : [];
+    if (row.steerEventId) identities.push('steer:' + row.steerEventId);
+    for (const id of identities) {
+      const prior = first.get(id);
+      if (!prior) first.set(id, entry);
+      else if (!sameBoundCopy(prior, entry)) {
+        ambiguous.add(prior.row.taskTurnRuntimeId);
+        ambiguous.add(runtime);
+      }
+      if ((unboundById.get(id) || []).some((copy) => !sameTurnCopy(copy, row))) ambiguous.add(runtime);
+    }
+    const list = savedByRuntime.get(runtime) || [];
+    list.push(entry);
+    savedByRuntime.set(runtime, list);
+  }
+  // Every output row indexed by identity once, for the conflicting-copy check.
+  const keyAt = history.map((row) => (row && typeof row === 'object' ? historyMessageMergeKey(row) : ''));
+  const rowsByIdentity = new Map<string, number[]>();
+  const addIdentity = (id: string, at: number) => { const list = rowsByIdentity.get(id) || []; list.push(at); rowsByIdentity.set(id, list); };
+  history.forEach((row, at) => {
+    if (keyAt[at]) addIdentity('key:' + keyAt[at], at);
+    if (row?.steerEventId) addIdentity('steer:' + row.steerEventId, at);
+  });
+  const slotsByRuntime = new Map<string, number[]>();
+  history.forEach((row, index) => {
+    const runtime = row?.taskTurnRuntimeId;
+    if (!runtime) return;
+    const slots = slotsByRuntime.get(runtime) || [];
+    slots.push(index);
+    slotsByRuntime.set(runtime, slots);
+  });
+  let out = history;
+  for (const [runtime, slots] of slotsByRuntime) {
+    const saved = ambiguous.has(runtime) ? [] : savedByRuntime.get(runtime) || [];
+    const used = new Set<number>();
+    const order: number[] = [];
+    for (const slot of slots) {
+      const row = history[slot];
+      const steer = String(row.steerEventId || '');
+      const free = (test: (entry: { row: any; key: string }) => boolean) =>
+        saved.map((entry, i) => (!used.has(i) && test(entry) ? i : -1)).filter((i) => i >= 0);
+      let match = -1;
+      if (steer) {
+        const hits = free((entry) => String(entry.row.steerEventId || '') === steer);
+        // Conflicting copies have already invalidated their runtimes.
+        match = hits[0] ?? -1;
+      } else {
+        const key = historyMessageMergeKey(row);
+        // Equal keys are one identity (duplicate saved copies collapse to one row).
+        const keyed = key ? free((entry) => entry.key === key && !entry.row.steerEventId) : [];
+        if (keyed.length) match = keyed[0];
+        else {
+          const echoes = free((entry) => !entry.row.steerEventId && !!requestIdOf(row) && requestIdOf(row) === requestIdOf(entry.row) && sameAssistantReply(row, entry.row));
+          if (echoes.length === 1) match = echoes[0];
+        }
+      }
+      if (match < 0) { order.length = 0; break; }
+      used.add(match);
+      order.push(match);
+    }
+    // A conflicting copy of a bound row (same key or steer id, different text or
+    // visibility) that is unbound or bound elsewhere leaves the turn unprovable.
+    const conflicted = order.length === slots.length && slots.some((slot) => {
+      const row = history[slot];
+      const peers = [...(rowsByIdentity.get('key:' + keyAt[slot]) || []),
+        ...(row.steerEventId ? rowsByIdentity.get('steer:' + row.steerEventId) || [] : [])];
+      return peers.some((at) => at !== slot && history[at]?.taskTurnRuntimeId !== runtime
+        && (!!history[at]?.taskTurnRuntimeId || !sameTurnCopy(history[at], row)));
+    });
+    if (conflicted || order.length !== slots.length) {
+      if (out === history) out = [...history];
+      for (const slot of slots) {
+        const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = out[slot];
+        out[slot] = clean;
+      }
+      continue;
+    }
+    // Incomplete evidence: a saved bound row (an edited, dropped or replaced steer
+    // or answer) is missing. Rows after the first gap in saved order unbind, so a
+    // turn is never shown finished without its correction; the proven prefix
+    // stays as a partial turn. System rows are never selected, so they never gap.
+    const gap = saved.findIndex((entry, i) => !used.has(i) && entry.row.channel !== 'system'
+      && !saved.some((other, j) => used.has(j) && sameBoundCopy(other, entry)));
+    let keepSlots = slots, keepOrder = order;
+    if (gap >= 0) {
+      if (out === history) out = [...history];
+      keepSlots = []; keepOrder = [];
+      slots.forEach((slot, k) => {
+        if (order[k] < gap) { keepSlots.push(slot); keepOrder.push(order[k]); return; }
+        const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = out[slot];
+        out[slot] = clean;
+      });
+    }
+    if (keepOrder.every((at, i) => i === 0 || keepOrder[i - 1] < at)) continue;
+    if (out === history) out = [...history];
+    const rows = keepSlots.map((slot, i) => ({ row: history[slot], at: keepOrder[i] })).sort((a, b) => a.at - b.at);
+    keepSlots.forEach((slot, i) => { out[slot] = rows[i].row; });
+  }
+  return out;
 }
 
 const MESSAGE_MEDIA_LIST_KEYS = ['generatedImages', 'generatedVideos', 'canvasFiles', 'files', 'artifacts', 'attachmentPreviews'];
@@ -430,9 +846,16 @@ export function repairReappendedAssistantRows(history: any[]): any[] {
   for (const message of history) {
     const body = String(message?.content || '').trim();
     if (isAssistant(message) && body.length >= 20 && !/^Error:/.test(body)) {
-      const firstIndex = out.findIndex((prior) => sameAssistantReply(prior, message));
+      // Equal long answers are one re-appended row only when neither is bound to a
+      // task turn or both are bound to the same one. A bound answer never folds into
+      // (or absorbs) a row from another turn: that would move its binding and trace.
+      // A bound and an unbound copy fold only when their request id proves one reply.
+      const boundTo = (m: any) => m?.taskTurnRuntimeId ? `${m.taskTurnRuntimeId}|${m.taskTurnStreamId || ''}` : '';
+      const sameTurn = (a: any, b: any) => boundTo(a) === boundTo(b) || ((!boundTo(a) || !boundTo(b))
+        && !!requestIdOf(a) && requestIdOf(a) === requestIdOf(b));
+      const firstIndex = out.findIndex((prior) => sameAssistantReply(prior, message) && sameTurn(prior, message));
       if (firstIndex >= 0) {
-        out[firstIndex] = mergeHistoryMetadataFromPrior(out[firstIndex], message);
+        out[firstIndex] = collapseKeepingBinding(out[firstIndex], message);
         changed = true;
         continue;
       }

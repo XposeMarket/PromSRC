@@ -101,7 +101,8 @@ export function requireProtectedOwner(req: any, res: any, next: () => void, proo
   next();
 }
 
-export function createSecureAccessRouter(runtime: typeof defaultRuntime = defaultRuntime, proof: OwnerProof = defaultOwnerProof, entryProof: EntryProof = defaultEntryProof) {
+export function createSecureAccessRouter(runtime: typeof defaultRuntime = defaultRuntime, proof: OwnerProof = defaultOwnerProof, entryProof: EntryProof = defaultEntryProof,
+ learning?: () => import('../brain-learning/coordinator').Coordinator) {
 const { getSecureAccess, secureAccessCredentials, secureAccessStatus, prepareProtectedLogin, submitProtectedLogin, cancelProtectedLogin } = runtime;
 const router = Router();
 const mutationTimes = new Map<string, number[]>();
@@ -127,6 +128,32 @@ router.use('/api/secure-access', (req, res, next) => {
     times.push(now); mutationTimes.set(key, times);
   }
   next();
+});
+// Read-only text for the native owner window, bound to one case id + version.
+router.get('/api/secure-access/brain/preview', (req, res) => {
+  const url = new URL(String(req.originalUrl || ''), 'http://local');
+  const keys = [...url.searchParams.keys()].sort().join();
+  if (url.pathname !== '/api/secure-access/brain/preview' || !ownerProofOk(req, proof) || !['', 'id,version'].includes(keys)) {
+    res.status(403).json({ error: 'OWNER_SURFACE_REQUIRED' }); return;
+  }
+  try {
+    const gateway = require('../brain-learning/gateway');
+    const svc = learning ? learning() : gateway.service();
+    res.json(keys ? gateway.preview(svc, url.searchParams.get('id'), url.searchParams.get('version')) : gateway.preview(svc));
+  } catch { res.status(409).json({ error: 'REVIEW_UNAVAILABLE_OR_CHANGED' }); }
+});
+// Exact route, no aliases or request-supplied scope. GET needs owner provenance too.
+router.all('/api/secure-access/brain', (req, res) => {
+  if (req.originalUrl !== '/api/secure-access/brain' || !ownerProofOk(req, proof) || !['GET', 'POST'].includes(req.method)) {
+    res.status(403).json({ error: 'OWNER_SURFACE_REQUIRED' }); return;
+  }
+  if (req.method === 'POST' && !ownerDeviceOk(req, proof) && !proof.verifyConsent?.(req)) {
+    res.status(403).json({ error: 'OWNER_CONSENT_REQUIRED' }); return;
+  }
+  try {
+    const gateway = require('../brain-learning/gateway');
+    res.json(gateway.request(learning ? learning() : gateway.service(), req.method === 'POST' ? req.body || {} : undefined));
+  } catch { res.status(409).json({ error: 'REVIEW_UNAVAILABLE_OR_CHANGED' }); }
 });
 const safe = (fn: (req: any) => any) => async (req: any, res: any) => {
   try { res.json(await fn(req)); } catch (error) { res.status(error instanceof AccessError ? 400 : 503).json({ error: error instanceof AccessError ? error.code : 'SECURE_ACCESS_UNAVAILABLE' }); }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChatMessage, ProviderReplay } from './LLMProvider';
-import { historyImageKeepFromEnv, PRUNED_IMAGE_TEXT } from './history-image-prune';
+import { historyImageKeepFromEnv, isRuntimeImageMessage, PRUNED_IMAGE_TEXT } from './history-image-prune';
 
 /** Stale screenshots (count, base64 chars) tolerated in the stored prefix before it is rewritten. */
 export const CONTINUATION_STALE_IMAGE_SLACK = 8;
@@ -41,20 +41,17 @@ function toolDefinitions(tools: any[] = []): Map<string, any> {
 
 type StoredImage = { block: any; bytes: number };
 
-/** Only the gateway's own "[SYSTEM: ...]" vision messages count as runtime screenshots here.
- * The broader runtime-tag match would also catch a person's caption such as
- * "[BUG_REPORT] compare this" and swap out the attachment they asked about. */
-function isRuntimeScreenshotMessage(message: any): boolean {
-  const first = message.content.find((block: any) => block?.type === 'text' && typeof block.text === 'string');
-  return /^\s*\[SYSTEM:/.test(first?.text || '');
-}
-
-/** Tool and runtime screenshots in one stored wire message, oldest first. A
- * person's own attachments are never listed, so they stay for the whole turn. */
+/** Tool-result images and runtime images in one stored wire message, oldest
+ * first. Runtime images are only those in a message with an exact runtime image
+ * tag (screenshot "[SYSTEM: ...]", "[MEDIA_DIRECT_OBSERVATION]",
+ * "[SAVED_REFERENCE_OBSERVATION]", creative frame observations; see
+ * isRuntimeImageMessage). A person's own attachments, including steer uploads
+ * and captions like "[BUG_REPORT] ...", are never listed, so they stay for the
+ * whole turn. */
 function prunableImages(message: any): StoredImage[] {
   const found: StoredImage[] = [];
   if (message?.role !== 'user' || !Array.isArray(message.content)) return found;
-  const runtime = isRuntimeScreenshotMessage(message);
+  const runtime = isRuntimeImageMessage(message);
   const visit = (block: any) => {
     if (block?.type === 'image') found.push({ block, bytes: String(block.source?.data || '').length });
   };
@@ -71,11 +68,21 @@ function prunableImages(message: any): StoredImage[] {
  * a bound each browser/desktop round uploads every earlier screenshot again.
  * Rewriting the prefix is not free either: thinking after the first rewritten
  * image no longer matches its prefix (the API drops it) and the prompt cache
- * restarts there. So the cutoff moves in steps. Nothing changes until `slack`
- * stale images, or `slackBytes` of them, sit behind the newest `keep`; then all
- * of them go at once. `sizesByRound` is the stored rounds in order, and every
- * round and every model worker replays the same rounds, so each one computes
- * the same cutoff and the request stays append-only between steps. */
+ * restarts there. So for normal small batches the cutoff moves in steps.
+ * Nothing changes until `slack` stale images, or `slackBytes` of them, sit
+ * behind the newest `keep`; then all of them go at once.
+ *
+ * A large fresh group (a stored round that brought more than `keep` images, e.g.
+ * a 6-image direct media observation or saved reference) was already shown once
+ * in full on its first request. Holding it as slack would re-upload all of it
+ * on every later round (6, 12, 18 ... images), so such a round moves the cutoff
+ * at once and only the newest `keep` survive, exactly as history-image-prune
+ * does on non-replay routes. The resulting prefix rewrite is the same one a
+ * slack step causes (thinking after it is dropped by the API, cache restarts).
+ *
+ * `sizesByRound` is the stored rounds in order, and every round and every model
+ * worker replays the same rounds, so each one computes the same cutoff and the
+ * request stays append-only between steps. */
 export function staleImageCutoff(
   sizesByRound: number[][], keep: number,
   slack = CONTINUATION_STALE_IMAGE_SLACK, slackBytes = CONTINUATION_STALE_IMAGE_SLACK_BYTES,
@@ -89,7 +96,7 @@ export function staleImageCutoff(
     if (end <= cutoff) continue;
     let bytes = 0;
     for (let i = cutoff; i < end; i += 1) bytes += sizes[i];
-    if (end - cutoff >= slack || bytes >= slackBytes) cutoff = end;
+    if (round.length > keep || end - cutoff >= slack || bytes >= slackBytes) cutoff = end;
   }
   return cutoff;
 }

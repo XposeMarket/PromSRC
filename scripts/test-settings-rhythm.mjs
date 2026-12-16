@@ -14,10 +14,8 @@
 //   1. Chromium desktop (1440x900 and 1100x800), every skin: the title h1 and the first
 //      content block of every static settings panel share one left edge; the toolbar
 //      actions stay inside the toolbar.
-//   2. Chromium desktop search: 13 -> 1 (heartbeat) -> 0 (nonsense) -> 13.
-//   3. WebKit phone (390x844), every skin: Keyboard shortcuts fits the scroller with no
-//      horizontal overflow; the site picker and card stay in the 16px gutter; the search
-//      filter runs 13 -> 1 -> 0 -> 13; the mobile tab strip and sticky nav keep their layout.
+//   2. Desktop and phone: 17 entries, heartbeat and brain searches, no matches, reset.
+//   3. WebKit phone: shortcuts and sticky navigation fit within the gutters.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,7 +34,7 @@ const SKINS = [
   { skin: 'daylight', theme: 'light' },
   { skin: 'poseidon', theme: 'dark' },
 ];
-const FILTER_SEQUENCE = [['', 13], ['heartbeat', 1], ['zzqqxx', 0], ['', 13]];
+const FILTER_SEQUENCE = [['', 17], ['heartbeat', 1], ['brain', 1], ['zzqqxx', 0], ['', 17]];
 const SAMPLE_SHORTCUTS = [
   ['fixture-site-a', 'j / k', 'Move to next / previous item'],
   ['fixture-site-a', 'Control+Enter', 'Send the composed message'],
@@ -177,6 +175,7 @@ async function runFilterSequence(page) {
       return {
         query: q || '(empty)',
         total: tabs.length,
+        shownIds: shown.map((b) => b.id),
         visible: shown.length,
         hiddenIds: tabs.filter((b) => getComputedStyle(b).display === 'none').map((b) => `${b.id || b.textContent.trim()}[hidden=${b.hidden}]`),
         visibleGroupLabels: labels.length,
@@ -247,7 +246,8 @@ async function runDesktop(browser) {
       out.search = await runFilterSequence(page);
       for (const [step, [query, expected]] of out.search.map((s, i) => [s, FILTER_SEQUENCE[i]])) {
         assert.equal(step.visible, expected, `${engine} desktop search "${query}" shows ${expected} entries (got ${step.visible}; hidden: ${step.hiddenIds.join(', ')})`);
-        assert.equal(step.total, 13, `${engine} desktop: 13 navigation entries`);
+        assert.equal(step.total, 17, `${engine} desktop: 17 navigation entries`);
+        if (query === 'brain') assert.deepEqual(step.shownIds, ['settings-tab-brain']);
         if (expected > 0) assert.equal(step.firstVisibleHeight, 32, 'visible desktop row keeps its 32px height');
       }
       log(`desktop search ${out.search.map((s) => s.visible).join(' -> ')}`);
@@ -282,6 +282,7 @@ async function runPhone(browser) {
   await showPanel(page, { panel: 'settings-panel-shortcuts', skin: 'p1', theme: 'dark', mobile: true });
   out.search = await runFilterSequence(page);
   for (const [step, [query, expected]] of out.search.map((s, i) => [s, FILTER_SEQUENCE[i]])) {
+    if (query === 'brain') assert.deepEqual(step.shownIds, ['settings-tab-brain']);
     assert.equal(step.visible, expected, `${engine} phone search "${query}" shows ${expected} entries (got ${step.visible})`);
   }
   log(`phone search ${out.search.map((s) => s.visible).join(' -> ')}`);

@@ -457,13 +457,7 @@ async function runCommandCaptured(
 
 
 // ── Sub-Agent Tool Profiles ────────────────────────────────────────────────────────────
-export type SubagentProfile = 'file_editor' | 'researcher' | 'shell_runner' | 'reader_only';
-const TOOL_PROFILES: Record<SubagentProfile, Set<string>> = {
-  file_editor:  new Set(['read_file', 'create_file', 'replace_lines', 'insert_after', 'delete_lines', 'find_replace', 'list_files', 'mkdir', 'list_directory']),
-  researcher:   new Set(['read_file', 'list_files', 'web_search', 'web_fetch']),
-  shell_runner: new Set(['terminal', 'run_command', 'start_process', 'process_status', 'process_log', 'process_wait', 'process_kill', 'process_submit', 'read_file', 'list_files']),
-  reader_only:  new Set(['read_file', 'list_files']),
-};
+export type { SubagentProfile } from '../agents-runtime/agent-tool-policy';
 
 // Track last-used filename per session for when model forgets to pass it
 // lastFilenameUsed is imported from subagent-executor.ts
@@ -1403,6 +1397,8 @@ export function evaluateBrowserSnapshotQuality(snapshot: string, snapshotElement
 export interface HandleChatResult {
   /** Diagnostic-only reply: no model final or completed tool results to report. */
   terminalFailure?: 'provider_failure' | 'missing_final';
+  /** Shared response recovery exhausted without a model answer or a new tool call. */
+  emptyResponseExhausted?: boolean;
   noResultFailure?: 'provider_failure' | 'missing_final';
   usageLimitPaused?: boolean;
   type: 'chat' | 'execute';

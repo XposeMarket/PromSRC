@@ -57,7 +57,7 @@ export function installComposerSecretGuard(input, opts = {}) {
   const onInput = (event) => { if (event.target === input && scrubInPlace()) event.stopImmediatePropagation(); };
   const onSubmitLike = (event) => {
     const isSend = event.type === 'submit' ? event.target === (opts.form || input.form)
-      : event.type === 'keydown' ? event.target === input && event.key === 'Enter' && !event.shiftKey && !event.isComposing
+      : event.type === 'keydown' ? event.target === input && event.key === 'Enter' && !event.isComposing && event.keyCode !== 229
       : opts.sendButton && opts.sendButton.contains?.(event.target);
     if (isSend && scrubInPlace()) block(event);
   };

@@ -6,7 +6,6 @@ import { ensureMobileSettingsStyles } from './mobile-style-owners.js';
 import { mountAgentsImports } from '../settings/agents-imports.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
-import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
 import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 
 
@@ -72,7 +71,8 @@ const SECTIONS = [
   { id: 'search', title: 'Search', icon: 'target', desc: 'Preferred web search provider.' },
   { id: 'credentials', title: 'Credentials', icon: 'gear', desc: 'Search keys, vault status, and audit log.' },
   { id: 'security', title: 'Security', icon: 'check', desc: 'Workspace, file access lists, and Chrome sign-ins.' },
-  { id: 'models', title: 'Models', icon: 'brain', desc: 'LLM providers, defaults, brain, and compaction.' },
+  { id: 'models', title: 'Models', icon: 'brain', desc: 'LLM providers, defaults, and compaction.' },
+  { id: 'brain', title: 'Brain', icon: 'brain', desc: 'Review memory, skills, and workflow changes.' },
   { id: 'voice', title: 'Voice', icon: 'mic', desc: 'Voice providers, defaults, and listening mode.' },
   { id: 'agents', title: 'Agents', icon: 'robot', desc: 'Agent list and model defaults.' },
   { id: 'imports', title: 'Agents & imports', icon: 'upload', desc: 'Copy chats and MCP config from coding agents on this computer.' },
@@ -229,6 +229,7 @@ async function loadSection(page, section, navigate) {
   const content = page.querySelector('#pm-settings-content');
   if (!content) return;
   if (section === 'system') return renderSystem(content, page);
+  if (section === 'brain') return (await import('../settings/brain.js')).mountBrain(content, mobileGatewayFetch);
   if (section === 'models') return renderModels(content, page);
   if (section === 'voice') return renderRealtimeVoiceSettings(content, page, navigate);
   if (section === 'credentials') return renderCredentials(content, page);
@@ -371,10 +372,7 @@ async function renderModels(content, page) {
     ${card('Context Compaction', `
       <div class="pm-card-body">Prometheus uses the selected model's token window automatically. Context is compacted only when token pressure requires it; message count does not define model context.</div>
       ${toggleRow('pm-session-roll', 'Rolling compaction', session.rollingCompactionEnabled !== false, 'Automatically summarize older active context when token pressure requires it.')}
-      ${field('Busy composer', `<select id="pm-session-busy-mode">
-        <option value="queue"${(session.busyComposerMode === 'steer') ? '' : ' selected'}>Queue (run after current)</option>
-        <option value="steer"${(session.busyComposerMode === 'steer') ? ' selected' : ''}>Steer (send into current run)</option>
-      </select>`, 'When you send a message while Prometheus is busy: queue it for the next turn, or steer it into the active run. Hold Send to pick the other one for a single message.')}
+      <a class="pm-btn ghost" href="#mobile/settings/chat">Queue and steer in Chat &amp; composer</a>
       ${toggleRow('pm-session-compact-auto', 'Use selected context window', session.compactionThreshold === 'auto' || session.compactionThreshold == null, 'Automatic sizing reserves output, reasoning and one estimation margin. Turn off to use a manual earlier threshold.')}
       ${field('Manual compaction threshold', input('pm-session-compact', typeof session.compactionThreshold === 'number' ? session.compactionThreshold : 0.7, 'type="number" min="0.4" max="0.95" step="0.01"'))}
       ${field('Memory flush threshold', input('pm-session-memory', session.memoryFlushThreshold || 0.9, 'type="number" min="0.5" max="0.98" step="0.01"'))}
@@ -434,9 +432,7 @@ async function renderModels(content, page) {
         memoryFlushThreshold: Number(val(page, 'pm-session-memory')),
         rollingCompactionToolTurns: Number(val(page, 'pm-session-tool-turns')),
         rollingCompactionModel: val(page, 'pm-session-model'),
-        busyComposerMode: val(page, 'pm-session-busy-mode') === 'steer' ? 'steer' : 'queue',
       }) });
-      setCachedBusyComposerMode(val(page, 'pm-session-busy-mode') === 'steer' ? 'steer' : 'queue');
       setSectionStatus(page, 'Compaction settings saved.', 'ok');
     } catch (err) { setSectionStatus(page, err.message, 'error'); }
   });

@@ -33,6 +33,13 @@ const glance = {
   usage: [{ provider: 'anthropic', label: 'Claude', leftPercent: 73 }, { provider: 'xai', label: 'Grok', leftPercent: 100 }],
 };
 const glanceHtml = renderNewChatGlanceHtml(glance, { now: new Date(now) });
+assert.doesNotMatch(glanceHtml, /active goal/);
+const first = { sessionId: 'a"b', title: '<Build>' };
+const single = renderNewChatGlanceHtml({ activeGoals: [first] });
+assert.match(single, /data-glance-session="a&quot;b"[\s\S]*1 active goal<\/b><small>&lt;Build&gt;/);
+assert.doesNotMatch(single, /pm-glance-quote|<details/);
+const multiple = renderNewChatGlanceHtml({ ...glance, runningCount: 1, activeGoals: [first, { sessionId: 'two', title: 'Second' }] });
+assert.match(multiple, /1 running[\s\S]*<details[\s\S]*2 active goals[\s\S]*data-glance-session="two"[\s\S]*1 thing needs you/);
 assert.match(glanceHtml, /1 thing needs you<\/b><small>PR Steward · waiting 21 min<\/small>/, 'needs-you row names what is waiting');
 
 const browser = await chromium.launch();

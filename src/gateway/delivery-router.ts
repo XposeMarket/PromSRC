@@ -3,6 +3,7 @@ import path from 'path';
 import { addOrMergeDeliveryMessage, getSession } from './session';
 import { broadcastWS, getSessionChannelHint, linkTelegramSession, sendDiscordNotification, sendWhatsAppNotification } from './comms/broadcaster';
 import { mobileRouteForSession } from './notifications/session-route';
+import { recordTaskDeliveryEvidence, resolveDeliveryTask } from './tasks/task-delivery-evidence';
 
 export type DeliveryTarget = 'origin' | 'telegram' | 'mobile' | 'web' | 'discord' | 'whatsapp' | 'cli' | 'terminal' | 'all';
 
@@ -22,6 +23,49 @@ export interface DeliveryDeps {
   broadcastWS?: (data: any) => void;
   /** Phone push sender. Defaults to web push to every subscribed device. */
   webPush?: DeliveryPushSender;
+  /** Spawner chat of a background_ops worker. Defaults to the live/receipt background registry. */
+  resolveBackgroundSpawner?: (backgroundId: string) => string | undefined;
+}
+
+interface DeliveryOwner {
+  taskId?: string;
+  taskTitle?: string;
+  sessionTitle?: string;
+}
+
+function defaultBackgroundSpawner(backgroundId: string): string | undefined {
+  try {
+    // Lazy: the background runtime pulls in the whole chat pipeline.
+    const runner = require('./tasks/task-runner');
+    const status = runner.backgroundStatus?.(backgroundId) || runner.backgroundStatusFromReceipt?.(backgroundId);
+    return String(status?.spawnerSessionId || '').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A background_ops worker runs in a private background_<id> session nobody
+ * has open. Its "origin" is the chat that spawned it, so deliver there.
+ */
+function resolveDeliverySessionId(sessionId: string, deps: DeliveryDeps): string {
+  const match = /^background_(.+)$/.exec(sessionId);
+  if (!match) return sessionId;
+  const spawner = String((deps.resolveBackgroundSpawner || defaultBackgroundSpawner)(match[1]) || '').trim();
+  return spawner && spawner !== sessionId ? spawner : sessionId;
+}
+
+/** A human label for a session the client may not list, so it never shows a bare "Delivered update". */
+function deliverySessionTitle(sessionId: string): string {
+  try {
+    const title = String(getSession(sessionId)?.title || '').trim();
+    if (title) return title.slice(0, 120);
+  } catch { /* fall through to the id-derived label */ }
+  const agent = /^subagent_chat_(.+)$/.exec(sessionId);
+  if (agent) return `Agent: ${agent[1].replace(/[_-]+/g, ' ').trim()}`;
+  if (/^team_/.test(sessionId)) return 'Team update';
+  if (/^(auto_job_|cron_|schedule_)/.test(sessionId)) return 'Scheduled job update';
+  return '';
 }
 
 export interface DeliveryPayload {
@@ -38,6 +82,8 @@ export interface DeliveryPayload {
   batchId?: string;
   batchIndex?: number;
   batchCount?: number;
+  /** Exact text of the durable history row (set by persistLocalDelivery). */
+  historyText?: string;
 }
 
 function normalizeTarget(value: unknown): DeliveryTarget {
@@ -91,7 +137,7 @@ function resolveTelegramChatId(sessionId: string): number | null {
   return null;
 }
 
-function buildWebPayload(payload: DeliveryPayload, target: DeliveryTarget): Record<string, any> {
+function buildWebPayload(payload: DeliveryPayload, target: DeliveryTarget, owner: DeliveryOwner = {}, messageId = ''): Record<string, any> {
   const text = String(payload.text || payload.caption || '').trim();
   const imageBase64 = payload.imageBase64 || (payload.imageBuffer ? payload.imageBuffer.toString('base64') : '');
   const mimeType = payload.mimeType || (imageBase64 ? 'image/jpeg' : undefined);
@@ -109,6 +155,13 @@ function buildWebPayload(payload: DeliveryPayload, target: DeliveryTarget): Reco
     batchId: payload.batchId || '',
     batchIndex: Number.isFinite(payload.batchIndex) ? Number(payload.batchIndex) : undefined,
     batchCount: Number.isFinite(payload.batchCount) ? Number(payload.batchCount) : undefined,
+    // Id + text of the row already saved to history, so a client paints that
+    // same row (and a later refresh merges it) instead of inventing its own.
+    ...(messageId && payload.historyText !== undefined ? { messageId, historyText: payload.historyText } : {}),
+    // Owner context: a task delivery belongs in that task's Evidence tab, and
+    // any other unknown session gets a real name instead of "Delivered update".
+    ...(owner.taskId ? { taskId: owner.taskId, taskTitle: owner.taskTitle || '' } : {}),
+    ...(owner.sessionTitle ? { sessionTitle: owner.sessionTitle } : {}),
     timestamp: Date.now(),
   };
 }
@@ -145,7 +198,7 @@ function extensionForMimeType(mimeType: string): string {
  * the same visible bubble in session history before broadcasting it so a cold
  * reconnect can hydrate both its text and its file descriptor.
  */
-function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targets: DeliveryTarget[]): DeliveryPayload {
+function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targets: DeliveryTarget[], messageId: string): DeliveryPayload {
   if (!targets.some((target) => target === 'web' || target === 'mobile' || target === 'terminal')) return payload;
 
   const session = getSession(sessionId);
@@ -181,7 +234,7 @@ function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targe
   }] : undefined;
 
   addOrMergeDeliveryMessage(sessionId, {
-    messageId: `delivery_${payload.batchId || `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`}`,
+    messageId,
     messageKind: 'delivery',
     role: 'assistant',
     content: text,
@@ -196,7 +249,11 @@ function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targe
     deliveryBatchCount: payload.batchCount,
   });
 
-  return attachmentPath ? { ...payload, attachmentPath, fileName } : payload;
+  // Publish the saved row's text: a later batch item merges into the first
+  // item's row, so its own caption is not what the chat shows.
+  const saved = [...session.history].reverse().find((row) => String(row?.messageId || '') === messageId);
+  const historyText = typeof saved?.content === 'string' && saved.content.trim() ? saved.content : text;
+  return attachmentPath ? { ...payload, attachmentPath, fileName, historyText } : { ...payload, historyText };
 }
 
 async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Promise<string> {
@@ -280,7 +337,10 @@ async function deliverMobilePush(
 }
 
 export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryDeps = {}): Promise<{ ok: boolean; delivered: string[]; errors: string[] }> {
-  const sessionId = String(payload.sessionId || '').trim() || 'default';
+  const requestedSessionId = String(payload.sessionId || '').trim() || 'default';
+  const sessionId = resolveDeliverySessionId(requestedSessionId, deps);
+  const task = sessionId === requestedSessionId ? resolveDeliveryTask(sessionId) : null;
+  const messageId = `delivery_${payload.batchId || `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`}`;
   const target = normalizeTarget(payload.target);
   const targets = resolveTargets(target, sessionId);
   let localPayload = payload;
@@ -292,10 +352,14 @@ export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryD
     || (payload.imageBuffer || payload.imageBase64 ? 'Screenshot/image delivered in Prometheus.' : '');
 
   try {
-    localPayload = persistLocalDelivery(payload, sessionId, targets);
+    localPayload = persistLocalDelivery({ ...payload, sessionId }, sessionId, targets, messageId);
   } catch (err: any) {
     errors.push(`history: ${err?.message || err}`);
   }
+
+  const owner: DeliveryOwner = task
+    ? { taskId: task.id, taskTitle: String(task.title || '').slice(0, 200) }
+    : { sessionTitle: deliverySessionTitle(sessionId) };
 
   for (const t of targets) {
     try {
@@ -308,7 +372,7 @@ export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryD
         if (textForTextOnlyChannels) await sendWhatsAppNotification(textForTextOnlyChannels);
         delivered.push('whatsapp text');
       } else if (t === 'web' || t === 'mobile' || t === 'terminal') {
-        const event = buildWebPayload({ ...localPayload, sessionId, text: hasText ? localPayload.text : textForTextOnlyChannels }, t);
+        const event = buildWebPayload({ ...localPayload, sessionId, text: hasText ? localPayload.text : textForTextOnlyChannels }, t, owner, messageId);
         (deps.broadcastWS || broadcastWS)(event);
         const visionEvent = buildVisionInjectedPayload({ ...localPayload, sessionId });
         if (visionEvent) (deps.broadcastWS || broadcastWS)({ ...visionEvent, target: t, sessionId });
@@ -329,7 +393,36 @@ export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryD
     }
   }
 
+  if (task) {
+    // Best-effort: evidence bookkeeping must never fail the delivery itself.
+    try {
+      const fileName = String(localPayload.fileName || payload.fileName || (localPayload.attachmentPath ? path.basename(localPayload.attachmentPath) : '')).trim();
+      recordTaskDeliveryEvidence(task, {
+        messageId,
+        text: String(payload.text || payload.caption || '').trim(),
+        files: fileName ? [fileName] : [],
+        channels: delivered.map(deliveryChannelLabel),
+        errors,
+        batchId: payload.batchId,
+        batchCount: payload.batchCount,
+      });
+      (deps.broadcastWS || broadcastWS)({ type: 'task_panel_update', taskId: task.id, reason: 'delivery' });
+    } catch (err: any) {
+      console.warn(`[delivery] could not record task evidence for ${task.id}: ${err?.message || err}`);
+    }
+  }
+
   return { ok: delivered.length > 0 && errors.length === 0, delivered, errors };
+}
+
+function deliveryChannelLabel(line: string): string {
+  const value = String(line || '').trim();
+  if (/^(web|mobile|terminal) websocket$/.test(value)) return value.startsWith('terminal') ? 'Terminal' : 'Prometheus app';
+  if (value.startsWith('telegram')) return 'Telegram';
+  if (value.startsWith('discord')) return 'Discord';
+  if (value.startsWith('whatsapp')) return 'WhatsApp';
+  if (value.startsWith('mobile push')) return value.replace(/^mobile push/, 'Phone push');
+  return value;
 }
 
 export function readAttachmentBuffer(filePath: string, workspacePath: string): { buffer: Buffer; absPath: string; fileName: string; mimeType: string } {

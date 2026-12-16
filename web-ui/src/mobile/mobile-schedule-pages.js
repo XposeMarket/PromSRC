@@ -33,17 +33,20 @@ function _mobileScheduleStatusLabel(s) {
   return 'ACTIVE';
 }
 
+import { scheduleTiming, lastOutcome } from '../components/schedule-timing.js';
 function scheduleCardHtml(s) {
+  const timing = s.raw ? scheduleTiming(s.raw) : '';
+  const outcome = lastOutcome(s.raw || {});
   const statusLabel = _mobileScheduleStatusLabel(s);
   const statusClass = statusLabel.toLowerCase();
   const isQueued = s.status === 'queued';
   const queueReason = isQueued ? String(s.queueReason || '').trim() : '';
   const sessionId = String(s.sessionId || '').trim();
-  const next = s.next && s.next !== '—'
+  const next = statusLabel !== 'PAUSED' && s.enabled !== false && s.next && s.next !== '—'
     ? `<div class="pm-schedule-meta-item">${ICONS.clock}<span><small>Next</small><b>${escapeHtml(s.next)}</b></span></div>`
     : '';
   const last = s.last && s.last !== '—'
-    ? `<div class="pm-schedule-meta-item">${ICONS.clock}<span><small>Last</small><b>${escapeHtml(s.last)}</b></span></div>`
+    ? `<div class="pm-schedule-meta-item">${ICONS.clock}<span><small>Last${outcome ? ` · ${outcome}` : ''}</small><b>${escapeHtml(s.last)}</b></span></div>`
     : '';
   const footLeft = s.assignedTo ? `Assigned to ${s.assignedTo}` : (s.footLeft || '');
   const model = String(s.raw?.model || '').trim();
@@ -61,7 +64,8 @@ function scheduleCardHtml(s) {
         <h3>${escapeHtml(s.name)}</h3>
         <button class="pm-toggle ${s.enabled ? 'on' : ''}" data-toggle aria-label="${s.enabled ? 'Pause' : 'Resume'} schedule"></button>
       </div>
-      <p class="pm-schedule-desc">${escapeHtml(description)}</p>
+      ${timing ? `<p class="pm-schedule-timing">${escapeHtml(timing)}</p>` : ''}
+      ${description ? `<p class="pm-schedule-desc">${escapeHtml(description)}</p>` : ''}
       ${queueReason ? `<p class="pm-schedule-queue-reason">${escapeHtml(queueReason)}</p>` : ''}
       ${next || last ? `<div class="pm-schedule-meta">${next}${last}</div>` : ''}
       <div class="pm-schedule-foot">
@@ -510,6 +514,8 @@ function scheduleSkeletonHtml() {
 }
 
 export async function renderSchedulePage(page, { revalidate = true, navigate } = {}) {
+  ensureMobileStyleOwner('schedule');
+
   try { page.__pmScheduleCleanup?.(); } catch {}
   _closeMobileScheduleActionPopover();
   const initialExtras = `

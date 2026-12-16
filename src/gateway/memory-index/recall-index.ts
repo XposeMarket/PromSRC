@@ -476,6 +476,15 @@ export function reindexRecallMemoryFile(workspacePath: string, absPath: string):
   return true;
 }
 
+/** Read back the exact indexed profile bullet, not merely the writer's return flag. */
+export function verifyProfileRecall(workspacePath: string, marker: string, expected?: string): boolean {
+  if (!/^<!-- m:[a-z0-9]{4,8} -->$/i.test(marker) || !fs.existsSync(recallIndexPath(workspacePath))) return false;
+  const db = openDb(workspacePath);
+  if (!db) return false;
+  const rows = db.prepare("SELECT body FROM recall_fts WHERE path='USER.md' AND source='memory' AND instr(body, ?) > 0 LIMIT 2").all(marker);
+  return expected === undefined ? rows.length === 0 : rows.length === 1 && rows[0].body === expected.replace(/^-\s+/, '').trim();
+}
+
 /** Mark a transcript/note file as changed; it is indexed within a few seconds. */
 export function markRecallDirty(workspacePath: string, absPath: string, delayMs = 3000): void {
   if (!workspacePath || !absPath || process.env.PROMETHEUS_DISABLE_RECALL_INDEX === '1') return;

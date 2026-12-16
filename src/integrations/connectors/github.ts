@@ -215,6 +215,13 @@ export class GitHubConnector extends OAuthConnector {
     return data.items || [];
   }
 
+  async searchIssues(query: string, perPage = 20): Promise<any[]> {
+    const q = /(?:^|\s)(?:is|type):(?:pr|issue)\b/i.test(query) ? query : `${query} is:issue`;
+    const params = new URLSearchParams({ q, per_page: String(perPage) });
+    const data = await this.ghGet(`/search/issues?${params}`);
+    return data.items || [];
+  }
+
   async searchRepos(query: string, perPage = 20): Promise<any[]> {
     const params = new URLSearchParams({ q: query, sort: 'stars', per_page: String(perPage) });
     const data = await this.ghGet(`/search/repositories?${params}`);

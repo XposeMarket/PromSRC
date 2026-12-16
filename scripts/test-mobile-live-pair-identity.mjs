@@ -7,7 +7,7 @@ import { chromium, webkit } from 'playwright';
 const browser = await (process.argv.includes('--chromium') ? chromium : webkit).launch();
 const home = 'https://fixture-home.example', other = 'https://fixture-away.example';
 const pc = { gatewayId:'home-pc', origin:home, name:'Fixture PC', execution:{enabled:true} };
-const files = ['mobile-pairing-page.js', 'mobile-gateway-catalog.js', 'mobile-api.js'];
+const files = ['mobile-pairing-page.js', 'mobile-gateway-catalog.js', 'mobile-api.js', 'inline-previews.js'];
 const stubs = {
   'mobile-shell.js':`export const renderMobileHeader=()=>'',wireHeaderActions=()=>{};`,
   'state.js':`export const API='';`,

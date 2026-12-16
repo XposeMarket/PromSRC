@@ -36,6 +36,34 @@ async function main(): Promise<void> {
     assert.equal(history[0].files?.[0]?.path, attachmentPath);
     assert.deepEqual(history[0].canvasFiles, [attachmentPath]);
     assert.equal(events[0]?.type, 'delivery_notification');
+    // The live event names the durable row so clients paint it, not a copy.
+    assert.equal(events[0]?.messageId, history[0].messageId);
+    assert.equal(events[0]?.historyText, history[0].content);
+
+    // Legacy desktop copies (inlined base64 image, no id) stay out of model history.
+    const { isLegacyInlineDeliveryRow } = await import('./history-reconciliation');
+    const legacyInline = { role: 'assistant', channel: 'web', channelLabel: 'delivery', content: 'Shot\n\n![Shot](data:image/png;base64,iVBORw0KGgoAAAA=)', timestamp: Date.now() };
+    assert.equal(isLegacyInlineDeliveryRow(legacyInline), true);
+    assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, messageId: 'delivery_x' }), false);
+    assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, channelLabel: '' }), false);
+    const { getHistoryForApiCall } = await import('./session');
+    const legacySession = 'legacy_inline_delivery_regression';
+    const keyedShot = { role: 'assistant', messageKind: 'delivery', channelLabel: 'delivery', messageId: 'delivery_shot', content: 'Shot', timestamp: legacyInline.timestamp - 2, files: [{ kind: 'image', path: '/w/shot.png' }], canvasFiles: ['/w/shot.png'] };
+    getSession(legacySession).history = [{ role: 'user', content: 'hi', timestamp: 1 } as any, keyedShot as any, legacyInline as any];
+    assert.equal(getHistoryForApiCall(legacySession).some((msg: any) => /data:image/.test(String(msg.content || ''))), false, 'a covered copy stays out of model history');
+    getSession(legacySession).history = [{ role: 'user', content: 'hi', timestamp: 1 } as any, legacyInline as any];
+    assert.equal(getHistoryForApiCall(legacySession).some((msg: any) => /data:image/.test(String(msg.content || ''))), true, 'a sole copy is the only record and is kept');
+
+    // A later batch item publishes the saved row's (first item's) caption.
+    const batchEvents: any[] = [];
+    for (const [i, text] of ['Before and after', 'After only'].entries()) {
+      await deliverToTargets({ sessionId: 'delivery_batch_regression', target: 'mobile', text, attachmentPath, fileName: `b${i}.txt`, mimeType: 'text/plain', batchId: 'regress_batch', batchIndex: i, batchCount: 2, source: 'delivery_send' },
+        { broadcastWS: (event) => batchEvents.push(event) });
+    }
+    const batchNotes = batchEvents.filter((event) => event.type === 'delivery_notification');
+    assert.equal(batchNotes.length, 2);
+    assert.equal(batchNotes[0].messageId, batchNotes[1].messageId);
+    assert.equal(batchNotes[1].historyText, 'Before and after', 'the event names the merged row text, not its own caption');
 
     const screenshotResult = await deliverToTargets({
       sessionId,
@@ -155,6 +183,87 @@ async function main(): Promise<void> {
     const rejected = await deliverToTargets({ sessionId: jobSession, target: 'mobile', text: 'hi' }, { broadcastWS: () => {}, webPush: async () => [{ ok: false }] });
     assert.equal(rejected.ok, false);
     assert.ok(rejected.errors.some((e) => e.startsWith('mobile push: 0/1')), JSON.stringify(rejected));
+
+    // Dec 15 2026: delivery_send from a task run made the desktop invent empty
+    // "Delivered update" chats. Task deliveries must land in the task's evidence
+    // and tell clients which task sent them.
+    // require, not import(): tsx can load an import() target as a second module
+    // instance, and the router's task index cache must see these writes.
+    const { createTask, getEvidenceBusSnapshot, updateTaskStatus } = require('./tasks/task-store') as typeof import('./tasks/task-store');
+    const { taskDeliveryBackfill } = require('./tasks/task-delivery-evidence') as typeof import('./tasks/task-delivery-evidence');
+    const task = createTask({ title: 'PR Steward deploy check', prompt: 'verify', sessionId: 'prom_parent_chat', channel: 'web', plan: [] });
+    const taskEvents: any[] = [];
+    const taskResult = await deliverToTargets({
+      sessionId: `task_${task.id}`,
+      target: 'origin',
+      text: 'Deploy #1133 verified.',
+      source: 'delivery_send',
+    }, { broadcastWS: (event) => taskEvents.push(event) });
+    assert.equal(taskResult.ok, true, JSON.stringify(taskResult));
+    const taskNotice = taskEvents.find((event) => event.type === 'delivery_notification');
+    assert.equal(taskNotice?.taskId, task.id);
+    assert.equal(taskNotice?.taskTitle, 'PR Steward deploy check');
+    assert.ok(taskEvents.some((event) => event.type === 'task_panel_update' && event.taskId === task.id));
+    let bus = getEvidenceBusSnapshot(task.id);
+    assert.equal(bus?.entries.length, 1);
+    assert.equal(bus?.entries[0].category, 'delivery');
+    assert.match(bus?.entries[0].value || '', /^Deploy #1133 verified\.\n\n_Sent via: Prometheus app_$/);
+
+    // A multi-file batch stays one evidence row listing every file.
+    for (const [batchIndex, name] of ['a.png', 'b.png'].entries()) {
+      const filePath = path.join(root, name);
+      fs.writeFileSync(filePath, name, 'utf-8');
+      await deliverToTargets({
+        sessionId: `task_${task.id}`, target: 'web', text: '2 files ready', attachmentPath: filePath, fileName: name,
+        mimeType: 'text/plain', batchId: 'task-batch', batchIndex, batchCount: 2,
+      }, { broadcastWS: () => {} });
+    }
+    bus = getEvidenceBusSnapshot(task.id);
+    assert.equal(bus?.entries.length, 2);
+    assert.match(bus?.entries[1].value || '', /Files: a\.png, b\.png/);
+
+    // History backfill shows pre-existing deliveries once, never ones already on the bus.
+    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    const taskHistory = getSession(`task_${task.id}`).history;
+    assert.equal(taskDeliveryBackfill(task.id, taskHistory).length, 0);
+    const legacy = taskDeliveryBackfill(task.id, [...taskHistory, { role: 'assistant', messageKind: 'delivery', messageId: 'delivery_old', content: 'Old update', timestamp: 1, channel: 'web' }]);
+    assert.equal(legacy.length, 1);
+    assert.equal(legacy[0].title, 'Delivered update');
+    assert.match(legacy[0].content, /^Old update/);
+
+    // The chat that spawned a task keeps its own deliveries: no attribution.
+    updateTaskStatus(task.id, 'running');
+    const chatEvents: any[] = [];
+    await deliverToTargets({ sessionId: 'prom_parent_chat', target: 'web', text: 'Main chat update' }, { broadcastWS: (event) => chatEvents.push(event) });
+    assert.equal(chatEvents.find((event) => event.type === 'delivery_notification')?.taskId, undefined);
+    assert.ok(!chatEvents.some((event) => event.type === 'task_panel_update'));
+    assert.equal(getEvidenceBusSnapshot(task.id)?.entries.length, 2);
+
+    // The live run of a scheduled job owns deliveries from its shared job session.
+    const scheduled = createTask({ title: 'X Editor run', prompt: 'post', sessionId: 'auto_job_x_editor', channel: 'web', plan: [], scheduleId: 'job_x_editor' });
+    updateTaskStatus(scheduled.id, 'running');
+    const jobEvents: any[] = [];
+    await deliverToTargets({ sessionId: 'auto_job_x_editor', target: 'web', text: 'Posted 1 draft' }, { broadcastWS: (event) => jobEvents.push(event) });
+    assert.equal(jobEvents.find((event) => event.type === 'delivery_notification')?.taskId, scheduled.id);
+    assert.equal(getEvidenceBusSnapshot(scheduled.id)?.entries.length, 1);
+
+    // A background_ops worker delivers into the chat that spawned it.
+    const bgEvents: any[] = [];
+    await deliverToTargets({ sessionId: 'background_bg_regression', target: 'origin', text: 'Worker finding' }, {
+      broadcastWS: (event) => bgEvents.push(event),
+      resolveBackgroundSpawner: (id) => (id === 'bg_regression' ? 'prom_spawner_chat' : undefined),
+    });
+    const bgNotice = bgEvents.find((event) => event.type === 'delivery_notification');
+    assert.equal(bgNotice?.sessionId, 'prom_spawner_chat');
+    assert.equal(bgNotice?.taskId, undefined);
+    await new Promise<void>((resolve) => setTimeout(resolve, 650));
+    assert.equal(getSession('prom_spawner_chat').history.at(-1)?.content, 'Worker finding');
+    assert.ok(!fs.existsSync(path.join(root, '.prometheus', 'sessions', 'background_bg_regression.json')));
+
+    // Unknown non-task sessions get a real label instead of "Delivered update".
+    const agentEvents: any[] = [];
+    await deliverToTargets({ sessionId: 'subagent_chat_pr_steward', target: 'web', text: 'Steward note' }, { broadcastWS: (event) => agentEvents.push(event) });
+    assert.equal(agentEvents.find((event) => event.type === 'delivery_notification')?.sessionTitle, 'Agent: pr steward');
 
     console.log('delivery router reconnect regression passed');
   } finally {

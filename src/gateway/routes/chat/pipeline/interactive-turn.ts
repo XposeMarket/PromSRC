@@ -332,7 +332,12 @@ export async function runInteractiveTurn(
     }
     upstreamSendSSE(event, streamData);
   };
+  // Bound at the server write, never inferred from a neighboring turn or client timestamps.
+  const taskStream = localMainChatStream || existingMainChatStream;
+  const taskTurnIdentity = flags?.runtimeId && taskStream?.streamId && taskStream.runtimeId === flags.runtimeId
+    ? { taskTurnRuntimeId: flags.runtimeId, taskTurnStreamId: taskStream.streamId } : {};
   const userMsg = {
+    ...taskTurnIdentity,
     role: 'user' as const,
     content: message,
     timestamp: Date.now(),
@@ -346,6 +351,9 @@ export async function runInteractiveTurn(
     ...(isGoalContinuationTurn ? { channel: 'system' as const, channelLabel: 'goal' } : {}),
     ...(Array.isArray(attachmentPreviews) && attachmentPreviews.length ? { attachmentPreviews } : {}),
   };
+  if (personalReferenceOwnerTurn && !isSubagentChatSession && !isSyntheticRestartRecovery && !isSupervisionLoop && !message.startsWith('/')) {
+    require('../../../brain-learning/intake').startEpisode(turnTiming, sessionId, message, userMsg.timestamp);
+  }
   const assistantRequestIdentity = normalizeClientRequestId(requestMeta?.clientRequestId)
     ? { clientRequestId: normalizeClientRequestId(requestMeta?.clientRequestId) }
     : {};
@@ -854,7 +862,7 @@ export async function runInteractiveTurn(
     : 0;
   const packetStatus = abortSignal?.aborted
     ? 'aborted'
-    : result.usageLimitPaused || /^\s*error:/i.test(String(result.text || ''))
+    : result.terminalFailure || result.usageLimitPaused || /^\s*error:/i.test(String(result.text || ''))
       ? 'failed'
       : 'completed';
   // An abort is not always the user. A gateway restart/drain (planned by this
@@ -895,8 +903,8 @@ export async function runInteractiveTurn(
         toolState: toolLogText,
         progressState: packetToolActions.slice(-6).join('\n'),
         uncertainties: packetUncertainties,
-        pendingTasks: packetStatus === 'aborted' ? ['Resume the user request from this packet after verifying the interrupted boundary.'] : [],
-        continueFromHere: packetStatus === 'aborted'
+        pendingTasks: packetStatus === 'aborted' || result.emptyResponseExhausted ? ['Resume the user request from this packet after verifying the interrupted boundary.'] : [],
+        continueFromHere: packetStatus === 'aborted' || result.emptyResponseExhausted
           ? 'Resume from the completed observations, then verify the interrupted boundary before repeating it.'
           : 'Use these findings and decisions as the starting state for the next related turn.',
         abortReason: packetStatus === 'aborted' ? packetAbortCause : undefined,
@@ -996,6 +1004,7 @@ export async function runInteractiveTurn(
     addMessage(sessionId, {
       role: 'assistant',
       ...assistantRequestIdentity,
+      ...taskTurnIdentity,
       ...chatSteerContinuationIdentity,
       ...goalMessageIdentity,
       ...threadSupervisionMessageIdentity,
@@ -1047,6 +1056,7 @@ export async function runInteractiveTurn(
     addMessage(sessionId, {
       role: 'assistant',
       ...assistantRequestIdentity,
+      ...taskTurnIdentity,
       ...chatSteerContinuationIdentity,
       ...goalMessageIdentity,
       ...threadSupervisionMessageIdentity,

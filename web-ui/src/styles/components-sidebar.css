@@ -1097,6 +1097,45 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-snooze-btn):
 }
 /* 100% is the ink's natural width; 100cqi is the available title width.
    With no overflow the gradient has zero length, even for an exact fit. */
+#sidebar .chat-session-item button.job-item-title {
+  appearance: none;
+  text-align: start;
+  cursor: pointer;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+}
+#sidebar .chat-session-item button.job-item-title:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  border-radius: 4px;
+  white-space: normal;
+}
+#sidebar button.job-item-title:focus-visible .sidebar-title-ink {
+  width: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  mask-image: none;
+}
+#sidebar .chat-session-item:is(.active, .is-needs-you) .sidebar-title-ink { font-weight: 600; }
+#sidebar .section-title { text-transform: none; letter-spacing: .012em; }
+#sidebar .brand .p1-ligature {
+  width: 34px;
+  height: 30px;
+  flex: none;
+  margin-inline: 3px;
+  color: var(--sidebar-text, var(--text));
+  transform: skewX(-12deg);
+}
+#sidebar .sidebar-section:is(#sidebar-pinned-section, #sidebar-projects-section, #sidebar-sessions-section) > .section-title {
+  margin-block-end: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sidebar-text, var(--text));
+}
 #sidebar .sidebar-title-ink {
   display: block;
   width: max-content;
@@ -1168,6 +1207,66 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
 .priority-section-count .attn-spinner { margin: 0 4px 0 0; vertical-align: -1px; }
 @keyframes pmAttnSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .attn-spinner { animation: none; } }
+
+/* Working rows: a highlight travels around the (static, themed) border ring.
+   Only the inner <i> moves, by transform, under a fixed mask, so the motion
+   runs on the compositor. Do not animate --pm-angle or any gradient here:
+   that repainted the whole sidebar every frame (e49240141). Desktop only;
+   the phone drawer keeps its own treatment. */
+.session-working-sheen {
+  display: none;
+}
+.session-working-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+body:not(.pm-mobile-active) .is-working > .session-working-sheen {
+  display: block;
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+}
+body:not(.pm-mobile-active) .is-working > .session-working-sheen > i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 58%,
+    color-mix(in srgb, var(--pm-orange, var(--brand)) 70%, transparent) 74%,
+    color-mix(in srgb, #fff 85%, var(--pm-gold, var(--brand))) 82%,
+    color-mix(in srgb, var(--pm-gold, var(--brand)) 55%, transparent) 88%,
+    transparent 96%
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  animation: pmWorkingSheen 2.8s linear infinite;
+}
+@keyframes pmWorkingSheen {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not(.pm-mobile-active) .is-working > .session-working-sheen > i { animation: none; }
+}
 
 .priority-section-count {
   margin-left: 6px;

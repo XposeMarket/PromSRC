@@ -26,7 +26,7 @@ import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHist
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
-import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
+import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata, visibleChatHistory, withoutVerifiedLegacyDeliveryCopies } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
 import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError, resolveChatModelRouteSource, validateChatModelRoute } from '../../chat/chat-model-route';
 import { createToolObservationsFromResults, formatToolStateSummaryForContext, persistToolResultsAsObservations, readToolObservationSnapshot, readToolObservations, type ToolObservation, type ToolObservationSnapshot } from '../../tool-observations';
@@ -92,7 +92,7 @@ import {
   type RuntimeSteerEvent,
 } from '../../live-runtime-registry';
 import { isLiveRunningRuntime, boundedPositiveInt, sanitizeHistoryForUiResponse, sessionProcessLogFromHistory, sanitizeProcessEntryForUi } from './shared';
-import { estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
+import { prepareMeterSkills, estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
 
 type QueueRecord = { id?: unknown; sessionId?: unknown; createdAt?: unknown };
 type RuntimeRecord = QueueRecord & { kind?: unknown; interruptedAt?: unknown; updatedAt?: unknown };
@@ -638,7 +638,7 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       res.status(400).json({ success: false, error: 'Expected a history array.' });
       return;
     }
-    const rawHistory = req.body.history;
+    const rawHistory = withoutVerifiedLegacyDeliveryCopies(req.body.history, getSession(id).history);
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {
       res.status(409).json({
         success: false,
@@ -861,7 +861,8 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
       ? 500
       : boundedPositiveInt(req.query.processLimit, mobileOptimized ? 120 : 250, 20, mobileOptimized ? 160 : 500);
     const includeToolLog = full || req.query.includeToolLog === '1' || req.query.includeToolLog === 'true';
-    const sourceHistory = (Array.isArray(session.history) ? session.history : []).filter((row) => !isInternalBackgroundResult(row));
+    const storedHistory = Array.isArray(session.history) ? session.history : [];
+    const sourceHistory = visibleChatHistory(storedHistory);
     const initialHistoryPage = full
       ? {
           items: sourceHistory,
@@ -875,7 +876,8 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
             endKey: sourceHistory.length ? historyMessageCursorKey(sourceHistory[sourceHistory.length - 1]) : null,
           },
         }
-      : paginateChatHistory(sessionId, sourceHistory, { limit: historyLimit });
+      // Raw rows, so this page, /history-page and edit offsets share indexes.
+      : paginateChatHistory(sessionId, storedHistory, { limit: historyLimit });
     const responseHistory = sanitizeHistoryForUiResponse(initialHistoryPage.items, {
       historyLimit: 0,
       includeToolLog,
@@ -950,6 +952,10 @@ router.get('/api/sessions/:id/context-window', requireSafeSessionParam, async (r
       res.status(400).json({ error: 'Session id required' });
       return;
     }
+    // Share the sliced startup scan instead of blocking all requests on a cold catalog.
+    await prepareMeterSkills();
+    if (res.destroyed || res.writableEnded) return;
+
     const routeSnapshot = captureChatTurnRouteSnapshot(id).snapshot;
     const profile = routeSnapshot.contextProfile;
     const budget = routeSnapshot.contextBudget;

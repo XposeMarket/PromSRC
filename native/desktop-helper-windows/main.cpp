@@ -385,9 +385,26 @@ void send_keyboard(WORD virtual_key, DWORD flags = 0, WORD scan = 0) {
 }
 
 void type_unicode(const std::wstring& text) {
-  for (const wchar_t ch : text) {
-    send_keyboard(0, KEYEVENTF_UNICODE, static_cast<WORD>(ch));
-    send_keyboard(0, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, static_cast<WORD>(ch));
+  // One SendInput call per chunk: Windows inserts the events serially and does
+  // not intersperse the user's own mouse/keyboard input, so a click mid-typing
+  // cannot move focus halfway through and send the rest to another window.
+  constexpr size_t chunk = 2048;  // characters per batch (2 events each)
+  for (size_t start = 0; start < text.size(); start += chunk) {
+    const size_t end = std::min(text.size(), start + chunk);
+    std::vector<INPUT> inputs;
+    inputs.reserve((end - start) * 2);
+    for (size_t i = start; i < end; ++i) {
+      INPUT down{};
+      down.type = INPUT_KEYBOARD;
+      down.ki.wScan = static_cast<WORD>(text[i]);
+      down.ki.dwFlags = KEYEVENTF_UNICODE;
+      INPUT up = down;
+      up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+      inputs.push_back(down);
+      inputs.push_back(up);
+    }
+    const UINT sent = SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    if (sent != inputs.size()) throw std::runtime_error("SendInput(text) was blocked after " + std::to_string(sent / 2 + start) + " characters");
   }
 }
 
@@ -1547,8 +1564,10 @@ int wmain(int argc, wchar_t* argv[]) {
     auto coordinate=[&](const char* x,const char* y){return POINT{static_cast<LONG>(number_field(line,x,0)),static_cast<LONG>(number_field(line,y,0))};};
     auto receipt=[&](std::string response,POINT p,HWND expected=nullptr){
       if(!number_field(line,"cua",0)||response.find("\"ok\":true")==std::string::npos||response.empty()||response.back()!='}')return response;
-      HWND root=GetAncestor(WindowFromPoint(p),GA_ROOT);if(!root||root!=GetForegroundWindow()||(expected&&expected!=root))return response;
-      const bool clicked = method=="click" || method=="click_current" || method=="bg_click";
+      // With a known target (background actions) the target only has to be visible at the point;
+      // otherwise the point must be on the foreground window.
+      HWND root=GetAncestor(WindowFromPoint(p),GA_ROOT);if(!root||(expected?expected!=root:root!=GetForegroundWindow()))return response;
+      const bool clicked = method=="click" || method=="click_current" || method=="bg_click" || (method=="show_cursor_overlay" && number_field(line,"clicked",0)!=0);
       const bool ringOnly = number_field(line,"cua",0)==2; // Opt-in activity presenter already owns the arrow.
       if (!ringOnly || clicked) show_overlay(p,root,clicked,ringOnly);
       response.pop_back();return response+",\"cua\":{\"handle\":"+std::to_string(reinterpret_cast<intptr_t>(root))+",\"x\":"+std::to_string(p.x)+",\"y\":"+std::to_string(p.y)+"}}";
@@ -1673,8 +1692,12 @@ int wmain(int argc, wchar_t* argv[]) {
       } else if (method == "user_input_state") {
         write_result(id, user_input_state());
       } else if (method == "show_cursor_overlay") {
-        show_overlay(POINT{static_cast<LONG>(number_field(line, "x", 0)), static_cast<LONG>(number_field(line, "y", 0))});
-        write_result(id, "{\"ok\":true}");
+        // Pointer for non-pointer actions (typing, UI Automation invokes). No input is sent.
+        const POINT pt = coordinate("x", "y");
+        const HWND target = reinterpret_cast<HWND>(static_cast<intptr_t>(number_field(line, "handle", 0)));
+        const HWND root = target && IsWindow(target) ? GetAncestor(target, GA_ROOT) : nullptr;
+        if (!number_field(line, "cua", 0)) show_overlay(pt, root, number_field(line, "clicked", 0) != 0);
+        write_result(id, receipt("{\"ok\":true}", pt, root));
       } else if (method == "press_key") {
         press_key(
           string_field(line, "key"),

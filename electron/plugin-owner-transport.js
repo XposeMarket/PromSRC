@@ -21,7 +21,8 @@ function install(win, gateway, token) {
     const headers = d.requestHeaders;
     if (!win.isDestroyed() && d.webContentsId === contents.id && d.resourceType === 'xhr' &&
         d.frame && d.frame === contents.mainFrame && isTrustedRendererUrl(d.frame.url, gateway) &&
-        isTrustedRendererUrl(d.url, gateway) && pluginOwnerRoute(d.method, new URL(d.url).pathname)) {
+        isTrustedRendererUrl(d.url, gateway) && (pluginOwnerRoute(d.method, new URL(d.url).pathname) ||
+          (d.method === 'POST' && new URL(d.url).pathname === '/api/chat'))) {
       const key = Object.keys(headers).find(k => k.toLowerCase() === 'cookie') || 'Cookie';
       headers[key] = [headers[key], `prom_sa_owner=${token}`].filter(Boolean).join('; ');
     }

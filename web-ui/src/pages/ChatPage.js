@@ -2,9 +2,13 @@ import { contextCredit, paintCredit } from '../components/context-credits.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
+import { ignoresComposerKey, sendsChat } from '../features/chat/composer-keys.js';
+import { createPastedAttachments } from '../features/chat/pasted-attachments.js';
+import { mixedPasteChoice, offerPasteChoice } from '../features/chat/mixed-paste.js';
 import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle } from '../mobile/mobile-reasoning-summary-fold.js';
@@ -24,6 +28,7 @@ import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { observeShellState, syncChatWelcomeState, syncRightPanelDockState } from '../features/shell/shell-state.js';
 import { renderSourcePills } from '../cards/index.js';
 import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, visualRowAdoption } from '../utils.js';
+import { markdownBodyHtml } from '../markdown-provisional.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
 import { formatModelDisplayName, formatModelWithReasoning } from '../model-display.js';
 import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
@@ -116,6 +121,7 @@ import {
   mergeBackgroundAgentSteerMessages,
   normalizeBackgroundAgentWork,
   readBackgroundAgentWork,
+  releaseBackgroundAgentWorkQuota,
   resolveBackgroundAgentIdentity,
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
@@ -124,6 +130,7 @@ import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/cha
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
+import { upsertDesktopDeliveryRow, dropVerifiedLegacyDeliveryCopies, deliveryMergeKey, mergeDeliveryRowFiles } from '../features/chat/runtime/desktop-delivery-row.js';
 installToolActivityExpansionPersistence();
 // Paints yield to typing: hold a stream paint until the composer has been idle 150ms,
 // never more than 400ms, so keystrokes are not queued behind a bubble patch (4x tail).
@@ -914,7 +921,7 @@ async function sendSideChatMessage(message = null) {
 }
 
 function handleSideChatInputKeydown(event) {
-  if (event?.key === 'Enter' && !event.shiftKey) {
+  if (sendsChat(event)) {
     event.preventDefault();
     sendSideChatMessage();
   }
@@ -1005,7 +1012,7 @@ async function sendBackgroundAgentSteerMessage(message = null) {
 }
 
 function handleBackgroundAgentInputKeydown(event) {
-  if (event?.key === 'Enter' && !event.shiftKey) {
+  if (sendsChat(event)) {
     event.preventDefault();
     void sendBackgroundAgentSteerMessage();
   }
@@ -2155,6 +2162,8 @@ function getCanvasPanelMaximumWidth() {
 function clampCanvasPanelToWorkspace() {
   const rightPanel = document.getElementById('right-panel');
   if (!rightPanel || !rightPanel.classList.contains('canvas-open')) return false;
+  // A hidden chat column means the panel intentionally fills the workspace.
+  if (document.body?.classList.contains('immersive-center-hidden')) return false;
   const maximumWidth = getCanvasPanelMaximumWidth();
   const currentWidth = rightPanel.getBoundingClientRect().width || rightPanel.offsetWidth || 0;
   if (!Number.isFinite(maximumWidth) || !currentWidth || currentWidth <= maximumWidth) return false;
@@ -4507,9 +4516,14 @@ function shouldHideCenterColumnForImmersivePanels() {
     || Number.parseFloat(rightPanel.style.width)
     || Number.parseFloat(rightPanel.style.minWidth)
     || 0;
+  // Same reserve getCanvasPanelMaximumWidth() keeps, so a panel dragged to its
+  // maximum still leaves the chat column visible instead of hiding it.
   const minimumCenterWidth = isCreativeModeLocked()
     ? CANVAS_CHAT_COLUMN_HARD_MIN_WIDTH
-    : CANVAS_CHAT_COLUMN_MIN_WIDTH;
+    : Math.min(
+      CANVAS_CHAT_COLUMN_MIN_WIDTH,
+      Math.max(CANVAS_CHAT_COLUMN_HARD_MIN_WIDTH, Math.floor(workspaceWidth * 0.46)),
+    );
   return (workspaceWidth - rightPanelWidth) < minimumCenterWidth;
 }
 
@@ -4525,11 +4539,21 @@ function syncCenterColumnVisibility() {
   }
   const rightPanel = document.getElementById('right-panel');
   const workspace = document.getElementById('workspace');
-  if (shouldHide && rightPanel && workspace && isCreativeModeLocked()) {
+  const browserImmersive = canvasOpen && isBrowserCanvasSurfaceActive() && !isCreativeModeLocked();
+  // While the user drags the panel edge, the drag owns the width; the fill or
+  // restore below runs once on release.
+  const dragging = document.getElementById('rp-resize')?.classList.contains('dragging') === true;
+  if (shouldHide && rightPanel && workspace && (isCreativeModeLocked() || (browserImmersive && !dragging))) {
+    // With the chat column hidden, the panel takes the whole workspace. Leaving
+    // it at its old width left a dead gap on the right (browser + open sidebar).
     const workspaceWidth = workspace.getBoundingClientRect().width || workspace.clientWidth || 0;
     if (workspaceWidth) {
       setRightPanelWidth(workspaceWidth, { minimumWidth: 1, preserveChatColumn: false });
     }
+  } else if (!shouldHide && wasHidden && rightPanel && browserImmersive && !dragging) {
+    // The chat column is back (for example the sidebar collapsed): cap the
+    // browser panel to the normal maximum again.
+    clampCanvasPanelToWorkspace();
   } else if (wasHidden && rightPanel && canvasOpen && isCreativeModeLocked()) {
     // Returning the Chat column (for example when the sidebar is collapsed)
     // also restores the normal capped creative width.
@@ -6639,6 +6663,7 @@ function clearQueuedPrompts() {
   updateQueuedPromptUI();
 }
 
+window.refreshBusyComposerCopy = () => { if (window.isThinking) updateQueuedPromptUI(); };
 function updateQueuedPromptUI() {
   const badge = document.getElementById('queued-prompts-indicator');
   const sendBtn = document.getElementById('send-btn');
@@ -6853,25 +6878,56 @@ function sanitizeChatMessageForDurableStorage(msg) {
   return next;
 }
 
+/**
+ * Old builds invented a local "Delivered update" chat for every delivery_send
+ * from a task run or background worker. Those updates now live in the task's
+ * Evidence tab (or the spawning chat), so the leftover stubs are dropped.
+ */
+function isOrphanDeliveryStubSession(session) {
+  return !!session
+    && session.automated === true
+    && String(session.title || '') === 'Delivered update'
+    && /^(task_|background_)/.test(String(session.id || ''));
+}
+
 function sanitizeChatSessionsForStorage(sessions) {
   return Array.isArray(sessions)
-    ? sessions.filter(hasPersistableChatSessionContent).map((session) => sanitizeChatSessionForStorage(session))
+    ? sessions.filter((session) => hasPersistableChatSessionContent(session) && !isOrphanDeliveryStubSession(session)).map((session) => sanitizeChatSessionForStorage(session))
     : [];
 }
 
 let lastSavedChatSessions = null;
+// Full serialization that already went through the quota fallback ladder.
+// Without it the same content re-ran full save -> compact -> minimal on every
+// flush (a ~120 ms freeze every few seconds while the quota stayed full).
+let lastQuotaLimitedChatSessions = null;
+let quotaRetryAfter = 0;
 const chatSessionsSaveScheduler = createSessionPersistenceScheduler({ save: saveChatSessions });
 function scheduleSaveChatSessions(options) { chatSessionsSaveScheduler.schedule(options); }
 function flushChatSessionsSave() { chatSessionsSaveScheduler.flush(); }
 function saveChatSessions() {
   const sanitized = sanitizeChatSessionsForStorage(window.chatSessions);
+  let serialized = null;
   try {
-    const serialized = JSON.stringify(sanitized);
-    if (serialized === lastSavedChatSessions) return;
+    serialized = JSON.stringify(sanitized);
+    if (serialized === lastSavedChatSessions || (serialized === lastQuotaLimitedChatSessions && Date.now() < quotaRetryAfter)) return;
     localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
     lastSavedChatSessions = serialized;
+    lastQuotaLimitedChatSessions = null;
   } catch (err) {
     if (err && (err.name === 'QuotaExceededError' || /quota/i.test(String(err.message || err)))) {
+      lastQuotaLimitedChatSessions = serialized;
+      quotaRetryAfter = Infinity; // A compact save is durable; only total failure needs another attempt.
+      // The background-agent cache is rebuildable from the gateway; shrink it
+      // before truncating the durable session index.
+      if (serialized && releaseBackgroundAgentWorkQuota() > 0) {
+        try {
+          localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
+          lastSavedChatSessions = serialized;
+          lastQuotaLimitedChatSessions = null;
+          return;
+        } catch {}
+      }
       console.warn('[ChatPage] localStorage quota exceeded; saving compact session index without browser frames.');
       const compact = sanitized.map((session) => ({
         ...session,
@@ -6903,6 +6959,7 @@ function saveChatSessions() {
           lastSavedChatSessions = minimalSerialized;
           // Emergency index is durable only; leave live history intact.
         } catch (minimalErr) {
+          quotaRetryAfter = Date.now() + 30_000; // Retry unchanged content on a later flush, not every tick.
           console.error('[ChatPage] unable to persist chat sessions after quota compaction; continuing without local persistence.', minimalErr);
         }
       }
@@ -7116,6 +7173,11 @@ function setDraftChatSession(id = generateSessionId()) {
   // still describe a background chat which is streaming.
   const draftIsThinking = syncActiveSessionRunState();
   if (typeof window.setButtonState === 'function') window.setButtonState(draftIsThinking);
+  // The goal strip and the busy composer copy ("Prom is working. Enter steers
+  // it in...") are composer chrome owned by the previous chat. A draft never
+  // runs through syncActiveChat, so re-render both for the empty session.
+  try { renderMainGoalStrip(); } catch {}
+  try { updateQueuedPromptUI(); } catch {}
   return nextId;
 }
 
@@ -7159,7 +7221,7 @@ function renderAssistantWorkTimer(msg, { active = false, startedAt = 0 } = {}) {
   const traceEntries = active ? [] : desktopWorkflowTraceEntriesForMessage(msg);
   if (!liveTraceHasToolGroup(traceEntries)) return `<div class="assistant-work-timer">${escHtml(label)}</div>`;
   const drawerId = traceDrawerIdForMessage(msg);
-  const open = ensureOpenProcessPanelSet().has(drawerId);
+  const open = completedTraceOpen(drawerId);
   return `<button type="button" class="assistant-work-timer assistant-work-timer--expandable${open ? ' expanded' : ''}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escHtml(drawerId)}" onclick="toggleTraceDrawer('${escHtml(drawerId)}')">
     <span>${escHtml(label)}</span>
     <svg class="assistant-work-timer-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -7260,7 +7322,8 @@ function ensurePromptVariantsForEdit(userIndex) {
 }
 
 function historyForServer(history = window.chatHistory || []) {
-  return (Array.isArray(history) ? history : [])
+  // Covered legacy delivery copies are never written back; a sole copy is kept.
+  return dropVerifiedLegacyDeliveryCopies(Array.isArray(history) ? history : [])
     .filter((msg) => msg && (msg.role === 'user' || isAssistantLikeMessage(msg)))
     .filter(isManualCompactRowPersistable)
     .map((msg) => ({
@@ -7673,7 +7736,7 @@ function normalizeStoredSession(session) {
   const history = reconcileChatHistoryAfterMerge(
     collapseDuplicateAssistantMessages(
       normalizeChatHistoryTimestamps(
-        foldDesktopGatewayRestartCheckpoints(Array.isArray(session?.history) ? session.history : [])
+        foldDesktopGatewayRestartCheckpoints(dropVerifiedLegacyDeliveryCopies(Array.isArray(session?.history) ? session.history : []))
           .filter((msg) => !isInternalChatMessage(msg))
       )
     )
@@ -7769,7 +7832,7 @@ function loadStoredSessionStubsForStartup() {
       return [];
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeStoredSessionStub) : [];
+    return Array.isArray(parsed) ? parsed.filter((entry) => !isOrphanDeliveryStubSession(entry)).map(normalizeStoredSessionStub) : [];
   } catch {
     return [];
   }
@@ -7908,10 +7971,12 @@ function chatSessionSortTime(s) {
   if (typeof window.getSessionSortTime === 'function') {
     try { return Number(window.getSessionSortTime(s)) || 0; } catch {}
   }
+  // Same rank as legacy-desktop-bootstrap getSessionSortTime: a drag rank holds
+  // only until the chat has newer activity.
   const sidebarOrder = Number(s?.sidebarOrder);
-  if (s?.sidebarOrder !== null && s?.sidebarOrder !== undefined && Number.isFinite(sidebarOrder)) return sidebarOrder;
-  const activity = Number(s?.lastMessageAt || s?.lastActiveAt || s?.updatedAt || s?.createdAt || 0) || 0;
-  return activity * 1000;
+  const activity = (Number(s?.lastMessageAt || s?.lastActiveAt || s?.updatedAt || s?.createdAt || 0) || 0) * 1000;
+  if (s?.sidebarOrder !== null && s?.sidebarOrder !== undefined && Number.isFinite(sidebarOrder)) return Math.max(sidebarOrder, activity);
+  return activity;
 }
 
 // Fetch a single session's full history from the server and populate the stub.
@@ -7969,7 +8034,9 @@ async function _loadSessionFromServer(id, options = {}) {
     const historyToMerge = currentHistory === historyRef
       ? currentHistory
       : [...localHistory, ...currentHistory];
-    const mergedHistory = mergeServerAndLocalHistory(historyToMerge, serverHistory);
+    // The gateway already hides covered legacy delivery copies; a cached local
+    // copy is dropped here once its keyed row has merged in.
+    const mergedHistory = dropVerifiedLegacyDeliveryCopies(mergeServerAndLocalHistory(historyToMerge, serverHistory));
     historyRef.splice(0, historyRef.length, ...mergedHistory);
     sess.history = historyRef;
     applyDesktopInitialHistoryPage(sess, s, localHistory.length);
@@ -8184,7 +8251,7 @@ async function loadChatSessions() {
 }
 
 function getActiveMainChatGoal() {
-  const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
+  const sess = (Array.isArray(window.chatSessions) ? window.chatSessions : []).find(s => s.id === window.activeChatSessionId);
   return sess?.mainChatGoal || null;
 }
 
@@ -9389,16 +9456,16 @@ function renderAssistantContent(content, message = null) {
     const bgBody = text.slice(splitAt + bgHeaderMatch[0].length).trim();
     return `
       <div class="msg-staged">
-        ${head ? `<div class="msg-content markdown-body">${renderMd(head, markdownOptions)}</div>` : ''}
+        ${head ? markdownBodyHtml(head, markdownOptions) : ''}
         <details class="msg-stage msg-stage--bg">
           <summary class="msg-stage-title">Background agent response</summary>
-          <div class="msg-content markdown-body">${renderMd(bgBody || 'No background details provided.', markdownOptions)}</div>
+          ${markdownBodyHtml(bgBody || 'No background details provided.', markdownOptions)}
         </details>
       </div>
     `;
   }
   const hasStaged = /(^|\n)(Initial chat|Execution result|Final chat):\s*/i.test(text);
-  if (!hasStaged) return `<div class="msg-content markdown-body">${renderMd(text, markdownOptions)}</div>`;
+  if (!hasStaged) return markdownBodyHtml(text, markdownOptions);
   const chunks = text
     .split(/\n\s*---\s*\n/g)
     .map(s => String(s || '').trim())
@@ -9410,7 +9477,7 @@ function renderAssistantContent(content, message = null) {
     return `
       <div class="msg-stage">
         <div class="msg-stage-title">${escHtml(title)}</div>
-        <div class="msg-content markdown-body">${renderMd(body, markdownOptions)}</div>
+        ${markdownBodyHtml(body, markdownOptions)}
       </div>
     `;
   }).join('');
@@ -12385,15 +12452,25 @@ async function awToggleDetail(headEl) {
 }
 
 async function awLoadTaskDetail(taskId, container) {
+  const key = String(taskId);
+  const state = awTaskComposers.get(key) || { draft: '', pendingText: null };
+  state.draft = container.querySelector('.aw-msg-input')?.value ?? state.draft;
+  state.detail = container;
+  state.loading = true;
+  awTaskComposers.set(key, state);
   container.innerHTML = '<div class="aw-detail-loading">Loading…</div>';
   try {
     const data = await api('/api/bg-tasks/' + encodeURIComponent(taskId));
     const task = (data && data.task) ? data.task : (data || {});
     container.setAttribute('data-loaded', '1');
     container.innerHTML = awRenderTaskDetail(taskId, task);
+    awPaintComposer(container, state);
   } catch (err) {
     container.removeAttribute('data-loaded');
     container.innerHTML = `<div class="aw-detail-loading">Could not load task: ${escHtml(String(err && err.message ? err.message : err))}</div>`;
+  } finally {
+    state.loading = false;
+    if (state.pendingText == null && (!state.draft || container.querySelector('.aw-msg-input'))) awTaskComposers.delete(key);
   }
 }
 
@@ -12432,7 +12509,7 @@ function awRenderTaskDetail(taskId, task) {
   ].filter(Boolean).join('');
 
   const composer = `<div class="aw-msg">
-    <input type="text" class="aw-msg-input" placeholder="Message this task's agent…" onkeydown="if(event.key==='Enter'){awSendTaskMessage(${idArg}, this);}">
+    <input type="text" class="aw-msg-input" placeholder="Message this task's agent…" onkeydown="if(window.pmSendsChat(event)){event.preventDefault();awSendTaskMessage(${idArg}, this);}">
     <button class="aw-act" onclick="awSendTaskMessage(${idArg}, this)">Send</button>
   </div>`;
 
@@ -12461,24 +12538,46 @@ async function awTaskAction(taskId, action, btn) {
   }
 }
 
-async function awSendTaskMessage(taskId, el) {
-  const detail = el && el.closest('.aw-detail');
-  const input = detail ? detail.querySelector('.aw-msg-input') : null;
-  const message = input ? String(input.value || '').trim() : '';
-  if (!message) return;
-  try {
-    if (input) input.disabled = true;
-    const res = await api('/api/bg-tasks/' + encodeURIComponent(taskId) + '/message', {
-      method: 'POST',
-      body: JSON.stringify({ message }),
-    });
-    if (input) { input.value = ''; input.disabled = false; }
-    showToast?.(res && res.resumed ? 'Message sent — task resumed' : 'Message sent', taskId, 'success', 3000);
-    if (detail) { detail.removeAttribute('data-loaded'); await awLoadTaskDetail(taskId, detail); }
-  } catch (err) {
-    if (input) input.disabled = false;
-    showToast?.('Message failed', String(err && err.message ? err.message : err), 'error', 4000);
+// Keep the draft outside the controls while a send or detail refresh owns it.
+const awTaskComposers = new Map();
+function awPaintComposer(detail, state) {
+  const input = detail.querySelector('.aw-msg-input');
+  const button = detail.querySelector('.aw-msg .aw-act');
+  if (input) {
+    input.value = state.draft;
+    input.disabled = state.pendingText != null;
   }
+  if (button) button.disabled = state.pendingText != null;
+}
+async function awSendTaskMessage(taskId, el) {
+  const key = String(taskId || '');
+  const state = awTaskComposers.get(key) || {};
+  if (!key || state.pendingText != null) return;
+  const detail = el?.closest('.aw-detail');
+  const draft = detail?.querySelector('.aw-msg-input')?.value || '';
+  const message = draft.trim();
+  if (!message) return;
+  Object.assign(state, { draft, pendingText: draft, detail });
+  awTaskComposers.set(key, state);
+  awPaintComposer(detail, state);
+  let res, sent = false;
+  try {
+    res = await api('/api/bg-tasks/' + encodeURIComponent(taskId) + '/message', {
+      method: 'POST', body: JSON.stringify({ message }),
+    });
+    sent = true;
+  } catch (err) {
+    showToast?.('Message failed', String(err && err.message ? err.message : err), 'error', 4000);
+  } finally {
+    const visible = state.detail.querySelector('.aw-msg-input')?.value ?? state.draft;
+    state.draft = visible === state.pendingText ? (sent ? '' : state.pendingText) : visible || (sent ? '' : state.pendingText);
+    state.pendingText = null;
+    awPaintComposer(state.detail, state);
+    if (!state.loading) awTaskComposers.delete(key);
+  }
+  if (!sent) return;
+  showToast?.(res && res.resumed ? 'Message sent — task resumed' : 'Message sent', taskId, 'success', 3000);
+  if (!state.loading) { state.detail.removeAttribute('data-loaded'); await awLoadTaskDetail(taskId, state.detail); }
 }
 
 function renderArtifacts(artifacts) {
@@ -12715,9 +12814,11 @@ function renderFileChangesGroup(data, options = {}) {
   const label = String(options.label || '').trim();
   const checkpointAction = renderWorkspaceCheckpointAction(options.checkpoint || data.checkpoint);
   return `
-    <div class="file-changes-card">
+    <details class="p1-change-log"${options.expanded ? ' open' : ''}>
+      <summary>${label ? `${escHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</summary>
+      <div class="file-changes-card">
       <div class="file-changes-head">
-        <strong>${label ? `${escHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</strong>
+        <strong>Changes</strong>
         <span class="file-changes-actions">${checkpointAction}<span class="file-changes-total"><span class="ins">+${data.summary.insertions}</span><span class="del">-${data.summary.deletions}</span></span></span>
       </div>
       <div class="file-change-list">
@@ -12729,7 +12830,8 @@ function renderFileChangesGroup(data, options = {}) {
           </details>
         ` : ''}
       </div>
-    </div>
+      </div>
+    </details>
   `;
 }
 
@@ -12741,9 +12843,9 @@ function renderFileChanges(fileChanges, options = {}) {
   const groups = normalizeFileChangeGroups(payload);
   const checkpoint = normalizeWorkspaceCheckpoint(payload?.checkpoint);
   if (groups.length) {
-    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
+    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { expanded: !options.parentTurn, label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return renderFileChangesGroup(normalizeFileChangesPayload(payload));
+  return renderFileChangesGroup(normalizeFileChangesPayload(payload), { expanded: !options.parentTurn });
 }
 
 function confirmWorkspaceCheckpointRestore(checkpointId) {
@@ -13853,12 +13955,16 @@ function liveTraceHasReasoning(entries) {
   });
 }
 
+const manualTraceClosures = new Set();
+function completedTraceOpen(id) {
+  return ensureOpenProcessPanelSet().has(id) || (document.documentElement.dataset.chatActivity === 'expanded' && !manualTraceClosures.has(id));
+}
 function renderCompletedAssistantTraceDrawer(msg) {
   const entries = desktopWorkflowTraceEntriesForMessage(msg);
   // Reasoning-only traces (no tool calls) must survive, matching main chat.
   if (!liveTraceHasToolGroup(entries) && !liveTraceHasReasoning(entries)) return '';
   const id = traceDrawerIdForMessage(msg);
-  const open = ensureOpenProcessPanelSet().has(id);
+  const open = completedTraceOpen(id);
   return `<div id="${escHtml(id)}" class="assistant-trace-drawer${open ? ' open' : ''}">
     ${renderLiveTurnTrace(entries, { streaming: false })}
   </div>`;
@@ -14698,7 +14804,7 @@ function renderUnifiedDesktopComposerHtml(options = {}) {
   </div>`;
 }
 
-function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
+async function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
   const input = document.getElementById(String(inputId || '').trim());
   if (!input) return;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -14719,7 +14825,7 @@ function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
   const recognition = new SpeechRecognition();
   const state = { recognition, active: true };
   states[key] = state;
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.interimResults = false;
   recognition.continuous = false;
   button?.classList.add('recording', 'active');
@@ -14744,7 +14850,7 @@ function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
     button?.classList.remove('recording', 'active');
   };
   try {
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     delete states[key];
     button?.classList.remove('recording', 'active');
@@ -14836,6 +14942,8 @@ function renderSplitPaneWelcomeHtml(projectWelcome = null) {
 
 // New-chat landing (F2): rows open Tasks; data refreshes each time a new chat renders (30s cache).
 function openNewChatGlanceTarget(event) {
+  const sid = event.target?.closest?.('[data-glance-session]')?.dataset.glanceSession;
+  if (sid) return openPrometheusThreadLink(sid);
   if (glanceTarget(event) && typeof window.setMode === 'function') window.setMode('bgtasks');
 }
 window.openNewChatGlanceTarget = openNewChatGlanceTarget;
@@ -15265,6 +15373,8 @@ function renderChatMessages() {
   const _approvalProcessState = captureApprovalProcessState();
   const _approvalDetailsState = captureApprovalDetailsState();
   const _timelineScroll = captureKeyedScrollState(container, container);
+  const keepChatPlace = window.isThinking && container.childElementCount > 0 && document.documentElement.dataset.chatFollow === 'manual';
+  if (keepChatPlace) container.__promHoldBottomCancel?.();
   syncAssistantWorkTimer();
   updateSideChatChrome();
   renderBackgroundSpawnDock();
@@ -15288,7 +15398,7 @@ function renderChatMessages() {
   const mainTimelineKey = `desktop:main:${window.activeChatSessionId}`;
   const mainTimeline = desktopTimelineController.select(mainTimelineKey, allTimelineEntries, {
     ...paneBudgets.main,
-    followTail: !window.chatMessagesUserScrolledUp,
+    followTail: !keepChatPlace && !window.chatMessagesUserScrolledUp,
     pinnedKeys: _timelineScroll.pinnedKeys,
     hidden: document.hidden === true,
   });
@@ -15389,8 +15499,8 @@ function renderChatMessages() {
   container.classList.remove('side-chat-split-shell');
   reconcileKeyedTimelineRows(container, mainHtml, {
     scroller: container,
-    scrollState: _timelineScroll,
-    followBottom: !window.chatMessagesUserScrolledUp,
+    scrollState: keepChatPlace ? {..._timelineScroll,nearBottom:false} : _timelineScroll,
+    followBottom: !keepChatPlace && !window.chatMessagesUserScrolledUp,
     setContents: setInnerHTMLPreservingVisuals,
     ...visualRowAdoption,
   });
@@ -15790,7 +15900,7 @@ function patchStreamingChatBubble(sessionId) {
   }
   const content = bubble?.querySelector('[data-live-stream-content]');
   if (!content) return false;
-  const shouldFollow = (list.scrollHeight - (list.scrollTop + list.clientHeight)) <= 60;
+  const shouldFollow = document.documentElement.dataset.chatFollow !== 'manual' && (list.scrollHeight - (list.scrollTop + list.clientHeight)) <= 60;
   // Parse off-document without starting image loads for discarded stream frames.
   const stagingDocument = document.createElement('template').content?.ownerDocument || document;
   const nextContent = stagingDocument.createElement('div');
@@ -16517,6 +16627,8 @@ function chatMessageMergeKey(msg) {
   if (!msg || typeof msg !== 'object') return '';
   const manualCompactKey = manualCompactMergeKey(msg);
   if (manualCompactKey) return manualCompactKey;
+  const deliveryKey = deliveryMergeKey(msg);
+  if (deliveryKey) return deliveryKey;
   const role = String(msg.role || '');
   const content = String(msg.content || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const bucket = Math.floor(Number(msg.timestamp || 0) / 5000);
@@ -16549,6 +16661,10 @@ function assistantContentMergeKey(msg) {
   if (!isAssistantLikeMessage(msg)) return '';
   if (isManualCompactRow(msg)) return '';
   if (msg?.workflowGroupId || msg?.workflowPart) return '';
+  // Keyed deliveries merge by gateway id: two deliveries with the same caption
+  // stay two rows, and one delivery with a changed caption stays one row.
+  const deliveryKey = deliveryMergeKey(msg);
+  if (deliveryKey) return deliveryKey;
   const content = String(msg?.content || '').replace(/\s+/g, ' ').trim();
   return content ? `assistant|${content}` : '';
 }
@@ -16801,6 +16917,7 @@ function mergeChatMessageMetadata(target, source) {
   };
   mergeTraceField('processEntries', 500);
   mergeTraceField('liveTraceEntries', 500);
+  mergeDeliveryRowFiles(target, source);
   if (!target.toolLog && source.toolLog) target.toolLog = source.toolLog;
   if (!target.thinking && source.thinking) target.thinking = source.thinking;
   if (Array.isArray(source.artifacts) && source.artifacts.length && !target.artifacts?.length) target.artifacts = source.artifacts;
@@ -16894,6 +17011,8 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
       const richer = chatMessageRichnessScore(msg) > chatMessageRichnessScore(existingByContent) ? msg : existingByContent;
       const leaner = richer === msg ? existingByContent : msg;
       mergeChatMessageMetadata(richer, leaner);
+      // The gateway's saved text wins for a keyed delivery (merged batch caption).
+      if (source === 'server' && deliveryMergeKey(msg)) richer.content = msg.content;
       if (richer !== existingByContent) {
         const idx = merged.indexOf(existingByContent);
         if (idx >= 0) merged[idx] = richer;
@@ -17601,6 +17720,11 @@ function toggleTraceDrawer(id) {
   el.classList.toggle('open', shouldOpen);
   if (shouldOpen) set.add(id);
   else set.delete(id);
+  if (shouldOpen) manualTraceClosures.delete(id);
+  else if (document.documentElement.dataset.chatActivity === 'expanded') {
+    if (manualTraceClosures.size >= 500) manualTraceClosures.delete(manualTraceClosures.values().next().value);
+    manualTraceClosures.add(id);
+  }
   const btn = Array.from(document.querySelectorAll('.assistant-work-timer--expandable'))
     .find((candidate) => candidate.getAttribute('aria-controls') === id);
   if (btn) {
@@ -17800,6 +17924,27 @@ function renderSkillTriggerIcon() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.7 5.2L19 10l-5.3 1.8L12 17l-1.7-5.2L5 10l5.3-1.8L12 3z"/><path d="M19 16l.7 2.1L22 19l-2.3.9L19 22l-.7-2.1L16 19l2.3-.9L19 16z"/></svg>`;
 }
 
+// The related-skills pill always spans exactly the composer row, whatever the
+// chat column width (browser panel open, sidebar open, narrow window).
+let skillTriggerPillGeometryObserver = null;
+function syncSkillTriggerPillGeometry() {
+  const pill = document.getElementById('chat-skill-trigger-pill');
+  if (!pill || pill.style.display === 'none') return;
+  const row = pill.parentElement?.querySelector(':scope > .chat-input-row');
+  const host = pill.offsetParent;
+  if (!row || !host) return;
+  const rowRect = row.getBoundingClientRect();
+  const hostRect = host.getBoundingClientRect();
+  if (!rowRect.width) return;
+  pill.style.setProperty('--skill-pill-left', `${Math.round(rowRect.left - hostRect.left - (host.clientLeft || 0))}px`);
+  pill.style.setProperty('--skill-pill-width', `${Math.round(rowRect.width)}px`);
+  if (!skillTriggerPillGeometryObserver && typeof ResizeObserver === 'function') {
+    skillTriggerPillGeometryObserver = new ResizeObserver(() => syncSkillTriggerPillGeometry());
+    skillTriggerPillGeometryObserver.observe(row);
+    skillTriggerPillGeometryObserver.observe(host);
+  }
+}
+
 function hideSkillTriggerPill() {
   const pill = document.getElementById('chat-skill-trigger-pill');
   if (!pill) return;
@@ -17912,6 +18057,7 @@ function renderSkillTriggerPill(value = '') {
   });
 
   pill.style.display = 'flex';
+  syncSkillTriggerPillGeometry();
   if (shouldPop) {
     pill.classList.remove('pop');
     void pill.offsetWidth;
@@ -19434,6 +19580,7 @@ function clearChat() {
 
 // Enter to send, Shift+Enter for newline
 document.getElementById('chat-input').addEventListener('keydown', e => {
+  if (ignoresComposerKey(e)) return;
   const input = e.currentTarget;
     const skillSuggestions = getSkillComposerSuggestions(input);
   const suggestions = skillSuggestions.length ? skillSuggestions : getSlashCommandSuggestions(input);
@@ -19470,7 +19617,7 @@ document.getElementById('chat-input').addEventListener('keydown', e => {
     clearActiveSlashCommand({ focus: false });
     return;
   }
-  if (e.key === 'Enter' && !e.shiftKey) {
+  if (sendsChat(e, true)) {
     e.preventDefault();
     stopComposerTranscription({ refocus: false });
     sendChat(null, busySendOptionsForKey(e));
@@ -22340,13 +22487,13 @@ function stopComposerTranscription(options = {}) {
   if (options.refocus !== false) document.getElementById('chat-input')?.focus();
 }
 
-function startComposerTranscriptionCycle(Recognition) {
+async function startComposerTranscriptionCycle(Recognition) {
   if (!composerTranscriptionEnabled || composerTranscriptionRecognition) return;
   try {
     const recognition = new Recognition();
     const generation = composerTranscriptionGeneration;
     composerTranscriptionRecognition = recognition;
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = voiceInput.language();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onstart = () => {
@@ -22385,7 +22532,7 @@ function startComposerTranscriptionCycle(Recognition) {
         startComposerTranscriptionCycle(Recognition);
       }, 140);
     };
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     composerTranscriptionRecognition = null;
     composerTranscriptionEnabled = false;
@@ -22408,7 +22555,7 @@ function toggleComposerTranscription() {
   composerTranscriptionFinalText = '';
   composerTranscriptionEnabled = true;
   composerTranscriptionGeneration += 1;
-  showToast('Listening', 'Dictation is writing into the chat box. Press Enter to send.', 'info', 2000);
+  showToast('Listening', 'Dictation is writing into the chat box. Use Send when ready.', 'info', 2000);
   startComposerTranscriptionCycle(Recognition);
 }
 
@@ -22508,7 +22655,7 @@ function getRecorderMimeType() {
   return candidates.find((type) => window.MediaRecorder?.isTypeSupported?.(type)) || '';
 }
 
-function toggleBrowserDictation() {
+async function toggleBrowserDictation() {
   const Recognition = getSpeechRecognitionCtor();
   if (!Recognition) {
     showDesktopVoiceStatus('Voice dictation unavailable', 'This browser does not expose SpeechRecognition.', 'error');
@@ -22525,7 +22672,7 @@ function toggleBrowserDictation() {
   voiceRecognition = new Recognition();
   voiceRecognition.continuous = true;
   voiceRecognition.interimResults = true;
-  voiceRecognition.lang = navigator.language || 'en-US';
+  voiceRecognition.lang = voiceInput.language();
   voiceRecognition.onstart = () => {
     if (!voiceDictationEnabled) {
       try { voiceRecognition?.stop?.(); } catch {}
@@ -22566,7 +22713,7 @@ function toggleBrowserDictation() {
     // Composer dictation only writes text; it never starts a spoken chat turn.
   };
   try {
-    voiceRecognition.start();
+    await voiceInput.startRecognition(voiceRecognition);
   } catch (err) {
     setVoiceDictationState(false);
     showDesktopVoiceStatus('Dictation could not start', String(err?.message || err), 'error');
@@ -22663,7 +22810,7 @@ async function startXaiStreamingDictation() {
   voiceDictationFinalText = '';
   xaiStreamingDictationFinalText = '';
   xaiStreamingDictationInterimText = '';
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await voiceInput.capture({ audio: true });
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const audioContext = new AudioCtx({ sampleRate: 16000 });
   const source = audioContext.createMediaStreamSource(stream);
@@ -22767,7 +22914,8 @@ async function transcribeBackendRecording(blob, recordingContext) {
   if (!recordingContext || !voiceDictationEnabled) return;
   const { epoch, sessionId } = recordingContext;
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
-  const provider = 'auto';
+  const provider = recordingContext.provider;
+  if (!['openai','xai','auto'].includes(provider)) throw Error('Choose a transcription provider first.');
   const audioBase64 = await blobToBase64(blob);
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId || !voiceDictationEnabled) return;
   const response = await fetch('/api/voice/transcribe', {
@@ -22775,6 +22923,7 @@ async function transcribeBackendRecording(blob, recordingContext) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       provider,
+      transcriptionRevision: recordingContext.transcriptionRevision,
       audioBase64,
       mimeType: blob.type || backendVoiceMimeType || 'audio/webm',
       filename: `prometheus-voice-${Date.now()}.webm`,
@@ -22785,7 +22934,7 @@ async function transcribeBackendRecording(blob, recordingContext) {
   if (!response.ok || data?.success === false) throw new Error(data?.error || `Transcription failed (${response.status})`);
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId || !voiceDictationEnabled) return;
   appendDictationText(data.text || '');
-  if (data.text) showDesktopVoiceStatus('Transcribed', `${provider.toUpperCase()} wrote into the chat box.`, 'success', 1800);
+  if (data.text) showDesktopVoiceStatus('Transcribed', `${data.provider === 'xai' ? 'xAI' : 'OpenAI'} wrote into the chat box.`, 'success', 1800);
   else showDesktopVoiceStatus('No speech detected', '', 'info', 1800);
 }
 
@@ -22812,8 +22961,18 @@ async function toggleBackendDictation(options = {}) {
     showDesktopVoiceStatus('Voice provider not configured', `${selected?.label || voiceSttProvider} needs its API key on the gateway.`, 'error');
     return;
   }
+  const epoch = dictationEpoch, sessionId = window.activeChatSessionId;
+  const pinned = ['xai','openai'].includes(voiceSttProvider) ? voiceSttProvider : '';
+  const route = pinned ? {mode:pinned} : (await api('/api/voice/transcription-choice',{cache:'no-store'}))?.choice;
+  if (!route || (!pinned && !route.revision)) {
+    showDesktopVoiceStatus('Choose a transcription provider', 'Open Settings → Voice before recording. No audio was sent.', 'info');
+    return;
+  }
+  if (!voiceDictationEnabled || epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
+  const routeLabel = route.mode === 'auto' ? 'OpenAI, then xAI if needed' : route.mode === 'xai' ? 'xAI' : 'OpenAI';
+  const transcription = Object.freeze({ provider:route.mode, transcriptionRevision:route.revision });
   const recordingContext = Object.freeze({ sessionId: window.activeChatSessionId, epoch: dictationEpoch });
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await voiceInput.capture({ audio: true });
   if (!voiceDictationEnabled || recordingContext.epoch !== dictationEpoch || recordingContext.sessionId !== window.activeChatSessionId) {
     try { stream.getTracks().forEach((track) => track.stop()); } catch {}
     return;
@@ -22842,15 +23001,15 @@ async function toggleBackendDictation(options = {}) {
     if (!chunks.length) return;
     const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
     try {
-      showDesktopVoiceStatus('Transcribing', `Sending audio to ${selected?.label || voiceSttProvider}.`, 'info', 1600);
-      await transcribeBackendRecording(blob, recordingContext);
+      showDesktopVoiceStatus('Transcribing', `Sending audio to ${routeLabel}.`, 'info', 1600);
+      await transcribeBackendRecording(blob, Object.freeze({ ...recordingContext, ...transcription }));
     } catch (err) {
       showDesktopVoiceStatus('Transcription failed', String(err?.message || err), 'error');
     }
   };
   recorder.start();
   setVoiceDictationState(true);
-  showDesktopVoiceStatus('Recording', `Tap the mic again to transcribe with ${selected?.label || voiceSttProvider}.`, 'info', 2200);
+  showDesktopVoiceStatus('Recording', `Tap the mic again to transcribe with ${routeLabel}.`, 'info', 2200);
 }
 
 function toggleVoiceDictation() {
@@ -24028,8 +24187,8 @@ function beginImplicitRealtimeUtteranceIfSubmitted() {
   realtimeDraftInterimText = '';
 }
 
-function startRealtimeDraftRecognition() {
-  if (realtimeDraftRecognition || !realtimeVoiceRepliesEnabled) return;
+async function startRealtimeDraftRecognition() {
+  if (realtimeDraftRecognition || !realtimeVoiceRepliesEnabled || voiceInput.device()) return;
   if (realtimeUsesHoldSpace() && !realtimeHoldSpaceActive) return;
   const Recognition = getSpeechRecognitionCtor();
   if (!Recognition) return;
@@ -24042,7 +24201,7 @@ function startRealtimeDraftRecognition() {
   realtimeDraftRecognition = recognition;
   recognition.continuous = true;
   recognition.interimResults = true;
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.onresult = (event) => {
     if (!realtimeVoiceRepliesEnabled || realtimeVoiceModeEpoch !== epoch || realtimeDraftRecognition !== recognition || getRealtimeWakeGate()) return;
     if (shouldSuppressRealtimeAssistantEchoInput()) return;
@@ -24087,7 +24246,7 @@ function startRealtimeDraftRecognition() {
       setTimeout(startRealtimeDraftRecognition, 180);
     }
   };
-  try { recognition.start(); } catch { realtimeDraftRecognition = null; }
+  try { await voiceInput.startRecognition(recognition); } catch { realtimeDraftRecognition = null; }
 }
 
 function stopRealtimeDraftRecognition() {
@@ -24293,7 +24452,7 @@ async function ensureRealtimeDictationConnection() {
     const clientSecret = extractRealtimeClientSecret(tokenData);
     if (!clientSecret) throw new Error('Realtime transcription client secret was missing from the gateway response.');
 
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await voiceInput.capture({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
@@ -25936,7 +26095,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
       });
     };
 
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const micStream = await voiceInput.capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const micTrack = micStream.getAudioTracks()[0];
     micTrack.enabled = listenMode === 'always_listening';
     pc.addTrack(micTrack, micStream);
@@ -27491,7 +27650,7 @@ async function startXaiRealtimeSession(sessionId, options = {}) {
     //    IMPORTANT: do NOT force the AudioContext sampleRate. On Safari, forcing a
     //    rate that differs from the mic's native rate makes the MediaStream source
     //    emit silence. Use the native rate and downsample to 24k in software.
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const micStream = await voiceInput.capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const micTrack = micStream.getAudioTracks()[0];
     micTrack.enabled = listenMode === 'always_listening';
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -42454,6 +42613,7 @@ function syncChatAttachmentStackVisibility() {
 }
 
 function renderChatFilePills() {
+  document.querySelector('[data-use-paste-text]')?.remove();
   desktopChatRuntime(window.activeChatSessionId)?.replaceAttachments(pendingChatFiles);
   const staging = document.getElementById('chat-file-staging');
   if (!staging) return;
@@ -42591,164 +42751,8 @@ function onChatFileInputChange(event) {
   event.target.value = '';
 }
 
-function getClipboardFileExtension(mimeType = '', fallbackName = '') {
-  const fallbackExt = String(fallbackName || '').split('.').pop().toLowerCase();
-  if (fallbackExt && fallbackExt !== fallbackName.toLowerCase()) return fallbackExt;
-  const type = String(mimeType || '').toLowerCase();
-  if (type.includes('pdf')) return 'pdf';
-  if (type.includes('wordprocessingml')) return 'docx';
-  if (type.includes('msword')) return 'doc';
-  if (type.includes('spreadsheetml')) return 'xlsx';
-  if (type.includes('ms-excel')) return 'xls';
-  if (type.includes('presentationml')) return 'pptx';
-  if (type.includes('ms-powerpoint')) return 'ppt';
-  if (type.includes('zip')) return 'zip';
-  if (type.includes('json')) return 'json';
-  if (type.startsWith('text/')) return 'txt';
-  if (type.includes('jpeg') || type.includes('jpg')) return 'jpg';
-  if (type.includes('webp')) return 'webp';
-  if (type.includes('gif')) return 'gif';
-  if (type.includes('bmp')) return 'bmp';
-  if (type.includes('svg')) return 'svg';
-  if (type.includes('mp4')) return 'mp4';
-  if (type.includes('quicktime')) return 'mov';
-  if (type.includes('x-m4v')) return 'm4v';
-  if (type.includes('webm')) return 'webm';
-  if (type.includes('x-msvideo')) return 'avi';
-  if (type.includes('x-matroska')) return 'mkv';
-  if (type.includes('mpeg')) return 'mpeg';
-  if (type.includes('3gpp')) return '3gp';
-  return '';
-}
-
-function getClipboardImageExtension(mimeType = '') {
-  return getClipboardFileExtension(mimeType) || 'png';
-}
-
-function getClipboardFileKind(file) {
-  const type = String(file?.type || '').toLowerCase();
-  const ext = getClipboardFileExtension(type, file?.name);
-  if (type.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) return 'image';
-  if (type.startsWith('video/') || VIDEO_EXTENSIONS.has(ext)) return 'video';
-  return 'file';
-}
-
-function makePastedAttachmentName(file, index = 0) {
-  const rawName = String(file?.name || '').trim();
-  if (rawName && rawName !== 'image.png' && rawName !== 'video.mp4' && /\.[a-z0-9]+$/i.test(rawName)) return rawName;
-  const kind = getClipboardFileKind(file);
-  const ext = getClipboardFileExtension(file?.type, rawName) || (kind === 'image' ? 'png' : kind === 'video' ? 'mp4' : 'bin');
-  const stamp = new Date().toISOString()
-    .replace(/\.\d+Z$/, '')
-    .replace(/[^\dT]/g, '')
-    .replace('T', '-');
-  const suffix = index > 0 ? `-${index + 1}` : '';
-  const prefix = kind === 'image' ? 'pasted-screenshot' : kind === 'video' ? 'pasted-video' : 'pasted-file';
-  return `${prefix}-${stamp}${suffix}.${ext}`;
-}
-
-function makePastedImageName(file, index = 0) {
-  return makePastedAttachmentName(file, index);
-}
-
-function normalizePastedAttachmentFile(file, index = 0) {
-  if (!file) return null;
-  const type = String(file.type || '').toLowerCase();
-  const kind = getClipboardFileKind(file);
-  if (kind === 'file' && !String(file.name || '').trim()) return null;
-  const name = makePastedAttachmentName(file, index);
-  const ext = getClipboardFileExtension(type, name);
-  const mimeType = file.type || (kind === 'image' ? `image/${ext}` : kind === 'video' ? getMimeType(ext) : '');
-  try {
-    return new File([file], name, {
-      type: mimeType,
-      lastModified: file.lastModified || Date.now(),
-    });
-  } catch {
-    file.name = file.name || name;
-    return file;
-  }
-}
-
-function normalizePastedImageFile(file, index = 0) {
-  const normalized = normalizePastedAttachmentFile(file, index);
-  return getClipboardFileKind(normalized) === 'image' ? normalized : null;
-}
-
-function getClipboardAttachmentFiles(clipboardData) {
-  if (!clipboardData) return [];
-  const files = [];
-  const seen = new Set();
-  // Prefer size+type for clipboard images: Chromium often exposes the same
-  // screenshot via both .files and .items, and generated names differ by ms.
-  const clipboardKey = (file) => {
-    const size = Number(file?.size || 0);
-    const type = String(file?.type || '').toLowerCase();
-    const name = String(file?.name || '').trim().toLowerCase();
-    if (size > 0) return `blob:${size}:${type || 'application/octet-stream'}`;
-    return `name:${name}:${type}`;
-  };
-  const addFile = (file) => {
-    if (!file) return;
-    const key = clipboardKey(file);
-    if (seen.has(key)) return;
-    const normalized = normalizePastedAttachmentFile(file, files.length);
-    if (!normalized) return;
-    seen.add(key);
-    // Also mark the normalized name key so stageFiles can't re-add a twin.
-    seen.add(clipboardKey(normalized));
-    files.push(normalized);
-  };
-
-  const fileList = Array.from(clipboardData.files || []).filter(Boolean);
-  if (fileList.length) {
-    // When FileList is populated it is authoritative. Reading items too is what
-    // double-staged the same screenshot on desktop paste.
-    fileList.forEach(addFile);
-    return files;
-  }
-
-  Array.from(clipboardData.items || []).forEach((item) => {
-    if (!item || item.kind !== 'file') return;
-    try { addFile(item.getAsFile()); } catch {}
-  });
-
-  return files;
-}
-
-function getClipboardImageFiles(clipboardData) {
-  return getClipboardAttachmentFiles(clipboardData)
-    .filter((file) => getClipboardFileKind(file) === 'image');
-}
-
-async function getBrowserClipboardImageFiles() {
-  // Chromium occasionally omits an image from ClipboardEvent.clipboardData
-  // while still exposing it through the async Clipboard API (notably copied
-  // macOS screenshots in a normal browser tab).
-  if (!navigator.clipboard?.read) return [];
-  const files = [];
-  const seen = new Set();
-  const addFile = (file) => {
-    const normalized = normalizePastedAttachmentFile(file, files.length);
-    if (!normalized || getClipboardFileKind(normalized) !== 'image') return;
-    const key = `${normalized.name}:${normalized.size}:${normalized.type}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    files.push(normalized);
-  };
-  try {
-    const items = await navigator.clipboard.read();
-    for (const item of items || []) {
-      const imageType = Array.from(item?.types || []).find((type) => /^image\//i.test(String(type)));
-      if (!imageType) continue;
-      const blob = await item.getType(imageType);
-      if (blob) addFile(blob);
-    }
-  } catch (err) {
-    console.debug('[ChatPage] async clipboard image read unavailable:', err);
-  }
-  return files;
-}
+const { getClipboardFileKind, getClipboardAttachmentFiles, getBrowserClipboardImageFiles } =
+  createPastedAttachments(IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, getMimeType);
 
 function isChatPasteTarget(target) {
   const input = document.getElementById('chat-input');
@@ -42772,9 +42776,14 @@ function handleChatPaste(event) {
   if (event.__promChatPasteHandled) return;
   const files = getClipboardAttachmentFiles(event.clipboardData);
   const pastedText = event.clipboardData?.getData?.('text/plain') || '';
+  const current = () => ({session:window.activeChatSessionId,input:document.getElementById('chat-input'),files:pendingChatFiles});
+  const choice = files.length && event.target === current().input ? mixedPasteChoice(pastedText.replace(/\r\n?/g,'\n'),event.target,current) : null;
   const stageClipboardFiles = (incoming) => {
     if (!incoming?.length) return;
-    stageFiles(incoming).catch((err) => {
+    const owner = window.activeChatSessionId;
+    stageFiles(incoming).then(added=>{
+      if (owner === window.activeChatSessionId) offerPasteChoice(choice,added,renderChatFilePills,showToast);
+    }).catch((err) => {
       showToast('Could not stage attachment', String(err?.message || err || 'Unknown clipboard error.'), 'error');
     });
     const videoCount = incoming.filter((file) => getClipboardFileKind(file) === 'video').length;
@@ -45405,6 +45414,10 @@ window.addEventListener('resize', () => {
   }
 });
 window.renderChannelsList = renderChannelsList;
+// Agent-work task cards use inline handlers; ES modules do not expose these on their own.
+window.awToggleDetail = awToggleDetail;
+window.awTaskAction = awTaskAction;
+window.awSendTaskMessage = awSendTaskMessage;
 
 // ─── WS Event Handlers (F5) ────────────────────────────────────
 
@@ -45621,20 +45634,23 @@ wsEventBus.on('delivery_notification', (msg) => {
   if (!msg) return;
   const sid = String(msg.sessionId || window.activeChatSessionId || '').trim();
   const text = String(msg.text || msg.caption || '').trim();
-  const imageDataUrl = String(msg.imageDataUrl || '').trim();
   const attachmentPath = String(msg.attachmentPath || '').trim();
   const fileName = String(msg.fileName || '').trim();
-  const parts = [];
-  if (text) parts.push(text);
-  if (imageDataUrl) parts.push(`![${escHtml(String(msg.caption || 'Delivered image'))}](${imageDataUrl})`);
-  else if (attachmentPath) parts.push(`Delivered file: ${fileName || attachmentPath}`);
-  const content = parts.join('\n\n').trim();
-  if (!content) return;
+  if (!text && !attachmentPath) return;
   let sess = (window.chatSessions || []).find((s) => s.id === sid);
+  const taskId = String(msg.taskId || '').trim();
+  if (!sess && taskId) {
+    // A task run's update lives in that task's Evidence tab (Tasks page), not
+    // in an invented chat that nobody can trace back to the task.
+    const taskTitle = String(msg.taskTitle || '').trim();
+    if (typeof bgtToast === 'function') bgtToast(taskTitle ? `Update · ${taskTitle.slice(0, 60)}` : 'Task update', text || fileName || 'Saved to the task\'s Evidence tab');
+    return;
+  }
   if (!sess) {
+    const firstLine = text.split('\n').map((line) => line.replace(/[#*_`>]/g, '').trim()).find(Boolean) || '';
     sess = {
       id: sid || `delivery_${Date.now()}`,
-      title: 'Delivered update',
+      title: String(msg.sessionTitle || '').trim() || (firstLine ? firstLine.slice(0, 60) : 'Delivered update'),
       history: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -45644,14 +45660,11 @@ wsEventBus.on('delivery_notification', (msg) => {
     window.chatSessions = window.chatSessions || [];
     window.chatSessions.unshift(sess);
   }
-  sess.history = Array.isArray(sess.history) ? sess.history : [];
-  sess.history.push({
-    role: 'assistant',
-    content,
-    timestamp: Number(msg.timestamp || Date.now()),
-    channel: String(msg.target || 'web'),
-    channelLabel: 'delivery',
-  });
+  // Paint the row the gateway already saved (same id, text and file path), and
+  // fold batch items into one row. Never inline the image as a data URL: that
+  // row could not merge with the durable one and was synced back to the server.
+  if (!Array.isArray(sess.history)) sess.history = [];
+  if (!upsertDesktopDeliveryRow(sess.history, msg)) return;
   sess.updatedAt = Date.now();
   if (sess.id !== window.activeChatSessionId) sess.unread = true;
   saveChatSessions();
