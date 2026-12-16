@@ -984,6 +984,11 @@
       "name": "Verify task-turn bindings move only through a proven saved identity: equal answers never trade turns, edited/omitted/conflicting steers never yield a finished turn, private markers survive sync, cold selection fails closed, flush/reload keeps both turns (#1294)",
       "run": "node scripts/test-task-turn-identity.cjs",
       "seconds": 5
+    },
+    {
+      "name": "Verify a text echo joins a task-turn row only through its request id: a pending or truncated reply never rewrites another turn's equal answer, a distinct server-only reply keeps its own row and trace, and saved unbound edited/system steer copies keep the turn unfinished after repeated syncs (#1294 desk round 2)",
+      "run": "node scripts/test-task-turn-echo-proof.cjs",
+      "seconds": 5
     }
   ]
 }

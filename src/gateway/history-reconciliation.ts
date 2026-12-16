@@ -58,15 +58,22 @@ function matchingCanonicalAssistant(existing: any[], incoming: any): any | null 
   const content = String(incoming?.content || '').replace(/\s+/g, ' ').trim();
   const incomingAt = Number(incoming?.workEndedAt || incoming?.timestamp || 0) || 0;
   if (role !== 'assistant' || !requestId || !content) return null;
-  return [...existing].reverse().find((candidate) => {
+  const hits = [...existing].reverse().filter((candidate) => {
     if (candidate?.role !== 'assistant' && candidate?.role !== 'ai') return false;
     const candidateRequestId = String(candidate?.clientRequestId || candidate?._clientRequestId || '').trim();
     if (candidateRequestId && candidateRequestId !== requestId) return false;
+    // A row bound to a task turn is joined only through its own request id;
+    // equal text ('Done.') from another turn never represents it.
+    if (candidate?.taskTurnRuntimeId && candidateRequestId !== requestId) return false;
     const candidateContent = String(candidate?.content || '').replace(/\s+/g, ' ').trim();
     if (!candidateContent || candidateContent !== content) return false;
     const candidateAt = Number(candidate?.workEndedAt || candidate?.timestamp || 0) || 0;
     return !incomingAt || !candidateAt || Math.abs(candidateAt - incomingAt) < 2 * 60_000;
-  }) || null;
+  });
+  // The row carrying the same request id is the source; a request-less legacy
+  // row is only a fallback, so an echo never lands on another turn's answer.
+  return hits.find((candidate) => String(candidate?.clientRequestId || candidate?._clientRequestId || '').trim() === requestId)
+    || hits[0] || null;
 }
 
 /** Same assistant reply stored under two identities (client row lacks the request id). */
@@ -163,7 +170,8 @@ const requestIdOf = (m: any) => String(m?.clientRequestId || m?._clientRequestId
  * A text echo (no shared merge key) may carry a saved row's binding only when
  * no other unclaimed saved row could be its source. Equal answers ('Done.')
  * across turns are ambiguous, so the copy stays unbound (fail closed).
- * `claimedKeys` are saved rows already represented by an exact-key copy.
+ * `claimedKeys` are saved rows already represented by an exact-key copy. Joins
+ * onto a bound row additionally need the same request id (matchingCanonicalAssistant).
  */
 function echoProvesSavedRow(pool: readonly any[], copy: any, saved: any, claimedKeys: ReadonlySet<string>): boolean {
   if (!saved?.taskTurnRuntimeId || claimedKeys.has(historyMessageMergeKey(saved))) return false;
@@ -447,14 +455,14 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       // server row carries, so the keys differ. Appending the server copy put
       // old replies after newer turns (out of order + repeated). If the client
       // already has the same reply, it is represented; never append it.
-      const echo = mergedIncoming.find((candidate) => sameAssistantReply(candidate, serverMessage));
+      // A copy whose own key is another saved row is that row, never an echo of
+      // this one: keep this distinct reply (and its trace) as its own row.
+      const echo = mergedIncoming.find((candidate) => {
+        if (!sameAssistantReply(candidate, serverMessage)) return false;
+        const candidateKey = historyMessageMergeKey(candidate);
+        return !(candidateKey && candidateKey !== key && byKey.has(candidateKey));
+      });
       if (echo) {
-        // An echo already bound through its own exact key is a different saved
-        // row: never merge this row's request id, trace or binding into it.
-        if (serverMessage?.taskTurnRuntimeId && echo.taskTurnRuntimeId) {
-          represented.add(key);
-          continue;
-        }
         const index = mergedIncoming.indexOf(echo);
         const position = result.indexOf(echo);
         if (position >= 0) {
@@ -518,6 +526,16 @@ export function restoreServerTurnOrder(existing: readonly any[], history: any[])
   // can hide the conflicting copy, including one stamped for a different run.
   const first = new Map<string, { row: any; key: string }>();
   const ambiguous = new Set<string>();
+  // Saved unbound copies too: the history merge collapses equal keys before this
+  // runs, so an edited or system copy beside a bound row must be checked here.
+  const unboundById = new Map<string, any[]>();
+  for (const row of Array.isArray(existing) ? existing : []) {
+    if (!row || typeof row !== 'object' || (row.taskTurnRuntimeId && row.taskTurnStreamId)) continue;
+    const key = historyMessageMergeKey(row);
+    for (const id of [key ? 'key:' + key : '', row.steerEventId ? 'steer:' + row.steerEventId : ''].filter(Boolean)) {
+      unboundById.set(id, [...(unboundById.get(id) || []), row]);
+    }
+  }
   for (const row of Array.isArray(existing) ? existing : []) {
     const runtime = row?.taskTurnRuntimeId;
     if (!runtime || !row.taskTurnStreamId) continue;
@@ -531,6 +549,7 @@ export function restoreServerTurnOrder(existing: readonly any[], history: any[])
         ambiguous.add(prior.row.taskTurnRuntimeId);
         ambiguous.add(runtime);
       }
+      if ((unboundById.get(id) || []).some((copy) => !sameTurnCopy(copy, row))) ambiguous.add(runtime);
     }
     const list = savedByRuntime.get(runtime) || [];
     list.push(entry);
@@ -715,9 +734,11 @@ export function repairReappendedAssistantRows(history: any[]): any[] {
       // Equal long answers are one re-appended row only when neither is bound to a
       // task turn or both are bound to the same one. A bound answer never folds into
       // (or absorbs) a row from another turn: that would move its binding and trace.
+      // A bound and an unbound copy fold only when their request id proves one reply.
       const boundTo = (m: any) => m?.taskTurnRuntimeId ? `${m.taskTurnRuntimeId}|${m.taskTurnStreamId || ''}` : '';
-      const firstIndex = out.findIndex((prior) => sameAssistantReply(prior, message)
-        && boundTo(prior) === boundTo(message));
+      const sameTurn = (a: any, b: any) => boundTo(a) === boundTo(b) || ((!boundTo(a) || !boundTo(b))
+        && !!requestIdOf(a) && requestIdOf(a) === requestIdOf(b));
+      const firstIndex = out.findIndex((prior) => sameAssistantReply(prior, message) && sameTurn(prior, message));
       if (firstIndex >= 0) {
         out[firstIndex] = collapseKeepingBinding(out[firstIndex], message);
         changed = true;
