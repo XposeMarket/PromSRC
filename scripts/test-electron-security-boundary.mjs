@@ -16,6 +16,21 @@ const {
 } = require(path.join(root, 'electron', 'security.js'));
 const { getNativeBrowserViewImplementations } = require(path.join(root, 'electron', 'native-browser-view.js'));
 
+const { publishVerified } = require('../scripts/publish-verified-windows.cjs');
+const calls = [];
+const uploadMock = (complete) => (cmd, args) => {
+  if (cmd === 'git') return args[0] === 'status' ? '' : 'same-head';
+  if (cmd !== 'gh') return '';
+  calls.push(args[1]);
+  if (args[1] === 'create') assert.ok(args.includes('--notes') && !args.includes('--notes-file'));
+  if (args[1] === 'upload') uploadMock.files = args.slice(3, -2).map(f => path.basename(f));
+  if (args[1] === 'view') return JSON.stringify({tagName: args[2], isDraft: true, assets: complete ? uploadMock.files.map(name => ({name, state:'uploaded', digest:'sha256:fixture'})) : []});
+  return '';
+};
+await assert.rejects(publishVerified(uploadMock(false), async () => 'sha256:fixture', () => false), /not all published/);
+assert.ok(!calls.includes('edit'));
+await publishVerified(uploadMock(true), async () => 'sha256:fixture', () => false);
+assert.equal(calls.at(-1), 'edit');
 const gateway = 'http://127.0.0.1:18789';
 assert.equal(isTrustedRendererUrl(`${gateway}/chat?session=ok#turn`, gateway), true);
 for (const candidate of [
@@ -120,7 +135,21 @@ for (const channel of ['get-app-version', 'external-link:open', 'select-canvas-p
 }
 assert.match(mainSource, /autoUpdater\.autoDownload\s*=\s*false/);
 assert.match(mainSource, /autoUpdater\.autoInstallOnAppQuit\s*=\s*false/);
-assert.match(mainSource, /autoUpdater\.verifyUpdateCodeSignature\s*=\s*false/);
+assert.doesNotMatch(mainSource, /autoUpdater\.verifyUpdateCodeSignature\s*=/);
+const { verifyWindowsPublisher } = require('../electron/windows-update-publisher');
+await assert.rejects(verifyWindowsPublisher(['Expected'], 'fixture', async () => { throw Error('verification unavailable'); }), /unavailable/);
+await assert.rejects(verifyWindowsPublisher(['Expected'], 'fixture', async () => ({stdout:'null'})), /verification failed/);
+// Run the production cached-installer gate with controlled digest and publisher verifiers.
+const gateSource = mainSource.slice(mainSource.indexOf('function getReleaseDigest('), mainSource.indexOf('function isCanonicalPathWithin('));
+const fixture = { fs: { existsSync: () => true }, process: { platform: 'win32' }, updaterInstallerPath: 'cached.exe', updaterSha512Verified: false,
+  require: () => ({ verifyWindowsPublisher: (names, file) => verifyWindowsPublisher(names, file, async () => ({stdout:'"Expected"'})) }),
+  canonicalUpdaterApi: { verifyFileSha512: async () => true }, autoUpdater: { configOnDisk: { value: { publisherName: 'Expected' } } } };
+const verifyCached = vm.runInNewContext(gateSource + '\nverifyDownloadedRelease', fixture);
+assert.equal(await verifyCached({ sha512: 'fixture' }), true);
+fixture.autoUpdater.configOnDisk.value.publisherName = 'Other';
+await assert.rejects(verifyCached({ sha512: 'fixture' }), /publisher verification failed/);
+fixture.autoUpdater.configOnDisk.value.publisherName = '';
+await assert.rejects(verifyCached({ sha512: 'fixture' }), /publisher is missing/);
 assert.match(mainSource, /canonicalUpdaterApi\.createVersionedStateBackup/);
 assert.match(mainSource, /canonicalUpdaterApi\.writePendingValidation/);
 assert.match(mainSource, /completePendingCanonicalValidation/);
@@ -159,8 +188,8 @@ assert.match(canonicalUpdaterSource, /acquireUpdateLock/);
 assert.match(canonicalUpdaterSource, /verifyFileSha512/);
 assert.match(canonicalUpdaterSource, /copyFileSync/);
 assert.match(publicBuilderSource, /forceCodeSigning:\s*true/);
-assert.match(publicBuilderSource, /verifyUpdateCodeSignature:\s*false/);
-assert.match(publicBuilderSource, /signAndEditExecutable:\s*false/);
+assert.match(publicBuilderSource, /verifyUpdateCodeSignature:\s*true/);
+assert.match(publicBuilderSource, /signAndEditExecutable:\s*true/);
 assert.match(cliSource, /requestRunningGatewayUpdate/);
 assert.doesNotMatch(cliSource, /git fetch --quiet/);
 assert.doesNotMatch(cliSource, /npm view .* version/);
