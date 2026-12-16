@@ -9275,10 +9275,11 @@ function _paintMobileQuestionComposerPopover(host, composer, question, currentIn
   // card: that restarts check transitions, loses the caret and blurs iOS inputs.
   if (!host.hidden && host.__pmQuestionMarkup === markup && host.firstElementChild) return;
   host.__pmQuestionMarkup = markup;
-  host.innerHTML = markup;
+  composer?.classList.add('has-pending-question');
   host.hidden = false;
   host.setAttribute('data-question-id', String(question.id || ''));
-  composer?.classList.add('has-pending-question');
+  if (composer?.inert) window.__pmMobileOpenChatComposer?.({ reason: 'question-focus' });
+  host.innerHTML = markup;
   _restoreMobileQuestionDraftState(host, draftMap);
   try { window.__pmMobileQuestionComposerChanged?.(sessionId); } catch {}
 }
@@ -12573,10 +12574,10 @@ function _pmRenderTaskJournal(journal) {
     const detailHtml = detail && detail !== content
       ? `<details class="pm-task-journal-detail"><summary>View full output</summary><pre>${escapeHtml(detail)}</pre></details>`
       : '';
-    return `<div class="pm-task-journal-row type-${escapeHtml(typeClass)}" style="display:grid;grid-template-columns:54px 82px 1fr;gap:6px;padding:7px 8px;border-bottom:1px solid var(--pm-border);">
-      <span style="color:var(--pm-muted);">${escapeHtml(time)}</span>
-      <span style="color:${color};font-weight:800;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(type)}</span>
-      <span style="white-space:pre-wrap;word-break:break-word;color:var(--pm-text-soft);">${escapeHtml(content)}${detailHtml}</span>
+    return `<div class="pm-task-journal-row type-${escapeHtml(typeClass)}">
+      <span>${escapeHtml(time)}</span>
+      <span style="color:${color}">${escapeHtml(type)}</span>
+      <span>${escapeHtml(content)}${detailHtml}</span>
     </div>`;
   }).join('')}</div>`;
 }

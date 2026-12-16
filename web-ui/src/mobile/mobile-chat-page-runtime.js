@@ -2055,7 +2055,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   const currentOpenChatComposerBridge = ({ reason = 'external' } = {}) => {
     if (!modeLauncher || composerModeOpen) return;
     setChatComposerMode(true, {
-      animate: true,
+      animate: reason !== 'question-focus',
       preserveScroll: true,
       reason,
     });

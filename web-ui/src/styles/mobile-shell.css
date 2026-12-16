@@ -524,6 +524,12 @@ body.pm-mobile-active.pm-mobile-document-scroll.pm-mobile-drawer-open .pm-app {
 }
 
 /* ---------- app shell ---------- */
+/* Keep the process log's layout out of the shared chat JavaScript. */
+.pm-task-journal-row { display:grid; grid-template-columns:54px 82px minmax(0,1fr); gap:6px; padding:7px 8px; border-bottom:1px solid var(--pm-border); }
+.pm-task-journal-row > span:first-child { color:var(--pm-muted); }
+.pm-task-journal-row > span:nth-child(2) { font-weight:800; overflow:hidden; text-overflow:ellipsis; }
+.pm-task-journal-row > span:last-child { white-space:pre-wrap; word-break:break-word; color:var(--pm-text-soft); }
+
 /* Keep vertical scrolling native while the shell owns only deliberate
    horizontal drawer gestures. */
 body.pm-mobile-active #mobile-root,

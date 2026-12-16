@@ -18,3 +18,7 @@ const phone=fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js','utf
 assert.match(phone.match(/<div class="pm-mobile-question-popover"[^>]+>/)?.[0] || '',/aria-live="polite"/);
 assert(fs.readFileSync('web-ui/src/mobile/mobile-pages.js','utf8').includes(`class="pm-chat-approval-title"\${pending ? ' role="alert"' : ''}`));
 assert(fs.readFileSync('web-ui/index.html','utf8').includes('id="chat-question-popover" aria-live="polite"'));
+for (const [file, start, reveal] of [['pages/ChatPage.js','function syncDesktopQuestionComposerPopover',"host.style.display = 'block'"],['mobile/mobile-pages.js','function _paintMobileQuestionComposerPopover','host.hidden = false']]) {
+  const body = fs.readFileSync('web-ui/src/'+file,'utf8').split(start)[1].split('\n}')[0];
+  assert(body.indexOf(reveal)>=0 && body.indexOf(reveal)<body.indexOf('host.innerHTML = markup'),file+' exposes question before filling it');
+}

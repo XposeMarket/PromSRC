@@ -17407,12 +17407,12 @@ function syncDesktopQuestionComposerPopover(sessionId = window.activeChatSession
   const markup = renderInlinePrometheusQuestion({ ...question, currentIndex });
   // Stream repaints call this every tick. An unchanged card keeps its DOM, so
   // hover, focus, caret and live selections are never rebuilt underneath the user.
+  host.style.display = 'block';
   if (host.__pqMarkup !== markup || !host.firstElementChild) {
     host.__pqMarkup = markup;
     host.innerHTML = markup;
     if (draft) restoreQuestionDraftState({ [qid]: { ...draft, index: currentIndex } });
   }
-  host.style.display = 'block';
   host.setAttribute('data-question-id', qid);
   if (typeof updateDesktopComposerSendButton === 'function') updateDesktopComposerSendButton();
 }
