@@ -6,6 +6,11 @@ import path from 'node:path';
 // Storage is redirected through env BEFORE any gateway module loads:
 // session.ts resolves SESSION_DIR once at import time, so patching
 // getConfigDir afterwards wrote these test sessions into the real store.
+function assertStrictlyInside(child: string, root: string, label: string): void {
+  const rel = path.relative(path.resolve(root), path.resolve(child));
+  assert.ok(rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)), `${label} escaped the temp root: ${child}`);
+}
+
 async function main(): Promise<void> {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-stop-recovery-'));
 const previousData = process.env.PROMETHEUS_DATA_DIR;
@@ -22,7 +27,14 @@ try {
   const { registerLiveRuntime, finishLiveRuntime } = await import('./live-runtime-registry');
   const { MainChatTimerRunner } = await import('./timers/timer-runner');
   const { createMainChatTimer, listMainChatTimers, updateMainChatTimer } = await import('./timers/timer-store');
-  assert.ok(path.resolve(getConfig().getConfigDir()).startsWith(path.resolve(dir)), 'config dir must be the temp root');
+  // Isolation guard, checked BEFORE the first goal/session write: the store
+  // session.ts captured at import must be exactly <temp config dir>/sessions.
+  // Exact comparison (not startsWith) so a sibling like <tmp>-other fails, and
+  // session.ts's cwd fallback (config error at import) fails too.
+  const configDir = path.resolve(getConfig().getConfigDir());
+  assertStrictlyInside(configDir, dir, 'config dir');
+  const sessionDir = path.resolve(getSessionStorageDirectory());
+  assert.equal(sessionDir, path.join(configDir, 'sessions'), `session dir is not the isolated temp store: ${sessionDir}`);
 
   const started = handleMainChatGoalCommand(sessionId, '/goal Verify the pending changes');
   assert.equal(started.goal?.status, 'active');
@@ -60,10 +72,9 @@ try {
   assert.equal(fired, 2, 'Explicit resume permits new continuation timer');
   flushSession(sessionId);
 
-  // Isolation guard: the session file must live under the temp root only.
-  const sessionDir = getSessionStorageDirectory();
+  // Post-flush: the session file landed in the isolated store, and the store did not move.
+  assert.equal(path.resolve(getSessionStorageDirectory()), sessionDir, 'session dir changed during the test');
   assert.ok(fs.existsSync(path.join(sessionDir, `${sessionId}.json`)), 'test session must be written to the temp store');
-  assert.ok(path.resolve(sessionDir).startsWith(path.resolve(dir)), `session dir escaped the temp root: ${sessionDir}`);
   console.log('goal-stop-recovery regression PASS');
 } finally {
   if (previousData === undefined) delete process.env.PROMETHEUS_DATA_DIR; else process.env.PROMETHEUS_DATA_DIR = previousData;
