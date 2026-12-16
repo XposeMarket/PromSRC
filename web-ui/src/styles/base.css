@@ -1424,8 +1424,10 @@ body.left-collapsed .sidebar-inner {
    and PWA surfaces keep the original center-column topbar behavior. */
 :root {
   /* Native caption controls stay a fixed size in DIP while app zoom scales CSS
-     pixels, so every reserve divides by the shell zoom set by shell-zoom.js. */
-  --window-chrome-height: calc(30px / var(--shell-zoom, 1));
+     pixels, so the side reserves divide by the shell zoom (shell-zoom.js). The
+     band never drops below its own 24px controls: at or below 100% it covers
+     the 30 DIP caption, above 100% it stays 30 CSS px and grows with zoom. */
+  --window-chrome-height: max(30px, calc(30px / var(--shell-zoom, 1)));
 }
 
 body.electron-shell:not(.pm-mobile-active) .app {
