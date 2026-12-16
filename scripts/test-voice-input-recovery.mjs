@@ -120,6 +120,27 @@ for(const how of ['stop','abort']){
   console.log('PASS missing end fallback, stale cycle isolation');
 }
 
+// Exercise the actual mobile stop handler against an engine that omits end.
+{
+  const {readFileSync}=await import('node:fs');
+  const page=readFileSync('web-ui/src/mobile/mobile-voice-page.js','utf8');
+  const start=page.indexOf('    if (activeRec) {',page.indexOf('const activeRec = rec;'));
+  assert.ok(start>0);
+  const stop=new Function('activeRec','current','_submitBrowserTranscriptSoon','_setOrbState','_setStatus',`let rec=activeRec; ${page.slice(start,page.indexOf('\n  }',start))}`);
+  for(const signal of ['stop','error']){
+    const {env,timers}=makeEnv({});const v=createVoiceInput(env);const rec=new SilentSpeech();
+    rec.addEventListener('end',()=>rec.onend?.());let scheduled=0;
+    await v.startRecognition(rec);
+    if(signal==='stop')stop(rec,rec,()=>scheduled++,()=>{},()=>{});
+    else rec.dispatchEvent(new Event('error'));
+    timers.filter(t=>t.live).forEach(t=>t.fn());
+    assert.equal(v.busy(),false);assert.equal(scheduled,signal==='stop'?1:0);
+    const next=new SilentSpeech();await v.startRecognition(next);
+    rec.dispatchEvent(new Event('end'));assert.equal(scheduled,signal==='stop'?1:0);assert.equal(v.busy(),true);
+    next.dispatchEvent(new Event('end'));
+  }
+}
+
 // 5. Stopping the test while permission is pending releases the exclusive reservation at once.
 {
   const locks=makeLocks();const {env,gum}=makeEnv({locks});const v=createVoiceInput(env);const other=createVoiceInput(env);

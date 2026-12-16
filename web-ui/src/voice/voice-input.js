@@ -64,8 +64,18 @@ export function createVoiceInput(env) {
     if(speech.has(recognition))throw Error('Dictation is already starting.');
     const entry={};speech.set(recognition,entry);
     let release, cancelled=false;
+    const finishLater=()=>{
+      if(speech.get(recognition)!==entry || entry.fallback!=null)return;
+      entry.fallback=later(()=>{
+        if(speech.get(recognition)!==entry)return;
+        clear();
+        recognition.dispatchEvent?.(new Event('end'));
+      },3000);
+    };
     const clear=()=>{
       if(speech.get(recognition)!==entry)return;
+      recognition.removeEventListener?.('error',finishLater);
+      recognition.removeEventListener?.('end',clear);
       speech.delete(recognition);cancelLater(entry.fallback);
       for(const name of ['stop','abort'])if(entry[name] && recognition[name]===entry[name])delete recognition[name];
       release?.();release=null;
@@ -87,12 +97,13 @@ export function createVoiceInput(env) {
         if(env.document?.hidden){clear();throw Object.assign(Error('Voice paused while the app is hidden.'),{name:'AbortError'});}
       }
       recognition.addEventListener('end',clear,{once:true});
+      recognition.addEventListener('error',finishLater,{once:true});
       // Some engines never fire end after stop or abort. Do not hold the microphone owner forever.
       for(const name of ['stop','abort']){
         const original=recognition[name];
         if(typeof original!=='function')continue;
         entry[name]=recognition[name]=function(...args){
-          cancelLater(entry.fallback);entry.fallback=later(clear,3000);
+          finishLater();
           return original.apply(recognition,args);
         };
       }

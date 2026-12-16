@@ -5215,7 +5215,9 @@ void main() {
     _setVoiceTranscriptStatus('', _isAlwaysListeningMode() ? `Always listening. Tap the ${voiceControlNoun} to pause.` : 'Release to send');
     mic.classList.add('recording');
 
+    const cycle = rec;
     rec.onresult = (evt) => {
+      if (rec !== cycle) return;
       let interim = '', fin = '';
       for (let i = evt.resultIndex; i < evt.results.length; i++) {
         const t = evt.results[i][0].transcript;
@@ -5243,11 +5245,13 @@ void main() {
       }
     };
     rec.onerror = (e) => {
+      if (rec !== cycle) return;
       console.warn('[voice] recognition error', e);
       context.pmToast(`Mic error: ${e.error || 'unknown'}`, 'error');
       _stopListening(true);
     };
     rec.onend = () => {
+      if (rec !== cycle) return;
       if (context.__pmVoice.listening && _isAlwaysListeningMode()) {
         rec = null;
         setTimeout(() => {
@@ -5270,8 +5274,10 @@ void main() {
 
   function _submitBrowserTranscriptSoon(delayMs = 180) {
     if (recognitionSubmitTimer) clearTimeout(recognitionSubmitTimer);
+    const stopped = rec;
     recognitionSubmitTimer = setTimeout(() => {
       recognitionSubmitTimer = null;
+      if (rec !== stopped) return;
       const text = _latestBrowserTranscript();
       recognitionTranscript = '';
       recognitionInterim = '';
@@ -5423,13 +5429,18 @@ void main() {
       return;
     }
     if (activeRec) {
-      activeRec.onend = () => _submitBrowserTranscriptSoon(220);
+      const finish = delay => {
+        if (rec !== activeRec || !activeRec.onend) return;
+        activeRec.onend = activeRec.onerror = activeRec.onresult = null;
+        _submitBrowserTranscriptSoon(delay);
+      };
+      activeRec.onend = () => finish(220);
       try {
         activeRec.stop();
         _setOrbState('thinking');
         _setStatus('Transcribing…', 'Finalizing dictation');
       } catch {
-        _submitBrowserTranscriptSoon(0);
+        finish(0);
       }
       return;
     }
