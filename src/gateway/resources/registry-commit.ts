@@ -102,7 +102,13 @@ export function editing(root:string) {
   fs.writeFileSync(file,ownerEvidence(),{flag:'wx',mode:0o600});
   return () => remove(file);
 }
-export function withCommit(root:string, publish:(otherEditors:boolean, pending:string[])=>void) {
+/**
+ * Run `body` while holding this registry's commit claim. Every step that
+ * classifies, parks or repairs a pending recovery file runs under a claim, so
+ * a peer can never park a pathname that another writer is rewriting (#1292).
+ * Throws EBUSY while another live writer holds a claim.
+ */
+export function withClaim<T>(root:string, body:(otherEditors:boolean, pending:string[])=>T):T {
   const own=`.registry-claim-${process.pid}-${crypto.randomUUID()}`;
   const file=path.join(root,own);
   fs.writeFileSync(file,ownerEvidence(),{flag:'wx',mode:0o600});
@@ -123,9 +129,14 @@ export function withCommit(root:string, publish:(otherEditors:boolean, pending:s
       if(match[1]==='claim') throw Object.assign(Error('Registry commit busy'),{code:'EBUSY'});
       if(pid!==process.pid) other=true;
     }
-    publish(other,pending.sort());
+    return body(other,pending.sort());
   } finally {remove(file);}
 }
+export function withCommit(root:string, publish:(otherEditors:boolean, pending:string[])=>void) {
+  withClaim(root,publish);
+}
+/** Waits (ms) between claim attempts before a drain/exit gives up with EBUSY. Mutable for tests. */
+export const claimRetry={delays:[25,50,100,200,400]};
 export function pendingExists(root:string) {
   try {return fs.readdirSync(root).some(name=>spillPattern.test(name));}
   catch(e:any){if(e.code==='ENOENT')return false;throw e;}
@@ -352,17 +363,28 @@ export function spillParts(root:string,batch:Batch,keepAt=false):SpillResult {
  * republish the same id and order stamp. A peer that already replayed this
  * id recorded it in `recovered`, so the republished copy is acknowledged on
  * replay, never applied twice. True once the bytes on disk are verified.
+ *
+ * The whole read, park and republish runs under the commit claim, the same
+ * claim a peer holds while it classifies and parks pending files. A peer that
+ * already classified the old bytes therefore finishes (parks them) before the
+ * repair starts, or starts after it and sees the repaired bytes. Without
+ * `claimed` this takes the claim itself and throws EBUSY under contention;
+ * the caller keeps the edits in memory and retries.
  */
-export function repairOwnCopy(root:string,batch:Batch):boolean {
+export function repairOwnCopy(root:string,batch:Batch,claimed=false):boolean {
+  if(!claimed)return withClaim(root,()=>repairOwnCopy(root,batch,true));
   const name=`.registry-pending-${batch.id}`;
+  const text=serialize(batch);
   let current:string|undefined;
   try {current=readOwnCopy(root,name);}
   catch(e:any){if(e?.code!=='ENOENT')return false;}
-  if(current===serialize(batch))return true;
-  if(current!==undefined&&!park(root,name,'invalid'))return false;
+  if(current===text)return true;
+  if(current!==undefined&&!park(root,name,'invalid',{text:current}))return false;
   try {return spillParts(root,batch,true).verified.has(batch.id);}
   catch {return false;}
 }
+/** The exact bytes a pending batch was written as (used to pin a park to them). */
+export function serializedBatch(batch:Batch):string {return serialize(batch);}
 /** Read an own copy, riding out a brief Windows sharing lock (EBUSY/EPERM/EACCES). */
 function readOwnCopy(root:string,name:string):string {
   for(let attempt=0;;attempt++){
@@ -389,15 +411,30 @@ export function spill(root:string,batch:Batch,keepAt=false):string[] {
   }
   return names(result.parts.map(p=>p.id));
 }
+// The bytes each loaded batch was read from, so a later conflict park can
+// confirm it moves exactly those bytes.
+const loadedText=new WeakMap<Batch,string>();
+export function loadedBatchText(batch:Batch):string|undefined {return loadedText.get(batch);}
+/** What a classification saw. A park re-checks it immediately before moving the file. */
+export interface Seen { text?:string; stat?:fs.Stats }
+const seenOf=(e:any):Seen|undefined=>e&&typeof e==='object'?e.recoverySeen:undefined;
+function invalid(message:string,seen:Seen):never {throw Object.assign(Error(message),{recoverySeen:seen});}
 export function loadBatch(root:string,name:string):Batch {
   const match=spillPattern.exec(name);
   if(!match)throw Error('Invalid recovery name');
   const file=path.join(root,name);
   const stat=fs.lstatSync(file);
-  if(!stat.isFile()||stat.size>recoveryHooks.limit)throw Error('Invalid recovery file');
-  const b:Batch=JSON.parse(fs.readFileSync(file,'utf8'));
-  validateBatch(b,match[1]);
+  if(!stat.isFile()||stat.size>recoveryHooks.limit)invalid('Invalid recovery file',{stat});
+  const text=fs.readFileSync(file,'utf8');
+  let b:Batch;
+  try {b=JSON.parse(text);validateBatch(b,match[1]);}
+  catch(e:any){
+    // Validation failures carry no code; keep the bytes they were judged on.
+    if(e&&typeof e==='object'&&!e.code)Object.assign(e,{recoverySeen:{text,stat}});
+    throw e;
+  }
   b.at??=stat.mtimeMs;
+  loadedText.set(b,text);
   return b;
 }
 function validateBatch(b:Batch,id:string) {
@@ -431,11 +468,52 @@ function validateBatch(b:Batch,id:string) {
 // Parking never deletes. If the rename itself fails, the batch stays where it
 // is (kept for the next attempt or an operator) and the caller continues.
 const skipWarned=new Set<string>();
-function park(root:string,name:string,reason:'invalid'|'conflict'|'inaccessible'):boolean {
+/** Test seam: runs after the identity re-check, immediately before the move. */
+export const parkHooks:{beforeMove?:(file:string,reason:string)=>void}={};
+// True when the file still holds what the classification saw; undefined when
+// it is gone (someone else consumed or parked it).
+function unchanged(file:string,seen:Seen):boolean|undefined {
+  let now:fs.Stats;
+  try {now=fs.lstatSync(file);} catch(e:any){return e?.code==='ENOENT'?undefined:false;}
+  if(seen.text!==undefined){
+    if(!now.isFile())return false;
+    try {return fs.readFileSync(file,'utf8')===seen.text;} catch(e:any){return e?.code==='ENOENT'?undefined:false;}
+  }
+  if(seen.stat)return now.ino===seen.stat.ino&&now.size===seen.stat.size&&now.mtimeMs===seen.stat.mtimeMs&&now.isFile()===seen.stat.isFile();
+  return true;
+}
+// Move without ever replacing existing evidence. A hard link fails with
+// EEXIST instead of overwriting; when the plain name is taken (or the volume
+// has no hard links) a fresh unique name is used, which cannot collide.
+function moveNoClobber(file:string,dest:string):void {
+  try {fs.linkSync(file,dest);}
+  catch(e:any){
+    if(e?.code==='ENOENT')throw e;
+    fs.renameSync(file,`${dest}.${crypto.randomUUID()}`);
+    return;
+  }
+  try {fs.unlinkSync(file);}
+  catch(e:any){
+    // Leave the batch pending rather than in two places.
+    try {fs.unlinkSync(dest);} catch { /* both names hold the same bytes; nothing lost */ }
+    throw e;
+  }
+}
+function park(root:string,name:string,reason:'invalid'|'conflict'|'inaccessible',seen?:Seen):boolean {
   const file=path.join(root,name);
-  const dest=file+'.'+reason;
+  // Park only the bytes that were classified. A file rewritten since then
+  // (a repaired own copy) is not this verdict's evidence: leave it pending.
+  if(seen){
+    const same=unchanged(file,seen);
+    if(same===undefined)return true;
+    if(!same){
+      console.warn('[Resources] Pending registry batch changed after it was classified; not parked:',reason,name);
+      return false;
+    }
+  }
+  parkHooks.beforeMove?.(file,reason);
   try {
-    fs.renameSync(file,fs.existsSync(dest)?`${dest}.${crypto.randomUUID()}`:dest);
+    moveNoClobber(file,file+'.'+reason);
   } catch(e:any) {
     if(e?.code==='ENOENT')return true;
     if(!skipWarned.has(name)){skipWarned.add(name);console.error('[Resources] Pending registry batch could not be parked; keeping it in place:',reason,name,e?.code||'RENAME_FAILED');}
@@ -509,12 +587,13 @@ export function stageBatch(state:ResourceState,batch:Batch):ResourceState|undefi
   const staged=tryStage(state,batch);
   return typeof staged==='string'?undefined:staged;
 }
-export function parkPending(root:string,name:string,reason:'conflict'|'inaccessible'):boolean {
-  return spillPattern.test(name)&&park(root,name,reason);
+/** Park a pending file; `text` pins the park to the exact bytes judged (callers hold the claim). */
+export function parkPending(root:string,name:string,reason:'conflict'|'inaccessible',text?:string):boolean {
+  return spillPattern.test(name)&&park(root,name,reason,text===undefined?undefined:{text});
 }
 export function stageRecovery(root:string,state:ResourceState,batch:Batch):ResourceState|undefined {
   const staged=stageBatch(state,batch);
-  if(!staged)park(root,`.registry-pending-${batch.id}`,'conflict');
+  if(!staged)park(root,`.registry-pending-${batch.id}`,'conflict',{text:loadedText.get(batch)??serialize(batch)});
   return staged;
 }
 
@@ -534,7 +613,7 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
     try {
       const file=path.join(root,name);
       const stat=fs.lstatSync(file);
-      if(!stat.isFile()||stat.size>recoveryHooks.limit)throw Error('Invalid recovery file');
+      if(!stat.isFile()||stat.size>recoveryHooks.limit)invalid('Invalid recovery file',{stat});
       const fd=fs.openSync(file,'r');
       const buf=Buffer.alloc(96);
       let header:string;
@@ -542,7 +621,8 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
       const leading=/^\{"id":"[0-9a-f-]{36}","at":(\d+),/.exec(header);
       order.push({name,at:leading?Number(leading[1]):loadBatch(root,name).at!,size:stat.size});
     } catch(e:any){
-      if(!e?.code)park(root,name,'invalid');
+      // Unpinned (no record of what was judged): leave it for the next pass.
+      if(!e?.code){const seen=seenOf(e);if(!seen||!park(root,name,'invalid',seen))skipped.add(name);}
       else {
         const outcome=isolate(root,name,e);
         if(!outcome)throw e;
@@ -560,10 +640,15 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
       return;
     }
     if(item.batch){yield item.batch;continue;}
-    let batch:Batch;
+    let batch:Batch|undefined;
     try {batch=loadBatch(root,item.name);sanitize(batch);lockedRetries.delete(path.join(root,item.name));}
     catch(e:any){
-      if(!e?.code)park(root,item.name,'invalid');
+      if(!e?.code){
+        // A sanitizer rejection is judged on the bytes loadBatch read.
+        const text=batch&&loadedText.get(batch);
+        const seen=seenOf(e)??(text!==undefined?{text}:undefined);
+        if(!seen||!park(root,item.name,'invalid',seen))skipped.add(item.name);
+      }
       else {
         const outcome=isolate(root,item.name,e);
         if(!outcome)throw e;
@@ -571,7 +656,7 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
       }
       continue;
     }
-    yield batch;
+    yield batch!;
   }
 }
 export function discardBatch(root:string,name:string){if(spillPattern.test(name))remove(path.join(root,name));}

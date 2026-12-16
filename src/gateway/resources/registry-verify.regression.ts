@@ -1,14 +1,18 @@
 // A renamed recovery copy is not a verified one (PR #1292, Steward probe
-// run_2133e9bf96484024). A drain or exit may clear in-memory registry edits
+// run_2133e9bf96484024). Repairs and peer parks serialize on the commit
+// claim, and a park moves only the bytes it judged, never over evidence
+// (#1292 rework, Steward probe 1292-park-c85d). A drain or exit may clear in-memory registry edits
 // only after a commit or a copy that reads back byte for byte. Faults are
 // injected on the real fs calls; peers and fresh replays run as separate
 // processes so they never share this process's registry holder.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createResourceStore, drainRegistryWrites } from './resource-store';
+import { claimRetry, parkHooks, parkPending } from './registry-commit';
 
 const [, script, role, dir] = process.argv;
 const pending = /^\.registry-pending-[a-f0-9-]{36}$/;
@@ -51,8 +55,35 @@ function child(childRole: string, root: string): void {
   assert.equal(run.status, 0, run.error?.message || run.stderr);
 }
 
+// Cross-process handshake through marker files (no timing assumptions).
+function waitFor(file: string): void {
+  const end = Date.now() + 20_000;
+  while (!fs.existsSync(file)) {
+    if (Date.now() > end) throw Error(`timed out waiting for ${path.basename(file)}`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+}
+const signals = () => process.env.REGISTRY_VERIFY_SIGNALS!;
+// A held claim of a live foreign process (the test runner's parent).
+function foreignClaim(root: string): string {
+  const file = path.join(root, `.registry-claim-${process.ppid}-${crypto.randomUUID()}`);
+  fs.writeFileSync(file, JSON.stringify({ pid: process.ppid, start: 1 }), { flag: 'wx' });
+  return file;
+}
+
 async function main(): Promise<void> {
   if (role === 'replay') { createResourceStore({ rootDir: dir, workspacePath: dir }).flushSync(); return; }
+  if (role === 'park-peer') {
+    // Peer replay that pauses after classifying a pending file as invalid,
+    // still holding its claim, immediately before it moves the file.
+    parkHooks.beforeMove = (file, reason) => {
+      if (reason !== 'invalid') return;
+      fs.writeFileSync(path.join(signals(), 'paused'), path.basename(file));
+      waitFor(path.join(signals(), 'resume'));
+    };
+    createResourceStore({ rootDir: dir, workspacePath: dir }).flushSync();
+    return;
+  }
   if (role === 'exit') {
     const store = seeded(dir);
     inject({ corrupt: 1, busyReads: 0, registryFails: true });
@@ -130,6 +161,69 @@ async function main(): Promise<void> {
       assert.deepEqual(reg.links.filter((l: any) => l.threadId === 'later').map((l: any) => !!l.detachedAt), [true], 'detach recovered after its base');
       assert.deepEqual(names(root).filter(n => n.endsWith('.conflict')), [], 'no false conflict');
       assert.equal(onDisk(root), 2);
+    }],
+    ['peer parks an invalid copy while the owner repairs it: repair waits for the claim, nothing good is parked (Steward 1292 park probe)', async root => {
+      const store = seeded(root);
+      inject({ corrupt: 1, busyReads: 0, registryFails: false });
+      try { assert.throws(() => keepCopy(store), /verification failed/); } finally { restore(); }
+      const sig = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-verify-sig-'));
+      const delays = claimRetry.delays;
+      try {
+        const peer = spawn(process.execPath, ['--import', 'tsx', script, 'park-peer', root], { env: { ...process.env, REGISTRY_VERIFY_SIGNALS: sig }, stdio: ['ignore', 'ignore', 'pipe'] });
+        let peerErr = '';
+        peer.stderr!.on('data', d => { peerErr += d; });
+        const exited = new Promise<number | null>(resolve => peer.on('exit', resolve));
+        waitFor(path.join(sig, 'paused'));
+        // The peer has judged '{}' invalid and holds its claim. The owner must
+        // not rewrite that pathname now: the drain fails closed, memory kept.
+        claimRetry.delays = [];
+        assert.throws(() => (store as any).savePending(), (e: any) => e?.code === 'EBUSY', 'repair waits for the peer claim');
+        assert.equal(store.debugState().resources.length, 2, 'edits still served from memory');
+        fs.writeFileSync(path.join(sig, 'resume'), '1');
+        assert.equal(await exited, 0, peerErr);
+        (store as any).savePending(); // claim free: republish the same id from memory
+      } finally { claimRetry.delays = delays; fs.rmSync(sig, { recursive: true, force: true }); }
+      const parked = names(root).filter(n => /\.(invalid|conflict|inaccessible)/.test(n));
+      assert.equal(parked.length, 1, 'only the invalid bytes are parked');
+      assert.equal(realRead(path.join(root, parked[0]), 'utf8'), '{}', 'original invalid evidence preserved');
+      assert.equal(copies(root).length, 1, 'the repaired copy stays pending');
+      child('replay', root);
+      assert.equal(onDisk(root), 2, 'fresh replay restores seed + later');
+    }],
+    ['contention: a held claim keeps the edits in memory, the retry loses nothing', async root => {
+      const store = seeded(root);
+      inject({ corrupt: 1, busyReads: 0, registryFails: false });
+      try { assert.throws(() => keepCopy(store), /verification failed/); } finally { restore(); }
+      const claim = foreignClaim(root);
+      const delays = claimRetry.delays;
+      try {
+        claimRetry.delays = [1, 1];
+        assert.throws(() => (store as any).savePending(), (e: any) => e?.code === 'EBUSY');
+        assert.throws(() => (store as any).savePending(), (e: any) => e?.code === 'EBUSY', 'still closed on retry while held');
+      } finally { claimRetry.delays = delays; fs.rmSync(claim, { force: true }); }
+      assert.equal(store.debugState().resources.length, 2, 'memory kept');
+      assert.equal(realRead(path.join(root, names(root).find(n => pending.test(n))!), 'utf8'), '{}', 'contended copy untouched');
+      (store as any).savePending();
+      child('replay', root);
+      assert.equal(onDisk(root), 2, 'no loss after the claim is released');
+      assert.deepEqual(names(root).filter(n => n.endsWith('.invalid')).map(n => realRead(path.join(root, n), 'utf8')), ['{}']);
+    }],
+    ['park never replaces earlier evidence and never moves bytes it did not judge', async root => {
+      const id = crypto.randomUUID();
+      const name = `.registry-pending-${id}`;
+      fs.writeFileSync(path.join(root, `${name}.invalid`), 'earlier evidence');
+      fs.writeFileSync(path.join(root, name), '{}');
+      child('replay', root); // peer judges '{}' invalid; the plain .invalid name is taken
+      const parked = names(root).filter(n => n.startsWith(`${name}.invalid`));
+      assert.equal(parked.length, 2, 'unique name used');
+      assert.equal(realRead(path.join(root, `${name}.invalid`), 'utf8'), 'earlier evidence', 'earlier evidence intact');
+      assert.ok(parked.some(n => realRead(path.join(root, n), 'utf8') === '{}'));
+      const other = `.registry-pending-${crypto.randomUUID()}`;
+      fs.writeFileSync(path.join(root, other), 'rewritten since judged');
+      assert.equal(parkPending(root, other, 'conflict', 'bytes that were judged'), false, 'identity re-check refuses');
+      assert.equal(realRead(path.join(root, other), 'utf8'), 'rewritten since judged', 'left pending');
+      assert.equal(parkPending(root, other, 'conflict', 'rewritten since judged'), true);
+      assert.ok(names(root).includes(`${other}.conflict`));
     }],
     ['process exit with known mismatch: exit hook saves a verified copy', async root => {
       child('exit', root);

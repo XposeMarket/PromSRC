@@ -146,12 +146,14 @@ async function main() {
       assert.ok(!fs.existsSync(path.join(dir, locked)));
       // Park itself fails: keep the file where it is and continue.
       const stuck = spillOne('stuck');
-      const rename = fs.renameSync;
+      const rename = fs.renameSync, link = fs.linkSync;
       try {
         fs.openSync = ((p: any, ...rest: any[]) => { if (path.basename(String(p)) === stuck) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return (open as any)(p, ...rest); }) as typeof fs.openSync;
+        // Parking moves by hard link (no-clobber) with a unique-name rename fallback: fail both.
+        fs.linkSync = (from, to) => { if (path.basename(String(from)) === stuck) throw Object.assign(new Error('ro'), { code: 'EROFS' }); link(from, to); };
         fs.renameSync = (from, to) => { if (path.basename(String(from)) === stuck) throw Object.assign(new Error('ro'), { code: 'EROFS' }); rename(from, to); };
         store.registerArtifact('after', { id: 'after', title: 'after' }); store.flushSync();
-      } finally { fs.openSync = open; fs.renameSync = rename; }
+      } finally { fs.openSync = open; fs.renameSync = rename; fs.linkSync = link; }
       assert.ok(fs.existsSync(path.join(dir, stuck)), 'unparkable spill kept');
       assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).links.some((l: any) => l.threadId === 'after'));
       store.flushSync();

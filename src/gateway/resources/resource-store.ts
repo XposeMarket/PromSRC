@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch, repairOwnCopy, ownCopySettled } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch, repairOwnCopy, ownCopySettled, claimRetry, serializedBatch, loadedBatchText } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -932,10 +932,16 @@ export class ResourceStore {
   /**
    * Map insertion order is spill order. A failed rename stops the entire
    * suffix. A renamed copy is peer-visible even if its verification failed;
-   * repair it in place from memory (same id and stamp, mismatched bytes
-   * parked), which a peer that already consumed it acknowledges via
-   * `recovered`. `strict` (drain/exit, about to drop memory) throws unless
-   * every own copy is verified.
+   * repair it from memory (same id and stamp, mismatched bytes parked),
+   * which a peer that already consumed it acknowledges via `recovered`.
+   * Repairs run under the commit claim, so a peer that classified the old
+   * bytes parks them before the repair or sees the repaired bytes after it,
+   * never the repaired copy under an old verdict (#1292).
+   * Only a repair needs the claim; verified copies and fresh writes to new
+   * pathnames do not, so a drain still saves while a peer commits.
+   * `strict` (drain/exit, about to drop memory) throws unless every own copy
+   * is verified; a repair under contention retries briefly, then throws EBUSY
+   * with the edits still in memory.
    */
   private persistPrefix(strict = false): boolean {
     let recovered: Set<string> | undefined;
@@ -949,7 +955,12 @@ export class ResourceStore {
       }
       if (entry.verified) continue;
       if (entry.written) {
-        entry.verified = repairOwnCopy(this.rootDir, entry.batch);
+        // Unclaimed (a flush or copy, not a drain): a busy claim is the same
+        // ordered barrier as a failed repair; memory keeps serving the edits.
+        let repaired = false;
+        try { repaired = strict ? this.repairWhenClaimed(entry.batch) : repairOwnCopy(this.rootDir, entry.batch); }
+        catch (error) { if (strict) throw error; }
+        entry.verified = repaired;
         if (entry.verified) continue;
         if (strict) throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
         // Ordered recovery barrier: a later copy or edit may depend on this
@@ -963,6 +974,20 @@ export class ResourceStore {
       if (result.error !== undefined) throw result.error;
     }
     return true;
+  }
+
+  /** Drain/exit repair: wait briefly for the claim, then fail closed (EBUSY, memory kept). */
+  private repairWhenClaimed(batch: Batch): boolean {
+    for (let attempt = 0; ; attempt++) {
+      try { return repairOwnCopy(this.rootDir, batch); }
+      catch (error: any) {
+        if (error?.code !== 'EBUSY') throw error;
+        if (attempt >= claimRetry.delays.length) {
+          throw Object.assign(Error('Registry recovery copy is waiting on another writer; edits kept in memory'), { code: 'EBUSY' });
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, claimRetry.delays[attempt]);
+      }
+    }
   }
 
   /** Batch ids the published registry already acknowledges (best effort). */
@@ -1120,14 +1145,14 @@ export class ResourceStore {
           let names: string[];
           try {
             if (!mine.written) names = spill(this.rootDir, mine.batch, true);
-            else if (repairOwnCopy(this.rootDir, mine.batch)) names = [name];
+            else if (repairOwnCopy(this.rootDir, mine.batch, true)) names = [name];   // publish() holds the claim
             else throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
           } catch (error: any) {
             console.error('[Resources] Conflicting registry recovery copy could not be saved; kept in memory.', { code: error?.code || 'WRITE_FAILED' });
             skipped.add(name); continue;
           }
-          for (const parked of names) parkPending(this.rootDir, parked, 'conflict');
-        } else parkPending(this.rootDir, name, 'conflict');
+          for (const parked of names) parkPending(this.rootDir, parked, 'conflict', parked === name ? serializedBatch(mine.batch) : undefined);
+        } else parkPending(this.rootDir, name, 'conflict', loadedBatchText(batch) ?? (mine ? serializedBatch(mine.batch) : undefined));
         this.holder.ownCopies?.delete(batch.id);
         console.error('[Resources] Pending registry batch conflicts with the published registry; kept for review.');
       }
@@ -1146,7 +1171,8 @@ export class ResourceStore {
           // Conflicting local edit: keep it, parked, and publish the rest.
           sanitizeBatch(batch);
           const saved = spillParts(this.rootDir, batch);
-          for (const id of saved.published) parkPending(this.rootDir, `.registry-pending-${id}`, 'conflict');
+          const written = new Map(saved.parts.map(part => [part.id, serializedBatch(part)]));
+          for (const id of saved.published) parkPending(this.rootDir, `.registry-pending-${id}`, 'conflict', written.get(id));
           if (saved.error !== undefined) throw saved.error;   // unparked parts stay live
           console.error('[Resources] Pending local registry edits conflict with the published registry; kept for review.');
         }
