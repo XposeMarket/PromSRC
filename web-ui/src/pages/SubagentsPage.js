@@ -2887,17 +2887,18 @@ function updateSubagentRunRecoveryFileLabel(taskId) {
   refreshSubagentRunComposerState(id);
 }
 
-function startSubagentDesktopVoice(agentId) {
+async function startSubagentDesktopVoice(agentId) {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
     showToast('Voice unavailable', 'This browser does not expose speech recognition for desktop subagent chat.', 'warning');
     return;
   }
   const btn = document.getElementById('subagent-chat-voice-button');
+
   try {
     const recognition = new SpeechRecognition();
     let finalTranscript = '';
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = voiceInput.language();
     recognition.interimResults = true;
     recognition.continuous = false;
     recognition.onstart = () => {
@@ -2929,7 +2930,7 @@ function startSubagentDesktopVoice(agentId) {
       subagentDesktopVoiceTargetAgentId = agentId;
       sendSubagentChat(agentId);
     };
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     btn?.classList.remove('recording');
     showToast('Voice error', err?.message || 'Could not start speech recognition.', 'error');
@@ -4059,3 +4060,5 @@ window.saveSubagentHbConfig = saveSubagentHbConfig;
 window.saveSubagentHbMd = saveSubagentHbMd;
 window.reloadSubagentHb = reloadSubagentHb;
 window.tickSubagentHbFromDetail = tickSubagentHbFromDetail;
+
+import { voiceInput } from '../voice/voice-input.js';

@@ -73,6 +73,9 @@ Dictation is an input/transcription task; conversational Realtime has ongoing li
 - Stop/cancel has two meanings: interrupt active worker only on cancellation intent; otherwise stop current speech.
 - Transcription model language/name validation is handled by sanitizers in `realtime.router.ts`; avoid sending unvalidated provider/model strings downstream.
 
+### Shared microphone owner (`web-ui/src/voice/voice-input.js`)
+Every capture and browser speech start goes through `voiceInput.capture()` / `voiceInput.startRecognition()`; the Settings level test (`voice-input-settings.js`) holds an exclusive Web Lock, captures share it. Invariants (`scripts/test-voice-input-recovery.mjs`): unknown fields in `pm_voice_input_prefs_v1` are kept; an unreadable record fails capture closed (never the system default) and is cleared only by the confirmed Settings Reset (`reset(expectedRaw)`); a stop/abort before the lock grant resolves `false` and dispatches one synthetic `end`; stop/abort without an engine `end` releases ownership after 3 s; stopping a test while permission is pending releases the lock at once and drops the late stream.
+
 ### Mobile voice specifics
 `web-ui/src/mobile/mobile-voice-runtime.js` is a small entry/runtime controller and creates the deferred `createMobileVoiceRealtimeRuntime()` from `mobile-voice-realtime-runtime.js`. It keeps provider-specific mode, settings, status, camera/voice session and UI bridges. Mobile API status code reads both `/api/realtime/status` and xAI realtime status; the UI should distinguish configured providers.
 
@@ -122,6 +125,7 @@ For `generate_video`, follow the job-oriented media engine guide rather than cop
 | Realtime model/voice | `src/gateway/routes/realtime.router.ts` sanitizers; OpenAI realtime env/config | Realtime session model and output voice; validate before passing upstream. |
 | Transcription model | `OPENAI_REALTIME_TRANSCRIPTION_MODEL`; default `gpt-4o-transcribe` | OpenAI realtime transcription session configuration. |
 | Mobile provider/listen/dictation | `web-ui/src/mobile/mobile-voice-runtime.js` saved settings | Provider (`openai_realtime`/`xai`), quiet dictation and listen/wake state. |
+| Input device and dictation language | device `localStorage` `pm_voice_input_prefs_v1` (`{v:1,values:{deviceId?,lang?,…}}`) | Exact mic for app captures and Web Speech language; per device, never synced. |
 | Image-generation provider/model | config schema `image_generation`; `src/image-generation/utils.ts` and registry | Provider account/config plus model, output dimensions, quality, format. |
 | Public distribution | `isPublicDistributionBuild()` in `src/runtime/distribution.ts` | Suppresses private prompt self-section; see [21](21-security-approvals-permissions.md). |
 
