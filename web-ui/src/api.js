@@ -73,12 +73,7 @@ function buildApiCandidateUrls(path) {
 }
 
 function shouldRetryApiRequest(err) {
-  const name = String(err?.name || '');
-  const message = String(err?.message || '');
-  return (
-    name === 'AbortError' ||
-    /Failed to fetch|NetworkError|Load failed|Request timed out/i.test(message)
-  );
+  return err?.name === 'AbortError' || /Failed to fetch|NetworkError|Load failed|Request timed out/i.test(err?.message);
 }
 
 // Coalesce identical in-flight GETs.  The desktop shell has several legacy
@@ -102,7 +97,7 @@ async function apiRequest(path, opts = {}) {
   const candidates = buildApiCandidateUrls(path);
   let lastError = null;
   const timeoutMs = Number(opts.timeoutMs || 10000);
-  const { timeoutMs: _timeoutMs, dedupe: _dedupe, ...fetchOpts } = opts;
+  const { timeoutMs: _timeoutMs, dedupe: _dedupe, singleAttempt, ...fetchOpts } = opts;
   const parentSignal = fetchOpts.signal;
   const body = fetchOpts.body;
   const shouldStringifyBody = body
@@ -152,7 +147,7 @@ async function apiRequest(path, opts = {}) {
     } catch (err) {
       if (parentSignal?.aborted) throw err;
       lastError = err?.name === 'AbortError' ? new Error('Request timed out') : err;
-      if (!shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
+      if (singleAttempt || !shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
     } finally {
       clearTimeout(timeout);
       parentSignal?.removeEventListener?.('abort', onParentAbort);
