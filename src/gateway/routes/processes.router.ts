@@ -193,6 +193,8 @@ for (const action of ['kill', 'write', 'submit', 'close'] as const) {
     const ok = action === 'kill' ? supervisor.cancel(runId)
       : action === 'close' ? supervisor.closeStdin(runId)
       : supervisor.write(runId, data, action === 'submit');
+    // Status only: a draining gateway keeps control of its own commands.
+    if (!ok && supervisor.isCarried(runId)) { res.status(409).json({ ok: false, error: 'owned_by_draining_gateway' }); return; }
     res.json({ ok });
   });
 }

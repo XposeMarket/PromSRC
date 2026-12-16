@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { ProcessRunStore } from './store';
 import { ProcessSupervisor } from './supervisor';
 
@@ -15,10 +16,11 @@ async function check() {
     const run = await owner.spawn({command:'node held.cjs',sessionId:'session-a',cwd:root,stdinMode:'pipe',timeoutMs:15000});
     const id = run.record.runId;
     try {
-      store.writeRecord({...run.record,runId:'abandoned',startedAt:new Date(0).toISOString(), ...{supervisorPid:2147483646}});
+      store.writeRecord({...run.record,runId:'abandoned',startedAt:new Date(0).toISOString(),ownerGeneration:{id:crypto.randomUUID(),pid:2147483646,start:1}});
       await new Promise(r=>setTimeout(r,40));
       for (let i = 0; i < 505; i++) store.writeRecord({ ...run.record, runId: `newer${i}`, sessionId: 'other', state: 'exited', startedAt: new Date(Date.now() + i).toISOString() });
-      const replacement = new ProcessSupervisor(new ProcessRunStore(root));
+      // Same OS process in this test, but a separate gateway generation.
+      const replacement = new ProcessSupervisor(new ProcessRunStore(root), { generation: { ...run.record.ownerGeneration!, id: crypto.randomUUID() }, discoveryMs: 50 });
       await replacement.ready();
       assert.equal(replacement.get('abandoned')?.terminationReason,'spawn_error');
       assert.equal(replacement.get(id)?.state,'running','live command misclassified');

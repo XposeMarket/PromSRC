@@ -1690,6 +1690,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         if (killDenied) return { name, args, result: killDenied, error: true };
         const killed = supervisor.cancel(runId);
         if (killed) return { name, args, result: `Killed ${runId}`, error: false };
+        if (supervisor.isCarried(runId)) return { name, args, result: `${runId} belongs to the previous gateway, which is shutting down. It can't be stopped from here; use process_status or process_wait until it finishes.`, error: true, extra: { runId, ownedByDrainingGateway: true } };
         // Killing a process that already finished is the desired end state, not
         // a failure (20% of process_kill calls were this case).
         const record = supervisor.get(runId);
@@ -1709,6 +1710,7 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
         // Mark Prom's input in the user's terminal before it echoes.
         if (submitTarget?.owner === 'user') getProcessSupervisor().recordAgentInput(runId, String(args.data || ''));
         const ok = getProcessSupervisor().write(runId, String(args.data || ''), true);
+        if (!ok && getProcessSupervisor().isCarried(runId)) return { name, args, result: `${runId} belongs to the previous gateway, which is shutting down; it takes no input from here. Use process_status or process_wait.`, error: true, extra: { runId, ownedByDrainingGateway: true } };
         return { name, args, result: ok ? `Submitted input to ${runId}` : `Could not write to ${runId}`, error: !ok };
       }
 
