@@ -1,7 +1,9 @@
 import { readTaskNoteEvidence, taskJournalNoteEvidence } from '../tasks/task-note-evidence';
 import { taskDeliveryBackfill } from '../tasks/task-delivery-evidence';
-import { getSession as getDeliverySession, sessionExists as deliverySessionExists } from '../session';
-import { listPlannedChatRuns, getPlannedChatRunDetail } from '../tasks/planned-chat-runs';
+import { getLoadedSession, getSessionPath, getSession as getDeliverySession, sessionExists as deliverySessionExists } from '../session';
+import { isSafeStorageId } from '../storage/storage-paths.js';
+import { projectTaskTurn, turnPage } from '../tasks/task-turn-public';
+import { listPlannedChatRuns, getPlannedChatRunDetail, readActivityRun } from '../tasks/planned-chat-runs';
 import { parseBgTaskListWindow, windowBgTaskList } from '../tasks/bg-task-list-window';
 import { continuePlannedChat } from '../tasks/planned-chat-resume';
 import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend,
@@ -528,6 +530,39 @@ function chronologicalEvidence(entries: any[]): any[] {
     .sort((a, b) => (a.t && b.t ? a.t - b.t : 0) || a.index - b.index)
     .map(({ entry }) => entry);
 }
+
+// Never create, repair or touch a chat as a side effect of opening Activity.
+async function activityHistory(id: string) {
+  if (!isSafeStorageId(id) || id.trim() !== id) return [];
+  const warm = getLoadedSession(id);
+  if (warm) return warm.id === id ? warm.history : [];
+  try {
+    const file = getSessionPath(id);
+    if ((await fs.promises.stat(file)).size > 16 * 1024 * 1024) return [];
+    const saved = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    return saved.id === id && Array.isArray(saved.history) ? saved.history : [];
+  } catch { return []; }
+}
+
+router.get('/api/bg-tasks/:id/turn', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const { id } = req.params;
+  const cursor = req.query.cursor;
+  if (Object.keys(req.query).some(key => key !== 'cursor') || (cursor !== undefined && typeof cursor !== 'string')) {
+    res.status(400).json({ error: 'Expected only a page cursor' }); return;
+  }
+  try {
+    const planned = id.startsWith('chat-plan:') ? readActivityRun(id.slice('chat-plan:'.length)) : undefined;
+    const task = planned || (isSafeStorageId(id) ? loadTask(id) : undefined);
+    if (!task || task.id !== id) { res.status(404).json({ error: 'Task not found' }); return; }
+    const history = planned ? await activityHistory(planned.sessionId) : [];
+    const view = projectTaskTurn(task, history, readActivityRun);
+    const page = turnPage(view, typeof cursor === 'string' ? cursor : undefined);
+    if (!page) { res.status(409).json({ error: 'Activity changed. Reload this turn.' }); return; }
+    if (!cursor && req.get('If-None-Match') === `"${page.revision}"`) { res.status(304).end(); return; }
+    res.set('ETag', `"${page.revision}"`).json(page);
+  } catch { res.status(503).json({ error: 'Activity unavailable' }); }
+});
 
 router.get('/api/bg-tasks/:id', async (req, res) => {
   if (String(req.params.id || '').startsWith('chat-plan:')) {
