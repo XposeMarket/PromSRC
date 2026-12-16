@@ -1991,7 +1991,7 @@ function renderSubagentUnifiedDesktopChat(agent) {
       voiceAction: "toggleUnifiedDesktopComposerDictation('subagent-chat-input', this)",
       sendAction: busy ? `abortSubagentChat(${agentArg})` : `sendSubagentChat(${agentArg})`,
       fileInputOnChange: `onSubagentChatFilesChosen(${agentArg}, this)`,
-      inputAttributes: `onpaste="handleSubagentChatPaste(event, ${agentArg})" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendSubagentChat(${agentArg});}"`,
+      inputAttributes: `onpaste="handleSubagentChatPaste(event, ${agentArg})" onkeydown="if(window.pmSendsChat(event)){event.preventDefault();sendSubagentChat(${agentArg});}"`,
       footerHint: 'Enter to send · Shift+Enter for newline',
       queueBadgeId: 'subagent-chat-queue-badge',
       queueCount: getSubagentChatQueue(agent.id).length,
@@ -2793,7 +2793,7 @@ function abortSubagentRunRecovery(taskId) {
 }
 
 function handleSubagentRunRecoveryKeydown(event, agentId, taskId) {
-  if (event.key !== 'Enter' || event.shiftKey) return;
+  if (!sendsChat(event)) return;
   event.preventDefault();
   sendSubagentRunRecovery(agentId, taskId);
 }
@@ -4000,6 +4000,8 @@ window.openScheduleOwnerAgent = openScheduleOwnerAgent;
 window.closeSubagentDetail = closeSubagentDetail;
 window.closeUnifiedSubagentChat = closeUnifiedSubagentChat;
 window.switchSubagentTab = switchSubagentTab;
+import { sendsChat } from '../features/chat/composer-keys.js';
+window.pmSendsChat = sendsChat;
 window.sendSubagentChat = sendSubagentChat;
 window.abortSubagentChat = abortSubagentChat;
 window.startSubagentDesktopVoice = startSubagentDesktopVoice;

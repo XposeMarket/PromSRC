@@ -1,3 +1,118 @@
+const INLINE_DATA_IMAGE_MARKDOWN = /!\[[^\]]*\]\(data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+\)/i;
+
+/**
+ * Older desktop builds fabricated a local row for every delivery_send image,
+ * inlining the image as a base64 markdown data URL (~150 KB each, no id), and
+ * then synced those rows back through POST /api/sessions/:id/history. The
+ * gateway already keeps its own keyed delivery row with a file path, so these
+ * copies are duplicates: hide them from clients and refuse them on sync.
+ * Mirrors web-ui/src/features/chat/runtime/desktop-delivery-row.js.
+ */
+export function isLegacyInlineDeliveryRow(message: any): boolean {
+  if (!message || typeof message !== 'object') return false;
+  if (message.role !== 'assistant' && message.role !== 'ai') return false;
+  if (String(message.messageId || '').trim()) return false;
+  if (String(message.channelLabel || '').trim() !== 'delivery') return false;
+  const kind = String(message.messageKind || '').trim();
+  if (kind && kind !== 'delivery') return false;
+  return INLINE_DATA_IMAGE_MARKDOWN.test(String(message.content || ''));
+}
+
+const INLINE_DATA_IMAGE_MARKDOWN_ALL = new RegExp(INLINE_DATA_IMAGE_MARKDOWN.source, 'gi');
+// The old desktop row used this text when a delivery had no caption.
+const LEGACY_DELIVERY_FALLBACK_TEXT = 'Screenshot/image delivered in Prometheus.';
+const LEGACY_COPY_WINDOW_MS = 10 * 60_000;
+const IMAGE_FILE_EXTENSION = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
+
+function isDeliveredImageFile(file: any): boolean {
+  if (!file) return false;
+  if (typeof file === 'string') return IMAGE_FILE_EXTENSION.test(file.trim());
+  if (file.kind === 'image' || /^image\//i.test(String(file.mimeType || ''))) return true;
+  return IMAGE_FILE_EXTENSION.test(String(file.path || file.name || file.fileName || '').trim());
+}
+
+/** Images (never PDFs or other files) a keyed delivery row holds. */
+function keyedDeliveryImageCapacity(row: any): number {
+  if (!row || typeof row !== 'object' || (row.role !== 'assistant' && row.role !== 'ai')) return 0;
+  if (String(row.messageKind || '').trim() !== 'delivery' || !String(row.messageId || '').trim()) return 0;
+  const files = Array.isArray(row.files) ? row.files.filter(Boolean) : [];
+  if (files.length) return files.filter(isDeliveredImageFile).length;
+  return (Array.isArray(row.canvasFiles) ? row.canvasFiles : []).filter(isDeliveredImageFile).length;
+}
+
+/**
+ * Legacy inline copies that are provably redundant. Each copy is attributed on
+ * its own to the nearest keyed delivery row with the same caption (or the
+ * no-caption fallback) within 10 minutes, so the verdict for one copy never
+ * depends on another copy. A keyed row hides its copies only when it holds at
+ * least as many images as copies attributed to it; with more copies than
+ * images some are not duplicates, so all of them stay (ambiguous rows are
+ * kept). Removing hidden copies therefore never changes another copy's
+ * verdict: GET, sync, hydrate, edit and reload are idempotent. A legacy row
+ * with no counterpart is the only record of that delivery and stays visible.
+ * Every read, page, edit offset and model-history path uses this one rule; the
+ * result is keyed by row object, so pass the raw stored array.
+ */
+export function verifiedLegacyDeliveryCopies(history: any[]): Set<any> {
+  const rows = Array.isArray(history) ? history : [];
+  const copies = new Set<any>();
+  const legacy = rows.filter(isLegacyInlineDeliveryRow);
+  if (!legacy.length) return copies;
+  const keyed = rows
+    .map((row) => ({ row, capacity: keyedDeliveryImageCapacity(row), ts: Number(row?.timestamp) || 0, text: String(row?.content || '').trim() }))
+    .filter((entry) => entry.capacity > 0 && entry.ts > 0);
+  if (!keyed.length) return copies;
+  const attributed = new Map<typeof keyed[number], any[]>();
+  for (const row of legacy) {
+    const ts = Number(row.timestamp) || 0;
+    if (ts <= 0) continue;
+    const text = String(row.content || '').replace(INLINE_DATA_IMAGE_MARKDOWN_ALL, '').trim();
+    let best: typeof keyed[number] | null = null;
+    let bestGap = Number.POSITIVE_INFINITY;
+    for (const entry of keyed) {
+      const gap = Math.abs(ts - entry.ts);
+      const sameCaption = text === entry.text
+        || ((!text || text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
+      if (sameCaption && gap <= LEGACY_COPY_WINDOW_MS && gap < bestGap) { best = entry; bestGap = gap; }
+    }
+    if (best) attributed.set(best, [...(attributed.get(best) || []), row]);
+  }
+  for (const [entry, list] of attributed) {
+    if (list.length <= entry.capacity) for (const row of list) copies.add(row);
+  }
+  return copies;
+}
+
+/** Rows a client, pager, edit offset or model sees: same rule everywhere. */
+export function createVisibleHistoryPredicate(history: any[]): (row: any) => boolean {
+  const copies = verifiedLegacyDeliveryCopies(history);
+  return (row: any) => !isInternalBackgroundResult(row) && !copies.has(row);
+}
+
+export function visibleChatHistory(history: any[]): any[] {
+  const rows = Array.isArray(history) ? history : [];
+  return rows.filter(createVisibleHistoryPredicate(rows));
+}
+
+/**
+ * History sync: drop only incoming legacy copies that a keyed delivery row (in
+ * the sync or already stored) covers. The stored legacy rows the client did not
+ * send still count toward the same keyed row, so a client that only saw some
+ * copies cannot make the rest look covered. A sole copy is kept.
+ */
+export function withoutVerifiedLegacyDeliveryCopies(incoming: any[], stored: any[]): any[] {
+  const rows = Array.isArray(incoming) ? incoming : [];
+  if (!rows.some(isLegacyInlineDeliveryRow)) return rows;
+  const incomingIds = new Set(rows.map((row) => String(row?.messageId || '').trim()).filter(Boolean));
+  const legacyKey = (row: any) => `${Number(row?.timestamp) || 0}|${String(row?.content || '')}`;
+  const incomingLegacy = new Set(rows.filter(isLegacyInlineDeliveryRow).map(legacyKey));
+  const storedContext = (Array.isArray(stored) ? stored : []).filter((row) => (isLegacyInlineDeliveryRow(row)
+    ? !incomingLegacy.has(legacyKey(row))
+    : !incomingIds.has(String(row?.messageId || '').trim())));
+  const copies = verifiedLegacyDeliveryCopies([...rows, ...storedContext]);
+  return copies.size ? rows.filter((row) => !copies.has(row)) : rows;
+}
+
 /** Internal worker evidence belongs in model history, never user intent/UI. */
 export function isInternalBackgroundResult(message: any): boolean {
   return message?.messageKind === 'background_agent_result';

@@ -123,7 +123,12 @@
       ]);
     };
     const purifierReady = loadExternalScript('vendor/dompurify/purify.min.js');
-    const markedReady = purifierReady.then(() => loadExternalScript('vendor/marked/marked.min.js'));
+    const markedReady = purifierReady.then(() => loadExternalScript('vendor/marked/marked.min.js'))
+      .then((result) => {
+        // Same signal as mobile: provisional chat markdown rebuilds in place.
+        try { window.dispatchEvent(new CustomEvent('prometheus:markdown-ready', { detail: result })); } catch {}
+        return result;
+      });
     window.__PROM_EXTERNAL_LIBS_READY = Promise.allSettled([
       purifierReady,
       markedReady,
@@ -3883,8 +3888,9 @@
 
       </div>
       <div id="settings-panel-chat" class="settings-system-panel" style="display:none">
+        <section class="settings-section" id="chat-device-options" data-sk-instant></section>
         <section class="settings-section">
-          <div class="settings-section-heading"><h2>Sending messages</h2></div>
+          <div class="settings-section-heading"><h2>Sending messages · All devices on this Prom</h2></div>
           <div class="settings-section-panel">
             <div class="settings-row settings-busy-composer-row">
               <div class="settings-row-copy">
@@ -3946,6 +3952,7 @@
           <div id="appearance-active-theme" class="appearance-active-theme" role="status" aria-live="polite"></div>
         </section>
 
+        <section id="reading-settings" class="settings-section" hidden></section>
         <section class="settings-section appearance-tools-section">
           <div class="settings-section-heading">
             <h2>Theme tools</h2>

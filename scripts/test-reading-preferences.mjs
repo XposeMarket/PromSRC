@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const key='prometheus_reading_v1',data=new Map(),attrs=new Map(),listeners={};
+const ctx={window:null,document:{documentElement:{setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)},getElementById:()=>null},localStorage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)},addEventListener:(k,fn)=>listeners[k]=fn};ctx.window=ctx;
+const source=fs.readFileSync('web-ui/src/theme-registry.js','utf8');
+vm.runInNewContext(source.slice(source.indexOf(';(function readingPreferences()')),ctx);
+const r=ctx.PROM_READING;
+assert.equal(attrs.size,0);assert.equal(data.size,0);
+r.save({motion:'reduce'},null);
+assert.equal(attrs.get('data-read-motion'),'reduce');
+const snapshot=data.get(key);assert.throws(()=>r.save({},null),/changed/);
+assert.throws(()=>r.save({motion:'force'},snapshot));assert.equal(data.get(key),snapshot);
+data.set(key,'{"version":2}');listeners.pageshow();assert.equal(attrs.size,0);assert.throws(()=>r.save({},data.get(key)));assert.equal(data.get(key),'{"version":2}');
+data.set(key,snapshot);listeners.storage({key});assert.equal(attrs.get('data-read-motion'),'reduce');
+r.save({},snapshot);assert.equal(data.size,0);assert.equal(attrs.size,0);
+ctx.localStorage.setItem=()=>{throw Error('denied')};assert.throws(()=>r.save({motion:'reduce'},null));assert.equal(attrs.size,0);
+console.log('PASS motion defaults, conflict, blocked storage, invalid input, reset and resume');

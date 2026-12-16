@@ -1881,7 +1881,11 @@ export function createMobileChatRendererRuntime(context = {}) {
         });
       } catch {}
     }
-    const timelineScroll = captureKeyedScrollState(threadEl, _mobileChatScrollTarget(bodyEl));
+    let timelineScroll = captureKeyedScrollState(threadEl, _mobileChatScrollTarget(bodyEl));
+    if (thread.at(-1)?.streaming && document.documentElement?.dataset?.chatFollow === 'manual' && threadEl.childElementCount) {
+      bodyEl?.__promHoldBottomCancel?.();
+      timelineScroll = {...timelineScroll,nearBottom:false};
+    }
     _captureMobileWorkerDeckViewState(threadEl);
     const openProc = {};
     const closedProc = new Set();
@@ -3010,6 +3014,7 @@ export function createMobileChatRendererRuntime(context = {}) {
     if (!scrollTarget) return;
     const snap = snapshot || _mobileChatScrollSnapshot(bodyEl);
     const apply = () => {
+      if (!forceBottom && snap.nearBottom && __pmChat.thread?.at(-1)?.streaming && document.documentElement?.dataset?.chatFollow === 'manual') return;
       if (forceBottom || snap.nearBottom) {
         if (!forceBottom && scrollTarget.scrollHeight - scrollTarget.scrollTop
             - scrollTarget.clientHeight > (snap.gap || 0) + 72) return;

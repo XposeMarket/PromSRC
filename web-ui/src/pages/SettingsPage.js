@@ -1,5 +1,6 @@
 import { requestMobileTutorialReplay, returnFromMobileSettings } from '../settings-return.js';
 import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
+import { combineChatSettings, deviceChatController } from '../settings/chat-device.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
 
 /**
@@ -6026,6 +6027,7 @@ let amdDefaultTemplateId = '';
 // ─── Rebuilt pages: one save bar per page ─────────────────────────────────
 // Each rebuilt page reports its unsaved changes; the bar at the bottom of the
 // settings column saves or discards them through that page's existing code.
+import { createReadingController } from '../settings/reading.js';
 const SETTINGS_PAGE_CONTROLLERS = {
   models: { changes: modelsChanges, note: modelsSaveNote, save: saveModelsPage, discard: discardModelsPage },
   pairing: createFieldPageController('settings-panel-pairing', {
@@ -6043,19 +6045,20 @@ const SETTINGS_PAGE_CONTROLLERS = {
   system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
   storage: { changes: () => [] },
   developer: { changes: () => [] },
-  chat: createFieldPageController('settings-panel-chat', {
+  chat: combineChatSettings(createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },
-  }),
+  }), deviceChatController(updateSettingsSaveBar)),
   security: createFieldPageController('settings-panel-security', {
     reload: () => loadSecuritySettings(),
   }),
   // Pages whose settings all apply instantly or through their own editors
   // (agent editor, shortcut list, theme picker): no page save bar, and the old
   // footer Save (which saved nothing there) is hidden.
+  voice: { changes: () => [] },
   agents: { changes: () => [] },
   shortcuts: { changes: () => [] },
-  appearance: { changes: () => [] },
+  appearance: createReadingController(updateSettingsSaveBar),
   // Only the webhook fields; the MCP server form keeps its own "Save server".
   integrations: createFieldPageController('settings-panel-integrations', {
     save: () => saveWebhookSettings({ throwOnError: true }),
