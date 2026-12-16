@@ -5,7 +5,7 @@ import { createSourceGitWorkspace } from '../components/source-git-workspace.js'
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
-import { sendsChat } from '../features/chat/composer-keys.js';
+import { ignoresComposerKey, sendsChat } from '../features/chat/composer-keys.js';
 import { createPastedAttachments } from '../features/chat/pasted-attachments.js';
 import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 
@@ -12486,7 +12486,7 @@ function awRenderTaskDetail(taskId, task) {
   ].filter(Boolean).join('');
 
   const composer = `<div class="aw-msg">
-    <input type="text" class="aw-msg-input" placeholder="Message this task's agent…" onkeydown="if(event.key==='Enter'){awSendTaskMessage(${idArg}, this);}">
+    <input type="text" class="aw-msg-input" placeholder="Message this task's agent…" onkeydown="if(window.pmSendsChat(event)){event.preventDefault();awSendTaskMessage(${idArg}, this);}">
     <button class="aw-act" onclick="awSendTaskMessage(${idArg}, this)">Send</button>
   </div>`;
 
@@ -19515,7 +19515,7 @@ function clearChat() {
 
 // Enter to send, Shift+Enter for newline
 document.getElementById('chat-input').addEventListener('keydown', e => {
-  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || (e.key === 'Enter' && e.repeat)) return;
+  if (ignoresComposerKey(e)) return;
   const input = e.currentTarget;
     const skillSuggestions = getSkillComposerSuggestions(input);
   const suggestions = skillSuggestions.length ? skillSuggestions : getSlashCommandSuggestions(input);
@@ -45331,6 +45331,10 @@ window.addEventListener('resize', () => {
   }
 });
 window.renderChannelsList = renderChannelsList;
+// Agent-work task cards use inline handlers; ES modules do not expose these on their own.
+window.awToggleDetail = awToggleDetail;
+window.awTaskAction = awTaskAction;
+window.awSendTaskMessage = awSendTaskMessage;
 
 // ─── WS Event Handlers (F5) ────────────────────────────────────
 

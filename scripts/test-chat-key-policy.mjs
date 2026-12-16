@@ -1,17 +1,88 @@
 import assert from 'node:assert/strict';
-import {composerKeyAction as action} from '../web-ui/src/features/chat/composer-keys.js';
-const enter={key:'Enter'};
-assert.equal(action(enter),'send');
-for(const prop of ['ctrlKey','metaKey']) assert.equal(action({...enter,[prop]:true}),'alternate');
-for(const event of [{isComposing:true},{keyCode:229},{repeat:true},{defaultPrevented:true},{key:'Escape'}]) assert.equal(action({...enter,...event}),'none');
-for(const event of [{shiftKey:true},{altKey:true},{shiftKey:true,ctrlKey:true}])assert.equal(action({...enter,...event}),'newline');
-assert.equal(action(enter,{phone:true}),'newline');assert.equal(action(enter,{menu:true}),'select');assert.equal(action({...enter,isComposing:true},{menu:true}),'none');
-console.log('PASS ordinary sends, busy alternate, menus, IME, repeat and phone newline');
-import { createPastedAttachments } from '../web-ui/src/features/chat/pasted-attachments.js';
-const paste=createPastedAttachments(new Set(['png']),new Set(['mp4']),()=> 'video/mp4');
-const image=new File(['image'],'image.png',{type:'image/png'});
-const mixed=paste.getClipboardAttachmentFiles({files:[image],items:[{kind:'file',getAsFile:()=>image}]});
-assert.equal(mixed.length,1);assert.equal(paste.getClipboardFileKind(mixed[0]),'image');
-assert.match(mixed[0].name,/^pasted-screenshot-.*\.png$/);
-assert.equal(paste.getClipboardAttachmentFiles({files:[],items:[]}).length,0);
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
+globalThis.window = globalThis;
+const { composerKeyAction: action, ignoresComposerKey, sendsChat } = await import('../web-ui/src/features/chat/composer-keys.js');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const src = (rel) => readFileSync(join(root, rel), 'utf8');
+
+// 1. Shared decision table.
+const enter = { key: 'Enter' };
+assert.equal(action(enter), 'send');
+for (const prop of ['ctrlKey', 'metaKey']) assert.equal(action({ ...enter, [prop]: true }), 'alternate');
+for (const event of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { defaultPrevented: true }, { key: 'Escape' }]) assert.equal(action({ ...enter, ...event }), 'none');
+for (const event of [{ shiftKey: true }, { altKey: true }, { shiftKey: true, ctrlKey: true }]) assert.equal(action({ ...enter, ...event }), 'newline');
+assert.equal(action(enter, { phone: true }), 'newline');
+assert.equal(action(enter, { menu: true }), 'select');
+assert.equal(action({ ...enter, isComposing: true }, { menu: true }), 'none');
+assert.equal(window.pmSendsChat, sendsChat, 'composer-keys exposes the guard for inline card handlers');
+
+// 2. The real rendered inline handlers (task card in ChatPage, agent chat in SubagentsPage), run as the browser runs them.
+const negatives = [
+  ['composing Enter', { isComposing: true }], ['keyCode 229', { keyCode: 229 }], ['repeat', { repeat: true }],
+  ['Alt+Enter', { altKey: true }], ['Shift+Enter', { shiftKey: true }], ['Escape', { key: 'Escape' }],
+];
+function replayInline(code, name) {
+  const run = (overrides) => {
+    let calls = 0; let prevented = false;
+    const event = { key: 'Enter', preventDefault() { prevented = true; }, ...overrides };
+    const input = { value: 'hello' };
+    new Function('event', name, code).call(input, event, () => { calls += 1; });
+    return { calls, prevented };
+  };
+  const plain = run({});
+  assert.deepEqual(plain, { calls: 1, prevented: true }, `${name}: plain Enter sends once`);
+  for (const [label, overrides] of negatives) assert.equal(run(overrides).calls, 0, `${name}: ${label} must not send`);
+}
+const chatPage = src('web-ui/src/pages/ChatPage.js');
+const taskKeydown = chatPage.match(/class="aw-msg-input"[^>]*onkeydown="([^"]+)"/)?.[1];
+assert.ok(taskKeydown, 'task card input handler found');
+replayInline(taskKeydown.replaceAll('${idArg}', "'task-1'"), 'awSendTaskMessage');
+const taskSend = chatPage.match(/<button class="aw-act" onclick="(awSendTaskMessage\(\$\{idArg\}, this\))">Send<\/button>/)?.[1];
+assert.ok(taskSend, 'task card Send button still calls awSendTaskMessage');
+for (const fn of ['awToggleDetail', 'awTaskAction', 'awSendTaskMessage']) {
+  assert.match(chatPage, new RegExp(`^window\\.${fn} = ${fn};$`, 'm'), `${fn} is reachable from inline card handlers`);
+}
+const agentKeydown = src('web-ui/src/pages/SubagentsPage.js').match(/onkeydown="(if\(window\.pmSendsChat\(event\)\)\{[^"]+)"/)?.[1];
+assert.ok(agentKeydown, 'agent chat input handler found');
+replayInline(agentKeydown.replaceAll('${agentArg}', "'agent-1'"), 'sendSubagentChat');
+
+// 3. Mounted composer listeners: the guard runs before the slash/skill menu can select on Enter.
+function listenerBody(text, head) {
+  const start = text.indexOf(head);
+  assert.ok(start >= 0, `listener ${head} found`);
+  return text.slice(start, start + 2600);
+}
+const mobile = src('web-ui/src/mobile/mobile-chat-page-runtime.js');
+for (const [label, body, menuEnter] of [
+  ['desktop chat-input', listenerBody(chatPage, "document.getElementById('chat-input').addEventListener('keydown'"), "popoverVisible && (e.key === 'Enter'"],
+  ['phone composer', listenerBody(mobile, "input?.addEventListener('keydown', (e) => {"), "if (e.key === 'Enter' || e.key === 'Tab')"],
+]) {
+  const guard = body.indexOf('if (ignoresComposerKey(e)) return;');
+  assert.ok(guard > 0 && guard < 120, `${label}: guard is the first statement`);
+  assert.ok(body.indexOf(menuEnter) > guard, `${label}: menu Enter selection comes after the guard`);
+}
+
+// 4. Phone side chat: Return is a newline like the main phone composer; only Send submits.
+const sideTextarea = mobile.match(/<textarea[^>]*id="pm-mobile-side-input"[^>]*>/)?.[0];
+assert.match(sideTextarea, /enterkeyhint="enter"/);
+assert.match(mobile.match(/<textarea[^>]*id="pm-composer-input"[^>]*>/)?.[0], /enterkeyhint="enter"/);
+const sideKeydown = listenerBody(mobile, "sideInput?.addEventListener('keydown', (event) => {").split('});')[0];
+assert.doesNotMatch(sideKeydown, /requestSubmit|dispatchEvent/);
+assert.match(sideKeydown, /ignoresComposerKey\(event\)/);
+assert.equal(ignoresComposerKey({ key: 'Enter', keyCode: 229 }), true);
+
+// 5. Clipboard extraction stays identical after the module move.
+const { createPastedAttachments } = await import('../web-ui/src/features/chat/pasted-attachments.js');
+const paste = createPastedAttachments(new Set(['png']), new Set(['mp4']), () => 'video/mp4');
+const image = new File(['image'], 'image.png', { type: 'image/png' });
+const mixed = paste.getClipboardAttachmentFiles({ files: [image], items: [{ kind: 'file', getAsFile: () => image }] });
+assert.equal(mixed.length, 1); assert.equal(paste.getClipboardFileKind(mixed[0]), 'image');
+assert.match(mixed[0].name, /^pasted-screenshot-.*\.png$/);
+assert.equal(paste.getClipboardAttachmentFiles({ files: [], items: [] }).length, 0);
+const fromItems = paste.getClipboardAttachmentFiles({ files: [], items: [{ kind: 'file', getAsFile: () => image }, { kind: 'string' }] });
+assert.equal(fromItems.length, 1);
+
+console.log('PASS key policy, task/agent card bindings, mounted composer guards, phone side newline and clipboard extraction');

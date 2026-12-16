@@ -1,4 +1,5 @@
 import { mountTaskLive } from './mobile-task-live.js';
+import { ignoresComposerKey } from '../features/chat/composer-keys.js';
 
 import { cachedSessionBinding, isDotSessionId } from '../chat/external-agent-ui.js';
 import {
@@ -882,7 +883,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           <div class="pm-composer-row">
             <button type="button" class="pm-icon-btn" id="pm-mobile-side-attach" aria-label="Attach files">${ICONS.paperclip}</button>
             <div class="pm-composer-input-wrap" id="pm-mobile-side-input-wrap">
-              <textarea class="pm-composer-input" id="pm-mobile-side-input" rows="1" placeholder="Follow up" aria-label="Side chat message" autocomplete="off" autocapitalize="sentences" enterkeyhint="send"></textarea>
+              <textarea class="pm-composer-input" id="pm-mobile-side-input" rows="1" placeholder="Follow up" aria-label="Side chat message" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter"></textarea>
             </div>
             <button type="button" class="pm-icon-btn" id="pm-mobile-side-mic" aria-label="Voice input">${ICONS.micSmall}</button>
             <button type="submit" class="pm-send" id="pm-mobile-side-send" aria-label="Send side chat">${ICONS.send}</button>
@@ -9000,7 +9001,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   input?.addEventListener('blur', () => setTimeout(updateComposerExpandedState, 0));
   input?.addEventListener('scroll', () => _pmUpdateComposerRichPreview(page, input));
   input?.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || (e.key === 'Enter' && e.repeat)) return;
+    if (ignoresComposerKey(e)) return;
     const skillSuggestions = _pmSkillComposerSuggestions(input);
     const suggestions = skillSuggestions.length ? skillSuggestions : _pmSlashCommandSuggestions(input);
     const popoverOpen = !page.querySelector('#pm-chat-slash-popover')?.hidden && suggestions.length > 0;
@@ -9107,7 +9108,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   });
   sideInput?.addEventListener('keydown', (event) => {
     // As in main phone chat, Return creates a line. Only the explicit Send submits.
-    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+    if (ignoresComposerKey(event)) return;
     if (event.key === 'Escape') closeMobileSideChatSheet();
   });
   sideThreadEl?.addEventListener('click', (event) => {
