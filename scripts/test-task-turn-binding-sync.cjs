@@ -44,6 +44,34 @@ if (process.argv[2] !== '--fixture') {
     const hiddenReply = { ...reply, hidden:true };
     out = merge([prompt, hiddenReply], [strip(prompt), { ...strip(hiddenReply), hidden:false }], o);
     assert.equal(out.find(r => r.messageId === 'a1').hidden, true);
+    // Real upload omission: server keeps the '[UPLOADED FILES]' suffix, raw drops it.
+    const upPrompt = { ...prompt, content:'do the thing\n\n[UPLOADED FILES]\n- a.png' };
+    out = merge([upPrompt, reply], [{ ...strip(upPrompt), content:'do the thing' }, strip(reply)], o);
+    const up = out.find(r => r.messageId === 'u1');
+    assert.equal(up.taskTurnRuntimeId, 'rt', 'upload-omitted copy keeps binding '+preserveAllExisting);
+    assert.equal(up.content, upPrompt.content, 'server text retained');
+    // Unchanged exact empty before_interruption boundary keeps its identity.
+    const boundary = { ...bind, role:'assistant', content:'', messageId:'before', workflowPart:'before_interruption',
+      workflowStreamId:'st', timestamp:110 };
+    out = merge([boundary], [{ ...boundary }], o);
+    assert.equal(out[0].taskTurnRuntimeId, 'rt', 'empty boundary keeps binding '+preserveAllExisting);
+    assert.equal(out[0].taskTurnStreamId, 'st');
+    assert.equal(out[0].messageId, 'before');
+    assert.equal(out[0].workflowStreamId, 'st');
+    out = merge([boundary], [strip(boundary)], o);
+    assert.equal(out[0].taskTurnRuntimeId, 'rt', 'empty boundary stripped copy keeps binding');
+    // Changed incoming text preferred: unbound, but saved hidden flag still wins.
+    out = merge([prompt, hiddenReply], [strip(prompt), { ...strip(hiddenReply), content:'rewritten', hidden:false }],
+      { ...o, preferIncomingContent:true });
+    const changed = out.find(r => r.content === 'rewritten');
+    assert(changed, 'preferred changed text present');
+    assert.equal(changed.taskTurnRuntimeId, undefined, 'preferred changed text unbound');
+    assert.equal(changed.hidden, true, 'unbound changed copy stays hidden');
+    // Role mismatch on the same id (user copy of an assistant row) never binds or unhides.
+    out = merge([prompt, hiddenReply], [strip(prompt), { role:'user', content:'done  with it', messageId:'a1', timestamp:200 }], o);
+    assert.equal(out.some(r => r.role === 'user' && r.messageId === 'a1' && r.taskTurnRuntimeId), false, 'role mismatch unbound');
+    assert.equal(out.filter(r => r.role === 'assistant' && r.messageId === 'a1').every(r => r.hidden === true), true, 'hidden saved row stays hidden');
+
   }
   // Duplicate collapse in saved history keeps the bound copy.
   let out = merge([prompt, { ...strip(reply), messageId:'a1' }, reply], [strip(prompt), strip(reply)]);

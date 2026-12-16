@@ -121,6 +121,8 @@ const TASK_TURN_PROTECTED_FIELDS = ['taskTurnRuntimeId', 'taskTurnStreamId', 'wo
   'visibility', 'private', 'hidden', 'internal', 'reasoningKind'];
 const turnRole = (m: any) => m?.role === 'assistant' || m?.role === 'ai' ? 'assistant' : m?.role === 'user' ? 'user' : '';
 const turnText = (m: any) => String(m?.content || '').replace(/\s+/g, ' ').trim();
+// Saved-row kind/visibility that a client copy may never clear, bound or not.
+const TASK_TURN_VISIBILITY_FIELDS = ['messageKind', 'channel', 'visibility', 'private', 'hidden', 'internal', 'reasoningKind'];
 
 /**
  * Re-apply a task-turn binding only from a saved server row whose identity the
@@ -133,10 +135,15 @@ function applyServerTurnBinding(target: any, server: any): any {
   if (!target || typeof target !== 'object') return target;
   const next: any = { ...target };
   if (!server?.taskTurnRuntimeId || !server.taskTurnStreamId) return next;
-  if (!turnRole(server) || turnRole(server) !== turnRole(next) || !turnText(server) || turnText(server) !== turnText(next)) {
-    // Hidden/kind/trace fields of the saved row still win; only the binding drops.
+  // Decided on the resulting row against the saved row (never the raw copy):
+  // an empty boundary with identical empty text is still the same row.
+  if (!turnRole(server) || turnRole(server) !== turnRole(next) || turnText(server) !== turnText(next)) {
+    // Hidden/kind fields of the saved row still win; only the binding drops.
     delete next.taskTurnRuntimeId;
     delete next.taskTurnStreamId;
+    for (const field of TASK_TURN_VISIBILITY_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(server, field)) next[field] = server[field];
+    }
     return next;
   }
   for (const field of TASK_TURN_PROTECTED_FIELDS) {
@@ -309,12 +316,12 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
         }
       : raw;
     // `merged` came from the saved row (key or canonical echo), so its identity
-    // is proven server-side. Keep the binding only if the incoming text and
-    // normalized role still match it; a changed or upload-only copy unbinds.
+    // is proven server-side. Keep the binding when the resulting row still has
+    // the saved text and normalized role (e.g. raw trimmed or missing an upload
+    // suffix while the server text is retained); preferred changed text unbinds.
     if (serverTurn) {
-      const sameText = turnText(serverTurn) === turnText(raw) && turnText(merged) === turnText(serverTurn);
-      merged = applyServerTurnBinding(sameText ? { ...merged, role: serverTurn.role } : merged,
-        sameText ? serverTurn : { ...serverTurn, content: '\u0000changed' });
+      merged = applyServerTurnBinding(turnRole(merged) === turnRole(serverTurn)
+        ? { ...merged, role: serverTurn.role } : merged, serverTurn);
     }
     if (isInterruptedAssistantMessage(raw)) {
       const rawTs = Number(raw?.timestamp || 0);
