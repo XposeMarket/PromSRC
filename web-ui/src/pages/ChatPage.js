@@ -12515,24 +12515,41 @@ async function awTaskAction(taskId, action, btn) {
   }
 }
 
+// One task message in flight per task: Enter and the Send button share this guard,
+// so a click while the first POST is pending cannot dispatch the same draft again.
+const awTaskSendsInFlight = new Set();
 async function awSendTaskMessage(taskId, el) {
+  const key = String(taskId || '');
+  if (!key || awTaskSendsInFlight.has(key)) return;
   const detail = el && el.closest('.aw-detail');
   const input = detail ? detail.querySelector('.aw-msg-input') : null;
+  const button = detail ? detail.querySelector('.aw-msg .aw-act') : null;
   const message = input ? String(input.value || '').trim() : '';
   if (!message) return;
+  const setBusy = (busy) => {
+    if (input) input.disabled = busy;
+    if (button) button.disabled = busy;
+  };
+  awTaskSendsInFlight.add(key);
+  setBusy(true);
+  let res;
   try {
-    if (input) input.disabled = true;
-    const res = await api('/api/bg-tasks/' + encodeURIComponent(taskId) + '/message', {
+    res = await api('/api/bg-tasks/' + encodeURIComponent(taskId) + '/message', {
       method: 'POST',
       body: JSON.stringify({ message }),
     });
-    if (input) { input.value = ''; input.disabled = false; }
-    showToast?.(res && res.resumed ? 'Message sent — task resumed' : 'Message sent', taskId, 'success', 3000);
-    if (detail) { detail.removeAttribute('data-loaded'); await awLoadTaskDetail(taskId, detail); }
   } catch (err) {
-    if (input) input.disabled = false;
+    // Keep the draft so the user can retry.
+    awTaskSendsInFlight.delete(key);
+    setBusy(false);
     showToast?.('Message failed', String(err && err.message ? err.message : err), 'error', 4000);
+    return;
   }
+  if (input) input.value = '';
+  awTaskSendsInFlight.delete(key);
+  setBusy(false);
+  showToast?.(res && res.resumed ? 'Message sent — task resumed' : 'Message sent', taskId, 'success', 3000);
+  if (detail) { detail.removeAttribute('data-loaded'); await awLoadTaskDetail(taskId, detail); }
 }
 
 function renderArtifacts(artifacts) {

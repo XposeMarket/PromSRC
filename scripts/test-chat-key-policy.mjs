@@ -45,6 +45,45 @@ assert.ok(taskSend, 'task card Send button still calls awSendTaskMessage');
 for (const fn of ['awToggleDetail', 'awTaskAction', 'awSendTaskMessage']) {
   assert.match(chatPage, new RegExp(`^window\\.${fn} = ${fn};$`, 'm'), `${fn} is reachable from inline card handlers`);
 }
+// 2b. The real awSendTaskMessage serializes Enter and Send per task (no duplicate POST while one is pending).
+{
+  const start = chatPage.indexOf('const awTaskSendsInFlight = new Set();');
+  const end = chatPage.indexOf('\nfunction renderArtifacts(', start);
+  assert.ok(start >= 0 && end > start, 'awSendTaskMessage source found');
+  const posts = []; let pending = [];
+  const api = (url, opts) => new Promise((resolve, reject) => { posts.push({ url, body: opts.body }); pending.push({ resolve, reject }); });
+  const send = new Function('api', 'showToast', 'awLoadTaskDetail', `${chatPage.slice(start, end)}\nreturn awSendTaskMessage;`)(api, () => {}, async () => {});
+  const card = (value) => {
+    const detail = { removeAttribute() {}, querySelector: (s) => (s === '.aw-msg-input' ? input : s === '.aw-msg .aw-act' ? button : null) };
+    const input = { value, disabled: false, closest: () => detail };
+    const button = { disabled: false, closest: () => detail };
+    return { input, button };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const settle = async (ok) => { const p = pending; pending = []; for (const d of p) ok ? d.resolve({ success: true }) : d.reject(new Error('offline')); await tick(); };
+
+  let c = card('example');
+  const first = send('task-a', c.input); await tick();
+  assert.deepEqual([c.input.disabled, c.button.disabled], [true, true], 'input and Send disabled while pending');
+  const second = send('task-a', c.button); await tick();
+  assert.equal(posts.length, 1, 'Enter then Send while pending posts once');
+  await settle(true); await Promise.all([first, second]);
+  assert.deepEqual([c.input.value, c.input.disabled, c.button.disabled], ['', false, false], 'draft cleared and controls restored after success');
+
+  c = card('twice');
+  const a = send('task-b', c.button); const b = send('task-b', c.button); await tick();
+  assert.equal(posts.length, 2, 'double click posts once');
+  await settle(true); await Promise.all([a, b]);
+
+  c = card('retry me');
+  const failed = send('task-c', c.input); await tick(); await settle(false); await failed;
+  assert.deepEqual([c.input.value, c.input.disabled, c.button.disabled], ['retry me', false, false], 'failure keeps the draft and re-enables controls');
+  const retry = send('task-c', c.button); await tick();
+  assert.equal(posts.length, 4, 'retry after failure posts again');
+  await settle(true); await retry;
+  assert.equal(c.input.value, '');
+  assert.ok(posts.every((p) => /^\/api\/bg-tasks\/task-[abc]\/message$/.test(p.url)));
+}
 const agentKeydown = src('web-ui/src/pages/SubagentsPage.js').match(/onkeydown="(if\(window\.pmSendsChat\(event\)\)\{[^"]+)"/)?.[1];
 assert.ok(agentKeydown, 'agent chat input handler found');
 replayInline(agentKeydown.replaceAll('${agentArg}', "'agent-1'"), 'sendSubagentChat');
