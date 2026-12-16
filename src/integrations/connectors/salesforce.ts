@@ -46,7 +46,7 @@ export class SalesforceConnector extends OAuthConnector {
       account_email: identity.email || identity.username,
       account_id: identity.user_id || data.id,
       resource_id: identity.organization_id,
-      resource_name: identity.organization_name,
+      resource_name: identity.organization_name || identity.organization_id,
       resource_kind: 'org',
       ...(data.instance_url ? { instance_url: data.instance_url } : {}),
       ...(data.id ? { identity_url: data.id } : {}),

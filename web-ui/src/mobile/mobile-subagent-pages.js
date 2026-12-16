@@ -105,6 +105,7 @@ const SUBAGENT_STATUS_PILL = {
   failed:    { label: 'failed',    cls: 'orange' },
 };
 
+import { rosterCopy } from '../components/roster-work.js';
 function _subagentTileHtml(a) {
   const pill = SUBAGENT_STATUS_PILL[a.status] || SUBAGENT_STATUS_PILL.idle;
   return `
@@ -112,6 +113,7 @@ function _subagentTileHtml(a) {
       <span class="pm-subagent-robot">${_drawAgentSVG(a.id, { scale: 0.5 })}</span>
       <span class="pm-team-tile-meta">
         <strong>${escapeHtml(a.name)}</strong>
+        ${rosterCopy(a.raw || a,escapeHtml)}
         <small>${a.model ? escapeHtml(a.model) : 'default model'}</small>
       </span>
       <span class="pm-pill ${pill.cls}">${pill.label}</span>
