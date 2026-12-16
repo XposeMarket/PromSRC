@@ -7409,7 +7409,7 @@ function _renderMobileApprovalCard(approvalInput = {}, { compact = false } = {})
       <span class="pm-approval-eyebrow">${escapeHtml(pending ? eyebrow : statusLabel)}</span>
       ${expiryText ? `<span class="pm-approval-expiry" data-pm-approval-expires-at="${escapeHtml(String(expiresAt))}">${escapeHtml(expiryText)}</span>` : ''}
     </div>
-    <strong class="pm-chat-approval-title"${pending ? ' role="alert"' : ''}>${escapeHtml(title)}</strong>
+    <strong class="pm-chat-approval-title">${escapeHtml(title)}</strong>
     ${subtitle ? `<div class="pm-approval-sub ${isFinalAction ? '' : 'mono'}">${escapeHtml(subtitle)}</div>` : ''}
     ${renderContentReview(approval)}
     ${human.summary ? `<blockquote class="pm-approval-quote">${escapeHtml(human.summary)}</blockquote>` : ''}
@@ -7647,9 +7647,24 @@ function _wireMobileApprovalActionButton(button) {
   button.addEventListener('click', () => _resolveMobileApprovalButton(button));
 }
 
+function _announceMobilePendingApprovals(approvals = []) {
+  // One stable alert region (chat-alert-status) per pending id; redraws of the
+  // sheet or thread never re-announce, and only a painted card counts as visible.
+  approvals.forEach((approval) => {
+    const id = String(approval?.id || '').trim();
+    if (!id) return;
+    const selector = `.pm-chat-approval.pending[data-pm-approval-id="${_pmCssEscape(id)}"]`;
+    window.announcePendingAction?.(`approval:${id}`, 'Approval needed.', () => (
+      [...document.querySelectorAll(selector)].some((node) => node.getClientRects().length && !node.closest('[inert]'))
+    ));
+  });
+}
+
 function _renderMobileApprovalSheet() {
   const activeSessionId = _mobileApprovalSurfaceSessionId();
-  const pending = _getPendingApprovalsForSession(activeSessionId)
+  const allPending = _getPendingApprovalsForSession(activeSessionId);
+  _announceMobilePendingApprovals(allPending);
+  const pending = allPending
     .filter((approval) => {
       const id = String(approval?.id || '').trim();
       if (!id) return false;
@@ -7680,7 +7695,7 @@ function _renderMobileApprovalSheet() {
     });
   } catch {}
   host.innerHTML = `<div class="pm-global-approval-backdrop"></div>
-    <div class="pm-global-approval-sheet" role="dialog" aria-live="polite" aria-label="Approval required">
+    <div class="pm-global-approval-sheet" role="dialog" aria-label="Approval required">
       ${pending.map((approval) => _renderMobileApprovalCard(approval)).join('')}
     </div>`;
   try {
@@ -9282,6 +9297,10 @@ function _paintMobileQuestionComposerPopover(host, composer, question, currentIn
   host.innerHTML = markup;
   _restoreMobileQuestionDraftState(host, draftMap);
   try { window.__pmMobileQuestionComposerChanged?.(sessionId); } catch {}
+  const qid = String(question.id || '');
+  window.announcePendingAction?.(`question:${qid}`, 'Question waiting for your answer.', () => (
+    host.getAttribute('data-question-id') === qid && !host.hidden && !!host.getClientRects().length && !host.closest('[inert]')
+  ));
 }
 
 function _syncMobileQuestionComposerPopover(sessionId = __pmChat.activeSessionId, draftMap = {}) {

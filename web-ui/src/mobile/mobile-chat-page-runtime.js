@@ -787,7 +787,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     <form class="pm-composer${isVoiceRoomTranscript ? ' pm-voice-room-transcript-composer' : ''}${!isVoiceRoomTranscript ? ' pm-composer-mode-hidden' : ''}" id="pm-composer" aria-hidden="true" inert>
       <span class="pm-glass-lens" aria-hidden="true"></span>
       <span class="pm-glass-border" aria-hidden="true"></span>
-      <div class="pm-mobile-question-popover" id="pm-mobile-question-popover" aria-live="polite" aria-relevant="additions" hidden></div>
+      <div class="pm-mobile-question-popover" id="pm-mobile-question-popover" hidden></div>
       <div class="pm-chat-slash-popover" id="pm-chat-slash-popover" hidden></div>
       <div class="pm-skill-trigger-pill" id="pm-skill-trigger-pill" hidden aria-live="polite"></div>
       <div class="pm-attach-tray" id="pm-attach-tray" hidden></div>
@@ -2052,8 +2052,19 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     });
   }
   const previousOpenChatComposerBridge = window.__pmMobileOpenChatComposer;
+  let questionUnlockedComposer = false;
   const currentOpenChatComposerBridge = ({ reason = 'external' } = {}) => {
-    if (!modeLauncher || composerModeOpen) return;
+    if (!modeLauncher) {
+      // Launcherless composers (Voice Room transcript) stay inert except while a
+      // pending question needs an answer inside them.
+      if (reason === 'question-focus' && form?.inert) {
+        questionUnlockedComposer = true;
+        form.removeAttribute('inert');
+        form.setAttribute('aria-hidden', 'false');
+      }
+      return;
+    }
+    if (composerModeOpen) return;
     setChatComposerMode(true, {
       animate: reason !== 'question-focus',
       preserveScroll: true,
@@ -2061,6 +2072,12 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     });
   };
   window.__pmMobileOpenChatComposer = currentOpenChatComposerBridge;
+  const relockQuestionComposer = () => {
+    if (modeLauncher || !questionUnlockedComposer || !form || form.classList.contains('has-pending-question')) return;
+    questionUnlockedComposer = false;
+    form.setAttribute('inert', '');
+    form.setAttribute('aria-hidden', 'true');
+  };
   let connectionStatusHideTimer = null;
   let connectionStatusSuccessTimer = null;
   requestAnimationFrame(resizeComposerInput);
@@ -3467,6 +3484,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   const currentQuestionComposerBridge = (sessionId = requestedSession) => {
     const sid = String(sessionId || requestedSession || '').trim();
     if (sid && sid !== String(requestedSession || '').trim()) return;
+    relockQuestionComposer();
     updateComposerSubmitState(requestedSession);
     updateChatComposerSpace();
   };

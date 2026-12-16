@@ -520,17 +520,36 @@
     paletteKeys: PALETTE_KEYS,
   });
 
-  // Both shells load this bootstrap. Never copy streamed text into the live region.
+  // Both shells load this bootstrap. Never copy streamed text into the live regions.
   ;(function replyAnnouncements() {
     const seen = new WeakSet();
+    const announced = new Set();
+    const queued = new Set();
+    const quiet = () => document.hidden || !!document.querySelector?.('#settings-modal:not([hidden])')?.getClientRects().length;
     window.announceChatReply = (turn, visible) => {
       if (!turn || seen.has(turn)) return;
       seen.add(turn);
       const region = document.getElementById('chat-reply-status');
-      const active = () => !document.hidden && visible() && !document.querySelector?.('#settings-modal:not([hidden])')?.getClientRects().length;
+      const active = () => !quiet() && visible();
       if (!region || !active()) return;
       region.textContent = '';
       requestAnimationFrame(() => { if (active()) region.textContent = 'Reply ready.'; });
+    };
+    // Pending approvals and questions: one generic alert per id for the page lifetime,
+    // so redraws and reconnects never repeat it. Visibility is judged after the frame
+    // paints; an id that is not visible yet stays eligible for a later call.
+    window.announcePendingAction = (key, text, visible) => {
+      const id = String(key || '');
+      if (!id || announced.has(id) || queued.has(id)) return;
+      queued.add(id);
+      requestAnimationFrame(() => {
+        queued.delete(id);
+        const region = document.getElementById('chat-alert-status');
+        if (!region || announced.has(id) || quiet() || !visible()) return;
+        announced.add(id);
+        region.textContent = '';
+        requestAnimationFrame(() => { region.textContent = text; });
+      });
     };
   })();
 

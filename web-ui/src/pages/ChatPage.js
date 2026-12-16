@@ -708,6 +708,25 @@ function isSessionVisibleInChatSurface(sessionId) {
   return window.sideChatSplitOpen && sid === String(window.activeSideChatId || '').trim();
 }
 
+// Session membership is not enough: Tasks and other pages cover the chat while
+// keeping the active id, so announcements also require the chat route on screen.
+function isDesktopChatRouteVisible() {
+  if ((window.currentMode || 'chat') !== 'chat' || document.hidden) return false;
+  return !!document.getElementById('chat-messages')?.getClientRects().length;
+}
+window.isDesktopChatRouteVisible = isDesktopChatRouteVisible;
+
+function announceDesktopPendingApprovals() {
+  document.querySelectorAll('#chat-messages .chat-approval-card-pending[data-approval-id]').forEach((card) => {
+    const id = String(card.getAttribute('data-approval-id') || '');
+    if (!id) return;
+    const selector = `#chat-messages .chat-approval-card-pending[data-approval-id="${CSS.escape(id)}"]`;
+    window.announcePendingAction?.(`approval:${id}`, 'Approval needed.', () => (
+      isDesktopChatRouteVisible() && !!document.querySelector(selector)?.getClientRects().length
+    ));
+  });
+}
+
 function getSideChatParentSession(link = getActiveSideChatLink()) {
   return link ? getChatSessionById(link.parentSessionId) : null;
 }
@@ -17415,6 +17434,9 @@ function syncDesktopQuestionComposerPopover(sessionId = window.activeChatSession
   }
   host.setAttribute('data-question-id', qid);
   if (typeof updateDesktopComposerSendButton === 'function') updateDesktopComposerSendButton();
+  window.announcePendingAction?.(`question:${qid}`, 'Question waiting for your answer.', () => (
+    isDesktopChatRouteVisible() && host.getAttribute('data-question-id') === qid && !!host.getClientRects().length
+  ));
 }
 
 function hasPendingPrometheusQuestion(sessionId = window.activeChatSessionId) {
@@ -44468,7 +44490,7 @@ function renderInlineApprovalRequest(item) {
     ? devPlan.expectedWorkflow
     : (Array.isArray(devPlan?.expected_workflow) ? devPlan.expected_workflow : []);
   const showTechnicalDetails = Boolean(technicalText || approval.reason || systems.length || approval.scopedTarget);
-  return `<div class="chat-approval-card chat-approval-card-${risk} chat-approval-card-${escHtml(statusLabel)} ${pending ? 'chat-approval-card-pending' : 'chat-approval-card-resolved'}" data-approval-id="${escHtml(approval.id)}">
+  return `<div class="chat-approval-card chat-approval-card-${risk} chat-approval-card-${escHtml(statusLabel)} ${pending ? 'chat-approval-card-pending' : 'chat-approval-card-resolved'}" data-approval-id="${escHtml(approval.id)}"${pending ? ` role="group" aria-label="Approval needed: ${escHtml(approval.title || 'Approval required')}"` : ''}>
     <div class="chat-approval-head">
       <div>
         <div class="chat-approval-kicker">${pending ? 'Approval needed' : 'Approval result'}</div>
@@ -44813,6 +44835,7 @@ function upsertInlineApprovalMessage(approvalInput, options = {}) {
   if (window.activeChatSessionId === sessionId) {
     window.chatHistory = sess.history;
     renderChatMessages();
+    announceDesktopPendingApprovals();
   } else {
     sess.unread = true;
   }
@@ -44847,6 +44870,7 @@ function upsertStreamingApproval(sessionId, approvalInput) {
   if (window.activeChatSessionId === sessionId) {
     applyStreamStateToWindow(sessionId);
     renderChatMessages();
+    announceDesktopPendingApprovals();
   }
   return true;
 }

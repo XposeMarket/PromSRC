@@ -450,6 +450,7 @@
 <canvas id="ember-canvas" aria-hidden="true"></canvas>
 <div id="mobile-root" hidden></div>
 <div id="chat-reply-status" role="status" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap"></div>
+<div id="chat-alert-status" role="alert" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap"></div>
 <script>
   (() => {
     try {
@@ -2517,7 +2518,7 @@
       <div id="chat-skill-command-popover" class="chat-slash-command-popover chat-skill-command-popover" style="display:none"></div>
       </div>
       <!-- Pending question: its own card floating above the composer, not a composer row. -->
-      <div id="chat-question-popover" aria-live="polite" aria-relevant="additions" class="chat-question-popover" style="display:none"></div>
+      <div id="chat-question-popover" class="chat-question-popover" style="display:none"></div>
       <!-- Design selections and staged files share the attachment row above the message input. -->
       <div id="chat-composer-attachment-stack" class="chat-composer-attachment-stack" style="display:none">
       <div id="chat-design-selection-pills" class="chat-file-staging" style="display:none"></div>
