@@ -20,7 +20,19 @@ function desktopCompactionStatusFromText(value) {
 export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
   watchDesktopSendControl(globalThis.document);
   // Use the authed api() helper (paired/remote desktop needs its auth headers); raw fetch is a last resort.
-  loadBusyComposerModeFromServer((url) => (typeof window.api === 'function' ? window.api(url) : fetch(url).then((r) => r.json()))).catch(() => {});
+  const loadBusy = () => loadBusyComposerModeFromServer(url => typeof window.api === 'function' ? window.api(url) : fetch(url).then(r => r.json()));
+  let lastRead = Date.now();
+  const refresh = () => {
+    if (globalThis.document?.hidden || Date.now() - lastRead < 5000) return;
+    lastRead = Date.now();
+    void loadBusy().then(() => globalThis.window?.refreshBusyComposerCopy?.());
+  };
+  if (globalThis.window?.addEventListener && !window.__pmBusyRefreshBound) {
+    window.__pmBusyRefreshBound = true;
+    window.addEventListener('focus',refresh);
+    globalThis.document?.addEventListener?.('visibilitychange',refresh);
+  }
+  void loadBusy().catch(() => {});
   return async function sendChat(queuedMessage = null, options = {}) {
       let {
         MAX_QUEUED_PROMPTS,
