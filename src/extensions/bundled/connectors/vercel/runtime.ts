@@ -1124,7 +1124,7 @@ const vercelExtension: PrometheusExtensionDefinition = {
           teamId: { type: 'string', description: 'Optional team ID.' },
           key: { type: 'string', description: 'Environment variable key for set/delete.' },
           value: { type: 'string', description: 'Environment variable value for set.' },
-          target: { type: 'string', enum: ['production', 'preview', 'development'], description: 'Target for set (default production).' },
+          target: { type: 'string', enum: ['production', 'preview', 'development'], description: 'Target for set (default production). On delete, narrows same-key variables to this target; deletes only when exactly one variable matches and it applies to that target alone. Shared or ambiguous variables are refused.' },
         },
       },
       connectorId: ID,
@@ -1160,7 +1160,21 @@ const vercelExtension: PrometheusExtensionDefinition = {
           if (!key) return fail('key is required for action=delete.');
           const list = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/env`, auth, { teamId });
           if (!list.ok) return apiError('Find Vercel environment variable', list);
-          const env = (list.data?.envs || []).find((item: any) => item.key === key);
+          const targetsOf = (item: any): string[] => Array.isArray(item?.target) ? item.target.map(String) : typeof item?.target === 'string' ? [item.target] : [];
+          const sameKey = (list.data?.envs || []).filter((item: any) => item?.key === key);
+          const target = pickString(args?.target);
+          // Narrow by the supplied target first; a delete removes the whole record, so it
+          // must be exactly one record that applies to that single target and nothing else.
+          const matches = target ? sameKey.filter((item: any) => targetsOf(item).includes(target)) : sameKey;
+          if (!matches.length) return fail(`Environment variable ${key} was not found${target ? ` for ${target}` : ''}.`);
+          if (matches.length > 1) {
+            return fail(`Multiple environment variables match ${key}${target ? ` for ${target}` : ''}; refusing an ambiguous delete.${target ? '' : ' Pass target to choose one.'} Nothing was deleted.`);
+          }
+          const env = matches[0];
+          const stored = targetsOf(env);
+          if (stored.length !== 1 || (target && stored[0] !== target)) {
+            return fail(`Refusing to delete ${key}: it is shared across ${stored.length ? stored.join(', ') : 'custom or unknown environments'}, and deleting it would remove it from every one. Change its targets in Vercel first. Nothing was deleted.`);
+          }
           if (!env?.id) return fail(`Environment variable ${key} was not found.`);
           const res = await vercelFetch(`/v9/projects/${encodeURIComponent(projectId)}/env/${encodeURIComponent(env.id)}`, auth, {
             method: 'DELETE',
