@@ -466,6 +466,7 @@
       ],
       "seconds": 4
     },
+    { "name": "Verify process store warm restore matches cold order, privacy and live writes", "run": "npx tsx src/gateway/process/store-bootstrap.regression.ts", "seconds": 10 },
     {
       "name": "Verify sidebar chat metadata stays out of the transcript cache",
       "run": ["npm run test:session-identity-peek", "node scripts/test-desktop-sidebar-title-rail.mjs"],
@@ -955,6 +956,21 @@
       "seconds": 8
     },
     {
+      "name": "Verify task-turn bindings survive trimmed/alias/echo sync only from saved server rows, reject reordered steers, require final for terminal runs and keep system steers unbound (#1265)",
+      "run": ["npx tsx scripts/test-task-turn-projection.ts", "node scripts/test-task-turn-binding-sync.cjs"],
+      "seconds": 6
+    },
+    {
+      "name": "Verify task-turn bindings move only through a proven saved identity: equal answers never trade turns, edited/omitted/conflicting steers never yield a finished turn, private markers survive sync, cold selection fails closed, flush/reload keeps both turns (#1294)",
+      "run": "node scripts/test-task-turn-identity.cjs",
+      "seconds": 5
+    },
+    {
+      "name": "Verify missing-request replies stay distinct and a proven request joins only its own server reply across repeated syncs",
+      "run": "node scripts/test-task-turn-echo-proof.cjs",
+      "seconds": 5
+    },
+    {
       "name": "Agent context edit history",
       "run": "npx tsx src/gateway/context/edit-log.regression.ts",
       "seconds": 4
@@ -979,6 +995,11 @@
       "name": "Verify shared voice input owner: exclusive test, capture matrix, unknown fields, explicit reset, pre-grant cancel, missing end, stale input, Web Locks fallback",
       "run": ["node scripts/test-voice-input-controls.mjs", "node scripts/test-voice-input-recovery.mjs"],
       "seconds": 1
+    },
+    {
+      "name": "Verify pinned Activity replies dispatch once per send id across read-back faults, lost completion writes, restarts and clock corrections",
+      "run": "node --import tsx scripts/test-task-activity-target.ts",
+      "seconds": 8
     }
   ]
 }
