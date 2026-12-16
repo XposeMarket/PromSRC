@@ -1130,6 +1130,7 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-snooze-btn):
   transform: skewX(-12deg);
 }
 #sidebar .sidebar-section:is(#sidebar-pinned-section, #sidebar-projects-section, #sidebar-sessions-section) > .section-title {
+  margin-block-end: 8px;
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
