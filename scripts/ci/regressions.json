@@ -955,6 +955,21 @@
       "seconds": 8
     },
     {
+      "name": "Verify task-turn bindings survive trimmed/alias/echo sync only from saved server rows, reject reordered steers, require final for terminal runs and keep system steers unbound (#1265)",
+      "run": ["npx tsx scripts/test-task-turn-projection.ts", "node scripts/test-task-turn-binding-sync.cjs"],
+      "seconds": 6
+    },
+    {
+      "name": "Verify task-turn bindings move only through a proven saved identity: equal answers never trade turns, edited/omitted/conflicting steers never yield a finished turn, private markers survive sync, cold selection fails closed, flush/reload keeps both turns (#1294)",
+      "run": "node scripts/test-task-turn-identity.cjs",
+      "seconds": 5
+    },
+    {
+      "name": "Verify missing-request replies stay distinct and a proven request joins only its own server reply across repeated syncs",
+      "run": "node scripts/test-task-turn-echo-proof.cjs",
+      "seconds": 5
+    },
+    {
       "name": "Agent context edit history",
       "run": "npx tsx src/gateway/context/edit-log.regression.ts",
       "seconds": 4
@@ -974,21 +989,6 @@
       "name": "Verify GPT-6.2+ sends the stable system prompt as a leading developer item (Codex + compat) and drops flex",
       "run": "npx tsx src/providers/gpt62-instructions-layout.regression.ts",
       "seconds": 2
-    },
-    {
-      "name": "Verify task-turn bindings survive trimmed/alias/echo sync only from saved server rows, reject reordered steers, require final for terminal runs and keep system steers unbound (#1265)",
-      "run": ["npx tsx scripts/test-task-turn-projection.ts", "node scripts/test-task-turn-binding-sync.cjs"],
-      "seconds": 6
-    },
-    {
-      "name": "Verify task-turn bindings move only through a proven saved identity: equal answers never trade turns, edited/omitted/conflicting steers never yield a finished turn, private markers survive sync, cold selection fails closed, flush/reload keeps both turns (#1294)",
-      "run": "node scripts/test-task-turn-identity.cjs",
-      "seconds": 5
-    },
-    {
-      "name": "Verify a text echo joins a task-turn row only through its request id: a pending or truncated reply never rewrites another turn's equal answer, a distinct server-only reply keeps its own row and trace, and saved unbound edited/system steer copies keep the turn unfinished after repeated syncs (#1294 desk round 2)",
-      "run": "node scripts/test-task-turn-echo-proof.cjs",
-      "seconds": 5
     }
   ]
 }
