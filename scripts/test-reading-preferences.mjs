@@ -35,6 +35,10 @@ const newer=JSON.stringify({version:1,values:{size:'24'}});data.set(key,newer);l
 assert.equal(attrs.size,0,'an unsupported value is not applied');r.save({code:'11'},newer);
 assert.deepEqual(JSON.parse(data.get(key)).values,{size:'24',code:'11'},'an unsupported value survives unless this field is set');
 r.save({size:'17',code:'11'},data.get(key));assert.deepEqual(JSON.parse(data.get(key)).values,{code:'11',size:'17'},'setting the field here replaces the unsupported value');
+const proto='{"version":1,"values":{"__proto__":"kept","size":"15"}}';data.set(key,proto);listeners.pageshow();
+assert.ok(Object.hasOwn(r.read().extra,'__proto__'),'an unknown __proto__ key is kept as own data');
+r.save({},proto);assert.equal(JSON.parse(data.get(key)).values.__proto__,'kept','reset keeps the unknown __proto__ entry');
+assert.ok(Object.hasOwn(JSON.parse(data.get(key)).values,'__proto__'));
 data.delete(key);listeners.pageshow();
 console.log('PASS unknown same-version fields preserved on save and reset; Reading stays enabled');
 

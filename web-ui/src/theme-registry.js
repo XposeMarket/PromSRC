@@ -548,16 +548,19 @@
     return out;
   }
   // A same-version record may hold choices this build does not own (another
-  // build's fields such as motion, or newer values). Apply only what is
-  // supported and keep the rest byte-for-byte on save and reset.
+  // build's fields such as motion, or a newer value for a field this build
+  // knows, e.g. size 24). Apply only what is supported; keep every other
+  // entry, with its value, on save and reset. Reset removes only the values
+  // this build can apply. A newer value is left for the build that wrote it
+  // and is replaced only when the user sets that field here.
   function parse(raw) {
     if (raw === null) return {values:{},extra:{}};
     const record = JSON.parse(raw);
     if (record?.version !== 1 || !isRecord(record.values)) throw Error('Unsupported reading preferences version');
-    const values = {}, extra = {};
-    for (const [field,value] of Object.entries(record.values)) {
-      if (supported(field,value)) values[field] = value; else extra[field] = value;
-    }
+    const entries = Object.entries(record.values);
+    // fromEntries keeps every key as own data, including "__proto__".
+    const values = Object.fromEntries(entries.filter(([field,value])=>supported(field,value)));
+    const extra = Object.fromEntries(entries.filter(([field,value])=>!supported(field,value)));
     return {values,extra};
   }
   function read() {
@@ -576,22 +579,45 @@
     if (!root?.setAttribute || !root.removeAttribute) return;
     const key = JSON.stringify(values);
     if (key === applied) return;
-    const anchors = [];
-    if (document.body) for (const el of document.querySelectorAll?.('#chat-messages,#pm-chat-body,.turn-thread') || []) {
-      if (!el.clientHeight || el.scrollHeight <= el.clientHeight) continue;
-      const bottom = el.scrollHeight-el.scrollTop-el.clientHeight < 6;
-      const top = el.getBoundingClientRect().top;
-      const row = !bottom && [...el.querySelectorAll('.msg-shell,.pm-msg,.turn-thread > *')].find(node=>node.getBoundingClientRect().bottom>top);
-      if (bottom || row) anchors.push({el,bottom,row,y:row && row.getBoundingClientRect().top});
-    }
+    const anchors = document.body ? captureAnchors() : [];
     paint(root,values); applied = key;
-    if (anchors.length) requestAnimationFrame(()=>{
-      if (key!==applied) return;
-      for (const {el,bottom,row,y} of anchors) {
-        if (bottom) el.scrollTop=el.scrollHeight;
-        else if (row.isConnected) el.scrollTop+=row.getBoundingClientRect().top-y;
-      }
-    });
+    if (!anchors.length) return;
+    // Restore now (reading layout forces the new sizes) and once more after the
+    // next frame for late layout. The second pass skips any scroller the user
+    // has moved since, so it never fights a scroll.
+    restoreAnchors(anchors);
+    window.requestAnimationFrame?.(()=>{ if (key===applied) restoreAnchors(anchors.filter(anchor=>anchor.scroller.scrollTop===anchor.restored)); });
+  }
+  // Keep the reader's place when sizes change: the first visible message row
+  // stays put, and a view at the bottom stays at the bottom. The scroll owner is
+  // an inner chat scroller on desktop, but the document itself on mobile
+  // (body.pm-mobile-document-scroll: #pm-chat-body is auto-height there).
+  const rowSelector = '.msg-shell,.pm-msg,.turn-thread > *';
+  function captureAnchors() {
+    const anchors = [];
+    const capture = (scroller, within, viewTop) => {
+      const bottom = scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight < 6;
+      const row = !bottom && [...within.querySelectorAll(rowSelector)].find(node=>node.getBoundingClientRect().bottom>viewTop);
+      if (bottom || row) anchors.push({scroller,bottom,row,y:row && row.getBoundingClientRect().top});
+    };
+    for (const el of document.querySelectorAll?.('#chat-messages,#pm-chat-body,.turn-thread') || []) {
+      if (!el.clientHeight || el.scrollHeight <= el.clientHeight) continue;
+      capture(el, el, el.getBoundingClientRect().top);
+    }
+    const page = document.scrollingElement;
+    if (page && page.clientHeight && page.scrollHeight > page.clientHeight
+      && !anchors.some(anchor=>anchor.scroller===page) && document.querySelector?.(rowSelector)) {
+      capture(page, document, 0);
+    }
+    return anchors;
+  }
+  function restoreAnchors(anchors) {
+    for (const anchor of anchors) {
+      const {scroller,bottom,row,y} = anchor;
+      if (bottom) scroller.scrollTop = scroller.scrollHeight;
+      else if (row.isConnected) scroller.scrollTop += row.getBoundingClientRect().top-y;
+      anchor.restored = scroller.scrollTop;
+    }
   }
   let applied;
   function sync() {
