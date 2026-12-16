@@ -84,14 +84,15 @@ vm.runInContext(functions.join('\n'), ctx);
 {
   const page = fs.readFileSync('web-ui/src/mobile/mobile-chat-page-runtime.js', 'utf8');
   assert.match(page, /const mobileHistoryNeverLoaded = \(\) => \{\s*const pagination = __pmChat\.historyPagination\?\.\[requestedSession\];\s*return !pagination \|\| pagination\.unloaded === true;/);
-  assert.match(page, /if \(requestedSession !== MOBILE_CHAT_SESSION_ID && \(!__pmChat\.threads\[requestedSession\]\?\.length \|\| mobileHistoryNeverLoaded\(\)\)\) \{/,
+  assert.match(page, /const hasMemoryRows = !!__pmChat\.threads\[requestedSession\]\?\.length;\n\s*if \(requestedSession !== MOBILE_CHAT_SESSION_ID && \(!hasMemoryRows \|\| mobileHistoryNeverLoaded\(\)\)\) \{/,
     'rows already in memory no longer skip the first gateway page');
   assert.doesNotMatch(page, /if \(!__pmChat\.threads\[requestedSession\]\?\.length && requestedSession !== MOBILE_CHAT_SESSION_ID\) \{\n\s*initialSessionLoadPending = true;/);
-  assert.match(page, /__pmChat\.historyPagination\[requestedSession\] = \{ unloaded: true, loading: false, historyTruncated: true, olderCursor: null \};/,
+  assert.match(page, /__pmChat\.historyPagination\[requestedSession\] = \{ unloaded: true, historyTruncated: true \};/,
     'a failed first load leaves a retry control');
   const older = page.slice(page.indexOf('async function loadOlderMobileMessages()'), page.indexOf('const maybeLoadOlderOnScroll'));
-  assert.match(older, /pagination\.unloaded === true[\s\S]*loadMobileChatSession\(requestedSession,[\s\S]*applyMobileSessionHistoryPage\(session\)/,
+  assert.match(older, /const firstPage = pagination\.unloaded === true;[\s\S]*if \(!firstPage && \(!pagination\.historyTruncated \|\| !olderCursor\)\) return null;[\s\S]*firstPage \? fetchMobileFirstHistoryPage\(\)\.then\(\(session\) => \{[\s\S]*applyMobileSessionHistoryPage\(session\)/,
     '"Load earlier messages" loads the missing first page');
+  assert.match(page, /gatewayExecutionRefresh\.then\(fetchMobileFirstHistoryPage\)/, 'initial load and retry fetch the same page');
   assert.equal((page.match(/applyMobileSessionHistoryPage\(session\)/g) || []).length, 2, 'initial load and retry share one apply path');
 }
 
