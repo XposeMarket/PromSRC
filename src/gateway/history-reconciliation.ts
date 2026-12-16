@@ -404,8 +404,82 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
     const userPosition = result.indexOf(user);
     result.splice(userPosition + 1, 0, reply);
   }
-  return pruneCrossTurnTraceCopies(repairReappendedAssistantRows(dropIdentitylessUserEchoes(result)))
+  // Restore saved turn order before trace pruning (it depends on row order) and
+  // again after the timestamp repairs, which may move rows.
+  const repaired = pruneCrossTurnTraceCopies(repairReappendedAssistantRows(dropIdentitylessUserEchoes(
+    restoreServerTurnOrder(existing, result))))
     .map((msg: any) => (msg && typeof msg === 'object' ? dedupeMessageMediaLists(msg) : msg));
+  return restoreServerTurnOrder(existing, repaired);
+}
+
+/**
+ * Saved server order is authoritative for rows bound to a task turn. A client
+ * snapshot can reorder them, and two steers on the same stream boundary carry
+ * equal boundary numbers, so the selector cannot detect that swap itself. Put
+ * each runtime's bound rows back in saved order inside the slots they occupy.
+ * A row that does not match exactly one saved bound row cannot prove its order:
+ * unbind that whole runtime so selection fails closed instead of guessing.
+ */
+export function restoreServerTurnOrder(existing: readonly any[], history: any[]): any[] {
+  if (!Array.isArray(history) || !history.length) return history;
+  const savedByRuntime = new Map<string, Array<{ row: any; key: string }>>();
+  for (const row of Array.isArray(existing) ? existing : []) {
+    const runtime = row?.taskTurnRuntimeId;
+    if (!runtime || !row.taskTurnStreamId) continue;
+    const list = savedByRuntime.get(runtime) || [];
+    list.push({ row, key: historyMessageMergeKey(row) });
+    savedByRuntime.set(runtime, list);
+  }
+  const slotsByRuntime = new Map<string, number[]>();
+  history.forEach((row, index) => {
+    const runtime = row?.taskTurnRuntimeId;
+    if (!runtime) return;
+    const slots = slotsByRuntime.get(runtime) || [];
+    slots.push(index);
+    slotsByRuntime.set(runtime, slots);
+  });
+  let out = history;
+  for (const [runtime, slots] of slotsByRuntime) {
+    const saved = savedByRuntime.get(runtime) || [];
+    const used = new Set<number>();
+    const order: number[] = [];
+    for (const slot of slots) {
+      const row = history[slot];
+      const steer = String(row.steerEventId || '');
+      const free = (test: (entry: { row: any; key: string }) => boolean) =>
+        saved.map((entry, i) => (!used.has(i) && test(entry) ? i : -1)).filter((i) => i >= 0);
+      let match = -1;
+      if (steer) {
+        const hits = free((entry) => String(entry.row.steerEventId || '') === steer);
+        if (hits.length === 1) match = hits[0];
+      } else {
+        const key = historyMessageMergeKey(row);
+        // Equal keys are one identity (duplicate saved copies collapse to one row).
+        const keyed = key ? free((entry) => entry.key === key && !entry.row.steerEventId) : [];
+        if (keyed.length) match = keyed[0];
+        else {
+          const echoes = free((entry) => !entry.row.steerEventId && sameAssistantReply(row, entry.row));
+          if (echoes.length === 1) match = echoes[0];
+        }
+      }
+      if (match < 0) { order.length = 0; break; }
+      used.add(match);
+      order.push(match);
+    }
+    if (order.length !== slots.length) {
+      if (out === history) out = [...history];
+      for (const slot of slots) {
+        const { taskTurnRuntimeId, taskTurnStreamId, ...clean } = out[slot];
+        out[slot] = clean;
+      }
+      continue;
+    }
+    if (order.every((at, i) => i === 0 || order[i - 1] < at)) continue;
+    if (out === history) out = [...history];
+    const rows = slots.map((slot, i) => ({ row: history[slot], at: order[i] })).sort((a, b) => a.at - b.at);
+    slots.forEach((slot, i) => { out[slot] = rows[i].row; });
+  }
+  return out;
 }
 
 const MESSAGE_MEDIA_LIST_KEYS = ['generatedImages', 'generatedVideos', 'canvasFiles', 'files', 'artifacts', 'attachmentPreviews'];
