@@ -916,19 +916,28 @@ export class ResourceStore {
       return;
     }
     this.ensureStorageDirs();
+    // Finish the prefix before withCommit enumerates pending files. This also
+    // fences outside-writer and conflict spills inside publish().
+    this.persistPrefix();
     withCommit(this.rootDir, (other, pending) => this.publish(other, pending));
+  }
+
+  private persistPrefix(): void {
+    // Map insertion order is spill order. A failed rename stops the entire
+    // suffix. A successful rename is peer-visible even if verification fails:
+    // never recreate a file that a peer may already have consumed.
+    for (const entry of this.holder.ownCopies?.values() ?? []) {
+      if (entry.written) continue;
+      const result = spillParts(this.rootDir, entry.batch, true);
+      entry.written = result.published.has(entry.batch.id);
+      if (result.error !== undefined) throw result.error;
+    }
   }
 
   savePending(): void {
     if (!this.dirty || !this.live) return;
-    // Chunks whose rename failed exist only in memory; keep their original
-    // spill stamps so they replay before the later edits that depend on them.
-    for (const entry of this.holder.ownCopies?.values() ?? []) {
-      if (!entry.written) { spill(this.rootDir, entry.batch, true); entry.written = true; }
-    }
-    const batch = this.holder.changes!.batch(this.live.state);
-    sanitizeBatch(batch);
-    if (!emptyBatch(batch)) spill(this.rootDir, batch);
+    // Split partial drain writes too, so exit resumes the same IDs and stamps.
+    this.keepRecoveryCopy(false);
     this.holder.ownCopies = undefined;
     this.finishWrite();
     this.live = null;
@@ -942,15 +951,16 @@ export class ResourceStore {
    * edits start a new batch whose before images are the copied rows, so a
    * replay of the copy by any writer can never undo them (H2).
    */
-  private keepRecoveryCopy(): boolean {
+  private keepRecoveryCopy(serving = true): boolean {
     if (!this.dirty || !this.live) return false;
+    this.persistPrefix();
     const batch = this.holder.changes!.batch(this.live.state);
     if (emptyBatch(batch)) return false;
     sanitizeBatch(batch);
     const result = spillParts(this.rootDir, batch);   // throws only when nothing was published
     this.splitOff(result);
     if (result.error !== undefined) throw result.error;
-    console.warn('[Resources] Registry changes saved for recovery; still served from memory');
+    if (serving) console.warn('[Resources] Registry changes saved for recovery; still served from memory');
     return true;
   }
 
