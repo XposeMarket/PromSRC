@@ -6,7 +6,8 @@
 // selecting is deferred until the selection collapses.
 import { renderMd, setInnerHTMLPreservingVisuals } from './utils.js';
 
-const REGISTRY_MAX = 300;
+const REGISTRY_MAX = 300;       // abandoned (mounted, then removed) sources past this are pruned
+const REGISTRY_HARD_MAX = 1000; // any other source past this is pruned, oldest first
 const MOUNTED_ATTR = 'data-prom-md-provisional';
 const registry = new Map();
 let seq = 0;
@@ -29,16 +30,22 @@ export function markdownBodyHtml(source, options = {}) {
   return `<div class="msg-content markdown-body" ${MOUNTED_ATTR}="${token}">${body}</div>`;
 }
 
-// Only drop entries whose body is no longer in the document. A body that is
-// still mounted is never evicted, even past REGISTRY_MAX.
+// A source that is mounted is never evicted. A source that was mounted and has
+// since left the document is abandoned and dropped once past REGISTRY_MAX. A
+// source never seen mounted (a batch still being built) is kept until the hard
+// bound, so a long batch cannot lose bodies before they reach the DOM.
 function pruneRegistry() {
   if (registry.size <= REGISTRY_MAX) return;
   const mounted = new Set();
   if (typeof document !== 'undefined') {
     for (const el of document.querySelectorAll(`[${MOUNTED_ATTR}]`)) mounted.add(el.getAttribute(MOUNTED_ATTR));
   }
+  for (const [token, entry] of registry) {
+    if (mounted.has(token)) entry.wasMounted = true;
+    else if (entry.wasMounted) registry.delete(token);
+  }
   for (const token of [...registry.keys()]) {
-    if (registry.size <= REGISTRY_MAX) break;
+    if (registry.size <= REGISTRY_HARD_MAX) break;
     if (!mounted.has(token)) registry.delete(token);
   }
 }
@@ -97,9 +104,33 @@ function anchorAfter(el, scroller) {
   return null;
 }
 
+// Per-scroller native-anchoring hold. The original overflowAnchor is captured
+// once, when the first pending body on that scroller starts holding, and is
+// restored once, when the last pending body settles. A second body never
+// records the temporary 'none' as the value to restore.
+const anchorHolds = new WeakMap(); // scroller -> { original, pending }
+
+function beginAnchorHold(scroller) {
+  let hold = anchorHolds.get(scroller);
+  if (!hold) {
+    hold = { original: scroller.style.overflowAnchor, pending: 0 };
+    anchorHolds.set(scroller, hold);
+  }
+  hold.pending++;
+  scroller.style.overflowAnchor = 'none';
+}
+
+function endAnchorHold(scroller) {
+  const hold = anchorHolds.get(scroller);
+  if (!hold) return;
+  if (--hold.pending > 0) return;
+  anchorHolds.delete(scroller);
+  scroller.style.overflowAnchor = hold.original;
+}
+
 // Hold the reader's position for two frames after the swap, so late layout
 // (fonts, images, collapsed margins) cannot leave a residual offset.
-function holdPosition(scroller, anchor, target, pinned, prevOverflowAnchor) {
+function holdPosition(scroller, anchor, target, pinned) {
   const correct = () => {
     if (pinned) {
       scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
@@ -108,13 +139,13 @@ function holdPosition(scroller, anchor, target, pinned, prevOverflowAnchor) {
       if (Math.abs(drift) >= 0.5) scroller.scrollTop += drift;
     }
   };
-  const restore = () => { scroller.style.overflowAnchor = prevOverflowAnchor; };
+  const release = () => endAnchorHold(scroller);
   correct();
   const raf = globalThis.requestAnimationFrame;
-  if (typeof raf !== 'function') { restore(); return; }
+  if (typeof raf !== 'function') { release(); return; }
   raf(() => {
     correct();
-    raf(() => { correct(); restore(); });
+    raf(() => { correct(); release(); });
   });
 }
 
@@ -131,19 +162,17 @@ export function refreshProvisionalMarkdown(root = globalThis.document) {
     let anchor = null;
     let target = 0;
     let pinned = false;
-    let prevOverflowAnchor = '';
     if (aboveView) {
       anchor = anchorAfter(el, scroller);
       target = anchor ? anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
       pinned = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
       // Disable native scroll anchoring before the swap so only this path adjusts.
-      prevOverflowAnchor = scroller.style.overflowAnchor;
-      scroller.style.overflowAnchor = 'none';
+      beginAnchorHold(scroller);
     }
     setInnerHTMLPreservingVisuals(el, renderMd(entry.source, entry.options));
     registry.delete(token);
     el.removeAttribute(MOUNTED_ATTR);
-    if (aboveView) holdPosition(scroller, anchor, target, pinned, prevOverflowAnchor);
+    if (aboveView) holdPosition(scroller, anchor, target, pinned);
     done++;
   }
   return done;
