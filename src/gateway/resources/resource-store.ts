@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, stageRecovery, stageBatch, parkPending, type Batch, discardBatch, spill } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, stageRecovery, stageBatch, parkPending, type Batch, discardBatch, spill, emptyBatch } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -857,7 +857,9 @@ export class ResourceStore {
         if (retry) { this.scheduleFlush(500 * 2 ** (failures - 1)); return; }
         // Out of fast retries: keep the edits in verified recovery so a crash
         // cannot lose them, then keep replaying them with capped backoff.
-        try { this.savePending(); }
+        // The edits stay readable in memory meanwhile, so a repeated attach
+        // finds them instead of creating a duplicate.
+        try { this.keepRecoveryCopy(); }
         catch (spillError: any) {
           console.error('[Resources] Registry recovery copy failed; edits remain in memory until the next flush.',
             { code: spillError?.code || 'WRITE_FAILED' });
@@ -885,6 +887,13 @@ export class ResourceStore {
       } catch (error: any) {
         console.warn('[Resources] Registry recovery replay failed; retrying.',
           { code: error?.code || 'WRITE_FAILED', attempt: attempt + 1 });
+        // This replay ran (and cleared) any scheduled flush of newer edits.
+        // Never leave those only in memory: copy them to verified recovery.
+        try { this.keepRecoveryCopy(); }
+        catch (spillError: any) {
+          console.error('[Resources] Registry recovery copy failed; edits remain in memory and replay keeps retrying.',
+            { code: spillError?.code || 'WRITE_FAILED' });
+        }
         this.retryRecoveryInBackground(attempt + 1);
       }
     }, delay);
@@ -915,6 +924,23 @@ export class ResourceStore {
     console.warn('[Resources] Registry changes saved for recovery');
   }
 
+  /**
+   * Copy the unpublished local batch to verified recovery but keep serving
+   * it from memory. The copy becomes an independent pending batch; later
+   * edits start a new batch whose before images are the copied rows, so a
+   * replay of the copy by any writer can never undo them (H2).
+   */
+  private keepRecoveryCopy(): boolean {
+    if (!this.dirty || !this.live) return false;
+    const batch = this.holder.changes!.batch(this.live.state);
+    if (emptyBatch(batch)) return false;
+    sanitizeBatch(batch);
+    spill(this.rootDir, batch);
+    this.holder.changes = new Changes(this.live.state);
+    console.warn('[Resources] Registry changes saved for recovery; still served from memory');
+    return true;
+  }
+
   private finishWrite(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
@@ -932,6 +958,23 @@ export class ResourceStore {
   }
 
   private publish(other: boolean, pending: string[]): void {
+    const local = this.live;
+    const changes = this.holder.changes;
+    const copied = { value: false };
+    try { this.publishOnce(other, pending, copied); }
+    catch (error) {
+      // A recovery copy of the local batch now exists on disk and another
+      // writer may replay it at any time. Later edits must form a new batch
+      // whose before images are the copied rows; otherwise a stale replay of
+      // the copy would undo them (H2: detach/delete win over stale edits).
+      if (copied.value && this.live === local && this.dirty && this.holder.changes === changes && local) {
+        this.holder.changes = new Changes(local.state);
+      }
+      throw error;
+    }
+  }
+
+  private publishOnce(other: boolean, pending: string[], copied: { value: boolean }): void {
     const base = this.fileKey();
     const local = this.live;
     const verified = this.holder.verifiedGeneration;
@@ -970,20 +1013,28 @@ export class ResourceStore {
         // keep the local edit in verified recovery first, then replay it on
         // top of the state just reloaded from disk.
         outside = local.key !== base && (!state.commitId || state.commitId === local.state.commitId);
+        let copies: string[] = [];
         if (outside) {
           console.warn('[Resources] Registry was replaced by an outside writer without a new commit ID; replaying pending local edits on top of it.');
-          const copy: Batch = { ...batch, changes: batch.changes, before: batch.before };
-          sanitizeBatch(copy);
-          spill(this.rootDir, copy);
+          if (!emptyBatch(batch)) {
+            const copy: Batch = { ...batch, changes: batch.changes, before: batch.before };
+            sanitizeBatch(copy);
+            copies = spill(this.rootDir, copy);
+            copied.value = true;
+          }
         }
         const staged = stageBatch(state, batch);
         if (staged) {
           state = staged;
-          if (outside || outstanding.has(batch.id)) { required.add(batch.id); acknowledged.push(name); }
+          if (outstanding.has(batch.id)) { required.add(batch.id); acknowledged.push(name); }
+          for (const copy of copies) {
+            const id = copy.slice('.registry-pending-'.length);
+            if (!required.has(id)) { required.add(id); acknowledged.push(copy); }
+          }
         } else {
           // Conflicting local edit: keep it, parked, and publish the rest.
-          if (!outside) { sanitizeBatch(batch); spill(this.rootDir, batch); }
-          parkPending(this.rootDir, name, 'conflict');
+          if (!outside || !copies.length) { sanitizeBatch(batch); copies = spill(this.rootDir, batch); copied.value = true; }
+          for (const copy of copies) parkPending(this.rootDir, copy, 'conflict');
           console.error('[Resources] Pending local registry edits conflict with the published registry; kept for review.');
         }
       }

@@ -201,9 +201,22 @@ export function rebase(target:ResourceState, batch:Batch) {
           if(disk.workspaceScope!==local.workspaceScope || disk.kind!==local.kind || disk.locator?.artifactId!==local.locator.artifactId)throw Error('Registry identity conflict');
           if(disk.status!=='deleted' && local.currentVersionId && addedVersions.has(local.currentVersionId))disk.currentVersionId=local.currentVersionId;
           if(local.sensitive)disk.sensitive=true;
+          // A stale replay of an earlier copy of this row may have published it
+          // first. A delete still wins unless the disk row was revived later.
+          const deletedAt=String(local.deletedAt??local.updatedAt);
+          if(local.status==='deleted' && disk.status!=='deleted' && deletedAt>=String(disk.updatedAt)){
+            disk.status='deleted';disk.deletedAt=deletedAt;disk.updatedAt=deletedAt;
+          }
         } else if(key==='links' && 'threadId' in local){
           if(disk.resourceId!==local.resourceId||disk.threadId!==local.threadId)throw Error('Registry identity conflict');
           if(!disk.detachedAt && local.versionId && addedVersions.has(local.versionId))disk.versionId=local.versionId;
+          // Detach is a tombstone: carry it forward even without a before
+          // image, and never clear one already published (H2).
+          const link=local as ThreadResourceLink;
+          if(link.detachedAt && !disk.detachedAt){
+            disk.detachedAt=link.detachedAt;
+            if(link.detachedBy)disk.detachedBy=link.detachedBy;
+          }
         }
         continue;
       }
@@ -234,18 +247,84 @@ export function rebase(target:ResourceState, batch:Batch) {
   if(conflicts)console.warn('[Resources] Concurrent registry fields reconciled:',conflicts);
 }
 
-export function spill(root:string,batch:Batch) {
+export function emptyBatch(b:Batch) {
+  const c=b.changes;
+  return !b.before.length&&!c.resources.length&&!c.links.length&&!c.versions.length&&!c.provenance.length;
+}
+const serialize=(b:Batch)=>JSON.stringify({id:b.id,at:b.at,before:b.before,changes:b.changes});
+// Split a batch above the recovery limit into independent, individually
+// verified batches. Resources come first so a later chunk's links and
+// versions find them; a version keeps its provenance events next to it, and
+// every mutable row keeps its before image in the same chunk. Chunks are
+// replayed in spill order like any other recovery file.
+function chunk(batch:Batch):Batch[] {
+  const before=new Map(batch.before.map(row=>[row.id,row]));
+  const c=batch.changes;
+  type Unit={key:'resources'|'links'|'versions'|'provenance';row:any;before?:Mutable;size:number};
+  const units:Unit[]=[];
+  const unit=(key:Unit['key'],row:any)=>{
+    const old=key==='resources'||key==='links'?before.get(row.id):undefined;
+    units.push({key,row,before:old,size:Buffer.byteLength(JSON.stringify(row))+(old?Buffer.byteLength(JSON.stringify(old)):0)+2});
+  };
+  for(const r of c.resources)unit('resources',r);
+  const byVersion=new Map<string,any[]>();
+  const loose:any[]=[];
+  const versionIds=new Set(c.versions.map(v=>v.id));
+  for(const e of c.provenance){
+    if(e.versionId&&versionIds.has(e.versionId)){const list=byVersion.get(e.versionId)??[];list.push(e);byVersion.set(e.versionId,list);}
+    else loose.push(e);
+  }
+  for(const v of c.versions){unit('versions',v);for(const e of byVersion.get(v.id)??[])unit('provenance',e);}
+  for(const e of loose)unit('provenance',e);
+  for(const l of c.links)unit('links',l);
+  const capacity=limit-4096;
+  const parts:Batch[]=[];
+  let current:Batch|undefined, size=0;
+  for(const u of units){
+    if(u.size>capacity)throw Error('Pending registry row exceeds recovery limit');
+    if(!current||size+u.size>capacity){
+      current={id:crypto.randomUUID(),before:[],changes:{schemaVersion:1,resources:[],links:[],versions:[],provenance:[]}};
+      parts.push(current);size=0;
+    }
+    (current.changes[u.key] as any[]).push(u.row);
+    if(u.before)current.before.push(u.before);
+    size+=u.size;
+  }
+  return parts;
+}
+/**
+ * Write a batch to verified recovery and return the file names written.
+ * A batch above the recovery limit is chunked; it never blocks publication.
+ * Every file is staged as a temp file before any is published, so a write
+ * failure (disk full) publishes nothing; each published chunk is complete
+ * and independently replayable.
+ */
+export function spill(root:string,batch:Batch):string[] {
   batch.at=lastSpill=Math.max(Date.now(),lastSpill+1);
   validateBatch(batch,batch.id);
-  const text=JSON.stringify({id:batch.id,at:batch.at,before:batch.before,changes:batch.changes});
-  if(Buffer.byteLength(text)>limit)throw Error('Pending registry batch exceeds recovery limit');
-  const file=path.join(root,`.registry-pending-${batch.id}`);
-  const tmp=`${file}.${crypto.randomUUID()}.tmp`;
+  let text=serialize(batch);
+  const parts=Buffer.byteLength(text)>limit?chunk(batch):[batch];
+  const staged:{file:string;tmp:string;text:string}[]=[];
   try {
-    fs.writeFileSync(tmp,text,{flag:'wx',mode:0o600,flush:true});
-    fs.renameSync(tmp,file);
-    if(fs.readFileSync(file,'utf8')!==text)throw Error('Pending registry verification failed');
-  } finally {remove(tmp);}
+    for(const part of parts){
+      if(part!==batch){
+        part.at=lastSpill=Math.max(Date.now(),lastSpill+1);
+        validateBatch(part,part.id);
+        text=serialize(part);
+      }
+      if(Buffer.byteLength(text)>limit)throw Error('Pending registry batch exceeds recovery limit');
+      const file=path.join(root,`.registry-pending-${part.id}`);
+      const tmp=`${file}.${crypto.randomUUID()}.tmp`;
+      staged.push({file,tmp,text});
+      fs.writeFileSync(tmp,text,{flag:'wx',mode:0o600,flush:true});
+    }
+    for(const {file,tmp,text} of staged){
+      fs.renameSync(tmp,file);
+      if(fs.readFileSync(file,'utf8')!==text)throw Error('Pending registry verification failed');
+    }
+  } finally {for(const {tmp} of staged)remove(tmp);}
+  if(parts.length>1)console.warn('[Resources] Pending registry batch above the recovery limit saved in chunks:',parts.length);
+  return parts.map(p=>`.registry-pending-${p.id}`);
 }
 export function loadBatch(root:string,name:string):Batch {
   const match=spillPattern.exec(name);
@@ -305,13 +384,31 @@ function park(root:string,name:string,reason:'invalid'|'conflict'|'inaccessible'
 // Errors that belong to one recovery file, not to the registry as a whole.
 const fileFaults=new Set(['EACCES','EPERM','EISDIR','ELOOP','EIO','EINVAL','ENAMETOOLONG']);
 const transientFaults=new Set(['EBUSY','EAGAIN','EMFILE','ENFILE']);
+// Windows EPERM is usually a sharing/AV lock, but it is also how Windows
+// reports access denied. Retry it with backoff; after parkAfter attempts
+// park it (bytes kept) so it cannot suppress pruning and replay forever.
+const parkAfter=5;
+const lockedRetries=new Map<string,{count:number;next:number}>();
+export const retryHooks={parkAfter,clear:()=>lockedRetries.clear()};
+function backingOff(file:string){const r=lockedRetries.get(file);return !!r&&Date.now()<r.next;}
 /** Isolate one unreadable recovery file. Returns false only for registry-wide faults. */
 function isolate(root:string,name:string,e:any):boolean {
   if(e?.code==='ENOENT')return true; // already replayed and removed by another writer
-  // Windows reports sharing/AV locks and delete-pending files as EPERM: retry those.
-  const transient=transientFaults.has(e?.code)||(process.platform==='win32'&&e?.code==='EPERM');
+  const windowsLock=process.platform==='win32'&&e?.code==='EPERM';
+  const transient=transientFaults.has(e?.code)||windowsLock;
   if(!transient&&fileFaults.has(e?.code)){park(root,name,'inaccessible');return true;}
   if(transient) {
+    if(windowsLock){
+      const file=path.join(root,name);
+      const r=lockedRetries.get(file)??{count:0,next:0};
+      r.count++;r.next=Date.now()+Math.min(60_000,500*2**r.count);
+      lockedRetries.set(file,r);
+      if(r.count>=retryHooks.parkAfter){
+        console.warn('[Resources] Pending registry batch still locked after retries; parking it:',name,r.count);
+        if(park(root,name,'inaccessible'))lockedRetries.delete(file);
+        return true;
+      }
+    }
     if(!skipWarned.has(name)){skipWarned.add(name);console.warn('[Resources] Pending registry batch temporarily unreadable; retrying later:',name,e.code);}
     return true;
   }
@@ -353,6 +450,7 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
   if(capacity<=0)return;
   const order:{name:string;at:number;size:number}[]=[];
   for(const name of names){
+    if(backingOff(path.join(root,name)))continue;
     try {
       const file=path.join(root,name);
       const stat=fs.lstatSync(file);
@@ -372,7 +470,7 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
   for(const item of order.sort((a,b)=>a.at-b.at||a.name.localeCompare(b.name)).slice(0,Math.min(capacity,1024))){
     if((bytes+=item.size)>limit*2)break;
     let batch:Batch;
-    try {batch=loadBatch(root,item.name);sanitize(batch);}
+    try {batch=loadBatch(root,item.name);sanitize(batch);lockedRetries.delete(path.join(root,item.name));}
     catch(e:any){
       if(!e?.code)park(root,item.name,'invalid');
       else if(!isolate(root,item.name,e))throw e;

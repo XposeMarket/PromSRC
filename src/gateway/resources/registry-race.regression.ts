@@ -10,6 +10,7 @@
 //     left only in memory.
 //  5. Batches above 16 MB are chunked into verified recovery files and
 //     replayed; they never stall publication.
+//  Plus a unit check that rebase carries tombstones without a before image.
 // Every case reports separately so a red run lists each failing contract.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -18,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createResourceStore } from './resource-store';
-import { spill } from './registry-commit';
+import { rebase, spill } from './registry-commit';
 
 const pendingRe = /^\.registry-pending-[0-9a-f-]{36}$/;
 const pendings = (dir: string) => fs.readdirSync(dir).filter(n => pendingRe.test(n));
@@ -102,6 +103,25 @@ async function twoProcessRace(root: string) {
   } finally {
     await Promise.all(peers.map(async p => { if (p.exitCode !== null) return; const done = once(p, 'exit'); p.disconnect(); await done; }));
   }
+}
+
+// Defense in depth for H2: a row published by a stale replay has no before
+// image in a later batch; its tombstone still wins, a later revival on disk
+// still wins over an older delete, and a published detach is never cleared.
+function tombstonesWithoutBefore(root: string) {
+  const scope = path.resolve(root);
+  const empty = () => ({ schemaVersion: 1 as const, resources: [] as any[], links: [] as any[], versions: [], provenance: [] });
+  const resource = (status: string, updatedAt: string, deletedAt?: string) => ({ id: 'res_tombstonecarry01', kind: 'file', origin: 'user_upload', title: 't',
+    locator: { type: 'artifact', artifactId: 'x' }, workspaceScope: scope, status, createdAt: '2026-01-01T00:00:00.000Z', updatedAt, ...(deletedAt ? { deletedAt } : {}) });
+  const link = (detachedAt?: string) => ({ id: 'link_' + 'c'.repeat(32), threadId: 't', resourceId: 'res_tombstonecarry01', attachedAt: '2026-01-01T00:00:00.000Z', attachedBy: 'a', ...(detachedAt ? { detachedAt, detachedBy: 'user' } : {}) });
+  let target = empty(); target.resources.push(resource('available', '2026-01-01T00:00:00.000Z')); target.links.push(link());
+  rebase(target as any, { id: 'x', before: [], changes: { ...empty(), resources: [resource('deleted', '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')], links: [link('2026-01-02T00:00:00.000Z')] } as any });
+  assert.equal(target.links[0].detachedAt, '2026-01-02T00:00:00.000Z', 'detach carried without a before image');
+  assert.equal(target.resources[0].status, 'deleted', 'delete carried without a before image');
+  target = empty(); target.resources.push(resource('available', '2026-01-03T00:00:00.000Z')); target.links.push(link('2026-01-01T12:00:00.000Z'));
+  rebase(target as any, { id: 'y', before: [], changes: { ...empty(), resources: [resource('deleted', '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')], links: [link()] } as any });
+  assert.equal(target.resources[0].status, 'available', 'later revival on disk beats an older delete');
+  assert.equal(target.links[0].detachedAt, '2026-01-01T12:00:00.000Z', 'published detach never cleared');
 }
 
 type Timer = { run: () => void; delay: number; cleared?: boolean };
@@ -247,6 +267,7 @@ async function main() {
   const failures: string[] = [];
   const cases: Array<[string, () => unknown]> = [
     ['two-process spill/detach race (H2)', () => twoProcessRace(root)],
+    ['rebase carries tombstones without a before image', () => tombstonesWithoutBefore(root)],
     ['duplicate attach in recovery gap', () => duplicateAttach(root)],
     ['Windows EPERM backoff then park', () => windowsEperm(root)],
     ['recovery timer spills dirty flush', () => recoveryTimerSpillsDirty(root)],
