@@ -6041,7 +6041,6 @@ const SETTINGS_PAGE_CONTROLLERS = {
   system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
   storage: { changes: () => [] },
   developer: { changes: () => [] },
-  voice: { changes: () => [] },
   chat: createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },
@@ -6052,6 +6051,7 @@ const SETTINGS_PAGE_CONTROLLERS = {
   // Pages whose settings all apply instantly or through their own editors
   // (agent editor, shortcut list, theme picker): no page save bar, and the old
   // footer Save (which saved nothing there) is hidden.
+  voice: { changes: () => [] },
   agents: { changes: () => [] },
   shortcuts: { changes: () => [] },
   appearance: { changes: () => [] },
