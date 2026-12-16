@@ -15,7 +15,7 @@
   color: var(--pm-gold, var(--brand)); cursor: pointer;
 }
 .pm-drawer .pm-branch-mark::before {
-  content: ''; position: absolute; inset: -11px -4px -11px -7px;
+  content: ''; position: absolute; inset: -12.5px -4px -12.5px -21px;
 }
 .pm-drawer .pm-branch-mark svg {
   width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8;

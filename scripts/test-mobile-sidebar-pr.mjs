@@ -11,6 +11,8 @@ globalThis.document = { createElement: () => ({ setAttribute(k,v) { this[k] = v;
 const css = read('styles/mobile-drawer-branches.css');
 assert.match(css, /\.pm-session-time:has\(> \.pm-branch-mark\)[^{]+\{[^}]*align-items: center; gap: 4px/);
 assert.doesNotMatch(css, /margin-right: 44px|margin: -40px/);
+// 15px mark + 21px left + 4px right = 40px wide; 15px mark + 12.5px top + 12.5px bottom = 40px tall; right extension stays within the 4px gap before the timestamp.
+assert.match(css, /\.pm-branch-mark::before \{\s*content: ''; position: absolute; inset: -12\.5px -4px -12\.5px -21px;/);
 const marks = [];
 const rows = ['one','two','remote::one','hidden'].map(sessionId => ({ dataset: {sessionId}, querySelector: selector => selector === '.pm-session-time' ? { prepend: mark => marks.push(mark.className) } : null, after: icon => { assert.equal(icon.type,'button'); assert.equal(icon['aria-haspopup'],'dialog'); icons.push([sessionId,icon['aria-label']]); } }));
 const root = { querySelectorAll: s => s.includes('data-session') ? rows : [], contains: () => true };
