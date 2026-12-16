@@ -1121,6 +1121,12 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-snooze-btn):
 }
 #sidebar .chat-session-item:is(.active, .is-needs-you) .sidebar-title-ink { font-weight: 600; }
 #sidebar .section-title { text-transform: none; letter-spacing: .012em; }
+#sidebar .sidebar-section > .section-title {
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sidebar-text, var(--text));
+}
 #sidebar .sidebar-title-ink {
   display: block;
   width: max-content;

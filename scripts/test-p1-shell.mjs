@@ -11,4 +11,11 @@ const css=read('src/styles/mobile-chat-navigation.css');
 assert.match(css, /\.pm-drawer-brand \{ visibility: hidden/);
 assert.match(css, /#pm-reasoning-advanced\s*\{[^}]*min-height: 44px/);
 assert.match(css, /\.pm-session-title-line \.pm-session-title\s*\{[^}]*-webkit-line-clamp: 2/);
-console.log('PASS keyboard chat entry, optional telemetry, multiline drawer and touch switch');
+
+
+const headings = read('src/styles/components-sidebar.css').match(/#sidebar \.sidebar-section > \.section-title\s*\{([^}]*)\}/)?.[1];
+assert.ok(headings?.includes('font-size: 13px'), 'Desktop section labels must remain readable');
+for (const label of ['Pinned Chats', 'Projects', 'Sessions']) {
+  assert.match(html, new RegExp(`class="section-title sidebar-section-(?:toggle|static)"[^>]*>\\s*<span>${label}</span>`));
+}
+console.log('PASS desktop section type, keyboard entry, optional telemetry, multiline drawer and touch switch');
