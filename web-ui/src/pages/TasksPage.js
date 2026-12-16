@@ -1,6 +1,7 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
 import { syncTaskFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
+import { sendsChat } from '../features/chat/composer-keys.js';
 
 import { turnHost, mountTurn, retainTurn } from '../features/tasks/task-turn-view.js';
 import { renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
@@ -1284,11 +1285,12 @@ async function bgtRefreshOpenPanel() {
   if (sendBtn) {
     sendBtn.addEventListener('click', () => bgtSendReply(sendBtn.dataset.taskid));
   }
+
   // Also allow Enter (without Shift) in the textarea to send
   const replyInput = document.getElementById('task-reply-input');
   if (replyInput) {
     replyInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (sendsChat(e)) {
         e.preventDefault();
         bgtSendReply(sendBtn ? sendBtn.dataset.taskid : bgtOpenTaskId);
       }
