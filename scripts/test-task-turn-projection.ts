@@ -72,12 +72,24 @@ for (const preserveAllExisting of [false,true]) for (const preferIncomingTrace o
 // strip the turn's bindings, across two syncs in every mode. A conflicting copy still fails closed.
 for (const preserveAllExisting of [false,true]) for (const preferIncomingTrace of [false,true]) {
   const options={preserveAllExisting,preferIncomingTrace}, mode=JSON.stringify(options);
-  let saved:any[]=[prompt,e1,structuredClone(e1),e2,done];
-  for (const sync of [1,2]) {
-    saved=merge(saved,[prompt,e1,e2,done].map(strip),options);
-    assert(saved.filter((r:any)=>r.taskTurnRuntimeId==='a').length>=4,`duplicate keeps bindings sync ${sync} ${mode}`);
-    const picked=linkedTurnMessages(target,'s',saved,{requireFinal:true});
-    assert.deepEqual(picked?.map((r:any)=>r.steerEventId||r.content),['start','e1','e2','reply'],`duplicate selects prompt,e1,e2,final sync ${sync} ${mode}`);
+  for (const delta of [{}, {channel:'system'}, {workflowStreamId:'other'}, {workflowBoundarySeq:9},
+    {workflowPart:'other'}, {messageKind:'other'}, {interruptionCheckpoint:true}, {content:'edited'},
+    {taskTurnRuntimeId:'other'}, {taskTurnStreamId:'other'}, {role:'assistant'}, {hidden:true}]) {
+    const copy={...structuredClone(e1),...delta};
+    for (const pair of [[e1,copy],[copy,e1]]) {
+      let saved:any[]=[prompt,...pair,e2,done];
+      for (const sync of [1,2]) {
+        saved=merge(saved,[prompt,e1,e2,done].map(strip),options);
+        const label=`${JSON.stringify(delta)} copyFirst=${pair[0]===copy} sync=${sync} ${mode}`;
+        const picked=linkedTurnMessages(target,'s',saved,{requireFinal:true});
+        if (Object.keys(delta).length) {
+          assert.equal(saved.some(r=>r.taskTurnRuntimeId || r.taskTurnStreamId),false,'conflicting duplicate bound '+label);
+          assert.equal(picked,null,label);
+        } else {
+          assert.deepEqual(picked?.map(r=>r.steerEventId||r.content),['start','e1','e2','reply'],label);
+        }
+      }
+    }
   }
   const conflict=restoreServerTurnOrder([prompt,e1,{...e1,content:'edited fix'},e2,done],[prompt,e1,e2,done]);
   assert.equal(conflict.some((r:any)=>r.taskTurnRuntimeId==='a'),false,'conflicting duplicate unbinds '+mode);

@@ -115,10 +115,8 @@ function mergeHistoryMetadataFromPrior(raw: any, prior: any): any {
   return next;
 }
 
-const TASK_TURN_PROTECTED_FIELDS = ['taskTurnRuntimeId', 'taskTurnStreamId', 'workflowPart', 'workflowStreamId',
-  'workflowGroupId', 'workflowBoundarySeq', 'steerEventId', 'clientSteerId', 'messageKind',
-  'interruptionCheckpoint', 'channel', 'liveTraceEntries', 'liveTraceCompacted', 'liveTraceTotalCount',
-  'visibility', 'private', 'hidden', 'internal', 'reasoningKind'];
+import { isDeepStrictEqual } from 'node:util';
+import { TURN_COPY_FIELDS, TURN_PROTECTED_FIELDS as TASK_TURN_PROTECTED_FIELDS } from './tasks/task-turn-link';
 const turnRole = (m: any) => m?.role === 'assistant' || m?.role === 'ai' ? 'assistant' : m?.role === 'user' ? 'user' : '';
 const turnText = (m: any) => String(m?.content || '').replace(/\s+/g, ' ').trim();
 // Saved-row kind/visibility that a client copy may never clear, bound or not.
@@ -414,11 +412,7 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
 
 /** Two saved bound rows that are the same message (a duplicated saved copy). */
 function sameBoundCopy(a: { row: any; key: string }, b: { row: any; key: string }): boolean {
-  return a.key === b.key
-    && String(a.row?.role || '') === String(b.row?.role || '')
-    && String(a.row?.taskTurnStreamId || '') === String(b.row?.taskTurnStreamId || '')
-    && String(a.row?.steerEventId || '') === String(b.row?.steerEventId || '')
-    && JSON.stringify(a.row?.content ?? '') === JSON.stringify(b.row?.content ?? '');
+  return a.key === b.key && TURN_COPY_FIELDS.every(field => isDeepStrictEqual(a.row[field], b.row[field]));
 }
 
 /**
@@ -432,11 +426,26 @@ function sameBoundCopy(a: { row: any; key: string }, b: { row: any; key: string 
 export function restoreServerTurnOrder(existing: readonly any[], history: any[]): any[] {
   if (!Array.isArray(history) || !history.length) return history;
   const savedByRuntime = new Map<string, Array<{ row: any; key: string }>>();
+  // Check before partitioning by runtime or consuming slots: either operation
+  // can hide the conflicting copy, including one stamped for a different run.
+  const first = new Map<string, { row: any; key: string }>();
+  const ambiguous = new Set<string>();
   for (const row of Array.isArray(existing) ? existing : []) {
     const runtime = row?.taskTurnRuntimeId;
     if (!runtime || !row.taskTurnStreamId) continue;
+    const entry = { row, key: historyMessageMergeKey(row) };
+    const identities = entry.key ? ['key:' + entry.key] : [];
+    if (row.steerEventId) identities.push('steer:' + row.steerEventId);
+    for (const id of identities) {
+      const prior = first.get(id);
+      if (!prior) first.set(id, entry);
+      else if (!sameBoundCopy(prior, entry)) {
+        ambiguous.add(prior.row.taskTurnRuntimeId);
+        ambiguous.add(runtime);
+      }
+    }
     const list = savedByRuntime.get(runtime) || [];
-    list.push({ row, key: historyMessageMergeKey(row) });
+    list.push(entry);
     savedByRuntime.set(runtime, list);
   }
   const slotsByRuntime = new Map<string, number[]>();
@@ -449,7 +458,7 @@ export function restoreServerTurnOrder(existing: readonly any[], history: any[])
   });
   let out = history;
   for (const [runtime, slots] of slotsByRuntime) {
-    const saved = savedByRuntime.get(runtime) || [];
+    const saved = ambiguous.has(runtime) ? [] : savedByRuntime.get(runtime) || [];
     const used = new Set<number>();
     const order: number[] = [];
     for (const slot of slots) {
@@ -460,9 +469,8 @@ export function restoreServerTurnOrder(existing: readonly any[], history: any[])
       let match = -1;
       if (steer) {
         const hits = free((entry) => String(entry.row.steerEventId || '') === steer);
-        // Several saved copies of one steer are fine only when they are provably
-        // the same row; conflicting copies still fail closed below.
-        if (hits.length === 1 || hits.every((i) => sameBoundCopy(saved[i], saved[hits[0]]))) match = hits[0] ?? -1;
+        // Conflicting copies have already invalidated their runtimes.
+        match = hits[0] ?? -1;
       } else {
         const key = historyMessageMergeKey(row);
         // Equal keys are one identity (duplicate saved copies collapse to one row).

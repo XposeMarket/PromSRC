@@ -3,6 +3,14 @@ export interface LinkedTurnOptions {
   requireFinal?: boolean;
 }
 
+// Keep the selector's readable keys and reconciliation's copy proof in lockstep.
+export const TURN_PROTECTED_FIELDS = ['taskTurnRuntimeId', 'taskTurnStreamId', 'workflowPart', 'workflowStreamId',
+  'workflowGroupId', 'workflowBoundarySeq', 'steerEventId', 'clientSteerId', 'messageKind',
+  'interruptionCheckpoint', 'channel', 'liveTraceEntries', 'liveTraceCompacted', 'liveTraceTotalCount',
+  'visibility', 'private', 'hidden', 'internal', 'reasoningKind'] as const;
+export const TURN_COPY_FIELDS = ['role', 'content', ...TURN_PROTECTED_FIELDS] as const;
+type SelectorRow = Partial<Record<typeof TURN_COPY_FIELDS[number], any>>;
+
 /**
  * Server-only selector. Never serialize these raw history objects: the view must project public fields.
  *
@@ -20,7 +28,7 @@ export function linkedTurnMessages(target: {sessionId: string; runtimeId: string
   const rows: any[] = [];
   let stream = '', final = false, lastSteerSeq = -1;
   const steers = new Set<string>();
-  for (const row of history) {
+  for (const row of history as readonly SelectorRow[]) {
     if (row?.taskTurnRuntimeId !== target.runtimeId) continue;
     if (!row.taskTurnStreamId || (stream && stream !== row.taskTurnStreamId)) return null;
     if (row.workflowStreamId && row.workflowStreamId !== row.taskTurnStreamId) return null;
