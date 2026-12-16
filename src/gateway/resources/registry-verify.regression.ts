@@ -13,15 +13,17 @@ import { createResourceStore, drainRegistryWrites } from './resource-store';
 const [, script, role, dir] = process.argv;
 const pending = /^\.registry-pending-[a-f0-9-]{36}$/;
 const realRename = fs.renameSync, realRead = fs.readFileSync;
-type Fault = { corrupt: number; busyReads: number; registryFails: boolean };
+type Fault = { corrupt: number; busyReads: number; registryFails: boolean; blockReplace?: boolean; blocked?: string };
 
 function inject(f: Fault): void {
   fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
     const name = path.basename(String(to));
     if (f.registryFails && name === 'registry.json') throw Object.assign(Error('commit failure'), { code: 'EIO' });
+    // Repairing the corrupted copy in place fails too (blocked replacement).
+    if (f.blocked && String(to) === f.blocked) throw Object.assign(Error('blocked replacement'), { code: 'EIO' });
     realRename(from, to);
     // Known verification mismatch: the renamed copy no longer holds its bytes.
-    if (pending.test(name) && f.corrupt > 0) { f.corrupt--; fs.writeFileSync(String(to), '{}'); }
+    if (pending.test(name) && f.corrupt > 0) { f.corrupt--; fs.writeFileSync(String(to), '{}'); if (f.blockReplace) f.blocked = String(to); }
   }) as typeof fs.renameSync;
   fs.readFileSync = ((file: any, ...rest: any[]) => {
     if (f.busyReads > 0 && pending.test(path.basename(String(file)))) {
@@ -108,6 +110,26 @@ async function main(): Promise<void> {
       child('replay', root);
       assert.equal(onDisk(root), 2, 'later stays one resource');
       assert.deepEqual(names(root).filter(n => n.startsWith('.registry-pending-')), [], 'no leftover or parked copy');
+    }],
+    ['failed base repair blocks dependent copies; drain then recovers both in order (Steward 1292 prefix probe)', async root => {
+      const store = seeded(root);
+      const f: Fault = { corrupt: 1, busyReads: 0, registryFails: false, blockReplace: true };
+      inject(f);
+      try {
+        assert.throws(() => keepCopy(store), /verification failed/);
+        const link = (store as any).debugState().links.find((l: any) => l.threadId === 'later');
+        (store as any).detach('later', link.resourceId);
+        assert.throws(() => keepCopy(store), /earlier unverified copy/, 'a dependent edit is never spilled past the unverified base');
+        assert.ok(copies(root).length <= 1, 'no dependent copy on disk');
+        child('replay', root); // a peer sees at most the broken base
+        assert.deepEqual(names(root).filter(n => n.endsWith('.conflict')), [], 'peer parks no dependent edit');
+      } finally { restore(); }
+      (store as any).savePending(); // repairs the base, then copies the detach, both verified
+      child('replay', root);
+      const reg = JSON.parse(realRead(path.join(root, 'registry.json'), 'utf8'));
+      assert.deepEqual(reg.links.filter((l: any) => l.threadId === 'later').map((l: any) => !!l.detachedAt), [true], 'detach recovered after its base');
+      assert.deepEqual(names(root).filter(n => n.endsWith('.conflict')), [], 'no false conflict');
+      assert.equal(onDisk(root), 2);
     }],
     ['process exit with known mismatch: exit hook saves a verified copy', async root => {
       child('exit', root);

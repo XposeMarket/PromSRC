@@ -356,11 +356,27 @@ export function spillParts(root:string,batch:Batch,keepAt=false):SpillResult {
 export function repairOwnCopy(root:string,batch:Batch):boolean {
   const name=`.registry-pending-${batch.id}`;
   let current:string|undefined;
-  try {current=fs.readFileSync(path.join(root,name),'utf8');}
+  try {current=readOwnCopy(root,name);}
   catch(e:any){if(e?.code!=='ENOENT')return false;}
   if(current===serialize(batch))return true;
   if(current!==undefined&&!park(root,name,'invalid'))return false;
   try {return spillParts(root,batch,true).verified.has(batch.id);}
+  catch {return false;}
+}
+/** Read an own copy, riding out a brief Windows sharing lock (EBUSY/EPERM/EACCES). */
+function readOwnCopy(root:string,name:string):string {
+  for(let attempt=0;;attempt++){
+    try {return fs.readFileSync(path.join(root,name),'utf8');}
+    catch(e:any){
+      if(attempt>=3||!['EBUSY','EPERM','EACCES'].includes(String(e?.code)))throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25*(attempt+1));
+    }
+  }
+}
+/** True when an own copy is still on disk byte for byte, or the registry acknowledged its id. */
+export function ownCopySettled(root:string,batch:Batch,recovered:ReadonlySet<string>):boolean {
+  if(recovered.has(batch.id))return true;
+  try {return readOwnCopy(root,`.registry-pending-${batch.id}`)===serialize(batch);}
   catch {return false;}
 }
 /** spillParts that throws on any failure; the error carries the published names. */

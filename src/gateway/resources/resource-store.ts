@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch, repairOwnCopy } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch, repairOwnCopy, ownCopySettled } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -724,6 +724,8 @@ function isResourceRecord(value: unknown): value is ResourceRecord {
 }
 
 export class ResourceStore {
+  /** False while a flush runs behind an unverified own copy (see persistPrefix). */
+  private prefixReady = true;
   readonly rootDir: string;
   readonly workspaceScope: string;
   readonly registryPath: string;
@@ -919,9 +921,12 @@ export class ResourceStore {
     }
     this.ensureStorageDirs();
     // Finish the prefix before withCommit enumerates pending files. This also
-    // fences outside-writer and conflict spills inside publish().
-    this.persistPrefix();
-    withCommit(this.rootDir, (other, pending) => this.publish(other, pending));
+    // fences outside-writer and conflict spills inside publish(). A blocked
+    // prefix still commits from memory (own copies are replayed from memory
+    // in order), but publish() must not spill a dependent batch past it.
+    this.prefixReady = this.persistPrefix();
+    try { withCommit(this.rootDir, (other, pending) => this.publish(other, pending)); }
+    finally { this.prefixReady = true; }
   }
 
   /**
@@ -932,19 +937,40 @@ export class ResourceStore {
    * `recovered`. `strict` (drain/exit, about to drop memory) throws unless
    * every own copy is verified.
    */
-  private persistPrefix(strict = false): void {
+  private persistPrefix(strict = false): boolean {
+    let recovered: Set<string> | undefined;
     for (const entry of this.holder.ownCopies?.values() ?? []) {
+      // Drain/exit drops memory next: trust the bytes on disk now, not an
+      // earlier verification. A peer may have parked the file as a conflict,
+      // which is evidence, not a recovered id; only `recovered` settles it.
+      if (entry.verified && strict) {
+        recovered ??= this.recoveredIds();
+        if (!ownCopySettled(this.rootDir, entry.batch, recovered)) { entry.verified = false; entry.written = true; }
+      }
       if (entry.verified) continue;
       if (entry.written) {
         entry.verified = repairOwnCopy(this.rootDir, entry.batch);
-        if (!entry.verified && strict) throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
-        continue;
+        if (entry.verified) continue;
+        if (strict) throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
+        // Ordered recovery barrier: a later copy or edit may depend on this
+        // one, so nothing after it is published until it verifies. Memory
+        // keeps serving those edits; a later flush or drain retries.
+        return false;
       }
       const result = spillParts(this.rootDir, entry.batch, true);
       entry.written = result.published.has(entry.batch.id);
       entry.verified = result.verified.has(entry.batch.id);
       if (result.error !== undefined) throw result.error;
     }
+    return true;
+  }
+
+  /** Batch ids the published registry already acknowledges (best effort). */
+  private recoveredIds(): Set<string> {
+    try {
+      const state = JSON.parse(fs.readFileSync(this.registryPath, 'utf8'));
+      return new Set(Array.isArray(state?.recovered) ? state.recovered.filter((id: unknown) => typeof id === 'string') : []);
+    } catch { return new Set(); }
   }
 
   savePending(): void {
@@ -974,7 +1000,9 @@ export class ResourceStore {
    */
   private keepRecoveryCopy(serving = true): boolean {
     if (!this.dirty || !this.live) return false;
-    this.persistPrefix();
+    if (!this.persistPrefix()) {
+      throw Object.assign(Error('Registry recovery copy is waiting on an earlier unverified copy'), { code: 'EAGAIN' });
+    }
     const batch = this.holder.changes!.batch(this.live.state);
     if (emptyBatch(batch)) return false;
     sanitizeBatch(batch);
@@ -1050,6 +1078,11 @@ export class ResourceStore {
           console.warn('[Resources] Registry was replaced by an outside writer without a new commit ID; replaying pending local edits on top of it.');
           const batch = this.holder.changes!.batch(local.state);
           if (!emptyBatch(batch)) {
+            if (!this.prefixReady) {
+              // Never spill a dependent batch past an unverified own copy.
+              this.retryRecoveryInBackground();
+              throw Object.assign(Error('Registry publication deferred until earlier recovery copies verify'), { code: 'EAGAIN' });
+            }
             sanitizeBatch(batch);
             const result = spillParts(this.rootDir, batch);   // nothing published: abort
             this.splitOff(result);
