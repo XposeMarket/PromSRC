@@ -333,6 +333,7 @@ export interface TaskRecord {
   pauseAnalysis?: TaskPauseAnalysis;
   recoveryConversation?: TaskRecoveryConversationTurn[];
   resumeBrief?: TaskResumeBrief;
+  activitySendReceipts?: import('./activity-target').ActivitySendReceipt[]; // last 50 Activity reply send ids
 
   // ── Schedule linkage ──────────────────────────────────────────────────────────────
   /** Set when this task was spawned by a scheduled job. Used for schedule memory. */

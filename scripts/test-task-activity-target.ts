@@ -20,7 +20,7 @@ const pause = {...task,status:'paused',pauseReason:'user_pause',pausedAt:201};
 const resume = activityTarget(pause,[]);
 assert(resume && resume.action === 'resume');
 assert(!matchesActivityTarget(resume,activityTarget({...pause,pausedAt:202},[])));
-assert(!activityTarget(pause,[live]));assert(!activityTarget({...pause,pauseReason:'error'},[]));
+assert(!activityTarget(pause,[live]));assert(!activityTarget(pause,[],true),'busy runner is not a resume target');assert(!activityTarget({...pause,pauseReason:'error'},[]));
 for(const status of ['complete','failed','cancelled','queued','stalled']) assert(!activityTarget({...task,status},[live]));
 assert(!matchesActivityTarget(null,null));
 console.log('PASS exact execution, stale, remote, paused, ambiguous and terminal task targets');
@@ -38,17 +38,66 @@ async function exercise() {
   let id = register();
   const url = `http://127.0.0.1:${server.address().port}/api/bg-tasks/${t.id}`;
   const read = async () => ((await (await fetch(url)).json()) as any).task.activityTarget;
-  const post = async (expectedActivity:any) => (await fetch(url+'/turn/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:'Check',expectedActivity})})).status;
+  let n = 0; const nextId = () => `send-${process.pid}-${++n}`;
+  const raw = async (body:any) => { const r = await fetch(url+'/turn/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); return {status:r.status, body:await r.json() as any}; };
+  const post = async (expectedActivity:any, clientSendId=nextId(), message='Check') => (await raw({message,expectedActivity,clientSendId})).status;
+  const drain = () => registry.consumePendingRuntimeSteersForSession(`task_${t.id}`).length;
   try {
     const first = await read(); assert.equal(first.action,'steer');
-    assert.equal(await post(undefined),409);
+    assert.equal(await post(undefined),400);
     registry.finishLiveRuntime(id); id = register();
     assert.equal(await post(first),409);
     assert.equal(registry.consumePendingRuntimeSteersForSession(`task_${t.id}`).length,0);
     const fresh = await read(); assert.equal(await post(fresh),200);
-    assert.equal(registry.consumePendingRuntimeSteersForSession(`task_${t.id}`).length,1);
+    assert.equal(drain(),1);
+    // Steward repro: the same send retried before the runtime drains is one dispatch, not two.
+    const sid = nextId();
+    assert.equal(await post(fresh,sid),200);
+    const again = await raw({message:'Check',expectedActivity:fresh,clientSendId:sid});
+    assert.equal(again.status,200); assert.equal(again.body.duplicate,true);
+    assert.equal(drain(),1,'identical retry must not dispatch twice');
+    // Concurrent identical retries: one dispatch.
+    const cid = nextId();
+    const both = await Promise.all([post(fresh,cid),post(fresh,cid),post(fresh,cid)]);
+    assert.deepEqual(both,[200,200,200]); assert.equal(drain(),1,'concurrent retries must dispatch once');
+    // Conflicting reuse of a send id (different text or target) is rejected without dispatch.
+    const conflict = await raw({message:'Different',expectedActivity:fresh,clientSendId:sid});
+    assert.equal(conflict.status,409); assert.equal(conflict.body.code,'send_id_conflict');
+    assert.equal((await raw({message:'Check',expectedActivity:{...fresh,identity:'x'},clientSendId:sid})).body.code,'send_id_conflict');
+    assert.equal(drain(),0);
+    // Two intentional sends with identical text keep distinct ids and both dispatch.
+    assert.equal(await post(fresh),200); assert.equal(await post(fresh),200); assert.equal(drain(),2);
+    // Receipt survives a restart: it is stored in the task record, and a pending one is never redispatched.
+    const saved = db.loadTask(t.id).activitySendReceipts;
+    assert(saved.some((r:any)=>r.id===sid && r.status==='done'));
+    const crashed = nextId(); const rec = db.loadTask(t.id);
+    rec.activitySendReceipts = [...rec.activitySendReceipts,{id:crashed,hash:require('../src/gateway/tasks/activity-target').activitySendHash('Check',fresh),status:'pending',at:Date.now()}]; db.saveTask(rec);
+    const uncertain = await raw({message:'Check',expectedActivity:fresh,clientSendId:crashed});
+    assert.equal(uncertain.status,409); assert.equal(uncertain.body.code,'delivery_uncertain'); assert.equal(drain(),0);
+    // Invalid bodies: missing/short id, missing target, extra keys, non-string message.
+    for (const bad of [{message:'Check',expectedActivity:fresh},{message:'Check',expectedActivity:fresh,clientSendId:'x'},
+      {message:'Check',clientSendId:nextId()},{message:'Check',expectedActivity:fresh,clientSendId:nextId(),extra:1},
+      {message:7,expectedActivity:fresh,clientSendId:nextId()},{message:'   ',expectedActivity:fresh,clientSendId:nextId()}]) {
+      assert.equal((await raw(bad)).status,400,JSON.stringify(bad));
+    }
+    assert.equal(drain(),0);
+    // Remote (mirrored peer-process) runtimes are rejected by activityTarget; covered in the unit block above.
+    // User pause: resume goes through the real route. The task runner is not initialised in this fixture,
+    // so the launch fails part-way; the send must answer delivery_uncertain (not hang) and never resend.
+    registry.finishLiveRuntime(id); id = '';
+    db.updateTaskStatus(t.id,'paused',{pauseReason:'user_pause'} as any);
+    const paused = await read(); assert.equal(paused && paused.action,'resume');
+    const rid = nextId();
+    const first2 = await raw({message:'Resume',expectedActivity:paused,clientSendId:rid});
+    assert.equal(first2.status,409); assert.equal(first2.body.code,'delivery_uncertain');
+    const retry2 = await raw({message:'Resume',expectedActivity:paused,clientSendId:rid});
+    assert.equal(retry2.body.code,'delivery_uncertain');
+    assert.equal(db.loadTask(t.id).journal.filter((j:any)=>String(j.content).includes('Task steer from task_panel: Resume')).length,1,'one steer write only');
+    id = register(); db.updateTaskStatus(t.id,'running');
+    // Identical retry after completion still returns the original result, never a new dispatch.
     db.updateTaskStatus(t.id,'complete');assert.equal(await post(fresh),409);assert.equal(await read(),null);
-    console.log('PASS replacement runtime, missing target, single injection, immutable completion');
+    assert.equal((await raw({message:'Check',expectedActivity:fresh,clientSendId:sid})).status,200); assert.equal(drain(),0);
+    console.log('PASS replacement runtime, missing target, single injection, send-id dedupe (retry, concurrent, conflict, restart, invalid), immutable completion');
   } finally {
     registry.finishLiveRuntime(id);server.closeAllConnections();await new Promise<void>(resolve=>server.close(resolve));
     await new Promise(resolve=>setTimeout(resolve,300));fs.rmSync(root,{recursive:true,force:true,maxRetries:5});

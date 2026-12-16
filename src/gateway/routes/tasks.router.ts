@@ -4,7 +4,7 @@ import { getSession as getDeliverySession, sessionExists as deliverySessionExist
 import { listPlannedChatRuns, getPlannedChatRunDetail } from '../tasks/planned-chat-runs';
 import { parseBgTaskListWindow, windowBgTaskList } from '../tasks/bg-task-list-window';
 import { continuePlannedChat } from '../tasks/planned-chat-resume';
-import { activityTarget, matchesActivityTarget } from '../tasks/activity-target';
+import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend } from '../tasks/activity-target';
 import { listLiveRuntimes } from '../live-runtime-registry';
 
 function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
@@ -1068,6 +1068,38 @@ router.post('/api/bg-tasks/:id/error-response', async (req: any, res: any) => {
 router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], async (req: any, res: any) => {
   const task = loadTask(req.params.id);
   if (!task) { res.status(404).json({ success: false, error: 'Task not found' }); return; }
+  if (/\/turn\/message\/?$/i.test(req.path) || Object.prototype.hasOwnProperty.call(req.body || {}, 'expectedActivity')) {
+    // Activity reply: one dispatch per clientSendId. Everything below is synchronous (no await) so a
+    // concurrent retry sees the receipt written before steerTask runs.
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const text = typeof body.message === 'string' ? body.message.trim() : '';
+    const sendId = body.clientSendId;
+    if (!text || text.length > 32000 || typeof sendId !== 'string' || !ACTIVITY_SEND_ID.test(sendId)
+        || !body.expectedActivity || typeof body.expectedActivity !== 'object'
+        || Object.keys(body).some(k => !['message','expectedActivity','clientSendId'].includes(k))) {
+      res.status(400).json({ success:false, error:'Expected a text reply, task target and send id.' }); return;
+    }
+    const hash = activitySendHash(text, body.expectedActivity);
+    const prior = findActivitySend(task, sendId);
+    if (prior) {
+      if (prior.hash !== hash) { res.status(409).json({ success:false, code:'send_id_conflict', error:'This send id was already used for a different reply.' }); return; }
+      if (prior.status !== 'done') { res.status(409).json({ success:false, code:'delivery_uncertain', error:'This reply may already have been delivered. Check Activity before sending again.' }); return; }
+      res.status(prior.code || 200).json({ ...(prior.result || {}), duplicate:true }); return;
+    }
+    const current = currentActivityTarget(task);
+    if (!current || task.id !== req.params.id || !matchesActivityTarget(current,body.expectedActivity)) {
+      res.status(409).json({ success:false, error:'Task execution changed. Check Activity before sending.' }); return;
+    }
+    recordActivitySend(task.id, { id:sendId, hash, status:'pending', at:Date.now() }, loadTask, saveTask);
+    let steered;
+    try { steered = steerTask(task.id,text,{source:'task_panel',resumeAfterMessage:current.action==='resume'}); }
+    catch { // Partly applied: keep the receipt pending so retries report uncertainty instead of resending.
+      res.status(409).json({ success:false, code:'delivery_uncertain', error:'This reply may already have been delivered. Check Activity before sending again.' }); return;
+    }
+    const code = steered.success ? 200 : 409, result = { success:steered.success, action:current.action };
+    recordActivitySend(task.id, { id:sendId, hash, status:'done', at:Date.now(), code, result }, loadTask, saveTask);
+    res.status(code).json(result); return;
+  }
   if (isImmutableCompletedAgentTask(task)) {
     res.status(409).json({ success: false, code: 'completed_agent_task_immutable', error: `Completed subagent task "${task.title}" cannot accept more work. Delegate the next milestone or follow-up as a new task.` });
     return;
@@ -1075,18 +1107,6 @@ router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], asyn
   const userMessage = String(req.body?.message || '').trim();
   if (!userMessage) { res.status(400).json({ success: false, error: 'message is required' }); return; }
 
-  if (/\/turn\/message\/?$/i.test(req.path) || Object.prototype.hasOwnProperty.call(req.body, 'expectedActivity')) {
-    if (typeof req.body.message !== 'string' || userMessage.length > 32000 || Object.keys(req.body).some(k => !['message','expectedActivity'].includes(k))) {
-      res.status(400).json({ success:false, error:'Expected a text reply and task target.' }); return;
-    }
-    const current = currentActivityTarget(task);
-    if (!current || task.id !== req.params.id || !matchesActivityTarget(current,req.body.expectedActivity)) {
-      res.status(409).json({ success:false, error:'Task execution changed. Check Activity before sending.' }); return;
-    }
-    // No await between checking the sole execution and steering. Recovery conversations stay in Overview.
-    const result = steerTask(task.id,userMessage,{source:'task_panel',resumeAfterMessage:current.action==='resume'});
-    res.status(result.success ? 200 : 409).json({success:result.success,action:current.action}); return;
-  }
   const recoveryResult = await handleTaskRecoveryMessage(task.id, userMessage, {
     sourceSessionId: task.sessionId || task.originatingSessionId,
     source: 'task_panel',
