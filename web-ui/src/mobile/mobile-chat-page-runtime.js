@@ -1,7 +1,7 @@
 import { mountTaskLive } from './mobile-task-live.js';
-import { ignoresComposerKey } from '../features/chat/composer-keys.js';
 
 import { cachedSessionBinding, isDotSessionId } from '../chat/external-agent-ui.js';
+import { ignoresComposerKey } from '../features/chat/composer-keys.js';
 import {
   MANUAL_COMPACT_LABELS,
   classifyManualCompactInput,
