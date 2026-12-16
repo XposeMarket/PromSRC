@@ -574,7 +574,8 @@
       if (pending.size && !retryTimer) retryTimer = setInterval(retryAll, RETRY_MS);
       else if (!pending.size && retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
     }
-    document.addEventListener?.('visibilitychange', retryAll);
+    // The registry also loads without a DOM (theme tooling, tests): only listen when one exists.
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', retryAll);
     window.announcePendingAction = (key, text, visible) => {
       const id = String(key || '');
       if (!id || announced.has(id) || typeof visible !== 'function') return;
