@@ -2,7 +2,8 @@ import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js'
 import { syncTaskFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 
-import { renderTaskTool, renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
+import { turnHost, mountTurn, retainTurn } from '../features/tasks/task-turn-view.js';
+import { renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
 import { preserveRequestCards } from '../features/tasks/preserve-request-cards.js';
 
 /**
@@ -902,17 +903,6 @@ function bgtProgressListHTML(progress) {
   return `<ol class="bgt-lr-steps">${progress.items.map((item, idx) => `<li class="is-${item.state}"><span class="bgt-lr-step-dot">${item.state === 'done' ? '✓' : item.state === 'failed' ? '!' : idx + 1}</span><span class="bgt-lr-step-text">${escHtml(item.text.slice(0, 200))}</span>${item.durationMs != null ? `<span class="bgt-lr-step-time">${escHtml(formatTaskDuration(item.durationMs))}</span>` : ''}</li>`).join('')}</ol>`;
 }
 
-function bgtActivityHTML(rows, taskId) {
-  if (!rows.length) return '<div style="color:var(--muted);padding:8px;font-size:12px">No activity recorded yet.</div>';
-  const time = (t) => (t ? `<span class="bgt-lr-act-time">${escHtml(new Date(t).toLocaleTimeString())}</span>` : '');
-  return `<div class="bgt-lr-activity">${rows.map((row, idx) => {
-    if (row.type === 'hidden') return `<details class="bgt-lr-hidden"><summary>Hiding ${row.count} update${row.count === 1 ? '' : 's'} · Show</summary>${row.rows.map(r => `<div class="bgt-lr-act is-status">${escHtml(String(r.text || r.kind || '').slice(0, 240))}</div>`).join('')}</details>`;
-    if (row.type === 'tool') return renderTaskTool(row, renderMd, time(row.t), `${taskId}:${idx}`);
-    if (row.type === 'error') return `<div class="bgt-lr-act is-error"><div class="bgt-lr-act-line"><strong>Error</strong>${row.name ? ` <code>${escHtml(row.name)}</code>` : ''}${time(row.t)}</div><div>${escHtml(String(row.text || '').slice(0, 400))}</div></div>`;
-    return `<div class="bgt-lr-act is-status"><div class="bgt-lr-act-line">${escHtml(String(row.text || '').slice(0, 300))}${time(row.t)}</div></div>`;
-  }).join('')}</div>`;
-}
-
 let bgtPanelTab = 'overview';
 function bgtSetPanelTab(tab) {
   bgtPanelTab = ['overview', 'activity', 'evidence'].includes(tab) ? tab : 'overview';
@@ -920,6 +910,7 @@ function bgtSetPanelTab(tab) {
   if (!body) return;
   body.querySelectorAll('[data-bgt-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.bgtTab === bgtPanelTab));
   body.querySelectorAll('[data-bgt-pane]').forEach(pane => { pane.style.display = pane.dataset.bgtPane === bgtPanelTab ? '' : 'none'; });
+  if (bgtPanelTab === 'activity') mountTurn(body, api, renderMd);
 }
 
 function bgtTabsHTML() {
@@ -949,6 +940,7 @@ function bindPlannedResumeButtons(root) {
   });
 }
 function bgtRenderPlannedPanel(task, body) {
+  const restoreTurn = retainTurn(body);
   const restoreTools = rememberTaskTools(body);
   const view = detailSections(task);
   body.innerHTML = `
@@ -962,13 +954,14 @@ function bgtRenderPlannedPanel(task, body) {
       ${bgtStartedFromHTML(view)}
       <div><div class="bgt-lr-label">Progress</div>${bgtProgressListHTML(view.progress)}</div>
     </div>
-    <div data-bgt-pane="activity">${bgtActivityHTML(view.activity, task.id)}</div>
+    <div data-bgt-pane="activity">${turnHost(task)}</div>
     <div data-bgt-pane="evidence">${renderTaskEvidence(view.evidence, renderMd, t => new Date(t).toLocaleString())}</div>
     <div class="bgt-lr-actions">${task.supportedActions?.includes('resume') ? `<button class="bgt-icon-btn" style="width:auto;padding:6px 12px" data-planned-resume="${escHtml(task.id)}">Resume</button>` : ''}<button class="bgt-icon-btn" style="width:auto;height:auto;padding:6px 12px" data-planned-chat-session="${escHtml(task.sessionId || '')}">Open chat</button></div>`;
   bindPlannedResumeButtons(body);
   body.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);
   });
+  restoreTurn();
   restoreTools();
   bgtSetPanelTab(bgtPanelTab);
 }
@@ -1002,12 +995,13 @@ async function bgtRefreshOpenPanel() {
   try {
     const data = await api(`/api/bg-tasks/${bgtOpenTaskId}`);
     if (data.success) task = data.task;
+    if (task && task.id !== bgtOpenTaskId) return;
   } catch {}
   if (!task) { task = bgtTasks.find(t => t.id === bgtOpenTaskId); }
   if (!task) return;
   // Composer is available for every non-terminal task (running included); planned chats route to their chat.
   const isPlannedTask = task.sourceKind === 'planned_chat' || String(task.id || '').startsWith('chat-plan:');
-  const chatRow = document.getElementById('bgt-chat-input')?.parentElement;
+  const chatRow = document.getElementById('bgt-chat-bar');
   if (chatRow) chatRow.style.display = isPlannedTask || ['complete', 'completed', 'done', 'cancelled'].includes(String(task.status || '').trim().toLowerCase()) ? 'none' : '';
   if (isPlannedTask) {
     const listed = bgtTasks.find(t => t.id === task.id) || {};
@@ -1034,6 +1028,7 @@ async function bgtRefreshOpenPanel() {
     bgtCodingWorkspace = null;
   }
 
+  if (task.id !== bgtOpenTaskId) return;
   const titleEl = document.getElementById('bgt-panel-title');
   if (titleEl) titleEl.textContent = cleanTaskTitle(task) || 'Task Details';
   const lrView = detailSections({ ...(bgtTasks.find(t => t.id === task.id) || {}), ...task });
@@ -1081,22 +1076,6 @@ async function bgtRefreshOpenPanel() {
 
   const stepsHTML = renderChecklistItemsHTML(progressItems, { maxText: 200 });
 
-  // Build journal HTML (last 30 entries)
-  const recentJournal = journal.slice(-30).reverse();
-  const journalHTML = recentJournal.map(entry => {
-    const time = new Date(entry.t).toLocaleTimeString();
-    const typeColor = { tool_call:'#0d4faf', tool_result:'#1a6e35', reasoning:'#6d2d9e', error:'#9c1a1a', plan_mutation:'#6d2d9e', status_push:'#555', pause:'#7c4d00', resume:'#7c4d00', advisor_decision:'#555', heartbeat:'var(--brand)' };
-    const tc = typeColor[entry.type] || '#888';
-    const detail = String(entry.detail || '').trim();
-    const detailHTML = detail && detail !== String(entry.content || '').trim()
-      ? `<details style="margin-top:4px"><summary style="cursor:pointer;color:var(--muted);font-size:10px">View full output</summary><pre style="margin:5px 0 0;white-space:pre-wrap;word-break:break-word;font:inherit;color:var(--muted)">${escHtml(detail)}</pre></details>`
-      : '';
-    return `<div style="display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:11px">
-      <span style="color:var(--muted);flex-shrink:0;min-width:52px">${time}</span>
-      <span style="color:${tc};flex-shrink:0;font-weight:700;min-width:60px">${entry.type}</span>
-      <span style="color:var(--text);flex:1;min-width:0;word-break:break-word">${escHtml(entry.content)}${detailHTML}</span>
-    </div>`;
-  }).join('');
 
   // Build assistance block outside template literal to avoid backtick nesting issues
   let assistanceHTML = '';
@@ -1157,6 +1136,7 @@ async function bgtRefreshOpenPanel() {
       + '</div>';
   }
 
+  const restoreTurn = retainTurn(body);
   const restoreTools = rememberTaskTools(body);
   const approvalHTML = pendingApprovals.length > 0
     ? `<div class="chat-live-approvals">${pendingApprovals.map(renderTaskApprovalCard).join('')}</div>`
@@ -1241,14 +1221,9 @@ async function bgtRefreshOpenPanel() {
 
     </div>
 
-    <!-- Activity tab: paired tool rows, errors in red, noise collapsed; raw log kept below -->
+    <!-- Activity shows only the public projection. -->
     <div data-bgt-pane="activity" style="display:flex;flex-direction:column;gap:14px">
-      ${bgtActivityHTML(lrView.activity, task.id)}
-      <details class="bgt-lr-raw"><summary>Raw process log (latest first)</summary>
-        <div style="font-family:monospace;font-size:11px;border:1px solid color-mix(in srgb, var(--text) 8%, transparent);border-radius:10px;padding:6px 8px;max-height:300px;overflow-y:auto">
-          ${journalHTML || '<div style="color:var(--muted);padding:8px">No entries yet.</div>'}
-        </div>
-      </details>
+      ${turnHost(task)}
     </div>
 
     <!-- Evidence tab -->
@@ -1274,6 +1249,7 @@ async function bgtRefreshOpenPanel() {
     </div>` : ''}
   `;
 
+  restoreTurn();
   restoreTools();
   bgtSetPanelTab(bgtPanelTab);
   // Restore collapse state for coding workspace and command runs
