@@ -712,6 +712,7 @@ function renderAgentPackImportPanel() {
     </div>`;
 }
 
+import { rosterCopy } from '../components/roster-work.js';
 function renderSubagentsCanvas() {
   const canvas = document.getElementById('subagents-canvas');
   if (!canvas) return;
@@ -740,6 +741,7 @@ function renderSubagentsCanvas() {
     const marketplaceBadge = agent.marketplaceProfile?.packId ? `<div style="position:absolute;bottom:-4px;right:-6px;font-size:10px;background:#fff7ed;color:#9a3412;border:1px solid #fed7aa;border-radius:999px;padding:1px 5px;font-weight:800">pack</div>` : '';
     return `
       <div class="subagent-card${agent.liveStartedAt || agent.lastRun?.inProgress ? ' is-roster-working' : ''}" data-agent-id="${agent.id}"
+           role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"
            onclick="openSubagentDetail('${escHtml(agent.id)}')"
            style="display:inline-flex;flex-direction:column;align-items:center;gap:8px;cursor:pointer;padding:16px 12px;border-radius:16px;transition:all 0.2s;position:relative;${isActive ? 'background:transparent;border:1px solid var(--brand)' : 'background:transparent;border:1px solid var(--line)'}">
         <div style="position:relative">
@@ -748,9 +750,10 @@ function renderSubagentsCanvas() {
           ${schedBadge}
           ${marketplaceBadge}
         </div>
-        <div style="text-align:center;max-width:90px">
-          <div style="font-size:11px;font-weight:800;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(agent.name || agent.id)}</div>
-          ${modelLabel ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(modelLabel)}</div>` : ''}
+        <div class="work-roster-meta">
+          <div style="font-size:15px;font-weight:700;color:var(--text);overflow-wrap:anywhere">${escHtml(agent.name || agent.id)}</div>
+          ${rosterCopy(agent,escHtml)}
+          ${modelLabel ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(modelLabel)}</div>` : ''}
           ${lastRun ? `<div style="font-size:9px;color:var(--muted);margin-top:1px">Last: ${lastRun}</div>` : ''}
         </div>
       </div>`;

@@ -2541,6 +2541,7 @@ function hashStr(s) {
 }
 
 
+import { rosterCopy } from '../components/roster-work.js';
 function renderTeamsCanvas() {
   const canvas = document.getElementById('teams-canvas');
   if (!canvas) return;
@@ -2567,6 +2568,7 @@ function renderTeamsCanvas() {
     return `
       <div class="team-house-wrap${team.running ? ' is-roster-working' : ''}" data-team-id="${team.id}"
            onclick="openTeamBoard('${team.id}')"
+           role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"
            onmouseenter="showHousePopover(this, '${team.id}')"
            onmouseleave="hideHousePopover()"
            style="display:inline-flex;flex-direction:column;align-items:center;gap:8px;cursor:pointer;padding:16px;border-radius:16px;transition:all 0.2s;position:relative;${isActive ? 'transform:scale(1.05)' : ''};${isPaused ? 'opacity:0.72' : ''}">
@@ -2575,7 +2577,8 @@ function renderTeamsCanvas() {
           ${hasPending ? `<div style="position:absolute;top:-4px;right:-4px;width:10px;height:10px;border-radius:50%;background:#e05c5c;border:2px solid var(--bg)"></div>` : ''}
           ${isPaused ? `<div style="position:absolute;bottom:-4px;right:-6px;font-size:11px;background:#fff6e9;color:#7a5a00;border:1px solid #f2dfbd;border-radius:999px;padding:1px 5px;font-weight:700">⏸</div>` : ''}
         </div>
-        <div style="font-size:11px;font-weight:800;color:var(--text);letter-spacing:-0.01em;max-width:110px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(team.name)}</div>
+        <div style="font-size:15px;font-weight:700;color:var(--text);overflow-wrap:anywhere;max-width:100%">${escHtml(team.name)}</div>
+        ${rosterCopy(team,escHtml)}
         ${team.subagentIds?.length ? `<div style="display:flex;justify-content:center">${renderAgentPetStack(team.subagentIds, { size: 16, max: 5 })}</div>` : ''}
         <div style="font-size:10px;color:var(--muted);font-weight:600">${agentCount} agent${agentCount !== 1 ? 's' : ''}${isPaused ? ' · paused' : ''}</div>
       </div>`;
