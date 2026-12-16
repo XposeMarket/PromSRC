@@ -207,6 +207,26 @@ try {
   assert.equal(await leak.evaluate(async () => (await import('/src/markdown-provisional.js')).__provisionalRegistrySize()), 0, 'abandoned sources must be released'); checks++;
   await leak.close();
 
+  // A failed bundle may settle before or after the first provisional render.
+  for (const early of [false, true]) {
+    const failed = await browser.newPage();
+    await failed.goto(origin + '/fixture');
+    await failed.addScriptTag({ url: origin + '/src/theme-registry.js' });
+    const retained = await failed.evaluate(async ({ early, source }) => {
+      const { markdownBodyHtml, __provisionalRegistrySize } = await import('/src/markdown-provisional.js');
+      const batch = () => { for (let i = 0; i < 1200; i++) markdownBodyHtml(source, { visualArtifacts: [i] }); };
+      if (!early) batch();
+      window.__PROM_EXTERNAL_LIBS_READY = Promise.resolve([{ status: 'fulfilled', value: { ok: false } }]);
+      window.dispatchEvent(new CustomEvent('prometheus:markdown-ready', { detail: { ok: false } }));
+      batch();
+      await Promise.resolve();
+      batch();
+      return __provisionalRegistrySize();
+    }, { early, source });
+    assert.equal(retained, 0, `failed load must release options (early=${early})`); checks++;
+    await failed.close();
+  }
+
   console.log(`test-provisional-markdown: ${checks} checks passed`);
 } finally {
   await browser.close();

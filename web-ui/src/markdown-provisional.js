@@ -15,6 +15,7 @@ const SOURCE_ATTR = 'data-prom-md-source';
 const registry = new Map();
 let seq = 0;
 let listening = false;
+let loadFailed = false;
 let selectionWatch = false;
 
 export function markdownLibsReady() {
@@ -38,7 +39,7 @@ export function markdownBodyHtml(source, options = {}) {
   const body = renderMd(text, options);
   if (markdownLibsReady()) return `<div class="msg-content markdown-body">${body}</div>`;
   const token = `pmd${++seq}`;
-  registry.set(token, options);
+  if (!loadFailed) registry.set(token, options);
   ensureListening();
   return `<div class="msg-content markdown-body" ${MOUNTED_ATTR}="${token}" ${SOURCE_ATTR}="${escapeAttr(text)}">${body}</div>`;
 }
@@ -46,7 +47,15 @@ export function markdownBodyHtml(source, options = {}) {
 function ensureListening() {
   if (listening || typeof window === 'undefined') return;
   listening = true;
-  window.addEventListener('prometheus:markdown-ready', () => refreshProvisionalMarkdown());
+  const settled = () => {
+    // Either script may fail. Source stays on the node for a later retry.
+    loadFailed = !markdownLibsReady();
+    if (loadFailed) registry.clear();
+    else refreshProvisionalMarkdown();
+  };
+  window.addEventListener('prometheus:markdown-ready', settled);
+  // The event can precede the first chat render. The loader always settles.
+  window.__PROM_EXTERNAL_LIBS_READY?.then(settled, settled);
 }
 
 function selectionActive() {
