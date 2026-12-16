@@ -11,6 +11,16 @@
 //  5. Batches above 16 MB are chunked into verified recovery files and
 //     replayed; they never stall publication.
 //  Plus a unit check that rebase carries tombstones without a before image.
+// Round 2 correction (Opus F1/F2):
+//  6. Own recovery copy locked (Windows EPERM) while a later detach depends on
+//     it: the detach is not parked, and memory keeps the copied edit, so a
+//     repeated attach cannot duplicate it.
+//  7. Oversized chunk 1 busy for one flush: chunk 2 (depends on chunk 1) is
+//     deferred, not parked; unrelated work still publishes; every row lands.
+//  8. Recovery copy renamed into place but its verification read fails: it is
+//     still treated as replayable, so a later unpin wins over its replay.
+//  9. Chunk 2 rename fails after chunk 1 was published: later edits to rows
+//     of either chunk carry forward and no unpublished row is dropped.
 // Every case reports separately so a red run lists each failing contract.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -19,7 +29,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createResourceStore } from './resource-store';
-import { rebase, spill } from './registry-commit';
+import * as commit from './registry-commit';
+const { rebase, spill } = commit;
+// Test hook (added with the round 2 correction): lower the 16 MB recovery
+// limit so an oversized live batch is cheap to build.
+const recoveryHooks = (commit as any).recoveryHooks as { limit: number } | undefined;
 
 const pendingRe = /^\.registry-pending-[0-9a-f-]{36}$/;
 const pendings = (dir: string) => fs.readdirSync(dir).filter(n => pendingRe.test(n));
@@ -257,6 +271,177 @@ function oversizedBatch(root: string) {
   assert.ok(!fs.readdirSync(dir).some(n => /\.(conflict|invalid|inaccessible)$/.test(n)));
 }
 
+function startPeer(dir: string) {
+  const p = fork(process.argv[1], ['peer', dir], { execArgv: ['--import', 'tsx'] });
+  const ready = once(p, 'message');
+  const send = async (op: string, thread?: string) => {
+    for (let tries = 0; tries < 100; tries++) {
+      const response = once(p, 'message'); p.send({ op, thread }); const [result] = await response;
+      if (result === 'EBUSY') { await new Promise(r => setTimeout(r, 10 + Math.random() * 25)); continue; }
+      assert.equal(result, 'ok', `peer ${op}`); return;
+    }
+    throw Error('peer commit contention');
+  };
+  const stop = async () => { if (p.exitCode !== null) return; const done = once(p, 'exit'); p.disconnect(); await done; };
+  return { ready, send, stop };
+}
+const parked = (dir: string) => fs.readdirSync(dir).filter(n => /\.(conflict|invalid|inaccessible)$/.test(n));
+const threadLink = (store: ReturnType<typeof createResourceStore>, thread: string) => store.debugState().links.find(l => l.threadId === thread && !l.detachedAt)!;
+
+// F1: A's own recovery copy C1 is locked while a later edit depends on it.
+function lockedOwnCopy(root: string) {
+  const dir = path.join(root, 'locked-own');
+  const file = path.join(dir, 'registry.json');
+  const url = 'https://example.org/locked-own';
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const clock = fakeTimers(), io = blockPublish(file);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const open = fs.openSync, readFile = fs.readFileSync;
+  try {
+    store.attachUrl('f1', url);
+    assert.ok(clock.next(), 'scheduled flush ran and failed');
+    const [copy] = pendings(dir);
+    assert.ok(copy, 'C1 kept in recovery');
+    store.detach('f1', threadLink(store, 'f1').resourceId);
+    io.unblock();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const fault = (p: any) => { if (path.basename(String(p)) === copy) throw Object.assign(new Error('sharing violation'), { code: 'EPERM' }); };
+    fs.openSync = ((p: any, ...rest: any[]) => { fault(p); return (open as any)(p, ...rest); }) as typeof fs.openSync;
+    fs.readFileSync = ((p: any, ...rest: any[]) => { fault(p); return (readFile as any)(p, ...rest); }) as typeof fs.readFileSync;
+    try { store.flushSync(); } catch (e: any) { assert.ok(['EAGAIN', 'EBUSY'].includes(e?.code), `flush failed: ${e?.message}`); }
+    assert.deepEqual(parked(dir), [], 'later detach is not parked as a conflict');
+    assert.ok(store.listThreadResources('f1', { includeDetached: true }).length === 1, 'copied attach still readable');
+    store.attachUrl('again', url);                                   // repeated attach while C1 is locked
+    try { store.flushSync(); } catch (e: any) { assert.ok(['EAGAIN', 'EBUSY'].includes(e?.code), `flush failed: ${e?.message}`); }
+  } finally {
+    fs.openSync = open; fs.readFileSync = readFile;
+    Object.defineProperty(process, 'platform', platform);
+    io.restore(); clock.restore();
+  }
+  for (let i = 0; i < 5 && pendings(dir).length; i++) store.flushSync();
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(reg.resources.filter((r: any) => r.locator?.url === url).length, 1, 'one resource, no duplicate in the recovery gap');
+  const f1 = reg.links.filter((l: any) => l.threadId === 'f1');
+  assert.equal(f1.length, 1, 'one f1 link');
+  assert.ok(f1[0].detachedAt, 'later detach published');
+  assert.equal(reg.links.filter((l: any) => l.threadId === 'again' && !l.detachedAt).length, 1, 'repeated attach linked');
+  assert.equal(pendings(dir).length, 0, 'no pending left');
+  assert.deepEqual(parked(dir), [], 'nothing parked');
+}
+
+// Reviewer repro: openSync EBUSY on chunk 1 for one flush, then normal.
+function oversizedChunkBusy(root: string) {
+  const dir = path.join(root, 'oversize-busy');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const resource = { ...store.debugState().resources[0], id: 'res_oversizebusy01', title: 'oversize', locator: { type: 'url', url: 'https://example.org/oversize-busy' } };
+  const pad = 'p'.repeat(2048);
+  const links = Array.from({ length: 9000 }, (_, i) => ({
+    id: `link_${(i + 0x100000).toString(16).padStart(32, '0')}`, threadId: `busy-${i}`, resourceId: resource.id,
+    attachedAt: '2026-12-16T00:00:00.000Z', attachedBy: 'test', inheritedFrom: pad,
+  }));
+  const names = spill(dir, { id: '22345678-1234-1234-1234-123456789abc', before: [], changes: { schemaVersion: 1 as const, resources: [resource], links, versions: [], provenance: [] } } as any);
+  assert.ok(names.length >= 2, 'chunked');
+  store.registerArtifact('unrelated', { id: 'unrelated', title: 'unrelated' });
+  const open = fs.openSync;
+  let busy = true;
+  fs.openSync = ((p: any, ...rest: any[]) => {
+    if (busy && path.basename(String(p)) === names[0]) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return (open as any)(p, ...rest);
+  }) as typeof fs.openSync;
+  try { store.flushSync(); } finally { fs.openSync = open; busy = false; }
+  assert.deepEqual(parked(dir), [], 'dependent chunk deferred, not parked');
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).links.some((l: any) => l.threadId === 'unrelated'), 'unrelated work published');
+  for (let i = 0; i < 10 && pendings(dir).length; i++) store.flushSync();
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(reg.links.filter((l: any) => l.threadId.startsWith('busy-')).length, 9000, 'every row landed');
+  assert.equal(pendings(dir).length, 0);
+  assert.deepEqual(parked(dir), []);
+}
+
+// F2: the copy was renamed into place but its verification read failed.
+async function pinVerifyEperm(root: string) {
+  const dir = path.join(root, 'pin-verify');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('pin', { id: 'pin', title: 'pin' }); store.flushSync();
+  const rid = threadLink(store, 'pin').resourceId;
+  const peer = startPeer(dir);
+  await peer.ready;
+  const pinned = () => JSON.parse(fs.readFileSync(file, 'utf8')).links.find((l: any) => l.threadId === 'pin').pinned === true;
+  const clock = fakeTimers(), io = blockPublish(file);
+  const readFile = fs.readFileSync;
+  let armed = false;
+  try {
+    store.setPinned('pin', rid, true);
+    armed = true;
+    fs.readFileSync = ((p: any, ...rest: any[]) => {
+      if (armed && pendingRe.test(path.basename(String(p)))) { armed = false; throw Object.assign(new Error('sharing violation'), { code: 'EPERM' }); }
+      return (readFile as any)(p, ...rest);
+    }) as typeof fs.readFileSync;
+    assert.ok(clock.next(), 'scheduled flush ran and failed');
+    assert.equal(armed, false, 'verification read faulted');
+    assert.equal(pendings(dir).length, 1, 'copy renamed into place');
+    fs.readFileSync = readFile;
+    store.setPinned('pin', rid, false);
+  } finally { fs.readFileSync = readFile; clock.restore(); }
+  try {
+    await peer.send('flush');                                        // B replays the copy
+    assert.ok(pinned(), 'B published the stale pin');
+    io.unblock();
+    store.flushSync();
+  } finally { io.restore(); await peer.stop(); }
+  assert.equal(pinned(), false, 'later unpin wins over the replayed copy');
+  assert.equal(pendings(dir).length, 0);
+  assert.deepEqual(parked(dir), []);
+}
+
+// Partial chunk publication: chunk 2's rename fails after chunk 1 is in place.
+async function partialChunkRename(root: string) {
+  assert.ok(recoveryHooks, 'recoveryHooks.limit test hook exported');
+  const dir = path.join(root, 'partial-chunk');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const peer = startPeer(dir);
+  await peer.ready;
+  const saved = recoveryHooks!.limit;
+  const clock = fakeTimers(), io = blockPublish(file);
+  const rename = fs.renameSync;
+  let renames = 0;
+  let rid = '';
+  try {
+    recoveryHooks!.limit = 24 * 1024;
+    for (let i = 0; i < 40; i++) store.registerArtifact(`c${i}`, { id: `c${i}`, title: `chunk row ${i}` });
+    fs.renameSync = (from, to) => {
+      if (pendingRe.test(path.basename(String(to))) && ++renames === 2) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+      rename(from, to);
+    };
+    assert.ok(clock.next(), 'scheduled flush ran and failed');
+    fs.renameSync = rename;
+    assert.ok(renames >= 2, 'batch was chunked');
+    const published = pendings(dir);
+    assert.equal(published.length, 1, 'only chunk 1 published');
+    const chunk1 = JSON.parse(fs.readFileSync(path.join(dir, published[0]), 'utf8'));
+    rid = chunk1.changes.resources[0].id;
+    store.markStatus(rid, 'stale');                                  // later edit of a published row
+    store.setPinned('c39', threadLink(store, 'c39').resourceId, true); // later edit of an unpublished row
+  } finally { fs.renameSync = rename; recoveryHooks!.limit = saved; clock.restore(); }
+  try {
+    await peer.send('flush');                                        // B replays chunk 1
+    io.unblock();
+    for (let i = 0; i < 5; i++) { store.flushSync(); if (!pendings(dir).length) break; }
+  } finally { io.restore(); await peer.stop(); }
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (let i = 0; i < 40; i++) assert.equal(reg.links.filter((l: any) => l.threadId === `c${i}`).length, 1, `c${i} landed once`);
+  assert.equal(reg.resources.find((r: any) => r.id === rid)?.status, 'stale', 'later edit of a published chunk row wins');
+  assert.equal(reg.links.find((l: any) => l.threadId === 'c39')?.pinned, true, 'later edit of an unpublished row kept');
+  assert.equal(pendings(dir).length, 0);
+  assert.deepEqual(parked(dir), []);
+}
+
 async function main() {
   if (process.argv[2] === 'peer') return peer(process.argv[3]);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-race-'));
@@ -272,6 +457,10 @@ async function main() {
     ['Windows EPERM backoff then park', () => windowsEperm(root)],
     ['recovery timer spills dirty flush', () => recoveryTimerSpillsDirty(root)],
     ['oversized batch chunked', () => oversizedBatch(root)],
+    ['locked own copy: later detach not parked, no duplicate (F1)', () => lockedOwnCopy(root)],
+    ['oversized chunk 1 busy: dependent chunk deferred (F1)', () => oversizedChunkBusy(root)],
+    ['verification read fails after rename: later unpin wins (F2)', () => pinVerifyEperm(root)],
+    ['chunk 2 rename fails: later edits carried, nothing dropped (F2)', () => partialChunkRename(root)],
   ];
   try {
     for (const [name, run] of cases) {
