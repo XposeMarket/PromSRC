@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {createChatPreferences,combineChatSettings} from '../web-ui/src/settings/chat-device.js';
+let raw=null,fail=false;const store={getItem:()=>raw,setItem:(k,v)=>{if(fail)throw Error('blocked');raw=v},removeItem:()=>{raw=null}};
+const local=createChatPreferences(store);assert.deepEqual(local.read().values,{});
+assert.throws(()=>local.save({followups:'anything'},null));
+const a=local.save({followups:'hide',activity:'expanded',follow:'manual'},null);assert.equal(a.values.followups,'hide');assert.throws(()=>local.save({},null),/changed/);local.save({},a.raw);assert.equal(raw,null);
+let remoteDirty=true,localDirty=true,actions=[];
+const remote={changes:()=>remoteDirty?['gateway']:[],save:async()=>{actions.push('gateway');remoteDirty=false},discard:()=>{remoteDirty=false}};
+const device={changes:()=>localDirty?['device']:[],save:()=>{actions.push('device');if(fail)throw Error('blocked');localDirty=false},discard:()=>{localDirty=false}};
+const ctl=combineChatSettings(remote,device);fail=true;await assert.rejects(ctl.save(),/saved/i);assert.deepEqual(ctl.changes(),['device']);fail=false;await ctl.save();assert.deepEqual(actions,['gateway','device','device']);
+remoteDirty=localDirty=true;remote.save=async()=>({cancelled:true});assert((await ctl.save()).cancelled);assert(localDirty);await ctl.discard();assert.deepEqual(ctl.changes(),[]);
+console.log('PASS device choices, reset, stale rejection, partial save, cancellation and retry');

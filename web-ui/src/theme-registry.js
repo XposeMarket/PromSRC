@@ -463,6 +463,26 @@
 
   // Re-apply the active choice when the device flips light/dark.
   const hasDocument = typeof document !== 'undefined' && !!document.documentElement;
+  // This browser's main-chat presentation only, separate from gateway policy and theme imports.
+  if (hasDocument && typeof window !== 'undefined') {
+    const chatKey = 'prometheus_chat_prefs_v1';
+    window.refreshChatPreferences = () => {
+      let values;
+      try {
+        const saved = JSON.parse(localStorage.getItem(chatKey) || 'null');
+        if (saved?.version === 1) values = saved.values;
+      } catch {}
+      const root = document.documentElement;
+      for (const [key, choice] of Object.entries({followups:'hide',activity:'expanded',follow:'manual'})) {
+        const attr = 'data-chat-'+key;
+        if (values?.[key] === choice) root.setAttribute?.(attr,choice);
+        else root.removeAttribute?.(attr);
+      }
+    };
+    window.refreshChatPreferences();
+    window.addEventListener?.('pageshow',window.refreshChatPreferences);
+    window.addEventListener?.('storage',e=>{if(!e.key || e.key===chatKey)window.refreshChatPreferences();});
+  }
   if (hasDocument) {
     document.addEventListener('prom-system-scheme-change', () => {
       const theme = refresh();

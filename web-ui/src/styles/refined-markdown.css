@@ -9,6 +9,11 @@
  * and over mobile.css when the desktop shell injects it dynamically.
  * Font family is inherited (existing app / mobile chat font preferences).
  */
+html[data-chat-followups="hide"] :is(#chat-messages,#pm-chat-thread) .pc-followups { display:none!important; }
+#chat-device-options .settings-row { flex-wrap:wrap; gap:8px; }
+#chat-device-options select { max-width:100%; min-height:44px; }
+#chat-device-options [role=status] { overflow-wrap:anywhere; }
+#chat-device-options button { min-height:44px; }
 
 :is(#prom-rmd, html) :is(#prom-rmd, body) :is(
   .msg:not(.user) .msg-content.markdown-body,

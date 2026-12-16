@@ -7218,7 +7218,7 @@ function renderAssistantWorkTimer(msg, { active = false, startedAt = 0 } = {}) {
   const traceEntries = active ? [] : desktopWorkflowTraceEntriesForMessage(msg);
   if (!liveTraceHasToolGroup(traceEntries)) return `<div class="assistant-work-timer">${escHtml(label)}</div>`;
   const drawerId = traceDrawerIdForMessage(msg);
-  const open = ensureOpenProcessPanelSet().has(drawerId);
+  const open = completedTraceOpen(drawerId);
   return `<button type="button" class="assistant-work-timer assistant-work-timer--expandable${open ? ' expanded' : ''}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escHtml(drawerId)}" onclick="toggleTraceDrawer('${escHtml(drawerId)}')">
     <span>${escHtml(label)}</span>
     <svg class="assistant-work-timer-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -13952,12 +13952,16 @@ function liveTraceHasReasoning(entries) {
   });
 }
 
+const manualTraceClosures = new Set();
+function completedTraceOpen(id) {
+  return ensureOpenProcessPanelSet().has(id) || (document.documentElement.dataset.chatActivity === 'expanded' && !manualTraceClosures.has(id));
+}
 function renderCompletedAssistantTraceDrawer(msg) {
   const entries = desktopWorkflowTraceEntriesForMessage(msg);
   // Reasoning-only traces (no tool calls) must survive, matching main chat.
   if (!liveTraceHasToolGroup(entries) && !liveTraceHasReasoning(entries)) return '';
   const id = traceDrawerIdForMessage(msg);
-  const open = ensureOpenProcessPanelSet().has(id);
+  const open = completedTraceOpen(id);
   return `<div id="${escHtml(id)}" class="assistant-trace-drawer${open ? ' open' : ''}">
     ${renderLiveTurnTrace(entries, { streaming: false })}
   </div>`;
@@ -15366,6 +15370,8 @@ function renderChatMessages() {
   const _approvalProcessState = captureApprovalProcessState();
   const _approvalDetailsState = captureApprovalDetailsState();
   const _timelineScroll = captureKeyedScrollState(container, container);
+  const keepChatPlace = window.isThinking && container.childElementCount > 0 && document.documentElement.dataset.chatFollow === 'manual';
+  if (keepChatPlace) container.__promHoldBottomCancel?.();
   syncAssistantWorkTimer();
   updateSideChatChrome();
   renderBackgroundSpawnDock();
@@ -15389,7 +15395,7 @@ function renderChatMessages() {
   const mainTimelineKey = `desktop:main:${window.activeChatSessionId}`;
   const mainTimeline = desktopTimelineController.select(mainTimelineKey, allTimelineEntries, {
     ...paneBudgets.main,
-    followTail: !window.chatMessagesUserScrolledUp,
+    followTail: !keepChatPlace && !window.chatMessagesUserScrolledUp,
     pinnedKeys: _timelineScroll.pinnedKeys,
     hidden: document.hidden === true,
   });
@@ -15490,8 +15496,8 @@ function renderChatMessages() {
   container.classList.remove('side-chat-split-shell');
   reconcileKeyedTimelineRows(container, mainHtml, {
     scroller: container,
-    scrollState: _timelineScroll,
-    followBottom: !window.chatMessagesUserScrolledUp,
+    scrollState: keepChatPlace ? {..._timelineScroll,nearBottom:false} : _timelineScroll,
+    followBottom: !keepChatPlace && !window.chatMessagesUserScrolledUp,
     setContents: setInnerHTMLPreservingVisuals,
     ...visualRowAdoption,
   });
@@ -15891,7 +15897,7 @@ function patchStreamingChatBubble(sessionId) {
   }
   const content = bubble?.querySelector('[data-live-stream-content]');
   if (!content) return false;
-  const shouldFollow = (list.scrollHeight - (list.scrollTop + list.clientHeight)) <= 60;
+  const shouldFollow = document.documentElement.dataset.chatFollow !== 'manual' && (list.scrollHeight - (list.scrollTop + list.clientHeight)) <= 60;
   // Parse off-document without starting image loads for discarded stream frames.
   const stagingDocument = document.createElement('template').content?.ownerDocument || document;
   const nextContent = stagingDocument.createElement('div');
@@ -17711,6 +17717,11 @@ function toggleTraceDrawer(id) {
   el.classList.toggle('open', shouldOpen);
   if (shouldOpen) set.add(id);
   else set.delete(id);
+  if (shouldOpen) manualTraceClosures.delete(id);
+  else if (document.documentElement.dataset.chatActivity === 'expanded') {
+    if (manualTraceClosures.size >= 500) manualTraceClosures.delete(manualTraceClosures.values().next().value);
+    manualTraceClosures.add(id);
+  }
   const btn = Array.from(document.querySelectorAll('.assistant-work-timer--expandable'))
     .find((candidate) => candidate.getAttribute('aria-controls') === id);
   if (btn) {

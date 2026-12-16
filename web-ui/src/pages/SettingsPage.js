@@ -1,5 +1,6 @@
 import { requestMobileTutorialReplay, returnFromMobileSettings } from '../settings-return.js';
 import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
+import { combineChatSettings, deviceChatController } from '../settings/chat-device.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
 
 /**
@@ -6042,10 +6043,10 @@ const SETTINGS_PAGE_CONTROLLERS = {
   system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
   storage: { changes: () => [] },
   developer: { changes: () => [] },
-  chat: createFieldPageController('settings-panel-chat', {
+  chat: combineChatSettings(createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },
-  }),
+  }), deviceChatController(updateSettingsSaveBar)),
   security: createFieldPageController('settings-panel-security', {
     reload: () => loadSecuritySettings(),
   }),
