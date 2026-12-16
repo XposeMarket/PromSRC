@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { containsRecognizableSecret } from '../../security/secret-format-guard';
-import { linkedTurnMessages } from './task-turn-link';
+import { isPrivateTurnRow, linkedTurnMessages } from './task-turn-link';
 
 type Kind = 'request'|'steer'|'restart'|'answer'|'commentary'|'summary'|'tool'|'progress'|'result'|'error';
 type Row = {id:string; kind:Kind; text:string; call?:string};
@@ -8,8 +8,10 @@ type Run = {id:string; sourceKind?:string; runtimeId?:string; sessionId?:string;
   originPrompt?:string; originalAssignment?:string; finalSummary?:string; journal?:readonly {type:string; content:string}[]; activity?:readonly {name:string; kind:string}[]};
 const hash = (s:string) => createHash('sha256').update(s).digest('hex').slice(0,24);
 const action = (s:unknown) => typeof s === 'string' && /^[\w.-]{1,100}$/.test(s) ? s : 'Tool';
-const hidden = (x:any) => x?.private || x?.hidden || x?.internal || (x?.visibility != null && !['user','visible','summary'].includes(x.visibility))
-  || (x?.reasoningKind != null && x.reasoningKind !== 'summary');
+const hidden = (x:any) => isPrivateTurnRow(x) || [x,x?.extra].some(v => v?.private || v?.hidden || v?.internal
+  || v?.channel === 'system' || v?.synthetic || (v?.visibility != null && !['user','visible','summary'].includes(v.visibility))
+  || (v?.reasoningKind != null && v.reasoningKind !== 'summary'));
+const omittedMedia = (m:any) => ['attachments','attachmentPreviews','files','canvasFiles','generatedImages','generatedVideos','images','artifacts','voice','audio','richData'].some(k => Array.isArray(m[k]) ? m[k].length : !!m[k]);
 
 /** Only public display fields. Never return trace.extra, tool payloads, task prompt envelopes or recovery context. */
 export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:string)=>Run|undefined = ()=>undefined) {
@@ -36,11 +38,11 @@ export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:s
     rows.length = 0; remaining = 2_000_000; partial = true;
     add('request',task.originalAssignment || (task.sourceKind === 'planned_chat' ? task.originPrompt : undefined));
     if (task.sourceKind === 'planned_chat') {
-      for (const e of task.activity || []) if (e.kind === 'tool') add('tool',action(e.name));
+      for (const e of task.activity || []) if (!hidden(e) && e.kind === 'tool') add('tool',action(e.name));
     } else if (!task.sourceKind) {
       for (const e of task.journal || []) {
-        if (typeof e?.content !== 'string') continue;
-        if (e.type === 'status_push') add('steer',/^Task steer from [\w.-]+: ([\s\S]+)/.exec(e.content)?.[1]);
+        if (typeof e?.content !== 'string' || hidden(e)) continue;
+        if (e.type === 'status_push') add('steer',/^Task steer from task_panel: ([\s\S]+)/.exec(e.content)?.[1]);
         if (e.type === 'tool_call') add('tool',action(e.content.split('(',1)[0]));
         if (e.type === 'tool_result') e.content.endsWith(' [ERROR]') ? add('error','Tool failed') : add('result','Tool completed');
       }
@@ -66,16 +68,21 @@ export function projectTaskTurn(task:Run, history:readonly any[], previous:(id:s
       lastIndex = history.lastIndexOf(matching[matching.length-1]);
       const continuation = run !== chain[0];
       // Automatic recovery writes no synthetic user message. Validate the remaining rows against its own stream.
-      const synthetic = continuation && matching[0].role !== 'user';
-      if (synthetic) matching.unshift({role:'user',taskTurnRuntimeId:run.runtimeId,taskTurnStreamId:matching[0].taskTurnStreamId});
-      const linked = linkedTurnMessages(target,task.sessionId,matching);
+      const synthetic = continuation && (matching[0].role !== 'user' || matching[0].workflowPart === 'interruption');
+      // Keep other turns in the selector's conflict check, even for recovery.
+      const source = synthetic ? [{role:'user',taskTurnRuntimeId:run.runtimeId,taskTurnStreamId:matching[0].taskTurnStreamId},...history] : history;
+      const requireFinal = run === task && ['completed','failed','cancelled','interrupted'].includes(run.status || '');
+      const linked = linkedTurnMessages(target,task.sessionId,source,{requireFinal});
       if (!linked || linked.some(hidden)) return false;
+      if (linked.some(omittedMedia) || linked.length < matching.length + Number(synthetic)) partial = true;
       if (continuation) add('restart','Work resumed');
-      if (!synthetic) add(continuation ? 'steer' : 'request',linked[0].content);
+      else add('request',linked[0].content);
+      let lastGroup: string|undefined;
       for (const m of linked.slice(1)) {
-        if (m.role === 'user') { add('steer',m.content); continue; }
+        if (m.role === 'user') { lastGroup = m.workflowGroupId; add('steer',m.content); continue; }
+        if (m.workflowPart === 'interruption_response' && (!lastGroup || lastGroup !== m.workflowGroupId)) return false;
         if (Array.isArray(m.liveTraceEntries)) m.liveTraceEntries.forEach(trace);
-        if (m.liveTraceCompacted) partial = true;
+        if (m.liveTraceCompacted || m.liveTraceTruncated || m.liveTraceTotalCount > (m.liveTraceEntries?.length || 0)) partial = true;
         add(m.workflowPart === 'before_interruption' || run !== task ? 'commentary' : 'answer',m.content);
       }
     }

@@ -26,3 +26,22 @@ assert(projectTaskTurn(restarted,history,()=>({...older,resumedFromRuntimeId:'r'
 const warm = [...Array.from({length:7200},()=>({content:'a'.repeat(1024),role:'user'})),...history];
 project(warm);const started=performance.now();assert.deepEqual(project(warm),view);
 const elapsed=performance.now()-started;console.log('7MiB warm projection ms',elapsed);assert(elapsed<150);
+
+for(const marker of [{presentationKind:'private'},{visibility:'unknown'},{internal:true},{extra:{presentationKind:'private'}},{reasoningKind:'raw'}]) {
+  const trace=project([row('user','start'),{...row('assistant','end'),liveTraceEntries:[{type:'progress',text:'NEVER',...marker}]}]);
+  assert(!JSON.stringify(trace).includes('NEVER'),'private progress');
+  const journal=projectTaskTurn({id:'worker',journal:[{type:'status_push',content:'Task steer from task_panel: NEVER',...marker}]},[]);
+  assert(!JSON.stringify(journal).includes('NEVER'),'private fallback');
+}
+const synthetic=projectTaskTurn(restarted,[{...row('user','original'),taskTurnRuntimeId:'old'},row('user','Continue the paused plan.'),row('assistant','finished')],()=>older);
+assert.deepEqual(synthetic.rows.map(r=>r.text),['original','Work resumed','finished']);
+const orphan=project([row('user','start'),{...row('assistant','response'),workflowPart:'interruption_response',workflowGroupId:'wrong'}]);
+assert(orphan.partial);assert(!orphan.rows.some(r=>r.kind==='answer'));
+assert(project([{...row('user','start'),attachments:['img']},row('assistant','done')]).partial);
+const checkpoint=project([row('user','original'),{...row('assistant','NEVER'),interruptionCheckpoint:true}]);
+assert(checkpoint.partial);assert(!JSON.stringify(checkpoint).includes('NEVER'));
+const fake=projectTaskTurn({id:'worker',journal:[{type:'status_push',content:'Task steer from system: NEVER'}]},[]);
+assert(fake.partial);assert(!JSON.stringify(fake).includes('NEVER'));
+const conflict=project([row('user','original'),{...row('assistant','response'),messageId:'shared'},{role:'assistant',content:'other',messageId:'shared'}]);
+assert(conflict.partial);
+console.log('PASS private linked and journal rows, checkpoint, synthetic opener, orphan final, omitted media and conflicting copies');
