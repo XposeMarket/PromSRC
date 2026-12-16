@@ -17,6 +17,7 @@
  *   Then deletes the file so subsequent boots are normal
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DEFAULT_GATEWAY_PORT, getRuntimeGatewayPort } from '../config/gateway-port.js';
@@ -1128,6 +1129,11 @@ function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | 
   replacementEnv.PROMETHEUS_GATEWAY_PORT = String(
     getRuntimeGatewayPort() || DEFAULT_GATEWAY_PORT,
   );
+  // Per-launch identity echoed by /api/health. Source mode runs through the
+  // tsx CLI, which serves from a second Node child, so the serving PID never
+  // equals the launcher PID; the inherited env value identifies either one.
+  const launchId = crypto.randomUUID();
+  replacementEnv.PROMETHEUS_GATEWAY_LAUNCH_ID = launchId;
   const launch = resolveDirectGatewayLaunch(root);
   const child = launch
     ? spawn(process.execPath, launch.args, {
@@ -1145,7 +1151,25 @@ function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | 
       env: replacementEnv,
     });
   child.unref();
-  return { entry: launch?.entry, child };
+  return { entry: launch?.entry, child, launchId };
+}
+
+/**
+ * True when a /api/health body proves it was served by the replacement we
+ * launched: the per-launch identity matches (tsx source or compiled), or, for
+ * a compiled replacement that predates launch identities, the serving PID is
+ * the direct child. Never accept this process or an unrelated listener.
+ */
+export function isLaunchedReplacement(
+  body: { pid?: unknown; launchId?: unknown } | null | undefined,
+  launch: { launchId: string; childPid?: number; mode: 'compiled' | 'source' | 'shell'; selfPid?: number },
+): boolean {
+  const pid = Number(body?.pid);
+  if (!(pid > 0) || pid === (launch.selfPid ?? process.pid)) return false;
+  if (typeof body?.launchId === 'string' && body.launchId) return body.launchId === launch.launchId;
+  // Source mode always runs this code, which echoes the launch identity.
+  if (launch.mode === 'source') return false;
+  return launch.mode === 'compiled' ? pid === launch.childPid : true;
 }
 
 function persistenceCodes(error: any): string {
@@ -1156,18 +1180,22 @@ function persistenceCodes(error: any): string {
 // The listener has already closed. An independent gateway has no parent to
 // launch its successor, even when local persistence failed. Confirm the new
 // listener, not just successful creation of a detached child.
-async function confirmReplacement(root: string): Promise<void> {
-  const {child, entry} = spawnDetachedReplacementGateway(root, null);
+export async function confirmReplacement(root: string, timeoutMs = 30_000): Promise<{ servingPid: number; launcherPid?: number }> {
+  const {child, entry, launchId} = spawnDetachedReplacementGateway(root, null);
+  // Only a compiled entry is served by the direct child; tsx re-spawns Node.
+  const mode = !entry ? 'shell' : entry.endsWith('.ts') ? 'source' : 'compiled';
   let failure: Error | undefined;
   child.once('error', error => { failure = error; });
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (failure) throw failure;
     if (entry && (child.exitCode !== null || child.signalCode)) throw Error('Replacement exited before readiness');
     try {
       const res = await fetch(getGatewayHealthUrl(), { signal: AbortSignal.timeout(1000), redirect:'error' });
-      const pid = Number((await res.json() as {pid?:number}).pid);
-      if (res.ok && pid > 0 && pid !== process.pid && (!entry || pid === child.pid)) return;
+      const body = await res.json() as {pid?:number; launchId?: string};
+      if (res.ok && isLaunchedReplacement(body, { launchId, childPid: child.pid, mode })) {
+        return { servingPid: Number(body.pid), launcherPid: child.pid };
+      }
     } catch { /* listener not ready yet */ }
     await new Promise(resolve => setTimeout(resolve, 200));
   }
@@ -1587,8 +1615,8 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
   // could re-enter the supervisor. Prefer a compiled entry when it is newer
   // than the source tree; otherwise preserve source-mode TSX execution.
   try {
-    await confirmReplacement(root);
-    console.log('[lifecycle] Replacement ready. Exiting old process...');
+    const ready = await confirmReplacement(root);
+    console.log(`[lifecycle] Replacement ready (serving pid ${ready.servingPid}, launcher pid ${ready.launcherPid ?? 'n/a'}). Exiting old process...`);
   } catch (err: any) {
     console.error(`[lifecycle] Failed to spawn new process: ${err.message}`);
     console.error('[lifecycle] The gateway will NOT restart automatically. Manual restart required.');

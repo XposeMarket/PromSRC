@@ -443,15 +443,25 @@ try {
       assert.equal(timer.delay, delay);
       timer.run();
     }
-    assert.equal(timers.length, 0);
+    // Out of fast retries: the edit is now in verified recovery and replay
+    // continues in the background instead of going quiet.
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 1000);
+    assert.equal(fs.readdirSync(dir).filter(name => /^\.registry-pending-[0-9a-f-]{36}$/.test(name)).length, 1);
     assert.equal(paths.size, 6);
     assert.throws(() => locked.flushSync(), /locked/);
     assert.ok(!fs.readdirSync(dir).some(name => name.endsWith('.tmp')));
     blocked = false;
     const previous = fs.readFileSync(registry, 'utf8');
     fs.writeFileSync(registry, previous + ' ');
-    assert.throws(() => peer.flushSync(), /changed externally/);
-    assert.equal(fs.readFileSync(registry, 'utf8'), previous + ' ');
+    // An outside rewrite without a new commitId no longer strands the edit:
+    // replay merges it on top and keeps everything the outside writer had.
+    timers.shift()!.run();
+    const merged = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    for (const id of JSON.parse(previous).resources.map((r: any) => r.id)) assert.ok(merged.resources.some((r: any) => r.id === id));
+    assert.equal(merged.links.filter((l: any) => l.threadId === 'lock').length, 3);
+    assert.equal(merged.resources.length, JSON.parse(previous).resources.length + 1);
+    assert.ok(!fs.readdirSync(dir).some(name => /^\.registry-pending-[0-9a-f-]{36}$/.test(name)));
   } finally {
     global.setTimeout = originalTimer;
     fs.renameSync = rename;

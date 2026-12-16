@@ -109,6 +109,7 @@ export function createApp(): express.Application {
       ok: true,
       uptimeMs: Date.now() - startedAt,
       pid: process.pid,
+      launchId: process.env.PROMETHEUS_GATEWAY_LAUNCH_ID || undefined,
       timestamp: Date.now(),
       modelBusy: isModelBusy(),
       lastMainSessionId: getLastMainSessionId(),

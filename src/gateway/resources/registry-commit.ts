@@ -37,33 +37,74 @@ function remove(file:string) {
   }
   released.delete(file);
 }
-// A stale PID alone is insufficient evidence. Only retire a live PID's claim
-// if it predates this very process, or this module explicitly released it.
+// Owner evidence written into every claim and editing marker: the owning
+// process's own start time. A later process that reuses the PID has a
+// different start time, which is positive evidence the marker is stale.
+const ownStart=Math.round(performance.timeOrigin);
+const ownerEvidence=()=>JSON.stringify({pid:process.pid,start:ownStart});
+function recordedStart(file:string,pid:number):number|undefined {
+  try {
+    const text=fs.readFileSync(file,'utf8');
+    if(!text||text.length>256)return undefined;
+    const owner=JSON.parse(text);
+    return owner?.pid===pid&&Number.isSafeInteger(owner.start)&&owner.start>0?owner.start:undefined;
+  } catch {return undefined;}
+}
+// Identity probes run a synchronous subprocess; remember answers briefly so a
+// held claim does not stall every save attempt on the main thread.
+const probes=new Map<number,{at:number;start?:number}>();
+export function probeProcessStart(pid:number):number|undefined {
+  const cached=probes.get(pid);
+  if(cached&&Date.now()-cached.at<60_000)return cached.start;
+  let start:number|undefined;
+  try {
+    const options={encoding:'utf8' as const,timeout:1200,windowsHide:true,stdio:['ignore','pipe','ignore'] as ['ignore','pipe','ignore']};
+    const value=process.platform==='win32'
+      ? Number(execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',`[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`],options))
+      : Date.parse(execFileSync('/bin/ps',['-p',String(pid),'-o','lstart='],{...options,env:{...process.env,LC_ALL:'C'}}).trim());
+    if(Number.isFinite(value)&&value>0)start=value;
+  } catch { /* unavailable identity remains uncertain */ }
+  probes.set(pid,{at:Date.now(),start});
+  return start;
+}
+export const testHooks={probe:probeProcessStart,clearProbes:()=>probes.clear()};
+const uncertainWarned=new Set<string>();
+// A stale PID alone is insufficient evidence. Only retire a live PID's marker
+// on positive evidence: this module released it, its recorded owner start (or
+// for legacy empty markers, its birth) predates the live process that now
+// holds the PID. Elapsed time is never takeover evidence, and an identity
+// that cannot be checked keeps the marker (an uncertain claim is never stolen).
 function releasedClaim(file:string,pid:number) {
   if(released.has(file))return true;
   let birth:number;
   try {birth=fs.statSync(file).birthtimeMs;} catch(e:any){return e.code==='ENOENT';}
-  if(!(birth>0) || !Number.isSafeInteger(pid) || pid<=0)return false;
-  if(pid===process.pid)return birth<performance.timeOrigin-2000;
-  // Only probe anomalous contenders. Elapsed time is never takeover evidence.
-  if(Date.now()-birth<30_000 || !path.basename(file).startsWith('.registry-claim-'))return false;
-  try {
-    const options={encoding:'utf8' as const,timeout:1200,windowsHide:true,stdio:['ignore','pipe','ignore'] as ['ignore','pipe','ignore']};
-    const start=process.platform==='win32'
-      ? Number(execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',`[DateTimeOffset]::new((Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`],options))
-      : Date.parse(execFileSync('/bin/ps',['-p',String(pid),'-o','lstart='],{...options,env:{...process.env,LC_ALL:'C'}}).trim());
-    return Number.isFinite(start)&&start>birth+2000;
-  } catch {return false;} // unavailable identity remains busy
+  if(!Number.isSafeInteger(pid) || pid<=0)return false;
+  const recorded=recordedStart(file,pid);
+  // A PID reuser can only start after the recorded owner exited, and a live
+  // owner's OS start time never follows its own recorded timeOrigin.
+  if(pid===process.pid)return recorded!==undefined ? recorded<ownStart : birth>0&&birth<performance.timeOrigin-2000;
+  // Only probe anomalous contenders (claims are short; editing markers are
+  // long-lived but must still be retired once their owner is gone).
+  const age=Date.now()-(birth>0?birth:recorded??Date.now());
+  if(age<30_000)return false;
+  const start=testHooks.probe(pid);
+  if(start===undefined) {
+    const name=path.basename(file);
+    if(!uncertainWarned.has(name)){uncertainWarned.add(name);console.warn('[Resources] Registry marker owner identity unavailable; keeping it:',name);}
+    return false;
+  }
+  if(recorded!==undefined)return start>recorded+2000;
+  return birth>0&&start>birth+2000;
 }
 export function editing(root:string) {
   const file=path.join(root,`.registry-editing-${process.pid}-${crypto.randomUUID()}`);
-  fs.writeFileSync(file,'',{flag:'wx',mode:0o600});
+  fs.writeFileSync(file,ownerEvidence(),{flag:'wx',mode:0o600});
   return () => remove(file);
 }
 export function withCommit(root:string, publish:(otherEditors:boolean, pending:string[])=>void) {
   const own=`.registry-claim-${process.pid}-${crypto.randomUUID()}`;
   const file=path.join(root,own);
-  fs.writeFileSync(file,'',{flag:'wx',mode:0o600});
+  fs.writeFileSync(file,ownerEvidence(),{flag:'wx',mode:0o600});
   try {
     const pending:string[]=[];
     let other=false;
@@ -169,6 +210,11 @@ export function rebase(target:ResourceState, batch:Batch) {
       // Intentional reattachment creates a new ID; never let an old delta revive a tombstone.
       if(disk.detachedAt||disk.status==='deleted')continue;
       if(disk.workspaceScope!==base.workspaceScope||disk.threadId!==base.threadId||disk.resourceId!==base.resourceId)throw Error('Registry identity conflict');
+      // Order conflicts by the timestamps as published, before this loop
+      // overwrites disk.updatedAt; otherwise fields after updatedAt (metadata,
+      // title, ...) would compare the local edit with itself and keep the
+      // older disk value.
+      const diskUpdatedAt=String(disk.updatedAt);
       for(const [field,value] of Object.entries(local)) {
         if(['__proto__','constructor','prototype','id','workspaceScope','threadId','resourceId'].includes(field))continue;
         const old=JSON.stringify(base[field]);
@@ -178,7 +224,7 @@ export function rebase(target:ResourceState, batch:Batch) {
           conflicts++;
           if((field==='currentVersionId'||field==='versionId') && addedVersions.has(String(value))) {disk[field]=value;continue;}
           if(field!=='deletedAt' && field!=='detachedAt' && !(field==='status' && value==='deleted') && field!=='sensitive') {
-            if(key==='links'||String(disk.updatedAt)>=String((local as ResourceRecord).updatedAt))continue;
+            if(key==='links'||diskUpdatedAt>=String((local as ResourceRecord).updatedAt))continue;
           }
         }
         disk[field]=value;
@@ -240,16 +286,43 @@ function validateBatch(b:Batch,id:string) {
     }else if(!('workspaceScope' in old)||old.workspaceScope!==row.workspaceScope||typeof old.locator?.type!=='string'||'threadId' in old)throw Error('Invalid previous resource');
   }
 }
-function park(root:string,name:string,reason:'invalid'|'conflict') {
+// Parking never deletes. If the rename itself fails, the batch stays where it
+// is (kept for the next attempt or an operator) and the caller continues.
+const skipWarned=new Set<string>();
+function park(root:string,name:string,reason:'invalid'|'conflict'|'inaccessible'):boolean {
   const file=path.join(root,name);
   const dest=file+'.'+reason;
-  fs.renameSync(file,fs.existsSync(dest)?`${dest}.${crypto.randomUUID()}`:dest);
+  try {
+    fs.renameSync(file,fs.existsSync(dest)?`${dest}.${crypto.randomUUID()}`:dest);
+  } catch(e:any) {
+    if(e?.code==='ENOENT')return true;
+    if(!skipWarned.has(name)){skipWarned.add(name);console.error('[Resources] Pending registry batch could not be parked; keeping it in place:',reason,name,e?.code||'RENAME_FAILED');}
+    return false;
+  }
   console.error('[Resources] Pending registry batch parked:',reason,name);
+  return true;
+}
+// Errors that belong to one recovery file, not to the registry as a whole.
+const fileFaults=new Set(['EACCES','EPERM','EISDIR','ELOOP','EIO','EINVAL','ENAMETOOLONG']);
+const transientFaults=new Set(['EBUSY','EAGAIN','EMFILE','ENFILE']);
+/** Isolate one unreadable recovery file. Returns false only for registry-wide faults. */
+function isolate(root:string,name:string,e:any):boolean {
+  if(e?.code==='ENOENT')return true; // already replayed and removed by another writer
+  // Windows reports sharing/AV locks and delete-pending files as EPERM: retry those.
+  const transient=transientFaults.has(e?.code)||(process.platform==='win32'&&e?.code==='EPERM');
+  if(!transient&&fileFaults.has(e?.code)){park(root,name,'inaccessible');return true;}
+  if(transient) {
+    if(!skipWarned.has(name)){skipWarned.add(name);console.warn('[Resources] Pending registry batch temporarily unreadable; retrying later:',name,e.code);}
+    return true;
+  }
+  return false;
 }
 
+const conflictMessages=['Missing resource','Registry changed externally: missing base row','Registry identity conflict'];
 // Only resources and links can be mutated in place during rebase.
 // Stage those objects and all array appends; never copy unrelated snapshot data.
-export function stageRecovery(root:string,state:ResourceState,batch:Batch):ResourceState|undefined {
+// Returns undefined for a batch that conflicts with the published registry.
+export function stageBatch(state:ResourceState,batch:Batch):ResourceState|undefined {
   const touched=new Set([...batch.changes.resources,...batch.changes.links].map(r=>r.id));
   const staged={...state,resources:state.resources.map(r=>touched.has(r.id)?{...r}:r),
     links:state.links.map(r=>touched.has(r.id)?{...r}:r),versions:state.versions.slice(),provenance:state.provenance.slice()};
@@ -261,10 +334,17 @@ export function stageRecovery(root:string,state:ResourceState,batch:Batch):Resou
     rebase(staged,batch);
     return staged;
   } catch(e) {
-    if(!(e instanceof Error) || !['Missing resource','Registry changed externally: missing base row','Registry identity conflict'].includes(e.message))throw e;
-    park(root,`.registry-pending-${batch.id}`,'conflict');
+    if(!(e instanceof Error) || !conflictMessages.includes(e.message))throw e;
     return undefined;
   }
+}
+export function parkPending(root:string,name:string,reason:'conflict'|'inaccessible'):boolean {
+  return spillPattern.test(name)&&park(root,name,reason);
+}
+export function stageRecovery(root:string,state:ResourceState,batch:Batch):ResourceState|undefined {
+  const staged=stageBatch(state,batch);
+  if(!staged)park(root,`.registry-pending-${batch.id}`,'conflict');
+  return staged;
 }
 
 // Keep only ordering metadata across the backlog. The body budget limits a
@@ -283,14 +363,21 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
       try {header=buf.toString('utf8',0,fs.readSync(fd,buf,0,buf.length,0));} finally {fs.closeSync(fd);}
       const leading=/^\{"id":"[0-9a-f-]{36}","at":(\d+),/.exec(header);
       order.push({name,at:leading?Number(leading[1]):loadBatch(root,name).at!,size:stat.size});
-    } catch(e:any){if(e.code)throw e;park(root,name,'invalid');}
+    } catch(e:any){
+      if(!e?.code)park(root,name,'invalid');
+      else if(!isolate(root,name,e))throw e;
+    }
   }
   let bytes=0;
   for(const item of order.sort((a,b)=>a.at-b.at||a.name.localeCompare(b.name)).slice(0,Math.min(capacity,1024))){
     if((bytes+=item.size)>limit*2)break;
     let batch:Batch;
     try {batch=loadBatch(root,item.name);sanitize(batch);}
-    catch(e:any){if(e.code)throw e;park(root,item.name,'invalid');continue;}
+    catch(e:any){
+      if(!e?.code)park(root,item.name,'invalid');
+      else if(!isolate(root,item.name,e))throw e;
+      continue;
+    }
     yield batch;
   }
 }

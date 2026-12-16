@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, stageRecovery, type Batch, discardBatch, rebase, spill } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, stageRecovery, stageBatch, parkPending, type Batch, discardBatch, spill } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -333,6 +333,7 @@ interface RegistryHolder {
   dirty: boolean;
   flushTimer: NodeJS.Timeout | null;
   failedFlushes?: number;
+  recoveryTimer?: NodeJS.Timeout;
 }
 const registryHolders = new Map<string, RegistryHolder>();
 const registryBackupChecked = new Set<string>();
@@ -845,20 +846,50 @@ export class ResourceStore {
     this.flushTimer = setTimeout(() => {
       try { this.flushSync(); }
       catch (error: any) {
-        // Timer exceptions are fatal to the gateway. Keep the pending writer
-        // for explicit flush/exit even after the automatic retry budget ends.
+        // Timer exceptions are fatal to the gateway. Warn on every failure:
+        // a registry that keeps refusing writes must never go quiet.
         const failures = (this.holder.failedFlushes ?? 0) + 1;
         this.holder.failedFlushes = failures;
         const transient = ['EPERM', 'EACCES', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE'].includes(error?.code);
         const retry = transient && failures <= 4;
-        if (failures === 1 || (transient && failures === 5) || (failures === 2 && !transient)) {
-          console.warn('[Resources] Scheduled registry flush failed; changes pending.',
-            { code: transient ? error.code : 'WRITE_FAILED', retry });
+        console.warn('[Resources] Scheduled registry flush failed; changes pending.',
+          { code: transient ? error.code : 'WRITE_FAILED', failures, retry });
+        if (retry) { this.scheduleFlush(500 * 2 ** (failures - 1)); return; }
+        // Out of fast retries: keep the edits in verified recovery so a crash
+        // cannot lose them, then keep replaying them with capped backoff.
+        try { this.savePending(); }
+        catch (spillError: any) {
+          console.error('[Resources] Registry recovery copy failed; edits remain in memory until the next flush.',
+            { code: spillError?.code || 'WRITE_FAILED' });
+          this.scheduleFlush(Math.min(60_000, 500 * 2 ** Math.min(failures - 1, 7)));
+          return;
         }
-        if (retry) this.scheduleFlush(500 * 2 ** (failures - 1));
+        this.retryRecoveryInBackground();
       }
     }, delay);
     this.flushTimer.unref?.();
+  }
+
+  /**
+   * Keep replaying saved recovery batches with capped exponential backoff
+   * until one replay succeeds. Every failure is reported.
+   */
+  retryRecoveryInBackground(attempt = 0): void {
+    if (this.holder.recoveryTimer) return;
+    const delay = Math.min(60_000, 1_000 * 2 ** attempt);
+    const timer = setTimeout(() => {
+      this.holder.recoveryTimer = undefined;
+      try {
+        if (!this.dirty && !pendingExists(this.rootDir)) return;
+        this.flushSync();
+      } catch (error: any) {
+        console.warn('[Resources] Registry recovery replay failed; retrying.',
+          { code: error?.code || 'WRITE_FAILED', attempt: attempt + 1 });
+        this.retryRecoveryInBackground(attempt + 1);
+      }
+    }, delay);
+    timer.unref?.();
+    this.holder.recoveryTimer = timer;
   }
 
   /** Persist pending registry changes now (also runs on process exit). */
@@ -911,12 +942,19 @@ export class ResourceStore {
     // Pruning replaces arrays. Do not mutate the pending image on failed publication.
     let state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
     const acknowledged: string[] = [];
+    let outside = false;
     if (!fresh) {
       const seen = new Set(state.recovered);
       const outstanding = new Set(pending.map(name => name.slice('.registry-pending-'.length)));
       const required = new Set([...seen].filter(id => outstanding.has(id)));
       for (const id of required) acknowledged.push(`.registry-pending-${id}`);
-      const unseen = pending.filter(name => !required.has(name.slice('.registry-pending-'.length)));
+      // Our own earlier recovery copy of the still-pending local batch is
+      // superseded by the live batch below; never replay the older snapshot.
+      const ownSpill = local && this.dirty ? this.holder.changes!.id : undefined;
+      const unseen = pending.filter(name => {
+        const id = name.slice('.registry-pending-'.length);
+        return !required.has(id) && id !== ownSpill;
+      });
       for (const batch of pendingBatches(this.rootDir,unseen,sanitizeBatch,4096-required.size)) {
         const staged = stageRecovery(this.rootDir,state,batch);
         if (!staged) continue;
@@ -924,16 +962,35 @@ export class ResourceStore {
         required.add(batch.id);
         acknowledged.push(`.registry-pending-${batch.id}`);
       }
-      if (seen.size || required.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
       if (local && this.dirty) {
-        if (local.key !== base && (!state.commitId || state.commitId === local.state.commitId)) {
-          throw Error('Resource registry changed externally while a write was pending');
+        const batch = this.holder.changes!.batch(local.state);
+        const name = `.registry-pending-${batch.id}`;
+        // The file changed but carries no new commitId: an older or outside
+        // writer replaced it. Never overwrite that writer and never stall:
+        // keep the local edit in verified recovery first, then replay it on
+        // top of the state just reloaded from disk.
+        outside = local.key !== base && (!state.commitId || state.commitId === local.state.commitId);
+        if (outside) {
+          console.warn('[Resources] Registry was replaced by an outside writer without a new commit ID; replaying pending local edits on top of it.');
+          const copy: Batch = { ...batch, changes: batch.changes, before: batch.before };
+          sanitizeBatch(copy);
+          spill(this.rootDir, copy);
         }
-        rebase(state, this.holder.changes!.batch(local.state));
+        const staged = stageBatch(state, batch);
+        if (staged) {
+          state = staged;
+          if (outside || outstanding.has(batch.id)) { required.add(batch.id); acknowledged.push(name); }
+        } else {
+          // Conflicting local edit: keep it, parked, and publish the rest.
+          if (!outside) { sanitizeBatch(batch); spill(this.rootDir, batch); }
+          parkPending(this.rootDir, name, 'conflict');
+          console.error('[Resources] Pending local registry edits conflict with the published registry; kept for review.');
+        }
       }
+      if (seen.size || required.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
       lastTaskJournalSyncHashes.clear();
     }
-    const pruned = other || pending.length ? [] : this.pruneState(state);
+    const pruned = other || pending.length || outside ? [] : this.pruneState(state);
     const { commitId: previous, ...body } = state;
     const next = { commitId: crypto.randomUUID(), ...body };
     const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
@@ -2167,6 +2224,31 @@ export function getResourceStore(workspacePath?: string): ResourceStore {
 
 export function createResourceStore(options: { rootDir: string; workspacePath?: string }): ResourceStore {
   return new ResourceStore(options);
+}
+
+/**
+ * Replay saved registry recovery before serving. A single failure (for
+ * example EBUSY while a draining predecessor holds the commit claim) is
+ * retried with exponential backoff; if every attempt fails the gateway still
+ * starts, warns, and keeps replaying in the background.
+ */
+export async function replayRegistryAtStartup(
+  store: Pick<ResourceStore, 'flushSync' | 'retryRecoveryInBackground'> = getResourceStore(),
+  options: { attempts?: number; baseMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<boolean> {
+  const attempts = Math.max(1, options.attempts ?? 6);
+  const baseMs = options.baseMs ?? 100;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  for (let attempt = 1; ; attempt++) {
+    try { store.flushSync(); return true; }
+    catch (error: any) {
+      const last = attempt >= attempts;
+      console.warn('[Resources] Startup registry replay failed.',
+        { code: error?.code || 'WRITE_FAILED', attempt, retry: last ? 'background' : 'backoff' });
+      if (last) { store.retryRecoveryInBackground(); return false; }
+      await sleep(baseMs * 2 ** (attempt - 1) + Math.floor(Math.random() * baseMs / 4));
+    }
+  }
 }
 
 export async function autoAttachChatInputResources(options: ChatInputResourceOptions): Promise<{ attached: ResourceSummary[]; fetched: ResourceSummary[] }> {
