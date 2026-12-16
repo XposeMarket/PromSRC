@@ -1,0 +1,267 @@
+// Behavioral regressions for #1257 desk FIX round 2 (final):
+//  1. H2 race with two real processes: A spills X, A's publication fails, A
+//     detaches (and pins) rows newly added in X, B replays X, A retries. The
+//     later detach and pin win and nothing is lost.
+//  2. Recovery-only read gap: after a failed scheduled flush the edit stays
+//     readable, so a repeated attach cannot create a duplicate.
+//  3. Windows EPERM on a recovery file: retried with backoff, then parked
+//     (bytes kept) so pruning and normal publication continue.
+//  4. Recovery timer: a dirty flush it cancels is spilled on failure, never
+//     left only in memory.
+//  5. Batches above 16 MB are chunked into verified recovery files and
+//     replayed; they never stall publication.
+// Every case reports separately so a red run lists each failing contract.
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createResourceStore } from './resource-store';
+import { spill } from './registry-commit';
+
+const pendingRe = /^\.registry-pending-[0-9a-f-]{36}$/;
+const pendings = (dir: string) => fs.readdirSync(dir).filter(n => pendingRe.test(n));
+
+async function peer(root: string) {
+  const store = createResourceStore({ rootDir: root, workspacePath: root });
+  const file = path.join(root, 'registry.json');
+  const active = (thread: string) => store.debugState().links.find(l => l.threadId === thread && !l.detachedAt)!;
+  process.on('message', (msg: any) => {
+    try {
+      if (msg.op === 'add') store.registerArtifact(msg.thread, { id: msg.thread, title: msg.thread });
+      if (msg.op === 'detach') store.detach(msg.thread, active(msg.thread).resourceId);
+      if (msg.op === 'pin') store.setPinned(msg.thread, active(msg.thread).resourceId, true);
+      if (msg.op === 'flush') store.flushSync();
+      if (msg.op === 'flushFail') {
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (path.resolve(String(to)) === path.resolve(file)) throw Object.assign(new Error('publish denied'), { code: 'EIO' });
+          rename(from, to);
+        };
+        try { store.flushSync(); process.send!('unexpected success'); return; }
+        catch (e: any) { process.send!(`failed:${e.code || e.message}`); return; }
+        finally { fs.renameSync = rename; }
+      }
+      process.send!('ok');
+    } catch (e: any) { process.send!(e.code || e.message); }
+  });
+  process.once('disconnect', () => process.exit());
+  process.send!('ready');
+}
+
+async function twoProcessRace(root: string) {
+  const dir = path.join(root, 'race');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'registry.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const peers = [0, 1].map(() => fork(process.argv[1], ['peer', dir], { execArgv: ['--import', 'tsx'] }));
+  const send = async (i: number, op: string, thread?: string, expect = 'ok') => {
+    for (let tries = 0; tries < 100; tries++) {
+      const response = once(peers[i], 'message'); peers[i].send({ op, thread }); const [result] = await response;
+      if (result === 'EBUSY') { await new Promise(r => setTimeout(r, 10 + Math.random() * 25)); continue; }
+      assert.equal(result, expect, `${op} ${thread ?? ''}`); return;
+    }
+    throw Error('commit contention');
+  };
+  try {
+    await Promise.all(peers.map(p => once(p, 'message')));
+    const A = 0, B = 1;
+    await send(A, 'add', 'keep'); await send(A, 'flush');
+    // A adds two new links (no before image) in one batch.
+    await send(A, 'add', 'race'); await send(A, 'add', 'pinme');
+    // Outside writer replaces the registry but keeps the commitId.
+    const outside = read();
+    fs.writeFileSync(file, JSON.stringify({ ...outside, resources: [...outside.resources, { ...outside.resources[0], id: 'res_outsiderace01', title: 'outside' }] }));
+    // A spills X (the outside-writer copy), then publication fails.
+    await send(A, 'flushFail', undefined, 'failed:EIO');
+    const spilled = pendings(dir);
+    assert.equal(spilled.length, 1, 'A spilled X');
+    assert.ok(fs.readFileSync(path.join(dir, spilled[0]), 'utf8').includes('"race"'));
+    // A detaches and pins the rows X added, still only in memory.
+    await send(A, 'detach', 'race'); await send(A, 'pin', 'pinme');
+    // B replays X while A still holds the later edits.
+    await send(B, 'flush');
+    assert.equal(pendings(dir).length, 0, 'B replayed X');
+    let reg = read();
+    assert.ok(reg.links.some((l: any) => l.threadId === 'race' && !l.detachedAt), 'X published attached by B');
+    // A retries: the later detach and pin must win.
+    await send(A, 'flush');
+    reg = read();
+    const race = reg.links.filter((l: any) => l.threadId === 'race');
+    assert.equal(race.length, 1, 'one race link');
+    assert.ok(race[0].detachedAt, 'later detach survives the stale replay (H2)');
+    assert.equal(reg.links.find((l: any) => l.threadId === 'pinme')?.pinned, true, 'later pin survives the stale replay');
+    assert.ok(reg.resources.some((r: any) => r.id === 'res_outsiderace01'), 'outside row kept');
+    for (const t of ['keep', 'race', 'pinme']) assert.ok(reg.links.some((l: any) => l.threadId === t), `link ${t} kept`);
+    assert.equal(pendings(dir).length, 0, 'no pending left');
+    assert.ok(!fs.readdirSync(dir).some(n => /\.(conflict|invalid|inaccessible)$/.test(n)), 'nothing parked');
+    // B (a fresh read) agrees; a further B flush cannot resurrect the link.
+    await send(B, 'add', 'later'); await send(B, 'flush');
+    assert.ok(read().links.find((l: any) => l.threadId === 'race').detachedAt, 'no resurrection after further commits');
+  } finally {
+    await Promise.all(peers.map(async p => { if (p.exitCode !== null) return; const done = once(p, 'exit'); p.disconnect(); await done; }));
+  }
+}
+
+type Timer = { run: () => void; delay: number; cleared?: boolean };
+function fakeTimers() {
+  const timers: Timer[] = [];
+  const set = global.setTimeout, clear = global.clearTimeout;
+  global.setTimeout = ((run: () => void, delay: number) => { const t: Timer = { run, delay }; timers.push(t); return Object.assign(t, { unref() { return t; } }); }) as unknown as typeof setTimeout;
+  global.clearTimeout = ((t: any) => { if (t && typeof t === 'object' && 'run' in t) t.cleared = true; else clear(t); }) as typeof clearTimeout;
+  return {
+    timers,
+    next(delay?: number) {
+      const i = timers.findIndex(t => !t.cleared && (delay === undefined || t.delay === delay));
+      if (i < 0) return false;
+      const [t] = timers.splice(i, 1); t.run(); return true;
+    },
+    restore() { global.setTimeout = set; global.clearTimeout = clear; },
+  };
+}
+function blockPublish(file: string) {
+  const rename = fs.renameSync;
+  let blocked = true;
+  fs.renameSync = (from, to) => {
+    if (blocked && path.resolve(String(to)) === path.resolve(file)) throw Object.assign(new Error('io'), { code: 'EIO' });
+    rename(from, to);
+  };
+  return { unblock() { blocked = false; }, restore() { fs.renameSync = rename; } };
+}
+
+function duplicateAttach(root: string) {
+  const dir = path.join(root, 'duplicate');
+  const file = path.join(dir, 'registry.json');
+  const url = 'https://example.org/duplicate-gap';
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const clock = fakeTimers(), io = blockPublish(file);
+  try {
+    store.attachUrl('dup', url);
+    assert.ok(clock.next(), 'scheduled flush ran');               // non-transient: recovery copy
+    assert.ok(pendings(dir).length >= 1, 'edit kept in recovery');
+    assert.equal(store.listThreadResources('dup').length, 1, 'edit stays readable while publication fails');
+    store.attachUrl('dup', url);                                    // repeated attach in the gap
+    io.unblock();
+    for (let i = 0; i < 20 && clock.next(); i++);
+    store.flushSync();
+  } finally { io.restore(); clock.restore(); }
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const resources = reg.resources.filter((r: any) => r.locator?.url === url);
+  assert.equal(resources.length, 1, 'one resource for the repeated attach');
+  assert.equal(reg.links.filter((l: any) => l.threadId === 'dup' && !l.detachedAt).length, 1, 'one active link');
+  assert.equal(pendings(dir).length, 0);
+}
+
+function windowsEperm(root: string) {
+  const dir = path.join(root, 'eperm');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  store.registerArtifact('locked', { id: 'locked', title: 'locked' }); store.savePending();
+  const name = pendings(dir)[0];
+  const bytes = fs.readFileSync(path.join(dir, name));
+  const open = fs.openSync, readFile = fs.readFileSync, now = Date.now;
+  let clock = now();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const fault = (p: any) => { if (path.basename(String(p)) === name) throw Object.assign(new Error('sharing violation'), { code: 'EPERM' }); };
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });   // exercise the Windows EPERM path everywhere
+    Date.now = () => clock;
+    fs.openSync = ((p: any, ...rest: any[]) => { fault(p); return (open as any)(p, ...rest); }) as typeof fs.openSync;
+    fs.readFileSync = ((p: any, ...rest: any[]) => { fault(p); return (readFile as any)(p, ...rest); }) as typeof fs.readFileSync;
+    store.registerArtifact('first', { id: 'first', title: 'first' }); store.flushSync();
+    assert.ok(fs.existsSync(path.join(dir, name)), 'transient EPERM keeps the file for a retry');
+    for (let i = 0; i < 10; i++) store.flushSync();                  // no time passed: backoff, not a park
+    assert.ok(fs.existsSync(path.join(dir, name)), 'rapid flushes back off instead of parking');
+    for (let i = 0; i < 12 && fs.existsSync(path.join(dir, name)); i++) { clock += 10 * 60_000; store.registerArtifact('t' + i, { id: 't' + i, title: 't' }); store.flushSync(); }
+    assert.ok(!fs.existsSync(path.join(dir, name)), 'persistent EPERM eventually parks the recovery file');
+  } finally {
+    fs.openSync = open; fs.readFileSync = readFile; Date.now = now;
+    Object.defineProperty(process, 'platform', platform);
+  }
+  assert.deepEqual(fs.readFileSync(path.join(dir, name + '.inaccessible')), bytes, 'parked with identical bytes');
+  assert.equal(pendings(dir).length, 0, 'pending list clear, so pruning can run again');
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).links.some((l: any) => l.threadId === 'first'), 'publication continued');
+}
+
+function recoveryTimerSpillsDirty(root: string) {
+  const dir = path.join(root, 'timer');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const clock = fakeTimers(), io = blockPublish(file);
+  try {
+    store.registerArtifact('one', { id: 'one', title: 'one' });
+    assert.ok(clock.next(1500), 'scheduled flush ran and failed');
+    store.registerArtifact('two', { id: 'two', title: 'two' });     // schedules its own flush
+    assert.ok(clock.timers.some(t => t.delay === 1000 && !t.cleared), 'recovery timer armed');
+    assert.ok(clock.next(1000), 'recovery timer runs before the dirty flush and fails');
+    const spilled = pendings(dir).map(n => fs.readFileSync(path.join(dir, n), 'utf8'));
+    assert.ok(spilled.some(t => t.includes('"two"')), 'dirty edit the recovery timer cancelled is in verified recovery');
+    assert.ok(clock.timers.some(t => !t.cleared), 'retry still scheduled');
+    io.unblock();
+    for (let i = 0; i < 20 && clock.next(); i++);
+  } finally { io.restore(); clock.restore(); }
+  store.flushSync();
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const t of ['seed', 'one', 'two']) assert.equal(reg.links.filter((l: any) => l.threadId === t).length, 1, t);
+  assert.equal(pendings(dir).length, 0);
+}
+
+function oversizedBatch(root: string) {
+  const dir = path.join(root, 'oversize');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const resource = { ...store.debugState().resources[0], id: 'res_oversizebatch01', title: 'oversize', locator: { type: 'url', url: 'https://example.org/oversize' } };
+  const pad = 'p'.repeat(2048);
+  const links = Array.from({ length: 9000 }, (_, i) => ({
+    id: `link_${i.toString(16).padStart(32, '0')}`, threadId: `big-${i}`, resourceId: resource.id,
+    attachedAt: '2026-12-16T00:00:00.000Z', attachedBy: 'test', inheritedFrom: pad,
+  }));
+  const batch = { id: '12345678-1234-1234-1234-123456789abc', before: [], changes: { schemaVersion: 1 as const, resources: [resource], links, versions: [], provenance: [] } } as any;
+  assert.ok(Buffer.byteLength(JSON.stringify(batch)) > 16 * 1024 * 1024, 'fixture exceeds 16 MB');
+  const names = spill(dir, batch) as unknown as string[] | undefined;
+  const files = pendings(dir);
+  assert.ok(files.length >= 2, 'chunked into several recovery files');
+  if (Array.isArray(names)) assert.deepEqual([...names].sort(), [...files].sort());
+  for (const n of files) assert.ok(fs.statSync(path.join(dir, n)).size <= 16 * 1024 * 1024, 'each chunk within the recovery limit');
+  let flushes = 0;
+  while (pendings(dir).length && flushes < 20) { store.flushSync(); flushes++; }
+  assert.equal(pendings(dir).length, 0, `replayed without stalling (${flushes} flushes)`);
+  const reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(reg.resources.some((r: any) => r.id === resource.id));
+  assert.equal(reg.links.filter((l: any) => l.threadId.startsWith('big-')).length, 9000, 'every row landed');
+  assert.ok(!fs.readdirSync(dir).some(n => /\.(conflict|invalid|inaccessible)$/.test(n)));
+}
+
+async function main() {
+  if (process.argv[2] === 'peer') return peer(process.argv[3]);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-race-'));
+  const noise: string[] = [];
+  const warn = console.warn, error = console.error;
+  console.warn = (...a: unknown[]) => { noise.push(a.map(String).join(' ')); };
+  console.error = (...a: unknown[]) => { noise.push(a.map(String).join(' ')); };
+  const failures: string[] = [];
+  const cases: Array<[string, () => unknown]> = [
+    ['two-process spill/detach race (H2)', () => twoProcessRace(root)],
+    ['duplicate attach in recovery gap', () => duplicateAttach(root)],
+    ['Windows EPERM backoff then park', () => windowsEperm(root)],
+    ['recovery timer spills dirty flush', () => recoveryTimerSpillsDirty(root)],
+    ['oversized batch chunked', () => oversizedBatch(root)],
+  ];
+  try {
+    for (const [name, run] of cases) {
+      try { await run(); warn(`PASS ${name}`); }
+      catch (e: any) { failures.push(name); error(`FAIL ${name}: ${e?.message || e}`); }
+    }
+  } finally {
+    console.warn = warn; console.error = error;
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+  }
+  if (failures.length) { console.error(noise.slice(-15).join('\n')); console.error(`RED ${failures.length}/${cases.length}: ${failures.join('; ')}`); process.exitCode = 1; }
+  else console.log(`PASS all ${cases.length} registry race/recovery cases`);
+}
+void main().catch(e => { console.error(e); process.exitCode = 1; });
