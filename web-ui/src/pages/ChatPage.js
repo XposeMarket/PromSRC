@@ -125,6 +125,7 @@ import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/cha
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
+import { upsertDesktopDeliveryRow, dropVerifiedLegacyDeliveryCopies, deliveryMergeKey, mergeDeliveryRowFiles } from '../features/chat/runtime/desktop-delivery-row.js';
 installToolActivityExpansionPersistence();
 // Paints yield to typing: hold a stream paint until the composer has been idle 150ms,
 // never more than 400ms, so keystrokes are not queued behind a bubble patch (4x tail).
@@ -7166,6 +7167,11 @@ function setDraftChatSession(id = generateSessionId()) {
   // still describe a background chat which is streaming.
   const draftIsThinking = syncActiveSessionRunState();
   if (typeof window.setButtonState === 'function') window.setButtonState(draftIsThinking);
+  // The goal strip and the busy composer copy ("Prom is working. Enter steers
+  // it in...") are composer chrome owned by the previous chat. A draft never
+  // runs through syncActiveChat, so re-render both for the empty session.
+  try { renderMainGoalStrip(); } catch {}
+  try { updateQueuedPromptUI(); } catch {}
   return nextId;
 }
 
@@ -7310,7 +7316,8 @@ function ensurePromptVariantsForEdit(userIndex) {
 }
 
 function historyForServer(history = window.chatHistory || []) {
-  return (Array.isArray(history) ? history : [])
+  // Covered legacy delivery copies are never written back; a sole copy is kept.
+  return dropVerifiedLegacyDeliveryCopies(Array.isArray(history) ? history : [])
     .filter((msg) => msg && (msg.role === 'user' || isAssistantLikeMessage(msg)))
     .filter(isManualCompactRowPersistable)
     .map((msg) => ({
@@ -7723,7 +7730,7 @@ function normalizeStoredSession(session) {
   const history = reconcileChatHistoryAfterMerge(
     collapseDuplicateAssistantMessages(
       normalizeChatHistoryTimestamps(
-        foldDesktopGatewayRestartCheckpoints(Array.isArray(session?.history) ? session.history : [])
+        foldDesktopGatewayRestartCheckpoints(dropVerifiedLegacyDeliveryCopies(Array.isArray(session?.history) ? session.history : []))
           .filter((msg) => !isInternalChatMessage(msg))
       )
     )
@@ -8021,7 +8028,9 @@ async function _loadSessionFromServer(id, options = {}) {
     const historyToMerge = currentHistory === historyRef
       ? currentHistory
       : [...localHistory, ...currentHistory];
-    const mergedHistory = mergeServerAndLocalHistory(historyToMerge, serverHistory);
+    // The gateway already hides covered legacy delivery copies; a cached local
+    // copy is dropped here once its keyed row has merged in.
+    const mergedHistory = dropVerifiedLegacyDeliveryCopies(mergeServerAndLocalHistory(historyToMerge, serverHistory));
     historyRef.splice(0, historyRef.length, ...mergedHistory);
     sess.history = historyRef;
     applyDesktopInitialHistoryPage(sess, s, localHistory.length);
@@ -8236,7 +8245,7 @@ async function loadChatSessions() {
 }
 
 function getActiveMainChatGoal() {
-  const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
+  const sess = (Array.isArray(window.chatSessions) ? window.chatSessions : []).find(s => s.id === window.activeChatSessionId);
   return sess?.mainChatGoal || null;
 }
 
@@ -16574,6 +16583,8 @@ function chatMessageMergeKey(msg) {
   if (!msg || typeof msg !== 'object') return '';
   const manualCompactKey = manualCompactMergeKey(msg);
   if (manualCompactKey) return manualCompactKey;
+  const deliveryKey = deliveryMergeKey(msg);
+  if (deliveryKey) return deliveryKey;
   const role = String(msg.role || '');
   const content = String(msg.content || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const bucket = Math.floor(Number(msg.timestamp || 0) / 5000);
@@ -16606,6 +16617,10 @@ function assistantContentMergeKey(msg) {
   if (!isAssistantLikeMessage(msg)) return '';
   if (isManualCompactRow(msg)) return '';
   if (msg?.workflowGroupId || msg?.workflowPart) return '';
+  // Keyed deliveries merge by gateway id: two deliveries with the same caption
+  // stay two rows, and one delivery with a changed caption stays one row.
+  const deliveryKey = deliveryMergeKey(msg);
+  if (deliveryKey) return deliveryKey;
   const content = String(msg?.content || '').replace(/\s+/g, ' ').trim();
   return content ? `assistant|${content}` : '';
 }
@@ -16858,6 +16873,7 @@ function mergeChatMessageMetadata(target, source) {
   };
   mergeTraceField('processEntries', 500);
   mergeTraceField('liveTraceEntries', 500);
+  mergeDeliveryRowFiles(target, source);
   if (!target.toolLog && source.toolLog) target.toolLog = source.toolLog;
   if (!target.thinking && source.thinking) target.thinking = source.thinking;
   if (Array.isArray(source.artifacts) && source.artifacts.length && !target.artifacts?.length) target.artifacts = source.artifacts;
@@ -16951,6 +16967,8 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
       const richer = chatMessageRichnessScore(msg) > chatMessageRichnessScore(existingByContent) ? msg : existingByContent;
       const leaner = richer === msg ? existingByContent : msg;
       mergeChatMessageMetadata(richer, leaner);
+      // The gateway's saved text wins for a keyed delivery (merged batch caption).
+      if (source === 'server' && deliveryMergeKey(msg)) richer.content = msg.content;
       if (richer !== existingByContent) {
         const idx = merged.indexOf(existingByContent);
         if (idx >= 0) merged[idx] = richer;
@@ -45700,15 +45718,9 @@ wsEventBus.on('delivery_notification', (msg) => {
   if (!msg) return;
   const sid = String(msg.sessionId || window.activeChatSessionId || '').trim();
   const text = String(msg.text || msg.caption || '').trim();
-  const imageDataUrl = String(msg.imageDataUrl || '').trim();
   const attachmentPath = String(msg.attachmentPath || '').trim();
   const fileName = String(msg.fileName || '').trim();
-  const parts = [];
-  if (text) parts.push(text);
-  if (imageDataUrl) parts.push(`![${escHtml(String(msg.caption || 'Delivered image'))}](${imageDataUrl})`);
-  else if (attachmentPath) parts.push(`Delivered file: ${fileName || attachmentPath}`);
-  const content = parts.join('\n\n').trim();
-  if (!content) return;
+  if (!text && !attachmentPath) return;
   let sess = (window.chatSessions || []).find((s) => s.id === sid);
   const taskId = String(msg.taskId || '').trim();
   if (!sess && taskId) {
@@ -45732,14 +45744,11 @@ wsEventBus.on('delivery_notification', (msg) => {
     window.chatSessions = window.chatSessions || [];
     window.chatSessions.unshift(sess);
   }
-  sess.history = Array.isArray(sess.history) ? sess.history : [];
-  sess.history.push({
-    role: 'assistant',
-    content,
-    timestamp: Number(msg.timestamp || Date.now()),
-    channel: String(msg.target || 'web'),
-    channelLabel: 'delivery',
-  });
+  // Paint the row the gateway already saved (same id, text and file path), and
+  // fold batch items into one row. Never inline the image as a data URL: that
+  // row could not merge with the durable one and was synced back to the server.
+  if (!Array.isArray(sess.history)) sess.history = [];
+  if (!upsertDesktopDeliveryRow(sess.history, msg)) return;
   sess.updatedAt = Date.now();
   if (sess.id !== window.activeChatSessionId) sess.unread = true;
   saveChatSessions();

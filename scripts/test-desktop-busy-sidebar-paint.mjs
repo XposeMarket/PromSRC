@@ -22,21 +22,32 @@ try {
     return cases.map(([parent, classes]) => {
       const row = document.createElement('div');
       row.className = `${classes} is-working`;
-      row.textContent = 'Working chat';
+      row.innerHTML = '<span class="session-working-sheen" aria-hidden="true"><i></i></span>Working chat';
       document.getElementById(parent).append(row);
       const ring = () => getComputedStyle(row, '::before');
       const working = ring().backgroundImage;
       const animated = ring().animationName !== 'none' && ring().animationPlayState !== 'paused';
+      const sheenBox = getComputedStyle(row.querySelector('.session-working-sheen'));
+      const sheen = getComputedStyle(row.querySelector('.session-working-sheen > i'));
+      const sheenMoves = sheenBox.display !== 'none' && sheen.animationName === 'pmWorkingSheen';
       const visible = ring().display !== 'none' && Number(ring().opacity) > 0 && ring().content !== 'none';
       row.classList.replace('is-working', 'unread');
       const unread = ring().backgroundImage;
       row.classList.remove('unread');
-      return { parent, animated, visible, working, unread, idle: ring().backgroundImage };
+      return { parent, animated, sheenMoves, visible, working, unread, idle: ring().backgroundImage };
     });
   });
-  for (const { parent, animated, visible, working, unread, idle } of results) {
+  // The moving cue must be compositor-only: its keyframes touch transform and nothing else.
+  const sidebarCss = css('components-sidebar');
+  const keyframes = sidebarCss.match(/@keyframes pmWorkingSheen\s*\{([\s\S]*?)\n\}/)?.[1] || '';
+  assert.ok(keyframes, 'pmWorkingSheen keyframes exist');
+  const animatedProps = [...keyframes.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(animatedProps)], ['transform'], 'working sheen animates transform only');
+  assert.doesNotMatch(sidebarCss, /animation:[^;]*prometheus-liquid-spin/, 'no gradient-angle animation on desktop rows');
+  for (const { parent, animated, sheenMoves, visible, working, unread, idle } of results) {
     assert.ok(visible && working.includes('gradient'), `${parent}: working ring remains visible`);
-    assert.equal(animated, false, `${parent}: no continuous per-frame sidebar paint`);
+    assert.equal(animated, false, `${parent}: the ring itself never repaints per frame`);
+    assert.equal(sheenMoves, true, `${parent}: a compositor-only highlight moves around the working ring`);
     assert.notEqual(unread, working, `${parent}: completion changes the working cue`);
     assert.notEqual(unread, idle, `${parent}: unread stays distinct until read`);
   }
