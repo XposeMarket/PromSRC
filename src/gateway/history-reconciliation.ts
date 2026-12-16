@@ -412,6 +412,15 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
   return restoreServerTurnOrder(existing, repaired);
 }
 
+/** Two saved bound rows that are the same message (a duplicated saved copy). */
+function sameBoundCopy(a: { row: any; key: string }, b: { row: any; key: string }): boolean {
+  return a.key === b.key
+    && String(a.row?.role || '') === String(b.row?.role || '')
+    && String(a.row?.taskTurnStreamId || '') === String(b.row?.taskTurnStreamId || '')
+    && String(a.row?.steerEventId || '') === String(b.row?.steerEventId || '')
+    && JSON.stringify(a.row?.content ?? '') === JSON.stringify(b.row?.content ?? '');
+}
+
 /**
  * Saved server order is authoritative for rows bound to a task turn. A client
  * snapshot can reorder them, and two steers on the same stream boundary carry
@@ -451,7 +460,9 @@ export function restoreServerTurnOrder(existing: readonly any[], history: any[])
       let match = -1;
       if (steer) {
         const hits = free((entry) => String(entry.row.steerEventId || '') === steer);
-        if (hits.length === 1) match = hits[0];
+        // Several saved copies of one steer are fine only when they are provably
+        // the same row; conflicting copies still fail closed below.
+        if (hits.length === 1 || hits.every((i) => sameBoundCopy(saved[i], saved[hits[0]]))) match = hits[0] ?? -1;
       } else {
         const key = historyMessageMergeKey(row);
         // Equal keys are one identity (duplicate saved copies collapse to one row).

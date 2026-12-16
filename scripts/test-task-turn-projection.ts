@@ -68,4 +68,20 @@ for (const preserveAllExisting of [false,true]) for (const preferIncomingTrace o
   const mixed=restoreServerTurnOrder([other,prompt,e1,e2,done],[other,prompt,e2,ghost,done]);
   assert.equal(mixed[0].taskTurnRuntimeId,'z','other runtimes keep their binding');
 }
-console.log('PASS tied boundaries: legal tie, reversed tie (4 modes), desktop snapshot, fail closed');
+// Identical saved duplicate (Steward run_0c0e6a7c8cc04dda): a provably identical copy of e1 must not
+// strip the turn's bindings, across two syncs in every mode. A conflicting copy still fails closed.
+for (const preserveAllExisting of [false,true]) for (const preferIncomingTrace of [false,true]) {
+  const options={preserveAllExisting,preferIncomingTrace}, mode=JSON.stringify(options);
+  let saved:any[]=[prompt,e1,structuredClone(e1),e2,done];
+  for (const sync of [1,2]) {
+    saved=merge(saved,[prompt,e1,e2,done].map(strip),options);
+    assert(saved.filter((r:any)=>r.taskTurnRuntimeId==='a').length>=4,`duplicate keeps bindings sync ${sync} ${mode}`);
+    const picked=linkedTurnMessages(target,'s',saved,{requireFinal:true});
+    assert.deepEqual(picked?.map((r:any)=>r.steerEventId||r.content),['start','e1','e2','reply'],`duplicate selects prompt,e1,e2,final sync ${sync} ${mode}`);
+  }
+  const conflict=restoreServerTurnOrder([prompt,e1,{...e1,content:'edited fix'},e2,done],[prompt,e1,e2,done]);
+  assert.equal(conflict.some((r:any)=>r.taskTurnRuntimeId==='a'),false,'conflicting duplicate unbinds '+mode);
+  const forked=restoreServerTurnOrder([prompt,e1,{...e1,taskTurnStreamId:'stream-x'},e2,done],[prompt,e1,e2,done]);
+  assert.equal(forked.some((r:any)=>r.taskTurnRuntimeId==='a'),false,'duplicate on another stream unbinds '+mode);
+}
+console.log('PASS tied boundaries: legal tie, reversed tie (4 modes), desktop snapshot, fail closed, identical duplicate (2 syncs x 4 modes)');
