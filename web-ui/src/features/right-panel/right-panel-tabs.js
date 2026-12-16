@@ -141,7 +141,7 @@ export function createRightPanelTabs(deps) {
 
   // ── Strip ────────────────────────────────────────────────────────────────
   function tabHtml({ id, kind, title, icon = '', iconCls = '', active = false, extra = '', tip = '', cls = '' }) {
-    return `<div class="canvas-tab rp-tab${active ? ' active' : ''}${cls ? ` ${cls}` : ''}" role="tab" aria-selected="${active}" data-rp-tab="${E(id)}" data-rp-kind="${kind}" title="${E(tip || title)}">`
+    return `<div class="canvas-tab rp-tab${active ? ' active' : ''}${cls ? ` ${cls}` : ''}" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-rp-tab="${E(id)}" data-rp-kind="${kind}" title="${E(tip || title)}">`
       + `${icon ? `<span class="rp-tab-ic ${iconCls}">${icon}</span>` : ''}<span class="t">${E(title)}</span>${extra}`
       + `<button type="button" class="canvas-tab-close rp-tab-x" data-rp-close="${E(id)}" data-rp-kind="${kind}" title="Close" aria-label="Close ${E(title)}">${rpIcon('x')}</button></div>`;
   }
@@ -221,7 +221,16 @@ export function createRightPanelTabs(deps) {
     }
     html += st.tabs.map((tab) => specialTabHtml(tab, tab === special, surface, browserLive)).join('');
     html += `<button type="button" class="canvas-new-tab rp-tab-add" data-rp-new title="New tab" aria-label="New tab">${rpIcon('plus')}</button>`;
+    const previous = tabsEl.contains(document.activeElement) ? document.activeElement : null;
     tabsEl.innerHTML = html;
+    const stops = [...tabsEl.querySelectorAll('[data-rp-tab]')];
+    const selected = stops.find(el => el.classList.contains('active')) || stops[0];
+    if (selected) selected.tabIndex = 0;
+    if (previous?.matches('[data-rp-tab],[data-rp-close],[data-rp-new]')) {
+      const key = ['rpTab','rpClose','rpNew'].find(k => k in previous.dataset);
+      const target = [...tabsEl.querySelectorAll('[data-rp-tab],[data-rp-close],[data-rp-new]')].find(el => el.dataset[key] === previous.dataset[key]);
+      (target || selected || tabsEl.querySelector('[data-rp-new]'))?.focus({ preventScroll:true });
+    }
     tabsEl.querySelector('.rp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     syncSurface(surface, special);
     persist();
@@ -714,6 +723,22 @@ export function createRightPanelTabs(deps) {
       if (close) { event.stopPropagation(); closeTab(close.dataset.rpClose, close.dataset.rpKind); return; }
       const tab = event.target.closest('[data-rp-tab]');
       if (tab && !tab.classList.contains('active')) activate(tab.dataset.rpTab, tab.dataset.rpKind);
+    });
+    tabsEl.addEventListener('keydown', event => {
+      const tab = event.target;
+      if (!tab.matches('[data-rp-tab]') || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (!event.repeat) tab.click();
+        return;
+      }
+      if (!['ArrowRight','ArrowLeft','Home','End'].includes(event.key)) return;
+      const tabs = [...tabsEl.querySelectorAll('[data-rp-tab]')];
+      const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1)
+        : tabs[(tabs.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+      event.preventDefault();
+      next.focus();
+      next.scrollIntoView({block:'nearest',inline:'nearest'});
     });
     tabsEl.addEventListener('auxclick', (event) => {
       const tab = event.button === 1 ? event.target.closest('[data-rp-tab]') : null;

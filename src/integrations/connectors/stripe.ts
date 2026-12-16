@@ -29,10 +29,8 @@ export class StripeConnector extends OAuthConnector {
     const envKey = process.env.STRIPE_SECRET_KEY || '';
     if (envKey) return envKey;
     // Try vault credentials (user entered key via UI)
-    if (this.hasCredentials()) {
-      // The clientId field is reused to store the API key
-      return this.cfg.clientId || '';
-    }
+    if (!this.cfg.clientId) this.loadCredentialsFromVault();
+    if (this.cfg.clientId) return this.cfg.clientId;
     const tokens = this.loadTokens();
     return tokens?.access_token || '';
   }

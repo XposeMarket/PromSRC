@@ -89,8 +89,11 @@ export class GoogleDriveConnector extends OAuthConnector {
     const meta = await this.getFile(fileId);
     const mimeType = meta.mimeType || '';
 
-    if (mimeType.includes('google-apps.document')) {
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/plain`, {
+    if (mimeType.startsWith('application/vnd.google-apps.')) {
+      const kind = mimeType.slice('application/vnd.google-apps.'.length);
+      if (!['document', 'spreadsheet', 'presentation'].includes(kind)) throw new Error(`Drive text export unsupported for ${mimeType}`);
+      const format = kind === 'spreadsheet' ? 'text/csv' : 'text/plain';
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=${format}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`Drive export failed: ${res.status}`);
@@ -106,7 +109,8 @@ export class GoogleDriveConnector extends OAuthConnector {
   }
 
   async searchFiles(query: string, pageSize = 20): Promise<any[]> {
-    return this.listFiles(query, pageSize);
+    const text = query.trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    return this.listFiles(text ? `(name contains '${text}' or fullText contains '${text}') and trashed = false` : 'trashed = false', pageSize);
   }
 
   async listSharedDrives(): Promise<any[]> {
