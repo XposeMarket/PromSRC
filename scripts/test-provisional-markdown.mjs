@@ -51,6 +51,7 @@ try {
     document.body.innerHTML = `
       <div id="scroller" style="height:300px;overflow:auto">
         <main id="thread">${markdownBodyHtml(text)}</main>
+        <div style="height:200px"></div>
         <div id="marker" style="height:40px">marker</div>
         <div style="height:1500px"></div>
       </div>
@@ -74,13 +75,17 @@ try {
   // Park the reader above the body's far edge so growth must compensate.
   await page.evaluate(() => {
     const scroller = document.getElementById('scroller');
+    // Body wholly above the viewport (bottom at -50px); the marker, 200px below
+    // the body, stays visible at ~150px as the visible anchor.
     scroller.scrollTop = document.getElementById('thread').offsetHeight + 50;
   });
   const markerOffset = () => page.evaluate(() => {
     const s = document.getElementById('scroller').getBoundingClientRect().top;
     return document.getElementById('marker').getBoundingClientRect().top - s;
   });
-  // TODO(#1267 round 2): scroll-offset compensation is not yet verified (marker moved -50 -> -18px); asserted separately once fixed.
+  const markerBefore = await markerOffset();
+  assert.ok(markerBefore > 0 && markerBefore < 300, `anchor must be visible: ${markerBefore}`); checks++;
+  assert.equal(await page.evaluate(() => document.querySelector('[data-prom-md-provisional]').getBoundingClientRect().bottom <= document.getElementById('scroller').getBoundingClientRect().top), true); checks++;
   await releaseLibraries(page);
   await page.waitForTimeout(150);
   assert.equal(await page.locator('[data-prom-md-provisional]').count(), 1, 'selection defers the rebuild'); checks++;
@@ -95,6 +100,11 @@ try {
   assert.equal(await page.evaluate(() => document.getElementById('draft') === window.__draft && window.__draft.value), 'typed draft'); checks++;
   assert.equal(await page.evaluate(() => document.getElementById('tools') === window.__tools && window.__tools.open), true); checks++;
   assert.equal(await page.evaluate(() => document.getElementById('tool-live') === window.__live), true); checks++;
+  // Verify after two animation frames: the visible anchor must not drift.
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  const markerAfter = await markerOffset();
+  assert.ok(Math.abs(markerAfter - markerBefore) < 1, `scroll drift: marker ${markerBefore} -> ${markerAfter}`); checks++;
+  assert.equal(await page.evaluate(() => document.getElementById('scroller').scrollHeight > document.getElementById('scroller').clientHeight), true); checks++;
   await page.close();
 
   // Case 2: libraries already ready at mount: no provisional state, no-op on ready.

@@ -7,6 +7,7 @@
 import { renderMd, setInnerHTMLPreservingVisuals } from './utils.js';
 
 const REGISTRY_MAX = 300;
+const MOUNTED_ATTR = 'data-prom-md-provisional';
 const registry = new Map();
 let seq = 0;
 let listening = false;
@@ -23,9 +24,23 @@ export function markdownBodyHtml(source, options = {}) {
   if (markdownLibsReady()) return `<div class="msg-content markdown-body">${body}</div>`;
   const token = `pmd${++seq}`;
   registry.set(token, { source: text, options });
-  if (registry.size > REGISTRY_MAX) registry.delete(registry.keys().next().value);
+  pruneRegistry();
   ensureListening();
-  return `<div class="msg-content markdown-body" data-prom-md-provisional="${token}">${body}</div>`;
+  return `<div class="msg-content markdown-body" ${MOUNTED_ATTR}="${token}">${body}</div>`;
+}
+
+// Only drop entries whose body is no longer in the document. A body that is
+// still mounted is never evicted, even past REGISTRY_MAX.
+function pruneRegistry() {
+  if (registry.size <= REGISTRY_MAX) return;
+  const mounted = new Set();
+  if (typeof document !== 'undefined') {
+    for (const el of document.querySelectorAll(`[${MOUNTED_ATTR}]`)) mounted.add(el.getAttribute(MOUNTED_ATTR));
+  }
+  for (const token of [...registry.keys()]) {
+    if (registry.size <= REGISTRY_MAX) break;
+    if (!mounted.has(token)) registry.delete(token);
+  }
 }
 
 function ensureListening() {
@@ -65,29 +80,70 @@ function scrollParent(el) {
   return null;
 }
 
+// First visible element after `el` in document order: a real anchor that the
+// swap moves but does not repaint, so its drift is the true scroll error
+// (margins collapsing out of the body box are included).
+function anchorAfter(el, scroller) {
+  const top = scroller.getBoundingClientRect().top;
+  const bottom = top + scroller.clientHeight;
+  let n = el;
+  for (let steps = 0; n && n !== scroller && steps < 400; steps++) {
+    for (let s = n.nextElementSibling; s; s = s.nextElementSibling) {
+      const r = s.getBoundingClientRect();
+      if (r.height > 0 && r.top >= top && r.top < bottom) return s;
+    }
+    n = n.parentElement;
+  }
+  return null;
+}
+
+// Hold the reader's position for two frames after the swap, so late layout
+// (fonts, images, collapsed margins) cannot leave a residual offset.
+function holdPosition(scroller, anchor, target, pinned, prevOverflowAnchor) {
+  const correct = () => {
+    if (pinned) {
+      scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    } else if (anchor?.isConnected) {
+      const drift = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - target;
+      if (Math.abs(drift) >= 0.5) scroller.scrollTop += drift;
+    }
+  };
+  const restore = () => { scroller.style.overflowAnchor = prevOverflowAnchor; };
+  correct();
+  const raf = globalThis.requestAnimationFrame;
+  if (typeof raf !== 'function') { restore(); return; }
+  raf(() => {
+    correct();
+    raf(() => { correct(); restore(); });
+  });
+}
+
 export function refreshProvisionalMarkdown(root = globalThis.document) {
   if (!root?.querySelectorAll || !markdownLibsReady()) return 0;
   let done = 0;
-  for (const el of root.querySelectorAll('[data-prom-md-provisional]')) {
-    const token = el.getAttribute('data-prom-md-provisional');
+  for (const el of root.querySelectorAll(`[${MOUNTED_ATTR}]`)) {
+    const token = el.getAttribute(MOUNTED_ATTR);
     const entry = registry.get(token);
-    if (!entry) { el.removeAttribute('data-prom-md-provisional'); continue; }
+    if (!entry) { el.removeAttribute(MOUNTED_ATTR); continue; }
     if (selectionTouches(el)) { watchSelection(); continue; }
     const scroller = scrollParent(el);
-    const before = el.getBoundingClientRect();
-    // Growth above the viewport must not push the reader's position.
-    const aboveView = !!scroller && before.bottom <= scroller.getBoundingClientRect().top;
-    // Native scroll anchoring would also compensate; disable it for this
-    // swap so exactly one adjustment applies on every engine.
-    const anchor = aboveView ? scroller.style.overflowAnchor : null;
-    if (aboveView) scroller.style.overflowAnchor = 'none';
+    const aboveView = !!scroller && el.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top;
+    let anchor = null;
+    let target = 0;
+    let pinned = false;
+    let prevOverflowAnchor = '';
+    if (aboveView) {
+      anchor = anchorAfter(el, scroller);
+      target = anchor ? anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+      pinned = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
+      // Disable native scroll anchoring before the swap so only this path adjusts.
+      prevOverflowAnchor = scroller.style.overflowAnchor;
+      scroller.style.overflowAnchor = 'none';
+    }
     setInnerHTMLPreservingVisuals(el, renderMd(entry.source, entry.options));
     registry.delete(token);
-    el.removeAttribute('data-prom-md-provisional');
-    if (aboveView) {
-      scroller.scrollTop += el.getBoundingClientRect().height - before.height;
-      scroller.style.overflowAnchor = anchor;
-    }
+    el.removeAttribute(MOUNTED_ATTR);
+    if (aboveView) holdPosition(scroller, anchor, target, pinned, prevOverflowAnchor);
     done++;
   }
   return done;
