@@ -4,6 +4,13 @@ import { getSession as getDeliverySession, sessionExists as deliverySessionExist
 import { listPlannedChatRuns, getPlannedChatRunDetail } from '../tasks/planned-chat-runs';
 import { parseBgTaskListWindow, windowBgTaskList } from '../tasks/bg-task-list-window';
 import { continuePlannedChat } from '../tasks/planned-chat-resume';
+import { activityTarget, matchesActivityTarget, ACTIVITY_SEND_ID, activitySendHash, findActivitySend, recordActivitySend,
+  markActivitySendUndispatched, isActivitySendUndispatched, beginActivitySendDispatch } from '../tasks/activity-target';
+import { listLiveRuntimes } from '../live-runtime-registry';
+
+function currentActivityTarget(task:NonNullable<ReturnType<typeof loadTask>>) {
+  return isImmutableCompletedAgentTask(task) ? null : activityTarget(task, listLiveRuntimes(), BackgroundTaskRunner.isRunning(task.id));
+}
 
 // src/gateway/routes/tasks.router.ts
 // Tasks, Background Tasks, Schedules, Error Response routes
@@ -535,7 +542,7 @@ router.get('/api/bg-tasks/:id', async (req, res) => {
   // Include evidence bus snapshot if available
   const bus = getEvidenceBusSnapshot(req.params.id);
   const evidenceBus = { ...bus, entries: chronologicalEvidence([...(bus?.entries || []), ...taskJournalNoteEvidence(task), ...taskHistoryDeliveries(task.id)]) };
-  res.json({ success: true, task, evidenceBus });
+  res.json({ success: true, task: { ...task, activityTarget: currentActivityTarget(task) }, evidenceBus });
 });
 
 // Evidence bus endpoint — returns the live bus for a task
@@ -1059,9 +1066,51 @@ router.post('/api/bg-tasks/:id/error-response', async (req: any, res: any) => {
 
 // Inject a user message into the task's session — lets the web UI chat directly with the task agent.
 // If the task is paused/needs_assistance, it also resumes it so the agent sees and responds to the message.
-router.post('/api/bg-tasks/:id/message', async (req: any, res: any) => {
+router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], async (req: any, res: any) => {
   const task = loadTask(req.params.id);
   if (!task) { res.status(404).json({ success: false, error: 'Task not found' }); return; }
+  if (/\/turn\/message\/?$/i.test(req.path) || Object.prototype.hasOwnProperty.call(req.body || {}, 'expectedActivity')) {
+    // Activity reply: one dispatch per clientSendId. Everything below is synchronous (no await) so a
+    // concurrent retry sees the receipt written before steerTask runs.
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const text = typeof body.message === 'string' ? body.message.trim() : '';
+    const sendId = body.clientSendId;
+    if (!text || text.length > 32000 || typeof sendId !== 'string' || !ACTIVITY_SEND_ID.test(sendId)
+        || !body.expectedActivity || typeof body.expectedActivity !== 'object'
+        || Object.keys(body).some(k => !['message','expectedActivity','clientSendId'].includes(k))) {
+      res.status(400).json({ success:false, error:'Expected a text reply, task target and send id.' }); return;
+    }
+    const hash = activitySendHash(text, body.expectedActivity);
+    const prior = findActivitySend(task, sendId);
+    // A pending receipt from a send whose recording failed in this process was never dispatched,
+    // so the promised identical retry may reserve it again. Any other pending receipt is uncertain.
+    const reclaim = !!prior && prior.status === 'pending' && prior.hash === hash && isActivitySendUndispatched(task.id, sendId, hash);
+    if (prior && !reclaim) {
+      if (prior.hash !== hash) { res.status(409).json({ success:false, code:'send_id_conflict', error:'This send id was already used for a different reply.' }); return; }
+      if (prior.status !== 'done') { res.status(409).json({ success:false, code:'delivery_uncertain', error:'This reply may already have been delivered. Check Activity before sending again.' }); return; }
+      res.status(prior.code || 200).json({ ...(prior.result || {}), duplicate:true }); return;
+    }
+    const current = currentActivityTarget(task);
+    if (!current || task.id !== req.params.id || !matchesActivityTarget(current,body.expectedActivity)) {
+      res.status(409).json({ success:false, error:'Task execution changed. Check Activity before sending.' }); return;
+    }
+    if (!recordActivitySend(task.id, { id:sendId, hash, status:'pending', at:Date.now() }, loadTask, saveTask, reclaim)) {
+      // Without a durable receipt a retry could dispatch twice, so nothing is sent. The write may still
+      // have landed (e.g. a failed read-back), so remember that this send was never dispatched.
+      markActivitySendUndispatched(task.id, sendId, hash);
+      res.status(503).json({ success:false, code:'send_not_recorded', error:'Could not record this reply, so it was not sent. Try again.' }); return;
+    }
+    beginActivitySendDispatch(task.id, sendId);
+    let steered;
+    try { steered = steerTask(task.id,text,{source:'task_panel',resumeAfterMessage:current.action==='resume'}); }
+    catch { // Partly applied: keep the receipt pending so retries report uncertainty instead of resending.
+      res.status(409).json({ success:false, code:'delivery_uncertain', error:'This reply may already have been delivered. Check Activity before sending again.' }); return;
+    }
+    const code = steered.success ? 200 : 409, result = { success:steered.success, action:current.action };
+    // If this write fails the pending receipt stays, so a retry reports delivery_uncertain, never resends.
+    recordActivitySend(task.id, { id:sendId, hash, status:'done', at:Date.now(), code, result }, loadTask, saveTask);
+    res.status(code).json(result); return;
+  }
   if (isImmutableCompletedAgentTask(task)) {
     res.status(409).json({ success: false, code: 'completed_agent_task_immutable', error: `Completed subagent task "${task.title}" cannot accept more work. Delegate the next milestone or follow-up as a new task.` });
     return;
