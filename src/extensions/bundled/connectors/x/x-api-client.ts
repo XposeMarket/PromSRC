@@ -277,7 +277,9 @@ export async function executeXApiTool(name: string, args: any): Promise<{ succes
       const data = await fetchXApi(path, {
         query: {
           query,
-          ...timelineQuery(args),
+          ...postQuery(args),
+          ...pickQuery(args, ['since_id', 'until_id', 'start_time', 'end_time']),
+          max_results: Math.max(10, clampMaxResults(args?.max_results, 25) ?? 25),
           next_token: args?.next_token || args?.pagination_token,
         },
       });
@@ -410,7 +412,7 @@ export async function executeXApiTool(name: string, args: any): Promise<{ succes
     ) {
       const targetUserId = numericId(args?.target_user_id || args?.user_id, 'target_user_id');
       const user = await getAuthenticatedXUser();
-      const action = name.includes('follow') ? 'following' : name.includes('mute') ? 'muting_users' : 'blocking';
+      const action = name.includes('follow') ? 'following' : name.includes('mute') ? 'muting' : 'blocking';
       const isDelete = name === X_API_UNFOLLOW_USER_TOOL_NAME || name === X_API_UNMUTE_USER_TOOL_NAME || name === X_API_UNBLOCK_USER_TOOL_NAME;
       const path = isDelete
         ? `/users/${encodeURIComponent(user.id)}/${action}/${encodeURIComponent(targetUserId)}`
@@ -461,10 +463,10 @@ export async function executeXApiTool(name: string, args: any): Promise<{ succes
     if (name === X_API_ADD_LIST_MEMBER_TOOL_NAME || name === X_API_REMOVE_LIST_MEMBER_TOOL_NAME) {
       const listId = numericId(args?.list_id, 'list_id');
       const userId = numericId(args?.user_id || args?.target_user_id, 'user_id');
-      const path = `/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`;
+      const path = `/lists/${encodeURIComponent(listId)}/members`;
       const data = name === X_API_ADD_LIST_MEMBER_TOOL_NAME
-        ? await fetchXApi(path, { method: 'POST' })
-        : await xApiDelete(path);
+        ? await fetchXApi(path, { method: 'POST', body: JSON.stringify({ user_id: userId }) })
+        : await xApiDelete(`${path}/${encodeURIComponent(userId)}`);
       return { success: true, tool: name, data };
     }
 
@@ -511,16 +513,16 @@ export async function executeXApiTool(name: string, args: any): Promise<{ succes
     }
 
     if (name === X_API_GET_PERSONALIZED_TRENDS_TOOL_NAME) {
-      const data = await fetchXApi('/trends/personalized', {
-        query: clampMaxResults(args?.max_results, 25) ? { max_results: clampMaxResults(args?.max_results, 25) } : {},
-      });
+      const data = await fetchXApi('/users/personalized_trends');
+      if (Array.isArray(data?.data)) data.data = data.data.slice(0, clampMaxResults(args?.max_results, 25));
       return { success: true, tool: name, data };
     }
 
     if (name === X_API_GET_DM_EVENTS_TOOL_NAME) {
       const data = await fetchXApi('/dm_events', {
         query: {
-          ...pickQuery(args, ['pagination_token', 'event_types', 'dm_event.fields', 'dm_event_fields', 'expansions', 'user.fields', 'tweet.fields']),
+          ...pickQuery(args, ['pagination_token', 'event_types', 'expansions', 'user.fields', 'tweet.fields']),
+          'dm_event.fields': args?.['dm_event.fields'] || args?.dm_event_fields,
           ...(clampMaxResults(args?.max_results, 25) ? { max_results: clampMaxResults(args?.max_results, 25) } : {}),
         },
       });

@@ -62,3 +62,20 @@
 .agent-pet-choice:hover { background: var(--prom-surface-secondary, rgba(127, 127, 127, 0.1)); }
 .agent-pet-choice.is-selected { border-color: var(--prom-accent, #4c8dff); color: var(--prom-text, inherit); }
 .agent-pet-choice:focus-visible { outline: 2px solid var(--prom-accent, #4c8dff); outline-offset: 2px; }
+
+/* Work summaries share the pet roster on both surfaces. */
+:is(#teams-canvas .team-house-wrap,#subagents-canvas .subagent-card) { width:min(100%,218px); min-width:0; box-sizing:border-box; text-align:center; }
+:is(.team-house-wrap,.subagent-card,.pm-team-tile):focus-visible { outline:2px solid var(--brand); outline-offset:3px; }
+.work-roster-meta { width:100%; display:grid; gap:5px; min-width:0; }
+.work-line { display:block; max-width:100%; min-width:0; white-space:normal; overflow-wrap:anywhere; color:var(--muted); font-size:13px; line-height:1.4; font-weight:400; }
+.work-line-0 { color:var(--text); font-weight:650; }
+.work-line-1 { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.pm-team-tile .work-line { margin-block:3px; }
+.pm-team-grid:has(.work-line) { grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:10px; }
+.pm-team-grid .pm-team-tile:has(.work-line) { display:grid; grid-template-columns:48px minmax(0,1fr); grid-auto-rows:min-content; text-align:left; align-items:start; padding:14px; gap:4px 12px; min-width:0; overflow-wrap:anywhere; }
+.pm-team-grid .pm-team-tile:has(.work-line) > :not(.pm-star,.pm-team-lead,.pm-subagent-robot) { grid-column:2; min-width:0; max-width:100%; justify-self:start; }
+.pm-team-grid .pm-team-tile :is(.pm-subagent-robot,.pm-team-lead) { grid-column:1; grid-row:1 / span 6; justify-self:center; }
+.pm-team-grid .pm-team-tile :is(.pm-team-tile-meta strong,.pm-team-name) { display:block; font-size:15px; white-space:normal; overflow-wrap:anywhere; padding-right:22px; }
+.pm-team-tile .work-line { color:var(--pm-muted); }
+.pm-team-tile .work-line-0 { color:var(--pm-text); }
+.pm-team-grid .pm-team-tile.is-roster-working .pm-pill { display:none; }
