@@ -300,7 +300,7 @@ function chunk(batch:Batch):Batch[] {
  * part was published and a later step failed (partial publication); when
  * nothing was published, spillParts throws instead.
  */
-export interface SpillResult { parts:Batch[]; published:Set<string>; error?:unknown }
+export interface SpillResult { parts:Batch[]; published:Set<string>; verified:Set<string>; error?:unknown }
 /**
  * Write a batch to verified recovery.
  * A batch above the recovery limit is chunked; it never blocks publication.
@@ -315,6 +315,9 @@ export function spillParts(root:string,batch:Batch,keepAt=false):SpillResult {
   const parts=Buffer.byteLength(text)>recoveryHooks.limit?chunk(batch):[batch];
   const staged:{id:string;file:string;tmp:string;text:string}[]=[];
   const published=new Set<string>();
+  // Renamed is not verified: a part whose read-back failed or mismatched is
+  // peer-visible but must never be the only copy a drain relies on.
+  const verified=new Set<string>();
   try {
     for(const part of parts){
       if(part!==batch){
@@ -330,16 +333,35 @@ export function spillParts(root:string,batch:Batch,keepAt=false):SpillResult {
     }
     for(const {id,file,tmp,text} of staged){
       try {fs.renameSync(tmp,file);}
-      catch(error){if(!published.size)throw error;return {parts,published,error};}
+      catch(error){if(!published.size)throw error;return {parts,published,verified,error};}
       published.add(id);
       let same:boolean;
       try {same=fs.readFileSync(file,'utf8')===text;}
-      catch(error){return {parts,published,error};}
-      if(!same)return {parts,published,error:Error('Pending registry verification failed')};
+      catch(error){return {parts,published,verified,error};}
+      if(!same)return {parts,published,verified,error:Error('Pending registry verification failed')};
+      verified.add(id);
     }
   } finally {for(const {tmp} of staged)remove(tmp);}
   if(parts.length>1)console.warn('[Resources] Pending registry batch above the recovery limit saved in chunks:',parts.length);
-  return {parts,published};
+  return {parts,published,verified};
+}
+/**
+ * Make a renamed own copy hold exactly its bytes again. A copy whose
+ * verification failed may be corrupt, unreadable or already gone. Memory is
+ * the source of truth: park a mismatched file (bytes kept as evidence) and
+ * republish the same id and order stamp. A peer that already replayed this
+ * id recorded it in `recovered`, so the republished copy is acknowledged on
+ * replay, never applied twice. True once the bytes on disk are verified.
+ */
+export function repairOwnCopy(root:string,batch:Batch):boolean {
+  const name=`.registry-pending-${batch.id}`;
+  let current:string|undefined;
+  try {current=fs.readFileSync(path.join(root,name),'utf8');}
+  catch(e:any){if(e?.code!=='ENOENT')return false;}
+  if(current===serialize(batch))return true;
+  if(current!==undefined&&!park(root,name,'invalid'))return false;
+  try {return spillParts(root,batch,true).verified.has(batch.id);}
+  catch {return false;}
 }
 /** spillParts that throws on any failure; the error carries the published names. */
 export function spill(root:string,batch:Batch,keepAt=false):string[] {

@@ -660,7 +660,8 @@ export type RestartOutcome =
   | 'handoff_started'  // warm handoff committed; this process drains then exits
   | 'handoff_aborted'  // warm handoff failed; this process keeps serving
   | 'exiting'          // full restart; this process exits shortly
-  | 'spawn_failed';    // full restart could not launch a replacement; still serving
+  | 'spawn_failed'     // full restart could not launch a replacement; still serving
+  | 'replacement_unconfirmed'; // listener already closed and no replacement proved it serves; this process exits (not serving)
 
 export function restartLeftProcessServing(outcome: unknown): boolean {
   return outcome === 'handoff_aborted' || outcome === 'spawn_failed';
@@ -1156,9 +1157,11 @@ function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | 
 
 /**
  * True when a /api/health body proves it was served by the replacement we
- * launched: the per-launch identity matches (tsx source or compiled), or, for
- * a compiled replacement that predates launch identities, the serving PID is
- * the direct child. Never accept this process or an unrelated listener.
+ * launched: the per-launch identity matches (tsx source, compiled or shell), or,
+ * for a compiled replacement that predates launch identities, the serving PID
+ * is the direct child. A shell launch has no PID to compare (the shell is not
+ * the gateway), so it needs the identity. Never accept this process or an
+ * unrelated listener.
  */
 export function isLaunchedReplacement(
   body: { pid?: unknown; launchId?: unknown } | null | undefined,
@@ -1167,9 +1170,9 @@ export function isLaunchedReplacement(
   const pid = Number(body?.pid);
   if (!(pid > 0) || pid === (launch.selfPid ?? process.pid)) return false;
   if (typeof body?.launchId === 'string' && body.launchId) return body.launchId === launch.launchId;
-  // Source mode always runs this code, which echoes the launch identity.
-  if (launch.mode === 'source') return false;
-  return launch.mode === 'compiled' ? pid === launch.childPid : true;
+  // Source mode always runs this code, which echoes the launch identity; a
+  // shell launch can be any listener. Only a legacy compiled child is matched by PID.
+  return launch.mode === 'compiled' && pid === launch.childPid;
 }
 
 function persistenceCodes(error: any): string {
@@ -1180,7 +1183,8 @@ function persistenceCodes(error: any): string {
 // The listener has already closed. An independent gateway has no parent to
 // launch its successor, even when local persistence failed. Confirm the new
 // listener, not just successful creation of a detached child.
-export async function confirmReplacement(root: string, timeoutMs = 30_000): Promise<{ servingPid: number; launcherPid?: number }> {
+export async function confirmReplacement(root: string,
+  timeoutMs = Math.max(1_000, Number(process.env.PROMETHEUS_RESTART_CONFIRM_TIMEOUT_MS) || 30_000)): Promise<{ servingPid: number; launcherPid?: number }> {
   const {child, entry, launchId} = spawnDetachedReplacementGateway(root, null);
   // Only a compiled entry is served by the direct child; tsx re-spawns Node.
   const mode = !entry ? 'shell' : entry.endsWith('.ts') ? 'source' : 'compiled';
@@ -1618,9 +1622,13 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     const ready = await confirmReplacement(root);
     console.log(`[lifecycle] Replacement ready (serving pid ${ready.servingPid}, launcher pid ${ready.launcherPid ?? 'n/a'}). Exiting old process...`);
   } catch (err: any) {
-    console.error(`[lifecycle] Failed to spawn new process: ${err.message}`);
-    console.error('[lifecycle] The gateway will NOT restart automatically. Manual restart required.');
-    return 'spawn_failed'; // Don't exit if spawn failed
+    // The listener closed in step 2, so this process is no longer serving.
+    // Staying alive would let a restart queue or watchdog treat it as still
+    // serving and launch again beside a replacement that is only slow.
+    console.error(`[lifecycle] Replacement not confirmed (replacement_unconfirmed): ${err.message}`);
+    console.error('[lifecycle] Listener already closed; exiting. If no gateway comes up, a manual restart is required.');
+    exitAfterOutputFlush(1);
+    return 'replacement_unconfirmed';
   }
 
   // Step 4: Exit current process.

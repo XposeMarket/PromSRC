@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch, repairOwnCopy } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -339,7 +339,9 @@ interface RegistryHolder {
   // and are staged from here, so a locked or never-written file can neither
   // reorder nor drop them. `written` is false for a chunk whose rename
   // failed: it exists only here until published or saved at exit.
-  ownCopies?: Map<string, { batch: Batch; written: boolean }>;
+  // `verified` is true only once the file read back byte for byte; a
+  // renamed but unverified copy is repaired before memory may be cleared.
+  ownCopies?: Map<string, { batch: Batch; written: boolean; verified: boolean }>;
 }
 const registryHolders = new Map<string, RegistryHolder>();
 const registryBackupChecked = new Set<string>();
@@ -922,14 +924,25 @@ export class ResourceStore {
     withCommit(this.rootDir, (other, pending) => this.publish(other, pending));
   }
 
-  private persistPrefix(): void {
-    // Map insertion order is spill order. A failed rename stops the entire
-    // suffix. A successful rename is peer-visible even if verification fails:
-    // never recreate a file that a peer may already have consumed.
+  /**
+   * Map insertion order is spill order. A failed rename stops the entire
+   * suffix. A renamed copy is peer-visible even if its verification failed;
+   * repair it in place from memory (same id and stamp, mismatched bytes
+   * parked), which a peer that already consumed it acknowledges via
+   * `recovered`. `strict` (drain/exit, about to drop memory) throws unless
+   * every own copy is verified.
+   */
+  private persistPrefix(strict = false): void {
     for (const entry of this.holder.ownCopies?.values() ?? []) {
-      if (entry.written) continue;
+      if (entry.verified) continue;
+      if (entry.written) {
+        entry.verified = repairOwnCopy(this.rootDir, entry.batch);
+        if (!entry.verified && strict) throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
+        continue;
+      }
       const result = spillParts(this.rootDir, entry.batch, true);
       entry.written = result.published.has(entry.batch.id);
+      entry.verified = result.verified.has(entry.batch.id);
       if (result.error !== undefined) throw result.error;
     }
   }
@@ -937,7 +950,15 @@ export class ResourceStore {
   savePending(): void {
     if (!this.dirty || !this.live) return;
     // Split partial drain writes too, so exit resumes the same IDs and stamps.
-    this.keepRecoveryCopy(false);
+    try { this.keepRecoveryCopy(false); }
+    catch (error) {
+      // Nothing split off (no part published): the edits are only in memory.
+      if (!emptyBatch(this.holder.changes!.batch(this.live.state))) throw error;
+    }
+    // H2: memory is cleared only after a commit or a VERIFIED copy of every
+    // own batch. A renamed copy that failed verification is repaired here or
+    // the drain fails with memory intact.
+    this.persistPrefix(true);
     this.holder.ownCopies = undefined;
     this.finishWrite();
     this.live = null;
@@ -973,7 +994,7 @@ export class ResourceStore {
    */
   private splitOff(result: SpillResult): void {
     const own = this.holder.ownCopies ??= new Map();
-    for (const part of result.parts) own.set(part.id, { batch: structuredClone(part), written: result.published.has(part.id) });
+    for (const part of result.parts) own.set(part.id, { batch: structuredClone(part), written: result.published.has(part.id), verified: result.verified.has(part.id) });
     this.holder.changes = new Changes(this.live!.state);
     if (result.error !== undefined) console.warn('[Resources] Registry recovery copy partly published; unpublished parts kept in memory.', { published: result.published.size, parts: result.parts.length });
   }
@@ -1060,10 +1081,15 @@ export class ResourceStore {
         // (locked, backing off, over capacity): retry later, keep the bytes.
         if (result === 'missing' && skipped.size) { skipped.add(name); continue; }
         // A real conflict: park it with its bytes for review.
-        if (mine && !mine.written) {
+        if (mine && !mine.verified) {
+          // Park only bytes known to be this batch: publish an unwritten copy,
+          // or repair a renamed but unverified one, from memory first.
           let names: string[];
-          try { names = spill(this.rootDir, mine.batch, true); }
-          catch (error: any) {
+          try {
+            if (!mine.written) names = spill(this.rootDir, mine.batch, true);
+            else if (repairOwnCopy(this.rootDir, mine.batch)) names = [name];
+            else throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
+          } catch (error: any) {
             console.error('[Resources] Conflicting registry recovery copy could not be saved; kept in memory.', { code: error?.code || 'WRITE_FAILED' });
             skipped.add(name); continue;
           }

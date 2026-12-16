@@ -26,6 +26,12 @@ async function run() {
   assert.equal(isLaunchedReplacement({ pid: 100 }, { ...launch, mode: 'compiled' }), true, 'legacy compiled child accepted by PID');
   assert.equal(isLaunchedReplacement({ pid: 200 }, { ...launch, mode: 'compiled' }), false);
   assert.equal(isLaunchedReplacement({ pid: 1, launchId: 'L1' }, { ...launch, mode: 'source' }), false, 'never this process');
+  // A shell launch (`prom gateway start`) has no comparable PID: any listener
+  // without our identity, e.g. a foreign gateway that kept the port, is rejected.
+  const shell = { launchId: 'L1', childPid: 777, selfPid: 123, mode: 'shell' as const };
+  assert.equal(isLaunchedReplacement({ pid: 99999 }, shell), false, 'foreign shell listener without identity rejected');
+  assert.equal(isLaunchedReplacement({ pid: 99999, launchId: 'OTHER' }, shell), false);
+  assert.equal(isLaunchedReplacement({ pid: 99999, launchId: 'L1' }, shell), true, 'shell replacement accepted by identity');
 
   const repoModules = path.resolve('node_modules');
   assert.ok(fs.existsSync(path.join(repoModules, 'tsx', 'dist', 'cli.mjs')), 'tsx CLI available');
@@ -50,13 +56,36 @@ http.createServer((req, res) => {
 }).listen(port, '127.0.0.1');
 `);
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('PROMETHEUS_') && k !== 'ELECTRON_RUN_AS_NODE'));
-    const host = spawn(process.execPath, ['--import', 'tsx', process.argv[1], 'host'], {
-      env: { ...env, PROMETHEUS_APP_ROOT: root, PROMETHEUS_DATA_DIR: root, PROMETHEUS_CONFIG_DIR: path.join(root, '.prometheus'),
-        PROMETHEUS_WORKSPACE_DIR: path.join(root, 'workspace'), PROMETHEUS_GATEWAY_PORT: String(port), PROMETHEUS_CLOSE_OLD_TERMINAL_ON_RESTART: '0' },
-      timeout: 60_000,
-    });
-    let logs = ''; for (const stream of [host.stdout, host.stderr]) stream.on('data', d => { logs += d; });
-    const [exit] = await once(host, 'close');
+    const runHost = async (extra: Record<string, string> = {}) => {
+      const host = spawn(process.execPath, ['--import', 'tsx', process.argv[1], 'host'], {
+        env: { ...env, PROMETHEUS_APP_ROOT: root, PROMETHEUS_DATA_DIR: root, PROMETHEUS_CONFIG_DIR: path.join(root, '.prometheus'),
+          PROMETHEUS_WORKSPACE_DIR: path.join(root, 'workspace'), PROMETHEUS_GATEWAY_PORT: String(port), PROMETHEUS_CLOSE_OLD_TERMINAL_ON_RESTART: '0', ...extra },
+        timeout: 60_000,
+      });
+      let out = ''; for (const stream of [host.stdout, host.stderr]) stream.on('data', d => { out += d; });
+      const started = Date.now();
+      const [code] = await once(host, 'close');
+      return { code, logs: out, ms: Date.now() - started };
+    };
+    const original = fs.readFileSync(entry, 'utf8');
+    // Replacement exits before it ever listens: the predecessor's listener is
+    // already closed, so it must exit non-zero with a non-serving outcome,
+    // never stay alive as "still serving" for a restart queue to relaunch.
+    fs.writeFileSync(entry, `const code: number = 3;\nprocess.exit(code);\n`);
+    const early = await runHost();
+    assert.equal(early.code, 1, early.logs);
+    assert.match(early.logs, /replacement_unconfirmed/, early.logs);
+    assert.doesNotMatch(early.logs, /Replacement ready/);
+    // Slow readiness: the replacement is alive but not listening before the
+    // confirmation deadline. Same outcome; the old process does not linger.
+    fs.writeFileSync(entry, `const wait: number = 4000;\nsetTimeout(() => process.exit(0), wait);\n`);
+    const slow = await runHost({ PROMETHEUS_RESTART_CONFIRM_TIMEOUT_MS: '1500' });
+    assert.equal(slow.code, 1, slow.logs);
+    assert.match(slow.logs, /replacement_unconfirmed\): Replacement readiness timed out/, slow.logs);
+    assert.ok(slow.ms < 30_000, `predecessor exited after the confirmation deadline, not the default 30 s (${slow.ms} ms)`);
+    await new Promise(resolve => setTimeout(resolve, 3000)); // let the slow child finish
+    fs.writeFileSync(entry, original);
+    const { code: exit, logs } = await runHost();
     assert.equal(exit, 0, logs);
     const ready = /Replacement ready \(serving pid (\d+), launcher pid (\d+)\)/.exec(logs);
     assert.ok(ready, logs);
@@ -66,7 +95,7 @@ http.createServer((req, res) => {
     assert.equal(served.pid, serving, 'confirmed the process that answered health');
     assert.equal(served.ppid, launcher, 'serving process is the tsx launcher child');
     assert.doesNotMatch(logs, /Manual restart required|timed out/);
-    console.log(`PASS source-mode restart confirmed serving pid ${serving} behind tsx launcher ${launcher}`);
+    console.log(`PASS source-mode restart confirmed serving pid ${serving} behind tsx launcher ${launcher}; early exit and slow readiness end as replacement_unconfirmed (exit 1)`);
   } finally {
     await new Promise(resolve => setTimeout(resolve, 2000));
     // Remove only the link (never its target) before deleting the temp tree.
