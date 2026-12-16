@@ -52,9 +52,16 @@ export function recordActivitySend(taskId:string, receipt:ActivitySendReceipt,
     const task = load(taskId);
     if (!task) return false;
     const rest = (Array.isArray(task.activitySendReceipts) ? task.activitySendReceipts : []).filter((r:ActivitySendReceipt) => r && r.id !== receipt.id);
-    task.activitySendReceipts = [...rest, receipt].slice(-ACTIVITY_RECEIPT_LIMIT);
+    const prior = findActivitySend(task, receipt.id);
+    if (prior && (receipt.status === 'pending' || prior.hash !== receipt.hash)) return false;
+    const seq = prior?.seq ?? (Math.max(0, ...rest.map((r:ActivitySendReceipt) => r.seq ?? 0)) + 1);
+    if (!Number.isSafeInteger(seq)) return false;
+    task.activitySendReceipts = [...rest, { ...receipt, seq }].slice(-ACTIVITY_RECEIPT_LIMIT);
     save(task);
-    return true;
+    const saved = load(taskId);
+    const kept = saved && findActivitySend(saved, receipt.id);
+    return !!kept && saved.id === taskId && kept.seq === seq && kept.hash === receipt.hash
+      && kept.status === receipt.status && kept.at === receipt.at;
   } catch {
     return false;
   }

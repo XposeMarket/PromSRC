@@ -1262,20 +1262,25 @@ export function createTask(params: {
 // recorded (e.g. the runner across an awaited step) would erase it and allow a second dispatch.
 // Every saved receipt is kept here per task (never evicted; at most ACTIVITY_RECEIPT_LIMIT each) and
 // merged into every load and save, newest version per send id winning.
-export type ActivitySendReceipt = { id: string; hash: string; status: 'pending' | 'done'; at: number; code?: number; result?: Record<string, unknown> };
+export type ActivitySendReceipt = { id: string; hash: string; status: 'pending' | 'done'; at: number; seq?: number; code?: number; result?: Record<string, unknown> };
 export const ACTIVITY_RECEIPT_LIMIT = 50;
 const activityReceiptsByTask = new Map<string, ActivitySendReceipt[]>();
 
 function mergeActivityReceipts(...lists: Array<ActivitySendReceipt[] | undefined>): ActivitySendReceipt[] {
   const byId = new Map<string, ActivitySendReceipt>();
   for (const list of lists) {
-    for (const r of Array.isArray(list) ? list : []) {
+    // Legacy arrays are already in retention order. Preserve that order on first read.
+    if (!Array.isArray(list)) continue;
+    for (const [index, r] of list.entries()) {
       if (!r || typeof r.id !== 'string' || !Number.isFinite(r.at)) continue;
+      const seq = r.seq && Number.isSafeInteger(r.seq) && r.seq > 0 ? r.seq : index + 1;
       const prior = byId.get(r.id);
-      if (!prior || r.at > prior.at || (r.at === prior.at && r.status === 'done')) byId.set(r.id, r);
+      if (!prior || seq > prior.seq! || (seq === prior.seq && prior.hash === r.hash && r.status === 'done')) {
+        byId.set(r.id, { ...r, seq });
+      }
     }
   }
-  return [...byId.values()].sort((a, b) => a.at - b.at).slice(-ACTIVITY_RECEIPT_LIMIT);
+  return [...byId.values()].sort((a, b) => a.seq! - b.seq!).slice(-ACTIVITY_RECEIPT_LIMIT);
 }
 
 /** Test hook: forget in-process receipts, as after a gateway restart. */
@@ -1305,6 +1310,16 @@ export function saveTask(task: TaskRecord): void {
   const receipts = mergeActivityReceipts(activityReceiptsByTask.get(task.id), task.activitySendReceipts);
   if (receipts.length) task.activitySendReceipts = receipts;
   writeFileAtomic(taskFilePath(task.id), JSON.stringify(task, null, 2));
+  // Verify new reservations on disk before caching: loadTask alone can mask a lost write.
+  const cached = activityReceiptsByTask.get(task.id);
+  const reservations = receipts.filter(r => r.status === 'pending' && !cached?.some(c => c.id === r.id && c.seq === r.seq));
+  if (reservations.length) {
+    const disk = JSON.parse(fs.readFileSync(taskFilePath(task.id), 'utf8')) as TaskRecord;
+    if (disk.id !== task.id || !reservations.every(r => disk.activitySendReceipts?.some(c =>
+      c.id === r.id && c.seq === r.seq && c.hash === r.hash && c.status === 'pending' && c.at === r.at))) {
+      throw new Error('Activity reservation not retained');
+    }
+  }
   // Only a receipt that reached disk counts; a failed write leaves the previous set.
   if (receipts.length) activityReceiptsByTask.set(task.id, receipts);
   upsertTaskSummary(task);

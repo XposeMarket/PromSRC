@@ -25,7 +25,7 @@ for(const status of ['complete','failed','cancelled','queued','stalled']) assert
 assert(!matchesActivityTarget(null,null));
 console.log('PASS exact execution, stale, remote, paused, ambiguous and terminal task targets');
 
-async function exercise() {
+async function exercise(capacity = false) {
   const express = require('express'), app = express();
   const {router} = require('../src/gateway/routes/tasks.router');
   const db = require('../src/gateway/tasks/task-store'), registry = require('../src/gateway/live-runtime-registry');
@@ -44,6 +44,37 @@ async function exercise() {
   const drain = () => registry.consumePendingRuntimeSteersForSession(`task_${t.id}`).length;
   try {
     const first = await read(); assert.equal(first.action,'steer');
+    if (capacity) {
+      const rec = db.loadTask(t.id), future = Date.now()+60000;
+      rec.activitySendReceipts = Array.from({length:50},(_,i)=>({id:`previous-${i}`,hash:'h',status:'done',at:future+i}));
+      db.saveTask(rec);
+      const request = {message:'Check',expectedActivity:first,clientSendId:nextId()};
+      const sent = await raw(request); assert.equal(sent.status,200,'clock correction must retain the reservation'); assert.equal(drain(),1);
+      db.resetActivityReceiptCacheForTests();
+      const replay = await raw(request); assert.equal(drain(),0,'clock correction must not duplicate a dispatch');
+      assert.equal(replay.status,sent.status); assert.deepEqual(replay.body,{...sent.body,duplicate:true});
+      const ids = () => db.loadTask(t.id).activitySendReceipts.map((r:any)=>r.id);
+      assert.deepEqual(ids(),[...Array.from({length:49},(_,i)=>`previous-${i+1}`),request.clientSendId]);
+      // A successful write that silently loses the pending row must not be masked by the cache.
+      const lost = {...request,clientSendId:nextId()}, write = fs.writeFileSync;
+      let dropped = false;
+      (fs as any).writeFileSync = (file:any,data:any,...args:any[]) => {
+        if (String(file).includes(t.id) && typeof data==='string' && data.includes(lost.clientSendId)) {
+          const snapshot = JSON.parse(data);
+          snapshot.activitySendReceipts = snapshot.activitySendReceipts.filter((r:any)=>r.id!==lost.clientSendId);
+          data = JSON.stringify(snapshot); dropped = true;
+        }
+        return (write as any)(file,data,...args);
+      };
+      let rejected;
+      try { rejected = await raw(lost); } finally { (fs as any).writeFileSync = write; }
+      assert(dropped); assert.equal(rejected.status,503); assert.equal(rejected.body.code,'send_not_recorded'); assert.equal(drain(),0);
+      assert.equal((await raw(lost)).status,200); assert.equal(drain(),1);
+      db.saveTask(rec); db.resetActivityReceiptCacheForTests();
+      assert.deepEqual(ids().slice(-2),[request.clientSendId,lost.clientSendId]); assert.equal(ids()[0],'previous-2');
+      console.log('PASS clock correction, insertion eviction, lost reservation and retry');
+      return;
+    }
     assert.equal(await post(undefined),400);
     registry.finishLiveRuntime(id); id = register();
     assert.equal(await post(first),409);
@@ -131,7 +162,9 @@ async function exercise() {
     console.log('PASS replacement runtime, missing target, single injection, send-id dedupe (retry, concurrent, conflict, restart, invalid), immutable completion');
   } finally {
     registry.finishLiveRuntime(id);server.closeAllConnections();await new Promise<void>(resolve=>server.close(resolve));
-    await new Promise(resolve=>setTimeout(resolve,300));fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
   }
 }
-exercise().then(()=>process.exit(0),error=>{console.error(error);process.exit(1)});
+exercise(true).then(()=>exercise()).finally(async()=>{
+  await new Promise(resolve=>setTimeout(resolve,300));
+  fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
+}).then(()=>process.exit(0),error=>{console.error(error);process.exit(1)});
