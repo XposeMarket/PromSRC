@@ -7,6 +7,7 @@ import { renderContentReview } from '../components/ContentReview.js';
 import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
 import { sendsChat } from '../features/chat/composer-keys.js';
 import { createPastedAttachments } from '../features/chat/pasted-attachments.js';
+import { mixedPasteChoice, offerPasteChoice } from '../features/chat/mixed-paste.js';
 import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle } from '../mobile/mobile-reasoning-summary-fold.js';
@@ -42536,6 +42537,7 @@ function syncChatAttachmentStackVisibility() {
 }
 
 function renderChatFilePills() {
+  document.querySelector('[data-use-paste-text]')?.remove();
   desktopChatRuntime(window.activeChatSessionId)?.replaceAttachments(pendingChatFiles);
   const staging = document.getElementById('chat-file-staging');
   if (!staging) return;
@@ -42698,9 +42700,14 @@ function handleChatPaste(event) {
   if (event.__promChatPasteHandled) return;
   const files = getClipboardAttachmentFiles(event.clipboardData);
   const pastedText = event.clipboardData?.getData?.('text/plain') || '';
+  const current = () => ({session:window.activeChatSessionId,input:document.getElementById('chat-input'),files:pendingChatFiles});
+  const choice = files.length && event.target === current().input ? mixedPasteChoice(pastedText.replace(/\r\n?/g,'\n'),event.target,current) : null;
   const stageClipboardFiles = (incoming) => {
     if (!incoming?.length) return;
-    stageFiles(incoming).catch((err) => {
+    const owner = window.activeChatSessionId;
+    stageFiles(incoming).then(added=>{
+      if (owner === window.activeChatSessionId) offerPasteChoice(choice,added,renderChatFilePills,showToast);
+    }).catch((err) => {
       showToast('Could not stage attachment', String(err?.message || err || 'Unknown clipboard error.'), 'error');
     });
     const videoCount = incoming.filter((file) => getClipboardFileKind(file) === 'video').length;
