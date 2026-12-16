@@ -972,6 +972,11 @@
       "name": "Verify GPT-6.2+ sends the stable system prompt as a leading developer item (Codex + compat) and drops flex",
       "run": "npx tsx src/providers/gpt62-instructions-layout.regression.ts",
       "seconds": 2
+    },
+    {
+      "name": "Verify task-turn bindings survive trimmed/alias/echo sync only from saved server rows, reject reordered steers, require final for terminal runs and keep system steers unbound (#1265)",
+      "run": ["npx tsx scripts/test-task-turn-projection.ts", "node scripts/test-task-turn-binding-sync.cjs"],
+      "seconds": 6
     }
   ]
 }

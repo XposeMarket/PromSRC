@@ -115,6 +115,44 @@ function mergeHistoryMetadataFromPrior(raw: any, prior: any): any {
   return next;
 }
 
+const TASK_TURN_PROTECTED_FIELDS = ['taskTurnRuntimeId', 'taskTurnStreamId', 'workflowPart', 'workflowStreamId',
+  'workflowGroupId', 'workflowBoundarySeq', 'steerEventId', 'clientSteerId', 'messageKind',
+  'interruptionCheckpoint', 'channel', 'liveTraceEntries', 'liveTraceCompacted', 'liveTraceTotalCount',
+  'visibility', 'private', 'hidden', 'internal', 'reasoningKind'];
+const turnRole = (m: any) => m?.role === 'assistant' || m?.role === 'ai' ? 'assistant' : m?.role === 'user' ? 'user' : '';
+const turnText = (m: any) => String(m?.content || '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Re-apply a task-turn binding only from a saved server row whose identity the
+ * caller already proved (key, canonical echo or same-reply join). Role aliases
+ * and whitespace are normalized; changed text never keeps the binding. The
+ * binding carries its row kind, visibility and trace so client copies cannot
+ * promote, publish or rewrite them. Client ids/trace are never trusted.
+ */
+function applyServerTurnBinding(target: any, server: any): any {
+  if (!target || typeof target !== 'object') return target;
+  const next: any = { ...target };
+  if (!server?.taskTurnRuntimeId || !server.taskTurnStreamId) return next;
+  if (!turnRole(server) || turnRole(server) !== turnRole(next) || !turnText(server) || turnText(server) !== turnText(next)) {
+    // Hidden/kind/trace fields of the saved row still win; only the binding drops.
+    delete next.taskTurnRuntimeId;
+    delete next.taskTurnStreamId;
+    return next;
+  }
+  for (const field of TASK_TURN_PROTECTED_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(server, field)) next[field] = server[field];
+    else delete next[field];
+  }
+  return next;
+}
+
+/** Prefer whichever side is a verified server binding when two copies collapse. */
+function collapseKeepingBinding(winner: any, other: any): any {
+  const merged = mergeHistoryMetadataFromPrior(winner, other);
+  const bound = winner?.taskTurnRuntimeId ? winner : other?.taskTurnRuntimeId ? other : null;
+  return bound ? applyServerTurnBinding(merged, bound) : merged;
+}
+
 function pruneCrossTurnTraceCopies(history: any[]): any[] {
   const firstOwner = new Map<string, { userGeneration: number; requestId: string }>();
   let userGeneration = 0;
@@ -202,7 +240,7 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       const prior = base[duplicateIndex];
       const priorSynthetic = /^mobile-request:/.test(String(prior?.messageId || ''));
       const canonical = priorSynthetic && !String(msg?.messageId || '') ? msg : prior;
-      base[duplicateIndex] = mergeHistoryMetadataFromPrior(canonical, canonical === msg ? prior : msg);
+      base[duplicateIndex] = collapseKeepingBinding(canonical, canonical === msg ? prior : msg);
     } else {
       base.push(msg);
       if (key) byKey.set(key, base.length - 1);
@@ -270,21 +308,13 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
           messageId: merged.messageId || (/^mobile-request:/.test(String(raw.messageId || '')) ? undefined : raw.messageId),
         }
       : raw;
+    // `merged` came from the saved row (key or canonical echo), so its identity
+    // is proven server-side. Keep the binding only if the incoming text and
+    // normalized role still match it; a changed or upload-only copy unbinds.
     if (serverTurn) {
-      if (serverTurn.content === raw.content && serverTurn.role === raw.role && historyMessageMergeKey(serverTurn) === historyMessageMergeKey(raw)) {
-        // A binding includes the original row kind and public trace. A compact
-        // client snapshot must not promote a steer to the opening request.
-        for (const field of ['taskTurnRuntimeId', 'taskTurnStreamId', 'workflowPart', 'workflowStreamId',
-          'workflowGroupId', 'workflowBoundarySeq', 'steerEventId', 'clientSteerId', 'messageKind',
-          'interruptionCheckpoint', 'channel', 'liveTraceEntries', 'liveTraceCompacted', 'liveTraceTotalCount',
-          'visibility', 'private', 'hidden', 'internal', 'reasoningKind']) {
-          if (Object.prototype.hasOwnProperty.call(serverTurn, field)) merged[field] = serverTurn[field];
-          else delete merged[field];
-        }
-      } else {
-        delete merged.taskTurnRuntimeId;
-        delete merged.taskTurnStreamId;
-      }
+      const sameText = turnText(serverTurn) === turnText(raw) && turnText(merged) === turnText(serverTurn);
+      merged = applyServerTurnBinding(sameText ? { ...merged, role: serverTurn.role } : merged,
+        sameText ? serverTurn : { ...serverTurn, content: '\u0000changed' });
     }
     if (isInterruptedAssistantMessage(raw)) {
       const rawTs = Number(raw?.timestamp || 0);
@@ -293,7 +323,7 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
     }
     const key = historyMessageMergeKey(merged);
     const duplicateIndex = key ? incomingByKey.get(key) : undefined;
-    if (duplicateIndex !== undefined) mergedIncoming[duplicateIndex] = mergeHistoryMetadataFromPrior(merged, mergedIncoming[duplicateIndex]);
+    if (duplicateIndex !== undefined) mergedIncoming[duplicateIndex] = collapseKeepingBinding(merged, mergedIncoming[duplicateIndex]);
     else { mergedIncoming.push(merged); if (key) incomingByKey.set(key, mergedIncoming.length - 1); }
   }
   const result = preserve ? [...base] : [...mergedIncoming];
@@ -309,7 +339,13 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       const message = mergedIncoming[index];
       let position = findIndex(message);
       if (position >= 0) {
-        result[position] = mergeHistoryMetadataFromPrior(message, result[position]);
+        const saved = result[position];
+        result[position] = mergeHistoryMetadataFromPrior(message, saved);
+        // The saved row is the only binding source; the incoming copy is not.
+        if (saved?.taskTurnRuntimeId) result[position] = applyServerTurnBinding(result[position], saved);
+        else if (result[position]?.taskTurnRuntimeId && !message?.taskTurnRuntimeId) {
+          delete result[position].taskTurnRuntimeId; delete result[position].taskTurnStreamId;
+        }
         continue;
       }
       const next = mergedIncoming.slice(index + 1).find((candidate) => findIndex(candidate) >= 0);
@@ -331,10 +367,13 @@ function mergeVisibleHistoryWithExistingMessageMetadata(
       if (echo) {
         const index = mergedIncoming.indexOf(echo);
         const position = result.indexOf(echo);
-        if (position >= 0) result[position] = mergeHistoryMetadataFromPrior({
-          ...echo,
-          clientRequestId: echo.clientRequestId || serverMessage.clientRequestId,
-        }, serverMessage);
+        if (position >= 0) {
+          const joined = mergeHistoryMetadataFromPrior({
+            ...echo,
+            clientRequestId: echo.clientRequestId || serverMessage.clientRequestId,
+          }, serverMessage);
+          result[position] = serverMessage?.taskTurnRuntimeId ? applyServerTurnBinding(joined, serverMessage) : joined;
+        }
         if (index >= 0) mergedIncoming[index] = result[position] ?? echo;
         represented.add(key);
         continue;

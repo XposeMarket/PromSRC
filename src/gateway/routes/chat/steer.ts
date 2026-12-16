@@ -135,7 +135,10 @@ export function applyChatSteer(
       const groupId = `chat_steer_${steer.event.id}`;
       const liveStream = getMainChatStream(sessionId);
       const streamLive = !!(liveStream && liveStream.active);
-      const taskTurnIdentity = liveStream?.active && liveStream.runtimeId === activeRuntime.id
+      // System (timer/automation) steers are not the user's turn: leave their
+      // boundary and steer rows unbound so task projections neither show nor
+      // reject them.
+      const taskTurnIdentity = internal.channel !== 'system' && liveStream?.active && liveStream.runtimeId === activeRuntime.id
         ? { taskTurnRuntimeId: activeRuntime.id, taskTurnStreamId: liveStream.streamId } : {};
       const boundarySeq = streamLive
         ? Math.max(0, Number(liveStream!.nextSeq || 1) - 1)
