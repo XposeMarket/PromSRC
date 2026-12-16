@@ -1,0 +1,31 @@
+.pm-drawer .pm-drawer-branch {
+  position: absolute; width: 1px; height: 1px; padding: 0; border: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.pm-drawer .pm-session-row:has(+ .pm-drawer-branch:focus-visible) .pm-branch-mark {
+  outline: 2px solid currentColor; outline-offset: 2px;
+}
+.pm-drawer .pm-session-time:has(> .pm-branch-mark),
+.pm-drawer .pm-session-row-meta:has(> .pm-branch-mark) {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 4px;
+}
+.pm-drawer .pm-branch-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; flex: none; position: relative; margin-inline-start: 15px;
+  color: var(--pm-gold, var(--brand)); cursor: pointer;
+}
+.pm-drawer .pm-branch-mark::before {
+  content: ''; position: absolute; inset: -12.5px -4px -12.5px -21px;
+}
+.pm-drawer .pm-branch-mark svg {
+  width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
+}
+dialog.pm-branch-detail {
+  margin: auto; padding: 20px; width: min(320px, 86vw); border-radius: 20px;
+  background: var(--pm-bg, Canvas); color: var(--pm-text, CanvasText); border: 1px solid #8885;
+  overflow-wrap: anywhere; box-sizing: border-box;
+}
+.pm-branch-detail::backdrop { background: #0007; }
+.pm-branch-detail code { display: block; margin: 10px 0 16px; color: var(--pm-gold, var(--brand)); }
+.pm-branch-detail button { width: 100%; min-height: 44px; color: inherit; background: #8882; border: none; border-radius: 12px; font: inherit; }

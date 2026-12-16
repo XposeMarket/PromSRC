@@ -92,7 +92,7 @@ import {
   type RuntimeSteerEvent,
 } from '../../live-runtime-registry';
 import { isLiveRunningRuntime, boundedPositiveInt, sanitizeHistoryForUiResponse, sessionProcessLogFromHistory, sanitizeProcessEntryForUi } from './shared';
-import { estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
+import { prepareMeterSkills, estimateStoredThreadFootprint, aggregateSessionModelUsage, buildContextWindowCurrentState } from './context-window';
 
 type QueueRecord = { id?: unknown; sessionId?: unknown; createdAt?: unknown };
 type RuntimeRecord = QueueRecord & { kind?: unknown; interruptedAt?: unknown; updatedAt?: unknown };
@@ -950,6 +950,10 @@ router.get('/api/sessions/:id/context-window', requireSafeSessionParam, async (r
       res.status(400).json({ error: 'Session id required' });
       return;
     }
+    // Share the sliced startup scan instead of blocking all requests on a cold catalog.
+    await prepareMeterSkills();
+    if (res.destroyed || res.writableEnded) return;
+
     const routeSnapshot = captureChatTurnRouteSnapshot(id).snapshot;
     const profile = routeSnapshot.contextProfile;
     const budget = routeSnapshot.contextBudget;

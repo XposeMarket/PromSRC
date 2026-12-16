@@ -123,6 +123,10 @@ import type { SkillsManager } from '../../skills-runtime/skills-manager';
 import { countJsonContainerChars } from '../../context/json-footprint';
 
 let _skillsManager: SkillsManager;
+export async function prepareMeterSkills(): Promise<void> {
+  await _skillsManager?.ensureCatalogReady?.();
+}
+
 export function configureContextWindowDependencies(deps: { skillsManager: SkillsManager }): void {
   _skillsManager = deps.skillsManager;
 }

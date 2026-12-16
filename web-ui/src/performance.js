@@ -98,6 +98,8 @@ if (!shouldBootMobile) {
 
 const MAX_EVENTS = 400;
 const events = [];
+const MAX_PERFORMANCE_MARKS_PER_NAME = 200;
+const performanceMarkCounts = new Map();
 const SAFE_STRING_KEYS = new Set(['traceId', 'clientRequestId', 'runtimeId', 'streamId', 'surface', 'telemetryId', 'toolCallId', 'toolFamily', 'toolName']);
 const SAFE_NUMBER_KEYS = new Set(['elapsedMs', 'durationMs', 'seq', 'count', 'size', 'bytes', 'eventCount', 'resultBytes', 'resultTokens', 'dispatchMs', 'executorMs', 'firstOutputMs', 'resultToModelMs', 'modelToVisibleMs', 'toolWallMs', 'transportMs', 'jsHeapUsedBytes', 'jsHeapTotalBytes', 'jsHeapLimitBytes', 'domNodes', 'longTaskMaxMs']);
 
@@ -130,7 +132,15 @@ export function markClientPerformance(name, details = {}) {
   events.push(entry);
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
   try {
-    performance.mark(`prom:${cleanName}`, { detail: safe });
+    const markName = `prom:${cleanName}`;
+    performance.mark(markName, { detail: safe });
+    // The performance timeline never evicts marks: renderer_sample alone left
+    // 78k entries after two days. `events` keeps the bounded history.
+    const count = (performanceMarkCounts.get(markName) || 0) + 1;
+    if (count > MAX_PERFORMANCE_MARKS_PER_NAME) {
+      performance.clearMarks(markName);
+      performanceMarkCounts.set(markName, 0);
+    } else performanceMarkCounts.set(markName, count);
   } catch {}
   // Only the already-scrubbed entry is published. This lets the context meter
   // react to current-turn tool token telemetry without exposing message/tool text.

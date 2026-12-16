@@ -123,8 +123,8 @@ export class Win32DesktopHelperClient {
       if (pilot) params = { ...params, overlay: 0 }; // Don't draw a second, unqualified cursor over an occluding window.
     }
     throwIfDesktopCancelled(signal);
-    const clicked = ['click','click_current','bg_click'].includes(method);
-    const cue = isCuaDesktopAgent() && visualEnabled && (clicked || ['scroll','scroll_current','drag','bg_scroll'].includes(method));
+    const clicked = ['click','click_current','bg_click'].includes(method) || (method === 'show_cursor_overlay' && params.clicked === 1);
+    const cue = isCuaDesktopAgent() && visualEnabled && (clicked || ['scroll','scroll_current','drag','bg_scroll','show_cursor_overlay'].includes(method));
     if(cue) params={...params,cua:pilot ? 2 : 1};
     const proc = this.ensureProcess();
     const id = this.nextId++;
@@ -335,6 +335,17 @@ export class Win32DesktopHelperClient {
       fromX: Math.floor(fromX), fromY: Math.floor(fromY),
       toX: Math.floor(toX), toY: Math.floor(toY),
       steps: Math.max(2, Math.min(100, Math.floor(steps || 20))),
+    }, signal);
+  }
+
+  /**
+   * Draw the Prom pointer on a target window without sending input (typing and
+   * UI Automation actions have no pointer of their own). The helper only draws it
+   * where that window is actually visible at the point.
+   */
+  async showCursor(x: number, y: number, opts: { handle?: number; clicked?: boolean } = {}, signal?: AbortSignal): Promise<void> {
+    await this.call('show_cursor_overlay', {
+      x: Math.round(x), y: Math.round(y), handle: Math.floor(Number(opts.handle) || 0), clicked: opts.clicked ? 1 : 0,
     }, signal);
   }
 

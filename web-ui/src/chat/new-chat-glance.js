@@ -119,6 +119,16 @@ export function renderNewChatGlanceHtml(glance = cache, { now = new Date() } = {
       <span class="pm-glance-copy"><b>${runningCount} running</b><small>${esc(runningNames(running, runningCount))}</small></span>
       <span class="pm-glance-chev">${ICON_CHEV}</span></button>`);
   }
+  const goals = Array.isArray(g.activeGoals) ? g.activeGoals : [];
+  if (goals.length) {
+    const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>';
+    const heading = `<span class="pm-glance-lead pm-glance-hand">${icon}</span>
+      <span class="pm-glance-copy"><b>${goals.length} active goal${goals.length === 1 ? '' : 's'}</b><small>${esc(goals[0].title)}</small></span>
+      <span class="pm-glance-chev">${ICON_CHEV}</span>`;
+    const link = (goal, body) => `<button class="pm-glance-row" type="button" data-glance-session="${esc(goal.sessionId)}">${body}</button>`;
+    rows.push(goals.length === 1 ? link(goals[0], heading) : `<details class="pm-glance-goals"><summary class="pm-glance-row">${heading}</summary>
+      <div>${goals.map(goal => link(goal, `<span>${esc(goal.title)}</span><span class="pm-glance-chev">${ICON_CHEV}</span>`)).join('')}</div></details>`);
+  }
   if (needsCount > 0) {
     rows.push(`<button class="pm-glance-row" type="button" data-glance-open="needs-you">
       <span class="pm-glance-lead pm-glance-hand">${ICON_HAND}</span>

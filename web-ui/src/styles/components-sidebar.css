@@ -1097,6 +1097,45 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-snooze-btn):
 }
 /* 100% is the ink's natural width; 100cqi is the available title width.
    With no overflow the gradient has zero length, even for an exact fit. */
+#sidebar .chat-session-item button.job-item-title {
+  appearance: none;
+  text-align: start;
+  cursor: pointer;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+}
+#sidebar .chat-session-item button.job-item-title:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  border-radius: 4px;
+  white-space: normal;
+}
+#sidebar button.job-item-title:focus-visible .sidebar-title-ink {
+  width: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  mask-image: none;
+}
+#sidebar .chat-session-item:is(.active, .is-needs-you) .sidebar-title-ink { font-weight: 600; }
+#sidebar .section-title { text-transform: none; letter-spacing: .012em; }
+#sidebar .brand .p1-ligature {
+  width: 34px;
+  height: 30px;
+  flex: none;
+  margin-inline: 3px;
+  color: var(--sidebar-text, var(--text));
+  transform: skewX(-12deg);
+}
+#sidebar .sidebar-section:is(#sidebar-pinned-section, #sidebar-projects-section, #sidebar-sessions-section) > .section-title {
+  margin-block-end: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sidebar-text, var(--text));
+}
 #sidebar .sidebar-title-ink {
   display: block;
   width: max-content;

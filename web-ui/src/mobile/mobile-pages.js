@@ -5951,6 +5951,10 @@ function _mobileMediaName(item, path) {
   return String(item?.file_name || item?.fileName || item?.name || item?.title || String(path || '').split(/[\\/]/).pop() || 'file').trim();
 }
 
+function _mobilePreviewAttr(url, video = false) {
+  return window.__promMobilePreviewAttrs?.(url, escapeHtml, video) || `src="${escapeHtml(url)}"`;
+}
+
 function _mobileMediaUrl(media, mode = 'inline') {
   if (media.dataUrl) return media.dataUrl;
   if (/^https?:\/\//i.test(media.path)) return media.path;
@@ -6987,10 +6991,10 @@ function _renderMobileGeneratedImageBatch(mediaList) {
     const src = _mobileMediaUrl(media, 'inline');
     const download = _mobileMediaUrl(media, 'download');
     const attrs = `data-pm-generated-thumb data-kind="image" data-src="${escapeHtml(src)}" data-download="${escapeHtml(download)}" data-name="${escapeHtml(media.name)}" data-path="${escapeHtml(media.path || '')}" data-index="${idx}"`;
-    return `<button type="button" class="pm-generated-image-thumb${idx === 0 ? ' selected' : ''}" ${attrs} aria-label="Show image ${idx + 1}" aria-pressed="${idx === 0 ? 'true' : 'false'}"><img src="${escapeHtml(src)}" alt="${escapeHtml(media.name)}" loading="lazy" decoding="async"><span>${idx + 1}</span></button>`;
+    return `<button type="button" class="pm-generated-image-thumb${idx === 0 ? ' selected' : ''}" ${attrs} aria-label="Show image ${idx + 1}" aria-pressed="${idx === 0 ? 'true' : 'false'}"><img ${_mobilePreviewAttr(src)} alt="${escapeHtml(media.name)}" loading="lazy" decoding="async"><span>${idx + 1}</span></button>`;
   }).join('')}</div>` : '';
   return `<div class="pm-generated-image-batch" data-count="${escapeHtml(String(list.length))}">
-    <button type="button" class="pm-generated-image-primary" ${primaryAttrs}><img src="${escapeHtml(firstSrc)}" alt="${escapeHtml(first.name)}" loading="lazy" decoding="async"></button>
+    <button type="button" class="pm-generated-image-primary" ${primaryAttrs}><img ${_mobilePreviewAttr(firstSrc)} alt="${escapeHtml(first.name)}" loading="lazy" decoding="async"></button>
     ${thumbs}
   </div>`;
 }
@@ -7111,10 +7115,10 @@ function _renderMobileMediaGallery(mediaList) {
     const meta = [media.provider, media.model, media.bytes ? _formatBytes(media.bytes) : ''].filter(Boolean).join(' · ');
     const attrs = `data-pm-media data-kind="${escapeHtml(media.kind)}" data-src="${escapeHtml(src)}" data-download="${escapeHtml(download)}" data-name="${escapeHtml(media.name)}" data-path="${escapeHtml(media.path || '')}" data-index="${idx}"`;
     if (media.kind === 'image') {
-      return `<button type="button" class="pm-media-card image" ${attrs}><img src="${escapeHtml(src)}" alt="${escapeHtml(media.name)}" loading="lazy"><span><strong>${escapeHtml(media.name)}</strong>${meta ? `<em>${escapeHtml(meta)}</em>` : ''}</span></button>`;
+      return `<button type="button" class="pm-media-card image" ${attrs}><img ${_mobilePreviewAttr(src)} alt="${escapeHtml(media.name)}" loading="lazy"><span><strong>${escapeHtml(media.name)}</strong>${meta ? `<em>${escapeHtml(meta)}</em>` : ''}</span></button>`;
     }
     if (media.kind === 'video') {
-      return `<button type="button" class="pm-media-card video" ${attrs}><video src="${escapeHtml(src)}" muted playsinline preload="none"></video><span class="pm-media-play">${ICONS.play}</span><span><strong>${escapeHtml(media.name)}</strong>${meta ? `<em>${escapeHtml(meta)}</em>` : ''}</span></button>`;
+      return `<button type="button" class="pm-media-card video" ${attrs}><video ${_mobilePreviewAttr(src, true)} muted playsinline preload="none"></video><span class="pm-media-play">${ICONS.play}</span><span><strong>${escapeHtml(media.name)}</strong>${meta ? `<em>${escapeHtml(meta)}</em>` : ''}</span></button>`;
     }
     return `<button type="button" class="pm-generated-file" ${attrs}><span class="pm-generated-file-icon">${ICONS.clipboard}</span><span class="pm-generated-file-info"><strong>${escapeHtml(media.name)}</strong><em>${escapeHtml(ext)} file${meta ? ` · ${escapeHtml(meta)}` : ''}</em></span></button>`;
   }).join('')}</div>` : '';
@@ -8090,9 +8094,11 @@ function _renderMobileFileChangesGroup(data, options = {}) {
   const label = String(options.label || '').trim();
   const checkpointAction = _renderMobileWorkspaceCheckpointAction(options.checkpoint || data.checkpoint);
   return `
-    <div class="pm-file-changes-card pm-file-changes-card--turn-summary">
+    <details class="p1-change-log"${options.expanded ? ' open' : ''}>
+      <summary>${label ? `${escapeHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</summary>
+      <div class="pm-file-changes-card pm-file-changes-card--turn-summary">
       <div class="pm-file-changes-head">
-        <strong>${label ? `${escapeHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</strong>
+        <strong>Changes</strong>
         <span class="pm-file-changes-actions">${checkpointAction}<span class="pm-file-changes-total"><em class="ins">+${data.summary.insertions}</em><em class="del">-${data.summary.deletions}</em></span></span>
       </div>
       <div class="pm-file-change-list">
@@ -8104,19 +8110,20 @@ function _renderMobileFileChangesGroup(data, options = {}) {
           </details>
         ` : ''}
       </div>
-    </div>
+      </div>
+    </details>
   `;
 }
 
 // Parent rows filter legacy worker groups before calling this.
-function _renderMobileFileChanges(fileChanges) {
+function _renderMobileFileChanges(fileChanges, { expanded = true } = {}) {
   const groups = _normalizeMobileFileChangeGroups(fileChanges);
   const checkpoint = _normalizeMobileWorkspaceCheckpoint(fileChanges?.checkpoint);
   if (groups.length) {
     // A top-level checkpoint only ever belongs to `main`, never to a position.
-    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
+    return `<div class="pm-file-changes-grouped">${groups.map((group) => _renderMobileFileChangesGroup(group.data, { expanded, label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges));
+  return _renderMobileFileChangesGroup(_normalizeMobileFileChanges(fileChanges), { expanded });
 }
 
 // Local copy via the authenticated gateway URL (origin + pairing token), with
@@ -10598,8 +10605,17 @@ function _wireMobileMediaCards(root = document) {
       ['kind', 'src', 'download', 'name', 'path', 'index'].forEach((field) => {
         primary.setAttribute(`data-${field}`, thumb.getAttribute(`data-${field}`) || '');
       });
-      primaryImage.src = thumb.getAttribute('data-src') || '';
-      primaryImage.alt = thumb.getAttribute('data-name') || '';
+      const replacement = primaryImage.cloneNode(false);
+      replacement.removeAttribute('src');
+      replacement.removeAttribute('data-src');
+      replacement.removeAttribute('data-pm-preview');
+      const target = thumb.getAttribute('data-src') || '';
+      if (thumb.querySelector('img')?.dataset.src) {
+        replacement.dataset.src = target;
+        replacement.dataset.pmPreview = '';
+      } else replacement.src = target;
+      primaryImage.replaceWith(replacement);
+      replacement.alt = thumb.getAttribute('data-name') || '';
       batch.querySelectorAll('[data-pm-generated-thumb]').forEach((candidate) => {
         const selected = candidate === thumb;
         candidate.classList.toggle('selected', selected);

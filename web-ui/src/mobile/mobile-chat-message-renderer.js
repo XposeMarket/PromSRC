@@ -253,7 +253,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     // final render, but do not surface the card while work is still running.
     // Parent rows show only their own edits (older clients saved worker groups
     // here); a worker's own sheet row renders its payload as-is.
-    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(sheet?.agentId ? m.fileChanges : transcriptFileChanges(m.fileChanges, __pmChat.activeSessionId));
+    if (!messageIsLive && canOwnMobileFileChanges(m)) inner += _renderMobileFileChanges(sheet?.agentId ? m.fileChanges : transcriptFileChanges(m.fileChanges, __pmChat.activeSessionId), { expanded: Boolean(sheet?.agentId) });
     inner += _renderMobileThreadLinkArtifacts(m);
     inner += _renderMobileGoalCompletionReport(m.goalCompletionReport);
     if (inner.endsWith(statusDividerHtml)) inner = inner.slice(0, -statusDividerHtml.length);

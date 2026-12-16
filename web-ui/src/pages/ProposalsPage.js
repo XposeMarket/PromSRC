@@ -1,4 +1,5 @@
 import { renderContentReview } from '../components/ContentReview.js';
+import { reviewFacts, reviewDiff } from '../components/proposal-review.js';
 
 /**
  * ProposalsPage.js - F3b Extract
@@ -141,7 +142,7 @@ function renderProposals(proposals, filter = getProposalFilterValue()) {
     const displayStatus = getDisplayStatus(proposal, statusColor, statusIcon);
     const files = Array.isArray(proposal.affectedFiles)
       ? proposal.affectedFiles.map((file) =>
-        `<span style="font-size:10px;background:var(--panel-2);padding:2px 6px;border-radius:4px;font-family:monospace;border:1px solid var(--line)">${escHtml(file.action)}: ${escHtml(file.path)}</span>`,
+        `<span style="font-size:12px;overflow-wrap:anywhere;max-width:100%;background:var(--panel-2);padding:3px 6px;border-radius:4px;font-family:monospace;border:1px solid var(--line)">${escHtml(file.action)}: ${escHtml(file.path)}</span>`,
       ).join(' ')
       : '';
     const executionSteps = Array.isArray(proposal.executionSteps)
@@ -181,21 +182,20 @@ function renderProposals(proposals, filter = getProposalFilterValue()) {
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
-            <span style="font-size:13px;font-weight:700;color:var(--fg)">${escHtml(proposal.title)}</span>
+            <span style="font-size:16px;font-weight:700;overflow-wrap:anywhere;color:var(--text)">${escHtml(proposal.title)}</span>
             <span style="font-size:10px;font-weight:700;color:${priorityBadgeColor};text-transform:uppercase;padding:1px 5px;border-radius:3px;border:1px solid ${priorityBadgeColor}">${escHtml(proposal.priority)}</span>
             <span style="font-size:10px;font-weight:700;color:${displayStatus.color};text-transform:uppercase">${displayStatus.icon} ${escHtml(displayStatus.label)}${executingSpinner}</span>
             <span style="font-size:10px;color:var(--muted)">${escHtml(proposal.type)}</span>
           </div>
-          <div style="font-size:12px;color:var(--fg);margin-bottom:6px;opacity:0.8">${escHtml(proposal.summary)}</div>${renderContentReview(proposal)}
+          <div style="font-size:14px;line-height:1.5;overflow-wrap:anywhere;margin-bottom:6px">${escHtml(proposal.summary)}</div>${renderContentReview(proposal)}
           ${files ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px">${files}</div>` : ''}
-          ${proposal.estimatedImpact ? `<div style="font-size:11px;color:var(--muted);margin-bottom:4px">Impact: ${escHtml(proposal.estimatedImpact)}</div>` : ''}
+          ${reviewFacts(proposal)}
           ${resultText && (isExecuted || isFailed) ? `<div style="font-size:11px;padding:6px 8px;border-radius:6px;background:${isFailed ? 'rgba(224,92,92,0.1)' : 'rgba(58,170,107,0.1)'};border:1px solid ${isFailed ? '#e05c5c44' : '#3aaa6b44'};margin-bottom:6px;color:var(--fg)">${escHtml(resultText.slice(0, 200))}${resultText.length > 200 ? '...' : ''}</div>` : ''}
           <div style="font-size:10px;color:var(--muted);margin-top:4px">
             Submitted: ${created}
             ${decided ? ` &bull; Decided: ${decided}` : ''}
             ${proposal.executorAgentId ? ` &bull; Executor: ${escHtml(proposal.executorAgentId)}` : ''}
           </div>
-          ${proposal.requiresBuild ? '<div style="font-size:10px;color:#e08b3a;margin-top:2px">Requires build</div>' : ''}
           ${proposal.executorTaskId && isExecuting ? `<div style="font-size:10px;color:${displayStatus.color};margin-top:4px">Task: <code style="font-family:monospace">${escHtml(proposal.executorTaskId)}</code>${displayStatus.label ? ` &bull; ${escHtml(displayStatus.label)}` : ''}</div>` : ''}
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;flex-shrink:0">
@@ -207,10 +207,10 @@ function renderProposals(proposals, filter = getProposalFilterValue()) {
           ${(isExecuted || isFailed) ? `<button onclick="jumpToProposalSession('${proposalSessionId}')" style="padding:5px 10px;font-size:11px;font-weight:600;border:1px solid var(--brand);border-radius:6px;background:transparent;color:var(--brand);cursor:pointer">View Session</button>` : ''}
         </div>
       </div>
-      <details style="margin-top:8px"><summary style="font-size:11px;color:var(--muted);cursor:pointer;user-select:none">View details &amp; plan</summary>
-        ${executionSteps ? `<div style="font-size:12px;margin-top:8px;padding:10px 12px;background:var(--panel-2);border-radius:6px;border:1px solid var(--line)"><div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted);margin-bottom:8px">Approved execution steps</div><ol style="margin:0;padding-left:18px;color:var(--fg);line-height:1.45">${executionSteps}</ol></div>` : ''}
+      <details style="margin-top:8px"><summary style="font-size:14px;font-weight:600;line-height:36px;cursor:pointer;user-select:none">View details &amp; plan</summary>
+        ${executionSteps ? `<div style="font-size:12px;margin-top:8px;padding:10px 12px;background:var(--panel-2);border-radius:6px;border:1px solid var(--line)"><div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted);margin-bottom:8px">Execution steps</div><ol style="margin:0;padding-left:18px;color:var(--fg);line-height:1.45">${executionSteps}</ol></div>` : ''}
         <div class="markdown-body proposal-detail-body" style="font-size:12px;margin-top:8px;padding:10px 12px;background:var(--panel-2);border-radius:6px;overflow:auto;max-height:400px">${renderMd(proposal.details || proposal.summary || '')}</div>
-        ${proposal.diffPreview ? `<pre style="font-size:10px;color:var(--fg);white-space:pre-wrap;margin-top:6px;padding:8px 10px;background:var(--panel-2);border-radius:6px;border:1px solid var(--line);overflow:auto;max-height:240px;font-family:'IBM Plex Mono',monospace;line-height:1.5">${escHtml(proposal.diffPreview)}</pre>` : ''}
+        ${reviewDiff(proposal)}
       </details>
     </div>`;
   }).join('');

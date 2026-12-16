@@ -131,7 +131,7 @@ try {
 
   // ── cancelled General confirmation ─────────────────────────────────────
   {
-    const { page, posts, errors } = await openSettings('system');
+    const { page, posts, errors } = await openSettings('chat');
     try {
       await page.focus('#settings-auto-settle-after');
       await page.keyboard.press('End');
@@ -293,11 +293,12 @@ try {
       // Re-edit both changes back to their starting values: the server already holds part of the
       // first save, so Save must stay available (review of 5eea453e4).
       await page.click('[data-pick="main"]');
-      await page.click('.sk-pop .sk-opt[data-provider="openai_codex"][data-model="gpt-5.5"]');
+      await page.click('.sk-pop .ep-tabs [data-id="openai_codex"]');
+      await page.click('.sk-pop .ep-model[data-provider="openai_codex"][data-model="gpt-5.5"]');
       await page.waitForTimeout(400);
       await page.evaluate(() => document.querySelector('[data-pick="brain:thought"]').click());
-      await page.waitForSelector('.sk-pop .sk-opt[data-provider="anthropic"][data-model="claude-sonnet-4-6"]');
-      await page.click('.sk-pop .sk-opt[data-provider="anthropic"][data-model="claude-sonnet-4-6"]');
+      await page.click('.sk-pop .ep-tabs [data-id="anthropic"]');
+      await page.click('.sk-pop .ep-model[data-provider="anthropic"][data-model="claude-sonnet-4-6"]');
       await page.waitForTimeout(400);
       const reverted = await bar(page);
       assert.equal(reverted.hidden, false, 're-edit back after a partial save: Save stays available');
@@ -326,8 +327,7 @@ try {
       await page.waitForSelector('[data-pick="amd:coordinator"]', { state: 'attached' });
       assert.match(await page.textContent('[data-pick="amd:coordinator"]'), /Personal/, 'row shows which account');
       await page.click('[data-pick="amd:coordinator"]');
-      await page.waitForSelector('.sk-pop [data-seg="pop-account"]');
-      await page.click('.sk-pop [data-seg="pop-account"] [data-value="work"]');
+      await page.selectOption('.sk-pop select[aria-label="Account"]', 'work');
       await page.waitForTimeout(300);
       assert.match((await bar(page)).text, /Team coordinator/);
       await page.keyboard.press('Escape');

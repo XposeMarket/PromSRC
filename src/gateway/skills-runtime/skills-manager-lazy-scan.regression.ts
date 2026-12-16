@@ -73,6 +73,32 @@ async function main() {
   for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r));
   assert.equal(eWarmed, -1, 'a warm overtaken by a synchronous scan must not publish its partial catalog');
   assert.equal(fixtures(e), 8);
+  const f = new SkillsManager(skillsDir);
+  let loads = 0;
+  const load = (f as any).loadSkillInto.bind(f);
+  (f as any).loadSkillInto = (...args: any[]) => { loads++; return load(...args); };
+  let finished = 0;
+  f.warmInBackground(() => { finished++; }, 0);
+  const readers = Array.from({ length: 6 }, async () => {
+    await f.ensureCatalogReady();
+    assert.ok(f.hasScanned());
+    return f.buildTurnContext('');
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.hasScanned(), false);
+  assert.ok(loads <= 1, 'at most one package per slice, including hidden directory skips');
+  const hints = await Promise.all(readers);
+  assert.equal(loads, 8);
+  assert.equal(finished, 1);
+  assert.ok(hints.every(h => h === d.buildTurnContext('')));
+  assert.equal(fixtures(f), 8);
+  const g = new SkillsManager(skillsDir);
+  g.warmInBackground(undefined, 0);
+  const ready = g.ensureCatalogReady();
+  assert.equal(fixtures(g), 8);
+  await ready;
+  assert.equal(fixtures(g), 8);
+
 
   console.log('skills-manager-lazy-scan regression: ok');
 }

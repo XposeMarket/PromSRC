@@ -23,7 +23,10 @@
 .ep-row .ep-model {justify-content:flex-start;flex:1;min-width:0;height:100%;gap:9px}
 .ep-title {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
 .ep-check,.ep-star,.ep-hint,.ep-rail button[aria-pressed=true] {color:var(--brand)}
-.ep-meter {opacity:0;transition:opacity .13s}
+.ep-meter {opacity:.78;transition:opacity .13s;flex-shrink:0}
+.ep-meter .ep-bar[aria-pressed=true] i {outline:1px solid currentColor;outline-offset:2px}
+.ep-hint:empty {display:none}
+.ep-hint {white-space:nowrap}
 .ep-row:hover .ep-meter,.ep-row:focus-within .ep-meter {opacity:1}
 .ep-row:not(:hover):not(:focus-within) .ep-hint {display:none}
 .ep-meter .ep-bar {width:15px;height:34px;align-items:flex-end;padding-bottom:8px}

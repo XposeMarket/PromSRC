@@ -68,7 +68,7 @@ function attr(value) {
 export function resolveWorkspaceFileLinks(html, toUrl) {
   const source = String(html || '');
   if (!source.includes('<a')) return source;
-  return source.replace(/<a\b([^>]*?)\shref="([^"]*)"([^>]*)>/gi, (match, before, href, after) => {
+  const resolved = source.replace(/<a\b([^>]*?)\shref="([^"]*)"([^>]*)>/gi, (match, before, href, after) => {
     if (/\sdata-workspace-file=/i.test(match)) return match;
     const path = workspaceFilePathFromHref(href);
     if (!path) return match;
@@ -79,4 +79,11 @@ export function resolveWorkspaceFileLinks(html, toUrl) {
     url = url.replace(/([?&])pt=[^&#]*&?/g, '$1').replace(/[?&](?=#|$)/, '');
     return `<a${before} href="${attr(url || href.replace(/&amp;/g, '&'))}" data-workspace-file="${attr(path)}"${after}>`;
   });
+  // Only standalone file links; never break a sentence, a table or an image link.
+  return resolved.replace(/(<p\b[^>]*>\s*)<a(\s[^>]*?\sdata-workspace-file="([^"]+)"[^>]*)>([^<>]+)<\/a>(?=\s*<\/p>)/gi,
+    (match, start, attrs, file, text) => {
+      const extension = /\.([a-z0-9]{1,8})$/i.exec(file)?.[1]?.toUpperCase();
+      if (/\sdata-result-type=/i.test(start)) return match;
+      return `${start.replace(/^<p/i, `<p data-result-type="${extension || 'File'}"`)}<a${attrs}>${text}</a>`;
+    });
 }

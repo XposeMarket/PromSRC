@@ -4484,6 +4484,11 @@ Do not produce prose. Use the canonical thread tool now.` });
         : recovery.cause === 'invalid_tool_json'
           ? `A tool call arrived with broken arguments; retrying with a smaller call (${recovery.attempt}/2).`
           : `The model returned an incomplete response (${recovery.cause || recovery.reason}); continuing with tools available (${recovery.attempt}/2).` });
+      if (recovery.reason === 'empty_response') {
+        // Space retries of an empty generation; never replay the preceding tools.
+        await new Promise<void>(resolve => setTimeout(resolve, 500 * recovery.attempt));
+        if (abortSignal?.aborted) return { type: 'execute', text: '', toolResults: allToolResults };
+      }
       appendRecoveryTurn(messages, response, recovery.prompt);
       continue;
     }
@@ -4491,6 +4496,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       return {
         type: 'execute',
         terminalFailure: 'missing_final', noResultFailure: allToolResults.length ? undefined : 'missing_final',
+        emptyResponseExhausted: recovery.reason === 'empty_response',
         text: await finishDegradedTurn(recovery.reason, recovery.cause, response?.content || lastPartialText),
         reasoningSummary: normalizeReasoningSummary(allReasoningSummary),
         toolResults: allToolResults.length ? allToolResults : undefined,

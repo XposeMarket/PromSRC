@@ -3,6 +3,10 @@
 // Otherwise stays out of the way so the desktop UI is untouched.
 
 import { installChatImagePreview } from './mobile-chat-image-preview.js';
+import { previewAttrs } from './inline-previews.js';
+// The mobile entry owns media scheduling; API-only consumers need no DOM hooks.
+if (typeof window !== 'undefined' && isMobileRoute()) window.__promMobilePreviewAttrs = previewAttrs;
+
 import { markClientPerformance } from '../performance.js';
 
 import { createMobileShell, invalidateMobileDrawerSessions } from './mobile-shell.js';

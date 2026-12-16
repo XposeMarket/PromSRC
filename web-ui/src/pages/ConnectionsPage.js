@@ -1,5 +1,6 @@
 import { openConnectFlow } from '../features/connectors/connect-flow.js';
 import { mountConnectorAccounts } from '../features/connectors/connector-accounts-ui.js';
+import { connectorToolDisplay } from '../features/connectors/connector-tool-availability.js';
 import { postJson as connectionOwnerPost } from '../features/secure-access/secure-access-core.js';
 /**
  * ConnectionsPage.js
@@ -611,12 +612,16 @@ function openConnectorView(id) {
         ${canManageToolAvailability ? `<button class="cv-btn-connect" onclick="saveConnectorToolAvailability(decodeURIComponent('${encodedConnectionId}'), this)" style="margin-top:9px;background:var(--panel-2);color:var(--text);border:1px solid var(--line)">Save tool access</button>` : ''}
       `;
     } else if (tools.length) {
+      // Registered-but-unavailable tools (e.g. connector_slack_search) are not
+      // something connecting unlocks: list them separately as unavailable.
+      const { unlockable, unavailable } = connectorToolDisplay(tools);
       aiToolsEl.style.display = '';
       aiToolsEl.innerHTML = `
-        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">AI Tools (connect to unlock)</div>
-        <div style="display:flex;flex-wrap:wrap;gap:5px;opacity:0.45">
-          ${tools.map((tool) => `<code style="font-size:10.5px;background:var(--panel-2);border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--text-2)">${escHtml(tool)}</code>`).join('')}
-        </div>
+        ${unlockable.length ? `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">AI Tools (connect to unlock)</div>
+        <div data-connector-unlock-tools style="display:flex;flex-wrap:wrap;gap:5px;opacity:0.45">
+          ${unlockable.map((tool) => `<code style="font-size:10.5px;background:var(--panel-2);border:1px solid var(--line);border-radius:5px;padding:2px 7px;color:var(--text-2)">${escHtml(tool)}</code>`).join('')}
+        </div>` : ''}
+        ${unavailable.length ? `<div data-connector-unavailable-tools style="margin-top:8px;font-size:11px;color:var(--muted);line-height:1.45">${unavailable.map(({ tool, reason }) => `<div><code style="font-size:10.5px;color:var(--text-2);text-decoration:line-through">${escHtml(tool)}</code> · not available: ${escHtml(reason)}</div>`).join('')}</div>` : ''}
       `;
     } else {
       aiToolsEl.style.display = 'none';

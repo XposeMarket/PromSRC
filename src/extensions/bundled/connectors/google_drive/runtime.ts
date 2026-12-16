@@ -46,7 +46,7 @@ const ext: PrometheusExtensionDefinition = {
 
     api.registerTool({
       name: 'connector_gdrive_read_file',
-      description: '[Google Drive] Read the text content of a file (Google Docs exported as plain text, or raw text files). Not for binary files.',
+      description: '[Google Drive] Read the text content of a file (Docs and Slides as plain text, Sheets as first-sheet CSV only, or raw text files). Not for binary files.',
       parameters: { type: 'object', required: ['file_id'], properties: { file_id: { type: 'string', description: 'Google Drive file ID' } } },
       connectorId: ID, capability: 'drive',
       execute: (args: any) => withConn(async (c) => {

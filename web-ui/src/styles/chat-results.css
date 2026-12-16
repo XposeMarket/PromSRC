@@ -1,0 +1,59 @@
+/* P1 hierarchy. Keep content, focus and state colors owned by the active theme. */
+#sidebar .sidebar-top { container-type:inline-size }
+#sidebar .sidebar-top .brand {display:flex;align-items:center;gap:7px;width:auto;min-width:0;color:var(--text)}
+#sidebar :is(.nav-item,.job-item-title,.sidebar-title-ink,.project-chat-project-name) {font-size:13px;letter-spacing:-.01em}
+#sidebar :is(.nav-item,.job-item,.chat-session-item) {border-radius:9px}
+#sidebar :is(.job-item-title,.project-chat-project-name) {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#prom-multi-chat-tabs .prom-multi-chat-tab-title {font-size:13px;font-weight:500}
+#prom-multi-chat-tabs .prom-multi-chat-tab[aria-selected=true] {box-shadow:inset 0 -2px var(--brand)}
+body .app .chat-input-area.ea-minimal-composer {border-radius:21px;border-color:color-mix(in srgb,var(--text) 14%,transparent)}
+body .app .chat-input-area.ea-minimal-composer:focus-within {border-color:color-mix(in srgb,var(--brand) 58%,transparent)}
+#chat-input {letter-spacing:-.01em}
+#chat-messages .msg.user .msg-body, #pm-chat-thread .pm-msg.from-user .pm-bubble {border-radius:20px 20px 5px 20px;box-shadow:none}
+#chat-messages .msg .markdown-body p {letter-spacing:-.01em}
+#pm-chat-thread .pm-msg .markdown-body p {font-size:16px;line-height:1.48}
+:is(#chat-messages,#pm-chat-thread) :is(.assistant-work-timer,.pm-work-timer) {font-weight:450;color:color-mix(in srgb,var(--text) 38%,var(--muted))}
+:is(#chat-messages,#pm-chat-thread) .markdown-body p[data-result-type] > a[data-workspace-file] {
+  display:flex;align-items:center;gap:13px;width:min(100%,425px);box-sizing:border-box;min-height:68px;
+  padding:12px 16px;padding-inline-start:74px;border-radius:15px;border:1px solid color-mix(in srgb,var(--text) 13%,transparent);
+  background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text);text-decoration:none;
+  font-size:15px;font-weight:550;line-height:1.35;overflow-wrap:anywhere;white-space:normal;
+}
+:is(#chat-messages,#pm-chat-thread) .markdown-body p[data-result-type] {position:relative}
+:is(#chat-messages,#pm-chat-thread) .markdown-body p[data-result-type]::before {
+  position:absolute;inset-inline-start:14px;top:50%;transform:translateY(-50%);pointer-events:none;max-width:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  content:attr(data-result-type);color:var(--brand);font:600 11px/1.3 system-ui;letter-spacing:.035em;
+  border:1px solid currentColor;border-radius:6px;padding:9px 5px;flex:none;min-width:24px;text-align:center;
+}
+:is(#chat-messages,#pm-chat-thread) .markdown-body p[data-result-type] > a::after {content:'↗';font-size:20px;font-weight:400;margin-inline-start:auto;color:var(--muted)}
+:is(#chat-messages,#pm-chat-thread) .markdown-body p[data-result-type] > a:hover {border-color:var(--brand)}
+.p1-change-log {min-width:0;max-width:100%;margin-block:4px}
+.p1-change-log > summary {display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;min-height:34px;color:var(--muted);font-size:13px;cursor:pointer;overflow-wrap:anywhere;list-style:none}
+.p1-change-log > summary::-webkit-details-marker {display:none}
+.p1-change-log > summary::after {content:'';width:6px;height:6px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);flex:none}
+.p1-change-log[open] > summary::after {transform:rotate(135deg)}
+.p1-change-log > summary:hover {color:var(--text)}
+:is(.p1-change-log > summary,p[data-result-type] > a,#sidebar button,.ep-picker button):focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+@media (pointer:coarse) { .p1-change-log > summary,#pm-chat-thread .pm-work-timer--expandable {min-height:44px} }
+/* Keep scrolling visual actions below the chat header, not inside its controls. */
+#pm-chat-thread .p1-change-log > summary {color:var(--pm-muted);min-height:44px}
+#pm-chat-thread .markdown-body p[data-result-type] > a[data-workspace-file] {color:var(--pm-text)!important;background:color-mix(in srgb,var(--pm-text) 6%,var(--pm-bg))!important;border:1px solid color-mix(in srgb,var(--pm-text) 14%,transparent)!important}
+:is(#pm-chat-thread,#chat-messages) .markdown-body p[data-result-type] > a[data-workspace-file] {text-decoration:none!important}
+html body #mobile-root #pm-app #pm-page:has(#pm-chat-thread) header.pm-header.pm-header-hide-brand {background:var(--pm-bg)!important;isolation:isolate!important;z-index:100!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html body #mobile-root #pm-app #pm-page:has(#pm-chat-thread) header.pm-header::before {content:'';position:absolute;inset:0;background:var(--pm-bg)!important;pointer-events:none;z-index:-1}
+#chat-messages .p1-change-log .file-changes-card,#pm-chat-thread .p1-change-log .pm-file-changes-card {background:color-mix(in srgb,currentColor 4%,transparent);border-color:color-mix(in srgb,currentColor 12%,transparent);border-radius:13px}
+/* Palette themes can switch tone without remounting the transcript. */
+html[data-tone=light] body #chat-messages .msg.user .msg-body {background:color-mix(in srgb,var(--brand) 10%,var(--bg))!important;color:var(--text)!important}
+html[data-tone=light] body #chat-messages .msg.user .msg-content,html body #chat-messages .markdown-body p[data-result-type] > a[data-workspace-file] {color:var(--text)!important}
+body #pm-chat-thread .p1-change-log > summary {color:color-mix(in srgb,var(--pm-text) 32%,var(--pm-muted))}
+
+/* A user message is a filled surface, not an outlined control. Legacy themes
+   also draw rings with inset shadows and decorative pseudo-elements. */
+html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble) {
+  border:0!important;
+  box-shadow:none!important;
+}
+html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble)::before,
+html:root body :is(#chat-view, #pm-app, .background-agent-side-messages, .side-chat-messages, .pm-agent-chat-page) :is(.msg.user .msg-body, .pm-msg.from-user .pm-bubble)::after {
+  content:none!important;
+}
