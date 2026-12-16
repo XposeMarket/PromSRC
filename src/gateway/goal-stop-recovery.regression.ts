@@ -2,20 +2,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getConfig } from '../config/config';
-import { handleMainChatGoalCommand, finalizeMainChatGoalCrashRecovery, canAutomaticallyResumeMainChatGoal } from './main-chat-goals';
-import { getMainChatGoal, updateMainChatGoal, flushSession } from './session';
-import { registerLiveRuntime, finishLiveRuntime } from './live-runtime-registry';
-import { MainChatTimerRunner } from './timers/timer-runner';
-import { createMainChatTimer, listMainChatTimers, updateMainChatTimer } from './timers/timer-store';
 
+// Storage is redirected through env BEFORE any gateway module loads:
+// session.ts resolves SESSION_DIR once at import time, so patching
+// getConfigDir afterwards wrote these test sessions into the real store.
 async function main(): Promise<void> {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-stop-recovery-'));
-const config = getConfig();
-const originalDir = config.getConfigDir;
-config.getConfigDir = () => dir;
+const previousData = process.env.PROMETHEUS_DATA_DIR;
+const previousWorkspace = process.env.PROMETHEUS_WORKSPACE_DIR;
+process.env.PROMETHEUS_DATA_DIR = dir;
+process.env.PROMETHEUS_WORKSPACE_DIR = dir;
+const sessionId = `goal-stop-${Date.now()}`;
 try {
-  const sessionId = `goal-stop-${Date.now()}`;
+  const { getConfig } = await import('../config/config');
+  // session before main-chat-goals: the two import each other, and loading
+  // main-chat-goals first leaves it with an unfinished session binding.
+  const { getMainChatGoal, updateMainChatGoal, flushSession, getSessionStorageDirectory } = await import('./session');
+  const { handleMainChatGoalCommand, finalizeMainChatGoalCrashRecovery, canAutomaticallyResumeMainChatGoal } = await import('./main-chat-goals');
+  const { registerLiveRuntime, finishLiveRuntime } = await import('./live-runtime-registry');
+  const { MainChatTimerRunner } = await import('./timers/timer-runner');
+  const { createMainChatTimer, listMainChatTimers, updateMainChatTimer } = await import('./timers/timer-store');
+  assert.ok(path.resolve(getConfig().getConfigDir()).startsWith(path.resolve(dir)), 'config dir must be the temp root');
+
   const started = handleMainChatGoalCommand(sessionId, '/goal Verify the pending changes');
   assert.equal(started.goal?.status, 'active');
   const runtimeId = registerLiveRuntime({ kind: 'main_chat_goal', sessionId, label: 'Regression goal', abortSignal: { aborted: false } });
@@ -50,9 +58,16 @@ try {
   const newTimer = createMainChatTimer({ sessionId, instruction: 'Verify resumed work', dueAt: new Date(0), origin: { goalId: started.goal!.id } });
   await (runner as any).fireTimer(newTimer);
   assert.equal(fired, 2, 'Explicit resume permits new continuation timer');
+  flushSession(sessionId);
+
+  // Isolation guard: the session file must live under the temp root only.
+  const sessionDir = getSessionStorageDirectory();
+  assert.ok(fs.existsSync(path.join(sessionDir, `${sessionId}.json`)), 'test session must be written to the temp store');
+  assert.ok(path.resolve(sessionDir).startsWith(path.resolve(dir)), `session dir escaped the temp root: ${sessionDir}`);
   console.log('goal-stop-recovery regression PASS');
 } finally {
-  config.getConfigDir = originalDir;
+  if (previousData === undefined) delete process.env.PROMETHEUS_DATA_DIR; else process.env.PROMETHEUS_DATA_DIR = previousData;
+  if (previousWorkspace === undefined) delete process.env.PROMETHEUS_WORKSPACE_DIR; else process.env.PROMETHEUS_WORKSPACE_DIR = previousWorkspace;
   fs.rmSync(dir, { recursive: true, force: true });
 }
 }
