@@ -17,6 +17,7 @@
  *   Then deletes the file so subsequent boots are normal
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DEFAULT_GATEWAY_PORT, getRuntimeGatewayPort } from '../config/gateway-port.js';
@@ -301,6 +302,13 @@ export function shouldClosePreviousTerminalAfterRestart(ctx: RestartContext): bo
 const { checkCompiledBuildFreshness } = require('../../electron/compiled-build-freshness.js') as {
   checkCompiledBuildFreshness(rootDir: string): { fresh: boolean; reason: string; checkMs: number };
 };
+
+// require() (not dynamic import()) so handoff/shutdown drains the SAME resource
+// registry instance the running gateway writes to; a dynamic import() under tsx
+// would load a second resource-store whose pending writes are empty.
+function loadResourceStore(): typeof import('./resources/resource-store') {
+  return require('./resources/resource-store') as typeof import('./resources/resource-store');
+}
 
 function resolveDirectGatewayLaunch(root: string): { entry: string; args: string[] } | null {
   const sourceEntry = path.join(root, 'src', 'gateway', 'server-v2.ts');
@@ -652,7 +660,8 @@ export type RestartOutcome =
   | 'handoff_started'  // warm handoff committed; this process drains then exits
   | 'handoff_aborted'  // warm handoff failed; this process keeps serving
   | 'exiting'          // full restart; this process exits shortly
-  | 'spawn_failed';    // full restart could not launch a replacement; still serving
+  | 'spawn_failed'     // full restart could not launch a replacement; still serving
+  | 'replacement_unconfirmed'; // listener already closed and no replacement proved it serves; this process exits (not serving)
 
 export function restartLeftProcessServing(outcome: unknown): boolean {
   return outcome === 'handoff_aborted' || outcome === 'spawn_failed';
@@ -982,7 +991,7 @@ function armHandoffForceExit(maxDrainMs: number): void {
   setLongTimeout(() => {
     console.error(`[lifecycle] Draining gateway is still alive ${Math.round((maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS) / 60_000)} min after its listener closed (drain cap ${Math.round(maxDrainMs / 60_000)} min); checkpointing remaining runtimes and forcing exit.`);
     // Hard deadline: finalization below must not keep this process alive.
-    const hardExit = setTimeout(() => process.exit(0), HANDOFF_FORCE_EXIT_HARD_MS);
+    const hardExit = setTimeout(() => process.exit(1), HANDOFF_FORCE_EXIT_HARD_MS);
     hardExit.unref?.();
     if (handoffFinalization) {
       console.error('[lifecycle] Handoff drain finalization is already running; waiting for it (bounded) instead of finalizing twice.');
@@ -997,7 +1006,7 @@ function armHandoffForceExit(maxDrainMs: number): void {
       }
       await finalizeHandoffDrain(interruptedIds);
     });
-    void finalization?.finally(() => setTimeout(() => process.exit(0), 250));
+    void finalization?.finally(() => setTimeout(() => process.exit(handoffFinalizationFailed ? 1 : 0), 250));
   }, maxDrainMs + HANDOFF_FORCE_EXIT_GRACE_MS, { unref: true });
 }
 
@@ -1010,12 +1019,14 @@ const HANDOFF_FORCE_EXIT_HARD_MS = 10_000;
  * before it finished.
  */
 let handoffFinalization: Promise<void> | null = null;
+let handoffFinalizationFailed = false;
 
 /** Claim and start the finalization; null when another path already owns it. */
 function claimHandoffFinalization(run: () => Promise<void>): Promise<void> | null {
   if (handoffFinalization) return null;
   handoffFinalization = run().catch((e: any) => {
-    console.warn('[lifecycle] Handoff finalization error:', e?.message || e);
+    handoffFinalizationFailed = true;
+    console.error('[lifecycle] Handoff finalization failed; not reporting clean drain:', persistenceCodes(e));
   });
   return handoffFinalization;
 }
@@ -1035,9 +1046,13 @@ async function finalizeHandoffDrain(interruptedIds: string[]): Promise<void> {
   try { await _lifecycleState.shutdownHooks.flushSessions?.(); } catch (e: any) {
     console.warn('[lifecycle] Handoff session flush error:', e.message);
   }
-  try { await completeGatewayHandoffHost(interruptedIds); } catch (e: any) {
-    console.warn('[lifecycle] Handoff completion error:', e.message);
-  }
+  await drainAndCompleteHost(interruptedIds);
+}
+
+export async function drainAndCompleteHost(ids: string[],
+  drain = () => loadResourceStore().drainRegistryWrites(), complete = completeGatewayHandoffHost): Promise<void> {
+  try { await drain(); }
+  finally { await complete(ids); }
 }
 
 /** The runtime that owns the restart request must not keep running on the old code. */
@@ -1093,7 +1108,7 @@ export function planGatewayHandoff(ctx: RestartContext): GatewayHandoffPlan {
   return { eligible: true, reason: 'carrying_live_runtimes', launcher, carried };
 }
 
-function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | null = process.pid): { entry?: string } {
+function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | null = process.pid) {
   const replacementEnv = { ...process.env } as NodeJS.ProcessEnv;
   // Owner/pairing/RPC secrets were scrubbed from process.env at boot; hand them
   // to the replacement gateway only (never to tool children).
@@ -1115,6 +1130,11 @@ function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | 
   replacementEnv.PROMETHEUS_GATEWAY_PORT = String(
     getRuntimeGatewayPort() || DEFAULT_GATEWAY_PORT,
   );
+  // Per-launch identity echoed by /api/health. Source mode runs through the
+  // tsx CLI, which serves from a second Node child, so the serving PID never
+  // equals the launcher PID; the inherited env value identifies either one.
+  const launchId = crypto.randomUUID();
+  replacementEnv.PROMETHEUS_GATEWAY_LAUNCH_ID = launchId;
   const launch = resolveDirectGatewayLaunch(root);
   const child = launch
     ? spawn(process.execPath, launch.args, {
@@ -1132,7 +1152,58 @@ function spawnDetachedReplacementGateway(root: string, handoffHostPid: number | 
       env: replacementEnv,
     });
   child.unref();
-  return { entry: launch?.entry };
+  return { entry: launch?.entry, child, launchId };
+}
+
+/**
+ * True when a /api/health body proves it was served by the replacement we
+ * launched: the per-launch identity matches (tsx source, compiled or shell), or,
+ * for a compiled replacement that predates launch identities, the serving PID
+ * is the direct child. A shell launch has no PID to compare (the shell is not
+ * the gateway), so it needs the identity. Never accept this process or an
+ * unrelated listener.
+ */
+export function isLaunchedReplacement(
+  body: { pid?: unknown; launchId?: unknown } | null | undefined,
+  launch: { launchId: string; childPid?: number; mode: 'compiled' | 'source' | 'shell'; selfPid?: number },
+): boolean {
+  const pid = Number(body?.pid);
+  if (!(pid > 0) || pid === (launch.selfPid ?? process.pid)) return false;
+  if (typeof body?.launchId === 'string' && body.launchId) return body.launchId === launch.launchId;
+  // Source mode always runs this code, which echoes the launch identity; a
+  // shell launch can be any listener. Only a legacy compiled child is matched by PID.
+  return launch.mode === 'compiled' && pid === launch.childPid;
+}
+
+function persistenceCodes(error: any): string {
+  const errors = error instanceof AggregateError ? error.errors : [error];
+  return errors.map(e => String(e?.code || 'WRITE_FAILED')).join(', ');
+}
+
+// The listener has already closed. An independent gateway has no parent to
+// launch its successor, even when local persistence failed. Confirm the new
+// listener, not just successful creation of a detached child.
+export async function confirmReplacement(root: string,
+  timeoutMs = Math.max(1_000, Number(process.env.PROMETHEUS_RESTART_CONFIRM_TIMEOUT_MS) || 30_000)): Promise<{ servingPid: number; launcherPid?: number }> {
+  const {child, entry, launchId} = spawnDetachedReplacementGateway(root, null);
+  // Only a compiled entry is served by the direct child; tsx re-spawns Node.
+  const mode = !entry ? 'shell' : entry.endsWith('.ts') ? 'source' : 'compiled';
+  let failure: Error | undefined;
+  child.once('error', error => { failure = error; });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (failure) throw failure;
+    if (entry && (child.exitCode !== null || child.signalCode)) throw Error('Replacement exited before readiness');
+    try {
+      const res = await fetch(getGatewayHealthUrl(), { signal: AbortSignal.timeout(1000), redirect:'error' });
+      const body = await res.json() as {pid?:number; launchId?: string};
+      if (res.ok && isLaunchedReplacement(body, { launchId, childPid: child.pid, mode })) {
+        return { servingPid: Number(body.pid), launcherPid: child.pid };
+      }
+    } catch { /* listener not ready yet */ }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw Error('Replacement readiness timed out');
 }
 
 /** Cold-recovery policy loop: retry until an idle, non-serving gateway may exit for the supervisor. */
@@ -1290,12 +1361,15 @@ async function restartAfterFailedHandoff(): Promise<boolean> {
     console.error(`[lifecycle] Failed replacement: retaining predecessor (listening=${listening}, runtimes=${running}). No agents interrupted; handoff channel remains available.`);
     return false;
   }
-  const finalization = claimHandoffFinalization(() => completeGatewayHandoffHost([]));
+  const finalization = claimHandoffFinalization(async () => {
+    await drainAndCompleteHost([]);
+  });
   if (!finalization) {
     await handoffFinalization;
     return true;
   }
   await finalization;
+  if (handoffFinalizationFailed && (process.env.PROMETHEUS_SUPERVISED_GATEWAY_CHILD === '1' || process.env.PROMETHEUS_ELECTRON_MANAGED === '1')) { exitAfterOutputFlush(1); return true; }
   const restartContext = readRestartContext();
   if (restartContext?.handoff) {
     const { handoff: _handoff, ...withoutHandoff } = restartContext;
@@ -1312,8 +1386,8 @@ async function restartAfterFailedHandoff(): Promise<boolean> {
     return true;
   }
   try {
-    spawnDetachedReplacementGateway(getProjectRoot(), null);
-    setTimeout(() => process.exit(0), 250);
+    await confirmReplacement(getProjectRoot());
+    exitAfterOutputFlush(handoffFinalizationFailed ? 1 : 0);
   } catch (error: any) {
     console.error(`[lifecycle] Could not restart after failed handoff: ${error?.message || error}`);
     setTimeout(() => process.exit(1), 250);
@@ -1372,8 +1446,8 @@ async function runGatewayHandoffDrain(host: { waitForClient(ms: number): Promise
   });
   if (!finalization) return;
   await finalization;
-  console.log('[lifecycle] Drained gateway exiting.');
-  setTimeout(() => process.exit(0), 250);
+  if (!handoffFinalizationFailed) console.log('[lifecycle] Drained gateway exiting.');
+  setTimeout(() => process.exit(handoffFinalizationFailed ? 1 : 0), 250);
 }
 
 // ─── Graceful Restart ─────────────────────────────────────────────────────────
@@ -1496,6 +1570,16 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
     }),
   ]);
   if (shutdownTimer) clearTimeout(shutdownTimer);
+  try { await loadResourceStore().drainRegistryWrites(); }
+  catch (error) {
+    console.error('[lifecycle] Registry persistence failed:', persistenceCodes(error));
+    if (!electronManaged && !externallySupervised) {
+      try { await confirmReplacement(root); }
+      catch (launchError: any) { console.error('[lifecycle] Replacement failed:', launchError?.message); }
+    }
+    exitAfterOutputFlush(1);
+    return 'exiting';
+  }
 
   // If Electron spawned this gateway, let Electron own the replacement process.
   // That keeps packaged apps on the correct executable, env, data dir, and UI reload path.
@@ -1535,12 +1619,16 @@ export async function gracefulRestart(ctx: RestartContext): Promise<RestartOutco
   // could re-enter the supervisor. Prefer a compiled entry when it is newer
   // than the source tree; otherwise preserve source-mode TSX execution.
   try {
-    const spawned = spawnDetachedReplacementGateway(root);
-    console.log(`[lifecycle] New gateway process spawned${spawned.entry ? ` (${spawned.entry})` : ''}. Exiting old process...`);
+    const ready = await confirmReplacement(root);
+    console.log(`[lifecycle] Replacement ready (serving pid ${ready.servingPid}, launcher pid ${ready.launcherPid ?? 'n/a'}). Exiting old process...`);
   } catch (err: any) {
-    console.error(`[lifecycle] Failed to spawn new process: ${err.message}`);
-    console.error('[lifecycle] The gateway will NOT restart automatically. Manual restart required.');
-    return 'spawn_failed'; // Don't exit if spawn failed
+    // The listener closed in step 2, so this process is no longer serving.
+    // Staying alive would let a restart queue or watchdog treat it as still
+    // serving and launch again beside a replacement that is only slow.
+    console.error(`[lifecycle] Replacement not confirmed (replacement_unconfirmed): ${err.message}`);
+    console.error('[lifecycle] Listener already closed; exiting. If no gateway comes up, a manual restart is required.');
+    exitAfterOutputFlush(1);
+    return 'replacement_unconfirmed';
   }
 
   // Step 4: Exit current process.

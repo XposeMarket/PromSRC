@@ -176,6 +176,7 @@ import { router as secureAccessRouter } from './routes/secure-access.router';
 import { router as protectedPluginsRouter } from './routes/protected-plugins.router';
 import { router as extensionsRouter } from './routes/extensions.router';
 import { router as canvasRouter, initCanvasRouter } from './routes/canvas.router';
+import { replayRegistryAtStartup } from './resources/resource-store';
 import { router as resourcesRouter } from './routes/resources.router';
 import { router as projectsRouter } from './routes/projects.router';
 import { router as memoryRouter } from './routes/memory.router';
@@ -1397,6 +1398,10 @@ try {
 }
 
 async function startGatewayListeners(): Promise<void> {
+  // Replay saved registry recovery before serving; retried with backoff,
+  // then continued in the background (never a single silent attempt).
+  try { await replayRegistryAtStartup(); }
+  catch { console.warn('[Resources] Startup recovery deferred to background replay'); }
   let deferredMainChatRecoveries: LiveRuntimeSnapshot[] = [];
   // A previous gateway may still be draining runtimes it owns (warm handoff).
   // Adopt it before runtime recovery so that work is mirrored, not "crashed".

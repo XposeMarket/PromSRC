@@ -13,6 +13,13 @@
     }
   },
   "regressions": [
+    { "name": "Verify registry handoff isolation and restart durability", "run": ["node --import tsx src/gateway/resources/registry-handoff.regression.ts", "node --import tsx src/gateway/resources/registry-restart.regression.ts"], "seconds": 20 },
+    { "name": "Verify resource registry timer containment and generation checks", "run": "node --import tsx src/gateway/resources/resource-store.regression.ts", "seconds": 5 },
+    { "name": "Verify registry recovery after outside rewrites, spill isolation, rebase order, startup retry and owner evidence", "run": "node --import tsx src/gateway/resources/registry-recovery.regression.ts", "seconds": 10 },
+    { "name": "Verify registry tombstones survive a two-process stale spill replay, no duplicate attach in the recovery gap, EPERM park, recovery-timer spill and chunked oversized batches", "run": "node --import tsx src/gateway/resources/registry-race.regression.ts", "seconds": 15 },
+    { "name": "Verify ordered registry chunk recovery across peer replay, failed drain and process exit", "run": "node --import tsx src/gateway/resources/registry-order.regression.ts", "seconds": 12 },
+    { "name": "Verify a drain or exit clears registry edits only after a commit or a verified recovery copy (mismatch, transient read, peer consumption, exit)", "run": "node --import tsx src/gateway/resources/registry-verify.regression.ts", "seconds": 12 },
+    { "name": "Verify source-mode restart confirms the tsx serving PID, not the launcher PID", "run": "node --import tsx src/gateway/lifecycle-source-restart.regression.ts", "seconds": 20 },
     { "name": "Connector provider request and response contracts", "run": "npx tsx scripts/test-connector-provider-shapes.ts", "seconds": 4 },
     { "name": "Gmail profile supplies verified account and outgoing From", "run": "npx tsx scripts/test-gmail-profile-from.ts", "seconds": 3 },
     { "name": "Codex ChatGPT-account fallback never lands on a retired model", "run": "npx tsx src/providers/codex-account-fallback.regression.ts", "seconds": 2 },
