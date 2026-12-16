@@ -46,6 +46,12 @@ export interface ProcessRunRecord {
   pty?: boolean;
   approvalId?: string;
   rerunOf?: string;
+  /**
+   * Gateway generation that owns this run (stdin, kill, resize and the final
+   * record). Not the shell PID and not a control capability: another gateway
+   * only reads a run it does not own (#1249).
+   */
+  ownerGeneration?: { id: string; pid: number; start: number };
   pid?: number;
   state: ProcessRunState;
   startedAt: string;
