@@ -2544,11 +2544,44 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   mobileSilenceBackstop.start();
 
   let initialSessionLoadPending = false;
-  if (!__pmChat.threads[requestedSession]?.length && requestedSession !== MOBILE_CHAT_SESSION_ID) {
+  // Paging is set only by a successful gateway page, so a missing (or
+  // `unloaded`) entry means this app session never loaded the chat's history.
+  // A thread can already hold a few rows without that: live events, delivery
+  // rows or a failed earlier open. Before Dec 16 2026 any in-memory row
+  // skipped this load, and with a run still active recovery deliberately does
+  // not merge history either, so the chat opened showing only its newest rows
+  // with nothing to scroll back to.
+  const mobileHistoryNeverLoaded = () => {
+    const pagination = __pmChat.historyPagination?.[requestedSession];
+    return !pagination || pagination.unloaded === true;
+  };
+  const applyMobileSessionHistoryPage = (session) => {
+    const history = Array.isArray(session?.history) ? session.history : [];
+    __pmChat.historyPagination[requestedSession] = {
+      loading: false,
+      loadedHistoryCount: history.length,
+      totalHistoryCount: Number(session?.totalHistoryCount || history.length) || history.length,
+      historyTruncated: session?.historyTruncated === true,
+      olderCursor: String(session?.historyPage?.olderCursor || '').trim() || null,
+    };
+    const localThread = __pmChat.threads[requestedSession] || [];
+    __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(requestedSession, history, localThread, {
+      preserveLocalHistory: _mobileHistoryPageIsPartial(session, history),
+    });
+    mobileChatRuntimeAdapter.syncInitial(requestedSession, session, __pmChat.threads[requestedSession]);
+    _activeMobileThread();
+    _renderThread(threadEl);
+    pinChatToBottomWhileSettling();
+    // Persist this fresh render to localStorage for the next cold open
+    _saveMobileThreadCache(requestedSession, __pmChat.threads[requestedSession] || []);
+  };
+  if (requestedSession !== MOBILE_CHAT_SESSION_ID && (!__pmChat.threads[requestedSession]?.length || mobileHistoryNeverLoaded())) {
     initialSessionLoadPending = true;
     // Render localStorage skeleton immediately so the user sees content at once
-    const cachedThread = _loadMobileThreadCache(requestedSession);
-    if (cachedThread.length) {
+    const cachedThread = __pmChat.threads[requestedSession]?.length ? [] : _loadMobileThreadCache(requestedSession);
+    if (__pmChat.threads[requestedSession]?.length) {
+      // Rows already in memory paint now; the gateway page below fills in the rest.
+    } else if (cachedThread.length) {
       __pmChat.threads[requestedSession] = cachedThread;
       _activeMobileThread();
       _commitMobileTranscriptCache(requestedSession, 'mobile-cache-hydration');
@@ -2590,24 +2623,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         _rememberMobileSessionGoal(session, requestedSession);
         _renderMobileGoalPill(goalStrip, requestedSession);
         updateChatComposerSpace();
-        const history = Array.isArray(session?.history) ? session.history : [];
-        __pmChat.historyPagination[requestedSession] = {
-          loading: false,
-          loadedHistoryCount: history.length,
-          totalHistoryCount: Number(session?.totalHistoryCount || history.length) || history.length,
-          historyTruncated: session?.historyTruncated === true,
-          olderCursor: String(session?.historyPage?.olderCursor || '').trim() || null,
-        };
-        const localThread = __pmChat.threads[requestedSession] || [];
-        __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(requestedSession, history, localThread, {
-          preserveLocalHistory: _mobileHistoryPageIsPartial(session, history),
-        });
-        mobileChatRuntimeAdapter.syncInitial(requestedSession, session, __pmChat.threads[requestedSession]);
-        _activeMobileThread();
-        _renderThread(threadEl);
-        pinChatToBottomWhileSettling();
-        // Persist this fresh render to localStorage for the next cold open
-        _saveMobileThreadCache(requestedSession, __pmChat.threads[requestedSession] || []);
+        applyMobileSessionHistoryPage(session);
         // Session was just freshly loaded — skip the redundant re-fetch in
         // refreshMobileRunRecovery by using fullRefresh:false. The run status
         // check still fires to detect active runs and replay missed events.
@@ -2619,7 +2635,13 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         if (!__pmChat.threads[requestedSession]?.length) {
           showChatLoadRetry(`Could not load chat: ${err.message || 'Unknown error'}`);
         } else {
-          pmToast('Showing cached chat. Refresh failed; tap Retry.', 'info');
+          // Only cached/live rows are visible. Mark the history unloaded so the
+          // thread offers "Load earlier messages", which retries the page.
+          if (mobileHistoryNeverLoaded()) {
+            __pmChat.historyPagination[requestedSession] = { unloaded: true, loading: false, historyTruncated: true, olderCursor: null };
+            _renderThread(threadEl);
+          }
+          pmToast('Showing cached chat. Refresh failed; tap Load earlier messages to retry.', 'info');
         }
         if (window.ws?.readyState !== 1) setChatConnectionStatus(true, 'Reconnecting to Prometheus');
       })
@@ -3851,6 +3873,28 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       return null;
     }
     const pagination = __pmChat.historyPagination?.[requestedSession] || {};
+    if (pagination.unloaded === true && requestedSession !== MOBILE_CHAT_SESSION_ID) {
+      // The first gateway page never arrived: load it now instead of an older page.
+      pagination.loading = true;
+      __pmChat.historyPagination[requestedSession] = pagination;
+      _renderThread(threadEl, requestedSession);
+      historyLoadInFlight = loadMobileChatSession(requestedSession, {
+        force: true,
+        historyLimit: PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
+        processLimit: 60,
+        fullProcess: false,
+      }).then((session) => {
+        if (__pmChat.activeSessionId !== requestedSession) return;
+        applyMobileSessionHistoryPage(session);
+      }).catch((err) => {
+        pagination.loading = false;
+        _renderThread(threadEl, requestedSession);
+        pmToast(`Could not load earlier messages: ${err?.message || 'Unknown error'}`, 'error');
+      }).finally(() => {
+        historyLoadInFlight = null;
+      });
+      return historyLoadInFlight;
+    }
     if (!pagination.historyTruncated) return null;
     const olderCursor = String(pagination.olderCursor || '').trim();
     if (!olderCursor) return null;

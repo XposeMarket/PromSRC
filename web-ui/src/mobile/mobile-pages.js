@@ -1316,7 +1316,27 @@ function _trimMobileThreadCacheToBudget(thread) {
     .filter(_isMobileMessageCacheable)
     .slice(-PM_MOBILE_THREAD_CACHE_MAX)
     .map(_compactMobileThreadCacheMessage);
-  while (safe.length > 4 && JSON.stringify(safe).length > PM_MOBILE_THREAD_CACHE_ENTRY_CHAR_BUDGET) safe.shift();
+  // Tool traces are by far the largest part of a long, tool-heavy chat and the
+  // gateway still has them. Shed them from the oldest replies first (never the
+  // newest two) before dropping whole messages: dropping messages left the next
+  // cold open with only the last few rows of the chat.
+  const sizes = safe.map((message) => JSON.stringify(message).length + 1);
+  let total = sizes.reduce((sum, size) => sum + size, 1);
+  const newestReplies = new Set(safe.map((message, index) => (message?.role === 'ai' ? index : -1))
+    .filter((index) => index >= 0).slice(-2));
+  for (let i = 0; i < safe.length && total > PM_MOBILE_THREAD_CACHE_ENTRY_CHAR_BUDGET; i += 1) {
+    const message = safe[i];
+    if (newestReplies.has(i) || !(message?.liveTraceEntries || message?.processEntries)) continue;
+    const { liveTraceEntries, processEntries, ...rest } = message;
+    safe[i] = rest;
+    const size = JSON.stringify(rest).length + 1;
+    total -= sizes[i] - size;
+    sizes[i] = size;
+  }
+  while (safe.length > 4 && total > PM_MOBILE_THREAD_CACHE_ENTRY_CHAR_BUDGET) {
+    safe.shift();
+    total -= sizes.shift();
+  }
   return safe;
 }
 
@@ -6234,6 +6254,52 @@ function _dedupeMobileUserTurns(thread) {
   return list;
 }
 
+// A settled reply can reach the thread twice: once as the painted local row
+// and once as the gateway row, when their identities never line up (one copy
+// without a request id, a server-only messageKind, differing steer row ids).
+// The history merge then keeps both and they paint back to back, each with
+// its own action row. Collapse only adjacent, settled, non-delivery replies
+// with the same substantial text and compatible request ids, keeping the
+// first row and folding the other's details into it. This also repairs
+// duplicates already saved in the phone's thread cache.
+const PM_MOBILE_DUPLICATE_REPLY_MIN_CHARS = 40;
+const PM_MOBILE_DUPLICATE_REPLY_WINDOW_MS = 30 * 60 * 1000;
+function _mobileAdjacentRepliesAreSameTurn(previous, current) {
+  if (previous?.role !== 'ai' || current?.role !== 'ai') return false;
+  if (previous.streaming === true || current.streaming === true) return false;
+  if (isMobileDeliveryRow(previous) || isMobileDeliveryRow(current)) return false;
+  if (previous.approvalRequest || current.approvalRequest || previous.questionRequest || current.questionRequest) return false;
+  const previousRequest = String(previous._clientRequestId || previous.clientRequestId || '').trim();
+  const currentRequest = String(current._clientRequestId || current.clientRequestId || '').trim();
+  if (previousRequest && currentRequest && previousRequest !== currentRequest) return false;
+  const previousText = _mobileMessageCopyText(previous).replace(/\s+/g, ' ').trim();
+  if (previousText.length < PM_MOBILE_DUPLICATE_REPLY_MIN_CHARS) return false;
+  if (previousText !== _mobileMessageCopyText(current).replace(/\s+/g, ' ').trim()) return false;
+  const previousAt = Number(previous.timestamp || 0);
+  const currentAt = Number(current.timestamp || 0);
+  return !(previousAt > 0 && currentAt > 0 && Math.abs(previousAt - currentAt) > PM_MOBILE_DUPLICATE_REPLY_WINDOW_MS);
+}
+
+function _dedupeMobileAdjacentAssistantReplies(thread) {
+  const list = Array.isArray(thread) ? thread : [];
+  for (let i = 1; i < list.length; i += 1) {
+    const previous = list[i - 1];
+    const current = list[i];
+    if (!_mobileAdjacentRepliesAreSameTurn(previous, current)) continue;
+    // Keep the gateway identity when only the duplicate carries it.
+    const previousId = String(previous.messageId || '').trim();
+    const currentId = String(current.messageId || '').trim();
+    if (currentId && (!previousId || previousId.startsWith('mobile-request:'))) previous.messageId = currentId;
+    if (!previous._clientRequestId && current._clientRequestId) previous._clientRequestId = current._clientRequestId;
+    if (!previous.messageKind && current.messageKind) previous.messageKind = current.messageKind;
+    _mergeMobileAssistantTurnDetails(previous, current, { preserveTargetText: true });
+    _mergeMobileMediaIntoMessage(previous, _collectMessageMedia(current));
+    list.splice(i, 1);
+    i -= 1;
+  }
+  return list;
+}
+
 function _mergeMobileThreadLocalArtifacts(nextThread, localThread) {
   const next = Array.isArray(nextThread) ? nextThread : [];
   const local = Array.isArray(localThread) ? localThread : [];
@@ -6644,6 +6710,7 @@ function _mergeMobileSessionThreadWithLocal(sessionId, serverHistory, localThrea
     : mapped;
   const merged = _mergeMobileThreadLocalArtifacts(base, local);
   _dedupeMobileUserTurns(merged);
+  _dedupeMobileAdjacentAssistantReplies(merged);
   return _reconcileMobileThreadOrder(_foldMobileOrphanedFileChangeRows(_mergeMobilePinnedCompletedTurn(sessionId, merged)));
 }
 

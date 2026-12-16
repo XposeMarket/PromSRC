@@ -14,6 +14,7 @@ import { bindMobileThemePicker } from './mobile-theme-picker.js';
 let drawerMorphModule;
 const loadDrawerMorph = () => drawerMorphModule ||= import('./mobile-drawer-search-morph.js').catch(error => { drawerMorphModule = null; throw error; });
 import { resolveDrawerActiveRun } from './mobile-turn-lifecycle.js';
+import { attachDrawerPullToRefresh } from './mobile-drawer-pull-refresh.js';
 import { initMobileModelBadge, mobileModelBadgeSeedLabel, attachMobileButtonHaptic, attachMobileHapticGestureSurface, disposeMobileHapticGestureSurfaces, pmHaptic } from './mobile-model-badge.js';
 import { mobileGatewayFetch, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
 import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } from '../chat/project-folder-field.js';
@@ -694,94 +695,19 @@ export async function refreshMobileDrawerSessions({ force = false } = {}) {
   }
 }
 
-// Drag-down-to-refresh for the drawer session list. Installed PWAs in iOS
-// standalone mode have no native pull-to-refresh, so this gives the user a way
-// to force-reload sessions by dragging the panel down from the top.
-let _pullToRefreshBound = false;
+// Drag-down-to-refresh for the drawer session list (mobile-drawer-pull-refresh.js).
+// Rebound to each new drawer: createMobileShell builds a new drawer whenever
+// #mobile-root was cleared, and a module-wide "already bound" flag left every
+// later drawer without the gesture.
+let _drawerPullRefreshCleanup = null;
 function _wireDrawerPullToRefresh() {
-  if (!_drawerEl || _pullToRefreshBound) return;
-  _pullToRefreshBound = true;
-
-  // Inject the spinner keyframes once (avoids depending on the CSS bundle).
-  if (!document.getElementById('pm-ptr-style')) {
-    const st = document.createElement('style');
-    st.id = 'pm-ptr-style';
-    st.textContent = '@keyframes pm-ptr-spin{to{transform:rotate(360deg)}}';
-    document.head.appendChild(st);
-  }
-
-  const THRESHOLD = 64;   // px of pull needed to trigger a refresh
-  const MAX_PULL = 96;    // clamp so the indicator never overshoots
-  let startY = 0;
-  let pulling = false;
-  let armed = false;
-
-  // Lightweight spinner shown above the list while pulling/refreshing.
-  const indicator = document.createElement('div');
-  indicator.className = 'pm-drawer-ptr';
-  indicator.setAttribute('aria-hidden', 'true');
-  indicator.style.cssText = [
-    'position:absolute', 'top:0', 'left:0', 'right:0',
-    'display:flex', 'align-items:center', 'justify-content:center',
-    'height:0', 'overflow:hidden', 'pointer-events:none',
-    'opacity:0', 'transition:opacity .15s ease', 'z-index:5',
-  ].join(';');
-  indicator.innerHTML = '<span class="pm-drawer-ptr-spinner" style="width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:var(--pm-orange,#ea6a1f);display:inline-block"></span>';
-  try { _drawerEl.appendChild(indicator); } catch {}
-
-  const setPull = (dist) => {
-    const d = Math.max(0, Math.min(MAX_PULL, dist));
-    indicator.style.height = `${d}px`;
-    indicator.style.opacity = d > 4 ? '1' : '0';
-    const spin = indicator.firstElementChild;
-    if (spin) spin.style.transform = `rotate(${d * 4}deg)`;
-  };
-
-  const reset = () => {
-    pulling = false;
-    armed = false;
-    indicator.style.transition = 'height .2s ease, opacity .15s ease';
-    setPull(0);
-    setTimeout(() => { indicator.style.transition = 'opacity .15s ease'; }, 200);
-  };
-
-  const spin = (on) => {
-    const el = indicator.firstElementChild;
-    if (el) el.style.animation = on ? 'pm-ptr-spin .7s linear infinite' : '';
-  };
-
-  const scrollEl = _drawerEl.querySelector('.pm-drawer-scroll') || _drawerEl;
-  scrollEl.addEventListener('touchstart', (e) => {
-    if (_drawerSearch) return;
-    if (scrollEl.scrollTop > 0) return;
-    startY = e.touches?.[0]?.clientY || 0;
-    pulling = true;
-    armed = false;
-  }, { passive: true });
-
-  scrollEl.addEventListener('touchmove', (e) => {
-    if (!pulling) return;
-    if (scrollEl.scrollTop > 0) { setPull(0); return; }
-    const y = e.touches?.[0]?.clientY || 0;
-    const dist = y - startY;
-    if (dist <= 0) { setPull(0); return; }
-    indicator.style.transition = 'opacity .15s ease';
-    setPull(dist * 0.5);
-    armed = dist * 0.5 >= THRESHOLD;
-  }, { passive: true });
-
-  scrollEl.addEventListener('touchend', () => {
-    if (!pulling) return;
-    if (armed) {
-      setPull(THRESHOLD);
-      spin(true);
-      Promise.resolve(refreshMobileDrawerSessions({ force: true }))
-        .catch(() => {})
-        .finally(() => { spin(false); reset(); });
-    } else {
-      reset();
-    }
-  }, { passive: true });
+  _drawerPullRefreshCleanup?.();
+  _drawerPullRefreshCleanup = null;
+  if (!_drawerEl) return;
+  _drawerPullRefreshCleanup = attachDrawerPullToRefresh(_drawerEl, {
+    isEnabled: () => !_drawerSearch && _isDrawerOpen() && !window.__pmMobilePairingActive,
+    onRefresh: () => refreshMobileDrawerSessions({ force: true }),
+  });
 }
 
 const PM_DRAWER_STATE_KEY = 'pm_mobile_drawer_sessions_view';
