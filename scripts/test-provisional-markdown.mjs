@@ -122,6 +122,82 @@ try {
   await warm.evaluate(() => window.dispatchEvent(new CustomEvent('prometheus:markdown-ready')));
   assert.equal(await warm.evaluate(() => document.querySelector('#thread .markdown-body') === window.__body), true); checks++;
   await warm.close();
+  // Case 3: two provisional bodies above the viewport, then a later layout change.
+  // Each scroller's overflowAnchor must be restored to its original value once,
+  // not to the temporary 'none' a second body would otherwise record.
+  const two = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await two.goto(origin + '/fixture');
+  await two.addScriptTag({ url: origin + '/src/theme-registry.js' });
+  await two.evaluate(async (text) => {
+    const { markdownBodyHtml } = await import('/src/markdown-provisional.js');
+    document.body.innerHTML = `
+      <div id="scroller" style="height:300px;overflow:auto">
+        <main id="thread">${markdownBodyHtml(text)}${markdownBodyHtml(text)}</main>
+        <div style="height:200px"></div>
+        <div id="marker" style="height:40px">marker</div>
+        <div style="height:1500px"></div>
+      </div>`;
+  }, source);
+  assert.equal(await two.locator('[data-prom-md-provisional]').count(), 2); checks++;
+  await two.evaluate(() => {
+    const scroller = document.getElementById('scroller');
+    scroller.scrollTop = document.getElementById('thread').offsetHeight + 50;
+  });
+  const twoMarker = () => two.evaluate(() => document.getElementById('marker').getBoundingClientRect().top - document.getElementById('scroller').getBoundingClientRect().top);
+  const twoBefore = await twoMarker();
+  assert.ok(twoBefore > 0 && twoBefore < 300, `anchor must be visible: ${twoBefore}`); checks++;
+  assert.equal(await two.evaluate(() => [...document.querySelectorAll('[data-prom-md-provisional]')].every(el => el.getBoundingClientRect().bottom <= document.getElementById('scroller').getBoundingClientRect().top)), true); checks++;
+  await releaseLibraries(two);
+  await two.waitForFunction(() => document.querySelectorAll('[data-prom-md-provisional]').length === 0, null, { timeout: 5000 });
+  assert.equal(await two.locator('#thread strong').count(), 2); checks++;
+  await two.waitForTimeout(300);
+  assert.equal(await two.evaluate(() => document.getElementById('scroller').style.overflowAnchor), ''); checks++;
+  const twoSettled = await twoMarker();
+  assert.ok(Math.abs(twoSettled - twoBefore) < 1, `rebuild drift: ${twoBefore} -> ${twoSettled}`); checks++;
+  // Later layout change above the marker: native anchoring must absorb it.
+  await two.evaluate(() => {
+    const late = document.createElement('div');
+    late.style.height = '80px';
+    document.getElementById('thread').prepend(late);
+  });
+  await two.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  const twoLate = await twoMarker();
+  assert.ok(Math.abs(twoLate - twoSettled) < 1, `marker jumped after later layout: ${twoSettled} -> ${twoLate}`); checks++;
+  await two.close();
+
+  // Case 4: a long batch of unmounted sources past the cap must all still rebuild.
+  const batch = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await batch.goto(origin + '/fixture');
+  await batch.addScriptTag({ url: origin + '/src/theme-registry.js' });
+  await batch.evaluate(async (text) => {
+    const { markdownBodyHtml, __provisionalRegistrySize } = await import('/src/markdown-provisional.js');
+    let html = '';
+    for (let i = 0; i < 350; i++) html += markdownBodyHtml(text);
+    document.body.innerHTML = `<main id="thread">${html}</main>`;
+    window.__sizeMounted = __provisionalRegistrySize();
+    // Abandoned, never-mounted sources must still be bounded.
+    for (let i = 0; i < 1200; i++) markdownBodyHtml(text);
+    window.__sizeBounded = __provisionalRegistrySize();
+  }, source);
+  assert.equal(await batch.evaluate(() => window.__sizeMounted), 350, 'unmounted sources must not be dropped mid-batch'); checks++;
+  assert.ok(await batch.evaluate(() => window.__sizeBounded) <= 1000, 'registry must stay bounded'); checks++;
+  await batch.evaluate(() => {
+    document.body.innerHTML = '';
+  });
+  await batch.close();
+  const batchCheck = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await batchCheck.goto(origin + '/fixture');
+  await batchCheck.addScriptTag({ url: origin + '/src/theme-registry.js' });
+  await batchCheck.evaluate(async (text) => {
+    const { markdownBodyHtml } = await import('/src/markdown-provisional.js');
+    let html = '';
+    for (let i = 0; i < 350; i++) html += markdownBodyHtml(text);
+    document.body.innerHTML = `<main id="thread">${html}</main>`;
+  }, source);
+  await releaseLibraries(batchCheck);
+  await batchCheck.waitForFunction(() => document.querySelectorAll('[data-prom-md-provisional]').length === 0, null, { timeout: 15000 });
+  assert.equal(await batchCheck.locator('#thread strong').count(), 350, 'every unmounted source rebuilds'); checks++;
+  await batchCheck.close();
   console.log(`test-provisional-markdown: ${checks} checks passed`);
 } finally {
   await browser.close();
