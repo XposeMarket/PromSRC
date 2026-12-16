@@ -43,8 +43,17 @@ try {
   // Exercise desktop shell's late-loaded mobile stylesheet as well.
   if(mobile) { await page.addStyleTag({url:origin+'/src/styles/mobile.css'}); await page.addStyleTag({url:origin+'/src/styles/mobile-surfaces.css'}); }
   await page.addScriptTag({url:origin+'/src/theme-registry.js'});
+  const cold = '**Same reply**\n\n- one\n- two';
+  const renderCold = () => page.evaluate(async text => (await import('/src/utils.js')).renderMd(text), cold);
+  assert.match(await renderCold(), /\*\*Same reply\*\*/);
+  const results = await fs.readFile(path.join(web,'src/styles/chat-results.css'),'utf8');
+  assert.doesNotMatch(results, /\.pm-header\b/);
+  assert.match(results, /pm-work-timer\s*\+\s*\.pm-msg-status-divider\s*\{margin:0 0 6px/);
   await page.addScriptTag({path:path.join(path.dirname(require.resolve('dompurify')),'purify.min.js')});
   await page.addScriptTag({path:path.join(path.dirname(require.resolve('marked')),'marked.umd.js')});
+  const ready = await renderCold();
+  assert.match(ready, /<strong>Same reply<\/strong>/);
+  assert.match(ready, /<li>two<\/li>/);
   await page.evaluate(async ({mobile,light,markdown})=>{
    window.PROM_APPLY_THEME_ATTRIBUTES(light?'parchment':'p1');
    document.body.className=mobile?'pm-mobile-active':'';

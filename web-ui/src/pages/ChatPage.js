@@ -26,6 +26,7 @@ import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { observeShellState, syncChatWelcomeState, syncRightPanelDockState } from '../features/shell/shell-state.js';
 import { renderSourcePills } from '../cards/index.js';
 import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, visualRowAdoption } from '../utils.js';
+import { markdownBodyHtml } from '../markdown-provisional.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
 import { formatModelDisplayName, formatModelWithReasoning } from '../model-display.js';
 import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
@@ -9452,16 +9453,16 @@ function renderAssistantContent(content, message = null) {
     const bgBody = text.slice(splitAt + bgHeaderMatch[0].length).trim();
     return `
       <div class="msg-staged">
-        ${head ? `<div class="msg-content markdown-body">${renderMd(head, markdownOptions)}</div>` : ''}
+        ${head ? markdownBodyHtml(head, markdownOptions) : ''}
         <details class="msg-stage msg-stage--bg">
           <summary class="msg-stage-title">Background agent response</summary>
-          <div class="msg-content markdown-body">${renderMd(bgBody || 'No background details provided.', markdownOptions)}</div>
+          ${markdownBodyHtml(bgBody || 'No background details provided.', markdownOptions)}
         </details>
       </div>
     `;
   }
   const hasStaged = /(^|\n)(Initial chat|Execution result|Final chat):\s*/i.test(text);
-  if (!hasStaged) return `<div class="msg-content markdown-body">${renderMd(text, markdownOptions)}</div>`;
+  if (!hasStaged) return markdownBodyHtml(text, markdownOptions);
   const chunks = text
     .split(/\n\s*---\s*\n/g)
     .map(s => String(s || '').trim())
@@ -9473,7 +9474,7 @@ function renderAssistantContent(content, message = null) {
     return `
       <div class="msg-stage">
         <div class="msg-stage-title">${escHtml(title)}</div>
-        <div class="msg-content markdown-body">${renderMd(body, markdownOptions)}</div>
+        ${markdownBodyHtml(body, markdownOptions)}
       </div>
     `;
   }).join('');

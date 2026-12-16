@@ -66,7 +66,11 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
     } = resolveContext() || {};
     const msgIndex = Number.isFinite(Number(index)) ? Number(index) : -1;
     const stableRowKey = String(rowKey || `mobile-message:${msgIndex}`);
-    const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m));
+    // Content stays identical when deferred Markdown becomes available. The
+    // keyed reconciler must still replace the temporary escaped row once.
+    const pendingMd = typeof globalThis.marked?.parse !== 'function'
+      || typeof globalThis.window?.DOMPurify?.sanitize !== 'function';
+    const stableRowSignature = String(rowSignature || chatTimelineRowSignature(m)) + (pendingMd ? ':pending-md' : '');
     const trigger = automationTriggerLabel(m, __pmChat.activeSessionId);
     if (trigger) return `<div class="pm-msg from-user" data-msg-index="${msgIndex}" data-pm-row-key="${escapeHtml(stableRowKey)}" data-pm-row-signature="${escapeHtml(stableRowSignature)}"><div class="pm-bubble">${escapeHtml(trigger)}</div></div>`;
     const workflowLabel = _mobileWorkflowTransitionLabel(m);
