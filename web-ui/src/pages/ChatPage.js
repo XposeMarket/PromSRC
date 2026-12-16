@@ -2,6 +2,7 @@ import { contextCredit, paintCredit } from '../components/context-credits.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
@@ -14753,7 +14754,7 @@ function renderUnifiedDesktopComposerHtml(options = {}) {
   </div>`;
 }
 
-function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
+async function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
   const input = document.getElementById(String(inputId || '').trim());
   if (!input) return;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -14774,7 +14775,7 @@ function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
   const recognition = new SpeechRecognition();
   const state = { recognition, active: true };
   states[key] = state;
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.interimResults = false;
   recognition.continuous = false;
   button?.classList.add('recording', 'active');
@@ -14799,7 +14800,7 @@ function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
     button?.classList.remove('recording', 'active');
   };
   try {
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     delete states[key];
     button?.classList.remove('recording', 'active');
@@ -22419,13 +22420,13 @@ function stopComposerTranscription(options = {}) {
   if (options.refocus !== false) document.getElementById('chat-input')?.focus();
 }
 
-function startComposerTranscriptionCycle(Recognition) {
+async function startComposerTranscriptionCycle(Recognition) {
   if (!composerTranscriptionEnabled || composerTranscriptionRecognition) return;
   try {
     const recognition = new Recognition();
     const generation = composerTranscriptionGeneration;
     composerTranscriptionRecognition = recognition;
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = voiceInput.language();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onstart = () => {
@@ -22464,7 +22465,7 @@ function startComposerTranscriptionCycle(Recognition) {
         startComposerTranscriptionCycle(Recognition);
       }, 140);
     };
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     composerTranscriptionRecognition = null;
     composerTranscriptionEnabled = false;
@@ -22587,7 +22588,7 @@ function getRecorderMimeType() {
   return candidates.find((type) => window.MediaRecorder?.isTypeSupported?.(type)) || '';
 }
 
-function toggleBrowserDictation() {
+async function toggleBrowserDictation() {
   const Recognition = getSpeechRecognitionCtor();
   if (!Recognition) {
     showDesktopVoiceStatus('Voice dictation unavailable', 'This browser does not expose SpeechRecognition.', 'error');
@@ -22604,7 +22605,7 @@ function toggleBrowserDictation() {
   voiceRecognition = new Recognition();
   voiceRecognition.continuous = true;
   voiceRecognition.interimResults = true;
-  voiceRecognition.lang = navigator.language || 'en-US';
+  voiceRecognition.lang = voiceInput.language();
   voiceRecognition.onstart = () => {
     if (!voiceDictationEnabled) {
       try { voiceRecognition?.stop?.(); } catch {}
@@ -22645,7 +22646,7 @@ function toggleBrowserDictation() {
     // Composer dictation only writes text; it never starts a spoken chat turn.
   };
   try {
-    voiceRecognition.start();
+    await voiceInput.startRecognition(voiceRecognition);
   } catch (err) {
     setVoiceDictationState(false);
     showDesktopVoiceStatus('Dictation could not start', String(err?.message || err), 'error');
@@ -22742,7 +22743,7 @@ async function startXaiStreamingDictation() {
   voiceDictationFinalText = '';
   xaiStreamingDictationFinalText = '';
   xaiStreamingDictationInterimText = '';
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await voiceInput.capture({ audio: true });
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const audioContext = new AudioCtx({ sampleRate: 16000 });
   const source = audioContext.createMediaStreamSource(stream);
@@ -22892,7 +22893,7 @@ async function toggleBackendDictation(options = {}) {
     return;
   }
   const recordingContext = Object.freeze({ sessionId: window.activeChatSessionId, epoch: dictationEpoch });
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await voiceInput.capture({ audio: true });
   if (!voiceDictationEnabled || recordingContext.epoch !== dictationEpoch || recordingContext.sessionId !== window.activeChatSessionId) {
     try { stream.getTracks().forEach((track) => track.stop()); } catch {}
     return;
@@ -24107,8 +24108,8 @@ function beginImplicitRealtimeUtteranceIfSubmitted() {
   realtimeDraftInterimText = '';
 }
 
-function startRealtimeDraftRecognition() {
-  if (realtimeDraftRecognition || !realtimeVoiceRepliesEnabled) return;
+async function startRealtimeDraftRecognition() {
+  if (realtimeDraftRecognition || !realtimeVoiceRepliesEnabled || voiceInput.device()) return;
   if (realtimeUsesHoldSpace() && !realtimeHoldSpaceActive) return;
   const Recognition = getSpeechRecognitionCtor();
   if (!Recognition) return;
@@ -24121,7 +24122,7 @@ function startRealtimeDraftRecognition() {
   realtimeDraftRecognition = recognition;
   recognition.continuous = true;
   recognition.interimResults = true;
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.onresult = (event) => {
     if (!realtimeVoiceRepliesEnabled || realtimeVoiceModeEpoch !== epoch || realtimeDraftRecognition !== recognition || getRealtimeWakeGate()) return;
     if (shouldSuppressRealtimeAssistantEchoInput()) return;
@@ -24166,7 +24167,7 @@ function startRealtimeDraftRecognition() {
       setTimeout(startRealtimeDraftRecognition, 180);
     }
   };
-  try { recognition.start(); } catch { realtimeDraftRecognition = null; }
+  try { await voiceInput.startRecognition(recognition); } catch { realtimeDraftRecognition = null; }
 }
 
 function stopRealtimeDraftRecognition() {
@@ -24372,7 +24373,7 @@ async function ensureRealtimeDictationConnection() {
     const clientSecret = extractRealtimeClientSecret(tokenData);
     if (!clientSecret) throw new Error('Realtime transcription client secret was missing from the gateway response.');
 
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await voiceInput.capture({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
@@ -26015,7 +26016,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
       });
     };
 
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const micStream = await voiceInput.capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const micTrack = micStream.getAudioTracks()[0];
     micTrack.enabled = listenMode === 'always_listening';
     pc.addTrack(micTrack, micStream);
@@ -27570,7 +27571,7 @@ async function startXaiRealtimeSession(sessionId, options = {}) {
     //    IMPORTANT: do NOT force the AudioContext sampleRate. On Safari, forcing a
     //    rate that differs from the mic's native rate makes the MediaStream source
     //    emit silence. Use the native rate and downsample to 24k in software.
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const micStream = await voiceInput.capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const micTrack = micStream.getAudioTracks()[0];
     micTrack.enabled = listenMode === 'always_listening';
     const AudioCtx = window.AudioContext || window.webkitAudioContext;

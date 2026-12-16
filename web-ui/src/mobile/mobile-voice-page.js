@@ -1,4 +1,5 @@
 import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { presentRealtimeVoiceError } from '../voice/realtime-error-presentation.js';
 
 // Standalone and inline Voice UI owner. Loaded only when Voice is entered.
@@ -3569,7 +3570,7 @@ void main() {
     if (_hasUsableWarmMic()) return context.__pmVoice.warmMicStream;
     if (context.__pmVoice.warmMicPromise) return context.__pmVoice.warmMicPromise;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(_voiceCapabilityNote());
-    context.__pmVoice.warmMicPromise = navigator.mediaDevices.getUserMedia({
+    context.__pmVoice.warmMicPromise = voiceInput.capture({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then((stream) => {
       context.__pmVoice.warmMicStream = stream;
@@ -5194,7 +5195,7 @@ void main() {
     }).catch(() => {});
   }
 
-  function _startBrowserListening() {
+  async function _startBrowserListening() {
     context._captureVoicePlaybackInterrupt('barge_in');
     context._ttsStop();
     rec = context._makeRecognizer();
@@ -5257,7 +5258,7 @@ void main() {
       if (context.__pmVoice.listening) _stopListening(false);
     };
     if (context.__pmVoice.settings.voiceMode !== 'canonical') context._prewarmMobileVoiceWorkerContext({ sessionId: context.__pmVoice.targetSessionId || context.__pmChat.activeSessionId, source: 'browser_stt_started' });
-    try { rec.start(); } catch (err) {
+    try { await voiceInput.startRecognition(rec); } catch (err) {
       context.pmToast('Could not start mic. Check permissions.', 'error');
       _stopListening(true);
     }

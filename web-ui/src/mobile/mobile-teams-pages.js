@@ -1,5 +1,6 @@
 // Teams route owner. Loaded only when its route or a shared dependent feature is requested.
 import { latestRosterRun, wireRosterSearch } from './mobile-roster.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { composerDraftKey, readComposerDraft, saveComposerDraft } from '../features/chat/composer-drafts.js';
 import { registerReloadBlocker } from '../features/chat/app-reload-coordinator.js';
 import { createDictationAccumulator } from '../features/chat/dictation-transcript.js';
@@ -1147,14 +1148,14 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
       startDictationCycle(SpeechRecognition);
     }, delay);
   };
-  const startDictationCycle = (SpeechRecognition) => {
+  const startDictationCycle = async (SpeechRecognition) => {
     if (!dictationEnabled || dictationRecognition || !input) return;
     try {
       const recognition = new SpeechRecognition();
       const generation = dictationGeneration;
       const cycleTranscript = createDictationAccumulator(input.value);
       dictationRecognition = recognition;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.lang = voiceInput.language();
       recognition.interimResults = true;
       recognition.continuous = true;
       recognition.onstart = () => {
@@ -1188,7 +1189,7 @@ function _installMobileAgentComposer(slot, prefix, { placeholder, isBusy, onSubm
         }
         scheduleDictationCycle(SpeechRecognition);
       };
-      recognition.start();
+      await voiceInput.startRecognition(recognition);
     } catch (err) {
       dictationRecognition = null;
       dictationEnabled = false;

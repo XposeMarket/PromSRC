@@ -1,4 +1,5 @@
 import { mountTaskLive } from './mobile-task-live.js';
+import { voiceInput } from '../voice/voice-input.js';
 
 import { cachedSessionBinding, isDotSessionId } from '../chat/external-agent-ui.js';
 import {
@@ -9415,13 +9416,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     clearComposerControlHold();
     syncComposerAfterProgrammaticTextChange();
   };
-  const startChatDictationCycle = (SpeechRecognition) => {
+  const startChatDictationCycle = async (SpeechRecognition) => {
     if (!chatSpeechEnabled || chatSpeech) return;
     try {
       const recognition = new SpeechRecognition();
       const cycleGeneration = chatSpeechCycleGeneration;
       chatSpeech = recognition;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.lang = voiceInput.language();
       recognition.interimResults = true;
       recognition.continuous = true;
       // Keeps earlier words if iOS restarts the result list mid-session.
@@ -9483,7 +9484,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         updateComposerExpandedState();
         pmToast('Dictation did not start. Tap the mic to retry.', 'error');
       }, 10000);
-      recognition.start();
+      await voiceInput.startRecognition(recognition);
     } catch (err) {
       resetChatDictationComposerState();
       updateComposerExpandedState();

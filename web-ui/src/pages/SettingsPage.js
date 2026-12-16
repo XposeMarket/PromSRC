@@ -697,13 +697,15 @@ function ensureVoiceSettingsTab() {
   const panel = document.createElement('div');
   panel.id = 'settings-panel-voice';
   panel.style.display = 'none';
-  panel.innerHTML = '<div id="settings-voice-provider-settings"></div>';
+  panel.innerHTML = '<div id="settings-voice-input"></div><div id="settings-voice-provider-settings"></div>';
   if (modelPanel?.parentElement) modelPanel.parentElement.insertBefore(panel, modelPanel.nextSibling);
   else modal.appendChild(panel);
 }
 
 async function loadVoiceSettings() {
   ensureVoiceSettingsTab();
+  const inputHost = document.getElementById('settings-voice-input');
+  if (inputHost) void import('../voice/voice-input-settings.js').then(({mountVoiceInput})=>mountVoiceInput(inputHost)).catch(()=>{inputHost.textContent='Device audio controls are unavailable. Reopen Settings to retry.';});
   const container = document.getElementById('settings-voice-provider-settings');
   await mountVoiceProviderSettings(container, {
     request: api,

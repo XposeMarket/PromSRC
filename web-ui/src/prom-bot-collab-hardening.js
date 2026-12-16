@@ -3,6 +3,7 @@
 // Group rooms intentionally reuse the canonical standalone-agent stream, but
 // they must not mutate the direct-DM read cursor or allow overlapping user
 // turns to interleave one room transcript.
+import { voiceInput } from './voice/voice-input.js';
 const DIRECT_SEEN_KEY = 'prometheus_prom_bot_seen_v1';
 
 let groupSendPromise = null;
@@ -82,7 +83,7 @@ function installGroupSendGuard() {
       return;
     }
     const recognition = new SpeechRecognition();
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = voiceInput.language();
     recognition.interimResults = false;
     recognition.continuous = false;
     recognition.onresult = (event) => {
@@ -93,7 +94,7 @@ function installGroupSendGuard() {
     recognition.onend = () => {
       if (String(document.getElementById('prom-bot-group-input')?.value || '').trim()) void guardedSend();
     };
-    recognition.start();
+    voiceInput.startRecognition(recognition).catch(()=>window.showToast?.('Voice unavailable','Stop any microphone test and retry.','warning'));
   };
   return true;
 }
