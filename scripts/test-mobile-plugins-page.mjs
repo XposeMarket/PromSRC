@@ -14,7 +14,8 @@ const start = src.indexOf('const collator');
 const end = src.indexOf('function logoMarkup');
 assert.ok(start > 0 && end > start, 'buildPluginRows block must exist');
 const body = src.slice(start, end).replace(/export function /g, 'function ');
-const { buildPluginRows, groupPluginRows, letterBucket } = new Function(`${body}; return { buildPluginRows, groupPluginRows, letterBucket };`)();
+const { connectorToolDisplay } = await import('../web-ui/src/features/connectors/connector-tool-availability.js');
+const { buildPluginRows, groupPluginRows, letterBucket } = new Function('connectorToolDisplay', `${body}; return { buildPluginRows, groupPluginRows, letterBucket };`)(connectorToolDisplay);
 
 const rows = buildPluginRows({
   connectors: [

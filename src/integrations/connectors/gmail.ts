@@ -113,7 +113,7 @@ export class GmailConnector extends OAuthConnector {
     return res.json();
   }
 
-  async getProfile(): Promise<{ email: string; messagesTotal: number }> {
+  async getProfile(): Promise<{ emailAddress: string; messagesTotal: number }> {
     const token = await this.getValidAccessToken();
     const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
       headers: { Authorization: `Bearer ${token}` },
@@ -156,6 +156,9 @@ export class GmailConnector extends OAuthConnector {
   ): Promise<{ id: string; threadId: string }> {
     const token = await this.getValidAccessToken();
     const profile = await this.getProfile();
+    if (typeof profile?.emailAddress !== 'string' || !profile.emailAddress.trim() || /[\r\n]/.test(profile.emailAddress)) {
+      throw new Error('Gmail profile did not return a usable sender address.');
+    }
 
     let inReplyTo = options.inReplyTo;
     let references = options.references;
@@ -169,7 +172,7 @@ export class GmailConnector extends OAuthConnector {
 
     const raw = buildGmailRaw({
       to,
-      from: profile.email,
+      from: profile.emailAddress.trim(),
       cc,
       bcc,
       subject,

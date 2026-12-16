@@ -119,8 +119,9 @@ export class TikTokConnector extends OAuthConnector {
   async uploadVideo(filePath: string, opts: { mode: 'direct' | 'draft'; title?: string; privacy_level?: string; disable_comment?: boolean; disable_duet?: boolean; disable_stitch?: boolean; video_cover_timestamp_ms?: number; brand_content_toggle?: boolean; brand_organic_toggle?: boolean; is_aigc?: boolean }): Promise<{ publish_id: string; privacy_level?: string }> {
     const size = fs.statSync(filePath).size;
     const MB = 1024 * 1024;
-    const chunkSize = size < 5 * MB ? size : 10 * MB;
-    const totalChunks = size < 5 * MB ? 1 : Math.floor(size / chunkSize);
+    if (!size) throw new Error('TikTok video is empty.');
+    const chunkSize = Math.min(size, 10 * MB);
+    const totalChunks = Math.floor(size / chunkSize);
     const source_info = { source: 'FILE_UPLOAD', video_size: size, chunk_size: chunkSize, total_chunk_count: totalChunks };
     let init: any;
     let privacy: string | undefined;

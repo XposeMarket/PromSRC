@@ -41,10 +41,12 @@ const ext: PrometheusExtensionDefinition = {
       parameters: { type: 'object', required: [], properties: { query: { type: 'string', description: 'Search query (leave empty to list all)' }, page_size: { type: 'number', description: 'Number of results (default: 20)' } } },
       connectorId: ID, capability: 'drive',
       execute: (args: any) => withConn(async (c) => {
-        const pages = await c.searchPages(args.query || '', args.page_size || 20);
+        const pages = await c.searchPages(args.query || '', args.page_size || 20, 'all');
         if (!pages.length) return toolOk('No pages found.');
         return toolOk(pages.map((p: any) => {
-          const title = p.properties?.title?.title?.[0]?.plain_text || p.properties?.Name?.title?.[0]?.plain_text || '(untitled)';
+          const field: any = Object.values(p.properties || {}).find((v: any) => v?.type === 'title');
+          const parts = p.title || field?.title || p.properties?.title?.title || p.properties?.Name?.title || [];
+          const title = parts.map((part: any) => part.plain_text || part.text?.content || '').join('') || '(untitled)';
           return `${p.id}: ${title} (${p.object}, last edited: ${p.last_edited_time?.slice(0, 10)})`;
         }).join('\n'));
       }),
