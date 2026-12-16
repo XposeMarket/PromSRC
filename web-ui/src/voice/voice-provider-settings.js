@@ -50,7 +50,7 @@ export async function mountVoiceProviderSettings(container, { request, mode = 'd
           <p style="line-height:1.5">For recordings without a fixed provider on this gateway. Auto sends audio to OpenAI first. If that fails, the same recording goes to xAI. Both services may charge you. This does not change browser dictation, live voice or pinned providers.</p>
           <div class="voice-settings-form"><label>Recording provider <select data-transcription-mode disabled><option value="unset">Ask me to choose before recording</option><option value="openai">OpenAI only</option><option value="xai">xAI only</option><option value="auto">Auto · OpenAI then xAI</option></select></label>
           <label data-transcription-confirm hidden style="min-height:44px;gap:10px;align-items:center;font-size:14px"><input type="checkbox"> Allow xAI to receive the recording if OpenAI fails</label>
-          <button type="button" class="pm-btn primary" data-transcription-save disabled>Save transcription choice</button>
+          <button type="button" class="pm-btn primary" data-transcription-save style="min-height:44px" disabled>Save transcription choice</button>
           <div role="status" data-transcription-status>Checking recording preferences…</div></div>
         </section>
         <section class="${className}"><h3>Voice providers</h3><div class="voice-settings-provider-list">${providers.map(providerCard).join('') || '<div class="voice-settings-empty">No voice providers are available.</div>'}</div>${unavailable.length ? `<div class="voice-settings-empty">Coming soon: ${unavailable.map(item => `${escapeHtml(item.label || item.id)}${item.reason ? ` — ${escapeHtml(item.reason)}` : ''}`).join(' · ')}</div>` : ''}</section>
@@ -88,22 +88,24 @@ async function wireTranscriptionChoice(panel, request) {
   let current, pending=false;
   const label={unset:'No provider selected',auto:'Auto: OpenAI then xAI',openai:'OpenAI only',xai:'xAI only'};
   function render() {
-    const canChange=current?.canChange===true && !pending;
+    const canChange=current?.canGrant===true && !pending;
+    const revokeOnly=!canChange && current?.canRevoke===true && !pending;
+    for(const option of select.options) option.disabled=!canChange && option.value!=='unset';
     const auto=select.value==='auto';
     confirm.hidden=!auto; confirm.style.display=auto?'flex':'none';
     check.style.width='auto'; check.disabled=!canChange;
-    select.disabled=!canChange;
-    save.disabled=!canChange || (auto && !check.checked) || select.value===(current?.choice?.mode || 'unset');
+    select.disabled=!canChange && !revokeOnly;
+    save.disabled=(!canChange && !(revokeOnly && select.value==='unset')) || (auto && !check.checked) || select.value===(current?.choice?.mode || 'unset');
   }
   function accept(data) {
-    if (!data || typeof data.canChange!=='boolean') throw Error('Unavailable');
+    if (!data || typeof data.canGrant!=='boolean') throw Error('Unavailable');
     current=data; select.value=data.choice?.mode || 'unset';check.checked=select.value==='auto';
-    status.textContent=`Current: ${label[select.value]}.`+(data.canChange?'':' Change this in the desktop app or on a paired owner device.');
+    status.textContent=`Current: ${label[select.value]}.`+(data.canGrant?'':data.canRevoke?' Select “Ask me to choose” and save to turn off Auto.':' Change this in the desktop app or on a paired owner device.');
     render();
   }
   select.onchange=()=>{check.checked=false;render();};check.onchange=render;
   save.onclick=async()=>{
-    if (pending || save.disabled || !current?.canChange) return;
+    if (pending || save.disabled || !current) return;
     const mode=select.value;
     if (mode==='auto' && !check.checked) return;
     pending=true;render();status.textContent='Saving…';

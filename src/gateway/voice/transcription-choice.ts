@@ -1,5 +1,10 @@
 export type TranscriptionMode = 'openai' | 'xai' | 'auto';
 export type TranscriptionChoice = {version:1; mode:TranscriptionMode; revision:string};
+// Called only after requireAccountAccess. Revocation must not select a new provider.
+export function canWriteTranscriptionChoice(owner: boolean, current: TranscriptionMode | undefined, next: unknown): boolean {
+  return owner || (current === 'auto' && next === 'unset');
+}
+
 export function readTranscriptionChoice(value:unknown):TranscriptionChoice|null {
   const item = value as Partial<TranscriptionChoice> | null;
   if (item?.version !== 1 || !['openai','xai','auto'].includes(item.mode || '') || typeof item.revision !== 'string' || !item.revision.trim()) return null;
