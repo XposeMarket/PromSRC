@@ -1140,7 +1140,7 @@
   user-select: none;
   -webkit-touch-callout: none;
 }
-.pm-drawer .pm-session-row { touch-action: pan-y; }
+.pm-drawer .pm-session-row { touch-action: pan-y pinch-zoom; }
 
 /* Keep iOS from selecting the blurred page while a chat long-press is in progress. */
 html.pm-session-long-press-pending,
@@ -3358,7 +3358,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   overflow-x: scroll;
   overflow-y: visible;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-x pan-y;
+  touch-action: pan-x pan-y pinch-zoom;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.38) rgba(255, 255, 255, 0.1);
   margin: 10px 0 14px;
@@ -3519,7 +3519,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   scroll-padding-inline: calc((100% - var(--pm-worker-card-width)) / 2);
   scroll-snap-type: x mandatory;
   overscroll-behavior-x: contain;
-  touch-action: pan-x pan-y;
+  touch-action: pan-x pan-y pinch-zoom;
   perspective: 820px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
@@ -5555,7 +5555,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 .pm-wx-loc { font-size: 13px; font-weight: 700; opacity: 0.85; }
 .pm-wx-now { font-size: 38px; font-weight: 300; line-height: 1.1; }
 .pm-wx-cond { font-size: 13px; opacity: 0.75; }
-.pm-wx-days { display: flex; gap: 7px; overflow-x: auto; padding: 2px 2px 9px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x; }
+.pm-wx-days { display: flex; gap: 7px; overflow-x: auto; padding: 2px 2px 9px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x pinch-zoom; }
 .pm-wx-days::-webkit-scrollbar, .pm-wx-hourly-track::-webkit-scrollbar { display: none; }
 .pm-wx-day { flex: 0 0 auto; min-width: 58px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 7px; border: 1px solid transparent; border-radius: 12px; background: rgba(255,255,255,0.05); color: var(--pm-text); font: inherit; cursor: pointer; scroll-snap-align: start; }
 .pm-wx-day.is-active { border-color: rgba(90,145,255,.72); background: rgba(90,145,255,.18); box-shadow: inset 0 0 0 1px rgba(90,145,255,.12); }
@@ -5569,7 +5569,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 .pm-wx-hourly-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 1px 1px 7px; }
 .pm-wx-hourly-title strong { font-size: 12px; }
 .pm-wx-hourly-title span { font-size: var(--t-fs-2xs); color: var(--pm-muted); font-weight: 650; }
-.pm-wx-hourly-track { display: flex; gap: 7px; overflow-x: auto; padding: 2px 2px 7px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x; }
+.pm-wx-hourly-track { display: flex; gap: 7px; overflow-x: auto; padding: 2px 2px 7px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x pinch-zoom; }
 .pm-wx-hour { flex: 0 0 62px; min-height: 108px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 5px; border: 1px solid rgba(255,255,255,.08); border-radius: 12px; background: rgba(255,255,255,.045); scroll-snap-align: start; }
 .pm-wx-hour-time { font-size: var(--t-fs-2xs); color: var(--pm-muted); white-space: nowrap; }
 .pm-wx-hour-icon { font-size: 18px; line-height: 1; }
@@ -6664,7 +6664,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
 }
 .pm-background-spawn-dock.is-open.has-many {
   pointer-events: auto;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   -webkit-overflow-scrolling: touch;
 }
 .pm-background-spawn-dock.has-many .pm-background-spawn-lane {
@@ -7936,7 +7936,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-x;
+  touch-action: pan-x pinch-zoom;
   padding: 2px 4px 4px;
   scrollbar-width: none;
 }
@@ -8041,7 +8041,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   text-align: left;
   font: inherit;
   flex: 0 0 auto;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 .pm-chat-slash-item.active,
 .pm-chat-slash-item:active {
@@ -9708,7 +9708,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   overflow-x: hidden;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   scroll-padding-bottom: calc(var(--pm-tabbar-h) + env(safe-area-inset-bottom) + 128px);
 }
 .pm-mobile-side-thread .pm-msg {
@@ -11489,7 +11489,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   margin: 12px 0;
   box-shadow: 0 12px 26px color-mix(in srgb, var(--pm-bg) 34%, transparent);
   cursor: pointer;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   -webkit-user-select: none;
   user-select: none;
   transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
@@ -14002,7 +14002,7 @@ body.pm-mobile-active .pm-subagent-chat-body .pm-sa-chat-scrollport {
   flex: 1 1 0;
   height: 0;
   padding-bottom: var(--pm-sa-chat-composer-space, 132px);
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 body.pm-mobile-active .pm-subagent-chat-body .pm-sa-chat-shell .pm-agent-chat-composer.pm-composer {
   position: fixed !important;
@@ -17757,7 +17757,7 @@ body.pm-mobile-active .pm-page.pm-agent-chat-page .pm-sa-chat-scrollport {
   -webkit-overflow-scrolling: touch !important;
   overscroll-behavior: contain !important;
   padding-bottom: calc(var(--pm-sa-chat-composer-space, 132px) + 8px) !important;
-  touch-action: pan-y !important;
+  touch-action: pan-y pinch-zoom !important;
 }
 body.pm-mobile-active .pm-page.pm-agent-chat-page .pm-agent-chat-mode-launcher {
   position: fixed !important;

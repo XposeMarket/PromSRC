@@ -6,6 +6,8 @@ export function installShellZoom(win) {
     const status = doc.getElementById('shell-zoom-status');
     try {
       const {value,saved} = await app.shellZoom(action);
+      // CSS reserves for native caption controls divide by this (base.css).
+      doc.documentElement.style.setProperty('--shell-zoom', String(value / 100));
       const row = doc.getElementById('shell-zoom-row');
       if (!row) return;
       row.hidden = false;

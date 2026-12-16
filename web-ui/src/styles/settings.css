@@ -2153,6 +2153,14 @@
   line-height: 1.4;
 }
 
+/* App zoom is an accessibility control: keep its helper, value and status
+   text at body contrast on every theme. */
+#settings-modal #shell-zoom-row .appearance-control-copy span,
+#settings-modal #shell-zoom-row output,
+#settings-modal #shell-zoom-status {
+  color: var(--text);
+}
+
 #settings-modal .appearance-color-control,
 #settings-modal .appearance-range-control {
   display: flex;
