@@ -65,3 +65,12 @@ for (const late of [false,true]) {
   assert(!mount(null,'other').held.textContent);assert.equal(posts,1);
 }
 console.log('PASS completion before/after conflict, independent drafts across remounts and no cross-task leak');
+for (const phone of [false,true]) {
+  let sends=0;
+  const input={value:'',style:{}},button={},thread={contains:()=>false,querySelectorAll:()=>[]};
+  const form={dataset:{runtime:'keys',action:'planned'},querySelector:s=>s==='button'?button:input,requestSubmit:()=>sends++};
+  const host={dataset:{turnId:'key-test'+phone,live:'false'},isConnected:true,getClientRects:()=>[{}],querySelector:s=>({'.turn-thread':thread,form})[s]||{}};
+  mountTurn({querySelector:()=>host},async()=>({revision:'rev',rows:[]}),x=>x,phone);await phase();input.value='line';input.oninput();
+  for(const flags of [{repeat:true},{keyCode:229},{isComposing:true},{shiftKey:true},{altKey:true}])input.onkeydown({key:'Enter',preventDefault(){},...flags});
+  assert.equal(sends,0);input.onkeydown({key:'Enter',preventDefault(){}});assert.equal(sends,phone?0:1);
+}

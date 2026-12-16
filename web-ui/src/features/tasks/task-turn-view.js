@@ -1,6 +1,7 @@
 import { renderTaskTool, rememberTaskTools } from './task-detail-render.js';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 import { renderToolActivityIcon } from '../chat/optional/tool-activity-runtime.js';
+import { sendsChat } from '../chat/composer-keys.js';
 const drafts = new Map();
 const gateway = () => JSON.stringify([window.__pmMobileActiveGatewayId,window.__pmMobileActiveGatewayOrigin]);
 export function taskTurnRows(rows,phone,markdown) {
@@ -99,7 +100,7 @@ export function mountTurn(root,api,markdown,phone=false) {
     requestAnimationFrame(fit);
     input.oninput = () => { draft.text = input.value; remember(); fit(); sync(); };
     input.onkeydown = event => {
-      if (!phone && event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!send.disabled) form.requestSubmit(); }
+      if (!phone && sendsChat(event)) { event.preventDefault(); if (!send.disabled) form.requestSubmit(); }
     };
     form.onsubmit = async event => {
       event.preventDefault(); if (send.disabled || !visible() || draft.sending || draft.uncertain) return;
