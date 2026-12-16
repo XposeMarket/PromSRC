@@ -1985,8 +1985,9 @@ function renderPriorityChatSessionCard(s, options = {}) {
 // Moving highlight on a working row's border. It rotates with a compositor-only
 // transform under a static mask, so it does not repaint the sidebar each frame
 // (the old ring animated a gradient angle and repainted every working row).
-const WORKING_SHEEN_HTML = '<span class="session-working-sheen" aria-hidden="true"><i></i></span>';
-function workingSheenHtml(isWorking) { return isWorking ? WORKING_SHEEN_HTML : ''; }
+function workingSheenHtml(isWorking) {
+  return isWorking ? '<span class="session-working-sheen" aria-hidden="true"><i></i></span>' : '';
+}
 
 function renderChatSessionCard(s, options = {}) {
   if (options.priority === true) return renderPriorityChatSessionCard(s, options);
