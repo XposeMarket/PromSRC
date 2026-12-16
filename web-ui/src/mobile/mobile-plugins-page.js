@@ -19,6 +19,7 @@ import { mobileGatewayFetch } from './mobile-api.js';
 import { postJson as postJsonConsent } from '../features/secure-access/secure-access-core.js';
 import { ensureMobileStyleOwner } from './mobile-style-owners.js';
 import { colorLogoStyle, getConnectorLogoUrl } from '../features/connectors/connector-logo-runtime.js';
+import { connectorToolDisplay } from '../features/connectors/connector-tool-availability.js';
 
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 const INSTALLED_ICON_LIMIT = 6;
@@ -77,6 +78,9 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
     // A rejected/expired grant: the account is still linked but its tools are off.
     const reauthRequired = state.authState === 'reauth_required';
     const connected = !reauthRequired && (state.connected === true || state.authenticated === true);
+    // Registered-but-unavailable tools (e.g. connector_slack_search) are not
+    // counted as tools connecting unlocks; the sheet lists them as unavailable.
+    const toolDisplay = connectorToolDisplay(item?.ownership?.tools);
     rows.push({
       key: `connector:${item.id}`,
       kind: 'connector',
@@ -93,7 +97,9 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
       authType: String(state.authType || item?.setup?.authType || ''),
       permissions: (Array.isArray(item?.ui?.permissions) ? item.ui.permissions : [])
         .map((p) => String(p?.label || '')).filter(Boolean),
-      toolCount: Array.isArray(item?.ownership?.tools) ? item.ownership.tools.length : 0,
+      toolCount: toolDisplay.unlockable.length,
+      tools: toolDisplay.unlockable,
+      unavailableTools: toolDisplay.unavailable,
     });
   }
   const importedMcpIds = new Set();
@@ -317,6 +323,7 @@ function openSheet(page, row, navigate, onChanged) {
   const details = [
     row.account ? `<div class="pm-plugin-sheet-meta"><span>Account</span><b>${escapeHtml(row.account)}</b></div>` : '',
     row.toolCount ? `<div class="pm-plugin-sheet-meta"><span>Tools</span><b>${row.toolCount}</b></div>` : '',
+    ...(row.unavailableTools || []).map(({ tool, reason }) => `<div class="pm-plugin-sheet-meta" data-connector-unavailable-tool="${escapeHtml(tool)}"><span>Not available</span><b>${escapeHtml(tool)}: ${escapeHtml(reason)}</b></div>`),
     row.error ? `<div class="pm-plugin-sheet-meta"><span>Error</span><b>${escapeHtml(row.error.slice(0, 160))}</b></div>` : '',
   ].join('');
   const perms = row.permissions?.length
