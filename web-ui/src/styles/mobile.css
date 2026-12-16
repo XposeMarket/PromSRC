@@ -3039,8 +3039,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   line-height: inherit;
   letter-spacing: inherit;
 }
-/* Keep spoken Markdown in the ordinary chat type scale and layout. Only the
-   word emphasis changes during playback; unspoken text stays readable. */
+/* Spoken Markdown keeps the chat type scale; only word emphasis changes. */
 .pm-msg.from-ai .pm-voice-answer-speaking .pm-voice-word--pending { opacity: .72; }
 .pm-msg.from-ai .pm-voice-answer-speaking .pm-voice-word--spoken { opacity: 1; }
 .pm-msg.from-ai .pm-voice-answer-speaking .pm-voice-word--active {
@@ -3357,7 +3356,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   overflow-x: scroll;
   overflow-y: visible;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-x pan-y pinch-zoom;
+  touch-action: manipulation;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.38) rgba(255, 255, 255, 0.1);
   margin: 10px 0 14px;
@@ -3518,7 +3517,7 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   scroll-padding-inline: calc((100% - var(--pm-worker-card-width)) / 2);
   scroll-snap-type: x mandatory;
   overscroll-behavior-x: contain;
-  touch-action: pan-x pan-y pinch-zoom;
+  touch-action: manipulation;
   perspective: 820px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
