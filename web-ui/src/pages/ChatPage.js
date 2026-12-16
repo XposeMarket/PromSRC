@@ -125,6 +125,7 @@ import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/cha
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
+import { upsertDesktopDeliveryRow, isLegacyInlineDeliveryRow } from '../features/chat/runtime/desktop-delivery-row.js';
 installToolActivityExpansionPersistence();
 // Paints yield to typing: hold a stream paint until the composer has been idle 150ms,
 // never more than 400ms, so keystrokes are not queued behind a bubble patch (4x tail).
@@ -7166,6 +7167,11 @@ function setDraftChatSession(id = generateSessionId()) {
   // still describe a background chat which is streaming.
   const draftIsThinking = syncActiveSessionRunState();
   if (typeof window.setButtonState === 'function') window.setButtonState(draftIsThinking);
+  // The goal strip and the busy composer copy ("Prom is working. Enter steers
+  // it in...") are composer chrome owned by the previous chat. A draft never
+  // runs through syncActiveChat, so re-render both for the empty session.
+  try { renderMainGoalStrip(); } catch {}
+  try { updateQueuedPromptUI(); } catch {}
   return nextId;
 }
 
@@ -7312,6 +7318,7 @@ function ensurePromptVariantsForEdit(userIndex) {
 function historyForServer(history = window.chatHistory || []) {
   return (Array.isArray(history) ? history : [])
     .filter((msg) => msg && (msg.role === 'user' || isAssistantLikeMessage(msg)))
+    .filter((msg) => !isLegacyInlineDeliveryRow(msg))
     .filter(isManualCompactRowPersistable)
     .map((msg) => ({
       ...sanitizeChatMessageForDurableStorage(cloneChatMessageForBranch(msg)),
@@ -8007,7 +8014,7 @@ async function _loadSessionFromServer(id, options = {}) {
     const localHistory = historyRef.slice();
     const localProcessLog = processLogRef.slice();
     const serverHistory = (s.history || [])
-      .filter((m) => !isInternalChatMessage(m))
+      .filter((m) => !isInternalChatMessage(m) && !isLegacyInlineDeliveryRow(m))
       .map(m => ({
         ...m,
         role: m.role,
@@ -8236,7 +8243,7 @@ async function loadChatSessions() {
 }
 
 function getActiveMainChatGoal() {
-  const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
+  const sess = (Array.isArray(window.chatSessions) ? window.chatSessions : []).find(s => s.id === window.activeChatSessionId);
   return sess?.mainChatGoal || null;
 }
 
@@ -45700,15 +45707,9 @@ wsEventBus.on('delivery_notification', (msg) => {
   if (!msg) return;
   const sid = String(msg.sessionId || window.activeChatSessionId || '').trim();
   const text = String(msg.text || msg.caption || '').trim();
-  const imageDataUrl = String(msg.imageDataUrl || '').trim();
   const attachmentPath = String(msg.attachmentPath || '').trim();
   const fileName = String(msg.fileName || '').trim();
-  const parts = [];
-  if (text) parts.push(text);
-  if (imageDataUrl) parts.push(`![${escHtml(String(msg.caption || 'Delivered image'))}](${imageDataUrl})`);
-  else if (attachmentPath) parts.push(`Delivered file: ${fileName || attachmentPath}`);
-  const content = parts.join('\n\n').trim();
-  if (!content) return;
+  if (!text && !attachmentPath) return;
   let sess = (window.chatSessions || []).find((s) => s.id === sid);
   const taskId = String(msg.taskId || '').trim();
   if (!sess && taskId) {
@@ -45732,14 +45733,11 @@ wsEventBus.on('delivery_notification', (msg) => {
     window.chatSessions = window.chatSessions || [];
     window.chatSessions.unshift(sess);
   }
-  sess.history = Array.isArray(sess.history) ? sess.history : [];
-  sess.history.push({
-    role: 'assistant',
-    content,
-    timestamp: Number(msg.timestamp || Date.now()),
-    channel: String(msg.target || 'web'),
-    channelLabel: 'delivery',
-  });
+  // Paint the row the gateway already saved (same id, text and file path), and
+  // fold batch items into one row. Never inline the image as a data URL: that
+  // row could not merge with the durable one and was synced back to the server.
+  if (!Array.isArray(sess.history)) sess.history = [];
+  if (!upsertDesktopDeliveryRow(sess.history, msg)) return;
   sess.updatedAt = Date.now();
   if (sess.id !== window.activeChatSessionId) sess.unread = true;
   saveChatSessions();

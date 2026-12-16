@@ -20,7 +20,7 @@ import { getUsageCalibration } from '../providers/model-usage';
 import { normalizeSpeed } from '../providers/reasoning-capabilities';
 import { clearToolObservationSnapshotCache, getRecentToolStateSummaryForContext as readRecentToolStateSummaryForContext } from './tool-observations';
 import { hookBus } from './hooks';
-import { repairReappendedAssistantRows } from './history-reconciliation';
+import { isLegacyInlineDeliveryRow, repairReappendedAssistantRows } from './history-reconciliation';
 import { appendContinuityEvent, appendContinuityMessage } from './audit/continuity';
 import { listLiveRuntimes } from './live-runtime-registry';
 import { AUTOMATION_WORKFLOW_PACK_IDS } from '../runtime/tool-category-manifest';
@@ -3295,6 +3295,9 @@ export function getHistoryForApiCall(
     // request for another model's internal reasoning. Refusal notices likewise
     // describe a prior provider decision rather than useful task context.
     if (isSyntheticRecoveryOrProviderMessage(msg)) return null;
+    // A duplicate of a keyed delivery row with the image inlined as base64
+    // (~150 KB of tokens each). The keyed row already carries the delivery.
+    if (isLegacyInlineDeliveryRow(msg)) return null;
     const cleaned = msg.role === 'assistant'
       ? stripInternalToolNotes(msg.content)
       : String(msg.content || '');

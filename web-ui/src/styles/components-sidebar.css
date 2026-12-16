@@ -1193,6 +1193,66 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
 @keyframes pmAttnSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .attn-spinner { animation: none; } }
 
+/* Working rows: a highlight travels around the (static, themed) border ring.
+   Only the inner <i> moves, by transform, under a fixed mask, so the motion
+   runs on the compositor. Do not animate --pm-angle or any gradient here:
+   that repainted the whole sidebar every frame (e49240141). Desktop only;
+   the phone drawer keeps its own treatment. */
+.session-working-sheen {
+  display: none;
+}
+.session-working-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+body:not(.pm-mobile-active) .is-working > .session-working-sheen {
+  display: block;
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+}
+body:not(.pm-mobile-active) .is-working > .session-working-sheen > i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 58%,
+    color-mix(in srgb, var(--pm-orange, var(--brand)) 70%, transparent) 74%,
+    color-mix(in srgb, #fff 85%, var(--pm-gold, var(--brand))) 82%,
+    color-mix(in srgb, var(--pm-gold, var(--brand)) 55%, transparent) 88%,
+    transparent 96%
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  animation: pmWorkingSheen 2.8s linear infinite;
+}
+@keyframes pmWorkingSheen {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not(.pm-mobile-active) .is-working > .session-working-sheen > i { animation: none; }
+}
+
 .priority-section-count {
   margin-left: 6px;
   font-size: 11px;

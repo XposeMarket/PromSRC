@@ -1,3 +1,23 @@
+const INLINE_DATA_IMAGE_MARKDOWN = /!\[[^\]]*\]\(data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+\)/i;
+
+/**
+ * Older desktop builds fabricated a local row for every delivery_send image,
+ * inlining the image as a base64 markdown data URL (~150 KB each, no id), and
+ * then synced those rows back through POST /api/sessions/:id/history. The
+ * gateway already keeps its own keyed delivery row with a file path, so these
+ * copies are duplicates: hide them from clients and refuse them on sync.
+ * Mirrors web-ui/src/features/chat/runtime/desktop-delivery-row.js.
+ */
+export function isLegacyInlineDeliveryRow(message: any): boolean {
+  if (!message || typeof message !== 'object') return false;
+  if (message.role !== 'assistant' && message.role !== 'ai') return false;
+  if (String(message.messageId || '').trim()) return false;
+  if (String(message.channelLabel || '').trim() !== 'delivery') return false;
+  const kind = String(message.messageKind || '').trim();
+  if (kind && kind !== 'delivery') return false;
+  return INLINE_DATA_IMAGE_MARKDOWN.test(String(message.content || ''));
+}
+
 /** Internal worker evidence belongs in model history, never user intent/UI. */
 export function isInternalBackgroundResult(message: any): boolean {
   return message?.messageKind === 'background_agent_result';

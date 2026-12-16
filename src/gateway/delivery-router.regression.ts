@@ -36,6 +36,20 @@ async function main(): Promise<void> {
     assert.equal(history[0].files?.[0]?.path, attachmentPath);
     assert.deepEqual(history[0].canvasFiles, [attachmentPath]);
     assert.equal(events[0]?.type, 'delivery_notification');
+    // The live event names the durable row so clients paint it, not a copy.
+    assert.equal(events[0]?.messageId, history[0].messageId);
+    assert.equal(events[0]?.historyText, history[0].content);
+
+    // Legacy desktop copies (inlined base64 image, no id) stay out of model history.
+    const { isLegacyInlineDeliveryRow } = await import('./history-reconciliation');
+    const legacyInline = { role: 'assistant', channel: 'web', channelLabel: 'delivery', content: 'Shot\n\n![Shot](data:image/png;base64,iVBORw0KGgoAAAA=)', timestamp: Date.now() };
+    assert.equal(isLegacyInlineDeliveryRow(legacyInline), true);
+    assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, messageId: 'delivery_x' }), false);
+    assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, channelLabel: '' }), false);
+    const { getHistoryForApiCall } = await import('./session');
+    const legacySession = 'legacy_inline_delivery_regression';
+    getSession(legacySession).history = [{ role: 'user', content: 'hi', timestamp: 1 } as any, legacyInline as any];
+    assert.equal(getHistoryForApiCall(legacySession).some((msg: any) => /data:image/.test(String(msg.content || ''))), false);
 
     const screenshotResult = await deliverToTargets({
       sessionId,

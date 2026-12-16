@@ -26,7 +26,7 @@ import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHist
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
-import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
+import { isInternalBackgroundResult, isLegacyInlineDeliveryRow, mergeHistoryWithExistingMessageMetadata } from '../../history-reconciliation';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateMessagesTokensForModel, estimateTextTokensForModel, resolveActiveModelContextProfile } from '../../context/model-context';
 import { captureChatTurnRouteSnapshot, ChatModelRouteUnavailableError, resolveChatModelRouteSource, validateChatModelRoute } from '../../chat/chat-model-route';
 import { createToolObservationsFromResults, formatToolStateSummaryForContext, persistToolResultsAsObservations, readToolObservationSnapshot, readToolObservations, type ToolObservation, type ToolObservationSnapshot } from '../../tool-observations';
@@ -638,7 +638,7 @@ router.post('/api/sessions/:id/history', requireSafeSessionParam, (req, res) => 
       res.status(400).json({ success: false, error: 'Expected a history array.' });
       return;
     }
-    const rawHistory = req.body.history;
+    const rawHistory = req.body.history.filter((row: any) => !isLegacyInlineDeliveryRow(row));
     if (isMobileHistorySyncRequest(req) && wouldDangerouslyReplaceSessionHistory(id, rawHistory)) {
       res.status(409).json({
         success: false,
@@ -861,7 +861,7 @@ router.get('/api/sessions/:id', requireSafeSessionParam, (req, res) => {
       ? 500
       : boundedPositiveInt(req.query.processLimit, mobileOptimized ? 120 : 250, 20, mobileOptimized ? 160 : 500);
     const includeToolLog = full || req.query.includeToolLog === '1' || req.query.includeToolLog === 'true';
-    const sourceHistory = (Array.isArray(session.history) ? session.history : []).filter((row) => !isInternalBackgroundResult(row));
+    const sourceHistory = (Array.isArray(session.history) ? session.history : []).filter((row) => !isInternalBackgroundResult(row) && !isLegacyInlineDeliveryRow(row));
     const initialHistoryPage = full
       ? {
           items: sourceHistory,

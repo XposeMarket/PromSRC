@@ -82,6 +82,8 @@ export interface DeliveryPayload {
   batchId?: string;
   batchIndex?: number;
   batchCount?: number;
+  /** Exact text of the durable history row (set by persistLocalDelivery). */
+  historyText?: string;
 }
 
 function normalizeTarget(value: unknown): DeliveryTarget {
@@ -135,7 +137,7 @@ function resolveTelegramChatId(sessionId: string): number | null {
   return null;
 }
 
-function buildWebPayload(payload: DeliveryPayload, target: DeliveryTarget, owner: DeliveryOwner = {}): Record<string, any> {
+function buildWebPayload(payload: DeliveryPayload, target: DeliveryTarget, owner: DeliveryOwner = {}, messageId = ''): Record<string, any> {
   const text = String(payload.text || payload.caption || '').trim();
   const imageBase64 = payload.imageBase64 || (payload.imageBuffer ? payload.imageBuffer.toString('base64') : '');
   const mimeType = payload.mimeType || (imageBase64 ? 'image/jpeg' : undefined);
@@ -153,6 +155,9 @@ function buildWebPayload(payload: DeliveryPayload, target: DeliveryTarget, owner
     batchId: payload.batchId || '',
     batchIndex: Number.isFinite(payload.batchIndex) ? Number(payload.batchIndex) : undefined,
     batchCount: Number.isFinite(payload.batchCount) ? Number(payload.batchCount) : undefined,
+    // Id + text of the row already saved to history, so a client paints that
+    // same row (and a later refresh merges it) instead of inventing its own.
+    ...(messageId && payload.historyText !== undefined ? { messageId, historyText: payload.historyText } : {}),
     // Owner context: a task delivery belongs in that task's Evidence tab, and
     // any other unknown session gets a real name instead of "Delivered update".
     ...(owner.taskId ? { taskId: owner.taskId, taskTitle: owner.taskTitle || '' } : {}),
@@ -244,7 +249,7 @@ function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targe
     deliveryBatchCount: payload.batchCount,
   });
 
-  return attachmentPath ? { ...payload, attachmentPath, fileName } : payload;
+  return attachmentPath ? { ...payload, attachmentPath, fileName, historyText: text } : { ...payload, historyText: text };
 }
 
 async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Promise<string> {
@@ -363,7 +368,7 @@ export async function deliverToTargets(payload: DeliveryPayload, deps: DeliveryD
         if (textForTextOnlyChannels) await sendWhatsAppNotification(textForTextOnlyChannels);
         delivered.push('whatsapp text');
       } else if (t === 'web' || t === 'mobile' || t === 'terminal') {
-        const event = buildWebPayload({ ...localPayload, sessionId, text: hasText ? localPayload.text : textForTextOnlyChannels }, t, owner);
+        const event = buildWebPayload({ ...localPayload, sessionId, text: hasText ? localPayload.text : textForTextOnlyChannels }, t, owner, messageId);
         (deps.broadcastWS || broadcastWS)(event);
         const visionEvent = buildVisionInjectedPayload({ ...localPayload, sessionId });
         if (visionEvent) (deps.broadcastWS || broadcastWS)({ ...visionEvent, target: t, sessionId });

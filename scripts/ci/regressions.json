@@ -445,6 +445,8 @@
       "run": "node scripts/test-chat-steer-history-merge.mjs",
       "seconds": 3
     },
+    { "name": "Verify desktop delivery rows mirror the durable gateway row and a new chat drops the previous chat's goal strip and busy composer", "run": "node scripts/test-desktop-delivery-row.mjs", "seconds": 2 },
+    { "name": "Verify delivery_send saves one keyed history row, names it on the live event, and keeps legacy inline-image copies out of model history", "run": "npx tsx src/gateway/delivery-router.regression.ts", "seconds": 4 },
 
     {
       "name": "Enforce generated UI and gateway performance budgets",
