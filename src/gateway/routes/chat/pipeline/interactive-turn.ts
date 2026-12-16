@@ -351,6 +351,9 @@ export async function runInteractiveTurn(
     ...(isGoalContinuationTurn ? { channel: 'system' as const, channelLabel: 'goal' } : {}),
     ...(Array.isArray(attachmentPreviews) && attachmentPreviews.length ? { attachmentPreviews } : {}),
   };
+  if (personalReferenceOwnerTurn && !isSubagentChatSession && !isSyntheticRestartRecovery && !isSupervisionLoop && !message.startsWith('/')) {
+    require('../../../brain-learning/intake').startEpisode(turnTiming, sessionId, message, userMsg.timestamp);
+  }
   const assistantRequestIdentity = normalizeClientRequestId(requestMeta?.clientRequestId)
     ? { clientRequestId: normalizeClientRequestId(requestMeta?.clientRequestId) }
     : {};

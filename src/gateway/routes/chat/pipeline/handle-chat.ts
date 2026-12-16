@@ -1168,7 +1168,9 @@ export async function handleChatUntraced(
   let compactionCheckedSinceProviderResult = false;
   const turnCanvasFiles = new Set<string>();
   let learningTurnCaptured = false;
+  let admittedRouting: ReturnType<typeof getSkillRoutingReport>;
   captureUnfinishedLearningTurn = () => {
+    if (!learningTurnCaptured) require('../../../brain-learning/intake').endEpisode(turnTiming, allToolResults, [], false, workspacePath);
     if (!learningTurnCaptured) recordLearningTurn({ workspacePath, sessionId, executionMode,
       request: message, finalResponse: '', toolResults: allToolResults,
       routing: getSkillRoutingReport(sessionId), gatewayTurnId: turnTiming.turnId });
@@ -1191,8 +1193,8 @@ export async function handleChatUntraced(
       finalResponse,
       toolResults: allToolResults,
     });
-    // Learning loop capture: persist offered vs read skills + correction signals.
-    recordLearningTurn({
+    // Only an authenticated, native owner admission can join this receipt.
+    const capturedTurn = recordLearningTurn({
       workspacePath,
       sessionId,
       executionMode,
@@ -1202,6 +1204,7 @@ export async function handleChatUntraced(
       routing: getSkillRoutingReport(sessionId),
       gatewayTurnId: turnTiming.turnId,
     });
+    require('../../../brain-learning/intake').endEpisode(turnTiming, allToolResults, capturedTurn?.offered.map(o => o.id) || [], !!capturedTurn, workspacePath, capturedTurn?.routingMatched === true && !!admittedRouting && admittedRouting === getSkillRoutingReport(sessionId));
     return finalResponse;
   };
   let allThinking = '';
@@ -2396,6 +2399,7 @@ export async function handleChatUntraced(
   const contextAdmissionStartedAt = Date.now();
   turnTiming.mark('context_queue_wait_start');
   let contextPermitAcquiredAt = contextAdmissionStartedAt;
+  const previousRouting = getSkillRoutingReport(sessionId);
   let personalityCtx: string;
   if (isBrainThoughtRuntime) {
     // Thought owns a small supervisory system profile. Do not compile the normal
@@ -2459,6 +2463,8 @@ export async function handleChatUntraced(
     );
   }
   htime('context_build_admitted', { waitMs: Math.max(0, contextPermitAcquiredAt - contextAdmissionStartedAt) });
+  const builtRouting = getSkillRoutingReport(sessionId);
+  if (builtRouting !== previousRouting) admittedRouting = builtRouting;
   htime('after buildPersonalityContext');
   htime('personality_context_built', { contextChars: String(personalityCtx || '').length });
   markLatency('context_build_done', {

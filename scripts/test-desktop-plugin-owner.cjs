@@ -36,6 +36,11 @@ if (!process.versions.electron) {
     assert.equal(await request(sibling, '/api/protected-plugins'), 'none');
     assert.equal(await request(owner, otherPort + '/api/protected-plugins'), 'none');
     assert.equal(await request(owner, '/api/settings'), 'none');
+    assert.equal(await request(owner, '/api/chat', 'POST'), 'owner');
+    assert.equal(await request(owner, '/api/chat'), 'none');
+    assert.equal(await request(owner, '/api/chat/other', 'POST'), 'none');
+    assert.equal(await request(sibling, '/api/chat', 'POST'), 'none');
+    assert.equal(await request(owner, otherPort + '/api/chat', 'POST'), 'none');
     assert.equal(await request(owner, '/api/connection-secure-input/example'), 'none');
     assert.equal((await owner.webContents.session.cookies.get({name:'prom_sa_owner'})).length, 0);
     console.log('PASS isolated Electron: plugin catalog, prepare and save receive owner proof; sibling window, other port, unrelated route and wrong method do not. No owner cookie added to jar.');
