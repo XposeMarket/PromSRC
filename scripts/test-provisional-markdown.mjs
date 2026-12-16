@@ -165,39 +165,48 @@ try {
   assert.ok(Math.abs(twoLate - twoSettled) < 1, `marker jumped after later layout: ${twoSettled} -> ${twoLate}`); checks++;
   await two.close();
 
-  // Case 4: a long batch of unmounted sources past the cap must all still rebuild.
+  // Case 4: a long batch of unmounted sources must all rebuild, including past 300.
   const batch = await browser.newPage({ viewport: { width: 900, height: 700 } });
   await batch.goto(origin + '/fixture');
   await batch.addScriptTag({ url: origin + '/src/theme-registry.js' });
   await batch.evaluate(async (text) => {
-    const { markdownBodyHtml, __provisionalRegistrySize } = await import('/src/markdown-provisional.js');
-    let html = '';
-    for (let i = 0; i < 350; i++) html += markdownBodyHtml(text);
-    document.body.innerHTML = `<main id="thread">${html}</main>`;
-    window.__sizeMounted = __provisionalRegistrySize();
-    // Abandoned, never-mounted sources must still be bounded.
-    for (let i = 0; i < 1200; i++) markdownBodyHtml(text);
-    window.__sizeBounded = __provisionalRegistrySize();
-  }, source);
-  assert.equal(await batch.evaluate(() => window.__sizeMounted), 350, 'unmounted sources must not be dropped mid-batch'); checks++;
-  assert.ok(await batch.evaluate(() => window.__sizeBounded) <= 1000, 'registry must stay bounded'); checks++;
-  await batch.evaluate(() => {
-    document.body.innerHTML = '';
-  });
-  await batch.close();
-  const batchCheck = await browser.newPage({ viewport: { width: 900, height: 700 } });
-  await batchCheck.goto(origin + '/fixture');
-  await batchCheck.addScriptTag({ url: origin + '/src/theme-registry.js' });
-  await batchCheck.evaluate(async (text) => {
     const { markdownBodyHtml } = await import('/src/markdown-provisional.js');
     let html = '';
     for (let i = 0; i < 350; i++) html += markdownBodyHtml(text);
     document.body.innerHTML = `<main id="thread">${html}</main>`;
   }, source);
-  await releaseLibraries(batchCheck);
-  await batchCheck.waitForFunction(() => document.querySelectorAll('[data-prom-md-provisional]').length === 0, null, { timeout: 15000 });
-  assert.equal(await batchCheck.locator('#thread strong').count(), 350, 'every unmounted source rebuilds'); checks++;
-  await batchCheck.close();
+  await releaseLibraries(batch);
+  await batch.waitForFunction(() => document.querySelectorAll('[data-prom-md-provisional]').length === 0, null, { timeout: 15000 });
+  assert.equal(await batch.locator('#thread strong').count(), 350, 'every unmounted source rebuilds'); checks++;
+  await batch.close();
+
+  // Case 5: past the old 1000-entry cap, no unmounted source may be dropped.
+  const huge = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await huge.goto(origin + '/fixture');
+  await huge.addScriptTag({ url: origin + '/src/theme-registry.js' });
+  await huge.evaluate(async (text) => {
+    const { markdownBodyHtml } = await import('/src/markdown-provisional.js');
+    let html = '';
+    for (let i = 0; i < 1001; i++) html += markdownBodyHtml(text);
+    document.body.innerHTML = `<main id="thread">${html}</main>`;
+  }, source);
+  await releaseLibraries(huge);
+  await huge.waitForFunction(() => document.querySelectorAll('[data-prom-md-provisional]').length === 0, null, { timeout: 30000 });
+  assert.equal(await huge.locator('#thread strong').count(), 1001, '1001 unmounted sources must all rebuild'); checks++;
+  await huge.close();
+
+  // Case 6: abandoned sources (built, never inserted) hold nothing once libraries settle.
+  const leak = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await leak.goto(origin + '/fixture');
+  await leak.addScriptTag({ url: origin + '/src/theme-registry.js' });
+  await leak.evaluate(async (text) => {
+    const { markdownBodyHtml } = await import('/src/markdown-provisional.js');
+    for (let i = 0; i < 1200; i++) markdownBodyHtml(text);
+  }, source);
+  await releaseLibraries(leak);
+  assert.equal(await leak.evaluate(async () => (await import('/src/markdown-provisional.js')).__provisionalRegistrySize()), 0, 'abandoned sources must be released'); checks++;
+  await leak.close();
+
   console.log(`test-provisional-markdown: ${checks} checks passed`);
 } finally {
   await browser.close();
