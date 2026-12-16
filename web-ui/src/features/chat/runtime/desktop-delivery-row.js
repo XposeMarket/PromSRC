@@ -142,23 +142,34 @@ export function isLegacyInlineDeliveryRow(row) {
 }
 
 // Mirror of verifiedLegacyDeliveryCopies in src/gateway/history-reconciliation.ts
-// (scripts/test-desktop-delivery-row.mjs runs both on the same fixtures).
+// (src/gateway/chat/legacy-delivery-history.regression.ts runs both on the same fixtures).
 const INLINE_DATA_IMAGE_ALL = new RegExp(INLINE_DATA_IMAGE.source, 'gi');
 const LEGACY_DELIVERY_FALLBACK_TEXT = 'Screenshot/image delivered in Prometheus.';
-const LEGACY_COPY_EXACT_WINDOW_MS = 10 * 60_000;
-const LEGACY_COPY_LOOSE_WINDOW_MS = 2 * 60_000;
+const LEGACY_COPY_WINDOW_MS = 10 * 60_000;
+const IMAGE_FILE_EXTENSION = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
 
+function isDeliveredImageFile(file) {
+  if (!file) return false;
+  if (typeof file === 'string') return IMAGE_FILE_EXTENSION.test(file.trim());
+  if (file.kind === 'image' || /^image\//i.test(String(file.mimeType || ''))) return true;
+  return IMAGE_FILE_EXTENSION.test(String(file.path || file.name || file.fileName || '').trim());
+}
+
+/** Images (never PDFs or other files) a keyed delivery row holds. */
 function keyedDeliveryImageCapacity(row) {
   if (!deliveryMergeKey(row)) return 0;
-  const files = Array.isArray(row.files) ? row.files : [];
-  const images = files.filter((file) => file && (file.kind === 'image' || /^image\//i.test(String(file.mimeType || '')))).length;
-  return images || (Array.isArray(row.canvasFiles) ? row.canvasFiles.filter(Boolean).length : 0);
+  const files = Array.isArray(row.files) ? row.files.filter(Boolean) : [];
+  if (files.length) return files.filter(isDeliveredImageFile).length;
+  return (Array.isArray(row.canvasFiles) ? row.canvasFiles : []).filter(isDeliveredImageFile).length;
 }
 
 /**
- * Legacy copies a keyed delivery row provably covers (close in time,
- * compatible caption, an unclaimed image file). A legacy row with no such
- * counterpart is the only record of that delivery and is kept.
+ * Legacy copies a keyed delivery row provably covers. Each copy is attributed
+ * on its own to the nearest keyed row with the same caption within 10 minutes;
+ * a keyed row hides its copies only when it holds at least as many images as
+ * copies attributed to it (more copies than images: keep them all). Removing
+ * hidden copies never changes another copy's verdict, so re-filtering an
+ * already filtered history is a no-op. A sole copy is kept.
  */
 export function verifiedLegacyDeliveryCopies(history) {
   const rows = Array.isArray(history) ? history : [];
@@ -169,30 +180,23 @@ export function verifiedLegacyDeliveryCopies(history) {
     .map((row) => ({ row, capacity: keyedDeliveryImageCapacity(row), ts: Number(row?.timestamp) || 0, text: String(row?.content || '').trim() }))
     .filter((entry) => entry.capacity > 0 && entry.ts > 0);
   if (!keyed.length) return copies;
-  const candidates = legacy.map((row) => ({
-    row,
-    ts: Number(row.timestamp) || 0,
-    text: String(row.content || '').replace(INLINE_DATA_IMAGE_ALL, '').trim(),
-  })).filter((entry) => entry.ts > 0);
-  for (const pass of ['exact', 'loose']) {
-    for (const copy of candidates) {
-      if (copies.has(copy.row)) continue;
-      let best = null;
-      let bestGap = Number.POSITIVE_INFINITY;
-      for (const entry of keyed) {
-        if (entry.capacity <= 0) continue;
-        const gap = Math.abs(copy.ts - entry.ts);
-        const exact = copy.text === entry.text
-          || ((!copy.text || copy.text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
-        const ok = pass === 'exact'
-          ? exact && gap <= LEGACY_COPY_EXACT_WINDOW_MS
-          : gap <= LEGACY_COPY_LOOSE_WINDOW_MS && Number(entry.row.deliveryBatchCount || 0) > 1;
-        if (ok && gap < bestGap) { best = entry; bestGap = gap; }
-      }
-      if (!best) continue;
-      best.capacity -= 1;
-      copies.add(copy.row);
+  const attributed = new Map();
+  for (const row of legacy) {
+    const ts = Number(row.timestamp) || 0;
+    if (ts <= 0) continue;
+    const text = String(row.content || '').replace(INLINE_DATA_IMAGE_ALL, '').trim();
+    let best = null;
+    let bestGap = Number.POSITIVE_INFINITY;
+    for (const entry of keyed) {
+      const gap = Math.abs(ts - entry.ts);
+      const sameCaption = text === entry.text
+        || ((!text || text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
+      if (sameCaption && gap <= LEGACY_COPY_WINDOW_MS && gap < bestGap) { best = entry; bestGap = gap; }
     }
+    if (best) attributed.set(best, [...(attributed.get(best) || []), row]);
+  }
+  for (const [entry, list] of attributed) {
+    if (list.length <= entry.capacity) for (const row of list) copies.add(row);
   }
   return copies;
 }

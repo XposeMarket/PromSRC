@@ -124,6 +124,9 @@ const legacyRow = (ts) => ({ role: 'assistant', channel: 'web', channelLabel: 'd
 const keyedRow = { ...a, files: [file(0)], canvasFiles: ['C:/w/b0.png'], timestamp: 1000 };
 assert.equal(dropVerifiedLegacyDeliveryCopies([keyedRow, legacyRow(1002)]).length, 1);
 assert.equal(dropVerifiedLegacyDeliveryCopies([legacyRow(1002)]).length, 1, 'sole copy kept');
-assert.equal(dropVerifiedLegacyDeliveryCopies([keyedRow, legacyRow(1002), legacyRow(1003)]).length, 2, 'one image covers one copy');
+assert.equal(dropVerifiedLegacyDeliveryCopies([keyedRow, legacyRow(1002), legacyRow(1003)]).length, 3, 'two copies of one image are ambiguous: both kept');
+const once = dropVerifiedLegacyDeliveryCopies([keyedRow, legacyRow(1002), legacyRow(1003)]);
+assert.equal(dropVerifiedLegacyDeliveryCopies(once).length, once.length, 'cache re-hydration never hides more');
+assert.equal(dropVerifiedLegacyDeliveryCopies([{ ...keyedRow, files: [], canvasFiles: ['C:/w/a.pdf'] }, legacyRow(1002)]).length, 2, 'a PDF delivery covers no image copy');
 
 console.log('desktop delivery rows + new-chat composer reset: ok');

@@ -53,8 +53,15 @@ async function main(): Promise<void> {
     fixtures.push({ name: 'sole copy', rows: [legacyAt(5003)], hidden: [] });
     fixtures.push({ name: 'caption mismatch, single', rows: [keyedAt(5000, 'delivery_b', 'Other'), legacyAt(5003)], hidden: [] });
     fixtures.push({ name: 'too far apart', rows: [keyedAt(5000, 'delivery_c'), legacyAt(5000 + 11 * 60_000)], hidden: [] });
-    fixtures.push({ name: 'capacity: one image covers one copy', rows: [keyedAt(5000, 'delivery_d'), legacyAt(5001), legacyAt(5002)], hidden: [1] });
-    fixtures.push({ name: 'batch of 4 covers 4 copies', rows: [keyedAt(5000, 'delivery_e', 'Before and after', 4, 4), legacyAt(5001, 'Before and after'), legacyAt(5002, 'Before and after'), legacyAt(5003, 'After 2'), legacyAt(5004, 'After 3')], hidden: [1, 2, 3, 4] });
+    // More copies than images: they cannot all be duplicates, so none is hidden (ambiguous rows are kept).
+    fixtures.push({ name: 'capacity: two copies of a one-image delivery are both kept', rows: [keyedAt(5000, 'delivery_d'), legacyAt(5001), legacyAt(5002)], hidden: [] });
+    // Only same-caption copies are attributed; items with their own caption stay visible.
+    fixtures.push({ name: 'batch of 4 covers its same-caption copies', rows: [keyedAt(5000, 'delivery_e', 'Before and after', 4, 4), legacyAt(5001, 'Before and after'), legacyAt(5002, 'Before and after'), legacyAt(5003, 'After 2'), legacyAt(5004, 'After 3')], hidden: [1, 2] });
+    fixtures.push({ name: 'PDF-only keyed row covers nothing', rows: [{ ...keyedAt(5000, 'delivery_pdf'), files: [{ kind: 'file', path: '/w/a.pdf', mimeType: 'application/pdf' }], canvasFiles: ['/w/a.pdf'] }, legacyAt(5003)], hidden: [] });
+    fixtures.push({ name: 'PDF canvasFiles only covers nothing', rows: [{ ...keyedAt(5000, 'delivery_pdf2'), files: [], canvasFiles: ['a.pdf'] }, legacyAt(5003)], hidden: [] });
+    fixtures.push({ name: 'image + PDF row counts one image, so two copies are kept', rows: [{ ...keyedAt(5000, 'delivery_mix'), files: [{ kind: 'image', path: '/w/a.png', mimeType: 'image/png' }, { kind: 'file', path: '/w/b.pdf' }] }, legacyAt(5001), legacyAt(5002)], hidden: [] });
+    fixtures.push({ name: 'unrelated two-image batch 30s later keeps Invoice', rows: [keyedAt(5000, 'delivery_u', 'Charts', 2, 2), legacyAt(35_000, 'Invoice')], hidden: [] });
+    fixtures.push({ name: 'nearest same-caption delivery claims the copy', rows: [keyedAt(5000, 'delivery_n1'), keyedAt(9000, 'delivery_n2'), legacyAt(8000), legacyAt(5100)], hidden: [2, 3] });
     fixtures.push({ name: 'no caption fallback', rows: [keyedAt(5000, 'delivery_f', 'File ready: shot.png'), legacyAt(5002, 'Screenshot/image delivered in Prometheus.')], hidden: [1] });
     fixtures.push({ name: 'keyed row without image', rows: [{ ...keyedAt(5000, 'delivery_g'), files: [], canvasFiles: [] }, legacyAt(5002)], hidden: [] });
   }
@@ -64,6 +71,10 @@ async function main(): Promise<void> {
     const idx = (set: Set<any>) => fixture.rows.map((row, i) => (set.has(row) ? i : -1)).filter((i) => i >= 0);
     assert.deepEqual(idx(server), fixture.hidden, `server: ${fixture.name}`);
     assert.deepEqual(idx(browser), fixture.hidden, `client mirror: ${fixture.name}`);
+    // Idempotent: filtering the already filtered rows hides nothing more (GET -> hydrate -> sync -> GET).
+    const visible = fixture.rows.filter((row) => !server.has(row));
+    assert.equal(reconcile.verifiedLegacyDeliveryCopies(visible).size, 0, `server re-filter is a no-op: ${fixture.name}`);
+    assert.equal(client.dropVerifiedLegacyDeliveryCopies(visible).length, visible.length, `client re-filter is a no-op: ${fixture.name}`);
   }
 
   // 2. Steward repro: 80 rows, sole legacy row at 20, first page 50, older page, edit.
@@ -77,9 +88,9 @@ async function main(): Promise<void> {
     if (covered) durable.splice(20, 0, keyedAt(durable[20].timestamp - 1, 'delivery_k'));
     if (mode === 'capacity') durable.splice(22, 0, legacyAt(durable[21].timestamp + 1));
     sessions.replaceHistory(id, durable);
-    // covered: +1 keyed, -1 hidden copy; capacity: +1 more visible sole copy
-    const visibleCount = mode === 'capacity' ? 81 : 80;
-    const soleImages = mode === 'covered' ? 0 : 1;
+    // covered: +1 keyed, -1 hidden copy; capacity: +1 keyed and both copies stay (ambiguous)
+    const visibleCount = mode === 'capacity' ? 82 : 80;
+    const soleImages = mode === 'covered' ? 0 : mode === 'capacity' ? 2 : 1;
     const first = call(getSessionRoute, { params: { id }, query: { historyLimit: '50' } });
     assert.equal(first.code, 200);
     const page = first.body.session.historyPage;
@@ -139,6 +150,40 @@ async function main(): Promise<void> {
     if (Number.isFinite(estimateCovered) && Number.isFinite(estimatePlain)) {
       assert.equal(estimateCovered, estimatePlain, 'covered copies are excluded from the compaction estimate');
     }
+  }
+
+  // 5. Steward repro run_3b9116d2fecc47d0: one keyed image + two same-caption legacy rows with
+  // different images. GET -> POST resetCompaction of exactly those rows -> GET keeps both, every time.
+  {
+    const id = 'legacy_round_trip';
+    const user = { role: 'user', messageId: 'u_rt', content: 'send it', timestamp: 900 };
+    const copyA = { role: 'assistant', channel: 'web', channelLabel: 'delivery', content: 'Shot\n\n![Shot](data:image/png;base64,AAAA)', timestamp: 1001 };
+    const copyB = { role: 'assistant', channel: 'web', channelLabel: 'delivery', content: 'Shot\n\n![Shot](data:image/png;base64,BBBB)', timestamp: 1002 };
+    sessions.replaceHistory(id, [user, keyedAt(1000, 'delivery_A'), copyA, copyB]);
+    const images = (rows: any[]) => rows.map((row: any) => /base64,(\w+)/.exec(String(row.content || ''))?.[1]).filter(Boolean).sort();
+    for (let round = 0; round < 3; round += 1) {
+      const got = call(getSessionRoute, { params: { id }, query: { historyLimit: '50' } });
+      assert.equal(got.code, 200);
+      const shown = got.body.session.history;
+      assert.deepEqual(images(shown), ['AAAA', 'BBBB'], `round ${round}: GET shows both ambiguous copies`);
+      assert.deepEqual(images(client.dropVerifiedLegacyDeliveryCopies(shown)), ['AAAA', 'BBBB'], `round ${round}: client hydrate keeps both`);
+      const posted = call(postHistory, { params: { id }, body: { history: JSON.parse(JSON.stringify(shown)), resetCompaction: true } });
+      assert.equal(posted.code, 200);
+      assert.deepEqual(images(sessions.getSession(id).history), ['AAAA', 'BBBB'], `round ${round}: sync keeps BBBB`);
+    }
+    // A stale client that only sends one copy cannot make it look covered: the stored other copy still counts.
+    const partial = reconcile.withoutVerifiedLegacyDeliveryCopies([user, keyedAt(1000, 'delivery_A'), copyB], sessions.getSession(id).history);
+    assert.deepEqual(images(partial), ['BBBB'], 'a partial sync keeps its copy');
+    // Edit from the first page (80 rows, the delivery inside the loaded page) keeps both copies.
+    const long: any[] = rows80();
+    const at = long[40].timestamp;
+    long.splice(40, 0, keyedAt(at - 3, 'delivery_A'), { ...copyA, timestamp: at - 2 }, { ...copyB, timestamp: at - 1 });
+    sessions.replaceHistory(id, long);
+    const first = call(getSessionRoute, { params: { id }, query: { historyLimit: '50' } });
+    assert.equal(first.body.session.historyPage.totalCount, 83, 'all three delivery rows are visible');
+    const edit = call(postHistory, { params: { id }, body: { historyWindowCursor: first.body.session.historyPage.olderCursor, history: first.body.session.history.slice(0, 12), resetCompaction: true } });
+    assert.equal(edit.code, 200, 'edit after load is accepted');
+    assert.deepEqual(images(sessions.getSession(id).history), ['AAAA', 'BBBB'], 'edit keeps both copies');
   }
 
   console.log('legacy delivery history visibility: ok');

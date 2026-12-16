@@ -21,25 +21,37 @@ export function isLegacyInlineDeliveryRow(message: any): boolean {
 const INLINE_DATA_IMAGE_MARKDOWN_ALL = new RegExp(INLINE_DATA_IMAGE_MARKDOWN.source, 'gi');
 // The old desktop row used this text when a delivery had no caption.
 const LEGACY_DELIVERY_FALLBACK_TEXT = 'Screenshot/image delivered in Prometheus.';
-const LEGACY_COPY_EXACT_WINDOW_MS = 10 * 60_000;
-const LEGACY_COPY_LOOSE_WINDOW_MS = 2 * 60_000;
+const LEGACY_COPY_WINDOW_MS = 10 * 60_000;
+const IMAGE_FILE_EXTENSION = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
 
+function isDeliveredImageFile(file: any): boolean {
+  if (!file) return false;
+  if (typeof file === 'string') return IMAGE_FILE_EXTENSION.test(file.trim());
+  if (file.kind === 'image' || /^image\//i.test(String(file.mimeType || ''))) return true;
+  return IMAGE_FILE_EXTENSION.test(String(file.path || file.name || file.fileName || '').trim());
+}
+
+/** Images (never PDFs or other files) a keyed delivery row holds. */
 function keyedDeliveryImageCapacity(row: any): number {
   if (!row || typeof row !== 'object' || (row.role !== 'assistant' && row.role !== 'ai')) return 0;
   if (String(row.messageKind || '').trim() !== 'delivery' || !String(row.messageId || '').trim()) return 0;
-  const files = Array.isArray(row.files) ? row.files : [];
-  const images = files.filter((file: any) => file && (file.kind === 'image' || /^image\//i.test(String(file.mimeType || '')))).length;
-  return images || (Array.isArray(row.canvasFiles) ? row.canvasFiles.filter(Boolean).length : 0);
+  const files = Array.isArray(row.files) ? row.files.filter(Boolean) : [];
+  if (files.length) return files.filter(isDeliveredImageFile).length;
+  return (Array.isArray(row.canvasFiles) ? row.canvasFiles : []).filter(isDeliveredImageFile).length;
 }
 
 /**
- * Legacy inline copies that are provably redundant: each is matched to a keyed
- * delivery row (same chat, close in time, compatible caption) that still holds
- * an unclaimed image file. Every old desktop copy carried exactly one image, so
- * a keyed row covers at most as many copies as it has images. A legacy row with
- * no such counterpart is the only record of that delivery and stays visible.
- * Every read, page, edit offset and model-history path must use this one rule;
- * the result is keyed by row object, so pass the raw stored array.
+ * Legacy inline copies that are provably redundant. Each copy is attributed on
+ * its own to the nearest keyed delivery row with the same caption (or the
+ * no-caption fallback) within 10 minutes, so the verdict for one copy never
+ * depends on another copy. A keyed row hides its copies only when it holds at
+ * least as many images as copies attributed to it; with more copies than
+ * images some are not duplicates, so all of them stay (ambiguous rows are
+ * kept). Removing hidden copies therefore never changes another copy's
+ * verdict: GET, sync, hydrate, edit and reload are idempotent. A legacy row
+ * with no counterpart is the only record of that delivery and stays visible.
+ * Every read, page, edit offset and model-history path uses this one rule; the
+ * result is keyed by row object, so pass the raw stored array.
  */
 export function verifiedLegacyDeliveryCopies(history: any[]): Set<any> {
   const rows = Array.isArray(history) ? history : [];
@@ -50,31 +62,23 @@ export function verifiedLegacyDeliveryCopies(history: any[]): Set<any> {
     .map((row) => ({ row, capacity: keyedDeliveryImageCapacity(row), ts: Number(row?.timestamp) || 0, text: String(row?.content || '').trim() }))
     .filter((entry) => entry.capacity > 0 && entry.ts > 0);
   if (!keyed.length) return copies;
-  const candidates = legacy.map((row) => ({
-    row,
-    ts: Number(row.timestamp) || 0,
-    text: String(row.content || '').replace(INLINE_DATA_IMAGE_MARKDOWN_ALL, '').trim(),
-  })).filter((entry) => entry.ts > 0);
-  // Exact caption matches claim capacity before looser ones.
-  for (const pass of ['exact', 'loose'] as const) {
-    for (const copy of candidates) {
-      if (copies.has(copy.row)) continue;
-      let best: typeof keyed[number] | null = null;
-      let bestGap = Number.POSITIVE_INFINITY;
-      for (const entry of keyed) {
-        if (entry.capacity <= 0) continue;
-        const gap = Math.abs(copy.ts - entry.ts);
-        const exact = copy.text === entry.text
-          || ((!copy.text || copy.text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
-        const ok = pass === 'exact'
-          ? exact && gap <= LEGACY_COPY_EXACT_WINDOW_MS
-          : gap <= LEGACY_COPY_LOOSE_WINDOW_MS && Number(entry.row.deliveryBatchCount || 0) > 1;
-        if (ok && gap < bestGap) { best = entry; bestGap = gap; }
-      }
-      if (!best) continue;
-      best.capacity -= 1;
-      copies.add(copy.row);
+  const attributed = new Map<typeof keyed[number], any[]>();
+  for (const row of legacy) {
+    const ts = Number(row.timestamp) || 0;
+    if (ts <= 0) continue;
+    const text = String(row.content || '').replace(INLINE_DATA_IMAGE_MARKDOWN_ALL, '').trim();
+    let best: typeof keyed[number] | null = null;
+    let bestGap = Number.POSITIVE_INFINITY;
+    for (const entry of keyed) {
+      const gap = Math.abs(ts - entry.ts);
+      const sameCaption = text === entry.text
+        || ((!text || text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
+      if (sameCaption && gap <= LEGACY_COPY_WINDOW_MS && gap < bestGap) { best = entry; bestGap = gap; }
     }
+    if (best) attributed.set(best, [...(attributed.get(best) || []), row]);
+  }
+  for (const [entry, list] of attributed) {
+    if (list.length <= entry.capacity) for (const row of list) copies.add(row);
   }
   return copies;
 }
@@ -92,17 +96,20 @@ export function visibleChatHistory(history: any[]): any[] {
 
 /**
  * History sync: drop only incoming legacy copies that a keyed delivery row (in
- * the sync or already stored) covers. A sole copy is the delivery's only record
- * and is kept. Stored legacy rows are not counted, so a cached copy cannot be
- * "covered" by itself.
+ * the sync or already stored) covers. The stored legacy rows the client did not
+ * send still count toward the same keyed row, so a client that only saw some
+ * copies cannot make the rest look covered. A sole copy is kept.
  */
 export function withoutVerifiedLegacyDeliveryCopies(incoming: any[], stored: any[]): any[] {
   const rows = Array.isArray(incoming) ? incoming : [];
   if (!rows.some(isLegacyInlineDeliveryRow)) return rows;
   const incomingIds = new Set(rows.map((row) => String(row?.messageId || '').trim()).filter(Boolean));
-  const storedKeyed = (Array.isArray(stored) ? stored : [])
-    .filter((row) => !isLegacyInlineDeliveryRow(row) && !incomingIds.has(String(row?.messageId || '').trim()));
-  const copies = verifiedLegacyDeliveryCopies([...rows, ...storedKeyed]);
+  const legacyKey = (row: any) => `${Number(row?.timestamp) || 0}|${String(row?.content || '')}`;
+  const incomingLegacy = new Set(rows.filter(isLegacyInlineDeliveryRow).map(legacyKey));
+  const storedContext = (Array.isArray(stored) ? stored : []).filter((row) => (isLegacyInlineDeliveryRow(row)
+    ? !incomingLegacy.has(legacyKey(row))
+    : !incomingIds.has(String(row?.messageId || '').trim())));
+  const copies = verifiedLegacyDeliveryCopies([...rows, ...storedContext]);
   return copies.size ? rows.filter((row) => !copies.has(row)) : rows;
 }
 
