@@ -11,7 +11,7 @@
 }
 .pm-drawer .pm-branch-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 15px; height: 15px; flex: none; position: relative;
+  width: 15px; height: 15px; flex: none; position: relative; margin-inline-start: 15px;
   color: var(--pm-gold, var(--brand)); cursor: pointer;
 }
 .pm-drawer .pm-branch-mark::before {
