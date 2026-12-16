@@ -1,4 +1,4 @@
-import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, stageRecovery, stageBatch, parkPending, type Batch, discardBatch, spill, emptyBatch } from './registry-commit.js';
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch } from './registry-commit.js';
 import { registryGeneration, publishedGeneration } from './registry-generation.js';
 
 import crypto from 'crypto';
@@ -334,6 +334,12 @@ interface RegistryHolder {
   flushTimer: NodeJS.Timeout | null;
   failedFlushes?: number;
   recoveryTimer?: NodeJS.Timeout;
+  // Recovery copies split off the live batch that are not known to be
+  // published yet, in spill order. Their edits stay in live memory (dirty)
+  // and are staged from here, so a locked or never-written file can neither
+  // reorder nor drop them. `written` is false for a chunk whose rename
+  // failed: it exists only here until published or saved at exit.
+  ownCopies?: Map<string, { batch: Batch; written: boolean }>;
 }
 const registryHolders = new Map<string, RegistryHolder>();
 const registryBackupChecked = new Set<string>();
@@ -915,9 +921,15 @@ export class ResourceStore {
 
   savePending(): void {
     if (!this.dirty || !this.live) return;
+    // Chunks whose rename failed exist only in memory; keep their original
+    // spill stamps so they replay before the later edits that depend on them.
+    for (const entry of this.holder.ownCopies?.values() ?? []) {
+      if (!entry.written) { spill(this.rootDir, entry.batch, true); entry.written = true; }
+    }
     const batch = this.holder.changes!.batch(this.live.state);
     sanitizeBatch(batch);
-    spill(this.rootDir, batch);
+    if (!emptyBatch(batch)) spill(this.rootDir, batch);
+    this.holder.ownCopies = undefined;
     this.finishWrite();
     this.live = null;
     this.holder.verifiedGeneration = undefined;
@@ -935,10 +947,25 @@ export class ResourceStore {
     const batch = this.holder.changes!.batch(this.live.state);
     if (emptyBatch(batch)) return false;
     sanitizeBatch(batch);
-    spill(this.rootDir, batch);
-    this.holder.changes = new Changes(this.live.state);
+    const result = spillParts(this.rootDir, batch);   // throws only when nothing was published
+    this.splitOff(result);
+    if (result.error !== undefined) throw result.error;
     console.warn('[Resources] Registry changes saved for recovery; still served from memory');
     return true;
+  }
+
+  /**
+   * Every part of a spilled live batch becomes an own copy, whether its file
+   * was published, published but unverified, or never renamed (partial
+   * publication). Any published file may be replayed by another writer, so
+   * later edits must start a new batch whose before images are these rows.
+   * Unpublished parts are staged from memory and never dropped.
+   */
+  private splitOff(result: SpillResult): void {
+    const own = this.holder.ownCopies ??= new Map();
+    for (const part of result.parts) own.set(part.id, { batch: structuredClone(part), written: result.published.has(part.id) });
+    this.holder.changes = new Changes(this.live!.state);
+    if (result.error !== undefined) console.warn('[Resources] Registry recovery copy partly published; unpublished parts kept in memory.', { published: result.published.size, parts: result.parts.length });
   }
 
   private finishWrite(): void {
@@ -958,23 +985,6 @@ export class ResourceStore {
   }
 
   private publish(other: boolean, pending: string[]): void {
-    const local = this.live;
-    const changes = this.holder.changes;
-    const copied = { value: false };
-    try { this.publishOnce(other, pending, copied); }
-    catch (error) {
-      // A recovery copy of the local batch now exists on disk and another
-      // writer may replay it at any time. Later edits must form a new batch
-      // whose before images are the copied rows; otherwise a stale replay of
-      // the copy would undo them (H2: detach/delete win over stale edits).
-      if (copied.value && this.live === local && this.dirty && this.holder.changes === changes && local) {
-        this.holder.changes = new Changes(local.state);
-      }
-      throw error;
-    }
-  }
-
-  private publishOnce(other: boolean, pending: string[], copied: { value: boolean }): void {
     const base = this.fileKey();
     const local = this.live;
     const verified = this.holder.verifiedGeneration;
@@ -986,11 +996,36 @@ export class ResourceStore {
     let state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
     const acknowledged: string[] = [];
     let outside = false;
+    // Own edits that must stay in memory because something they may depend
+    // on could not be read this pass (deferred, never parked as a conflict).
+    let deferLive = false;
+    let ownWaiting = 0;
+    let staged = 0;
+    let skipped = new Set<string>();
     if (!fresh) {
       const seen = new Set(state.recovered);
+      // Own copies another writer already published are settled.
+      for (const id of [...this.holder.ownCopies?.keys() ?? []]) if (seen.has(id)) this.holder.ownCopies!.delete(id);
       const outstanding = new Set(pending.map(name => name.slice('.registry-pending-'.length)));
       const required = new Set([...seen].filter(id => outstanding.has(id)));
       for (const id of required) acknowledged.push(`.registry-pending-${id}`);
+      if (local && this.dirty) {
+        // The file changed but carries no new commitId: an older or outside
+        // writer replaced it. Never overwrite that writer and never stall:
+        // keep the local edit in verified recovery first (as an own copy,
+        // H2), then replay it on top of the state just reloaded from disk.
+        outside = local.key !== base && (!state.commitId || state.commitId === local.state.commitId);
+        if (outside) {
+          console.warn('[Resources] Registry was replaced by an outside writer without a new commit ID; replaying pending local edits on top of it.');
+          const batch = this.holder.changes!.batch(local.state);
+          if (!emptyBatch(batch)) {
+            sanitizeBatch(batch);
+            const result = spillParts(this.rootDir, batch);   // nothing published: abort
+            this.splitOff(result);
+            if (result.error !== undefined) throw result.error;
+          }
+        }
+      }
       // Our own earlier recovery copy of the still-pending local batch is
       // superseded by the live batch below; never replay the older snapshot.
       const ownSpill = local && this.dirty ? this.holder.changes!.id : undefined;
@@ -998,50 +1033,65 @@ export class ResourceStore {
         const id = name.slice('.registry-pending-'.length);
         return !required.has(id) && id !== ownSpill;
       });
-      for (const batch of pendingBatches(this.rootDir,unseen,sanitizeBatch,4096-required.size)) {
-        const staged = stageRecovery(this.rootDir,state,batch);
-        if (!staged) continue;
-        state = staged;
-        required.add(batch.id);
-        acknowledged.push(`.registry-pending-${batch.id}`);
+      const own = new Map<string, Batch>();
+      for (const [id, entry] of this.holder.ownCopies ?? []) own.set(id, entry.batch);
+      skipped = new Set<string>();
+      for (const batch of pendingBatches(this.rootDir, unseen, sanitizeBatch, 4096 - required.size, own, skipped)) {
+        const name = `.registry-pending-${batch.id}`;
+        const mine = this.holder.ownCopies?.get(batch.id);
+        const result = tryStage(state, batch);
+        if (typeof result !== 'string') {
+          state = result; staged++;
+          required.add(batch.id);
+          acknowledged.push(name);
+          continue;
+        }
+        // A missing row may come from a batch this pass could not read
+        // (locked, backing off, over capacity): retry later, keep the bytes.
+        if (result === 'missing' && skipped.size) { skipped.add(name); continue; }
+        // A real conflict: park it with its bytes for review.
+        if (mine && !mine.written) {
+          let names: string[];
+          try { names = spill(this.rootDir, mine.batch, true); }
+          catch (error: any) {
+            console.error('[Resources] Conflicting registry recovery copy could not be saved; kept in memory.', { code: error?.code || 'WRITE_FAILED' });
+            skipped.add(name); continue;
+          }
+          for (const parked of names) parkPending(this.rootDir, parked, 'conflict');
+        } else parkPending(this.rootDir, name, 'conflict');
+        this.holder.ownCopies?.delete(batch.id);
+        console.error('[Resources] Pending registry batch conflicts with the published registry; kept for review.');
       }
+      for (const id of this.holder.ownCopies?.keys() ?? []) if (!required.has(id)) ownWaiting++;
       if (local && this.dirty) {
         const batch = this.holder.changes!.batch(local.state);
         const name = `.registry-pending-${batch.id}`;
-        // The file changed but carries no new commitId: an older or outside
-        // writer replaced it. Never overwrite that writer and never stall:
-        // keep the local edit in verified recovery first, then replay it on
-        // top of the state just reloaded from disk.
-        outside = local.key !== base && (!state.commitId || state.commitId === local.state.commitId);
-        let copies: string[] = [];
-        if (outside) {
-          console.warn('[Resources] Registry was replaced by an outside writer without a new commit ID; replaying pending local edits on top of it.');
-          if (!emptyBatch(batch)) {
-            const copy: Batch = { ...batch, changes: batch.changes, before: batch.before };
-            sanitizeBatch(copy);
-            copies = spill(this.rootDir, copy);
-            copied.value = true;
-          }
-        }
-        const staged = stageBatch(state, batch);
-        if (staged) {
-          state = staged;
+        const result = ownWaiting ? 'missing' : tryStage(state, batch);
+        if (typeof result !== 'string') {
+          state = result; staged++;
           if (outstanding.has(batch.id)) { required.add(batch.id); acknowledged.push(name); }
-          for (const copy of copies) {
-            const id = copy.slice('.registry-pending-'.length);
-            if (!required.has(id)) { required.add(id); acknowledged.push(copy); }
-          }
+        } else if (ownWaiting || (result === 'missing' && skipped.size)) {
+          // Depends on recovery not replayed yet: keep it live, publish the rest.
+          deferLive = true;
         } else {
           // Conflicting local edit: keep it, parked, and publish the rest.
-          if (!outside || !copies.length) { sanitizeBatch(batch); copies = spill(this.rootDir, batch); copied.value = true; }
-          for (const copy of copies) parkPending(this.rootDir, copy, 'conflict');
+          sanitizeBatch(batch);
+          const saved = spillParts(this.rootDir, batch);
+          for (const id of saved.published) parkPending(this.rootDir, `.registry-pending-${id}`, 'conflict');
+          if (saved.error !== undefined) throw saved.error;   // unparked parts stay live
           console.error('[Resources] Pending local registry edits conflict with the published registry; kept for review.');
         }
       }
       if (seen.size || required.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
       lastTaskJournalSyncHashes.clear();
     }
-    const pruned = other || pending.length || outside ? [] : this.pruneState(state);
+    const deferred = deferLive || ownWaiting > 0;
+    if (deferred && !staged) {
+      for (const name of acknowledged) discardBatch(this.rootDir, name);
+      this.retryRecoveryInBackground();
+      throw Object.assign(Error('Registry publication deferred until pending recovery is readable'), { code: 'EAGAIN' });
+    }
+    const pruned = other || pending.length || outside || deferred ? [] : this.pruneState(state);
     const { commitId: previous, ...body } = state;
     const next = { commitId: crypto.randomUUID(), ...body };
     const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
@@ -1055,13 +1105,27 @@ export class ResourceStore {
       try { fs.rmSync(tempPath, { force: true }); } catch { /* best effort */ }
       throw error;
     }
+    const recovered = new Set(next.recovered ?? []);
+    for (const id of [...this.holder.ownCopies?.keys() ?? []]) if (recovered.has(id)) this.holder.ownCopies!.delete(id);
+    if (deferred) {
+      // Published everything that could be; own edits still waiting on an
+      // unreadable recovery batch stay live in memory (no read gap, no
+      // duplicate attach) and are retried. Never report success for them.
+      this.holder.verifiedGeneration = undefined;
+      for (const name of acknowledged) discardBatch(this.rootDir, name);
+      this.retryRecoveryInBackground();
+      throw Object.assign(Error('Registry publication deferred until pending recovery is readable'), { code: 'EAGAIN' });
+    }
     const committed = fresh ? Object.assign(local.state, next) : next;
     this.live = {key:this.holder.verifiedGeneration ?? this.fileKey(), state:committed};
     this.holder.changes = new Changes(committed);
+    this.holder.ownCopies = undefined;   // all published (fresh: memory included them) or parked
     this.finishWrite();
     for (const name of acknowledged) discardBatch(this.rootDir, name);
     if (pruned.length) void removeFilesInBatches(pruned);
+    if (skipped.size) this.retryRecoveryInBackground();
   }
+
 
   /**
    * Bounds registry growth. Keeps the newest versions per resource plus any

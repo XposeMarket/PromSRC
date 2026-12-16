@@ -21,6 +21,9 @@
 //     still treated as replayable, so a later unpin wins over its replay.
 //  9. Chunk 2 rename fails after chunk 1 was published: later edits to rows
 //     of either chunk carry forward and no unpublished row is dropped.
+// 10. An own copy whose base is missing while another batch is unreadable
+//     waits (EAGAIN, memory kept) and unrelated work publishes; once all is
+//     readable a real conflict is parked with its bytes.
 // Every case reports separately so a red run lists each failing contract.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -442,6 +445,53 @@ async function partialChunkRename(root: string) {
   assert.deepEqual(parked(dir), []);
 }
 
+// Live deferral: an own copy misses its base while another batch is busy.
+// It waits (memory kept, EAGAIN), unrelated foreign work still publishes;
+// once nothing is unreadable the real conflict is parked with its bytes.
+function deferredLiveKeepsMemory(root: string) {
+  const dir = path.join(root, 'deferred-live');
+  const file = path.join(dir, 'registry.json');
+  const store = createResourceStore({ rootDir: dir, workspacePath: dir });
+  store.registerArtifact('seed', { id: 'seed', title: 'seed' }); store.flushSync();
+  const older = fs.readFileSync(file, 'utf8');
+  store.registerArtifact('r1', { id: 'r1', title: 'r1' }); store.flushSync();
+  const foreign = (id: string, rid: string) => {
+    const row = { ...store.debugState().resources[0], id: rid, title: rid, locator: { type: 'url', url: `https://example.org/${rid}` } };
+    return spill(dir, { id, before: [], changes: { schemaVersion: 1 as const, resources: [row], links: [], versions: [], provenance: [] } } as any)[0];
+  };
+  const clock = fakeTimers(), io = blockPublish(file);
+  const open = fs.openSync;
+  let busyName = '';
+  try {
+    store.setPinned('r1', threadLink(store, 'r1').resourceId, true);
+    assert.ok(clock.next(), 'scheduled flush ran and failed');
+    const [copy] = pendings(dir);
+    store.registerArtifact('u1', { id: 'u1', title: 'u1' });
+    fs.writeFileSync(file, older);                                   // outside restore drops r1
+    busyName = foreign('32345678-1234-1234-1234-123456789abc', 'res_foreignbusy01');
+    foreign('42345678-1234-1234-1234-123456789abc', 'res_foreignfree01');
+    fs.openSync = ((p: any, ...rest: any[]) => {
+      if (path.basename(String(p)) === busyName) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (open as any)(p, ...rest);
+    }) as typeof fs.openSync;
+    io.unblock();
+    assert.throws(() => store.flushSync(), (e: any) => e?.code === 'EAGAIN', 'deferred, not reported as published');
+    let reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(reg.resources.some((r: any) => r.id === 'res_foreignfree01'), 'unrelated work still published');
+    assert.deepEqual(parked(dir), [], 'nothing parked while a dependency is unreadable');
+    assert.ok(pendings(dir).includes(copy), 'own copy kept');
+    assert.equal(store.listThreadResources('u1').length, 1, 'live edit still served from memory');
+    assert.equal(threadLink(store, 'r1')?.pinned, true, 'copied edit still served from memory');
+    fs.openSync = open;
+    store.flushSync();
+    reg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(reg.resources.some((r: any) => r.id === 'res_foreignbusy01'), 'busy batch published once readable');
+    assert.ok(reg.links.some((l: any) => l.threadId === 'u1'), 'live edit published');
+    assert.ok(fs.existsSync(path.join(dir, copy + '.conflict')), 'real conflict parked with its bytes');
+    assert.equal(pendings(dir).length, 0);
+  } finally { fs.openSync = open; io.restore(); clock.restore(); }
+}
+
 async function main() {
   if (process.argv[2] === 'peer') return peer(process.argv[3]);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-race-'));
@@ -461,6 +511,7 @@ async function main() {
     ['oversized chunk 1 busy: dependent chunk deferred (F1)', () => oversizedChunkBusy(root)],
     ['verification read fails after rename: later unpin wins (F2)', () => pinVerifyEperm(root)],
     ['chunk 2 rename fails: later edits carried, nothing dropped (F2)', () => partialChunkRename(root)],
+    ['own copy waits on a busy batch: memory kept, unrelated work publishes', () => deferredLiveKeepsMemory(root)],
   ];
   try {
     for (const [name, run] of cases) {

@@ -21,7 +21,8 @@ export function readCommit(file:string): string | undefined {
 // Never unlink a reusable owner name or infer death from elapsed time.
 const claimPattern = /^\.registry-(claim|editing)-(\d+)-[0-9a-f-]{36}$/;
 const spillPattern = /^\.registry-pending-([0-9a-f-]{36})$/;
-const limit = 16 * 1024 * 1024;
+// Recovery file size limit. Mutable only so tests can exercise chunking cheaply.
+export const recoveryHooks = { limit: 16 * 1024 * 1024 };
 const released = new Set<string>();
 function remove(file:string) {
   try { fs.unlinkSync(file); }
@@ -277,7 +278,7 @@ function chunk(batch:Batch):Batch[] {
   for(const v of c.versions){unit('versions',v);for(const e of byVersion.get(v.id)??[])unit('provenance',e);}
   for(const e of loose)unit('provenance',e);
   for(const l of c.links)unit('links',l);
-  const capacity=limit-4096;
+  const capacity=recoveryHooks.limit-4096;
   const parts:Batch[]=[];
   let current:Batch|undefined, size=0;
   for(const u of units){
@@ -293,18 +294,27 @@ function chunk(batch:Batch):Batch[] {
   return parts;
 }
 /**
- * Write a batch to verified recovery and return the file names written.
+ * Outcome of writing a batch to recovery. `published` holds the ids of parts
+ * renamed into place: each may be replayed by any writer from then on, even
+ * when its verification read failed. `error` is set only when at least one
+ * part was published and a later step failed (partial publication); when
+ * nothing was published, spillParts throws instead.
+ */
+export interface SpillResult { parts:Batch[]; published:Set<string>; error?:unknown }
+/**
+ * Write a batch to verified recovery.
  * A batch above the recovery limit is chunked; it never blocks publication.
  * Every file is staged as a temp file before any is published, so a write
  * failure (disk full) publishes nothing; each published chunk is complete
- * and independently replayable.
+ * and independently replayable. keepAt keeps an earlier spill order stamp.
  */
-export function spill(root:string,batch:Batch):string[] {
-  batch.at=lastSpill=Math.max(Date.now(),lastSpill+1);
+export function spillParts(root:string,batch:Batch,keepAt=false):SpillResult {
+  if(!keepAt||!Number.isSafeInteger(batch.at))batch.at=lastSpill=Math.max(Date.now(),lastSpill+1);
   validateBatch(batch,batch.id);
   let text=serialize(batch);
-  const parts=Buffer.byteLength(text)>limit?chunk(batch):[batch];
-  const staged:{file:string;tmp:string;text:string}[]=[];
+  const parts=Buffer.byteLength(text)>recoveryHooks.limit?chunk(batch):[batch];
+  const staged:{id:string;file:string;tmp:string;text:string}[]=[];
+  const published=new Set<string>();
   try {
     for(const part of parts){
       if(part!==batch){
@@ -312,26 +322,41 @@ export function spill(root:string,batch:Batch):string[] {
         validateBatch(part,part.id);
         text=serialize(part);
       }
-      if(Buffer.byteLength(text)>limit)throw Error('Pending registry batch exceeds recovery limit');
+      if(Buffer.byteLength(text)>recoveryHooks.limit)throw Error('Pending registry batch exceeds recovery limit');
       const file=path.join(root,`.registry-pending-${part.id}`);
       const tmp=`${file}.${crypto.randomUUID()}.tmp`;
-      staged.push({file,tmp,text});
+      staged.push({id:part.id,file,tmp,text});
       fs.writeFileSync(tmp,text,{flag:'wx',mode:0o600,flush:true});
     }
-    for(const {file,tmp,text} of staged){
-      fs.renameSync(tmp,file);
-      if(fs.readFileSync(file,'utf8')!==text)throw Error('Pending registry verification failed');
+    for(const {id,file,tmp,text} of staged){
+      try {fs.renameSync(tmp,file);}
+      catch(error){if(!published.size)throw error;return {parts,published,error};}
+      published.add(id);
+      let same:boolean;
+      try {same=fs.readFileSync(file,'utf8')===text;}
+      catch(error){return {parts,published,error};}
+      if(!same)return {parts,published,error:Error('Pending registry verification failed')};
     }
   } finally {for(const {tmp} of staged)remove(tmp);}
   if(parts.length>1)console.warn('[Resources] Pending registry batch above the recovery limit saved in chunks:',parts.length);
-  return parts.map(p=>`.registry-pending-${p.id}`);
+  return {parts,published};
+}
+/** spillParts that throws on any failure; the error carries the published names. */
+export function spill(root:string,batch:Batch,keepAt=false):string[] {
+  const result=spillParts(root,batch,keepAt);
+  const names=(ids:Iterable<string>)=>[...ids].map(id=>`.registry-pending-${id}`);
+  if(result.error!==undefined){
+    const error=result.error instanceof Error?result.error:Error(String(result.error));
+    throw Object.assign(error,{spilled:names(result.published)});
+  }
+  return names(result.parts.map(p=>p.id));
 }
 export function loadBatch(root:string,name:string):Batch {
   const match=spillPattern.exec(name);
   if(!match)throw Error('Invalid recovery name');
   const file=path.join(root,name);
   const stat=fs.lstatSync(file);
-  if(!stat.isFile()||stat.size>limit)throw Error('Invalid recovery file');
+  if(!stat.isFile()||stat.size>recoveryHooks.limit)throw Error('Invalid recovery file');
   const b:Batch=JSON.parse(fs.readFileSync(file,'utf8'));
   validateBatch(b,match[1]);
   b.at??=stat.mtimeMs;
@@ -391,12 +416,16 @@ const parkAfter=5;
 const lockedRetries=new Map<string,{count:number;next:number}>();
 export const retryHooks={parkAfter,clear:()=>lockedRetries.clear()};
 function backingOff(file:string){const r=lockedRetries.get(file);return !!r&&Date.now()<r.next;}
-/** Isolate one unreadable recovery file. Returns false only for registry-wide faults. */
-function isolate(root:string,name:string,e:any):boolean {
-  if(e?.code==='ENOENT')return true; // already replayed and removed by another writer
+/**
+ * Isolate one unreadable recovery file. Returns 'gone' when it is no longer
+ * pending (removed or parked), 'skipped' when it stays pending for a later
+ * pass, and false only for registry-wide faults.
+ */
+function isolate(root:string,name:string,e:any):'gone'|'skipped'|false {
+  if(e?.code==='ENOENT')return 'gone'; // already replayed and removed by another writer
   const windowsLock=process.platform==='win32'&&e?.code==='EPERM';
   const transient=transientFaults.has(e?.code)||windowsLock;
-  if(!transient&&fileFaults.has(e?.code)){park(root,name,'inaccessible');return true;}
+  if(!transient&&fileFaults.has(e?.code))return park(root,name,'inaccessible')?'gone':'skipped';
   if(transient) {
     if(windowsLock){
       const file=path.join(root,name);
@@ -405,12 +434,12 @@ function isolate(root:string,name:string,e:any):boolean {
       lockedRetries.set(file,r);
       if(r.count>=retryHooks.parkAfter){
         console.warn('[Resources] Pending registry batch still locked after retries; parking it:',name,r.count);
-        if(park(root,name,'inaccessible'))lockedRetries.delete(file);
-        return true;
+        if(park(root,name,'inaccessible')){lockedRetries.delete(file);return 'gone';}
+        return 'skipped';
       }
     }
     if(!skipWarned.has(name)){skipWarned.add(name);console.warn('[Resources] Pending registry batch temporarily unreadable; retrying later:',name,e.code);}
-    return true;
+    return 'skipped';
   }
   return false;
 }
@@ -418,8 +447,10 @@ function isolate(root:string,name:string,e:any):boolean {
 const conflictMessages=['Missing resource','Registry changed externally: missing base row','Registry identity conflict'];
 // Only resources and links can be mutated in place during rebase.
 // Stage those objects and all array appends; never copy unrelated snapshot data.
-// Returns undefined for a batch that conflicts with the published registry.
-export function stageBatch(state:ResourceState,batch:Batch):ResourceState|undefined {
+// Returns 'missing' when the batch needs a row the published registry lacks
+// (it may depend on a recovery batch not replayed yet) and 'conflict' for an
+// identity conflict.
+export function tryStage(state:ResourceState,batch:Batch):ResourceState|'missing'|'conflict' {
   const touched=new Set([...batch.changes.resources,...batch.changes.links].map(r=>r.id));
   const staged={...state,resources:state.resources.map(r=>touched.has(r.id)?{...r}:r),
     links:state.links.map(r=>touched.has(r.id)?{...r}:r),versions:state.versions.slice(),provenance:state.provenance.slice()};
@@ -432,8 +463,13 @@ export function stageBatch(state:ResourceState,batch:Batch):ResourceState|undefi
     return staged;
   } catch(e) {
     if(!(e instanceof Error) || !conflictMessages.includes(e.message))throw e;
-    return undefined;
+    return e.message==='Registry identity conflict'?'conflict':'missing';
   }
+}
+// Returns undefined for a batch that conflicts with the published registry.
+export function stageBatch(state:ResourceState,batch:Batch):ResourceState|undefined {
+  const staged=tryStage(state,batch);
+  return typeof staged==='string'?undefined:staged;
 }
 export function parkPending(root:string,name:string,reason:'conflict'|'inaccessible'):boolean {
   return spillPattern.test(name)&&park(root,name,reason);
@@ -446,15 +482,21 @@ export function stageRecovery(root:string,state:ResourceState,batch:Batch):Resou
 
 // Keep only ordering metadata across the backlog. The body budget limits a
 // single publication, even when multiple files approach the individual limit.
-export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch)=>void,capacity:number) {
-  if(capacity<=0)return;
-  const order:{name:string;at:number;size:number}[]=[];
+// `own` holds this process's recovery copies by id: they are served from
+// memory (never read from their file, which may be locked or never written)
+// and ordered with the files by spill stamp. Every pending name this pass
+// does not yield (backoff, transient fault, capacity, budget) is added to
+// `skipped`, so the caller can defer batches that may depend on it.
+export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch)=>void,capacity:number,own:Map<string,Batch>=new Map(),skipped:Set<string>=new Set()) {
+  const order:{name:string;at:number;size:number;batch?:Batch}[]=[];
+  for(const [id,batch] of own)order.push({name:`.registry-pending-${id}`,at:batch.at??0,size:0,batch});
   for(const name of names){
-    if(backingOff(path.join(root,name)))continue;
+    if(own.has(name.slice('.registry-pending-'.length)))continue;
+    if(backingOff(path.join(root,name))){skipped.add(name);continue;}
     try {
       const file=path.join(root,name);
       const stat=fs.lstatSync(file);
-      if(!stat.isFile()||stat.size>limit)throw Error('Invalid recovery file');
+      if(!stat.isFile()||stat.size>recoveryHooks.limit)throw Error('Invalid recovery file');
       const fd=fs.openSync(file,'r');
       const buf=Buffer.alloc(96);
       let header:string;
@@ -463,17 +505,32 @@ export function* pendingBatches(root:string,names:string[],sanitize:(batch:Batch
       order.push({name,at:leading?Number(leading[1]):loadBatch(root,name).at!,size:stat.size});
     } catch(e:any){
       if(!e?.code)park(root,name,'invalid');
-      else if(!isolate(root,name,e))throw e;
+      else {
+        const outcome=isolate(root,name,e);
+        if(!outcome)throw e;
+        if(outcome==='skipped')skipped.add(name);
+      }
     }
   }
   let bytes=0;
-  for(const item of order.sort((a,b)=>a.at-b.at||a.name.localeCompare(b.name)).slice(0,Math.min(capacity,1024))){
-    if((bytes+=item.size)>limit*2)break;
+  const sorted=order.sort((a,b)=>a.at-b.at||a.name.localeCompare(b.name));
+  const take=Math.max(0,Math.min(capacity,1024));
+  for(let i=0;i<sorted.length;i++){
+    const item=sorted[i];
+    if(i>=take||(bytes+=item.size)>recoveryHooks.limit*2){
+      for(const rest of sorted.slice(i))skipped.add(rest.name);
+      return;
+    }
+    if(item.batch){yield item.batch;continue;}
     let batch:Batch;
     try {batch=loadBatch(root,item.name);sanitize(batch);lockedRetries.delete(path.join(root,item.name));}
     catch(e:any){
       if(!e?.code)park(root,item.name,'invalid');
-      else if(!isolate(root,item.name,e))throw e;
+      else {
+        const outcome=isolate(root,item.name,e);
+        if(!outcome)throw e;
+        if(outcome==='skipped')skipped.add(item.name);
+      }
       continue;
     }
     yield batch;
