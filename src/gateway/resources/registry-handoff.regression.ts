@@ -134,14 +134,15 @@ async function main() {
     store.registerArtifact('owner',{id:'owner'});
     assert.throws(()=>store.flushSync(),/busy/);assert.ok(fs.existsSync(liveClaim));
     fs.unlinkSync(liveClaim);store.flushSync();
-    const write=fs.writeFileSync;
+    const open=fs.openSync;
     try {
-      fs.writeFileSync=((p:any,...args:any[])=>{
+      // Markers are created with an exclusive open, then written by fd.
+      fs.openSync=((p:any,...args:any[])=>{
         if(String(p).includes('.registry-editing-'))throw Object.assign(Error('marker denied'),{code:'EPERM'});
-        return (write as any)(p,...args);
-      }) as typeof fs.writeFileSync;
+        return (open as any)(p,...args);
+      }) as typeof fs.openSync;
       assert.throws(()=>store.registerArtifact('denied',{id:'denied'}),/marker denied/);
-    } finally {fs.writeFileSync=write;}
+    } finally {fs.openSync=open;}
     assert.ok(!store.debugState().links.some(l=>l.threadId==='denied'));
     store.registerArtifact('accepted',{id:'accepted'});store.flushSync();
     assert.ok(!read().links.some((l:any)=>l.threadId==='denied'));

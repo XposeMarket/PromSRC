@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createResourceStore, drainRegistryWrites } from './resource-store';
-import { claimRetry, parkHooks, parkPending } from './registry-commit';
+import { claimRetry, parkHooks, parkPending, withClaim } from './registry-commit';
 
 const [, script, role, dir] = process.argv;
 const pending = /^\.registry-pending-[a-f0-9-]{36}$/;
@@ -224,6 +224,17 @@ async function main(): Promise<void> {
       assert.equal(realRead(path.join(root, other), 'utf8'), 'rewritten since judged', 'left pending');
       assert.equal(parkPending(root, other, 'conflict', 'rewritten since judged'), true);
       assert.ok(names(root).includes(`${other}.conflict`));
+    }],
+    ['claim write failure (disk full) leaves no orphan claim; next claim succeeds at once', async root => {
+      const realWrite = fs.writeFileSync;
+      (fs as any).writeFileSync = (target: any, ...rest: any[]) => {
+        if (typeof target === 'number') throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+        return (realWrite as any)(target, ...rest);
+      };
+      try { assert.throws(() => withClaim(root, () => 1), (e: any) => e.code === 'ENOSPC'); }
+      finally { (fs as any).writeFileSync = realWrite; }
+      assert.deepEqual(names(root).filter(n => n.startsWith('.registry-claim-')), [], 'no orphan claim left behind');
+      assert.equal(withClaim(root, () => 7), 7, 'claim reacquired immediately');
     }],
     ['process exit with known mismatch: exit hook saves a verified copy', async root => {
       child('exit', root);

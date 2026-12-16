@@ -97,9 +97,19 @@ function releasedClaim(file:string,pid:number) {
   if(recorded!==undefined)return start>recorded+2000;
   return birth>0&&start>birth+2000;
 }
+// Exclusive create and owner-evidence write are separate steps: a write that
+// fails after the create (ENOSPC, EIO) must not leave an empty marker behind,
+// because an orphaned own-PID claim would read as a live claim and block every
+// later commit and repair for the rest of this process's life.
+function createMarker(file:string) {
+  const fd=fs.openSync(file,'wx',0o600);
+  try { fs.writeFileSync(fd,ownerEvidence()); }
+  catch(e) { try{fs.closeSync(fd);}catch{} remove(file); throw e; }
+  fs.closeSync(fd);
+}
 export function editing(root:string) {
   const file=path.join(root,`.registry-editing-${process.pid}-${crypto.randomUUID()}`);
-  fs.writeFileSync(file,ownerEvidence(),{flag:'wx',mode:0o600});
+  createMarker(file);
   return () => remove(file);
 }
 /**
@@ -111,7 +121,7 @@ export function editing(root:string) {
 export function withClaim<T>(root:string, body:(otherEditors:boolean, pending:string[])=>T):T {
   const own=`.registry-claim-${process.pid}-${crypto.randomUUID()}`;
   const file=path.join(root,own);
-  fs.writeFileSync(file,ownerEvidence(),{flag:'wx',mode:0o600});
+  createMarker(file);
   try {
     const pending:string[]=[];
     let other=false;
