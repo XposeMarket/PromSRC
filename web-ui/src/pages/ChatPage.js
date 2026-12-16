@@ -22902,7 +22902,8 @@ async function toggleBackendDictation(options = {}) {
   }
   if (!voiceDictationEnabled || epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
   const routeLabel = route.mode === 'auto' ? 'OpenAI, then xAI if needed' : route.mode === 'xai' ? 'xAI' : 'OpenAI';
-  const recordingContext = Object.freeze({ sessionId, epoch, provider:route.mode, transcriptionRevision:route.revision });
+  const transcription = Object.freeze({ provider:route.mode, transcriptionRevision:route.revision });
+  const recordingContext = Object.freeze({ sessionId: window.activeChatSessionId, epoch: dictationEpoch });
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   if (!voiceDictationEnabled || recordingContext.epoch !== dictationEpoch || recordingContext.sessionId !== window.activeChatSessionId) {
     try { stream.getTracks().forEach((track) => track.stop()); } catch {}
@@ -22933,7 +22934,7 @@ async function toggleBackendDictation(options = {}) {
     const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
     try {
       showDesktopVoiceStatus('Transcribing', `Sending audio to ${routeLabel}.`, 'info', 1600);
-      await transcribeBackendRecording(blob, recordingContext);
+      await transcribeBackendRecording(blob, Object.freeze({ ...recordingContext, ...transcription }));
     } catch (err) {
       showDesktopVoiceStatus('Transcription failed', String(err?.message || err), 'error');
     }
