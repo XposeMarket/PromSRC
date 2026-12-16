@@ -2,12 +2,47 @@ import { Router } from 'express';
 import { getConfig } from '../../config/config';
 import { getVault } from '../../security/vault';
 import { getVoiceProviderRegistry, normalizeCustomVoiceProvider } from '../voice/voice-provider-registry';
+import { randomUUID } from 'node:crypto';
+import { ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
+import { requireAccountAccess } from './account.router';
+import { canWriteTranscriptionChoice, readTranscriptionChoice } from '../voice/transcription-choice';
 
 export const router = Router();
 
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
 }
+
+router.get('/api/voice/transcription-choice', requireAccountAccess, (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  const value=readTranscriptionChoice((getConfig().getConfig() as any).voice?.transcriptionChoice);
+  const canGrant=secureInputTransportAllowed(req) && ownerSurfaceState(req).canApprove;
+  res.json({choice:value,canChange:canGrant,canGrant,canRevoke:value?.mode==='auto'});
+});
+router.put('/api/voice/transcription-choice', requireAccountAccess, (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  const canGrant=secureInputTransportAllowed(req) && ownerSurfaceState(req).canApprove;
+  const body=record(req.body);
+  if (!['openai','xai','auto','unset'].includes(body.mode) || (body.mode==='auto' && body.allowSecondProvider!==true)) {
+    res.status(400).json({error:'Select a provider and explicitly confirm Auto if needed.'}); return;
+  }
+  try {
+    const manager=getConfig(); const voice=record((manager.getConfig() as any).voice);
+    const prior=readTranscriptionChoice(voice.transcriptionChoice);
+    if (!canWriteTranscriptionChoice(canGrant,prior?.mode,body.mode)) { res.status(403).json({error:'Use the desktop app or a paired owner device.'}); return; }
+    if (body.expectedRevision!==(prior?.revision ?? null)) { res.status(409).json({error:'The choice changed. Reopen Voice settings.'}); return; }
+    const choice=body.mode==='unset'?null:{version:1,mode:body.mode,revision:randomUUID()};
+    try { manager.updateConfig({voice:{...voice,transcriptionChoice:choice}} as any); }
+    catch (error) {
+      // Both managers update memory before writing. Never leave a failed opt-in active.
+      try { manager.updateConfig({voice:{...voice,transcriptionChoice:null}} as any); } catch {}
+      throw error;
+    }
+    const stored=readTranscriptionChoice((manager.getConfig() as any).voice?.transcriptionChoice);
+    if (stored?.revision!==choice?.revision) throw Error('not saved');
+    res.json({choice:stored,canChange:canGrant,canGrant,canRevoke:stored?.mode==='auto'});
+  } catch { res.status(500).json({error:'Could not confirm transcription preference. Reopen Voice settings.'}); }
+});
 
 router.get('/api/voice/providers', (_req, res) => {
   try { res.json(getVoiceProviderRegistry(getConfig().getConfig())); }

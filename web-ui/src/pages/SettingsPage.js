@@ -6052,6 +6052,7 @@ const SETTINGS_PAGE_CONTROLLERS = {
   // Pages whose settings all apply instantly or through their own editors
   // (agent editor, shortcut list, theme picker): no page save bar, and the old
   // footer Save (which saved nothing there) is hidden.
+  voice: { changes: () => [] },
   agents: { changes: () => [] },
   shortcuts: { changes: () => [] },
   appearance: createReadingController(updateSettingsSaveBar),

@@ -22900,7 +22900,8 @@ async function transcribeBackendRecording(blob, recordingContext) {
   if (!recordingContext || !voiceDictationEnabled) return;
   const { epoch, sessionId } = recordingContext;
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
-  const provider = 'auto';
+  const provider = recordingContext.provider;
+  if (!['openai','xai','auto'].includes(provider)) throw Error('Choose a transcription provider first.');
   const audioBase64 = await blobToBase64(blob);
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId || !voiceDictationEnabled) return;
   const response = await fetch('/api/voice/transcribe', {
@@ -22908,6 +22909,7 @@ async function transcribeBackendRecording(blob, recordingContext) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       provider,
+      transcriptionRevision: recordingContext.transcriptionRevision,
       audioBase64,
       mimeType: blob.type || backendVoiceMimeType || 'audio/webm',
       filename: `prometheus-voice-${Date.now()}.webm`,
@@ -22918,7 +22920,7 @@ async function transcribeBackendRecording(blob, recordingContext) {
   if (!response.ok || data?.success === false) throw new Error(data?.error || `Transcription failed (${response.status})`);
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId || !voiceDictationEnabled) return;
   appendDictationText(data.text || '');
-  if (data.text) showDesktopVoiceStatus('Transcribed', `${provider.toUpperCase()} wrote into the chat box.`, 'success', 1800);
+  if (data.text) showDesktopVoiceStatus('Transcribed', `${data.provider === 'xai' ? 'xAI' : 'OpenAI'} wrote into the chat box.`, 'success', 1800);
   else showDesktopVoiceStatus('No speech detected', '', 'info', 1800);
 }
 
@@ -22945,6 +22947,16 @@ async function toggleBackendDictation(options = {}) {
     showDesktopVoiceStatus('Voice provider not configured', `${selected?.label || voiceSttProvider} needs its API key on the gateway.`, 'error');
     return;
   }
+  const epoch = dictationEpoch, sessionId = window.activeChatSessionId;
+  const pinned = ['xai','openai'].includes(voiceSttProvider) ? voiceSttProvider : '';
+  const route = pinned ? {mode:pinned} : (await api('/api/voice/transcription-choice',{cache:'no-store'}))?.choice;
+  if (!route || (!pinned && !route.revision)) {
+    showDesktopVoiceStatus('Choose a transcription provider', 'Open Settings → Voice before recording. No audio was sent.', 'info');
+    return;
+  }
+  if (!voiceDictationEnabled || epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
+  const routeLabel = route.mode === 'auto' ? 'OpenAI, then xAI if needed' : route.mode === 'xai' ? 'xAI' : 'OpenAI';
+  const transcription = Object.freeze({ provider:route.mode, transcriptionRevision:route.revision });
   const recordingContext = Object.freeze({ sessionId: window.activeChatSessionId, epoch: dictationEpoch });
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   if (!voiceDictationEnabled || recordingContext.epoch !== dictationEpoch || recordingContext.sessionId !== window.activeChatSessionId) {
@@ -22975,15 +22987,15 @@ async function toggleBackendDictation(options = {}) {
     if (!chunks.length) return;
     const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
     try {
-      showDesktopVoiceStatus('Transcribing', `Sending audio to ${selected?.label || voiceSttProvider}.`, 'info', 1600);
-      await transcribeBackendRecording(blob, recordingContext);
+      showDesktopVoiceStatus('Transcribing', `Sending audio to ${routeLabel}.`, 'info', 1600);
+      await transcribeBackendRecording(blob, Object.freeze({ ...recordingContext, ...transcription }));
     } catch (err) {
       showDesktopVoiceStatus('Transcription failed', String(err?.message || err), 'error');
     }
   };
   recorder.start();
   setVoiceDictationState(true);
-  showDesktopVoiceStatus('Recording', `Tap the mic again to transcribe with ${selected?.label || voiceSttProvider}.`, 'info', 2200);
+  showDesktopVoiceStatus('Recording', `Tap the mic again to transcribe with ${routeLabel}.`, 'info', 2200);
 }
 
 function toggleVoiceDictation() {
