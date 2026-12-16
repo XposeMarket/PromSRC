@@ -333,7 +333,7 @@ export interface TaskRecord {
   pauseAnalysis?: TaskPauseAnalysis;
   recoveryConversation?: TaskRecoveryConversationTurn[];
   resumeBrief?: TaskResumeBrief;
-  activitySendReceipts?: import('./activity-target').ActivitySendReceipt[]; // last 50 Activity reply send ids
+  activitySendReceipts?: ActivitySendReceipt[]; // last 50 Activity reply send ids
 
   // ── Schedule linkage ──────────────────────────────────────────────────────────────
   /** Set when this task was spawned by a scheduled job. Used for schedule memory. */
@@ -1257,13 +1257,40 @@ export function createTask(params: {
   return task;
 }
 
+// Activity reply receipts (tasks/activity-target.ts) are the durable once-only guard for a send.
+// Task records are saved as whole snapshots, so a writer that loaded the task before a receipt was
+// recorded (e.g. the runner across an awaited step) would erase it and allow a second dispatch.
+// Every saved receipt is kept here per task (never evicted; at most ACTIVITY_RECEIPT_LIMIT each) and
+// merged into every load and save, newest version per send id winning.
+export type ActivitySendReceipt = { id: string; hash: string; status: 'pending' | 'done'; at: number; code?: number; result?: Record<string, unknown> };
+export const ACTIVITY_RECEIPT_LIMIT = 50;
+const activityReceiptsByTask = new Map<string, ActivitySendReceipt[]>();
+
+function mergeActivityReceipts(...lists: Array<ActivitySendReceipt[] | undefined>): ActivitySendReceipt[] {
+  const byId = new Map<string, ActivitySendReceipt>();
+  for (const list of lists) {
+    for (const r of Array.isArray(list) ? list : []) {
+      if (!r || typeof r.id !== 'string' || !Number.isFinite(r.at)) continue;
+      const prior = byId.get(r.id);
+      if (!prior || r.at > prior.at || (r.at === prior.at && r.status === 'done')) byId.set(r.id, r);
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.at - b.at).slice(-ACTIVITY_RECEIPT_LIMIT);
+}
+
+/** Test hook: forget in-process receipts, as after a gateway restart. */
+export function resetActivityReceiptCacheForTests(): void { activityReceiptsByTask.clear(); }
+
 export function loadTask(id: string): TaskRecord | null {
   const taskId = assertSafeStorageId(id, 'task id');
   const p = taskFilePath(taskId);
   if (!fs.existsSync(p)) return null;
   try {
     const task = JSON.parse(fs.readFileSync(p, 'utf-8')) as TaskRecord;
-    return { ...task, id: taskId, continuationHistory: normalizeContinuationHistory(task.continuationHistory) };
+    const loaded: TaskRecord = { ...task, id: taskId, continuationHistory: normalizeContinuationHistory(task.continuationHistory) };
+    const receipts = mergeActivityReceipts(activityReceiptsByTask.get(taskId), task.activitySendReceipts);
+    if (receipts.length) { activityReceiptsByTask.set(taskId, receipts); loaded.activitySendReceipts = receipts; }
+    return loaded;
   } catch {
     return null;
   }
@@ -1275,7 +1302,11 @@ export function saveTask(task: TaskRecord): void {
     task.journal = task.journal.slice(-500);
   }
   task.continuationHistory = normalizeContinuationHistory(task.continuationHistory);
+  const receipts = mergeActivityReceipts(activityReceiptsByTask.get(task.id), task.activitySendReceipts);
+  if (receipts.length) task.activitySendReceipts = receipts;
   writeFileAtomic(taskFilePath(task.id), JSON.stringify(task, null, 2));
+  // Only a receipt that reached disk counts; a failed write leaves the previous set.
+  if (receipts.length) activityReceiptsByTask.set(task.id, receipts);
   upsertTaskSummary(task);
   // Keep the durable journal searchable from the task's originating chat. A
   // dynamic import avoids coupling the task persistence module to the chat

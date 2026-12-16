@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isSteerableTaskRuntimeKind } from '../live-runtime-registry';
+import { ACTIVITY_RECEIPT_LIMIT, type ActivitySendReceipt } from './task-store';
 
 type Task = { id:string; status:string; startedAt:number; pauseReason?:string; pausedAt?:number; lastProgressAt?:number; completedAt?:number };
 type Runtime = { id:string; kind:string; taskId?:string; startedAt:number; status?:string; remoteHostPid?:number; abortRequestedAt?:number };
@@ -27,31 +28,34 @@ export function matchesActivityTarget(current:Target|null, expected:unknown):boo
   return current.action===submitted.action && current.identity===submitted.identity;
 }
 
-// One receipt per client send. Stored inside the existing task record (bounded) so a retry after a
-// restart is still recognised; the in-memory copy covers runner saves that rewrite an older task copy.
-export type ActivitySendReceipt = { id:string; hash:string; status:'pending'|'done'; at:number; code?:number; result?:Record<string,unknown> };
+// One receipt per client send, stored inside the existing task record (bounded). task-store merges
+// receipts into every load and save, so stale whole-task writers cannot erase one and a retry after
+// a restart is still recognised from disk.
+export type { ActivitySendReceipt };
 export const ACTIVITY_SEND_ID = /^[A-Za-z0-9_-]{8,128}$/;
-const RECEIPT_LIMIT = 50;
-const memory = new Map<string, ActivitySendReceipt>();
 
 export function activitySendHash(message:string, expected:unknown):string {
   const e = (expected && typeof expected === 'object' ? expected : {}) as Partial<Target>;
   return createHash('sha256').update(JSON.stringify([message, e.action ?? null, e.identity ?? null])).digest('hex');
 }
 
-/** Returns the earlier receipt for this send id, from memory or the saved task record. */
+/** Returns the earlier receipt for this send id from the loaded task record (loadTask merges every saved receipt). */
 export function findActivitySend(task:{ id:string; activitySendReceipts?:ActivitySendReceipt[] }, id:string):ActivitySendReceipt|undefined {
-  return memory.get(`${task.id}\n${id}`) ?? (Array.isArray(task.activitySendReceipts) ? task.activitySendReceipts : []).find(r => r && r.id === id);
+  return (Array.isArray(task.activitySendReceipts) ? task.activitySendReceipts : []).find(r => r && r.id === id);
 }
 
-/** Writes the receipt synchronously (memory and task record). Callers must not await between find and record. */
+/** Persists the receipt synchronously. Returns false (never throws) when it could not be saved, so the
+ *  caller fails closed. Callers must not await between find and record. */
 export function recordActivitySend(taskId:string, receipt:ActivitySendReceipt,
-  load:(id:string)=>any, save:(task:any)=>void):void {
-  memory.set(`${taskId}\n${receipt.id}`, receipt);
-  if (memory.size > 2000) memory.delete(memory.keys().next().value as string);
-  const task = load(taskId);
-  if (!task) return;
-  const rest = (Array.isArray(task.activitySendReceipts) ? task.activitySendReceipts : []).filter((r:ActivitySendReceipt) => r && r.id !== receipt.id);
-  task.activitySendReceipts = [...rest, receipt].slice(-RECEIPT_LIMIT);
-  save(task);
+  load:(id:string)=>any, save:(task:any)=>void):boolean {
+  try {
+    const task = load(taskId);
+    if (!task) return false;
+    const rest = (Array.isArray(task.activitySendReceipts) ? task.activitySendReceipts : []).filter((r:ActivitySendReceipt) => r && r.id !== receipt.id);
+    task.activitySendReceipts = [...rest, receipt].slice(-ACTIVITY_RECEIPT_LIMIT);
+    save(task);
+    return true;
+  } catch {
+    return false;
+  }
 }

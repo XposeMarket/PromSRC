@@ -1090,13 +1090,17 @@ router.post(['/api/bg-tasks/:id/message','/api/bg-tasks/:id/turn/message'], asyn
     if (!current || task.id !== req.params.id || !matchesActivityTarget(current,body.expectedActivity)) {
       res.status(409).json({ success:false, error:'Task execution changed. Check Activity before sending.' }); return;
     }
-    recordActivitySend(task.id, { id:sendId, hash, status:'pending', at:Date.now() }, loadTask, saveTask);
+    if (!recordActivitySend(task.id, { id:sendId, hash, status:'pending', at:Date.now() }, loadTask, saveTask)) {
+      // Without a durable receipt a retry could dispatch twice, so nothing is sent.
+      res.status(503).json({ success:false, code:'send_not_recorded', error:'Could not record this reply, so it was not sent. Try again.' }); return;
+    }
     let steered;
     try { steered = steerTask(task.id,text,{source:'task_panel',resumeAfterMessage:current.action==='resume'}); }
     catch { // Partly applied: keep the receipt pending so retries report uncertainty instead of resending.
       res.status(409).json({ success:false, code:'delivery_uncertain', error:'This reply may already have been delivered. Check Activity before sending again.' }); return;
     }
     const code = steered.success ? 200 : 409, result = { success:steered.success, action:current.action };
+    // If this write fails the pending receipt stays, so a retry reports delivery_uncertain, never resends.
     recordActivitySend(task.id, { id:sendId, hash, status:'done', at:Date.now(), code, result }, loadTask, saveTask);
     res.status(code).json(result); return;
   }

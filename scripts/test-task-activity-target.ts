@@ -74,6 +74,37 @@ async function exercise() {
     rec.activitySendReceipts = [...rec.activitySendReceipts,{id:crashed,hash:require('../src/gateway/tasks/activity-target').activitySendHash('Check',fresh),status:'pending',at:Date.now()}]; db.saveTask(rec);
     const uncertain = await raw({message:'Check',expectedActivity:fresh,clientSendId:crashed});
     assert.equal(uncertain.status,409); assert.equal(uncertain.body.code,'delivery_uncertain'); assert.equal(drain(),0);
+    // Steward repro (run_909693f387c6481e): a writer holding a task copy from before the send saves it
+    // after the receipt, then unrelated receipt traffic churns memory. The retry must still be one dispatch.
+    const target = require('../src/gateway/tasks/activity-target');
+    const stale = db.loadTask(t.id); const staleId = nextId();
+    assert.equal(await post(fresh,staleId),200); assert.equal(drain(),1);
+    db.saveTask(stale);
+    assert(db.loadTask(t.id).activitySendReceipts.some((r:any)=>r.id===staleId && r.status==='done'),'stale save keeps the receipt');
+    for (let i=0;i<2001;i++) target.recordActivitySend(`other-${i}`,{id:`other-send-${i}`,hash:'h',status:'done',at:Date.now()},()=>({id:`other-${i}`}),()=>{});
+    const staleRetry = await raw({message:'Check',expectedActivity:fresh,clientSendId:staleId});
+    assert.equal(staleRetry.status,200); assert.equal(staleRetry.body.duplicate,true); assert.equal(drain(),0,'stale save + churn must not dispatch twice');
+    const taskFile = (fs.readdirSync(root,{recursive:true}) as string[]).find(f=>path.basename(f)===`${t.id}.json` && /tasks/.test(f));
+    assert(taskFile,'task record on disk');
+    const onDisk = JSON.parse(fs.readFileSync(path.join(root,taskFile),'utf8')).activitySendReceipts;
+    assert(onDisk.some((r:any)=>r.id===staleId && r.status==='done'),'receipt is on disk after the stale write');
+    // Disk-only replay, as after a restart: forget in-process receipts, the saved record still answers.
+    db.resetActivityReceiptCacheForTests();
+    const diskRetry = await raw({message:'Check',expectedActivity:fresh,clientSendId:staleId});
+    assert.equal(diskRetry.status,200); assert.equal(diskRetry.body.duplicate,true); assert.equal(drain(),0,'disk-only done retry must not dispatch');
+    // Stale writer after a restart (cache empty) still cannot erase a pending receipt it never saw.
+    const stale2 = db.loadTask(t.id); db.resetActivityReceiptCacheForTests();
+    const pendingId = nextId(); const rec2 = db.loadTask(t.id);
+    rec2.activitySendReceipts = [...rec2.activitySendReceipts,{id:pendingId,hash:target.activitySendHash('Check',fresh),status:'pending',at:Date.now()}]; db.saveTask(rec2);
+    db.saveTask(stale2);
+    assert.equal((await raw({message:'Check',expectedActivity:fresh,clientSendId:pendingId})).body.code,'delivery_uncertain'); assert.equal(drain(),0);
+    // Persistence failure fails closed: nothing is sent, and the same id can be retried once storage recovers.
+    const failId = nextId(); const realWrite = fs.writeFileSync;
+    (fs as any).writeFileSync = (file:any,...rest:any[]) => { if (String(file).includes(t.id)) { const e:any = new Error('disk full'); e.code='ENOSPC'; throw e; } return (realWrite as any)(file,...rest); };
+    let failed;
+    try { failed = await raw({message:'Check',expectedActivity:fresh,clientSendId:failId}); } finally { (fs as any).writeFileSync = realWrite; }
+    assert.equal(failed.status,503); assert.equal(failed.body.code,'send_not_recorded'); assert.equal(drain(),0,'unrecorded send must not dispatch');
+    assert.equal(await post(fresh,failId),200); assert.equal(drain(),1,'retry after recovery sends once');
     // Invalid bodies: missing/short id, missing target, extra keys, non-string message.
     for (const bad of [{message:'Check',expectedActivity:fresh},{message:'Check',expectedActivity:fresh,clientSendId:'x'},
       {message:'Check',clientSendId:nextId()},{message:'Check',expectedActivity:fresh,clientSendId:nextId(),extra:1},
