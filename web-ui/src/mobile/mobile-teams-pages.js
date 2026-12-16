@@ -64,6 +64,7 @@ import {
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 
 /* ---------------- TEAMS OVERVIEW ---------------- */
+import { rosterCopy } from '../components/roster-work.js';
 function teamTileHtml(t) {
   return `
     <button class="pm-team-tile ${t.running ? 'is-roster-working' : ''}" data-team="${t.id}">
@@ -71,6 +72,7 @@ function teamTileHtml(t) {
       <span class="pm-team-lead">${renderAgentPet(t.leadId || t.id, { size: 36 })}</span>
       ${t.crewIds?.length ? renderAgentPetStack(t.crewIds, { size: 16, max: 5 }) : ''}
       <span class="pm-team-name">${escapeHtml(t.name)}</span>
+      ${rosterCopy(t.roster || t,escapeHtml)}
       <span class="pm-team-agents">${ICONS.users} ${t.agents} agents</span>
     </button>
   `;
