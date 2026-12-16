@@ -1,10 +1,6 @@
 /* P1 hierarchy. Keep content, focus and state colors owned by the active theme. */
 #sidebar .sidebar-top { container-type:inline-size }
 #sidebar .sidebar-top .brand {display:flex;align-items:center;gap:7px;width:auto;min-width:0;color:var(--text)}
-#sidebar .brand .logo {display:grid;place-items:center;flex:none;width:26px;height:26px;background:none;box-shadow:none;color:inherit}
-#sidebar .brand svg {width:25px;height:22px}
-#sidebar .p1-name {white-space:nowrap;letter-spacing:-.035em;font-size:14px;font-weight:600}
-@container (max-width:246px) { #sidebar .p1-name {display:none} }
 #sidebar :is(.nav-item,.job-item-title,.sidebar-title-ink,.project-chat-project-name) {font-size:13px;letter-spacing:-.01em}
 #sidebar :is(.nav-item,.job-item,.chat-session-item) {border-radius:9px}
 #sidebar :is(.job-item-title,.project-chat-project-name) {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
