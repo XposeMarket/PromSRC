@@ -8,7 +8,17 @@ const r=win.PROM_READING;assert.equal(r.reduceMotion(),false);system=true;assert
 r.save({motion:'reduce'},null);assert.equal(r.reduceMotion(),true);assert.equal(attrs.get('data-read-motion'),'reduce');
 r.save({},raw);assert.equal(r.reduceMotion(),false);assert.equal(attrs.has('data-read-motion'),false);
 assert.throws(()=>r.save({motion:'force-animation'},null));
-console.log('PASS motion OS floor, local choice, reset, never force animation');
+assert.deepEqual(Object.keys(r.fields),['motion'], 'must not ship the closed typography and density stage');
+const sibling = {size:'19', density:'compact', future:{value:'test'}};
+raw=JSON.stringify({version:1,values:sibling});
+const before=raw;
+r.save({motion:'reduce'},raw);
+assert.deepEqual(JSON.parse(raw).values,{...sibling,motion:'reduce'});
+assert.throws(()=>r.save({},before),/changed/);
+r.save({},raw);
+assert.deepEqual(JSON.parse(raw).values,sibling,'reset only owns motion');
+assert.equal(attrs.has('data-read-size'),false);
+console.log('PASS motion OS floor, local choice, reset, never force animation and sibling preservation');
 const carousel=fs.readFileSync('web-ui/src/cards/focused-carousel.js','utf8');
 assert.match(carousel,/PROM_READING/);
 assert.equal(attrs.has('data-read-motion'),false);system=true;win.PROM_READING.syncMotion();assert.equal(attrs.get('data-read-motion'),'reduce');
