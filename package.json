@@ -311,6 +311,7 @@
     "test:process-hygiene": "tsx src/gateway/process-hygiene.regression.ts",
     "test:supervised-restart": "npm run build:backend && node scripts/test-supervised-restart-cleanup.mjs",
     "test:mobile-recovery": "node scripts/test-mobile-chat-recovery.mjs && node scripts/test-mobile-restart-hold-policy.mjs",
+    "test:voice-input": "node scripts/test-voice-input-controls.mjs && node scripts/test-voice-input-recovery.mjs",
     "test:mobile-stream-receipts": "node scripts/test-mobile-stream-receipts.mjs",
     "bench:mobile-multithread": "node scripts/bench-mobile-multithread.mjs replay",
     "test:mobile-agent-activity": "node scripts/test-mobile-agent-activity-ui.mjs",

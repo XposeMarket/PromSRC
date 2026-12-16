@@ -1,5 +1,6 @@
 // Mobile Voice runtime entry. Realtime transport and camera code stay in the deferred Voice-owned implementation.
 import { createMobileVoiceRealtimeRuntime } from './mobile-voice-realtime-runtime.js';
+import { voiceInput } from '../voice/voice-input.js';
 export function createMobileVoiceRuntime(context = {}) {
   const {
     ICONS,
@@ -2257,7 +2258,7 @@ export function createMobileVoiceRuntime(context = {}) {
     if (!navigator.mediaDevices?.getUserMedia) {
       return Promise.reject(new Error('Microphone capture is not available in this browser.'));
     }
-    const promise = navigator.mediaDevices.getUserMedia({
+    const promise = voiceInput.capture({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then((stream) => {
       __pmVoice.warmMicStream = stream;
@@ -5071,7 +5072,7 @@ export function createMobileVoiceRuntime(context = {}) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return null;
     const rec = new SR();
-    rec.lang = 'en-US';
+    rec.lang = voiceInput.language('en-US');
     rec.interimResults = true;
     rec.continuous = false;
     rec.maxAlternatives = 1;

@@ -9,6 +9,7 @@ async function test() {
     secret = false,
     revoked = false,
     desktopAllowed = false,
+    duringDelivery = () => {},
     duringCapture = () => {};
   const inputs: any[] = [];
   const views = new TaskLiveViews(() => running);
@@ -19,33 +20,31 @@ async function test() {
     async () => 'ok',
     () => 'blocked',
   );
-  const bytes = await (loadSharp() as any)({
-    create: { width: 20, height: 10, channels: 3, background: 'white' },
-  })
-    .png()
-    .toBuffer();
+  const pixels = (background: string) => (loadSharp() as any)({
+    create: { width: 20, height: 10, channels: 3, background },
+  }).png().toBuffer();
+  const [browserPixels, desktopPixels] = await Promise.all([pixels('white'), pixels('navy')]);
   const app = express();
   app.use(
     express.json(),
     createTaskLiveRouter({
       views,
-      allowDesktop: () => desktopAllowed,
-      paired: (t) =>
-        !revoked && t === 'paired'
-          ? 'handset'
-          : t === 'other'
-            ? 'different'
-            : undefined,
+      access: (t) => {
+        const device = !revoked && t === 'paired' ? 'handset' : t === 'other' ? 'different' : undefined;
+        return device ? { device, covers: s => s === 'browser' || (s === 'desktop' && desktopAllowed) } : undefined;
+      },
       privateNow: () => secret,
-      grab: async () => {
+      grab: async (_r, surface) => {
         duringCapture();
         return {
-          bytes,
+          bytes: surface === 'desktop' ? desktopPixels : browserPixels,
           target: 'fixture-window',
           bounds: { left: -100, top: 20, width: 101, height: 51 },
         };
       },
       deliver: async (_sid, _f, input, valid) => {
+        await Promise.resolve();
+        duringDelivery();
         valid();
         inputs.push(input);
       },
@@ -84,7 +83,35 @@ async function test() {
     assert.deepEqual(await (await call('state', desk, 'other')).json(), { active: false });
     desktopAllowed = true;
     assert.equal((await call('frame', desk)).status, 200);
-    // No desktop tool has run in the browser chat. Owner-authorized handsets can switch immediately.
+    // One device token, one task, two different pictures, and no second handoff or approval.
+    await views.agent('desk-chat', 'browser_snapshot', async () => 'ok', () => 'blocked');
+    const browser = { ...desk, surface: 'browser' };
+    const browserShot = await (await call('frame', browser)).json() as any;
+    const desktopShot = await (await call('frame', desk)).json() as any;
+    assert.match(browserShot.image, /^data:image\/jpeg;base64,/);
+    assert.match(desktopShot.image, /^data:image\/jpeg;base64,/);
+    assert.notEqual(browserShot.image, desktopShot.image);
+    assert.equal((await call('take', { ...desk, frame: desktopShot.id })).status, 200);
+    assert.equal((await call('input', { ...browser, frame: desktopShot.id, kind: 'click', x: .5, y: .5 })).status, 409);
+    assert.equal((await call('input', { ...desk, frame: desktopShot.id, kind: 'click', x: .5, y: .5 })).status, 200);
+    assert.deepEqual(inputs.pop(), { kind: 'click', x: -50, y: 45 });
+    const pending = await (await call('frame', desk)).json() as any;
+    duringDelivery = () => { desktopAllowed = false; };
+    const pendingClick = { ...desk, frame: pending.id, kind: 'click', x: .5, y: .5 };
+    assert.equal((await call('input', pendingClick)).status, 409, 'withdrawn grant blocks in-flight input');
+    assert.equal(inputs.length, 0);
+    duringDelivery = () => {};
+    desktopAllowed = true;
+    assert.equal((await call('input', pendingClick)).status, 409, 'regrant does not revive a consumed frame');
+    duringCapture = () => { desktopAllowed = false; };
+    const withdrawn = await call('frame', desk);
+    assert.equal(withdrawn.status, 409);
+    assert(!/base64/.test(await withdrawn.text()), 'no desktop pixels after revocation during capture');
+    duringCapture = () => {};
+    assert.deepEqual((await (await call('state', browser)).json() as any).surfaces, ['browser']);
+    assert.equal((await call('frame', browser)).status, 200, 'browser sharing survives desktop revocation');
+    assert.equal((await call('release', desk)).status, 200, 'handback does not require the withdrawn surface');
+    // No desktop tool has run in the browser chat. The PC-issued grant works here as well.
     desktopAllowed = true;
     assert.deepEqual(((await (await call('state')).json()) as any).surfaces, ['browser', 'desktop']);
     assert.equal((await call('frame', {surface: 'desktop'})).status, 200);

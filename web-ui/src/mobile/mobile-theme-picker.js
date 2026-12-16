@@ -77,7 +77,7 @@ export function bindMobileThemePicker(button, { themes, current, apply, cycle })
 
 const PREVIEW_KEYS = ['bg', 'panel', 'text', 'accent', 'muted', 'sidebar'];
 const CARD_W = 180, CARD_GAP = 16;
-const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reduceMotion = () => window.PROM_READING?.reduceMotion?.() ?? true;
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
   if (className) node.className = className;

@@ -750,6 +750,7 @@ const brainRunner = new BrainRunner({
 });
 setBrainRunnerInstance(brainRunner);
 startupMark('brain runner constructed');
+const stopLearningMaintenance = require('./brain-learning/maintenance').startMaintenance();
 {
   const mainWorkspace = getConfig().getWorkspacePath();
   const mainHeartbeatPath = path.join(mainWorkspace, 'HEARTBEAT.md');
@@ -1118,6 +1119,7 @@ app.use('/', requireGatewayAuth, requireAccountAccess, extensionsRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, canvasRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, resourcesRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, projectsRouter);
+require('./session').onSessionDeleted((id: string) => require('./brain-learning/intake').revokeSession(id));
 app.use('/', requireGatewayAuth, requireAccountAccess, memoryRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, obsidianRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, hubRouter);
@@ -1831,6 +1833,7 @@ async function gracefulShutdown(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
   try { internalWatchRunner.stop(); } catch {}
   try { stopThreadSupervisionRunner(); } catch {}
   try { heartbeatRunner.stop(); } catch {}
+  stopLearningMaintenance();
   try { brainRunner.stop('gateway_shutdown'); } catch {}
   try { shutdownCodexRealtimeBridge(); } catch {}
   // Live connected agents: cancel pending requests and stop every agent child (no orphans).

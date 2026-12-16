@@ -72,7 +72,8 @@ const SECTIONS = [
   { id: 'search', title: 'Search', icon: 'target', desc: 'Preferred web search provider.' },
   { id: 'credentials', title: 'Credentials', icon: 'gear', desc: 'Search keys, vault status, and audit log.' },
   { id: 'security', title: 'Security', icon: 'check', desc: 'Workspace, file access lists, and Chrome sign-ins.' },
-  { id: 'models', title: 'Models', icon: 'brain', desc: 'LLM providers, defaults, brain, and compaction.' },
+  { id: 'models', title: 'Models', icon: 'brain', desc: 'LLM providers, defaults, and compaction.' },
+  { id: 'brain', title: 'Brain', icon: 'brain', desc: 'Review memory, skills, and workflow changes.' },
   { id: 'voice', title: 'Voice', icon: 'mic', desc: 'Voice providers, defaults, and listening mode.' },
   { id: 'agents', title: 'Agents', icon: 'robot', desc: 'Agent list and model defaults.' },
   { id: 'imports', title: 'Agents & imports', icon: 'upload', desc: 'Copy chats and MCP config from coding agents on this computer.' },
@@ -229,6 +230,7 @@ async function loadSection(page, section, navigate) {
   const content = page.querySelector('#pm-settings-content');
   if (!content) return;
   if (section === 'system') return renderSystem(content, page);
+  if (section === 'brain') return (await import('../settings/brain.js')).mountBrain(content, mobileGatewayFetch);
   if (section === 'models') return renderModels(content, page);
   if (section === 'voice') return renderRealtimeVoiceSettings(content, page, navigate);
   if (section === 'credentials') return renderCredentials(content, page);
