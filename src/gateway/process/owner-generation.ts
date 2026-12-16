@@ -48,13 +48,17 @@ export const ownerHooks = {
 /**
  * Whether a generation's process is still running: true, false, or
  * 'uncertain' (alive PID whose start time cannot be read; treated as alive,
- * so a command is never retired on a guess). A PID now held by a process
+ * so a command is never retired on a guess). On our own PID only our own
+ * generation id is alive. For another PID, one now held by a process
  * that started after the recorded generation (2 s slack: the OS start time
  * precedes Node's timeOrigin) is a recycled PID, so that generation is gone.
  */
 export function generationAlive(g: OwnerGeneration | undefined): boolean | 'uncertain' {
   if (!isOwnerGeneration(g)) return false;
-  if (g.pid === process.pid) return g.start >= ownStart - 2000;
+  // Our own PID: only this process's generation is alive. Any other
+  // generation recorded under this PID belongs to a dead process whose PID was
+  // recycled to us, however close its recorded start is to ours.
+  if (g.pid === process.pid) return g.id === processGeneration.id;
   if (!ownerHooks.alive(g.pid)) return false;
   const start = ownerHooks.probe(g.pid);
   if (start === undefined) return 'uncertain';

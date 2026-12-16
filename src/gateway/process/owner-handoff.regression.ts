@@ -52,6 +52,9 @@ async function main(): Promise<void> {
   const base: ProcessRunRecord = { runId: '', command: 'x', cwd: root, mode: 'foreground', shell: 'powershell', shellCommand: 'x', state: 'running', startedAt: new Date(Date.now() - 3_600_000).toISOString(), updatedAt: new Date().toISOString(), stdoutBytes: 0, stderrBytes: 0, outputPreview: '', outputSeq: 0 } as ProcessRunRecord;
   // A record from an earlier process that happened to have THIS process's PID.
   store.writeRecord({ ...base, runId: 'run_0000000000000001', ownerGeneration: { id: crypto.randomUUID(), pid: process.pid, start: ownStart - 600_000 } });
+  // Same PID recycled almost immediately (start within the 2 s clock slack):
+  // a different generation id on our own PID is never alive.
+  store.writeRecord({ ...base, runId: 'run_0000000000000003', ownerGeneration: { id: crypto.randomUUID(), pid: process.pid, start: ownStart - 1500 } });
   // Legacy record without an owner generation: retired as before.
   store.writeRecord({ ...base, runId: 'run_0000000000000002' });
   const child = spawn(process.execPath, ['--import', 'tsx', script, 'predecessor', root], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -65,6 +68,7 @@ async function main(): Promise<void> {
     await replacement.ready();
 
     assert.equal(replacement.get('run_0000000000000001')?.state, 'exited', 'recycled PID does not keep an old generation alive');
+    assert.equal(replacement.get('run_0000000000000003')?.state, 'exited', 'near-immediate PID reuse is not mistaken for this generation');
     assert.equal(replacement.get('run_0000000000000002')?.state, 'exited', 'legacy abandoned record retired');
     assert.equal(replacement.get(a)?.state, 'running', 'live predecessor command kept');
     assert.equal(replacement.get(c)?.state, 'running');

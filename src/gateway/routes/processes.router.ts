@@ -127,7 +127,11 @@ router.post('/api/processes/terminal', async (req, res) => {
 
 router.post('/api/processes/:runId/resize', (req, res) => {
   const { cols, rows } = clampTerminalSize(req.body?.cols, req.body?.rows);
-  res.json({ ok: getProcessSupervisor().resize(String(req.params.runId || ''), cols, rows) });
+  const supervisor = getProcessSupervisor();
+  const runId = String(req.params.runId || '');
+  const ok = supervisor.resize(runId, cols, rows);
+  if (!ok && supervisor.isCarried(runId)) { res.status(409).json({ ok: false, error: 'owned_by_draining_gateway' }); return; }
+  res.json({ ok });
 });
 
 router.get('/api/processes/:runId', (req, res) => {
