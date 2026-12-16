@@ -3786,7 +3786,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         restoreComposerModeScroll();
         requestAnimationFrame(restoreComposerModeScroll);
       } else if (!composerOwnsKeyboard) _restoreMobileChatScroll(body, scrollSnapshot);
-      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      const reduceMotion = window.PROM_READING?.reduceMotion?.() ?? window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const shift = Math.max(-64, Math.min(64, space - previousSpace));
       // No transcript WAAPI shift during the keyboard hand-off (iOS flicker).
       if (!reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {

@@ -82,7 +82,10 @@ try {
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);checks++;
   if(mobile){
    const source=await fs.readFile(path.join(web,'src/mobile/mobile-tasks-pages.js'),'utf8');
-   const fn=source.slice(source.indexOf('function _pmRenderLiveCard('),source.indexOf('\nfunction _pmRenderActivity'));
+   const start=source.indexOf('function _pmRenderLiveCard(');
+   const end=source.indexOf('\n}',start);
+   assert(start>=0 && end>start,'live card declaration and closing brace');
+   const fn=source.slice(start,end+2);
    await page.evaluate(({fn})=>{
     const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
     const render=new Function('buildTaskCard','escapeHtml','_pmBrainTaskLabel','renderProviderLogo','_pmLrSegments',fn+';return _pmRenderLiveCard;')(x=>x,esc,()=>'',()=>'',()=> '');
