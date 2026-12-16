@@ -1,14 +1,17 @@
 // Provisional assistant markdown. While the deferred marked/DOMPurify bundle is
-// still loading, renderMd falls back to escaped text. Remember the source of
-// each such body and rebuild only that body once `prometheus:markdown-ready`
-// fires. Nothing else in the thread is touched: tool trace, card state,
-// composer draft and expanded disclosures keep their DOM. A body the user is
-// selecting is deferred until the selection collapses.
+// still loading, renderMd falls back to escaped text. Each such body carries
+// its own source in a data attribute, so it is rebuilt from its node, never
+// from a registry that could drop it. Only the render options live in the
+// registry, and those are released once libraries settle and a body is no
+// longer in the document. Nothing else in the thread is touched: tool trace,
+// card state, composer draft and expanded disclosures keep their DOM. A body
+// the user is selecting is deferred until the selection collapses.
 import { renderMd, setInnerHTMLPreservingVisuals } from './utils.js';
 
-const REGISTRY_MAX = 300;       // abandoned (mounted, then removed) sources past this are pruned
-const REGISTRY_HARD_MAX = 1000; // any other source past this is pruned, oldest first
 const MOUNTED_ATTR = 'data-prom-md-provisional';
+const SOURCE_ATTR = 'data-prom-md-source';
+// token -> render options for a pending body. Entries are released as bodies
+// rebuild and, at markdown-ready, for any body no longer in the document.
 const registry = new Map();
 let seq = 0;
 let listening = false;
@@ -19,35 +22,25 @@ export function markdownLibsReady() {
     && typeof globalThis.DOMPurify?.sanitize === 'function';
 }
 
+// Escape for a double-quoted attribute inside the HTML string. The browser
+// decodes it back to the exact source, which is read with getAttribute and
+// handed to renderMd (which sanitizes). The text is never parsed as markup here.
+function escapeAttr(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function markdownBodyHtml(source, options = {}) {
   const text = String(source ?? '');
   const body = renderMd(text, options);
   if (markdownLibsReady()) return `<div class="msg-content markdown-body">${body}</div>`;
   const token = `pmd${++seq}`;
-  registry.set(token, { source: text, options });
-  pruneRegistry();
+  registry.set(token, options);
   ensureListening();
-  return `<div class="msg-content markdown-body" ${MOUNTED_ATTR}="${token}">${body}</div>`;
-}
-
-// A source that is mounted is never evicted. A source that was mounted and has
-// since left the document is abandoned and dropped once past REGISTRY_MAX. A
-// source never seen mounted (a batch still being built) is kept until the hard
-// bound, so a long batch cannot lose bodies before they reach the DOM.
-function pruneRegistry() {
-  if (registry.size <= REGISTRY_MAX) return;
-  const mounted = new Set();
-  if (typeof document !== 'undefined') {
-    for (const el of document.querySelectorAll(`[${MOUNTED_ATTR}]`)) mounted.add(el.getAttribute(MOUNTED_ATTR));
-  }
-  for (const [token, entry] of registry) {
-    if (mounted.has(token)) entry.wasMounted = true;
-    else if (entry.wasMounted) registry.delete(token);
-  }
-  for (const token of [...registry.keys()]) {
-    if (registry.size <= REGISTRY_HARD_MAX) break;
-    if (!mounted.has(token)) registry.delete(token);
-  }
+  return `<div class="msg-content markdown-body" ${MOUNTED_ATTR}="${token}" ${SOURCE_ATTR}="${escapeAttr(text)}">${body}</div>`;
 }
 
 function ensureListening() {
@@ -149,14 +142,26 @@ function holdPosition(scroller, anchor, target, pinned) {
   });
 }
 
+// Drop render options for tokens no longer in the document. Runs after every
+// refresh, so abandoned bodies cannot hold entries past the next settle.
+// Bodies still in the document (including selection-deferred ones) keep theirs.
+function releaseUnmounted(root) {
+  const live = new Set();
+  for (const el of root.querySelectorAll(`[${MOUNTED_ATTR}]`)) live.add(el.getAttribute(MOUNTED_ATTR));
+  for (const token of [...registry.keys()]) {
+    if (!live.has(token)) registry.delete(token);
+  }
+}
+
 export function refreshProvisionalMarkdown(root = globalThis.document) {
   if (!root?.querySelectorAll || !markdownLibsReady()) return 0;
   let done = 0;
   for (const el of root.querySelectorAll(`[${MOUNTED_ATTR}]`)) {
     const token = el.getAttribute(MOUNTED_ATTR);
-    const entry = registry.get(token);
-    if (!entry) { el.removeAttribute(MOUNTED_ATTR); continue; }
+    const source = el.getAttribute(SOURCE_ATTR);
+    if (source === null) { el.removeAttribute(MOUNTED_ATTR); continue; }
     if (selectionTouches(el)) { watchSelection(); continue; }
+    const options = registry.get(token) ?? {};
     const scroller = scrollParent(el);
     const aboveView = !!scroller && el.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top;
     let anchor = null;
@@ -169,12 +174,14 @@ export function refreshProvisionalMarkdown(root = globalThis.document) {
       // Disable native scroll anchoring before the swap so only this path adjusts.
       beginAnchorHold(scroller);
     }
-    setInnerHTMLPreservingVisuals(el, renderMd(entry.source, entry.options));
+    setInnerHTMLPreservingVisuals(el, renderMd(source, options));
     registry.delete(token);
     el.removeAttribute(MOUNTED_ATTR);
+    el.removeAttribute(SOURCE_ATTR);
     if (aboveView) holdPosition(scroller, anchor, target, pinned);
     done++;
   }
+  releaseUnmounted(root);
   return done;
 }
 
