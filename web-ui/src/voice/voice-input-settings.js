@@ -17,7 +17,7 @@ export function mountVoiceInput(host) {
   const get=id=>host.querySelector(`[data-vi-${id}]`);
   const device=get('device'),lang=get('lang'),status=get('status'),meter=host.querySelector('meter'),test=get('mic');
   const media=navigator.mediaDevices,Context=window.AudioContext||window.webkitAudioContext;
-  let saved,active=false,disposed=false,output=null,observer;
+  let saved,broken=null,confirmReset=false,active=false,disposed=false,output=null,observer;
   for(const [value,label] of Object.entries(languages))lang.add(new Option(label,value));
   function say(message){status.textContent=message;}
   function ensure(id){if(id && !Array.from(device.options).some(o=>o.value===id))device.add(new Option('Saved input · refresh to verify',id));}
@@ -27,13 +27,14 @@ export function mountVoiceInput(host) {
     get('tone').disabled=active||!Context;get('list').disabled=active||!media?.enumerateDevices;
     device.disabled=active||!media?.getSupportedConstraints?.().deviceId;
     get('save').disabled=active||!saved||(!device.disabled && !device.value && !!saved.values.deviceId && device.selectedIndex<0);
-    get('reset').disabled=active||!saved;lang.disabled=active||!saved;
-    if(!mode)say('Microphone testing needs a secure app or browser with audio capture.');
+    get('reset').disabled=active||(!saved&&broken===null);get('reset').textContent=confirmReset?'Confirm reset':'Reset';lang.disabled=active||!saved;
+    // Keep a pending recovery or error message visible on browsers without audio capture.
+    if(!mode && !status.textContent)say('Microphone testing needs a secure app or browser with audio capture.');
   }
   function load(){
-    stop();
-    try{saved=mic.read();ensure(saved.values.deviceId);device.value=saved.values.deviceId||'';lang.value=saved.values.lang||'';say('');}
-    catch{saved=null;say('Could not read voice choices. They were not overwritten.');}
+    stop();confirmReset=false;
+    try{saved=mic.read();broken=null;ensure(saved.values.deviceId);device.value=saved.values.deviceId||'';lang.value=saved.values.lang||'';say('');}
+    catch{saved=null;try{broken=mic.stored();}catch{broken=null;}say(broken===null?'Could not read voice choices. They were not overwritten.':'Could not read voice choices. They were not overwritten. Reset clears them on this device.');}
     render();
   }
   function stop(){if(active)mic.stopTest();if(output){output.close().catch(()=>{});output=null;}}
@@ -71,6 +72,12 @@ export function mountVoiceInput(host) {
     catch(error){say(error.message?.includes('changed')?'Choices changed elsewhere. Discard to reload.':mic.busy()?'Stop voice before changing inputs.':'Could not save device choices.');}
   };
   get('reload').onclick=load;
-  get('reset').onclick=()=>{device.value='';lang.value='';say('Defaults selected. Save to apply.');};
+  get('reset').onclick=()=>{
+    if(saved){device.value='';lang.value='';say('Defaults selected. Save to apply.');return;}
+    // Unreadable record: clearing it is explicit and confirmed. No microphone is chosen for the user.
+    if(!confirmReset){confirmReset=true;render();say('Reset removes the saved voice choices on this device. Press Confirm reset to continue.');return;}
+    try{mic.reset(broken);load();say('Voice choices reset. Choose an input, then save.');}
+    catch(error){confirmReset=false;render();say(error.message?.includes('changed')?'Choices changed elsewhere. Discard to reload.':mic.busy()?'Stop voice before resetting.':'Could not reset device choices.');}
+  };
   load();
 }

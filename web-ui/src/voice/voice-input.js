@@ -2,10 +2,13 @@
 const KEY='pm_voice_input_prefs_v1';
 const validLanguage = value => typeof value==='string' && /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) && Intl.getCanonicalLocales(value).length===1;
 export function createVoiceInput(env) {
-  const tracks=new Set(), speech=new Set();
+  const tracks=new Set(), speech=new Map();
   let pending=0, testState=null;
+  const later=(fn,ms)=>env.setTimeout?env.setTimeout(fn,ms):setTimeout(fn,ms);
+  const cancelLater=id=>env.clearTimeout?env.clearTimeout(id):clearTimeout(id);
+  function stored(){return env.localStorage.getItem(KEY);}
   function read() {
-    const raw=env.localStorage.getItem(KEY);
+    const raw=stored();
     if(raw===null)return {raw,values:{}};
     const data=JSON.parse(raw);
     if(data?.v!==1)throw Error('Unsupported voice preferences.');
@@ -15,9 +18,10 @@ export function createVoiceInput(env) {
     if(!input || typeof input!=='object' || Array.isArray(input))throw Error('Invalid voice preferences.');
     const values={};
     for(const [id,value] of Object.entries(input)) {
-      if(id==='lang' && validLanguage(value))values.lang=value;
-      else if(id==='deviceId' && typeof value==='string' && value.length>0 && value.length<=512)values.deviceId=value;
-      else throw Error('Invalid voice preference.');
+      if(id==='lang'){if(!validLanguage(value))throw Error('Invalid voice preference.');values.lang=value;}
+      else if(id==='deviceId'){if(typeof value!=='string' || !value.length || value.length>512)throw Error('Invalid voice preference.');values.deviceId=value;}
+      // Fields owned by other voice settings or app versions are kept unchanged.
+      else if(id!=='__proto__' && value!==undefined)values[id]=value;
     }
     return values;
   }
@@ -29,6 +33,13 @@ export function createVoiceInput(env) {
     if(raw===null)env.localStorage.removeItem(KEY);else env.localStorage.setItem(KEY,raw);
     if(env.localStorage.getItem(KEY)!==raw)throw Error('Voice choices not saved.');
     return {raw,values};
+  }
+  // Explicit recovery for an unreadable record. Never picks a microphone itself.
+  function reset(expected) {
+    if(busy())throw Error('Stop voice before resetting device choices.');
+    if(stored()!==expected)throw Error('Voice choices changed. Reload before resetting.');
+    env.localStorage.removeItem(KEY);
+    if(stored()!==null)throw Error('Voice choices not reset.');
   }
   function language(fallback=env.navigator.language || 'en-US') {
     try{return read().values.lang || fallback;}catch{return fallback;}
@@ -47,12 +58,18 @@ export function createVoiceInput(env) {
       }).catch(reject);
     });
   }
+  // Resolves true when recognition started, false when it was stopped before it could start.
   async function startRecognition(recognition) {
     if(testState)throw Error('Stop the microphone test first.');
     if(speech.has(recognition))throw Error('Dictation is already starting.');
-    speech.add(recognition);
+    const entry={};speech.set(recognition,entry);
     let release, cancelled=false;
-    const clear=()=>{speech.delete(recognition);release?.();};
+    const clear=()=>{
+      if(speech.get(recognition)!==entry)return;
+      speech.delete(recognition);cancelLater(entry.fallback);
+      for(const name of ['stop','abort'])if(entry[name] && recognition[name]===entry[name])delete recognition[name];
+      release?.();release=null;
+    };
     try {
       if(env.navigator.locks?.request){
         // A stop before lock acquisition must not start recognition later.
@@ -61,10 +78,26 @@ export function createVoiceInput(env) {
           recognition.stop=recognition.abort=cancel;
           release=await reserve();
         } finally {delete recognition.stop;delete recognition.abort;}
-        if(cancelled || env.document?.hidden){clear();return;}
+        if(cancelled){
+          clear();
+          // Never started, so no engine end will follow. Callers waiting on end must still finish.
+          recognition.dispatchEvent?.(new Event('end'));
+          return false;
+        }
+        if(env.document?.hidden){clear();throw Object.assign(Error('Voice paused while the app is hidden.'),{name:'AbortError'});}
       }
       recognition.addEventListener('end',clear,{once:true});
+      // Some engines never fire end after stop or abort. Do not hold the microphone owner forever.
+      for(const name of ['stop','abort']){
+        const original=recognition[name];
+        if(typeof original!=='function')continue;
+        entry[name]=recognition[name]=function(...args){
+          cancelLater(entry.fallback);entry.fallback=later(clear,3000);
+          return original.apply(recognition,args);
+        };
+      }
       recognition.start();
+      return true;
     }catch(error){clear();throw error;}
   }
   function constraints(options,id){
@@ -81,7 +114,10 @@ export function createVoiceInput(env) {
   }
   async function capture(options) {
     if(testState)throw Error('Stop the microphone test first.');
-    const id=device();pending++;
+    let id;
+    // An unreadable choice fails closed instead of silently using the system default.
+    try{id=device();}catch{throw Error('Voice device choices could not be read. Reset them in Voice settings.');}
+    pending++;
     let release;
     try {
       if(env.navigator.locks?.request)release=await reserve();
@@ -93,7 +129,7 @@ export function createVoiceInput(env) {
       if(release){
         const unlock=release;release=null;
         // MediaStreamTrack.stop() does not fire ended.
-        const check=()=>stream.getAudioTracks().some(t=>t.readyState!=='ended')?setTimeout(check,250):unlock();
+        const check=()=>stream.getAudioTracks().some(t=>t.readyState!=='ended')?later(check,250):unlock();
         check();
       }
       return stream;
@@ -101,14 +137,14 @@ export function createVoiceInput(env) {
   }
   function stopTest() {
     const test=testState;if(!test)return;
-    testState=null;clearTimeout(test.timer);env.cancelAnimationFrame?.(test.frame);
+    testState=null;cancelLater(test.timer);env.cancelAnimationFrame?.(test.frame);
     test.stream?.getTracks().forEach(t=>t.stop());
     test.context?.close?.().catch(()=>{});test.done?.();test.release?.();
   }
   async function test(level,done,id=device()) {
     if(busy())throw Error('Microphone in use. Stop voice or dictation first.');
     const token={done};testState=token;
-    token.timer=setTimeout(stopTest,10000);
+    token.timer=later(stopTest,10000);
     const open=async()=>{
       if(testState!==token)return;
       const stream=await acquire({audio:true,video:false},id);
@@ -132,11 +168,16 @@ export function createVoiceInput(env) {
       if(env.navigator.locks?.request){
         await env.navigator.locks.request('prom-voice-input',{ifAvailable:true},async lock=>{
           if(!lock)throw Error('Microphone in use in another window.');
-          await open();if(token===testState)await new Promise(resolve=>{token.release=resolve});
+          const stopped=new Promise(resolve=>{token.release=resolve;});
+          if(testState!==token)return;
+          const opening=open();opening.catch(()=>{});
+          // Stopping ends the reservation at once, even while permission is pending. open() discards a late grant.
+          await Promise.race([opening,stopped]);
+          if(token===testState)await stopped;
         });
       }else await open();
     }catch(error){if(token===testState){stopTest();throw error;}}
   }
-  return {read,save,language,device,busy,capture,startRecognition,test,stopTest};
+  return {read,stored,save,reset,language,device,busy,capture,startRecognition,test,stopTest};
 }
 export const voiceInput=typeof window!=='undefined' ? (window.__pmVoiceInput ||= createVoiceInput(window)) : null;
