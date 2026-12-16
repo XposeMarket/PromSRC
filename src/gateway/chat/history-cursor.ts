@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { isInternalBackgroundResult } from '../history-reconciliation';
+import { createVisibleHistoryPredicate } from '../history-reconciliation';
 
 const CURSOR_VERSION = 1;
 const CURSOR_NAMESPACE = 'prometheus-chat-history-cursor-v1';
@@ -107,9 +107,10 @@ function resolveAnchorIndex(history: any[], payload: CursorPayload): number {
 // cannot: stale cursors must not select a different prefix after a rewrite.
 export function historyWindowOffset(sessionId: string, history: any[], cursor: string): number {
   const { anchor, indexHint } = decodeChatHistoryCursor(cursor, sessionId);
+  const isVisible = createVisibleHistoryPredicate(history);
   let visible = 0;
   for (let i = 0; i < history.length; ++i) {
-    if (isInternalBackgroundResult(history[i])) continue;
+    if (!isVisible(history[i])) continue;
     if (visible++ !== indexHint) continue;
     if (historyMessageCursorKey(history[i]) === anchor) return i;
     break;
@@ -122,7 +123,10 @@ export function paginateChatHistory(
   history: any[],
   options: { limit?: number; before?: string } = {},
 ): { items: any[]; pageInfo: ChatHistoryPageInfo } {
-  const source = (Array.isArray(history) ? history : []).filter((row) => !isInternalBackgroundResult(row));
+  // Pass the raw stored rows: visibility is decided against the whole chat, so
+  // pre-filtered input could re-match a sole legacy copy and shift indexes.
+  const raw = Array.isArray(history) ? history : [];
+  const source = raw.filter(createVisibleHistoryPredicate(raw));
   const limit = Math.max(1, Math.min(500, Math.floor(Number(options.limit) || 50)));
   const before = String(options.before || '').trim();
   const endIndex = before

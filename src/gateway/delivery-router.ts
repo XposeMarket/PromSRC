@@ -249,7 +249,11 @@ function persistLocalDelivery(payload: DeliveryPayload, sessionId: string, targe
     deliveryBatchCount: payload.batchCount,
   });
 
-  return attachmentPath ? { ...payload, attachmentPath, fileName, historyText: text } : { ...payload, historyText: text };
+  // Publish the saved row's text: a later batch item merges into the first
+  // item's row, so its own caption is not what the chat shows.
+  const saved = [...session.history].reverse().find((row) => String(row?.messageId || '') === messageId);
+  const historyText = typeof saved?.content === 'string' && saved.content.trim() ? saved.content : text;
+  return attachmentPath ? { ...payload, attachmentPath, fileName, historyText } : { ...payload, historyText };
 }
 
 async function deliverTelegram(payload: DeliveryPayload, deps: DeliveryDeps): Promise<string> {

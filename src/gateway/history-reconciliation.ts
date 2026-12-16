@@ -18,6 +18,94 @@ export function isLegacyInlineDeliveryRow(message: any): boolean {
   return INLINE_DATA_IMAGE_MARKDOWN.test(String(message.content || ''));
 }
 
+const INLINE_DATA_IMAGE_MARKDOWN_ALL = new RegExp(INLINE_DATA_IMAGE_MARKDOWN.source, 'gi');
+// The old desktop row used this text when a delivery had no caption.
+const LEGACY_DELIVERY_FALLBACK_TEXT = 'Screenshot/image delivered in Prometheus.';
+const LEGACY_COPY_EXACT_WINDOW_MS = 10 * 60_000;
+const LEGACY_COPY_LOOSE_WINDOW_MS = 2 * 60_000;
+
+function keyedDeliveryImageCapacity(row: any): number {
+  if (!row || typeof row !== 'object' || (row.role !== 'assistant' && row.role !== 'ai')) return 0;
+  if (String(row.messageKind || '').trim() !== 'delivery' || !String(row.messageId || '').trim()) return 0;
+  const files = Array.isArray(row.files) ? row.files : [];
+  const images = files.filter((file: any) => file && (file.kind === 'image' || /^image\//i.test(String(file.mimeType || '')))).length;
+  return images || (Array.isArray(row.canvasFiles) ? row.canvasFiles.filter(Boolean).length : 0);
+}
+
+/**
+ * Legacy inline copies that are provably redundant: each is matched to a keyed
+ * delivery row (same chat, close in time, compatible caption) that still holds
+ * an unclaimed image file. Every old desktop copy carried exactly one image, so
+ * a keyed row covers at most as many copies as it has images. A legacy row with
+ * no such counterpart is the only record of that delivery and stays visible.
+ * Every read, page, edit offset and model-history path must use this one rule;
+ * the result is keyed by row object, so pass the raw stored array.
+ */
+export function verifiedLegacyDeliveryCopies(history: any[]): Set<any> {
+  const rows = Array.isArray(history) ? history : [];
+  const copies = new Set<any>();
+  const legacy = rows.filter(isLegacyInlineDeliveryRow);
+  if (!legacy.length) return copies;
+  const keyed = rows
+    .map((row) => ({ row, capacity: keyedDeliveryImageCapacity(row), ts: Number(row?.timestamp) || 0, text: String(row?.content || '').trim() }))
+    .filter((entry) => entry.capacity > 0 && entry.ts > 0);
+  if (!keyed.length) return copies;
+  const candidates = legacy.map((row) => ({
+    row,
+    ts: Number(row.timestamp) || 0,
+    text: String(row.content || '').replace(INLINE_DATA_IMAGE_MARKDOWN_ALL, '').trim(),
+  })).filter((entry) => entry.ts > 0);
+  // Exact caption matches claim capacity before looser ones.
+  for (const pass of ['exact', 'loose'] as const) {
+    for (const copy of candidates) {
+      if (copies.has(copy.row)) continue;
+      let best: typeof keyed[number] | null = null;
+      let bestGap = Number.POSITIVE_INFINITY;
+      for (const entry of keyed) {
+        if (entry.capacity <= 0) continue;
+        const gap = Math.abs(copy.ts - entry.ts);
+        const exact = copy.text === entry.text
+          || ((!copy.text || copy.text === LEGACY_DELIVERY_FALLBACK_TEXT) && entry.text.startsWith('File ready:'));
+        const ok = pass === 'exact'
+          ? exact && gap <= LEGACY_COPY_EXACT_WINDOW_MS
+          : gap <= LEGACY_COPY_LOOSE_WINDOW_MS && Number(entry.row.deliveryBatchCount || 0) > 1;
+        if (ok && gap < bestGap) { best = entry; bestGap = gap; }
+      }
+      if (!best) continue;
+      best.capacity -= 1;
+      copies.add(copy.row);
+    }
+  }
+  return copies;
+}
+
+/** Rows a client, pager, edit offset or model sees: same rule everywhere. */
+export function createVisibleHistoryPredicate(history: any[]): (row: any) => boolean {
+  const copies = verifiedLegacyDeliveryCopies(history);
+  return (row: any) => !isInternalBackgroundResult(row) && !copies.has(row);
+}
+
+export function visibleChatHistory(history: any[]): any[] {
+  const rows = Array.isArray(history) ? history : [];
+  return rows.filter(createVisibleHistoryPredicate(rows));
+}
+
+/**
+ * History sync: drop only incoming legacy copies that a keyed delivery row (in
+ * the sync or already stored) covers. A sole copy is the delivery's only record
+ * and is kept. Stored legacy rows are not counted, so a cached copy cannot be
+ * "covered" by itself.
+ */
+export function withoutVerifiedLegacyDeliveryCopies(incoming: any[], stored: any[]): any[] {
+  const rows = Array.isArray(incoming) ? incoming : [];
+  if (!rows.some(isLegacyInlineDeliveryRow)) return rows;
+  const incomingIds = new Set(rows.map((row) => String(row?.messageId || '').trim()).filter(Boolean));
+  const storedKeyed = (Array.isArray(stored) ? stored : [])
+    .filter((row) => !isLegacyInlineDeliveryRow(row) && !incomingIds.has(String(row?.messageId || '').trim()));
+  const copies = verifiedLegacyDeliveryCopies([...rows, ...storedKeyed]);
+  return copies.size ? rows.filter((row) => !copies.has(row)) : rows;
+}
+
 /** Internal worker evidence belongs in model history, never user intent/UI. */
 export function isInternalBackgroundResult(message: any): boolean {
   return message?.messageKind === 'background_agent_result';

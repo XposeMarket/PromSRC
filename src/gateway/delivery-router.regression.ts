@@ -48,8 +48,22 @@ async function main(): Promise<void> {
     assert.equal(isLegacyInlineDeliveryRow({ ...legacyInline, channelLabel: '' }), false);
     const { getHistoryForApiCall } = await import('./session');
     const legacySession = 'legacy_inline_delivery_regression';
+    const keyedShot = { role: 'assistant', messageKind: 'delivery', channelLabel: 'delivery', messageId: 'delivery_shot', content: 'Shot', timestamp: legacyInline.timestamp - 2, files: [{ kind: 'image', path: '/w/shot.png' }], canvasFiles: ['/w/shot.png'] };
+    getSession(legacySession).history = [{ role: 'user', content: 'hi', timestamp: 1 } as any, keyedShot as any, legacyInline as any];
+    assert.equal(getHistoryForApiCall(legacySession).some((msg: any) => /data:image/.test(String(msg.content || ''))), false, 'a covered copy stays out of model history');
     getSession(legacySession).history = [{ role: 'user', content: 'hi', timestamp: 1 } as any, legacyInline as any];
-    assert.equal(getHistoryForApiCall(legacySession).some((msg: any) => /data:image/.test(String(msg.content || ''))), false);
+    assert.equal(getHistoryForApiCall(legacySession).some((msg: any) => /data:image/.test(String(msg.content || ''))), true, 'a sole copy is the only record and is kept');
+
+    // A later batch item publishes the saved row's (first item's) caption.
+    const batchEvents: any[] = [];
+    for (const [i, text] of ['Before and after', 'After only'].entries()) {
+      await deliverToTargets({ sessionId: 'delivery_batch_regression', target: 'mobile', text, attachmentPath, fileName: `b${i}.txt`, mimeType: 'text/plain', batchId: 'regress_batch', batchIndex: i, batchCount: 2, source: 'delivery_send' },
+        { broadcastWS: (event) => batchEvents.push(event) });
+    }
+    const batchNotes = batchEvents.filter((event) => event.type === 'delivery_notification');
+    assert.equal(batchNotes.length, 2);
+    assert.equal(batchNotes[0].messageId, batchNotes[1].messageId);
+    assert.equal(batchNotes[1].historyText, 'Before and after', 'the event names the merged row text, not its own caption');
 
     const screenshotResult = await deliverToTargets({
       sessionId,

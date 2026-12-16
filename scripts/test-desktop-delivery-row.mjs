@@ -5,8 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  deliveryMergeKey,
   deliveryRowMessageId,
+  dropVerifiedLegacyDeliveryCopies,
   isLegacyInlineDeliveryRow,
+  mergeDeliveryRowFiles,
   upsertDesktopDeliveryRow,
 } from '../web-ui/src/features/chat/runtime/desktop-delivery-row.js';
 
@@ -61,7 +64,66 @@ assert.match(draft, /updateQueuedPromptUI\(\)/, 'new chat resets the busy compos
 const delivery = chat.slice(chat.indexOf("wsEventBus.on('delivery_notification'"), chat.indexOf("wsEventBus.on('vision_injected'"));
 assert.match(delivery, /upsertDesktopDeliveryRow\(sess\.history, msg\)/);
 assert.doesNotMatch(delivery, /imageDataUrl/, 'desktop never inlines the delivered image');
-assert.match(chat, /!isInternalChatMessage\(m\) && !isLegacyInlineDeliveryRow\(m\)/, 'legacy rows hidden on load');
-assert.match(chat.slice(chat.indexOf('function historyForServer('), chat.indexOf('async function syncActiveSessionHistoryToServer(')), /isLegacyInlineDeliveryRow/, 'legacy rows never synced back');
+assert.doesNotMatch(chat, /isLegacyInlineDeliveryRow\(/, 'the client never drops a legacy row without checking for its keyed counterpart');
+assert.match(chat.slice(chat.indexOf('function historyForServer('), chat.indexOf('async function syncActiveSessionHistoryToServer(')), /dropVerifiedLegacyDeliveryCopies\(/, 'covered copies never synced back');
+assert.match(chat.slice(chat.indexOf('function normalizeStoredSession('), chat.indexOf('function normalizeStoredSession(') + 600), /dropVerifiedLegacyDeliveryCopies\(/, 'cache hydration drops covered copies');
+assert.match(chat, /dropVerifiedLegacyDeliveryCopies\(mergeServerAndLocalHistory\(/, 'a cached copy is dropped once its keyed row merges in');
+
+// 5. Delivery identity, not caption, decides merges.
+const a = { role: 'assistant', messageKind: 'delivery', messageId: 'delivery_A', content: 'Screenshot', timestamp: 1000 };
+const b = { ...a, messageId: 'delivery_B', timestamp: 1500 };
+assert.notEqual(deliveryMergeKey(a), deliveryMergeKey(b), 'same caption, different deliveries stay apart');
+assert.equal(deliveryMergeKey(a), deliveryMergeKey({ ...a, content: 'Screenshot (edited caption)' }), 'one delivery with caption variants stays one row');
+assert.equal(deliveryMergeKey({ role: 'assistant', content: 'Screenshot' }), '');
+// Slice the real ChatPage key functions and run them with the real helper.
+const sliceFn = (name) => {
+  const start = chat.indexOf(`function ${name}(`);
+  let depth = 0;
+  for (let i = chat.indexOf('{', start); i < chat.length; i += 1) {
+    if (chat[i] === '{') depth += 1;
+    else if (chat[i] === '}' && --depth === 0) return chat.slice(start, i + 1);
+  }
+  throw new Error(`no ${name}`);
+};
+const keys = new Function('deliveryMergeKey', `
+  const manualCompactMergeKey = () => '';
+  const isManualCompactRow = () => false;
+  const isAssistantLikeMessage = (m) => m && (m.role === 'assistant' || m.role === 'ai');
+  ${sliceFn('chatMessageMergeKey')}
+  ${sliceFn('assistantContentMergeKey')}
+  return { chatMessageMergeKey, assistantContentMergeKey };
+`)(deliveryMergeKey);
+assert.notEqual(keys.assistantContentMergeKey(a), keys.assistantContentMergeKey(b), 'ChatPage content key keeps same-caption deliveries apart');
+assert.notEqual(keys.chatMessageMergeKey(a), keys.chatMessageMergeKey(b), 'ChatPage row key keeps same-caption deliveries apart');
+assert.equal(keys.assistantContentMergeKey(a), keys.assistantContentMergeKey({ ...a, content: 'Other caption' }), 'ChatPage folds one delivery id');
+assert.equal(keys.assistantContentMergeKey({ role: 'assistant', content: 'Hi' }), 'assistant|Hi', 'ordinary answers unchanged');
+const addOrMerge = sliceFn('mergeServerAndLocalHistory');
+assert.match(addOrMerge, /source === 'server' && deliveryMergeKey\(msg\)\) richer\.content = msg\.content/, 'the gateway caption wins on merge');
+assert.match(sliceFn('mergeChatMessageMetadata'), /mergeDeliveryRowFiles\(target, source\)/);
+
+// 6. Partial batch reconnect: client saw items 2-3, server has 0-3; files union.
+const file = (i) => ({ kind: 'image', path: `C:/w/b${i}.png` });
+const local = { ...a, messageId: 'delivery_batch', files: [file(2), file(3)], canvasFiles: ['C:/w/b2.png', 'C:/w/b3.png'], deliveryBatchCount: 4 };
+const server = { ...a, messageId: 'delivery_batch', files: [0, 1, 2, 3].map(file), canvasFiles: [0, 1, 2, 3].map((i) => `C:/w/b${i}.png`), deliveryBatchCount: 4 };
+mergeDeliveryRowFiles(local, server);
+assert.deepEqual(local.files.map((f) => f.path).sort(), [0, 1, 2, 3].map((i) => `C:/w/b${i}.png`));
+assert.equal(local.canvasFiles.length, 4);
+assert.equal(mergeDeliveryRowFiles({ ...a }, { ...b, files: [file(9)] }).files, undefined, 'different deliveries never share files');
+// Later batch event carries the saved (merged) caption: it replaces a stale one.
+const late = [{ ...local, content: 'File ready: b2.png' }];
+upsertDesktopDeliveryRow(late, { messageId: 'delivery_batch', batchId: 'batch', historyText: 'Before and after', attachmentPath: 'C:/w/b3.png', mimeType: 'image/png' });
+assert.equal(late[0].content, 'Before and after');
+assert.equal(late.length, 1);
+// A different id with the same batch id never folds into this row.
+const other = [{ ...local, deliveryBatchId: 'batch' }];
+upsertDesktopDeliveryRow(other, { messageId: 'delivery_other', batchId: 'batch', text: 'x', attachmentPath: 'C:/w/x.png', mimeType: 'image/png' });
+assert.equal(other.length, 2, 'messageId wins over a shared batch id');
+
+// 7. Cache: covered copies drop, sole copies stay.
+const legacyRow = (ts) => ({ role: 'assistant', channel: 'web', channelLabel: 'delivery', content: 'Screenshot\n\n![Screenshot](data:image/png;base64,AAAA)', timestamp: ts });
+const keyedRow = { ...a, files: [file(0)], canvasFiles: ['C:/w/b0.png'], timestamp: 1000 };
+assert.equal(dropVerifiedLegacyDeliveryCopies([keyedRow, legacyRow(1002)]).length, 1);
+assert.equal(dropVerifiedLegacyDeliveryCopies([legacyRow(1002)]).length, 1, 'sole copy kept');
+assert.equal(dropVerifiedLegacyDeliveryCopies([keyedRow, legacyRow(1002), legacyRow(1003)]).length, 2, 'one image covers one copy');
 
 console.log('desktop delivery rows + new-chat composer reset: ok');
