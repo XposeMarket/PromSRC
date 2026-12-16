@@ -108,10 +108,10 @@ export function mountTurn(root,api,markdown,phone=false) {
         const {action,runtime} = form.dataset;
         const planned = action === 'planned';
         const body = planned ? {expectedRuntimeId:runtime,clientSteerId:crypto.randomUUID(),message:input.value}
-          : {expectedActivity:{action,identity:runtime},message:input.value};
+          : {expectedActivity:{action,identity:runtime},clientSendId:draft.sendId ??= crypto.randomUUID(),message:input.value};
         const result = await api(path+(planned?'/steer':'/message'),{method:'POST',singleAttempt:true,body});
         if (!result?.success) throw Error('Unconfirmed');
-        draft.text = ''; draft.notice = ''; remember();
+        delete draft.sendId; draft.text = ''; draft.notice = ''; remember();
         if (action === 'resume') { draft.uncertain = true; draft.notice = 'Reply sent. Check Overview for the resumed run.'; }
         load();
       } catch (error) {
