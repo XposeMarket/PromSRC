@@ -2,11 +2,13 @@ import { contextCredit, paintCredit } from '../components/context-credits.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
-import { sendsChat } from '../features/chat/composer-keys.js';
+import { ignoresComposerKey, sendsChat } from '../features/chat/composer-keys.js';
 import { createPastedAttachments } from '../features/chat/pasted-attachments.js';
+import { mixedPasteChoice, offerPasteChoice } from '../features/chat/mixed-paste.js';
 import { stripOnboardingControlBlock } from '../onboarding/onboarding-block.js';
 
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle } from '../mobile/mobile-reasoning-summary-fold.js';
@@ -26,6 +28,7 @@ import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { observeShellState, syncChatWelcomeState, syncRightPanelDockState } from '../features/shell/shell-state.js';
 import { renderSourcePills } from '../cards/index.js';
 import { animateThinkingTextSwap, escHtml, renderMd, withoutInlineCards, renderThinkingState, showToast, timeAgo, buildVisualIframe, buildVisualSrcdoc, bgtToast, showConfirm, preserveVisualIframes, setInnerHTMLPreservingVisuals, visualRowAdoption } from '../utils.js';
+import { markdownBodyHtml } from '../markdown-provisional.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
 import { formatModelDisplayName, formatModelWithReasoning } from '../model-display.js';
 import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
@@ -127,6 +130,7 @@ import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/cha
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
+import { upsertDesktopDeliveryRow, dropVerifiedLegacyDeliveryCopies, deliveryMergeKey, mergeDeliveryRowFiles } from '../features/chat/runtime/desktop-delivery-row.js';
 installToolActivityExpansionPersistence();
 // Paints yield to typing: hold a stream paint until the composer has been idle 150ms,
 // never more than 400ms, so keystrokes are not queued behind a bubble patch (4x tail).
@@ -7169,6 +7173,11 @@ function setDraftChatSession(id = generateSessionId()) {
   // still describe a background chat which is streaming.
   const draftIsThinking = syncActiveSessionRunState();
   if (typeof window.setButtonState === 'function') window.setButtonState(draftIsThinking);
+  // The goal strip and the busy composer copy ("Prom is working. Enter steers
+  // it in...") are composer chrome owned by the previous chat. A draft never
+  // runs through syncActiveChat, so re-render both for the empty session.
+  try { renderMainGoalStrip(); } catch {}
+  try { updateQueuedPromptUI(); } catch {}
   return nextId;
 }
 
@@ -7313,7 +7322,8 @@ function ensurePromptVariantsForEdit(userIndex) {
 }
 
 function historyForServer(history = window.chatHistory || []) {
-  return (Array.isArray(history) ? history : [])
+  // Covered legacy delivery copies are never written back; a sole copy is kept.
+  return dropVerifiedLegacyDeliveryCopies(Array.isArray(history) ? history : [])
     .filter((msg) => msg && (msg.role === 'user' || isAssistantLikeMessage(msg)))
     .filter(isManualCompactRowPersistable)
     .map((msg) => ({
@@ -7726,7 +7736,7 @@ function normalizeStoredSession(session) {
   const history = reconcileChatHistoryAfterMerge(
     collapseDuplicateAssistantMessages(
       normalizeChatHistoryTimestamps(
-        foldDesktopGatewayRestartCheckpoints(Array.isArray(session?.history) ? session.history : [])
+        foldDesktopGatewayRestartCheckpoints(dropVerifiedLegacyDeliveryCopies(Array.isArray(session?.history) ? session.history : []))
           .filter((msg) => !isInternalChatMessage(msg))
       )
     )
@@ -8024,7 +8034,9 @@ async function _loadSessionFromServer(id, options = {}) {
     const historyToMerge = currentHistory === historyRef
       ? currentHistory
       : [...localHistory, ...currentHistory];
-    const mergedHistory = mergeServerAndLocalHistory(historyToMerge, serverHistory);
+    // The gateway already hides covered legacy delivery copies; a cached local
+    // copy is dropped here once its keyed row has merged in.
+    const mergedHistory = dropVerifiedLegacyDeliveryCopies(mergeServerAndLocalHistory(historyToMerge, serverHistory));
     historyRef.splice(0, historyRef.length, ...mergedHistory);
     sess.history = historyRef;
     applyDesktopInitialHistoryPage(sess, s, localHistory.length);
@@ -8239,7 +8251,7 @@ async function loadChatSessions() {
 }
 
 function getActiveMainChatGoal() {
-  const sess = window.chatSessions.find(s => s.id === window.activeChatSessionId);
+  const sess = (Array.isArray(window.chatSessions) ? window.chatSessions : []).find(s => s.id === window.activeChatSessionId);
   return sess?.mainChatGoal || null;
 }
 
@@ -9444,16 +9456,16 @@ function renderAssistantContent(content, message = null) {
     const bgBody = text.slice(splitAt + bgHeaderMatch[0].length).trim();
     return `
       <div class="msg-staged">
-        ${head ? `<div class="msg-content markdown-body">${renderMd(head, markdownOptions)}</div>` : ''}
+        ${head ? markdownBodyHtml(head, markdownOptions) : ''}
         <details class="msg-stage msg-stage--bg">
           <summary class="msg-stage-title">Background agent response</summary>
-          <div class="msg-content markdown-body">${renderMd(bgBody || 'No background details provided.', markdownOptions)}</div>
+          ${markdownBodyHtml(bgBody || 'No background details provided.', markdownOptions)}
         </details>
       </div>
     `;
   }
   const hasStaged = /(^|\n)(Initial chat|Execution result|Final chat):\s*/i.test(text);
-  if (!hasStaged) return `<div class="msg-content markdown-body">${renderMd(text, markdownOptions)}</div>`;
+  if (!hasStaged) return markdownBodyHtml(text, markdownOptions);
   const chunks = text
     .split(/\n\s*---\s*\n/g)
     .map(s => String(s || '').trim())
@@ -9465,7 +9477,7 @@ function renderAssistantContent(content, message = null) {
     return `
       <div class="msg-stage">
         <div class="msg-stage-title">${escHtml(title)}</div>
-        <div class="msg-content markdown-body">${renderMd(body, markdownOptions)}</div>
+        ${markdownBodyHtml(body, markdownOptions)}
       </div>
     `;
   }).join('');
@@ -12440,15 +12452,25 @@ async function awToggleDetail(headEl) {
 }
 
 async function awLoadTaskDetail(taskId, container) {
+  const key = String(taskId);
+  const state = awTaskComposers.get(key) || { draft: '', pendingText: null };
+  state.draft = container.querySelector('.aw-msg-input')?.value ?? state.draft;
+  state.detail = container;
+  state.loading = true;
+  awTaskComposers.set(key, state);
   container.innerHTML = '<div class="aw-detail-loading">Loading…</div>';
   try {
     const data = await api('/api/bg-tasks/' + encodeURIComponent(taskId));
     const task = (data && data.task) ? data.task : (data || {});
     container.setAttribute('data-loaded', '1');
     container.innerHTML = awRenderTaskDetail(taskId, task);
+    awPaintComposer(container, state);
   } catch (err) {
     container.removeAttribute('data-loaded');
     container.innerHTML = `<div class="aw-detail-loading">Could not load task: ${escHtml(String(err && err.message ? err.message : err))}</div>`;
+  } finally {
+    state.loading = false;
+    if (state.pendingText == null && (!state.draft || container.querySelector('.aw-msg-input'))) awTaskComposers.delete(key);
   }
 }
 
@@ -12487,7 +12509,7 @@ function awRenderTaskDetail(taskId, task) {
   ].filter(Boolean).join('');
 
   const composer = `<div class="aw-msg">
-    <input type="text" class="aw-msg-input" placeholder="Message this task's agent…" onkeydown="if(event.key==='Enter'){awSendTaskMessage(${idArg}, this);}">
+    <input type="text" class="aw-msg-input" placeholder="Message this task's agent…" onkeydown="if(window.pmSendsChat(event)){event.preventDefault();awSendTaskMessage(${idArg}, this);}">
     <button class="aw-act" onclick="awSendTaskMessage(${idArg}, this)">Send</button>
   </div>`;
 
@@ -12516,24 +12538,46 @@ async function awTaskAction(taskId, action, btn) {
   }
 }
 
-async function awSendTaskMessage(taskId, el) {
-  const detail = el && el.closest('.aw-detail');
-  const input = detail ? detail.querySelector('.aw-msg-input') : null;
-  const message = input ? String(input.value || '').trim() : '';
-  if (!message) return;
-  try {
-    if (input) input.disabled = true;
-    const res = await api('/api/bg-tasks/' + encodeURIComponent(taskId) + '/message', {
-      method: 'POST',
-      body: JSON.stringify({ message }),
-    });
-    if (input) { input.value = ''; input.disabled = false; }
-    showToast?.(res && res.resumed ? 'Message sent — task resumed' : 'Message sent', taskId, 'success', 3000);
-    if (detail) { detail.removeAttribute('data-loaded'); await awLoadTaskDetail(taskId, detail); }
-  } catch (err) {
-    if (input) input.disabled = false;
-    showToast?.('Message failed', String(err && err.message ? err.message : err), 'error', 4000);
+// Keep the draft outside the controls while a send or detail refresh owns it.
+const awTaskComposers = new Map();
+function awPaintComposer(detail, state) {
+  const input = detail.querySelector('.aw-msg-input');
+  const button = detail.querySelector('.aw-msg .aw-act');
+  if (input) {
+    input.value = state.draft;
+    input.disabled = state.pendingText != null;
   }
+  if (button) button.disabled = state.pendingText != null;
+}
+async function awSendTaskMessage(taskId, el) {
+  const key = String(taskId || '');
+  const state = awTaskComposers.get(key) || {};
+  if (!key || state.pendingText != null) return;
+  const detail = el?.closest('.aw-detail');
+  const draft = detail?.querySelector('.aw-msg-input')?.value || '';
+  const message = draft.trim();
+  if (!message) return;
+  Object.assign(state, { draft, pendingText: draft, detail });
+  awTaskComposers.set(key, state);
+  awPaintComposer(detail, state);
+  let res, sent = false;
+  try {
+    res = await api('/api/bg-tasks/' + encodeURIComponent(taskId) + '/message', {
+      method: 'POST', body: JSON.stringify({ message }),
+    });
+    sent = true;
+  } catch (err) {
+    showToast?.('Message failed', String(err && err.message ? err.message : err), 'error', 4000);
+  } finally {
+    const visible = state.detail.querySelector('.aw-msg-input')?.value ?? state.draft;
+    state.draft = visible === state.pendingText ? (sent ? '' : state.pendingText) : visible || (sent ? '' : state.pendingText);
+    state.pendingText = null;
+    awPaintComposer(state.detail, state);
+    if (!state.loading) awTaskComposers.delete(key);
+  }
+  if (!sent) return;
+  showToast?.(res && res.resumed ? 'Message sent — task resumed' : 'Message sent', taskId, 'success', 3000);
+  if (!state.loading) { state.detail.removeAttribute('data-loaded'); await awLoadTaskDetail(taskId, state.detail); }
 }
 
 function renderArtifacts(artifacts) {
@@ -14760,7 +14804,7 @@ function renderUnifiedDesktopComposerHtml(options = {}) {
   </div>`;
 }
 
-function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
+async function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
   const input = document.getElementById(String(inputId || '').trim());
   if (!input) return;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -14781,7 +14825,7 @@ function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
   const recognition = new SpeechRecognition();
   const state = { recognition, active: true };
   states[key] = state;
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.interimResults = false;
   recognition.continuous = false;
   button?.classList.add('recording', 'active');
@@ -14806,7 +14850,7 @@ function toggleUnifiedDesktopComposerDictation(inputId, button = null) {
     button?.classList.remove('recording', 'active');
   };
   try {
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     delete states[key];
     button?.classList.remove('recording', 'active');
@@ -16583,6 +16627,8 @@ function chatMessageMergeKey(msg) {
   if (!msg || typeof msg !== 'object') return '';
   const manualCompactKey = manualCompactMergeKey(msg);
   if (manualCompactKey) return manualCompactKey;
+  const deliveryKey = deliveryMergeKey(msg);
+  if (deliveryKey) return deliveryKey;
   const role = String(msg.role || '');
   const content = String(msg.content || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const bucket = Math.floor(Number(msg.timestamp || 0) / 5000);
@@ -16615,6 +16661,10 @@ function assistantContentMergeKey(msg) {
   if (!isAssistantLikeMessage(msg)) return '';
   if (isManualCompactRow(msg)) return '';
   if (msg?.workflowGroupId || msg?.workflowPart) return '';
+  // Keyed deliveries merge by gateway id: two deliveries with the same caption
+  // stay two rows, and one delivery with a changed caption stays one row.
+  const deliveryKey = deliveryMergeKey(msg);
+  if (deliveryKey) return deliveryKey;
   const content = String(msg?.content || '').replace(/\s+/g, ' ').trim();
   return content ? `assistant|${content}` : '';
 }
@@ -16867,6 +16917,7 @@ function mergeChatMessageMetadata(target, source) {
   };
   mergeTraceField('processEntries', 500);
   mergeTraceField('liveTraceEntries', 500);
+  mergeDeliveryRowFiles(target, source);
   if (!target.toolLog && source.toolLog) target.toolLog = source.toolLog;
   if (!target.thinking && source.thinking) target.thinking = source.thinking;
   if (Array.isArray(source.artifacts) && source.artifacts.length && !target.artifacts?.length) target.artifacts = source.artifacts;
@@ -16960,6 +17011,8 @@ function mergeServerAndLocalHistory(localHistory, serverHistory) {
       const richer = chatMessageRichnessScore(msg) > chatMessageRichnessScore(existingByContent) ? msg : existingByContent;
       const leaner = richer === msg ? existingByContent : msg;
       mergeChatMessageMetadata(richer, leaner);
+      // The gateway's saved text wins for a keyed delivery (merged batch caption).
+      if (source === 'server' && deliveryMergeKey(msg)) richer.content = msg.content;
       if (richer !== existingByContent) {
         const idx = merged.indexOf(existingByContent);
         if (idx >= 0) merged[idx] = richer;
@@ -19527,7 +19580,7 @@ function clearChat() {
 
 // Enter to send, Shift+Enter for newline
 document.getElementById('chat-input').addEventListener('keydown', e => {
-  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || (e.key === 'Enter' && e.repeat)) return;
+  if (ignoresComposerKey(e)) return;
   const input = e.currentTarget;
     const skillSuggestions = getSkillComposerSuggestions(input);
   const suggestions = skillSuggestions.length ? skillSuggestions : getSlashCommandSuggestions(input);
@@ -22434,13 +22487,13 @@ function stopComposerTranscription(options = {}) {
   if (options.refocus !== false) document.getElementById('chat-input')?.focus();
 }
 
-function startComposerTranscriptionCycle(Recognition) {
+async function startComposerTranscriptionCycle(Recognition) {
   if (!composerTranscriptionEnabled || composerTranscriptionRecognition) return;
   try {
     const recognition = new Recognition();
     const generation = composerTranscriptionGeneration;
     composerTranscriptionRecognition = recognition;
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = voiceInput.language();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onstart = () => {
@@ -22479,7 +22532,7 @@ function startComposerTranscriptionCycle(Recognition) {
         startComposerTranscriptionCycle(Recognition);
       }, 140);
     };
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     composerTranscriptionRecognition = null;
     composerTranscriptionEnabled = false;
@@ -22602,7 +22655,7 @@ function getRecorderMimeType() {
   return candidates.find((type) => window.MediaRecorder?.isTypeSupported?.(type)) || '';
 }
 
-function toggleBrowserDictation() {
+async function toggleBrowserDictation() {
   const Recognition = getSpeechRecognitionCtor();
   if (!Recognition) {
     showDesktopVoiceStatus('Voice dictation unavailable', 'This browser does not expose SpeechRecognition.', 'error');
@@ -22619,7 +22672,7 @@ function toggleBrowserDictation() {
   voiceRecognition = new Recognition();
   voiceRecognition.continuous = true;
   voiceRecognition.interimResults = true;
-  voiceRecognition.lang = navigator.language || 'en-US';
+  voiceRecognition.lang = voiceInput.language();
   voiceRecognition.onstart = () => {
     if (!voiceDictationEnabled) {
       try { voiceRecognition?.stop?.(); } catch {}
@@ -22660,7 +22713,7 @@ function toggleBrowserDictation() {
     // Composer dictation only writes text; it never starts a spoken chat turn.
   };
   try {
-    voiceRecognition.start();
+    await voiceInput.startRecognition(voiceRecognition);
   } catch (err) {
     setVoiceDictationState(false);
     showDesktopVoiceStatus('Dictation could not start', String(err?.message || err), 'error');
@@ -22757,7 +22810,7 @@ async function startXaiStreamingDictation() {
   voiceDictationFinalText = '';
   xaiStreamingDictationFinalText = '';
   xaiStreamingDictationInterimText = '';
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await voiceInput.capture({ audio: true });
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const audioContext = new AudioCtx({ sampleRate: 16000 });
   const source = audioContext.createMediaStreamSource(stream);
@@ -22861,7 +22914,8 @@ async function transcribeBackendRecording(blob, recordingContext) {
   if (!recordingContext || !voiceDictationEnabled) return;
   const { epoch, sessionId } = recordingContext;
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
-  const provider = 'auto';
+  const provider = recordingContext.provider;
+  if (!['openai','xai','auto'].includes(provider)) throw Error('Choose a transcription provider first.');
   const audioBase64 = await blobToBase64(blob);
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId || !voiceDictationEnabled) return;
   const response = await fetch('/api/voice/transcribe', {
@@ -22869,6 +22923,7 @@ async function transcribeBackendRecording(blob, recordingContext) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       provider,
+      transcriptionRevision: recordingContext.transcriptionRevision,
       audioBase64,
       mimeType: blob.type || backendVoiceMimeType || 'audio/webm',
       filename: `prometheus-voice-${Date.now()}.webm`,
@@ -22879,7 +22934,7 @@ async function transcribeBackendRecording(blob, recordingContext) {
   if (!response.ok || data?.success === false) throw new Error(data?.error || `Transcription failed (${response.status})`);
   if (epoch !== dictationEpoch || sessionId !== window.activeChatSessionId || !voiceDictationEnabled) return;
   appendDictationText(data.text || '');
-  if (data.text) showDesktopVoiceStatus('Transcribed', `${provider.toUpperCase()} wrote into the chat box.`, 'success', 1800);
+  if (data.text) showDesktopVoiceStatus('Transcribed', `${data.provider === 'xai' ? 'xAI' : 'OpenAI'} wrote into the chat box.`, 'success', 1800);
   else showDesktopVoiceStatus('No speech detected', '', 'info', 1800);
 }
 
@@ -22906,8 +22961,18 @@ async function toggleBackendDictation(options = {}) {
     showDesktopVoiceStatus('Voice provider not configured', `${selected?.label || voiceSttProvider} needs its API key on the gateway.`, 'error');
     return;
   }
+  const epoch = dictationEpoch, sessionId = window.activeChatSessionId;
+  const pinned = ['xai','openai'].includes(voiceSttProvider) ? voiceSttProvider : '';
+  const route = pinned ? {mode:pinned} : (await api('/api/voice/transcription-choice',{cache:'no-store'}))?.choice;
+  if (!route || (!pinned && !route.revision)) {
+    showDesktopVoiceStatus('Choose a transcription provider', 'Open Settings → Voice before recording. No audio was sent.', 'info');
+    return;
+  }
+  if (!voiceDictationEnabled || epoch !== dictationEpoch || sessionId !== window.activeChatSessionId) return;
+  const routeLabel = route.mode === 'auto' ? 'OpenAI, then xAI if needed' : route.mode === 'xai' ? 'xAI' : 'OpenAI';
+  const transcription = Object.freeze({ provider:route.mode, transcriptionRevision:route.revision });
   const recordingContext = Object.freeze({ sessionId: window.activeChatSessionId, epoch: dictationEpoch });
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await voiceInput.capture({ audio: true });
   if (!voiceDictationEnabled || recordingContext.epoch !== dictationEpoch || recordingContext.sessionId !== window.activeChatSessionId) {
     try { stream.getTracks().forEach((track) => track.stop()); } catch {}
     return;
@@ -22936,15 +23001,15 @@ async function toggleBackendDictation(options = {}) {
     if (!chunks.length) return;
     const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
     try {
-      showDesktopVoiceStatus('Transcribing', `Sending audio to ${selected?.label || voiceSttProvider}.`, 'info', 1600);
-      await transcribeBackendRecording(blob, recordingContext);
+      showDesktopVoiceStatus('Transcribing', `Sending audio to ${routeLabel}.`, 'info', 1600);
+      await transcribeBackendRecording(blob, Object.freeze({ ...recordingContext, ...transcription }));
     } catch (err) {
       showDesktopVoiceStatus('Transcription failed', String(err?.message || err), 'error');
     }
   };
   recorder.start();
   setVoiceDictationState(true);
-  showDesktopVoiceStatus('Recording', `Tap the mic again to transcribe with ${selected?.label || voiceSttProvider}.`, 'info', 2200);
+  showDesktopVoiceStatus('Recording', `Tap the mic again to transcribe with ${routeLabel}.`, 'info', 2200);
 }
 
 function toggleVoiceDictation() {
@@ -24122,8 +24187,8 @@ function beginImplicitRealtimeUtteranceIfSubmitted() {
   realtimeDraftInterimText = '';
 }
 
-function startRealtimeDraftRecognition() {
-  if (realtimeDraftRecognition || !realtimeVoiceRepliesEnabled) return;
+async function startRealtimeDraftRecognition() {
+  if (realtimeDraftRecognition || !realtimeVoiceRepliesEnabled || voiceInput.device()) return;
   if (realtimeUsesHoldSpace() && !realtimeHoldSpaceActive) return;
   const Recognition = getSpeechRecognitionCtor();
   if (!Recognition) return;
@@ -24136,7 +24201,7 @@ function startRealtimeDraftRecognition() {
   realtimeDraftRecognition = recognition;
   recognition.continuous = true;
   recognition.interimResults = true;
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.onresult = (event) => {
     if (!realtimeVoiceRepliesEnabled || realtimeVoiceModeEpoch !== epoch || realtimeDraftRecognition !== recognition || getRealtimeWakeGate()) return;
     if (shouldSuppressRealtimeAssistantEchoInput()) return;
@@ -24181,7 +24246,7 @@ function startRealtimeDraftRecognition() {
       setTimeout(startRealtimeDraftRecognition, 180);
     }
   };
-  try { recognition.start(); } catch { realtimeDraftRecognition = null; }
+  try { await voiceInput.startRecognition(recognition); } catch { realtimeDraftRecognition = null; }
 }
 
 function stopRealtimeDraftRecognition() {
@@ -24387,7 +24452,7 @@ async function ensureRealtimeDictationConnection() {
     const clientSecret = extractRealtimeClientSecret(tokenData);
     if (!clientSecret) throw new Error('Realtime transcription client secret was missing from the gateway response.');
 
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await voiceInput.capture({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
@@ -26030,7 +26095,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
       });
     };
 
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const micStream = await voiceInput.capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const micTrack = micStream.getAudioTracks()[0];
     micTrack.enabled = listenMode === 'always_listening';
     pc.addTrack(micTrack, micStream);
@@ -27585,7 +27650,7 @@ async function startXaiRealtimeSession(sessionId, options = {}) {
     //    IMPORTANT: do NOT force the AudioContext sampleRate. On Safari, forcing a
     //    rate that differs from the mic's native rate makes the MediaStream source
     //    emit silence. Use the native rate and downsample to 24k in software.
-    const micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const micStream = await voiceInput.capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const micTrack = micStream.getAudioTracks()[0];
     micTrack.enabled = listenMode === 'always_listening';
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -42548,6 +42613,7 @@ function syncChatAttachmentStackVisibility() {
 }
 
 function renderChatFilePills() {
+  document.querySelector('[data-use-paste-text]')?.remove();
   desktopChatRuntime(window.activeChatSessionId)?.replaceAttachments(pendingChatFiles);
   const staging = document.getElementById('chat-file-staging');
   if (!staging) return;
@@ -42710,9 +42776,14 @@ function handleChatPaste(event) {
   if (event.__promChatPasteHandled) return;
   const files = getClipboardAttachmentFiles(event.clipboardData);
   const pastedText = event.clipboardData?.getData?.('text/plain') || '';
+  const current = () => ({session:window.activeChatSessionId,input:document.getElementById('chat-input'),files:pendingChatFiles});
+  const choice = files.length && event.target === current().input ? mixedPasteChoice(pastedText.replace(/\r\n?/g,'\n'),event.target,current) : null;
   const stageClipboardFiles = (incoming) => {
     if (!incoming?.length) return;
-    stageFiles(incoming).catch((err) => {
+    const owner = window.activeChatSessionId;
+    stageFiles(incoming).then(added=>{
+      if (owner === window.activeChatSessionId) offerPasteChoice(choice,added,renderChatFilePills,showToast);
+    }).catch((err) => {
       showToast('Could not stage attachment', String(err?.message || err || 'Unknown clipboard error.'), 'error');
     });
     const videoCount = incoming.filter((file) => getClipboardFileKind(file) === 'video').length;
@@ -45343,6 +45414,10 @@ window.addEventListener('resize', () => {
   }
 });
 window.renderChannelsList = renderChannelsList;
+// Agent-work task cards use inline handlers; ES modules do not expose these on their own.
+window.awToggleDetail = awToggleDetail;
+window.awTaskAction = awTaskAction;
+window.awSendTaskMessage = awSendTaskMessage;
 
 // ─── WS Event Handlers (F5) ────────────────────────────────────
 
@@ -45559,15 +45634,9 @@ wsEventBus.on('delivery_notification', (msg) => {
   if (!msg) return;
   const sid = String(msg.sessionId || window.activeChatSessionId || '').trim();
   const text = String(msg.text || msg.caption || '').trim();
-  const imageDataUrl = String(msg.imageDataUrl || '').trim();
   const attachmentPath = String(msg.attachmentPath || '').trim();
   const fileName = String(msg.fileName || '').trim();
-  const parts = [];
-  if (text) parts.push(text);
-  if (imageDataUrl) parts.push(`![${escHtml(String(msg.caption || 'Delivered image'))}](${imageDataUrl})`);
-  else if (attachmentPath) parts.push(`Delivered file: ${fileName || attachmentPath}`);
-  const content = parts.join('\n\n').trim();
-  if (!content) return;
+  if (!text && !attachmentPath) return;
   let sess = (window.chatSessions || []).find((s) => s.id === sid);
   const taskId = String(msg.taskId || '').trim();
   if (!sess && taskId) {
@@ -45591,14 +45660,11 @@ wsEventBus.on('delivery_notification', (msg) => {
     window.chatSessions = window.chatSessions || [];
     window.chatSessions.unshift(sess);
   }
-  sess.history = Array.isArray(sess.history) ? sess.history : [];
-  sess.history.push({
-    role: 'assistant',
-    content,
-    timestamp: Number(msg.timestamp || Date.now()),
-    channel: String(msg.target || 'web'),
-    channelLabel: 'delivery',
-  });
+  // Paint the row the gateway already saved (same id, text and file path), and
+  // fold batch items into one row. Never inline the image as a data URL: that
+  // row could not merge with the durable one and was synced back to the server.
+  if (!Array.isArray(sess.history)) sess.history = [];
+  if (!upsertDesktopDeliveryRow(sess.history, msg)) return;
   sess.updatedAt = Date.now();
   if (sess.id !== window.activeChatSessionId) sess.unread = true;
   saveChatSessions();

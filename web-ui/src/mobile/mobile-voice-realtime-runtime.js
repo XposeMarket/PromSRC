@@ -1,4 +1,5 @@
 // Mobile Voice realtime transport and camera runtime. The entry module owns configuration, room helpers, and speech UI.
+import { voiceInput } from '../voice/voice-input.js';
 export function createMobileVoiceRealtimeRuntime(scope = {}) {
   const {
     MOBILE_CHAT_SESSION_ID,
@@ -2409,7 +2410,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     if (_hasMobileXaiRealtimeWarmMic()) return __pmVoice.warmMicStream;
     if (__pmVoice?.warmMicPromise) return __pmVoice.warmMicPromise;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Mobile Safari is not exposing microphone capture to xAI realtime.');
-    const promise = navigator.mediaDevices.getUserMedia({
+    const promise = voiceInput.capture({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then((stream) => {
       __pmVoice.warmMicStream = stream;

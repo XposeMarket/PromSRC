@@ -1,4 +1,5 @@
 import { renderContentReview } from '../components/ContentReview.js';
+import { reviewFacts, reviewDiff } from '../components/proposal-review.js';
 
 // Proposals route owner. Loaded only when its route or a shared dependent feature is requested.
 import {
@@ -53,7 +54,7 @@ export async function renderProposalsPage(page, { proposalId = '', navigate }) {
         </div>
         <p>${escapeHtml(proposal.summary || '')}</p>${renderContentReview(proposal)}
         ${_pmProposalFiles(proposal)}
-        ${proposal.estimatedImpact ? `<p class="pm-proposal-impact">Impact: ${escapeHtml(proposal.estimatedImpact)}</p>` : ''}
+        ${reviewFacts(proposal)}
         <div class="pm-more-meta-row"><span>Submitted: ${escapeHtml(_pmDateTime(proposal.createdAt))}</span><span>${escapeHtml(proposal.executorAgentId || 'main')}</span></div>
         <div class="pm-proposal-actions">
           ${isPending ? `<button class="pm-btn success pm-proposal-action-btn" data-approve-proposal="${escapeHtml(proposal.id)}">Approve</button><button class="pm-btn danger pm-proposal-action-btn" data-deny-proposal="${escapeHtml(proposal.id)}">Deny</button>` : ''}
@@ -139,11 +140,12 @@ async function _renderProposalReview(page, { proposalId, navigate }) {
           </div>
         </div>
         <p>${escapeHtml(proposal.summary || '')}</p>${renderContentReview(proposal)}
-        ${_pmProposalFiles(proposal, 4)}
-        ${proposal.estimatedImpact ? `<p class="pm-proposal-impact">Impact: ${escapeHtml(proposal.estimatedImpact)}</p>` : ''}
+        ${_pmProposalFiles(proposal, Infinity)}
+        ${reviewFacts(proposal)}
       </section>
       ${_pmProposalSteps(proposal)}
       ${_pmProposalDetails(proposal)}
+      ${reviewDiff(proposal)}
       <div class="pm-proposal-review-actions">
         ${isPending ? `<button class="pm-btn success" id="pm-proposal-approve">Approve</button><button class="pm-btn danger" id="pm-proposal-deny">Deny</button>` : `<button class="pm-btn ghost" id="pm-proposal-back">Back to proposals</button>`}
       </div>

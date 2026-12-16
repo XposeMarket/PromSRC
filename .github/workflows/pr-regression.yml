@@ -65,6 +65,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm rebuild node-pty --ignore-scripts=false
+      - run: npm rebuild better-sqlite3 --ignore-scripts=false
       - name: Save installed dependencies
         if: steps.modules.outputs.cache-hit != 'true'
         # Saved before any regression runs, so test side effects never enter the cache.

@@ -161,7 +161,7 @@ function installStyles() {
 }
 
 function supportsReducedMotion() {
-  try { return !!window.matchMedia?.(REDUCED_MOTION_QUERY)?.matches; } catch { return false; }
+  try { return window.PROM_READING?.reduceMotion?.() ?? !!window.matchMedia?.(REDUCED_MOTION_QUERY)?.matches; } catch { return false; }
 }
 
 function resolveGestureVoiceControl(event) {

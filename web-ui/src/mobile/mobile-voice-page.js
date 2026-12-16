@@ -1,4 +1,5 @@
 import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { presentRealtimeVoiceError } from '../voice/realtime-error-presentation.js';
 
 // Standalone and inline Voice UI owner. Loaded only when Voice is entered.
@@ -3569,7 +3570,7 @@ void main() {
     if (_hasUsableWarmMic()) return context.__pmVoice.warmMicStream;
     if (context.__pmVoice.warmMicPromise) return context.__pmVoice.warmMicPromise;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(_voiceCapabilityNote());
-    context.__pmVoice.warmMicPromise = navigator.mediaDevices.getUserMedia({
+    context.__pmVoice.warmMicPromise = voiceInput.capture({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then((stream) => {
       context.__pmVoice.warmMicStream = stream;
@@ -5194,7 +5195,7 @@ void main() {
     }).catch(() => {});
   }
 
-  function _startBrowserListening() {
+  async function _startBrowserListening() {
     context._captureVoicePlaybackInterrupt('barge_in');
     context._ttsStop();
     rec = context._makeRecognizer();
@@ -5214,7 +5215,9 @@ void main() {
     _setVoiceTranscriptStatus('', _isAlwaysListeningMode() ? `Always listening. Tap the ${voiceControlNoun} to pause.` : 'Release to send');
     mic.classList.add('recording');
 
+    const cycle = rec;
     rec.onresult = (evt) => {
+      if (rec !== cycle) return;
       let interim = '', fin = '';
       for (let i = evt.resultIndex; i < evt.results.length; i++) {
         const t = evt.results[i][0].transcript;
@@ -5242,11 +5245,13 @@ void main() {
       }
     };
     rec.onerror = (e) => {
+      if (rec !== cycle) return;
       console.warn('[voice] recognition error', e);
       context.pmToast(`Mic error: ${e.error || 'unknown'}`, 'error');
       _stopListening(true);
     };
     rec.onend = () => {
+      if (rec !== cycle) return;
       if (context.__pmVoice.listening && _isAlwaysListeningMode()) {
         rec = null;
         setTimeout(() => {
@@ -5257,7 +5262,7 @@ void main() {
       if (context.__pmVoice.listening) _stopListening(false);
     };
     if (context.__pmVoice.settings.voiceMode !== 'canonical') context._prewarmMobileVoiceWorkerContext({ sessionId: context.__pmVoice.targetSessionId || context.__pmChat.activeSessionId, source: 'browser_stt_started' });
-    try { rec.start(); } catch (err) {
+    try { await voiceInput.startRecognition(rec); } catch (err) {
       context.pmToast('Could not start mic. Check permissions.', 'error');
       _stopListening(true);
     }
@@ -5269,8 +5274,10 @@ void main() {
 
   function _submitBrowserTranscriptSoon(delayMs = 180) {
     if (recognitionSubmitTimer) clearTimeout(recognitionSubmitTimer);
+    const stopped = rec;
     recognitionSubmitTimer = setTimeout(() => {
       recognitionSubmitTimer = null;
+      if (rec !== stopped) return;
       const text = _latestBrowserTranscript();
       recognitionTranscript = '';
       recognitionInterim = '';
@@ -5280,6 +5287,11 @@ void main() {
   }
 
   async function _startBackendListening(provider) {
+    // A fixed mobile recorder stays pinned; never treat a legacy 'auto' as consent.
+    if (provider !== 'openai' && provider !== 'xai') {
+      _showDictationFallback('Select a cloud input provider before recording. No audio was sent.');
+      return;
+    }
     if (_isAlwaysListeningMode()) {
       _showDictationFallback('Always listening needs browser dictation, OpenAI Realtime, or xAI streaming STT. Server batch transcription remains Push to Speak.');
       return;
@@ -5337,7 +5349,7 @@ void main() {
           _setStatus('Transcribing…', `Sending audio to ${provider}`);
           const blob = new Blob(chunks, { type: mediaMimeType || 'audio/webm' });
           context._voiceDebug('stt-recording-finalized', {
-            provider: 'auto',
+            provider,
             mimeType: blob.type || mediaMimeType || 'audio/webm',
             bytes: blob.size || 0,
             recordMs: stopToTranscribeStartedAt - recordingStartedAt,
@@ -5353,11 +5365,14 @@ void main() {
             language: navigator.language?.split('-')?.[0] || undefined,
           });
           context._voiceDebug('stt-result', {
-            provider,
+            provider: data?.provider || provider,
             textLen: String(data?.text || '').length,
             uploadAndTranscribeMs: Date.now() - uploadStartedAt,
           });
-          if (_isActiveVoiceRender() && sttRenderToken === context.__pmVoice.activeVoiceRenderToken) await _submitSpeech(data?.text || '');
+          if (_isActiveVoiceRender() && sttRenderToken === context.__pmVoice.activeVoiceRenderToken) {
+            if (data?.text) context.pmToast(`Transcribed by ${data.provider === 'xai' ? 'xAI' : 'OpenAI'}`, 'info');
+            await _submitSpeech(data?.text || '');
+          }
         } catch (err) {
           context.pmToast(err.message || 'Transcription failed', 'error');
           _setOrbState(null);
@@ -5422,13 +5437,18 @@ void main() {
       return;
     }
     if (activeRec) {
-      activeRec.onend = () => _submitBrowserTranscriptSoon(220);
+      const finish = delay => {
+        if (rec !== activeRec || !activeRec.onend) return;
+        activeRec.onend = activeRec.onerror = activeRec.onresult = null;
+        _submitBrowserTranscriptSoon(delay);
+      };
+      activeRec.onend = () => finish(220);
       try {
         activeRec.stop();
         _setOrbState('thinking');
         _setStatus('Transcribing…', 'Finalizing dictation');
       } catch {
-        _submitBrowserTranscriptSoon(0);
+        finish(0);
       }
       return;
     }

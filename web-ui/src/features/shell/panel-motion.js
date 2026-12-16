@@ -58,7 +58,7 @@ function flushIdleCallbacks() {
 export function shouldReducePanelMotion(win = globalThis.window) {
   try {
     if (!win || win.document?.hidden) return true;
-    return Boolean(win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    return win.PROM_READING?.reduceMotion?.() ?? Boolean(win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   } catch {
     return true;
   }

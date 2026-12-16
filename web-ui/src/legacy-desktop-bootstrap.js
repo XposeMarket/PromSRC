@@ -721,6 +721,7 @@ function _renderChannelDrill(channelKey) {
     const channelTimestamp = getSessionLastMessageAt(s) || s.createdAt;
     return `
 <div class="job-item chat-session-item channel-chat-item${isActive ? ' active' : ''}${s.needsYou ? ' is-needs-you' : isWorking ? ' is-working' : ''}${s.unread && !s.needsYou && !isWorking ? ' unread' : ''}${isPinned ? ' pinned-chat' : ''}${_channelsEditMode ? ' is-editing' : ''}${_isImportedSession(s) ? ' imported-session-card' : ''}" data-session-hover-preview data-session-id="${escHtml(s.id)}" data-session-channel="${escHtml(channelKey)}" data-session-title="${escHtml(s.title || 'Untitled')}" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()" onpointerenter="queueSessionHoverPreview(this)" onpointerleave="scheduleSessionHoverPreviewClose()" onclick="if (consumeSidebarClick(event)) return; openSession('${s.id}')">
+   ${workingSheenHtml(isWorking)}
    ${renderImportedSourceMeta(s, channelTimestamp)}
    ${_channelsEditMode ? renderSessionEditActions(s.id, isPinned) : `<button class="chat-session-action-btn chat-pin-btn${isPinned ? ' active' : ''}" onclick="toggleChatPin('${s.id}', event)" title="${isPinned ? 'Unpin' : 'Pin'} chat" aria-label="${isPinned ? 'Unpin' : 'Pin'} chat">${SKILL_STAR_ICON(isPinned)}</button>`}
   <div class="job-item-head job-item-head--pinned">
@@ -751,6 +752,7 @@ function _renderChannelDrill(channelKey) {
       : '';
     return `
 <div class="job-item chat-session-item channel-chat-item${isActive ? ' active' : ''}${s.needsYou ? ' is-needs-you' : isWorking ? ' is-working' : ''}${s.unread && !s.needsYou && !isWorking ? ' unread' : ''}${isPinned ? ' pinned-chat' : ''}${_channelsEditMode ? ' is-editing' : ''}${_isImportedSession(s) ? ' imported-session-card' : ''} session-terminal" data-session-hover-preview data-session-id="${escHtml(s.id)}" data-session-channel="${escHtml(channelKey)}" data-session-title="${title}" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()" onpointerenter="queueSessionHoverPreview(this)" onpointerleave="scheduleSessionHoverPreviewClose()" onclick="if (consumeSidebarClick(event)) return; openTerminalSession('${s.id}', '${channelKey}')">
+   ${workingSheenHtml(isWorking)}
    ${renderImportedSourceMeta(s, serverTimestamp)}
    ${_channelsEditMode ? renderSessionEditActions(s.id, isPinned) : `<button class="chat-session-action-btn chat-pin-btn${isPinned ? ' active' : ''}" onclick="toggleChatPin('${s.id}', event)" title="${isPinned ? 'Unpin' : 'Pin'} chat" aria-label="${isPinned ? 'Unpin' : 'Pin'} chat">${SKILL_STAR_ICON(isPinned)}</button>`}
   <div class="job-item-head job-item-head--pinned">
@@ -1956,6 +1958,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const nestedClass = options.projectNested ? ' project-chat-session-card' : '';
   return `
     <div class="priority-chat-card${nestedClass} ${s.id === window.activeChatSessionId ? 'active' : ''}${s.needsYou ? ' is-needs-you' : isWorking ? ' is-working' : ''}${s.unread && !s.needsYou && !isWorking ? ' unread' : ''}${isPinned ? ' pinned-chat' : ''}${isSettled ? ' settled-chat' : ''}${_isImportedSession(s) ? ' imported-session-card' : ''}" data-session-hover-preview data-session-id="${escHtml(s.id)}" data-session-channel="${escHtml(String(s.channel || 'web'))}" data-session-title="${escHtml(title)}" onclick="if (consumeSidebarClick(event)) return; ${openHandler}">
+      ${workingSheenHtml(isWorking)}
       <div class="priority-chat-topline">
         <div class="priority-chat-title-wrap">
           ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
@@ -1977,6 +1980,13 @@ function renderPriorityChatSessionCard(s, options = {}) {
         ${branch}
       </div>
     </div>`;
+}
+
+// Moving highlight on a working row's border. It rotates with a compositor-only
+// transform under a static mask, so it does not repaint the sidebar each frame
+// (the old ring animated a gradient angle and repainted every working row).
+function workingSheenHtml(isWorking) {
+  return isWorking ? '<span class="session-working-sheen" aria-hidden="true"><i></i></span>' : '';
 }
 
 function renderChatSessionCard(s, options = {}) {
@@ -2008,11 +2018,12 @@ function renderChatSessionCard(s, options = {}) {
   const unreadDot = s.unread && !s.needsYou && !isWorking && !_isImportedSession(s)
     ? '<span class="session-unread-dot" title="Unread" aria-label="Unread"></span>'
     : '';
-  // Attention sits on the title line (no extra row): reason badge, Ready, or a quiet spinner.
+  // Attention sits on the title line (no extra row): reason badge or Ready.
+  // Working is shown by the moving border ring; the label stays for screen readers.
   const attentionInline = (s.needsYou || s.snoozed)
     ? _attentionBadgeHtml(s)
     : isWorking
-      ? '<span class="attn-spinner" title="Working" aria-label="Working"></span>'
+      ? '<span class="session-working-sr">Working</span>'
       : (s.unread && !_isImportedSession(s) && !isSettled ? '<span class="session-wait-badge attn-ready">Ready</span>' : '');
   const showSnooze = !isSettled && (s.snoozed === true || s.needsYou === true || (s.unread === true && !isWorking));
   const nestedClass = options.projectNested ? ' project-chat-session-card' : '';
@@ -2023,6 +2034,7 @@ function renderChatSessionCard(s, options = {}) {
     : '';
   return `
     <div class="job-item chat-session-item${nestedClass}${chatProjectOwned ? ' chat-in-project' : ''} ${s.id === window.activeChatSessionId ? 'active' : ''}${s.needsYou ? ' is-needs-you' : isWorking ? ' is-working' : ''}${s.unread && !s.needsYou && !isWorking ? ' unread' : ''}${isPinned ? ' pinned-chat' : ''}${isSettled ? ' settled-chat' : ''}${_isImportedSession(s) ? ' imported-session-card' : ''}" data-session-hover-preview data-session-id="${escHtml(s.id)}" data-session-channel="${escHtml(String(s.channel || 'web'))}" data-session-title="${escHtml(s.title || 'New chat')}" draggable="true" ondragstart="beginSidebarSessionDrag(event)" ondragover="allowSidebarSessionDrop(event)" ondragleave="leaveSidebarSessionDrop(event)" ondrop="dropSidebarSession(event)" ondragend="endSidebarSessionDrag()" onpointerenter="queueSessionHoverPreview(this)" onpointerleave="scheduleSessionHoverPreviewClose()" onclick="if (consumeSidebarClick(event)) return; ${openHandler}">
+      ${workingSheenHtml(isWorking)}
       ${renderImportedSourceMeta(s, sessionTimestamp)}
       ${showSnooze ? _snoozeButtonHtml(s) : ''}
       <button class="chat-session-action-btn chat-pin-btn${isPinned ? ' active' : ''}" onclick="toggleChatPin('${s.id}', event)" title="${isPinned ? 'Unpin' : 'Pin'} chat" aria-label="${isPinned ? 'Unpin' : 'Pin'} chat">${SKILL_STAR_ICON(isPinned)}</button>

@@ -121,7 +121,7 @@ const ga4Extension: PrometheusExtensionDefinition = {
         if (!ga4) return toolError(`${DISPLAY_NAME} is unavailable.`);
         const properties = await ga4.listProperties();
         if (!properties.length) return toolOk('No GA4 properties found for this account.');
-        return toolOk(properties.map((p: any) => `${p.name}: ${p.displayName} (industry: ${p.industryCategory || 'n/a'})`).join('\n'));
+        return toolOk(properties.map((p: any) => `${p.name}: ${p.displayName}`).join('\n'));
       },
     });
   },

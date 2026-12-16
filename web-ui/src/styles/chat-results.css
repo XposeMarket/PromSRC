@@ -1,10 +1,6 @@
 /* P1 hierarchy. Keep content, focus and state colors owned by the active theme. */
 #sidebar .sidebar-top { container-type:inline-size }
 #sidebar .sidebar-top .brand {display:flex;align-items:center;gap:7px;width:auto;min-width:0;color:var(--text)}
-#sidebar .brand .logo {display:grid;place-items:center;flex:none;width:26px;height:26px;background:none;box-shadow:none;color:inherit}
-#sidebar .brand svg {width:25px;height:22px}
-#sidebar .p1-name {white-space:nowrap;letter-spacing:-.035em;font-size:14px;font-weight:600}
-@container (max-width:246px) { #sidebar .p1-name {display:none} }
 #sidebar :is(.nav-item,.job-item-title,.sidebar-title-ink,.project-chat-project-name) {font-size:13px;letter-spacing:-.01em}
 #sidebar :is(.nav-item,.job-item,.chat-session-item) {border-radius:9px}
 #sidebar :is(.job-item-title,.project-chat-project-name) {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -16,7 +12,7 @@ body .app .chat-input-area.ea-minimal-composer:focus-within {border-color:color-
 #chat-messages .msg.user .msg-body, #pm-chat-thread .pm-msg.from-user .pm-bubble {border-radius:20px 20px 5px 20px;box-shadow:none}
 #chat-messages .msg .markdown-body p {letter-spacing:-.01em}
 #pm-chat-thread .pm-msg .markdown-body p {font-size:16px;line-height:1.48}
-:is(#chat-messages,#pm-chat-thread) :is(.assistant-work-timer,.pm-work-timer) {font-weight:450;color:color-mix(in srgb,var(--text) 38%,var(--muted))}
+:is(#chat-messages,.pm-chat-thread) :is(.assistant-work-timer,.pm-work-timer) {font-weight:450;color:color-mix(in srgb,var(--text) 38%,var(--muted))}
 :is(#chat-messages,#pm-chat-thread) .markdown-body p[data-result-type] > a[data-workspace-file] {
   display:flex;align-items:center;gap:13px;width:min(100%,425px);box-sizing:border-box;min-height:68px;
   padding:12px 16px;padding-inline-start:74px;border-radius:15px;border:1px solid color-mix(in srgb,var(--text) 13%,transparent);
@@ -43,8 +39,10 @@ body .app .chat-input-area.ea-minimal-composer:focus-within {border-color:color-
 #pm-chat-thread .p1-change-log > summary {color:var(--pm-muted);min-height:44px}
 #pm-chat-thread .markdown-body p[data-result-type] > a[data-workspace-file] {color:var(--pm-text)!important;background:color-mix(in srgb,var(--pm-text) 6%,var(--pm-bg))!important;border:1px solid color-mix(in srgb,var(--pm-text) 14%,transparent)!important}
 :is(#pm-chat-thread,#chat-messages) .markdown-body p[data-result-type] > a[data-workspace-file] {text-decoration:none!important}
-html body #mobile-root #pm-app #pm-page:has(#pm-chat-thread) header.pm-header.pm-header-hide-brand {background:var(--pm-bg)!important;isolation:isolate!important;z-index:100!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
-html body #mobile-root #pm-app #pm-page:has(#pm-chat-thread) header.pm-header::before {content:'';position:absolute;inset:0;background:var(--pm-bg)!important;pointer-events:none;z-index:-1}
+/* Leave the floating chat header entirely to the original mobile shell. */
+.pm-chat-thread .pm-bubble > .pm-work-timer {display:flex;width:fit-content;margin:0 0 5px}
+.pm-chat-thread .pm-bubble > .pm-work-timer--expandable {min-height:44px;box-sizing:border-box;margin:0;align-items:flex-end;padding-bottom:6px}
+.pm-chat-thread .pm-work-timer + .pm-msg-status-divider {margin:0 0 6px}
 #chat-messages .p1-change-log .file-changes-card,#pm-chat-thread .p1-change-log .pm-file-changes-card {background:color-mix(in srgb,currentColor 4%,transparent);border-color:color-mix(in srgb,currentColor 12%,transparent);border-radius:13px}
 /* Palette themes can switch tone without remounting the transcript. */
 html[data-tone=light] body #chat-messages .msg.user .msg-body {background:color-mix(in srgb,var(--brand) 10%,var(--bg))!important;color:var(--text)!important}

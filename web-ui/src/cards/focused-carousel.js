@@ -1,7 +1,7 @@
 /** Inline, presentation-only carousel enhancement shared by every chat surface. */
 export const FOCUSED_TRACKS = '.sources-cards .src-track,.pm-src-track,.product-carousel .pc-track,.pm-product-track,.pc-gallery-grid';
 const states = new Map();
-const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reduceMotion = () => window.PROM_READING?.reduceMotion?.() ?? matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export const FOCUSED_CSS = `
 .fc-track.fc-track{display:flex;position:relative;box-sizing:border-box;gap:12px;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scroll-padding:0;padding:12px var(--fc-edge) 16px;max-width:100%;min-width:0;scrollbar-width:none;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;grid-auto-rows:auto}

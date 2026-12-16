@@ -1,6 +1,8 @@
 import { mountTaskLive } from './mobile-task-live.js';
+import { voiceInput } from '../voice/voice-input.js';
 
 import { cachedSessionBinding, isDotSessionId } from '../chat/external-agent-ui.js';
+import { ignoresComposerKey } from '../features/chat/composer-keys.js';
 import {
   MANUAL_COMPACT_LABELS,
   classifyManualCompactInput,
@@ -882,7 +884,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           <div class="pm-composer-row">
             <button type="button" class="pm-icon-btn" id="pm-mobile-side-attach" aria-label="Attach files">${ICONS.paperclip}</button>
             <div class="pm-composer-input-wrap" id="pm-mobile-side-input-wrap">
-              <textarea class="pm-composer-input" id="pm-mobile-side-input" rows="1" placeholder="Follow up" aria-label="Side chat message" autocomplete="off" autocapitalize="sentences" enterkeyhint="send"></textarea>
+              <textarea class="pm-composer-input" id="pm-mobile-side-input" rows="1" placeholder="Follow up" aria-label="Side chat message" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter"></textarea>
             </div>
             <button type="button" class="pm-icon-btn" id="pm-mobile-side-mic" aria-label="Voice input">${ICONS.micSmall}</button>
             <button type="submit" class="pm-send" id="pm-mobile-side-send" aria-label="Send side chat">${ICONS.send}</button>
@@ -3785,7 +3787,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         restoreComposerModeScroll();
         requestAnimationFrame(restoreComposerModeScroll);
       } else if (!composerOwnsKeyboard) _restoreMobileChatScroll(body, scrollSnapshot);
-      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      const reduceMotion = window.PROM_READING?.reduceMotion?.() ?? window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const shift = Math.max(-64, Math.min(64, space - previousSpace));
       // No transcript WAAPI shift during the keyboard hand-off (iOS flicker).
       if (!reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {
@@ -9000,7 +9002,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   input?.addEventListener('blur', () => setTimeout(updateComposerExpandedState, 0));
   input?.addEventListener('scroll', () => _pmUpdateComposerRichPreview(page, input));
   input?.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || (e.key === 'Enter' && e.repeat)) return;
+    if (ignoresComposerKey(e)) return;
     const skillSuggestions = _pmSkillComposerSuggestions(input);
     const suggestions = skillSuggestions.length ? skillSuggestions : _pmSlashCommandSuggestions(input);
     const popoverOpen = !page.querySelector('#pm-chat-slash-popover')?.hidden && suggestions.length > 0;
@@ -9107,7 +9109,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   });
   sideInput?.addEventListener('keydown', (event) => {
     // As in main phone chat, Return creates a line. Only the explicit Send submits.
-    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+    if (ignoresComposerKey(event)) return;
     if (event.key === 'Escape') closeMobileSideChatSheet();
   });
   sideThreadEl?.addEventListener('click', (event) => {
@@ -9413,13 +9415,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     clearComposerControlHold();
     syncComposerAfterProgrammaticTextChange();
   };
-  const startChatDictationCycle = (SpeechRecognition) => {
+  const startChatDictationCycle = async (SpeechRecognition) => {
     if (!chatSpeechEnabled || chatSpeech) return;
     try {
       const recognition = new SpeechRecognition();
       const cycleGeneration = chatSpeechCycleGeneration;
       chatSpeech = recognition;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.lang = voiceInput.language();
       recognition.interimResults = true;
       recognition.continuous = true;
       // Keeps earlier words if iOS restarts the result list mid-session.
@@ -9481,7 +9483,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         updateComposerExpandedState();
         pmToast('Dictation did not start. Tap the mic to retry.', 'error');
       }, 10000);
-      recognition.start();
+      await voiceInput.startRecognition(recognition);
     } catch (err) {
       resetChatDictationComposerState();
       updateComposerExpandedState();
