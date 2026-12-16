@@ -9286,9 +9286,15 @@ function _getPendingQuestionForSession(sessionId) {
 
 function _paintMobileQuestionComposerPopover(host, composer, question, currentIndex, draftMap, sessionId) {
   const markup = _renderMobileQuestionCard({ ...question, currentIndex, maxIndex: _mobileQuestionMaxIndex(question, draftMap?.[String(question.id || '')]) });
+  const qid = String(question.id || '');
+  const announce = () => window.announcePendingAction?.(`question:${qid}`, 'Question waiting for your answer.', () => (
+    host.getAttribute('data-question-id') === qid && !host.hidden && !!host.getClientRects().length && !host.closest('[inert]')
+  ));
   // Streaming/recovery refreshes must not replace an unchanged interactive
   // card: that restarts check transitions, loses the caret and blurs iOS inputs.
-  if (!host.hidden && host.__pmQuestionMarkup === markup && host.firstElementChild) return;
+  // The pending cue still retries (no-op once delivered), so a card first painted
+  // while hidden is announced when a later unchanged redraw finds it visible.
+  if (!host.hidden && host.__pmQuestionMarkup === markup && host.firstElementChild) { announce(); return; }
   host.__pmQuestionMarkup = markup;
   composer?.classList.add('has-pending-question');
   host.hidden = false;
@@ -9297,10 +9303,7 @@ function _paintMobileQuestionComposerPopover(host, composer, question, currentIn
   host.innerHTML = markup;
   _restoreMobileQuestionDraftState(host, draftMap);
   try { window.__pmMobileQuestionComposerChanged?.(sessionId); } catch {}
-  const qid = String(question.id || '');
-  window.announcePendingAction?.(`question:${qid}`, 'Question waiting for your answer.', () => (
-    host.getAttribute('data-question-id') === qid && !host.hidden && !!host.getClientRects().length && !host.closest('[inert]')
-  ));
+  announce();
 }
 
 function _syncMobileQuestionComposerPopover(sessionId = __pmChat.activeSessionId, draftMap = {}) {

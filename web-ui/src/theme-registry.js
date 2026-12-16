@@ -536,21 +536,55 @@
       requestAnimationFrame(() => { if (active()) region.textContent = 'Reply ready.'; });
     };
     // Pending approvals and questions: one generic alert per id for the page lifetime,
-    // so redraws and reconnects never repeat it. Visibility is judged after the frame
-    // paints; an id that is not visible yet stays eligible for a later call.
-    window.announcePendingAction = (key, text, visible) => {
-      const id = String(key || '');
-      if (!id || announced.has(id) || queued.has(id)) return;
+    // so redraws and reconnects never repeat it. An id is consumed only when the alert
+    // is actually written: visibility is checked after paint AND again at the write.
+    // Ids that are not visible yet stay pending and are retried on later calls, on
+    // visibilitychange and on a slow poll (bounded count and age), so revealing a
+    // hidden card announces it once without anyone rebuilding the DOM.
+    const pending = new Map(); // id -> { text, visible, since }
+    const PENDING_MAX = 32, PENDING_TTL_MS = 15 * 60 * 1000, RETRY_MS = 750;
+    let retryTimer = 0;
+    const activePending = (entry) => { try { return !quiet() && !!entry.visible(); } catch { return false; } };
+    const attempt = (id) => {
+      if (announced.has(id) || queued.has(id) || !pending.has(id)) return;
       queued.add(id);
       requestAnimationFrame(() => {
-        queued.delete(id);
         const region = document.getElementById('chat-alert-status');
-        if (!region || announced.has(id) || quiet() || !visible()) return;
-        announced.add(id);
+        const entry = pending.get(id);
+        if (!region || !entry || announced.has(id) || !activePending(entry)) { queued.delete(id); return; }
         region.textContent = '';
-        requestAnimationFrame(() => { region.textContent = text; });
+        requestAnimationFrame(() => {
+          queued.delete(id);
+          const current = pending.get(id);
+          if (!current || announced.has(id) || !activePending(current)) return; // stays pending
+          region.textContent = current.text;
+          announced.add(id);
+          pending.delete(id);
+          syncRetry();
+        });
       });
     };
+    const retryAll = () => {
+      const now = Date.now();
+      for (const [id, entry] of pending) if (now - entry.since > PENDING_TTL_MS) pending.delete(id);
+      for (const id of pending.keys()) attempt(id);
+      syncRetry();
+    };
+    function syncRetry() {
+      if (pending.size && !retryTimer) retryTimer = setInterval(retryAll, RETRY_MS);
+      else if (!pending.size && retryTimer) { clearInterval(retryTimer); retryTimer = 0; }
+    }
+    document.addEventListener?.('visibilitychange', retryAll);
+    window.announcePendingAction = (key, text, visible) => {
+      const id = String(key || '');
+      if (!id || announced.has(id) || typeof visible !== 'function') return;
+      const prior = pending.get(id);
+      pending.set(id, { text: String(text || ''), visible, since: prior?.since || Date.now() });
+      while (pending.size > PENDING_MAX) pending.delete(pending.keys().next().value);
+      attempt(id);
+      syncRetry();
+    };
+    window.retryPendingActionAnnouncements = retryAll;
   })();
 
   // Paint the saved theme before any stylesheet resolves, on every surface.

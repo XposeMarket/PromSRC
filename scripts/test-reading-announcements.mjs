@@ -34,10 +34,18 @@ function makePage() {
     getElementById: (id) => regions[id] || (id === 'chat-messages' ? chatMessages : null),
     querySelector: () => null,
   };
-  const ctx = { document, requestAnimationFrame: (fn) => frames.push(fn), currentMode: 'chat' };
+  const intervals = new Map(); let nextTimer = 1;
+  const ctx = {
+    document, requestAnimationFrame: (fn) => frames.push(fn), currentMode: 'chat',
+    setInterval: (fn) => { const id = nextTimer++; intervals.set(id, fn); return id; },
+    clearInterval: (id) => { intervals.delete(id); },
+  };
   ctx.window = ctx;
   const flush = () => { while (frames.length) frames.shift()(); };
-  return { ctx, regions, writes, flush, chatMessages };
+  // One frame boundary only: run what is queued now, not what those callbacks queue.
+  const step = () => { const now = frames.splice(0); now.forEach((fn) => fn()); };
+  const tick = () => { [...intervals.values()].forEach((fn) => fn()); };
+  return { ctx, regions, writes, flush, step, tick, intervals, chatMessages };
 }
 const registry = read('web-ui/src/theme-registry.js');
 const announcer = between(registry, ';(function replyAnnouncements()', '// Paint the saved theme');
@@ -89,6 +97,76 @@ const announcer = between(registry, ';(function replyAnnouncements()', '// Paint
   ctx.announcePendingAction('question:q1', 'Question waiting for your answer.', () => visible); flush();
   ctx.announcePendingAction('question:q1', 'Question waiting for your answer.', () => visible); flush();
   assert.deepEqual(writes['chat-alert-status'], ['Approval needed.', 'Question waiting for your answer.']);
+}
+
+// 3b. Desk round 2: consume an id only when the alert is written. Both frame orders.
+{
+  // Order A: eligible after paint, hidden before the write -> no stale alert; revealed -> exactly one.
+  const { ctx, writes, step, flush, tick, intervals } = makePage();
+  vm.runInNewContext(announcer, ctx);
+  let visible = true;
+  ctx.announcePendingAction('question:qa', 'Question waiting for your answer.', () => visible);
+  step(); // eligibility frame: visible, region cleared
+  visible = false;
+  step(); // write frame: no longer visible
+  assert.equal(writes['chat-alert-status'].length, 0, 'no alert when visibility drops before the write');
+  assert.equal(intervals.size, 1, 'undelivered id keeps a bounded retry alive');
+  visible = true; tick(); flush();
+  assert.deepEqual(writes['chat-alert-status'], ['Question waiting for your answer.'], 'revealed later -> announced once with no redraw');
+  assert.equal(intervals.size, 0, 'retry stops once delivered');
+  for (let replay = 0; replay < 2; replay++) { ctx.announcePendingAction('question:qa', 'Question waiting for your answer.', () => visible); tick(); flush(); }
+  assert.equal(writes['chat-alert-status'].length, 1, 'replays after delivery stay quiet');
+}
+{
+  // Order B: hidden at eligibility, visible by the next pass -> exactly one; quiet() also defers.
+  const { ctx, writes, flush, tick } = makePage();
+  vm.runInNewContext(announcer, ctx);
+  let visible = false;
+  ctx.announcePendingAction('approval:b1', 'Approval needed.', () => visible); flush();
+  ctx.document.hidden = true; visible = true; tick(); flush();
+  assert.equal(writes['chat-alert-status'].length, 0, 'background tab stays quiet');
+  ctx.document.hidden = false; tick(); flush();
+  assert.deepEqual(writes['chat-alert-status'], ['Approval needed.']);
+  ctx.announcePendingAction('approval:b1', 'Approval needed.', () => visible); tick(); flush();
+  assert.equal(writes['chat-alert-status'].length, 1);
+}
+{
+  // Bounded: at most 32 undelivered ids are kept.
+  const { ctx, writes, flush, tick } = makePage();
+  vm.runInNewContext(announcer, ctx);
+  let visible = false;
+  for (let i = 0; i < 40; i++) ctx.announcePendingAction(`question:x${i}`, `Q${i}`, () => visible);
+  flush(); visible = true; tick(); flush();
+  assert.equal(writes['chat-alert-status'].length, 32, 'oldest undelivered ids are dropped past the cap');
+  assert(!writes['chat-alert-status'].includes('Q0') && writes['chat-alert-status'].includes('Q39'));
+}
+
+// 3c. Steward repro on the real phone painter: a question painted while its host is hidden, then
+//     revealed and replayed twice (unchanged markup takes the no-rebuild early return) -> one alert.
+{
+  const { ctx, writes, flush } = makePage();
+  vm.runInNewContext(announcer, ctx);
+  const painter = between(read('web-ui/src/mobile/mobile-pages.js'), 'function _paintMobileQuestionComposerPopover', '\nfunction _syncMobileQuestionComposerPopover');
+  let shown = false; let rebuilds = 0; const attrs = new Map();
+  const host = {
+    hidden: true, __pmQuestionMarkup: '', firstElementChild: null,
+    set innerHTML(v) { rebuilds++; this.firstElementChild = v ? {} : null; },
+    getAttribute: (k) => attrs.get(k) ?? null, setAttribute: (k, v) => attrs.set(k, String(v)),
+    getClientRects: () => (shown ? [{}] : []), closest: () => null,
+  };
+  Object.assign(ctx, {
+    _renderMobileQuestionCard: (q) => `<card ${q.id}>`, _mobileQuestionMaxIndex: () => 0,
+    _restoreMobileQuestionDraftState: () => {},
+  });
+  vm.runInNewContext(`${painter}\nwindow.paint = _paintMobileQuestionComposerPopover;`, ctx);
+  const question = { id: 'real-q', status: 'pending' };
+  ctx.paint(host, null, question, 0, {}, 's1'); flush();
+  assert.equal(writes['chat-alert-status'].length, 0, 'hidden parent: no cue yet');
+  shown = true;
+  ctx.paint(host, null, question, 0, {}, 's1'); flush();
+  ctx.paint(host, null, question, 0, {}, 's1'); flush();
+  assert.equal(rebuilds, 1, 'unchanged redraws never rebuild the card');
+  assert.deepEqual(writes['chat-alert-status'], ['Question waiting for your answer.'], 'revealed + replayed -> exactly one cue');
 }
 
 // 4. Every surface routes pending items through that region, never through a rebuilt live node.
@@ -148,4 +226,4 @@ const announcer = between(registry, ';(function replyAnnouncements()', '// Paint
   assert.equal(launcher.calls.length, 1, 'launcher composers still open through setChatComposerMode');
 }
 
-console.log('PASS reply once and route-scoped, one alert per pending id across redraw/reconnect, desktop pending cue, launcherless question path');
+console.log('PASS reply once and route-scoped, one alert per pending id across redraw/reconnect, consumed only on delivery (both frame orders, reveal + replay), desktop pending cue, launcherless question path');
