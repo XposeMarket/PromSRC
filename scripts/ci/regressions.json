@@ -1031,6 +1031,11 @@
       "name": "Verify pinned Activity replies dispatch once per send id across read-back faults, lost completion writes, restarts and clock corrections",
       "run": "node --import tsx scripts/test-task-activity-target.ts",
       "seconds": 8
+    },
+    {
+      "name": "Verify protected Enter handling in chat composers",
+      "run": "node scripts/test-chat-enter-protection.mjs",
+      "seconds": 1
     }
   ]
 }
