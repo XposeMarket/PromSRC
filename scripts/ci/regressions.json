@@ -17,10 +17,13 @@
     { "name": "Verify resource registry timer containment and generation checks", "run": "node --import tsx src/gateway/resources/resource-store.regression.ts", "seconds": 5 },
     { "name": "Verify registry recovery after outside rewrites, spill isolation, rebase order, startup retry and owner evidence", "run": "node --import tsx src/gateway/resources/registry-recovery.regression.ts", "seconds": 10 },
     { "name": "Verify source-mode restart confirms the tsx serving PID, not the launcher PID", "run": "node --import tsx src/gateway/lifecycle-source-restart.regression.ts", "seconds": 20 },
+    { "name": "Connector provider request and response contracts", "run": "npx tsx scripts/test-connector-provider-shapes.ts", "seconds": 4 },
+    { "name": "Gmail profile supplies verified account and outgoing From", "run": "npx tsx scripts/test-gmail-profile-from.ts", "seconds": 3 },
     { "name": "Codex ChatGPT-account fallback never lands on a retired model", "run": "npx tsx src/providers/codex-account-fallback.regression.ts", "seconds": 2 },
     { "name": "Vendor-retired models (Sonnet 4.5, Opus 4.8 fast, grok-build-0.1) are remapped and not offered", "run": "npx tsx src/providers/retired-models.regression.ts", "seconds": 2 },
     { "name": "Verify skill_read accepts a name alias for the skill id", "run": "npx tsx src/gateway/agents-runtime/capabilities/skill-read-alias.regression.ts", "seconds": 2 },
     { "name": "Shared card and overlay rhythm", "run": "node scripts/test-card-overlay-rhythm.mjs", "seconds": 3 },
+    { "name": "Inline chat images show pending and failed states and retry", "run": "node scripts/test-inline-image-states.mjs", "seconds": 1 },
     { "name": "Prompt cache hit: Anthropic history anchor, Codex single leading developer item, xAI routing", "run": ["npx tsx src/providers/prompt-cache-hit.regression.ts", "npx tsx src/providers/anthropic-turn-context-cache.regression.ts", "npx tsx src/providers/openai-codex-cache.regression.ts"], "seconds": 4 },
     { "name": "Approved phone identity on Live View requests", "run": "node scripts/test-mobile-live-pair-identity.mjs --chromium", "seconds": 3 },
     { "name": "Disclosed Desktop Live View pairing contract", "run": "node scripts/test-task-live-pairing.cjs", "needs": ["backend"], "seconds": 2 },
@@ -37,6 +40,7 @@
     { "name": "Verify Tool Usage audit cache and cold scan responsiveness", "run": "npx tsx src/gateway/hub-tool-audit.regression.ts", "seconds": 2 },
     { "name": "Verify desktop visible-chat read timing", "run": ["node scripts/test-desktop-chat-read.mjs", "node scripts/test-desktop-stream-flush.mjs"], "seconds": 5 },
     { "name": "Verify bounded command observation and workspace run yield budgets", "run": "npx tsx src/gateway/process/bounded-wait.regression.ts", "seconds": 2 },
+    { "name": "Verify foreground typing waits for keystrokes to land and the Prom pointer marks visible background targets", "run": "npx tsx src/gateway/desktop-agent-pointer.regression.ts", "seconds": 2 },
     { "name": "Verify workspace_run yields on preview output and retains the final exit result", "run": "npx tsx src/gateway/process/output-marker.regression.ts", "seconds": 5 },
     { "name": "Verify complete and partial workspace batch-read failures", "run": "npx tsx src/gateway/agents-runtime/workspace-batch-status.regression.ts", "seconds": 5 },
     { "name": "Verify named subagent completions show only their own run's file-change card", "run": "npx tsx src/gateway/agents-runtime/agent-chat-task-file-changes.regression.ts", "seconds": 3 },
@@ -46,6 +50,7 @@
     { "name": "Verify mobile Canvas reader and photo zoom/save", "run": ["node scripts/test-mobile-canvas-reader.mjs", "node scripts/test-mobile-chat-image-preview.mjs", "node scripts/test-mobile-question-thread-rows.regression.mjs"], "seconds": 8 },
     { "name": "Verify managed process pipe input and Unicode output", "run": "npx tsx src/gateway/process/supervisor-pipes.regression.ts", "seconds": 3 },
     { "name": "Verify Electron click input: tracked gesture lifetime, click deadline and dispatch-time download refusal (mocked, no browser)", "run": "node --test electron/native-input-1088.test.cjs", "seconds": 10 },
+    { "name": "Verify the in-app browser agent pointer survives navigating clicks and scrolls, page loads return composer focus, the skills pill matches the composer and the browser panel fills a hidden chat column (mocked, no browser)", "run": "node --test electron/browser-panel-polish.test.cjs", "seconds": 4 },
     { "name": "Verify #1116 prompt answers stay main-side: preload bridge sender/document checks, one grant, CDP attestation (mocked, no browser)", "run": "node --test electron/native-dialog-bridge-1116.test.cjs", "seconds": 10 },
     { "name": "Verify the desktop right-click menu: edit, spelling, link and image items (mocked, no browser)", "run": "node --test electron/context-menu.test.cjs", "seconds": 3 },
 
@@ -471,6 +476,7 @@
       "seconds": 1
     },
     { "name": "Verify session sidebar reorder reads only moved rows and ignores unknown-only requests", "run": "npx tsx src/gateway/session-sidebar-order.regression.ts", "seconds": 4 },
+    { "name": "Verify pinned and regular chats reorder by latest activity and drag ranks yield to newer messages", "run": "npx tsx src/gateway/session-sidebar-recency.regression.ts", "seconds": 4 },
     { "name": "Verify one-pass native chat naming", "run": ["npx tsx src/gateway/chat-title-metadata.regression.ts", "npx tsx src/gateway/one-pass-chat-title.regression.ts"], "seconds": 8 },
     {
       "name": "Verify context window contract",

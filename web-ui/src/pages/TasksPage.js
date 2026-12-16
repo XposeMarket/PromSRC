@@ -1,4 +1,5 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
+import { syncTaskFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 
 import { renderTaskTool, renderTaskEvidence, rememberTaskTools } from '../features/tasks/task-detail-render.js';
@@ -755,7 +756,7 @@ function renderBgTasks() {
     const items = byStatus[col.key];
     const olderCount = unloadedFinished?.[col.key] || 0;
     const expanded = bgtExpandedColumns.has(col.key);
-    if (items.length === 0 && (col.key === 'complete' || col.key === 'failed' || col.key === 'stalled' || col.key === 'needs_assistance' || col.key === 'cancelled')) continue;
+    if (items.length === 0 && !olderCount && (col.key === 'complete' || col.key === 'failed' || col.key === 'stalled' || col.key === 'needs_assistance' || col.key === 'cancelled')) continue;
     const colEl = document.createElement('div');
     colEl.className = 'bgt-col';
     colEl.innerHTML = `
@@ -772,7 +773,7 @@ function renderBgTasks() {
       </div>
     `;
     board.appendChild(colEl);
-    if (items.length === 0) {
+    if (items.length === 0 && !olderCount) {
       // Empty placeholder
       colEl.querySelector('.bgt-col-cards').innerHTML = `<div style="text-align:center;padding:20px 8px;color:var(--muted);font-size:11px;border:1.5px dashed var(--line);border-radius:10px">No ${col.label.toLowerCase()} tasks</div>`;
     }
@@ -780,12 +781,13 @@ function renderBgTasks() {
 
   // If no tasks at all
   restoreRequestCards();
+  syncTaskFilters(board, byStatus, unloadedFinished);
   bindPlannedResumeButtons(board);
   board.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);
   });
   const visibleItemCount = visibleTasks.length + visibleManagedThreads.length + needsYouEntries(bgtNeedsYouItems).length;
-  if (visibleItemCount === 0) {
+  if (visibleItemCount === 0 && !Object.values(unloadedFinished || {}).some(n => n > 0)) {
     if (searchQuery) {
       board.innerHTML = `<div style="text-align:center;padding:60px 24px;color:var(--muted);font-size:13px;flex:1">
         <div style="font-size:28px;margin-bottom:12px">No matches</div>

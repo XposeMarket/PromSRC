@@ -970,11 +970,11 @@ export function invalidateTeamsCache() {
 
 export async function loadMobileTeams({ force = false } = {}) {
   const list = await _fetchTeamsList(force);
-  return list.map((t, i) => ({
+  return list.map(t => ({
     id: t.id,
     name: t.name || t.id,
     agents: Array.isArray(t.subagentIds) ? t.subagentIds.length : 0,
-    house: i % 2 === 1 ? 'blue' : 'brown',
+    roster: t,
     leadId: (Array.isArray(t.subagentIds) && t.subagentIds[0]) || t.id,
     crewIds: Array.isArray(t.subagentIds) ? t.subagentIds.slice(1, 6) : [],
     running: t.running === true,
@@ -1849,6 +1849,9 @@ function _normalizeSessionSummary(s) {
     lastActiveAt: Number(s?.lastActiveAt || s?.updatedAt || Date.now()),
     lastAssistantAt: Number(s?.lastAssistantAt || 0) || null,
     pinnedAt: Number(s?.pinnedAt || 0) || null,
+    // Server drag rank. Dropping it made every refreshed list fall back to
+    // recency alone, so a pinned or regular drag reverted on the next fetch.
+    sidebarOrder: s?.sidebarOrder != null && s?.sidebarOrder !== '' && Number.isFinite(Number(s.sidebarOrder)) ? Number(s.sidebarOrder) : null,
     // Project membership is attached by the gateway list routes. Keep it so the
     // drawer can file a project chat under its project only (and never also in
     // the plain chat list while the cached project list is still stale).

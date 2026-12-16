@@ -14,10 +14,10 @@
 //   1. Chromium desktop (1440x900 and 1100x800), every skin: the title h1 and the first
 //      content block of every static settings panel share one left edge; the toolbar
 //      actions stay inside the toolbar.
-//   2. Chromium desktop search: 13 -> 1 (heartbeat) -> 0 (nonsense) -> 13.
+//   2. Chromium desktop search: 14 -> 1 (heartbeat) -> 0 (nonsense) -> 14.
 //   3. WebKit phone (390x844), every skin: Keyboard shortcuts fits the scroller with no
 //      horizontal overflow; the site picker and card stay in the 16px gutter; the search
-//      filter runs 13 -> 1 -> 0 -> 13; the mobile tab strip and sticky nav keep their layout.
+//      filter runs 14 -> 1 -> 0 -> 14; the mobile tab strip and sticky nav keep their layout.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,7 +36,7 @@ const SKINS = [
   { skin: 'daylight', theme: 'light' },
   { skin: 'poseidon', theme: 'dark' },
 ];
-const FILTER_SEQUENCE = [['', 13], ['heartbeat', 1], ['zzqqxx', 0], ['', 13]];
+const FILTER_SEQUENCE = [['', 16], ['heartbeat', 1], ['zzqqxx', 0], ['', 16]];
 const SAMPLE_SHORTCUTS = [
   ['fixture-site-a', 'j / k', 'Move to next / previous item'],
   ['fixture-site-a', 'Control+Enter', 'Send the composed message'],
@@ -247,7 +247,7 @@ async function runDesktop(browser) {
       out.search = await runFilterSequence(page);
       for (const [step, [query, expected]] of out.search.map((s, i) => [s, FILTER_SEQUENCE[i]])) {
         assert.equal(step.visible, expected, `${engine} desktop search "${query}" shows ${expected} entries (got ${step.visible}; hidden: ${step.hiddenIds.join(', ')})`);
-        assert.equal(step.total, 13, `${engine} desktop: 13 navigation entries`);
+        assert.equal(step.total, 16, `${engine} desktop: 16 navigation entries`);
         if (expected > 0) assert.equal(step.firstVisibleHeight, 32, 'visible desktop row keeps its 32px height');
       }
       log(`desktop search ${out.search.map((s) => s.visible).join(' -> ')}`);

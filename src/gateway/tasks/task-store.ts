@@ -28,7 +28,8 @@ export type EvidenceCategory =
   | 'decision'   // a choice the manager/worker made
   | 'artifact'   // file path, URL, or output reference
   | 'error'      // something that failed (useful for retry context)
-  | 'dedup_key'; // a key to prevent duplicate actions
+  | 'dedup_key'  // a key to prevent duplicate actions
+  | 'delivery';  // an update the run sent to the user with delivery_send
 
 export interface EvidenceEntry {
   id: string;                  // uuid
@@ -1131,7 +1132,7 @@ function normalizeContinuationHistory(input: any): TaskRecord['continuationHisto
             agentId: item?.agentId ? String(item.agentId).slice(0, 160) : undefined,
             stepIndex: Number.isFinite(Number(item?.stepIndex)) ? Number(item.stepIndex) : 0,
             t: Number.isFinite(Number(item?.t)) ? Number(item.t) : Date.now(),
-            category: ['finding', 'decision', 'artifact', 'error', 'dedup_key'].includes(String(item?.category)) ? item.category : 'finding',
+            category: ['finding', 'decision', 'artifact', 'error', 'dedup_key', 'delivery'].includes(String(item?.category)) ? item.category : 'finding',
             key: item?.key ? String(item.key).slice(0, 200) : undefined,
             value: String(item?.value || '').slice(0, 1000),
             confidence: Number.isFinite(Number(item?.confidence)) ? Number(item.confidence) : undefined,
@@ -1672,6 +1673,23 @@ export function writeToEvidenceBus(
   bus.updatedAt = Date.now();
   saveEvidenceBus(bus);
   return newEntry;
+}
+
+/**
+ * Replace the value of the entry with this category + key, or append a new
+ * one. Lets one logical event (a multi-file delivery batch) stay one row.
+ */
+export function upsertEvidenceByKey(
+  taskId: string,
+  entry: Omit<EvidenceEntry, 'id' | 't'> & { key: string },
+): EvidenceEntry {
+  const bus = getOrCreateEvidenceBus(taskId);
+  const existing = bus.entries.find((e) => e.category === entry.category && e.key === entry.key);
+  if (!existing) return writeToEvidenceBus(taskId, entry);
+  existing.value = String(entry.value || '').slice(0, 1000);
+  bus.updatedAt = Date.now();
+  saveEvidenceBus(bus);
+  return existing;
 }
 
 export function getEvidenceBusSnapshot(taskId: string): EvidenceBusSnapshot | null {

@@ -567,6 +567,14 @@ export class SkillsManager {
   private skillsDir: string;
   private skillsStore: Map<string, Skill> = new Map();
   private scannedOnce = false;
+  private catalogWarm?: Promise<{ count: number; ms: number } | undefined>;
+
+  /** Async readers join the existing warm; never expose a partial catalog. */
+  async ensureCatalogReady(): Promise<void> {
+    if (this.scannedOnce) return;
+    await this.startWarm(12);
+    if (!this.scannedOnce) this.scanSkills(); // preserve the synchronous fallback on I/O failure
+  }
   private lastScanAt = 0;
 
   // Loading ~200 skill packages is 0.6-0.9s of synchronous filesystem work.
@@ -618,51 +626,52 @@ export class SkillsManager {
    */
   warmInBackground(onDone?: (count: number, ms: number) => void, sliceMs = 12): void {
     if (this.scannedOnce) return;
-    setImmediate(() => {
-      if (this.scannedOnce) return;
-      const started = Date.now();
-      let entries: fs.Dirent[] = [];
-      let signature = '';
-      try {
-        this.ensureTreeWatcher();
-        // Same order as scanSkills(): clear the dirty flag and take the
-        // signature before reading, so a change made during the warm keeps
-        // the tree dirty and triggers a rescan on the next refresh.
-        this.treeDirty = false;
-        this.treeChangedSinceFullScan = false;
-        signature = this.computeTreeSignature();
-        entries = fs.existsSync(this.skillsDir) ? fs.readdirSync(this.skillsDir, { withFileTypes: true }) : [];
-      } catch (e) {
-        console.error('[Skills] Background warm failed:', e);
-        return;
-      }
-      const staged = new Map<string, Skill>();
-      let index = 0;
-      const step = () => {
-        if (this.scannedOnce) return; // a synchronous scan already loaded the catalog
-        const sliceEnd = Date.now() + sliceMs;
-        let processed = 0; // always make progress, even when a slice is already over budget
-        while (index < entries.length && (processed++ === 0 || Date.now() < sliceEnd)) {
-          const entry = entries[index++];
-          if (!entry.isDirectory() || entry.name.startsWith('_') || entry.name.startsWith('.')) continue;
-          this.loadSkillInto(staged, path.join(this.skillsDir, entry.name), entry.name);
-        }
-        if (index < entries.length) { setImmediate(step); return; }
-        try {
-          this.scanConnectorSkillsInto(staged);
-        } catch (e) {
-          console.error('[Skills] Background warm failed:', e);
-        }
-        this.skillsStore = staged;
-        this.lastTreeSignature = signature;
-        this.lastSignatureCheckAt = started;
-        this.lastScanAt = started;
-        this.scannedOnce = true;
-        console.log(`[Skills] ${staged.size} skills in ${this.skillsDir}`);
-        try { onDone?.(staged.size, Date.now() - started); } catch {}
-      };
-      step();
+    void this.startWarm(sliceMs).then(result => {
+      if (result) { try { onDone?.(result.count, result.ms); } catch {} }
     });
+  }
+
+  private startWarm(sliceMs: number) {
+    return this.catalogWarm ??= this.loadCatalogSliced(sliceMs)
+      .catch(e => { console.error('[Skills] Background warm failed:', e); return undefined; })
+      .finally(() => { this.catalogWarm = undefined; });
+  }
+
+  private async loadCatalogSliced(sliceMs: number) {
+    const yieldTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+    await yieldTurn();
+    if (this.scannedOnce) return;
+    const started = Date.now();
+    this.ensureTreeWatcher();
+    // Clear flags before taking the signature so changes during the scan stay dirty.
+    this.treeDirty = false;
+    this.treeChangedSinceFullScan = false;
+    const signature = this.computeTreeSignature();
+    const entries = fs.existsSync(this.skillsDir) ? fs.readdirSync(this.skillsDir, { withFileTypes: true }) : [];
+    const staged = new Map<string, Skill>();
+    let index = 0;
+    while (index < entries.length) {
+      const sliceEnd = Date.now() + sliceMs;
+      do {
+        const entry = entries[index++];
+        if (!entry.isDirectory() || entry.name.startsWith('_') || entry.name.startsWith('.')) continue;
+        this.loadSkillInto(staged, path.join(this.skillsDir, entry.name), entry.name);
+      } while (index < entries.length && Date.now() < sliceEnd);
+      if (index < entries.length) await yieldTurn();
+      if (this.scannedOnce) return; // a synchronous scan won while we yielded
+    }
+    try {
+      this.scanConnectorSkillsInto(staged);
+    } catch (e) {
+      console.error('[Skills] Background warm failed:', e);
+    }
+    this.skillsStore = staged;
+    this.lastTreeSignature = signature;
+    this.lastSignatureCheckAt = started;
+    this.lastScanAt = started;
+    this.scannedOnce = true;
+    console.log(`[Skills] ${staged.size} skills in ${this.skillsDir}`);
+    return { count: staged.size, ms: Date.now() - started };
   }
 
   private loadSkillInto(target: Map<string, Skill>, dir: string, name: string): void {

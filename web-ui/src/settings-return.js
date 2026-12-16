@@ -176,6 +176,7 @@ export function installMobileSettingsReturnBridge(windowRef = globalThis.window)
   const closeSettings = windowRef.closeSettings;
   if (typeof closeSettings !== 'function' || closeSettings.__promMobileSettingsReturnBridge) return;
   const closeSettingsWithMobileReturn = (...args) => {
+    if (windowRef.keepSettingsDraft?.()) return false;
     if (windowRef.__PROM_RETURN_FROM_MOBILE_SETTINGS()) return true;
     const result = closeSettings.apply(windowRef, args);
     windowRef.document?.body?.classList?.remove('pm-mobile-overlay-open');

@@ -3299,16 +3299,62 @@ const cuaPresenter = require('./cua-pointer-window').createPointerPresenter(Brow
   const b = view.getBounds(), host = mainWindow.getContentBounds(), scale = view.webContents.getZoomFactor();
   if (!b.width || !b.height) return null;
   const rect = { x:host.x+b.x, y:host.y+b.y, width:b.width, height:b.height };
-  return { rect, scale, key:[rect.x,rect.y,b.width,b.height,scale,meta.cuaDoc||0].join(':') };
+  // Geometry only: a navigation is handled by cuaPresenter.changed() with a short
+  // linger, so a click that opens a link still shows where it landed.
+  return { rect, scale, key:[rect.x,rect.y,b.width,b.height,scale].join(':') };
 });
+const CUA_NAV_LINGER_MS = 1500;
 function showCuaAction(view, payload, point, doc, clicked = false) {
-  if (!payload.opId || nativeViewMeta(view).cuaDoc!==doc) return null;
-  cuaPresenter.show(view,point.x,point.y,lastActivityPalette.split(' '),clicked);
+  if (!payload.opId) return null;
+  // The doc-scoped cue (mobile live view) is only for the same document, but the
+  // desktop pointer still paints a click that started a navigation, briefly.
+  const sameDoc = nativeViewMeta(view).cuaDoc === doc;
+  cuaPresenter.show(view,point.x,point.y,lastActivityPalette.split(' '),clicked, sameDoc ? 0 : CUA_NAV_LINGER_MS);
+  if (!sameDoc) return null;
   return {x:point.x,y:point.y,clicked,doc:`${view.webContents.id}:${doc||0}`};
+}
+
+// Loading a page in an attached view can take keyboard focus from the app UI
+// (the chat composer mid-sentence). Hand it back unless the user clicked or
+// typed in the page. Agent input is tagged so it never counts as the user's.
+let appUiBlurAt = 0;
+function ensureAppUiFocusTracker() {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.__promFocusTracked) return;
+  win.__promFocusTracked = true;
+  win.webContents.on('blur', () => { appUiBlurAt = Date.now(); });
+}
+function markNativeAgentInput(wc, ms = 1500) {
+  try { wc.__promAgentInputUntil = Math.max(Number(wc.__promAgentInputUntil || 0), Date.now() + ms); } catch {}
+}
+function shouldReturnFocusToAppUi({ now, appUiBlurAt: blurAt, userInputAt, attached, windowFocused }) {
+  if (!attached || !windowFocused) return false;
+  if (now - Number(userInputAt || 0) < 1500) return false;
+  return Math.abs(now - Number(blurAt || 0)) < 400;
+}
+function wireNativeFocusGuard(view) {
+  const wc = view.webContents;
+  const meta = nativeViewMeta(view);
+  ensureAppUiFocusTracker();
+  wc.on('input-event', (_event, input = {}) => {
+    if (!/^(mouseDown|rawKeyDown|keyDown|char|touchStart|gestureTap|gestureTapDown)$/.test(String(input.type || ''))) return;
+    if (Date.now() <= Number(wc.__promAgentInputUntil || 0)) return;
+    meta.userInputAt = Date.now();
+  });
+  wc.on('focus', () => {
+    // The app UI's blur can arrive just after the view's focus.
+    setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || wc.isDestroyed()) return;
+      if (!shouldReturnFocusToAppUi({ now: Date.now(), appUiBlurAt, userInputAt: meta.userInputAt,
+        attached: meta.attached === true, windowFocused: mainWindow.isFocused() })) return;
+      try { mainWindow.webContents.focus(); } catch {}
+    }, 30);
+  });
 }
 function wireNativeViewEvents(view, partition, sessionId, tabId) {
   const wc = view.webContents;
   const meta = nativeViewMeta(view);
+  wireNativeFocusGuard(view);
   const onUpdate = () => {
     if (partition === presentedNativePartition && tabId === presentedNativeTabId) broadcastNativeBrowserState();
   };
@@ -3395,7 +3441,7 @@ function wireNativeViewEvents(view, partition, sessionId, tabId) {
   wc.on('did-navigate', (_event, url) => { meta.lastError = ''; meta.crashed = null; meta.unresponsiveSince = 0; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
   // A page that navigated away can no longer use an answer it was waiting for.
   wc.on('did-start-navigation', (details) => {
-    if (details?.isMainFrame !== false) { meta.cuaDoc=(meta.cuaDoc||0)+1; cuaPresenter.changed(view); }
+    if (details?.isMainFrame !== false) { meta.cuaDoc=(meta.cuaDoc||0)+1; cuaPresenter.changed(view, CUA_NAV_LINGER_MS); }
     if (details?.isMainFrame && !details?.isSameDocument && nativePermissionBrokerInstance) nativePermissionBrokerInstance.dropTab(meta.partition, meta.tabId);
   });
   wc.on('did-navigate-in-page', (_event, url) => { meta.lastError = ''; meta.url = url || wc.getURL() || meta.url; meta.title = wc.getTitle() || meta.title || ''; onUpdate(); });
@@ -4066,6 +4112,9 @@ async function locateNativeElement(payload = {}, sessionId = '') {
 
 
 async function sendNativeMouseClick(wc, x, y, button = 'left', movePointer = true, beforeDispatch = null, activate = null) {
+  // Tag agent input so the focus guard never mistakes it for the user's (inline:
+  // tests extract this function on its own).
+  try { wc.__promAgentInputUntil = Math.max(Number(wc.__promAgentInputUntil || 0), Date.now() + 1500); } catch {}
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -4431,6 +4480,8 @@ async function inputNativeBrowserSurface(payload = {}) {
   assertNativeTabUsable(meta);
   const pageEval = (code, what) => withNativePageTimeout(wc.executeJavaScript(code, true), NATIVE_BROWSER_PAGE_TIMEOUT_MS, meta, what);
   const action = String(payload.action || '').trim().toLowerCase();
+  // Key sequences may run up to ~10.5s; the rest settle well within 2s.
+  markNativeAgentInput(wc, action === 'key' || action === 'sequence' || payload.sequence !== undefined ? 11000 : 2000);
   if (action === 'text') {
     await armNativeOperationDialog(payload);
     await leaseNativeBrowserActivity(view);
@@ -4496,11 +4547,15 @@ async function inputNativeBrowserSurface(payload = {}) {
     // Hidden CDP mouseWheel ACK can stall behind a 1 Hz compositor frame.
     // Electron queues the wheel synchronously; movement verification below
     // retains the existing DOM fallback if the hidden surface ignores it.
+    const wheelDoc = meta.cuaDoc;
     wc.sendInputEvent({ type: 'mouseWheel', x: wheelX, y: wheelY,
       deltaX: -deltaX, deltaY: -deltaY, canScroll: true });
     let after = await pageEval(readScroll, 'the scroll').catch(() => null);
     if (before && after && before.x === after.x && before.y === after.y) {
-      await new Promise((resolve) => setTimeout(resolve, 35));
+      // A smooth wheel scroll can take a few hundred ms to start moving. Wait for
+      // it to settle before deciding it failed: a DOM fallback on top of a wheel
+      // that was only slow scrolled the page twice (and left it far past target).
+      await waitForNativeScrollSettle(wc, 700);
       after = await pageEval(readScroll, 'the scroll').catch(() => after);
     }
     let method = 'wheel';
@@ -4539,7 +4594,8 @@ async function inputNativeBrowserSurface(payload = {}) {
       method = 'dom_fallback';
     }
     const moved = !!(before && after && (before.y !== after.y || before.x !== after.x));
-    return { ok: true, moved, method, before, after };
+    const cue = showCuaAction(view, payload, { x: wheelX, y: wheelY }, wheelDoc);
+    return { ok: true, moved, method, before, after, cue };
   } else if (action === 'click') {
     // Paint refusal first; the dialog answer is armed only after it passed.
     await leaseNativeBrowserActivity(view);
@@ -4553,7 +4609,7 @@ async function inputNativeBrowserSurface(payload = {}) {
     const checked = await clickNativeAt(view, wc, x, y, payload.button === 'right' ? 'right' : 'left', null,
       () => { if (!nativePinnedTabActive(sid, wc, meta)) throw new Error(NATIVE_PINNED_TAB_REFUSAL); },
       p => trackNativeOperationInput(payload, p), dialog.activate);
-    if(!payload.opId) cuaPresenter.changed(view);
+    if(!payload.opId) cuaPresenter.changed(view, 0);
     return { ok:true, ...checked, cue:showCuaAction(view,payload,{x,y},cuaDoc,true) };
   } else {
     throw new Error(`Unsupported native browser input action "${action || 'unknown'}".`);

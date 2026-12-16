@@ -52,6 +52,10 @@ import {
   parseKeyCombo,
   resolveDesktopDispatch,
   restoreUserFocus,
+  showAgentPointer,
+  typedTextLanded,
+  typingDrainBudgetMs,
+  typingPointFor,
   waitForUserQuiet,
   type DesktopDispatchMode,
 } from '../desktop-background-dispatch.js';
@@ -131,12 +135,70 @@ export async function desktopWindowTypeForeground(
     });
   }
   throwIfDesktopCancelled(signal);
-  const result = raw ? await desktopTypeRaw(String(text || '')) : await desktopType(String(text || ''));
+  await showAgentPointer(typingPointFor(before.bounds), prep.window.handle);
+  const payload = String(text || '');
+  const result = raw ? await desktopTypeRaw(payload) : await desktopType(payload);
   if (!result.startsWith('ERROR')) markDesktopWindowChanged(prep.window, raw ? 'window_type_raw' : 'window_type');
   if (result.startsWith('ERROR')) return result;
-  const after = await inspectFocusedControl(signal);
-  const assertion = { focused_control: after, input_reached_editable_control: after.available && after.editable, value_changed: before.value !== after.value };
+  // SendInput only queues keystrokes. The caller restores the user's foreground
+  // window right after this returns, so wait until the text has really landed;
+  // otherwise the rest of the queue is delivered to whatever window is in front.
+  const drained = await waitForTypedText(before, payload, signal);
+  const after = drained.after;
+  // Focus leaving the target mid-typing (a user click, an app popup) is the other way text goes astray.
+  const helper = await backgroundHelper();
+  const foregroundNow = helper ? Number((await helper.foregroundWindow(signal).catch(() => null))?.handle) || 0 : 0;
+  if (foregroundNow && foregroundNow !== prep.window.handle && drained.landed !== true && !/[\r\n\t]/.test(payload)) {
+    return desktopFailure('FOCUS_FAILED', `Typing was not confirmed: ${shortWindowLabel(prep.window)} lost focus while typing (sent ${payload.length} characters). Part of the text may have gone to another window. Check both windows before retrying.`, { focused_control: after, drain_ms: drained.waitedMs });
+  }
+  const assertion = {
+    focused_control: after,
+    input_reached_editable_control: after.available && after.editable,
+    value_changed: before.value !== after.value,
+    ...(drained.landed === undefined ? {} : { text_landed: drained.landed }),
+    drain_ms: drained.waitedMs,
+    ...(foregroundNow && foregroundNow !== prep.window.handle ? { note: 'Foreground changed. Check both windows before retrying.' } : {}),
+  };
+  if (drained.landed === false) {
+    return desktopFailure('WINDOW_ACTION_FAILED', `Typing was not confirmed: after ${drained.waitedMs}ms the focused control does not end with the typed text (sent ${payload.length} characters). Part of it may be missing or may have gone to another window. Check the field before retrying.`, assertion);
+  }
   return `${result}\n${JSON.stringify(assertion, null, 2)}${prep.hint ? `\nNote: ${prep.hint}` : ''}`;
+}
+
+
+/** Poll the focused control until the typed text shows up (bounded). */
+export async function waitForTypedText(
+  before: DesktopFocusedControlEvidence,
+  text: string,
+  signal?: AbortSignal,
+  inspect = inspectFocusedControl,
+  foreground = async () => Number((await (await backgroundHelper())?.foregroundWindow(signal).catch(() => null))?.handle) || 0,
+  now = Date.now,
+  pause = desktopAbortableDelay,
+): Promise<{ after: DesktopFocusedControlEvidence; landed?: boolean; waitedMs: number }> {
+  const started = now();
+  const budget = typingDrainBudgetMs(text.length);
+  const segment = text.split(/[\r\n\t]/).pop() || '';
+  let previous = '', stableSince = started;
+  for (;;) {
+    const after = await inspect(signal);
+    const changed = (before.automation_id && after.automation_id && before.automation_id !== after.automation_id)
+      || (before.role && after.role && before.role !== after.role);
+    const moving = segment !== text || !!changed;
+    const focus = JSON.stringify([moving ? await foreground() : 0, after.automation_id, after.role, after.bounds, after.value]);
+    const tick = now(), waitedMs = tick - started;
+    if (focus !== previous) { previous = focus; stableSince = tick; }
+    const match = after.available && after.editable && after.value !== before.value && typedTextLanded(after.value || '', segment);
+    // Never take an intermediate tab stop or a submitted line for proof of delivery.
+    if (match && (!moving || (tick - stableSince >= 200 && waitedMs >= Math.min(800, budget / 2)))) {
+      return { after, waitedMs, landed: moving ? undefined : true };
+    }
+    if (waitedMs >= budget && (!moving || tick - stableSince >= 200 || waitedMs >= budget + 1000)) {
+      const comparable = !moving && after.available && after.editable && !!after.value && !!segment.trim();
+      return { after, waitedMs, landed: comparable ? false : undefined };
+    }
+    await pause(100, signal);
+  }
 }
 
 

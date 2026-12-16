@@ -17,6 +17,7 @@
 
 import { Router } from 'express';
 import path from 'path';
+import { serveInlinePreview } from './inline-preview';
 import fs from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -5080,6 +5081,11 @@ router.get('/api/canvas/inline', requireGatewayAuthAllowQueryToken, async (req: 
   }
   try {
     const { absPath } = resolveCanvasPath(relPath);
+    if (req.query.preview !== undefined) {
+      const real = resolveCanvasPath(await fs.promises.realpath(absPath));
+      await serveInlinePreview(real.absPath, req, res);
+      return;
+    }
     streamCanvasFile(absPath, res, String(req.headers.range || ''));
   } catch (err: any) {
     const message = String(err?.message || 'Inline preview failed');

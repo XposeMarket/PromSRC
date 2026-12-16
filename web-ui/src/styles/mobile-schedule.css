@@ -60,3 +60,20 @@
   .pm-schedule-editor-page .pm-schedule-prompt-field textarea { min-height: 260px; height: min(48vh, 560px); }
   .pm-schedule-editor-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
 }
+
+.pm-schedule-card :is(h3,.pm-schedule-desc,.pm-schedule-timing,.pm-schedule-foot-copy){overflow-wrap:anywhere;min-width:0}
+.pm-schedule-card .pm-schedule-timing{font-size:14px;line-height:1.45;font-weight:600;margin:10px 0;color:var(--pm-text)}
+.pm-schedule-card .pm-run-btn{min-height:44px}
+/* "New Schedule" header CTA (schedule route only). The shared .pm-title-row .pm-cta paints white text on
+   the accent: 4.2:1 on Parchment #c15f3c and about 1.1:1 on Obsidian #f2f2f2. An accent fill cannot hold
+   4.5:1 for both light and dark on-accent inks, so this CTA uses a scoped neutral pair instead: body text on
+   the panel surface (>= 8.7:1 on every palette preset) with a text-soft boundary. Height is 44px minimum
+   (WCAG 2.5.5); padding and width are unchanged so the header layout is preserved. */
+.pm-title-row .pm-cta[aria-label="New schedule"] {
+  min-height: 44px;
+  color: var(--pm-text);
+  background: var(--pm-surface);
+  border: 1px solid var(--pm-text-soft);
+  box-shadow: var(--pm-shadow-sm);
+}
+

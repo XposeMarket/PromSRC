@@ -116,6 +116,7 @@ import {
   mergeBackgroundAgentSteerMessages,
   normalizeBackgroundAgentWork,
   readBackgroundAgentWork,
+  releaseBackgroundAgentWorkQuota,
   resolveBackgroundAgentIdentity,
   writeBackgroundAgentWork,
 } from '../background-agent-work.js';
@@ -2155,6 +2156,8 @@ function getCanvasPanelMaximumWidth() {
 function clampCanvasPanelToWorkspace() {
   const rightPanel = document.getElementById('right-panel');
   if (!rightPanel || !rightPanel.classList.contains('canvas-open')) return false;
+  // A hidden chat column means the panel intentionally fills the workspace.
+  if (document.body?.classList.contains('immersive-center-hidden')) return false;
   const maximumWidth = getCanvasPanelMaximumWidth();
   const currentWidth = rightPanel.getBoundingClientRect().width || rightPanel.offsetWidth || 0;
   if (!Number.isFinite(maximumWidth) || !currentWidth || currentWidth <= maximumWidth) return false;
@@ -4507,9 +4510,14 @@ function shouldHideCenterColumnForImmersivePanels() {
     || Number.parseFloat(rightPanel.style.width)
     || Number.parseFloat(rightPanel.style.minWidth)
     || 0;
+  // Same reserve getCanvasPanelMaximumWidth() keeps, so a panel dragged to its
+  // maximum still leaves the chat column visible instead of hiding it.
   const minimumCenterWidth = isCreativeModeLocked()
     ? CANVAS_CHAT_COLUMN_HARD_MIN_WIDTH
-    : CANVAS_CHAT_COLUMN_MIN_WIDTH;
+    : Math.min(
+      CANVAS_CHAT_COLUMN_MIN_WIDTH,
+      Math.max(CANVAS_CHAT_COLUMN_HARD_MIN_WIDTH, Math.floor(workspaceWidth * 0.46)),
+    );
   return (workspaceWidth - rightPanelWidth) < minimumCenterWidth;
 }
 
@@ -4525,11 +4533,21 @@ function syncCenterColumnVisibility() {
   }
   const rightPanel = document.getElementById('right-panel');
   const workspace = document.getElementById('workspace');
-  if (shouldHide && rightPanel && workspace && isCreativeModeLocked()) {
+  const browserImmersive = canvasOpen && isBrowserCanvasSurfaceActive() && !isCreativeModeLocked();
+  // While the user drags the panel edge, the drag owns the width; the fill or
+  // restore below runs once on release.
+  const dragging = document.getElementById('rp-resize')?.classList.contains('dragging') === true;
+  if (shouldHide && rightPanel && workspace && (isCreativeModeLocked() || (browserImmersive && !dragging))) {
+    // With the chat column hidden, the panel takes the whole workspace. Leaving
+    // it at its old width left a dead gap on the right (browser + open sidebar).
     const workspaceWidth = workspace.getBoundingClientRect().width || workspace.clientWidth || 0;
     if (workspaceWidth) {
       setRightPanelWidth(workspaceWidth, { minimumWidth: 1, preserveChatColumn: false });
     }
+  } else if (!shouldHide && wasHidden && rightPanel && browserImmersive && !dragging) {
+    // The chat column is back (for example the sidebar collapsed): cap the
+    // browser panel to the normal maximum again.
+    clampCanvasPanelToWorkspace();
   } else if (wasHidden && rightPanel && canvasOpen && isCreativeModeLocked()) {
     // Returning the Chat column (for example when the sidebar is collapsed)
     // also restores the normal capped creative width.
@@ -6853,25 +6871,56 @@ function sanitizeChatMessageForDurableStorage(msg) {
   return next;
 }
 
+/**
+ * Old builds invented a local "Delivered update" chat for every delivery_send
+ * from a task run or background worker. Those updates now live in the task's
+ * Evidence tab (or the spawning chat), so the leftover stubs are dropped.
+ */
+function isOrphanDeliveryStubSession(session) {
+  return !!session
+    && session.automated === true
+    && String(session.title || '') === 'Delivered update'
+    && /^(task_|background_)/.test(String(session.id || ''));
+}
+
 function sanitizeChatSessionsForStorage(sessions) {
   return Array.isArray(sessions)
-    ? sessions.filter(hasPersistableChatSessionContent).map((session) => sanitizeChatSessionForStorage(session))
+    ? sessions.filter((session) => hasPersistableChatSessionContent(session) && !isOrphanDeliveryStubSession(session)).map((session) => sanitizeChatSessionForStorage(session))
     : [];
 }
 
 let lastSavedChatSessions = null;
+// Full serialization that already went through the quota fallback ladder.
+// Without it the same content re-ran full save -> compact -> minimal on every
+// flush (a ~120 ms freeze every few seconds while the quota stayed full).
+let lastQuotaLimitedChatSessions = null;
+let quotaRetryAfter = 0;
 const chatSessionsSaveScheduler = createSessionPersistenceScheduler({ save: saveChatSessions });
 function scheduleSaveChatSessions(options) { chatSessionsSaveScheduler.schedule(options); }
 function flushChatSessionsSave() { chatSessionsSaveScheduler.flush(); }
 function saveChatSessions() {
   const sanitized = sanitizeChatSessionsForStorage(window.chatSessions);
+  let serialized = null;
   try {
-    const serialized = JSON.stringify(sanitized);
-    if (serialized === lastSavedChatSessions) return;
+    serialized = JSON.stringify(sanitized);
+    if (serialized === lastSavedChatSessions || (serialized === lastQuotaLimitedChatSessions && Date.now() < quotaRetryAfter)) return;
     localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
     lastSavedChatSessions = serialized;
+    lastQuotaLimitedChatSessions = null;
   } catch (err) {
     if (err && (err.name === 'QuotaExceededError' || /quota/i.test(String(err.message || err)))) {
+      lastQuotaLimitedChatSessions = serialized;
+      quotaRetryAfter = Infinity; // A compact save is durable; only total failure needs another attempt.
+      // The background-agent cache is rebuildable from the gateway; shrink it
+      // before truncating the durable session index.
+      if (serialized && releaseBackgroundAgentWorkQuota() > 0) {
+        try {
+          localStorage.setItem(CHAT_SESSIONS_KEY, serialized);
+          lastSavedChatSessions = serialized;
+          lastQuotaLimitedChatSessions = null;
+          return;
+        } catch {}
+      }
       console.warn('[ChatPage] localStorage quota exceeded; saving compact session index without browser frames.');
       const compact = sanitized.map((session) => ({
         ...session,
@@ -6903,6 +6952,7 @@ function saveChatSessions() {
           lastSavedChatSessions = minimalSerialized;
           // Emergency index is durable only; leave live history intact.
         } catch (minimalErr) {
+          quotaRetryAfter = Date.now() + 30_000; // Retry unchanged content on a later flush, not every tick.
           console.error('[ChatPage] unable to persist chat sessions after quota compaction; continuing without local persistence.', minimalErr);
         }
       }
@@ -7769,7 +7819,7 @@ function loadStoredSessionStubsForStartup() {
       return [];
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeStoredSessionStub) : [];
+    return Array.isArray(parsed) ? parsed.filter((entry) => !isOrphanDeliveryStubSession(entry)).map(normalizeStoredSessionStub) : [];
   } catch {
     return [];
   }
@@ -7908,10 +7958,12 @@ function chatSessionSortTime(s) {
   if (typeof window.getSessionSortTime === 'function') {
     try { return Number(window.getSessionSortTime(s)) || 0; } catch {}
   }
+  // Same rank as legacy-desktop-bootstrap getSessionSortTime: a drag rank holds
+  // only until the chat has newer activity.
   const sidebarOrder = Number(s?.sidebarOrder);
-  if (s?.sidebarOrder !== null && s?.sidebarOrder !== undefined && Number.isFinite(sidebarOrder)) return sidebarOrder;
-  const activity = Number(s?.lastMessageAt || s?.lastActiveAt || s?.updatedAt || s?.createdAt || 0) || 0;
-  return activity * 1000;
+  const activity = (Number(s?.lastMessageAt || s?.lastActiveAt || s?.updatedAt || s?.createdAt || 0) || 0) * 1000;
+  if (s?.sidebarOrder !== null && s?.sidebarOrder !== undefined && Number.isFinite(sidebarOrder)) return Math.max(sidebarOrder, activity);
+  return activity;
 }
 
 // Fetch a single session's full history from the server and populate the stub.
@@ -12715,9 +12767,11 @@ function renderFileChangesGroup(data, options = {}) {
   const label = String(options.label || '').trim();
   const checkpointAction = renderWorkspaceCheckpointAction(options.checkpoint || data.checkpoint);
   return `
-    <div class="file-changes-card">
+    <details class="p1-change-log"${options.expanded ? ' open' : ''}>
+      <summary>${label ? `${escHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</summary>
+      <div class="file-changes-card">
       <div class="file-changes-head">
-        <strong>${label ? `${escHtml(label)} - ` : ''}${data.summary.fileCount} ${fileWord} changed</strong>
+        <strong>Changes</strong>
         <span class="file-changes-actions">${checkpointAction}<span class="file-changes-total"><span class="ins">+${data.summary.insertions}</span><span class="del">-${data.summary.deletions}</span></span></span>
       </div>
       <div class="file-change-list">
@@ -12729,7 +12783,8 @@ function renderFileChangesGroup(data, options = {}) {
           </details>
         ` : ''}
       </div>
-    </div>
+      </div>
+    </details>
   `;
 }
 
@@ -12741,9 +12796,9 @@ function renderFileChanges(fileChanges, options = {}) {
   const groups = normalizeFileChangeGroups(payload);
   const checkpoint = normalizeWorkspaceCheckpoint(payload?.checkpoint);
   if (groups.length) {
-    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
+    return `<div class="file-changes-grouped">${groups.map((group) => renderFileChangesGroup(group.data, { expanded: !options.parentTurn, label: group.label, checkpoint: group.id === 'main' ? checkpoint : null })).join('')}</div>`;
   }
-  return renderFileChangesGroup(normalizeFileChangesPayload(payload));
+  return renderFileChangesGroup(normalizeFileChangesPayload(payload), { expanded: !options.parentTurn });
 }
 
 function confirmWorkspaceCheckpointRestore(checkpointId) {
@@ -14836,6 +14891,8 @@ function renderSplitPaneWelcomeHtml(projectWelcome = null) {
 
 // New-chat landing (F2): rows open Tasks; data refreshes each time a new chat renders (30s cache).
 function openNewChatGlanceTarget(event) {
+  const sid = event.target?.closest?.('[data-glance-session]')?.dataset.glanceSession;
+  if (sid) return openPrometheusThreadLink(sid);
   if (glanceTarget(event) && typeof window.setMode === 'function') window.setMode('bgtasks');
 }
 window.openNewChatGlanceTarget = openNewChatGlanceTarget;
@@ -17800,6 +17857,27 @@ function renderSkillTriggerIcon() {
   return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.7 5.2L19 10l-5.3 1.8L12 17l-1.7-5.2L5 10l5.3-1.8L12 3z"/><path d="M19 16l.7 2.1L22 19l-2.3.9L19 22l-.7-2.1L16 19l2.3-.9L19 16z"/></svg>`;
 }
 
+// The related-skills pill always spans exactly the composer row, whatever the
+// chat column width (browser panel open, sidebar open, narrow window).
+let skillTriggerPillGeometryObserver = null;
+function syncSkillTriggerPillGeometry() {
+  const pill = document.getElementById('chat-skill-trigger-pill');
+  if (!pill || pill.style.display === 'none') return;
+  const row = pill.parentElement?.querySelector(':scope > .chat-input-row');
+  const host = pill.offsetParent;
+  if (!row || !host) return;
+  const rowRect = row.getBoundingClientRect();
+  const hostRect = host.getBoundingClientRect();
+  if (!rowRect.width) return;
+  pill.style.setProperty('--skill-pill-left', `${Math.round(rowRect.left - hostRect.left - (host.clientLeft || 0))}px`);
+  pill.style.setProperty('--skill-pill-width', `${Math.round(rowRect.width)}px`);
+  if (!skillTriggerPillGeometryObserver && typeof ResizeObserver === 'function') {
+    skillTriggerPillGeometryObserver = new ResizeObserver(() => syncSkillTriggerPillGeometry());
+    skillTriggerPillGeometryObserver.observe(row);
+    skillTriggerPillGeometryObserver.observe(host);
+  }
+}
+
 function hideSkillTriggerPill() {
   const pill = document.getElementById('chat-skill-trigger-pill');
   if (!pill) return;
@@ -17912,6 +17990,7 @@ function renderSkillTriggerPill(value = '') {
   });
 
   pill.style.display = 'flex';
+  syncSkillTriggerPillGeometry();
   if (shouldPop) {
     pill.classList.remove('pop');
     void pill.offsetWidth;
@@ -45631,10 +45710,19 @@ wsEventBus.on('delivery_notification', (msg) => {
   const content = parts.join('\n\n').trim();
   if (!content) return;
   let sess = (window.chatSessions || []).find((s) => s.id === sid);
+  const taskId = String(msg.taskId || '').trim();
+  if (!sess && taskId) {
+    // A task run's update lives in that task's Evidence tab (Tasks page), not
+    // in an invented chat that nobody can trace back to the task.
+    const taskTitle = String(msg.taskTitle || '').trim();
+    if (typeof bgtToast === 'function') bgtToast(taskTitle ? `Update · ${taskTitle.slice(0, 60)}` : 'Task update', text || fileName || 'Saved to the task\'s Evidence tab');
+    return;
+  }
   if (!sess) {
+    const firstLine = text.split('\n').map((line) => line.replace(/[#*_`>]/g, '').trim()).find(Boolean) || '';
     sess = {
       id: sid || `delivery_${Date.now()}`,
-      title: 'Delivered update',
+      title: String(msg.sessionTitle || '').trim() || (firstLine ? firstLine.slice(0, 60) : 'Delivered update'),
       history: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),

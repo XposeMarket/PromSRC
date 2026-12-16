@@ -12155,6 +12155,7 @@ body.pm-mobile-active .pm-agent-chat-composer.pm-composer:not(.is-focused):not(.
 }
 .pm-canvas-sheet-tabs::-webkit-scrollbar { display: none; }
 .pm-canvas-sheet-tab {
+  min-height:44px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -12189,7 +12190,7 @@ body.pm-mobile-active .pm-agent-chat-composer.pm-composer:not(.is-focused):not(.
 .pm-canvas-sheet-tab-close:hover { opacity: 1; }
 .pm-canvas-sheet-close-btn {
   flex-shrink: 0;
-  width: 28px; height: 28px;
+  width: 44px; height: 44px;
   border: none;
   background: var(--pm-bg-soft);
   border-radius: 50%;
@@ -13576,6 +13577,7 @@ body.pm-canvas-fullscreen-open {
   border-radius: 14px; padding: 4px; margin: 0 auto 14px; max-width: 360px;
 }
 .pm-creative-modeswitch button {
+  min-height:44px;
   display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: 12px 8px; border-radius: 10px; border: none; background: transparent;
   color: var(--pm-muted); font-weight: 700; font-size: 14px; cursor: pointer;
