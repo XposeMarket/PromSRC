@@ -1992,7 +1992,7 @@ function renderSubagentUnifiedDesktopChat(agent) {
       sendAction: busy ? `abortSubagentChat(${agentArg})` : `sendSubagentChat(${agentArg})`,
       fileInputOnChange: `onSubagentChatFilesChosen(${agentArg}, this)`,
       inputAttributes: `onpaste="handleSubagentChatPaste(event, ${agentArg})" onkeydown="if(window.pmSendsChat(event)){event.preventDefault();sendSubagentChat(${agentArg});}"`,
-      footerHint: 'Enter to send · Shift+Enter for newline',
+      footerHint: document.documentElement.dataset.chatSend === 'modifier' ? 'Ctrl/⌘+Enter to send · Enter for a new line' : 'Enter to send · Shift+Enter for newline',
       queueBadgeId: 'subagent-chat-queue-badge',
       queueCount: getSubagentChatQueue(agent.id).length,
       footerExtraMarkup: renderSubagentReasoningTrigger(agent),

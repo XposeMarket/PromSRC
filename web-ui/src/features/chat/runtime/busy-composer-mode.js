@@ -32,22 +32,24 @@ export function oppositeBusyComposerMode(mode) {
 // Desktop shortcut: Ctrl+Enter (Cmd+Enter on Mac) sends with the opposite busy action.
 export function isBusySendAlternateKey(event) {
   return event?.key === 'Enter'
-    && !event.shiftKey
-    && !event.altKey
+    && Boolean(event.shiftKey) === (globalThis.document?.documentElement?.dataset?.chatSend === 'modifier')
+    && event.keyCode !== 229 && !event.repeat && !event.altKey
     && (event.ctrlKey === true || event.metaKey === true)
     && event.isComposing !== true;
 }
 
 export function busySendShortcutLabel(nav = globalThis.navigator) {
   const platform = String(nav?.userAgentData?.platform || nav?.platform || nav?.userAgent || '');
-  return /mac|iphone|ipad/i.test(platform) ? '\u2318+Enter' : 'Ctrl+Enter';
+  const mod = /mac|iphone|ipad/i.test(platform) ? '\u2318' : 'Ctrl';
+  return mod + (globalThis.document?.documentElement?.dataset?.chatSend === 'modifier' ? '+Shift+Enter' : '+Enter');
 }
 
 // Desktop composer copy while a run is busy, so the shortcut is discoverable.
 export function busyComposerHint(mode, shortcut = busySendShortcutLabel()) {
+  const send = shortcut.includes('+Shift+') ? shortcut.replace('+Shift+', '+') : 'Enter';
   return normalizeBusyComposerMode(mode) === BUSY_COMPOSER_MODE_STEER
-    ? { placeholder: `Prom is working. Enter steers it in, ${shortcut} queues it.`, title: `Steer into the current run (${shortcut} queues)` }
-    : { placeholder: `Prom is working. Enter queues it, ${shortcut} steers it in.`, title: `Queue next prompt (${shortcut} steers)` };
+    ? { placeholder: `Prom is working. ${send} steers it in, ${shortcut} queues it.`, title: `Steer into the current run (${shortcut} queues)` }
+    : { placeholder: `Prom is working. ${send} queues it, ${shortcut} steers it in.`, title: `Queue next prompt (${shortcut} steers)` };
 }
 
 // Desktop composer keydown -> sendChat options. Ctrl/Cmd+Enter asks for the opposite
@@ -80,20 +82,24 @@ export async function shouldSteerBusySend(override, sessionBusy, readSettings) {
 
 // Per-surface cache. Each surface loads it once at startup and refreshes it after a save.
 let cachedMode = BUSY_COMPOSER_MODE_QUEUE;
+let busyRevision = 0;
 
 export function getCachedBusyComposerMode() {
   return cachedMode;
 }
 
 export function setCachedBusyComposerMode(value) {
+  busyRevision++;
   cachedMode = normalizeBusyComposerMode(value);
   return cachedMode;
 }
 
 // fetchJson(url) must resolve to the parsed JSON body of GET /api/settings/session.
 export async function loadBusyComposerModeFromServer(fetchJson) {
+  const revision = ++busyRevision;
   try {
     const data = await fetchJson('/api/settings/session');
+    if (revision !== busyRevision || !data?.session) return cachedMode;
     return setCachedBusyComposerMode(data?.session?.busyComposerMode);
   } catch {
     return cachedMode;

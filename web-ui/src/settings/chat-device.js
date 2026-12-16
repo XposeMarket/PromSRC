@@ -1,5 +1,6 @@
 const key = 'prometheus_chat_prefs_v1';
 const choices = {
+  send: ['Send a message', 'Enter', 'modifier', 'Ctrl / ⌘ + Enter'],
   followups: ['Suggested follow-ups', 'Show', 'hide', 'Hide'],
   activity: ['Completed activity', 'Collapsed', 'expanded', 'Expanded'],
   follow: ['While a reply streams', 'Follow new output', 'manual', 'Keep my place'],
@@ -71,8 +72,9 @@ export function deviceChatController(update) {
       if (help) help.textContent='Queue for the next turn or steer this one. Hold Send while Prom is working to choose the other action once.';
     }
     host.innerHTML=`<div class="settings-section-heading"><h2>On this device</h2></div><div class="settings-section-panel">${Object.entries(choices).map(([id,[label,first,value,second]])=>`<div class="settings-row"><label class="settings-row-label" for="chat-pref-${id}">${label}</label><select id="chat-pref-${id}" data-choice="${id}" class="settings-row-select"><option value="">${first}</option><option value="${value}">${second}</option></select></div>`).join('')}<div class="settings-row"><button type="button" class="sk-btn ghost">Reset device choices</button><span role="status"></span></div></div>`;
+    if (new URLSearchParams(location.search).has('settingsReturn')) host.querySelector('#chat-pref-send').closest('.settings-row').remove();
     host.addEventListener('change',e=>{const id=e.target.dataset.choice;if(!Object.hasOwn(choices,id))return;if(e.target.value)draft[id]=e.target.value;else delete draft[id];update();});
-    host.querySelector('button').onclick=()=>{draft={};render();update();};
+    host.querySelector('button').onclick=()=>{draft=!host.querySelector('#chat-pref-send') && saved.send ? {send:saved.send} : {};render();update();};
     const refresh=()=>{if(!changes().length)load();};
     window.addEventListener('storage',e=>{if(!e.key||e.key===key)refresh();});window.addEventListener('pageshow',refresh);load();
   }
