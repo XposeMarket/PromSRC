@@ -43,7 +43,7 @@ export class HubSpotConnector extends OAuthConnector {
         tokens.account_email = info.user;
         tokens.account_id = String(info.user_id || '');
         tokens.resource_id = info.hub_id ? String(info.hub_id) : tokens.resource_id;
-        tokens.resource_name = info.hub_name || tokens.resource_name;
+        tokens.resource_name = info.hub_domain || info.hub_name || tokens.resource_name;
       }
     } catch {}
     return tokens;

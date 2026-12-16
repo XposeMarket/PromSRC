@@ -126,7 +126,7 @@ function _pmIsApprovedExecutionStep(proposal, step) {
 function _pmProposalSteps(proposal) {
   const steps = Array.isArray(proposal?.executionSteps) ? proposal.executionSteps : [];
   if (!steps.length) return '';
-  return `<section class="pm-card pm-more-section"><div class="pm-card-head">Approved Execution Steps</div><div class="pm-proposal-steps">${steps.map((step, idx) => {
+  return `<section class="pm-card pm-more-section"><div class="pm-card-head">Execution steps</div><div class="pm-proposal-steps">${steps.map((step, idx) => {
     const title = String(step?.title || step?.description || `Step ${idx + 1}`);
     const kind = String(step?.kind || '').trim();
     const success = String(step?.successCriteria || step?.success_criteria || '').trim();
@@ -686,9 +686,11 @@ function _pmTokenActivityGrid(activity = {}) {
   `;
 }
 
+import { mountHubLinks } from '../components/hub-destinations.js';
 export async function renderHubPage(page, { navigate } = {}) {
   page.innerHTML = `${renderMobileHeader({ title: 'Hub', online: true })}<div class="pm-body pm-hub-analytics"><section class="settings-models-usage pm-hub-limits" aria-label="Usage & Limits"><div class="settings-models-usage-title">Usage & Limits<button type="button" class="hub-providers-refresh" data-limits-refresh aria-label="Refresh account limits">↻</button></div><div data-limits-status role="status"></div><div class="hub-providers-grid" data-limits-grid><div class="hub-empty">Loading account limits…</div></div></section><section id="hub-usage" class="hub-usage" aria-label="Usage analytics"></section></div>`;
   wireHeaderActions(page, {});
+  if (navigate) mountHubLinks(page.querySelector('.pm-hub-limits'),{navigate,openSettings:window.pmOpenSettings});
   if (!document.querySelector('link[data-hub-analytics]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet'; link.href = '/src/styles/hub.css'; link.dataset.hubAnalytics = 'true';
