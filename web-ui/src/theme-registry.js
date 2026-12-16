@@ -534,27 +534,36 @@
   const fields = {
     size:['Text size','13','15','17','19','22'], code:['Code size','11','13','15','17','20'],
     spacing:['Line spacing','1.4','1.7','2'], width:['Desktop message width','narrow','standard','wide'],
-    wrap:['Code lines','wrap','scroll'], textFont:['Text font','system','serif','sans'],
-    codeFont:['Code font','system','consolas','courier'], density:['Message spacing','compact','relaxed'],
+    wrap:['Code lines','wrap','scroll'],
   };
+  const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  const supported = (field,value) => Object.hasOwn(fields,field) && fields[field].slice(1).includes(value);
   function validate(input) {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Invalid reading preferences');
+    if (!isRecord(input)) throw Error('Invalid reading preferences');
     const out = {};
     for (const [field,value] of Object.entries(input)) {
-      if (!Object.hasOwn(fields,field) || !fields[field].slice(1).includes(value)) throw Error('Unsupported reading preference');
+      if (!supported(field,value)) throw Error('Unsupported reading preference');
       out[field] = value;
     }
     return out;
   }
+  // A same-version record may hold choices this build does not own (another
+  // build's fields such as motion, or newer values). Apply only what is
+  // supported and keep the rest byte-for-byte on save and reset.
   function parse(raw) {
-    if (raw === null) return {};
+    if (raw === null) return {values:{},extra:{}};
     const record = JSON.parse(raw);
-    if (record?.version !== 1) throw Error('Unsupported reading preferences version');
-    return validate(record.values);
+    if (record?.version !== 1 || !isRecord(record.values)) throw Error('Unsupported reading preferences version');
+    const values = {}, extra = {};
+    for (const [field,value] of Object.entries(record.values)) {
+      if (supported(field,value)) values[field] = value; else extra[field] = value;
+    }
+    return {values,extra};
   }
   function read() {
     const raw = localStorage.getItem(key);
-    return {raw,values:parse(raw)};
+    const {values,extra} = parse(raw);
+    return {raw,values,extra};
   }
   function paint(root, values) {
     for (const field of Object.keys(fields)) {
@@ -590,8 +599,12 @@
   }
   function save(input,expected) {
     const values = validate(input);
-    if (read().raw !== expected) throw Error('Reading preferences changed in another window. Discard to reload.');
-    const raw = Object.keys(values).length ? JSON.stringify({version:1,values}) : null;
+    const current = read();
+    if (current.raw !== expected) throw Error('Reading preferences changed in another window. Discard to reload.');
+    // Keep choices this build cannot apply unless the user just set that field here.
+    const extra = Object.fromEntries(Object.entries(current.extra).filter(([field])=>!Object.hasOwn(values,field)));
+    const stored = {...extra,...values};
+    const raw = Object.keys(stored).length ? JSON.stringify({version:1,values:stored}) : null;
     if (raw === null) localStorage.removeItem(key); else localStorage.setItem(key,raw);
     if (localStorage.getItem(key) !== raw) throw Error('Could not confirm reading preferences.');
     apply(values);

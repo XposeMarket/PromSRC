@@ -26,7 +26,7 @@ export function createReadingController(changed) {
     if (host === el) { if (!changes().length) load(); return; }
     host = el;
     host.hidden = false;
-    const names={system:'System',sans:'Sans serif',serif:'Serif',consolas:'Consolas / monospace',courier:'Courier / monospace',compact:'Compact',relaxed:'Relaxed',narrow:'Narrow',standard:'Standard',wide:'Wide',wrap:'Wrap',scroll:'Scroll horizontally'};
+    const names={narrow:'Narrow',standard:'Standard',wide:'Wide',wrap:'Wrap',scroll:'Scroll horizontally'};
     host.innerHTML = `<div class="settings-section-heading"><h2>Reading</h2></div>
       <div class="settings-section-panel reading-panel">
         <p>Saved in this browser or app on this device. Preview changes here before saving.</p>
