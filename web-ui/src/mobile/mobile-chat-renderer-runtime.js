@@ -18,7 +18,7 @@ import { swapKeyedTimelineSession } from '../features/chat/timeline/keyed-dom.js
 import { animateThinkingTextSwap, renderThinkingState } from '../utils.js';
 import { mergeMobileBackgroundTraceEntries } from './mobile-background-trace-merge.js';
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle, renderMobileReasoningLiveGroup } from './mobile-reasoning-summary-fold.js';
-import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
+import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentText as _mobileBackgroundText, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
 import { isSteerFrozenRow } from './mobile-restart-continuity.js';
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { agentModelLabel, agentAvatarHtml } from '../components/provider-logo.js';
@@ -3551,34 +3551,6 @@ function _mobileBackgroundField(msg = {}, name = '') {
   const direct = msg?.[name];
   if (direct !== undefined && direct !== null && direct !== '') return direct;
   return _mobileBackgroundEmbeddedPayload(msg)[name];
-}
-
-function _mobileBackgroundText(...values) {
-  const seen = new Set();
-  const read = (value, depth = 0) => {
-    if (typeof value === 'string') {
-      const text = value.trim();
-      return /^(?:undefined|null|nan|\[object object\])$/i.test(text) ? '' : text;
-    }
-    if (typeof value === 'number' || typeof value === 'boolean') return String(value).trim();
-    if (Array.isArray(value)) {
-      if (depth > 3 || seen.has(value)) return '';
-      seen.add(value);
-      return value.map((item) => read(item, depth + 1)).filter(Boolean).join('\n').trim();
-    }
-    if (!value || typeof value !== 'object' || depth > 3 || seen.has(value)) return '';
-    seen.add(value);
-    for (const key of ['text', 'content', 'reply', 'output', 'result', 'answer', 'finalText', 'finalResult', 'message']) {
-      const nested = read(value[key], depth + 1);
-      if (nested) return nested;
-    }
-    return '';
-  };
-  for (const value of values) {
-    const text = read(value);
-    if (text) return text;
-  }
-  return '';
 }
 
 function _mobileBackgroundEventType(msg = {}) {
