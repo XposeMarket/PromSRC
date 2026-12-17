@@ -32,6 +32,10 @@ for (const id of [sid, other]) {
   addMessage(id, { role: 'user', content: 'Existing chat', timestamp: Date.now() }, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
   assert.equal(flushSession(id), true);
 }
+const systemSid = 'queue_system_chat';
+touchSession(systemSid, { channel: 'system' });
+addMessage(systemSid, { role: 'user', content: 'Automation chat', timestamp: Date.now() }, { disableCompactionCheck: true, disableMemoryFlushCheck: true });
+assert.equal(flushSession(systemSid), true);
 const initialTurn = mainChatTurnCoordinator.tryAcquire(sid);
 assert.ok(initialTurn);
 const messages = [];
@@ -49,7 +53,8 @@ import { createMobileDurableQueue } from '/client.js';
 window.sessionId = '${sid}';
 const pinFetch = () => async (path, init) => {
   const response = await fetch(path, { ...init, headers: { 'Content-Type': 'application/json', 'X-Pairing-Token': ${JSON.stringify(deviceToken)} } });
-  if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+  if (window.routeMissing && path.startsWith('/api/chat/mobile-queue')) throw Object.assign(new Error('HTTP 404'), { status: 404, body: null });
+  if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status, body: await response.json().catch(() => null) });
   const payload = await response.json();
   if (path === '/api/chat/mobile-queue' && init?.method === 'POST' && window.dropNextReceipt) {
     window.dropNextReceipt = false;
@@ -97,6 +102,9 @@ try {
   assert.equal((await requestQueue(`?sessionId=${sid}`, {}, {})).status, 401);
   assert.equal((await requestQueue('?sessionId=deleted_session')).status, 404);
   assert.equal((await requestQueue(`?sessionId=${sid}`)).status, 200);
+  const systemRefusal = await requestQueue(`?sessionId=${systemSid}`);
+  assert.equal(systemRefusal.status, 404);
+  assert.deepEqual(await systemRefusal.json(), { error: 'Queued messages only work in regular chats, not automation or channel chats.', code: 'chat_unavailable' });
   browser = await chromium.launch({ headless: true });
   let context = await browser.newContext(devices['iPhone 13']);
   let page = await context.newPage();
@@ -104,6 +112,14 @@ try {
   page.on('pageerror', error => browserErrors.push(error.message));
   await page.goto(`${origin}/fixture`);
   await page.waitForFunction(() => window.fixtureReady);
+  // A refused chat shows the gateway's reason; only a bare 404 claims the route is missing.
+  const refusal = (missing) => page.evaluate(async ([id, routeMissing]) => {
+    window.routeMissing = routeMissing;
+    try { await window.queue.enqueue({ gatewayId: 'local-test', sessionId: id }, 'Refused follow-up', [], {}); return 'queued'; }
+    catch (error) { return error.message; } finally { window.routeMissing = false; }
+  }, [systemSid, missing]);
+  assert.equal(await refusal(false), 'Queued messages only work in regular chats, not automation or channel chats. Your draft was not queued. Send it again when this turn finishes.');
+  assert.equal(await refusal(true), 'This gateway does not support durable queues. Your draft was not queued.');
   const receipts = await page.evaluate(async () => [
     await window.queue.enqueue({ gatewayId:'local-test', sessionId:window.sessionId }, 'First follow-up', [], {}),
     await window.queue.enqueue({ gatewayId:'local-test', sessionId:window.sessionId }, 'Second follow-up', [], {}),
