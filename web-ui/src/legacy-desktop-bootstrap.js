@@ -4068,12 +4068,10 @@ function renderSkillMeta(s) {
   return chips.join('');
 }
 
-function openSkillView(id) {
-  if (typeof window.openHubSkillModal === 'function') {
-    window.openHubSkillModal(id);
-  } else {
-    openSkillReadOnly(id);
-  }
+async function openSkillView(id) {
+  try { await import('./pages/HubPage.js'); }
+  catch { return openSkillReadOnly(id); }
+  return window.openHubSkillModal(id);
 }
 
 function renderSkillHoverActions(id) {

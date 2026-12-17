@@ -822,8 +822,6 @@ function renderStatsTiles() {
 
 // Shared with Settings and mobile Hub without importing this page's runtime.
 import { renderProviderUsageCard } from '../components/provider-usage-card.js';
-export { renderProviderUsageCard };
-
 
 function renderProviders() {
   const grid = document.getElementById('hub-providers-grid');

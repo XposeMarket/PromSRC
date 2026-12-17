@@ -26,7 +26,7 @@ import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogIte
 import { normalizeAgentVoiceProfile } from '../components/agent-voice-picker.js';
 import { startRedoOnboardingFlow } from '../onboarding/redo-onboarding.js';
 import { showTutorial } from '../onboarding/tutorial-overlay.js';
-import { renderProviderUsageCard } from './HubPage.js';
+import { renderProviderUsageCard } from '../components/provider-usage-card.js';
 import { effortOptions, validEffort, supportsFastSpeed, reasoningCapability } from '../reasoning-capabilities.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
 import { mountInAppBrowserSettings } from '../features/browser-settings/inapp-browser-settings.js';
