@@ -1,5 +1,6 @@
 // Mobile Voice realtime transport and camera runtime. The entry module owns configuration, room helpers, and speech UI.
 import { voiceInput } from '../voice/voice-input.js';
+import { wakeRemainder } from '../voice/quiet-wake.js';
 export function createMobileVoiceRealtimeRuntime(scope = {}) {
   const {
     MOBILE_CHAT_SESSION_ID,
@@ -941,8 +942,8 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     if (!__pmRealtimeAgent.quiet.active) return false;
     const wake = __pmRealtimeAgent.quiet.wakeNormalized;
     if (!wake) return true;
-    const heard = _normalizeMobileWakePhrase ? _normalizeMobileWakePhrase(transcript) : String(transcript || '').toLowerCase();
-    if (!heard || !heard.includes(wake)) {
+    const remainder = wakeRemainder(transcript, __pmRealtimeAgent.quiet.wakePhrase || wake);
+    if (remainder === null) {
       __pmRealtimeAgent.quiet.suppressResponse = true;
       _sendMobileRealtimeAgentCreateResponseFlag(false);
       if (!_isMobileCodexV3RealtimeConnection()) _cancelMobileRealtimeAgentResponseForDispatch();
@@ -950,6 +951,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     }
     _deactivateMobileRealtimeAgentQuietMode();
     pmToast('Awake', 'success');
+    if (!remainder) return true;
     const dc = __pmRealtimeAgent.conn?.dc;
     if (dc?.readyState === 'open' && !_isMobileCodexV3RealtimeConnection()) {
       try { dc.send(JSON.stringify({ type: 'response.create' })); } catch {}
@@ -3802,6 +3804,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       keys: event && typeof event === 'object' ? Object.keys(event).slice(0, 12) : [],
     });
     if (type === 'handoff_request') {
+      if (__pmRealtimeAgent.quiet.active) return;
       if (__pmRealtimeAgent?.conn?.transport === 'codex_app_server') return;
       await _handleMobileCodexV3HandoffRequest(event, sessionId);
       return;
@@ -4031,6 +4034,12 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
           __pmRealtimeAgent.turn.liveUserTranscript = '';
           return;
         }
+        if (__pmRealtimeAgent.quiet.active) {
+          const remainder = wakeRemainder(transcript, __pmRealtimeAgent.quiet.wakePhrase || __pmRealtimeAgent.quiet.wakeNormalized);
+          __pmRealtimeAgent.turn.liveUserTranscript = '';
+          if (_handleMobileRealtimeAgentQuietTranscript(transcript) || !remainder) return;
+          transcript = remainder;
+        }
         if (_consumeMobileVoiceRoomHandoffEcho(transcript, sessionId)) {
           __pmRealtimeAgent.turn.liveUserTranscript = '';
           return;
@@ -4048,10 +4057,6 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         }
         _releaseMobileVoiceRoomHandoffAckGuard('same_agent_turn');
         try { _refreshMobileRealtimeToolSurfaceForTranscript(sessionId, transcript); } catch {}
-        if (_handleMobileRealtimeAgentQuietTranscript(transcript)) {
-          __pmRealtimeAgent.turn.liveUserTranscript = '';
-          return;
-        }
         if (__pmVoice.tryHandleApprovalIntent?.(transcript, { source: 'realtime_agent' })) {
           __pmRealtimeAgent.turn.liveUserTranscript = '';
           return;

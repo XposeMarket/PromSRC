@@ -32,6 +32,7 @@ import { markdownBodyHtml } from '../markdown-provisional.js';
 import { wsEventBus, wsSend, syncWsStreamFocus } from '../ws.js';
 import { formatModelDisplayName, formatModelWithReasoning } from '../model-display.js';
 import { applyRealtimeToolRefresh } from '../voice/realtime-tool-refresh.js';
+import { wakeRemainder } from '../voice/quiet-wake.js';
 import { CHAT_COMPOSER_SUGGESTION_LIMIT, CHAT_SKILL_TRIGGER, getChatSlashCommands, mergeSlashCommandSkillIds } from '../chat-slash-commands.js';
 import { createDormantSceneDocument, loadCreativeSceneGraph } from '../features/chat/optional/creative-scene-runtime.js';
 import { loadCodingDiffRenderer, loadProcessRunCards, loadSourcePanelEnvironment } from '../features/chat/optional/chat-detail-runtime.js';
@@ -25966,17 +25967,17 @@ function handleRealtimeAgentQuietTranscript(transcript) {
   if (!voiceAgentRealtimeQuiet.active) return false;
   const wake = voiceAgentRealtimeQuiet.wakeNormalized;
   if (!wake) return true;
-  const heard = normalizeRealtimeWakePhrase(transcript);
-  if (!heard || !heard.includes(wake)) {
+  const remainder = wakeRemainder(transcript, voiceAgentRealtimeQuiet.wakePhrase || wake);
+  if (remainder === null) {
     sendRealtimeAgentCreateResponseFlag(false);
     cancelVoiceAgentRealtimeResponseForDispatch();
     return true; // not woken — stay silent and suppress transcript display
   }
   deactivateRealtimeAgentQuietMode();
   showToast('Awake', 'Prometheus is listening again.', 'success', 1800);
-  // Reply to the wake utterance now that create_response is back on.
+  if (!remainder) return true;
   const dc = voiceAgentRealtimeConnection?.dc;
-  if (dc?.readyState === 'open') {
+  if (dc?.readyState === 'open' && voiceAgentRealtimeConnection?.transport !== 'codex_app_server') {
     try { dc.send(JSON.stringify({ type: 'response.create' })); } catch {}
   }
   return false;
@@ -26748,6 +26749,7 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
   }
 
   if (type === 'handoff_request') {
+    if (voiceAgentRealtimeQuiet.active) return;
     // The app-server owns AVAS handoff routing and resumes the Codex turn with
     // the registered Prometheus dynamic tools. Treating this as a transcript
     // fallback would bypass voice_thread_ops and incorrectly send every turn
@@ -26761,6 +26763,7 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
   if (type === 'response.function_call_arguments.delta') {
     const callId = String(event.call_id || '').trim();
     if (!callId) return;
+    if (voiceAgentRealtimeQuiet.active) return;
     markDesktopVoiceOrbToolActive(callId);
     const buf = voiceAgentRealtimeFunctionCallBuffers.get(callId) || { name: '', argsStr: '' };
     buf.argsStr += String(event.delta || '');
@@ -26771,8 +26774,13 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
     const callId = String(event.call_id || '').trim();
     const name = String(event.name || voiceAgentRealtimeFunctionCallBuffers.get(callId)?.name || '').trim();
     const argsStr = String(event.arguments || voiceAgentRealtimeFunctionCallBuffers.get(callId)?.argsStr || '');
-    markDesktopVoiceOrbToolActive(callId, name);
     voiceAgentRealtimeFunctionCallBuffers.delete(callId);
+    if (voiceAgentRealtimeQuiet.active) {
+      clearDesktopVoiceOrbToolActive(callId, name);
+      sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify({ ok: false, suppressed: true }), { createResponse: false });
+      return;
+    }
+    markDesktopVoiceOrbToolActive(callId, name);
     let args = {};
     try { args = argsStr ? JSON.parse(argsStr) : {}; } catch {}
     try {
@@ -26814,7 +26822,7 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
     voiceAgentRealtimeTurn.liveUserTranscript = isSnapshot
       ? delta
       : appendRealtimeAgentTranscriptDelta(voiceAgentRealtimeTurn.liveUserTranscript || '', delta);
-    updateRealtimeAgentChatTurn(sessionId, 'user', voiceAgentRealtimeTurn.liveUserTranscript);
+    if (!voiceAgentRealtimeQuiet.active) updateRealtimeAgentChatTurn(sessionId, 'user', voiceAgentRealtimeTurn.liveUserTranscript);
     return;
   }
 
@@ -26822,16 +26830,17 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
   if (type === 'conversation.item.input_audio_transcription.completed') {
     const eventTranscript = String(extractRealtimeAgentEventText(event, { preferLongest: true }) || '').trim();
     const liveTranscript = String(voiceAgentRealtimeTurn.liveUserTranscript || '').trim();
-    const transcript = chooseRealtimeAgentFinalUserTranscript(eventTranscript, liveTranscript);
+    let transcript = chooseRealtimeAgentFinalUserTranscript(eventTranscript, liveTranscript);
     if (transcript) {
       if (shouldIgnoreVoiceAgentRealtimeTranscriptEvent(sessionId, event, transcript)) {
         voiceAgentRealtimeTurn.liveUserTranscript = '';
         return;
       }
-      if (handleRealtimeAgentQuietTranscript(transcript)) {
+      if (voiceAgentRealtimeQuiet.active) {
+        const remainder = wakeRemainder(transcript, voiceAgentRealtimeQuiet.wakePhrase || voiceAgentRealtimeQuiet.wakeNormalized);
         voiceAgentRealtimeTurn.liveUserTranscript = '';
-        finalizeRealtimeAgentChatTurn(sessionId, 'user', '');
-        return;
+        if (handleRealtimeAgentQuietTranscript(transcript) || !remainder) return;
+        transcript = remainder;
       }
       voiceAgentRealtimeTurn.lastUserTranscript = transcript;
       voiceAgentRealtimeTurn.liveUserTranscript = '';
