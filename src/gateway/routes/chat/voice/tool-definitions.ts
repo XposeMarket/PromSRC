@@ -2,7 +2,7 @@
 import { buildVoiceThreadOpsDefinition, VOICE_HIDDEN_COMPAT_TOOL_NAMES } from './tool-helpers';
 
 
-export function buildVoiceToolDefinitions(): any[] {
+export function buildVoiceToolDefinitions(only?: ReadonlySet<string>): any[] {
   const tools = [
     buildVoiceThreadOpsDefinition(),
     {
@@ -1082,5 +1082,8 @@ export function buildVoiceToolDefinitions(): any[] {
       },
     },
   ];
-  return tools.filter((tool: any) => !VOICE_HIDDEN_COMPAT_TOOL_NAMES.has(String(tool?.function?.name || tool?.name || '')));
+  return tools.filter((tool: any) => {
+    const name = String(tool?.function?.name || tool?.name || '');
+    return only ? only.has(name) : !VOICE_HIDDEN_COMPAT_TOOL_NAMES.has(name);
+  });
 }

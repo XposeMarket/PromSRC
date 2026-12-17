@@ -262,10 +262,12 @@ export function budgetRealtimeInstructions(value: string, max = REALTIME_AGENT_I
 // canonical voice_thread_ops tool is intentionally included in this set so the
 // realtime coordinator creates first-class Prometheus threads directly rather
 // than delegating through a separate worker-group transport.
+import { channelControls, chatHandoff, chatVoiceEnabled } from './chat-work';
+
 export function buildRealtimeVoiceAgentTools(voiceTarget?: VoiceAgentTargetContext, voiceRoom?: Record<string, any> | null, sessionId = ''): any[] {
   const identity = voiceAgentTargetIdentity(voiceTarget);
-  const withCore = !identity.isSubagent && !!sessionId;
-  const chatTools = buildVoiceToolDefinitions().filter((tool: any) => {
+  const withCore = !chatVoiceEnabled && !identity.isSubagent && !!sessionId;
+  const chatTools = buildVoiceToolDefinitions(chatVoiceEnabled ? channelControls : undefined).filter((tool: any) => {
     const name = String(tool?.function?.name || tool?.name || '');
     if (identity.isSubagent && name === 'voice_thread_ops') return false;
     return !(withCore && VOICE_TOOLS_SUPERSEDED_BY_CORE.has(name));
@@ -286,7 +288,9 @@ export function buildRealtimeVoiceAgentTools(voiceTarget?: VoiceAgentTargetConte
       }
     }
   }
-  if (!identity.isSubagent) {
+  if (chatVoiceEnabled) {
+    if (sessionId && !identity.isSubagent && !voiceRoom?.enabled) realtimeTools.push(chatHandoff);
+  } else if (!identity.isSubagent) {
     realtimeTools.push(buildVoicePrometheusToolsDefinition());
     realtimeTools.push({
       type: 'function',
@@ -426,6 +430,13 @@ export function buildRealtimeVoiceAgentInstructions(args: {
     }
     continuityLines.push('');
   }
+  if (chatVoiceEnabled) return budgetRealtimeInstructions([
+    `You are ${identity.isSubagent ? identity.label : 'Prometheus'} speaking naturally. Listen without replying to filler. Handle small talk and clarifications directly.`,
+    'Respect wait, hold on and stop talking without submitting work. Use only the listed quiet, wake and room controls for channel changes.',
+    'For research, personal information, actions or substantive answers call send_to_prometheus_chat once. If unavailable, explain this target cannot submit work. Never switch targets, start threads or use native tools.',
+    'Do not claim acceptance before a receipt. Do not generate a second answer. The application will read the result. A failed or uncertain submission is not success; do not retry automatically.',
+    ...continuityLines, args.contextBlock,
+  ].join('\n'));
   const lines = [
     identity.isSubagent
       ? `You are ${identity.label}, a standalone subagent under Prometheus, speaking in Realtime mode through your own voice interface. You are not Prometheus and must not claim to be Prometheus.`
@@ -623,6 +634,7 @@ router.post('/api/voice-agent/realtime-bootstrap', async (req, res) => {
         ok: true,
         success: true,
         contextOnly: true,
+        chatBackedVoice: chatVoiceEnabled,
         provider,
         protocol,
         model,
@@ -786,6 +798,7 @@ router.post('/api/voice-agent/realtime-bootstrap', async (req, res) => {
       success: true,
       ...(customProvider ? {} : { clientSecret }),
       callToken,
+      chatBackedVoice: chatVoiceEnabled,
       provider,
       protocol,
       auth: usedAuth,

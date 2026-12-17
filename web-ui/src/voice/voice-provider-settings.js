@@ -1,3 +1,4 @@
+import { mountSpokenModel } from './work-route.js';
 // Shared Voice Settings renderer for desktop and paired mobile settings.
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -43,7 +44,7 @@ export async function mountVoiceProviderSettings(container, { request, mode = 'd
     const selected = providers.find(provider => provider.id === selectedProvider) || { models: [], voices: [] };
     const unavailable = (data?.catalog || []).filter(item => item.available === false);
     container.innerHTML = `
-      <style>.voice-settings-root{display:grid;gap:14px}.voice-settings-provider{position:relative;padding:12px;border:1px solid var(--border,var(--line));border-radius:10px;display:grid;gap:7px}.voice-settings-provider>div:first-child{display:flex;align-items:center;gap:8px}.voice-settings-protocol,.voice-settings-provider-meta,.voice-settings-provider-models,.voice-settings-status{font-size:12px;color:var(--muted)}.voice-settings-provider-meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.voice-settings-pill{border:1px solid var(--border,var(--line));border-radius:999px;padding:2px 7px}.voice-settings-pill.connected{color:var(--success,var(--accent));border-color:var(--success,var(--accent))}.voice-settings-delete{justify-self:start}.voice-settings-form{display:grid;gap:10px}.voice-settings-form label{display:grid;gap:5px;font-size:12px;color:var(--muted)}.voice-settings-form input,.voice-settings-form select{width:100%;box-sizing:border-box}.voice-settings-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.voice-settings-segmented{display:flex;gap:6px;flex-wrap:wrap}.voice-settings-segmented button.active{background:var(--brand,var(--accent));color:#fff}.voice-settings-empty{font-size:13px;color:var(--muted)}</style>
+      <style>.voice-settings-root{display:grid;gap:14px}.voice-settings-provider{position:relative;padding:12px;border:1px solid var(--border,var(--line));border-radius:10px;display:grid;gap:7px}.voice-settings-provider>div:first-child{display:flex;align-items:center;gap:8px}.voice-settings-protocol,.voice-settings-provider-meta,.voice-settings-provider-models,.voice-settings-status{font-size:12px;color:var(--muted)}.voice-settings-provider-meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.voice-settings-pill{border:1px solid var(--border,var(--line));border-radius:999px;padding:2px 7px}.voice-settings-pill.connected{color:var(--success,var(--accent));border-color:var(--success,var(--accent))}.voice-settings-delete{justify-self:start}.voice-settings-form{display:grid;gap:10px}.voice-settings-form label:not([hidden]){display:grid;gap:5px;font-size:12px;color:var(--muted)}.voice-settings-form input,.voice-settings-form select{width:100%;box-sizing:border-box}.voice-settings-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.voice-settings-segmented{display:flex;gap:6px;flex-wrap:wrap}.voice-settings-segmented button.active{background:var(--brand,var(--accent));color:#fff}.voice-settings-empty{font-size:13px;color:var(--muted)}</style>
       <div class="voice-settings-root">
         <section class="${className}" data-transcription-panel>
           <h3>Cloud transcription</h3>
@@ -57,6 +58,7 @@ export async function mountVoiceProviderSettings(container, { request, mode = 'd
         <section class="${className}"><h3>Voice defaults</h3><div class="voice-settings-form">
           <label>Provider <select data-voice-default-provider>${optionList(connected, selectedProvider, 'No connected providers')}</select></label>
           <label>Model <select data-voice-default-model>${optionList(selected.models || [], defaults.model || selected.defaultModel, 'No models available')}</select></label>
+          <div data-spoken-model hidden style="grid-column:1/-1"></div>
           <label>Voice <select data-voice-default-voice>${optionList(selected.voices || [], defaults.voice || selected.defaultVoice, 'Default voice')}</select></label>
           <div><label>Listening mode</label><div class="voice-settings-segmented"><button type="button" data-voice-listen="push_to_talk" class="${(defaults.listenMode || 'push_to_talk') === 'push_to_talk' ? 'active' : ''}">Push to talk</button><button type="button" data-voice-listen="always_listening" class="${defaults.listenMode === 'always_listening' ? 'active' : ''}">Always listening</button></div></div>
           <div class="voice-settings-row"><button type="button" class="pm-btn primary" data-voice-save-defaults ${connected.length ? '' : 'disabled'}>Save voice defaults</button><span data-voice-status></span></div>
@@ -67,6 +69,7 @@ export async function mountVoiceProviderSettings(container, { request, mode = 'd
       </div>`;
     void wireTranscriptionChoice(container.querySelector('[data-transcription-panel]'),request);
     let listenMode = defaults.listenMode || 'push_to_talk';
+    void mountSpokenModel(container.querySelector('[data-spoken-model]'), request);
     const findProvider = () => providers.find(provider => provider.id === container.querySelector('[data-voice-default-provider]')?.value) || { models: [], voices: [] };
     const refreshDependent = () => { const provider = findProvider(); const model = container.querySelector('[data-voice-default-model]'); const voice = container.querySelector('[data-voice-default-voice]'); model.innerHTML = optionList(provider.models || [], provider.defaultModel, 'No models available'); voice.innerHTML = optionList(provider.voices || [], provider.defaultVoice, 'Default voice'); };
     container.querySelector('[data-voice-default-provider]')?.addEventListener('change', refreshDependent);
