@@ -201,3 +201,17 @@ for (const provider of ['openai_ws', 'xai', 'codex']) {
   }
 }
 console.log('Gateway SSE encoding → desktop line consumer and mobile streamChat + voice callback passed; xAI written-only.');
+
+const admission = await load('src/gateway/chat/turn-coordinator.ts', 'ts');
+const fingerprint = admission.fingerprintMainChatRequest({ message: 'Price?' });
+const key = admission.mainChatRequestDedupeKey('chat', requestId);
+const previous = { at: 1, sessionId: 'chat', streamId: 'stream', fingerprint };
+admission.mainChatRequestDedupe.set(key, previous);
+admission.pruneMainChatRequestDedupe(() => ({ active: true, streamId: 'stream' }));
+assert.equal(admission.mainChatRequestDedupe.get(key), previous);
+const decide = input => admission.decideTurnAdmission({ active: true, clientRequestId: requestId, fingerprint, ...input }).kind;
+assert.equal(decide({}), 'busy');
+assert.equal(decide({ previous }), 'duplicate');
+assert.equal(decide({ previous, fingerprint: 'changed' }), 'idempotency_conflict');
+admission.pruneMainChatRequestDedupe(() => null);
+assert.equal(admission.mainChatRequestDedupe.has(key), false);
