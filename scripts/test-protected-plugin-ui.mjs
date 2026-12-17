@@ -1,6 +1,7 @@
 // Static + pure-helper checks for PR821 protected plugin UI. No network, no real credentials.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { observeComposerPlacement } from '../web-ui/src/mobile/mobile-chat-page-runtime.js';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const SA = 'web-ui/src/features/secure-access/';
@@ -51,6 +52,29 @@ t('composer guard: capture phase, no send-anyway, value not in events', () => {
   assert.doesNotMatch(entry, /send anyway|allowSecretLike|CustomEvent\(/i);
   assert.match(dock, /installComposerSecretGuard\(input/);
   assert.match(mobile, /installComposerSecretGuard\(protectedInput/);
+});
+t('mobile placement releases both viewport listeners, observers and queued frame', () => {
+  const window = new EventTarget();
+  window.visualViewport = new EventTarget();
+  const pending = new Set(), observers = new Set();
+  class Observer {
+    observe() { observers.add(this); }
+    disconnect() { observers.delete(this); }
+  }
+  window.ResizeObserver = window.MutationObserver = Observer;
+  window.requestAnimationFrame = fn => { pending.add(fn); return fn; };
+  window.cancelAnimationFrame = fn => pending.delete(fn);
+  const dispose = observeComposerPlacement(window, { querySelectorAll: () => [{}] }, () => {});
+  assert.equal(observers.size, 2);
+  assert.equal(pending.size, 1);
+  pending.forEach(fn => fn());
+  pending.clear();
+  window.visualViewport.dispatchEvent(new Event('resize'));
+  assert.equal(pending.size, 1);
+  dispose();
+  window.dispatchEvent(new Event('resize'));
+  window.visualViewport.dispatchEvent(new Event('resize'));
+  assert.equal(pending.size + observers.size, 0);
 });
 t('legacy inline secret fields removed from chat/connections/settings', () => {
   assert.doesNotMatch(chat, /connection-secure-fields"[^`]*input type="password"/);
