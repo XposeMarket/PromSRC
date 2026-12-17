@@ -7769,7 +7769,7 @@ body.creative-editor-on #canvas-creative-shell.creative-studio-shell,
 .wx-temp { font-size: 44px; font-weight: 300; line-height: 1; }
 .wx-unit { font-size: 12px; opacity: 0.6; margin-top: 4px; }
 .wx-cond { font-size: 13px; opacity: 0.75; }
-.wx-days { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x; }
+.wx-days { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x pinch-zoom; }
 .wx-days::-webkit-scrollbar, .wx-hourly-track::-webkit-scrollbar { display: none; }
 .wx-day { flex: 0 0 auto; min-width: 58px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 7px; border: 1px solid transparent; border-radius: 12px; background: rgba(127,127,127,0.06); color: inherit; font: inherit; cursor: pointer; scroll-snap-align: start; }
 .wx-day.is-active { border-color: color-mix(in srgb, var(--brand, #5a91ff) 62%, transparent); background: var(--accent-soft, rgba(90,145,255,0.15)); box-shadow: inset 0 0 0 1px rgba(90,145,255,0.08); }
@@ -7783,7 +7783,7 @@ body.creative-editor-on #canvas-creative-shell.creative-studio-shell,
 .wx-hourly-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 1px 1px 7px; }
 .wx-hourly-title strong { font-size: 12px; }
 .wx-hourly-title span { font-size: 10px; opacity: 0.52; }
-.wx-hourly-track { display: flex; gap: 7px; overflow-x: auto; padding: 2px 2px 7px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x; }
+.wx-hourly-track { display: flex; gap: 7px; overflow-x: auto; padding: 2px 2px 7px; scroll-snap-type: x proximity; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; touch-action: pan-x pinch-zoom; }
 .wx-hour { flex: 0 0 62px; min-height: 106px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 5px; border: 1px solid rgba(127,127,127,.12); border-radius: 12px; background: rgba(127,127,127,.055); scroll-snap-align: start; }
 .wx-hour-time { font-size: 10px; opacity: .62; white-space: nowrap; }
 .wx-hour-icon { font-size: 18px; line-height: 1; }
