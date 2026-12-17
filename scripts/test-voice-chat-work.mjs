@@ -205,13 +205,13 @@ console.log('Gateway SSE encoding → desktop line consumer and mobile streamCha
 const admission = await load('src/gateway/chat/turn-coordinator.ts', 'ts');
 const fingerprint = admission.fingerprintMainChatRequest({ message: 'Price?' });
 const key = admission.mainChatRequestDedupeKey('chat', requestId);
-const previous = { at: 1, sessionId: 'chat', streamId: 'stream', fingerprint };
-admission.mainChatRequestDedupe.set(key, previous);
+const prior = { at: 1, sessionId: 'chat', streamId: 'stream', fingerprint };
+admission.mainChatRequestDedupe.set(key, prior);
 admission.pruneMainChatRequestDedupe(() => ({ active: true, streamId: 'stream' }));
-assert.equal(admission.mainChatRequestDedupe.get(key), previous);
+assert.equal(admission.mainChatRequestDedupe.get(key), prior);
 const decide = input => admission.decideTurnAdmission({ active: true, clientRequestId: requestId, fingerprint, ...input }).kind;
 assert.equal(decide({}), 'busy');
-assert.equal(decide({ previous }), 'duplicate');
-assert.equal(decide({ previous, fingerprint: 'changed' }), 'idempotency_conflict');
+assert.equal(decide({ previous: prior }), 'duplicate');
+assert.equal(decide({ previous: prior, fingerprint: 'changed' }), 'idempotency_conflict');
 admission.pruneMainChatRequestDedupe(() => null);
 assert.equal(admission.mainChatRequestDedupe.has(key), false);
