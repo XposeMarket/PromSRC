@@ -19,8 +19,29 @@ for(const phone of [false,true]) {
  quiet.active=true; assert.equal(fn('Prom, check my calendar'),false); assert.deepEqual(calls,['response.create']);
 }
 const sent=[];const handler=vm.runInNewContext('(async '+extract(desktop,'handleVoiceAgentRealtimeEvent')+')',{window:{},voiceAgentRealtimeQuiet:{active:true},voiceAgentRealtimeFunctionCallBuffers:new Map(),clearDesktopVoiceOrbToolActive(){},sendVoiceAgentRealtimeFunctionOutput:(id,data,opts)=>sent.push([id,JSON.parse(data).suppressed,opts.createResponse])});
-for(const type of ['handoff_request','response.function_call_arguments.delta','response.function_call_arguments.done']) await handler({type,call_id:'id',name:'web_search'},'chat');
+for(const type of ['response.function_call_arguments.delta','response.function_call_arguments.done']) await handler({type,call_id:'id',name:'web_search'},'chat');
 assert.deepEqual(sent,[['id',true,false]]);
 const completion=mobile.slice(mobile.indexOf('if (_handleMobileRealtimeAgentQuietTranscript(transcript)'));
 assert.ok(completion.includes('await _routeMobileVoiceRoomTranscript(transcript'));
 console.log('Voice quiet boundary passed: desktop events, both wake handlers, room ordering, full-word fixtures');
+
+for (const phone of [false, true]) {
+  const source = phone ? mobile : desktop;
+  const indent = phone ? '  ' : '';
+  const quiet = { active: true }, conn = {}, turn = { lastUserTranscript: '' }, outputs = [];
+  const reply = (id, message) => outputs.push([id, message]);
+  const context = vm.createContext({ window: {}, voiceAgentRealtimeConnection: conn, voiceAgentRealtimeQuiet: quiet, voiceAgentRealtimeTurn: turn,
+    __pmRealtimeAgent: { quiet, conn, turn }, _mobileRealtimeAgentEffectiveSessionId: id => id, _voiceDebug() {},
+    sendCodexV3HandoffOutput: reply, _sendMobileCodexV3HandoffOutput: reply });
+  const handoff = phone ? '_handleMobileCodexV3HandoffRequest' : 'handleCodexV3HandoffRequest';
+  const handle = phone ? '_handleMobileRealtimeAgentEvent' : 'handleVoiceAgentRealtimeEvent';
+  vm.runInContext('async ' + extract(source, handoff, indent), context);
+  const receive = vm.runInContext('(async ' + extract(source, handle, indent) + ')', context);
+  for (const kind of ['created', 'done', 'completed']) await receive({ type: `conversation.item.${kind}`, item: { role: 'user', transcript: 'private' } }, 'chat');
+  assert.equal(turn.lastUserTranscript, '');
+  for (let i = 0; i < 2; i++) await receive({ type: 'handoff_request', handoff_id: 'h1', active_transcript: 'private' }, 'chat');
+  assert.deepEqual(outputs, [['h1', 'Suppressed in quiet mode. Stay silent.']]);
+  conn.transport = 'codex_app_server';
+  await receive({ type: 'handoff_request', handoff_id: 'server-owned' }, 'chat');
+  assert.equal(outputs.length, 1);
+}

@@ -26639,6 +26639,10 @@ async function handleCodexV3HandoffRequest(event, sessionId) {
   seen.add(handoffId);
   if (seen.size > 64) seen.delete(seen.values().next().value);
 
+  if (voiceAgentRealtimeQuiet.active) {
+    sendCodexV3HandoffOutput(handoffId, 'Suppressed in quiet mode. Stay silent.');
+    return;
+  }
   const transcript = cleanVoiceSpeechText(
     String(event?.active_transcript || event?.input_transcript || extractRealtimeAgentEventText(event, { preferLongest: true }) || ''),
   );
@@ -26748,8 +26752,8 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
     } catch {}
   }
 
+  if (voiceAgentRealtimeQuiet.active && /^conversation\.item\.(created|done|completed)$/.test(type) && event.item?.role === 'user') return;
   if (type === 'handoff_request') {
-    if (voiceAgentRealtimeQuiet.active) return;
     // The app-server owns AVAS handoff routing and resumes the Codex turn with
     // the registered Prometheus dynamic tools. Treating this as a transcript
     // fallback would bypass voice_thread_ops and incorrectly send every turn
@@ -26839,7 +26843,10 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
       if (voiceAgentRealtimeQuiet.active) {
         const remainder = wakeRemainder(transcript, voiceAgentRealtimeQuiet.wakePhrase || voiceAgentRealtimeQuiet.wakeNormalized);
         voiceAgentRealtimeTurn.liveUserTranscript = '';
-        if (handleRealtimeAgentQuietTranscript(transcript) || !remainder) return;
+        if (handleRealtimeAgentQuietTranscript(transcript) || !remainder) {
+          if (voiceAgentRealtimeTurn.desktopUserTurn?.streaming) finalizeRealtimeAgentChatTurn(sessionId, 'user', '');
+          return;
+        }
         transcript = remainder;
       }
       voiceAgentRealtimeTurn.lastUserTranscript = transcript;

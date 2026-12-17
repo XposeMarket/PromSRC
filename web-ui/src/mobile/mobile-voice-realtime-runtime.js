@@ -3651,6 +3651,10 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     if (seen.has(handoffId)) return;
     seen.add(handoffId);
     if (seen.size > 64) seen.delete(seen.values().next().value);
+    if (__pmRealtimeAgent.quiet.active) {
+      _sendMobileCodexV3HandoffOutput(handoffId, 'Suppressed in quiet mode. Stay silent.');
+      return;
+    }
     const transcript = _cleanVoiceSpeechText(String(
       event?.active_transcript || event?.input_transcript || _mobileCodexBridgeEventText(event) || '',
     ));
@@ -3803,8 +3807,8 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       responseStatus: event?.response?.status || '',
       keys: event && typeof event === 'object' ? Object.keys(event).slice(0, 12) : [],
     });
+    if (__pmRealtimeAgent.quiet.active && /^conversation\.item\.(created|done|completed)$/.test(type) && event.item?.role === 'user') return;
     if (type === 'handoff_request') {
-      if (__pmRealtimeAgent.quiet.active) return;
       if (__pmRealtimeAgent?.conn?.transport === 'codex_app_server') return;
       await _handleMobileCodexV3HandoffRequest(event, sessionId);
       return;
