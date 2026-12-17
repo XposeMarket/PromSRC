@@ -9335,7 +9335,6 @@ button.source-panel-row:hover {
   -webkit-tap-highlight-color: transparent;
 }
 .prom-inline-figure.is-video .prom-inline-media { cursor: auto; width: 100%; }
-.prom-inline-video-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .prom-image-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:5px; font:500 12px/1.3 system-ui,sans-serif; }
 .prom-image-actions button[data-image-action] { appearance:none; display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; color:inherit; background:transparent; border:1px solid color-mix(in srgb,currentColor 30%,transparent); border-radius:6px; font-size:0; line-height:0; cursor:pointer; }
 /* Icons are CSS masks on ::before; the button text stays in the DOM (font-size:0 hides it) so the accessible name is unchanged. */
@@ -9353,12 +9352,6 @@ button.source-panel-row:hover {
 .prom-image-context .prom-image-actions { margin:0; flex-direction:column; align-items:stretch; gap:2px; }
 .prom-image-context .prom-image-actions button[data-image-action] { width:auto; height:auto; justify-content:flex-start; gap:8px; padding:6px 10px; border-color:transparent; font:inherit; }
 
-.prom-inline-video-row .prom-inline-caption { flex: 1; min-width: 0; }
-.prom-inline-save { flex: none; margin-top: 4px; padding: 4px; border: 0; background: none; color: var(--prom-muted, rgba(127,127,127,.9)); cursor: pointer; line-height: 0; }
-.prom-inline-save:hover { color: var(--prom-text, inherit); }
-.prom-inline-save.is-busy { opacity: .45; }
-.prom-inline-save.is-done { color: var(--prom-success, #22c55e); }
-.prom-inline-save.is-error { color: var(--prom-danger, #ef4444); }
 .prom-inline-figure.is-video{position:relative}
 .prom-inline-figure.is-video.is-failed::after {
   content: 'Video didn\2019t load. Click to retry';

@@ -210,10 +210,10 @@ assert.match(lane.message.content, /final background answer survived/);
 assert.match(detail.result, /final background answer survived/);
 
 assert.equal(runtime._pushMobileBackgroundSpawnEvent(event('final', 5, {
-  result: { output: 'A replayed final result alias is reduced as assistant text.' },
+  result: { output: ['null', { text: 'A replayed final result alias is reduced as assistant text.' }, 0] },
 }), sessionId), true);
 lane = chat.backgroundSpawnLanes[id];
-assert.match(lane.message.content, /replayed final result alias/);
+assert.match(lane.message.content, /replayed final result alias is reduced as assistant text\.\n0$/);
 
 const finalOnlyId = 'bg_final_only_fixture';
 assert.equal(runtime._pushMobileBackgroundSpawnEvent({
