@@ -27,6 +27,10 @@ try {
   await page.goto(origin + '/?desktop=1');
   const row = page.locator('#chat-welcome [data-glance-open="tasks"]');
   await row.waitFor();
+  await row.focus();
+  assert.ok(await row.evaluate(el => document.activeElement === el &&
+    el.getBoundingClientRect().bottom <= document.querySelector('.chat-input-area').getBoundingClientRect().top),
+    'running task stays focusable above the composer');
   const gap = () => row.evaluate(el => el.querySelector('b').getBoundingClientRect().left - el.querySelector('.pm-glance-av:last-child').getBoundingClientRect().right);
   assert.equal(await gap(), 8);
   assert.equal(await row.locator('.pm-glance-av img').evaluate(el => el.getBoundingClientRect().width), 18);
@@ -59,7 +63,8 @@ try {
     assert.notEqual(p[from].color, near.color); assert.notEqual(near.color, farther.color);
     assert.notEqual(p[from].shadow, near.shadow); assert.notEqual(near.shadow, farther.shadow);
   }
-  assert.equal(p[from].duration, '0s');
+  // desktop-entry.css caps reduced-motion transitions at 0.01ms, serialized in seconds.
+  assert.ok(parseFloat(p[from].duration) <= 0.00001, `unexpected reduced-motion transition: ${p[from].duration}`);
   assert.notEqual(await rail.locator('.active').evaluate(el => getComputedStyle(el,'::before').backgroundColor), initial);
   if (out) { const b = await rail.boundingBox(); await page.screenshot({path:path.join(out,'message-wave.png'), clip:{x:Math.max(0,b.x-12),y:b.y-25,width:365,height:b.height+50}}); }
   await bars.nth(from+2).hover(); p=await paint(); assert.ok(p[from+2].width > p[from].width);
