@@ -1,5 +1,41 @@
 import crypto from 'crypto';
 
+// Admission must keep active request identities even after the replay TTL.
+export const mainChatRequestDedupe = new Map<string, { at: number; sessionId: string; streamId: string; fingerprint: string }>();
+const MAIN_CHAT_REQUEST_DEDUPE_TTL_MS = 2 * 60 * 1000;
+
+export function normalizeClientRequestId(input: unknown): string {
+  return String(input || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 160);
+}
+
+export function fingerprintMainChatRequest(input: Record<string, any>): string {
+  return crypto.createHash('sha256').update(JSON.stringify({
+    message: input.message,
+    pinnedMessages: input.pinnedMessages,
+    attachments: input.attachments,
+    attachmentPreviews: input.attachmentPreviews,
+    reasoning: input.reasoning,
+    callerContext: input.callerContext,
+    excludedSkillIds: input.excludedSkillIds || input.excludedMatchingSkillIds,
+    selectedSkillIds: input.selectedSkillIds || input.forcedSkillIds || input.matchedSkillIds,
+  })).digest('hex');
+}
+
+export function pruneMainChatRequestDedupe(getMainChatStream: (id: string) => { active: boolean; streamId: string } | null | undefined, now = Date.now()): void {
+  for (const [key, entry] of mainChatRequestDedupe.entries()) {
+    const activeStream = getMainChatStream(entry.sessionId);
+    if (activeStream?.active && activeStream.streamId === entry.streamId) continue;
+    if (now - Number(entry?.at || 0) > MAIN_CHAT_REQUEST_DEDUPE_TTL_MS) {
+      mainChatRequestDedupe.delete(key);
+    }
+  }
+}
+
+export function mainChatRequestDedupeKey(sessionId: string, clientRequestId: string): string {
+  return `${String(sessionId || 'default')}::${clientRequestId}`;
+}
+
+
 export interface SessionTurnLease {
   sessionId: string;
   leaseId: string;

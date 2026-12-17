@@ -2449,7 +2449,14 @@ export function createMobileVoiceRuntime(context = {}) {
       .map((sid) => String(sid || '').trim())
       .filter((sid, index, list) => sid && list.indexOf(sid) === index);
     let found = null;
+    if (options.onVoiceEvent) {
+      const thread = __pmChat.threads[targetSid];
+      const turn = options.voiceRow;
+      if (!turn || turn.role !== 'user' || !thread?.includes(turn)) return false;
+      found = { thread, turn };
+    }
     for (const sid of candidates) {
+      if (found) break;
       found = _findMobileRealtimeUserDraft(sid, clean);
       if (found) break;
     }
