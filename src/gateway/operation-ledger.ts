@@ -222,14 +222,24 @@ export class OperationLedger {
     const held = !force && this.refusal(input);
     if (held) return { error: true, result: held };
     const opId = this.beginOperation(input); // No await between check and intent: concurrent dispatch cannot race.
-    const result = await run();
-    // A transport error may follow a successful remote write: leave intent open, never make it retryable.
-    // A definite 4xx refusal from the service did not write anything: record it failed (retryable).
-    const errorText = String(result.result ?? 'error');
+    let result: T;
+    try {
+      result = await run();
+    } catch (err: any) {
+      // A thrown dispatch (Dec 19 2026: a registered connector threw GitHub's 405) used to leave the
+      // intent open, so the corrected retry was held as "gateway stopped mid-call". Record it, rethrow.
+      this.settleError(input.toolName, opId, String(err?.message ?? err ?? 'error'));
+      throw err;
+    }
     if (!result.error) this.commitOperation(opId, String(result.result ?? ''));
-    else if (isDefiniteRemoteRefusal(input.toolName, errorText)) this.failOperation(opId, errorText);
-    else this.finish(opId, 'uncertain', { error: errorText.slice(0, 2000) });
+    else this.settleError(input.toolName, opId, String(result.result ?? 'error'));
     return result;
+  }
+  // A transport error may follow a successful remote write: mark it uncertain, never retryable.
+  // A definite 4xx refusal from the service did not write anything: record it failed (retryable).
+  private settleError(toolName: string, opId: string, errorText: string): void {
+    if (isDefiniteRemoteRefusal(toolName, errorText)) this.failOperation(opId, errorText);
+    else this.finish(opId, 'uncertain', { error: errorText.slice(0, 2000) });
   }
 }
 let ledger: OperationLedger | undefined;
