@@ -1958,15 +1958,25 @@ export function createMobileChatRendererRuntime(context = {}) {
       : '';
     // delivery_send rows sit after their turn's trace; when that turn has
     // answer text, paint it as trace row -> deliveries -> answer row.
-    const renderedMessages = buildMobileDeliveryPaintPlan(timeline.paintEntries)
-      .map(({ entry, part }) => (part === 'full'
+    const paintPlan = buildMobileDeliveryPaintPlan(timeline.paintEntries);
+    // Live View mounts its card in this keyed slot so it sits at the bottom of
+    // the live turn's tool stream. The fixed signature keeps the reconcile from
+    // touching the card the slot holds.
+    let liveSlotAfter = -1;
+    paintPlan.forEach(({ entry, part }, i) => {
+      if (part !== 'answer' && _isMobileAssistantMessage(entry.msg) && entry.msg.streaming === true) liveSlotAfter = i;
+    });
+    const renderedMessages = paintPlan
+      .map(({ entry, part }, i) => (part === 'full'
         ? _renderChatMessageHtml(entry.msg, entry.originalIndex, entry.key, entry.signature)
         : _renderChatMessageHtml(
           mobileDeliverySplitMessage(entry.msg, part),
           entry.originalIndex,
           part === 'answer' ? `${entry.key}:answer` : entry.key,
           `${entry.signature}:${part}`,
-        )))
+        )) + (i === liveSlotAfter
+        ? '<div class="pm-task-live-slot" data-pm-row-key="task-live-slot" data-pm-row-signature="task-live-slot"></div>'
+        : ''))
       .join('');
     reconcileKeyedTimelineRows(threadEl, (olderMessagesControl + renderedMessages) || (
       sid === MOBILE_CHAT_SESSION_ID
