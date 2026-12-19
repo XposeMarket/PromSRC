@@ -30,7 +30,20 @@ export function mountTaskLive(page, currentSession, request) {
   function wasFolded(sid, run) { try { return !!run && sessionStorage.getItem(foldKey(sid)) === run; } catch { return false; } }
   function saveFold(sid, run) { try { if (run) sessionStorage.setItem(foldKey(sid), run); else sessionStorage.removeItem(foldKey(sid)); } catch {} }
   function questionUp() { return !!question && !question.hidden && composer?.classList.contains('has-pending-question'); }
+  // The thread renders this slot after the live turn's tool stream. While it
+  // exists the card scrolls with the turn instead of floating over the composer.
+  const slot = () => page.querySelector('#pm-chat-thread > .pm-task-live-slot');
+  const inline = () => dock.parentNode?.classList?.contains('pm-task-live-slot') === true;
+  const isFolded = () => folded && !slot();
   function placeDock() {
+    const home = slot();
+    dock.classList.toggle('is-inline', !!home);
+    if (home) {
+      if (dock.parentNode !== home) home.append(dock);
+      page.classList.remove('pm-task-live-shared');
+      dock.style.removeProperty('bottom');
+      return;
+    }
     const compact = !dock.hidden && dock.firstElementChild?.matches('.pm-main-plan-pill');
     const expandedSibling = rail?.querySelector(':is(.pm-main-plan-dock,.pm-background-spawn-dock).is-open:not([hidden]), .pm-mobile-goal-strip[data-expanded="true"]:not([hidden])');
     const shared = !!(compact && rail && !expandedSibling && !questionUp());
@@ -144,7 +157,7 @@ export function mountTaskLive(page, currentSession, request) {
   }
   function layout() {
     placeDock();
-    const reserve = !dock.hidden && questionUp();
+    const reserve = !dock.hidden && !inline() && questionUp();
     page.classList.toggle('pm-task-live-above-question', !!reserve);
     if (reserve) {
       // The question scrolls inside its own box. Keep room for the whole Live View
@@ -154,7 +167,7 @@ export function mountTaskLive(page, currentSession, request) {
       const cap = Math.max(44, Math.floor(bottom - start - dock.offsetHeight - 24)) + 'px';
       if (page.style.getPropertyValue('--pm-task-live-question-cap') !== cap) page.style.setProperty('--pm-task-live-question-cap', cap);
     } else page.style.removeProperty('--pm-task-live-question-cap');
-    if (dock.hidden || dock.parentNode === rail) return;
+    if (dock.hidden || dock.parentNode === rail || inline()) return;
     const tops = [
       '#pm-composer:not(.pm-composer-mode-hidden)',
       '#pm-chat-mode-launcher',
@@ -208,6 +221,30 @@ export function mountTaskLive(page, currentSession, request) {
     dock.replaceChildren();
     view.replaceChildren();
     if (dock.hidden) layout();
+    if (stage === 'chat' && slot()) {
+      // In-stream card: header, preview, then a full-width open action.
+      if (!state && !waiting) return;
+      const surface = state ? selected : hint;
+      const card = document.createElement('div');
+      card.className = 'pm-task-live-card is-inline';
+      const head = document.createElement('div'); head.className = 'pm-task-live-head';
+      const icon = document.createElement('span'); icon.className = 'pm-task-live-icon'; icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = surface === 'desktop'
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>';
+      const text = document.createElement('div');
+      const title = document.createElement('strong'); title.textContent = name(surface);
+      const detail = document.createElement('small'); detail.setAttribute('role', 'status');
+      detail.textContent = state ? (state.held ? 'You have control' : 'Live preview') : (hintMessage || 'Connecting to live screen…');
+      text.append(title, detail); head.append(icon, text); card.append(head);
+      if (state) {
+        feed(card, 'open');
+        card.append(button('Open ' + name(surface).toLowerCase(), 'open', 'pm-task-live-open'));
+      }
+      dock.append(card);
+      layout();
+      return;
+    }
     if (!state) {
       if (waiting) {
         if (dismissed) { const p = pill(name(hint), 'hint-open'); dock.append(p); }
@@ -225,7 +262,7 @@ export function mountTaskLive(page, currentSession, request) {
     }
     const label = name(selected);
     if (stage === 'chat') {
-      if (folded) {
+      if (isFolded()) {
         dock.append(pill(label, 'unfold'));
       } else {
         const row = document.createElement('div');
@@ -452,7 +489,7 @@ export function mountTaskLive(page, currentSession, request) {
         )
           render();
         if (!s.surfaces.includes(selected)) { if (frame) { resetFrame(); render(); } return; }
-        if ((folded && stage === 'chat') || gesture) return;
+        if ((isFolded() && stage === 'chat') || gesture) return;
         const previous = frame;
         const image = await requestAction('frame', {
           reuseImage: !!previous?.image && !!previous.id,
@@ -500,7 +537,7 @@ export function mountTaskLive(page, currentSession, request) {
           loop,
           document.hidden ? 4000 : gen !== epoch && !pending ? 0 : feedError ? 1100 :
             !state && !hint && !window.__pmChat?.activeRuns?.[sid]?.busy ? 15000 :
-            state && !(folded && stage === 'chat') && state.surfaces.includes(selected)
+            state && !(isFolded() && stage === 'chat') && state.surfaces.includes(selected)
               ? Math.max(45, (selected === 'desktop' ? 360 : stage === 'chat' ? 275 : 190) - (performance.now() - started)) : 1800,
         );
     }
@@ -528,9 +565,23 @@ export function mountTaskLive(page, currentSession, request) {
   if (composer) siblingChanges.observe(composer, {attributes:true, attributeFilter:['class']});
   if (question) siblingChanges.observe(question, {attributes:true, attributeFilter:['hidden']});
   if (rail) for (const child of rail.children) siblingChanges.observe(child, {attributes:true, attributeFilter:['hidden','class','data-expanded']});
+  // The slot comes and goes with the live turn, and a thread switch mounts a
+  // new #pm-chat-thread. Re-home the card (and re-render its layout) when it does.
+  let threadWatched = null, wasInline = false;
+  const rehome = () => {
+    const thread = page.querySelector('#pm-chat-thread');
+    if (thread && thread !== threadWatched) { threadWatched = thread; threadChanges.observe(thread, {childList:true}); }
+    const nowInline = !!slot();
+    if (nowInline !== wasInline) { wasInline = nowInline; render(); }
+    else if (nowInline && !dock.hidden && dock.parentNode !== slot()) placeDock();
+  };
+  const threadChanges = new MutationObserver(rehome);
+  const chatBody = page.querySelector('#pm-chat-body');
+  if (chatBody) threadChanges.observe(chatBody, {childList:true});
+  rehome();
   function dispose() {
     stopped = true;
-    siblingChanges.disconnect(); page.classList.remove('pm-task-live-shared');
+    siblingChanges.disconnect(); threadChanges.disconnect(); page.classList.remove('pm-task-live-shared');
     clearTimeout(timer);
     ro.disconnect();
     document.removeEventListener('visibilitychange', visibility);
