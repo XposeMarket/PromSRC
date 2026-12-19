@@ -232,3 +232,18 @@ body.pm-mobile-active .pm-page.pm-task-live-above-question > .pm-task-live-dock 
 .pm-task-live-cursor.is-parked svg { width:34px;height:20px; }
 .pm-task-live-cursor.is-parked::after { content:'Watching';font:600 var(--t-fs-2xs,11px)/1 system-ui;color:var(--pm-text,#fff);text-shadow:0 0 3px var(--prom-surface,#20242b); }
 .pm-task-live-card .pm-task-live-cursor:not(.is-parked) { width:34px;height:20px;transform:translate(-3px,-3px); }
+
+/* In-stream Live View card: rides at the bottom of the live turn's tool stream. */
+.pm-task-live-slot:empty { display:none; }
+.pm-task-live-dock.is-inline { position:static; inset:auto; bottom:auto; z-index:auto; display:block; width:min(100%, 300px); pointer-events:auto; }
+.pm-task-live-dock.is-inline .pm-task-live-card { display:flex; flex-direction:column; align-items:stretch; gap:10px; padding:10px; border-radius:18px; border:0; background:var(--prom-surface); }
+.pm-task-live-head { display:flex; align-items:center; gap:9px; min-width:0; }
+.pm-task-live-icon { flex:none; width:32px; height:32px; border-radius:50%; display:grid; place-items:center; color:var(--prom-accent); background:color-mix(in srgb, var(--prom-accent) 16%, transparent); }
+.pm-task-live-icon svg { width:18px; height:18px; }
+.pm-task-live-head > div { display:flex; flex-direction:column; min-width:0; }
+.pm-task-live-head strong { font-size:14px; font-weight:600; line-height:1.25; }
+.pm-task-live-head small { font-size:12px; line-height:1.3; opacity:.6; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pm-task-live-dock.is-inline .pm-task-live-feed { height:auto; aspect-ratio:16/10; max-height:32dvh; border-radius:10px; }
+.pm-task-live-dock.is-inline .pm-task-live-image { width:100%; height:100%; object-fit:contain; }
+.pm-task-live-dock.is-inline .pm-task-live-open { width:100%; min-height:38px; padding:0 14px; border:0; border-radius:999px; background:color-mix(in srgb, var(--pm-text, #fff) 9%, transparent); font-weight:600; font-size:14px; }
+.pm-task-live-dock.is-inline .pm-task-live-open:active { background:color-mix(in srgb, var(--pm-text, #fff) 15%, transparent); }
