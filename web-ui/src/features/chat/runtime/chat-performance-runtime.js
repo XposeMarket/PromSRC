@@ -105,7 +105,9 @@ export function createChatPerformanceRuntime({
     if (!Array.isArray(sess.processLog)) sess.processLog = [];
     const ts = new Date().toLocaleTimeString();
     const actor = (extra && typeof extra === 'object' && extra.actor) ? String(extra.actor) : undefined;
-    sess.processLog.push({ ts, type, content, extra, actor });
+    const preparation = extra?.preparationId && sess.processLog.find(row => row.extra?.preparationId === extra.preparationId);
+    if (preparation) Object.assign(preparation, { content, extra });
+    else sess.processLog.push({ ts, type, content, extra, actor });
     const st = getSessionStreamState(sessionId);
     const isViewing = windowRef.activeChatSessionId === sessionId;
     if (isViewing) {

@@ -1293,7 +1293,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
                   appendCompactionTrace(compactionStatus, '', event);
                   break;
                 }
-                addProcessEntry('info', msg, event.actor ? { actor: event.actor } : undefined);
+                addProcessEntry('info', msg, event.preparationId ? { actor: 'system', preparationId: event.preparationId, phase: event.phase } : event.actor ? { actor: event.actor } : undefined);
               }
               break;
             }

@@ -5,7 +5,8 @@ import { getOllamaClient } from '../../../../agents/ollama-client';
 import { getUsageCalibration, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { anthropicToolClearingTriggerTokens } from '../../../../providers/anthropic-context-editing';
 import type { ModelUsage, ProviderContextEdits } from '../../../../providers/LLMProvider';
-import { getSession, getWorkingContextForContext, recordSessionCompaction } from '../../../session';
+import { BackgroundCompaction, cancelPreparation, fingerprint, hasIdleWorker } from '../../../context/background-compaction';
+import { getSession, getLoadedSession, onSessionDeleted, getWorkingContextForContext, recordSessionCompaction } from '../../../session';
 import { appendDurableCommentaryContext } from '../../../context/commentary-context';
 import { buildContextBudget, estimateMessageTokenBreakdownForModel, estimateTextTokensForModel, resolveActiveModelContextProfile, type ContextBudget, type ModelContextProfile } from '../../../context/model-context';
 import { adaptiveCompactionTargetTokens, compactionInputBudgetTokens, runCompactionTransaction } from '../../../context/compaction-safety';
@@ -173,12 +174,41 @@ export function buildContextCompactionPrompt(input: ContextCompactorRunInput & {
   return promptLines.join('\n');
 }
 
-export async function runContextCompactor(input: ContextCompactorRunInput): Promise<{ compacted: boolean; summaryText?: string; mode?: 'llm' }> {
+onSessionDeleted(cancelPreparation);
+
+export const COMPACTION_CONTINUATION = 'Context was compacted mid-workflow. Continue the active task directly from the summary above; do not recap the compaction to the user.';
+
+export function durableFrontier(sessionId: string) {
+  const rows = getSession(sessionId).history;
+  const checkpoint = rows.findIndex(m => m.messageKind === 'background_agent_run' && 'streaming' in m && m.streaming);
+  return checkpoint < 0 ? rows.length : checkpoint;
+}
+
+type ReplayTail = NonNullable<ReturnType<typeof getSession>['compactionTail']>;
+function snapshotSource(input: ContextCompactorRunInput, messages: unknown[], frontier = durableFrontier(input.sessionId)) {
+  const owner = getSession(input.sessionId);
+  const baseMessageCount = Math.min(frontier, durableFrontier(input.sessionId));
+  return { ...input, owner, baseMessageCount, packets: [...(owner.workingContextPackets || [])],
+    recentWindow: structuredClone(input.recentWindow), messageCount: messages.length,
+    digest: fingerprint([owner.history.slice(0, baseMessageCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages]) };
+}
+type Source = ReturnType<typeof snapshotSource>;
+type Candidate = Source & { summaryText: string; passCount: number };
+export type TurnPreparation = BackgroundCompaction<Candidate>;
+function validSource(source: Source, messages: unknown[]) {
+  const owner = getLoadedSession(source.sessionId);
+  return owner === source.owner && !source.abortSignal?.aborted && source.digest === fingerprint([
+    owner.history.slice(0, source.baseMessageCount), owner.latestContextSummary, owner.contextSummaryUpdatedAt, messages.slice(0, source.messageCount),
+  ]);
+}
+
+async function prepareCompactionCandidate(source: Source, charge?: (tokens: number) => void): Promise<Candidate | undefined> {
+  let input: ContextCompactorRunInput = source;
   const { resolveModelContextProfile } = require('../../../context/model-context') as typeof import('../../../context/model-context');
   const compactorProfile = input.routeSnapshot?.contextProfile || resolveModelContextProfile(String(input.provider || resolveActiveModelContextProfile().providerId), input.model || resolveActiveModelContextProfile().model);
   // Provider-safe reserve: leave most of the window for source ingestion.
   input = { ...input, numCtx: Math.min(input.numCtx, compactorProfile.contextWindowTokens), numPredict: Math.max(1, Math.floor(Math.min(compactorProfile.maxOutputTokens, Math.min(input.numCtx, compactorProfile.contextWindowTokens) * 0.2))) };
-  const baseMessageCount = getSession(input.sessionId).history.length;
+
   // Deadline scales with the requested work: large-window summaries need
   // minutes of prefill/decode, small ones keep the 120s floor.
   const sourceTokens = estimateTextTokensForModel([
@@ -210,6 +240,7 @@ export async function runContextCompactor(input: ContextCompactorRunInput): Prom
         artifactPathsBlock: includeMetadata ? input.artifactPathsBlock : '',
       }),
       summarize: async (prompt) => {
+        if (charge && !hasIdleWorker()) throw new Error('No spare compaction worker');
         const compactResult = await getOllamaClient().chatWithThinking(
           [
             {
@@ -231,35 +262,41 @@ export async function runContextCompactor(input: ContextCompactorRunInput): Prom
             usageContext: { sessionId: input.sessionId, agentId: 'context_compactor' },
           },
         );
+        charge?.(compactResult.usage?.totalTokens ?? estimateTextTokensForModel(prompt, compactorProfile.tokenizer));
         const rawSummary = String(compactResult?.message?.content || '');
         return String(stripExplicitThinkTags(rawSummary)?.cleaned || '').trim();
       },
-      commit: (summary, passCount) => {
-        if (input.manualBoundary) {
-          // Identity boundary: the status row is found by id in the current history, never by object reference.
-          const history = getSession(input.sessionId).history;
-          const last = history[history.length - 1];
-          if (history.length !== input.manualBoundary.count || last?.messageId !== input.manualBoundary.statusId) throw new Error('Transcript changed during compaction.');
-          last.compactStatus = 'success';
-          last.content = compactLabels.success;
-        }
-        recordSessionCompaction(input.sessionId, 'rolling', summary, baseMessageCount, {
-        ...input.recordMeta,
-        strategy: input.strategy,
-        mode: 'llm',
-        pass_count: passCount,
-        });
-      },
+      // The transaction validates every pass. Only the caller may install it.
+      commit: () => {},
     }), input.abortSignal?.signal, deadlineMs);
-    if (!result.compacted) {
-      if (result.reason !== 'aborted') console.warn(`[v2] Context compaction skipped (${input.strategy}): ${result.reason}.`);
-      return { compacted: false };
-    }
-    return { compacted: true, summaryText: result.summaryText, mode: 'llm' };
+    if (!result.compacted) return undefined;
+    return { ...source, summaryText: result.summaryText, passCount: result.passCount };
   } catch (err: any) {
+    if (charge) throw err;
     console.warn(`[v2] Context compaction failed (${input.strategy}):`, err?.message || err);
-    return { compacted: false };
+    return undefined;
   }
+}
+
+function installCompactionCandidate(candidate: Candidate, tail: ReplayTail = []) {
+  const { sessionId, manualBoundary, owner, summaryText, baseMessageCount } = candidate;
+  if (manualBoundary) {
+    const last = owner.history[owner.history.length - 1];
+    if (owner.history.length !== manualBoundary.count || last?.messageId !== manualBoundary.statusId) throw new Error('Transcript changed during compaction.');
+    last.compactStatus = 'success';
+    last.content = compactLabels.success;
+  }
+  recordSessionCompaction(sessionId, 'rolling', summaryText, baseMessageCount, {
+    ...candidate.recordMeta, strategy: candidate.strategy, mode: 'llm', pass_count: candidate.passCount,
+  }, candidate.packets, tail);
+}
+
+export async function runContextCompactor(input: ContextCompactorRunInput) {
+  cancelPreparation(input.sessionId);
+  const candidate = await prepareCompactionCandidate(snapshotSource(input, input.recentWindow));
+  if (!candidate || !validSource(candidate, input.recentWindow) || input.abortSignal?.aborted) return { compacted: false };
+  installCompactionCandidate(candidate);
+  return { compacted: true, summaryText: candidate.summaryText, mode: 'llm' as const };
 }
 
 /**
@@ -361,10 +398,14 @@ export async function maybeRunMidWorkflowCompaction(input: {
   sendSSE: (event: string, data: any) => void;
   abortSignal?: { aborted: boolean; signal?: AbortSignal };
   reasonHint?: string;
+  background?: TurnPreparation;
+  frontier?: number;
+  tools?: unknown[];
+  timing?: (outcome: string, waitMs: number) => void;
   routeSnapshot?: TurnRouteSnapshot;
   /** Provider-reported size of the latest request in this turn (see observeProviderContext). */
   observed?: ObservedProviderContext;
-}): Promise<{ compacted: boolean; summaryText?: string; projectedTokens: number; triggerTokens: number }> {
+}): Promise<{ compacted: boolean; summaryText?: string; coveredToolResultCount?: number; projectedTokens: number; triggerTokens: number }> {
   const profile = input.routeSnapshot?.contextProfile || resolveActiveModelContextProfile();
   const budget = input.routeSnapshot?.contextBudget || buildContextBudget(profile);
   const pressureRoute = midWorkflowPressureRoute(profile, budget);
@@ -390,7 +431,11 @@ export async function maybeRunMidWorkflowCompaction(input: {
   // Tool-log growth is bounded separately; it must not retire the entire
   // transcript while the active model request still fits its context budget.
   const shouldCompact = projectedTokens >= triggerTokens;
-  if (!shouldCompact) return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
+  const background = input.background;
+  const enabled = () => getConfig().getConfig().session?.backgroundCompaction !== false;
+  const pool = `${profile.providerId}:${input.routeSnapshot?.accountId || 'default'}`;
+  const ratio = getConfig().getConfig().session?.backgroundCompactionRatio ?? 0.75;
+  if (!shouldCompact && (!background || projectedTokens < triggerTokens * ratio)) return { compacted: false, projectedTokens, triggerTokens };
   // A failed attempt must not be repeated on every tool round: each retry
   // re-sends the full oversized request and blocks the turn for the deadline.
   if (!midWorkflowCompactionRetryAllowed(input.sessionId, projectedTokens, triggerTokens, Date.now(), profile.contextWindowTokens)) {
@@ -398,7 +443,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
   }
 
   const reason = 'projected_context_over_budget';
-  input.sendSSE('tool_call', {
+  if (shouldCompact) input.sendSSE('tool_call', {
     action: CONTEXT_COMPACTION_TOOL_NAME,
     args: {
       phase: 'start',
@@ -433,7 +478,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
   const summaryMaxWords = policy.summaryMaxWords; // Legacy compatibility, not a validation cap.
 
   try {
-    const compactorResult = await runContextCompactor({
+    const request: ContextCompactorRunInput = {
       sessionId: input.sessionId,
       strategy: 'mid_workflow_token_budget',
       targetLengthText: 'adaptive to source and prior handoff',
@@ -465,9 +510,57 @@ export async function maybeRunMidWorkflowCompaction(input: {
         reasoning_trail_chars: reasoningTrailText.length,
         summary_max_words: summaryMaxWords,
       },
-    });
-    if (!compactorResult.compacted || !compactorResult.summaryText) {
-      if (input.abortSignal?.aborted) return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
+    };
+    const source = () => snapshotSource(request, input.messages, input.frontier);
+    if (!shouldCompact) {
+      if (background && !background.pending && enabled() && input.routeSnapshot && hasIdleWorker()) {
+        const frozen = source();
+        background.start(session, pool, projectedTokens, triggerTokens, input.abortSignal?.signal, async (signal, charge) => {
+          if (signal.aborted || !hasIdleWorker()) return;
+          return prepareCompactionCandidate({ ...frozen, abortSignal: { signal, get aborted() { return signal.aborted; } } }, charge);
+        });
+      }
+      return { compacted: false, projectedTokens, triggerTokens };
+    }
+    const started = Date.now();
+    const skip = () => {
+      input.sendSSE('tool_result', { action: CONTEXT_COMPACTION_TOOL_NAME, synthetic: true, actor: 'system',
+        result: 'Compaction cancelled. The conversation changed.', extra: { phase: 'result', status: 'failed', mode: 'mid_workflow' } });
+      return { compacted: false, projectedTokens, triggerTokens };
+    };
+    const originalSummary = session.latestContextSummary;
+    let candidate = await background?.take();
+    if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip();
+    const stage = (summary: string, tail: ReplayTail) => [
+      ...(systemMessage ? [systemMessage] : []),
+      { role: 'assistant', content: `[Rolling context summary]\n${summary}` },
+      { role: 'user', content: COMPACTION_CONTINUATION },
+      ...tail,
+    ];
+    let tail: ReplayTail = [];
+    if (candidate) {
+      tail = input.messages.slice(candidate.messageCount);
+      const projected = estimateMessageTokenBreakdownForModel(stage(candidate.summaryText, tail), profile).totalTokens
+        + estimateTextTokensForModel(JSON.stringify(input.tools || []), profile.tokenizer);
+      const stale = !enabled() || candidate.routeSnapshot !== input.routeSnapshot || !validSource(candidate, input.messages);
+      // Do not persist images, private replay data or duplicate an injected durable steer.
+      const unsafe = tail[0]?.role === 'tool' || tail.some(m => typeof m.content !== 'string' || m.role === 'system')
+        || (tail.some(m => m.role === 'user') && session.history.length > candidate.baseMessageCount);
+      if (stale || unsafe || projected * calibrationFactor >= triggerTokens * 0.85) {
+        background?.settle(false, stale ? 'stale' : unsafe ? 'unsafe_tail' : 'pressure');
+        candidate = undefined;
+        tail = [];
+      }
+    }
+    const hit = !!candidate;
+    if (!candidate && !background?.limited(pool)) {
+      // A concurrent checkpoint owns its new summary; never overwrite it with an older prompt.
+      if (session.latestContextSummary !== originalSummary) return skip();
+      candidate = await prepareCompactionCandidate(source());
+    }
+    const staged = candidate ? stage(candidate.summaryText, tail) : [];
+    if (!candidate || input.abortSignal?.aborted || !validSource(candidate, input.messages)) {
+      if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip();
       recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, false);
       input.sendSSE('tool_result', {
         action: CONTEXT_COMPACTION_TOOL_NAME,
@@ -485,19 +578,12 @@ export async function maybeRunMidWorkflowCompaction(input: {
       });
       return { compacted: false, projectedTokens, triggerTokens: triggerTokens };
     }
-    const boundedSummary = compactorResult.summaryText;
+    installCompactionCandidate(candidate, tail);
+    input.messages.splice(0, input.messages.length, ...staged);
+    const boundedSummary = candidate.summaryText;
+    if (hit) background?.settle(true, 'hit');
+    input.timing?.(hit ? 'hit' : 'miss', Date.now() - started);
     recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, true);
-
-    input.messages.splice(0, input.messages.length);
-    if (systemMessage) input.messages.push(systemMessage);
-    input.messages.push({
-      role: 'assistant',
-      content: `[Rolling context summary]\n${boundedSummary}`,
-    });
-    input.messages.push({
-      role: 'user',
-      content: 'Context was compacted mid-workflow. Continue the active task directly from the summary above; do not recap the compaction to the user.',
-    });
 
     const newProjectedBreakdown = estimateMessageTokenBreakdownForModel(input.messages, profile);
     const newProjectedTokens = Math.round(newProjectedBreakdown.totalTokens * calibrationFactor);
@@ -512,7 +598,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
         phase: 'result',
         status: 'compacted',
         mode: 'mid_workflow',
-        summary_mode: compactorResult.mode || 'llm',
+        summary_mode: 'llm',
         reason,
         summary: boundedSummary,
         projected_tokens_before: projectedTokens,
@@ -525,9 +611,10 @@ export async function maybeRunMidWorkflowCompaction(input: {
         largest_messages_after: newProjectedBreakdown.largestMessages,
       },
     });
-    return { compacted: true, summaryText: boundedSummary, projectedTokens, triggerTokens: triggerTokens };
+    return { compacted: true, summaryText: boundedSummary, coveredToolResultCount: candidate.recordMeta.tool_result_count, projectedTokens, triggerTokens };
   } catch (err: any) {
     console.warn('[v2] Mid-workflow compaction failed:', err?.message || err);
+    if (!shouldCompact) return { compacted: false, projectedTokens, triggerTokens };
     if (!input.abortSignal?.aborted) recordMidWorkflowCompactionOutcome(input.sessionId, projectedTokens, false);
     input.sendSSE('tool_result', {
       action: CONTEXT_COMPACTION_TOOL_NAME,

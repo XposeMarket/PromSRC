@@ -420,6 +420,8 @@ export const PrometheusConfigSchema = z.object({
   session: z.object({
     maxMessages:            z.number().int().optional(),
     contextSelections: z.record(z.object({ mode: z.enum(['standard', 'maximum', 'custom']), tokens: z.number().int().min(1024).optional(), extendedAcknowledged: z.boolean().optional() })).optional(),
+    backgroundCompaction: z.boolean().optional(),
+    backgroundCompactionRatio: z.number().min(0.5).max(0.95).optional(),
     compactionThresholdMode: z.enum(['auto', 'manual']).optional(),
     compactionThreshold:    z.union([z.literal('auto'), z.number().min(0.4).max(0.95)]).optional(),
     memoryFlushThreshold:   z.number().min(0).max(1).optional(),

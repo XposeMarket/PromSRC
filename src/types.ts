@@ -516,6 +516,8 @@ export interface PrometheusConfig {
   session?: {
     maxMessages?: number;
     compactionThreshold?: number | 'auto';
+    backgroundCompaction?: boolean;
+    backgroundCompactionRatio?: number;
     compactionThresholdMode?: 'auto' | 'manual';
     memoryFlushThreshold?: number;
     /** Minimum real user/assistant messages before token-threshold compaction may run. */

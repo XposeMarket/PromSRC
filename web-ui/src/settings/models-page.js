@@ -377,6 +377,11 @@ function renderMemoryRows() {
     html += `<div class="sk-row sk-subrow sk-ack${ctx.ack ? '' : ' needs'}"><div class="sk-who"><span class="sk-tile warn" aria-hidden="true">${skIcon('warn')}</span><div class="sk-copy"><div class="sk-name">Uses more allowance</div><div class="sk-desc">${esc(warning)}</div></div></div>`
       + `<label class="sk-check"><input type="checkbox" data-ctx-ack${ctx.ack ? ' checked' : ''}> I understand extended context may use more allowance or cost more.</label></div>`;
   }
+  html += skRow({ label: 'Background compaction', desc: 'Uses tokens even if never needed.', control: skSwitch({ checked: ctx.backgroundCompaction, label: 'Background compaction', attrs: 'data-bg-compact' }) });
+  if (ctx.backgroundCompaction) {
+    const options = Array.from({ length: 10 }, (_, i) => 50 + i * 5);
+    html += skRow({ cls: 'sk-subrow', label: 'Start preparing', desc: 'Share of the compaction threshold', forId: 'sk-bg-ratio', control: `<select class="sk-select" id="sk-bg-ratio">${options.map(n => `<option value="${n / 100}"${n === Math.round(ctx.backgroundCompactionRatio * 100) ? ' selected' : ''}>${n}%</option>`).join('')}</select>` });
+  }
   return html;
 }
 
@@ -660,6 +665,15 @@ function loadContextState() {
   const c = contextChoices(data.profile);
   ctx = { profile: data.profile, mode: c.mode, tokens: c.selected, ack: c.selected > c.standard };
   ctx.loaded = { mode: ctx.mode, tokens: ctx.tokens };
+  ctx.backgroundCompaction = data.backgroundCompaction !== false;
+  ctx.backgroundCompactionRatio = data.backgroundCompactionRatio ?? 0.75;
+}
+
+function changePreparation(key, value) {
+  ctx[key] = value;
+  tracker.track(key, 'Background compaction', deps.getContext()[key], value);
+  deps.onChange?.();
+  render();
 }
 
 function trackContext() {
@@ -685,6 +699,7 @@ function onClick(event) {
 function onChangeEvent(event) {
   const t = event.target;
   if (t.matches('[data-reason]')) { writeReasoning(defFor(t.getAttribute('data-reason')), t.value); return; }
+  if (t.matches('#sk-bg-ratio')) return changePreparation('backgroundCompactionRatio', Number(t.value));
   if (t.matches('[data-ctx-tokens]')) { ctx.tokens = Number(t.value); trackContext(); render(); return; }
   if (t.matches('[data-ctx-ack]')) { ctx.ack = t.checked; deps.onChange?.(); render(); return; }
   if (t.matches('[data-voice]')) {
@@ -724,6 +739,7 @@ function onSeg(event) {
 
 function onSwitch(event) {
   const el = event.target;
+  if (el.matches('[data-bg-compact]')) return changePreparation('backgroundCompaction', event.detail.checked);
   if (el.matches('[data-main-fast]')) { writeFast(defFor('main'), event.detail.checked); return; }
   const brain = el.getAttribute('data-brain-toggle');
   if (brain) {
@@ -867,7 +883,8 @@ async function reloadAll() {
 
 export async function saveModelsPage() {
   const ctxChanged = tracker.has('ctx');
-  const other = tracker.keys().some((key) => key !== 'ctx');
+  const preparation = ['backgroundCompaction', 'backgroundCompactionRatio'].filter(key => tracker.has(key));
+  const other = tracker.keys().some((key) => key !== 'ctx' && !preparation.includes(key));
   if (ctxChanged && modelsSaveNote()) {
     root.querySelector('[data-ctx-ack]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     throw new Error('Tick the usage note under Memory per chat, then save.');
@@ -878,6 +895,13 @@ export async function saveModelsPage() {
     // Saved: a later failure below must not resend it or report it as unsaved.
     tracker.forget('ctx');
     ctx.loaded = { mode: ctx.mode, tokens: ctxTokens(ctx.mode) };
+  }
+  if (preparation.length) {
+    const body = Object.fromEntries(preparation.map(key => [key, ctx[key]]));
+    const result = await deps.api('/api/settings/session', { method: 'POST', body: JSON.stringify(body) });
+    if (!result?.success) throw new Error(result?.error || 'Background compaction was not saved.');
+    Object.assign(deps.getContext(), body);
+    preparation.forEach(key => tracker.forget(key));
   }
   if (other) {
     let outcome;

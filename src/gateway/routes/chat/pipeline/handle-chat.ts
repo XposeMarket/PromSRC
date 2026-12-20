@@ -40,7 +40,9 @@ import { getOllamaClient } from '../../../../agents/ollama-client';
 import { parseProviderModelRef } from '../../../../agents/model-routing.js';
 import { captureModelUsageLogCursor, readModelUsageEventsSince, resolveProviderPromptTokens } from '../../../../providers/model-usage';
 import { estimateContextCostMicros, resolveModelPricing } from '../../../../providers/model-pricing';
-import { getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
+import { BackgroundCompaction } from '../../../context/background-compaction';
+import { COMPACTION_CONTINUATION, durableFrontier, type TurnPreparation } from './compaction';
+import { getLoadedSession, getHistory, persistBackgroundResultMessage, getActiveHistoryForApiCall, getRecentToolObservationsForContext, getWorkingContextForContext, getWorkspace, setWorkspace, getCreativeMode, getCreativeReferences, getActivatedToolCategories, activateToolCategory, seedDefaultWarmToolCategories, captureToolCategoryActivationState, restoreToolCategoryActivationState, isBusinessContextEnabled, getSessionExternalAgent } from '../../../session';
 import { BrainRunBudget, type BrainRunBudgetOptions } from '../../../agents-runtime/brain-run-budget';
 import { collectRichArtifacts, extractVisualArtifactsFromMarkdown, productCarouselToArtifact } from '../../../rich-artifacts';
 import { buildTurnSourcesArtifact } from '../../../turn-sources';
@@ -247,6 +249,7 @@ export async function handleChatUntraced(
     startedAt: latencyStartAt,
     phase: 'handle_chat',
   });
+  let background: TurnPreparation | undefined;
   const toolPerformance = new ToolPerformanceTracker(turnTiming, abortSignal?.signal);
   let receiptResponse = '';
   let receiptCompleted = false;
@@ -482,6 +485,16 @@ export async function handleChatUntraced(
   const rawHistory = shouldOmitStoredHistory(executionMode)
     ? []
     : getActiveHistoryForApiCall(sessionId);
+  const frontier = durableFrontier(sessionId);
+  const recoveryTail = getLoadedSession(sessionId)?.compactionTail;
+  if (executionMode === 'interactive' && (isDirectSubagentChatTurn || !isNonMainAgentRun(executionMode, sessionId))) {
+    background = new BackgroundCompaction(sessionId, (jobId, phase, reason, tokens) => {
+      turnTiming.mark('compaction_preparation', { jobId, phase, reason, tokens, wastedTokens: phase === 'discarded' || phase === 'failed' ? tokens : 0 });
+      const message = { preparing: 'Preparing context in the background', committed: 'Prepared context applied', discarded: 'Context preparation discarded', failed: 'Context preparation unavailable' }[phase];
+      sendSSE('info', { preparationId: jobId, phase, message, actor: 'system' });
+    });
+  }
+  const timing = (outcome: string, compactionWaitMs: number) => turnTiming.mark('compaction_wait', { outcome, compactionWaitMs });
   htime('after getHistoryForApiCall');
   htime('history_loaded', { messageCount: rawHistory.length });
   const normalizedIncomingMessage = String(message || '').replace(/\s+/g, ' ').trim();
@@ -2791,6 +2804,9 @@ const creativeRoutingInstruction = 'Creative routing: Creative is a normal main-
 
   for (const msg of history) {
     messages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: msg.content });
+    if (msg === history[0] && msg.channel === 'system' && recoveryTail?.length) {
+      messages.push({ role: 'user', content: COMPACTION_CONTINUATION }, ...recoveryTail);
+    }
   }
   const creativeReferenceVisionMessage = buildCreativeReferenceVisionMessage();
   if (creativeReferenceVisionMessage) {
@@ -4018,6 +4034,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         const preflightCompact = await maybeRunMidWorkflowCompaction({
           sessionId,
           messages,
+          background, frontier, timing, tools,
           toolResults: allToolResults.slice(compactedToolResultCount),
           reasoningTrail: normalizeReasoningSummary(allReasoningSummary),
           sendSSE,
@@ -4029,7 +4046,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         compactionCheckedSinceProviderResult = true;
         if (preflightCompact.compacted) {
           midWorkflowCompactionsThisTurn++;
-          compactedToolResultCount = allToolResults.length;
+          compactedToolResultCount += preflightCompact.coveredToolResultCount ?? 0;
           observedProviderContext = undefined;
           sendSSE('info', { message: 'Context compacted. Continuing the active workflow...' });
         }
@@ -6396,6 +6413,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       const midCompact = !brainRunBudget ? await maybeRunMidWorkflowCompaction({
         sessionId,
         messages,
+        background, frontier, timing, tools,
         toolResults: allToolResults.slice(compactedToolResultCount),
         // Compaction receives only provider-safe reasoning summaries. The
         // private/raw allThinking stream remains UI-only for this turn.
@@ -6408,7 +6426,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       if (!brainRunBudget) compactionCheckedSinceProviderResult = true;
       if (midCompact.compacted) {
         midWorkflowCompactionsThisTurn++;
-        compactedToolResultCount = allToolResults.length;
+        if ('coveredToolResultCount' in midCompact) compactedToolResultCount += midCompact.coveredToolResultCount ?? 0;
         observedProviderContext = undefined;
         sendSSE('info', { message: 'Context compacted. Continuing the active workflow...' });
       }
@@ -6420,6 +6438,7 @@ Do not produce prose. Use the canonical thread tool now.` });
   }
 
   } finally {
+    background?.close();
     // Capture offers for failed/cancelled turns too. Usage is never relevance.
     // Normal finalization already captured successful turns; avoid duplicate records.
     captureUnfinishedLearningTurn?.();

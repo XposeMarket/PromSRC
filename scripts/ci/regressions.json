@@ -135,6 +135,11 @@
       "seconds": 17
     },
     {
+      "name": "Verify speculative compaction, stale fallback and interrupted tail recovery",
+      "run": "node scripts/test-background-compaction.mjs",
+      "seconds": 8
+    },
+    {
       "name": "Verify compaction anchors on provider token counts and runs before Claude's backstop clearing",
       "run": "npx tsx src/gateway/routes/chat/pipeline/compaction-provider-anchor.regression.ts",
       "seconds": 5

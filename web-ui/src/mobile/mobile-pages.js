@@ -4085,6 +4085,8 @@ function _appendMobileProcess(message, type, text, extra = null) {
     return;
   }
   if (!Array.isArray(message.processEntries)) message.processEntries = [];
+  const preparation = payload.preparationId && message.processEntries.find(row => row.extra?.preparationId === payload.preparationId);
+  if (preparation) { Object.assign(preparation, { text, extra }); return; }
   const entry = _makeProcessEntry(type, text, extra);
   if (!entry) return;
   if (_isMobileTransientReasoningTraceEntry(entry)) return;
@@ -4915,6 +4917,8 @@ function _appendMobileLiveTrace(message, type, text, { append = false, extra = n
   if (!Array.isArray(message.liveTraceEntries)) message.liveTraceEntries = [];
   const normalizedType = String(type || 'info').toLowerCase();
   const traceExtra = extra && typeof extra === 'object' ? extra : {};
+  const preparation = traceExtra.preparationId && message.liveTraceEntries.find(row => row.extra?.preparationId === traceExtra.preparationId);
+  if (preparation) { Object.assign(preparation, { text: content, extra }); return; }
   const traceAction = String(traceExtra.action || traceExtra.toolName || traceExtra.extra?.action || traceExtra.extra?.toolName || '').trim().toLowerCase();
   const compactionStatus = traceAction === 'context_compaction'
     ? String(traceExtra.status || traceExtra.extra?.status || '').trim().toLowerCase() || _mobileCompactionStatusFromText(content) || 'compacted'

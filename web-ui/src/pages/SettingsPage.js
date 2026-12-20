@@ -2339,7 +2339,7 @@ async function loadSessionCompactionSettings() {
     if (wordsEl) wordsEl.value = String(Number(s.rollingCompactionSummaryMaxWords) || 900);
     if (modelEl) modelEl.value = String(s.rollingCompactionModel || '');
     await applyGoalRoutingToForm('compactor', s?.mainChatGoals?.compactionModel || '', s?.mainChatGoals?.compactionReasoning || '');
-    window._contextSelection = s.contextProfile ? { profile: s.contextProfile, budget: s.contextBudget || {} } : null;
+    window._contextSelection = s.contextProfile ? { profile: s.contextProfile, budget: s.contextBudget || {}, backgroundCompaction: s.backgroundCompaction !== false, backgroundCompactionRatio: s.backgroundCompactionRatio ?? 0.75 } : null;
     const contextWrap = document.getElementById('settings-context-budget-summary');
     if (contextWrap) {
       contextWrap.innerHTML = renderContextSelection(s.contextProfile, s.contextBudget, 'desktop-context');

@@ -4871,7 +4871,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           if (!isCompactionPreflight) {
             _appendMobileProcess(aiTurn, 'info', messageText, evt);
             if (String(evt.type || '') === 'tool_progress') _applyMobileToolActivity(aiTurn, 'progress', evt);
-            else _appendMobileLiveTrace(aiTurn, 'info', messageText);
+            else _appendMobileLiveTrace(aiTurn, 'info', messageText, evt.preparationId ? { extra: evt } : undefined);
           }
         }
         scheduleSideRenderSoon();
