@@ -25,6 +25,7 @@ export interface PlannedChatRun {
   originPrompt?: string;
   /** Bounded recent tool activity ring. Optional for old records. */
   activity?: PlannedRunActivity[];
+  steerReceipts?: { key: string; hash: string; accepted: boolean }[];
   runtimeProgress: { source: 'declared'; activeIndex: number; updatedAt: number; items: PlannedRunItem[] };
 }
 export const PLANNED_ACTIVITY_MAX = 40;
@@ -256,6 +257,7 @@ export class PlannedChatRunStore {
       status: 'running', createdAt: prior?.createdAt || now, updatedAt: now,
       ...((resumedFromRuntimeId || prior?.resumedFromRuntimeId) ? { resumedFromRuntimeId: resumedFromRuntimeId || prior?.resumedFromRuntimeId } : {}),
       ...(origin ? { originPrompt: origin } : {}),
+      ...(prior?.steerReceipts ? { steerReceipts: prior.steerReceipts } : {}),
       ...(activity.length ? { activity } : {}),
       runtimeProgress: { source: 'declared', activeIndex: Math.max(-1, Math.min(items.length, Number(payload.activeIndex) || 0)), updatedAt: now, items: applyPlannedItemTiming(items, prior?.runtimeProgress?.items || carry?.items, now) },
     });
@@ -322,7 +324,37 @@ export class PlannedChatRunStore {
       await this.writeAsync(row);
     });
   }
-  get(runtimeId: string) { return this.read(runtimeId); }
+  async steer(runtimeId: string, clientId: string, message: string, live: (row: PlannedChatRun) => boolean, dispatch: (row: PlannedChatRun) => boolean) {
+    let status = 503;
+    await this.enqueue(runtimeId, async () => {
+      const row = await this.readAsync(runtimeId);
+      if (!row || row.id !== `chat-plan:${runtimeId}`) { status = 409; return; }
+      const key = createHash('sha256').update(JSON.stringify([row.sessionId, row.id, runtimeId, clientId])).digest('hex');
+      const hash = createHash('sha256').update(message).digest('hex');
+      const receipts = row.steerReceipts ??= [];
+      const prior = receipts.find(r => r.key === key);
+      if (prior) { status = prior.hash !== hash ? 409 : prior.accepted ? 200 : 503; return; }
+      if (row.ownerPid !== this.ownerPid || row.status !== 'running' || this.finished.has(runtimeId) || !live(row)) { status = 409; return; }
+      // Never evict an ID while this runtime can still accept a retry.
+      if (receipts.length >= 128) { status = 429; return; }
+      const receipt = { key, hash, accepted: false };
+      receipts.push(receipt);
+      await this.writeAsync(row);
+      const saved = await this.readAsync(runtimeId);
+      if (!saved?.steerReceipts?.some(r => r.key === key && r.hash === hash && !r.accepted)) return;
+      // No await between the second live check and local injection.
+      if (this.finished.has(runtimeId) || !live(row) || !dispatch(row)) return;
+      receipt.accepted = true;
+      await this.writeAsync(row);
+      status = 200;
+    });
+    return status;
+  }
+  get(runtimeId: string) {
+    const row = this.read(runtimeId);
+    if (row) delete row.steerReceipts;
+    return row;
+  }
   list(liveRuntimeIds: Set<string>, pending: PendingRequest[] = []) {
     const rows = this.rows().sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt);
     const newestRunning = new Map<string, string>();
@@ -336,7 +368,7 @@ export class PlannedChatRunStore {
     for (const row of rows) if (!newest.has(row.sessionId)) newest.set(row.sessionId, row.runtimeId);
     const superseded = new Set(rows.map(row => row.resumedFromRuntimeId).filter(Boolean));
     return rows.filter(row => !superseded.has(row.runtimeId)).map(row => {
-      const { activity, originPrompt, ...rest } = row;
+      const { activity, originPrompt, steerReceipts, ...rest } = row;
       const last = Array.isArray(activity) && activity.length ? activity[activity.length - 1] : undefined;
       return {
         ...rest,
@@ -389,6 +421,7 @@ export function listPlannedChatRuns(pending: PendingRequest[] = []) {
   return store().list(new Set(listLiveRuntimes().filter(r => r.kind === 'main_chat').map(r => r.id)), pending);
 }
 /** Exact stored lineage only. Do not scan the entire task list for each Activity page. */
+export function steerPlannedRun(...args: Parameters<PlannedChatRunStore['steer']>) { return store().steer(...args); }
 export function readActivityRun(runtimeId: string) { return store().get(runtimeId); }
 
 /** Full planned run (origin prompt + activity) for the task detail view. id may be `chat-plan:<runtimeId>`. */

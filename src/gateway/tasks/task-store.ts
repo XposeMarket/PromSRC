@@ -1321,9 +1321,9 @@ export function saveTask(task: TaskRecord): void {
   const receipts = mergeActivityReceipts(activityReceiptsByTask.get(task.id), task.activitySendReceipts);
   if (receipts.length) task.activitySendReceipts = receipts;
   writeFileAtomic(taskFilePath(task.id), JSON.stringify(task, null, 2));
-  // Verify new reservations on disk before caching: loadTask alone can mask a lost write.
-  const cached = activityReceiptsByTask.get(task.id);
-  const reservations = receipts.filter(r => r.status === 'pending' && !cached?.some(c => c.id === r.id && c.seq === r.seq));
+  // Reclaimed pending IDs may already be cached after a failed read-back.
+  // Only the file proves that this write retained the reservation.
+  const reservations = receipts.filter(r => r.status === 'pending');
   if (reservations.length) {
     const disk = JSON.parse(fs.readFileSync(taskFilePath(task.id), 'utf8')) as TaskRecord;
     if (disk.id !== task.id || !reservations.every(r => disk.activitySendReceipts?.some(c =>
