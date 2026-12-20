@@ -1,4 +1,3 @@
-import { selectProjectProfile } from '../runtime/project-profile';
 
 import { partitionInvariantToolGuidance } from './prompt-cache';
 // src/gateway/prompt-context.ts
@@ -2433,9 +2432,6 @@ export async function buildPersonalityContext(
 
   // Projects: inject context ONLY when session belongs to a project
   const projectContextBlockT2 = await projectContext();
-  const scopedUser = executionMode === 'interactive' && profile === 'default' && !isBrainMemoryTurn(sessionId)
-    ? selectProjectProfile(user, options?.routingText || messageText, projectContextBlockT2)
-    : user;
 
   const soul = loadFullMemoryProfile(workspacePath, 'SOUL.md');
 
@@ -2465,7 +2461,7 @@ export async function buildPersonalityContext(
     [
       runtimeHostContext,
       configSoul ? `[PROMETHEUS_SOUL]\n${configSoul}` : '',
-      scopedUser ? `[USER]\n${scopedUser}` : '',
+      user ? `[USER]\n${user}` : '',
       soul ? `[SOUL]\n${soul}` : '',
       business ? `[BUSINESS]\n${business}` : '',
       memory ? `[MEMORY]\n${memory}` : '',

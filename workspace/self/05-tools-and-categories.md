@@ -1,6 +1,6 @@
 # 05 — Tools & categories
 
-> Draft against 022340bc0: `buildProviderToolSurface` uses `turnContracts` for eligible interactive main requests, not explicit allowlists or source-read sessions. Use workspace_read batch_read; read_files_batch remains dispatchable. Schedule inspection keeps list/detail/history/logs/outputs; explicitly request automation_scheduling for management. Windows typed rg searches use the literal encoder and explicit-path classifier. `prometheus.tools.parallel` diagnostics_channel emits per-worker queue/dispatch milliseconds, active count at admission, limit and requested width. Policy is unchanged.
+> Draft against 022340bc0: `buildProviderToolSurface` uses `turnContracts` for eligible interactive main requests, not explicit allowlists or source-read sessions. Use workspace_read batch_read; read_files_batch remains dispatchable. Schedule listing and management use the same scheduling category and full action definitions. The projection shortens descriptions only. Windows typed rg searches use the literal encoder and explicit-path classifier. `prometheus.tools.parallel` diagnostics_channel emits per-worker queue/dispatch milliseconds, active count at admission, limit and requested width. Policy is unchanged.
 
 
 > **Last verified:** 2026-10-07 against PromSRC `a48712ccc` · **Owner area:** `src/gateway/tool-builder.ts`, `src/gateway/tools/defs/`, `src/runtime/tool-category-manifest.ts`, `src/tools/`

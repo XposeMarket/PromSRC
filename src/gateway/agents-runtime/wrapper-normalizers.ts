@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { literalCommand, literalStatements, ARGV_SUFFIX } from '../process/literal-command';
+import { literalCommand, literalStatements, stripRunPlaceholders, ARGV_SUFFIX } from '../process/literal-command';
 import path from 'path';
 import { normalizeDevSourcePatchsetArgs } from './../dev-source-patchset';
 import { hasBrowserStructuredCollectionInput } from './../browser-tools';
@@ -527,23 +527,9 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
   }
 
   if (name === 'workspace_run') {
-    // Strict-schema models (OpenAI) send every optional field, filled with an empty placeholder
-    // ("", [], {text:""}). An empty literal field means "not used": drop it before the
-    // either/or check below. Two real forms in one call still fail closed.
+    stripRunPlaceholders(args, action);
     {
-      const blank = (v: any) => v == null || (typeof v === 'string' && !v.trim());
-      const s = args.search;
-      const searchUsed = s != null && !blank(s) && !(typeof s === 'object' && !Array.isArray(s) && blank(s.text));
-      if (!searchUsed) delete args.search;
-      const emptyArgv = args.argv == null || (Array.isArray(args.argv) && args.argv.length === 0);
-      const commandUsed = !blank(args.command);
-      // status/wait/log/kill/submit never take a literal form, so a program with no arguments there is a placeholder too.
-      if (emptyArgv && (searchUsed || commandUsed || blank(args.program) || action !== 'run')) { delete args.program; delete args.argv; }
-      if (searchUsed && typeof s === 'object' && !Array.isArray(s)) {
-        args.search = { ...s };
-        for (const key of ['directory', 'glob']) if (blank(args.search[key])) delete args.search[key];
-      }
-      if (!commandUsed && (args.program != null || args.search != null)) delete args.command;
+      const commandUsed = args.command != null && !(typeof args.command === 'string' && !args.command.trim());
       // The same command written in both forms (command === program + argv) means one thing: run the literal form,
       // which passes each argument exactly and still goes through the same deny and approval checks.
       if (commandUsed && args.search == null && typeof args.program === 'string' && Array.isArray(args.argv) && args.argv.length

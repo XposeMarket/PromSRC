@@ -1,6 +1,29 @@
 // Literal forms compile to an ordinary, readable command BEFORE any permission checks.
 // Only the checked text is later consumed by the process supervisor (no side-channel argv).
 export const ARGV_SUFFIX = ' # prom:literal-argv';
+
+// Strict-schema providers fill unused alternatives with empty values. Both
+// scheduling and execution must interpret them alike. Pass a private copy.
+export function stripRunPlaceholders(args: Record<string, any>, action: string): void {
+  const blank = (v: unknown) => v == null || (typeof v === 'string' && !v.trim());
+  const s = args.search;
+  const searchUsed = !blank(s) && !(typeof s === 'object' && !Array.isArray(s) && blank(s.text));
+  if (!searchUsed) delete args.search;
+  const emptyArgv = args.argv == null || (Array.isArray(args.argv) && args.argv.length === 0);
+  if (emptyArgv && (searchUsed || !blank(args.command) || blank(args.program) || action !== 'run')) {
+    delete args.program;
+    delete args.argv;
+  }
+  if (searchUsed && typeof s === 'object' && !Array.isArray(s)) {
+    args.search = { ...s };
+    for (const key of ['directory', 'glob']) if (blank(args.search[key])) delete args.search[key];
+  }
+  if (args.program != null || args.search != null) {
+    if (blank(args.command)) delete args.command;
+    if (!args.command && (args.shell === 'powershell' || args.shell === '') && !args.elevated && !args.pty && !args.stdin && !args.visible) delete args.shell;
+  }
+}
+
 const bare = /^[A-Za-z0-9_.:/\\=+*?-]+$/;
 const programs = /^(?:git|node|rg)(?:\.exe)?$/i;
 // PowerShell recognizes typographic quotes as delimiters too; don't cross dialects here.

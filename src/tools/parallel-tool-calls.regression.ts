@@ -26,6 +26,11 @@ async function main(): Promise<void> {
   try {
     delete process.env.RIPGREP_CONFIG_PATH;
     const search = { text: 'one|two', directory: 'path with spaces', regex: true };
+    assert.ok(pair({ command: 'git status --short', argv: [], program: '', search: { text: '' } }));
+    assert.ok(isParallelSafeToolCall(runCall('npm test', { argv: [], parallel_safe: true, parallel_key: 'repo-a' })));
+    assert.equal(pair({ command: '', program: 'rg', argv: ['abc', 'src'], search: { text: '' } }), process.platform === 'win32');
+    assert.equal(pair({ command: '', program: '', argv: [], search, shell: 'powershell' }), process.platform === 'win32');
+
     assert.equal(pair({ search }), process.platform === 'win32');
     assert.equal(pair({ program: 'rg', argv: ['-n', 'one|two', 'src'] }), process.platform === 'win32');
     for (const argv of [['--pre', 'helper', 'a', '.'], ['--hostname-bin=helper', 'a', '.'], ['a', '-'], ['a'], ['-f', 'file', '.'], ['-n','a','--pre=x']]) {

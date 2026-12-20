@@ -8,7 +8,7 @@
  * actions, connector writes, approvals, and unknown tools stay serial.
  */
 import { channel } from 'node:diagnostics_channel';
-import { literalCommand, needsCleanSearchStdin } from '../gateway/process/literal-command';
+import { literalCommand, needsCleanSearchStdin, stripRunPlaceholders } from '../gateway/process/literal-command';
 
 const executionMetrics = channel('prometheus.tools.parallel');
 
@@ -146,8 +146,9 @@ export const DEFAULT_RUN_YIELD_MS = 30_000;
 function shellOperation(call: ParallelToolCall): { kind: 'run' | 'start' | 'wait' | 'other'; resource: string; readOnly?: boolean } | null {
   const name = String(call?.name || '').trim();
   if (name !== 'workspace_run' && name !== 'terminal') return null;
-  const args = toolArgs(call);
+  const args = { ...toolArgs(call) };
   const action = String(args.action || (args.mode === 'background' ? 'start' : 'run')).toLowerCase();
+  stripRunPlaceholders(args, action);
   if (action === 'wait') {
     const runId = String(args.runId || args.process_id || '').trim();
     return { kind: 'wait', resource: runId };

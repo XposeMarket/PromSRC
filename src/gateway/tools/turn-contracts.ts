@@ -1,6 +1,7 @@
 // Provider-facing projections only. Authoritative schemas, dispatch, allowlists,
 // permission checks and replay use their existing contracts.
 const brief: Record<string, string> = {
+  read_files_batch: 'Batch file reads. Prefer workspace_read action batch_read when available. Follow returned continuations.',
   workspace_read: 'Read path by start_line/num_lines or batch_read files:[{filename,start_line?,num_lines?}]. Search by pattern. Follow returned continuations.',
   workspace_edit: 'Native edits. Use find_replace for exact changes or patchset for ordered edits. Create complete files in one call when possible.',
   workspace_run: 'Required action: run for bounded commands, start for persistent processes. Wait on a returned runId rather than polling. Outside workspace: approval by default; Lite retains hard blocks.',
@@ -29,32 +30,15 @@ const hints: Record<string, Record<string, string>> = {
   },
 };
 
-export function scheduleInspection(text: string): boolean {
-  return /\b(?:list|inspect|show|view|check|read|history|status|logs?|outputs?)\b/i.test(text)
-    && /\b(?:schedules?|scheduled jobs?|cron|automations?)\b/i.test(text)
-    && !/\b(?:create|add|set|change|edit|update|patch|pause|enable|disable|resume|delete|remove|run|start|stop|cancel|heartbeat|reschedule|fix|restart)\b/i.test(text);
-}
-
-export function turnContracts(tools: any[], inspectSchedules = false): any[] {
-  const hasReader = tools.some(t => t.function?.name === 'workspace_read');
-  const output: any[] = [];
-  for (const tool of tools) {
+export function turnContracts(tools: any[]): any[] {
+  return tools.map(tool => {
     const fn = tool.function;
     const name = fn?.name;
-    if (hasReader && name === 'read_files_batch') continue;
-    if (inspectSchedules && ['schedule_job_patch', 'update_heartbeat', 'schedule_job_stuck_control'].includes(name)) continue;
-    if (inspectSchedules && name === 'schedule_job') {
-      const { limit } = fn.parameters.properties;
-      output.push({ ...tool, function: { ...fn, description: 'List schedules. For management explicitly request automation_scheduling to expand this compact view.',
-        parameters: { ...fn.parameters, properties: { action: { type: 'string', enum: ['list'] }, limit } } } });
-      continue;
-    }
-    if (!Object.hasOwn(brief, name)) { output.push(tool); continue; }
+    if (!Object.hasOwn(brief, name)) return tool;
     const properties = { ...fn.parameters.properties };
     for (const [key, description] of Object.entries(hints[name] || {})) {
       if (properties[key]) properties[key] = { ...properties[key], description };
     }
-    output.push({ ...tool, function: { ...fn, description: brief[name], parameters: { ...fn.parameters, properties } } });
-  }
-  return output;
+    return { ...tool, function: { ...fn, description: brief[name], parameters: { ...fn.parameters, properties } } };
+  });
 }

@@ -35,6 +35,7 @@ function snapshot(overrides: Partial<PersonalityContextSnapshot>): PersonalityCo
 type RenderOpts = {
   executionMode?: string;
   historyLength?: number;
+  message?: string;
   profile?: 'teach_mode';
   extraCats?: Set<string>;
   snap: PersonalityContextSnapshot;
@@ -44,7 +45,7 @@ async function render(workspacePath: string, sessionId: string, opts: RenderOpts
   return buildPersonalityContext(
     sessionId,
     workspacePath,
-    'Continue the assignment.',
+    opts.message ?? 'Continue the assignment.',
     opts.executionMode ?? 'interactive',
     opts.historyLength ?? 3,
     skillsManager,
@@ -68,7 +69,8 @@ function countOf(text: string, needle: string): number {
 async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prom-prefix-stability-'));
   try {
-    fs.writeFileSync(path.join(root, 'USER.md'), 'USER_PROFILE_FIXTURE');
+    const rule = 'Production: Ask me first before publishing any release.';
+    fs.writeFileSync(path.join(root, 'USER.md'), `USER_PROFILE_FIXTURE\n## projects\n- [m:one] Aurora: app.\n- [m:two] ${rule} ${'Additional release guidance. '.repeat(10)}\n- [m:three] Vega: app.`);
     fs.writeFileSync(path.join(root, 'SOUL.md'), 'SOUL_PROFILE_FIXTURE');
     fs.writeFileSync(path.join(root, 'MEMORY.md'), 'MEMORY_PROFILE_FIXTURE');
 
@@ -79,6 +81,12 @@ async function main(): Promise<void> {
 
     // Tier 2 (subsequent turn): tool activation and roster change, durable profile fixed.
     const t2A = splitPrompt(await render(root, 'prefix_t2', { historyLength: 3, snap: snapshot({ activatedToolCategories: toolsA, subagentsRosterBlock: rosterA }) }));
+    for (const message of ['publish Aurora', 'port Aurora to Vega']) {
+      const { stable } = splitPrompt(await render(root, 'prefix_t2', { message, snap: snapshot({ activatedToolCategories: toolsA }) }));
+      assert.ok(stable.includes(rule), 'project requests must retain release constraints');
+      assert.equal(stable, t2A.stable, 'request text must not reshape the durable profile');
+    }
+
     const t2B = splitPrompt(await render(root, 'prefix_t2', { historyLength: 3, snap: snapshot({ activatedToolCategories: toolsB, subagentsRosterBlock: rosterB }) }));
     assert.equal(t2A.stable, t2B.stable, 'Tier2 stable prefix must not change with tool activation or roster');
     assert.ok(!t2A.stable.includes(rosterA), 'Tier2 roster must not be in stable prefix');

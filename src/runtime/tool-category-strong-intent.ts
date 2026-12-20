@@ -111,6 +111,7 @@ const RULES: StrongRule[] = [
   {
     category: 'automation_scheduling',
     patterns: [
+      /\b(?:show|list|inspect|check|view)\s+(?:(?:me|my|the|all|our)\s+){0,3}(?:scheduled jobs?|schedules)\b/,
       /\b(?:every|each)\s+(?:day|morning|night|evening|afternoon|weekday|week|month|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b[^.!?\n]{0,40}\b(?:at|around|by)\s+\d/,
       /\b(?:run|post|send|check|do)\b[^.!?\n]{0,40}\b(?:daily|weekly|hourly|monthly|every weekday)\b/,
       /\b(?:schedule (?:a|the|this|that|it)\s+(?:job|task|run|report|check)|scheduled job|recurring (?:job|task|schedule)|cron job)\b/,
