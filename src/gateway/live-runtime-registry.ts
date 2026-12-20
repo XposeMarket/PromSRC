@@ -105,6 +105,7 @@ export interface LiveRuntimeSnapshot {
 }
 
 export interface RuntimeSteerEvent {
+  recipientRuntimeId?: string;
   id: string;
   sessionId: string;
   message: string;
@@ -1214,6 +1215,7 @@ export function addPendingRuntimeSteer(
     return { ok: false, runtime: toSnapshot(record), error: 'Steer message is empty.' };
   }
   const event: RuntimeSteerEvent = {
+    ...(input.recipientRuntimeId ? { recipientRuntimeId: input.recipientRuntimeId } : {}),
     id: String(input.id || crypto.randomUUID()),
     sessionId: String(input.sessionId || record.sessionId || '').trim(),
     message: message || `User sent ${attachments.length + attachmentPreviews.length} attachment(s) as a live steer.`,
@@ -1287,7 +1289,7 @@ export function markRuntimeSteersDelivered(events: RuntimeSteerEvent[]): void {
   }
 }
 
-export function consumePendingRuntimeSteersForSession(sessionId: string, limit = 4): RuntimeSteerEvent[] {
+export function consumePendingRuntimeSteersForSession(sessionId: string, limit = 4, consumerRuntimeId?: string): RuntimeSteerEvent[] {
   const sid = String(sessionId || '').trim();
   if (!sid) return [];
   const out: RuntimeSteerEvent[] = [];
@@ -1299,21 +1301,25 @@ export function consumePendingRuntimeSteersForSession(sessionId: string, limit =
       && sid === `task_${record.taskId}`;
     if (!isChatMatch && !isTaskMatch) continue;
     const queue = Array.isArray(record.pendingSteers) ? record.pendingSteers : [];
-    while (queue.length && out.length < limit) {
-      const event = queue.shift();
-      if (event) out.push(event);
+    const before = out.length;
+    for (let i = 0; i < queue.length && out.length < limit;) {
+      const event = queue[i];
+      if (event.recipientRuntimeId && event.recipientRuntimeId !== consumerRuntimeId) { i++; continue; }
+      out.push(event);
+      queue.splice(i, 1);
     }
-    if (out.length) {
+    const consumed = out.length - before;
+    if (consumed) {
       record.pendingSteers = queue;
       record.updatedAt = Date.now();
       record.checkpoint = {
         ...(record.checkpoint || {}),
         pendingSteerCount: queue.length,
-        consumedSteerCount: Number(record.checkpoint?.consumedSteerCount || 0) + out.length,
+        consumedSteerCount: Number(record.checkpoint?.consumedSteerCount || 0) + consumed,
         lastConsumedSteerAt: Date.now(),
         updatedAt: Date.now(),
       };
-      persistRuntime(toSnapshot(record), 'steer_consumed', { consumed: out.length });
+      persistRuntime(toSnapshot(record), 'steer_consumed', { consumed });
     }
     if (out.length >= limit) break;
   }

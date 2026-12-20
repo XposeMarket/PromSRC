@@ -705,8 +705,10 @@ router.get('/api/background', (req, res) => {
 });
 
 router.get('/api/background/:id/status', (req, res) => {
-  const { backgroundStatus } = getTaskRunnerRuntime();
-  const status = backgroundStatus(String(req.params.id || ''));
+  // The agent sheet renders the assignment, so this UI route carries the full
+  // prompt; model tool polls use backgroundStatus (preview only).
+  const { backgroundUiStatus } = getTaskRunnerRuntime();
+  const status = backgroundUiStatus(String(req.params.id || ''));
   if (!status) { res.status(404).json({ success: false, error: 'Background task not found' }); return; }
   res.json({ success: true, status });
 });
