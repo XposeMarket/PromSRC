@@ -1368,6 +1368,10 @@ export class CronScheduler {
       }
       const nextRunTime = new Date(job.nextRun).getTime();
       if (!Number.isFinite(nextRunTime) || nextRunTime > now.getTime()) continue;
+      // Only `skip` jobs drop the slots missed while the gateway was down. run_once
+      // (the default) and run_all stay due, so the first tick catches them up through
+      // planDueSlots with the same cap, slot dedupe and run-log metadata as any misfire.
+      if ((job.misfire_policy || 'run_once') !== 'skip') continue;
       job.nextRun = applyDeterministicStagger(
         getNextRun(job.schedule, now, job.tz).toISOString(),
         job.id,

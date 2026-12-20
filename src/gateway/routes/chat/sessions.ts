@@ -22,7 +22,7 @@ import {
   resolveProviderPromptTokens,
   type ModelUsageEvent,
 } from '../../../providers/model-usage';
-import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, saveSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, setSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
+import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, saveSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, sessionReadEvent, setSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
@@ -583,7 +583,7 @@ router.post('/api/sessions/:id/read', requireSafeSessionParam, (req, res) => {
     const rendered = getSession(id).history.find((msg) => req.body?.messageId ? msg.messageId === req.body.messageId : msg.timestamp === req.body?.readAt);
     if (!rendered || !(Number(rendered.timestamp) > 0) || !Number.isFinite(readAt) || readAt <= 0) { res.status(400).json({ error: 'Rendered message required' }); return; }
     const summary = markSessionReadForMobile(id, Math.min(readAt, Number(rendered.timestamp)));
-    broadcastWS({ type: 'session_read', sessionId: id, readAt: summary?.mobileLastReadAt || readAt });
+    if (summary) broadcastWS(sessionReadEvent(id, summary));
     res.json({ success: true, session: summary });
   } catch (e) {
     console.error('[/api/sessions/:id/read POST] Error:', e);
@@ -600,6 +600,7 @@ router.post('/api/sessions/:id/mobile-read', requireSafeSessionParam, (req, res)
     }
     const readAt = Number.isFinite(Number(req.body?.readAt)) ? Number(req.body.readAt) : Date.now();
     const summary = markSessionReadForMobile(id, readAt);
+    if (summary) broadcastWS(sessionReadEvent(id, summary));
     res.json({ success: true, session: summary });
   } catch (e: any) {
     console.error('[/api/sessions/:id/mobile-read POST] Error:', e);
@@ -615,6 +616,7 @@ router.post('/api/sessions/:id/mobile-unread', requireSafeSessionParam, (req, re
       return;
     }
     const summary = markSessionUnreadForMobile(id);
+    if (summary) broadcastWS(sessionReadEvent(id, summary));
     res.json({ success: true, session: summary });
   } catch (e: any) {
     console.error('[/api/sessions/:id/mobile-unread POST] Error:', e);
