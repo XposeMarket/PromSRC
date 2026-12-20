@@ -3767,7 +3767,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         || mainPlanDock?.classList?.contains('is-open')
         || backgroundSpawnDock?.classList?.contains('is-open');
       const clearance = hasExpandedSurface || connectionHeight || queuedHeight ? 78 : (runtimeDockHeight ? 46 : 34);
-      const live = page.querySelector('.pm-task-live-dock:not([hidden])');
+      const live = page.querySelector('.pm-task-live-dock:not([hidden]):not(.is-inline)');
       const liveHeight = live ? Math.ceil(live.getBoundingClientRect().height) + 8 : 0;
       const liveExtra = page.classList.contains('pm-task-live-shared') ? Math.max(0, liveHeight - Math.max(runtimeDockHeight, goalHeight)) : liveHeight;
       const space = Math.max(170 + liveExtra, height + liveExtra + queuedHeight + stackedGoalHeight + toolProgressHeight + runtimeSurfaceHeight + connectionHeight + clearance);

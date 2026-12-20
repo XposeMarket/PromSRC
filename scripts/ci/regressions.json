@@ -695,6 +695,7 @@
     {
       "name": "Verify mobile voice motion and realtime resilience",
       "run": [
+        "node scripts/test-voice-quiet-boundary.mjs",
         "node scripts/test-mobile-voice-motion-orb.mjs",
         "node scripts/test-mobile-realtime-transient-disconnect.mjs"
       ],

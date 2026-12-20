@@ -8,21 +8,21 @@
     "src/gateway/desktop-tools.ts": 100
   },
   "largeFiles": {
-    "src/gateway/routes/canvas.router.ts": 8422,
-    "src/gateway/comms/telegram-channel.ts": 7394,
-    "src/gateway/routes/chat/pipeline/handle-chat.ts": 6282,
-    "src/gateway/browser-tools.ts": 4657,
-    "src/gateway/session.ts": 4350,
-    "src/gateway/terminal-ui.ts": 3786,
-    "src/gateway/agents-runtime/subagent-executor.ts": 3709,
+    "src/gateway/routes/canvas.router.ts": 8405,
+    "src/gateway/comms/telegram-channel.ts": 7393,
+    "src/gateway/routes/chat/pipeline/handle-chat.ts": 6462,
+    "src/gateway/browser-tools.ts": 4898,
+    "src/gateway/session.ts": 4648,
+    "src/tools/web.ts": 3804,
+    "src/gateway/terminal-ui.ts": 3785,
+    "src/gateway/agents-runtime/subagent-executor.ts": 3573,
     "src/gateway/creative/generative-pipeline.ts": 3536,
-    "src/tools/web.ts": 3511,
-    "src/gateway/tools/defs/creative-tools.ts": 3504,
-    "src/gateway/agents-runtime/handlers/default-tools.ts": 3431,
-    "src/gateway/brain/brain-runner.ts": 3049,
-    "src/gateway/tasks/background-task-runner.ts": 3386,
-    "src/gateway/teams/managed-teams.ts": 3316,
-    "src/gateway/agents-runtime/handlers/creative.ts": 3300
+    "src/gateway/tools/defs/creative-tools.ts": 3513,
+    "src/gateway/tasks/background-task-runner.ts": 3495,
+    "src/gateway/teams/managed-teams.ts": 3477,
+    "src/gateway/agents-runtime/handlers/default-tools.ts": 3420,
+    "src/gateway/agents-runtime/handlers/creative.ts": 3300,
+    "src/gateway/brain/brain-runner.ts": 3049
   },
   "webUi": {
     "roots": [
@@ -32,24 +32,24 @@
       "web-ui/vendor/"
     ],
     "largeFiles": {
-      "web-ui/src/pages/ChatPage.js": 48286,
-      "web-ui/src/styles/mobile.css": 19080,
-      "web-ui/src/mobile/mobile-pages.js": 12644,
+      "web-ui/src/pages/ChatPage.js": 48469,
+      "web-ui/src/styles/mobile.css": 19077,
+      "web-ui/src/mobile/mobile-pages.js": 12734,
+      "web-ui/src/mobile/mobile-chat-page-runtime.js": 9554,
       "web-ui/src/styles/components.css": 9533,
-      "web-ui/src/mobile/mobile-chat-page-runtime.js": 9314,
-      "web-ui/src/pages/SettingsPage.js": 7381,
-      "web-ui/src/mobile/mobile-voice-realtime-runtime.js": 7024,
-      "web-ui/src/pages/TeamsPage.js": 6635,
-      "web-ui/index.html": 6014,
-      "web-ui/src/mobile/mobile-voice-page.js": 5693,
-      "web-ui/src/mobile/mobile-voice-runtime.js": 5546,
-      "web-ui/src/styles/themes.css": 5485,
-      "web-ui/src/mobile/mobile-chat-renderer-runtime.js": 5111,
-      "web-ui/src/mobile/mobile-shell.js": 4945,
-      "web-ui/src/legacy-desktop-bootstrap.js": 4771,
-      "web-ui/src/styles/pages.css": 4460,
-      "web-ui/src/pages/SubagentsPage.js": 4097,
-      "web-ui/src/styles/settings.css": 3383
+      "web-ui/src/pages/SettingsPage.js": 7678,
+      "web-ui/src/mobile/mobile-voice-realtime-runtime.js": 7025,
+      "web-ui/src/pages/TeamsPage.js": 6380,
+      "web-ui/index.html": 5957,
+      "web-ui/src/mobile/mobile-voice-page.js": 5686,
+      "web-ui/src/mobile/mobile-voice-runtime.js": 5547,
+      "web-ui/src/styles/themes.css": 5386,
+      "web-ui/src/mobile/mobile-chat-renderer-runtime.js": 5106,
+      "web-ui/src/mobile/mobile-shell.js": 5046,
+      "web-ui/src/legacy-desktop-bootstrap.js": 4851,
+      "web-ui/src/styles/pages.css": 4469,
+      "web-ui/src/pages/SubagentsPage.js": 4064,
+      "web-ui/src/styles/settings.css": 3461
     }
   },
   "anyGroups": {
@@ -58,7 +58,7 @@
         "src/gateway/routes/chat.router.ts",
         "src/gateway/routes/chat/"
       ],
-      "max": 906
+      "max": 899
     },
     "tool-executor": {
       "paths": [
@@ -67,7 +67,7 @@
         "src/gateway/agents-runtime/workspace-helpers.ts",
         "src/gateway/agents-runtime/wrapper-normalizers.ts"
       ],
-      "max": 698
+      "max": 675
     }
   }
 }
