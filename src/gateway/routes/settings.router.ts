@@ -21,6 +21,7 @@ import { getCredentialHandler } from '../../security/credential-handler';
 import { hasReasoningCapabilityPolicy, normalizeReasoningEffort, normalizeSpeed } from '../../providers/reasoning-capabilities';
 import { resolveConfiguredAgentModel } from '../../agents/model-routing.js';
 import { EXTRA_SEARCH_PROVIDERS, searchProviderCatalog } from '../../tools/search-provider-registry.js';
+import { clearProblemReports, dismissProblemReport, getProblemReportMode, groupProblemReports, readProblemReports, setProblemReportMode } from '../diagnostics/problem-reports';
 
 /** Copy new extra-provider credential fields from a request body. Masked/blank keys keep the stored value; url fields accept '' to clear. */
 function pickExtraSearchFields(body: any): Record<string, string> {
@@ -199,6 +200,49 @@ export function initSettingsRouter(deps: { requireGatewayAuth: any }): void {
   _requireGatewayAuth = deps.requireGatewayAuth;
 }
 const requireGatewayAuth = (...args: any[]) => _requireGatewayAuth ? _requireGatewayAuth(...args) : (sharedRequireGatewayAuth as any)(...args);
+router.get('/api/problem-reports', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const workspacePath = getConfig().getWorkspacePath();
+    const reports = readProblemReports(workspacePath);
+    res.json({ mode: getProblemReportMode(), total: reports.length, groups: groupProblemReports(reports) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch('/api/problem-reports', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const workspacePath = getConfig().getWorkspacePath();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const actions = ['mode', 'dismiss', 'clear'].filter((key) => Object.prototype.hasOwnProperty.call(body, key));
+    if (actions.length !== 1) {
+      res.status(400).json({ error: 'Provide exactly one of: mode, dismiss, or clear.' });
+      return;
+    }
+    if (actions[0] === 'mode') setProblemReportMode(body.mode);
+    else if (actions[0] === 'dismiss') {
+      const id = typeof body.dismiss === 'string' ? body.dismiss.trim() : '';
+      if (!id) {
+        res.status(400).json({ error: 'dismiss must be a report id.' });
+        return;
+      }
+      if (!dismissProblemReport(workspacePath, id)) {
+        res.status(404).json({ error: 'Problem report not found.' });
+        return;
+      }
+    } else if (body.clear === true) clearProblemReports(workspacePath);
+    else {
+      res.status(400).json({ error: 'clear must be true.' });
+      return;
+    }
+    const reports = readProblemReports(workspacePath);
+    res.json({ mode: getProblemReportMode(), total: reports.length, groups: groupProblemReports(reports) });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 // ─── Settings API ────────────────────────────────────────────────────────────────
 

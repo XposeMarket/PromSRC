@@ -8,6 +8,7 @@ import fs from 'fs';
 import { hookBus } from './hooks';
 import { SkillsManager } from './skills-runtime/skills-manager';
 import { getConfig, getAgents } from '../config/config';
+import { getProblemReportMode } from './diagnostics/problem-reports';
 import { getActivatedSkillIds, getActivatedSkillResources, getActivatedToolCategories, isBusinessContextEnabled } from './session';
 import {
   getAutomaticMemorySearchWorkerStatus,
@@ -54,6 +55,12 @@ import { EXTRA_SEARCH_PROVIDERS, EXTRA_SEARCH_ALL_FIELDS } from '../tools/search
 import { DIRECT_TEAM_CATEGORY_POLICY, DIRECT_TEAM_CORE_POLICY } from '../runtime/retired-tool-migrations';
 import { isBackgroundSpawnWorkerSession } from './chat/tool-dispatch-policy';
 import { buildCoreToolsLine, type ToolsContextAudience } from '../runtime/role-instructions';
+
+export function buildProblemReportInstruction(mode: 'off' | 'on_request' | 'auto'): string {
+  if (mode === 'on_request') return '\n\n[TOOL PROBLEM REPORTS] Only report tool problems when the user asks.';
+  if (mode === 'auto') return '\n\n[TOOL PROBLEM REPORTS] Use report_tool_problem right after a Prometheus tool fails, returns a wrong result, or a Prometheus capability you looked for is missing. Report once per problem, then continue. Never report user code, user content, secrets, or another tool payload.';
+  return '';
+}
 
 function buildPromptRuntimeHostContext(workspacePath: string): string {
   const gpu = readCachedGpuInfo();
@@ -1263,7 +1270,7 @@ SEARCH MODES: quick(default)=fast focused retrieval; deep=broad recall; project=
 
   automations: `AUTOMATIONS: activate automations for schedule_job(action:"list"|"create"|"update"|"pause"|"resume"|"delete"|"run_now"), schedule_job_detail/history/log_search/outputs/patch/stuck_control, and automation_dashboard. These tools inspect, create, and repair scheduled runs; confirm before mutating existing jobs. prometheus_thread_ops controls other first-class Prometheus chat sessions: list/find/search include active and settled chats by default and mark settled state; use state="active" or state="settled" to narrow results, then action=reopen to return a settled chat to the active view without changing its history. It also supports read/create/create_many/send/steer/interrupt/rename/pin/follow. Every new create/create_many call must choose exactly one route: launch_mode="ping" creates and notifies on detached completion; launch_mode="forget" creates and stays silent; launch_mode="supervise" creates a Goal target and runs a hidden persistent supervisor loop that waits between target idle events, reviews the full evidence packet, and reports only terminal verification/blocker/failure. Creation only confirms acceptance/queueing, never a reply or completion. New threads inherit current Main Chat unless the user asks for a model route; then pass provider_id, exact model, and optional reasoning_effort/account_id on create/create_many, which creates a sticky route for only that target chat. prometheus_audit_ops is read-only evidence reconstruction for interruptions: inspect recent_sessions, timelines, recovery candidates, and recovery briefs first; then verify live Goal/request state and resume only through existing prometheus_thread_ops, prometheus_request_ops, or Goal recovery. Never use audit evidence to assume a started tool completed or to duplicate a recovery. prometheus_request_ops lists/finds/reads durable dev edits, approvals, proposals, and questions; when the user says work was cut off, call recovery_candidates, inspect the exact request, then recover the existing approved dev edit in its original owner thread. Recovery never approves or marks changes live. Use create_many only for genuinely independent first-class threads, and put the explicit launch_mode on each thread item when their notification/supervision behavior differs. These are Prometheus sessions, not subagents or Codex threads. Prompts and new-thread objectives must be self-contained for a fresh session.`,
 
-  runtime_admin: `RUNTIME ADMIN: diagnostic_packet builds a bounded incident/evidence packet, system_diagnostics reports Prometheus runtime health and configuration state, and gateway_restart performs a controlled gateway restart. Use for runtime diagnosis, incident recovery, or an explicitly requested restart. Treat restart as a consequential operation: verify the target and preserve/review the recovery checkpoint before reporting success.`,
+  runtime_admin: `RUNTIME ADMIN: diagnostic_packet builds a bounded incident/evidence packet, system_diagnostics reports Prometheus runtime health and configuration state, problem_reports lists, dismisses, or clears local agent tool-problem reports, and gateway_restart performs a controlled gateway restart. Use for runtime diagnosis, incident recovery, or an explicitly requested restart. Treat restart as a consequential operation: verify the target and preserve/review the recovery checkpoint before reporting success.`,
 
   external_apps: `EXTERNAL APPS: activate external_apps for connector_list and wrapper-first connected app tools. connector_list inventories available connectors and connection status. For X/Twitter and xAI/Grok use x_search_ops, x_posts, x_users, x_lists, x_dm, and x_admin. For Vercel use vercel_ops. Other connected app tools may still appear directly from their connectors. Check connector_list first when connection status matters.`,
 
@@ -1383,7 +1390,7 @@ const TOOL_CATEGORY_MATCH_HINTS: Record<string, string> = {
   automation_tasks: 'inspect, start, control, monitor, or retrieve outputs from background tasks and automation executions.',
   automation_recovery: 'reconstruct and recover interrupted, stalled, failed, or approval-pending Prometheus requests and runs.',
   automation_sessions: 'create, find, read, send to, steer, interrupt, rename, pin, or follow Prometheus sessions and threads.',
-  runtime_admin: 'use diagnostic_packet, system_diagnostics, or gateway_restart for Prometheus runtime diagnostics, incident recovery, and controlled restart operations.',
+  runtime_admin: 'use diagnostic_packet, system_diagnostics, problem_reports, or gateway_restart for Prometheus runtime diagnostics, local agent problem reports, incident recovery, and controlled restart operations.',
   prometheus_source_read: 'inspect Prometheus app/source files with dev_source_read plus shared search_files/read_files_batch/file_tree helpers for src/ and web-ui/.',
   prometheus_source_write: 'edit Prometheus app/source files after approval with dev_source_edit; use request_dev_source_edit or an approved code_change proposal first.',
   integration_admin: 'connect, configure, authorize, or diagnose connectors, MCP servers, APIs, and plugins with connection_ops, mcp_server_manage, secure_access, and plugin_ops; webhook_manage configures the core webhook endpoint and GitHub/Stripe/Slack provider webhooks. Custom webhook endpoints and trigger rules use trigger_ops in automation_tasks.',
@@ -1497,6 +1504,8 @@ function buildToolsContextUncached(activatedCategories: Set<string>, options?: {
     .join(' | ');
 
   const workspaceToolMode = getWorkspaceToolMode(getConfig().getConfig());
+  const problemReportMode = getProblemReportMode();
+  const problemReportInstruction = buildProblemReportInstruction(problemReportMode);
   // When a workspace category is active its full policy (FILES/SHELL or the
   // terminal-first policy) is appended below, so the short pre-activation
   // routing lines would only repeat it.
@@ -1605,7 +1614,7 @@ ${teamsRouting}${modelRouting}${backgroundHint}`;
       toolSearchHint = `\n\n[TOOL_SEARCH] Connected apps/MCP/composites reachable without activating a category: ${summary}. Use tool_search({query}) then tool_call({name, arguments}). Loaded connector wrappers (connector_<app>, x_*, vercel_ops) can be called directly.`;
     }
   } catch { /* optional */ }
-  const baseMenu = `${menu}${activeCategoryHint}${toolSearchHint}\n\n${TOOL_BLOCKS.parallelism}\n\n${TOOL_BLOCKS.skills}`;
+  const baseMenu = `${menu}${activeCategoryHint}${toolSearchHint}${problemReportInstruction}\n\n${TOOL_BLOCKS.parallelism}\n\n${TOOL_BLOCKS.skills}`;
 
   if (activatedCategories.size === 0) return baseMenu;
 
@@ -1657,6 +1666,7 @@ export function buildToolsContext(activatedCategories: Set<string>, options?: { 
     .filter(Boolean)
     .sort();
   const workspaceToolMode = getWorkspaceToolMode(getConfig().getConfig());
+  const problemReportMode = getProblemReportMode();
   let searchFingerprint: Record<string, unknown> = {};
   try {
     const search = (getConfig().getConfig() as any)?.search || {};
@@ -1674,6 +1684,7 @@ export function buildToolsContext(activatedCategories: Set<string>, options?: { 
     categories,
     audience,
     workspaceToolMode,
+    problemReportMode,
     instructionIntents: options?.instructionIntents || null,
     search: searchFingerprint,
     publicDistribution: isPublicDistributionBuild(),

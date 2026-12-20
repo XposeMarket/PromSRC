@@ -98,6 +98,7 @@ const LOCAL_WRITE_TOOLS = new Set([
   'memory_accept_claim', 'memory_reject_claim', 'memory_supersede_record', 'memory_consolidate',
   'write_entity', 'append_entity_event', 'set_agent_model',
   'edit_proposal', 'create_composite', 'edit_composite', 'skill_candidate_submit',
+  'report_tool_problem',
   'schedule_job_stuck_control',
 ]);
 
@@ -194,6 +195,7 @@ interface ActionToolCapabilities {
  *   stored state (internal_watch list, thread supervision_wait) is a write.
  */
 const ACTION_TOOL_CAPABILITIES: Readonly<Record<string, ActionToolCapabilities>> = Object.freeze({
+  problem_reports: { read: ['list'], write: ['dismiss'], destructive: ['clear'] },
   prometheus_thread_ops: {
     read: ['list', 'find', 'search', 'read', 'status', 'supervisions', 'list_projects'],
     // supervision_wait leases the pending review and updates its counters.

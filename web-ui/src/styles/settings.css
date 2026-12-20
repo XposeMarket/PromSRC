@@ -354,6 +354,75 @@
   background: var(--panel-2);
 }
 
+#settings-modal .settings-diagnostics-heading {
+  justify-content: space-between;
+}
+
+#settings-modal .settings-problem-reports-list {
+  display: grid;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+#settings-modal .settings-problem-report-group {
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+
+#settings-modal .settings-problem-report-group-title,
+#settings-modal .settings-problem-report-meta,
+#settings-modal .settings-problem-report-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#settings-modal .settings-problem-report-group-title {
+  padding: 11px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+  font-size: 12px;
+}
+
+#settings-modal .settings-problem-report-group-title span,
+#settings-modal .settings-problem-report-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#settings-modal .settings-problem-report {
+  padding: 13px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+#settings-modal .settings-problem-report:last-child {
+  border-bottom: 0;
+}
+
+#settings-modal .settings-problem-report p {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 10px;
+  margin: 9px 0 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#settings-modal .settings-problem-report p strong {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+#settings-modal .settings-problem-report-actions {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
 #settings-modal .settings-appearance-panel {
   padding: 14px 16px 16px;
 }
@@ -3220,6 +3289,17 @@
 
   #settings-modal .smh-row[hidden],
   #settings-modal .smh-sec[hidden] { display: none; }
+
+  #settings-modal .settings-problem-report p {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+
+  #settings-modal .settings-problem-report-actions .sk-btn {
+    min-height: 42px;
+    flex: 1 1 0;
+  }
+
   #settings-modal .smh-row:last-child { border-bottom: 0; }
   #settings-modal .smh-row:active { background: color-mix(in srgb, var(--text) 7%, transparent); }
 

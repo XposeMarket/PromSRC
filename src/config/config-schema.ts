@@ -490,6 +490,10 @@ export const PrometheusConfigSchema = z.object({
       autoReview: z.boolean().optional(),
     }).optional(),
   }).passthrough().optional(),
+  problem_reports: z.object({
+    mode: z.enum(['off', 'on_request', 'auto']).optional(),
+  }).optional(),
+
   voice: z.object({
     transcriptionChoice: z.object({ version:z.literal(1), mode:z.enum(['openai','xai','auto']), revision:z.string().min(1).max(80) }).nullable().optional().catch(undefined),
     // Legacy agent settings remain readable while voice.defaults is rolled out.
