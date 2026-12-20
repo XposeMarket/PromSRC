@@ -14,7 +14,13 @@ export const chatHandoff = {
   },
 };
 
-export function voiceResult(sessionId: string, requestId: string, rows: readonly any[], finalText: string) {
+type VoiceHistoryRow = import('../../../session').ChatMessage & {
+  clientRequestId?: string;
+  workflowPart?: string;
+  workflowGroupId?: string;
+};
+
+export function voiceResult(sessionId: string, requestId: string, rows: readonly VoiceHistoryRow[], finalText: string) {
   const row = rows.find(item => item.role === 'assistant' && item.clientRequestId === requestId && (
     item.messageId === `assistant:${requestId}` || (item.workflowPart === 'interruption_response' && item.workflowGroupId && item.messageId === `${item.workflowGroupId}:continuation`)
   ));
