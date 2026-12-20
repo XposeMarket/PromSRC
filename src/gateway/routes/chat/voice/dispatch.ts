@@ -139,6 +139,8 @@ import {
   type RuntimeSteerEvent,
 } from '../../../live-runtime-registry';
 import { buildRealtimeVoiceAgentTools } from './realtime';
+import { channelControls, chatVoiceEnabled } from './chat-work';
+
 import { router, requireSafeSessionParam, storageAwareStatus, inferTaskChannelFromSession, handleChat, _telegramChannel, summarizeMobileRuntime } from './dependencies';
 
 
@@ -488,6 +490,7 @@ router.post('/api/voice-agent/dispatch-workers', async (req, res) => {
 // finalized spoken user turn. Returns a refreshed realtime tool list when the
 // surface changed so the client can hot-swap it via session.update.
 router.post('/api/voice-agent/realtime-tool-surface', async (req, res) => {
+  if (chatVoiceEnabled) { res.json({ changed: false }); return; }
   try {
     const body = req.body || {};
     const sessionId = assertSafeStorageId(String(body.sessionId || 'default').trim() || 'default', 'session ID');
@@ -523,6 +526,10 @@ router.post('/api/voice-agent/realtime-tool', async (req, res) => {
     const body = req.body || {};
     const sessionId = assertSafeStorageId(String(body.sessionId || 'default').trim() || 'default', 'session ID');
     const toolName = String(body.toolName || body.name || '').trim();
+    if (chatVoiceEnabled && !channelControls.has(toolName)) {
+      res.status(403).json({ ok: false, error: 'Reconnect voice and submit work through chat.' });
+      return;
+    }
     timingRecorder = createTurnTimingRecorder(sessionId, { phase: 'voice_realtime_tool' });
     timingRecorder.mark('request_received', { toolName });
     const parsedToolArgs = body.toolArgs && typeof body.toolArgs === 'object'

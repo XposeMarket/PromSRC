@@ -24,6 +24,14 @@
 #settings-modal .voice-settings-provider a { color: var(--brand); }
 #settings-modal .voice-settings-form { gap: var(--settings-gap); }
 #settings-modal .voice-settings-form label { gap: var(--pm-space-1, 4px); }
+[data-spoken-model]:not([hidden]) { display: grid; gap: 8px; min-width: 0; }
+[data-spoken-model] label:not([hidden]) { display: grid; gap: 4px; min-width: 0; font-size: 12px; }
+[data-spoken-model] [hidden], [data-spoken-model] [role=status]:empty { display: none !important; }
+[data-spoken-model] :is(select,button) { min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; min-height: 32px; border-radius: 8px; border: 1px solid var(--pm-border,var(--line)); color: var(--pm-text,var(--text)); background: var(--pm-bg-soft,var(--panel-2)); padding: 4px 8px; }
+body.pm-mobile-active [data-spoken-model] :is(select,button) { min-height: 44px; font-size: 16px; }
+#pm-voice-settings-panel:has([data-spoken-model]:not([hidden])) { max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 12px; }
+.voice-settings-popover:has([data-spoken-model]:not([hidden])) { max-height: 65vh; overflow-y: auto; }
+#pm-voice-settings-panel:has([data-spoken-model]:not([hidden])) select { color-scheme: inherit !important; background: var(--pm-bg-soft) !important; }
 #settings-modal #settings-panel-shortcuts :is(button, select, input) { font-family: inherit; }
 #settings-modal #settings-panel-shortcuts .right-section-title { color: var(--text); }
 @media (max-width: 760px) {
