@@ -20,6 +20,8 @@ import { syncRightPanelDockState } from './features/shell/shell-state.js';
  */
 
 import { state, THEME_KEY, APPEARANCE_KEY } from './state.js';
+import { installShellZoom } from './features/shell/shell-zoom.js';
+installShellZoom(window);
 import { runIfNeeded as runOnboardingIfNeeded, startOnBoot as startOnboardingOnBoot, openModelConnection } from './onboarding/onboarding-controller.js';
 import { initGlobalShortcuts } from './shortcuts.js';
 import { escHtml } from './utils.js';

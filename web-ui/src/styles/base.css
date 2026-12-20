@@ -1423,7 +1423,11 @@ body.left-collapsed .sidebar-inner {
    app header and occupies that overlay area across the full window. Browser
    and PWA surfaces keep the original center-column topbar behavior. */
 :root {
-  --window-chrome-height: 30px;
+  /* Native caption controls stay a fixed size in DIP while app zoom scales CSS
+     pixels, so the side reserves divide by the shell zoom (shell-zoom.js). The
+     band never drops below its own 24px controls: at or below 100% it covers
+     the 30 DIP caption, above 100% it stays 30 CSS px and grows with zoom. */
+  --window-chrome-height: max(30px, calc(30px / var(--shell-zoom, 1)));
 }
 
 body.electron-shell:not(.pm-mobile-active) .app {
@@ -1519,12 +1523,12 @@ body.electron-shell:not(.pm-mobile-active) #update-pill {
 /* Windows/Linux keep native controls on the right side of the overlay. */
 body.electron-win32:not(.pm-mobile-active) .topbar-right,
 body.electron-linux:not(.pm-mobile-active) .topbar-right {
-  padding-right: 148px;
+  padding-right: calc(148px / var(--shell-zoom, 1));
 }
 
 /* macOS keeps its native traffic lights on the left. */
 body.electron-darwin:not(.pm-mobile-active) .topbar-left {
-  padding-left: 76px;
+  padding-left: calc(76px / var(--shell-zoom, 1));
 }
 
 body.electron-shell:not(.pm-mobile-active) .window-sidebar-toggle {
