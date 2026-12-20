@@ -18,6 +18,27 @@ const runCall = (command: string, extra: Record<string, unknown> = {}) => ({
 });
 
 async function main(): Promise<void> {
+  const pair = (args: Record<string, unknown>) => canExecuteToolCallsInParallel([
+    { id: 'one', name: 'read_file', args: { path: 'a.ts' } },
+    { id: 'two', name: 'workspace_run', args: { action: 'run', ...args } },
+  ]);
+  const config = process.env.RIPGREP_CONFIG_PATH;
+  try {
+    delete process.env.RIPGREP_CONFIG_PATH;
+    const search = { text: 'one|two', directory: 'path with spaces', regex: true };
+    assert.equal(pair({ search }), process.platform === 'win32');
+    assert.equal(pair({ program: 'rg', argv: ['-n', 'one|two', 'src'] }), process.platform === 'win32');
+    for (const argv of [['--pre', 'helper', 'a', '.'], ['a', '-'], ['a'], ['-f', 'file', '.'], ['-n','a','--pre=x']]) {
+      assert.equal(pair({ program: 'rg', argv }), false);
+    }
+    for (const extra of [{ elevated: true }, { command: 'rg a .' }, { stdin: true }, { pty: true }, { action: 'start' }]) assert.equal(pair({ search, ...extra }), false);
+    process.env.RIPGREP_CONFIG_PATH = 'custom';
+    assert.equal(pair({ search }), false);
+  } finally {
+    if (config === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+    else process.env.RIPGREP_CONFIG_PATH = config;
+  }
+
   assert.equal(getParallelToolCallLimit(1), 2, 'the executor must keep a useful minimum width');
   assert.equal(getParallelToolCallLimit(20), 8, 'the executor must cap untrusted batch width');
 

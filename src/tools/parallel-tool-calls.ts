@@ -7,6 +7,27 @@
  * starts may overlap when they declare distinct resources; browser/desktop
  * actions, connector writes, approvals, and unknown tools stay serial.
  */
+import { channel } from 'node:diagnostics_channel';
+import { literalCommand, needsCleanSearchStdin } from '../gateway/process/literal-command';
+
+const executionMetrics = channel('prometheus.tools.parallel');
+
+// Use the executor's literal encoder and explicit-pattern/path grammar. Never
+// reinterpret a command string as argv or infer permission from this decision.
+function typedSearch(args: Record<string, unknown>): boolean {
+  if (process.platform !== 'win32' || process.env.RIPGREP_CONFIG_PATH || args.action !== 'run'
+    || args.command != null || (args.shell != null && args.shell !== 'auto')
+    || args.elevated || args.pty || args.visible || args.stdin) return false;
+  if (args.search == null && args.program !== 'rg') return false;
+  if (Array.isArray(args.argv) && args.argv.some(arg => arg === '-' || arg === '--%')) return false;
+  if ((args.search as { directory?: unknown } | undefined)?.directory === '-') return false;
+  try {
+    return !needsCleanSearchStdin(literalCommand(args));
+  } catch {
+    return false;
+  }
+}
+
 
 export interface ParallelToolCall {
   id?: string;
@@ -134,7 +155,9 @@ function shellOperation(call: ParallelToolCall): { kind: 'run' | 'start' | 'wait
   if (action !== 'run' && action !== 'start') return { kind: 'other', resource: '' };
   const command = String(args.command || '').trim();
   const flagged = args.elevated === true || args.pty === true || args.stdin === true || args.visible === true;
-  if (action === 'run' && !flagged && command && isReadOnlyShellCommand(command, String(args.shell || 'auto'))) {
+  const typed = args.program != null || args.argv != null || args.search != null;
+  if (typed && !typedSearch(args)) return { kind: 'other', resource: '' };
+  if (action === 'run' && !flagged && (typed || (command && isReadOnlyShellCommand(command, String(args.shell || 'auto'))))) {
     // Unique per call: identical read-only probes must not collide on resource.
     // Stable per call when the provider gave an id; counter only as a fallback.
     const callId = String(call?.id || '').trim();
@@ -408,6 +431,8 @@ export async function executeToolCallsInParallel<T>(
 
   const results: Array<ParallelToolExecution<T> | undefined> = new Array(calls.length);
   const limit = Math.min(getParallelToolCallLimit(options.maxConcurrency), calls.length);
+  const queued = performance.now();
+  let active = 0;
   let nextIndex = 0;
 
   const worker = async (): Promise<void> => {
@@ -419,10 +444,18 @@ export async function executeToolCallsInParallel<T>(
         results[index] = { call, index, error: options.signal.reason || new Error('Tool batch aborted') };
         continue;
       }
+      const started = performance.now();
+      const concurrency = ++active;
       try {
         results[index] = { call, index, result: await execute(call, index) };
       } catch (error) {
         results[index] = { call, index, error };
+      } finally {
+        active--;
+        if (executionMetrics.hasSubscribers) executionMetrics.publish({
+          id: call.id, index, requested: calls.length, limit, concurrency,
+          queueMs: started - queued, dispatchMs: performance.now() - started,
+        });
       }
     }
   };
