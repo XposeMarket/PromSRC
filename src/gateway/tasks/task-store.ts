@@ -998,7 +998,7 @@ export function listTaskSummaries(filter?: { status?: TaskStatus[]; limit?: numb
  * deliberately separate from listTasks(): callers on a hot path must never
  * deserialize every historical task just to prove a session is not a task.
  */
-export function findTaskBySessionId(sessionId: string): TaskRecord | null {
+export function findTaskSummaryBySessionId(sessionId: string): TaskSummary | null {
   const sid = String(sessionId || '').trim();
   if (!sid) return null;
   if (!taskSessionIndexCache) {
@@ -1014,7 +1014,12 @@ export function findTaskBySessionId(sessionId: string): TaskRecord | null {
     taskSessionIndexCache = new Map(Array.from(bySession.entries()).map(([key, summary]) => [key, summary.id]));
   }
   const id = taskSessionIndexCache.get(sid);
-  return id ? loadTask(id) : null;
+  return id ? loadIndex().summaries[id] ?? null : null;
+}
+
+export function findTaskBySessionId(sessionId: string): TaskRecord | null {
+  const summary = findTaskSummaryBySessionId(sessionId);
+  return summary ? loadTask(summary.id) : null;
 }
 
 function normalizedSubagentReplySessionId(profile: string | undefined): string {

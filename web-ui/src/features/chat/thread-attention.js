@@ -13,7 +13,7 @@ export const FINISH_GRACE_MS = 2000;
 export const PINNED_VISIBLE_LIMIT = 5;
 export const READY_VISIBLE_LIMIT = 3;
 
-const REASON_LABELS = { question: 'Question', approval: 'Approval', failed: 'Failed' };
+const REASON_LABELS = { task: 'Needs you', question: 'Question', approval: 'Approval', failed: 'Failed' };
 
 const workingSeenAt = new Map(); // id -> first time we saw it working (stable order)
 const workingLastAt = new Map(); // id -> last time we saw it working (finish grace)
