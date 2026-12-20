@@ -50,7 +50,8 @@ const waiting = peer.take();
 abort.abort();
 assert.equal(await waiting, undefined);
 assert.equal(peer.pending, false);
-for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete','limited']) {
+const successfulCall = getOllamaClient().chatWithThinking;
+for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete','limited','peer','joining']) {
   const sessionId = `replay_${mode}`;
   const session = sessions.getSession(sessionId);
   const content = 'Check the implementation and preserve the evidence. '.repeat(2000);
@@ -62,13 +63,18 @@ for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete'
   const before = calls;
   if (mode !== 'baseline') {
     input.background = background;
-    if (mode === 'limited') getOllamaClient().chatWithThinking = async () => { calls++; throw Error('429'); };
+    if (mode === 'joining') input.routeSnapshot = { ...routeSnapshot, accountId:'second' };
+    if (mode === 'limited' || mode === 'joining') getOllamaClient().chatWithThinking = async () => {
+      calls++;
+      await new Promise(resolve => setTimeout(resolve, 15));
+      throw Error('429');
+    };
     idle = 0;
     await run(input);
     assert.equal(background.pending, false, 'no idle slot');
     idle = 1;
     await run(input);
-    assert.ok(background.pending,mode);
+    assert.equal(background.pending, mode !== 'peer', mode);
     if (mode === 'cancel' || mode === 'delete') {
       if (mode === 'delete') sessions.deleteSession(sessionId); else cancelPreparation(sessionId);
       assert.equal(await background.take(),undefined);
@@ -77,7 +83,8 @@ for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete'
       assert.equal(session.latestContextSummary,undefined);
       continue;
     }
-    await background.take();
+    if (mode !== 'joining') await background.take();
+    if (mode === 'limited') getOllamaClient().chatWithThinking = successfulCall;
     assert.equal(session.latestContextSummary,undefined);
   }
   if (mode === 'edit') session.history[0].content = messages[1].content = 'Edited. '+content;
@@ -88,8 +95,8 @@ for (const mode of ['baseline','hit','edit','route','pressure','cancel','delete'
   const pair = [{role:'assistant',content:'',tool_calls:[{id:'t',function:{name:'read',arguments:{}}}]},{role:'tool',tool_call_id:'t',content:'new evidence'}];
   messages.push(...pair); observed.promptTokens = 100001;
   const result = await run(input);
-  assert.equal(calls-before,['baseline','hit','limited'].includes(mode)?1:2,mode);
-  if (mode === 'limited') { assert.equal(result.compacted,false); continue; }
+  assert.equal(calls-before,['baseline','hit','peer','joining'].includes(mode)?1:2,mode);
+  if (mode === 'joining') { assert.equal(result.compacted,false); continue; }
   assert.equal(result.compacted,true,mode);
   assert.equal(session.contextStartIndex,1);
   if (mode === 'hit') {

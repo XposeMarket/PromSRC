@@ -529,6 +529,8 @@ export async function maybeRunMidWorkflowCompaction(input: {
       return { compacted: false, projectedTokens, triggerTokens };
     };
     const originalSummary = session.latestContextSummary;
+    // Only suppress a duplicate when this demand check itself waited on the throttled job.
+    const joiningPreparation = background?.pending;
     let candidate = await background?.take();
     if (input.abortSignal?.aborted || getLoadedSession(input.sessionId) !== session) return skip();
     const stage = (summary: string, tail: ReplayTail) => [
@@ -553,7 +555,7 @@ export async function maybeRunMidWorkflowCompaction(input: {
       }
     }
     const hit = !!candidate;
-    if (!candidate && !background?.limited(pool)) {
+    if (!candidate && !(joiningPreparation && background?.limited(pool))) {
       // A concurrent checkpoint owns its new summary; never overwrite it with an older prompt.
       if (session.latestContextSummary !== originalSummary) return skip();
       candidate = await prepareCompactionCandidate(source());
