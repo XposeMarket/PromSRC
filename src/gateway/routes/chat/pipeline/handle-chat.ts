@@ -3501,7 +3501,7 @@ Do not produce prose. Use the canonical thread tool now.` });
   // returned. Acknowledged after the next successful model response.
   const undeliveredChatSteers: RuntimeSteerEvent[] = [];
   const injectPendingChatSteers = async (): Promise<number> => {
-    const steers = consumePendingRuntimeSteersForSession(sessionId, 16);
+    const steers = consumePendingRuntimeSteersForSession(sessionId, 16, runtimeOptions?.runtimeId);
     if (!steers.length) return 0;
     undeliveredChatSteers.push(...steers);
     for (const steer of steers) {
