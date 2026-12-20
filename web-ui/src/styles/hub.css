@@ -1764,7 +1764,7 @@
 .pm-hub-limits .usage-provider-name { overflow-wrap:anywhere;min-width:0; }
 .pm-hub-limits [data-limits-status] { color:var(--muted);font-size:12px;line-height:1.5; }
 .hu-line-stage { position:relative;min-width:0; }
-#hu-chart .hu-line-stage svg { width:100%;height:250px;min-height:0;overflow:visible;cursor:crosshair;touch-action:pan-y pinch-zoom; }
+#hu-chart .hu-line-stage svg { width:100%;height:250px;min-height:0;overflow:visible;cursor:crosshair;touch-action:pan-y; }
 #hu-chart .hu-line-stage svg text { font-size:10px; }
 .hu-model-line { vector-effect:non-scaling-stroke; }
 .hu-crosshair { stroke:var(--muted);stroke-width:1;stroke-dasharray:3 4; }

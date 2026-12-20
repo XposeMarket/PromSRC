@@ -13,7 +13,11 @@ assert.equal(nextZoom(125,'reset'),100);assert.equal(nextZoom(200,'in'),200);ass
 assert.equal(nextZoom(4000,'read'),100);assert.equal(nextZoom('125','read'),100);
 assert.throws(()=>nextZoom(100,'anything'));
 assert.deepEqual(scaleBounds({x:160,y:80,width:640,height:400},1.25),{x:200,y:100,width:800,height:500});
-for(const name of ['index','mobile']){const html=fs.readFileSync('web-ui/'+name+'.html','utf8');const viewport=html.match(/<meta name="viewport"[^>]+>/)[0];assert.doesNotMatch(viewport,/user-scalable=no|maximum-scale/);assert.match(viewport,/viewport-fit=cover/)}
+for (const name of ['index', 'mobile']) {
+  const html = fs.readFileSync(`web-ui/${name}.html`, 'utf8');
+  const viewport = html.match(/<meta name="viewport"[^>]+>/)[0];
+  assert.match(viewport, /maximum-scale=1,\s*user-scalable=no,\s*viewport-fit=cover/);
+}
 
 // Persistence: validate, clamp, survive restart, reset removes the file, write failure is reported.
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'shell-zoom-'));
@@ -76,21 +80,6 @@ assert.match(fs.readFileSync('electron/main.js','utf8'),/const ELECTRON_TITLEBAR
 }
 console.log('PASS rendered title band holds every topbar control and keeps native reserves at every step (Windows and macOS)');
 
-// Phone pinch: no touch-action pan rule in any web-ui stylesheet may drop pinch-zoom.
-const styleDir='web-ui/src/styles';
-const offenders=[];
-for(const f of fs.readdirSync(styleDir).filter(n=>n.endsWith('.css'))){
-  const css=fs.readFileSync(path.join(styleDir,f),'utf8');
-  for(const m of css.matchAll(/touch-action:\s*([^;}]+)/g)){
-    const v=m[1].replace(/!important/,'').trim();
-    if(/\bpan-/.test(v)&&!/pinch-zoom/.test(v)) offenders.push(`${f}: ${v}`);
-  }
-}
-assert.deepEqual(offenders,[],'pan-only touch-action blocks pinch: '+offenders.join(', '));
-const shell=fs.readFileSync('web-ui/src/styles/mobile-shell.css','utf8');
-assert.match(shell.slice(shell.indexOf('/* ---------- app shell'),shell.indexOf('.pm-app {',shell.indexOf('/* ---------- app shell'))),/#mobile-root[^}]*touch-action:\s*pan-y pinch-zoom/);
-assert.match(fs.readFileSync('web-ui/src/styles/mobile.css','utf8'),/pm-sa-chat-scrollport \{[^}]*touch-action: pan-y pinch-zoom !important/,'agent chat keeps pinch');
-console.log('PASS every pan touch-action keeps pinch-zoom (root, drawer, agent chat, tables)');
 
 // Renderer: keys, exclusions, bounds and the CSS zoom variable, with a fake trusted bridge.
 const src=fs.readFileSync('web-ui/src/features/shell/shell-zoom.js','utf8');

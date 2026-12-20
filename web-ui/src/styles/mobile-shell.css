@@ -528,7 +528,7 @@ body.pm-mobile-active.pm-mobile-document-scroll.pm-mobile-drawer-open .pm-app {
    horizontal drawer gestures. */
 body.pm-mobile-active #mobile-root,
 body.pm-mobile-active .pm-drawer {
-  touch-action: pan-y pinch-zoom;
+  touch-action: pan-y;
 }
 .pm-app {
   position: fixed;
