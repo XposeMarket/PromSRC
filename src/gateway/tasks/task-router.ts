@@ -7,6 +7,8 @@
 //          handleTaskControlAction, renderTaskCandidatesForHuman, tryHandleBlockedTaskFollowup
 
 import path from 'path';
+import { loadProposal } from '../proposals/proposal-store';
+import { describeTaskRoute, proposalRoute } from './task-route';
 import {
   loadTask, saveTask, updateTaskStatus, setTaskStepRunning, appendJournal,
   updateResumeContext, listTasks, listTaskSummaries, deleteTask, mutatePlan, getEvidenceBusSnapshot,
@@ -631,6 +633,7 @@ export function summarizeTaskRecord(task: TaskRecord): Record<string, any> {
   const latestPause = getLatestPauseContext(task);
   return {
     task_id: task.id,
+    ...describeTaskRoute(task),
     title: task.title,
     status: task.status,
     pause_reason: task.pauseReason || null,
@@ -1183,7 +1186,15 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
 	      };
 	    }
 
-	    if (action === 'resume') {
+    const execution = task.proposalExecution;
+    if (execution?.proposalId && !execution.teamExecution && !task.teamSubagent && !task.subagentProfile && task.executorSource !== 'task_pin') {
+      const proposal = loadProposal(execution.proposalId);
+      const approved = proposal?.approvalSnapshot?.snapshot || proposal;
+      if (approved && !approved.teamExecution && !approved.executorProviderId && !approved.executorModel) {
+        Object.assign(task, proposalRoute(approved));
+      }
+    }
+    if (action === 'resume') {
       if (task.status === 'complete') {
         return { success: false, action, code: 'already_complete', message: `Task "${task.title}" is complete. Create a new task for additional work.` };
       }
@@ -1200,12 +1211,13 @@ export async function handleTaskControlAction(sessionId: string, args: any): Pro
           messages: [...resumeMessages, previousFailureMessage].slice(-80),
         };
       }
-      updateTaskStatus(task.id, 'queued');
-      appendJournal(task.id, { type: 'resume', content: `task_control resume${note ? `: ${note.slice(0, 220)}` : ''}` });
-      // Reset self-heal counter so the user's manual intervention gives a fresh start
+      // Persist the recovered route before queueing. Saving the old record
+      // afterwards would restore the paused status and erase the resume entry.
       task.selfHealAttempts = 0;
       task.resynthAttempts = 0;
       saveTask(task);
+      updateTaskStatus(task.id, 'queued');
+      appendJournal(task.id, { type: 'resume', content: `task_control resume${note ? `: ${note.slice(0, 220)}` : ''}` });
       if (note) {
         const refreshedTaskForNote = loadTask(task.id) || task;
         const resumeMessages = Array.isArray(refreshedTaskForNote.resumeContext?.messages) ? refreshedTaskForNote.resumeContext.messages : [];
