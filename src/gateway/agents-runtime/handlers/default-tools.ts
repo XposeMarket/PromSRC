@@ -1,4 +1,5 @@
 import { normalizeContentReview } from '../../content-review.js';
+import { loadProposal, updatePendingProposal } from '../../proposals/proposal-store.js';
 
 import os from 'os';
 import path from 'path';
@@ -166,7 +167,6 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           const id = String(args.proposal_id || '').trim();
           if (!/^prop_[a-zA-Z0-9_-]+$/.test(id)) return fail('Invalid proposal_id.');
           if (!sessionId || isProposalExecutionSession(sessionId)) return fail('Use the originating session, not a proposal executor.');
-          const { loadProposal, updatePendingProposal } = await import('../../proposals/proposal-store.js');
           const proposal = loadProposal(id);
           if (!proposal || proposal.sourceSessionId !== sessionId || proposal.teamExecution || proposal.requiresSrcEdit || proposal.executionMode === 'code_change') {
             return fail('Only your own non-team action or general proposals can be revised here.');
