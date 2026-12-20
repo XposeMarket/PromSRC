@@ -785,7 +785,21 @@ window.addEventListener('message',function(event){var data=event&&event.data;if(
 window.prometheusVisual={id:visualId,getState:function(){return state},setState:function(next){state=next&&typeof next==='object'?next:{};restoreControls();if(window.openai)window.openai.widgetState=state;post('prometheus:visual-state',{state:state});send()},sendFollowUpMessage:function(input){post('prometheus:visual-followup',{prompt:String(input&&input.prompt||''),title:String(input&&input.title||'')})},insertPrompt:function(input){post('prometheus:visual-insert',{prompt:String(input&&input.prompt||'').slice(0,8000),send:!!(input&&input.send)})},download:function(input){post('prometheus:visual-download',{name:String(input&&input.name||'visual.png').slice(0,120),dataUrl:String(input&&input.dataUrl||''),mime:String(input&&input.mime||'')})}};
 window.openai=window.openai||{};window.openai.widgetState=state;window.openai.setWidgetState=function(next){window.prometheusVisual.setState(next)};window.openai.sendFollowUpMessage=function(input){window.prometheusVisual.sendFollowUpMessage(input);return Promise.resolve()};
 restoreControls();document.addEventListener('input',captureControls,true);document.addEventListener('change',captureControls,true);document.addEventListener('toggle',captureControls,true);
-if('ResizeObserver'in window){var ro=new ResizeObserver(send);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body)}addEventListener('load',function(){restoreControls();send();post('prometheus:visual-ready')});var errs=0;addEventListener('error',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.message||'Script error').slice(0,240)})});addEventListener('unhandledrejection',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.reason&&e.reason.message||e&&e.reason||'Unhandled promise rejection').slice(0,240)})});setTimeout(send,50);setTimeout(send,250);setTimeout(send,1000)})();<\/script>`;
+if('ResizeObserver'in window){var ro=new ResizeObserver(send);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body)}addEventListener('load',function(){restoreControls();send();post('prometheus:visual-ready')});
+var errs=0;
+addEventListener('error',function(e){
+  var message=String(e.message||'Script error').slice(0,240);
+  function report(){if(errs++<3)post('prometheus:visual-error',{message:message})}
+  // Sandboxed scripts can report only an opaque error, even during a successful render.
+  if(${options.lang === 'mermaid'} && !e.error && (message==='Script error.' || message==='Script error')){
+    if(!document.querySelector('#mm-graph svg'))setTimeout(function(){
+      if(!document.querySelector('#mm-graph svg, #mm-stage pre'))report();
+    },3000);
+    return;
+  }
+  report();
+});
+addEventListener('unhandledrejection',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.reason&&e.reason.message||e&&e.reason||'Unhandled promise rejection').slice(0,240)})});setTimeout(send,50);setTimeout(send,250);setTimeout(send,1000)})();<\/script>`;
   const html = String(srcdoc || '');
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (head) => `${head}${bridge}`) : `${bridge}${html}`;
 }
@@ -1211,6 +1225,24 @@ function morphVisualDomNode(current, next) {
   const card = liveCardKey(current);
   if (card !== liveCardKey(next)) return null;
   if (card && current.isEqualNode(next)) return { reused: 1 };
+  // Mobile previews acquire src after intersection. A fresh render only has
+  // data-src; stripping the live src won't trigger the insertion observer again.
+  if (next.matches?.('img[data-pm-preview][data-src]')) {
+    if (current.dataset.src !== next.dataset.src) return null;
+    if (current.hasAttribute('src')) {
+      next.removeAttribute('data-pm-preview');
+      for (const name of ['src', 'loading', 'data-retries']) {
+        if (current.hasAttribute(name)) next.setAttribute(name, current.getAttribute(name));
+      }
+    }
+  } else if (next.matches?.('.prom-inline-figure')) {
+    const preview = next.querySelector('img[data-pm-preview][data-src]');
+    if (preview && preview.dataset.src === current.querySelector('img[src]')?.dataset.src) {
+      for (const state of ['is-loaded', 'is-failed', 'is-retrying']) {
+        if (current.classList.contains(state)) next.classList.add(state);
+      }
+    }
+  }
   syncMorphAttributes(current, next);
   return { reused: patchMorphChildren(current, next) };
 }
@@ -1275,7 +1307,7 @@ export function buildVisualIframe(lang, code, options = {}) {
   const visualId = String(artifact?.id || options.visualId || fallbackVisualId(lang, code, options.ordinal || 0));
   const id = `vis_${visualId.replace(/[^a-z0-9_-]/gi, '_')}`;
   const theme = readVisualTheme();
-  const srcdoc = injectVisualResizeBridge(buildVisualSrcdoc(lang, code, theme), { visualId, state: artifact?.state || options.state || {} });
+  const srcdoc = injectVisualResizeBridge(buildVisualSrcdoc(lang, code, theme), { visualId, lang, state: artifact?.state || options.state || {} });
   const encoded = escapeAttr(srcdoc);
   const escapedLang = lang.replace(/"/g, '');
   const escapedCode = escapeAttr(code);

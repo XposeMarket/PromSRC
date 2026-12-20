@@ -989,6 +989,8 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     }
   } catch { /* storage unavailable */ }
   const sendBtn  = page.querySelector('#pm-send-btn');
+  let composerSending = null;
+  let stopTimer;
   const attachBtn = page.querySelector('#pm-attach-btn');
   const targetChip = page.querySelector('#pm-chat-target-chip');
   const projectChip = page.querySelector('#pm-new-chat-project');
@@ -3435,7 +3437,23 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     return !!(text.trim() || getPendingAttachments().length);
   }
 
+  function protectStop() {
+    // Start at the transition, then give the first rendered frame the full window.
+    const until = __pmChat.stopSoftLockUntil = Date.now() + 5000;
+    requestAnimationFrame(() => {
+      if (sendBtn.isConnected && __pmChat.stopSoftLockUntil === until) __pmChat.stopSoftLockUntil = Date.now() + 5000;
+    });
+    clearTimeout(stopTimer);
+    stopTimer = null;
+  }
   function updateComposerSubmitState(sessionForBusy = requestedSession) {
+    if (composerSending) {
+      sendBtn.disabled = true;
+      sendBtn.title = 'Sending…';
+      sendBtn.setAttribute('aria-label', sendBtn.title);
+      sendBtn.innerHTML = '<span aria-hidden="true">•••</span>';
+      return;
+    }
     if (messageComposerEdit) {
       sendBtn.disabled = messageComposerEdit.submitting || !input.value.trim();
       sendBtn.classList.remove('is-abort', 'is-voice', 'is-stop-locked');
@@ -3454,9 +3472,13 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     const shouldAbort = !questionPending && sessionBusy && !_composerHasOutboundContent();
     const shouldVoice = !questionPending && !sessionBusy && !_composerHasOutboundContent();
     const shouldSubmitQuestion = questionPending;
-    sendBtn.disabled = false;
     sendBtn.classList.toggle('is-abort', shouldAbort);
     const stopLocked = shouldAbort && Date.now() < Number(__pmChat.stopSoftLockUntil || 0);
+    sendBtn.disabled = stopLocked;
+    if (stopLocked && !stopTimer) stopTimer = setTimeout(() => {
+      stopTimer = null;
+      if (sendBtn.isConnected) updateComposerSubmitState();
+    }, __pmChat.stopSoftLockUntil - Date.now());
     sendBtn.classList.toggle('is-stop-locked', stopLocked);
     sendBtn.style.opacity = stopLocked ? '0.45' : '';
     sendBtn.classList.toggle('is-voice', shouldVoice);
@@ -3491,9 +3513,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     _markMobileSessionRunning(sid, !!busy);
     if (!__pmChat.activeRuns || typeof __pmChat.activeRuns !== 'object') __pmChat.activeRuns = {};
     if (busy && !wasBusy) {
-      // Stop soft-lock: ignore composer Stop taps briefly after sending.
-      __pmChat.stopSoftLockUntil = Date.now() + 2500;
-      setTimeout(() => updateComposerSubmitState(sid), 2600);
+      protectStop();
     }
     if (busy) {
       __pmChat.activeRuns[sid] = {
@@ -7624,6 +7644,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
           _pmClearActiveSlashCommand(page, input, { focus: false });
         }
         __pmChat.lastMobileSendAttempt = null;
+        protectStop();
+        options.onPrepared?.();
         // Gateway setting, unless a hold-Send pick overrides it.
         const steer = await shouldSteerBusySend(options.busyAction, sessionBusy && stillInChat(), () => pinMobileGatewayFetch(sendGatewayId)('/api/settings/session'));
         if (!stillInChat()) return true; // already acknowledged in the original chat
@@ -7713,6 +7735,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     if (!__pmChat.sentClientRequestIds || typeof __pmChat.sentClientRequestIds !== 'object') __pmChat.sentClientRequestIds = {};
     __pmChat.sentClientRequestIds[actualSessionId] = clientRequestId;
     setBusy(true, actualSessionId);
+    options.onPrepared?.();
     if (!__pmChat.activeRuns || typeof __pmChat.activeRuns !== 'object') __pmChat.activeRuns = {};
     __pmChat.activeRuns[actualSessionId] = {
       ...(__pmChat.activeRuns[actualSessionId] || {}),
@@ -7739,7 +7762,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       activeThread.push(optimisticUserTurn);
     }
     _reindexMobileThread(activeThread);
-    renderThreadNow();
+    // Ordinary sends append the streaming row synchronously below. Flush once.
+    if (stagedVoiceImages.length) renderThreadNow();
 
     // Background-agent activity is a turn surface, not session history. Hide
     // any lanes from the prior turn before the next user turn begins; clearing
@@ -8776,7 +8800,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     // The native haptic proxy and the real submit control can both produce a
     // submit-sized activation on iOS. Collapse that same physical tap into one
     // request while still allowing deliberate later sends/queued prompts.
-    if (submitNow - lastComposerSubmitAt < 450) return;
+    if (composerSending || submitNow - lastComposerSubmitAt < 450) return;
     lastComposerSubmitAt = submitNow;
     // The send control is a submit button behind the mobile haptic proxy.
     // Explicitly blur the composer first so iOS/Android dismiss the virtual
@@ -8788,11 +8812,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       return;
     }
     const activeSid = String(__pmChat.activeSessionId || requestedSession || MOBILE_CHAT_SESSION_ID);
-    // Every send/steer arms the Stop soft-lock (not just idle->busy).
-    if (text.trim() || getPendingAttachments().length) {
-      __pmChat.stopSoftLockUntil = Date.now() + 2500;
-      setTimeout(() => updateComposerSubmitState(), 2600);
-    }
     if (_getPendingQuestionForSession(activeSid)) {
       const submitted = await _submitMobileQuestionFromComposer(text, activeSid);
       if (submitted) {
@@ -8856,15 +8875,21 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const selectedSkillIds = _pmNormalizeSelectedSkillIds(pmSelectedComposerSkillIds);
     const selectedSkillRefs = _pmNormalizeSelectedComposerSkillRefs(pmSelectedComposerSkills);
     _pmClearActiveSlashCommand(page, input, { focus: false });
+    const finishComposerSend = () => {
+      if (composerSending !== finishComposerSend) return;
+      composerSending = null;
+      updateComposerSubmitState();
+    };
+    composerSending = finishComposerSend;
     updateComposerSubmitState();
-    sendMessage(text, { selectedSkillIds, selectedSkillRefs, busyAction: form.dataset.busyAction }).catch((err) => {
+    sendMessage(text, { selectedSkillIds, selectedSkillRefs, busyAction: form.dataset.busyAction, onPrepared: finishComposerSend }).catch((err) => {
       const key = draftKeyFor();
       if (!readComposerDraft(key)) saveComposerDraft(key, text);
       if (input && !input.value.trim()) input.value = text;
       resizeComposerInput();
       updateComposerSubmitState();
       pmToast(`Message could not be sent: ${err?.message || err}`, 'error');
-    });
+    }).finally(finishComposerSend);
   });
 
   // Haptic feedback on the orange send / voice-mode / abort button and the mic
@@ -8872,7 +8897,21 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   // decides send vs voice-start vs abort), so we forward via requestSubmit().
   try {
     if (sendBtn) {
-      attachMobileButtonHaptic(sendBtn, () => form.requestSubmit());
+      attachMobileButtonHaptic(sendBtn, () => { if (!sendBtn.disabled) form.requestSubmit(); });
+      // iOS may deliver the switch click well after the original touch. A tap
+      // begun on Send or disabled Stop must never become a fresh Stop gesture.
+      const host = sendBtn.parentElement;
+      let stopGesture = false;
+      host.addEventListener('pointerdown', (event) => {
+        const started = event.timeStamp > 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp;
+        stopGesture = sendBtn.classList.contains('is-abort') && !sendBtn.disabled
+          && started >= Number(__pmChat.stopSoftLockUntil || 0);
+      }, true);
+      host.addEventListener('click', (event) => {
+        const blocked = sendBtn.classList.contains('is-abort') && (sendBtn.disabled || (event.detail > 0 && !stopGesture));
+        stopGesture = false;
+        if (blocked) { event.preventDefault(); event.stopImmediatePropagation(); }
+      }, true);
       installMobileSendHoldMenu({ sendBtn, gatewayFetch: () => pinMobileGatewayFetch(currentChatGateway()?.gatewayId) });
     }
   } catch (err) { console.warn('[mobile chat] haptic wiring failed:', err); }
