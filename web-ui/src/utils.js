@@ -790,14 +790,9 @@ var errs=0;
 addEventListener('error',function(e){
   var message=String(e.message||'Script error').slice(0,240);
   function report(){if(errs++<3)post('prometheus:visual-error',{message:message})}
-  // Sandboxed scripts can report only an opaque error, even during a successful render.
-  if(${options.lang === 'mermaid'} && !e.error && (message==='Script error.' || message==='Script error')){
-    if(!document.querySelector('#mm-graph svg'))setTimeout(function(){
-      if(!document.querySelector('#mm-graph svg, #mm-stage pre'))report();
-    },3000);
-    return;
-  }
-  report();
+  if(${options.lang === 'mermaid'} && !e.error && /^Script error[.]?$/.test(message)){
+    setTimeout(function(){if(!document.querySelector('#mm-graph svg, #mm-stage pre'))report()},3000);
+  }else report();
 });
 addEventListener('unhandledrejection',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.reason&&e.reason.message||e&&e.reason||'Unhandled promise rejection').slice(0,240)})});setTimeout(send,50);setTimeout(send,250);setTimeout(send,1000)})();<\/script>`;
   const html = String(srcdoc || '');

@@ -3438,7 +3438,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   }
 
   function protectStop() {
-    // Start at the transition, then give the first rendered frame the full window.
     const until = __pmChat.stopSoftLockUntil = Date.now() + 5000;
     requestAnimationFrame(() => {
       if (sendBtn.isConnected && __pmChat.stopSoftLockUntil === until) __pmChat.stopSoftLockUntil = Date.now() + 5000;
@@ -3469,9 +3468,10 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     // different chat session turn a fresh/new-chat composer into a stop button.
     const sessionBusy = !!__pmChat.activeRuns?.[sid]?.busy;
     const questionPending = !!_getPendingQuestionForSession(sid);
-    const shouldAbort = !questionPending && sessionBusy && !_composerHasOutboundContent();
-    const shouldVoice = !questionPending && !sessionBusy && !_composerHasOutboundContent();
     const shouldSubmitQuestion = questionPending;
+    const empty = !questionPending && !_composerHasOutboundContent();
+    const shouldAbort = empty && sessionBusy;
+    const shouldVoice = empty && !sessionBusy;
     sendBtn.classList.toggle('is-abort', shouldAbort);
     const stopLocked = shouldAbort && Date.now() < Number(__pmChat.stopSoftLockUntil || 0);
     sendBtn.disabled = stopLocked;
@@ -3482,22 +3482,18 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     sendBtn.classList.toggle('is-stop-locked', stopLocked);
     sendBtn.style.opacity = stopLocked ? '0.45' : '';
     sendBtn.classList.toggle('is-voice', shouldVoice);
-    sendBtn.title = shouldSubmitQuestion ? 'Submit answer' : shouldAbort ? 'Stop Prometheus' : shouldVoice ? 'Start voice mode' : sessionBusy ? 'Queue message' : 'Send';
-    sendBtn.innerHTML = shouldSubmitQuestion
-      ? ICONS.send
-      : shouldAbort
+    const label = shouldSubmitQuestion ? 'Submit answer' : shouldAbort ? 'Stop' : shouldVoice ? 'Start voice mode' : sessionBusy ? 'Queue message' : 'Send';
+    sendBtn.title = shouldAbort ? 'Stop Prometheus' : label;
+    sendBtn.innerHTML = shouldAbort
       ? `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>`
       : shouldVoice
         ? `<img class="pm-send-voice-icon" src="${PM_CHAT_VOICE_ICON_SRC}" alt="" aria-hidden="true" />`
       : ICONS.send;
-    sendBtn.setAttribute('aria-label', shouldSubmitQuestion ? 'Submit answer' : shouldAbort ? 'Stop' : shouldVoice ? 'Start voice mode' : sessionBusy ? 'Queue message' : 'Send');
+    sendBtn.setAttribute('aria-label', label);
     updateComposerExpandedState();
   }
 
-  // Question cards live in the composer host and can be inserted by a stream
-  // event without an input/change event. Keep the send control authoritative
-  // as soon as that host changes, including the option-only/empty-composer
-  // case where the button is the question submit action.
+  // Streamed questions can change the submit action without an input event.
   const previousQuestionComposerBridge = window.__pmMobileQuestionComposerChanged;
   const currentQuestionComposerBridge = (sessionId = requestedSession) => {
     const sid = String(sessionId || requestedSession || '').trim();
@@ -7762,7 +7758,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       activeThread.push(optimisticUserTurn);
     }
     _reindexMobileThread(activeThread);
-    // Ordinary sends append the streaming row synchronously below. Flush once.
     if (stagedVoiceImages.length) renderThreadNow();
 
     // Background-agent activity is a turn surface, not session history. Hide
@@ -8898,21 +8893,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   try {
     if (sendBtn) {
       attachMobileButtonHaptic(sendBtn, () => { if (!sendBtn.disabled) form.requestSubmit(); });
-      // iOS may deliver the switch click well after the original touch. A tap
-      // begun on Send or disabled Stop must never become a fresh Stop gesture.
-      const host = sendBtn.parentElement;
-      let stopGesture = false;
-      host.addEventListener('pointerdown', (event) => {
-        const started = event.timeStamp > 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp;
-        stopGesture = sendBtn.classList.contains('is-abort') && !sendBtn.disabled
-          && started >= Number(__pmChat.stopSoftLockUntil || 0);
-      }, true);
-      host.addEventListener('click', (event) => {
-        const blocked = sendBtn.classList.contains('is-abort') && (sendBtn.disabled || (event.detail > 0 && !stopGesture));
-        stopGesture = false;
-        if (blocked) { event.preventDefault(); event.stopImmediatePropagation(); }
-      }, true);
-      installMobileSendHoldMenu({ sendBtn, gatewayFetch: () => pinMobileGatewayFetch(currentChatGateway()?.gatewayId) });
+      installMobileSendHoldMenu({ sendBtn, stopUntil: () => __pmChat.stopSoftLockUntil, gatewayFetch: () => pinMobileGatewayFetch(currentChatGateway()?.gatewayId) });
     }
   } catch (err) { console.warn('[mobile chat] haptic wiring failed:', err); }
 
