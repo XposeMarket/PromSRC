@@ -152,6 +152,19 @@ async function exercise(capacity = false) {
     const busyFirst = await withBusyReadBack(busyBody.clientSendId, () => raw(busyBody));
     assert.equal(busyFirst.status,503); assert.equal(busyFirst.body.code,'send_not_recorded'); assert.equal(drain(),0);
     assert(db.loadTask(t.id).activitySendReceipts.some((r:any)=>r.id===busyBody.clientSendId && r.status==='pending'),'fixture: pending row reached disk');
+    const writePending = fs.writeFileSync;
+    let stripped = false;
+    (fs as any).writeFileSync = (file:any, data:any, ...args:any[]) => {
+      if (String(file).includes(t.id) && typeof data === 'string' && data.includes(busyBody.clientSendId)) {
+        const snapshot = JSON.parse(data);
+        snapshot.activitySendReceipts = snapshot.activitySendReceipts.filter((r:any) => r.id !== busyBody.clientSendId);
+        data = JSON.stringify(snapshot); stripped = true;
+      }
+      return (writePending as any)(file,data,...args);
+    };
+    try { assert.equal((await raw(busyBody)).status,503); }
+    finally { (fs as any).writeFileSync = writePending; }
+    assert(stripped); assert.equal(drain(),0,'a lost reclaimed reservation must not dispatch');
     const busyRetry = await raw(busyBody);
     assert.equal(busyRetry.status,200); assert.notEqual(busyRetry.body.duplicate,true); assert.equal(drain(),1,'retry after a failed read-back sends once');
     const busyAgain = await raw(busyBody);
