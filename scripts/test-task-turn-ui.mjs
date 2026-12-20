@@ -41,6 +41,30 @@ console.log('PASS background task composer eligibility');
 const { mountTurn } = await import('../web-ui/src/features/tasks/task-turn-view.js');
 globalThis.window={}; globalThis.document={hidden:false}; globalThis.requestAnimationFrame=fn=>fn();
 const phase = () => new Promise(resolve=>setImmediate(resolve));
+// #1295 needs one id for each logical background reply, including resume.
+const sends = [];
+for (const action of ['steer','resume']) {
+  const input={value:'',style:{}},button={},thread={contains:()=>false,querySelectorAll:()=>[]};
+  const runtime='c'.repeat(64);
+  const form={dataset:{runtime,action},querySelector:s=>s==='button'?button:input};
+  const host={dataset:{turnId:'worker-'+action,live:'false'},isConnected:true,getClientRects:()=>[{}],querySelector:s=>({'.turn-thread':thread,form})[s] || {}};
+  const api=async (url,opts)=>{
+    if (!opts.method) return {revision:'rev',rows:[]};
+    sends.push({url,opts}); return {success:true};
+  };
+  mountTurn({querySelector:()=>host},api,x=>x,true); await phase();
+  input.value='go';input.oninput();
+  const send=()=>form.onsubmit({preventDefault(){}});
+  await Promise.all([send(),send()]);
+  const {url,opts}=sends.at(-1);
+  assert.match(url,/\/turn\/message$/);assert(opts.singleAttempt);
+  assert.deepEqual(opts.body.expectedActivity,{action,identity:runtime});
+  assert.match(opts.body.clientSendId,/^[A-Za-z0-9_-]{8,128}$/);
+  assert.equal(input.value,'');
+}
+assert.equal(sends.length,2);assert.notEqual(sends[0].opts.body.clientSendId,sends[1].opts.body.clientSendId);
+console.log('PASS one clientSendId per background steer or resume');
+
 for (const late of [false,true]) {
   let release, posts=0;
   const api = async (url,opts) => {
