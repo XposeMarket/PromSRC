@@ -75,10 +75,10 @@ try {
   // Every write to the shared marker reaches the other devices, read and unread alike.
   assert.deepEqual(frames.at(-1),{type:'session_read',sessionId:id,mobileLastReadAt:t,lastAssistantAt:t+1000,mobileUnread:true});
   post('mobile-read',{}); assert.equal(frames.at(-1).mobileUnread,false,'phone read clears other devices');
-  const row={readAt:t+1000,lastAssistantAt:t+1000,unread:false};
-  post('mobile-unread',{}); assert.equal(applyServerReadState(row,frames.at(-1)),true);
-  assert.deepEqual(row,{readAt:null,lastAssistantAt:t+1000,unread:true},'unread from any device lights the dot');
-  assert.equal(applyServerReadState(row,frames.at(-1)),false,'repeat frame is a no-op');
+  const readRow={readAt:t+1000,lastAssistantAt:t+1000,unread:false};
+  post('mobile-unread',{}); assert.equal(applyServerReadState(readRow,frames.at(-1)),true);
+  assert.deepEqual(readRow,{readAt:null,lastAssistantAt:t+1000,unread:true},'unread from any device lights the dot');
+  assert.equal(applyServerReadState(readRow,frames.at(-1)),false,'repeat frame is a no-op');
   assert.equal(post('snooze',{until:[Date.now()+60000]}).code,400,'reject one-element array');
 
   const task = { id:'job', sessionId:'proposal_1', title:'Check scheduler', status:'needs_assistance', lastProgressAt:t };
