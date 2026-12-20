@@ -952,17 +952,6 @@
 :root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-welcome-icon img {
   opacity: 0 !important;
 }
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card {
-  border-color: color-mix(in srgb, var(--muted) 32%, transparent);
-  background: rgba(13, 13, 12, .88);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, .24);
-}
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card:hover,
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card:focus-visible {
-  border-color: color-mix(in srgb, var(--muted) 52%, transparent);
-  background: rgba(214, 183, 94, .065);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, .32), 0 0 18px rgba(214, 183, 94, .08);
-}
 :root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .markdown-body code {
   color: #f0dfb2;
   border-color: rgba(214, 183, 94, .18);
@@ -1495,14 +1484,7 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area #chat-voice-btn.recordin
   background: linear-gradient(145deg, var(--theme-palette-gold), #8f712b) !important;
 }
 
-/* Chat cards, message chrome, slash commands, and workflows */
-:root:is([data-skin="blue"], [data-skin="purple"]) body:not(.pm-mobile-active) .chat-pulse-card {
-  border-color: var(--line);
-}
-:root:is([data-skin="blue"], [data-skin="purple"]) body:not(.pm-mobile-active) .chat-pulse-card:hover {
-  border-color: var(--line-strong);
-  box-shadow: 0 0 20px rgba(214, 183, 94, .12);
-}
+/* Message chrome, slash commands, and workflows */
 :root:is([data-skin="blue"], [data-skin="purple"]) body:not(.pm-mobile-active) .msg.user .msg-bubble::after {
   border-color: rgba(214, 183, 94, .28);
   box-shadow: 0 0 14px rgba(214, 183, 94, .12), inset 0 1px 0 rgba(255,255,255,.04);
@@ -3196,27 +3178,7 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area #send-btn.realtime-voi
   -webkit-backdrop-filter: none !important;
 }
 
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card {
-  background: var(--pm-brain-card-bg) !important;
-}
-
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card:hover,
-:root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card:focus-visible {
-  background: color-mix(in srgb, var(--pm-brain-card-bg), var(--pm-orange) 4%) !important;
-}
-
-:root[data-skin="dark"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card {
-  background: var(--pm-brain-card-bg) !important;
-}
-
-:root[data-skin="dark"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card:hover,
-:root[data-skin="dark"] body:not(.pm-mobile-active) #chat-view .chat-pulse-card:focus-visible {
-  background: color-mix(in srgb, var(--pm-brain-card-bg), var(--pm-orange) 4%) !important;
-}
-
-/* Final empty-chat polish: keep the orange skin's page surface identical to
-   the brain cards, bring the composer into the same visual group, and keep
-   header hover states free of the shell's broad glow. */
+/* Match the empty-chat surface and composer; avoid broad header hover glows. */
 :root[data-skin="p1"] body:not(.pm-mobile-active) main.main-shell,
 :root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view,
 :root[data-skin="p1"] body:not(.pm-mobile-active) #chat-view.chat-empty,
@@ -3641,15 +3603,6 @@ body:not(.pm-mobile-active) #chat-view > .chat-input-area #send-btn.realtime-voi
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--pm-shell-accent-light) 10%, transparent), 0 5px 14px rgba(0, 0, 0, .24);
 }
 
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view .chat-pulse-card {
-  background: var(--pm-brain-card-bg) !important;
-}
-
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view .chat-pulse-card:hover,
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view .chat-pulse-card:focus-visible {
-  background: color-mix(in srgb, var(--pm-brain-card-bg), var(--pm-shell-accent) 5%) !important;
-}
-
 :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) .right-panel {
   background: var(--bg) !important;
   border-left-color: var(--line-strong) !important;
@@ -4027,9 +3980,7 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
 
 /* Final desktop empty-chat geometry. The welcome node can briefly render
    before ChatPage applies the chat-empty class, so anchor this override to the
-   actual welcome surface as well. This keeps the composer in the same content
-   stack as the Brain cards instead of leaving a full-height flex spacer above
-   it. */
+   actual welcome surface as well to avoid a full-height spacer above the composer. */
 @media (min-width: 901px) {
   body:not(.pm-mobile-active) #chat-view.has-chat-welcome {
     overflow-x: hidden !important;
@@ -4065,26 +4016,11 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
     margin: 0 auto !important;
   }
 
-  body:not(.pm-mobile-active) #chat-view .chat-pulse-card,
-  body:not(.pm-mobile-active) #chat-view .chat-pulse-card:hover,
-  body:not(.pm-mobile-active) #chat-view .chat-pulse-card:focus-visible,
   body:not(.pm-mobile-active) #chat-view .chat-new-context-dock,
   body:not(.pm-mobile-active) #chat-view .chat-new-context-popover {
     border: 0 !important;
     border-color: transparent !important;
     box-shadow: none !important;
-  }
-
-  /* The cards are now a light prompt rail rather than separate panels. Keep
-     the three prompts close enough to read as one Brain group. */
-  body:not(.pm-mobile-active) #chat-view .chat-pulse-cards {
-    gap: 4px !important;
-    margin-top: 8px !important;
-  }
-
-  body:not(.pm-mobile-active) #chat-view .chat-pulse-card {
-    min-height: 38px;
-    padding: 7px 6px;
   }
 }
 
@@ -4836,56 +4772,9 @@ body:not(.pm-mobile-active) #chat-view .chat-input-area.canonical-secondary-desk
   -webkit-backdrop-filter: none !important;
 }
 
-/* Brain cards are compact rounded surfaces again. They keep their separation
-   through spacing and shadow rather than a visible outline. */
-:root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) {
-  --pm-brain-card-surface: var(--pm-brain-card-bg, var(--panel-2));
-}
-
-:root[data-skin="p1"] { --pm-brain-card-surface: #26251f; }
-:root[data-skin="gray"] { --pm-brain-card-surface: #3a3a3a; }
-:root[data-skin="dark"] { --pm-brain-card-surface: #333333; }
-:root[data-skin="blue"] { --pm-brain-card-surface: #17335f; }
-:root[data-skin="purple"] { --pm-brain-card-surface: #2a1650; }
-:root[data-skin-kind="palette"] { --pm-brain-card-surface: var(--panel-2); }
-
 @media (min-width: 901px) {
   :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-welcome {
     width: min(780px, 100%) !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-cards {
-    width: 100% !important;
-    max-width: 780px !important;
-    align-self: center;
-    gap: 6px !important;
-    margin-top: 9px !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card,
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card:is(:hover, :focus-visible) {
-    position: relative;
-    min-height: 36px !important;
-    box-sizing: border-box;
-    justify-content: center !important;
-    gap: 0 !important;
-    padding: 6px 14px !important;
-    border: 0 !important;
-    border-radius: 12px !important;
-    background: var(--pm-brain-card-surface) !important;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, .14), inset 0 1px 0 rgba(255, 255, 255, .035) !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card-icon {
-    position: absolute;
-    left: 14px;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"]) body:not(.pm-mobile-active) #chat-view:is(.chat-empty, .has-chat-welcome) .chat-pulse-card-body {
-    flex: 0 1 auto;
-    max-width: 100%;
-    text-align: center;
-    line-height: 1.22 !important;
   }
 }
 
@@ -5222,47 +5111,7 @@ body:not(.pm-mobile-active) :where(
   border-color: transparent !important;
 }
 
-/* Desktop empty-chat spacing and prompt-card sizing. Keep the quote and Brain
-   rail visually above the composer, while leaving the composer in its normal
-   flow position so its controls do not move. The cards stay compact but their
-   copy is allowed to wrap instead of being clipped into a single line. */
 @media (min-width: 901px) {
-  body:not(.pm-mobile-active) #chat-view .chat-welcome:has(.chat-pulse-cards) > :is(p, .hint, .chat-pulse-cards) {
-    position: relative;
-    top: -28px;
-  }
-
-  body:not(.pm-mobile-active) #chat-view .chat-welcome:has(.chat-pulse-cards) .chat-pulse-cards {
-    width: min(560px, calc(100% - 64px)) !important;
-    max-width: 560px !important;
-    gap: 5px !important;
-    margin-top: 4px !important;
-  }
-
-  body:not(.pm-mobile-active) #chat-view .chat-welcome:has(.chat-pulse-cards) .chat-pulse-card,
-  body:not(.pm-mobile-active) #chat-view .chat-welcome:has(.chat-pulse-cards) .chat-pulse-card:is(:hover, :focus-visible) {
-    min-height: 30px !important;
-    width: 100%;
-    align-self: center;
-    padding: 6px 42px !important;
-    border-radius: 9px !important;
-  }
-
-  body:not(.pm-mobile-active) #chat-view .chat-welcome:has(.chat-pulse-cards) .chat-pulse-card-icon {
-    left: 12px !important;
-  }
-
-  body:not(.pm-mobile-active) #chat-view .chat-welcome:has(.chat-pulse-cards) .chat-pulse-card-body {
-    flex: 0 1 460px !important;
-    width: min(460px, 100%) !important;
-    max-width: 460px !important;
-    white-space: normal !important;
-    overflow: visible !important;
-    text-overflow: clip !important;
-    overflow-wrap: anywhere;
-    line-height: 1.25 !important;
-  }
-
   /* The selector is a back shelf. The foreground composer edge owns the
      overlap shadow so the shelf cannot visually sit on top of the composer. */
   body:not(.pm-mobile-active) #chat-view.has-chat-welcome > .chat-input-area {
@@ -5335,17 +5184,6 @@ body:not(.pm-mobile-active) :is(
     body:not(.pm-mobile-active)
     #chat-view.has-chat-welcome
     > #chat-messages
-    > #chat-welcome:has(.chat-pulse-cards)
-    > :is(p, .hint, .chat-pulse-cards) {
-    position: static !important;
-    top: auto !important;
-    transform: none !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
-    body:not(.pm-mobile-active)
-    #chat-view.has-chat-welcome
-    > #chat-messages
     > #chat-welcome
     > :is(h2, p, .hint) {
     margin-top: 0 !important;
@@ -5359,48 +5197,6 @@ body:not(.pm-mobile-active) :is(
     > #chat-welcome
     > p {
     line-height: 1.35 !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
-    body:not(.pm-mobile-active)
-    #chat-view.has-chat-welcome
-    > #chat-messages
-    > #chat-welcome:has(.chat-pulse-cards)
-    > .chat-pulse-cards {
-    width: min(540px, calc(100% - 64px)) !important;
-    max-width: 540px !important;
-    gap: 6px !important;
-    margin: 12px auto 22px !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
-    body:not(.pm-mobile-active)
-    #chat-view.has-chat-welcome
-    > #chat-messages
-    > #chat-welcome
-    .chat-pulse-card {
-    width: 100% !important;
-    min-height: 0 !important;
-    height: auto !important;
-    padding: 7px 42px !important;
-    border-radius: 9px !important;
-  }
-
-  :root:is([data-skin="p1"], [data-skin="gray"], [data-skin="dark"], [data-skin="blue"], [data-skin="purple"], [data-skin-kind="palette"])
-    body:not(.pm-mobile-active)
-    #chat-view.has-chat-welcome
-    > #chat-messages
-    > #chat-welcome
-    .chat-pulse-card-body {
-    flex: 1 1 auto !important;
-    width: auto !important;
-    max-width: 420px !important;
-    white-space: normal !important;
-    overflow: visible !important;
-    text-overflow: clip !important;
-    overflow-wrap: anywhere !important;
-    word-break: normal !important;
-    line-height: 1.25 !important;
   }
 
 }

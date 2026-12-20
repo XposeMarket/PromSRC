@@ -44,6 +44,34 @@ import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-ho
 
 export { mobileReplayFrameAfterSteer };
 
+export function observeComposerPlacement(view, page, place) {
+  const viewport = view.visualViewport;
+  let frame = null;
+  const schedule = () => {
+    if (frame !== null) return;
+    frame = view.requestAnimationFrame(() => {
+      frame = null;
+      place();
+    });
+  };
+  const resize = view.ResizeObserver && new view.ResizeObserver(schedule);
+  const changes = view.MutationObserver && new view.MutationObserver(schedule);
+  for (const el of page.querySelectorAll('#pm-new-chat-context-dock, #pm-chat-mode-launcher, #pm-composer')) {
+    resize?.observe(el);
+    changes?.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'aria-hidden', 'hidden'] });
+  }
+  view.addEventListener('resize', schedule);
+  viewport?.addEventListener?.('resize', schedule);
+  schedule();
+  return () => {
+    view.removeEventListener('resize', schedule);
+    viewport?.removeEventListener?.('resize', schedule);
+    resize?.disconnect();
+    changes?.disconnect();
+    if (frame !== null) view.cancelAnimationFrame(frame);
+  };
+}
+
 export function resolveMobileKeyboardComposerTop({
   layoutHeight,
   visualHeight,
@@ -141,7 +169,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _clearMobileVisualStreamTimer,
       _clearRecoveredMobileChatError,
       _cloneMobileMessageForBranch,
-      _closeMobileSources,
       _closeMobileTraceThoughts,
       _coalesceMobileChatError,
       _collectMediaFromToolEvent,
@@ -193,9 +220,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _loadDurableMobileVoiceRoom,
       _loadMobileNewChatGlance,
       _loadMobileSideChatLinks,
-      _loadMobileSources,
       _loadMobileThreadCache,
-      _makeMobileQueuedPrompt,
       _makeMobileSideChatTitle,
       _makeMobileUserMessage,
       _mapServerHistoryToMobile,
@@ -243,7 +268,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _normalizeMobileQuestion,
       _normalizeMobileRecoveredTraceEntry,
       _nowTime,
-      _openMobileSources,
       _outputProviderForMode,
       _patchLatestMobileStreamingMessage,
       _patchMobileThreadMessage,
@@ -337,7 +361,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       applyMobileDraftModelRouteToSession,
       applyToolActivityEvent,
       attachMobileButtonHaptic,
-      attachMobileResource,
       beginFinalResponse,
       bindMobileSessionTarget,
       captureKeyedScrollState,
@@ -345,7 +368,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       createMobileChatSessionId,
       createMobileProject,
       createMobileProjectChatSession,
-      detachMobileResource,
       ensureMobileChatStyles,
       escapeHtml,
       getActiveGatewayId,
@@ -377,7 +399,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       mobileChatRuntimeAdapter,
       mobileGatewayFetch,
       pinMobileGatewayFetch,
-      mobileSourceState,
       mobileStreamRenderScheduler,
       mobileTimelineController,
       notifyMobileModelChanged,
@@ -407,7 +428,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       resolveMobileSessionGateway,
       restartMobileGateway,
       runMobileScreenshotCommand,
-      saveMobileCurrentBrowserPage,
       sendMobileBackgroundSteer,
       setActiveGatewayId,
       setInnerHTMLPreservingVisuals,
@@ -545,6 +565,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   // visible bottom control (context dock rows, else launcher, else composer)
   // so it never sits under the dock's invisible native <select> pickers.
   function syncAddSecretHostPlacement() {
+    if (mobilePageDisposed) return;
     const host = page?.querySelector?.('.sa-add-secret-host-mobile');
     if (!host) return;
     const visibleTop = (el) => {
@@ -923,6 +944,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   let mobileManualCompactInstance = null;
   let durableQueue = null;
   if (input) input.value = readComposerDraft(draftKeyFor());
+  let disposePlacement;
   // Protected access cards: same shared renderer as desktop. The dock stops
   // polling and wipes card inputs when this chat page leaves the DOM.
   {
@@ -953,18 +975,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       // Empty until the guard opens the protected card; CSS lifts the card above the composer/tab bar.
       installComposerSecretGuard(protectedInput, { fetchJson: protectedFetch, form, sendButton: page.querySelector('#pm-send-btn'), cardHost: addSecretHost });
       // Placement tracks the dock/launcher/composer; re-run on layout changes.
-      const placeAddSecret = () => requestAnimationFrame(syncAddSecretHostPlacement);
-      placeAddSecret();
-      window.addEventListener('resize', placeAddSecret, { passive: true });
-      window.visualViewport?.addEventListener?.('resize', placeAddSecret, { passive: true });
-      if (typeof ResizeObserver === 'function') {
-        const ro = new ResizeObserver(placeAddSecret);
-        ['#pm-new-chat-context-dock', '#pm-chat-mode-launcher', '#pm-composer'].forEach((sel) => { const el = page.querySelector(sel); if (el) ro.observe(el); });
-      }
-      if (typeof MutationObserver === 'function') {
-        const mo = new MutationObserver(placeAddSecret);
-        ['#pm-new-chat-context-dock', '#pm-chat-mode-launcher', '#pm-composer'].forEach((sel) => { const el = page.querySelector(sel); if (el) mo.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'aria-hidden', 'hidden'] }); });
-      }
+      disposePlacement = observeComposerPlacement(window, page, syncAddSecretHostPlacement);
     }
   }
   // One-shot handoff from other routes (e.g. Creative → Video "Plan with Prom").
@@ -3756,7 +3767,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         || mainPlanDock?.classList?.contains('is-open')
         || backgroundSpawnDock?.classList?.contains('is-open');
       const clearance = hasExpandedSurface || connectionHeight || queuedHeight ? 78 : (runtimeDockHeight ? 46 : 34);
-      const live = page.querySelector('.pm-task-live-dock:not([hidden])');
+      const live = page.querySelector('.pm-task-live-dock:not([hidden]):not(.is-inline)');
       const liveHeight = live ? Math.ceil(live.getBoundingClientRect().height) + 8 : 0;
       const liveExtra = page.classList.contains('pm-task-live-shared') ? Math.max(0, liveHeight - Math.max(runtimeDockHeight, goalHeight)) : liveHeight;
       const space = Math.max(170 + liveExtra, height + liveExtra + queuedHeight + stackedGoalHeight + toolProgressHeight + runtimeSurfaceHeight + connectionHeight + clearance);
@@ -8598,6 +8609,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   };
   const previousCleanup = typeof page._pmCleanup === 'function' ? page._pmCleanup : null;
   page._pmCleanup = () => {
+    disposePlacement?.();
     if (input) saveComposerDraft(draftKeyFor(), messageComposerEdit?.previousDraft ?? input.value);
     messageComposerEdit = null;
     __pmChat.editingMessageIndex = -1;
