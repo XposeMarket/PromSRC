@@ -10,6 +10,7 @@ import { getDesktopModelToolDefinitions } from './desktop-tools';
 import { registerAgentBuilderTools } from './agents-runtime/agent-builder-integration';
 import { getFileWebMemoryTools } from './tools/defs/file-web-memory';
 import { getAgentTeamScheduleTools } from './tools/defs/agent-team-schedule';
+import { getProblemReportMode } from './diagnostics/problem-reports';
 import { getCisSystemTools } from './tools/defs/cis-system';
 import { getBrainThoughtToolDefinitions } from './brain/brain-thought-runtime';
 import { getCreativeToolDefs } from './tools/defs/creative-tools';
@@ -402,6 +403,7 @@ const SKILL_AUTHORING_TOOL_NAMES = new Set([
 const RUNTIME_ADMIN_TOOL_NAMES = new Set([
   'diagnostic_packet',
   'system_diagnostics',
+  'problem_reports',
   'gateway_restart',
 ]);
 
@@ -1067,6 +1069,33 @@ const NON_CACHEABLE_TOOL_SURFACE_CATEGORIES = new Set<string>([
   'composite_tools',
 ]);
 const toolBuildCache = new Map<string, { at: number; ttlMs: number; tools: any[] }>();
+const registeredToolNames = new Set<string>();
+
+export function isRegisteredToolName(name: string): boolean {
+  return registeredToolNames.has(String(name || '').trim());
+}
+
+export function getProblemReportToolDefinitions(mode: 'off' | 'on_request' | 'auto'): any[] {
+  if (mode === 'off') return [];
+  return [{
+    type: 'function',
+    function: {
+      name: 'report_tool_problem',
+      description: 'Record a bounded local report about a Prometheus tool or missing Prometheus capability. Never include user content, secrets, or another tool payload.',
+      parameters: {
+        type: 'object',
+        required: ['kind', 'subject', 'expected', 'happened', 'workaround'],
+        properties: {
+          kind: { type: 'string', enum: ['bug', 'confusing', 'missing_capability', 'wrong_docs', 'other'] },
+          subject: { type: 'string', maxLength: 300, description: 'Registered Prometheus tool name, or general.' },
+          expected: { type: 'string', maxLength: 300 },
+          happened: { type: 'string', maxLength: 300 },
+          workaround: { type: 'string', maxLength: 300 },
+        },
+      },
+    },
+  }];
+}
 
 function stableCategoryKey(categories: Set<string>): string {
   // Order is part of the model-facing prefix: a newly activated pack appends.
@@ -1087,6 +1116,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
   const allowNativeWorkspaceTools = options.allowNativeWorkspaceTools === true;
   const configSnapshot = getConfig().getConfig() as any;
   const workspaceToolMode = getWorkspaceToolMode(configSnapshot);
+  const problemReportMode = getProblemReportMode(configSnapshot);
   const isPublicBuild = getPublicBuildAllowedCategories(['prometheus_source_write'] as const).length === 0;
   const devToolsVisible = arePrometheusDevToolsVisible();
   const normalizedActiveCategories = new Set<string>();
@@ -1134,6 +1164,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
       `subagent:${subagentMode ? '1' : '0'}`,
       `agentBuilder:${agentBuilderEnabled ? '1' : '0'}`,
       `workspaceMode:${workspaceToolMode}`,
+      `problemReports:${problemReportMode}`,
       `brainThought:${includeBrainThoughtTools ? '1' : '0'}`,
       `nativeWorkspace:${allowNativeWorkspaceTools ? '1' : '0'}`,
       `extensions:${extensionRevision}`,
@@ -1155,6 +1186,7 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
   const toolDefs = [
     // ── File, Web, and Memory tools ──────────────────────────────────────────
     ...getFileWebMemoryTools(),
+    ...getProblemReportToolDefinitions(problemReportMode),
     {
       type: 'function',
       function: {
@@ -1740,6 +1772,12 @@ export function buildTools(deps: BuildToolsDeps, activatedCategories?: Set<strin
     workspaceToolMode,
     { allowNativeFileTools: allowNativeWorkspaceTools },
   ));
+  // Keep a process-wide union so concurrent/category-specific builds cannot
+  // invalidate validation for a tool registered on another live surface.
+  for (const tool of runtimeToolDefs) {
+    const name = String(tool?.function?.name || '').trim();
+    if (name) registeredToolNames.add(name);
+  }
 
   // Canonical classification is authoritative by default. Keep the legacy
   // classifier as a rollback/shadow oracle and record drift out of band.

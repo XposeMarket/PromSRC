@@ -45,6 +45,8 @@ import { ensureScheduleRuntimeForAgent } from '../../scheduling/schedule-agent';
 import { checkScheduleReasoning } from '../../scheduling/schedule-reasoning';
 import { systemDiagnosticsTool } from '../../diagnostics/system-diagnostics';
 import { createDiagnosticPacket, getDiagnosticPacket, listDiagnosticPackets, updateDiagnosticPacketStatus } from '../../diagnostics/diagnostic-packet-store';
+import { addProblemReport, clearProblemReports, dismissProblemReport, getProblemReportMode, groupProblemReports, readProblemReports } from '../../diagnostics/problem-reports';
+import { isRegisteredToolName } from '../../tool-builder';
 import { buildPrometheusThreadLinksArtifact, executePrometheusThreadOps } from '../../threads/thread-ops';
 import { executePrometheusRequestOps } from '../../requests/request-ops';
 import { executePrometheusAuditOpsInWorker } from '../../audit/audit-ops-worker-client';
@@ -76,6 +78,8 @@ const AUTOMATION_TOOL_NAMES = new Set([
   'prometheus_audit_ops',
   'system_diagnostics',
   'diagnostic_packet',
+  'report_tool_problem',
+  'problem_reports',
 ]);
 
 /** Map a background_<id> worker session back to the main chat that spawned it. */
@@ -1116,6 +1120,43 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
           return { name, args, result: JSON.stringify(data), error: false };
         } catch (err: any) {
           return { name, args, result: `diagnostic_packet error: ${err.message}`, error: true };
+        }
+      }
+
+      case 'report_tool_problem': {
+        try {
+          if (getProblemReportMode() === 'off') {
+            return { name, args, result: 'report_tool_problem is disabled in Settings > Diagnostics.', error: true };
+          }
+          const turn = deps.backgroundParentTurnId || deps.sessionCurrentTurn?.get(sessionId) || 'unknown';
+          const data = addProblemReport(workspacePath, args, { sessionId: sessionId || 'unknown', turnId: String(turn) }, isRegisteredToolName);
+          return { name, args, result: data.deduplicated ? `Problem report updated (${data.report.count} occurrences).` : 'Problem report saved locally.', error: false, data };
+        } catch (err: any) {
+          return { name, args, result: `report_tool_problem: ${err.message}`, error: true };
+        }
+      }
+
+      case 'problem_reports': {
+        try {
+          const action = String(args.action || 'list').toLowerCase();
+          if (action === 'list') {
+            const reports = readProblemReports(workspacePath);
+            return { name, args, result: JSON.stringify({ groups: groupProblemReports(reports), total: reports.length }), error: false };
+          }
+          if (action === 'dismiss') {
+            const id = String(args.id || '').trim();
+            if (!id) return { name, args, result: 'problem_reports dismiss requires id.', error: true };
+            const dismissed = dismissProblemReport(workspacePath, id);
+            return { name, args, result: dismissed ? `Dismissed ${id}.` : `No problem report found: ${id}`, error: !dismissed };
+          }
+          if (action === 'clear') {
+            if (args.confirm !== true) return { name, args, result: 'problem_reports clear requires confirm=true.', error: true };
+            const cleared = clearProblemReports(workspacePath);
+            return { name, args, result: `Cleared ${cleared} problem report${cleared === 1 ? '' : 's'}.`, error: false };
+          }
+          return { name, args, result: `Unsupported problem_reports action: ${action}`, error: true };
+        } catch (err: any) {
+          return { name, args, result: `problem_reports error: ${err.message}`, error: true };
         }
       }
 

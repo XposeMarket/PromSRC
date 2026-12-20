@@ -49,6 +49,8 @@ Known ordering exception: the team-subagent branch places personality before cal
 
 `CATEGORY_POLICIES` communicates intended use and sharp edges for available categories. It does not grant a capability: actual tool availability is determined by provider tool surface, category activation/filter/cap rules, and runtime permission/approval enforcement. If instructions mention a tool absent from the built surface, fix routing/activation rather than relying on prose.
 
+Agent problem reporting is a mode-sensitive exception assembled by `buildToolsContext()`: `problem_reports.mode=off` adds no instruction, `on_request` adds request-only guidance, and `auto` adds compact failure/missing-capability guidance. The mode is part of the prompt cache fingerprint so changing it cannot reuse stale instructions.
+
 ### Source files, user files and business injection
 
 `src/config/soul-loader.ts` loads source-owned soul/contract defaults. `src/config/public-workspace.ts` seeds user workspace templates only if missing; customized files must be preserved. At prompt time, the builder reads installation-specific content using the effective workspace path. Relevant main-chat files include:
