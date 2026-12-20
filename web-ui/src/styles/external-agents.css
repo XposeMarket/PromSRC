@@ -158,6 +158,9 @@ body.pm-mobile-active .ea-card-fallback.ea-card-fallback-float { left: 10px; rig
 
 /* Override the native desktop display:contents grid only while this layout owns it. */
 body:not(.pm-mobile-active) #chat-view > .chat-input-area.ea-minimal-composer { display: flex; flex-direction: column; gap: 3px; }
+/* Short zoomed windows must scroll the landing, not collapse the composer into its caption. */
+body.electron-shell:not(.pm-mobile-active) #chat-view.chat-empty:not(.desktop-voice-mode) > .chat-input-area.ea-minimal-composer { flex-shrink: 0; }
+
 body:not(.pm-mobile-active) #chat-view > .chat-input-area.ea-minimal-composer > .chat-input-row { display: flex; width: 100%; }
 body:not(.pm-mobile-active) #chat-view > .chat-input-area.ea-minimal-composer > .agent-toggle { display: flex; width: 100%; margin-bottom: 0; }
 body:not(.pm-mobile-active) #chat-view > .chat-input-area.ea-minimal-composer .chat-hint { flex: 1; }

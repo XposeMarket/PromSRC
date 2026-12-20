@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('prometheusUpdater', {
 contextBridge.exposeInMainWorld('prometheusApp', {
   isElectron: true,
   platform: process.platform,
+  shellZoom: action => ipcRenderer.invoke('window:shell-zoom', action),
   getVersion: () => ipcRenderer.invoke('get-app-version'),
   setTitleBarTheme: (theme = {}) => ipcRenderer.invoke('window:titlebar-theme', {
     color: String(theme?.color || ''),

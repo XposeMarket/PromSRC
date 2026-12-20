@@ -5584,6 +5584,11 @@ handleTrustedMain('pairing-admin:request', async (_event, payload = {}) => {
 
 handleTrustedMain('get-app-version', () => CURRENT_VERSION);
 
+const { shellZoom, scaleBounds } = require('./shell-zoom');
+const applyShellZoom = shellZoom(USER_DATA_DIR);
+handleTrustedMain('window:shell-zoom', (event, action) => applyShellZoom(event.sender, action));
+
+
 let lastActivityPalette = '';
 handleTrustedMain('window:titlebar-theme', (_event, payload = {}) => {
   const colors = payload.palette;
@@ -5648,7 +5653,7 @@ handleTrustedMain('chrome-profiles:import', async (_event, options = {}) => {
 });
 handleTrustedMain('native-browser:attach', async (_event, options = {}) => attachNativeBrowserSurface(options));
 handleTrustedMain('native-browser:detach', async () => hideNativeBrowserSurface('detached'));
-handleTrustedMain('native-browser:set-bounds', async (_event, bounds = {}) => setNativeBrowserBounds(bounds, bounds && bounds.sessionId, bounds && bounds.tabId));
+handleTrustedMain('native-browser:set-bounds', async (event, bounds = {}) => setNativeBrowserBounds(scaleBounds(bounds, event.sender.getZoomFactor()), bounds && bounds.sessionId, bounds && bounds.tabId));
 handleTrustedMain('native-browser:navigate', async (_event, payload = {}) => navigateNativeBrowserSurface(payload));
 handleTrustedMain('native-browser:list-tabs', async (_event, payload = {}) => listNativeBrowserTabs(payload));
 handleTrustedMain('native-browser:select-tab', async (_event, payload = {}) => selectNativeBrowserTab(payload));
