@@ -1328,6 +1328,23 @@ export function getAgentTeamScheduleTools(): any[] {
     {
       type: 'function',
       function: {
+        name: 'problem_reports',
+        description: 'List, dismiss, or clear local agent reports about Prometheus tool problems. Reports contain bounded structured fields and session/turn ids, never transcript text.',
+        parameters: {
+          type: 'object',
+          required: ['action'],
+          properties: {
+            action: { type: 'string', enum: ['list', 'dismiss', 'clear'] },
+            id: { type: 'string', description: 'Required for dismiss.' },
+            confirm: { type: 'boolean', description: 'Required true for clear.' },
+          },
+        },
+      },
+    },
+
+    {
+      type: 'function',
+      function: {
         name: 'prometheus_thread_ops',
         // Trimmed 2026-11-28 (tool audit item 5): aliases (create_and_*, open, unsettle, mode,
         // follow) stay accepted by thread-ops.ts for stored runs and older prompts, but are no

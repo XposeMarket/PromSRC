@@ -21,7 +21,9 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ALLOWED = new Set(['fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write', 'mediaKeySystem', 'storage-access', 'top-level-storage-access']);
-const DENIED = new Set(['hid', 'serial', 'usb', 'fileSystem', 'display-capture', 'unknown']);
+// 'sensors' (motion sensors) is denied without asking: sites like x.com request it on
+// every load, desktops rarely have the hardware, and Firefox never offers it.
+const DENIED = new Set(['hid', 'serial', 'usb', 'fileSystem', 'display-capture', 'sensors', 'unknown']);
 const LABELS = Object.freeze({
   camera: 'use your camera',
   microphone: 'use your microphone',

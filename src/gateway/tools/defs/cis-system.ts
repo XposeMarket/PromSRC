@@ -16,9 +16,7 @@ export function getCisSystemTools(): any[] {
   const proposalDescription = devToolsVisible
     ? 'Submit a human-approved proposal. Choose one execution_mode: general (read/research/internal orchestration), action (user-world work), or code_change (Prometheus src/web-ui self-edit). General plan proposals may stay broad and concise; include execution_steps only when approval should launch follow-up work. Action/code_change proposals retain their strict implementation contracts.'
     : 'Submit a human-approved proposal for user-work or internal orchestration. Prometheus self-edit/code-change proposals are hidden in workspace-first mode. General plan proposals may stay broad and concise; include execution_steps only when approval should launch follow-up work.';
-  const proposalEditDescription = devToolsVisible
-    ? 'Update a pending proposal before approval. Supports title/summary/details/affected_files/diff preview updates and writes a new revision entry. Returns 404 if proposal is missing, 409 if proposal is no longer pending, and 400 when src-edit details validation fails.'
-    : 'Update a pending user-work or internal proposal before approval. Supports title/summary/details/affected_files/diff preview updates and writes a new revision entry. Prometheus self-edit/code-change fields are hidden in workspace-first mode.';
+  const proposalEditDescription = 'Revise title, summary or details of your own pending non-team action or general proposal in this session. Records a revision. Cannot change executor, execution settings or approved work.';
   const compactCategoryLabels: Record<string, string> = {
     browser_automation: 'browser UI',
     desktop_automation: 'desktop/apps',
@@ -370,46 +368,17 @@ export function getCisSystemTools(): any[] {
         description: proposalEditDescription,
         parameters: {
           type: 'object',
-          required: ['proposal_id'],
+          required: ['proposal_id', 'updates'],
           properties: {
-            proposal_id: { type: 'string', description: 'Proposal ID to edit (e.g. prop_123...)' },
+            proposal_id: { type: 'string', description: 'ID of a pending proposal created in this session.' },
             updates: {
-              type: 'object',
-              description: 'Fields to update on the pending proposal. Also accepts these fields at top-level for convenience.',
+              type: 'object', additionalProperties: false,
               properties: {
-                type: {
-                  type: 'string',
-                  enum: proposalTypeEnum,
-                },
-                execution_mode: {
-                  type: 'string',
-                  enum: proposalExecutionModeEnum,
-                  description: proposalExecutionModeDescription,
-                },
-                priority: { type: 'string', enum: ['critical', 'high', 'medium', 'low'] },
                 title: { type: 'string' },
                 summary: { type: 'string' },
                 details: { type: 'string' },
-                affected_files: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      path: { type: 'string' },
-                      action: { type: 'string', enum: ['create', 'edit', 'delete'] },
-                      description: { type: 'string' },
-                    },
-                  },
-                },
-                diff_preview: { type: 'string' },
-                estimated_impact: { type: 'string' },
-                requires_build: { type: 'boolean' },
-                requires_src_edit: { type: 'boolean' },
-                executor_agent_id: { type: 'string' },
-                executor_prompt: { type: 'string' },
               },
             },
-            edited_by: { type: 'string', description: 'Optional editor identifier for revision history.' },
             note: { type: 'string', description: 'Optional revision note.' },
           },
         },

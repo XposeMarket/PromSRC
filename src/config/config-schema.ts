@@ -492,6 +492,10 @@ export const PrometheusConfigSchema = z.object({
       autoReview: z.boolean().optional(),
     }).optional(),
   }).passthrough().optional(),
+  problem_reports: z.object({
+    mode: z.enum(['off', 'on_request', 'auto']).optional(),
+  }).optional(),
+
   voice: z.object({
     spokenWork: z.object({
       revision: z.string().uuid(),

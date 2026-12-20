@@ -119,6 +119,7 @@
     "test:hyperframes-catalog": "npm run build:backend && node scripts/test-hyperframes-catalog-pipeline.mjs",
     "test:runtime-prompt-manifest": "tsx src/runtime/prompt-manifest.regression.ts",
     "test:stable-tool-surface": "tsx src/gateway/stable-tool-surface.regression.ts",
+    "test:problem-reports": "tsx src/gateway/diagnostics/problem-reports.regression.ts && node scripts/test-problem-reports-ui.mjs",
     "test:tool-dead-surface": "tsx src/gateway/tool-dead-surface.regression.ts",
     "test:context-routing-foundation": "node scripts/test-context-routing-foundation.mjs",
     "test:parallel-tool-calls": "tsx src/tools/parallel-tool-calls.regression.ts",

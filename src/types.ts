@@ -430,6 +430,10 @@ export interface PrometheusConfig {
       autoReview?: boolean;
     };
   };
+  problem_reports?: {
+    mode?: 'off' | 'on_request' | 'auto';
+  };
+
   image_generation?: {
     provider?: string;
     model?: string;
