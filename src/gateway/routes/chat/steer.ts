@@ -51,6 +51,8 @@ import {
 } from '../../live-runtime-registry';
 import { normalizeRuntimeVisionAttachmentsInput, normalizeRuntimeAttachmentPreviewsInput, summarizeMobileRuntime } from './shared';
 import { isMobileQueueRequestId } from '../../chat/mobile-main-chat-queue';
+import { steerPlannedRun } from '../../tasks/planned-chat-runs';
+import { linkedTurnMessages } from '../../tasks/task-turn-link';
 import type { MainChatStreamState } from '../../chat/main-chat-stream-store';
 
 
@@ -69,6 +71,7 @@ export interface ChatSteerInternalOptions {
   notifyWaiters?: boolean;
   /** Skip runtimes mirrored from a draining gateway (their reads happen in another process). */
   localRuntimeOnly?: boolean;
+  pinRecipient?: boolean;
 }
 
 export function applyChatSteer(
@@ -113,6 +116,7 @@ export function applyChatSteer(
       return { status: 409, body: { ok: false, success: false, error: 'No active steerable chat turn for this session.' } };
     }
     const steer = addPendingRuntimeSteer(activeRuntime.id, {
+      ...(internal.pinRecipient ? { recipientRuntimeId: activeRuntime.id } : {}),
       sessionId,
       message,
       source: String(body.source || 'web_queue_steer').trim() || 'web_queue_steer',
@@ -263,6 +267,28 @@ export function applyChatSteer(
 export function registerSteerRoutes(router: Router, deps: {
   getMainChatStream: (sessionId: string) => MainChatStreamState | null;
 }): void {
+router.post('/api/bg-tasks/:id/turn/steer', async (req, res) => {
+  const body = req.body || {};
+  const { expectedRuntimeId: id, clientSteerId, message } = body;
+  if (Object.keys(body).some(k => !['expectedRuntimeId', 'clientSteerId', 'message'].includes(k))
+      || typeof clientSteerId !== 'string' || !/^[a-zA-Z0-9_-]{16,128}$/.test(clientSteerId)
+      || typeof message !== 'string' || !message.trim() || message.length > 32000) {
+    res.status(400).json({ success: false, error: 'Text and a unique send ID are required.' }); return;
+  }
+  if (typeof id !== 'string' || !id || req.params.id !== `chat-plan:${id}`) {
+    res.status(409).json({ success: false, error: 'Turn changed.' }); return;
+  }
+  const status = await steerPlannedRun(id, clientSteerId, message, run => {
+    const stream = deps.getMainChatStream(run.sessionId);
+    if (!stream?.active || stream.runtimeId !== id || !stream.streamId || stream.blockingWaits?.length) return false;
+    const session = getSession(run.sessionId);
+    const rows = linkedTurnMessages(run, session.id, session.history);
+    return !!rows && rows[0].taskTurnStreamId === stream.streamId && rows[rows.length - 1].role === 'user';
+  }, run => applyChatSteer({ sessionId: run.sessionId, expectedRuntimeId: id, message, source: 'task_activity' },
+    deps.getMainChatStream, { localRuntimeOnly: true, notifyWaiters: false, pinRecipient: true }).status === 200).catch(() => 503);
+  res.status(status).json(status === 200 ? { success: true } : { success: false, error: 'Delivery not confirmed. Check Activity before sending again.' });
+});
+
 router.post('/api/chat/steer', (req, res) => {
   if (isMobileQueueRequestId(String(req.body?.clientSteerId || '').trim().slice(0, 160))) {
     res.status(409).json({ success: false, error: 'Manage this item through its mobile queue.' });
