@@ -3658,6 +3658,11 @@ export function markSessionReadForMobile(id: string, readAt: number = Date.now()
   return buildSessionSummary(session);
 }
 
+/** WS frame for any change to the shared read marker, so every open device updates live. */
+export function sessionReadEvent(sessionId: string, summary: SessionSummary) {
+  return { type: 'session_read', sessionId, mobileLastReadAt: summary.mobileLastReadAt || 0, lastAssistantAt: summary.lastAssistantAt || 0, mobileUnread: summary.mobileUnread === true };
+}
+
 
 type SessionDeletedListener = (sessionId: string) => void;
 const sessionDeletedListeners = new Set<SessionDeletedListener>();

@@ -24,7 +24,7 @@ import { installComposerControls, pluginLabel } from '../features/chat/composer-
 import { renderAgentPet } from '../components/agent-pets.js';
 import { mergeBackgroundReasoningSummary } from '../background-stream-summary.js';
 import { installDesktopChatRead } from '../features/chat/desktop-chat-read.js';
-import { attentionFieldsFromServer, applySharedReadState, postSharedRead } from '../features/chat/thread-attention.js';
+import { attentionFieldsFromServer, applySharedReadState, applyServerReadState, postSharedRead } from '../features/chat/thread-attention.js';
 import { dispatchDesktopChatLifecycle } from '../features/chat/lifecycle.js';
 import { animatePanelWidth } from '../features/shell/panel-motion.js';
 import { observeShellState, syncChatWelcomeState, syncRightPanelDockState } from '../features/shell/shell-state.js';
@@ -47188,6 +47188,13 @@ wsEventBus.on('session_activity', ({ sessionId, state } = {}) => {
   sess.activeRun = nextActiveRun;
   if (typeof window.renderSessionsList === 'function') window.renderSessionsList();
 });
+// Read/unread from any device (phone, another window, this one's menu) updates the row live.
+window.applySessionReadState = (sessionId, summary) => {
+  if (!applyServerReadState(getChatSessionById(String(sessionId || '')), summary)) return;
+  saveChatSessions();
+  window.scheduleSessionListRefresh?.();
+};
+wsEventBus.on('session_read', (msg = {}) => window.applySessionReadState(msg.sessionId, msg));
 wsEventBus.on('main_chat_stream_event', handleMainChatStreamEvent);
 wsEventBus.on('chat_steer', (event = {}) => {
   appendRemoteChatSteer(event, appendChatSteerWorkflowSplit);
