@@ -1186,10 +1186,10 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
 .attn-strip-next:hover { background: color-mix(in srgb, var(--brand) 28%, transparent); }
 
 .session-wait-badge.attn-question,
-.session-wait-badge.attn-approval { background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand); }
-.session-wait-badge.attn-failed { background: rgba(229, 72, 77, 0.14); color: #e5484d; }
-.session-wait-badge.attn-ready { background: rgba(63, 182, 123, 0.14); color: #3fb67b; }
-.session-attn-badge.attn-snoozed { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); color: var(--sidebar-muted, var(--muted)); }
+.session-wait-badge.attn-approval { color: var(--brand); }
+.session-wait-badge.attn-failed { color: #e5484d; }
+.session-wait-badge.attn-ready { color: #3fb67b; }
+.session-attn-badge.attn-snoozed { font-size: 10px; padding: 1px 6px; color: var(--sidebar-muted, var(--muted)); }
 .job-item-title-wrap > .session-wait-badge,
 .job-item-title-wrap > .session-attn-badge { flex: none; margin-left: auto; font-size: 10px; padding: 1px 6px; }
 
