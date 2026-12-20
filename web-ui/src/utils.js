@@ -518,6 +518,8 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
 <\/body><\/html>`;
   }
   if (lang === 'mermaid') {
+    // Measure hidden charts in SVG units, independent of pan/pinch zoom.
+    // The resize bridge must not feed iframe height back into its own sizing.
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <script src="/vendor/mermaid/mermaid.min.js"><\/script>
 <style>${sharedStyles}body{padding:0}.mm-shell{position:relative;min-height:200px;height:200px;overflow:hidden;background:transparent}.mm-viewport{position:absolute;inset:0;cursor:grab;touch-action:none;user-select:none}.mm-viewport.dragging{cursor:grabbing}.mm-stage{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}.mermaid svg{max-width:none!important;height:auto;background:transparent!important}.mermaid{background:transparent!important}.mm-controls{position:absolute;top:10px;right:10px;display:flex;gap:6px;z-index:5;opacity:0;transform:translateY(-4px);pointer-events:none;transition:opacity .2s ease,transform .2s ease}.mm-shell:hover .mm-controls{opacity:1;transform:translateY(0);pointer-events:auto}.mm-btn{border:1px solid var(--prom-border);background:var(--prom-surface);color:var(--prom-text);border-radius:8px;padding:4px 9px;font-weight:700;font-size:12px;line-height:1;cursor:pointer;backdrop-filter:blur(2px)}.mm-btn:hover{filter:brightness(1.08)}.mm-hint{position:absolute;left:10px;bottom:10px;font-size:11px;color:var(--prom-muted);opacity:0;transform:translateY(4px);background:var(--prom-surface);border:1px solid var(--prom-border);border-radius:999px;padding:4px 9px;pointer-events:none;transition:opacity .2s ease,transform .2s ease}.mm-shell:hover .mm-hint{opacity:.82;transform:translateY(0)}<\/style>
@@ -560,8 +562,6 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
     const svg = stage.querySelector('svg');
     const vb = svg && svg.viewBox && svg.viewBox.baseVal ? svg.viewBox.baseVal : null;
     if (!svg || !vb) return;
-    // A hidden chat can produce a placeholder viewBox. Measure in SVG units,
-    // never screen pixels (the stage may already be zoomed).
     const box = svg.getBBox();
     if (box.width && box.height && (box.width > vb.width + 1 || box.height > vb.height + 1)) {
       svg.setAttribute('viewBox', [box.x - 8, box.y - 8, box.width + 16, box.height + 16].join(' '));
@@ -588,8 +588,6 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
     const bounds = graphBounds();
     if (!bounds) return;
     const padding = 28;
-    // Let the resize bridge grow tall charts, without feeding iframe height
-    // back into the requested size. Keep compact charts compact.
     const natural = bounds.height * Math.min(1, (vw - padding) / bounds.width);
     shell.style.height = clamp(Math.ceil(natural + padding), 220, 760) + 'px';
     const vh = viewport.clientHeight;
@@ -622,7 +620,6 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
     zoomAt(scale * direction, event.clientX, event.clientY);
   }, { passive: false });
 
-  // Multi-pointer: 1-finger pan + 2-finger pinch-to-zoom (works on both touch and mouse)
   const ptrs = new Map();
   let lpd = 0, lpmx = 0, lpmy = 0;
 
