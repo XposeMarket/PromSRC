@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildPersonalityContext, type PersonalityContextSnapshot } from './prompt-context';
+import { TOOL_BLOCKS, buildPersonalityContext, type PersonalityContextSnapshot } from './prompt-context';
 import { PROMPT_CACHE_MARKER } from '../providers/LLMProvider';
 
 // Behavioral regression: dynamic tool menu and subagent roster must live in the
@@ -119,7 +119,8 @@ async function main(): Promise<void> {
     }
     const removedCharacters = t2A.stable.indexOf('TOOL CALL PARALLELISM:') >= 0
       ? t2A.stable.slice(t2A.stable.indexOf('TOOL CALL PARALLELISM:')).length : 0;
-    assert.ok(removedCharacters > 2000, 'meaningful invariant text removed from each uncached tail');
+    assert.ok(t2A.stable.includes(TOOL_BLOCKS.parallelism), 'the complete concurrency rule must be cached');
+    assert.ok(!t2A.volatile.includes(TOOL_BLOCKS.parallelism), 'the uncached tail must not repeat the rule');
     console.log(`Invariant guidance moved out of uncached tail: ${removedCharacters} characters`);
 
 

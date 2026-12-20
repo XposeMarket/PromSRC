@@ -7,6 +7,8 @@ assert.equal(detectVisualOutputIntent('chart my weekly spend').visual, true, 'ch
 assert.equal(detectVisualOutputIntent('compare these 3 laptops').visual, true, 'comparison is visual');
 assert.equal(detectVisualOutputIntent('yo').visual, false, 'greeting has no visual intent');
 assert.equal(detectVisualOutputIntent('make it bigger', { recentAssistantText: 'Here it is:\n```html\n<div></div>\n```' }).visual, true, 'continuation of a visual is visual');
+assert.equal(detectVisualOutputIntent('fix the bug in foo.ts', { recentAssistantText: '```chart' }).visual, false, 'an unrelated task does not inherit the previous visual');
+
 
 const core = selectPresentationInstruction({ executionMode: 'interactive', routingText: 'fix the bug in foo.ts' });
 assert.ok(!core.includes(PROM_VIZ_REFERENCE), 'core presentation must not include the Viz Kit reference');

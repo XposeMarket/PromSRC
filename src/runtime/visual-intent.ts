@@ -10,7 +10,7 @@ const SMALL_CONTEXT_PRESENTATION = 'Answer in plain text or markdown. Use tools 
 export function detectVisualOutputIntent(text: string, opts: { recentAssistantText?: string } = {}): { visual: boolean; reason: string } {
   if (VISUAL_INTENT_RE.test(String(text || ''))) return { visual: true, reason: 'visual_keyword' };
   // Continuations such as "make it bigger" follow a visual the assistant just wrote.
-  if (VISUAL_FENCE_RE.test(String(opts.recentAssistantText || ''))) return { visual: true, reason: 'recent_visual_fence' };
+  if (/^(?:please\s+)?(?:change|make|add|remove|update|edit|adjust|move|redraw|resize|replace|use|now|instead|again|same|that|it|more|less|yes|bigger|smaller)\b/i.test(text.trim()) && VISUAL_FENCE_RE.test(String(opts.recentAssistantText || ''))) return { visual: true, reason: 'recent_visual_fence' };
   return { visual: false, reason: 'no_visual_intent' };
 }
 
