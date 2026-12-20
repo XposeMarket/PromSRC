@@ -26,6 +26,8 @@ import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../chat/manua
 import { manualCompactHttp } from './chat/manual-compact';
 import { registerMobileMainChatQueue, mobileQueueBlocksNewTurn, pauseMobileMainChatQueue } from './chat/mobile-queue';
 import { isMobileQueueRequestId } from '../chat/mobile-main-chat-queue';
+import { chatVoiceEnabled, voiceResult } from './chat/voice/chat-work';
+
 import { registerPushRoutes } from './chat/push';
 import { configureContextWindowDependencies } from './chat/context-window';
 import { estimateJsonTokensForModel, safeTokenSessionFileName, rawToolTokenCache, estimateToolObservationRawTokens, estimateStoredThreadFootprint, aggregateModelUsageEvents, aggregateSessionModelUsage, summarizeTurnToolResultBudget, buildActiveSkillsContextEstimate, ContextWindowRow, allocateContextChildren, friendlyContextToolCategory, estimateCurrentSystemToolSchemaTokens, estimateCurrentSystemPromptTokens, buildSystemToolSchemaChildren, buildContextWindowSubagentsRosterEstimate, getLastUserContextText, isBrainMemoryContextSession, resolveContextWindowMemoryMode, buildContextWindowMemoryAtomEstimate, buildContextWindowThoughtPacketEstimate, buildSystemPromptChildren, buildProviderUsageGroup, buildToolUsageGroup, buildContextWindowCurrentState } from './chat/context-window';
@@ -68,7 +70,8 @@ import { buildDirectMediaObservationMessage, buildMediaAnalysisPreviewPayloads }
 // cors and http moved to core/app.ts + core/server.ts (B3)
 import path from 'path';
 import fs from 'fs';
-import crypto from 'crypto';
+import { mainChatRequestDedupe, mainChatRequestDedupeKey, normalizeClientRequestId, fingerprintMainChatRequest, pruneMainChatRequestDedupe } from '../chat/turn-coordinator';
+export { normalizeClientRequestId };
 import { voiceContextRequestHash, voiceContextEntryMatches } from '../voice/context-cache-key';
 import { execFile } from 'child_process';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
@@ -131,7 +134,8 @@ import { estimateContextCostMicros, resolveModelPricing } from '../../providers/
 import { normalizeReasoningEffort } from '../../providers/reasoning-capabilities';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../session-settlement';
-import { clearChatModelRoute, setChatModelRoute } from '../session';
+import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../session';
+import { captureSpokenRoute } from '../voice/work-route';
 import { bindExternalAgentForRequest } from '../external-agents/turn-runner';
 import { isExternalAgentId } from '../external-agents/types';
 import { mergeHistoryWithExistingMessageMetadata } from '../history-reconciliation';
@@ -334,25 +338,6 @@ export function getAgentTeamScheduleToolDefByName(name: string): any | null {
 
 export const clampPreemptConfig: any = (x: any) => x;
 
-const mainChatRequestDedupe = new Map<string, { at: number; sessionId: string; streamId: string; fingerprint: string }>();
-const MAIN_CHAT_REQUEST_DEDUPE_TTL_MS = 2 * 60 * 1000;
-
-export function normalizeClientRequestId(input: unknown): string {
-  return String(input || '').trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 160);
-}
-
-function fingerprintMainChatRequest(input: Record<string, any>): string {
-  return crypto.createHash('sha256').update(JSON.stringify({
-    message: input.message,
-    pinnedMessages: input.pinnedMessages,
-    attachments: input.attachments,
-    attachmentPreviews: input.attachmentPreviews,
-    reasoning: input.reasoning,
-    callerContext: input.callerContext,
-    excludedSkillIds: input.excludedSkillIds || input.excludedMatchingSkillIds,
-    selectedSkillIds: input.selectedSkillIds || input.forcedSkillIds || input.matchedSkillIds,
-  })).digest('hex');
-}
 
 export function buildCapturedScreenshotPreviewPayload(
   sessionId: string,
@@ -401,19 +386,6 @@ export function inferImageGenerationPresentationMode(userMessage: string, toolNa
   return 'foreground';
 }
 
-function pruneMainChatRequestDedupe(now = Date.now()): void {
-  for (const [key, entry] of mainChatRequestDedupe.entries()) {
-    const activeStream = getMainChatStream(entry.sessionId);
-    if (activeStream?.active && activeStream.streamId === entry.streamId) continue;
-    if (now - Number(entry?.at || 0) > MAIN_CHAT_REQUEST_DEDUPE_TTL_MS) {
-      mainChatRequestDedupe.delete(key);
-    }
-  }
-}
-
-function mainChatRequestDedupeKey(sessionId: string, clientRequestId: string): string {
-  return `${String(sessionId || 'default')}::${clientRequestId}`;
-}
 
 export function normalizeTurnOrigin(input: unknown, sessionId: string, fallback?: Partial<TurnOrigin>): TurnOrigin {
   const raw = input && typeof input === 'object' ? input as Record<string, any> : {};
@@ -2263,8 +2235,20 @@ router.post('/api/chat', async (req, res) => {
   // Reconcile before admission.  A stream/lease is not authoritative without
   // its owning runtime, and must not survive a reconnect as a ghost lock.
   const reconciledTurn = reconcileMainChatTurn(resolvedSessionId);
-  pruneMainChatRequestDedupe();
+  pruneMainChatRequestDedupe(getMainChatStream);
   const activeStream = getMainChatStream(resolvedSessionId);
+  if (clientRequestId?.startsWith('spoken:') && (!chatVoiceEnabled || getSession(resolvedSessionId).history.some(row => (row as any).clientRequestId === clientRequestId))) {
+    res.status(409).json({ success: false, error: 'Check the existing chat turn before trying again.' });
+    return;
+  }
+  let spokenRoute;
+  if (clientRequestId.startsWith('spoken:')) {
+    if (req.body.agent || getSessionExternalAgent(resolvedSessionId) || /^(subagent_chat_|voice_room_)/i.test(resolvedSessionId)) {
+      res.status(409).json({ error: 'Spoken work is unavailable for this chat target.' }); return;
+    }
+    try { spokenRoute = captureSpokenRoute(resolvedSessionId); }
+    catch { res.status(409).json({ error: 'Spoken model unavailable. Reconnect it or reset Voice settings.' }); return; }
+  }
   const priorRequest = clientRequestId
     ? mainChatRequestDedupe.get(mainChatRequestDedupeKey(resolvedSessionId, clientRequestId))
     : null;
@@ -2279,6 +2263,10 @@ router.post('/api/chat', async (req, res) => {
 
   if (isMobileQueueRequestId(clientRequestId) || (admission.kind !== 'duplicate' && admission.kind !== 'idempotency_conflict' && mobileQueueBlocksNewTurn(resolvedSessionId))) {
     res.status(409).json({ success: false, code: 'MOBILE_CHAT_QUEUE_PENDING', error: 'This chat has queued work. Wait for it or manage its queue on mobile.' });
+    return;
+  }
+  if (spokenRoute && admission.kind === 'busy') {
+    res.status(409).json({ success: false, error: 'This chat is busy. No voice request was started.' });
     return;
   }
   if (admission.kind === 'busy') {
@@ -2462,7 +2450,7 @@ router.post('/api/chat', async (req, res) => {
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   require('../brain-learning/intake').stampChat(req, turnTiming, resolvedSessionId, clientRequestId, requestedWorkspace || benchmarkToolFilter || benchmarkPromptMemoryMode || turnOrigin.source === 'local_benchmark');
   await runAdmittedMainChatTurn({
-    body: req.body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
+    body: req.body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId, spokenRoute,
     requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,
     requestOrigin: host ? `${proto}://${host}` : undefined, isMobileChatRequest, res,
   });
@@ -2472,8 +2460,9 @@ router.post('/api/chat', async (req, res) => {
 async function runAdmittedMainChatTurn({
   body, resolvedSessionId, admissionLease, turnTiming, turnOrigin, clientRequestId,
   requestFingerprint, excludedSkillIds, forcedSkillIds, benchmarkToolFilter, benchmarkPromptMemoryMode, requestedWorkspace,
-  requestOrigin, isMobileChatRequest, res, verifiedQueueDeviceId,
+  requestOrigin, isMobileChatRequest, res, verifiedQueueDeviceId, spokenRoute,
 }: {
+  spokenRoute?: ReturnType<typeof captureSpokenRoute>;
   verifiedQueueDeviceId?: string; // Queue metadata derived from the pairing token, never request body.
   body: express.Request['body'];
   resolvedSessionId: string;
@@ -2819,7 +2808,7 @@ async function runAdmittedMainChatTurn({
           undefined,
           { requestedWorkspace, mainChatUsageNotice: true, excludedSkillIds, forcedSkillIds, toolFilter: benchmarkToolFilter, timingRecorder: turnTiming, preAcquiredTurnLease: admissionLease, runtimeId, promptMemoryMode: benchmarkPromptMemoryMode },
           turnOrigin,
-          { clientRequestId },
+          { clientRequestId, spokenRoute },
 			    );
 		    if (!abortSignal.aborted) {
 		      if (result.usageLimitPaused) plannedRunFailed = true;
@@ -2833,8 +2822,15 @@ async function runAdmittedMainChatTurn({
           });
         const finalSendStartedAt = Date.now();
         const clientWorkEndedAt = finalSendStartedAt;
+        const voiceTurn = chatVoiceEnabled && clientRequestId?.startsWith('spoken:');
+        const voiceSuccess = !plannedRunFailed && !result.usageLimitPaused && !result.terminalFailure && !result.noResultFailure;
+        if (voiceTurn && voiceSuccess) {
+          const spoken = voiceResult(resolvedSessionId, clientRequestId, getSession(resolvedSessionId).history, result.text);
+          if (spoken && flushSession(resolvedSessionId)) httpSendSSE('voice_result', { ...spoken, clientRequestId, streamId: chatStream.streamId });
+        }
 	      sendSSE('final', {
         text: result.text,
+        ...(voiceTurn ? { voiceSuccess } : {}),
         workStartedAt: turnTiming.startedAt,
         workEndedAt: clientWorkEndedAt,
         workDurationMs: Math.max(0, clientWorkEndedAt - turnTiming.startedAt),

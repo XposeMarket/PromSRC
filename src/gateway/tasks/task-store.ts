@@ -369,6 +369,7 @@ export interface TaskRecord {
   /** true = use manager/worker split; false or undefined = legacy handleChat() mode */
   managerEnabled?: boolean;
   /** Which provider/model to use for worker execution, e.g. "openai_codex/gpt-4o" */
+  executorSource?: string;
   executorProvider?: string;
   /** Explicit reasoning effort paired with executorProvider. */
   executorReasoningEffort?: string;
@@ -416,6 +417,7 @@ export interface TaskSummary {
   verificationStatus?: 'pending' | 'running' | 'complete' | 'failed' | 'skipped';
   voiceDispatch?: TaskRecord['voiceDispatch'];
   managerEnabled?: boolean;
+  executorSource?: string;
   executorProvider?: string;
   executorReasoningEffort?: string;
   /** Compact routing fields used to avoid deserializing historical tasks on chat admission. */
@@ -651,6 +653,7 @@ function normalizeTaskSummary(input: any): TaskSummary | null {
         }
       : undefined,
     managerEnabled: input?.managerEnabled === true,
+    executorSource: typeof input?.executorSource === 'string' ? input.executorSource.slice(0, 80) : undefined,
     executorProvider: typeof input?.executorProvider === 'string' && input.executorProvider.trim()
       ? input.executorProvider.slice(0, 200)
       : undefined,
@@ -856,6 +859,7 @@ function buildTaskSummary(task: TaskRecord): TaskSummary {
     verificationStatus: task.verificationStatus,
     voiceDispatch: task.voiceDispatch ? { ...task.voiceDispatch } : undefined,
     managerEnabled: task.managerEnabled === true,
+    executorSource: task.executorSource,
     executorProvider: typeof task.executorProvider === 'string' && task.executorProvider.trim()
       ? task.executorProvider.slice(0, 200)
       : undefined,
@@ -1184,6 +1188,7 @@ export function createTask(params: {
   // Schedule fields
   scheduleId?: string;
   /** Executor model assignment: "providerId/model", e.g. "anthropic/claude-haiku-4-5-20251001". Set by proposal dispatch for risk_tier-aware execution. */
+  executorSource?: string;
   executorProvider?: string;
   executorReasoningEffort?: string;
   proposalExecution?: ProposalExecutionState;
@@ -1222,6 +1227,7 @@ export function createTask(params: {
     // Schedule linkage
     scheduleId: params.scheduleId,
     // Executor model override
+    executorSource: params.executorSource,
     executorProvider: params.executorProvider,
     executorReasoningEffort: params.executorReasoningEffort,
     proposalExecution: params.proposalExecution,

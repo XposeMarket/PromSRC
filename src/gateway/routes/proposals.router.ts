@@ -25,6 +25,7 @@ import {
   type ProposalExecutionMode as ApprovedProposalExecutionMode,
   type ProposalStatus,
 } from '../proposals/proposal-store.js';
+import { proposalRoute } from '../tasks/task-route';
 import { isPublicDistributionBuild } from '../../runtime/distribution.js';
 import { appendAuditEntry } from '../audit-log.js';
 import { loadTask, saveTask, type TaskStatus } from '../tasks/task-store.js';
@@ -995,22 +996,9 @@ export async function dispatchApprovedProposal(
       );
       teamExecutorProviderStr = resolveTeamSubagentModelRouting(executorAgentId).executorProvider;
     }
-	    // Resolve executor model: explicit executorProviderId/Model takes priority,
-    // then fall back to riskTier → agent_model_defaults config key.
-	    let executorProviderStr: string | undefined = teamExecution
-        ? teamExecutorProviderStr
-        : proposal.executorProviderId && proposal.executorModel
-          ? `${proposal.executorProviderId}/${proposal.executorModel}`
-          : undefined;
-	    if (!teamExecution && !executorProviderStr && proposal.riskTier) {
-      try {
-        const { getConfig } = await import('../../config/config.js');
-        const cfgDefaults = (getConfig().getConfig() as any)?.agent_model_defaults || {};
-        const configKey = proposal.riskTier === 'low' ? 'proposal_executor_low_risk' : 'proposal_executor_high_risk';
-        const fromConfig: string | undefined = cfgDefaults[configKey];
-        if (fromConfig) executorProviderStr = fromConfig;
-      } catch { /* non-fatal — fall through to default */ }
-    }
+    const route = teamExecution
+      ? { executorProvider: teamExecutorProviderStr }
+      : proposalRoute(proposal);
 	    // Re-read the durable status right before the executor exists: a deny or expiry
 	    // that landed during the awaits above must not start a task.
 	    const storedStatus = loadProposal(proposalId)?.status;
@@ -1026,7 +1014,7 @@ export async function dispatchApprovedProposal(
 		      channel: teamExecution ? 'web' : taskChannel,
 		      telegramChatId: !teamExecution && taskChannel === 'telegram' ? opts?.telegramChatId : undefined,
 		      plan: planSteps,
-		      executorProvider: executorProviderStr,
+		      ...route,
           agentWorkspace: devSrcWorkspace?.projectRoot || teamTaskContext?.teamWorkspacePath,
           originatingSessionId: teamExecution?.originatingSessionId,
           suppressOriginDelivery: Boolean(teamExecution),

@@ -1086,10 +1086,24 @@ function _renderSessionHoverPreviewTitle(popover, id, title) {
     event.stopPropagation();
     window.openChatMoveToProjectPicker?.(id);
   });
+  const readButton = document.createElement('button');
+  readButton.type = 'button';
+  readButton.className = 'session-hover-preview-option';
+  readButton.textContent = session?.unread ? 'Mark as read' : 'Mark as unread';
+  readButton.setAttribute('role', 'menuitem');
+  readButton.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    hideSessionHoverPreview();
+    const route = session?.unread ? 'mobile-read' : 'mobile-unread';
+    _chatProjectsRequest(`/api/sessions/${encodeURIComponent(id)}/${route}`, 'POST', {})
+      .then((data) => window.applySessionReadState?.(id, data?.session))
+      .catch(() => window.showToast?.('Could not update chat.', 'error'));
+  });
   const inProject = !!(String(session?.projectId || '').trim() || session?.projectName
     || _sessionHoverPreviewSource?.classList?.contains('chat-in-project')
     || _sessionHoverPreviewSource?.classList?.contains('project-chat-session-card'));
-  const menuItems = [settleButton, moveButton];
+  const menuItems = session?.lastAssistantAt ? [readButton, settleButton, moveButton] : [settleButton, moveButton];
   if (inProject) {
     const removeButton = document.createElement('button');
     removeButton.type = 'button';

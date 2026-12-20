@@ -6874,6 +6874,8 @@ if (typeof window !== 'undefined' && !window.__pmMobileSessionStateBridgeInstall
     invalidateMobileDrawerSessions();
     invalidateMobileChatSessionCache(sid);
   });
+  // Read/unread changed on another device: the drawer re-lists the shared marker.
+  wsEventBus.on('session_read', () => invalidateMobileDrawerSessions());
   wsEventBus.on('auto_settle_run', (summary = {}) => {
     if (summary?.dryRun === true || summary?.reason !== 'scheduled') return;
     const settled = Number(summary?.settled || 0);

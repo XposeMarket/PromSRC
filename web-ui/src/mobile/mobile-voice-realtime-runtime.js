@@ -1,5 +1,7 @@
 // Mobile Voice realtime transport and camera runtime. The entry module owns configuration, room helpers, and speech UI.
+import { bridgeItem, clearMilestones, commitSpeech, observeSpeech, submitSpeech, voicePolicy } from '../voice/chat-work.js';
 import { voiceInput } from '../voice/voice-input.js';
+import { wakeRemainder } from '../voice/quiet-wake.js';
 export function createMobileVoiceRealtimeRuntime(scope = {}) {
   const {
     MOBILE_CHAT_SESSION_ID,
@@ -589,6 +591,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
   }
 
   function _requestMobileRealtimeAgentWorkerNarration(reason = 'worker_context_tick') {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return false;
     const dc = __pmRealtimeAgent.conn?.dc;
     if (!dc || dc.readyState !== 'open') return false;
     if (__pmRealtimeAgent?.quiet?.active) return false;
@@ -881,6 +884,11 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
 
   function _activateMobileRealtimeAgentQuietMode(options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) {
+      clearMilestones(__pmRealtimeAgent.conn);
+      __pmRealtimeAgent.conn.spokenTurn = null;
+      if (__pmRealtimeAgent.conn.voiceWork) __pmRealtimeAgent.conn.voiceWork.muted = true;
+    }
     if (!__pmRealtimeAgent.conn) return;
     const phrase = __pmRealtimeAgent.quiet.wakePhrase || _cleanMobileWakePhrase(__pmVoice?.settings?.wakePhrase || '');
     if (phrase) {
@@ -941,8 +949,8 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     if (!__pmRealtimeAgent.quiet.active) return false;
     const wake = __pmRealtimeAgent.quiet.wakeNormalized;
     if (!wake) return true;
-    const heard = _normalizeMobileWakePhrase ? _normalizeMobileWakePhrase(transcript) : String(transcript || '').toLowerCase();
-    if (!heard || !heard.includes(wake)) {
+    const remainder = wakeRemainder(transcript, __pmRealtimeAgent.quiet.wakePhrase || wake);
+    if (remainder === null) {
       __pmRealtimeAgent.quiet.suppressResponse = true;
       _sendMobileRealtimeAgentCreateResponseFlag(false);
       if (!_isMobileCodexV3RealtimeConnection()) _cancelMobileRealtimeAgentResponseForDispatch();
@@ -950,6 +958,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     }
     _deactivateMobileRealtimeAgentQuietMode();
     pmToast('Awake', 'success');
+    if (!remainder) return true;
     const dc = __pmRealtimeAgent.conn?.dc;
     if (dc?.readyState === 'open' && !_isMobileCodexV3RealtimeConnection()) {
       try { dc.send(JSON.stringify({ type: 'response.create' })); } catch {}
@@ -1486,6 +1495,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         if (!useCodexOauthBridge && String(event?.type || '') === 'session.updated') {
           markRealtimeBackendReady({ source: 'session.updated' });
         }
+        if (__pmRealtimeAgent.conn?.dc !== dc) return;
         _handleMobileRealtimeAgentEvent(event, sid).catch(() => {});
       });
 
@@ -1670,6 +1680,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         listenMode,
         sharedMic: true,
         provider: 'openai_realtime',
+        voicePolicy: voicePolicy(bootstrap),
         baseInstructions: String(bootstrap.instructions || '').trim(),
         transport: useCodexOauthBridge ? 'codex_app_server' : 'openai_public_realtime',
         auth: useCodexOauthBridge ? 'chatgpt_oauth_app_server' : (bootstrap.auth || 'api_key'),
@@ -2586,6 +2597,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       if (!event) return;
       const type = String(event.type || '');
       if (type === 'session.updated') markRealtimeBackendReady({ source: 'session.updated' });
+      if (__pmRealtimeAgent.conn?.ws !== ws) return;
       if (type === 'response.output_audio.delta' || type === 'response.audio.delta') {
         if (__pmRealtimeAgent) __pmRealtimeAgent.activeResponse = true;
         _suspendMobileRealtimeInputForOutput('openai_ws_audio_delta');
@@ -2671,7 +2683,8 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
     __pmRealtimeAgent.conn = {
       provider: 'openai_ws', ws, dc: dcShim, pc: null, audio: null, micStream, micTrack, sessionId: sid, listenMode, playback, xaiCapture: openAiCapture,
-      baseInstructions: String(bootstrap.instructions || '').trim(),
+      voicePolicy: voicePolicy(bootstrap),
+        baseInstructions: String(bootstrap.instructions || '').trim(),
       backendReady: realtimeBackendReady,
       backendReadyNotified: false,
       cleanup: () => {
@@ -2872,6 +2885,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         if (!event) return;
         const type = String(event.type || '');
         if (type === 'session.updated') markRealtimeBackendReady({ source: 'session.updated' });
+        if (__pmRealtimeAgent.conn?.ws !== ws) return;
         if (type === 'response.output_audio.delta' || type === 'response.audio.delta') {
           if (__pmRealtimeAgent) __pmRealtimeAgent.activeResponse = true;
           _suspendMobileRealtimeInputForOutput('xai_audio_delta');
@@ -2950,6 +2964,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       }
       __pmRealtimeAgent.conn = {
         provider: 'xai', ws, dc: dcShim, pc: null, audio: null, micStream, micTrack, sessionId: sid, listenMode, playback, xaiCapture,
+        voicePolicy: voicePolicy(bootstrap),
         baseInstructions: String(bootstrap.instructions || '').trim(),
         backendReady: realtimeBackendReady,
         backendReadyNotified: false,
@@ -3595,6 +3610,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     if (!text) return null;
     return {
       ...entry,
+      item_id: entry.item_id || entry.itemId || bridgeItem(notification),
       type: role === 'user'
         ? `conversation.item.input_audio_transcription.${done ? 'completed' : 'delta'}`
         : `response.audio_transcript.${done ? 'done' : 'delta'}`,
@@ -3649,6 +3665,10 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     if (seen.has(handoffId)) return;
     seen.add(handoffId);
     if (seen.size > 64) seen.delete(seen.values().next().value);
+    if (__pmRealtimeAgent.quiet.active) {
+      _sendMobileCodexV3HandoffOutput(handoffId, 'Suppressed in quiet mode. Stay silent.');
+      return;
+    }
     const transcript = _cleanVoiceSpeechText(String(
       event?.active_transcript || event?.input_transcript || _mobileCodexBridgeEventText(event) || '',
     ));
@@ -3739,6 +3759,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         if (!data?.success) return;
         for (const notification of (Array.isArray(data?.events) ? data.events : [])) {
           poll.afterId = Math.max(poll.afterId, Number(notification?.id || 0) || 0);
+          if (__pmRealtimeAgent.conn !== conn) return;
           handleBridgeNotification(notification);
           const event = _normalizeMobileCodexBridgeRealtimeTranscript(notification);
           if (event && _shouldApplyMobileCodexBridgeTranscriptFallback(event)) await _handleMobileRealtimeAgentEvent(event, conn.sessionId);
@@ -3760,6 +3781,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
   async function _handleMobileRealtimeAgentEvent(event, sessionId) {
     sessionId = _mobileRealtimeAgentEffectiveSessionId(sessionId);
     const type = String(event?.type || '');
+    if (observeSpeech(__pmRealtimeAgent.conn, event)) return;
     const _eventTextCandidates = (value = event) => {
       const parts = [];
       const seen = new Set();
@@ -3801,7 +3823,9 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       responseStatus: event?.response?.status || '',
       keys: event && typeof event === 'object' ? Object.keys(event).slice(0, 12) : [],
     });
+    if (__pmRealtimeAgent.quiet.active && /^conversation\.item\.(created|done|completed)$/.test(type) && event.item?.role === 'user') return;
     if (type === 'handoff_request') {
+      if (__pmRealtimeAgent.conn?.voicePolicy) return;
       if (__pmRealtimeAgent?.conn?.transport === 'codex_app_server') return;
       await _handleMobileCodexV3HandoffRequest(event, sessionId);
       return;
@@ -3815,6 +3839,10 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       }
     }
     if (type === 'response.created') {
+      if (event.response?.metadata?.voice_readback) {
+        __pmRealtimeAgent.turn.finalSummaryPending = true;
+        __pmRealtimeAgent.turn.suppressAssistantTranscript = true;
+      }
       const cameraState = _mobileRealtimeLiveVisionState();
       const xaiVisionInjectionAgeMs = cameraState.xaiVisionInjectionA
         ? Math.max(0, Date.now() - Number(cameraState.xaiVisionInjectionAt || 0))
@@ -4031,10 +4059,17 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
           __pmRealtimeAgent.turn.liveUserTranscript = '';
           return;
         }
+        if (__pmRealtimeAgent.quiet.active) {
+          const remainder = wakeRemainder(transcript, __pmRealtimeAgent.quiet.wakePhrase || __pmRealtimeAgent.quiet.wakeNormalized);
+          __pmRealtimeAgent.turn.liveUserTranscript = '';
+          if (_handleMobileRealtimeAgentQuietTranscript(transcript) || !remainder) return;
+          transcript = remainder;
+        }
         if (_consumeMobileVoiceRoomHandoffEcho(transcript, sessionId)) {
           __pmRealtimeAgent.turn.liveUserTranscript = '';
           return;
         }
+        const transcriptConnection = __pmRealtimeAgent.conn;
         const roomRoute = await _routeMobileVoiceRoomTranscript(transcript, {
           submit: (roomText, roomOptions = {}) => {
             if (typeof __pmRealtimeAgent.submitToWorker !== 'function') return Promise.resolve(false);
@@ -4046,13 +4081,10 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
           _clearMobileRealtimeAgentPendingCreateResponse();
           return;
         }
+        if (transcriptConnection !== __pmRealtimeAgent.conn || __pmRealtimeAgent.quiet.active) return;
         _releaseMobileVoiceRoomHandoffAckGuard('same_agent_turn');
         try { _refreshMobileRealtimeToolSurfaceForTranscript(sessionId, transcript); } catch {}
-        if (_handleMobileRealtimeAgentQuietTranscript(transcript)) {
-          __pmRealtimeAgent.turn.liveUserTranscript = '';
-          return;
-        }
-        if (__pmVoice.tryHandleApprovalIntent?.(transcript, { source: 'realtime_agent' })) {
+        if (!__pmRealtimeAgent.conn?.voicePolicy && __pmVoice.tryHandleApprovalIntent?.(transcript, { source: 'realtime_agent' })) {
           __pmRealtimeAgent.turn.liveUserTranscript = '';
           return;
         }
@@ -4078,6 +4110,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
         }
         _ensureMobileRealtimeExchangeId({ forceNew: needsNewExchange });
         __pmRealtimeAgent.turn.lastUserTranscript = transcript;
+        if (!commitSpeech(__pmRealtimeAgent.conn, event, transcript)) return;
         __pmRealtimeAgent.turn.currentVoiceExchangeHasUser = true;
         _voiceShowRealtimeUserTranscript(transcript, 'Realtime transcript');
         __pmRealtimeAgent.turn.liveUserTranscript = '';
@@ -4144,6 +4177,8 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
           _persistMobileThreadSnapshot(sid);
           _renderRecent();
           _renderMobileChatSessionNow(sid);
+          const spoken = __pmRealtimeAgent.conn?.spokenTurn;
+          if (spoken) spoken.row = __pmRealtimeAgent.turn.mobileUserTurn;
           _notifyMobileChatVoiceUpdate(sid, { reason: 'realtime_user_transcript', force: true });
           _consumeMobileRealtimeAgentPendingFiles('realtime_user_transcript');
         } catch {}
@@ -4699,6 +4734,10 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
       while (connections.size > 64) connections.delete(connections.keys().next().value);
     }
     const args = call?.args && typeof call.args === 'object' ? call.args : {};
+    if (__pmRealtimeAgent.conn?.voicePolicy && !__pmRealtimeAgent.conn.voicePolicy.has(name)) {
+      _sendMobileRealtimeAgentFunctionOutput(callId, JSON.stringify({ ok: false, error: 'Use chat for work.' }), { createResponse: false });
+      return;
+    }
     _voiceDebug('realtime-agent-tool-call', { name, args });
 
     const action = String(args?.action || '').trim().toLowerCase();
@@ -4757,27 +4796,20 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
     }
 
     if (name === 'send_to_prometheus_chat') {
-      const message = String(args.message || args.prompt || '').trim();
-      let started = false;
-      let error = '';
-      if (message && typeof __pmRealtimeAgent.submitToChatWorker === 'function') {
-        try {
-          const visibleTranscript = String(__pmRealtimeAgent.turn.lastUserTranscript || message).trim();
-          _removeMobileRealtimeAgentChatTurn(sessionId, 'user', visibleTranscript);
-          _sendMobileRealtimeAgentFunctionOutput(callId, JSON.stringify({ ok: true, started: true, mode: 'current_chat', spoken_confirmation_not_needed: true }), { createResponse: false });
-          started = true;
-          Promise.resolve(__pmRealtimeAgent.submitToChatWorker(message, { visibleTranscript })).catch((err) => {
-            _voiceDebug('realtime-agent-chat-handoff-failed', { message: err?.message || String(err) });
-          });
-        } catch (err) {
-          error = String(err?.message || err);
-        }
-      }
-      if (!started) {
-        _sendMobileRealtimeAgentFunctionOutput(callId, JSON.stringify({ ok: false, started: false, mode: 'current_chat', error: error || 'The current-chat bridge is unavailable.' }));
-      }
+      const conn = __pmRealtimeAgent.conn;
+      submitSpeech({ conn, sessionId, intent: args.intent, progress: __pmRealtimeAgent.reportMilestone,
+        steer: body => mobileGatewayFetch('/api/chat/steer', { method: 'POST', body: JSON.stringify(body) }),
+        current: () => conn === __pmRealtimeAgent.conn && !__pmRealtimeAgent.quiet.active && __pmVoice.target?.kind !== 'subagent'
+          && (__pmVoice.targetSessionId || __pmChat.activeSessionId) === sessionId,
+        submit: (text, options) => __pmRealtimeAgent.submitToChatWorker(text, { ...options, visibleTranscript: text, voiceRow: conn.spokenTurn.row }),
+        output: result => _sendMobileRealtimeAgentFunctionOutput(callId, JSON.stringify(result), { connection: conn, createResponse: !result.ok && conn.provider !== 'xai' }),
+        speak: (connection, text) => mobileGatewayFetch('/api/realtime/codex-bridge/speak', {
+          method: 'POST', body: JSON.stringify({ sessionId: connection.codexBridgeSessionId, text }),
+        }),
+      });
       return;
     }
+
 
     if (name === 'dispatch_prometheus_worker') {
       const workerTasks = Array.isArray(args.tasks)

@@ -20,6 +20,7 @@ import {
   getSession,
   getSessionExternalAgent,
   markSessionReadForMobile,
+  sessionReadEvent,
   renameSession,
   setSessionExternalAgent,
 } from '../session';
@@ -491,7 +492,8 @@ export async function syncDotRoom(dot: DotInfo, signal?: AbortSignal): Promise<{
     // synchronous write did; a save that keeps failing throws, as it did before.
     await flushDotsState();
     if (fresh.length || landed.length) {
-      if (first) markSessionReadForMobile(sessionId);
+      const read = first ? markSessionReadForMobile(sessionId) : null;
+      if (read) broadcastWS(sessionReadEvent(sessionId, read));
       broadcastWS({ type: 'session_history_changed', sessionId, timestamp: Date.now(), source: 'openai_dots' });
     }
     return { sessionId, added: fresh.length };

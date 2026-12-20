@@ -6,12 +6,49 @@ import { randomUUID } from 'node:crypto';
 import { ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
 import { requireAccountAccess } from './account.router';
 import { canWriteTranscriptionChoice, readTranscriptionChoice } from '../voice/transcription-choice';
+import { chatVoiceEnabled } from './chat/voice/chat-work';
+import { checkedSpokenRoute, spokenModels } from '../voice/work-route';
 
 export const router = Router();
 
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
 }
+
+router.get('/api/voice/work-route', requireAccountAccess, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!chatVoiceEnabled) { res.json({ enabled: false }); return; }
+  const pref = (getConfig().getConfig() as any).voice?.spokenWork;
+  res.json({ enabled: true, canChange: ownerSurfaceState(req).canApprove,
+    revision: pref?.revision ?? null, route: pref?.route ?? null, models: spokenModels() });
+});
+router.put('/api/voice/work-route', requireAccountAccess, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!chatVoiceEnabled || !secureInputTransportAllowed(req) || !ownerSurfaceState(req).canApprove) {
+    res.status(403).json({ error: 'Use the desktop app or a paired owner device.' }); return;
+  }
+  const manager = getConfig();
+  const voice = record((manager.getConfig() as any).voice);
+  const previous = voice.spokenWork ?? null;
+  if (req.body?.expectedRevision !== (previous?.revision ?? null)) {
+    res.status(409).json({ error: 'Voice settings changed. Reopen them before saving.' }); return;
+  }
+  let route;
+  try { route = req.body.route === null ? null : checkedSpokenRoute(req.body.route); }
+  catch { res.status(400).json({ error: 'Select an available model, reasoning and speed.' }); return; }
+  // updateConfig deep-merges objects. Explicit null clears the previous model's optional fields.
+  const spokenWork = { revision: randomUUID(), route: route && { ...route,
+    reasoningEffort: route.reasoningEffort ?? null, accountId: route.accountId ?? null,
+  } };
+  try {
+    manager.updateConfig({ voice: { ...voice, spokenWork } } as any);
+    if ((manager.getConfig() as any).voice?.spokenWork?.revision !== spokenWork.revision) throw Error('not saved');
+    res.json(spokenWork);
+  } catch {
+    try { manager.updateConfig({ voice: { ...voice, spokenWork: previous } } as any); } catch {}
+    res.status(500).json({ error: 'Could not confirm the spoken model. Reopen Voice settings.' });
+  }
+});
 
 router.get('/api/voice/transcription-choice', requireAccountAccess, (req,res) => {
   res.setHeader('Cache-Control','no-store');

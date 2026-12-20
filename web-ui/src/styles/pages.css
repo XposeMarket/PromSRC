@@ -3763,6 +3763,8 @@
   color: var(--text);
   background: color-mix(in srgb, var(--panel-2, #f5f5f5), var(--pm-orange, var(--t-accent)) 7%);
 }
+.voice-settings-popover [data-spoken-model] select { width: 100%; max-width: 100%; }
+.voice-settings-popover [data-spoken-model] label:not([hidden]) { justify-content: stretch; gap: 4px; }
 .voice-settings-popover {
   position: absolute;
   right: 0;

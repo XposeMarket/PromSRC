@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 import * as ui from '../web-ui/src/features/chat/thread-attention-ui.js';
-import { postSharedRead, hasPendingUndo } from '../web-ui/src/features/chat/thread-attention.js';
+import { postSharedRead, hasPendingUndo, applyServerReadState } from '../web-ui/src/features/chat/thread-attention.js';
 import { installDesktopChatRead } from '../web-ui/src/features/chat/desktop-chat-read.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'attention-regression-'));
@@ -17,8 +17,7 @@ const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const store = require('../src/gateway/session.ts');
 const id = 'web_attention';
-const questions = [], approvals = [], failures = [];
-const tasks = [];
+const questions = [], approvals = [], failures = [], frames = [], tasks = [];
 const deps = {
   '../../tasks/task-store': { listTaskSummaries: () => tasks, findTaskSummaryBySessionId: key => tasks.find(t => t.sessionId === key) },
   '../../needs-you': require('../src/gateway/needs-you.ts'),
@@ -27,7 +26,7 @@ const deps = {
   '../../live-runtime-registry': { listLiveRuntimes: () => [], listInterruptedRuntimes: () => failures },
   '../../core/json-response': { sendJsonText: (_req,res,text) => res.json(JSON.parse(text)) },
   '../../session': store, '../../session-snooze': require('../src/gateway/session-snooze.ts'),
-  '../../comms/broadcaster': { broadcastWS() {} }, './shared': { isLiveRunningRuntime: () => true },
+  '../../comms/broadcaster': { broadcastWS(frame) { frames.push(frame); } }, './shared': { isLiveRunningRuntime: () => true },
 };
 const routes = {};
 const src = fs.readFileSync(new URL('../src/gateway/routes/chat/sessions.ts', import.meta.url), 'utf8');
@@ -73,6 +72,13 @@ try {
   const marked=post('read',{...read,readAt:Date.now()+60000});
   assert.equal(marked.data.session.mobileLastReadAt,t,'a later reply cannot be acknowledged');
   assert.equal(marked.data.session.mobileUnread,true); assert.equal(post('read',{...read,messageId:'foreign'}).code,400);
+  // Every write to the shared marker reaches the other devices, read and unread alike.
+  assert.deepEqual(frames.at(-1),{type:'session_read',sessionId:id,mobileLastReadAt:t,lastAssistantAt:t+1000,mobileUnread:true});
+  post('mobile-read',{}); assert.equal(frames.at(-1).mobileUnread,false,'phone read clears other devices');
+  const row={readAt:t+1000,lastAssistantAt:t+1000,unread:false};
+  post('mobile-unread',{}); assert.equal(applyServerReadState(row,frames.at(-1)),true);
+  assert.deepEqual(row,{readAt:null,lastAssistantAt:t+1000,unread:true},'unread from any device lights the dot');
+  assert.equal(applyServerReadState(row,frames.at(-1)),false,'repeat frame is a no-op');
   assert.equal(post('snooze',{until:[Date.now()+60000]}).code,400,'reject one-element array');
 
   const task = { id:'job', sessionId:'proposal_1', title:'Check scheduler', status:'needs_assistance', lastProgressAt:t };

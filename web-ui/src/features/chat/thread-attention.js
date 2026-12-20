@@ -153,6 +153,17 @@ export function applySharedReadState(sess) {
   if (assistantAt) sess.unread = assistantAt > readAt;
 }
 
+/** Apply a server read-marker change (WS 'session_read' or a read/unread response). */
+export function applyServerReadState(sess, s = {}) {
+  if (!sess) return false;
+  const readAt = num(s.mobileLastReadAt) || null;
+  const assistantAt = num(s.lastAssistantAt) || sess.lastAssistantAt || null;
+  const unread = s.mobileUnread === true;
+  if (sess.readAt === readAt && sess.lastAssistantAt === assistantAt && sess.unread === unread) return false;
+  Object.assign(sess, { readAt, lastAssistantAt: assistantAt, unread });
+  return true;
+}
+
 export function postSharedRead(sessionId, marker) {
   if (typeof fetch === 'function') {
     fetch(`/api/sessions/${encodeURIComponent(sessionId)}/read`, {

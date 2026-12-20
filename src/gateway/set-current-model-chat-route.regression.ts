@@ -58,6 +58,23 @@ try {
 async function checkMissingRequester() {
   const store = session.getSessionStorageDirectory();
   const files = fs.readdirSync(store);
+  const execute = require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute;
+  const fetchBefore = globalThis.fetch;
+  const model = 'openai_codex/gpt-6.3-astra';
+  const defaults = config.agent_model_defaults;
+  try {
+    config.agent_model_defaults = {};
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(body, { background_spawn: model, reasoning: { background_spawn: 'medium' } });
+      return Response.json({ success: true, defaults: { background_spawn: model }, reasoning: body.reasoning });
+    };
+    for (const agent_type of ['background_spawn', 'background_agent', 'unknown']) {
+      const out = await execute({ name: 'set_agent_model', args: { agent_type, model, reasoning_effort: 'medium' }, deps: {} });
+      assert.equal(out.error, agent_type === 'unknown', out.result);
+      assert.match(out.result, agent_type === 'unknown' ? /Invalid agent_type/ : /background_spawn.*medium/);
+    }
+  } finally { globalThis.fetch = fetchBefore; config.agent_model_defaults = defaults; }
   const handlers = [require('./agents-runtime/handlers/default-tools').handleDefaultTool,
     require('./agents-runtime/capabilities/team-agent-executor').teamAgentCapabilityExecutor.execute];
   for (const handle of handlers) for (const sessionId of [undefined, 'job-session']) {
