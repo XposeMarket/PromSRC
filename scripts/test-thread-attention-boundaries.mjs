@@ -17,8 +17,10 @@ const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const store = require('../src/gateway/session.ts');
 const id = 'web_attention';
-const questions = [], approvals = [], failures = [], frames = [];
+const questions = [], approvals = [], failures = [], frames = [], tasks = [];
 const deps = {
+  '../../tasks/task-store': { listTaskSummaries: () => tasks, findTaskSummaryBySessionId: key => tasks.find(t => t.sessionId === key) },
+  '../../needs-you': require('../src/gateway/needs-you.ts'),
   '../../verification-flow': { getApprovalQueue: () => ({ listPending: () => approvals }) },
   '../../prometheus-questions': { getPrometheusQuestionQueue: () => ({ listPending: () => questions }) },
   '../../live-runtime-registry': { listLiveRuntimes: () => [], listInterruptedRuntimes: () => failures },
@@ -73,12 +75,29 @@ try {
   // Every write to the shared marker reaches the other devices, read and unread alike.
   assert.deepEqual(frames.at(-1),{type:'session_read',sessionId:id,mobileLastReadAt:t,lastAssistantAt:t+1000,mobileUnread:true});
   post('mobile-read',{}); assert.equal(frames.at(-1).mobileUnread,false,'phone read clears other devices');
-  const row={readAt:t+1000,lastAssistantAt:t+1000,unread:false};
-  post('mobile-unread',{}); assert.equal(applyServerReadState(row,frames.at(-1)),true);
-  assert.deepEqual(row,{readAt:null,lastAssistantAt:t+1000,unread:true},'unread from any device lights the dot');
-  assert.equal(applyServerReadState(row,frames.at(-1)),false,'repeat frame is a no-op');
+  const readRow={readAt:t+1000,lastAssistantAt:t+1000,unread:false};
+  post('mobile-unread',{}); assert.equal(applyServerReadState(readRow,frames.at(-1)),true);
+  assert.deepEqual(readRow,{readAt:null,lastAssistantAt:t+1000,unread:true},'unread from any device lights the dot');
+  assert.equal(applyServerReadState(readRow,frames.at(-1)),false,'repeat frame is a no-op');
   assert.equal(post('snooze',{until:[Date.now()+60000]}).code,400,'reject one-element array');
 
+  const task = { id:'job', sessionId:'proposal_1', title:'Check scheduler', status:'needs_assistance', lastProgressAt:t };
+  tasks.push(task);
+  const row = (title='New chat') => routes.markActiveRunsOnSessionList([{ id:task.sessionId, title, unread:true }])[0];
+  assert.equal(row().title, task.title);
+  assert.equal(row('Custom').title, 'Custom');
+  assert.equal(row().attentionReason, 'task');
+  questions.push({sessionId:task.sessionId,id:'ask',createdAt:t-1});
+  assert.equal(row().attentionReason, 'question');
+  questions.length=0;
+  task.status='paused'; task.pauseReason='user_pause';
+  assert.equal(row().needsYou, false);
+  task.status='awaiting_user_input'; task.originatingSessionId=id;
+  assert.equal(routes.markActiveRunsOnSessionList([{id}])[0].needsYou, true);
+  task.status='running';
+  assert.equal(routes.markActiveRunsOnSessionList([{id}])[0].needsYou, false);
+  assert.equal(row().title, task.title);
+  tasks.length=0;
   questions.push({sessionId:id,id:'old',createdAt:t});
   assert.equal(post('snooze',{}).data.session.snoozed,true);
   approvals.push({sessionId:id,id:'approval',createdAt:t-100});

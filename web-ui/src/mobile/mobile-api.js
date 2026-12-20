@@ -1863,6 +1863,7 @@ function _normalizeSessionSummary(s) {
     mobileUnread: s?.mobileUnread === true,
     activeRun: s?.activeRun === true,
     needsYou: s?.needsYou === true,
+    attentionReason: s?.attentionReason || null,
     chatModelRoute: s?.chatModelRoute && typeof s.chatModelRoute === 'object' ? s.chatModelRoute : null,
     // Drawer provider logo source (the model that answered last). Dropping it
     // made logos vanish on every paged drawer refresh after the first paint.

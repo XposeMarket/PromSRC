@@ -315,7 +315,7 @@ function _isPriorityAttentionSession(session) {
 function _attentionBadgeHtml(s) {
   if (s?.snoozed === true) return '<span class="session-attn-badge attn-snoozed">Snoozed</span>';
   if (s?.needsYou === true) {
-    const reason = ['question', 'approval', 'failed'].includes(s.attentionReason) ? s.attentionReason : 'question';
+    const reason = ['question', 'approval', 'failed', 'task'].includes(s.attentionReason) ? s.attentionReason : 'question';
     return `<span class="session-wait-badge attn-${reason}">${attentionLabel(reason)}</span>`;
   }
   return '';
