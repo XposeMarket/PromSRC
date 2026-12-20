@@ -111,6 +111,7 @@ import { formatUsageAwarenessForPrompt, listCredentialedModelProviderIds, isUsag
 import { isChatGPTWebModel } from '../../../../providers/chatgpt-web/chatgpt-web-models';
 import { resolveThinkForProvider } from '../../../../providers/reasoning-capabilities';
 import { getRuntimeToolCategoryIds } from '../../../../runtime/tool-category-manifest';
+import { scheduleInspection, turnContracts } from '../../../tools/turn-contracts';
 import { selectPresentationInstruction } from '../../../../runtime/visual-intent';
 import { beginChatGPTBridgeTurn, bindChatGPTBridgeConversation, chatGPTBridgeTurnKey, waitForChatGPTBridgeSlot } from '../../../../providers/chatgpt-web/chatgpt-bridge-sessions';
 import type { ExecutionMode } from '../../chat.router';
@@ -1026,6 +1027,7 @@ export async function handleChatUntraced(
     });
     return selected;
   };
+  let inspectSchedules = strongIntentLoadingEligible && scheduleInspection(toolCategoryDetectionText);
   const buildProviderToolSurface = (generationOverride: any = {
     providerId: currentModelCapabilities.provider || providerOverride || '',
     model: currentModelCapabilities.model || modelOverride || '',
@@ -1036,7 +1038,10 @@ export async function handleChatUntraced(
       : undefined;
     // workspace_read covers file_tree/search_files/validate_file; advertise the
     // duplicates only to source-read sessions or runtimes that allowlist them.
-    const unbounded = hideDuplicateWorkspaceSchemas(buildCurrentTurnTools(categoryOverride), getActivatedToolCategories(sessionId), toolFilter);
+    const categories = getActivatedToolCategories(sessionId);
+    const visible = hideDuplicateWorkspaceSchemas(buildCurrentTurnTools(categoryOverride), categories, toolFilter);
+    const unbounded = strongIntentLoadingEligible && !categories.has('prometheus_source_read')
+      ? turnContracts(visible, inspectSchedules) : visible;
     return {
       unbounded,
       provider: capToolsForProvider(unbounded, generationOverride),
@@ -2233,6 +2238,7 @@ export async function handleChatUntraced(
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
       if (requestedToolCategory && !toolResult.error) {
+        if (requestedToolCategory === 'automation_scheduling') inspectSchedules = false;
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
         const verification = verifyToolCategorySurface(requestedToolCategory, providerSurface.provider, {

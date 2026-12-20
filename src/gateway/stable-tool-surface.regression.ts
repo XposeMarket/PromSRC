@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { scheduleInspection, turnContracts } from './tools/turn-contracts';
+
 import { buildTools, hideDuplicateWorkspaceSchemas } from './tool-builder';
 import { autoActivateToolCategories } from './tool-category-auto-activation';
 import { detectStrongToolCategoryIntent } from '../runtime/tool-category-strong-intent';
@@ -50,6 +52,19 @@ for (const wrapper of ['desktop_screen', 'desktop_window']) {
   assert.equal(def?.function?.parameters?.properties?.ocr?.type, 'boolean', `${wrapper} exposes ocr`);
 }
 assert.ok(names(workspace).includes('read_files_batch'));
+const scheduling = hideDuplicateWorkspaceSchemas(surface(['workspace_write','automation_scheduling']), ['workspace_write','automation_scheduling']);
+const original = JSON.stringify(scheduling);
+const compact = turnContracts(scheduling, scheduleInspection('show scheduled jobs'));
+assert.ok(!names(compact).includes('read_files_batch'));
+assert.ok(names(compact).includes('workspace_read'));
+assert.ok(names(compact).includes('schedule_job_detail'));
+assert.ok(!names(compact).includes('update_heartbeat'));
+assert.deepEqual(compact.find(t => t.function.name === 'schedule_job').function.parameters.properties.action.enum, ['list']);
+assert.ok(names(turnContracts(scheduling, scheduleInspection('show schedules and pause one'))).includes('schedule_job_patch'));
+assert.equal(JSON.stringify(scheduling), original, 'cached tools must not be mutated');
+assert.ok(JSON.stringify(compact).length < original.length);
+assert.deepEqual(turnContracts(workspace.filter(t => t.function.name === 'read_files_batch')).map(t => t.function.name), ['read_files_batch']);
+
 assert.ok(names(browser).includes('request_final_action_approval') && names(browser).includes('request_browser_login'));
 assert.ok(names(surface(['desktop_automation'])).includes('request_final_action_approval'), 'final-action approval also rides with desktop');
 assert.ok(!names(surface(['desktop_automation'])).includes('request_browser_login'));

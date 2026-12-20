@@ -386,6 +386,8 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
   if (!/^workspace_(read|edit|run|git|safety|code_nav)$/.test(name)) return null;
   const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
   const action = String(args.action || '').trim().toLowerCase();
+  if (!action && name === 'workspace_run') return { name, args, error: 'workspace_run requires action. Nothing ran. Use action:"run" for a bounded command, "start" for a service or "wait" with runId for a running process.' };
+
   if (!action) return { name, args, error: `${name} requires action` };
   delete args.action;
 
