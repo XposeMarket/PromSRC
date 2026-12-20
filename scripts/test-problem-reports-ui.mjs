@@ -5,7 +5,9 @@ const html = fs.readFileSync('web-ui/index.html', 'utf8');
 const settings = fs.readFileSync('web-ui/src/pages/SettingsPage.js', 'utf8');
 const mobileNav = fs.readFileSync('web-ui/src/settings/settings-mobile-nav.js', 'utf8');
 const styles = fs.readFileSync('web-ui/src/styles/settings.css', 'utf8');
-const routes = fs.readFileSync('src/gateway/routes/settings.router.ts', 'utf8');
+const settingsRouter = fs.readFileSync('src/gateway/routes/settings.router.ts', 'utf8');
+assert.match(settingsRouter, /registerProblemReports\(router\)/);
+const routes = fs.readFileSync('src/gateway/routes/problem-reports.ts', 'utf8');
 
 assert.match(html, /id="settings-tab-diagnostics"/);
 assert.match(html, /id="settings-panel-diagnostics"/);
