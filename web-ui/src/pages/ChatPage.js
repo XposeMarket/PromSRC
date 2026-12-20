@@ -47492,7 +47492,8 @@ wsEventBus.on('task_notification', (msg) => {
   if (!msg.sessionId) return;
   const notifMessage = msg.message || '';
   const notifSessionId = msg.sessionId;
-  const notificationState = /failed|error|needs[_\s-]?assistance/i.test(`${msg.status || ''} ${notifMessage}`) ? 'failed' : 'complete';
+  const needsInput = ['needs_assistance', 'awaiting_user_input'].includes(msg.status);
+  const notificationState = needsInput || /failed|error|needs[_\s-]?assistance/i.test(`${msg.status || ''} ${notifMessage}`) ? 'failed' : 'complete';
   if (notifSessionId !== window.activeChatSessionId && !_isMobileShellActive()) {
     _showChannelActivityToast(notifSessionId, 'Task', notifMessage || msg.taskTitle || 'A task finished.', {
       state: notificationState,
@@ -47502,6 +47503,8 @@ wsEventBus.on('task_notification', (msg) => {
 
   const sess = (window.chatSessions || []).find(s => s.id === notifSessionId);
   if (sess) {
+    if (msg.taskTitle && (!sess.title || sess.title === 'New chat')) sess.title = msg.taskTitle;
+    if (needsInput && !sess.needsYou) Object.assign(sess, { needsYou: true, attentionReason: 'task' });
     sess.history = sess.history || [];
     sess.history.push({ role: 'assistant', content: notifMessage });
     sess.updatedAt = Date.now();
@@ -47527,6 +47530,7 @@ wsEventBus.on('task_notification', (msg) => {
   const taskTitle = msg.taskTitle || `Task — ${new Date().toLocaleTimeString()}`;
   const newSess = {
     id: notifSessionId, title: taskTitle,
+    ...(needsInput ? { needsYou: true, attentionReason: 'task' } : {}),
     history: [{ role: 'assistant', content: notifMessage }],
     processLog: [], createdAt: Date.now(), updatedAt: Date.now(),
     automated: true, unread: true,

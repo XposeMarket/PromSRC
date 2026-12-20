@@ -18,7 +18,10 @@ require('tsx/cjs');
 const store = require('../src/gateway/session.ts');
 const id = 'web_attention';
 const questions = [], approvals = [], failures = [];
+const tasks = [];
 const deps = {
+  '../../tasks/task-store': { listTaskSummaries: () => tasks, findTaskSummaryBySessionId: key => tasks.find(t => t.sessionId === key) },
+  '../../needs-you': require('../src/gateway/needs-you.ts'),
   '../../verification-flow': { getApprovalQueue: () => ({ listPending: () => approvals }) },
   '../../prometheus-questions': { getPrometheusQuestionQueue: () => ({ listPending: () => questions }) },
   '../../live-runtime-registry': { listLiveRuntimes: () => [], listInterruptedRuntimes: () => failures },
@@ -72,6 +75,23 @@ try {
   assert.equal(marked.data.session.mobileUnread,true); assert.equal(post('read',{...read,messageId:'foreign'}).code,400);
   assert.equal(post('snooze',{until:[Date.now()+60000]}).code,400,'reject one-element array');
 
+  const task = { id:'job', sessionId:'proposal_1', title:'Check scheduler', status:'needs_assistance', lastProgressAt:t };
+  tasks.push(task);
+  const row = (title='New chat') => routes.markActiveRunsOnSessionList([{ id:task.sessionId, title, unread:true }])[0];
+  assert.equal(row().title, task.title);
+  assert.equal(row('Custom').title, 'Custom');
+  assert.equal(row().attentionReason, 'task');
+  questions.push({sessionId:task.sessionId,id:'ask',createdAt:t-1});
+  assert.equal(row().attentionReason, 'question');
+  questions.length=0;
+  task.status='paused'; task.pauseReason='user_pause';
+  assert.equal(row().needsYou, false);
+  task.status='awaiting_user_input'; task.originatingSessionId=id;
+  assert.equal(routes.markActiveRunsOnSessionList([{id}])[0].needsYou, true);
+  task.status='running';
+  assert.equal(routes.markActiveRunsOnSessionList([{id}])[0].needsYou, false);
+  assert.equal(row().title, task.title);
+  tasks.length=0;
   questions.push({sessionId:id,id:'old',createdAt:t});
   assert.equal(post('snooze',{}).data.session.snoozed,true);
   approvals.push({sessionId:id,id:'approval',createdAt:t-100});

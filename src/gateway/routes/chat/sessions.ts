@@ -24,6 +24,8 @@ import {
 } from '../../../providers/model-usage';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, saveSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, setSessionSnooze, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
 import { SessionSettlementError, settleSessionWithGuards, unsettleSessionSafely } from '../../session-settlement';
+import { findTaskSummaryBySessionId, listTaskSummaries } from '../../tasks/task-store';
+import { buildNeedsYouItems } from '../../needs-you';
 import { isSnoozeInForce, type SessionAttentionSignal } from '../../session-snooze';
 import { clearChatModelRoute, setChatModelRoute, getSessionExternalAgent } from '../../session';
 import { isInternalBackgroundResult, mergeHistoryWithExistingMessageMetadata, visibleChatHistory, withoutVerifiedLegacyDeliveryCopies } from '../../history-reconciliation';
@@ -130,11 +132,18 @@ function collectSessionAttentionSignals(activeIds = new Set(listLiveRuntimes().f
       put(rt?.sessionId, { reason: 'failed', key: `f:${rt?.id}`, at: toEpoch(rt?.interruptedAt || rt?.updatedAt) });
     }
   } catch {}
+  try {
+    const tasks = listTaskSummaries({ status: ['needs_assistance', 'awaiting_user_input', 'paused', 'stalled'] });
+    for (const { id, sessionId, payload } of buildNeedsYouItems({ tasks })) {
+      const at = toEpoch(payload.lastProgressAt || payload.startedAt);
+      put(sessionId, { reason: 'task', key: `${id}:${at}`, at });
+    }
+  } catch {}
   return out;
 }
 
 function highestPrioritySignal(signals: SessionAttentionSignal[]) {
-  const rank = (s: SessionAttentionSignal) => s.reason === 'question' ? 0 : 1;
+  const rank = (s: SessionAttentionSignal) => s.reason === 'task' ? -1 : s.reason === 'question' ? 0 : 1;
   return signals.reduce<SessionAttentionSignal | undefined>((best, s) =>
     !best || rank(s) > rank(best) || (rank(s) === rank(best) && s.at > best.at) ? s : best, undefined);
 }
@@ -168,8 +177,14 @@ export function markActiveRunsOnSessionList<T extends any>(input: T): T {
         try { setSessionSnooze(id, false); }
         catch (err) { console.warn(`[/api/sessions] Snooze cleanup for ${id} will retry:`, err); }
       }
+      // Older assistant-only deliveries have no user turn to name the chat from.
+      let title = session.title;
+      if (!title || title === 'New chat') {
+        title = findTaskSummaryBySessionId(id)?.title?.replace(/\s+/g, ' ').trim().slice(0, 80) || title;
+      }
       return {
         ...session,
+        title,
         snooze: snoozed ? session.snooze : undefined,
         needsYou: !!signal,
         attentionReason: signal?.reason || null,

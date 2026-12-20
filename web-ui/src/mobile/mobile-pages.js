@@ -266,7 +266,7 @@ if (!window.__pmMobileCompletionToastBridgeInstalled) {
   wsEventBus.on('task_notification', (msg = {}) => {
     _showMobileCompletionToast({
       key: `task:${msg.taskId || ''}:${msg.status || 'complete'}:${msg.message || ''}`,
-      title: String(msg.status || '').toLowerCase() === 'failed' ? 'Task failed' : 'Task complete',
+      title: ['needs_assistance', 'awaiting_user_input'].includes(msg.status) ? 'Task needs you' : String(msg.status || '').toLowerCase() === 'failed' ? 'Task failed' : 'Task complete',
       summary: msg.message || msg.taskTitle || 'A task finished.',
       route: _mobileCompletionRoute(msg),
     });
