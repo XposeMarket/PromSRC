@@ -20,11 +20,24 @@ async function main() {
  assert.deepEqual(catalog.models.map(m => m.id), ['fixture-a', 'fixture-b']);
  const resumed = await adapter.runTurn({ ...base, model: 'fixture-b', upstreamSessionId: first.upstreamSessionId }); assert.equal(resumed.finalText, 'Hello ACP', 'no historical or foreign-session replay');
  assert.equal(outgoing.find(m => m.method === 'session/set_model').params.modelId, 'fixture-b');
+ assert.equal(first.model, 'fixture-a');
+ const switched = await adapter.listModels({ cwd: base.cwd, upstreamSessionId: resumed.upstreamSessionId });
+ assert.ok('currentModel' in switched && switched.currentModel === 'fixture-b');
  for (const mode of ['PERMISSION', 'QUESTION', 'PLAN']) {
   const turn = await adapter.runTurn({ ...base, text: mode }); assert.equal(turn.status, 'completed');
   assert.match(turn.finalText, mode === 'PERMISSION' ? /selected/ : mode === 'QUESTION' ? /answered/ : /accepted/);
  }
  const fixtureCommand = (args: string[] = []) => ({ command: process.execPath, args: [path.join(__dirname, 'testkit/fake-acp.mjs'), ...args], source: 'fixture' });
+ const hermes = new AcpAdapter('hermes', { resolve: () => fixtureCommand(['--hermes']), onOutgoing: m => outgoing.push(m) });
+ const h = await hermes.runTurn({ ...base, model: 'provider:fixture-b', effort: 'low' });
+ assert.equal(h.status, 'completed');
+ const picked = await hermes.listModels({ cwd: base.cwd, upstreamSessionId: h.upstreamSessionId });
+ assert.ok('currentModel' in picked && picked.currentModel === 'provider:fixture-b');
+ assert.equal(picked.models[1].label, 'fixture-b · Subscription');
+ assert.equal(picked.models[1].defaultEffort, 'low');
+ assert.deepEqual(picked.models[1].efforts, ['low', 'high']);
+ assert.equal(picked.models[0].efforts, undefined);
+ assert.deepEqual(outgoing.filter(m => m.method === 'session/set_config_option').map(m => [m.params.configId, m.params.value]), [['model', 'provider:fixture-b'], ['reasoning_effort', 'low']]);
  const claw = new AcpAdapter('openclaw', { resolve: () => fixtureCommand() });
  const failed = await claw.runTurn({ ...base, text: 'OPENCLAW_ERROR' });
  assert.equal(failed.status, 'failed');

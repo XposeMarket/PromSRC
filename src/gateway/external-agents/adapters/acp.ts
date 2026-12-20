@@ -19,11 +19,11 @@ const ACP_STARTUP_TIMEOUT_MS = 90000;
 const ACP_SESSION_TIMEOUT_MS = 60000;
 const CAPS: ExternalAgentCapabilities = { resume: false, interrupt: true, approvals: true, images: false, modelList: false };
 interface Options { startupTimeoutMs?: number; resolve?: () => ResolvedCommand | null; onOutgoing?: (message: any) => void }
-type AcpModel = { id: string; label: string; efforts?: string[] };
+type AcpModel = { id: string; label: string; efforts?: string[]; defaultEffort?: string };
 interface AcpCatalog {
   models: AcpModel[];
   currentModel?: string;
-  /** Set when the agent reports its choices as session config options (Antigravity). */
+  /** Set when the agent reports its choices as session config options. */
   modelConfigId?: string;
   effortConfigId?: string;
 }
@@ -36,12 +36,10 @@ function selectValues(option: any): Array<{ value: string; name?: string }> {
 }
 
 /**
- * Model choices from a session response. Hermes, Cursor and OpenClaw list them under `models`.
- * Antigravity reports session config options instead: `model`, plus a `thought_level` option
+ * Hermes and Antigravity report session config options: `model`, plus a `thought_level` option
  * whose levels belong to the currently selected model only.
  */
 export function readAcpCatalog(state: any, useConfigOptions = true): AcpCatalog {
-  // Only Antigravity is read through config options; the other agents keep the `models` path unchanged.
   const options: any[] = useConfigOptions && Array.isArray(state?.configOptions) ? state.configOptions : [];
   const modelOption = options.find((option) => option?.id === 'model' && option?.type === 'select');
   if (!modelOption) {
@@ -53,8 +51,12 @@ export function readAcpCatalog(state: any, useConfigOptions = true): AcpCatalog 
   const currentModel = typeof modelOption.currentValue === 'string' ? modelOption.currentValue : undefined;
   const models = selectValues(modelOption).map((entry) => ({
     id: entry.value,
-    label: String(entry.name || entry.value),
-    ...(entry.value === currentModel && efforts.length ? { efforts } : {}),
+    // Provider-first labels hide the actual choice in compact composer badges.
+    label: String(entry.name || entry.value).replace(/^(.+?) · (.+)$/, (label, provider, model) =>
+      entry.value.endsWith(`:${model}`) ? `${model} · ${provider}` : label),
+    ...(entry.value === currentModel && efforts.length ? {
+      efforts, ...(efforts.includes(effortOption.currentValue) ? { defaultEffort: effortOption.currentValue } : {}),
+    } : {}),
   }));
   return { models, currentModel, modelConfigId: 'model', ...(effortOption?.id ? { effortConfigId: String(effortOption.id) } : {}) };
 }
@@ -260,7 +262,7 @@ export class AcpAdapter implements ExternalAgentAdapter {
         upstream = created.sessionId;
         modelState = created;
       }
-      let catalog = readAcpCatalog(modelState, this.id === 'antigravity');
+      let catalog = readAcpCatalog(modelState, this.id === 'antigravity' || this.id === 'hermes');
       const models = catalog.models;
       this.catalogs.set(upstream, catalog);
       if (this.catalogs.size > 200) this.catalogs.delete(this.catalogs.keys().next().value!);
@@ -277,11 +279,14 @@ export class AcpAdapter implements ExternalAgentAdapter {
           const next = readAcpCatalog(changed);
           if (next.modelConfigId) { catalog = next; this.catalogs.set(upstream, next); }
         } else await setModel();
+        catalog.currentModel = input.model;
       }
       // A level the selected model does not offer is left at the agent's own default.
       const effortModel = catalog.models.find((m) => m.id === (input.model || catalog.currentModel));
       if (input.effort && catalog.effortConfigId && effortModel?.efforts?.includes(input.effort)) {
-        await client.request('session/set_config_option', { sessionId: upstream, configId: catalog.effortConfigId, value: input.effort }, ACP_SESSION_TIMEOUT_MS);
+        const changed = await client.request('session/set_config_option', { sessionId: upstream, configId: catalog.effortConfigId, value: input.effort }, ACP_SESSION_TIMEOUT_MS);
+        const next = readAcpCatalog(changed);
+        if (next.modelConfigId) { catalog = next; this.catalogs.set(upstream, next); }
       }
       acceptingUpdates = true;
       input.emit({ type: 'state', phase: 'running' });
@@ -289,11 +294,11 @@ export class AcpAdapter implements ExternalAgentAdapter {
       lifetime.abort();
       const interrupted = input.signal.aborted || result?.stopReason === 'cancelled';
       if (pendingInterruption && !interrupted) {
-        return { upstreamSessionId: upstream, status: 'failed', finalText: text, error: pendingInterruption.slice(interruptionPrefix.length), ...(input.model ? { model: input.model } : {}) };
+        return { upstreamSessionId: upstream, status: 'failed', finalText: text, error: pendingInterruption.slice(interruptionPrefix.length), ...(catalog.currentModel ? { model: catalog.currentModel } : {}) };
       }
       if (pendingInterruption) appendText(pendingInterruption);
       const complete = result?.stopReason === 'end_turn';
-      return { upstreamSessionId: upstream, status: interrupted ? 'interrupted' : complete ? 'completed' : 'failed', finalText: text, ...(input.model ? { model: input.model } : {}), ...(!interrupted && !complete ? { error: `${this.name} stopped (${String(result?.stopReason || 'unknown')}).` } : {}) };
+      return { upstreamSessionId: upstream, status: interrupted ? 'interrupted' : complete ? 'completed' : 'failed', finalText: text, ...(catalog.currentModel ? { model: catalog.currentModel } : {}), ...(!interrupted && !complete ? { error: `${this.name} stopped (${String(result?.stopReason || 'unknown')}).` } : {}) };
     } catch (error: any) {
       const missing = !!input.upstreamSessionId && /(?:session.*(?:not found|does not exist)|unknown session)/i.test(String(error?.message));
       const account = this.id === 'antigravity' ? accountProblem(error) : null;
