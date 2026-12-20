@@ -664,6 +664,7 @@ function setSettingsTab(tab) {
         if (t === 'migration') pendingLoads.push(loadMigrationPanel());
         if (t === 'shortcuts') pendingLoads.push(loadShortcutsPanel());
         if (t === 'pairing')   pendingLoads.push(loadPairingPanel());
+        if (t === 'storage') pendingLoads.push(loadStorageInventory());
         if (t === 'diagnostics') pendingLoads.push(loadProblemReports());
       } else {
         panel.style.display = 'none';
@@ -6064,6 +6065,61 @@ async function patchProblemReports(body) {
   const data = await api('/api/problem-reports', { method: 'PATCH', body: JSON.stringify(body) });
   if (data?.error) throw new Error(data.error);
   renderProblemReports(data);
+}
+
+let storagePoll;
+let storageRequest = 0;
+async function loadStorageInventory(action = 'status') {
+  const button = document.getElementById('settings-storage-scan');
+  const status = document.getElementById('settings-storage-status');
+  const results = document.getElementById('settings-storage-results');
+  if (!button || !status || !results) return;
+  const request = ++storageRequest;
+  clearTimeout(storagePoll);
+  button.onclick = () => loadStorageInventory(button.dataset.running === 'true' ? 'cancel' : 'scan');
+  if (action !== 'status') button.disabled = true;
+  try {
+    const data = await api('/api/settings/storage/' + action, { method: 'POST', singleAttempt: true });
+    if (request !== storageRequest) return;
+    const running = data.state === 'running';
+    button.dataset.running = String(running);
+    button.textContent = running ? 'Stop scan' : data.state === 'idle' ? 'Scan now' : 'Scan again';
+    results.hidden = !data.bytes;
+    results.replaceChildren();
+    if (!data.bytes) { status.textContent = 'Check the gateway computer without changing files.'; return; }
+    const format = (n) => {
+      const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, n)) / 10));
+      return `${(n / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${['B','KiB','MiB','GiB','TiB'][unit]}`;
+    };
+    const row = (label, detail, amount) => {
+      const item = document.createElement('div');
+      item.className = 'settings-row';
+      item.innerHTML = '<div class="settings-row-copy"><div class="settings-row-label"></div><div class="settings-row-help"></div></div><strong></strong>';
+      item.querySelector('.settings-row-label').textContent = label;
+      item.querySelector('.settings-row-help').textContent = detail;
+      item.querySelector('strong').textContent = amount;
+      results.append(item);
+    };
+    const state = running ? 'Scanning' : data.finishedAt ? new Date(data.finishedAt).toLocaleString() : data.state === 'failed' ? 'Scan failed' : 'Stopped';
+    status.textContent = `${state} · ${data.files.toLocaleString()} files${data.skipped ? ` · Partial: ${data.skipped.toLocaleString()} skipped` : ''} · File sizes, not space you can free`;
+    if (data.total) {
+      const critical = data.available < Math.min(3 * 1024 ** 3, data.total * .03);
+      const low = data.available < Math.min(10 * 1024 ** 3, data.total * .1);
+      row('Workspace drive', `${format(data.total)} total${critical ? ' · Critically low' : low ? ' · Low space' : ''}`, `${format(data.available)} free`);
+    }
+    const names = { workspace: 'Workspace files', history: 'Undo & checkpoints', runtime: 'Other runtime data', browser: 'Browser profiles', browserCache: 'Browser cache', diagnostics: 'Logs & diagnostics', conversations: 'Chats & memory', backups: 'Backups' };
+    const notes = { history: 'Protected recovery data', workspace: 'Projects and personal files', browser: 'Includes logins and site data', browserCache: 'Estimated from browser cache folders', backups: 'Kept for recovery' };
+    if (data.bytes.history >= 5 * 1024 ** 3 || (data.oldestHistory && Date.now() - data.oldestHistory >= 30 * 86400000)) notes.history = 'Large or older history · protected for Undo';
+    for (const [key, size] of Object.entries(data.bytes).sort((a, b) => b[1] - a[1])) {
+      const delta = size - data.previous?.[key];
+      if (!size && !delta) continue;
+      const growth = delta ? `${delta > 0 ? '+' : '−'}${format(Math.abs(delta))} since last scan` : '';
+      row(names[key], [notes[key], growth].filter(Boolean).join(' · '), format(size));
+    }
+    if (running) storagePoll = setTimeout(() => { if (button.getClientRects().length) loadStorageInventory(); }, 1500);
+  } catch {
+    if (request === storageRequest) { status.textContent = 'Could not check storage. Try again.'; button.textContent = 'Retry'; button.onclick = () => loadStorageInventory('status'); }
+  } finally { if (request === storageRequest) button.disabled = false; }
 }
 
 async function loadProblemReports() {

@@ -3760,7 +3760,7 @@
         <button id="settings-tab-pairing" class="settings-tab-item" data-settings-hint="Pairing and remote access" data-settings-search="pairing mobile devices remote access" onclick="setSettingsTab('pairing')"><span class="settings-nav-icon" data-settings-nav-icon="key" aria-hidden="true"></span><span>Devices</span><span id="settings-pairing-pending-badge" style="display:none">0</span></button>
         <div class="settings-nav-group-label">System</div>
         <button id="settings-tab-security" class="settings-tab-item" data-settings-hint="Permissions, tools and saved access" data-settings-search="security permissions paths workspace tools terminal file shell privacy saved access" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Privacy &amp; security</span></button>
-        <button type="button" id="settings-tab-storage" class="settings-tab-item" data-settings-hint="Imports and inactive chats" data-settings-search="storage migration import export imports conversations archive settle" onclick="setSettingsTab('storage')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Storage</span></button>
+        <button type="button" id="settings-tab-storage" class="settings-tab-item" data-settings-hint="Disk usage, history and imports" data-settings-search="storage disk usage snapshots undo cache backups migration import export imports conversations archive settle" onclick="setSettingsTab('storage')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Storage</span></button>
         <button type="button" id="settings-tab-diagnostics" class="settings-tab-item" data-settings-hint="Agent tool problem reports" data-settings-search="diagnostics agent tool problem reports bugs failures" onclick="setSettingsTab('diagnostics')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Diagnostics</span></button>
         <button type="button" id="settings-tab-developer" class="settings-tab-item" data-settings-hint="Runtime status and onboarding test" data-settings-search="developer diagnostics runtime onboarding dry run" onclick="setSettingsTab('developer')"><span class="settings-nav-icon" data-settings-nav-icon="hammer" aria-hidden="true"></span><span>Developer</span></button>
       </div>
@@ -3774,6 +3774,11 @@
         <button class="settings-close-btn" type="button" onclick="closeSettings()" aria-label="Close settings">Esc</button>
       </div>
       <div id="settings-panel-storage" class="settings-system-panel" style="display:none">
+        <section class="settings-section">
+          <div class="settings-section-heading settings-diagnostics-heading"><h2>Disk usage</h2><button type="button" class="sk-btn" id="settings-storage-scan">Scan now</button></div>
+          <div class="settings-row-help" id="settings-storage-status" role="status">Check the gateway computer without changing files.</div>
+          <div id="settings-storage-results" class="settings-section-panel" hidden></div>
+        </section>
         <section class="settings-section"><div class="settings-section-heading"><h2>Conversations</h2></div>
           <div class="settings-section-panel">
             <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Imports</div><div class="settings-row-help">Bring conversations from another assistant into Prometheus.</div></div><button class="sk-btn" type="button" onclick="setSettingsTab('migration')">Open imports</button></div>
