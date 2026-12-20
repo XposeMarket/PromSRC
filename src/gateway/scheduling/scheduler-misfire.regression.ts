@@ -81,6 +81,25 @@ async function main() {
   assert.equal(loadRunLog(skipped.id).runs[0].missedCount, 6);
   assert.equal(modelCalls, 0);
   console.log('PASS real scheduler catch-up capped at 3, history metadata, skipped history, repeated tick dedupe');
+
+  // Startup after downtime honors misfire_policy (Dec 17 2026: a run_once daily job lost
+  // its 5 AM run because the startup roll skipped every overdue job regardless of policy).
+  const missedAt = new Date(Date.now() - 3 * 3600_000).toISOString();
+  const startupOnce = scheduler.createJob({ name: 'startup run_once', prompt: '', kind: 'script', command: 'node -e "1"', schedule: '0 5 * * *', tz: 'UTC', misfire_policy: 'run_once' });
+  const startupDefault = scheduler.createJob({ name: 'startup default', prompt: '', kind: 'script', command: 'node -e "1"', schedule: '0 5 * * *', tz: 'UTC' });
+  const startupAll = scheduler.createJob({ name: 'startup run_all', prompt: '', kind: 'script', command: 'node -e "1"', schedule: '0 5 * * *', tz: 'UTC', misfire_policy: 'run_all' });
+  const startupSkip = scheduler.createJob({ name: 'startup skip', prompt: '', kind: 'script', command: 'node -e "1"', schedule: '0 5 * * *', tz: 'UTC', misfire_policy: 'skip' });
+  for (const j of [startupOnce, startupDefault, startupAll, startupSkip]) j.nextRun = missedAt;
+  delete process.env.PROMETHEUS_CRON_CATCH_UP_ON_STARTUP;
+  (scheduler as any).rollOverdueJobsForwardOnStart();
+  assert.equal(startupOnce.nextRun, missedAt, 'run_once job stays due after startup so the first tick catches it up');
+  assert.equal(startupDefault.nextRun, missedAt, 'default policy (run_once) stays due after startup');
+  assert.equal(startupAll.nextRun, missedAt, 'run_all job stays due after startup');
+  assert.ok(Date.parse(startupSkip.nextRun!) > Date.now(), 'skip job is rolled forward past now on startup');
+  const startupPlan = planDueSlots(startupOnce, new Date());
+  assert.equal(startupPlan.slots.length, 1, 'first tick after startup plans exactly one catch-up for run_once');
+  assert.equal(startupPlan.slots[0].reason, 'catch_up');
+  console.log('PASS startup honors misfire_policy: run_once/default/run_all stay due, skip rolls forward');
   scheduler.stop();
 }
 main().then(() => { fs.rmSync(root, { recursive: true, force: true }); console.log('scheduler-misfire regression: PASS'); process.exit(0); }).catch(err => { console.error(err); process.exit(1); });
