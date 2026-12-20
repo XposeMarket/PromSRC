@@ -2957,6 +2957,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   function _speakVoiceMilestone(text, options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return;
     const spoken = _cleanVoiceSpeechText(text);
     if (!spoken || __pmVoice.dictation !== 'milestone') return;
     __pmVoice.lastVoiceMilestone = spoken.slice(0, 500);
@@ -3046,7 +3047,7 @@ export function createMobileVoiceRuntime(context = {}) {
     const staleMs = Math.max(800, Number(options.staleMs ?? 4200) || 4200);
     const speak = async (candidate, candidateKey) => {
       const clean = _cleanVoiceSpeechText(candidate);
-      if (!clean || __pmVoice.dictation !== 'milestone') return;
+      if (__pmRealtimeAgent.conn?.voicePolicy || !clean || __pmVoice.dictation !== 'milestone') return;
       recent.set(candidateKey, Date.now());
       __pmVoice.milestoneRecent = recent;
       __pmVoice.lastVoiceMilestone = clean.slice(0, 500);
@@ -3105,6 +3106,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   async function _speakMobileRealtimeAgentMilestone(text, options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return;
     const spoken = _cleanVoiceSpeechText(text);
     if (!spoken || __pmVoice.dictation !== 'milestone') return;
     if (_voiceWorkerOutputBusy()) {
@@ -5036,6 +5038,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   function _startVoiceAgentNarrationLoop(sessionId, requestId, options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return () => {};
     const sid = String(sessionId || '').trim();
     const rid = String(requestId || '').trim();
     const useRealtimeAgent = options?.realtimeAgent === true;

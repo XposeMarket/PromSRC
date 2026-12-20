@@ -1,5 +1,5 @@
 // Mobile Voice realtime transport and camera runtime. The entry module owns configuration, room helpers, and speech UI.
-import { bridgeItem, commitSpeech, observeSpeech, submitSpeech, voicePolicy } from '../voice/chat-work.js';
+import { bridgeItem, clearMilestones, commitSpeech, observeSpeech, submitSpeech, voicePolicy } from '../voice/chat-work.js';
 import { voiceInput } from '../voice/voice-input.js';
 import { wakeRemainder } from '../voice/quiet-wake.js';
 export function createMobileVoiceRealtimeRuntime(scope = {}) {
@@ -591,6 +591,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
   }
 
   function _requestMobileRealtimeAgentWorkerNarration(reason = 'worker_context_tick') {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return false;
     const dc = __pmRealtimeAgent.conn?.dc;
     if (!dc || dc.readyState !== 'open') return false;
     if (__pmRealtimeAgent?.quiet?.active) return false;
@@ -884,6 +885,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
   function _activateMobileRealtimeAgentQuietMode(options = {}) {
     if (__pmRealtimeAgent.conn?.voicePolicy) {
+      clearMilestones(__pmRealtimeAgent.conn);
       __pmRealtimeAgent.conn.spokenTurn = null;
       if (__pmRealtimeAgent.conn.voiceWork) __pmRealtimeAgent.conn.voiceWork.muted = true;
     }
@@ -4795,7 +4797,7 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
     if (name === 'send_to_prometheus_chat') {
       const conn = __pmRealtimeAgent.conn;
-      submitSpeech({ conn, sessionId, intent: args.intent,
+      submitSpeech({ conn, sessionId, intent: args.intent, progress: __pmRealtimeAgent.reportMilestone,
         steer: body => mobileGatewayFetch('/api/chat/steer', { method: 'POST', body: JSON.stringify(body) }),
         current: () => conn === __pmRealtimeAgent.conn && !__pmRealtimeAgent.quiet.active && __pmVoice.target?.kind !== 'subagent'
           && (__pmVoice.targetSessionId || __pmChat.activeSessionId) === sessionId,

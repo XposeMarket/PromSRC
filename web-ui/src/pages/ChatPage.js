@@ -1,5 +1,5 @@
 import { contextCredit, paintCredit } from '../components/context-credits.js';
-import { bridgeItem, commitSpeech, observeSpeech, submitSpeech, voicePolicy } from '../voice/chat-work.js';
+import { bridgeItem, clearMilestones, commitSpeech, observeSpeech, queueMilestone, submitSpeech, voicePolicy } from '../voice/chat-work.js';
 import { mountSpokenModel } from '../voice/work-route.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
@@ -22333,6 +22333,7 @@ function loadRealtimeNarrationMode() {
 
 function storeRealtimeNarrationMode(mode) {
   realtimeNarrationMode = normalizeRealtimeNarrationMode(mode);
+  if (realtimeNarrationMode !== 'milestones') clearMilestones(voiceAgentRealtimeConnection);
   storeVoiceSetting('realtime_narration_mode', realtimeNarrationMode);
   return realtimeNarrationMode;
 }
@@ -25243,6 +25244,7 @@ async function appendCodexBridgeRealtimeSpeech(connection, text) {
 }
 
 async function speakVoiceAgentRealtimeMilestone(text, options = {}) {
+  if (voiceAgentRealtimeConnection?.voicePolicy) return;
   const spoken = cleanVoiceSpeechText(text);
   if (!spoken) return;
   if (desktopVoiceOutputBusy()) {
@@ -25621,6 +25623,7 @@ async function injectVoiceAgentRealtimeSkillContext(sessionId, transcript, optio
 }
 
 function requestVoiceAgentRealtimeWorkerNarration(reason = 'worker_context_tick') {
+  if (voiceAgentRealtimeConnection?.voicePolicy) return false;
   const dc = voiceAgentRealtimeConnection?.dc;
   if (!dc || dc.readyState !== 'open') return false;
   if (voiceAgentRealtimeQuiet?.active) return false;
@@ -25945,6 +25948,7 @@ function setRealtimeAgentWakePhrase(phrase) {
 
 function activateRealtimeAgentQuietMode() {
   if (voiceAgentRealtimeConnection?.voicePolicy) {
+    clearMilestones(voiceAgentRealtimeConnection);
     voiceAgentRealtimeConnection.spokenTurn = null;
     if (voiceAgentRealtimeConnection.voiceWork) voiceAgentRealtimeConnection.voiceWork.muted = true;
   }
@@ -27035,7 +27039,7 @@ async function executeVoiceAgentRealtimeFunctionCall(call, sessionId) {
 
   if (name === 'send_to_prometheus_chat') {
     const conn = voiceAgentRealtimeConnection;
-    submitSpeech({ conn, sessionId, intent: args.intent,
+    submitSpeech({ conn, sessionId, intent: args.intent, progress: desktopMilestone,
       steer: body => api('/api/chat/steer', { method: 'POST', body, timeoutMs: 15000 }),
       current: () => conn === voiceAgentRealtimeConnection && !voiceAgentRealtimeQuiet.active && !desktopVoiceRoom.enabled
         && window.activeChatSessionId === sessionId && !window.__promExternalAgent?.fieldForSend?.(sessionId),
@@ -47588,6 +47592,7 @@ async function waitForDesktopVoiceOutputIdle(timeoutMs = 90000) {
 
 async function speakDesktopVoiceWorkerAlert(update) {
   await waitForDesktopVoiceOutputIdle();
+  if (voiceAgentRealtimeConnection?.voicePolicy || voiceAgentRealtimeQuiet.active || realtimeWakeGate?.active) return;
   const text = String(update?.text || '').trim();
   if (!text) return;
   if (wantsVoiceAgentRealtimeMode()) {
@@ -47602,7 +47607,7 @@ async function speakDesktopVoiceWorkerAlert(update) {
           '[BACKGROUND_WORKER_UPDATE]',
           JSON.stringify(update).slice(0, 7000),
           'Give the user a natural operational update. Explain what was established, what is happening now, and any failure or recovery in plain language. Do not recite tool names or raw status fields. For completion, include the actual outcome. For a pause, clearly say what needs attention.',
-          'This alert is allowed while wake-phrase quiet mode is active. Speak it without changing or disabling that quiet mode.',
+
           '[/BACKGROUND_WORKER_UPDATE]',
         ].join('\n') }],
       },
@@ -47635,7 +47640,16 @@ async function drainDesktopVoiceWorkerAlerts() {
   }
 }
 
+function desktopMilestone(msg) {
+  const conn = voiceAgentRealtimeConnection;
+  queueMilestone(conn, msg, () => conn === voiceAgentRealtimeConnection && conn.sessionId === window.activeChatSessionId
+    && realtimeNarrationMode === 'milestones' && !desktopVoiceRoom.enabled && !voiceAgentRealtimeQuiet.active
+    && !voiceAgentRealtimeQuiet.pendingActivate && !realtimeWakeGate?.active,
+    () => desktopVoiceOutputBusy() || (voiceAgentRealtimeListenMode === 'push_to_talk' && conn.micTrack?.enabled), appendCodexBridgeRealtimeSpeech);
+}
+
 wsEventBus.on('voice_worker_update', (msg = {}) => {
+  if (voiceAgentRealtimeConnection?.voicePolicy) return desktopMilestone(msg);
   if (msg.silent === true) return;
   const sessionId = String(msg.sessionId || '').trim();
   if (!sessionId || sessionId !== String(window.activeChatSessionId || '').trim()) return;

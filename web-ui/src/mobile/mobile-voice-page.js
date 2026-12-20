@@ -1,3 +1,4 @@
+import { clearMilestones, queueMilestone } from '../voice/chat-work.js';
 import { mountSpokenModel } from '../voice/work-route.js';
 import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
 import { voiceInput } from '../voice/voice-input.js';
@@ -1773,6 +1774,7 @@ void main() {
   };
   const _speakVoiceWorkerAlert = async (update) => {
     await _waitForVoiceWorkerOutputIdle();
+    if (context.__pmRealtimeAgent.conn?.voicePolicy || context.__pmRealtimeAgent.quiet.active || context.__pmVoice.settings?.wakeGateActive) return;
     const text = String(update?.text || '').trim();
     if (!text) return;
     const connection = context.__pmRealtimeAgent?.conn;
@@ -1786,7 +1788,6 @@ void main() {
             '[BACKGROUND_WORKER_UPDATE]',
             JSON.stringify(update).slice(0, 7000),
             'Give the user a natural operational update. Explain what was established, what is happening now, and any failure or recovery in plain language. Do not recite tool names or raw status fields. For completion, include the actual outcome. For a pause, clearly say what needs attention.',
-            'This alert is allowed while wake-phrase quiet mode is active. Speak it without changing or disabling that quiet mode.',
             '[/BACKGROUND_WORKER_UPDATE]',
           ].join('\n') }],
         },
@@ -1817,7 +1818,17 @@ void main() {
       _voiceWorkerAlertRunning = false;
     }
   };
+  const reportMilestone = (msg) => {
+    const agent = context.__pmRealtimeAgent;
+    const conn = agent.conn;
+    const voice = context.__pmVoice;
+    queueMilestone(conn, msg, () => _isActiveVoiceRender() && agent.conn === conn && voice.dictation === 'milestone'
+      && (voice.targetSessionId || context.__pmChat.activeSessionId) === conn.sessionId && voice.target?.kind !== 'subagent'
+      && !voice.room?.enabled && !agent.quiet.active && !agent.quiet.pendingActivate && !voice.settings?.wakeGateActive,
+      () => _voiceWorkerOutputBusy() || agent.ptt?.held, context._appendMobileCodexBridgeRealtimeSpeech);
+  };
   const _voiceWorkerUpdateHandler = (msg = {}) => {
+    if (context.__pmRealtimeAgent.conn?.voicePolicy) return reportMilestone(msg);
     if (msg.silent === true) return;
     const sessionId = String(msg.sessionId || '').trim();
     const targetSessionId = String(context.__pmVoice.targetSessionId || context.__pmChat.activeSessionId || '').trim();
@@ -2192,6 +2203,8 @@ void main() {
       context.__pmRealtimeAgent.submitToWorkerOwner = null;
     }
     if (context.__pmRealtimeAgent.submitToChatWorkerOwner === voiceRenderToken) {
+      clearMilestones(context.__pmRealtimeAgent.conn);
+      context.__pmRealtimeAgent.reportMilestone = null;
       context.__pmRealtimeAgent.submitToChatWorker = null;
       context.__pmRealtimeAgent.submitToChatWorkerOwner = null;
     }
@@ -3056,6 +3069,7 @@ void main() {
 
   // ── Dictation mode toggle ─────────────────────────────────────────
   function _setMode(mode) {
+    if (mode !== 'milestone') clearMilestones(context.__pmRealtimeAgent.conn);
     context.__pmVoice.dictation = mode;
     context._saveVoiceSettings({ dictation: mode });
     const active = 'var(--pm-voice-control-accent, var(--pm-orange))';
@@ -4225,6 +4239,7 @@ void main() {
       skipVoiceAgentHandoff: options.skipVoiceAgentHandoff !== false,
     });
   };
+  context.__pmRealtimeAgent.reportMilestone = reportMilestone;
   context.__pmRealtimeAgent.submitToChatWorkerOwner = voiceRenderToken;
   context.__pmRealtimeAgent.submitToChatWorker = (text, options = {}) => {
     if (!_isActiveVoiceRender() || context.__pmRealtimeAgent.submitToChatWorkerOwner !== voiceRenderToken) {

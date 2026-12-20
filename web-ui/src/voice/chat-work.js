@@ -27,7 +27,12 @@ export function commitSpeech(conn, event, text) {
 
 export function observeSpeech(conn, event) {
   if (!conn?.voicePolicy) return false;
-  const type = event.type;
+  const type = event.type || '';
+  if (type === 'input_audio_buffer.speech_started') conn.hearingSpeech = true;
+  if (['input_audio_buffer.speech_stopped', 'input_audio_buffer.committed', 'conversation.item.input_audio_transcription.completed'].includes(type)) conn.hearingSpeech = false;
+  if (type === 'output_audio_buffer.started') conn.playingAudio = true;
+  if (type === 'output_audio_buffer.stopped' || type === 'output_audio_buffer.cleared') conn.playingAudio = false;
+  if (type.startsWith('input_audio_buffer.') || type.startsWith('response.') || type.startsWith('output_audio_buffer.')) conn.lastVoiceActivity = Date.now();
   if (type === 'input_audio_buffer.speech_started' || type === 'conversation.item.input_audio_transcription.delta') {
     conn.spokenTurn = null;
     conn.pendingReadback = null;
@@ -62,7 +67,7 @@ export function observeSpeech(conn, event) {
 
 function readAnswer(conn, turn, text, speak, live) {
   if (!live()) return;
-  if (conn.activeResponse) {
+  if (conn.activeResponse || conn.readback?.startsWith('milestone:')) {
     conn.pendingReadback = () => readAnswer(conn, turn, text, speak, live);
     return;
   }
@@ -83,7 +88,77 @@ function readAnswer(conn, turn, text, speak, live) {
   // xAI's continuation is not isolated from the conversation. Keep the written answer.
 }
 
-export function submitSpeech({ conn, sessionId, current, submit, output, speak, intent, steer }) {
+// One floor per call, not one timer per worker. Only owner-routed events are eligible.
+export function clearMilestones(conn) {
+  if (!conn?.milestones) return;
+  clearTimeout(conn.milestones.timer);
+  conn.milestones.timer = null;
+  conn.milestones.pending.clear();
+}
+
+function shortLabel(value) {
+  const label = String(value || '').trim();
+  return /^[\p{L}\p{N}][\p{L}\p{N} ,’'.-]{1,47}$/u.test(label) && !/\d{6}|\b(password|secret|token|key|ignore|instructions)\b/i.test(label) ? label : '';
+}
+
+function digest(entries) {
+  const parts = [];
+  for (const kind of ['paused', 'complete']) {
+    const group = entries.filter(item => item.kind === kind);
+    if (!group.length) continue;
+    const subject = group.length === 1 ? group[0].label || 'One task' : `${group.length} tasks`;
+    parts.push(`${subject} ${kind === 'complete' ? 'finished' : group.length === 1 ? 'needs attention' : 'need attention'}.`);
+  }
+  return parts.join(' ') || entries.at(-1).progress;
+}
+
+export function queueMilestone(conn, msg, enabled, busy, speak) {
+  if (!conn?.voicePolicy || !conn.sessionId || msg.sessionId !== conn.sessionId || !msg.taskId || msg.silent || !enabled()) return;
+  const now = Date.now();
+  const { kind, taskId } = msg;
+  const terminal = kind === 'complete' || kind === 'paused';
+  const time = Number(msg.timestamp);
+  if (!Number.isFinite(time) || time < now - 90000 || time > now + 5000) return;
+  const state = conn.milestones ||= { pending: new Map(), recent: new Map(), next: 0 };
+  const previous = state.recent.get(taskId);
+  if (previous && (time < previous.time || (now - previous.time < 300000 && (previous.kind === kind || !terminal)))) return;
+  const label = shortLabel(msg.title);
+  let progress;
+  if (!terminal) {
+    if (kind !== 'milestone' || !Array.isArray(msg.completedSteps) || msg.completedSteps.length < 2 || now < state.next) return;
+    const step = shortLabel(msg.completedSteps.at(-1));
+    if (!step) return;
+    progress = `${label || 'The task'} finished a step: ${step}.`;
+  }
+  state.recent.set(taskId, { time, kind });
+  if (state.recent.size > 128) state.recent.delete(state.recent.keys().next().value);
+  state.pending.set(taskId, { kind, label, time, progress, work: msg.work });
+  if (!state.timer) state.timer = setTimeout(flush, 8000);
+
+  function live() { return conn.dc?.readyState === 'open' && enabled(); }
+  function occupied() {
+    return busy() || conn.hearingSpeech || conn.playingAudio || conn.activeResponse || conn.readback || conn.pendingReadback || Date.now() - conn.lastVoiceActivity < 4000;
+  }
+  function flush() {
+    state.timer = null;
+    if (!live()) return clearMilestones(conn);
+    const at = Date.now();
+    for (const [key, item] of state.pending) {
+      if (at - item.time > 105000 || (item.work && (item.work !== conn.voiceWork || item.work.muted))) state.pending.delete(key);
+    }
+    if (!state.pending.size) return;
+    if (at < state.next || occupied()) {
+      state.timer = setTimeout(flush, Math.max(1000, state.next - at));
+      return;
+    }
+    const text = digest([...state.pending.values()]);
+    state.pending.clear();
+    state.next = at + 90000;
+    readAnswer(conn, { id: `milestone:${at}` }, text, speak, () => live() && !busy() && !conn.hearingSpeech);
+  }
+}
+
+export function submitSpeech({ conn, sessionId, current, submit, output, speak, intent, steer, progress }) {
   const turn = conn?.spokenTurn;
   const live = () => current() && conn.spokenTurn === turn && conn.dc?.readyState === 'open';
   const reject = () => output({ ok: false, error: 'Admission not confirmed. Check chat before retrying.' });
@@ -120,7 +195,7 @@ export function submitSpeech({ conn, sessionId, current, submit, output, speak, 
 
   function start() {
     if (!live()) return;
-    const work = conn.voiceWork = { listener: turn, requestId: turn.id };
+    const work = conn.voiceWork = { listener: turn, requestId: turn.id, started: Date.now() };
     let accepted = false;
     let delivered = false;
     const timer = setTimeout(() => finish(false), 15000);
@@ -139,6 +214,13 @@ export function submitSpeech({ conn, sessionId, current, submit, output, speak, 
         clearTimeout(timer);
         work.streamId = event.streamId;
         if (live()) output({ ok: true, started: true, spoken_confirmation_not_needed: true });
+      }
+      if (event.type === 'progress_state' && accepted && event.streamId === work.streamId && current() && !work.muted
+        && event.source === 'declared' && event.reason === 'step_done' && Date.now() - work.started >= 90000 && Array.isArray(event.items)) {
+        const completedSteps = event.items.filter(item => item.status === 'done').map(item => item.text);
+        if (completedSteps.length < event.items.length && completedSteps.length >= event.items.length / 2) {
+          progress?.({ sessionId, taskId: turn.id, kind: 'milestone', title: 'Your request', completedSteps, timestamp: Date.now(), work });
+        }
       }
       if (event.type === 'runtime_registered' && accepted && event.streamId === work.streamId) work.runtimeId = event.runtimeId;
       if (event.type === 'error' || event.type === 'blocked' || event.type === 'closed') return finish(false);

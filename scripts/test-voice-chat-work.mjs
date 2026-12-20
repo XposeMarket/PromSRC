@@ -2,12 +2,53 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 const load = async (path, loader) => import('data:text/javascript;base64,' + Buffer.from(transformSync(readFileSync(path, 'utf8'), { loader, format: 'esm' }).code).toString('base64'));
-const { bridgeItem, commitSpeech, observeSpeech, submitSpeech, voicePolicy } = await load('web-ui/src/voice/chat-work.js', 'js');
+const { bridgeItem, clearMilestones, commitSpeech, observeSpeech, queueMilestone, submitSpeech, voicePolicy } = await load('web-ui/src/voice/chat-work.js', 'js');
 const { voiceResult, channelControls, channelTools } = await load('src/gateway/routes/chat/voice/chat-work.ts', 'ts');
 assert.equal(channelControls.has('voice_ops'), false);
 assert.equal(channelTools.has('voice_thread_ops'), false);
 assert.equal(voicePolicy({ tools: [{ name: 'voice_enter_quiet_mode' }] }), null);
 const policy = voicePolicy({ chatBackedVoice: true, tools: [...channelTools].map(name => ({ name })) });
+{
+  const original = { setTimeout, clearTimeout, now: Date.now };
+  let time = 1000000, timer, enabled = true;
+  const audio = [];
+  const conn = { sessionId: 'call', voicePolicy: policy, transport: 'openai_public_realtime', dc: { readyState: 'open', send: raw => audio.push(JSON.parse(raw).response) } };
+  const add = (taskId, kind, extra = {}) => queueMilestone(conn, { taskId, kind, title: taskId, sessionId: 'call', timestamp: time, ...extra }, () => enabled, () => false);
+  const tick = ms => { time += ms; if (timer && time >= timer.at) { const { fn } = timer; timer = null; fn(); } };
+  try {
+    Date.now = () => time;
+    globalThis.setTimeout = (fn, delay) => timer = { fn, at: time + delay };
+    globalThis.clearTimeout = () => { timer = null; };
+    add('Other', 'complete', { sessionId: 'private' });
+    add('Silent', 'paused', { silent: true });
+    add('Noise', 'milestone', { critical: true, text: 'Still working' });
+    assert.ok(!timer);
+    add('Build', 'milestone', { completedSteps: ['Setup', 'Compile'] });
+    add('Build', 'complete'); add('Build', 'complete'); add('Tests', 'complete'); add('Export', 'paused');
+    observeSpeech(conn, { type: 'input_audio_buffer.speech_started' });
+    tick(8000); assert.equal(audio.length, 0);
+    observeSpeech(conn, { type: 'input_audio_buffer.speech_stopped' });
+    tick(4000); assert.equal(audio.length, 1);
+    assert.match(audio[0].instructions, /Export needs attention\. 2 tasks finished\./);
+    assert.deepEqual(audio[0].tools, []);
+    observeSpeech(conn, { type: 'response.done' });
+    add('Tests', 'complete'); add('Report', 'complete'); tick(8000); tick(81000); assert.equal(audio.length, 1);
+    tick(1000); assert.equal(audio.length, 2);
+    observeSpeech(conn, { type: 'response.done' });
+    add('Private', 'paused'); clearMilestones(conn); tick(100000); assert.equal(audio.length, 2);
+    add('Check', 'milestone', { completedSteps: ['Fetch', 'Verify sources'] }); tick(8000);
+    assert.match(audio[2].instructions, /Verify sources/);
+    observeSpeech(conn, { type: 'response.done' });
+    add('Old', 'complete'); enabled = false; tick(8000); enabled = true; tick(100000);
+    add('Expired', 'paused'); tick(110000);
+    add('Lost', 'complete'); conn.dc.readyState = 'closed'; tick(8000);
+    assert.equal(audio.length, 3);
+  } finally {
+    Date.now = original.now; globalThis.setTimeout = original.setTimeout; globalThis.clearTimeout = original.clearTimeout;
+  }
+  console.log('Voice milestones: three-worker digest, floor, cooldown, quiet, stale and disconnected calls passed.');
+}
+
 const requestId = 'spoken:item123';
 const row = { role: 'assistant', clientRequestId: requestId, messageId: `assistant:${requestId}`, content: 'It costs $4.50. That includes tax. More below.' };
 const result = voiceResult('chat', requestId, [row], row.content);
