@@ -131,6 +131,7 @@ import {
 import { backgroundAgentFollowUpThreadHistory, createDesktopBackgroundAgentWork } from '../features/chat/core/desktop-background-agent-work.js';
 import { parentOwnedFileChanges, isAgentOwnedChatSession } from '../features/chat/core/file-change-ownership.js';
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
+import { backgroundRecordWithFullPrompts, createBackgroundPromptLoader, preferFullBackgroundPrompt } from '../features/chat/core/background-full-prompts.js';
 import { bindMessageNavigatorWave } from '../chat/message-navigator-wave.js';
 import { loadNewChatGlance, renderNewChatGlanceHtml, glanceTarget } from '../chat/new-chat-glance.js';
 import { upsertDesktopDeliveryRow, dropVerifiedLegacyDeliveryCopies, deliveryMergeKey, mergeDeliveryRowFiles } from '../features/chat/runtime/desktop-delivery-row.js';
@@ -15011,10 +15012,16 @@ const desktopBackgroundFileChanges = createBackgroundFileChangesLoader({
   fetchStatus: (executionId) => api(`/api/background/${encodeURIComponent(executionId)}/status`),
   onLoaded: () => renderBackgroundAgentDetail(),
 });
+// Assignments known only by their 160-char poll preview get their full text
+// from the execution's UI status (read-only, once per execution).
+const desktopBackgroundPrompts = createBackgroundPromptLoader({
+  fetchStatus: (executionId) => api(`/api/background/${encodeURIComponent(executionId)}/status`),
+  onLoaded: () => renderBackgroundAgentDetail(),
+});
 
 function renderBackgroundAgentSidePaneHtml(sourceRecord, timelineBudget = null) {
   if (!sourceRecord) return '';
-  const record = backgroundRecordWithOwnFileChanges(sourceRecord, desktopBackgroundFileChanges);
+  const record = backgroundRecordWithFullPrompts(backgroundRecordWithOwnFileChanges(sourceRecord, desktopBackgroundFileChanges), desktopBackgroundPrompts);
   const identity = resolveBackgroundAgentIdentity(record.id, {
     existingName: record.agentName,
     existingColor: record.agentColor,
@@ -18925,7 +18932,8 @@ function upsertBackgroundSpawnLane(msg = {}) {
   })) return null;
   // A round's task text is its follow-up prompt; the lane's task stays the root assignment.
   const incomingTask = String(msg.task || msg.prompt || '').trim();
-  if (link && incomingTask) existing.roundPrompt = incomingTask;
+  // A later partial copy (capped live frame, poll preview) never replaces the full text.
+  if (link && incomingTask) existing.roundPrompt = preferFullBackgroundPrompt(existing.roundPrompt, incomingTask);
   const identity = resolveBackgroundAgentIdentity(id, {
     existingName: existing.agentName,
     existingColor: existing.agentColor,
@@ -18939,7 +18947,7 @@ function upsertBackgroundSpawnLane(msg = {}) {
     label: identity.name,
     agentName: identity.name,
     agentColor: identity.color,
-    task: String((link ? '' : incomingTask) || existing.task || incomingTask || '').trim(),
+    task: String((link ? existing.task || incomingTask : preferFullBackgroundPrompt(existing.task, incomingTask)) || '').trim(),
     model: msg.model || existing.model || '',
     providerId: msg.providerId || existing.providerId || '',
     reasoningEffort: msg.reasoningEffort || msg.executor_reasoning_effort || existing.reasoningEffort || '',
@@ -19462,7 +19470,7 @@ function renderBackgroundAgentDetail() {
     }
     const list = pane.querySelector('#background-agent-side-messages');
     if (!list) return;
-    const signature = `${record.status}:${record.updatedAt}:${record.lastSeq}:${record.events?.length}:${record.result}:${record.steerMessages?.length}:${record.followUpRound || 0}:${record.rounds?.length || 0}:${desktopBackgroundFileChanges.version}`;
+    const signature = `${record.status}:${record.updatedAt}:${record.lastSeq}:${record.events?.length}:${record.result}:${record.steerMessages?.length}:${record.followUpRound || 0}:${record.rounds?.length || 0}:${desktopBackgroundFileChanges.version}:${desktopBackgroundPrompts.version}`;
     if (list.dataset.streamVersion === signature) return;
     const template = document.createElement('div');
     template.innerHTML = renderBackgroundAgentSidePaneHtml(record);

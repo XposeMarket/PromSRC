@@ -107,7 +107,8 @@ function assertContractFiles() {
   assert.match(pages, /requestedSession !== MOBILE_CHAT_SESSION_ID \|\| !targetChip/, 'existing chats must not open the gateway selector');
   assert.match(pages, /selectedGateway\.status !== MOBILE_GATEWAY_STATUS\.ONLINE/, 'chat sends must fail closed for every non-online target state');
   assert.match(pages, /probeGateway\(selectedGateway, \{ retryTransient: true \}\)/, 'chat sends must retry a transient liveness failure before admission');
-  assert.match(pages, /gatewayExecutionRefresh\.then\(\(\) => loadMobileChatSession/, 'opening a stale remote chat must refresh execution metadata before loading history');
+  assert.match(pages, /gatewayExecutionRefresh\.then\(fetchMobileFirstHistoryPage\)/, 'opening a stale remote chat must refresh execution metadata before loading history');
+  assert.match(pages, /const fetchMobileFirstHistoryPage = \(\) => loadMobileChatSession\(requestedSession,/);
   assert.match(voicePage, /refreshedVoiceGateway/, 'selecting a stale remote chat as a Voice target must refresh execution metadata first');
   assert.match(pages, /targetNamespacedId\(selectedGateway\?\.gatewayId, actualSessionId\)/, 'new remote chats must keep their gateway in the route after the first send');
   assert.match(pages, /_saveMobileLastChatContext\(\{[\s\S]*gatewayId: selectedGateway\.gatewayId/, 'chat sends must persist the selected gateway for legacy bare routes');
