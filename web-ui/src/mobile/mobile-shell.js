@@ -14,7 +14,6 @@ import { bindMobileThemePicker } from './mobile-theme-picker.js';
 let drawerMorphModule;
 const loadDrawerMorph = () => drawerMorphModule ||= import('./mobile-drawer-search-morph.js').catch(error => { drawerMorphModule = null; throw error; });
 import { resolveDrawerActiveRun } from './mobile-turn-lifecycle.js';
-import { attachDrawerPullToRefresh } from './mobile-drawer-pull-refresh.js';
 import { initMobileModelBadge, mobileModelBadgeSeedLabel, attachMobileButtonHaptic, attachMobileHapticGestureSurface, disposeMobileHapticGestureSurfaces, pmHaptic } from './mobile-model-badge.js';
 import { mobileGatewayFetch, buildWorkspaceCanvasUrl, attachMobileSessionToProject, detachMobileSessionFromProject, createMobileProject, updateMobileProject } from './mobile-api.js';
 import { mountMoveNewProjectForm, projectFolderFieldHtml, wireProjectFolderField, readProjectFolder } from '../chat/project-folder-field.js';
@@ -700,11 +699,14 @@ export async function refreshMobileDrawerSessions({ force = false } = {}) {
 // #mobile-root was cleared, and a module-wide "already bound" flag left every
 // later drawer without the gesture.
 let _drawerPullRefreshCleanup = null;
-function _wireDrawerPullToRefresh() {
+async function _wireDrawerPullToRefresh() {
   _drawerPullRefreshCleanup?.();
   _drawerPullRefreshCleanup = null;
-  if (!_drawerEl) return;
-  _drawerPullRefreshCleanup = attachDrawerPullToRefresh(_drawerEl, {
+  const drawer = _drawerEl;
+  if (!drawer) return;
+  const gestures = await import('./mobile-drawer-pull-refresh.js').catch(() => null);
+  if (!gestures || drawer !== _drawerEl || _drawerPullRefreshCleanup) return;
+  _drawerPullRefreshCleanup = gestures.attachDrawerPullToRefresh(drawer, {
     isEnabled: () => !_drawerSearch && _isDrawerOpen() && !window.__pmMobilePairingActive,
     onRefresh: () => refreshMobileDrawerSessions({ force: true }),
   });

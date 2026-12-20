@@ -202,9 +202,6 @@ const measurements = {
 // Writing cards media (Dec 11 2026, 434c5a566, landed from live in #1190): branch measured 311565
 // (+825). The writing fence now renders attached images/videos/files inside the draft card on mobile.
 // Retain ~0.1% allowance.
-// fix/mobile-chat-load (Dec 16 2026): main 90a4d60cc measured 311435, branch 312268 (+833). The agent
-// sheet's full-assignment loader (features/chat/core/background-full-prompts.js, shared with desktop)
-// and the doubled-reply collapse + trace-first cache trim in mobile-pages.js. Retain ~0.1% allowance.
-assert(measurements.gzipBytes <= 312600, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
+assert(measurements.gzipBytes <= 311600, `Chat renderer slice regressed to ${measurements.gzipBytes} gzip bytes`);
 console.log(JSON.stringify({ buildId: manifest.buildId, measurements, rendererOutput }, null, 2));
 console.log('Mobile Chat renderer ownership contract passed.');

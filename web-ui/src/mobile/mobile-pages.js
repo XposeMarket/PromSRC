@@ -6272,6 +6272,9 @@ function _mobileAdjacentRepliesAreSameTurn(previous, current) {
   const previousRequest = String(previous._clientRequestId || previous.clientRequestId || '').trim();
   const currentRequest = String(current._clientRequestId || current.clientRequestId || '').trim();
   if (previousRequest && currentRequest && previousRequest !== currentRequest) return false;
+  const savedId = row => row.messageId && !String(row.messageId).startsWith('mobile-request:');
+  if (savedId(previous) && savedId(current) && previous.messageId !== current.messageId) return false;
+  if (!previousRequest && !currentRequest && !(previous.messageId && previous.messageId === current.messageId)) return false;
   const previousText = _mobileMessageCopyText(previous).replace(/\s+/g, ' ').trim();
   if (previousText.length < PM_MOBILE_DUPLICATE_REPLY_MIN_CHARS) return false;
   if (previousText !== _mobileMessageCopyText(current).replace(/\s+/g, ' ').trim()) return false;
