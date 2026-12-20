@@ -1812,6 +1812,26 @@ function backgroundPublicStatus(rec: EphemeralBackgroundRecord): EphemeralBackgr
 
 export const backgroundProgress = backgroundStatus;
 
+/** Bound for the UI status prompt; real assignments are a few KB. */
+const UI_STATUS_PROMPT_MAX_CHARS = 64_000;
+
+/**
+ * Status for the chat UI's agent sheet (GET /api/background/:id/status).
+ * Tool polls keep the 160-char promptPreview (backgroundStatus above), but the
+ * sheet renders the assignment as a user message, so it needs the whole text.
+ * Reading it here costs no model context.
+ */
+export function backgroundUiStatus(backgroundId: string): EphemeralBackgroundStatus | null {
+  const id = String(backgroundId || '').trim();
+  const status = backgroundStatus(id);
+  if (!status) return null;
+  let prompt = String(_ephemeralBackgroundRuns.get(id)?.prompt || '');
+  if (!prompt) {
+    try { prompt = String(readBackgroundExecutions().find((item) => item.id === id)?.record?.prompt || ''); } catch { prompt = ''; }
+  }
+  return prompt ? { ...status, prompt: prompt.slice(0, UI_STATUS_PROMPT_MAX_CHARS) } : status;
+}
+
 const TOOL_PAYLOAD_MAX_FILE_CHANGES = 40;
 
 /**

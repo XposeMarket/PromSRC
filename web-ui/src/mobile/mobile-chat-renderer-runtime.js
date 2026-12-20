@@ -21,6 +21,7 @@ import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobile
 import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentText as _mobileBackgroundText, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
 import { isSteerFrozenRow } from './mobile-restart-continuity.js';
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
+import { backgroundRecordWithFullPrompts, createBackgroundPromptLoader } from '../features/chat/core/background-full-prompts.js';
 import { agentModelLabel, agentAvatarHtml } from '../components/provider-logo.js';
 import { buildMobileAttachmentInlineUrl as _aSrc } from './mobile-api.js';
 import { MOBILE_TOOL_PROGRESS_STALE_MS, clearMobileToolProgressState, readMobileToolProgressState, setMobileToolProgressState } from './mobile-tool-progress-state.js';
@@ -3999,6 +4000,12 @@ const _mobileBackgroundFileChanges = createBackgroundFileChangesLoader({
   fetchStatus: (executionId) => loadMobileBackgroundStatus(executionId),
   onLoaded: () => _mobileBackgroundFileChangesRepaint?.(),
 });
+// Lanes rebuilt from a status poll or storage only know the 160-char preview
+// of each assignment; the sheet's UI status lookup restores the full text.
+const _mobileBackgroundPrompts = createBackgroundPromptLoader({
+  fetchStatus: (executionId) => loadMobileBackgroundStatus(executionId),
+  onLoaded: () => _mobileBackgroundFileChangesRepaint?.(),
+});
 
 function _mobileBackgroundAgentDetailRecord(id, requestedSession, normalizeTrace, buildMessage) {
   const lane = _mobileBackgroundSpawnLanes()[id];
@@ -5074,7 +5081,10 @@ function _clearMobileBackgroundSpawnDockForSession(sessionId = __pmChat.activeSe
     // Each round shows only its own execution's card (read-only status lookup).
     backgroundDetailRecord: (id, sessionId, normalizeTrace, buildMessage, onFileChanges) => {
       _mobileBackgroundFileChangesRepaint = onFileChanges;
-      return backgroundRecordWithOwnFileChanges(_mobileBackgroundAgentDetailRecord(id, sessionId, normalizeTrace, buildMessage), _mobileBackgroundFileChanges);
+      return backgroundRecordWithFullPrompts(
+        backgroundRecordWithOwnFileChanges(_mobileBackgroundAgentDetailRecord(id, sessionId, normalizeTrace, buildMessage), _mobileBackgroundFileChanges),
+        _mobileBackgroundPrompts,
+      );
     },
     hydrateBackgroundLane: _hydrateMobileBackgroundSpawnLane,
     _mobileBackgroundSpawnPromptFromMessage,
