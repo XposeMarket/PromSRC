@@ -19470,7 +19470,7 @@ function renderBackgroundAgentDetail() {
     }
     const list = pane.querySelector('#background-agent-side-messages');
     if (!list) return;
-    const signature = `${record.status}:${record.updatedAt}:${record.lastSeq}:${record.events?.length}:${record.result}:${record.steerMessages?.length}:${record.followUpRound || 0}:${record.rounds?.length || 0}:${desktopBackgroundFileChanges.version}`;
+    const signature = `${record.status}:${record.updatedAt}:${record.lastSeq}:${record.events?.length}:${record.result}:${record.steerMessages?.length}:${record.followUpRound || 0}:${record.rounds?.length || 0}:${desktopBackgroundFileChanges.version}:${desktopBackgroundPrompts.version}`;
     if (list.dataset.streamVersion === signature) return;
     const template = document.createElement('div');
     template.innerHTML = renderBackgroundAgentSidePaneHtml(record);

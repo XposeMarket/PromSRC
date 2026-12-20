@@ -125,6 +125,8 @@ const desktop = read('web-ui/src/pages/ChatPage.js');
 assert.match(mobileRenderer, /backgroundRecordWithFullPrompts\(\s*backgroundRecordWithOwnFileChanges\(_mobileBackgroundAgentDetailRecord\(id, sessionId, normalizeTrace, buildMessage\), _mobileBackgroundFileChanges\),\s*_mobileBackgroundPrompts,\s*\)/);
 assert.match(mobileRenderer, /createBackgroundPromptLoader\(\{\s*fetchStatus: \(executionId\) => loadMobileBackgroundStatus\(executionId\)/);
 assert.match(desktop, /backgroundRecordWithFullPrompts\(backgroundRecordWithOwnFileChanges\(sourceRecord, desktopBackgroundFileChanges\), desktopBackgroundPrompts\)/);
+assert.match(desktop, /const signature = .*desktopBackgroundPrompts\.version/, 'a completed prompt fetch invalidates the open detail pane');
+
 assert.match(desktop, /existing\.roundPrompt = preferFullBackgroundPrompt\(existing\.roundPrompt, incomingTask\)/, 'desktop never overwrites a full follow-up prompt with a capped copy');
 
 console.log('background full prompts: ok');

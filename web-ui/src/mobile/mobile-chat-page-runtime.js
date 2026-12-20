@@ -2571,38 +2571,27 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   });
   const applyMobileSessionHistoryPage = (session) => {
     const history = Array.isArray(session?.history) ? session.history : [];
-    __pmChat.historyPagination[requestedSession] = {
-      loading: false,
-      loadedHistoryCount: history.length,
-      totalHistoryCount: Number(session?.totalHistoryCount || history.length) || history.length,
-      historyTruncated: session?.historyTruncated === true,
-      olderCursor: String(session?.historyPage?.olderCursor || '').trim() || null,
-    };
-    const localThread = __pmChat.threads[requestedSession] || [];
-    __pmChat.threads[requestedSession] = _mergeMobileSessionThreadWithLocal(requestedSession, history, localThread, {
+    const threads = __pmChat.threads;
+    threads[requestedSession] = _mergeMobileSessionThreadWithLocal(requestedSession, history, threads[requestedSession] || [], {
       preserveLocalHistory: _mobileHistoryPageIsPartial(session, history),
     });
-    mobileChatRuntimeAdapter.syncInitial(requestedSession, session, __pmChat.threads[requestedSession]);
+    mobileChatRuntimeAdapter.syncInitial(requestedSession, session, threads[requestedSession]);
     _activeMobileThread();
     _renderThread(threadEl);
     pinChatToBottomWhileSettling();
-    // Persist this fresh render to localStorage for the next cold open
-    _saveMobileThreadCache(requestedSession, __pmChat.threads[requestedSession] || []);
+    _saveMobileThreadCache(requestedSession, threads[requestedSession] || []);
   };
   const hasMemoryRows = !!__pmChat.threads[requestedSession]?.length;
   if (requestedSession !== MOBILE_CHAT_SESSION_ID && (!hasMemoryRows || mobileHistoryNeverLoaded())) {
     initialSessionLoadPending = true;
-    // Render localStorage skeleton immediately so the user sees content at once
-    const cachedThread = hasMemoryRows ? [] : _loadMobileThreadCache(requestedSession);
-    if (hasMemoryRows) {
-      // In-memory rows already paint; the page below fills in the rest.
-    } else if (cachedThread.length) {
+    const cachedThread = !hasMemoryRows && _loadMobileThreadCache(requestedSession);
+    if (cachedThread?.length) {
       __pmChat.threads[requestedSession] = cachedThread;
       _activeMobileThread();
       _commitMobileTranscriptCache(requestedSession, 'mobile-cache-hydration');
       _renderThread(threadEl);
       pinChatToBottomWhileSettling();
-    } else {
+    } else if (!hasMemoryRows) {
       threadEl.innerHTML = '<div class="pm-chat-loading">Loading chat...</div>';
       setChatConnectionStatus(true, 'Loading chat');
     }
