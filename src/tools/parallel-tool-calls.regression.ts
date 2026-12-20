@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     const search = { text: 'one|two', directory: 'path with spaces', regex: true };
     assert.equal(pair({ search }), process.platform === 'win32');
     assert.equal(pair({ program: 'rg', argv: ['-n', 'one|two', 'src'] }), process.platform === 'win32');
-    for (const argv of [['--pre', 'helper', 'a', '.'], ['a', '-'], ['a'], ['-f', 'file', '.'], ['-n','a','--pre=x']]) {
+    for (const argv of [['--pre', 'helper', 'a', '.'], ['--hostname-bin=helper', 'a', '.'], ['a', '-'], ['a'], ['-f', 'file', '.'], ['-n','a','--pre=x']]) {
       assert.equal(pair({ program: 'rg', argv }), false);
     }
     for (const extra of [{ elevated: true }, { command: 'rg a .' }, { stdin: true }, { pty: true }, { action: 'start' }]) assert.equal(pair({ search, ...extra }), false);

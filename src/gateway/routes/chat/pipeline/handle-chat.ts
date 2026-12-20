@@ -2238,7 +2238,7 @@ export async function handleChatUntraced(
     try {
       let toolResult = await withDesktopVision(currentModelCapabilities.hasVision, () => executeTool(toolName, effectiveToolArgs, workspacePath, buildExecuteToolDeps(toolCallId), sessionId));
       if (requestedToolCategory && !toolResult.error) {
-        if (requestedToolCategory === 'automation_scheduling') inspectSchedules = false;
+        if (requestedToolCategory === 'automation_scheduling' || requestedToolCategory === 'automations') inspectSchedules = false;
         const previousSurfaceCount = tools.length;
         const providerSurface = buildProviderToolSurface();
         const verification = verifyToolCategorySurface(requestedToolCategory, providerSurface.provider, {

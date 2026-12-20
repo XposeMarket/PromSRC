@@ -1067,9 +1067,8 @@ export function formatToolStateSummaryForContext(observations: ToolObservation[]
 
   // Keep the complete error count, but render each recent failure once.
   const recentErrors = errors.slice(-4);
-  const shownErrors = new Set(recentErrors.map(obs => obs.id));
   const noteworthy = sorted
-    .filter(obs => !shownErrors.has(obs.id) && shouldShowObservationInSummary(obs))
+    .filter(obs => !recentErrors.includes(obs) && shouldShowObservationInSummary(obs))
     .slice(-maxObservations)
     .map(summarizeObservationForState);
 
