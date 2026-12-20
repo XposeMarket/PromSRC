@@ -29,6 +29,14 @@
   display: flex; gap: var(--settings-small); flex-wrap: wrap; align-items: center;
 }
 #settings-modal .voice-settings-provider a { color: var(--brand); }
+[data-spoken-model]:not([hidden]) { display: grid; gap: 8px; min-width: 0; }
+[data-spoken-model] label:not([hidden]) { display: grid; gap: 4px; min-width: 0; font-size: 12px; }
+[data-spoken-model] [hidden], [data-spoken-model] [role=status]:empty { display: none !important; }
+[data-spoken-model] :is(select,button) { min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; min-height: 32px; border-radius: 8px; border: 1px solid var(--pm-border,var(--line)); color: var(--pm-text,var(--text)); background: var(--pm-bg-soft,var(--panel-2)); padding: 4px 8px; }
+body.pm-mobile-active [data-spoken-model] :is(select,button) { min-height: 44px; font-size: 16px; }
+#pm-voice-settings-panel:has([data-spoken-model]:not([hidden])) { max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 12px; }
+.voice-settings-popover:has([data-spoken-model]:not([hidden])) { max-height: 65vh; overflow-y: auto; }
+#pm-voice-settings-panel:has([data-spoken-model]:not([hidden])) select { color-scheme: inherit !important; background: var(--pm-bg-soft) !important; }
 #settings-modal :is(.voice-settings-protocol, .voice-settings-provider-meta, .voice-settings-provider-models, .voice-settings-empty, .voice-settings-root p, .voice-settings-root [role=status]) { font-size: 13px; color: var(--muted); }
 #settings-modal .voice-settings-empty { margin-top: var(--settings-small); }
 #settings-modal .voice-settings-pill { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }

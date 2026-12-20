@@ -47,6 +47,8 @@ function getRealtimeApiKey(): string {
   ).trim();
 }
 
+import { channelTools, chatVoiceEnabled } from './chat/voice/chat-work';
+
 // Codex dynamic tools are fixed for the life of the call and capped at 96.
 // The gateway (prometheus_tools) and category tools must survive the cap or
 // Codex voice loses its path to every other Prometheus tool.
@@ -69,6 +71,7 @@ function sanitizeCodexBridgeDynamicTools(value: unknown): any[] {
     if (tools.length >= CODEX_BRIDGE_MAX_TOOLS) break;
     if (!raw || typeof raw !== 'object') continue;
     const name = String((raw as any).name || (raw as any).function?.name || '').trim();
+    if (chatVoiceEnabled && !channelTools.has(name)) continue;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name) || seen.has(name)) continue;
     seen.add(name);
     const description = String((raw as any).description || (raw as any).function?.description || '').trim().slice(0, 8000);

@@ -1,3 +1,4 @@
+import { mountSpokenModel } from './work-route.js';
 // Shared Voice Settings renderer for desktop and paired mobile settings.
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -56,6 +57,8 @@ export async function mountVoiceProviderSettings(container, { request, mode = 'd
         <section class="${className}"><h3>Voice defaults</h3><div class="voice-settings-form settings-section-panel">
           <label>Provider <select class="sk-select" data-voice-default-provider>${optionList(connected, selectedProvider, 'No connected providers')}</select></label>
           <label>Model <select class="sk-select" data-voice-default-model>${optionList(selected.models || [], defaults.model || selected.defaultModel, 'No models available')}</select></label>
+          <div data-spoken-model hidden style="grid-column:1/-1"></div>
+
           <label>Voice <select class="sk-select" data-voice-default-voice>${optionList(selected.voices || [], defaults.voice || selected.defaultVoice, 'Default voice')}</select></label>
           <div class="voice-settings-mode"><span>Listening mode</span><div class="sk-seg" role="group" aria-label="Listening mode"><button type="button" data-voice-listen="push_to_talk" class="sk-seg-btn">Push to talk</button><button type="button" data-voice-listen="always_listening" class="sk-seg-btn">Always listening</button></div></div>
           <div class="voice-settings-row"><button type="button" class="sk-btn primary" data-voice-save-defaults ${connected.length ? '' : 'disabled'}>Save voice defaults</button><span data-voice-status></span></div>
@@ -66,6 +69,7 @@ export async function mountVoiceProviderSettings(container, { request, mode = 'd
       </div>`;
     void wireTranscriptionChoice(container.querySelector('[data-transcription-panel]'),request);
     let listenMode = defaults.listenMode || 'push_to_talk';
+    void mountSpokenModel(container.querySelector('[data-spoken-model]'), request);
     const findProvider = () => providers.find(provider => provider.id === container.querySelector('[data-voice-default-provider]')?.value) || { models: [], voices: [] };
     const refreshDependent = () => { const provider = findProvider(); const model = container.querySelector('[data-voice-default-model]'); const voice = container.querySelector('[data-voice-default-voice]'); model.innerHTML = optionList(provider.models || [], provider.defaultModel, 'No models available'); voice.innerHTML = optionList(provider.voices || [], provider.defaultVoice, 'Default voice'); };
     container.querySelector('[data-voice-default-provider]')?.addEventListener('change', refreshDependent);

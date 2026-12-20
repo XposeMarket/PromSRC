@@ -1,4 +1,5 @@
 import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../../chat/manual-compact-state';
+import { chatVoiceEnabled } from './voice/chat-work';
 import type { Router, RequestHandler } from 'express';
 import { createVoiceNarrator, classifyVoiceInterruption, buildVoiceInterruptionContextBlock, buildChatSteerContextBlock, appendVoiceInterruptionLog } from './voice/narrator';
 import { getSession, addMessage, getHistory, getHistoryForApiCall, getActiveHistoryForApiCall, getActiveHistoryForPersistence, getRecentToolObservationsForContext, getWorkingContextForContext, recordWorkingContextPacket, persistToolLog, getWorkspace, setWorkspace, cleanupSessions, listSessionSummaries, searchSessionSummaries, recordSessionCompaction, deleteSession, renameSession, setSessionPinned, reorderSessionSidebar, autoNameSession, replaceHistory, touchSession, flushSession, markSessionReadForMobile, markSessionUnreadForMobile, getCreativeMode, getCreativeReferences, formatCreativeReferencesForPrompt, getActivatedToolCategories, activateToolCategory, captureToolCategoryActivationState, restoreToolCategoryActivationState, getActivatedSkillIds, getActivatedSkillResources, activateSkillForSession, activateSkillResourceForSession, getSessionDisplayTitle, isBusinessContextEnabled, getSessionPersistenceStatus, type TurnOrigin, type VoiceRoomMetadata, type VoiceRoomParticipant } from '../../session';
@@ -87,7 +88,8 @@ export function applyChatSteer(
     }
     const mobileQueueSteer = String(body.source || '').trim() === 'mobile_queue_button';
     const mobileSourceSteer = mobileQueueSteer || body.source === 'mobile_realtime_agent_steer';
-    const clientSteerId = mobileQueueSteer ? String(body.clientSteerId || '').trim().slice(0, 160) : '';
+    const voiceCorrection = body.source === 'voice_chat_correction' && /^spoken:[\w.:-]{1,150}$/.test(body.clientSteerId) && !!body.expectedRuntimeId;
+    const clientSteerId = mobileQueueSteer || voiceCorrection ? String(body.clientSteerId || '').trim().slice(0, 160) : '';
     // A response can be lost after the gateway accepted the steer. Retrying the
     // same queued item must not inject or display it a second time.
     const priorSteer = clientSteerId
@@ -266,7 +268,19 @@ router.post('/api/chat/steer', (req, res) => {
     res.status(409).json({ success: false, error: 'Manage this item through its mobile queue.' });
     return;
   }
-  const result = applyChatSteer(req.body || {}, deps.getMainChatStream);
+  const correction = req.body?.source === 'voice_chat_correction';
+  if (correction) {
+    const body = req.body;
+    const stream = deps.getMainChatStream(String(body.sessionId || ''));
+    if (!chatVoiceEnabled || !stream?.active || stream.blockingWaits?.length || !body.expectedRuntimeId
+      || stream.runtimeId !== body.expectedRuntimeId || stream.streamId !== body.expectedStreamId
+      || !/^spoken:[\w.:-]{1,150}$/.test(body.clientSteerId) || body.clientRequestId !== body.clientSteerId
+      || !stream.events.some(frame => frame.type === 'runtime_registered' && frame.data.clientRequestId === body.originalRequestId && /^spoken:/.test(body.originalRequestId))) {
+      res.status(409).json({ success: false, error: 'No matching voice request available for a correction.' });
+      return;
+    }
+  }
+  const result = applyChatSteer(req.body || {}, deps.getMainChatStream, { notifyWaiters: !correction });
   res.status(result.status).json(result.body);
 });
 

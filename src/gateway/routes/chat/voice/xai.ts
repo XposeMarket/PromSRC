@@ -1,3 +1,4 @@
+import { chatVoiceEnabled } from './chat-work';
 import type { Router, RequestHandler } from 'express';
 import { getConfiguredXaiCredentialSummary, getXaiAuthCandidates } from '../../../../auth/xai-account-pool.js';
 import { assertSafeStorageId, isStorageBoundaryError } from '../../../storage/storage-paths.js';
@@ -209,6 +210,7 @@ router.post('/api/voice-agent/xai-realtime-bootstrap', async (req, res) => {
       success: true,
       provider: 'xai',
       protocol: 'xai_realtime',
+      chatBackedVoice: chatVoiceEnabled,
       clientSecret,
       auth: usedAuth,
       wsUrl: `${XAI_REALTIME_WS_BASE}?model=${encodeURIComponent(model)}`,
