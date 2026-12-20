@@ -13,7 +13,7 @@ const file = path.join(dir, 'inapp-site-permissions.json');
 try {
   // --- classes ----------------------------------------------------------------
   for (const name of ['fullscreen', 'pointerLock', 'clipboard-sanitized-write', 'mediaKeySystem', 'storage-access', 'top-level-storage-access']) assert.equal(p.classifyNativePermission(name), 'allow', name);
-  for (const name of ['hid', 'serial', 'usb', 'fileSystem', 'display-capture', 'unknown', '']) assert.equal(p.classifyNativePermission(name), 'deny', name || '(empty)');
+  for (const name of ['hid', 'serial', 'usb', 'fileSystem', 'display-capture', 'sensors', 'unknown', '']) assert.equal(p.classifyNativePermission(name), 'deny', name || '(empty)');
   for (const name of ['media', 'geolocation', 'notifications', 'clipboard-read', 'midi', 'midiSysex', 'openExternal', 'idle-detection', 'window-management', 'some-new-permission']) assert.equal(p.classifyNativePermission(name), 'ask', name);
   assert.deepEqual(p.nativePermissionKinds('media', { mediaTypes: ['video'] }), ['camera']);
   assert.deepEqual(p.nativePermissionKinds('media', { mediaTypes: ['audio', 'video'] }), ['camera', 'microphone']);

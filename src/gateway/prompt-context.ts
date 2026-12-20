@@ -1267,7 +1267,7 @@ SEARCH MODES: quick(default)=fast focused retrieval; deep=broad recall; project=
 
   external_apps: `EXTERNAL APPS: activate external_apps for connector_list and wrapper-first connected app tools. connector_list inventories available connectors and connection status. For X/Twitter and xAI/Grok use x_search_ops, x_posts, x_users, x_lists, x_dm, and x_admin. For Vercel use vercel_ops. Other connected app tools may still appear directly from their connectors. Check connector_list first when connection status matters.`,
 
-  proposal_admin: `PROPOSAL WORKFLOW: write_proposal creates a pending proposal for human approval; edit_proposal revises pending proposal metadata/details/diffs before approval. Use these for proposal workflow only, not for executing source edits directly.`,
+  proposal_admin: `PROPOSAL WORKFLOW: write_proposal creates a pending proposal for human approval; edit_proposal revises this session’s own pending non-team action or general proposal text before approval. Use these for proposal workflow only, not for executing source edits directly.`,
 
   mcp_server_tools: `MCP SERVER TOOLS: dynamic tools from connected MCP servers appear as mcp__serverId__toolName. Use mcp_server_manage(action:"list_tools") or integration_admin first when you need to inspect available MCP tools. Use only trusted connected servers.`,
 
@@ -1388,7 +1388,7 @@ const TOOL_CATEGORY_MATCH_HINTS: Record<string, string> = {
   prometheus_source_write: 'edit Prometheus app/source files after approval with dev_source_edit; use request_dev_source_edit or an approved code_change proposal first.',
   integration_admin: 'connect, configure, authorize, or diagnose connectors, MCP servers, APIs, and plugins with connection_ops, mcp_server_manage, secure_access, and plugin_ops; webhook_manage configures the core webhook endpoint and GitHub/Stripe/Slack provider webhooks. Custom webhook endpoints and trigger rules use trigger_ops in automation_tasks.',
   external_apps: 'use connected application wrappers after checking connector availability when needed.',
-  proposal_admin: 'use write_proposal to create a pending proposal and edit_proposal to revise pending proposal metadata/details/diffs before approval.',
+  proposal_admin: 'use write_proposal to create a pending proposal and edit_proposal to revise this session’s own pending non-team action or general proposal text before approval.',
   mcp_server_tools: 'use dynamic mcp__server__tool functions exposed by connected MCP servers; inspect/setup servers with integration_admin first when needed.',
   composite_tools: 'manage or run saved multi-step tools: create_composite, get_composite, edit_composite, delete_composite, list_composites, plus saved composite tool names.',
   creative_basic: 'use creative_project and creative_scene wrappers for canvas/editor controls, scene, element, style, export, undo/redo, and project state work.',
