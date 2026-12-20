@@ -18,7 +18,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
    if (m.params.configId === 'model') hermesModel = m.params.value;
    if (m.params.configId === 'reasoning_effort') hermesEffort = m.params.value;
    return result(m.id, { sessionId, configOptions: [
-     { id: 'model', type: 'select', currentValue: hermesModel, options: ['fixture-a', 'fixture-b'].map(choice) },
+     { id: 'model', type: 'select', currentValue: hermesModel, options: [choice('fixture-a'), { value: 'provider:fixture-b', name: 'Subscription · fixture-b' }] },
      { id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: hermesEffort, options: ['low', 'high'].map(choice) },
    ] });
  }

@@ -29,14 +29,15 @@ async function main() {
  }
  const fixtureCommand = (args: string[] = []) => ({ command: process.execPath, args: [path.join(__dirname, 'testkit/fake-acp.mjs'), ...args], source: 'fixture' });
  const hermes = new AcpAdapter('hermes', { resolve: () => fixtureCommand(['--hermes']), onOutgoing: m => outgoing.push(m) });
- const h = await hermes.runTurn({ ...base, model: 'fixture-b', effort: 'low' });
+ const h = await hermes.runTurn({ ...base, model: 'provider:fixture-b', effort: 'low' });
  assert.equal(h.status, 'completed');
  const picked = await hermes.listModels({ cwd: base.cwd, upstreamSessionId: h.upstreamSessionId });
- assert.ok('currentModel' in picked && picked.currentModel === 'fixture-b');
+ assert.ok('currentModel' in picked && picked.currentModel === 'provider:fixture-b');
+ assert.equal(picked.models[1].label, 'fixture-b · Subscription');
  assert.equal(picked.models[1].defaultEffort, 'low');
  assert.deepEqual(picked.models[1].efforts, ['low', 'high']);
  assert.equal(picked.models[0].efforts, undefined);
- assert.deepEqual(outgoing.filter(m => m.method === 'session/set_config_option').map(m => [m.params.configId, m.params.value]), [['model', 'fixture-b'], ['reasoning_effort', 'low']]);
+ assert.deepEqual(outgoing.filter(m => m.method === 'session/set_config_option').map(m => [m.params.configId, m.params.value]), [['model', 'provider:fixture-b'], ['reasoning_effort', 'low']]);
  const claw = new AcpAdapter('openclaw', { resolve: () => fixtureCommand() });
  const failed = await claw.runTurn({ ...base, text: 'OPENCLAW_ERROR' });
  assert.equal(failed.status, 'failed');

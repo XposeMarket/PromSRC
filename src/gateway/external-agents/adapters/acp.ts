@@ -51,7 +51,9 @@ export function readAcpCatalog(state: any, useConfigOptions = true): AcpCatalog 
   const currentModel = typeof modelOption.currentValue === 'string' ? modelOption.currentValue : undefined;
   const models = selectValues(modelOption).map((entry) => ({
     id: entry.value,
-    label: String(entry.name || entry.value),
+    // Provider-first labels hide the actual choice in compact composer badges.
+    label: String(entry.name || entry.value).replace(/^(.+?) · (.+)$/, (label, provider, model) =>
+      entry.value.endsWith(`:${model}`) ? `${model} · ${provider}` : label),
     ...(entry.value === currentModel && efforts.length ? {
       efforts, ...(efforts.includes(effortOption.currentValue) ? { defaultEffort: effortOption.currentValue } : {}),
     } : {}),
