@@ -21,7 +21,8 @@ async function main() {
  const resumed = await adapter.runTurn({ ...base, model: 'fixture-b', upstreamSessionId: first.upstreamSessionId }); assert.equal(resumed.finalText, 'Hello ACP', 'no historical or foreign-session replay');
  assert.equal(outgoing.find(m => m.method === 'session/set_model').params.modelId, 'fixture-b');
  assert.equal(first.model, 'fixture-a');
- assert.equal((await adapter.listModels({ cwd: base.cwd, upstreamSessionId: resumed.upstreamSessionId })).currentModel, 'fixture-b');
+ const switched = await adapter.listModels({ cwd: base.cwd, upstreamSessionId: resumed.upstreamSessionId });
+ assert.ok('currentModel' in switched && switched.currentModel === 'fixture-b');
  for (const mode of ['PERMISSION', 'QUESTION', 'PLAN']) {
   const turn = await adapter.runTurn({ ...base, text: mode }); assert.equal(turn.status, 'completed');
   assert.match(turn.finalText, mode === 'PERMISSION' ? /selected/ : mode === 'QUESTION' ? /answered/ : /accepted/);
@@ -31,7 +32,7 @@ async function main() {
  const h = await hermes.runTurn({ ...base, model: 'fixture-b', effort: 'low' });
  assert.equal(h.status, 'completed');
  const picked = await hermes.listModels({ cwd: base.cwd, upstreamSessionId: h.upstreamSessionId });
- assert.equal(picked.currentModel, 'fixture-b');
+ assert.ok('currentModel' in picked && picked.currentModel === 'fixture-b');
  assert.equal(picked.models[1].defaultEffort, 'low');
  assert.deepEqual(picked.models[1].efforts, ['low', 'high']);
  assert.equal(picked.models[0].efforts, undefined);
