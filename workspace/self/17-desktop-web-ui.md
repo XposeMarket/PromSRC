@@ -21,6 +21,8 @@ The pane rebuilds its trace from `lane.events`. Text deltas (`token`, `thinking_
 - Phone Keyboard shortcuts: one column with `minmax(0,1fr)`; the site picker is capped at 55%. No horizontal overflow at 390px.
 - Regression: `node scripts/test-settings-rhythm.mjs` (Chromium desktop + phone, fixture). `npm run test:settings-rhythm:webkit` adds the WebKit phone pass and fails if WebKit is missing. Evidence is written only when `SETTINGS_RHYTHM_EVIDENCE` is set.
 
+### Agent problem reports
+Settings → Diagnostics owns reporting mode and the grouped local report queue. `SettingsPage.js` loads and mutates it through GET/PATCH `/api/problem-reports`; rows expose Copy as issue and Dismiss, while Clear is confirmation-gated. The backend remains authoritative for validation, dedupe and storage.
 
 ## TL;DR
 - `web-ui/` is the editable UI source; the gateway serves `generated/public-web-ui/`. Never edit generated copies to implement a feature.

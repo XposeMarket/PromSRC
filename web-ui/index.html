@@ -3761,6 +3761,7 @@
         <div class="settings-nav-group-label">System</div>
         <button id="settings-tab-security" class="settings-tab-item" data-settings-hint="Permissions, tools and saved access" data-settings-search="security permissions paths workspace tools terminal file shell privacy saved access" onclick="setSettingsTab('security')"><span class="settings-nav-icon" data-settings-nav-icon="shieldCheck" aria-hidden="true"></span><span>Privacy &amp; security</span></button>
         <button type="button" id="settings-tab-storage" class="settings-tab-item" data-settings-hint="Imports and inactive chats" data-settings-search="storage migration import export imports conversations archive settle" onclick="setSettingsTab('storage')"><span class="settings-nav-icon" data-settings-nav-icon="clipboard" aria-hidden="true"></span><span>Storage</span></button>
+        <button type="button" id="settings-tab-diagnostics" class="settings-tab-item" data-settings-hint="Agent tool problem reports" data-settings-search="diagnostics agent tool problem reports bugs failures" onclick="setSettingsTab('diagnostics')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Diagnostics</span></button>
         <button type="button" id="settings-tab-developer" class="settings-tab-item" data-settings-hint="Runtime status and onboarding test" data-settings-search="developer diagnostics runtime onboarding dry run" onclick="setSettingsTab('developer')"><span class="settings-nav-icon" data-settings-nav-icon="hammer" aria-hidden="true"></span><span>Developer</span></button>
       </div>
     </aside>
@@ -3786,6 +3787,24 @@
             <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Onboarding dry run</div><div class="settings-row-help">Review the setup flow without saving changes.</div></div><button class="sk-btn" type="button" data-settings-jump="system:settings-onboarding-test">View test</button></div>
             <div class="settings-row"><div class="settings-row-copy"><div class="settings-row-label">Runtime status</div><div class="settings-row-help">Inspect the current model, gateway and local model service.</div></div><button class="sk-btn" type="button" data-settings-jump="system:settings-runtime-model">View status</button></div>
           </div>
+        </section>
+      </div>
+      <div id="settings-panel-diagnostics" class="settings-system-panel settings-diagnostics-panel" style="display:none">
+        <section class="settings-section">
+          <div class="settings-section-heading"><h2>Agent problem reports</h2></div>
+          <div class="settings-section-panel">
+            <div class="settings-row">
+              <label class="settings-row-copy" for="settings-problem-reports-mode"><span class="settings-row-label">Reporting</span><span class="settings-row-help">Keep structured tool problems on this computer.</span></label>
+              <select id="settings-problem-reports-mode" class="settings-row-select" aria-label="Agent problem reporting mode">
+                <option value="off">Off</option><option value="on_request">When I ask</option><option value="auto">Automatic</option>
+              </select>
+            </div>
+          </div>
+        </section>
+        <section class="settings-section">
+          <div class="settings-section-heading settings-diagnostics-heading"><h2>Reports</h2><button id="settings-problem-reports-clear" class="sk-btn" type="button">Clear</button></div>
+          <div id="settings-problem-reports-status" class="settings-row-help" role="status" aria-live="polite">Loading…</div>
+          <div id="settings-problem-reports-list" class="settings-problem-reports-list"></div>
         </section>
       </div>
 
