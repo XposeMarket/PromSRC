@@ -68,7 +68,7 @@ export const TOOL_CATEGORY_MANIFEST: Readonly<Record<ToolCategoryId, ToolCategor
   automation_tasks: entry('automation_tasks', ['task_pack', 'automation_task_pack'], 'inspect/run/watch task and automation executions', 'background task or automation run operations'),
   automation_recovery: entry('automation_recovery', ['recovery_pack', 'automation_recovery_pack'], 'recover interrupted requests, approvals, and failed runs', 'automation recovery or interrupted work'),
   automation_sessions: entry('automation_sessions', ['session_pack', 'thread_pack'], 'create/send/steer Prometheus sessions and threads', 'Prometheus thread or session operations'),
-  runtime_admin: entry('runtime_admin', ['runtime', 'diagnostics'], 'Prometheus runtime diagnostics, incident packets, and controlled gateway restart', 'Prometheus runtime diagnostics or restart'),
+  runtime_admin: entry('runtime_admin', ['runtime', 'diagnostics'], 'Prometheus runtime diagnostics, local agent problem reports, incident packets, and controlled gateway restart', 'Prometheus runtime diagnostics or restart'),
   external_apps: entry('external_apps', ['connectors'], 'live tools from connected extension-backed applications', 'connected application use'),
   integration_admin: entry('integration_admin', ['integrations'], 'connection setup, MCP server admin, secure access, provider webhooks, plugin import', 'integration administration'),
   proposal_admin: entry('proposal_admin', [], 'create/edit pending proposals before approval', 'proposal creation or administration'),
@@ -116,7 +116,7 @@ const AUTOMATION_TASKS = names('automation_dashboard task_control internal_watch
 const AUTOMATION_RECOVERY = names('prometheus_request_ops prometheus_audit_ops');
 const AUTOMATION_SESSIONS = names('prometheus_thread_ops');
 const AUTOMATIONS = new Set([...AUTOMATION_SCHEDULING, ...AUTOMATION_TASKS, ...AUTOMATION_RECOVERY, ...AUTOMATION_SESSIONS]);
-const RUNTIME_ADMIN = names('diagnostic_packet system_diagnostics gateway_restart');
+const RUNTIME_ADMIN = names('diagnostic_packet system_diagnostics problem_reports gateway_restart');
 const SKILLS = names('skill_create skill_create_bundle skill_import_bundle skill_export_bundle skill_update_from_source skill_manifest_write skill_resource_write skill_resource_delete skill_inspect');
 // set_current_model left core on 2026-11-30: 5 real uses in 30 days for ~230 schema
 // tokens on every call. Model-switch wording loads it (tool-category-strong-intent.ts),

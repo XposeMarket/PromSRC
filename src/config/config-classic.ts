@@ -118,6 +118,8 @@ export const DEFAULT_CONFIG: PrometheusConfig = {
       verifier: 'qwen3:4b'
     }
   },
+  problem_reports: { mode: 'off' },
+
   // Brain-owned learning remains fully opt-in; review is disabled by default.
   brain: {
     enabled: false,

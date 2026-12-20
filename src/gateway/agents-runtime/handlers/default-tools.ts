@@ -1,4 +1,5 @@
 import { normalizeContentReview } from '../../content-review.js';
+import { loadProposal, updatePendingProposal } from '../../proposals/proposal-store.js';
 
 import os from 'os';
 import path from 'path';
@@ -159,6 +160,27 @@ export async function handleDefaultTool(ctx: DefaultToolContext): Promise<Awaite
           } catch (err: any) {
             return { name, args, result: `message_subagent error: ${err.message}`, error: true };
           }
+        }
+
+        if (name === 'edit_proposal') {
+          const fail = (result: string) => ({ name, args, result, error: true });
+          const id = String(args.proposal_id || '').trim();
+          if (!/^prop_[a-zA-Z0-9_-]+$/.test(id)) return fail('Invalid proposal_id.');
+          if (!sessionId || isProposalExecutionSession(sessionId)) return fail('Use the originating session, not a proposal executor.');
+          const proposal = loadProposal(id);
+          if (!proposal || proposal.sourceSessionId !== sessionId || proposal.teamExecution || proposal.requiresSrcEdit || proposal.executionMode === 'code_change') {
+            return fail('Only your own non-team action or general proposals can be revised here.');
+          }
+          const updates = args.updates;
+          if (!updates || typeof updates !== 'object' || Array.isArray(updates) || !Object.keys(updates).length ||
+              Object.entries(updates).some(([key, value]) => !['title', 'summary', 'details'].includes(key) || typeof value !== 'string' || !value.trim())) {
+            return fail('Supply nonempty text in updates: title, summary or details only.');
+          }
+          const result = updatePendingProposal(id, updates, { editedBy: sessionId, note: String(args.note || '').trim() || undefined });
+          if (!result.ok) return fail(`Cannot edit proposal: ${result.error}`);
+          const { title, version } = result.proposal;
+          if (result.changed) deps.broadcastWS?.({ type: 'proposal_updated', proposalId: id, title, version });
+          return { name, args, result: JSON.stringify({ proposal_id: id, changed: result.changed, version }), error: false };
         }
 
         // ── write_proposal ──────────────────────────────────────

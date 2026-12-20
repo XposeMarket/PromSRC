@@ -21,6 +21,7 @@ import { getCredentialHandler } from '../../security/credential-handler';
 import { hasReasoningCapabilityPolicy, normalizeReasoningEffort, normalizeSpeed } from '../../providers/reasoning-capabilities';
 import { resolveConfiguredAgentModel } from '../../agents/model-routing.js';
 import { EXTRA_SEARCH_PROVIDERS, searchProviderCatalog } from '../../tools/search-provider-registry.js';
+import { registerProblemReports } from './problem-reports';
 
 /** Copy new extra-provider credential fields from a request body. Masked/blank keys keep the stored value; url fields accept '' to clear. */
 function pickExtraSearchFields(body: any): Record<string, string> {
@@ -199,6 +200,7 @@ export function initSettingsRouter(deps: { requireGatewayAuth: any }): void {
   _requireGatewayAuth = deps.requireGatewayAuth;
 }
 const requireGatewayAuth = (...args: any[]) => _requireGatewayAuth ? _requireGatewayAuth(...args) : (sharedRequireGatewayAuth as any)(...args);
+registerProblemReports(router);
 
 // ─── Settings API ────────────────────────────────────────────────────────────────
 
