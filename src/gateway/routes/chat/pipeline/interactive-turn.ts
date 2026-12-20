@@ -89,7 +89,7 @@ export async function runInteractiveTurn(
     modelOverride?: string,
     flags?: { syntheticTimer?: boolean; syntheticGoalContinuation?: boolean; syntheticSubagentCompletion?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; syntheticInternalWatch?: boolean; requestedWorkspace?: string; mainChatUsageNotice?: boolean; syntheticRestartRecovery?: boolean; predecessorRuntimeId?: string; internalWatchContextInstalled?: boolean; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' }; directSubagentChat?: boolean; excludedSkillIds?: string[]; forcedSkillIds?: string[]; toolFilter?: string[]; timingRecorder?: TurnTimingRecorder; preAcquiredTurnLease?: SessionTurnLease; runtimeId?: string; turnContextId?: string; promptMemoryMode?: 'full' | 'compact'; brainRunBudget?: BrainRunBudgetOptions },
     turnOriginInput?: TurnOrigin,
-    requestMeta?: { clientRequestId?: string },
+    requestMeta?: { clientRequestId?: string; spokenRoute?: TurnRouteSnapshot },
     /** Optional token-stream sink forwarded to handleChat (see callerOnToken there). */
     callerOnToken?: (token: string) => void,
 ): Promise<HandleChatResult> {
@@ -189,9 +189,14 @@ export async function runInteractiveTurn(
   let turnRouteSnapshot: TurnRouteSnapshot;
   let admittedChatModelRoute: any;
   try {
-    const admitted = captureChatTurnRouteSnapshot(sessionId);
-    turnRouteSnapshot = admitted.snapshot;
-    admittedChatModelRoute = admitted.state;
+    if (requestMeta?.spokenRoute) {
+      turnRouteSnapshot = requestMeta.spokenRoute;
+      reasoningOptions = undefined;
+    } else {
+      const admitted = captureChatTurnRouteSnapshot(sessionId);
+      turnRouteSnapshot = admitted.snapshot;
+      admittedChatModelRoute = admitted.state;
+    }
   } catch (error: any) {
     if (error instanceof ChatModelRouteUnavailableError) {
       const text = error.state.error || 'This chat model route is unavailable. Reconnect it, choose another model, or use Main Chat default.';
@@ -200,7 +205,7 @@ export async function runInteractiveTurn(
     }
     throw error;
   }
-  sendSSE('chat_model_route', { ...admittedChatModelRoute, sessionId });
+  if (admittedChatModelRoute) sendSSE('chat_model_route', { ...admittedChatModelRoute, sessionId });
   const isSubagentChatSession = /^subagent_chat_/i.test(String(sessionId || ''));
   const isDirectSubagentChatTurn = isSubagentChatSession && flags?.directSubagentChat === true;
   const turnExcludedSkillIds = Array.isArray(flags?.excludedSkillIds)
@@ -1060,6 +1065,7 @@ export async function runInteractiveTurn(
       ...chatSteerContinuationIdentity,
       ...goalMessageIdentity,
       ...threadSupervisionMessageIdentity,
+      ...(!latestChatSteer && assistantRequestIdentity.clientRequestId?.startsWith('spoken:') ? { messageId: `assistant:${assistantRequestIdentity.clientRequestId}` } : {}),
       content: result.text,
       timestamp: Date.now(),
       workStartedAt: turnWorkStartedAt,

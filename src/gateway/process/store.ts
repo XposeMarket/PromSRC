@@ -168,6 +168,10 @@ export class ProcessRunStore {
   }
 
   /** Diagnostics: runs known to the store, full records held in memory, trim limit and count. */
+  unfinishedRecords(): ProcessRunRecord[] {
+    return Array.from(this.recordCache.values()).filter(isUnfinished);
+  }
+
   residentStats(): { indexed: number; resident: number; limit: number; trims: number } {
     return { indexed: this.index.size, resident: this.recordCache.size, limit: this.residentLimit, trims: this.trimCount };
   }
@@ -253,6 +257,14 @@ export class ProcessRunStore {
     } finally {
       fs.closeSync(fd);
     }
+  }
+
+  /** A draining supervisor still owns these files. Never serve its initial image forever. */
+  refreshOwnedRecord(runId: string): ProcessRunRecord | null {
+    const record = this.readRecordFile(runId);
+    if (!record || record.runId !== runId) return null;
+    this.remember(record, false);
+    return record;
   }
 
   loadRecord(runId: string): ProcessRunRecord | null {

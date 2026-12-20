@@ -38,5 +38,12 @@ try {
   await check();
   await frame.evaluate(() => dispatchEvent(new CustomEvent('prometheus:visual-theme-change', {detail:{}})));
   await check();
-  console.log('Mermaid fit, reset and theme refresh passed');
+  // A sandboxed browser can report an opaque script error despite a valid SVG.
+  await frame.evaluate(() => {
+    dispatchEvent(new ErrorEvent('error', { message: 'Script error.' }));
+    dispatchEvent(new ErrorEvent('error', { message: 'Specific interaction failure' }));
+  });
+  await page.waitForSelector('.pc-visual-error', {timeout: 2000});
+  assert.match(await page.locator('.pc-visual-error').innerText(), /Specific interaction failure/);
+  console.log('Mermaid fit, reset, theme refresh and error reporting passed');
 } finally { await browser.close(); }

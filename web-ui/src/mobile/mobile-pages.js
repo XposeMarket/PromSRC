@@ -266,7 +266,7 @@ if (!window.__pmMobileCompletionToastBridgeInstalled) {
   wsEventBus.on('task_notification', (msg = {}) => {
     _showMobileCompletionToast({
       key: `task:${msg.taskId || ''}:${msg.status || 'complete'}:${msg.message || ''}`,
-      title: String(msg.status || '').toLowerCase() === 'failed' ? 'Task failed' : 'Task complete',
+      title: ['needs_assistance', 'awaiting_user_input'].includes(msg.status) ? 'Task needs you' : String(msg.status || '').toLowerCase() === 'failed' ? 'Task failed' : 'Task complete',
       summary: msg.message || msg.taskTitle || 'A task finished.',
       route: _mobileCompletionRoute(msg),
     });
@@ -6941,6 +6941,8 @@ if (typeof window !== 'undefined' && !window.__pmMobileSessionStateBridgeInstall
     invalidateMobileDrawerSessions();
     invalidateMobileChatSessionCache(sid);
   });
+  // Read/unread changed on another device: the drawer re-lists the shared marker.
+  wsEventBus.on('session_read', () => invalidateMobileDrawerSessions());
   wsEventBus.on('auto_settle_run', (summary = {}) => {
     if (summary?.dryRun === true || summary?.reason !== 'scheduled') return;
     const settled = Number(summary?.settled || 0);
@@ -11030,7 +11032,6 @@ function loadMobileChatPageRenderer() {
   PM_CHAT_VOICE_ICON_SRC,
   PM_MOBILE_BROWSE_CACHE_TTL_MS,
   PM_MOBILE_CHAT_MESSAGE_PAGE_SIZE,
-  PM_MOBILE_MAX_QUEUED_PROMPTS,
   __pmChat,
   __pmRealtimeAgent,
   __pmVoice,
@@ -11061,7 +11062,6 @@ function loadMobileChatPageRenderer() {
   _clearMobileVisualStreamTimer,
   _clearRecoveredMobileChatError,
   _cloneMobileMessageForBranch,
-  _closeMobileSources,
   _closeMobileTraceThoughts,
   _coalesceMobileChatError,
   _collectMediaFromToolEvent,
@@ -11113,9 +11113,7 @@ function loadMobileChatPageRenderer() {
   _loadDurableMobileVoiceRoom,
   _loadMobileNewChatGlance,
   _loadMobileSideChatLinks,
-  _loadMobileSources,
   _loadMobileThreadCache,
-  _makeMobileQueuedPrompt,
   _makeMobileSideChatTitle,
   _makeMobileUserMessage,
   _mapServerHistoryToMobile,
@@ -11163,7 +11161,6 @@ function loadMobileChatPageRenderer() {
   _normalizeMobileQuestion,
   _normalizeMobileRecoveredTraceEntry,
   _nowTime,
-  _openMobileSources,
   _outputProviderForMode,
   _patchLatestMobileStreamingMessage,
   _patchMobileThreadMessage,
@@ -11257,7 +11254,6 @@ function loadMobileChatPageRenderer() {
   applyMobileDraftModelRouteToSession,
   applyToolActivityEvent,
   attachMobileButtonHaptic,
-  attachMobileResource,
   beginFinalResponse,
   bindMobileSessionTarget,
   captureKeyedScrollState,
@@ -11265,7 +11261,6 @@ function loadMobileChatPageRenderer() {
   createMobileChatSessionId,
   createMobileProject,
   createMobileProjectChatSession,
-  detachMobileResource,
   ensureMobileChatStyles,
   escapeHtml,
   getActiveGatewayId,
@@ -11297,7 +11292,6 @@ function loadMobileChatPageRenderer() {
   mobileChatRuntimeAdapter,
   mobileGatewayFetch,
   pinMobileGatewayFetch,
-  mobileSourceState,
   mobileStreamRenderScheduler,
   mobileTimelineController,
   notifyMobileModelChanged,
@@ -11328,7 +11322,6 @@ function loadMobileChatPageRenderer() {
   resolveMobileSessionGateway,
   restartMobileGateway,
   runMobileScreenshotCommand,
-  saveMobileCurrentBrowserPage,
   sendMobileBackgroundSteer,
   setActiveGatewayId,
   setInnerHTMLPreservingVisuals,

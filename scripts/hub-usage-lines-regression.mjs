@@ -18,8 +18,9 @@ assert.doesNotMatch(mobile.slice(mobile.indexOf('export async function renderHub
 assert.match(mobile, /providers\.map\(renderProviderUsageCard\)/);
 assert.match(hubSource, /\['24h','7d','30d'\]/);
 assert.match(hubSource, /usage-analytics\?range=\$\{range\}&provider=/);
-assert.match(read('web-ui/src/pages/HubPage.js'), /import \{ renderProviderUsageCard \} from '..\/components\/provider-usage-card.js'/);
-assert.match(read('web-ui/src/pages/SettingsPage.js'), /import \{ renderProviderUsageCard \} from '.\/HubPage.js'/);
+for (const page of ['SettingsPage', 'HubPage']) {
+  assert.match(read(`web-ui/src/pages/${page}.js`), /import\s*\{\s*renderProviderUsageCard\s*\}\s*from\s*['"]\.\.\/components\/provider-usage-card\.js['"]/, `${page} uses the shared card without loading another page`);
+}
 // Small browser harness isolates transport; the actual renderers, DOM events and stylesheet run unchanged.
 const escapeCode = `const escHtml = str => String(str ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); const esc = escHtml;`;
 const strip = s => s.replace(/^import .*;\r?\n/gm, '').replace(/export /g, '');

@@ -143,7 +143,7 @@ const VALID_AGENT_MODEL_TYPES = [
   'switch_model_low',
   'switch_model_medium',
   'coordinator',
-  'background_agent',
+  'background_spawn',
   'goal_compactor',
 ];
 
@@ -1725,7 +1725,8 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
         const model = provider && rawModel && !rawModel.includes('/') ? `${provider}/${rawModel}` : rawModel;
         const hasReasoning = typeof args?.reasoning_effort === 'string' || typeof args?.reasoning === 'string';
         const reasoningEffort = String(args?.reasoning_effort ?? args?.reasoning ?? '').trim();
-        const agentType = String(args?.agent_type || '').trim();
+        const requestedType = String(args?.agent_type || '').trim();
+        const agentType = requestedType === 'background_agent' ? 'background_spawn' : requestedType;
 
         if (!model && !hasReasoning) {
           return { name, args, result: 'ERROR: provide model (optionally with provider) and/or reasoning_effort.', error: true };

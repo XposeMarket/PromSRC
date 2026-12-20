@@ -22,7 +22,7 @@ export function normalizeSessionSnooze(raw: unknown): SessionSnooze | undefined 
   return { at, until, ...(ackKey ? { ackKey } : {}), ...(ackKeys.length ? { ackKeys } : {}) };
 }
 
-export interface SessionAttentionSignal { reason: 'question' | 'approval' | 'failed'; key: string; at: number }
+export interface SessionAttentionSignal { reason: 'question' | 'approval' | 'failed' | 'task'; key: string; at: number }
 
 /** Snooze stays in force until it expires or a NEW attention item arrives. Unread replies never wake it. */
 export function isSnoozeInForce(snooze: unknown, signal: SessionAttentionSignal | undefined, now = Date.now()): boolean {

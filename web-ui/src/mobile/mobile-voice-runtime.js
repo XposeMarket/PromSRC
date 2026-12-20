@@ -2449,7 +2449,14 @@ export function createMobileVoiceRuntime(context = {}) {
       .map((sid) => String(sid || '').trim())
       .filter((sid, index, list) => sid && list.indexOf(sid) === index);
     let found = null;
+    if (options.onVoiceEvent) {
+      const thread = __pmChat.threads[targetSid];
+      const turn = options.voiceRow;
+      if (!turn || turn.role !== 'user' || !thread?.includes(turn)) return false;
+      found = { thread, turn };
+    }
     for (const sid of candidates) {
+      if (found) break;
       found = _findMobileRealtimeUserDraft(sid, clean);
       if (found) break;
     }
@@ -2950,6 +2957,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   function _speakVoiceMilestone(text, options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return;
     const spoken = _cleanVoiceSpeechText(text);
     if (!spoken || __pmVoice.dictation !== 'milestone') return;
     __pmVoice.lastVoiceMilestone = spoken.slice(0, 500);
@@ -3039,7 +3047,7 @@ export function createMobileVoiceRuntime(context = {}) {
     const staleMs = Math.max(800, Number(options.staleMs ?? 4200) || 4200);
     const speak = async (candidate, candidateKey) => {
       const clean = _cleanVoiceSpeechText(candidate);
-      if (!clean || __pmVoice.dictation !== 'milestone') return;
+      if (__pmRealtimeAgent.conn?.voicePolicy || !clean || __pmVoice.dictation !== 'milestone') return;
       recent.set(candidateKey, Date.now());
       __pmVoice.milestoneRecent = recent;
       __pmVoice.lastVoiceMilestone = clean.slice(0, 500);
@@ -3098,6 +3106,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   async function _speakMobileRealtimeAgentMilestone(text, options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return;
     const spoken = _cleanVoiceSpeechText(text);
     if (!spoken || __pmVoice.dictation !== 'milestone') return;
     if (_voiceWorkerOutputBusy()) {
@@ -5029,6 +5038,7 @@ export function createMobileVoiceRuntime(context = {}) {
   }
 
   function _startVoiceAgentNarrationLoop(sessionId, requestId, options = {}) {
+    if (__pmRealtimeAgent.conn?.voicePolicy) return () => {};
     const sid = String(sessionId || '').trim();
     const rid = String(requestId || '').trim();
     const useRealtimeAgent = options?.realtimeAgent === true;

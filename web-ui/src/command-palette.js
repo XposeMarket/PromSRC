@@ -68,7 +68,7 @@ function getSkillItems() {
     icon: '\u{1F9E9}',
     label: s.name || s.id,
     sub: s.description ? s.description.slice(0, 90) : 'Open skill',
-    run: () => window.openHubSkillModal?.(s.id),
+    run: () => window.openSkillView(s.id),
   }));
 }
 

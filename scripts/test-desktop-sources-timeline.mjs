@@ -49,6 +49,9 @@ const page = `<!doctype html><html><head><meta charset="utf-8">
   });
   const d = r.panelModel({ recent: [], edits: [], outputs: [], workspaceFiles: [], inputs: [], processes: [], environment: [], browserItems: [] });
   document.getElementById('source-panel-body').innerHTML = r.renderSourcePanelTimeline(d);
+  const peek = document.createElement('div');
+  peek.innerHTML = r.renderSourcesPeek(d);
+  window.peekControls = [...peek.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label')).slice(0, 2);
   window.__ready = true;
 </script></body></html>`;
 
@@ -68,6 +71,7 @@ try {
   tab.on('pageerror', (e) => errors.push(String(e)));
   await tab.goto(`http://127.0.0.1:${server.address().port}/`);
   await tab.waitForFunction(() => window.__ready === true, null, { timeout: 10000 });
+  assert.deepEqual(await tab.evaluate(() => window.peekControls), ['Open Sources', 'Close minimized sources']);
   assert.deepEqual(errors, []);
 
   // Collapsed: the clamp stays inside its own box.
