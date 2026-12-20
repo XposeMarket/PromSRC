@@ -333,6 +333,7 @@ export interface TaskRecord {
   pauseAnalysis?: TaskPauseAnalysis;
   recoveryConversation?: TaskRecoveryConversationTurn[];
   resumeBrief?: TaskResumeBrief;
+  activitySendReceipts?: ActivitySendReceipt[]; // last 50 Activity reply send ids
 
   // ── Schedule linkage ──────────────────────────────────────────────────────────────
   /** Set when this task was spawned by a scheduled job. Used for schedule memory. */
@@ -368,6 +369,7 @@ export interface TaskRecord {
   /** true = use manager/worker split; false or undefined = legacy handleChat() mode */
   managerEnabled?: boolean;
   /** Which provider/model to use for worker execution, e.g. "openai_codex/gpt-4o" */
+  executorSource?: string;
   executorProvider?: string;
   /** Explicit reasoning effort paired with executorProvider. */
   executorReasoningEffort?: string;
@@ -415,6 +417,7 @@ export interface TaskSummary {
   verificationStatus?: 'pending' | 'running' | 'complete' | 'failed' | 'skipped';
   voiceDispatch?: TaskRecord['voiceDispatch'];
   managerEnabled?: boolean;
+  executorSource?: string;
   executorProvider?: string;
   executorReasoningEffort?: string;
   /** Compact routing fields used to avoid deserializing historical tasks on chat admission. */
@@ -650,6 +653,7 @@ function normalizeTaskSummary(input: any): TaskSummary | null {
         }
       : undefined,
     managerEnabled: input?.managerEnabled === true,
+    executorSource: typeof input?.executorSource === 'string' ? input.executorSource.slice(0, 80) : undefined,
     executorProvider: typeof input?.executorProvider === 'string' && input.executorProvider.trim()
       ? input.executorProvider.slice(0, 200)
       : undefined,
@@ -855,6 +859,7 @@ function buildTaskSummary(task: TaskRecord): TaskSummary {
     verificationStatus: task.verificationStatus,
     voiceDispatch: task.voiceDispatch ? { ...task.voiceDispatch } : undefined,
     managerEnabled: task.managerEnabled === true,
+    executorSource: task.executorSource,
     executorProvider: typeof task.executorProvider === 'string' && task.executorProvider.trim()
       ? task.executorProvider.slice(0, 200)
       : undefined,
@@ -993,7 +998,7 @@ export function listTaskSummaries(filter?: { status?: TaskStatus[]; limit?: numb
  * deliberately separate from listTasks(): callers on a hot path must never
  * deserialize every historical task just to prove a session is not a task.
  */
-export function findTaskBySessionId(sessionId: string): TaskRecord | null {
+export function findTaskSummaryBySessionId(sessionId: string): TaskSummary | null {
   const sid = String(sessionId || '').trim();
   if (!sid) return null;
   if (!taskSessionIndexCache) {
@@ -1009,7 +1014,12 @@ export function findTaskBySessionId(sessionId: string): TaskRecord | null {
     taskSessionIndexCache = new Map(Array.from(bySession.entries()).map(([key, summary]) => [key, summary.id]));
   }
   const id = taskSessionIndexCache.get(sid);
-  return id ? loadTask(id) : null;
+  return id ? loadIndex().summaries[id] ?? null : null;
+}
+
+export function findTaskBySessionId(sessionId: string): TaskRecord | null {
+  const summary = findTaskSummaryBySessionId(sessionId);
+  return summary ? loadTask(summary.id) : null;
 }
 
 function normalizedSubagentReplySessionId(profile: string | undefined): string {
@@ -1178,6 +1188,7 @@ export function createTask(params: {
   // Schedule fields
   scheduleId?: string;
   /** Executor model assignment: "providerId/model", e.g. "anthropic/claude-haiku-4-5-20251001". Set by proposal dispatch for risk_tier-aware execution. */
+  executorSource?: string;
   executorProvider?: string;
   executorReasoningEffort?: string;
   proposalExecution?: ProposalExecutionState;
@@ -1216,6 +1227,7 @@ export function createTask(params: {
     // Schedule linkage
     scheduleId: params.scheduleId,
     // Executor model override
+    executorSource: params.executorSource,
     executorProvider: params.executorProvider,
     executorReasoningEffort: params.executorReasoningEffort,
     proposalExecution: params.proposalExecution,
@@ -1256,13 +1268,45 @@ export function createTask(params: {
   return task;
 }
 
+// Activity reply receipts (tasks/activity-target.ts) are the durable once-only guard for a send.
+// Task records are saved as whole snapshots, so a writer that loaded the task before a receipt was
+// recorded (e.g. the runner across an awaited step) would erase it and allow a second dispatch.
+// Every saved receipt is kept here per task (never evicted; at most ACTIVITY_RECEIPT_LIMIT each) and
+// merged into every load and save, newest version per send id winning.
+export type ActivitySendReceipt = { id: string; hash: string; status: 'pending' | 'done'; at: number; seq?: number; code?: number; result?: Record<string, unknown> };
+export const ACTIVITY_RECEIPT_LIMIT = 50;
+const activityReceiptsByTask = new Map<string, ActivitySendReceipt[]>();
+
+function mergeActivityReceipts(...lists: Array<ActivitySendReceipt[] | undefined>): ActivitySendReceipt[] {
+  const byId = new Map<string, ActivitySendReceipt>();
+  for (const list of lists) {
+    // Legacy arrays are already in retention order. Preserve that order on first read.
+    if (!Array.isArray(list)) continue;
+    for (const [index, r] of list.entries()) {
+      if (!r || typeof r.id !== 'string' || !Number.isFinite(r.at)) continue;
+      const seq = r.seq && Number.isSafeInteger(r.seq) && r.seq > 0 ? r.seq : index + 1;
+      const prior = byId.get(r.id);
+      if (!prior || seq > prior.seq! || (seq === prior.seq && prior.hash === r.hash && r.status === 'done')) {
+        byId.set(r.id, { ...r, seq });
+      }
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.seq! - b.seq!).slice(-ACTIVITY_RECEIPT_LIMIT);
+}
+
+/** Test hook: forget in-process receipts, as after a gateway restart. */
+export function resetActivityReceiptCacheForTests(): void { activityReceiptsByTask.clear(); }
+
 export function loadTask(id: string): TaskRecord | null {
   const taskId = assertSafeStorageId(id, 'task id');
   const p = taskFilePath(taskId);
   if (!fs.existsSync(p)) return null;
   try {
     const task = JSON.parse(fs.readFileSync(p, 'utf-8')) as TaskRecord;
-    return { ...task, id: taskId, continuationHistory: normalizeContinuationHistory(task.continuationHistory) };
+    const loaded: TaskRecord = { ...task, id: taskId, continuationHistory: normalizeContinuationHistory(task.continuationHistory) };
+    const receipts = mergeActivityReceipts(activityReceiptsByTask.get(taskId), task.activitySendReceipts);
+    if (receipts.length) { activityReceiptsByTask.set(taskId, receipts); loaded.activitySendReceipts = receipts; }
+    return loaded;
   } catch {
     return null;
   }
@@ -1274,7 +1318,21 @@ export function saveTask(task: TaskRecord): void {
     task.journal = task.journal.slice(-500);
   }
   task.continuationHistory = normalizeContinuationHistory(task.continuationHistory);
+  const receipts = mergeActivityReceipts(activityReceiptsByTask.get(task.id), task.activitySendReceipts);
+  if (receipts.length) task.activitySendReceipts = receipts;
   writeFileAtomic(taskFilePath(task.id), JSON.stringify(task, null, 2));
+  // Verify new reservations on disk before caching: loadTask alone can mask a lost write.
+  const cached = activityReceiptsByTask.get(task.id);
+  const reservations = receipts.filter(r => r.status === 'pending' && !cached?.some(c => c.id === r.id && c.seq === r.seq));
+  if (reservations.length) {
+    const disk = JSON.parse(fs.readFileSync(taskFilePath(task.id), 'utf8')) as TaskRecord;
+    if (disk.id !== task.id || !reservations.every(r => disk.activitySendReceipts?.some(c =>
+      c.id === r.id && c.seq === r.seq && c.hash === r.hash && c.status === 'pending' && c.at === r.at))) {
+      throw new Error('Activity reservation not retained');
+    }
+  }
+  // Only a receipt that reached disk counts; a failed write leaves the previous set.
+  if (receipts.length) activityReceiptsByTask.set(task.id, receipts);
   upsertTaskSummary(task);
   // Keep the durable journal searchable from the task's originating chat. A
   // dynamic import avoids coupling the task persistence module to the chat

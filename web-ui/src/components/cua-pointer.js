@@ -67,7 +67,7 @@ export function mountCuaPointer(host, small = false) {
     if (!last || last.space !== space || replay) stopFeedback();
     mark.hidden = false;
     last = { x, y, id, space };
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduce = window.PROM_READING?.reduceMotion?.() ?? matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce) stopFeedback();
     const land = () => {
       place(x, y);

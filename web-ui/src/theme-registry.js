@@ -463,6 +463,28 @@
 
   // Re-apply the active choice when the device flips light/dark.
   const hasDocument = typeof document !== 'undefined' && !!document.documentElement;
+  // This browser's main-chat presentation only, separate from gateway policy and theme imports.
+  if (hasDocument && typeof window !== 'undefined') {
+    const chatKey = 'prometheus_chat_prefs_v1';
+    window.refreshChatPreferences = () => {
+      let values;
+      try {
+        const saved = JSON.parse(localStorage.getItem(chatKey) || 'null');
+        if (saved?.version === 1) values = saved.values;
+      } catch {}
+      const root = document.documentElement;
+      const previous = root.dataset?.chatSend;
+      for (const [key, choice] of Object.entries({send:'modifier',followups:'hide',activity:'expanded',follow:'manual'})) {
+        const attr = 'data-chat-'+key;
+        if (values?.[key] === choice) root.setAttribute?.(attr,choice);
+        else root.removeAttribute?.(attr);
+      }
+      if (previous !== root.dataset?.chatSend) window.refreshBusyComposerCopy?.();
+    };
+    window.refreshChatPreferences();
+    window.addEventListener?.('pageshow',window.refreshChatPreferences);
+    window.addEventListener?.('storage',e=>{if(!e.key || e.key===chatKey)window.refreshChatPreferences();});
+  }
   if (hasDocument) {
     document.addEventListener('prom-system-scheme-change', () => {
       const theme = refresh();
@@ -525,4 +547,52 @@
   if (hasDocument) {
     try { applyAttributes(readSavedTheme() || DEFAULT_ID); } catch {}
   }
+})();
+
+// Device reading preferences: separate from theme imports and appearance normalization.
+;(function readingPreferences() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const key = 'prometheus_reading_v1';
+  const fields = { motion:['Motion','reduce'] };
+  let reduced = false;
+  function read() {
+    const raw = localStorage.getItem(key);
+    const record = raw === null ? {version:1,values:{}} : JSON.parse(raw);
+    if (record?.version !== 1 || !record.values || typeof record.values !== 'object' || Array.isArray(record.values)) throw Error('Unsupported reading preferences');
+    const {motion, ...extra} = record.values;
+    if (motion !== undefined && motion !== 'reduce') throw Error('Unsupported motion preference');
+    return {raw, values: motion ? {motion} : {}, extra};
+  }
+  function reduceMotion() {
+    return reduced || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  }
+  function syncMotion() {
+    const root = document.documentElement;
+    if (reduceMotion()) root?.setAttribute?.('data-read-motion','reduce');
+    else root?.removeAttribute?.('data-read-motion');
+  }
+  function sync() {
+    try { reduced = read().values.motion === 'reduce'; } catch { reduced = false; }
+    syncMotion();
+  }
+  function save(values,expected) {
+    if (Object.keys(values).some(k=>k !== 'motion' || values[k] !== 'reduce')) throw Error('Unsupported motion preference');
+    const current = read();
+    if (current.raw !== expected) throw Error('Reading preferences changed in another window. Discard to reload.');
+    // Motion owns one field. Do not apply, reset or discard other Reading choices.
+    const stored = {...current.extra,...values};
+    const raw = Object.keys(stored).length ? JSON.stringify({version:1,values:stored}) : null;
+    if (raw === null) localStorage.removeItem(key); else localStorage.setItem(key,raw);
+    if (localStorage.getItem(key) !== raw) throw Error('Could not confirm reading preferences.');
+    reduced = values.motion === 'reduce';
+    syncMotion();
+    return {raw,values};
+  }
+  const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  if (media?.addEventListener) media.addEventListener('change',syncMotion);
+  else media?.addListener?.(syncMotion);
+  window.PROM_READING = Object.freeze({fields,read,save,reduceMotion,syncMotion});
+  window.addEventListener?.('pageshow',sync);
+  window.addEventListener?.('storage',event=>{ if (!event.key || event.key === key) sync(); });
+  sync();
 })();

@@ -220,7 +220,6 @@ body:not(.pm-mobile-active) :is(.right-panel, .sources-minimized-panel) :is(.sou
   background: color-mix(in srgb, var(--text) 8%, transparent) !important;
 }
 .sources-minimized-card { border-color: color-mix(in srgb, var(--text) 7%, transparent); }
-.sources-minimized-body > .source-panel-section { border-top: 0; }
 
 /* ── Settings: model route rows ─────────────────────────────────
    Five ~80px columns truncated provider/model names ("claude-opus",

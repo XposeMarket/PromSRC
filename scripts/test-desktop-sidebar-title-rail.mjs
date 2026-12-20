@@ -10,7 +10,7 @@ import { chromium } from 'playwright';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const web = path.join(root, 'web-ui');
 const source = ts.createSourceFile('ui.js', fs.readFileSync(path.join(web, 'src/legacy-desktop-bootstrap.js'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const names = ['renderChatSessionCard', 'renderImportedSourceMeta', '_sidebarInlineBranchMetadata', '_sidebarBranchMetadataForSession', 'renderSidebarBranchIndicator', 'ensureSidebarBranchMetadata', '_getSidebarBranchPopover', 'showSidebarBranchPopover', 'scheduleSidebarBranchPopoverClose', 'hideSidebarBranchPopover'];
+const names = ['renderChatSessionCard', 'workingSheenHtml', 'renderImportedSourceMeta', '_sidebarInlineBranchMetadata', '_sidebarBranchMetadataForSession', 'renderSidebarBranchIndicator', 'ensureSidebarBranchMetadata', '_getSidebarBranchPopover', 'showSidebarBranchPopover', 'scheduleSidebarBranchPopoverClose', 'hideSidebarBranchPopover'];
 const functions = source.statements.filter(n => (ts.isFunctionDeclaration(n) && names.includes(n.name?.text)) || (ts.isVariableStatement(n) && n.declarationList.declarations.some(d=>d.name.getText(source)==='SKILL_STAR_ICON'))).map(n => n.getText(source)).join('\n');
 const styles = [...fs.readFileSync(path.join(web, 'index.html'), 'utf8').matchAll(/<link rel="stylesheet" href="(src\/styles\/[^"?]+)(?:\?[^"\s]*)?"/g)].map(m => `<link rel="stylesheet" href="${pathToFileURL(path.join(web, m[1]))}">`).join('\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-rail-'));

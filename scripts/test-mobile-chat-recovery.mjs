@@ -805,13 +805,15 @@ console.log('[mobile-chat-recovery] recovery/replay/reload contract passed');
   const timers = new Map();
   const input = { value: '', focus() {} };
   const noop = () => {};
-  class Speech {
+  const {createVoiceInput} = await import('../web-ui/src/voice/voice-input.js');
+  const voiceInput = createVoiceInput({navigator:{language:'en'},localStorage:{getItem:()=>null}});
+  class Speech extends EventTarget {
     start() { current = this; if (fail) throw Error('busy'); }
-    abort() { this.onend(); }
-    stop() { this.onend(); }
+    abort() { this.stop(); }
+    stop() { this.dispatchEvent(new Event('end')); this.onend(); }
   }
   const env = {
-    input, navigator: { language: 'en' }, window: { webkitSpeechRecognition: Speech },
+    input, voiceInput, navigator: { language: 'en' }, window: { webkitSpeechRecognition: Speech },
     micBtn: { addEventListener(_, fn) { tap = fn; }, classList: { add() { listening = true; }, remove() { listening = false; } } },
     registerReloadBlocker(fn) { blocked = fn; }, pmToast: noop, clearComposerControlHold: noop,
     syncComposerAfterProgrammaticTextChange: noop, updateComposerExpandedState: noop,
@@ -828,7 +830,7 @@ console.log('[mobile-chat-recovery] recovery/replay/reload contract passed');
     tap(); assert.notEqual(current, old); current.onstart(); old.onend(); old.onresult({ results: 'late' });
     assert.equal(input.value, 'two'); assert.equal(listening, true); send(); idle();
   }
-  fail = true; tap(); idle(); fail = false; tap(); tick(); idle();
+  fail = true; tap(); await Promise.resolve(); idle(); fail = false; tap(); tick(); idle();
   tap(); current.onstart(); current.onerror({ error: 'no-speech' }); tick(); current.onstart();
   current.onend(); tick(); current.onstart(); current.onresult({ results: 'again' });
   assert.equal(input.value, 'again'); send(); idle();

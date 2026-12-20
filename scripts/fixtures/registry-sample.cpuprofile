@@ -1,0 +1,1 @@
+{"nodes":[{"id":1,"callFrame":{"functionName":"migrateLegacyHistory"},"children":[2]},{"id":2,"callFrame":{"functionName":"sanitizePersistedState"}},{"id":3,"callFrame":{"functionName":"(idle)"}}],"samples":[2,3,1],"timeDeltas":[2000,4000,1000]}

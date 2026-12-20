@@ -1,4 +1,7 @@
+import { clearMilestones, queueMilestone } from '../voice/chat-work.js';
+import { mountSpokenModel } from '../voice/work-route.js';
 import { VOICE_PHOTO_FILE_MAX_BYTES } from './mobile-image-shrink.js';
+import { voiceInput } from '../voice/voice-input.js';
 import { presentRealtimeVoiceError } from '../voice/realtime-error-presentation.js';
 
 // Standalone and inline Voice UI owner. Loaded only when Voice is entered.
@@ -185,6 +188,7 @@ export async function renderVoicePage(baseContext, page, ctx) {
             <label id="pm-voice-realtime-model-label" style="font-size:11px;font-weight:800;color:var(--pm-muted);text-transform:uppercase;grid-column:1 / -1;">Model
               <select id="pm-voice-realtime-model" style="margin-top:4px;width:100%;border:1px solid var(--pm-border);border-radius:8px;padding:7px;background:var(--pm-surface-strong);color:var(--pm-text);color-scheme:light dark;"></select>
             </label>
+            <div data-spoken-model hidden style="grid-column:1/-1"></div>
             <label style="font-size:11px;font-weight:800;color:var(--pm-muted);text-transform:uppercase;grid-column:1 / -1;">Listen Mode
               <select id="pm-voice-listen-mode" style="margin-top:4px;width:100%;border:1px solid var(--pm-border);border-radius:8px;padding:7px;background:var(--pm-surface-strong);color:var(--pm-text);color-scheme:light dark;">
                 <option value="push_to_speak">Push to Speak</option>
@@ -1770,6 +1774,7 @@ void main() {
   };
   const _speakVoiceWorkerAlert = async (update) => {
     await _waitForVoiceWorkerOutputIdle();
+    if (context.__pmRealtimeAgent.conn?.voicePolicy) return;
     const text = String(update?.text || '').trim();
     if (!text) return;
     const connection = context.__pmRealtimeAgent?.conn;
@@ -1814,7 +1819,17 @@ void main() {
       _voiceWorkerAlertRunning = false;
     }
   };
+  const reportMilestone = (msg) => {
+    const agent = context.__pmRealtimeAgent;
+    const conn = agent.conn;
+    const voice = context.__pmVoice;
+    queueMilestone(conn, msg, () => _isActiveVoiceRender() && agent.conn === conn && voice.dictation === 'milestone'
+      && (voice.targetSessionId || context.__pmChat.activeSessionId) === conn.sessionId && voice.target?.kind !== 'subagent'
+      && !voice.room?.enabled && !agent.quiet.active && !agent.quiet.pendingActivate && !voice.settings?.wakeGateActive,
+      () => _voiceWorkerOutputBusy() || agent.ptt?.held, context._appendMobileCodexBridgeRealtimeSpeech);
+  };
   const _voiceWorkerUpdateHandler = (msg = {}) => {
+    if (context.__pmRealtimeAgent.conn?.voicePolicy) return reportMilestone(msg);
     if (msg.silent === true) return;
     const sessionId = String(msg.sessionId || '').trim();
     const targetSessionId = String(context.__pmVoice.targetSessionId || context.__pmChat.activeSessionId || '').trim();
@@ -2189,6 +2204,8 @@ void main() {
       context.__pmRealtimeAgent.submitToWorkerOwner = null;
     }
     if (context.__pmRealtimeAgent.submitToChatWorkerOwner === voiceRenderToken) {
+      clearMilestones(context.__pmRealtimeAgent.conn);
+      context.__pmRealtimeAgent.reportMilestone = null;
       context.__pmRealtimeAgent.submitToChatWorker = null;
       context.__pmRealtimeAgent.submitToChatWorkerOwner = null;
     }
@@ -2865,7 +2882,10 @@ void main() {
     event?.stopPropagation?.();
     const willOpen = settingsPanel.style.display === 'none';
     settingsPanel.style.display = willOpen ? 'block' : 'none';
-    if (willOpen) _paintVoiceRoomAgentSettings().catch(() => {});
+    if (willOpen) {
+      _paintVoiceRoomAgentSettings().catch(() => {});
+      void mountSpokenModel(page.querySelector('[data-spoken-model]'), context.mobileGatewayFetch, context.__pmVoice.targetSessionId || context.__pmChat.activeSessionId);
+    }
     document.removeEventListener('pointerdown', _voiceSettingsOutsideHandler, true);
     if (willOpen) setTimeout(() => document.addEventListener('pointerdown', _voiceSettingsOutsideHandler, true), 0);
   });
@@ -3050,6 +3070,7 @@ void main() {
 
   // ── Dictation mode toggle ─────────────────────────────────────────
   function _setMode(mode) {
+    if (mode !== 'milestone') clearMilestones(context.__pmRealtimeAgent.conn);
     context.__pmVoice.dictation = mode;
     context._saveVoiceSettings({ dictation: mode });
     const active = 'var(--pm-voice-control-accent, var(--pm-orange))';
@@ -3569,7 +3590,7 @@ void main() {
     if (_hasUsableWarmMic()) return context.__pmVoice.warmMicStream;
     if (context.__pmVoice.warmMicPromise) return context.__pmVoice.warmMicPromise;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(_voiceCapabilityNote());
-    context.__pmVoice.warmMicPromise = navigator.mediaDevices.getUserMedia({
+    context.__pmVoice.warmMicPromise = voiceInput.capture({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }).then((stream) => {
       context.__pmVoice.warmMicStream = stream;
@@ -4219,6 +4240,7 @@ void main() {
       skipVoiceAgentHandoff: options.skipVoiceAgentHandoff !== false,
     });
   };
+  context.__pmRealtimeAgent.reportMilestone = reportMilestone;
   context.__pmRealtimeAgent.submitToChatWorkerOwner = voiceRenderToken;
   context.__pmRealtimeAgent.submitToChatWorker = (text, options = {}) => {
     if (!_isActiveVoiceRender() || context.__pmRealtimeAgent.submitToChatWorkerOwner !== voiceRenderToken) {
@@ -4361,6 +4383,7 @@ void main() {
 
   async function _submitSpeech(text, options = {}) {
     const finalText = String(text || '').trim();
+    if (options.voiceSessionId && (context._isVoiceRoomEnabled() || context.__pmVoice.target?.kind === 'subagent' || context._isMobileNewChatDraftActiveForVoice() || !options.voiceCurrent())) return false;
     if (!finalText) { _setStatus('Ready', voiceReadyHint); _setOrbState(null); return; }
     if (!_isActiveVoiceRender()) {
       context._voiceDebug('voice-submit-ignored-stale-render', {
@@ -4369,7 +4392,8 @@ void main() {
       });
       return;
     }
-    if (_tryHandleVoiceApprovalIntent(finalText, { source: String(options?.source || 'push_to_talk') })) {
+    if (options.onVoiceEvent && (_activeApprovalId || context.__pmChat.activeRuns?.[options.voiceSessionId]?.busy)) return false;
+    if (!options.onVoiceEvent && _tryHandleVoiceApprovalIntent(finalText, { source: String(options?.source || 'push_to_talk') })) {
       if (_isAlwaysListeningMode()) _setReadyVoiceState();
       return;
     }
@@ -4386,7 +4410,7 @@ void main() {
     const submitKey = `${submitTarget}:${context._normalizeVoiceEchoText(finalText)}`;
     const now = Date.now();
     const lastSubmit = context.__pmVoice.lastVoiceSubmit || {};
-    if (submitKey && lastSubmit.key === submitKey && now - Number(lastSubmit.at || 0) < 8000) {
+    if (!options.onVoiceEvent && submitKey && lastSubmit.key === submitKey && now - Number(lastSubmit.at || 0) < 8000) {
       context._voiceDebug('voice-submit-dedupe-ignored', {
         source: String(options?.source || ''),
         target: submitTarget,
@@ -4443,18 +4467,20 @@ void main() {
       : activeVoiceRuntime?.isStreamActive === true && activeVoiceRuntime?.sessionId
       ? String(activeVoiceRuntime.sessionId).trim()
       : await _resolveVoiceSessionTarget({ forceRefresh: !context.__pmVoice.targetSessionForced });
+    if (options.voiceSessionId && (targetSessionId !== options.voiceSessionId || !options.voiceCurrent())) return false;
     if (targetSessionId === context.MOBILE_CHAT_SESSION_ID) {
       const voiceTitle = String(finalText || 'New Chat').replace(/\s+/g, ' ').trim().slice(0, 72) || 'New Chat';
       targetSessionId = await context._ensureDurableMobileVoiceSession({ title: voiceTitle, source: 'mobile_voice_session_created' });
       _paintVoiceTarget?.();
     }
     if (context.__pmVoice.settings.voiceMode !== 'canonical') context._prewarmMobileVoiceWorkerContext({ sessionId: targetSessionId, source: 'mobile_submit_speech_start', originalUserPrompt: finalText, force: true });
-    const hadPendingInterruption = !!context.__pmVoice.pendingInterruptContext;
+    const hadPendingInterruption = !options.onVoiceEvent && !!context.__pmVoice.pendingInterruptContext;
     if (hadPendingInterruption) {
       context.__pmVoice.pendingInterruptContext = null;
       context.__pmVoice.lastInterruptionEvent = null;
     }
-    if (await context._trySubmitVoiceAsLiveSteer(targetSessionId, finalText)) {
+    if (options.onVoiceEvent && activeVoiceRuntime?.isStreamActive) return false;
+    if (!options.onVoiceEvent && await context._trySubmitVoiceAsLiveSteer(targetSessionId, finalText)) {
       return;
     }
     if (hadPendingInterruption) {
@@ -4463,7 +4489,7 @@ void main() {
       }
       context.__pmVoice.activeVoiceRuntime = null;
     }
-    const interruptionCallerContext = context.__pmVoice.settings.voiceMode === 'canonical' ? '' : await context._finalizeVoiceInterruptionForTranscript(finalText, targetSessionId);
+    const interruptionCallerContext = options.onVoiceEvent || context.__pmVoice.settings.voiceMode === 'canonical' ? '' : await context._finalizeVoiceInterruptionForTranscript(finalText, targetSessionId);
     const interruptionResult = hadPendingInterruption ? context.__pmVoice.lastInterruptionEvent : null;
     if (interruptionResult?.classification) {
       context._applyVoiceInterruptionToMobileChat(targetSessionId, interruptionResult, finalText);
@@ -4498,7 +4524,7 @@ void main() {
     const chatThread = context.__pmChat.threads[targetSessionId];
     const promotedVoiceTranscript = context._promoteMobileRealtimeUserDraft(
       targetSessionId,
-      voiceTranscriptDraftSessionIds,
+      options.onVoiceEvent ? [targetSessionId] : voiceTranscriptDraftSessionIds,
       finalText,
       {
         ...options,
@@ -4507,6 +4533,7 @@ void main() {
         clientRequestId: workerClientRequestId,
       },
     );
+    if (options.onVoiceEvent && !promotedVoiceTranscript) return false;
     if (!interruptionResult?.classification && !promotedVoiceTranscript) {
       chatThread.push({
         role: 'user',
@@ -4678,7 +4705,7 @@ void main() {
       ? [
         '[VOICE_AGENT_HANDOFF]',
         '[VOICE_AGENT_CHAT_HANDOFF]',
-        'The live Voice Agent routed this planning or discussion request to the Prometheus Worker in the current foreground chat.',
+        'Complete the spoken request in this chat. Lead with a brief, speakable answer, then include the full details.',
         'Respond as a normal chat turn with the full reasoning and tool stream. Do not create or queue a background task for this turn.',
         'Emit accurate meaningful progress for milestone narration and finish with a complete answer for the Voice Agent to summarize.',
         '[/VOICE_AGENT_CHAT_HANDOFF]',
@@ -4775,7 +4802,8 @@ void main() {
     };
     if (!context.__pmChat.sentClientRequestIds || typeof context.__pmChat.sentClientRequestIds !== 'object') context.__pmChat.sentClientRequestIds = {};
     context.__pmChat.sentClientRequestIds[targetSessionId] = workerClientRequestId;
-    const pendingFiles = context.__pmChat.attachments?.[targetSessionId] || [];
+    if (options.voiceCurrent && !options.voiceCurrent()) { clearVoiceActiveRun(); return false; }
+    const pendingFiles = options.onVoiceEvent ? [] : context.__pmChat.attachments?.[targetSessionId] || [];
     const uploadedFiles = pendingFiles.length ? await context._uploadMobileChatAttachments(pendingFiles) : [];
     const stream = context.streamChat({ message: finalText, sessionId: targetSessionId, callerContext, clientRequestId: workerClientRequestId, attachments: uploadedFiles.map((item) => item.attachment || item), selectedSkillIds: context.__pmChat.selectedSkillIds, excludedSkillIds: context.__pmChat.excludedSkillIds }, {
       onInfo: (m) => {
@@ -4932,6 +4960,7 @@ void main() {
         if (cmd.expanded) _renderRecent();
       },
       onEvent: (evt) => {
+        options.onVoiceEvent?.(evt);
         if (String(evt?.type || '') !== 'vision_injected') return;
         const media = context._visionEventToMobileMedia(evt);
         if (media) _enqueueVoicePreviews([media], { transient: true });
@@ -4976,6 +5005,7 @@ void main() {
         context.__pmVoice.pendingInterruptContext = null;
         context._ttsStop();
         finalSpoken = true;
+        if (options.onVoiceEvent) { settleVoiceAfterFinalSpeech(null); return; }
         const spokeWithRealtimeAgent = realtimeAgentVoiceHandoff && context._requestMobileRealtimeAgentFinalSummary(aiBuf);
         const finalSpeechPromise = !spokeWithRealtimeAgent && !realtimeAgentVoiceHandoff ? context._ttsSpeak(aiBuf) : null;
         _setOrbState('speaking');
@@ -4983,6 +5013,7 @@ void main() {
         settleVoiceAfterFinalSpeech(finalSpeechPromise);
       },
       onError: (err) => {
+        options.onVoiceEvent?.({ type: 'error', clientRequestId: workerClientRequestId });
         stopVoiceAgentNarration();
         clearVoiceActiveRun();
         context._setMobileVoiceToolActive(false);
@@ -5005,6 +5036,8 @@ void main() {
         context._updateMobilePrimaryWorkgroupLink(chatAiTurn.voicePrimaryLink, 'failed', presentation.summary);
       },
       onDone: () => {
+        if (options.onVoiceEvent && (cmd.status === 'error' || cmd.status === 'done')) return;
+        options.onVoiceEvent?.({ type: 'closed', clientRequestId: workerClientRequestId });
         stopVoiceAgentNarration();
         clearVoiceActiveRun();
         context._setMobileVoiceToolActive(false);
@@ -5024,7 +5057,8 @@ void main() {
         context.__pmVoice.lastAi = aiBuf;
         _refreshRepeatBtn();
         _renderRecent();
-        if (!finalSpoken) {
+        if (!finalSpoken && options.onVoiceEvent) settleVoiceAfterFinalSpeech(null);
+        if (!finalSpoken && !options.onVoiceEvent) {
           let finalSpeechPromise = null;
           context._ttsStop();                   // stop any milestone narration
           if (aiBuf) {
@@ -5194,7 +5228,7 @@ void main() {
     }).catch(() => {});
   }
 
-  function _startBrowserListening() {
+  async function _startBrowserListening() {
     context._captureVoicePlaybackInterrupt('barge_in');
     context._ttsStop();
     rec = context._makeRecognizer();
@@ -5214,7 +5248,9 @@ void main() {
     _setVoiceTranscriptStatus('', _isAlwaysListeningMode() ? `Always listening. Tap the ${voiceControlNoun} to pause.` : 'Release to send');
     mic.classList.add('recording');
 
+    const cycle = rec;
     rec.onresult = (evt) => {
+      if (rec !== cycle) return;
       let interim = '', fin = '';
       for (let i = evt.resultIndex; i < evt.results.length; i++) {
         const t = evt.results[i][0].transcript;
@@ -5242,11 +5278,13 @@ void main() {
       }
     };
     rec.onerror = (e) => {
+      if (rec !== cycle) return;
       console.warn('[voice] recognition error', e);
       context.pmToast(`Mic error: ${e.error || 'unknown'}`, 'error');
       _stopListening(true);
     };
     rec.onend = () => {
+      if (rec !== cycle) return;
       if (context.__pmVoice.listening && _isAlwaysListeningMode()) {
         rec = null;
         setTimeout(() => {
@@ -5257,7 +5295,7 @@ void main() {
       if (context.__pmVoice.listening) _stopListening(false);
     };
     if (context.__pmVoice.settings.voiceMode !== 'canonical') context._prewarmMobileVoiceWorkerContext({ sessionId: context.__pmVoice.targetSessionId || context.__pmChat.activeSessionId, source: 'browser_stt_started' });
-    try { rec.start(); } catch (err) {
+    try { await voiceInput.startRecognition(rec); } catch (err) {
       context.pmToast('Could not start mic. Check permissions.', 'error');
       _stopListening(true);
     }
@@ -5269,8 +5307,10 @@ void main() {
 
   function _submitBrowserTranscriptSoon(delayMs = 180) {
     if (recognitionSubmitTimer) clearTimeout(recognitionSubmitTimer);
+    const stopped = rec;
     recognitionSubmitTimer = setTimeout(() => {
       recognitionSubmitTimer = null;
+      if (rec !== stopped) return;
       const text = _latestBrowserTranscript();
       recognitionTranscript = '';
       recognitionInterim = '';
@@ -5280,6 +5320,11 @@ void main() {
   }
 
   async function _startBackendListening(provider) {
+    // A fixed mobile recorder stays pinned; never treat a legacy 'auto' as consent.
+    if (provider !== 'openai' && provider !== 'xai') {
+      _showDictationFallback('Select a cloud input provider before recording. No audio was sent.');
+      return;
+    }
     if (_isAlwaysListeningMode()) {
       _showDictationFallback('Always listening needs browser dictation, OpenAI Realtime, or xAI streaming STT. Server batch transcription remains Push to Speak.');
       return;
@@ -5337,7 +5382,7 @@ void main() {
           _setStatus('Transcribing…', `Sending audio to ${provider}`);
           const blob = new Blob(chunks, { type: mediaMimeType || 'audio/webm' });
           context._voiceDebug('stt-recording-finalized', {
-            provider: 'auto',
+            provider,
             mimeType: blob.type || mediaMimeType || 'audio/webm',
             bytes: blob.size || 0,
             recordMs: stopToTranscribeStartedAt - recordingStartedAt,
@@ -5353,11 +5398,14 @@ void main() {
             language: navigator.language?.split('-')?.[0] || undefined,
           });
           context._voiceDebug('stt-result', {
-            provider,
+            provider: data?.provider || provider,
             textLen: String(data?.text || '').length,
             uploadAndTranscribeMs: Date.now() - uploadStartedAt,
           });
-          if (_isActiveVoiceRender() && sttRenderToken === context.__pmVoice.activeVoiceRenderToken) await _submitSpeech(data?.text || '');
+          if (_isActiveVoiceRender() && sttRenderToken === context.__pmVoice.activeVoiceRenderToken) {
+            if (data?.text) context.pmToast(`Transcribed by ${data.provider === 'xai' ? 'xAI' : 'OpenAI'}`, 'info');
+            await _submitSpeech(data?.text || '');
+          }
         } catch (err) {
           context.pmToast(err.message || 'Transcription failed', 'error');
           _setOrbState(null);
@@ -5422,13 +5470,18 @@ void main() {
       return;
     }
     if (activeRec) {
-      activeRec.onend = () => _submitBrowserTranscriptSoon(220);
+      const finish = delay => {
+        if (rec !== activeRec || !activeRec.onend) return;
+        activeRec.onend = activeRec.onerror = activeRec.onresult = null;
+        _submitBrowserTranscriptSoon(delay);
+      };
+      activeRec.onend = () => finish(220);
       try {
         activeRec.stop();
         _setOrbState('thinking');
         _setStatus('Transcribing…', 'Finalizing dictation');
       } catch {
-        _submitBrowserTranscriptSoon(0);
+        finish(0);
       }
       return;
     }

@@ -1,6 +1,8 @@
 import { mountTaskLive } from './mobile-task-live.js';
+import { voiceInput } from '../voice/voice-input.js';
 
 import { cachedSessionBinding, isDotSessionId } from '../chat/external-agent-ui.js';
+import { ignoresComposerKey } from '../features/chat/composer-keys.js';
 import {
   MANUAL_COMPACT_LABELS,
   classifyManualCompactInput,
@@ -41,6 +43,34 @@ import { installMobileSendHoldMenu, shouldSteerBusySend } from './mobile-send-ho
 
 
 export { mobileReplayFrameAfterSteer };
+
+export function observeComposerPlacement(view, page, place) {
+  const viewport = view.visualViewport;
+  let frame = null;
+  const schedule = () => {
+    if (frame !== null) return;
+    frame = view.requestAnimationFrame(() => {
+      frame = null;
+      place();
+    });
+  };
+  const resize = view.ResizeObserver && new view.ResizeObserver(schedule);
+  const changes = view.MutationObserver && new view.MutationObserver(schedule);
+  for (const el of page.querySelectorAll('#pm-new-chat-context-dock, #pm-chat-mode-launcher, #pm-composer')) {
+    resize?.observe(el);
+    changes?.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'aria-hidden', 'hidden'] });
+  }
+  view.addEventListener('resize', schedule);
+  viewport?.addEventListener?.('resize', schedule);
+  schedule();
+  return () => {
+    view.removeEventListener('resize', schedule);
+    viewport?.removeEventListener?.('resize', schedule);
+    resize?.disconnect();
+    changes?.disconnect();
+    if (frame !== null) view.cancelAnimationFrame(frame);
+  };
+}
 
 export function resolveMobileKeyboardComposerTop({
   layoutHeight,
@@ -139,7 +169,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _clearMobileVisualStreamTimer,
       _clearRecoveredMobileChatError,
       _cloneMobileMessageForBranch,
-      _closeMobileSources,
       _closeMobileTraceThoughts,
       _coalesceMobileChatError,
       _collectMediaFromToolEvent,
@@ -191,9 +220,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _loadDurableMobileVoiceRoom,
       _loadMobileNewChatGlance,
       _loadMobileSideChatLinks,
-      _loadMobileSources,
       _loadMobileThreadCache,
-      _makeMobileQueuedPrompt,
       _makeMobileSideChatTitle,
       _makeMobileUserMessage,
       _mapServerHistoryToMobile,
@@ -241,7 +268,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       _normalizeMobileQuestion,
       _normalizeMobileRecoveredTraceEntry,
       _nowTime,
-      _openMobileSources,
       _outputProviderForMode,
       _patchLatestMobileStreamingMessage,
       _patchMobileThreadMessage,
@@ -335,7 +361,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       applyMobileDraftModelRouteToSession,
       applyToolActivityEvent,
       attachMobileButtonHaptic,
-      attachMobileResource,
       beginFinalResponse,
       bindMobileSessionTarget,
       captureKeyedScrollState,
@@ -343,7 +368,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       createMobileChatSessionId,
       createMobileProject,
       createMobileProjectChatSession,
-      detachMobileResource,
       ensureMobileChatStyles,
       escapeHtml,
       getActiveGatewayId,
@@ -375,7 +399,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       mobileChatRuntimeAdapter,
       mobileGatewayFetch,
       pinMobileGatewayFetch,
-      mobileSourceState,
       mobileStreamRenderScheduler,
       mobileTimelineController,
       notifyMobileModelChanged,
@@ -405,7 +428,6 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       resolveMobileSessionGateway,
       restartMobileGateway,
       runMobileScreenshotCommand,
-      saveMobileCurrentBrowserPage,
       sendMobileBackgroundSteer,
       setActiveGatewayId,
       setInnerHTMLPreservingVisuals,
@@ -543,6 +565,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   // visible bottom control (context dock rows, else launcher, else composer)
   // so it never sits under the dock's invisible native <select> pickers.
   function syncAddSecretHostPlacement() {
+    if (mobilePageDisposed) return;
     const host = page?.querySelector?.('.sa-add-secret-host-mobile');
     if (!host) return;
     const visibleTop = (el) => {
@@ -882,7 +905,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
           <div class="pm-composer-row">
             <button type="button" class="pm-icon-btn" id="pm-mobile-side-attach" aria-label="Attach files">${ICONS.paperclip}</button>
             <div class="pm-composer-input-wrap" id="pm-mobile-side-input-wrap">
-              <textarea class="pm-composer-input" id="pm-mobile-side-input" rows="1" placeholder="Follow up" aria-label="Side chat message" autocomplete="off" autocapitalize="sentences" enterkeyhint="send"></textarea>
+              <textarea class="pm-composer-input" id="pm-mobile-side-input" rows="1" placeholder="Follow up" aria-label="Side chat message" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter"></textarea>
             </div>
             <button type="button" class="pm-icon-btn" id="pm-mobile-side-mic" aria-label="Voice input">${ICONS.micSmall}</button>
             <button type="submit" class="pm-send" id="pm-mobile-side-send" aria-label="Send side chat">${ICONS.send}</button>
@@ -921,6 +944,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
   let mobileManualCompactInstance = null;
   let durableQueue = null;
   if (input) input.value = readComposerDraft(draftKeyFor());
+  let disposePlacement;
   // Protected access cards: same shared renderer as desktop. The dock stops
   // polling and wipes card inputs when this chat page leaves the DOM.
   {
@@ -951,18 +975,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
       // Empty until the guard opens the protected card; CSS lifts the card above the composer/tab bar.
       installComposerSecretGuard(protectedInput, { fetchJson: protectedFetch, form, sendButton: page.querySelector('#pm-send-btn'), cardHost: addSecretHost });
       // Placement tracks the dock/launcher/composer; re-run on layout changes.
-      const placeAddSecret = () => requestAnimationFrame(syncAddSecretHostPlacement);
-      placeAddSecret();
-      window.addEventListener('resize', placeAddSecret, { passive: true });
-      window.visualViewport?.addEventListener?.('resize', placeAddSecret, { passive: true });
-      if (typeof ResizeObserver === 'function') {
-        const ro = new ResizeObserver(placeAddSecret);
-        ['#pm-new-chat-context-dock', '#pm-chat-mode-launcher', '#pm-composer'].forEach((sel) => { const el = page.querySelector(sel); if (el) ro.observe(el); });
-      }
-      if (typeof MutationObserver === 'function') {
-        const mo = new MutationObserver(placeAddSecret);
-        ['#pm-new-chat-context-dock', '#pm-chat-mode-launcher', '#pm-composer'].forEach((sel) => { const el = page.querySelector(sel); if (el) mo.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'aria-hidden', 'hidden'] }); });
-      }
+      disposePlacement = observeComposerPlacement(window, page, syncAddSecretHostPlacement);
     }
   }
   // One-shot handoff from other routes (e.g. Creative → Video "Plan with Prom").
@@ -976,6 +989,8 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     }
   } catch { /* storage unavailable */ }
   const sendBtn  = page.querySelector('#pm-send-btn');
+  let composerSending = null;
+  let stopTimer;
   const attachBtn = page.querySelector('#pm-attach-btn');
   const targetChip = page.querySelector('#pm-chat-target-chip');
   const projectChip = page.querySelector('#pm-new-chat-project');
@@ -3422,7 +3437,22 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     return !!(text.trim() || getPendingAttachments().length);
   }
 
+  function protectStop() {
+    const until = __pmChat.stopSoftLockUntil = Date.now() + 5000;
+    requestAnimationFrame(() => {
+      if (sendBtn.isConnected && __pmChat.stopSoftLockUntil === until) __pmChat.stopSoftLockUntil = Date.now() + 5000;
+    });
+    clearTimeout(stopTimer);
+    stopTimer = null;
+  }
   function updateComposerSubmitState(sessionForBusy = requestedSession) {
+    if (composerSending) {
+      sendBtn.disabled = true;
+      sendBtn.title = 'Sending…';
+      sendBtn.setAttribute('aria-label', sendBtn.title);
+      sendBtn.innerHTML = '<span aria-hidden="true">•••</span>';
+      return;
+    }
     if (messageComposerEdit) {
       sendBtn.disabled = messageComposerEdit.submitting || !input.value.trim();
       sendBtn.classList.remove('is-abort', 'is-voice', 'is-stop-locked');
@@ -3438,31 +3468,32 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     // different chat session turn a fresh/new-chat composer into a stop button.
     const sessionBusy = !!__pmChat.activeRuns?.[sid]?.busy;
     const questionPending = !!_getPendingQuestionForSession(sid);
-    const shouldAbort = !questionPending && sessionBusy && !_composerHasOutboundContent();
-    const shouldVoice = !questionPending && !sessionBusy && !_composerHasOutboundContent();
     const shouldSubmitQuestion = questionPending;
-    sendBtn.disabled = false;
+    const empty = !questionPending && !_composerHasOutboundContent();
+    const shouldAbort = empty && sessionBusy;
+    const shouldVoice = empty && !sessionBusy;
     sendBtn.classList.toggle('is-abort', shouldAbort);
     const stopLocked = shouldAbort && Date.now() < Number(__pmChat.stopSoftLockUntil || 0);
+    sendBtn.disabled = stopLocked;
+    if (stopLocked && !stopTimer) stopTimer = setTimeout(() => {
+      stopTimer = null;
+      if (sendBtn.isConnected) updateComposerSubmitState();
+    }, __pmChat.stopSoftLockUntil - Date.now());
     sendBtn.classList.toggle('is-stop-locked', stopLocked);
     sendBtn.style.opacity = stopLocked ? '0.45' : '';
     sendBtn.classList.toggle('is-voice', shouldVoice);
-    sendBtn.title = shouldSubmitQuestion ? 'Submit answer' : shouldAbort ? 'Stop Prometheus' : shouldVoice ? 'Start voice mode' : sessionBusy ? 'Queue message' : 'Send';
-    sendBtn.innerHTML = shouldSubmitQuestion
-      ? ICONS.send
-      : shouldAbort
+    const label = shouldSubmitQuestion ? 'Submit answer' : shouldAbort ? 'Stop' : shouldVoice ? 'Start voice mode' : sessionBusy ? 'Queue message' : 'Send';
+    sendBtn.title = shouldAbort ? 'Stop Prometheus' : label;
+    sendBtn.innerHTML = shouldAbort
       ? `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>`
       : shouldVoice
         ? `<img class="pm-send-voice-icon" src="${PM_CHAT_VOICE_ICON_SRC}" alt="" aria-hidden="true" />`
       : ICONS.send;
-    sendBtn.setAttribute('aria-label', shouldSubmitQuestion ? 'Submit answer' : shouldAbort ? 'Stop' : shouldVoice ? 'Start voice mode' : sessionBusy ? 'Queue message' : 'Send');
+    sendBtn.setAttribute('aria-label', label);
     updateComposerExpandedState();
   }
 
-  // Question cards live in the composer host and can be inserted by a stream
-  // event without an input/change event. Keep the send control authoritative
-  // as soon as that host changes, including the option-only/empty-composer
-  // case where the button is the question submit action.
+  // Streamed questions can change the submit action without an input event.
   const previousQuestionComposerBridge = window.__pmMobileQuestionComposerChanged;
   const currentQuestionComposerBridge = (sessionId = requestedSession) => {
     const sid = String(sessionId || requestedSession || '').trim();
@@ -3478,9 +3509,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
     _markMobileSessionRunning(sid, !!busy);
     if (!__pmChat.activeRuns || typeof __pmChat.activeRuns !== 'object') __pmChat.activeRuns = {};
     if (busy && !wasBusy) {
-      // Stop soft-lock: ignore composer Stop taps briefly after sending.
-      __pmChat.stopSoftLockUntil = Date.now() + 2500;
-      setTimeout(() => updateComposerSubmitState(sid), 2600);
+      protectStop();
     }
     if (busy) {
       __pmChat.activeRuns[sid] = {
@@ -3754,7 +3783,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         || mainPlanDock?.classList?.contains('is-open')
         || backgroundSpawnDock?.classList?.contains('is-open');
       const clearance = hasExpandedSurface || connectionHeight || queuedHeight ? 78 : (runtimeDockHeight ? 46 : 34);
-      const live = page.querySelector('.pm-task-live-dock:not([hidden])');
+      const live = page.querySelector('.pm-task-live-dock:not([hidden]):not(.is-inline)');
       const liveHeight = live ? Math.ceil(live.getBoundingClientRect().height) + 8 : 0;
       const liveExtra = page.classList.contains('pm-task-live-shared') ? Math.max(0, liveHeight - Math.max(runtimeDockHeight, goalHeight)) : liveHeight;
       const space = Math.max(170 + liveExtra, height + liveExtra + queuedHeight + stackedGoalHeight + toolProgressHeight + runtimeSurfaceHeight + connectionHeight + clearance);
@@ -3785,7 +3814,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         restoreComposerModeScroll();
         requestAnimationFrame(restoreComposerModeScroll);
       } else if (!composerOwnsKeyboard) _restoreMobileChatScroll(body, scrollSnapshot);
-      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      const reduceMotion = window.PROM_READING?.reduceMotion?.() ?? window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const shift = Math.max(-64, Math.min(64, space - previousSpace));
       // No transcript WAAPI shift during the keyboard hand-off (iOS flicker).
       if (!reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {
@@ -7611,6 +7640,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
           _pmClearActiveSlashCommand(page, input, { focus: false });
         }
         __pmChat.lastMobileSendAttempt = null;
+        protectStop();
+        options.onPrepared?.();
         // Gateway setting, unless a hold-Send pick overrides it.
         const steer = await shouldSteerBusySend(options.busyAction, sessionBusy && stillInChat(), () => pinMobileGatewayFetch(sendGatewayId)('/api/settings/session'));
         if (!stillInChat()) return true; // already acknowledged in the original chat
@@ -7700,6 +7731,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     if (!__pmChat.sentClientRequestIds || typeof __pmChat.sentClientRequestIds !== 'object') __pmChat.sentClientRequestIds = {};
     __pmChat.sentClientRequestIds[actualSessionId] = clientRequestId;
     setBusy(true, actualSessionId);
+    options.onPrepared?.();
     if (!__pmChat.activeRuns || typeof __pmChat.activeRuns !== 'object') __pmChat.activeRuns = {};
     __pmChat.activeRuns[actualSessionId] = {
       ...(__pmChat.activeRuns[actualSessionId] || {}),
@@ -7726,7 +7758,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       activeThread.push(optimisticUserTurn);
     }
     _reindexMobileThread(activeThread);
-    renderThreadNow();
+    if (stagedVoiceImages.length) renderThreadNow();
 
     // Background-agent activity is a turn surface, not session history. Hide
     // any lanes from the prior turn before the next user turn begins; clearing
@@ -8596,6 +8628,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   };
   const previousCleanup = typeof page._pmCleanup === 'function' ? page._pmCleanup : null;
   page._pmCleanup = () => {
+    disposePlacement?.();
     if (input) saveComposerDraft(draftKeyFor(), messageComposerEdit?.previousDraft ?? input.value);
     messageComposerEdit = null;
     __pmChat.editingMessageIndex = -1;
@@ -8762,7 +8795,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     // The native haptic proxy and the real submit control can both produce a
     // submit-sized activation on iOS. Collapse that same physical tap into one
     // request while still allowing deliberate later sends/queued prompts.
-    if (submitNow - lastComposerSubmitAt < 450) return;
+    if (composerSending || submitNow - lastComposerSubmitAt < 450) return;
     lastComposerSubmitAt = submitNow;
     // The send control is a submit button behind the mobile haptic proxy.
     // Explicitly blur the composer first so iOS/Android dismiss the virtual
@@ -8774,11 +8807,6 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
       return;
     }
     const activeSid = String(__pmChat.activeSessionId || requestedSession || MOBILE_CHAT_SESSION_ID);
-    // Every send/steer arms the Stop soft-lock (not just idle->busy).
-    if (text.trim() || getPendingAttachments().length) {
-      __pmChat.stopSoftLockUntil = Date.now() + 2500;
-      setTimeout(() => updateComposerSubmitState(), 2600);
-    }
     if (_getPendingQuestionForSession(activeSid)) {
       const submitted = await _submitMobileQuestionFromComposer(text, activeSid);
       if (submitted) {
@@ -8842,15 +8870,21 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     const selectedSkillIds = _pmNormalizeSelectedSkillIds(pmSelectedComposerSkillIds);
     const selectedSkillRefs = _pmNormalizeSelectedComposerSkillRefs(pmSelectedComposerSkills);
     _pmClearActiveSlashCommand(page, input, { focus: false });
+    const finishComposerSend = () => {
+      if (composerSending !== finishComposerSend) return;
+      composerSending = null;
+      updateComposerSubmitState();
+    };
+    composerSending = finishComposerSend;
     updateComposerSubmitState();
-    sendMessage(text, { selectedSkillIds, selectedSkillRefs, busyAction: form.dataset.busyAction }).catch((err) => {
+    sendMessage(text, { selectedSkillIds, selectedSkillRefs, busyAction: form.dataset.busyAction, onPrepared: finishComposerSend }).catch((err) => {
       const key = draftKeyFor();
       if (!readComposerDraft(key)) saveComposerDraft(key, text);
       if (input && !input.value.trim()) input.value = text;
       resizeComposerInput();
       updateComposerSubmitState();
       pmToast(`Message could not be sent: ${err?.message || err}`, 'error');
-    });
+    }).finally(finishComposerSend);
   });
 
   // Haptic feedback on the orange send / voice-mode / abort button and the mic
@@ -8858,8 +8892,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   // decides send vs voice-start vs abort), so we forward via requestSubmit().
   try {
     if (sendBtn) {
-      attachMobileButtonHaptic(sendBtn, () => form.requestSubmit());
-      installMobileSendHoldMenu({ sendBtn, gatewayFetch: () => pinMobileGatewayFetch(currentChatGateway()?.gatewayId) });
+      attachMobileButtonHaptic(sendBtn, () => { if (!sendBtn.disabled) form.requestSubmit(); });
+      installMobileSendHoldMenu({ sendBtn, stopUntil: () => __pmChat.stopSoftLockUntil, gatewayFetch: () => pinMobileGatewayFetch(currentChatGateway()?.gatewayId) });
     }
   } catch (err) { console.warn('[mobile chat] haptic wiring failed:', err); }
 
@@ -9000,6 +9034,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
   input?.addEventListener('blur', () => setTimeout(updateComposerExpandedState, 0));
   input?.addEventListener('scroll', () => _pmUpdateComposerRichPreview(page, input));
   input?.addEventListener('keydown', (e) => {
+    if (ignoresComposerKey(e)) return;
     const skillSuggestions = _pmSkillComposerSuggestions(input);
     const suggestions = skillSuggestions.length ? skillSuggestions : _pmSlashCommandSuggestions(input);
     const popoverOpen = !page.querySelector('#pm-chat-slash-popover')?.hidden && suggestions.length > 0;
@@ -9105,11 +9140,8 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     syncMobileSideSheetViewport();
   });
   sideInput?.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      if (typeof sideComposer?.requestSubmit === 'function') sideComposer.requestSubmit();
-      else sideComposer?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-    }
+    // As in main phone chat, Return creates a line. Only the explicit Send submits.
+    if (ignoresComposerKey(event)) return;
     if (event.key === 'Escape') closeMobileSideChatSheet();
   });
   sideThreadEl?.addEventListener('click', (event) => {
@@ -9415,13 +9447,13 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
     clearComposerControlHold();
     syncComposerAfterProgrammaticTextChange();
   };
-  const startChatDictationCycle = (SpeechRecognition) => {
+  const startChatDictationCycle = async (SpeechRecognition) => {
     if (!chatSpeechEnabled || chatSpeech) return;
     try {
       const recognition = new SpeechRecognition();
       const cycleGeneration = chatSpeechCycleGeneration;
       chatSpeech = recognition;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.lang = voiceInput.language();
       recognition.interimResults = true;
       recognition.continuous = true;
       // Keeps earlier words if iOS restarts the result list mid-session.
@@ -9483,7 +9515,7 @@ function _resetMobileLiveAiTurnForReplay(aiTurn, options = {}) {
         updateComposerExpandedState();
         pmToast('Dictation did not start. Tap the mic to retry.', 'error');
       }, 10000);
-      recognition.start();
+      await voiceInput.startRecognition(recognition);
     } catch (err) {
       resetChatDictationComposerState();
       updateComposerExpandedState();

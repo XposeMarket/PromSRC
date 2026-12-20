@@ -176,6 +176,7 @@ import { router as secureAccessRouter } from './routes/secure-access.router';
 import { router as protectedPluginsRouter } from './routes/protected-plugins.router';
 import { router as extensionsRouter } from './routes/extensions.router';
 import { router as canvasRouter, initCanvasRouter } from './routes/canvas.router';
+import { replayRegistryAtStartup } from './resources/resource-store';
 import { router as resourcesRouter } from './routes/resources.router';
 import { router as projectsRouter } from './routes/projects.router';
 import { router as memoryRouter } from './routes/memory.router';
@@ -749,6 +750,7 @@ const brainRunner = new BrainRunner({
 });
 setBrainRunnerInstance(brainRunner);
 startupMark('brain runner constructed');
+const stopLearningMaintenance = require('./brain-learning/maintenance').startMaintenance();
 {
   const mainWorkspace = getConfig().getWorkspacePath();
   const mainHeartbeatPath = path.join(mainWorkspace, 'HEARTBEAT.md');
@@ -1117,6 +1119,7 @@ app.use('/', requireGatewayAuth, requireAccountAccess, extensionsRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, canvasRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, resourcesRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, projectsRouter);
+require('./session').onSessionDeleted((id: string) => require('./brain-learning/intake').revokeSession(id));
 app.use('/', requireGatewayAuth, requireAccountAccess, memoryRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, obsidianRouter);
 app.use('/', requireGatewayAuth, requireAccountAccess, hubRouter);
@@ -1395,6 +1398,10 @@ try {
 }
 
 async function startGatewayListeners(): Promise<void> {
+  // Replay saved registry recovery before serving; retried with backoff,
+  // then continued in the background (never a single silent attempt).
+  try { await replayRegistryAtStartup(); }
+  catch { console.warn('[Resources] Startup recovery deferred to background replay'); }
   let deferredMainChatRecoveries: LiveRuntimeSnapshot[] = [];
   // A previous gateway may still be draining runtimes it owns (warm handoff).
   // Adopt it before runtime recovery so that work is mirrored, not "crashed".
@@ -1826,6 +1833,7 @@ async function gracefulShutdown(signal: 'SIGINT' | 'SIGTERM'): Promise<void> {
   try { internalWatchRunner.stop(); } catch {}
   try { stopThreadSupervisionRunner(); } catch {}
   try { heartbeatRunner.stop(); } catch {}
+  stopLearningMaintenance();
   try { brainRunner.stop('gateway_shutdown'); } catch {}
   try { shutdownCodexRealtimeBridge(); } catch {}
   // Live connected agents: cancel pending requests and stop every agent child (no orphans).

@@ -684,13 +684,16 @@ export function startHandoffSyntheticRuntimeFixture(): void {
   const durationMs = Number(process.env.PROMETHEUS_HANDOFF_SYNTHETIC_RUNTIME_MS || 0);
   if (!Number.isFinite(durationMs) || durationMs <= 0) return;
   const { registerLiveRuntime, updateLiveRuntimeCheckpoint, finishLiveRuntime } = require('../live-runtime-registry') as typeof import('../live-runtime-registry');
+  const count = process.env.PROMETHEUS_HANDOFF_SYNTHETIC_SEVEN === '1' ? 7 : 1;
+  for (let index = 0; index < count; index++) startOne(index ? `-${index}` : '');
+  function startOne(suffix: string): void {
   const abortSignal = { aborted: false as boolean, reason: undefined as string | undefined };
   const startedAt = Date.now();
   const runtimeId = registerLiveRuntime({
     kind: 'background_task',
     label: 'Handoff synthetic runtime (test fixture)',
-    sessionId: 'handoff_synthetic_fixture',
-    taskId: 'handoff-synthetic-fixture',
+    sessionId: 'handoff_synthetic_fixture' + suffix,
+    taskId: 'handoff-synthetic-fixture' + suffix,
     source: 'handoff_fixture',
     recoveryPolicy: 'resume',
     abortSignal,
@@ -719,6 +722,7 @@ export function startHandoffSyntheticRuntimeFixture(): void {
     broadcastWS({ type: 'handoff_synthetic_tick', runtimeId, pid: process.pid, tick });
   }, 1_000);
   console.log(`[gateway-handoff] synthetic runtime ${runtimeId} registered for ${durationMs}ms`);
+  }
 }
 
 export async function completeGatewayHandoffHost(interruptedRuntimeIds: string[] = []): Promise<void> {

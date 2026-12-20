@@ -45,6 +45,8 @@ import { assessTaskVerification } from './task-verifier.js';
 import {
   clearHistory,
   addMessage,
+  autoNameSession,
+  getSessionDisplayTitle,
   getActiveHistoryForPersistence,
   getSession,
   restoreSessionContextState,
@@ -2946,7 +2948,7 @@ export class BackgroundTaskRunner {
     const recoveryMessage = await this._preparePauseRecoveryMessage(pausedTask, 'assistance');
     const message = recoveryMessage || fallbackMessage;
 
-    await this._deliverToChannel(task, message);
+    await this._deliverToChannel(pausedTask, message);
 	    if (!task.proposalExecution?.teamExecution && this.telegramChannel && task.channel !== 'telegram') {
       try { await this.telegramChannel.sendToAllowed(message); } catch {}
     }
@@ -3072,6 +3074,7 @@ export class BackgroundTaskRunner {
         taskId: task.id,
         sessionId: task.originatingSessionId,
         channel: task.channel,
+        status: task.status,
         message
       });
 	      return;
@@ -3282,6 +3285,8 @@ export class BackgroundTaskRunner {
     // [BACKGROUND_TASK_RESULT] user turn leaked into the chat UI.
     try {
       addMessage(task.sessionId, { role: 'assistant', content: message, timestamp: Date.now() });
+      const session = getSession(task.sessionId);
+      if (getSessionDisplayTitle(session) === 'New chat') autoNameSession(task.sessionId, task.title, session);
     } catch (e) {
       console.warn('[BTR] Delivery failed (addMessage):', e);
     }
@@ -3299,7 +3304,7 @@ export class BackgroundTaskRunner {
       }
     }
 
-    this._broadcast('task_notification', { taskId: task.id, sessionId: task.sessionId, channel: task.channel, message });
+    this._broadcast('task_notification', { taskId: task.id, sessionId: task.sessionId, channel: task.channel, message, taskTitle: task.title, status: task.status });
   }
 
   private async _verifyAndDeliverRunOnce(task: TaskRecord, taskResult: string): Promise<void> {

@@ -1121,6 +1121,21 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(> .chat-snooze-btn):
 }
 #sidebar .chat-session-item:is(.active, .is-needs-you) .sidebar-title-ink { font-weight: 600; }
 #sidebar .section-title { text-transform: none; letter-spacing: .012em; }
+#sidebar .brand .p1-ligature {
+  width: 34px;
+  height: 30px;
+  flex: none;
+  margin-inline: 3px;
+  color: var(--sidebar-text, var(--text));
+  transform: skewX(-12deg);
+}
+#sidebar .sidebar-section:is(#sidebar-pinned-section, #sidebar-projects-section, #sidebar-sessions-section) > .section-title {
+  margin-block-end: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sidebar-text, var(--text));
+}
 #sidebar .sidebar-title-ink {
   display: block;
   width: max-content;
@@ -1171,10 +1186,10 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
 .attn-strip-next:hover { background: color-mix(in srgb, var(--brand) 28%, transparent); }
 
 .session-wait-badge.attn-question,
-.session-wait-badge.attn-approval { background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand); }
-.session-wait-badge.attn-failed { background: rgba(229, 72, 77, 0.14); color: #e5484d; }
-.session-wait-badge.attn-ready { background: rgba(63, 182, 123, 0.14); color: #3fb67b; }
-.session-attn-badge.attn-snoozed { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--muted) 14%, transparent); color: var(--sidebar-muted, var(--muted)); }
+.session-wait-badge.attn-approval { color: var(--brand); }
+.session-wait-badge.attn-failed { color: #e5484d; }
+.session-wait-badge.attn-ready { color: #3fb67b; }
+.session-attn-badge.attn-snoozed { font-size: 10px; padding: 1px 6px; color: var(--sidebar-muted, var(--muted)); }
 .job-item-title-wrap > .session-wait-badge,
 .job-item-title-wrap > .session-attn-badge { flex: none; margin-left: auto; font-size: 10px; padding: 1px 6px; }
 
@@ -1192,6 +1207,66 @@ body:not(.pm-mobile-active) #sidebar .chat-session-item:has(.sidebar-title-ink) 
 .priority-section-count .attn-spinner { margin: 0 4px 0 0; vertical-align: -1px; }
 @keyframes pmAttnSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .attn-spinner { animation: none; } }
+
+/* Working rows: a highlight travels around the (static, themed) border ring.
+   Only the inner <i> moves, by transform, under a fixed mask, so the motion
+   runs on the compositor. Do not animate --pm-angle or any gradient here:
+   that repainted the whole sidebar every frame (e49240141). Desktop only;
+   the phone drawer keeps its own treatment. */
+.session-working-sheen {
+  display: none;
+}
+.session-working-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+body:not(.pm-mobile-active) .is-working > .session-working-sheen {
+  display: block;
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+}
+body:not(.pm-mobile-active) .is-working > .session-working-sheen > i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 58%,
+    color-mix(in srgb, var(--pm-orange, var(--brand)) 70%, transparent) 74%,
+    color-mix(in srgb, #fff 85%, var(--pm-gold, var(--brand))) 82%,
+    color-mix(in srgb, var(--pm-gold, var(--brand)) 55%, transparent) 88%,
+    transparent 96%
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  animation: pmWorkingSheen 2.8s linear infinite;
+}
+@keyframes pmWorkingSheen {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not(.pm-mobile-active) .is-working > .session-working-sheen > i { animation: none; }
+}
 
 .priority-section-count {
   margin-left: 6px;

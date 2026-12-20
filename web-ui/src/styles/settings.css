@@ -3388,69 +3388,14 @@
     grid-template-columns: minmax(0, 1fr) !important;
   }
 
-  /* Voice: themed controls, one column, real tap targets. */
-  #settings-modal #settings-panel-voice .voice-settings-form {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  #settings-modal #settings-panel-voice label {
-    display: grid;
-    gap: 6px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-
-  #settings-modal #settings-panel-voice :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
-    width: 100%;
+  #settings-modal .voice-settings-form :is(.sk-input, .sk-select, .sk-seg-btn) {
     min-height: 44px;
-    padding: 9px 12px;
-    border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
-    border-radius: 10px;
-    background: var(--panel-2);
-    color: var(--text);
-    font: inherit;
-    font-size: 15px;
+    font-size: 16px;
   }
-
-  #settings-modal #settings-panel-voice button {
-    min-height: 44px;
-    padding: 9px 14px;
-    border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
-    border-radius: 10px;
-    background: var(--panel-2);
-    color: var(--text);
-    font: inherit;
-    font-size: 14px;
-    font-weight: 600;
-  }
-
-  #settings-modal #settings-panel-voice button.primary,
-  #settings-modal #settings-panel-voice .voice-settings-segmented button.active {
-    border-color: var(--brand);
-    background: var(--brand);
-    color: #fff;
-  }
-
-  #settings-modal #settings-panel-voice .voice-settings-segmented {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-
-  #settings-modal #settings-panel-voice .voice-settings-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-
-  #settings-modal #settings-panel-voice .voice-settings-row > button { flex: 1 1 auto; }
-
-  #settings-modal #settings-panel-voice .voice-settings-delete {
-    color: var(--err);
-  }
+  #settings-modal .voice-settings-mode .sk-seg-btn { flex: 1; font-size: 14px; padding-inline: 4px; white-space: normal; }
+  #settings-modal .voice-settings-mode .sk-seg { display: flex; }
+  #settings-modal .voice-settings-row > button { width: 100%; }
+  #settings-modal [data-input-panel] .vi-actions button { flex: 1 1 auto; }
 }
 
 /* Shared navigation: keep the label readable at high zoom and the active row easy to scan. */

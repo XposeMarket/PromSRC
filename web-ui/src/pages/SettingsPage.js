@@ -1,5 +1,6 @@
 import { requestMobileTutorialReplay, returnFromMobileSettings } from '../settings-return.js';
 import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
+import { combineChatSettings, deviceChatController } from '../settings/chat-device.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
 
 /**
@@ -15,6 +16,7 @@ import { renderContextSelection, wireContextSelection } from '../context-selecti
  */
 
 import { api } from '../api.js';
+import { mountBrain } from '../settings/brain.js';
 import { escHtml, showToast, showConfirm, log } from '../utils.js';
 import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 import { mountSavedAccessSettings } from '../features/secure-access/secure-access-settings.js';
@@ -24,7 +26,7 @@ import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogIte
 import { normalizeAgentVoiceProfile } from '../components/agent-voice-picker.js';
 import { startRedoOnboardingFlow } from '../onboarding/redo-onboarding.js';
 import { showTutorial } from '../onboarding/tutorial-overlay.js';
-import { renderProviderUsageCard } from './HubPage.js';
+import { renderProviderUsageCard } from '../components/provider-usage-card.js';
 import { effortOptions, validEffort, supportsFastSpeed, reasoningCapability } from '../reasoning-capabilities.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
 import { mountInAppBrowserSettings } from '../features/browser-settings/inapp-browser-settings.js';
@@ -579,6 +581,7 @@ function setSettingsTab(tab) {
   // hand off here through openMobileSettings.
   if (tab === 'saved-access') tab = 'security';
   if (tab !== 'security') desktopSavedAccess?.clearDrafts();
+  if (tab !== 'brain') document.querySelector('#settings-modal .bl-root')?.remove();
   if (tab === 'migration') {
     // Keep the old navigation target working while the durable P11-37 flow
     // lives in General. The legacy migration service remains available to
@@ -602,12 +605,12 @@ function setSettingsTab(tab) {
     const main = document.querySelector('#settings-modal .settings-page-main');
     if (main) main.scrollTop = 0;
   }
-  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
+  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', tab === 'brain' || Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
   SETTINGS_PAGE_CONTROLLERS[tab]?.wire?.();
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
-  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'brain', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
   updateDestinationTitle(destination);
   const pendingLoads = [];
   if (isPhoneHandoff()) loadSettingsExtras(tab);
@@ -643,6 +646,7 @@ function setSettingsTab(tab) {
           mountModelsPage(panel, modelsPageDeps());
           pendingLoads.push(loadModelSettings());
         }
+        if (t === 'brain') pendingLoads.push(mountBrain(panel, api));
         if (t === 'voice') pendingLoads.push(loadVoiceSettings());
         if (t === 'agents') pendingLoads.push(loadAgentsTab());
         if (t === 'integrations') pendingLoads.push(loadIntegrationsTab());
@@ -697,13 +701,15 @@ function ensureVoiceSettingsTab() {
   const panel = document.createElement('div');
   panel.id = 'settings-panel-voice';
   panel.style.display = 'none';
-  panel.innerHTML = '<div id="settings-voice-provider-settings"></div>';
+  panel.innerHTML = '<div id="settings-voice-input"></div><div id="settings-voice-provider-settings"></div>';
   if (modelPanel?.parentElement) modelPanel.parentElement.insertBefore(panel, modelPanel.nextSibling);
   else modal.appendChild(panel);
 }
 
 async function loadVoiceSettings() {
   ensureVoiceSettingsTab();
+  const inputHost = document.getElementById('settings-voice-input');
+  if (inputHost) void import('../voice/voice-input-settings.js').then(({mountVoiceInput})=>mountVoiceInput(inputHost)).catch(()=>{inputHost.textContent='Device audio controls are unavailable. Reopen Settings to retry.';});
   const container = document.getElementById('settings-voice-provider-settings');
   await mountVoiceProviderSettings(container, {
     request: api,
@@ -3657,6 +3663,7 @@ function loadSettingsExtras(tab) {
 
 function closeSettings() {
   if (keepSettingsDraft()) return false;
+  document.querySelector('#settings-modal .bl-root')?.remove();
   // Navigate while Settings still covers the document; never paint desktop.
   if (returnFromMobileSettings(window.location)) return;
   setSettingsSaveFeedback();
@@ -6024,6 +6031,7 @@ let amdDefaultTemplateId = '';
 // ─── Rebuilt pages: one save bar per page ─────────────────────────────────
 // Each rebuilt page reports its unsaved changes; the bar at the bottom of the
 // settings column saves or discards them through that page's existing code.
+import { createReadingController } from '../settings/reading.js';
 const SETTINGS_PAGE_CONTROLLERS = {
   models: { changes: modelsChanges, note: modelsSaveNote, save: saveModelsPage, discard: discardModelsPage },
   pairing: createFieldPageController('settings-panel-pairing', {
@@ -6041,19 +6049,20 @@ const SETTINGS_PAGE_CONTROLLERS = {
   system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
   storage: { changes: () => [] },
   developer: { changes: () => [] },
-  chat: createFieldPageController('settings-panel-chat', {
+  chat: combineChatSettings(createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },
-  }),
+  }), deviceChatController(updateSettingsSaveBar)),
   security: createFieldPageController('settings-panel-security', {
     reload: () => loadSecuritySettings(),
   }),
   // Pages whose settings all apply instantly or through their own editors
   // (agent editor, shortcut list, theme picker): no page save bar, and the old
   // footer Save (which saved nothing there) is hidden.
+  voice: { changes: () => [] },
   agents: { changes: () => [] },
   shortcuts: { changes: () => [] },
-  appearance: { changes: () => [] },
+  appearance: createReadingController(updateSettingsSaveBar),
   // Only the webhook fields; the MCP server form keeps its own "Save server".
   integrations: createFieldPageController('settings-panel-integrations', {
     save: () => saveWebhookSettings({ throwOnError: true }),

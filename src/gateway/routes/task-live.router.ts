@@ -112,13 +112,23 @@ async function deliver(sid: string, f: Frame, input: Input, valid: () => void) {
     } else await backend.click('left', 1, []);
   }
 }
+type LiveAccess = { device: string; covers: (surface: LiveSurface) => boolean };
+const liveSurfaces: readonly LiveSurface[] = ['browser', 'desktop'];
+export function resolveTaskLiveAccess(token: string): LiveAccess | undefined {
+  const pair = verifyDeviceToken(token);
+  if (!pair) return;
+  // The same pairing covers both surfaces when the PC included whole-display access.
+  return { device: pair.id, covers: surface => surface === 'browser' ||
+    (surface === 'desktop' && (pair.desktopLive === true || deviceHasOwnerProvenance(token))) };
+}
+function available(r: LiveRun, access: LiveAccess, surface: unknown): surface is LiveSurface {
+  return ((surface === 'browser' && r.seen.has('browser')) || surface === 'desktop') && access.covers(surface);
+}
 const live = {
   views: taskLiveViews,
   grab,
   deliver,
-  paired: (token: string) => verifyDeviceToken(token)?.id,
-  // Whole-display capture is not isolated to the chat like an in-house tab is.
-  allowDesktop: (token: string) => verifyDeviceToken(token)?.desktopLive === true || deviceHasOwnerProvenance(token),
+  access: resolveTaskLiveAccess,
   privateNow: () =>
     ownerConsentActive() ||
     hasActivePrivateEntry() ||
@@ -144,19 +154,17 @@ export function createTaskLiveRouter(deps = live) {
       return;
     }
     const token = req.get('x-pairing-token') || '',
-      device = deps.paired(token);
-    if (!device) {
+      grant = deps.access(token);
+    if (!grant) {
       res.status(403).json({ error: 'Use the paired phone that started this task.' });
       return;
     }
     const b = req.body || {},
       sid = String(b.sessionId || ''),
       action = req.params.action;
-    const r = deps.views.get(sid, device);
+    const r = deps.views.get(sid, grant.device);
     if (action === 'state') {
-      const surfaces: LiveSurface[] = [];
-      if (r?.seen.has('browser')) surfaces.push('browser');
-      if (r && deps.allowDesktop(token)) surfaces.push('desktop');
+      const surfaces = r ? liveSurfaces.filter(s => available(r, grant, s)) : [];
       res.json(
         r && surfaces.length
           ? {
@@ -174,12 +182,16 @@ export function createTaskLiveRouter(deps = live) {
       res.status(409).json({ error: 'Task ended.' });
       return;
     }
+    const surface = b.surface as LiveSurface;
     const valid = () => {
-      if (deps.paired(token) !== device || deps.views.get(sid, device) !== r)
+      const current = deps.access(token);
+      if (!current || current.device !== grant.device || deps.views.get(sid, current.device) !== r)
         throw new LiveReason('This phone no longer has access to this task.');
       if (deps.privateNow()) throw new LiveReason('Live View is paused during private entry or approval.');
-      if (b.surface === 'desktop' && !deps.allowDesktop(token))
-        throw new LiveReason('This phone is paired, but Desktop Live View is not enabled for it.');
+      if (!available(r, current, surface)) {
+        if (surface === 'desktop') throw new LiveReason('This phone is paired, but Desktop Live View is not enabled for it.');
+        unavailable();
+      }
     };
     try {
       if (action === 'release') {
@@ -189,8 +201,6 @@ export function createTaskLiveRouter(deps = live) {
         return;
       }
       valid();
-      const surface = b.surface as LiveSurface;
-      if (surface !== 'desktop' && (surface !== 'browser' || !r.seen.has('browser'))) unavailable();
       if (action === 'frame') {
         if (busy.has(r)) unavailable();
         busy.add(r);

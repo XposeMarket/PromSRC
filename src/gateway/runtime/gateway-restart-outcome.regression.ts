@@ -151,7 +151,7 @@ async function lifecycleSingleton(): Promise<void> {
   const after = require('../lifecycle') as typeof import('../lifecycle');
   assert.equal(after.hasRegisteredShutdownHook('closeListenersForHandoff'), true, 'require() after an import() still sees the hooks');
   for (const o of ['handoff_aborted', 'spawn_failed']) assert.equal(lifecycle.restartLeftProcessServing(o), true, o);
-  for (const o of ['handoff_started', 'exiting', 'forwarded', undefined]) assert.equal(lifecycle.restartLeftProcessServing(o), false, String(o));
+  for (const o of ['handoff_started', 'exiting', 'forwarded', 'replacement_unconfirmed', undefined]) assert.equal(lifecycle.restartLeftProcessServing(o), false, String(o));
   console.log(`  lifecycle process singleton: OK (duplicate module instance observed: ${duplicated})`);
 }
 

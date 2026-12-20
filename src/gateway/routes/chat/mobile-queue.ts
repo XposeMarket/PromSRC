@@ -29,13 +29,22 @@ function store(): Queue {
   return queue ??= createMobileMainChatQueue(join(dirname(getSessionStorageDirectory()), 'mobile-main-chat-queue.json'));
 }
 
-function eligibleSession(sid: string): boolean {
-  if (!sessionExists(sid)) return false;
+// Returns '' when the chat can hold queued messages, otherwise a user-facing reason.
+// The phone shows this text verbatim, so a refusal names the real cause instead of
+// looking like the gateway lacks the queue route.
+function ineligibleReason(sid: string): string {
+  if (!sessionExists(sid)) return 'This chat is unavailable.';
   const summary = getSessionSummaryById(sid);
   // A just-created mobile chat isn't indexed until its first message is written.
   const session = summary || getSession(sid);
-  return !summary?.settled && !session.settledAt && !session.voiceRoom
-    && (session.channel === 'web' || session.channel === 'mobile');
+  if (summary?.settled || session.settledAt) return 'This chat is settled, so it can’t hold queued messages.';
+  if (session.voiceRoom) return 'Voice rooms can’t hold queued messages.';
+  if (session.channel !== 'web' && session.channel !== 'mobile') return 'Queued messages only work in regular chats, not automation or channel chats.';
+  return '';
+}
+
+function eligibleSession(sid: string): boolean {
+  return !ineligibleReason(sid);
 }
 
 function hasRequest(sid: string, id: string): boolean {
@@ -197,7 +206,8 @@ export function registerMobileMainChatQueue(router: Router, deps: {
     let sid: string;
     try { sid = assertSafeStorageId(req.query.sessionId, 'session id'); }
     catch { res.status(400).json({ error: 'Invalid chat.' }); return; }
-    if (!eligibleSession(sid)) { res.status(404).json({ error: 'This chat is unavailable.' }); return; }
+    const reason = ineligibleReason(sid);
+    if (reason) { res.status(404).json({ error: reason, code: 'chat_unavailable' }); return; }
     try {
       const id = typeof req.query.receiptId === 'string' && isMobileQueueRequestId(req.query.receiptId)
         && store().hasReceipt(sid, req.query.receiptId, deviceId) ? req.query.receiptId : undefined;
@@ -242,7 +252,8 @@ export function registerMobileMainChatQueue(router: Router, deps: {
       const { id, sessionId, action, message, expectedRuntimeId } = req.body || {};
       const sid = assertSafeStorageId(sessionId, 'session id');
       if (isCompactCommand(message) || (manualCompactions.has(sid) && action !== 'delete')) { res.status(409).json({ error: COMPACT_BUSY }); return; }
-      if (!eligibleSession(sid)) { res.status(404).json({ error: 'This chat is unavailable.' }); return; }
+      const reason = ineligibleReason(sid);
+      if (reason) { res.status(404).json({ error: reason, code: 'chat_unavailable' }); return; }
       if (action === 'steer' && isMobileQueueRequestId(id)) {
         const item = store().claim(sid, id);
         if (!item) { res.status(409).json({ error: 'This queued item is no longer steerable.' }); return; }

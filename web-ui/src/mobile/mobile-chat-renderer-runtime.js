@@ -18,7 +18,7 @@ import { swapKeyedTimelineSession } from '../features/chat/timeline/keyed-dom.js
 import { animateThinkingTextSwap, renderThinkingState } from '../utils.js';
 import { mergeMobileBackgroundTraceEntries } from './mobile-background-trace-merge.js';
 import { foldMobileReasoningSummaryGroups, isMobileReasoningSummaryEntry, mobileReasoningSummaryKey, mobileReasoningSummaryTitle, renderMobileReasoningLiveGroup } from './mobile-reasoning-summary-fold.js';
-import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
+import { advanceBackgroundAgentLane, backgroundAgentFollowUpLink, backgroundAgentLaneKey, backgroundAgentLaneRoundState, backgroundAgentLaneSeed, backgroundAgentMessageRoundSnapshot, backgroundAgentRoundOf, backgroundAgentText as _mobileBackgroundText, backgroundAgentWorkIsLaneRound, mergeBackgroundAgentSteerMessages } from '../features/chat/core/background-agent-work.js';
 import { isSteerFrozenRow } from './mobile-restart-continuity.js';
 import { backgroundRecordWithOwnFileChanges, createBackgroundFileChangesLoader } from '../features/chat/core/background-file-changes.js';
 import { agentModelLabel, agentAvatarHtml } from '../components/provider-logo.js';
@@ -1881,7 +1881,11 @@ export function createMobileChatRendererRuntime(context = {}) {
         });
       } catch {}
     }
-    const timelineScroll = captureKeyedScrollState(threadEl, _mobileChatScrollTarget(bodyEl));
+    let timelineScroll = captureKeyedScrollState(threadEl, _mobileChatScrollTarget(bodyEl));
+    if (thread.at(-1)?.streaming && document.documentElement?.dataset?.chatFollow === 'manual' && threadEl.childElementCount) {
+      bodyEl?.__promHoldBottomCancel?.();
+      timelineScroll = {...timelineScroll,nearBottom:false};
+    }
     _captureMobileWorkerDeckViewState(threadEl);
     const openProc = {};
     const closedProc = new Set();
@@ -1954,15 +1958,25 @@ export function createMobileChatRendererRuntime(context = {}) {
       : '';
     // delivery_send rows sit after their turn's trace; when that turn has
     // answer text, paint it as trace row -> deliveries -> answer row.
-    const renderedMessages = buildMobileDeliveryPaintPlan(timeline.paintEntries)
-      .map(({ entry, part }) => (part === 'full'
+    const paintPlan = buildMobileDeliveryPaintPlan(timeline.paintEntries);
+    // Live View mounts its card in this keyed slot so it sits at the bottom of
+    // the live turn's tool stream. The fixed signature keeps the reconcile from
+    // touching the card the slot holds.
+    let liveSlotAfter = -1;
+    paintPlan.forEach(({ entry, part }, i) => {
+      if (part !== 'answer' && _isMobileAssistantMessage(entry.msg) && entry.msg.streaming === true) liveSlotAfter = i;
+    });
+    const renderedMessages = paintPlan
+      .map(({ entry, part }, i) => (part === 'full'
         ? _renderChatMessageHtml(entry.msg, entry.originalIndex, entry.key, entry.signature)
         : _renderChatMessageHtml(
           mobileDeliverySplitMessage(entry.msg, part),
           entry.originalIndex,
           part === 'answer' ? `${entry.key}:answer` : entry.key,
           `${entry.signature}:${part}`,
-        )))
+        )) + (i === liveSlotAfter
+        ? '<div class="pm-task-live-slot" data-pm-row-key="task-live-slot" data-pm-row-signature="task-live-slot"></div>'
+        : ''))
       .join('');
     reconcileKeyedTimelineRows(threadEl, (olderMessagesControl + renderedMessages) || (
       sid === MOBILE_CHAT_SESSION_ID
@@ -3010,6 +3024,7 @@ export function createMobileChatRendererRuntime(context = {}) {
     if (!scrollTarget) return;
     const snap = snapshot || _mobileChatScrollSnapshot(bodyEl);
     const apply = () => {
+      if (!forceBottom && snap.nearBottom && __pmChat.thread?.at(-1)?.streaming && document.documentElement?.dataset?.chatFollow === 'manual') return;
       if (forceBottom || snap.nearBottom) {
         if (!forceBottom && scrollTarget.scrollHeight - scrollTarget.scrollTop
             - scrollTarget.clientHeight > (snap.gap || 0) + 72) return;
@@ -3546,34 +3561,6 @@ function _mobileBackgroundField(msg = {}, name = '') {
   const direct = msg?.[name];
   if (direct !== undefined && direct !== null && direct !== '') return direct;
   return _mobileBackgroundEmbeddedPayload(msg)[name];
-}
-
-function _mobileBackgroundText(...values) {
-  const seen = new Set();
-  const read = (value, depth = 0) => {
-    if (typeof value === 'string') {
-      const text = value.trim();
-      return /^(?:undefined|null|nan|\[object object\])$/i.test(text) ? '' : text;
-    }
-    if (typeof value === 'number' || typeof value === 'boolean') return String(value).trim();
-    if (Array.isArray(value)) {
-      if (depth > 3 || seen.has(value)) return '';
-      seen.add(value);
-      return value.map((item) => read(item, depth + 1)).filter(Boolean).join('\n').trim();
-    }
-    if (!value || typeof value !== 'object' || depth > 3 || seen.has(value)) return '';
-    seen.add(value);
-    for (const key of ['text', 'content', 'reply', 'output', 'result', 'answer', 'finalText', 'finalResult', 'message']) {
-      const nested = read(value[key], depth + 1);
-      if (nested) return nested;
-    }
-    return '';
-  };
-  for (const value of values) {
-    const text = read(value);
-    if (text) return text;
-  }
-  return '';
 }
 
 function _mobileBackgroundEventType(msg = {}) {

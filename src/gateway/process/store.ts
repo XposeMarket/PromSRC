@@ -41,11 +41,7 @@ function isUnfinished(record: ProcessRunRecord): boolean {
   return record.state === 'starting' || record.state === 'running' || record.state === 'exiting';
 }
 
-interface ProcessRunIndexEntry {
-  at: number;
-  sessionId: string;
-  codingSessionId: string;
-}
+import { readIdentities, saveIdentities, type RunIdentity as ProcessRunIndexEntry } from './run-identity';
 
 // Full records stay resident only for the newest runs, unfinished runs and a small
 // recently-opened set. Every other run is indexed (id, start time, chat) and read from disk
@@ -97,6 +93,7 @@ export class ProcessRunStore {
     const previous = this.index.get(record.runId);
     this.index.set(record.runId, {
       at,
+      finalized: !isUnfinished(record),
       sessionId: this.pooledChatId(record.sessionId),
       codingSessionId: this.pooledChatId((record as any).codingSessionId),
     });
@@ -154,7 +151,8 @@ export class ProcessRunStore {
     try {
       const p = this.recordPath(runId);
       if (!fs.existsSync(p)) return null;
-      return JSON.parse(fs.readFileSync(p, 'utf-8')) as ProcessRunRecord;
+      const record = JSON.parse(fs.readFileSync(p, 'utf-8')) as ProcessRunRecord;
+      return record?.runId === runId ? record : null;
     } catch {
       return null;
     }
@@ -165,11 +163,15 @@ export class ProcessRunStore {
     const cached = this.recordCache.get(runId);
     if (cached) return cached;
     const record = this.readRecordFile(runId);
-    if (record?.runId && keep) this.remember(record);
+    if (record && (keep || !this.matches(record))) this.remember(record, keep);
     return record;
   }
 
   /** Diagnostics: runs known to the store, full records held in memory, trim limit and count. */
+  unfinishedRecords(): ProcessRunRecord[] {
+    return Array.from(this.recordCache.values()).filter(isUnfinished);
+  }
+
   residentStats(): { indexed: number; resident: number; limit: number; trims: number } {
     return { indexed: this.index.size, resident: this.recordCache.size, limit: this.residentLimit, trims: this.trimCount };
   }
@@ -257,6 +259,14 @@ export class ProcessRunStore {
     }
   }
 
+  /** A draining supervisor still owns these files. Never serve its initial image forever. */
+  refreshOwnedRecord(runId: string): ProcessRunRecord | null {
+    const record = this.readRecordFile(runId);
+    if (!record || record.runId !== runId) return null;
+    this.remember(record, false);
+    return record;
+  }
+
   loadRecord(runId: string): ProcessRunRecord | null {
     const cached = this.recordCache.get(runId);
     if (cached) {
@@ -268,26 +278,96 @@ export class ProcessRunStore {
     return record;
   }
 
+  private matches(r: ProcessRunRecord, entry = this.index.get(r.runId)): boolean {
+    return !!entry && entry.at === (Date.parse(r.startedAt) || 0) &&
+      entry.sessionId === String(r.sessionId || '').trim() &&
+      entry.codingSessionId === String(r.codingSessionId || '').trim() && entry.finalized === !isUnfinished(r);
+  }
+
+  private async readBatch(names: string[]) {
+    return Promise.all(names.map(async name => {
+      try {
+        const r = JSON.parse(await fs.promises.readFile(path.join(this.recordsDir, name), 'utf8')) as ProcessRunRecord;
+        return typeof r?.runId === 'string' && r.runId && `${safeFileName(r.runId)}.json` === name ? r : null;
+      } catch { return null; }
+    }));
+  }
+
+  private scanStartedAt = Date.now();
+  private async restore(names: string[]): Promise<boolean> {
+    const saved = await readIdentities(this.rootDir, new Set(names));
+    if (!saved) return false;
+    const { rows, removed } = saved;
+    const newest = Array.from(rows.keys()).slice(0, PROCESS_STORE_RESIDENT_NEWEST);
+    const checked: ProcessRunRecord[] = [];
+    for (let i = 0; i < newest.length; i += 32) {
+      const batch = await this.readBatch(newest.slice(i, i + 32).map(id => `${id}.json`));
+      for (const r of batch) {
+        if (!r || !this.matches(r, rows.get(r.runId))) return false;
+        checked.push(r);
+      }
+    }
+    // An externally replaced historical record can change both rank and owner.
+    // Reconcile before publishing any session index; never parse all logs synchronously.
+    const older = Array.from(rows.keys()).slice(newest.length);
+    for (let i = 0; i < older.length; i += 64) {
+      await Promise.all(older.slice(i, i + 64).map(async id => {
+        const stat = await fs.promises.stat(this.recordPath(id)).catch(() => null);
+        if (!stat || Math.max(stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs) >= saved.scannedAt) rows.delete(id);
+      }));
+    }
+    // Publish in readdir order, the order a cold scan inserts runs. The stable sort keeps
+    // that order for equal start times, so warm and cold listRecords(500) cut at the same
+    // run. Unindexed files (unfinished runs, runs newer than the index) are read at their
+    // own position, not appended after every indexed tie. Runs written meanwhile win.
+    let unindexed = 0;
+    for (let i = 0; i < names.length; i += 32) {
+      const chunk = names.slice(i, i + 32);
+      const toRead = chunk.filter(name => !rows.has(name.slice(0, -5)));
+      unindexed += toRead.length;
+      const batch = toRead.length ? await this.readBatch(toRead) : [];
+      const read = new Map(toRead.map((name, k) => [name, batch[k]]));
+      for (const name of chunk) {
+        const entry = rows.get(name.slice(0, -5));
+        if (!entry) {
+          const record = read.get(name);
+          if (record && !this.index.has(record.runId)) this.remember(record, false);
+        } else if (!this.index.has(name.slice(0, -5))) {
+          entry.sessionId = this.pooledChatId(entry.sessionId);
+          entry.codingSessionId = this.pooledChatId(entry.codingSessionId);
+          this.index.set(name.slice(0, -5), entry);
+        }
+      }
+      if (i % 4096 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    this.sortedIds = null;
+    for (const r of checked) if (!this.recordCache.has(r.runId) && this.matches(r)) this.remember(r, false);
+    if (removed + unindexed >= 500) await this.saveIndex();
+    return true;
+  }
+
+  private async saveIndex(): Promise<void> {
+    if (this.index.size < 1000) return;
+    await saveIdentities(this.rootDir, this.sortedOrder().slice(), this.index, this.scanStartedAt);
+  }
+
+  private async scan(names: string[]) {
+    for (let offset = 0; offset < names.length; offset += 32) {
+      const batch = await this.readBatch(names.slice(offset, offset + 32));
+      for (const record of batch) {
+        if (record && !this.index.has(record.runId)) this.remember(record, false);
+      }
+    }
+  }
+
   /** Read historical records without blocking the gateway event loop. */
   prime(): Promise<void> {
     if (this.primePromise) return this.primePromise;
     this.primePromise = (async () => {
       const names = (await fs.promises.readdir(this.recordsDir)).filter((name) => name.endsWith('.json'));
-      // Small batches let health, chat, and WebSocket callbacks run between
-      // parses even when the store has accumulated thousands of terminal runs.
-      for (let offset = 0; offset < names.length; offset += 32) {
-        const batch = await Promise.all(names.slice(offset, offset + 32).map(async (name) => {
-          try {
-            return JSON.parse(await fs.promises.readFile(path.join(this.recordsDir, name), 'utf-8')) as ProcessRunRecord;
-          } catch {
-            return null;
-          }
-        }));
-        // Not a user open: history must not crowd the recently-opened set.
-        for (const record of batch) {
-          if (record?.runId && !this.index.has(record.runId)) this.remember(record, false);
-        }
-      }
+      if (names.length >= 1000 && await this.restore(names)) return;
+      await this.scan(names);
+      await this.saveIndex();
     })();
     return this.primePromise;
   }
@@ -315,7 +395,8 @@ export class ProcessRunStore {
       if (!entry || (entry.sessionId !== sid && entry.codingSessionId !== sid)) continue;
       // Older runs of an open chat are read once, then stay in the recently-opened set.
       const record = this.residentOrRead(id, true);
-      if (!record) continue;
+      if (!record || record.runId !== id || (String(record.sessionId || '').trim() !== sid &&
+          String(record.codingSessionId || '').trim() !== sid)) continue;
       out.push(record);
       if (out.length >= max) break;
     }

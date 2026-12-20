@@ -1448,55 +1448,6 @@ html.pm-session-context-open * {
   background: rgba(255,255,255,.066);
 }
 
-.pm-session-row.pm-session-new {
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-  font-weight: 800;
-  background: var(--pm-orange-soft);
-  border-color: color-mix(in srgb, var(--pm-orange) 22%, transparent);
-}
-.pm-session-row.pm-channel-entry {
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-  font-weight: 800;
-}
-.pm-session-row.pm-channel-entry .pm-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(74,130,209,.12);
-  color: var(--pm-blue);
-}
-.pm-session-row.pm-channel-entry .pm-channel-entry-icon {
-  background: color-mix(in srgb, var(--pm-orange) 13%, transparent);
-  color: var(--pm-orange);
-}
-.pm-session-row.pm-channel-entry .pm-channel-entry-icon svg {
-  width: 16px;
-  height: 16px;
-  display: block;
-  stroke: currentColor;
-}
-.pm-session-row.pm-channel-entry .pm-chev {
-  margin-left: auto;
-  color: var(--pm-muted);
-}
-.pm-session-row.pm-session-new .pm-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--pm-orange);
-  color: #fff;
-}
-.pm-session-row.pm-session-new svg { width: 16px; height: 16px; }
 .pm-session-title {
   font-size: 13px;
   font-weight: 750;
@@ -9423,18 +9374,6 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
 :root[data-theme="dark"] body.pm-mobile-active .pm-drawer .pm-session-state {
   color: var(--p1-gold-light);
 }
-:root[data-theme] body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry {
-  border-width: 1px;
-  border-style: solid;
-}
-:root[data-theme="dark"] body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry {
-  border: 1px solid rgba(109, 90, 43, .24);
-  background: linear-gradient(180deg, rgba(18, 18, 17, .96), rgba(10, 10, 10, .96));
-}
-:root[data-theme="dark"] body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry .pm-channel-entry-icon {
-  background: rgba(214, 183, 94, .08);
-  color: var(--p1-gold);
-}
 :root[data-theme="dark"] body.pm-mobile-active .pm-drawer .pm-session-load-more {
   border-color: rgba(214, 183, 94, .38);
   background: rgba(214, 183, 94, .06);
@@ -9458,8 +9397,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
     radial-gradient(90% 160% at 0% 50%, rgba(214, 183, 94, .13), transparent 52%),
     linear-gradient(180deg, rgba(20, 42, 78, .98), rgba(8, 21, 42, .98));
 }
-:root[data-skin="blue"] body.pm-mobile-active .pm-drawer-item,
-:root[data-skin="blue"] body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry {
+:root[data-skin="blue"] body.pm-mobile-active .pm-drawer-item {
   background: linear-gradient(180deg, rgba(18, 36, 68, .97), rgba(9, 20, 39, .98));
 }
 :root[data-skin="blue"] body.pm-mobile-active .pm-drawer-item:active {
@@ -9491,8 +9429,7 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
     radial-gradient(90% 160% at 0% 50%, rgba(214, 183, 94, .13), transparent 52%),
     linear-gradient(180deg, rgba(40, 22, 72, .98), rgba(20, 9, 38, .98));
 }
-:root[data-skin="purple"] body.pm-mobile-active .pm-drawer-item,
-:root[data-skin="purple"] body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry {
+:root[data-skin="purple"] body.pm-mobile-active .pm-drawer-item {
   background: linear-gradient(180deg, rgba(30, 17, 56, .97), rgba(16, 8, 32, .98));
 }
 :root[data-skin="purple"] body.pm-mobile-active .pm-drawer-item:active {
@@ -15723,13 +15660,11 @@ body.pm-mobile-active .pm-drawer-search-toggle {
 body.pm-mobile-active .pm-drawer-search,
 body.pm-mobile-active .pm-drawer-new-chat,
 body.pm-mobile-active .pm-drawer-item,
-body.pm-mobile-active .pm-drawer .pm-session-row:not(.pm-session-new):not(.pm-channel-entry),
-body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry {
+body.pm-mobile-active .pm-drawer .pm-session-row:not(.pm-session-new):not(.pm-channel-entry) {
   background-image: none !important;
 }
 body.pm-mobile-active .pm-drawer-search,
-body.pm-mobile-active .pm-drawer .pm-session-row:not(.pm-session-new):not(.pm-channel-entry),
-body.pm-mobile-active .pm-drawer .pm-session-row.pm-channel-entry {
+body.pm-mobile-active .pm-drawer .pm-session-row:not(.pm-session-new):not(.pm-channel-entry) {
   background-color: var(--pm-bg) !important;
 }
 body.pm-mobile-active .pm-drawer-new-chat {

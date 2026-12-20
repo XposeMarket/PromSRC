@@ -1991,8 +1991,8 @@ function renderSubagentUnifiedDesktopChat(agent) {
       voiceAction: "toggleUnifiedDesktopComposerDictation('subagent-chat-input', this)",
       sendAction: busy ? `abortSubagentChat(${agentArg})` : `sendSubagentChat(${agentArg})`,
       fileInputOnChange: `onSubagentChatFilesChosen(${agentArg}, this)`,
-      inputAttributes: `onpaste="handleSubagentChatPaste(event, ${agentArg})" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendSubagentChat(${agentArg});}"`,
-      footerHint: 'Enter to send · Shift+Enter for newline',
+      inputAttributes: `onpaste="handleSubagentChatPaste(event, ${agentArg})" onkeydown="if(window.pmSendsChat(event)){event.preventDefault();sendSubagentChat(${agentArg});}"`,
+      footerHint: document.documentElement.dataset.chatSend === 'modifier' ? 'Ctrl/⌘+Enter to send · Enter for a new line' : 'Enter to send · Shift+Enter for newline',
       queueBadgeId: 'subagent-chat-queue-badge',
       queueCount: getSubagentChatQueue(agent.id).length,
       footerExtraMarkup: renderSubagentReasoningTrigger(agent),
@@ -2793,7 +2793,7 @@ function abortSubagentRunRecovery(taskId) {
 }
 
 function handleSubagentRunRecoveryKeydown(event, agentId, taskId) {
-  if (event.key !== 'Enter' || event.shiftKey) return;
+  if (!sendsChat(event)) return;
   event.preventDefault();
   sendSubagentRunRecovery(agentId, taskId);
 }
@@ -2887,17 +2887,18 @@ function updateSubagentRunRecoveryFileLabel(taskId) {
   refreshSubagentRunComposerState(id);
 }
 
-function startSubagentDesktopVoice(agentId) {
+async function startSubagentDesktopVoice(agentId) {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
     showToast('Voice unavailable', 'This browser does not expose speech recognition for desktop subagent chat.', 'warning');
     return;
   }
   const btn = document.getElementById('subagent-chat-voice-button');
+
   try {
     const recognition = new SpeechRecognition();
     let finalTranscript = '';
-    recognition.lang = navigator.language || 'en-US';
+    recognition.lang = voiceInput.language();
     recognition.interimResults = true;
     recognition.continuous = false;
     recognition.onstart = () => {
@@ -2929,7 +2930,7 @@ function startSubagentDesktopVoice(agentId) {
       subagentDesktopVoiceTargetAgentId = agentId;
       sendSubagentChat(agentId);
     };
-    recognition.start();
+    await voiceInput.startRecognition(recognition);
   } catch (err) {
     btn?.classList.remove('recording');
     showToast('Voice error', err?.message || 'Could not start speech recognition.', 'error');
@@ -3999,6 +4000,8 @@ window.openScheduleOwnerAgent = openScheduleOwnerAgent;
 window.closeSubagentDetail = closeSubagentDetail;
 window.closeUnifiedSubagentChat = closeUnifiedSubagentChat;
 window.switchSubagentTab = switchSubagentTab;
+import { sendsChat } from '../features/chat/composer-keys.js';
+window.pmSendsChat = sendsChat;
 window.sendSubagentChat = sendSubagentChat;
 window.abortSubagentChat = abortSubagentChat;
 window.startSubagentDesktopVoice = startSubagentDesktopVoice;
@@ -4057,3 +4060,5 @@ window.saveSubagentHbConfig = saveSubagentHbConfig;
 window.saveSubagentHbMd = saveSubagentHbMd;
 window.reloadSubagentHb = reloadSubagentHb;
 window.tickSubagentHbFromDetail = tickSubagentHbFromDetail;
+
+import { voiceInput } from '../voice/voice-input.js';

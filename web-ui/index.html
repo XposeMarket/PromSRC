@@ -123,7 +123,12 @@
       ]);
     };
     const purifierReady = loadExternalScript('vendor/dompurify/purify.min.js');
-    const markedReady = purifierReady.then(() => loadExternalScript('vendor/marked/marked.min.js'));
+    const markedReady = purifierReady.then(() => loadExternalScript('vendor/marked/marked.min.js'))
+      .then((result) => {
+        // Same signal as mobile: provisional chat markdown rebuilds in place.
+        try { window.dispatchEvent(new CustomEvent('prometheus:markdown-ready', { detail: result })); } catch {}
+        return result;
+      });
     window.__PROM_EXTERNAL_LIBS_READY = Promise.allSettled([
       purifierReady,
       markedReady,
@@ -168,7 +173,7 @@
     window.__PROM_LOAD_SETTINGS = makeModuleLoader(() => import('./src/pages/SettingsPage.js'));
     window.__PROM_LOAD_CONNECTIONS = makeModuleLoader(() => import('./src/pages/ConnectionsPage.js'));
 
-    const SETTINGS_TABS = ['system', 'appearance', 'heartbeat', 'search', 'credentials', 'security', 'migration', 'models', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+    const SETTINGS_TABS = ['system', 'appearance', 'heartbeat', 'search', 'credentials', 'security', 'migration', 'models', 'brain', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
 
     // Keep the settings shell interactive while the full controller is loading.
     // This is also a graceful fallback if one of the controller's dependencies
@@ -2188,7 +2193,7 @@
   <div class="sidebar-fixed">
     <div class="sidebar-top">
       <div class="brand" onclick="toggleSidebar()" style="cursor:pointer;transition:opacity 0.2s" onmouseover="this.style.opacity='0.8'" onmouseout="this.style.opacity='1'" title="Toggle sidebar">
-        <div class="logo"><svg aria-hidden="true" viewBox="0 0 55 46"><path fill="currentColor" fill-rule="evenodd" d="M2 3H20C39 3 39 31 20 31H10V43H2ZM10 10V24H19.7C29 24 29 10 19.7 10Z M34 13L45 3H52V43H44V14L37 20Z"/></svg></div><span class="p1-name">Prometheus One</span>
+        <svg class="p1-ligature" role="img" aria-label="Prometheus One" viewBox="0 0 55 46"><path fill="currentColor" fill-rule="evenodd" d="M2 3H20C39 3 39 31 20 31H10V43H2ZM10 10V24H19.7C29 24 29 10 19.7 10Z M34 13L45 3H52V43H44V14L37 20Z"/></svg>
       </div>
       <div class="sidebar-top-actions" aria-label="Sidebar controls">
         <button class="sidebar-header-btn" id="sidebarSearchToggle" onclick="toggleSidebarSearch(event)" aria-label="Open search" aria-expanded="false" title="Search chats">
@@ -2569,6 +2574,7 @@
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06A2 2 0 1 1 7.04 4.3l.06.06A1.65 1.65 0 0 0 8.92 4a1.65 1.65 0 0 0 1-1.51V2a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.32.48.99 1.51 1H21a2 2 0 1 1 0 4h-.09c-1.03.01-1.37.68-1.51 1Z"/></svg>
               </button>
               <span id="voice-settings-popover" class="voice-settings-popover" hidden>
+                <span data-spoken-model hidden></span>
                 <label id="voice-speed-label">Speed <select id="realtime-voice-speed-select" onchange="onRealtimeVoiceSpeedChanged()"><option value="1.1">1.1x</option></select></label>
                 <label id="voice-narration-label">Narration <select id="realtime-narration-mode-select" onchange="onRealtimeNarrationModeChanged()"><option value="quiet">Quiet</option><option value="milestones">Milestones</option></select></label>
                 <label id="realtime-listen-label">Realtime permissions <select id="realtime-listen-mode-select" onchange="onRealtimeListenModeChanged()"><option value="auto_send">Always listening</option><option value="confirm_send">Listen, don't send</option><option value="hold_space">Hold Space to talk</option></select></label>
@@ -3742,6 +3748,7 @@
         <button type="button" id="settings-tab-notifications" class="settings-tab-item" data-settings-hint="Reply alerts, summaries and links" data-settings-search="notifications alerts channel summary link mobile desktop reply" onclick="setSettingsTab('notifications')"><span class="settings-nav-icon" data-settings-nav-icon="bell" aria-hidden="true"></span><span>Notifications</span></button>
 
         <div class="settings-nav-group-label">Intelligence</div>
+        <button type="button" id="settings-tab-brain" class="settings-tab-item" data-settings-hint="Review learning and owner decisions" data-settings-search="brain learning memory skills workflow review" onclick="setSettingsTab('brain')"><span class="settings-nav-icon" data-settings-nav-icon="zap" aria-hidden="true"></span><span>Brain</span></button>
         <button id="settings-tab-models" class="settings-tab-item" data-settings-hint="Defaults, reasoning and roles" data-settings-search="models ai providers reasoning effort speed by role defaults" onclick="setSettingsTab('models')"><span class="settings-nav-icon" data-settings-nav-icon="grid" aria-hidden="true"></span><span>Models &amp; providers</span></button>
         <button id="settings-tab-agents" class="settings-tab-item" data-settings-hint="Subagents and their defaults" data-settings-search="agents subagents" onclick="setSettingsTab('agents')"><span class="settings-nav-icon" data-settings-nav-icon="users" aria-hidden="true"></span><span>Agents</span></button>
         <button id="settings-tab-heartbeat" class="settings-tab-item" data-settings-hint="Heartbeat timing and instructions" data-settings-search="heartbeat automation interval timer" onclick="setSettingsTab('heartbeat')"><span class="settings-nav-icon" data-settings-nav-icon="activity" aria-hidden="true"></span><span>Automation</span></button>
@@ -3883,13 +3890,14 @@
 
       </div>
       <div id="settings-panel-chat" class="settings-system-panel" style="display:none">
+        <section class="settings-section" id="chat-device-options" data-sk-instant></section>
         <section class="settings-section">
-          <div class="settings-section-heading"><h2>Sending messages</h2></div>
+          <div class="settings-section-heading"><h2>Sending messages · All devices on this Prom</h2></div>
           <div class="settings-section-panel">
             <div class="settings-row settings-busy-composer-row">
               <div class="settings-row-copy">
                 <label class="settings-row-label" for="settings-busy-composer-mode">When I send a message while Prom is working</label>
-                <div class="settings-row-help">Queue it for the next turn or steer the current one. Ctrl+Enter (⌘+Enter on Mac) does the opposite for one message.</div>
+                <div class="settings-row-help">Queue it for the next turn or steer the current one. To do the opposite once, use Ctrl/⌘+Enter, or Ctrl/⌘+Shift+Enter if you send with Ctrl/⌘+Enter.</div>
               </div>
               <select disabled id="settings-busy-composer-mode" class="settings-row-select">
                 <option value="queue">Keep queued (default)</option>
@@ -3946,6 +3954,7 @@
           <div id="appearance-active-theme" class="appearance-active-theme" role="status" aria-live="polite"></div>
         </section>
 
+        <section id="reading-settings" class="settings-section" hidden></section>
         <section class="settings-section appearance-tools-section">
           <div class="settings-section-heading">
             <h2>Theme tools</h2>
@@ -4294,6 +4303,7 @@
       </div>
     </div>
 
+    <div id="settings-panel-brain" style="display:none;padding:16px"></div>
     <div id="settings-panel-models" class="settings-models-page" style="display:none;padding:14px 16px">
       <!-- The Models page (#settings-models-v2, web-ui/src/settings/models-page.js) is a view over
            these controls. They stay mounted and hidden: every save still reads them unchanged. -->

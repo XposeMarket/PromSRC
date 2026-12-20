@@ -354,11 +354,118 @@ try {
   assert.equal(legacyStore.sanitizePersistedState().changed, true);
   assert.equal(fs.readFileSync(path.join(legacyRoot, 'registry.json'), 'utf8').includes(secret), false);
 
+  // One verified registry spans workspace stores but not imports or failures.
+  {
+  const file = path.join(legacyRoot, 'registry.json');
+  const other = createResourceStore({ rootDir: legacyRoot, workspacePath: workspace });
+  let scans = 0;
+  for (const target of [legacyStore, other]) {
+    const original = target.sanitizePersistedState.bind(target);
+    target.sanitizePersistedState = () => { scans++; return original(); };
+  }
+  const brief = [{ content: 'https://example.org/brief' }];
+  for (let i = 0; i < 6; i++) {
+    const target = i % 2 ? other : legacyStore;
+    assert.equal(target.migrateLegacyHistory(`agent_${i}`, brief).attached, 1);
+    target.flushSync();
+  }
+  assert.equal(scans, 0, 'explicit cleanup already validated this generation');
+  other.sanitizePersistedState();
+  assert.equal(scans, 1, 'explicit maintenance never skips');
+  const clean = fs.readFileSync(file, 'utf8');
+  const stamp = fs.statSync(file);
+  const imported = clean.replace('Legacy secret source', 'Bearer imported_test');
+  assert.equal(imported.length, clean.length);
+  assert.notEqual(imported, clean);
+  fs.writeFileSync(`${file}.import`, imported);
+  fs.utimesSync(`${file}.import`, stamp.atime, stamp.mtime);
+  fs.renameSync(`${file}.import`, file);
+  assert.equal(other.migrateLegacyHistory('after_import', brief).attached, 1);
+  other.flushSync();
+  assert.equal(scans, 2);
+  assert.ok(!fs.readFileSync(file, 'utf8').includes('imported_test'));
+  const saved = fs.readFileSync(file);
+  fs.writeFileSync(file, '{');
+  assert.equal(other.migrateLegacyHistory('retry_scan', brief).attached, 0);
+  assert.equal(fs.readFileSync(file,'utf8'), '{');
+  fs.writeFileSync(file, saved);
+  assert.equal(other.migrateLegacyHistory('retry_scan', brief).attached, 1);
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => { if (to === file) throw new Error('test lock'); rename(from, to); };
+    assert.throws(() => other.migrateLegacyHistory('retry_write', brief), /test lock/);
+  } finally { fs.renameSync = rename; }
+  const priorScans = scans;
+  assert.equal(legacyStore.migrateLegacyHistory('retry_write', brief).attached, 1);
+  assert.equal(scans, priorScans + 1, 'failed publication invalidates proof');
+  legacyStore.flushSync();
+  }
+
   const telemetryNames = new Set(store.getTelemetry().map((event) => event.event));
   for (const name of ['attach', 'read', 'cache_hit', 'cache_miss', 'relevance', 'detach', 'delete', 'version_created'] as const) {
     assert.ok(telemetryNames.has(name), `missing telemetry event: ${name}`);
   }
 
+  // Drive the actual scheduled callback without waiting for backoff. Keep
+  // real disk writes; inject only the Windows replacement failure.
+  const dir = path.join(root, 'locked');
+  const registry = path.join(dir, 'registry.json');
+  const locked = createResourceStore({ rootDir: dir, workspacePath: workspace });
+  const peer = createResourceStore({ rootDir: dir, workspacePath: workspace });
+  const originalTimer = global.setTimeout;
+  const rename = fs.renameSync;
+  const timers: Array<{ run: () => void; delay: number }> = [];
+  const paths = new Set<string>();
+  let blocked = true;
+  try {
+    global.setTimeout = ((run: () => void, delay: number) => {
+      timers.push({ run, delay });
+      return { unref() {} };
+    }) as unknown as typeof setTimeout;
+    fs.renameSync = (from, to) => {
+      if (to === registry && blocked) {
+        paths.add(String(from));
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      }
+      rename(from, to);
+    };
+    locked.registerArtifact('lock', { id: 'one', title: 'First' });
+    timers.shift()!.run();
+    peer.registerArtifact('lock', { id: 'two', title: 'Second' });
+    assert.equal(timers.length, 1);
+    blocked = false;
+    timers.shift()!.run();
+    assert.equal(JSON.parse(fs.readFileSync(registry, 'utf8')).resources.length, 2);
+    blocked = true;
+    peer.registerArtifact('lock', { id: 'three', title: 'Third' });
+    for (const delay of [1500, 500, 1000, 2000, 4000]) {
+      const timer = timers.shift()!;
+      assert.equal(timer.delay, delay);
+      timer.run();
+    }
+    // Out of fast retries: the edit is now in verified recovery and replay
+    // continues in the background instead of going quiet.
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 1000);
+    assert.equal(fs.readdirSync(dir).filter(name => /^\.registry-pending-[0-9a-f-]{36}$/.test(name)).length, 1);
+    assert.equal(paths.size, 6);
+    assert.throws(() => locked.flushSync(), /locked/);
+    assert.ok(!fs.readdirSync(dir).some(name => name.endsWith('.tmp')));
+    blocked = false;
+    const previous = fs.readFileSync(registry, 'utf8');
+    fs.writeFileSync(registry, previous + ' ');
+    // An outside rewrite without a new commitId no longer strands the edit:
+    // replay merges it on top and keeps everything the outside writer had.
+    timers.shift()!.run();
+    const merged = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    for (const id of JSON.parse(previous).resources.map((r: any) => r.id)) assert.ok(merged.resources.some((r: any) => r.id === id));
+    assert.equal(merged.links.filter((l: any) => l.threadId === 'lock').length, 3);
+    assert.equal(merged.resources.length, JSON.parse(previous).resources.length + 1);
+    assert.ok(!fs.readdirSync(dir).some(name => /^\.registry-pending-[0-9a-f-]{36}$/.test(name)));
+  } finally {
+    global.setTimeout = originalTimer;
+    fs.renameSync = rename;
+  }
   console.log('resource-store regression: ok');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
