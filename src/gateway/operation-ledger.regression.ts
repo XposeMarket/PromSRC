@@ -53,6 +53,13 @@ async function main(): Promise<void> {
     await restarted.execute(mergeInput, async () => { merges++; return { result: 'merged', error: false }; });
     check(() => assert.equal(merges, 2));
     check(() => assert.match(restarted.refusal(mergeInput)!, /Already executed/, 'the successful merge still dedupes'));
+    // A dispatch that THROWS the refusal (registered connector tools, Dec 19 2026) is settled the same way.
+    const thrownInput = { ...mergeInput, args: { ...mergeInput.args, pr_number: 1316 } };
+    await assert.rejects(restarted.execute(thrownInput, async () => { throw new Error('GitHub API error 405: {"message":"Required status check \\"verify\\" is expected."}'); }));
+    check(() => assert.equal(restarted.refusal(thrownInput), undefined, 'a thrown 405 does not hold the retry'));
+    const thrownTransport = { ...mergeInput, args: { ...mergeInput.args, pr_number: 1317 } };
+    await assert.rejects(restarted.execute(thrownTransport, async () => { throw new Error('socket hang up'); }));
+    check(() => assert.match(restarted.refusal(thrownTransport)!, /previous attempt returned an error \(socket hang up\)/, 'a thrown transport error stays held as uncertain'));
     const single = 'connector_github_comment';
     for (const text of ['Tool execution failed: GitHub API error 422: Validation Failed', 'Error: GitHub API error 403: forbidden', 'GitHub API error 409: conflict', 'Error: GitHub API error 429: rate limited', 'GitHub API error 404: not found']) {
       check(() => assert.equal(isDefiniteRemoteRefusal(single, text), true, text));
