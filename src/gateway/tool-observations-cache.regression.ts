@@ -50,6 +50,10 @@ async function main(): Promise<void> {
     });
     assert.deepEqual(shellObservation.pathsTouched, ['ISSUES.md'], 'paths_touched must contain explicit path fields only');
     const shellSummary = observations.formatToolStateSummaryForContext([shellObservation]);
+    const failedSummary = observations.formatToolStateSummaryForContext([{ ...shellObservation, status: 'error' }]);
+    assert.match(failedSummary, /recent_errors:/);
+    assert.doesNotMatch(failedSummary, /noteworthy_recent:/);
+
     assert.match(shellSummary, /paths_touched: ISSUES\.md/);
     assert.doesNotMatch(shellSummary, /Add-Content|full PowerShell body/);
     const shellObservations = observations.formatToolObservationsForContext([shellObservation]);

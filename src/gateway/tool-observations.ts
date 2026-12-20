@@ -1065,8 +1065,11 @@ export function formatToolStateSummaryForContext(observations: ToolObservation[]
     .slice(0, 5)
     .map(([tool, info]) => `${tool} ${info.calls}x${info.errors ? `/${info.errors}err` : ''}${info.tokens ? ` ${formatCompactNumber(info.tokens)}tok` : ''}`);
 
+  // Keep the complete error count, but render each recent failure once.
+  const recentErrors = errors.slice(-4);
+  const shownErrors = new Set(recentErrors.map(obs => obs.id));
   const noteworthy = sorted
-    .filter(shouldShowObservationInSummary)
+    .filter(obs => !shownErrors.has(obs.id) && shouldShowObservationInSummary(obs))
     .slice(-maxObservations)
     .map(summarizeObservationForState);
 
@@ -1082,7 +1085,7 @@ export function formatToolStateSummaryForContext(observations: ToolObservation[]
     artifacts.length ? `artifacts: ${artifacts.join('; ')}` : '',
     rawRefs ? `raw_results: ${rawRefs} oversized result(s) saved out-of-band; use raw refs/tool observation API only if exact payload is needed.` : '',
     latest ? `latest: #${latest.stepNum} ${latest.toolName} ${latest.status}` : '',
-    errors.length ? 'recent_errors:\n' + errors.slice(-4).map(summarizeObservationForState).join('\n') : '',
+    errors.length ? 'recent_errors:\n' + recentErrors.map(summarizeObservationForState).join('\n') : '',
     noteworthy.length ? 'noteworthy_recent:\n' + noteworthy.join('\n') : '',
   ].filter(Boolean);
 

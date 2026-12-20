@@ -1,5 +1,8 @@
 # 03 — Prompt assembly and context flow
 
+> Draft against 022340bc0: on subsequent default interactive turns `selectProjectProfile` indexes unrelated labelled USER.md project facts only for one explicit, consistent project. Ambiguity, recall and cross-project requests retain the full profile. Storage, first turn, workers and compaction are unchanged. `detectVisualOutputIntent` checks continuation language before inheriting a visual. Packet formatting omits exact repeated progress suffixes and observations render recent errors once.
+
+
 > Last verified: 2026-10-07 against PromSRC a48712ccc · **Owner area:** `src/gateway/prompt-context.ts`, `src/gateway/context/`, `src/runtime/`, `src/config/`
 > **Read this when:** changing system-prompt composition, injected workspace memory, model capability context, context budgets, execution-mode behavior, or continuity/compaction.
 

@@ -224,7 +224,8 @@ export function formatTurnContextPacketForPrompt(packet: TurnContextPacket): str
     formatList('Decisions', packet.decisions),
     formatList('Completed actions', packet.completedActions),
     packet.toolState ? `Tool state:\n${packet.toolState}` : '',
-    packet.progressState ? `Progress state:\n${packet.progressState}` : '',
+    packet.progressState && !`\n${packet.completedActions.join('\n')}`.endsWith(`\n${packet.progressState}`)
+      ? `Progress state:\n${packet.progressState}` : '',
     formatList('Uncertainties', packet.uncertainties),
     formatList('Pending tasks', packet.pendingTasks),
     packet.abortReason ? `Abort reason: ${packet.abortReason}` : '',

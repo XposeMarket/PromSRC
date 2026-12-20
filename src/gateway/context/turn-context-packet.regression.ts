@@ -21,6 +21,9 @@ const base = buildTurnContextPacket({
 });
 
 assert.equal(base.status, 'aborted');
+assert.doesNotMatch(formatTurnContextPacketsForPrompt([{ ...base, progressState: 'read_file: ok' }]), /Progress state:/);
+assert.match(formatTurnContextPacketsForPrompt([{ ...base, progressState: 'Independent progress' }]), /Independent progress/);
+
 assert.match(formatTurnContextPacketsForPrompt([base]), /Reasoning\/decision summary/);
 assert.match(formatTurnContextPacketsForPrompt([base]), /Verify the interrupted boundary/);
 assert.equal((base as any).thinking, undefined, 'private thinking must not be persisted in a working packet');
