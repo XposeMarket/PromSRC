@@ -43,6 +43,21 @@ const policy = voicePolicy({ chatBackedVoice: true, tools: [...channelTools].map
     add('Expired', 'paused'); tick(110000);
     add('Lost', 'complete'); conn.dc.readyState = 'closed'; tick(8000);
     assert.equal(audio.length, 3);
+    const spoken = [];
+    const bridge = { sessionId: 'call', voicePolicy: policy, transport: 'codex_app_server', dc: { readyState: 'open' } };
+    const speak = (_, text) => spoken.push(text);
+    queueMilestone(bridge, { taskId: 'job', sessionId: 'call', timestamp: time, kind: 'complete' }, () => true, () => false, speak);
+    tick(8000); await Promise.resolve();
+    let accept;
+    commitSpeech(bridge, { item_id: 'order' }, 'Check it');
+    submitSpeech({ conn: bridge, sessionId: 'call', current: () => true, intent: 'request', speak, output() {}, submit: (_, opts) => { accept = opts.onVoiceEvent; } });
+    const ids = { streamId: 's', clientRequestId: 'spoken:order' };
+    accept({ ...ids, type: 'ui_preflight' });
+    accept({ ...ids, type: 'voice_result', requestId: ids.clientRequestId, assistantId: 'assistant:spoken:order', sessionId: 'call', text: 'Here is your answer.' });
+    assert.deepEqual(spoken, ['One task finished.']);
+    observeSpeech(bridge, { type: 'response.done' });
+    await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(spoken, ['One task finished.', 'Here is your answer.']);
   } finally {
     Date.now = original.now; globalThis.setTimeout = original.setTimeout; globalThis.clearTimeout = original.clearTimeout;
   }

@@ -1774,7 +1774,7 @@ void main() {
   };
   const _speakVoiceWorkerAlert = async (update) => {
     await _waitForVoiceWorkerOutputIdle();
-    if (context.__pmRealtimeAgent.conn?.voicePolicy || context.__pmRealtimeAgent.quiet.active || context.__pmVoice.settings?.wakeGateActive) return;
+    if (context.__pmRealtimeAgent.conn?.voicePolicy) return;
     const text = String(update?.text || '').trim();
     if (!text) return;
     const connection = context.__pmRealtimeAgent?.conn;
@@ -1788,6 +1788,7 @@ void main() {
             '[BACKGROUND_WORKER_UPDATE]',
             JSON.stringify(update).slice(0, 7000),
             'Give the user a natural operational update. Explain what was established, what is happening now, and any failure or recovery in plain language. Do not recite tool names or raw status fields. For completion, include the actual outcome. For a pause, clearly say what needs attention.',
+            'This alert is allowed while wake-phrase quiet mode is active. Speak it without changing or disabling that quiet mode.',
             '[/BACKGROUND_WORKER_UPDATE]',
           ].join('\n') }],
         },

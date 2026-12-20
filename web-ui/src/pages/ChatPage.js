@@ -47592,7 +47592,7 @@ async function waitForDesktopVoiceOutputIdle(timeoutMs = 90000) {
 
 async function speakDesktopVoiceWorkerAlert(update) {
   await waitForDesktopVoiceOutputIdle();
-  if (voiceAgentRealtimeConnection?.voicePolicy || voiceAgentRealtimeQuiet.active || realtimeWakeGate?.active) return;
+  if (voiceAgentRealtimeConnection?.voicePolicy) return;
   const text = String(update?.text || '').trim();
   if (!text) return;
   if (wantsVoiceAgentRealtimeMode()) {
@@ -47607,7 +47607,7 @@ async function speakDesktopVoiceWorkerAlert(update) {
           '[BACKGROUND_WORKER_UPDATE]',
           JSON.stringify(update).slice(0, 7000),
           'Give the user a natural operational update. Explain what was established, what is happening now, and any failure or recovery in plain language. Do not recite tool names or raw status fields. For completion, include the actual outcome. For a pause, clearly say what needs attention.',
-
+          'This alert is allowed while wake-phrase quiet mode is active. Speak it without changing or disabling that quiet mode.',
           '[/BACKGROUND_WORKER_UPDATE]',
         ].join('\n') }],
       },
