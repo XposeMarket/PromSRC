@@ -3,7 +3,6 @@ import { mobileNavTabs, mobileDrawerItems } from './mobile-data.js';
 import { ensureMobileShellStyles } from './mobile-style-owners.js';
 import { initMobileStatusBarTheme } from './mobile-status-bar-theme.js';
 import { timeAgo } from '../utils.js';
-import { attentionLabel } from '../features/chat/thread-attention.js';
 import { canvasDocumentStyle, isCanvasMarkdown, renderCanvasMarkdown } from './mobile-canvas-markdown.js';
 import { installGalleryTouch } from '../cards/gallery-touch.js';
 let shareFileCache, shareOrDownloadFile;
@@ -2685,7 +2684,7 @@ async function _localSessionSearchFallback(loadSessions, query) {
 }
 
 function _sessionStateMeta(session) {
-  if (session?.needsYou === true) return { activeRun: false, unread: false, stateClass: ' is-needs-you', stateName: 'needs-you', stateLabel: `<span class="pm-session-state">${escapeHtml(attentionLabel(session.attentionReason) || 'Needs you')}</span>` };
+  if (session?.needsYou === true) return { activeRun: false, unread: false, stateClass: ' is-needs-you', stateName: 'needs-you', stateLabel: `<span class="pm-session-state">${session.attentionReason === 'question' ? 'Question' : session.attentionReason === 'approval' ? 'Approval' : session.attentionReason === 'failed' ? 'Failed' : 'Needs you'}</span>` };
   const cachedState = _drawerSessionStateView(session);
   const activeRun = cachedState.activeRun;
   const unread = cachedState.mobileUnread === true && !activeRun;
