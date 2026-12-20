@@ -81,8 +81,8 @@ assert.match(chatPage, /applyBusyComposerHint\(\{ sendBtn, input, busy: window\.
 // menu's default availability check relies on the busy Send label.
 const mobile = read('mobile/mobile-chat-page-runtime.js');
 assert.match(mobile, /const steer = await shouldSteerBusySend\(options\.busyAction, sessionBusy && stillInChat\(\)/);
-assert.match(mobile, /sendMessage\(text, \{ selectedSkillIds, selectedSkillRefs, busyAction: form\.dataset\.busyAction \}\)/);
-assert.match(mobile, /installMobileSendHoldMenu\(\{ sendBtn, gatewayFetch:/);
+assert.match(mobile, /sendMessage\(text, \{ selectedSkillIds, selectedSkillRefs, busyAction: form\.dataset\.busyAction, onPrepared: finishComposerSend \}\)/);
+assert.match(mobile, /installMobileSendHoldMenu\(\{ sendBtn, stopUntil: \(\) => __pmChat\.stopSoftLockUntil, gatewayFetch:/);
 assert.match(mobile, /shouldSubmitQuestion \? 'Submit answer' : shouldAbort \? 'Stop' : shouldVoice \? 'Start voice mode' : sessionBusy \? 'Queue message'/);
 assert.match(read('mobile/mobile-send-hold-menu.js'), /BUSY_SEND_LABEL = 'Queue message'/);
 console.log('PASS: desktop busy send honors Ctrl/Cmd+Enter override in both modes; mobile wiring present.');

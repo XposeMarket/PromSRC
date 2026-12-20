@@ -17,13 +17,36 @@
 #settings-modal :is(.sk-pick, .sk-select) { border-radius: var(--settings-small); }
 #settings-modal .settings-runtime-panel { padding-inline: var(--settings-inset); }
 #settings-modal :is(.settings-onboarding-panel, .settings-agents-directory-panel, .settings-agent-profile-panel) { padding: var(--settings-gap) var(--settings-inset); gap: var(--settings-inset); }
-#settings-modal .voice-settings-root { gap: var(--settings-section); }
+#settings-modal .voice-settings-root { margin-top: var(--settings-section); overflow-wrap: anywhere; }
 #settings-modal .voice-settings-root h3 { margin: 0 0 var(--settings-small); }
 #settings-modal .voice-settings-provider-list { display: grid; gap: var(--settings-small); }
-#settings-modal .voice-settings-provider { padding: var(--settings-gap) var(--settings-inset); gap: var(--settings-small); border-radius: var(--pm-radius-card, 12px); background: var(--panel-2); }
+#settings-modal :is(.voice-settings-provider, .voice-settings-form) {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-gap);
+  padding: var(--settings-gap) var(--settings-inset);
+}
+#settings-modal .voice-settings-provider { gap: var(--settings-small); }
+#settings-modal :is(.voice-settings-provider > div:first-child, .voice-settings-provider-meta, .voice-settings-row) {
+  display: flex; gap: var(--settings-small); flex-wrap: wrap; align-items: center;
+}
 #settings-modal .voice-settings-provider a { color: var(--brand); }
-#settings-modal .voice-settings-form { gap: var(--settings-gap); }
-#settings-modal .voice-settings-form label { gap: var(--pm-space-1, 4px); }
+[data-spoken-model]:not([hidden]) { display: grid; gap: 8px; min-width: 0; }
+[data-spoken-model] label:not([hidden]) { display: grid; gap: 4px; min-width: 0; font-size: 12px; }
+[data-spoken-model] [hidden], [data-spoken-model] [role=status]:empty { display: none !important; }
+[data-spoken-model] :is(select,button) { min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; min-height: 32px; border-radius: 8px; border: 1px solid var(--pm-border,var(--line)); color: var(--pm-text,var(--text)); background: var(--pm-bg-soft,var(--panel-2)); padding: 4px 8px; }
+body.pm-mobile-active [data-spoken-model] :is(select,button) { min-height: 44px; font-size: 16px; }
+#pm-voice-settings-panel:has([data-spoken-model]:not([hidden])) { max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 12px; }
+.voice-settings-popover:has([data-spoken-model]:not([hidden])) { max-height: 65vh; overflow-y: auto; }
+#pm-voice-settings-panel:has([data-spoken-model]:not([hidden])) select { color-scheme: inherit !important; background: var(--pm-bg-soft) !important; }
+#settings-modal :is(.voice-settings-protocol, .voice-settings-provider-meta, .voice-settings-provider-models, .voice-settings-empty, .voice-settings-root p, .voice-settings-root [role=status]) { font-size: 13px; color: var(--muted); }
+#settings-modal .voice-settings-empty { margin-top: var(--settings-small); }
+#settings-modal .voice-settings-pill { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+#settings-modal .voice-settings-pill.connected { color: var(--success, var(--brand)); }
+#settings-modal :is(.voice-settings-delete, [data-transcription-save]) { justify-self: start; }
+#settings-modal :is(.voice-settings-form label:not([hidden]), .voice-settings-mode) { display: grid; gap: 4px; min-width: 0; font-weight: 600; }
+#settings-modal .voice-settings-form :is(.sk-input, .sk-select) { width: 100%; box-sizing: border-box; font-weight: 400; }
+#settings-modal .voice-settings-mode .sk-seg { justify-self: stretch; }
+#settings-modal .voice-settings-mode .sk-seg-btn { flex: 1; }
+#settings-modal .voice-settings-form [type=checkbox] { flex: none; width: auto; }
 #settings-modal #settings-panel-shortcuts :is(button, select, input) { font-family: inherit; }
 #settings-modal #settings-panel-shortcuts .right-section-title { color: var(--text); }
 @media (max-width: 760px) {

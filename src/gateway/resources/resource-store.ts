@@ -1,3 +1,6 @@
+import { Changes, withCommit, readCommit, editing, pendingExists, pendingBatches, tryStage, parkPending, type Batch, type SpillResult, discardBatch, spill, spillParts, emptyBatch, repairOwnCopy, ownCopySettled, claimRetry, serializedBatch, loadedBatchText } from './registry-commit.js';
+import { registryGeneration, publishedGeneration } from './registry-generation.js';
+
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -117,7 +120,9 @@ export interface ResourceProvenanceEvent {
   metadata?: Record<string, unknown>;
 }
 
-interface ResourceState {
+export interface ResourceState {
+  commitId?: string;
+  recovered?: string[];
   schemaVersion: 1;
   resources: ResourceRecord[];
   versions: ResourceVersion[];
@@ -319,9 +324,24 @@ function taskJournalVersionRetention(): number {
 // stores on the same file flushed and reparsed the whole (~20 MB) registry
 // every time they alternated, which stalled cron ticks for seconds.
 interface RegistryHolder {
+  changes?: Changes;
+  release?: () => void;
+
+  readFailed?: boolean;
+  verifiedGeneration?: string;
   live: { key: string; state: ResourceState } | null;
   dirty: boolean;
   flushTimer: NodeJS.Timeout | null;
+  failedFlushes?: number;
+  recoveryTimer?: NodeJS.Timeout;
+  // Recovery copies split off the live batch that are not known to be
+  // published yet, in spill order. Their edits stay in live memory (dirty)
+  // and are staged from here, so a locked or never-written file can neither
+  // reorder nor drop them. `written` is false for a chunk whose rename
+  // failed: it exists only here until published or saved at exit.
+  // `verified` is true only once the file read back byte for byte; a
+  // renamed but unverified copy is repaired before memory may be cleared.
+  ownCopies?: Map<string, { batch: Batch; written: boolean; verified: boolean }>;
 }
 const registryHolders = new Map<string, RegistryHolder>();
 const registryBackupChecked = new Set<string>();
@@ -396,7 +416,30 @@ function getStateIndex(state: ResourceState): ResourceStateIndex {
 
 // One pending writer per registry file; a second store instance (or a reload)
 // flushes it first so nothing reads stale data. Flushed on exit too.
-const pendingRegistryWriters = new Map<string, { flushSync(): void }>();
+const pendingRegistryWriters = new Map<string, ResourceStore>();
+export async function drainRegistryWrites(): Promise<void> {
+  drainTaskJournalSyncs();
+  const writers = new Map(pendingRegistryWriters);
+  for (const store of singletonStores.values()) if (!writers.has(store.registryPath)) writers.set(store.registryPath,store);
+  for (const writer of writers.values()) {
+    for (let i = 0; ; i++) {
+      try { writer.flushSync(); break; }
+      catch (e: any) {
+        if (i >= 5 || !['EPERM','EACCES','EBUSY','EAGAIN'].includes(e.code)) {
+          if (!pendingRegistryWriters.has(writer.registryPath)) {
+            console.warn('[Resources] Existing recovery deferred; no local changes pending');
+            break;
+          }
+          try { writer.savePending(); } catch (spillError) {
+            throw new AggregateError([e, spillError], 'Registry commit and recovery write failed');
+          }
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50 * 2 ** i + Math.random() * 25));
+      }
+    }
+  }
+}
 function flushPendingRegistryWrites(registryPath: string, except?: unknown): void {
   const writer = pendingRegistryWriters.get(registryPath);
   if (writer && writer !== except) {
@@ -411,7 +454,9 @@ async function removeFilesInBatches(files: string[]): Promise<void> {
 process.once('exit', () => {
   try { drainTaskJournalSyncs(); } catch { /* best effort on exit */ }
   for (const writer of Array.from(pendingRegistryWriters.values())) {
-    try { writer.flushSync(); } catch { /* best effort on exit */ }
+    try { writer.flushSync(); } catch {
+      try { writer.savePending(); } catch { console.error('[Resources] Exit failed to persist pending registry updates'); }
+    }
   }
 });
 const RESOURCE_ID_RE = /^res_[A-Za-z0-9_-]{10,}$/;
@@ -522,6 +567,7 @@ function redactResourceLocator(value: ResourceLocator): ResourceLocator {
 
 function sanitizeResourceState(state: ResourceState): ResourceState {
   return {
+    ...commitFields(state),
     schemaVersion: 1,
     resources: (Array.isArray(state.resources) ? state.resources : []).filter(isResourceRecord).map((resource) => ({
       ...resource,
@@ -548,6 +594,17 @@ function sanitizeResourceState(state: ResourceState): ResourceState {
       metadata: event.metadata ? redactResourceMetadata(event.metadata) as Record<string, unknown> : undefined,
     })),
   };
+}
+
+function sanitizeBatch(batch: Batch): void {
+  batch.changes = sanitizeResourceState(batch.changes);
+  const before = emptyState();
+  for (const row of batch.before) {
+    if ('threadId' in row) before.links.push(row);
+    else before.resources.push(row);
+  }
+  const safe = sanitizeResourceState(before);
+  batch.before = [...safe.resources, ...safe.links];
 }
 
 function nowIso(): string {
@@ -651,6 +708,13 @@ function safeJsonClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function commitFields(state: Partial<ResourceState>) {
+  const uuid = /^[0-9a-f-]{36}$/;
+  return {
+    ...(typeof state.commitId === 'string' && uuid.test(state.commitId) ? {commitId: state.commitId} : {}),
+    ...(Array.isArray(state.recovered) ? {recovered: state.recovered.filter(x => typeof x === 'string' && uuid.test(x))} : {}),
+  };
+}
 function emptyState(): ResourceState {
   return { schemaVersion: 1, resources: [], versions: [], links: [], provenance: [] };
 }
@@ -660,9 +724,11 @@ function isResourceRecord(value: unknown): value is ResourceRecord {
 }
 
 export class ResourceStore {
+  /** False while a flush runs behind an unverified own copy (see persistPrefix). */
+  private prefixReady = true;
   readonly rootDir: string;
   readonly workspaceScope: string;
-  private readonly registryPath: string;
+  readonly registryPath: string;
   private readonly contentDir: string;
   private readonly migrationDir: string;
   private readonly migratedThreads = new Set<string>();
@@ -711,12 +777,7 @@ export class ResourceStore {
   }
 
   private fileKey(): string {
-    try {
-      const stat = fs.statSync(this.registryPath);
-      return `${stat.mtimeMs}:${stat.size}`;
-    } catch {
-      return 'missing';
-    }
+    return registryGeneration(this.registryPath) ?? '';
   }
 
   /**
@@ -725,19 +786,31 @@ export class ResourceStore {
    */
   private readState(): ResourceState {
     if (this.live && this.dirty) return this.live.state;
-    const key = this.fileKey();
-    if (this.live && this.live.key === key) return this.live.state;
+    let key = this.fileKey();
+    if (key && this.live && this.live.key === key && !this.holder.readFailed) return this.live.state;
+    this.holder.verifiedGeneration = undefined;
     flushPendingRegistryWrites(this.registryPath, this);
-    const state = this.loadStateFromDisk();
+    let state = this.loadStateFromDisk();
+    for (let attempt = 0; attempt < 2 && key !== this.fileKey(); attempt++) {
+      key = this.fileKey();
+      state = this.loadStateFromDisk();
+    }
+    if (!key || key !== this.fileKey()) { key = ''; this.holder.readFailed = true; }
     lastTaskJournalSyncHashes.clear(); // reloaded registry: drop cached sync hashes
     this.live = { key, state };
+    this.holder.changes = new Changes(state);
     return state;
   }
 
-  private loadStateFromDisk(): ResourceState {
+  private loadStateFromDisk(strict = false): ResourceState {
     try {
+      this.holder.readFailed = false;
       const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) as Partial<ResourceState>;
+      if (strict && (!Array.isArray(raw.resources) || !Array.isArray(raw.versions) || !Array.isArray(raw.links) || !Array.isArray(raw.provenance))) {
+        throw Error('Incomplete registry; refusing to replay pending writes');
+      }
       return sanitizeResourceState({
+        ...commitFields(raw),
         schemaVersion: 1,
         resources: Array.isArray(raw.resources) ? raw.resources.filter(isResourceRecord) : [],
         versions: Array.isArray(raw.versions) ? raw.versions : [],
@@ -745,7 +818,11 @@ export class ResourceStore {
         provenance: Array.isArray(raw.provenance) ? raw.provenance : [],
       });
     } catch (error: any) {
-      if (error?.code !== 'ENOENT') console.warn('[Resources] Registry read failed:', redactResourceText(error?.message || error));
+      if (error?.code !== 'ENOENT') {
+        this.holder.readFailed = true;
+        if (strict) throw error;
+        console.warn('[Resources] Registry read failed');
+      }
       return emptyState();
     }
   }
@@ -759,43 +836,391 @@ export class ResourceStore {
     return this.readState();
   }
 
+  private reserveEdit(): void {
+    if (this.holder.readFailed) throw Error('Registry unreadable; refusing replacement');
+    if (!this.holder.release) {
+      this.ensureStorageDirs();
+      this.holder.release = editing(this.rootDir);
+    }
+  }
+
   private writeState(state: ResourceState): void {
+    this.reserveEdit();
     this.live = { key: this.live?.key || '', state };
     this.dirty = true;
     pendingRegistryWriters.set(this.registryPath, this);
-    if (!this.flushTimer) {
-      this.flushTimer = setTimeout(() => this.flushSync(), REGISTRY_FLUSH_DELAY_MS);
-      this.flushTimer.unref?.();
-    }
+    if (!this.flushTimer) this.scheduleFlush(REGISTRY_FLUSH_DELAY_MS);
+  }
+
+  private scheduleFlush(delay: number): void {
+    this.flushTimer = setTimeout(() => {
+      try { this.flushSync(); }
+      catch (error: any) {
+        // Timer exceptions are fatal to the gateway. Warn on every failure:
+        // a registry that keeps refusing writes must never go quiet.
+        const failures = (this.holder.failedFlushes ?? 0) + 1;
+        this.holder.failedFlushes = failures;
+        const transient = ['EPERM', 'EACCES', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE'].includes(error?.code);
+        const retry = transient && failures <= 4;
+        console.warn('[Resources] Scheduled registry flush failed; changes pending.',
+          { code: transient ? error.code : 'WRITE_FAILED', failures, retry });
+        if (retry) { this.scheduleFlush(500 * 2 ** (failures - 1)); return; }
+        // Out of fast retries: keep the edits in verified recovery so a crash
+        // cannot lose them, then keep replaying them with capped backoff.
+        // The edits stay readable in memory meanwhile, so a repeated attach
+        // finds them instead of creating a duplicate.
+        try { this.keepRecoveryCopy(); }
+        catch (spillError: any) {
+          console.error('[Resources] Registry recovery copy failed; edits remain in memory until the next flush.',
+            { code: spillError?.code || 'WRITE_FAILED' });
+          this.scheduleFlush(Math.min(60_000, 500 * 2 ** Math.min(failures - 1, 7)));
+          return;
+        }
+        this.retryRecoveryInBackground();
+      }
+    }, delay);
+    this.flushTimer.unref?.();
+  }
+
+  /**
+   * Keep replaying saved recovery batches with capped exponential backoff
+   * until one replay succeeds. Every failure is reported.
+   */
+  retryRecoveryInBackground(attempt = 0): void {
+    if (this.holder.recoveryTimer) return;
+    const delay = Math.min(60_000, 1_000 * 2 ** attempt);
+    const timer = setTimeout(() => {
+      this.holder.recoveryTimer = undefined;
+      try {
+        if (!this.dirty && !pendingExists(this.rootDir)) return;
+        this.flushSync();
+      } catch (error: any) {
+        console.warn('[Resources] Registry recovery replay failed; retrying.',
+          { code: error?.code || 'WRITE_FAILED', attempt: attempt + 1 });
+        // This replay ran (and cleared) any scheduled flush of newer edits.
+        // Never leave those only in memory: copy them to verified recovery.
+        try { this.keepRecoveryCopy(); }
+        catch (spillError: any) {
+          console.error('[Resources] Registry recovery copy failed; edits remain in memory and replay keeps retrying.',
+            { code: spillError?.code || 'WRITE_FAILED' });
+        }
+        this.retryRecoveryInBackground(attempt + 1);
+      }
+    }, delay);
+    timer.unref?.();
+    this.holder.recoveryTimer = timer;
   }
 
   /** Persist pending registry changes now (also runs on process exit). */
   flushSync(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
-    if (pendingRegistryWriters.get(this.registryPath) === this) pendingRegistryWriters.delete(this.registryPath);
-    if (!this.dirty || !this.live) return;
-    this.dirty = false;
+    if (!this.dirty || !this.live) {
+      if (pendingExists(this.rootDir)) this.recover();
+      return;
+    }
     this.ensureStorageDirs();
-    const pruned = this.pruneState(this.live.state);
-    // Every mutation path redacts at write time and loadStateFromDisk()
-    // sanitizes once on read, so the live state is already safe to persist.
-    // Re-sanitizing here deep-copied and regex-scanned the whole registry on
-    // every flush (~0.5s and ~100 MB of garbage at 28 MB), which drove the
-    // gateway heap to the 4 GB memory-recycle threshold.
-    const state = this.live.state;
-    const tempPath = `${this.registryPath}.${process.pid}.${Date.now()}.tmp`;
+    // Finish the prefix before withCommit enumerates pending files. This also
+    // fences outside-writer and conflict spills inside publish(). A blocked
+    // prefix still commits from memory (own copies are replayed from memory
+    // in order), but publish() must not spill a dependent batch past it.
+    this.prefixReady = this.persistPrefix();
+    try { withCommit(this.rootDir, (other, pending) => this.publish(other, pending)); }
+    finally { this.prefixReady = true; }
+  }
+
+  /**
+   * Map insertion order is spill order. A failed rename stops the entire
+   * suffix. A renamed copy is peer-visible even if its verification failed;
+   * repair it from memory (same id and stamp, mismatched bytes parked),
+   * which a peer that already consumed it acknowledges via `recovered`.
+   * Repairs run under the commit claim, so a peer that classified the old
+   * bytes parks them before the repair or sees the repaired bytes after it,
+   * never the repaired copy under an old verdict (#1292).
+   * Only a repair needs the claim; verified copies and fresh writes to new
+   * pathnames do not, so a drain still saves while a peer commits.
+   * `strict` (drain/exit, about to drop memory) throws unless every own copy
+   * is verified; a repair under contention retries briefly, then throws EBUSY
+   * with the edits still in memory.
+   */
+  private persistPrefix(strict = false): boolean {
+    let recovered: Set<string> | undefined;
+    for (const entry of this.holder.ownCopies?.values() ?? []) {
+      // Drain/exit drops memory next: trust the bytes on disk now, not an
+      // earlier verification. A peer may have parked the file as a conflict,
+      // which is evidence, not a recovered id; only `recovered` settles it.
+      if (entry.verified && strict) {
+        recovered ??= this.recoveredIds();
+        if (!ownCopySettled(this.rootDir, entry.batch, recovered)) { entry.verified = false; entry.written = true; }
+      }
+      if (entry.verified) continue;
+      if (entry.written) {
+        // Unclaimed (a flush or copy, not a drain): a busy claim is the same
+        // ordered barrier as a failed repair; memory keeps serving the edits.
+        let repaired = false;
+        try { repaired = strict ? this.repairWhenClaimed(entry.batch) : repairOwnCopy(this.rootDir, entry.batch); }
+        catch (error) { if (strict) throw error; }
+        entry.verified = repaired;
+        if (entry.verified) continue;
+        if (strict) throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
+        // Ordered recovery barrier: a later copy or edit may depend on this
+        // one, so nothing after it is published until it verifies. Memory
+        // keeps serving those edits; a later flush or drain retries.
+        return false;
+      }
+      const result = spillParts(this.rootDir, entry.batch, true);
+      entry.written = result.published.has(entry.batch.id);
+      entry.verified = result.verified.has(entry.batch.id);
+      if (result.error !== undefined) throw result.error;
+    }
+    return true;
+  }
+
+  /** Drain/exit repair: wait briefly for the claim, then fail closed (EBUSY, memory kept). */
+  private repairWhenClaimed(batch: Batch): boolean {
+    for (let attempt = 0; ; attempt++) {
+      try { return repairOwnCopy(this.rootDir, batch); }
+      catch (error: any) {
+        if (error?.code !== 'EBUSY') throw error;
+        if (attempt >= claimRetry.delays.length) {
+          throw Object.assign(Error('Registry recovery copy is waiting on another writer; edits kept in memory'), { code: 'EBUSY' });
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, claimRetry.delays[attempt]);
+      }
+    }
+  }
+
+  /** Batch ids the published registry already acknowledges (best effort). */
+  private recoveredIds(): Set<string> {
     try {
-      fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
+      const state = JSON.parse(fs.readFileSync(this.registryPath, 'utf8'));
+      return new Set(Array.isArray(state?.recovered) ? state.recovered.filter((id: unknown) => typeof id === 'string') : []);
+    } catch { return new Set(); }
+  }
+
+  savePending(): void {
+    if (!this.dirty || !this.live) return;
+    // Split partial drain writes too, so exit resumes the same IDs and stamps.
+    try { this.keepRecoveryCopy(false); }
+    catch (error) {
+      // Nothing split off (no part published): the edits are only in memory.
+      if (!emptyBatch(this.holder.changes!.batch(this.live.state))) throw error;
+    }
+    // H2: memory is cleared only after a commit or a VERIFIED copy of every
+    // own batch. A renamed copy that failed verification is repaired here or
+    // the drain fails with memory intact.
+    this.persistPrefix(true);
+    this.holder.ownCopies = undefined;
+    this.finishWrite();
+    this.live = null;
+    this.holder.verifiedGeneration = undefined;
+    console.warn('[Resources] Registry changes saved for recovery');
+  }
+
+  /**
+   * Copy the unpublished local batch to verified recovery but keep serving
+   * it from memory. The copy becomes an independent pending batch; later
+   * edits start a new batch whose before images are the copied rows, so a
+   * replay of the copy by any writer can never undo them (H2).
+   */
+  private keepRecoveryCopy(serving = true): boolean {
+    if (!this.dirty || !this.live) return false;
+    if (!this.persistPrefix()) {
+      throw Object.assign(Error('Registry recovery copy is waiting on an earlier unverified copy'), { code: 'EAGAIN' });
+    }
+    const batch = this.holder.changes!.batch(this.live.state);
+    if (emptyBatch(batch)) return false;
+    sanitizeBatch(batch);
+    const result = spillParts(this.rootDir, batch);   // throws only when nothing was published
+    this.splitOff(result);
+    if (result.error !== undefined) throw result.error;
+    if (serving) console.warn('[Resources] Registry changes saved for recovery; still served from memory');
+    return true;
+  }
+
+  /**
+   * Every part of a spilled live batch becomes an own copy, whether its file
+   * was published, published but unverified, or never renamed (partial
+   * publication). Any published file may be replayed by another writer, so
+   * later edits must start a new batch whose before images are these rows.
+   * Unpublished parts are staged from memory and never dropped.
+   */
+  private splitOff(result: SpillResult): void {
+    const own = this.holder.ownCopies ??= new Map();
+    for (const part of result.parts) own.set(part.id, { batch: structuredClone(part), written: result.published.has(part.id), verified: result.verified.has(part.id) });
+    this.holder.changes = new Changes(this.live!.state);
+    if (result.error !== undefined) console.warn('[Resources] Registry recovery copy partly published; unpublished parts kept in memory.', { published: result.published.size, parts: result.parts.length });
+  }
+
+  private finishWrite(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    this.dirty = false;
+    this.holder.failedFlushes = 0;
+    this.holder.release?.();
+    this.holder.release = undefined;
+    pendingRegistryWriters.delete(this.registryPath);
+  }
+
+  private recover(): void {
+    withCommit(this.rootDir, (other, pending) => {
+      if (pending.length) this.publish(other, pending);
+    });
+  }
+
+  private publish(other: boolean, pending: string[]): void {
+    const base = this.fileKey();
+    const local = this.live;
+    const verified = this.holder.verifiedGeneration;
+    this.holder.verifiedGeneration = undefined;
+    const head = base && base !== 'missing' ? readCommit(this.registryPath) : undefined;
+    const fresh = local && base && local.key === base && !pending.length && head === local.state.commitId;
+    if (!base) throw Error('Cannot verify registry generation');
+    // Pruning replaces arrays. Do not mutate the pending image on failed publication.
+    let state = fresh ? { ...local.state } : this.loadStateFromDisk(true);
+    const acknowledged: string[] = [];
+    let outside = false;
+    // Own edits that must stay in memory because something they may depend
+    // on could not be read this pass (deferred, never parked as a conflict).
+    let deferLive = false;
+    let ownWaiting = 0;
+    let staged = 0;
+    let skipped = new Set<string>();
+    if (!fresh) {
+      const seen = new Set(state.recovered);
+      // Own copies another writer already published are settled.
+      for (const id of [...this.holder.ownCopies?.keys() ?? []]) if (seen.has(id)) this.holder.ownCopies!.delete(id);
+      const outstanding = new Set(pending.map(name => name.slice('.registry-pending-'.length)));
+      const required = new Set([...seen].filter(id => outstanding.has(id)));
+      for (const id of required) acknowledged.push(`.registry-pending-${id}`);
+      if (local && this.dirty) {
+        // The file changed but carries no new commitId: an older or outside
+        // writer replaced it. Never overwrite that writer and never stall:
+        // keep the local edit in verified recovery first (as an own copy,
+        // H2), then replay it on top of the state just reloaded from disk.
+        outside = local.key !== base && (!state.commitId || state.commitId === local.state.commitId);
+        if (outside) {
+          console.warn('[Resources] Registry was replaced by an outside writer without a new commit ID; replaying pending local edits on top of it.');
+          const batch = this.holder.changes!.batch(local.state);
+          if (!emptyBatch(batch)) {
+            if (!this.prefixReady) {
+              // Never spill a dependent batch past an unverified own copy.
+              this.retryRecoveryInBackground();
+              throw Object.assign(Error('Registry publication deferred until earlier recovery copies verify'), { code: 'EAGAIN' });
+            }
+            sanitizeBatch(batch);
+            const result = spillParts(this.rootDir, batch);   // nothing published: abort
+            this.splitOff(result);
+            if (result.error !== undefined) throw result.error;
+          }
+        }
+      }
+      // Our own earlier recovery copy of the still-pending local batch is
+      // superseded by the live batch below; never replay the older snapshot.
+      const ownSpill = local && this.dirty ? this.holder.changes!.id : undefined;
+      const unseen = pending.filter(name => {
+        const id = name.slice('.registry-pending-'.length);
+        return !required.has(id) && id !== ownSpill;
+      });
+      const own = new Map<string, Batch>();
+      for (const [id, entry] of this.holder.ownCopies ?? []) own.set(id, entry.batch);
+      skipped = new Set<string>();
+      for (const batch of pendingBatches(this.rootDir, unseen, sanitizeBatch, 4096 - required.size, own, skipped)) {
+        const name = `.registry-pending-${batch.id}`;
+        const mine = this.holder.ownCopies?.get(batch.id);
+        const result = tryStage(state, batch);
+        if (typeof result !== 'string') {
+          state = result; staged++;
+          required.add(batch.id);
+          acknowledged.push(name);
+          continue;
+        }
+        // A missing row may come from a batch this pass could not read
+        // (locked, backing off, over capacity): retry later, keep the bytes.
+        if (result === 'missing' && skipped.size) { skipped.add(name); continue; }
+        // A real conflict: park it with its bytes for review.
+        if (mine && !mine.verified) {
+          // Park only bytes known to be this batch: publish an unwritten copy,
+          // or repair a renamed but unverified one, from memory first.
+          let names: string[];
+          try {
+            if (!mine.written) names = spill(this.rootDir, mine.batch, true);
+            else if (repairOwnCopy(this.rootDir, mine.batch, true)) names = [name];   // publish() holds the claim
+            else throw Object.assign(Error('Registry recovery copy could not be verified'), { code: 'EIO' });
+          } catch (error: any) {
+            console.error('[Resources] Conflicting registry recovery copy could not be saved; kept in memory.', { code: error?.code || 'WRITE_FAILED' });
+            skipped.add(name); continue;
+          }
+          for (const parked of names) parkPending(this.rootDir, parked, 'conflict', parked === name ? serializedBatch(mine.batch) : undefined);
+        } else parkPending(this.rootDir, name, 'conflict', loadedBatchText(batch) ?? (mine ? serializedBatch(mine.batch) : undefined));
+        this.holder.ownCopies?.delete(batch.id);
+        console.error('[Resources] Pending registry batch conflicts with the published registry; kept for review.');
+      }
+      for (const id of this.holder.ownCopies?.keys() ?? []) if (!required.has(id)) ownWaiting++;
+      if (local && this.dirty) {
+        const batch = this.holder.changes!.batch(local.state);
+        const name = `.registry-pending-${batch.id}`;
+        const result = ownWaiting ? 'missing' : tryStage(state, batch);
+        if (typeof result !== 'string') {
+          state = result; staged++;
+          if (outstanding.has(batch.id)) { required.add(batch.id); acknowledged.push(name); }
+        } else if (ownWaiting || (result === 'missing' && skipped.size)) {
+          // Depends on recovery not replayed yet: keep it live, publish the rest.
+          deferLive = true;
+        } else {
+          // Conflicting local edit: keep it, parked, and publish the rest.
+          sanitizeBatch(batch);
+          const saved = spillParts(this.rootDir, batch);
+          const written = new Map(saved.parts.map(part => [part.id, serializedBatch(part)]));
+          for (const id of saved.published) parkPending(this.rootDir, `.registry-pending-${id}`, 'conflict', written.get(id));
+          if (saved.error !== undefined) throw saved.error;   // unparked parts stay live
+          console.error('[Resources] Pending local registry edits conflict with the published registry; kept for review.');
+        }
+      }
+      if (seen.size || required.size) state.recovered = [...Array.from(seen).filter(id=>!required.has(id)), ...required].slice(-4096);
+      lastTaskJournalSyncHashes.clear();
+    }
+    const deferred = deferLive || ownWaiting > 0;
+    if (deferred && !staged) {
+      for (const name of acknowledged) discardBatch(this.rootDir, name);
+      this.retryRecoveryInBackground();
+      throw Object.assign(Error('Registry publication deferred until pending recovery is readable'), { code: 'EAGAIN' });
+    }
+    const pruned = other || pending.length || outside || deferred ? [] : this.pruneState(state);
+    const { commitId: previous, ...body } = state;
+    const next = { commitId: crypto.randomUUID(), ...body };
+    const tempPath = `${this.registryPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tempPath, JSON.stringify(next), {encoding:'utf8', flag:'wx', mode:0o600});
+      const written = fresh && verified === base ? registryGeneration(tempPath) : undefined;
+      if (base !== this.fileKey()) throw Error('Resource registry changed externally during commit');
       fs.renameSync(tempPath, this.registryPath);
-    } catch (error: any) {
-      try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
-      this.dirty = true;
+      this.holder.verifiedGeneration = publishedGeneration(written, this.registryPath);
+    } catch (error) {
+      try { fs.rmSync(tempPath, { force: true }); } catch { /* best effort */ }
       throw error;
     }
-    this.live.key = this.fileKey();
+    const recovered = new Set(next.recovered ?? []);
+    for (const id of [...this.holder.ownCopies?.keys() ?? []]) if (recovered.has(id)) this.holder.ownCopies!.delete(id);
+    if (deferred) {
+      // Published everything that could be; own edits still waiting on an
+      // unreadable recovery batch stay live in memory (no read gap, no
+      // duplicate attach) and are retried. Never report success for them.
+      this.holder.verifiedGeneration = undefined;
+      for (const name of acknowledged) discardBatch(this.rootDir, name);
+      this.retryRecoveryInBackground();
+      throw Object.assign(Error('Registry publication deferred until pending recovery is readable'), { code: 'EAGAIN' });
+    }
+    const committed = fresh ? Object.assign(local.state, next) : next;
+    this.live = {key:this.holder.verifiedGeneration ?? this.fileKey(), state:committed};
+    this.holder.changes = new Changes(committed);
+    this.holder.ownCopies = undefined;   // all published (fresh: memory included them) or parked
+    this.finishWrite();
+    for (const name of acknowledged) discardBatch(this.rootDir, name);
     if (pruned.length) void removeFilesInBatches(pruned);
+    if (skipped.size) this.retryRecoveryInBackground();
   }
+
 
   /**
    * Bounds registry growth. Keeps the newest versions per resource plus any
@@ -922,25 +1347,38 @@ export class ResourceStore {
    * Reads never call this; migration/maintenance may rewrite only sanitized
    * metadata and provenance, preserving immutable snapshot identities.
    */
-  sanitizePersistedState(): { changed: boolean } {
+  sanitizePersistedState(): { changed: boolean; failed?: boolean } {
+    this.holder.verifiedGeneration = undefined;
     this.flushSync();
-    if (!fs.existsSync(this.registryPath)) return { changed: false };
+    const generation = registryGeneration(this.registryPath);
+    if (generation === 'missing') { this.live = null; return { changed: false }; }
     try {
       const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) as Partial<ResourceState>;
       const sanitized = sanitizeResourceState({
+        ...commitFields(raw),
         schemaVersion: 1,
         resources: Array.isArray(raw.resources) ? raw.resources.filter(isResourceRecord) : [],
         versions: Array.isArray(raw.versions) ? raw.versions : [],
         links: Array.isArray(raw.links) ? raw.links : [],
         provenance: Array.isArray(raw.provenance) ? raw.provenance : [],
       });
-      if (JSON.stringify(raw) === JSON.stringify(sanitized)) return { changed: false };
+      const changed = JSON.stringify(raw) !== JSON.stringify(sanitized);
+      if (!generation || generation !== registryGeneration(this.registryPath)) return { changed: false, failed: true };
+      // Install exactly the state we checked. In particular do not reload and
+      // scrub the same bytes again when attaching the first legacy link.
+      if (!generation || this.live?.key !== generation) lastTaskJournalSyncHashes.clear();
+      this.holder.readFailed = false;
+      this.holder.changes = new Changes(sanitized);
+      this.live = { key: generation ?? '', state: sanitized };
+      this.holder.verifiedGeneration = generation;
+      if (!changed) return { changed: false };
       this.writeState(sanitized);
       this.flushSync();
       return { changed: true };
     } catch (error: any) {
-      console.warn('[Resources] Registry sanitization skipped:', redactResourceText(error?.message || error));
-      return { changed: false };
+      this.holder.verifiedGeneration = undefined;
+      console.warn('[Resources] Registry sanitization skipped:', error?.code || 'invalid registry');
+      return { changed: false, failed: true };
     }
   }
 
@@ -1088,12 +1526,15 @@ export class ResourceStore {
     const threadId = assertSafeStorageId(input.threadId, 'thread');
     const active = state.links.find((link) => link.threadId === threadId && link.resourceId === resource.id && !link.detachedAt);
     if (active) {
+      this.holder.changes!.touch(active);
       if (version) active.versionId = version.id;
       if (input.pinned !== undefined) active.pinned = input.pinned;
       return active;
     }
     const link: ThreadResourceLink = {
-      id: newId('link'),
+      id: resource.locator.type === 'artifact' && resource.locator.artifactId
+        ? `link_${sha256(JSON.stringify([resource.id,threadId,state.links.filter(l=>l.resourceId===resource.id&&l.threadId===threadId&&l.detachedAt).map(l=>l.id).sort()])).slice(0,32)}`
+        : newId('link'),
       threadId,
       resourceId: resource.id,
       versionId: version?.id,
@@ -1142,8 +1583,12 @@ export class ResourceStore {
       : sha256(Buffer.isBuffer(content) ? content : String(content));
     const existing = this.findExisting(state, normalizedInput, contentHash);
     const timestamp = nowIso();
+    this.reserveEdit();
+    const artifact = normalizedInput.locator.type === 'artifact' && normalizedInput.locator.artifactId;
+    // Stable for simultaneous first registration, but never reuse a deleted identity.
+    const previous = artifact && !existing ? state.resources.filter(r => r.workspaceScope === this.workspaceScope && r.kind === normalizedInput.kind && r.locator.type === 'artifact' && r.locator.artifactId === artifact && r.status === 'deleted').map(r => r.id).sort() : [];
     const resource = existing || {
-      id: newId('res'),
+      id: artifact ? `res_${sha256(JSON.stringify([this.workspaceScope,normalizedInput.kind,artifact,previous])).slice(0,32)}` : newId('res'),
       kind: normalizedInput.kind,
       title: normalizeTitle(normalizedInput.title, normalizedInput.locator.url || normalizedInput.locator.path || normalizedInput.kind),
       mimeType: normalizedInput.mimeType,
@@ -1165,8 +1610,10 @@ export class ResourceStore {
     let created = !existing;
     let versionCreated = false;
     if (existing) {
+      this.holder.changes!.touch(existing);
       existing.updatedAt = timestamp;
       existing.status = 'available';
+      delete existing.deletedAt;
       if (normalizedInput.title) existing.title = normalizeTitle(normalizedInput.title, existing.title);
       if (normalizedInput.mimeType) existing.mimeType = normalizedInput.mimeType;
       if (normalizedInput.metadata) existing.metadata = { ...(existing.metadata || {}), ...safeJsonClone(normalizedInput.metadata) };
@@ -1678,6 +2125,8 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     this.getResource(state, resourceId, { allowDeleted: true });
     if (link.detachedAt) return safeJsonClone(link);
+    this.reserveEdit();
+    this.holder.changes!.touch(link);
     link.detachedAt = nowIso();
     link.detachedBy = redactResourceText(actor);
     this.appendProvenance(state, { resourceId, eventType: 'detached', actor, threadId: safeThreadId });
@@ -1693,6 +2142,9 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     const resource = this.getResource(state, resourceId);
     if (link.pinned === Boolean(pinned)) return safeJsonClone(link);
+    this.reserveEdit();
+    this.holder.changes!.touch(link);
+    this.holder.changes!.touch(resource);
     link.pinned = Boolean(pinned);
     resource.updatedAt = nowIso();
     this.appendProvenance(state, { resourceId, eventType: 'attached', actor, threadId: safeThreadId, metadata: { pinned: link.pinned } });
@@ -1704,6 +2156,8 @@ export class ResourceStore {
     const state = this.readState();
     const resource = this.getResource(state, resourceId, { allowDeleted: status === 'deleted' });
     if (resource.status === status) return safeJsonClone(resource);
+    this.reserveEdit();
+    this.holder.changes!.touch(resource);
     resource.status = status;
     resource.updatedAt = nowIso();
     if (status === 'deleted') resource.deletedAt = resource.updatedAt;
@@ -1731,6 +2185,8 @@ export class ResourceStore {
     if (!link) throw new Error('Resource is not attached to this thread.');
     const resource = this.getResource(state, resourceId, { allowDeleted: true });
     if (resource.status !== 'deleted') {
+      this.reserveEdit();
+      this.holder.changes!.touch(resource);
       resource.status = 'deleted';
       resource.deletedAt = resource.deletedAt || nowIso();
       resource.updatedAt = resource.deletedAt;
@@ -1773,6 +2229,7 @@ export class ResourceStore {
           inheritedFrom: redactResourceText(source),
           inheritedBy: options.inheritedBy ? redactResourceText(options.inheritedBy) : undefined,
         };
+        this.reserveEdit();
         state.links.push(link);
         this.appendProvenance(state, { resourceId: resource.id, eventType: 'inherited', actor: options.actor || 'system', threadId: destination, versionId: link.versionId, metadata: { inheritedFrom: source, inheritedBy: options.inheritedBy } });
         copied.push(this.toSummary(resource, this.getVersion(state, resource, link.versionId), link, state));
@@ -1909,7 +2366,13 @@ export class ResourceStore {
       if (recent.length >= 2) fs.writeFileSync(markerPath, JSON.stringify({ migratedAt: nowIso(), threadId: safeThreadId, attached: 0, skipped: 0 }), 'utf8');
       return { attached: 0, skipped: 0 };
     }
-    this.sanitizePersistedState();
+    // Preserve the previous flush boundary. Never trust an imported file,
+    // a failed validation or the durable per-thread markers as registry proof.
+    this.flushSync();
+    const verified = this.holder.verifiedGeneration;
+    if (!verified || verified !== registryGeneration(this.registryPath)) {
+      if (this.sanitizePersistedState().failed) return { attached: 0, skipped: recent.length };
+    }
     let attached = 0;
     let skipped = 0;
     for (const message of Array.isArray(history) ? history.slice(-500) : []) {
@@ -1971,6 +2434,31 @@ export function getResourceStore(workspacePath?: string): ResourceStore {
 
 export function createResourceStore(options: { rootDir: string; workspacePath?: string }): ResourceStore {
   return new ResourceStore(options);
+}
+
+/**
+ * Replay saved registry recovery before serving. A single failure (for
+ * example EBUSY while a draining predecessor holds the commit claim) is
+ * retried with exponential backoff; if every attempt fails the gateway still
+ * starts, warns, and keeps replaying in the background.
+ */
+export async function replayRegistryAtStartup(
+  store: Pick<ResourceStore, 'flushSync' | 'retryRecoveryInBackground'> = getResourceStore(),
+  options: { attempts?: number; baseMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<boolean> {
+  const attempts = Math.max(1, options.attempts ?? 6);
+  const baseMs = options.baseMs ?? 100;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  for (let attempt = 1; ; attempt++) {
+    try { store.flushSync(); return true; }
+    catch (error: any) {
+      const last = attempt >= attempts;
+      console.warn('[Resources] Startup registry replay failed.',
+        { code: error?.code || 'WRITE_FAILED', attempt, retry: last ? 'background' : 'backoff' });
+      if (last) { store.retryRecoveryInBackground(); return false; }
+      await sleep(baseMs * 2 ** (attempt - 1) + Math.floor(Math.random() * baseMs / 4));
+    }
+  }
 }
 
 export async function autoAttachChatInputResources(options: ChatInputResourceOptions): Promise<{ attached: ResourceSummary[]; fetched: ResourceSummary[] }> {

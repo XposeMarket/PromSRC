@@ -1,4 +1,5 @@
 const GROUPS_KEY = 'prometheus_prom_bot_groups_v1';
+import { voiceInput } from './voice/voice-input.js';
 const GROUP_HOST_ID = 'prom-bot-group-host';
 const GROUP_LIST_ID = 'prom-bot-groups-list';
 const GROUP_MODAL_ID = 'prom-bot-group-modal';
@@ -733,7 +734,7 @@ function startGroupVoice() {
     return;
   }
   const recognition = new SpeechRecognition();
-  recognition.lang = navigator.language || 'en-US';
+  recognition.lang = voiceInput.language();
   recognition.interimResults = false;
   recognition.continuous = false;
   recognition.onresult = (event) => {
@@ -744,7 +745,7 @@ function startGroupVoice() {
   recognition.onend = () => {
     if (String(document.getElementById('prom-bot-group-input')?.value || '').trim()) void sendGroupMessage();
   };
-  recognition.start();
+  voiceInput.startRecognition(recognition).catch(()=>window.showToast?.('Voice unavailable','Stop any microphone test and retry.','warning'));
 }
 
 function hideMentionMenu() {

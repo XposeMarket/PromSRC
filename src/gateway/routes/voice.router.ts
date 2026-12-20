@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { loadTokens, refreshTokens } from '../../auth/openai-oauth.js';
 import { getConfig } from '../../config/config.js';
 import { getXaiAuthCandidates, isXaiCredentialFailure } from '../../auth/xai-account-pool.js';
+import { ChoiceError, transcribeWithChoice } from '../voice/transcription-choice';
 
 export const router = express.Router();
 
@@ -73,9 +74,10 @@ async function openAiAudioKey(): Promise<string> {
   return String(tokens?.api_key || '').trim();
 }
 
-async function transcribeOpenAi(input: { audio: Buffer; mimeType: string; filename: string; language?: string }) {
+async function transcribeOpenAi(input: { audio: Buffer; mimeType: string; filename: string; language?: string }, verify:()=>void) {
   const key = await openAiAudioKey();
   if (!key) throw new Error('OpenAI transcription is not configured.');
+  verify();
   const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}` },
@@ -86,11 +88,12 @@ async function transcribeOpenAi(input: { audio: Buffer; mimeType: string; filena
   return { provider: 'openai', text: String(data?.text || '').trim() };
 }
 
-async function transcribeXai(input: { audio: Buffer; mimeType: string; filename: string; language?: string }) {
+async function transcribeXai(input: { audio: Buffer; mimeType: string; filename: string; language?: string }, verify:()=>void) {
   const candidates = await getXaiAuthCandidates();
   if (!candidates.length) throw new Error('xAI transcription is not configured.');
   let lastError = 'xAI transcription failed.';
   for (const candidate of candidates) {
+    verify();
     const response = await fetch(`${xaiBaseUrl()}/stt`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${candidate.token}`, 'User-Agent': 'Prometheus/realtime-transcription' },
@@ -111,14 +114,12 @@ router.post('/api/voice/transcribe', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     const input = parseAudioBody(req.body);
-    const preferred = String(req.body?.provider || 'auto').trim().toLowerCase();
-    const result = preferred === 'xai'
-      ? await transcribeXai(input)
-      : preferred === 'openai'
-        ? await transcribeOpenAi(input)
-        : await transcribeOpenAi(input).catch(() => transcribeXai(input));
+    const result = await transcribeWithChoice(req.body?.provider, req.body?.transcriptionRevision,
+      () => (getConfig().getConfig() as any).voice?.transcriptionChoice,
+      (provider,verify) => provider === 'openai' ? transcribeOpenAi(input,verify) : transcribeXai(input,verify));
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(502).json({ success: false, error: String(err?.message || err) });
+    if (err instanceof ChoiceError) { res.status(409).json({success:false,error:err.message}); return; }
+    res.status(502).json({ success: false, error: 'Transcription failed. Check the selected provider in Voice settings.' });
   }
 });

@@ -20,7 +20,19 @@ function desktopCompactionStatusFromText(value) {
 export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
   watchDesktopSendControl(globalThis.document);
   // Use the authed api() helper (paired/remote desktop needs its auth headers); raw fetch is a last resort.
-  loadBusyComposerModeFromServer((url) => (typeof window.api === 'function' ? window.api(url) : fetch(url).then((r) => r.json()))).catch(() => {});
+  const loadBusy = () => loadBusyComposerModeFromServer(url => typeof window.api === 'function' ? window.api(url) : fetch(url).then(r => r.json()));
+  let lastRead = Date.now();
+  const refresh = () => {
+    if (globalThis.document?.hidden || Date.now() - lastRead < 5000) return;
+    lastRead = Date.now();
+    void loadBusy().then(() => globalThis.window?.refreshBusyComposerCopy?.());
+  };
+  if (globalThis.window?.addEventListener && !window.__pmBusyRefreshBound) {
+    window.__pmBusyRefreshBound = true;
+    window.addEventListener('focus',refresh);
+    globalThis.document?.addEventListener?.('visibilitychange',refresh);
+  }
+  void loadBusy().catch(() => {});
   return async function sendChat(queuedMessage = null, options = {}) {
       let {
         MAX_QUEUED_PROMPTS,
@@ -186,6 +198,8 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     const compactBlockReason = typeof manualCompactSendBlockReason === 'function'
       ? manualCompactSendBlockReason(String(options.sessionIdOverride || '').trim() || window.activeChatSessionId)
       : '';
+    if (options.onVoiceEvent && (compactBlockReason || !options.voiceCurrent() || !options.voiceRow ||
+      !getChatSessionById(options.voiceSessionId)?.history?.includes(options.voiceRow))) return false;
     if (compactBlockReason) {
       if (queuedTurn && !Number.isInteger(options.reuseExistingUserIndex)) {
         getSessionQueuedPrompts(String(options.sessionIdOverride || '').trim() || window.activeChatSessionId).unshift(queuedTurn);
@@ -468,6 +482,11 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     // Ctrl/Cmd+Enter passes the opposite of the busy-composer setting for this one message.
     const busyOverride = normalizeBusySendOverride(options.busyAction);
     if (isSessionThinking(thisSessionId)) {
+      if (options.onVoiceEvent) {
+        releaseChatSendLock(sendLock);
+        forgetLocalMainChatRequest(thisSessionId, clientRequestId);
+        return false;
+      }
       if (!queuedTurn && busyOverride !== 'queue' && isActiveMainGoalRunning(thisSessionId) && !pendingChatFiles.length) {
         const steered = await steerActiveGoalRunFromComposer(message);
         if (steered) {
@@ -544,10 +563,10 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       ? designSelectionToAttachmentPreview()
       : null;
     const highlightedTextAttachmentPreview = highlightedTextToAttachmentPreview();
-    const contextualAttachmentPreviews = [designAttachmentPreview, highlightedTextAttachmentPreview].filter(Boolean);
+    const contextualAttachmentPreviews = options.onVoiceEvent ? [] : [designAttachmentPreview, highlightedTextAttachmentPreview].filter(Boolean);
     let filesToUpload = [];
     const queuedFiles = queuedTurn ? queuedTurn.files : [];
-    if (queuedFiles.length || (!queuedTurn && pendingChatFiles.length)) {
+    if (!options.onVoiceEvent && (queuedFiles.length || (!queuedTurn && pendingChatFiles.length))) {
       filesToUpload = queuedFiles.length ? queuedFiles.slice() : pendingChatFiles.slice();
       uploadedFileCount = filesToUpload.length;
       uploadedAttachmentPreviews = stagedFilesToAttachmentPreviews(filesToUpload);
@@ -567,6 +586,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
     const realtimeAgentVoiceHandoff = realtimeAgentDispatch || realtimeAgentChatHandoff;
     const reuseExistingUserIndex = Number.isInteger(options.reuseExistingUserIndex)
       ? options.reuseExistingUserIndex
+      : options.voiceRow ? sessionHistoryRef.indexOf(options.voiceRow)
       : (options.voiceAgentHandoff === true ? findRecentVoiceWorkflowUserIndex(sessionHistoryRef, messageWithFiles) : -1);
     const userTurnMessage = reuseExistingUserIndex >= 0 && sessionHistoryRef[reuseExistingUserIndex]?.role === 'user'
       ? sessionHistoryRef[reuseExistingUserIndex]
@@ -673,7 +693,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       clientRequestId,
       startedAt: Date.now(),
     });
-    if (!queuedTurn) {
+    if (!queuedTurn && !options.onVoiceEvent) {
       clearChatComposerAfterSend(input, thisSessionId);
     }
     window.chatMessagesUserScrolledUp = false;
@@ -773,7 +793,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       content: m.content
     }));
     const combinedCallerContext = buildCombinedCallerContext(messageWithFiles);
-    const realtimeInterruptCallerContext = await finalizeRealtimeVoicePlaybackInterruptContext(messageWithFiles);
+    const realtimeInterruptCallerContext = options.onVoiceEvent ? '' : await finalizeRealtimeVoicePlaybackInterruptContext(messageWithFiles);
     const realtimeAgentDispatchContext = realtimeAgentDispatch
       ? [
         '[REALTIME_AGENT_HANDOFF]',
@@ -786,7 +806,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       ? [
         '[VOICE_AGENT_HANDOFF]',
         '[VOICE_AGENT_CHAT_HANDOFF]',
-        'The live Voice Agent routed this planning or discussion request to the Prometheus Worker in the current foreground chat.',
+        'Complete the spoken request in this chat. Lead with a brief, speakable answer, then include the full details.',
         'Respond as a normal chat turn with the full reasoning and tool stream. Do not create or queue a background task for this turn.',
         'Voice milestone mode may narrate meaningful progress, so emit accurate progress and finish with a complete answer for the Voice Agent to summarize.',
         '[/VOICE_AGENT_CHAT_HANDOFF]',
@@ -1015,6 +1035,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
               setCurrentAbortController(currentAbortController);
             }
 
+      if (options.voiceCurrent && !options.voiceCurrent()) throw new Error('Voice call changed before submission.');
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: {
@@ -1064,6 +1085,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
 	        if (!line.startsWith('data: ')) continue;
 	        let event;
 	        try { event = JSON.parse(line.slice(6)); } catch { continue; }
+        options.onVoiceEvent?.(event);
 	        if (!streamTraceId && event.traceId) streamTraceId = String(event.traceId).trim().slice(0, 160);
 	        if (event.type === 'latency_mark' && event.stage) {
 	          markChatPerformance(`chat_latency_${event.stage}`, {
@@ -1869,7 +1891,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
 	      });
 	    }
       persistSession(thisSessionId);
-      if (finalReply && window.activeChatSessionId === thisSessionId) {
+      if (!options.onVoiceEvent && finalReply && window.activeChatSessionId === thisSessionId) {
         const voiceAgentShouldSummarize = !!(
           realtimeAgentDispatch
           || (
@@ -1891,7 +1913,7 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
       }
 
     } catch (err) {
-      if (!chatRequestAccepted && !queuedTurn) restoreDesktopComposerAfterFailedSend(thisSessionId, message);
+      if (!options.onVoiceEvent && !chatRequestAccepted && !queuedTurn) restoreDesktopComposerAfterFailedSend(thisSessionId, message);
       if (heldByMobileBacklog && queuedTurn) getSessionQueuedPrompts(thisSessionId).unshift(queuedTurn);
       try { window.pmClearTurnModelOverride?.(thisSessionId); } catch {}
       persistTurnThinkingToProcess();

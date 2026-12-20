@@ -20,7 +20,7 @@ import { getUsageCalibration } from '../providers/model-usage';
 import { normalizeSpeed } from '../providers/reasoning-capabilities';
 import { clearToolObservationSnapshotCache, getRecentToolStateSummaryForContext as readRecentToolStateSummaryForContext } from './tool-observations';
 import { hookBus } from './hooks';
-import { repairReappendedAssistantRows } from './history-reconciliation';
+import { repairReappendedAssistantRows, verifiedLegacyDeliveryCopies } from './history-reconciliation';
 import { appendContinuityEvent, appendContinuityMessage } from './audit/continuity';
 import { listLiveRuntimes } from './live-runtime-registry';
 import { AUTOMATION_WORKFLOW_PACK_IDS } from '../runtime/tool-category-manifest';
@@ -2098,8 +2098,11 @@ function estimateHistoryTokens(history: ChatMessage[]): number {
 
 function getCompactedContextHistoryForTokenEstimate(session: Session): ChatMessage[] {
   const rawMessages = Array.isArray(session.history) ? session.history : [];
+  // Verified legacy delivery copies (~150 KB of base64 each) never reach the
+  // model, so they must not count toward compaction either.
+  const copies = verifiedLegacyDeliveryCopies(rawMessages);
   const summary = String(session.latestContextSummary || '').trim();
-  if (!summary) return rawMessages;
+  if (!summary) return copies.size ? rawMessages.filter((m) => !copies.has(m)) : rawMessages;
 
   const base = resolveCompactionStartIndex(session, rawMessages);
   const summaryMsg: ChatMessage = {
@@ -2108,7 +2111,7 @@ function getCompactedContextHistoryForTokenEstimate(session: Session): ChatMessa
     timestamp: Number(session.contextSummaryUpdatedAt || Date.now()),
     channel: 'system',
   };
-  const since = base < rawMessages.length ? rawMessages.slice(base) : [];
+  const since = base < rawMessages.length ? rawMessages.slice(base).filter((m) => !copies.has(m)) : [];
   return [summaryMsg, ...since];
 }
 
@@ -3245,6 +3248,9 @@ export function getHistoryForApiCall(
       ? Math.max(1, Math.floor(Number(options?.maxMessages)))
       : maxTurns * 2;
   const rawMessages = Array.isArray(session.history) ? session.history : [];
+  // Drop verified legacy delivery copies before message budgeting so they do
+  // not take message slots. A sole legacy copy is the only record and stays.
+  const legacyCopies = verifiedLegacyDeliveryCopies(rawMessages);
 
   let messages: ChatMessage[];
   const summary = String(session.latestContextSummary || '').trim();
@@ -3259,14 +3265,14 @@ export function getHistoryForApiCall(
       timestamp: Number(session.contextSummaryUpdatedAt || Date.now()),
       channel: 'system',
     };
-    const since = rawMessages.slice(base).filter(m => !isCompactRow(m));
+    const since = rawMessages.slice(base).filter(m => !isCompactRow(m) && !legacyCopies.has(m));
     messages = goalSummaryMsg ? [summaryMsg, goalSummaryMsg, ...since] : [summaryMsg, ...since];
     if (Number.isFinite(maxMessages) && messages.length > maxMessages) {
       const preserved = goalSummaryMsg ? [summaryMsg, goalSummaryMsg] : [summaryMsg];
       messages = [...preserved, ...since.slice(-maxMessages)];
     }
   } else {
-    const eligible = rawMessages.filter(m => !isCompactRow(m));
+    const eligible = rawMessages.filter(m => !isCompactRow(m) && !legacyCopies.has(m));
     messages = goalSummaryMsg
       ? [goalSummaryMsg, ...eligible.slice(-(maxMessages - 1))]
       : eligible.slice(-maxMessages);
@@ -3650,6 +3656,11 @@ export function markSessionReadForMobile(id: string, readAt: number = Date.now()
   // Session lists read the index; don't make them wait for the debounced save.
   updateSessionSummaryInMemory(session);
   return buildSessionSummary(session);
+}
+
+/** WS frame for any change to the shared read marker, so every open device updates live. */
+export function sessionReadEvent(sessionId: string, summary: SessionSummary) {
+  return { type: 'session_read', sessionId, mobileLastReadAt: summary.mobileLastReadAt || 0, lastAssistantAt: summary.lastAssistantAt || 0, mobileUnread: summary.mobileUnread === true };
 }
 
 

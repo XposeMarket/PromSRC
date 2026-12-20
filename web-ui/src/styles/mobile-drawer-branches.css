@@ -1,12 +1,23 @@
 .pm-drawer .pm-drawer-branch {
-  display: grid; place-items: center; width: 40px; height: 40px; flex: none;
-  position: relative; z-index: 1; margin: -40px 4px 0 auto; padding: 0; background: transparent; border: 0;
+  position: absolute; width: 1px; height: 1px; padding: 0; border: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.pm-drawer .pm-session-row:has(+ .pm-drawer-branch:focus-visible) .pm-branch-mark {
+  outline: 2px solid currentColor; outline-offset: 2px;
+}
+.pm-drawer .pm-session-time:has(> .pm-branch-mark),
+.pm-drawer .pm-session-row-meta:has(> .pm-branch-mark) {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 4px;
+}
+.pm-drawer .pm-branch-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; flex: none; position: relative; margin-inline-start: 15px;
   color: var(--pm-gold, var(--brand)); cursor: pointer;
 }
-.pm-drawer .pm-session-row:has(+ .pm-drawer-branch) .pm-session-row-top { margin-right: 44px; max-width: calc(100% - 44px); }
-.pm-drawer .pm-drawer-branch:focus-visible { outline: 2px solid currentColor; }
-
-.pm-drawer .pm-drawer-branch svg {
+.pm-drawer .pm-branch-mark::before {
+  content: ''; position: absolute; inset: -12.5px -4px -12.5px -21px;
+}
+.pm-drawer .pm-branch-mark svg {
   width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
 }

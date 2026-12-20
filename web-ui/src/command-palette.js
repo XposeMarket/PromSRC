@@ -32,7 +32,7 @@ const ACTION_ITEMS = [
 const SETTINGS_TAB_LABELS = {
   system: 'System', heartbeat: 'Heartbeat', search: 'Search', credentials: 'Credentials',
   security: 'Security', models: 'Models', agents: 'Agents', channels: 'Channels',
-  integrations: 'Integrations', shortcuts: 'Shortcuts', pairing: 'Pairing', migration: 'Migration',
+  integrations: 'Integrations', shortcuts: 'Shortcuts', pairing: 'Pairing', migration: 'Migration', diagnostics: 'Diagnostics',
 };
 
 const MAX_RECENT_CHATS = 8;
@@ -68,7 +68,7 @@ function getSkillItems() {
     icon: '\u{1F9E9}',
     label: s.name || s.id,
     sub: s.description ? s.description.slice(0, 90) : 'Open skill',
-    run: () => window.openHubSkillModal?.(s.id),
+    run: () => window.openSkillView(s.id),
   }));
 }
 

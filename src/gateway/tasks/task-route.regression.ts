@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-route-'));
+process.env.PROMETHEUS_DATA_DIR = process.env.PROMETHEUS_WORKSPACE_DIR = dir;
+
+async function main() {
+  const cfg = require('../../config/config').getConfig().getConfig();
+  const { createProposal } = require('../proposals/proposal-store');
+  const store = require('./task-store');
+  const router = require('./task-router');
+  const { proposalRoute } = require('./task-route');
+  const runner = require('./background-task-runner').BackgroundTaskRunner;
+  runner.prototype.start = async () => {};
+  router.initTaskRouter({ makeBroadcastForTask: () => () => {}, cronScheduler: { getJobs: () => [] } });
+  const high = 'proposal_executor_high_risk', low = 'proposal_executor_low_risk';
+  const ref = 'openai_codex/gpt-6.3-astra';
+  cfg.agent_model_defaults = { [high]: ref, [low]: 'anthropic/claude-opus-5-5' };
+  cfg.agent_model_default_reasoning = { [high]: 'medium', [low]: 'medium' };
+  assert.equal(proposalRoute({}).executorSource, 'primary');
+  assert.equal(proposalRoute({ riskTier: 'low' }).executorProvider, cfg.agent_model_defaults[low]);
+  assert.equal(proposalRoute({ riskTier: 'high' }).executorProvider, ref);
+  cfg.agent_model_defaults[low] = ref;
+  const p = createProposal({ title: 'fixture', summary: 'route', executionMode: 'action' });
+  require('../proposals/proposal-store').approveProposal(p.id);
+  const sessionId = `proposal_${p.id}`;
+  const task = store.createTask({ title: 'retry', sessionId, channel: 'web', prompt: 'fixture', plan: [{ index: 0, description: 'check', status: 'pending' }], proposalExecution: { proposalId: p.id } });
+  const call = (action: string) => router.handleTaskControlAction(sessionId, { action, task_id: task.id });
+  store.updateTaskStatus(task.id, 'paused');
+  assert.equal((await call('get')).task.model_source, 'primary');
+  const receipt = (await call('rerun')).task;
+  assert.deepEqual([receipt.provider, receipt.model, receipt.reasoning_effort], ['openai_codex', 'gpt-6.3-astra', 'medium']);
+  assert.equal(store.loadTask(task.id).executorProvider, ref);
+  store.invalidateTaskIndexCaches();
+  assert.equal((await call('list')).tasks[0].model_source, 'agent_model_defaults.proposal_executor_common');
+  cfg.agent_model_defaults[low] = cfg.agent_model_defaults[high] = 'anthropic/claude-opus-5-5';
+  store.updateTaskStatus(task.id, 'paused');
+  assert.equal((await call('resume')).task.provider, 'anthropic');
+  const pinned = store.loadTask(task.id);
+  assert.equal(pinned.status, 'queued');
+  Object.assign(pinned, proposalRoute({ executorProviderId: 'ollama', executorModel: 'local' }), { status: 'paused' });
+  store.saveTask(pinned);
+  assert.equal((await call('rerun')).task.model, 'local');
+  console.log('Proposal routes, task receipts, reloaded index and pin passed');
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

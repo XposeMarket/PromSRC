@@ -822,8 +822,6 @@ function renderStatsTiles() {
 
 // Shared with Settings and mobile Hub without importing this page's runtime.
 import { renderProviderUsageCard } from '../components/provider-usage-card.js';
-export { renderProviderUsageCard };
-
 
 function renderProviders() {
   const grid = document.getElementById('hub-providers-grid');
@@ -1630,7 +1628,9 @@ function wireHeader() {
 }
 
 import { mountBillingSync } from '../components/billing-sync.js';
+import { mountHubLinks } from '../components/hub-destinations.js';
 export function hubPageActivate() {
+  mountHubLinks(document.getElementById('hub-providers-section'),{setMode:id=>window.setMode(id),openSettings:id=>window.openSettings(id)});
   mountBillingSync(document.getElementById('hub-providers-section'));
   wireHeader();
   if (!_heatmap.year) {

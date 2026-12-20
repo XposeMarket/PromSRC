@@ -31,7 +31,6 @@ import {
 
 let schedules  = [];
 let brainStatus = null;
-let brainUsage = null;
 let teamsById = {};
 let editingScheduleId = null;
 let scheduleSkillsCache = [];
@@ -108,18 +107,16 @@ async function refreshSchedules() {
   const revision = ++scheduleRevision;
   scheduleRefreshCount++;
   try {
-    const [schedResult, brainResult, teamsResult, usageResult] = await Promise.all([
+    const [schedResult, brainResult, teamsResult] = await Promise.all([
       api('/api/schedules'),
       api('/api/brain/status').catch(() => null),
       api('/api/teams').catch(() => null),
-      api('/api/brain/usage?days=30&limit=50').catch(() => null),
     ]);
     if (revision !== scheduleRevision) return;
     if (schedResult.success && Array.isArray(schedResult.schedules)) {
       schedules = schedResult.schedules;
     }
     brainStatus = (brainResult?.success) ? brainResult : null;
-    brainUsage = (usageResult?.success) ? usageResult : null;
     teamsById = {};
     if (teamsResult?.success && Array.isArray(teamsResult.teams)) {
       for (const team of teamsResult.teams) {
@@ -317,7 +314,6 @@ function renderScheduleList() {
   const count = document.getElementById('schedule-count');
   if (!list) return;
 
-  const brainUsageCard = brainUsage ? _renderBrainUsage() : '';
   const brainCards = brainStatus ? _renderBrainCards() : '';
   const cronCards  = schedules.map(_renderCronCard).join('');
   const totalCount = schedules.length + (brainStatus ? 2 : 0);
@@ -329,77 +325,10 @@ function renderScheduleList() {
   }
 
   if (count) count.textContent = `${totalCount} schedule${totalCount !== 1 ? 's' : ''}`;
-  list.innerHTML = brainUsageCard + brainCards + cronCards;
+  list.innerHTML = brainCards + cronCards;
 }
 
 // --- BRAIN CARDS ------------------------------------------------------------
-
-function _formatBrainUsageTokens(value) {
-  const tokens = Math.max(0, Number(value || 0));
-  if (tokens >= 1000000) return `${(tokens / 1000000).toFixed(1)}M`;
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(tokens >= 10000 ? 0 : 1)}k`;
-  return String(Math.round(tokens));
-}
-
-function _formatBrainUsageCost(value) {
-  const usd = Math.max(0, Number(value || 0)) / 1000000;
-  if (usd <= 0) return '$0';
-  if (usd >= 1) return `$${usd.toFixed(2)}`;
-  if (usd >= 0.01) return `$${usd.toFixed(3)}`;
-  return `$${usd.toFixed(5)}`;
-}
-
-function _brainUsageJobLabel(job) {
-  if (job === 'thought') return 'Thought';
-  if (job === 'dream_cleanup') return 'Dream cleanup';
-  return 'Dream';
-}
-
-function _renderBrainUsage() {
-  const summary = brainUsage?.summary || {};
-  const records = Array.isArray(brainUsage?.records) ? brainUsage.records : [];
-  const byJob = summary.byJob || {};
-  const jobRows = ['thought', 'dream', 'dream_cleanup'].map((job) => {
-    const value = byJob[job] || {};
-    const successfulRuns = Number(value.successfulRuns || 0);
-    const failedRuns = Number(value.failedRuns || 0);
-    const abortedRuns = Number(value.abortedRuns || 0);
-    return `<div style="padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel-2);min-width:125px">
-      <div style="font-size:10px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.04em">${_brainUsageJobLabel(job)}</div>
-      <div style="font-size:13px;font-weight:700;margin-top:2px">${_formatBrainUsageTokens(value.totalTokens)} tokens</div>
-      <div style="font-size:10px;color:var(--muted)">${Number(value.runs || 0)} run${Number(value.runs || 0) === 1 ? '' : 's'} · ${successfulRuns} complete · ${failedRuns} failed · ${abortedRuns} aborted · ${_formatBrainUsageCost(value.totalCostMicros)}</div>
-    </div>`;
-  }).join('');
-  const recentRows = records.slice(0, 6).map((record) => {
-    const when = record.completedAt ? new Date(record.completedAt).toLocaleString() : '—';
-    const outcome = String(record.outcome || 'unknown');
-    const error = String(record.error || '').trim();
-    const outcomeColor = outcome === 'success' ? '#0d5c2f' : outcome === 'aborted' ? '#7d5700' : '#9b1c1c';
-    return `<tr>
-      <td style="padding:5px 7px;white-space:nowrap">${escHtml(when)}</td>
-      <td style="padding:5px 7px;white-space:nowrap">${escHtml(_brainUsageJobLabel(record.job))}</td>
-      <td style="padding:5px 7px;text-align:right;white-space:nowrap">${_formatBrainUsageTokens(record.totalTokens)}</td>
-      <td style="padding:5px 7px;text-align:right;white-space:nowrap">${_formatBrainUsageCost(record.totalCostMicros)}</td>
-      <td title="${escHtml(error)}" style="padding:5px 7px;color:${outcomeColor};font-weight:700;white-space:nowrap">${escHtml(outcome)}</td>
-    </tr>`;
-  }).join('');
-  const history = recentRows
-    ? `<div style="overflow:auto;margin-top:9px"><table style="width:100%;border-collapse:collapse;font-size:10px;color:var(--muted)">
-        <thead><tr style="border-bottom:1px solid var(--line);text-align:left"><th style="padding:4px 7px">Completed</th><th style="padding:4px 7px">Job</th><th style="padding:4px 7px;text-align:right">Tokens</th><th style="padding:4px 7px;text-align:right">Cost</th><th style="padding:4px 7px">Status</th></tr></thead>
-        <tbody>${recentRows}</tbody>
-      </table></div>`
-    : `<div style="font-size:11px;color:var(--muted);margin-top:9px">No Brain runs have been recorded yet.</div>`;
-
-  return `<div style="padding:12px;margin-bottom:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px">
-    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap">
-      <div style="font-weight:700;font-size:13px">Brain cost tracker</div>
-      <div style="font-size:10px;color:var(--muted)">Last 30 days · estimated pricing</div>
-    </div>
-    <div style="font-size:11px;color:var(--muted);margin:4px 0 9px">${Number(summary.runs || 0)} runs · ${Number(summary.successfulRuns || 0)} complete · ${Number(summary.failedRuns || 0)} failed · ${Number(summary.abortedRuns || 0)} aborted · ${_formatBrainUsageTokens(summary.totalTokens)} tokens · ${_formatBrainUsageCost(summary.totalCostMicros)} estimated cost</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">${jobRows}</div>
-    ${history}
-  </div>`;
-}
 
 function _renderBrainCards() {
   if (!brainStatus) return '';
@@ -497,17 +426,17 @@ function _renderCronCard(job) {
          onclick="editSchedule('${job.id}')">
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
-          <div style="font-weight:700;font-size:13px">${escHtml(job.name || 'Untitled')}</div>
+          <div style="font-weight:700;font-size:15px;overflow-wrap:anywhere">${escHtml(job.name || 'Untitled')}</div>
           <span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:6px;
                        background:${statusBg};color:${statusTxt}">${statusLabel}</span>
         </div>
         <div style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">
           ${job.kind === 'script' ? 'Runs a script on this schedule.' : escHtml(String(job.prompt || '').slice(0, 240))}
         </div>
-        <div style="font-size:11px;color:var(--muted);font-weight:600;margin-bottom:5px">${escHtml(scheduleText)}</div>
+        <div style="font-size:13px;line-height:1.45;overflow-wrap:anywhere;color:var(--text);font-weight:600;margin-bottom:8px">${escHtml(scheduleText)}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:11px;color:var(--muted);margin-bottom:6px">
           <div><strong>Next:</strong> ${nextRun}</div>
-          <div><strong>Last:</strong> ${lastRun}</div>
+          <div><strong>Last:</strong> ${lastRun}${lastOutcome(job) ? ` · ${lastOutcome(job)}` : ''}</div>
         </div>
         ${_scheduleHealthHtml(job)}
         <div style="font-size:11px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px">
@@ -579,53 +508,13 @@ function _scheduleHealthHtml(job) {
       <strong>Last error${errs > 1 ? ` (${errs} in a row)` : ''}:</strong> ${escHtml(lastError.slice(0, 140))}</div>`);
   }
   if (!parts.length) return '';
-  return `<div style="font-size:11px;line-height:1.45;color:#9b1c1c;background:rgba(239,68,68,.08);
+  return `<div style="font-size:13px;line-height:1.45;color:var(--text);background:rgba(239,68,68,.08);
               border:1px solid rgba(239,68,68,.25);border-radius:7px;padding:5px 8px;margin-bottom:6px;min-width:0">
       ${parts.join('')}</div>`;
 }
 
-function _formatScheduleSummary(job) {
-  const cron = String(job.cron || job.schedule || '').trim();
-  const runAt = job.run_at || job.runAt;
-  if (runAt) return `One-time run at ${_formatMaybeDate(runAt)}`;
-  const tz = job.timezone || job.tz || _scheduleLocalTimezoneLabel();
-  const parts = cron.split(/\s+/);
-  if (parts.length >= 5) {
-    const [minute, hour, dom, month, dow] = parts;
-    const time = /^(\d+)$/.test(hour) && /^(\d+)$/.test(minute)
-      ? `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
-      : '';
-    const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    const dayList = (spec) => String(spec).split(',').map((d) => {
-      const r = d.split('-').map((n) => DAY_NAMES[Number(n) % 7] || n);
-      return r.join('–');
-    }).join(', ');
-    const fmt12 = (h, m) => {
-      const hh = Number(h); const mm = String(m).padStart(2, '0');
-      return `${((hh + 11) % 12) + 1}:${mm} ${hh < 12 ? 'AM' : 'PM'}`;
-    };
-    if (minute === '*' && hour === '*') return `Every minute (${tz})`;
-    if (/^\d+$/.test(minute) && hour === '*' && dom === '*' && dow === '*' && minute !== '0') return `Hourly at :${minute.padStart(2, '0')} (${tz})`;
-    if (/^\d+$/.test(minute) && /^\*\/\d+$/.test(hour)) return `Every ${hour.slice(2)} hours at :${minute.padStart(2, '0')} (${tz})`;
-    if (time && dom === '*' && month === '*' && dow === '0,6') return `Weekends at ${fmt12(hour, minute)} (${tz})`;
-    if (time && dom === '*' && month === '*' && /^[\d,\-]+$/.test(dow) && dow !== '1-5') return `${dayList(dow)} at ${fmt12(hour, minute)} (${tz})`;
-    if (time && /^\d+$/.test(dom) && month === '*' && dow === '*') return `Monthly on day ${dom} at ${fmt12(hour, minute)} (${tz})`;
-    if (/^\d+$/.test(minute) && /^\d+(,\d+)+$/.test(hour) && dom === '*' && month === '*' && dow === '*') {
-      return `Daily at ${hour.split(',').map((h) => fmt12(h, minute)).join(', ')} (${tz})`;
-    }
-    if (minute === '0' && hour === '*') return `Every hour (${tz})`;
-    if (/^\*\/\d+$/.test(minute) && hour === '*') return `Every ${minute.slice(2)} minutes (${tz})`;
-    if (time && dom === '*' && month === '*' && dow === '*') return `Every day at ${time} (${tz})`;
-    if (time && dom === '*' && month === '*' && dow === '1-5') return `Weekdays at ${time} (${tz})`;
-    if (time && dom === '*' && month === '*' && dow !== '*') return `Weekly at ${time} (${tz})`;
-    if (time && month === '*' && dow === '*') return `Monthly at ${time} (${tz})`;
-  }
-  return cron ? `${cron} (${tz})` : 'Manual schedule';
-}
+import { scheduleTiming as _formatScheduleSummary, lastOutcome } from '../components/schedule-timing.js';
 
-function _scheduleLocalTimezoneLabel() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'; } catch { return 'local time'; }
-}
 
 function _openScheduledTeam(teamId) {
   if (typeof window.setMode === 'function') window.setMode('teams');
@@ -658,7 +547,7 @@ function _renderTeamScheduleCard(job) {
          onclick="editSchedule('${job.id}')">
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
-          <div style="font-weight:800;font-size:13px">${escHtml(job.name || 'Team schedule')}</div>
+          <div style="font-weight:700;font-size:15px;overflow-wrap:anywhere">${escHtml(job.name || 'Team schedule')}</div>
           <span style="font-size:10px;font-weight:800;padding:2px 8px;border-radius:6px;
                        background:${statusBg};color:${statusTxt}">${statusLabel}</span>
           <span style="font-size:10px;padding:2px 7px;border-radius:5px;
@@ -672,7 +561,7 @@ function _renderTeamScheduleCard(job) {
                     background:rgba(20,184,166,.10);color:#0f766e;border-radius:999px;padding:3px 10px;
                     font-size:11px;font-weight:800;cursor:pointer;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
              TEAM ${escHtml(teamName)}</button>
-          <span style="font-size:11px;color:var(--muted);font-weight:700">${escHtml(scheduleText)}</span>
+          <span style="font-size:13px;color:var(--text);overflow-wrap:anywhere;font-weight:600">${escHtml(scheduleText)}</span>
         </div>
         <div style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:8px">
           Manager wakes first, reads the team goal and memory, then dispatches the right agents for this run.
@@ -680,7 +569,7 @@ function _renderTeamScheduleCard(job) {
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:11px;color:var(--muted);margin-bottom:5px">
           <div><strong>Next:</strong> ${nextRun}</div>
-          <div><strong>Last:</strong> ${lastRun}</div>
+          <div><strong>Last:</strong> ${lastRun}${lastOutcome(job) ? ` · ${lastOutcome(job)}` : ''}</div>
         </div>
         ${_scheduleHealthHtml(job)}
         <div style="font-size:10px;color:var(--muted);font-family:monospace">team_id: ${escHtml(teamId)}</div>

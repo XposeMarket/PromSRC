@@ -1,5 +1,6 @@
 import { requestMobileTutorialReplay, returnFromMobileSettings } from '../settings-return.js';
 import { setCachedBusyComposerMode } from '../features/chat/runtime/busy-composer-mode.js';
+import { combineChatSettings, deviceChatController } from '../settings/chat-device.js';
 import { renderContextSelection, wireContextSelection } from '../context-selection.js';
 
 /**
@@ -15,6 +16,7 @@ import { renderContextSelection, wireContextSelection } from '../context-selecti
  */
 
 import { api } from '../api.js';
+import { mountBrain } from '../settings/brain.js';
 import { escHtml, showToast, showConfirm, log } from '../utils.js';
 import { readRunGateFields, runGateFieldsHtml, runGateStatusText } from '../components/run-gate-editor.js';
 import { mountSavedAccessSettings } from '../features/secure-access/secure-access-settings.js';
@@ -24,7 +26,7 @@ import { fetchCredentialedModelProviderIds, filterCredentialedProviderCatalogIte
 import { normalizeAgentVoiceProfile } from '../components/agent-voice-picker.js';
 import { startRedoOnboardingFlow } from '../onboarding/redo-onboarding.js';
 import { showTutorial } from '../onboarding/tutorial-overlay.js';
-import { renderProviderUsageCard } from './HubPage.js';
+import { renderProviderUsageCard } from '../components/provider-usage-card.js';
 import { effortOptions, validEffort, supportsFastSpeed, reasoningCapability } from '../reasoning-capabilities.js';
 import { mountVoiceProviderSettings } from '../voice/voice-provider-settings.js';
 import { mountInAppBrowserSettings } from '../features/browser-settings/inapp-browser-settings.js';
@@ -579,6 +581,7 @@ function setSettingsTab(tab) {
   // hand off here through openMobileSettings.
   if (tab === 'saved-access') tab = 'security';
   if (tab !== 'security') desktopSavedAccess?.clearDrafts();
+  if (tab !== 'brain') document.querySelector('#settings-modal .bl-root')?.remove();
   if (tab === 'migration') {
     // Keep the old navigation target working while the durable P11-37 flow
     // lives in General. The legacy migration service remains available to
@@ -602,12 +605,12 @@ function setSettingsTab(tab) {
     const main = document.querySelector('#settings-modal .settings-page-main');
     if (main) main.scrollTop = 0;
   }
-  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
+  document.getElementById('settings-modal')?.classList.toggle('sk-rebuilt', tab === 'brain' || Object.prototype.hasOwnProperty.call(SETTINGS_PAGE_CONTROLLERS, tab));
   SETTINGS_PAGE_CONTROLLERS[tab]?.wire?.();
   // A programmatic tab switch (command palette, "open Models" links) while a
   // phone is showing the Settings home list must reveal that section.
   if (document.getElementById('settings-modal')?.classList.contains('smh-home')) showMobileSettingsPage();
-  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
+  const tabs = ['system', 'appearance', 'chat', 'notifications', 'storage', 'diagnostics', 'developer', 'heartbeat', 'search', 'security', 'migration', 'models', 'brain', 'voice', 'agents', 'channels', 'integrations', 'shortcuts', 'pairing'];
   updateDestinationTitle(destination);
   const pendingLoads = [];
   if (isPhoneHandoff()) loadSettingsExtras(tab);
@@ -643,6 +646,7 @@ function setSettingsTab(tab) {
           mountModelsPage(panel, modelsPageDeps());
           pendingLoads.push(loadModelSettings());
         }
+        if (t === 'brain') pendingLoads.push(mountBrain(panel, api));
         if (t === 'voice') pendingLoads.push(loadVoiceSettings());
         if (t === 'agents') pendingLoads.push(loadAgentsTab());
         if (t === 'integrations') pendingLoads.push(loadIntegrationsTab());
@@ -660,6 +664,7 @@ function setSettingsTab(tab) {
         if (t === 'migration') pendingLoads.push(loadMigrationPanel());
         if (t === 'shortcuts') pendingLoads.push(loadShortcutsPanel());
         if (t === 'pairing')   pendingLoads.push(loadPairingPanel());
+        if (t === 'diagnostics') pendingLoads.push(loadProblemReports());
       } else {
         panel.style.display = 'none';
       }
@@ -697,13 +702,15 @@ function ensureVoiceSettingsTab() {
   const panel = document.createElement('div');
   panel.id = 'settings-panel-voice';
   panel.style.display = 'none';
-  panel.innerHTML = '<div id="settings-voice-provider-settings"></div>';
+  panel.innerHTML = '<div id="settings-voice-input"></div><div id="settings-voice-provider-settings"></div>';
   if (modelPanel?.parentElement) modelPanel.parentElement.insertBefore(panel, modelPanel.nextSibling);
   else modal.appendChild(panel);
 }
 
 async function loadVoiceSettings() {
   ensureVoiceSettingsTab();
+  const inputHost = document.getElementById('settings-voice-input');
+  if (inputHost) void import('../voice/voice-input-settings.js').then(({mountVoiceInput})=>mountVoiceInput(inputHost)).catch(()=>{inputHost.textContent='Device audio controls are unavailable. Reopen Settings to retry.';});
   const container = document.getElementById('settings-voice-provider-settings');
   await mountVoiceProviderSettings(container, {
     request: api,
@@ -3657,6 +3664,7 @@ function loadSettingsExtras(tab) {
 
 function closeSettings() {
   if (keepSettingsDraft()) return false;
+  document.querySelector('#settings-modal .bl-root')?.remove();
   // Navigate while Settings still covers the document; never paint desktop.
   if (returnFromMobileSettings(window.location)) return;
   setSettingsSaveFeedback();
@@ -6021,9 +6029,92 @@ let amdTemplatesCache = [];
 let amdActiveTemplateId = '';
 let amdDefaultTemplateId = '';
 
+let problemReportGroups = [];
+
+function renderProblemReports(data) {
+  problemReportGroups = Array.isArray(data?.groups) ? data.groups : [];
+  const mode = document.getElementById('settings-problem-reports-mode');
+  const list = document.getElementById('settings-problem-reports-list');
+  const status = document.getElementById('settings-problem-reports-status');
+  const clear = document.getElementById('settings-problem-reports-clear');
+  if (mode) mode.value = data?.mode || 'off';
+  const total = Number(data?.total || 0);
+  if (clear) clear.disabled = total === 0;
+  if (status) status.textContent = total ? `${total} open report${total === 1 ? '' : 's'}` : 'No agent problem reports.';
+  if (!list) return;
+  list.innerHTML = problemReportGroups.map((group) => {
+    const occurrenceCount = Number(group?.occurrenceCount || 0);
+    return `<section class="settings-problem-report-group">
+    <div class="settings-problem-report-group-title"><strong>${escHtml(String(group?.subject || 'general'))}</strong><span>${occurrenceCount} occurrence${occurrenceCount === 1 ? '' : 's'}</span></div>
+    ${(Array.isArray(group?.reports) ? group.reports : []).map((report) => {
+      const kind = String(report?.kind || 'other').replaceAll('_', ' ');
+      const seen = new Date(report?.lastSeen || '');
+      const seenLabel = Number.isNaN(seen.getTime()) ? 'Unknown time' : seen.toLocaleString();
+      return `<article class="settings-problem-report" data-report-id="${escHtml(String(report?.id || ''))}">
+      <div class="settings-problem-report-meta"><span>${escHtml(kind)}</span><time>${escHtml(seenLabel)}</time></div>
+      <p><strong>Expected</strong>${escHtml(String(report?.expected || ''))}</p><p><strong>Happened</strong>${escHtml(String(report?.happened || ''))}</p><p><strong>Workaround</strong>${escHtml(String(report?.workaround || ''))}</p>
+      <div class="settings-problem-report-actions"><button class="sk-btn" type="button" data-problem-copy="${escHtml(String(report?.id || ''))}" title="Copy this report as issue-ready Markdown">Copy as issue</button><button class="sk-btn" type="button" data-problem-dismiss="${escHtml(String(report?.id || ''))}" title="Dismiss this report">Dismiss</button></div>
+    </article>`;
+    }).join('')}
+  </section>`;
+  }).join('');
+}
+
+async function patchProblemReports(body) {
+  const data = await api('/api/problem-reports', { method: 'PATCH', body: JSON.stringify(body) });
+  if (data?.error) throw new Error(data.error);
+  renderProblemReports(data);
+}
+
+async function loadProblemReports() {
+  const status = document.getElementById('settings-problem-reports-status');
+  if (status) status.textContent = 'Loading…';
+  try { renderProblemReports(await api('/api/problem-reports')); }
+  catch (err) { if (status) status.textContent = `Could not load reports: ${err.message}`; }
+}
+
+function findProblemReport(id) {
+  for (const group of problemReportGroups) {
+    const report = (group.reports || []).find((item) => item.id === id);
+    if (report) return report;
+  }
+  return null;
+}
+
+function wireProblemReports() {
+  const panel = document.getElementById('settings-panel-diagnostics');
+  if (!panel || panel.dataset.wired) return;
+  panel.dataset.wired = 'true';
+  panel.querySelector('#settings-problem-reports-mode')?.addEventListener('change', async (event) => {
+    event.target.disabled = true;
+    try { await patchProblemReports({ mode: event.target.value }); showToast?.('Reporting mode saved', '', 'success'); }
+    catch (err) { showToast?.(err.message || 'Save failed', '', 'error'); await loadProblemReports(); }
+    finally { event.target.disabled = false; }
+  });
+  panel.querySelector('#settings-problem-reports-clear')?.addEventListener('click', () => showConfirm('Clear all agent problem reports?', async () => {
+    try { await patchProblemReports({ clear: true }); } catch (err) { showToast?.(err.message || 'Clear failed', '', 'error'); }
+  }, null, { title: 'Clear reports', confirmText: 'Clear', danger: true }));
+  panel.addEventListener('click', async (event) => {
+    const dismiss = event.target.closest('[data-problem-dismiss]');
+    const copy = event.target.closest('[data-problem-copy]');
+    if (dismiss) {
+      dismiss.disabled = true;
+      try { await patchProblemReports({ dismiss: dismiss.dataset.problemDismiss }); } catch (err) { dismiss.disabled = false; showToast?.(err.message || 'Dismiss failed', '', 'error'); }
+    }
+    if (copy) {
+      const report = findProblemReport(copy.dataset.problemCopy);
+      if (!report) return;
+      const issue = `## ${report.subject}: ${String(report.kind || 'other').replaceAll('_', ' ')}\n\n**Expected**\n${report.expected}\n\n**Happened**\n${report.happened}\n\n**Workaround**\n${report.workaround}\n\nOccurrences: ${report.count || 1}`;
+      try { await navigator.clipboard.writeText(issue); showToast?.('Issue copied', '', 'success'); }
+      catch { showToast?.('Copy failed', '', 'error'); }
+    }
+  });
+}
+
 // ─── Rebuilt pages: one save bar per page ─────────────────────────────────
 // Each rebuilt page reports its unsaved changes; the bar at the bottom of the
 // settings column saves or discards them through that page's existing code.
+import { createReadingController } from '../settings/reading.js';
 const SETTINGS_PAGE_CONTROLLERS = {
   models: { changes: modelsChanges, note: modelsSaveNote, save: saveModelsPage, discard: discardModelsPage },
   pairing: createFieldPageController('settings-panel-pairing', {
@@ -6040,20 +6131,22 @@ const SETTINGS_PAGE_CONTROLLERS = {
   }),
   system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
   storage: { changes: () => [] },
+  diagnostics: { wire: wireProblemReports, changes: () => [] },
   developer: { changes: () => [] },
-  chat: createFieldPageController('settings-panel-chat', {
+  chat: combineChatSettings(createFieldPageController('settings-panel-chat', {
     reload: () => loadAutoSettleSettings(),
     labels: { 'settings-busy-composer-mode': 'Messages while Prom is working', 'settings-auto-settle-after': 'Auto-settle', 'settings-auto-settle-custom-date': 'Auto-settle date' },
-  }),
+  }), deviceChatController(updateSettingsSaveBar)),
   security: createFieldPageController('settings-panel-security', {
     reload: () => loadSecuritySettings(),
   }),
   // Pages whose settings all apply instantly or through their own editors
   // (agent editor, shortcut list, theme picker): no page save bar, and the old
   // footer Save (which saved nothing there) is hidden.
+  voice: { changes: () => [] },
   agents: { changes: () => [] },
   shortcuts: { changes: () => [] },
-  appearance: { changes: () => [] },
+  appearance: createReadingController(updateSettingsSaveBar),
   // Only the webhook fields; the MCP server form keeps its own "Save server".
   integrations: createFieldPageController('settings-panel-integrations', {
     save: () => saveWebhookSettings({ throwOnError: true }),

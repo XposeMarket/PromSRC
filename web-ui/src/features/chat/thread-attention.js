@@ -13,7 +13,7 @@ export const FINISH_GRACE_MS = 2000;
 export const PINNED_VISIBLE_LIMIT = 5;
 export const READY_VISIBLE_LIMIT = 3;
 
-const REASON_LABELS = { question: 'Question', approval: 'Approval', failed: 'Failed' };
+const REASON_LABELS = { task: 'Needs you', question: 'Question', approval: 'Approval', failed: 'Failed' };
 
 const workingSeenAt = new Map(); // id -> first time we saw it working (stable order)
 const workingLastAt = new Map(); // id -> last time we saw it working (finish grace)
@@ -151,6 +151,17 @@ export function applySharedReadState(sess) {
   const readAt = num(sess.readAt);
   const assistantAt = num(sess.lastAssistantAt);
   if (assistantAt) sess.unread = assistantAt > readAt;
+}
+
+/** Apply a server read-marker change (WS 'session_read' or a read/unread response). */
+export function applyServerReadState(sess, s = {}) {
+  if (!sess) return false;
+  const readAt = num(s.mobileLastReadAt) || null;
+  const assistantAt = num(s.lastAssistantAt) || sess.lastAssistantAt || null;
+  const unread = s.mobileUnread === true;
+  if (sess.readAt === readAt && sess.lastAssistantAt === assistantAt && sess.unread === unread) return false;
+  Object.assign(sess, { readAt, lastAssistantAt: assistantAt, unread });
+  return true;
 }
 
 export function postSharedRead(sessionId, marker) {

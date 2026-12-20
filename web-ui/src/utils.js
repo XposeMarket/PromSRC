@@ -518,6 +518,8 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
 <\/body><\/html>`;
   }
   if (lang === 'mermaid') {
+    // Measure hidden charts in SVG units, independent of pan/pinch zoom.
+    // The resize bridge must not feed iframe height back into its own sizing.
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <script src="/vendor/mermaid/mermaid.min.js"><\/script>
 <style>${sharedStyles}body{padding:0}.mm-shell{position:relative;min-height:200px;height:200px;overflow:hidden;background:transparent}.mm-viewport{position:absolute;inset:0;cursor:grab;touch-action:none;user-select:none}.mm-viewport.dragging{cursor:grabbing}.mm-stage{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}.mermaid svg{max-width:none!important;height:auto;background:transparent!important}.mermaid{background:transparent!important}.mm-controls{position:absolute;top:10px;right:10px;display:flex;gap:6px;z-index:5;opacity:0;transform:translateY(-4px);pointer-events:none;transition:opacity .2s ease,transform .2s ease}.mm-shell:hover .mm-controls{opacity:1;transform:translateY(0);pointer-events:auto}.mm-btn{border:1px solid var(--prom-border);background:var(--prom-surface);color:var(--prom-text);border-radius:8px;padding:4px 9px;font-weight:700;font-size:12px;line-height:1;cursor:pointer;backdrop-filter:blur(2px)}.mm-btn:hover{filter:brightness(1.08)}.mm-hint{position:absolute;left:10px;bottom:10px;font-size:11px;color:var(--prom-muted);opacity:0;transform:translateY(4px);background:var(--prom-surface);border:1px solid var(--prom-border);border-radius:999px;padding:4px 9px;pointer-events:none;transition:opacity .2s ease,transform .2s ease}.mm-shell:hover .mm-hint{opacity:.82;transform:translateY(0)}<\/style>
@@ -560,8 +562,6 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
     const svg = stage.querySelector('svg');
     const vb = svg && svg.viewBox && svg.viewBox.baseVal ? svg.viewBox.baseVal : null;
     if (!svg || !vb) return;
-    // A hidden chat can produce a placeholder viewBox. Measure in SVG units,
-    // never screen pixels (the stage may already be zoomed).
     const box = svg.getBBox();
     if (box.width && box.height && (box.width > vb.width + 1 || box.height > vb.height + 1)) {
       svg.setAttribute('viewBox', [box.x - 8, box.y - 8, box.width + 16, box.height + 16].join(' '));
@@ -588,8 +588,6 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
     const bounds = graphBounds();
     if (!bounds) return;
     const padding = 28;
-    // Let the resize bridge grow tall charts, without feeding iframe height
-    // back into the requested size. Keep compact charts compact.
     const natural = bounds.height * Math.min(1, (vw - padding) / bounds.width);
     shell.style.height = clamp(Math.ceil(natural + padding), 220, 760) + 'px';
     const vh = viewport.clientHeight;
@@ -622,7 +620,6 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
     zoomAt(scale * direction, event.clientX, event.clientY);
   }, { passive: false });
 
-  // Multi-pointer: 1-finger pan + 2-finger pinch-to-zoom (works on both touch and mouse)
   const ptrs = new Map();
   let lpd = 0, lpmx = 0, lpmy = 0;
 
@@ -785,7 +782,16 @@ window.addEventListener('message',function(event){var data=event&&event.data;if(
 window.prometheusVisual={id:visualId,getState:function(){return state},setState:function(next){state=next&&typeof next==='object'?next:{};restoreControls();if(window.openai)window.openai.widgetState=state;post('prometheus:visual-state',{state:state});send()},sendFollowUpMessage:function(input){post('prometheus:visual-followup',{prompt:String(input&&input.prompt||''),title:String(input&&input.title||'')})},insertPrompt:function(input){post('prometheus:visual-insert',{prompt:String(input&&input.prompt||'').slice(0,8000),send:!!(input&&input.send)})},download:function(input){post('prometheus:visual-download',{name:String(input&&input.name||'visual.png').slice(0,120),dataUrl:String(input&&input.dataUrl||''),mime:String(input&&input.mime||'')})}};
 window.openai=window.openai||{};window.openai.widgetState=state;window.openai.setWidgetState=function(next){window.prometheusVisual.setState(next)};window.openai.sendFollowUpMessage=function(input){window.prometheusVisual.sendFollowUpMessage(input);return Promise.resolve()};
 restoreControls();document.addEventListener('input',captureControls,true);document.addEventListener('change',captureControls,true);document.addEventListener('toggle',captureControls,true);
-if('ResizeObserver'in window){var ro=new ResizeObserver(send);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body)}addEventListener('load',function(){restoreControls();send();post('prometheus:visual-ready')});var errs=0;addEventListener('error',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.message||'Script error').slice(0,240)})});addEventListener('unhandledrejection',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.reason&&e.reason.message||e&&e.reason||'Unhandled promise rejection').slice(0,240)})});setTimeout(send,50);setTimeout(send,250);setTimeout(send,1000)})();<\/script>`;
+if('ResizeObserver'in window){var ro=new ResizeObserver(send);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body)}addEventListener('load',function(){restoreControls();send();post('prometheus:visual-ready')});
+var errs=0;
+addEventListener('error',function(e){
+  var message=String(e.message||'Script error').slice(0,240);
+  function report(){if(errs++<3)post('prometheus:visual-error',{message:message})}
+  if(${options.lang === 'mermaid'} && !e.error && /^Script error[.]?$/.test(message)){
+    setTimeout(function(){if(!document.querySelector('#mm-graph svg, #mm-stage pre'))report()},3000);
+  }else report();
+});
+addEventListener('unhandledrejection',function(e){if(errs++>2)return;post('prometheus:visual-error',{message:String(e&&e.reason&&e.reason.message||e&&e.reason||'Unhandled promise rejection').slice(0,240)})});setTimeout(send,50);setTimeout(send,250);setTimeout(send,1000)})();<\/script>`;
   const html = String(srcdoc || '');
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (head) => `${head}${bridge}`) : `${bridge}${html}`;
 }
@@ -1211,6 +1217,24 @@ function morphVisualDomNode(current, next) {
   const card = liveCardKey(current);
   if (card !== liveCardKey(next)) return null;
   if (card && current.isEqualNode(next)) return { reused: 1 };
+  // Mobile previews acquire src after intersection. A fresh render only has
+  // data-src; stripping the live src won't trigger the insertion observer again.
+  if (next.matches?.('img[data-pm-preview][data-src]')) {
+    if (current.dataset.src !== next.dataset.src) return null;
+    if (current.hasAttribute('src')) {
+      next.removeAttribute('data-pm-preview');
+      for (const name of ['src', 'loading', 'data-retries']) {
+        if (current.hasAttribute(name)) next.setAttribute(name, current.getAttribute(name));
+      }
+    }
+  } else if (next.matches?.('.prom-inline-figure')) {
+    const preview = next.querySelector('img[data-pm-preview][data-src]');
+    if (preview && preview.dataset.src === current.querySelector('img[src]')?.dataset.src) {
+      for (const state of ['is-loaded', 'is-failed', 'is-retrying']) {
+        if (current.classList.contains(state)) next.classList.add(state);
+      }
+    }
+  }
   syncMorphAttributes(current, next);
   return { reused: patchMorphChildren(current, next) };
 }
@@ -1275,7 +1299,7 @@ export function buildVisualIframe(lang, code, options = {}) {
   const visualId = String(artifact?.id || options.visualId || fallbackVisualId(lang, code, options.ordinal || 0));
   const id = `vis_${visualId.replace(/[^a-z0-9_-]/gi, '_')}`;
   const theme = readVisualTheme();
-  const srcdoc = injectVisualResizeBridge(buildVisualSrcdoc(lang, code, theme), { visualId, state: artifact?.state || options.state || {} });
+  const srcdoc = injectVisualResizeBridge(buildVisualSrcdoc(lang, code, theme), { visualId, lang, state: artifact?.state || options.state || {} });
   const encoded = escapeAttr(srcdoc);
   const escapedLang = lang.replace(/"/g, '');
   const escapedCode = escapeAttr(code);
@@ -1499,7 +1523,11 @@ export function stripChatUiMarkup(text) {
 export function renderMd(text, options = {}) {
   if (!text) return '';
   const source = String(text);
-  const cacheable = source.length <= RENDER_MD_CACHEABLE_MAX_CHARS
+  // A cold phone can paint escaped text before the deferred libraries load.
+  // Never let that provisional paint shadow the markdown-ready redraw.
+  const cacheable = typeof globalThis.marked?.parse === 'function'
+    && typeof globalThis.window?.DOMPurify?.sanitize === 'function'
+    && source.length <= RENDER_MD_CACHEABLE_MAX_CHARS
     && !(typeof window !== 'undefined' && window.__promMobilePreviewAttrs && /!\[|<img\b/i.test(source))
     && !/```(chart|svg|html|mermaid)\n/.test(source)
     && !hasCardFence(source)

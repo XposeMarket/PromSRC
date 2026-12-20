@@ -67,9 +67,12 @@ export function installMobileSendHoldMenu({
   haptic = () => { void loadBadge().then((m) => m.pmHaptic?.(12)); },
   attachHaptic = null,
   holdMs = SEND_HOLD_MS,
+  stopUntil,
 } = {}) {
   const host = sendBtn?.closest?.('.pm-haptic-host') || sendBtn?.parentElement;
   if (!sendBtn || !host || typeof canOffer !== 'function' || typeof onPick !== 'function') return null;
+  const stopping = () => stopUntil && sendBtn.classList.contains('is-abort');
+  let armed = false;
   const doc = host.ownerDocument || document;
   const win = doc.defaultView || globalThis;
   let timer = null;
@@ -175,6 +178,9 @@ export function installMobileSendHoldMenu({
     doc[method]('pointercancel', onEnd, true);
   }
   function onDown(event) {
+    // A delayed iOS click must not turn an earlier Send gesture into Stop.
+    const t = event.timeStamp;
+    armed = stopping() && !sendBtn.disabled && (t > 1e12 ? t : performance.timeOrigin + t) >= (stopUntil() || 0);
     if ((event.button ?? 0) > 0 || !offer()) return;
     cancelHold();
     holdFired = false;
@@ -207,7 +213,9 @@ export function installMobileSendHoldMenu({
   }
   // The release after a completed hold must not also send/steer through the tap path.
   function onClick(event) {
-    if (!holdFired && Date.now() >= suppressUntil) return;
+    const blocked = stopping() && (sendBtn.disabled || (event.detail > 0 && !armed));
+    armed = false;
+    if (!blocked && !holdFired && Date.now() >= suppressUntil) return;
     holdFired = false;
     suppressUntil = 0;
     event.preventDefault();

@@ -172,7 +172,14 @@ export function createMobileDurableQueue({ panel, target, pinFetch, report, esca
       saveRetry(null, attempt.id);
       return receipt;
     } catch (error) {
-      if (error?.status === 404 || error?.status === 405) throw new Error('This chat or gateway does not support durable queues. Your draft was not queued.');
+      if (error?.status === 404 || error?.status === 405) {
+        // A JSON reason means the queue route exists and refused this chat (settled,
+        // automation, voice room...). Only a bare 404/405 means the route is missing.
+        const reason = typeof error?.body?.error === 'string' ? error.body.error.trim() : '';
+        throw new Error(reason
+          ? `${reason} Your draft was not queued. Send it again when this turn finishes.`
+          : 'This gateway does not support durable queues. Your draft was not queued.');
+      }
       throw error;
     } finally { attempt.inFlight = false; }
   }

@@ -970,11 +970,11 @@ export function invalidateTeamsCache() {
 
 export async function loadMobileTeams({ force = false } = {}) {
   const list = await _fetchTeamsList(force);
-  return list.map((t, i) => ({
+  return list.map(t => ({
     id: t.id,
     name: t.name || t.id,
     agents: Array.isArray(t.subagentIds) ? t.subagentIds.length : 0,
-    house: i % 2 === 1 ? 'blue' : 'brown',
+    roster: t,
     leadId: (Array.isArray(t.subagentIds) && t.subagentIds[0]) || t.id,
     crewIds: Array.isArray(t.subagentIds) ? t.subagentIds.slice(1, 6) : [],
     running: t.running === true,
@@ -1863,6 +1863,7 @@ function _normalizeSessionSummary(s) {
     mobileUnread: s?.mobileUnread === true,
     activeRun: s?.activeRun === true,
     needsYou: s?.needsYou === true,
+    attentionReason: s?.attentionReason || null,
     chatModelRoute: s?.chatModelRoute && typeof s.chatModelRoute === 'object' ? s.chatModelRoute : null,
     // Drawer provider logo source (the model that answered last). Dropping it
     // made logos vanish on every paged drawer refresh after the first paint.
@@ -2687,7 +2688,7 @@ export function streamChat({ message, sessionId = MOBILE_CHAT_SESSION_ID, attach
       // A 409 can be a leftover in-memory stream/lease after a reconnect. Ask
       // the server to reconcile once, then replay this exact idempotent request.
       // Never loop: a real active runtime remains a normal recoverable error.
-      if (!recoveryRetried && res.status === 409 && String(payload?.code || '') === 'SESSION_TURN_ACTIVE') {
+      if (!String(clientRequestId || '').startsWith('spoken:') && !recoveryRetried && res.status === 409 && String(payload?.code || '') === 'SESSION_TURN_ACTIVE') {
         recoveryRetried = true;
         const reconciliation = await reconcileMobileChatTurn(sessionId).catch(() => null);
         if (reconciliation?.success && reconciliation.active !== true) {

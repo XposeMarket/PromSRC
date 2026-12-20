@@ -1428,3 +1428,19 @@ export function runSkillCurator(params: {
     quarantined,
   };
 }
+
+/** Inert routing only. Regrade under the same owner transaction at the writer. */
+export function promoteReviewedRouting(manager: SkillsManager, expected: string, operation: string,
+  resolve: () => import('../brain-learning/routing').RoutingDraft | undefined, authorized: () => boolean) {
+  const { digest } = require('../brain-learning/journal');
+  const { currentRouting } = require('../brain-learning/routing');
+  if (!authorized()) throw Error('Review invalidated');
+  const draft = resolve();
+  if (!draft || digest(draft) !== expected || currentRouting(manager, draft.id) !== draft.before || !authorized()) throw Error('Routing evidence changed');
+  manager.writeManifestOverlay(draft.id, draft.manifest, {
+    changeType: 'brain_curator_routing', appliedBy: 'skill_curator', reason: 'Owner-approved routing change', evidence: [operation],
+    triggerPositivePrompts: draft.positive, triggerNegativePrompts: draft.negative,
+    verifyOverlay: bytes => bytes === JSON.stringify(draft.manifest, null, 2) + '\n' && authorized() && currentRouting(manager, draft.id) === draft.before,
+  });
+  if (currentRouting(manager, draft.id) !== draft.after) throw Error('Routing readback mismatch');
+}

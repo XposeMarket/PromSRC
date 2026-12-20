@@ -203,6 +203,7 @@ export class ReferenceStore {
   }
   forgetSource(id: string): void {
     this.assertWriter(); const ref = this.get(id); if (!ref || ref.deleted) throw new Error('Reference unavailable');
+    if (ref.sourceSession) require('../brain-learning/intake').revokeSession(ref.sourceSession);
     ref.forgottenSource = true; ref.excluded = true;
     this.db.prepare('UPDATE saved_references SET data=? WHERE workspace=? AND id=?').run(JSON.stringify(ref), this.workspace, id);
   }

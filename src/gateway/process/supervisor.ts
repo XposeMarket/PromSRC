@@ -9,6 +9,7 @@ import * as pty from 'node-pty';
 import { getConfig } from '../../config/config';
 import { broadcastWS } from '../comms/broadcaster';
 import { ProcessRunStore } from './store';
+import { currentGeneration, generationAlive, isOwnerGeneration, type OwnerGeneration } from './owner-generation';
 import { classifyCommandTermination } from './command-outcome';
 import type { TerminalWorkspaceChangeResult } from '../coding/terminal-change-tracker';
 import { createManagedTerminalWorkspaceTracker, type ManagedTerminalWorkspaceTracker } from './terminal-workspace-worker-client';
@@ -284,9 +285,15 @@ export class ProcessSupervisor {
   private lastPersistenceWarningAt = 0;
   private readonly initialization: Promise<void>;
   private readonly initializedAt = Date.now();
+  private readonly generation: OwnerGeneration;
+  private readonly discoveryMs: number;
+  private readonly ownersDir: string;
 
-  constructor(store: ProcessRunStore) {
+  constructor(store: ProcessRunStore, options: { generation?: OwnerGeneration; discoveryMs?: number } = {}) {
     this.store = store;
+    this.generation = options.generation ?? currentGeneration();
+    this.discoveryMs = Math.max(20, options.discoveryMs ?? 2000);
+    this.ownersDir = path.join(store.rootDir, 'owners');
     this.initialization = store.prime().then(() => this.markStaleRunsExited()).catch((error) => {
       this.warnPersistenceFailure('loading process history', error);
     });
@@ -313,7 +320,132 @@ export class ProcessSupervisor {
     }
   }
 
+  /*
+   * Runs owned by another gateway generation (a draining predecessor) that
+   * this supervisor can see but never controls. Their records are re-read
+   * from disk on every get/list/wait and on a bounded timer, so an exit on
+   * disk shows up here. Once the owner generation is gone, an unfinished run
+   * is retired like any abandoned run.
+   */
+  private readonly carried = new Map<string, OwnerGeneration>();
+  // Other generations' ownership journals (owners/<generation>.jsonl): a
+  // header line with the generation, then one runId per started command. A
+  // replacement reads them incrementally to see commands started mid-drain.
+  private readonly journals = new Map<string, { offset: number; owner?: OwnerGeneration }>();
+  private journalStarted = false;
+  private lastDiscovery = 0;
+  private discoveryTimer: NodeJS.Timeout | null = null;
+
+  /** True when the run belongs to another (draining) gateway: status and logs only, no control. */
+  isCarried(runId: string): boolean {
+    this.get(runId);
+    return this.carried.has(runId);
+  }
+
+  private noteOwnership(runId: string): void {
+    try {
+      fs.mkdirSync(this.ownersDir, { recursive: true });
+      const file = path.join(this.ownersDir, `${this.generation.id}.jsonl`);
+      if (!this.journalStarted) { fs.appendFileSync(file, `${JSON.stringify(this.generation)}\n`); this.journalStarted = true; }
+      fs.appendFileSync(file, `${runId}\n`);
+    } catch (error) {
+      // The record still carries ownerGeneration; a replacement's startup sweep finds it.
+      this.warnPersistenceFailure('recording command ownership', error);
+    }
+  }
+
+  private carry(record: ProcessRunRecord | null): void {
+    if (!record || !UNFINISHED_STATES.has(record.state) || this.active.has(record.runId)) return;
+    const owner = record.ownerGeneration;
+    if (!isOwnerGeneration(owner) || owner.id === this.generation.id) return;
+    if (!this.carried.has(record.runId)) this.carried.set(record.runId, owner);
+  }
+
+  /** Read new lines of other generations' journals (bounded per pass). */
+  private discover(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastDiscovery < Math.min(250, this.discoveryMs)) return;
+    this.lastDiscovery = now;
+    let names: string[];
+    try { names = fs.readdirSync(this.ownersDir); } catch { return; }
+    for (const name of names) {
+      const match = /^([0-9a-f-]{36})\.jsonl$/.exec(name);
+      if (!match || match[1] === this.generation.id) continue;
+      const file = path.join(this.ownersDir, name);
+      const state = this.journals.get(match[1]) ?? { offset: 0 };
+      this.journals.set(match[1], state);
+      let text = '';
+      try {
+        const fd = fs.openSync(file, 'r');
+        try {
+          const buf = Buffer.alloc(256 * 1024);
+          const count = fs.readSync(fd, buf, 0, buf.length, state.offset);
+          text = buf.toString('utf8', 0, count);
+        } finally { fs.closeSync(fd); }
+      } catch { continue; }
+      const complete = text.lastIndexOf('\n');
+      if (complete < 0) continue;
+      state.offset += Buffer.byteLength(text.slice(0, complete + 1));
+      for (const line of text.slice(0, complete).split('\n')) {
+        if (!line) continue;
+        if (!state.owner) {
+          try { const header = JSON.parse(line); if (isOwnerGeneration(header) && header.id === match[1]) state.owner = header; } catch { /* malformed journal */ }
+          continue;
+        }
+        if (!/^run_[a-f0-9]{16}$/.test(line)) continue;
+        const record = this.store.refreshOwnedRecord(line);
+        if (record) this.carry(record);
+        else if (!this.carried.has(line)) this.carried.set(line, state.owner); // record not written yet
+      }
+    }
+    this.pruneJournals();
+  }
+
+  /** A finished generation's journal goes once none of its runs is carried. */
+  private pruneJournals(): void {
+    for (const [id, state] of this.journals) {
+      if (!state.owner || generationAlive(state.owner) !== false) continue;
+      if ([...this.carried.values()].some(owner => owner.id === id)) continue;
+      try { fs.rmSync(path.join(this.ownersDir, `${id}.jsonl`), { force: true }); this.journals.delete(id); } catch { /* retried next pass */ }
+    }
+  }
+
+  private refreshCarried(runId: string): void {
+    const owner = this.carried.get(runId);
+    if (!owner) return;
+    const record = this.store.refreshOwnedRecord(runId);
+    if (record && !UNFINISHED_STATES.has(record.state)) { this.carried.delete(runId); return; }
+    if (generationAlive(record?.ownerGeneration ?? owner) !== false) return;
+    // Re-read after observing the owner gone: it may have finished just before.
+    const last = this.store.refreshOwnedRecord(runId);
+    if (!last) { this.carried.delete(runId); return; } // owner died before the record existed
+    if (!UNFINISHED_STATES.has(last.state)) { this.carried.delete(runId); return; }
+    if (last.ownerGeneration?.id !== (record?.ownerGeneration ?? owner).id) return;
+    try {
+      this.store.writeRecord({ ...last, state: 'exited', completedAt: nowIso(), updatedAt: nowIso(), terminationReason: last.terminationReason || 'spawn_error' });
+      this.carried.delete(runId);
+    } catch (error) { this.warnPersistenceFailure('retiring a command whose gateway exited', error); }
+  }
+
+  private refreshAllCarried(): void {
+    this.discover();
+    for (const id of [...this.carried.keys()]) this.refreshCarried(id);
+  }
+
+  /** Bounded background refresh while another generation's runs are visible. */
+  private ensureDiscoveryTimer(): void {
+    const watching = () => this.carried.size > 0 || [...this.journals.values()].some(s => !!s.owner && generationAlive(s.owner) !== false);
+    if (this.discoveryTimer || !watching()) return;
+    this.discoveryTimer = setInterval(() => {
+      try { this.discover(true); for (const id of [...this.carried.keys()]) this.refreshCarried(id); this.pruneJournals(); }
+      catch (error) { this.warnPersistenceFailure('refreshing commands of a draining gateway', error); }
+      if (!watching()) { clearInterval(this.discoveryTimer!); this.discoveryTimer = null; }
+    }, this.discoveryMs);
+    this.discoveryTimer.unref?.();
+  }
+
   list(limit = 100): ProcessRunRecord[] {
+    this.refreshAllCarried();
     const persisted = this.store.listRecords(limit);
     const activeIds = new Set(this.active.keys());
     const activeRecords = Array.from(this.active.values()).map((run) => run.record);
@@ -331,6 +463,7 @@ export class ProcessSupervisor {
    * chat's runs even when 500 newer runs from other chats exist.
    */
   listForSession(sessionId: string, limit = 100): ProcessRunRecord[] {
+    this.refreshAllCarried();
     const sid = String(sessionId || '').trim();
     if (!sid) return [];
     const matches = (record: ProcessRunRecord) => String(record.sessionId || '').trim() === sid
@@ -346,7 +479,14 @@ export class ProcessSupervisor {
   }
 
   get(runId: string): ProcessRunRecord | null {
-    return this.active.get(runId)?.record || this.store.loadRecord(runId);
+    const active = this.active.get(runId)?.record;
+    if (active) return active;
+    if (!this.carried.has(runId)) {
+      this.discover();
+      if (!this.carried.has(runId)) this.carry(this.store.loadRecord(runId));
+    }
+    if (this.carried.has(runId)) { this.refreshCarried(runId); this.ensureDiscoveryTimer(); }
+    return this.store.loadRecord(runId);
   }
 
   logPage(runId: string, offset = 0, limit = 64000): string {
@@ -394,6 +534,7 @@ export class ProcessSupervisor {
       : directInvocation || getShellInvocation(command, input.shell, input.pty ? undefined : timing);
     const record: ProcessRunRecord = {
       runId,
+      ownerGeneration: { ...this.generation },
       sessionId: input.sessionId,
       toolCallId: input.toolCallId,
       taskId: input.taskId,
@@ -421,6 +562,7 @@ export class ProcessSupervisor {
       outputPreview: '',
       outputSeq: 0,
     };
+    this.noteOwnership(runId);
     this.persistAndBroadcast(record, 'process_run_started');
     const workspaceTracker: ManagedTerminalWorkspaceTracker | null = input.trackWorkspaceChanges
       ? await createManagedTerminalWorkspaceTracker({
@@ -918,16 +1060,35 @@ export class ProcessSupervisor {
   observeExit(runId: string, complete: (exit: ProcessRunExit | null) => void, fail: (error: unknown) => void): () => void {
     const run = this.active.get(runId);
     if (run) return this.completionObservers.subscribe(run, () => run.wait(), complete, fail);
-    // Historical/missing runs settle promptly; make delivery detachable as well.
+    // Historical/missing runs settle promptly, a carried run when its disk
+    // record finishes; detaching also stops the carried-run polling.
     let subscribed = true;
-    void this.wait(runId).then((exit) => { if (subscribed) complete(exit); }, (error) => { if (subscribed) fail(error); });
-    return () => { subscribed = false; };
+    const stop = new AbortController();
+    void this.wait(runId, { signal: stop.signal }).then((exit) => { if (subscribed) complete(exit); }, (error) => { if (subscribed) fail(error); });
+    return () => { subscribed = false; stop.abort(); };
   }
 
-  async wait(runId: string): Promise<ProcessRunExit | null> {
+  /**
+   * Exit of a run. A run owned by a draining gateway is followed on disk until
+   * it finishes (or its gateway is gone and it is retired). Null only when the
+   * run is unknown, still unfinished and not followable, or `timeoutMs` /
+   * `signal` ended the wait first; a finished run always returns its exit.
+   */
+  async wait(runId: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ProcessRunExit | null> {
     const run = this.active.get(runId);
     if (!run) {
-      const record = this.store.loadRecord(runId);
+      const deadline = options.timeoutMs != null ? Date.now() + Math.max(0, options.timeoutMs) : Infinity;
+      let record = this.get(runId);
+      while (record && record.state !== 'exited' && this.carried.has(runId)) {
+        const left = deadline - Date.now();
+        if (options.signal?.aborted || left <= 0) return null;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, Math.min(this.discoveryMs, left));
+          function done() { clearTimeout(timer); options.signal?.removeEventListener('abort', done); resolve(); }
+          options.signal?.addEventListener('abort', done, { once: true });
+        });
+        record = this.get(runId);
+      }
       if (!record || record.state !== 'exited') return null;
       const logs = this.log(runId);
       return {
@@ -981,9 +1142,19 @@ export class ProcessSupervisor {
 
   private async markStaleRunsExited(): Promise<void> {
     let corrected = 0;
-    for (const record of this.store.listRecords(500)) {
+    for (const record of this.store.unfinishedRecords()) {
       if (record.state !== 'running' && record.state !== 'starting' && record.state !== 'exiting') continue;
-      if (this.active.has(record.runId) || Date.parse(record.startedAt) >= this.initializedAt) continue;
+      if (this.active.has(record.runId)) continue;
+      if (isOwnerGeneration(record.ownerGeneration)) {
+        // Owned by a generation: never retired on age, only once that
+        // generation is gone (a recycled PID does not keep it alive).
+        if (record.ownerGeneration.id === this.generation.id) continue;
+        this.carry(record);
+        this.refreshCarried(record.runId);
+        if (++corrected % 16 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+        continue;
+      }
+      if (Date.parse(record.startedAt) >= this.initializedAt) continue;
       const updated: ProcessRunRecord = {
         ...record,
         state: 'exited',
@@ -998,8 +1169,13 @@ export class ProcessSupervisor {
       }
       if (++corrected % 16 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    // Commands a draining predecessor starts after this inventory.
+    this.discover(true);
+    this.ensureDiscoveryTimer();
   }
 }
+
+const UNFINISHED_STATES = new Set(['starting', 'running', 'exiting']);
 
 let supervisor: ProcessSupervisor | null = null;
 

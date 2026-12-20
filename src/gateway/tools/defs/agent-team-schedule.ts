@@ -1092,7 +1092,7 @@ export function getAgentTeamScheduleTools(): any[] {
       type: 'function',
       function: {
         name: 'task_control',
-        description: 'Query, steer, and control existing background tasks, including their pending approvals. Completed subagent tasks are immutable: each later milestone or follow-up must be delegated as a new task, never continued/rerun/steered on the completed task. You may inspect approvals proactively. Resolve one only after the user explicitly authorizes that exact approval in the current conversation; never let a task approve itself.',
+        description: 'Query, steer, and control existing background tasks, including their pending approvals. List/get and recovery report configured provider, model, reasoning_effort and model_source, not live provider telemetry. Resume/rerun refresh unpinned proposal defaults; untiered proposals use a shared model when both risk slots agree, otherwise primary. Completed subagent tasks are immutable: each later milestone or follow-up must be delegated as a new task, never continued/rerun/steered on the completed task. You may inspect approvals proactively. Resolve one only after the user explicitly authorizes that exact approval in the current conversation; never let a task approve itself.',
         parameters: {
           type: 'object',
           required: ['action'],
@@ -1325,6 +1325,23 @@ export function getAgentTeamScheduleTools(): any[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'problem_reports',
+        description: 'List, dismiss, or clear local agent reports about Prometheus tool problems. Reports contain bounded structured fields and session/turn ids, never transcript text.',
+        parameters: {
+          type: 'object',
+          required: ['action'],
+          properties: {
+            action: { type: 'string', enum: ['list', 'dismiss', 'clear'] },
+            id: { type: 'string', description: 'Required for dismiss.' },
+            confirm: { type: 'boolean', description: 'Required true for clear.' },
+          },
+        },
+      },
+    },
+
     {
       type: 'function',
       function: {

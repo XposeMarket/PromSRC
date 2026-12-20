@@ -177,6 +177,34 @@ const {
       );
       await p.close();
     }
+    // In-stream card: rides the live turn's slot, falls back above the composer without it.
+    const p = await b.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.route("http://fixture/**", (r) => {
+      const u = new URL(r.request().url());
+      return u.pathname === "/"
+        ? r.fulfill({ contentType: "text/html", body: '<meta name="viewport" content="width=device-width"><main><div id="pm-chat-body"><div id="pm-chat-thread"><div class="pm-task-live-slot"></div></div></div></main>' })
+        : r.fulfill({ contentType: "text/javascript", body: fs.readFileSync(path.join(__dirname, "../web-ui/src", u.pathname.slice(1)), "utf8") });
+    });
+    await p.goto("http://fixture/");
+    await p.evaluate(async () => {
+      const { mountTaskLive } = await import("/mobile/mobile-task-live.js");
+      const image = Object.assign(document.createElement("canvas"), { width: 60, height: 30 }).toDataURL("image/jpeg");
+      mountTaskLive(document.querySelector("main"), () => "a", async (url) =>
+        url.endsWith("/state") ? { active: true, run: "one", surface: "browser", surfaces: ["browser"], held: false } : { id: "f", image });
+    });
+    const inSlot = () => p.evaluate(() => !!document.querySelector("#pm-chat-thread > .pm-task-live-slot .pm-task-live-dock.is-inline .pm-task-live-card"));
+    await p.waitForFunction(() => document.querySelector(".pm-task-live-slot .pm-task-live-open"));
+    assert.equal((await p.textContent(".pm-task-live-slot .pm-task-live-open")).trim(), "Open browser");
+    await p.evaluate(() => document.querySelector(".pm-task-live-slot").remove());
+    await p.waitForFunction(() => !document.querySelector(".pm-task-live-dock")?.classList.contains("is-inline"));
+    assert.equal(await inSlot(), false, "card returns above the composer when the turn ends");
+    await p.evaluate(() => document.querySelector("#pm-chat-thread").append(Object.assign(document.createElement("div"), { className: "pm-task-live-slot" })));
+    await p.waitForFunction(() => document.querySelector(".pm-task-live-slot .pm-task-live-card"));
+    assert.equal(await inSlot(), true, "card re-homes into the next live turn");
+    assert.deepEqual(errors, []);
+    console.log("PASS mobile WebKit in-stream card: slot, fallback, re-home");
   } finally {
     await b.close();
   }

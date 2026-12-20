@@ -456,6 +456,8 @@ function tryRawGatewayFastPath(
     sendRawJson(res, {
       ok: true,
       pid: process.pid,
+      // Per-launch identity from the predecessor (lifecycle confirmReplacement).
+      launchId: process.env.PROMETHEUS_GATEWAY_LAUNCH_ID || undefined,
       processStartedAt: Number(process.env.PROMETHEUS_GATEWAY_PROCESS_STARTED_AT || 0),
       timestamp: Date.now(),
       fastPath: true,
