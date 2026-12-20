@@ -1,4 +1,6 @@
 import { contextCredit, paintCredit } from '../components/context-credits.js';
+import { bridgeItem, clearMilestones, commitSpeech, observeSpeech, queueMilestone, submitSpeech, voicePolicy } from '../voice/chat-work.js';
+import { mountSpokenModel } from '../voice/work-route.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
@@ -1724,7 +1726,10 @@ function toggleVoiceSettingsPopover(event) {
   btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   // Refresh control visibility/state on open so the per-mode toggles (incl. the
   // xAI realtime checkbox) reflect the current voice mode and saved settings.
-  if (nextOpen) { try { renderVoiceProviderControls(); } catch {} }
+  if (nextOpen) {
+    try { renderVoiceProviderControls(); } catch {}
+    void mountSpokenModel(popover.querySelector('[data-spoken-model]'), api, window.activeChatSessionId);
+  }
 }
 
 function closeVoiceSettingsPopover() {
@@ -22328,6 +22333,7 @@ function loadRealtimeNarrationMode() {
 
 function storeRealtimeNarrationMode(mode) {
   realtimeNarrationMode = normalizeRealtimeNarrationMode(mode);
+  if (realtimeNarrationMode !== 'milestones') clearMilestones(voiceAgentRealtimeConnection);
   storeVoiceSetting('realtime_narration_mode', realtimeNarrationMode);
   return realtimeNarrationMode;
 }
@@ -25238,6 +25244,7 @@ async function appendCodexBridgeRealtimeSpeech(connection, text) {
 }
 
 async function speakVoiceAgentRealtimeMilestone(text, options = {}) {
+  if (voiceAgentRealtimeConnection?.voicePolicy) return;
   const spoken = cleanVoiceSpeechText(text);
   if (!spoken) return;
   if (desktopVoiceOutputBusy()) {
@@ -25616,6 +25623,7 @@ async function injectVoiceAgentRealtimeSkillContext(sessionId, transcript, optio
 }
 
 function requestVoiceAgentRealtimeWorkerNarration(reason = 'worker_context_tick') {
+  if (voiceAgentRealtimeConnection?.voicePolicy) return false;
   const dc = voiceAgentRealtimeConnection?.dc;
   if (!dc || dc.readyState !== 'open') return false;
   if (voiceAgentRealtimeQuiet?.active) return false;
@@ -25939,6 +25947,11 @@ function setRealtimeAgentWakePhrase(phrase) {
 }
 
 function activateRealtimeAgentQuietMode() {
+  if (voiceAgentRealtimeConnection?.voicePolicy) {
+    clearMilestones(voiceAgentRealtimeConnection);
+    voiceAgentRealtimeConnection.spokenTurn = null;
+    if (voiceAgentRealtimeConnection.voiceWork) voiceAgentRealtimeConnection.voiceWork.muted = true;
+  }
   if (!voiceAgentRealtimeConnection) return;
   voiceAgentRealtimeQuiet.active = true;
   voiceAgentRealtimeQuiet.pendingActivate = false;
@@ -26107,6 +26120,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
     dc.addEventListener('message', (msgEvent) => {
       let event = null;
       try { event = JSON.parse(msgEvent.data); } catch { return; }
+      if (voiceAgentRealtimeConnection?.dc !== dc) return;
       handleVoiceAgentRealtimeEvent(event, sid).catch(() => {});
     });
 
@@ -26213,6 +26227,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
     seedVoiceAgentRealtimeConversationHistory(dc, sid);
 
     voiceAgentRealtimeConnection = {
+      voicePolicy: voicePolicy(bootstrap),
       pc,
       dc,
       audio,
@@ -26569,6 +26584,7 @@ function normalizeCodexBridgeRealtimeTranscript(notification = {}) {
     : `response.audio_transcript.${done ? 'done' : 'delta'}`;
   return {
     ...entry,
+    item_id: entry.item_id || entry.itemId || bridgeItem(notification),
     type,
     role,
     item: { ...(entry?.item || {}), role },
@@ -26706,6 +26722,7 @@ function startCodexBridgeRealtimeEventPoll(conn) {
         if (!response.ok || data?.success === false || data?.ended === true) break;
         for (const notification of (Array.isArray(data?.events) ? data.events : [])) {
           poll.afterId = Math.max(poll.afterId, Number(notification?.id || 0) || 0);
+          if (poll.stopped || voiceAgentRealtimeConnection !== conn) return;
           const event = normalizeCodexBridgeRealtimeTranscript(notification);
           if (event && shouldApplyCodexBridgeTranscriptFallback(event)) await handleVoiceAgentRealtimeEvent(event, conn.sessionId);
         }
@@ -26746,6 +26763,7 @@ function maybeRecoverHallucinatedRealtimeHandoff(sessionId) {
 
 async function handleVoiceAgentRealtimeEvent(event, sessionId) {
   const type = String(event?.type || '');
+  if (observeSpeech(voiceAgentRealtimeConnection, event)) return;
   if (window.__voiceAgentRealtimeDebug) {
     try {
       console.debug('[voice-agent-realtime] event', type, type === 'error' ? event?.error : (event?.transcript ?? event?.delta ?? ''));
@@ -26759,7 +26777,7 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
     // fallback would bypass voice_thread_ops and incorrectly send every turn
     // to the main Worker.
     if (voiceAgentRealtimeConnection?.transport === 'codex_app_server') return;
-    await handleCodexV3HandoffRequest(event, sessionId);
+    if (!voiceAgentRealtimeConnection?.voicePolicy) await handleCodexV3HandoffRequest(event, sessionId);
     return;
   }
 
@@ -26802,7 +26820,7 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
     voiceAgentRealtimeTurn.lastAssistantTranscript = '';
     voiceAgentRealtimeTurn.liveAssistantTranscript = '';
     voiceAgentRealtimeTurn.desktopAssistantTurn = null;
-    voiceAgentRealtimeTurn.suppressAssistantTranscript = false;
+    voiceAgentRealtimeTurn.suppressAssistantTranscript = !!event.response?.metadata?.voice_readback;
     return;
   }
   if (type === 'response.output_item.added' && event.item?.type === 'function_call') {
@@ -26850,10 +26868,12 @@ async function handleVoiceAgentRealtimeEvent(event, sessionId) {
         transcript = remainder;
       }
       voiceAgentRealtimeTurn.lastUserTranscript = transcript;
+      if (!commitSpeech(voiceAgentRealtimeConnection, event, transcript)) return;
       voiceAgentRealtimeTurn.liveUserTranscript = '';
       voiceAgentRealtimeTurn.nudged = false;
       addSessionProcessEntry(sessionId, 'user', `User: ${transcript}`, { actor: 'Voice Agent (Realtime)' });
-      appendRealtimeAgentChatMessage(sessionId, 'user', transcript);
+      const row = appendRealtimeAgentChatMessage(sessionId, 'user', transcript);
+      if (voiceAgentRealtimeConnection?.spokenTurn) voiceAgentRealtimeConnection.spokenTurn.row = row;
       const pendingResponse = voiceAgentRealtimePendingCreateResponse;
       const shouldGateResponse = !!(
         pendingResponse
@@ -26990,6 +27010,10 @@ async function executeVoiceAgentRealtimeFunctionCall(call, sessionId) {
   if (!name) return;
   const callId = String(call?.call_id || '').trim();
   const args = call?.args && typeof call.args === 'object' ? call.args : {};
+  if (voiceAgentRealtimeConnection?.voicePolicy && !voiceAgentRealtimeConnection.voicePolicy.has(name)) {
+    sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify({ ok: false, error: 'Use chat for work.' }), { createResponse: false });
+    return;
+  }
 
   addSessionProcessEntry(sessionId, 'tool', `Realtime model called: ${name}`, { actor: 'Voice Agent (Realtime)', args });
 
@@ -27014,29 +27038,19 @@ async function executeVoiceAgentRealtimeFunctionCall(call, sessionId) {
   }
 
   if (name === 'send_to_prometheus_chat') {
-    const message = String(args.message || args.prompt || '').trim();
-    let started = false;
-    let error = '';
-    if (message) {
-      try {
-        removeRecentRealtimeAgentChatMessage(sessionId, 'user', voiceAgentRealtimeTurn.lastUserTranscript || message);
-        addSessionProcessEntry(sessionId, 'info', `Voice Agent routed discussion to Worker: ${message.slice(0, 900)}`, { actor: 'Voice Agent (Realtime)' });
-        sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify({ ok: true, started: true, mode: 'current_chat', spoken_confirmation_not_needed: true }), { createResponse: false });
-        started = true;
-        Promise.resolve(window.sendChat?.(message, {
-          skipVoiceAgent: true,
-          voiceSource: 'realtime_agent_chat_handoff',
-          sessionIdOverride: sessionId,
-        })).catch((err) => {
-          console.warn('[voice-agent-realtime] current-chat handoff failed', err);
-        });
-      } catch (err) {
-        error = String(err?.message || err);
-      }
-    }
-    if (!started) {
-      sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify({ ok: false, started: false, mode: 'current_chat', error: error || 'A message is required.' }));
-    }
+    const conn = voiceAgentRealtimeConnection;
+    submitSpeech({ conn, sessionId, intent: args.intent, progress: desktopMilestone,
+      steer: body => api('/api/chat/steer', { method: 'POST', body, timeoutMs: 15000 }),
+      current: () => conn === voiceAgentRealtimeConnection && !voiceAgentRealtimeQuiet.active && !desktopVoiceRoom.enabled
+        && window.activeChatSessionId === sessionId && !window.__promExternalAgent?.fieldForSend?.(sessionId),
+      submit: async (text, options) => {
+        try {
+          return await window.sendChat(text, { ...options, voiceRow: conn.spokenTurn.row, skipVoiceAgent: true, voiceSource: 'realtime_agent_chat_handoff', sessionIdOverride: sessionId });
+        } finally { options.onVoiceEvent({ type: 'closed', clientRequestId: options.clientRequestId }); }
+      },
+      output: result => sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify(result), { createResponse: !result.ok && conn.provider !== 'xai' }),
+      speak: appendCodexBridgeRealtimeSpeech,
+    });
     return;
   }
 
@@ -27731,7 +27745,7 @@ async function startXaiRealtimeSession(sessionId, options = {}) {
     ws.addEventListener('message', (msgEvent) => {
       let event = null;
       try { event = JSON.parse(typeof msgEvent.data === 'string' ? msgEvent.data : ''); } catch { return; }
-      if (!event) return;
+      if (!event || voiceAgentRealtimeConnection?.ws !== ws) return;
       handleXaiRealtimeEvent(event, sid, playback).catch(() => {});
     });
 
@@ -27770,6 +27784,7 @@ async function startXaiRealtimeSession(sessionId, options = {}) {
     }
 
     voiceAgentRealtimeConnection = {
+      voicePolicy: voicePolicy(bootstrap),
       provider: 'xai',
       ws,
       dc: dcShim,
@@ -27847,6 +27862,7 @@ async function handleXaiRealtimeEvent(event, sessionId, playback) {
   }
   // Streamed assistant audio
   if (type === 'response.output_audio.delta' || type === 'response.audio.delta') {
+    if (voiceAgentRealtimeQuiet.active) return;
     if (voiceAgentRealtimeConnection) voiceAgentRealtimeConnection.activeResponse = true;
     realtimeVoicePlaybackActive = true;
     const b64 = event.delta || event.audio;
@@ -47576,6 +47592,7 @@ async function waitForDesktopVoiceOutputIdle(timeoutMs = 90000) {
 
 async function speakDesktopVoiceWorkerAlert(update) {
   await waitForDesktopVoiceOutputIdle();
+  if (voiceAgentRealtimeConnection?.voicePolicy) return;
   const text = String(update?.text || '').trim();
   if (!text) return;
   if (wantsVoiceAgentRealtimeMode()) {
@@ -47623,7 +47640,16 @@ async function drainDesktopVoiceWorkerAlerts() {
   }
 }
 
+function desktopMilestone(msg) {
+  const conn = voiceAgentRealtimeConnection;
+  queueMilestone(conn, msg, () => conn === voiceAgentRealtimeConnection && conn.sessionId === window.activeChatSessionId
+    && realtimeNarrationMode === 'milestones' && !desktopVoiceRoom.enabled && !voiceAgentRealtimeQuiet.active
+    && !voiceAgentRealtimeQuiet.pendingActivate && !realtimeWakeGate?.active,
+    () => desktopVoiceOutputBusy() || (voiceAgentRealtimeListenMode === 'push_to_talk' && conn.micTrack?.enabled), appendCodexBridgeRealtimeSpeech);
+}
+
 wsEventBus.on('voice_worker_update', (msg = {}) => {
+  if (voiceAgentRealtimeConnection?.voicePolicy) return desktopMilestone(msg);
   if (msg.silent === true) return;
   const sessionId = String(msg.sessionId || '').trim();
   if (!sessionId || sessionId !== String(window.activeChatSessionId || '').trim()) return;
