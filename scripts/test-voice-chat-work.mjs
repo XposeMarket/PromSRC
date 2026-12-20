@@ -18,7 +18,7 @@ assert.equal(voiceResult('chat', requestId, [{ ...continued, workflowGroupId: 'o
 assert.equal(voiceResult('chat', requestId, [row], 'not saved'), undefined);
 assert.equal(voiceResult('chat', 'other', [row], row.content), undefined);
 for (const content of ['', '```json\n{}', 'Password: private']) assert.equal(voiceResult('chat', requestId, [{ ...row, content }], content), undefined);
-for (const mode of ['normal', 'quiet', 'changed', 'disconnect', 'reject', 'codex']) {
+for (const mode of ['normal', 'quiet', 'changed', 'disconnect', 'reject', 'codex', 'smalltalk', 'during', 'muted', 'interrupted', 'tool', 'unrelated']) {
   const audio = [], receipts = [], sends = [];
   const conn = { sessionId: 'chat', voicePolicy: policy, transport: mode === 'codex' ? 'codex_app_server' : 'openai_public_realtime', dc: { readyState: 'open', send: raw => audio.push(JSON.parse(raw)) } };
   let active = true;
@@ -36,12 +36,26 @@ for (const mode of ['normal', 'quiet', 'changed', 'disconnect', 'reject', 'codex
   submitSpeech(deps);
   assert.equal(sends.length, 1);
   if (mode === 'reject') continue;
+  if (['smalltalk', 'during', 'muted', 'interrupted', 'tool', 'unrelated'].includes(mode)) {
+    if (mode === 'muted') conn.voiceWork.muted = true;
+    observeSpeech(conn, { type: 'input_audio_buffer.speech_started' });
+    commitSpeech(conn, { item_id: 'chat2' }, 'Can you hear me?');
+    observeSpeech(conn, { type: 'response.created', response: { id: 'reply' } });
+    if (mode === 'interrupted') observeSpeech(conn, { type: 'input_audio_buffer.speech_started' });
+    if (mode !== 'smalltalk') {
+      send.onVoiceEvent({ type: 'voice_result', streamId: 's', clientRequestId: requestId, ...result });
+      send.onVoiceEvent({ type: 'final', streamId: 's', clientRequestId: requestId, voiceSuccess: true });
+      assert.equal(audio.length, 0);
+    }
+    observeSpeech(conn, { type: 'response.done', response: { id: mode === 'unrelated' ? 'old' : 'reply', status: 'completed',
+      output: [{ type: mode === 'tool' ? 'function_call' : 'message', role: 'assistant' }] } });
+  }
   if (mode === 'quiet') active = false;
   if (mode === 'changed') commitSpeech(conn, { item_id: 'new' }, 'Wait');
   if (mode === 'disconnect') conn.dc.readyState = 'closed';
   for (const sessionId of ['other', 'chat', 'chat']) send.onVoiceEvent({ type: 'voice_result', streamId: 's', clientRequestId: requestId, ...result, sessionId });
   await Promise.resolve();
-  assert.equal(audio.length, ['normal', 'codex'].includes(mode) ? 1 : 0);
+  assert.equal(audio.length, ['normal', 'codex', 'smalltalk', 'during'].includes(mode) ? 1 : 0);
   if (mode === 'normal') assert.equal(audio[0].response.tool_choice, 'none');
   if (mode === 'codex') assert.equal(audio[0], result.text);
 }

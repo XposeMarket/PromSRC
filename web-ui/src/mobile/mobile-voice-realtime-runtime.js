@@ -883,7 +883,10 @@ export function createMobileVoiceRealtimeRuntime(scope = {}) {
 
 
   function _activateMobileRealtimeAgentQuietMode(options = {}) {
-    if (__pmRealtimeAgent.conn?.voicePolicy) __pmRealtimeAgent.conn.spokenTurn = null;
+    if (__pmRealtimeAgent.conn?.voicePolicy) {
+      __pmRealtimeAgent.conn.spokenTurn = null;
+      if (__pmRealtimeAgent.conn.voiceWork) __pmRealtimeAgent.conn.voiceWork.muted = true;
+    }
     if (!__pmRealtimeAgent.conn) return;
     const phrase = __pmRealtimeAgent.quiet.wakePhrase || _cleanMobileWakePhrase(__pmVoice?.settings?.wakePhrase || '');
     if (phrase) {

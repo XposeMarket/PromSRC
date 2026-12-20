@@ -32,9 +32,24 @@ export function observeSpeech(conn, event) {
     conn.spokenTurn = null;
     conn.pendingReadback = null;
   }
-  if (type === 'response.created') conn.activeResponse = true;
+  if (type === 'response.created') {
+    conn.activeResponse = true;
+    const turn = conn.spokenTurn;
+    if (turn && !turn.sent && !conn.readback) turn.replyId = event.response?.id;
+  }
   if (type === 'response.done' || type === 'response.cancelled') {
     conn.activeResponse = false;
+    // A completed conversational reply can return the floor to the same job.
+    // Never restore playback after a tool, interruption or a change of call.
+    const turn = conn.spokenTurn;
+    const work = conn.voiceWork || conn.pendingReadback?.work;
+    const reply = event.response;
+    if (type === 'response.done' && turn?.replyId && turn.replyId === reply?.id
+      && !turn.sent && !conn.readback && work && !work.muted && !work.steering && !work.waiting
+      && reply.status === 'completed' && reply.output?.length === 1
+      && reply.output[0]?.type === 'message' && reply.output[0].role === 'assistant') {
+      work.listener = turn;
+    }
     const play = conn.pendingReadback;
     conn.pendingReadback = null;
     if (type === 'response.done' && play) queueMicrotask(play);
@@ -132,7 +147,11 @@ export function submitSpeech({ conn, sessionId, current, submit, output, speak, 
       if (!accepted || event.streamId !== work.streamId || event.type !== 'voice_result' || delivered || event.requestId !== turn.id || event.sessionId !== sessionId
         || event.assistantId !== (work.steerEventId ? `chat_steer_${work.steerEventId}:continuation` : `assistant:${turn.id}`) || !event.text) return;
       delivered = true;
-      readAnswer(conn, turn, event.text, speak, () => current() && conn.dc?.readyState === 'open' && conn.spokenTurn === work.listener);
+      const listener = conn.spokenTurn;
+      const canPlay = () => current() && !work.muted && conn.dc?.readyState === 'open' && conn.spokenTurn === listener && listener === work.listener;
+      if (current() && conn.activeResponse && listener?.replyId && !listener.sent && !work.muted) {
+        conn.pendingReadback = Object.assign(() => readAnswer(conn, turn, event.text, speak, canPlay), { work });
+      } else readAnswer(conn, turn, event.text, speak, canPlay);
     }
     try {
       Promise.resolve(submit(turn.text, { clientRequestId: turn.id, voiceSessionId: sessionId, onVoiceEvent, voiceCurrent: canSubmit }))

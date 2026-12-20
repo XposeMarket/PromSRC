@@ -25944,7 +25944,10 @@ function setRealtimeAgentWakePhrase(phrase) {
 }
 
 function activateRealtimeAgentQuietMode() {
-  if (voiceAgentRealtimeConnection?.voicePolicy) voiceAgentRealtimeConnection.spokenTurn = null;
+  if (voiceAgentRealtimeConnection?.voicePolicy) {
+    voiceAgentRealtimeConnection.spokenTurn = null;
+    if (voiceAgentRealtimeConnection.voiceWork) voiceAgentRealtimeConnection.voiceWork.muted = true;
+  }
   if (!voiceAgentRealtimeConnection) return;
   voiceAgentRealtimeQuiet.active = true;
   voiceAgentRealtimeQuiet.pendingActivate = false;
