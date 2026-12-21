@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,7 +15,20 @@ async function run() {
     const capture = () => createWorkspaceSnapshot({ workspacePath, targetPath, operation: 'terminal_baseline' })!;
     capture();
     fs.writeFileSync(targetPath, 'old\n');
-    const a = capture(), b = capture();
+    // Seed the pre-deduplication format independently of the current terminal writer.
+    function legacyFile(suffix: string) {
+      const id = `snap_2026-12-01T00-00-00-000Z_terminal_baseline_${suffix}`;
+      const dir = path.join(workspacePath, '.prometheus', 'history', 'snapshots', id);
+      const record = { id, workspacePath, targetPath, operation: 'terminal_baseline', displayPath: 'a.txt',
+        createdAt: Date.UTC(2026, 11, 1), existed: true, kind: 'file' as const, sizeBytes: 4,
+        sha256: createHash('sha256').update('old\n').digest('hex'), capped: false,
+        contentPath: path.join(dir, 'content'), manifestPath: path.join(dir, 'manifest.json') };
+      fs.mkdirSync(dir);
+      fs.copyFileSync(targetPath, record.contentPath);
+      fs.writeFileSync(record.manifestPath, JSON.stringify(record));
+      return record;
+    }
+    const a = legacyFile('0000000001'), b = legacyFile('0000000002');
     assert.notEqual(a.id, b.id);
     assert((await stageHistory(workspacePath, 'stage', AbortSignal.abort())).stopped);
     assert.deepEqual(await stageHistory(workspacePath, 'stage'), { copied: 1, reused: 1, protected: 1, failed: 0, stopped: false });
