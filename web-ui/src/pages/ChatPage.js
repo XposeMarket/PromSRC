@@ -1,5 +1,5 @@
 import { contextCredit, paintCredit } from '../components/context-credits.js';
-import { bridgeItem, clearMilestones, commitSpeech, observeSpeech, queueMilestone, submitSpeech, voicePolicy } from '../voice/chat-work.js';
+import { answerLookup, stopVerifiedSpeech, voiceRouting, bridgeItem, clearMilestones, commitSpeech, observeSpeech, queueMilestone, submitSpeech, voicePolicy } from '../voice/chat-work.js';
 import { mountSpokenModel } from '../voice/work-route.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
@@ -25956,6 +25956,7 @@ function setRealtimeAgentWakePhrase(phrase) {
 
 function activateRealtimeAgentQuietMode() {
   if (voiceAgentRealtimeConnection?.voicePolicy) {
+    stopVerifiedSpeech(voiceAgentRealtimeConnection);
     clearMilestones(voiceAgentRealtimeConnection);
     voiceAgentRealtimeConnection.spokenTurn = null;
     if (voiceAgentRealtimeConnection.voiceWork) voiceAgentRealtimeConnection.voiceWork.muted = true;
@@ -26087,6 +26088,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
           : undefined,
         deviceTime: desktopVoiceDeviceTimeContext(),
         contextOnly: useCodexOauthBridge,
+        voiceRouting: voiceRouting(),
         voiceTarget: options.voiceTarget || desktopVoiceTargetForBootstrap(),
         voiceRoom: options.voiceRoom || desktopVoiceRoomContextForSession(sid) || undefined,
       }),
@@ -26236,6 +26238,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
 
     voiceAgentRealtimeConnection = {
       voicePolicy: voicePolicy(bootstrap),
+      managedVoice: !!bootstrap.routing,
       pc,
       dc,
       audio,
@@ -26269,6 +26272,7 @@ async function startVoiceAgentRealtimeSession(sessionId, options = {}) {
 }
 
 function stopVoiceAgentRealtimeSession() {
+  stopVerifiedSpeech(voiceAgentRealtimeConnection);
   const conn = voiceAgentRealtimeConnection;
   stopCodexBridgeRealtimeEventPoll();
   voiceAgentRealtimeConnection = null;
@@ -26603,7 +26607,7 @@ function normalizeCodexBridgeRealtimeTranscript(notification = {}) {
 
 function shouldApplyCodexBridgeTranscriptFallback(event = {}) {
   if (!event?.__prometheusCodexBridge) return true;
-  if (event?.__prometheusCodexToolCall) return true;
+  if (event?.__prometheusCodexToolCall || event?.managedInput) return true;
   const type = String(event?.type || '');
   if (type === 'handoff_request') return true;
   const user = type.startsWith('conversation.item.input_audio_transcription');
@@ -27045,6 +27049,15 @@ async function executeVoiceAgentRealtimeFunctionCall(call, sessionId) {
     return;
   }
 
+  if (name === 'voice_lookup') {
+    const conn = voiceAgentRealtimeConnection;
+    return answerLookup({ conn, sessionId, callId,
+      current: () => conn === voiceAgentRealtimeConnection && !voiceAgentRealtimeQuiet.active && !realtimeWakeGate?.active && !desktopVoiceRoom.enabled && window.activeChatSessionId === sessionId && !window.__promExternalAgent?.fieldForSend?.(sessionId),
+      request: body => api('/api/voice-agent/realtime-tool', { method: 'POST', body, timeoutMs: 50000 }),
+      output: result => sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify(result), { createResponse: false }),
+      render: text => appendRealtimeAgentChatMessage(sessionId, 'ai', text),
+    });
+  }
   if (name === 'send_to_prometheus_chat') {
     const conn = voiceAgentRealtimeConnection;
     submitSpeech({ conn, sessionId, intent: args.intent, progress: desktopMilestone,

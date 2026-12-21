@@ -700,6 +700,7 @@
       "run": [
         "node scripts/test-voice-quiet-boundary.mjs",
         "node scripts/test-voice-chat-work.mjs",
+        "node scripts/test-voice-hybrid.mjs",
         "node scripts/test-mobile-voice-motion-orb.mjs",
         "node scripts/test-mobile-realtime-transient-disconnect.mjs"
       ],

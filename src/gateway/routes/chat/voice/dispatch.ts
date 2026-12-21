@@ -139,6 +139,9 @@ import {
   type RuntimeSteerEvent,
 } from '../../../live-runtime-registry';
 import { buildRealtimeVoiceAgentTools } from './realtime';
+import { getCodexRealtimeBridge } from '../../../realtime/codex-app-server-bridge';
+import { executeVoicePrometheusTools } from './core-tools';
+import { lookupAnswer, lookupCall, lookupName } from './hybrid';
 import { channelControls, chatVoiceEnabled } from './chat-work';
 
 import { router, requireSafeSessionParam, storageAwareStatus, inferTaskChannelFromSession, handleChat, _telegramChannel, summarizeMobileRuntime } from './dependencies';
@@ -526,6 +529,32 @@ router.post('/api/voice-agent/realtime-tool', async (req, res) => {
     const body = req.body || {};
     const sessionId = assertSafeStorageId(String(body.sessionId || 'default').trim() || 'default', 'session ID');
     const toolName = String(body.toolName || body.name || '').trim();
+    if (chatVoiceEnabled && toolName === lookupName) {
+      const { bridgeId, requestId, itemId } = body;
+      const lookup = getCodexRealtimeBridge().claimLookup(bridgeId, sessionId, requestId, itemId);
+      if (!lookup || sessionId === 'mobile_default') {
+        res.status(403).json({ ok: false, error: 'No matching spoken lookup.' });
+        return;
+      }
+      const call = lookupCall(lookup.input);
+      const result = call && parseVoiceToolResult(await executeVoicePrometheusTools(sessionId, call));
+      const status = findActiveMainChatRuntimeForSession(sessionId) ? 'This chat is still working.' : 'No active work in this chat.';
+      const answer = lookup.input?.operation === 'work' ? { content: status, speech: status } : call && lookupAnswer(call.tool, result);
+      const elapsed = Date.now() - routeStartedAt;
+      const content = answer?.content || 'I couldn’t verify that lookup. Try asking the chat model.';
+      const history = getSession(sessionId).history;
+      if (history.some((m: any) => m.clientRequestId === itemId)) {
+        res.status(409).json({ ok: false });
+        return;
+      }
+      const options = { disableCompactionCheck: true, disableMemoryFlushCheck: true };
+      addMessage(sessionId, { role: 'user', content: lookup.transcript, timestamp: routeStartedAt, clientRequestId: itemId, messageId: `user:${itemId}` } as any, options);
+      addMessage(sessionId, { role: 'assistant', content, timestamp: Date.now(), clientRequestId: itemId, messageId: `assistant:${itemId}`,
+        workStartedAt: routeStartedAt, workDurationMs: elapsed, processEntries: [{ type: 'tool', message: call?.tool || lookupName, timestamp: routeStartedAt }] } as any, options);
+      flushSession(sessionId);
+      res.json({ ok: !!answer, itemId, content, speech: answer?.speech || content, elapsed, tool: call?.tool });
+      return;
+    }
     if (chatVoiceEnabled && !channelControls.has(toolName)) {
       res.status(403).json({ ok: false, error: 'Reconnect voice and submit work through chat.' });
       return;

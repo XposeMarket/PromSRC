@@ -68,6 +68,11 @@ type RealtimeEventWaiter = {
 type BridgeSessionState = {
   threadId: string;
   ownerSessionId: string;
+  lookupEnabled?: boolean;
+  managed?: boolean;
+  inputText?: string;
+  committed?: string;
+  lastLookup?: number;
   events: CodexRealtimeBridgeEvent[];
   eventWaiters: Set<RealtimeEventWaiter>;
   // Last upstream event or client poll. A session nobody polls and that emits
@@ -256,6 +261,18 @@ export class CodexAppServerBridge {
       touched += 1;
     }
     return touched;
+  }
+
+  claimLookup(bridgeId: string, owner: string, requestId: string, itemId: string) {
+    const session = this.sessions.get(bridgeId);
+    const pending = this.pendingDynamicToolRequests.get(requestId);
+    if (!session?.lookupEnabled || session.ownerSessionId !== owner || !pending || pending.threadId !== session.threadId) return;
+    const events = [...session.events].reverse();
+    const call = events.find(e => e.method === 'thread/realtime/tool/call' && e.params?.requestId === requestId && e.params.tool === 'voice_lookup');
+    const speech = events.find(e => e.method === 'thread/realtime/transcript/done' && e.params?.role === 'user');
+    if (!call || !speech || speech.id >= call.id || speech.id <= (session.lastLookup || 0) || itemId !== `spoken:bridge:${session.threadId}:${speech.id}` || !speech.params.text) return;
+    session.lastLookup = speech.id;
+    return { transcript: String(speech.params.text), input: call.params.arguments };
   }
 
   hasRealtimeSession(sessionId: string): boolean {
@@ -460,6 +477,25 @@ export class CodexAppServerBridge {
     };
     const session = [...this.sessions.values()].find((candidate) => candidate.threadId === threadId);
     if (session) session.lastActivityAt = Date.now();
+    // V3 can delegate before transcript/done, sometimes more than once.
+    // Finalize only text witnessed on the user channel, never a model rewrite.
+    if (session?.managed) {
+      if (method === 'thread/realtime/transcript/delta' && params.role === 'user') {
+        session.inputText = ((session.inputText || '') + params.delta).slice(-12000);
+        session.committed = undefined;
+      }
+      if (params.item?.type === 'handoff_request' && session.inputText?.trim() &&
+          session.inputText.trim() === params.item.input_transcript?.trim()) {
+        this.captureRealtimeEvent('thread/realtime/transcript/done', { threadId, role: 'user', text: session.inputText.trim() });
+        event.id = this.nextRealtimeEventId++;
+      }
+      if (method === 'thread/realtime/transcript/done' && params.role === 'user') {
+        if (session.committed) return;
+        session.inputText = '';
+        session.committed = params.text;
+        event.params = { ...params, managedInput: true };
+      }
+    }
     const target = session?.events || this.pendingRealtimeEvents.get(threadId) || [];
     target.push(event);
     // A completed voice turn is tiny, so retaining a short bounded tail makes
@@ -697,6 +733,7 @@ export class CodexAppServerBridge {
     ownerSessionId?: string;
     tools?: any[];
   }, model: string, resolvedVoice: string, voiceVersion: string): Promise<CodexRealtimeBridgeSession> {
+    const managed = process.env.PROM_VOICE_CHAT_PREVIEW === '1' && input.tools?.some(t => t.name === 'send_to_prometheus_chat' || t.name === 'voice_lookup' || t.name === 'voice_enter_quiet_mode');
     const threadStart = await this.request('thread/start', {
       cwd: path.resolve(input.cwd),
       ephemeral: true,
@@ -706,8 +743,10 @@ export class CodexAppServerBridge {
       baseInstructions: input.prompt,
       dynamicTools: Array.isArray(input.tools) ? input.tools : [],
       config: {
+        ...(managed ? { web_search: 'disabled' } : {}),
         features: {
           realtime_conversation: true,
+          ...(managed ? { shell_tool: false, apps: false, plugins: false, multi_agent: false, image_generation: false } : {}),
         },
       },
     });
@@ -735,6 +774,7 @@ export class CodexAppServerBridge {
         outputModality: 'audio',
         voice: resolvedVoice,
         prompt: input.prompt,
+        ...(managed ? { includeStartupContext: false, clientManagedHandoffs: true, delegationAckFiller: false, backendReasoningStatus: false } : {}),
         transport: { type: 'webrtc', sdp: input.sdp },
       }, REALTIME_START_TIMEOUT_MS);
 
@@ -758,6 +798,8 @@ export class CodexAppServerBridge {
       this.sessions.set(sessionId, {
         threadId,
         ownerSessionId: String(input.ownerSessionId || '').trim(),
+        managed,
+        lookupEnabled: !!managed && input.tools?.some(t => t.name === 'voice_lookup'),
         events,
         eventWaiters: new Set(),
         lastActivityAt: Date.now(),
@@ -883,6 +925,7 @@ export class CodexAppServerBridge {
     if (!sessionKey || !owner) return false;
     const session = this.sessions.get(sessionKey);
     if (!session) return false;
+    if (session.ownerSessionId !== owner) session.lookupEnabled = false;
     session.ownerSessionId = owner;
     return true;
   }

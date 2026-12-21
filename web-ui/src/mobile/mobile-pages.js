@@ -3876,6 +3876,8 @@ function _renderMobileWorkTimer(msg, opts = {}) {
     : (Number.isFinite(Number(msg?.workDurationMs)) && Number(msg.workDurationMs) >= 0
       ? Number(msg.workDurationMs)
       : ((Number.isFinite(endedAt) && endedAt > 0 ? endedAt : Number(msg?.timestamp || Date.now())) - startedAt));
+  // Relative audio clocks and epoch timestamps cannot be subtracted.
+  if (!Number.isFinite(duration) || duration < 0 || duration > Date.now() - Date.UTC(2020, 0, 1)) return '';
   const label = `${active ? 'Working for' : 'Worked for'} ${escapeHtml(_formatMobileWorkDuration(duration))}`;
   const traceEntries = _mobileWorkflowTraceEntriesForMessage(msg);
   const hasTrace = traceEntries.length > 0;
