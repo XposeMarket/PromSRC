@@ -29,6 +29,15 @@ async function run() {
     assert.equal((await stageHistory(workspacePath, 'rehydrate')).copied, 1);
     assert.equal(fs.readFileSync(a.contentPath!, 'utf8'), 'old\n');
     fs.unlinkSync(a.contentPath!);
+    fs.writeFileSync(a.contentPath!, 'o');
+    assert(!restoreWorkspaceSnapshot(workspacePath, a.id).ok);
+    assert.equal(sealSnapshot(workspacePath, { id: a.id })?.postState, '');
+    assert.equal((await stageHistory(workspacePath, 'rehydrate')).failed, 1);
+    fs.unlinkSync(a.contentPath!);
+    fs.writeFileSync(packed, 'o');
+    assert.equal((await stageHistory(workspacePath, 'stage')).failed, 2);
+    assert(!restoreWorkspaceSnapshot(workspacePath, a.id).ok);
+    assert.equal(sealSnapshot(workspacePath, { id: a.id })?.postState, '');
     fs.writeFileSync(packed, 'bad\n');
     fs.writeFileSync(targetPath, 'keep');
     assert(!restoreWorkspaceSnapshot(workspacePath, a.id).ok);

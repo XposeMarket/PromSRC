@@ -22,11 +22,12 @@ function checked(root: string, file: string, max: number) {
   }
 }
 function locations(workspace: string, m: WorkspaceSnapshotRecord) {
-  const root = path.resolve(workspace);
+  const root = path.resolve(m.workspacePath);
+  if (path.relative(path.resolve(workspace), root)) throw Error('Wrong workspace');
   const history = path.join(root, '.prometheus', 'history');
   const dir = path.join(history, 'snapshots', m.id);
   const relative = path.relative(root, m.targetPath);
-  if (!legacy.test(m.id) || m.operation !== 'terminal_baseline' || m.workspacePath !== root ||
+  if (!legacy.test(m.id) || m.operation !== 'terminal_baseline' || !path.isAbsolute(m.workspacePath) ||
       !relative || relative.startsWith('..') || path.isAbsolute(relative) || /^\.prometheus([\\/]|$)/i.test(relative) ||
       m.manifestPath !== path.join(dir, 'manifest.json') || m.contentPath !== path.join(dir, 'content') ||
       m.kind !== 'file' || !m.existed || m.capped || !m.sha256 || !/^[a-f0-9]{64}$/.test(m.sha256) ||
@@ -43,10 +44,12 @@ function verify(root: string, file: string, m: WorkspaceSnapshotRecord) {
 /** A missing legacy payload may be served only from a verified same-workspace copy. */
 export function snapshotPayload(workspace: string, m: WorkspaceSnapshotRecord): string {
   if (!m.contentPath) throw Error('Missing snapshot path');
-  if (m.kind !== 'file' || !legacy.test(m.id) || fs.lstatSync(m.contentPath, { throwIfNoEntry: false })) return m.contentPath;
-  const { root, blob } = locations(workspace, m);
-  verify(root, blob, m);
-  return blob;
+  if (m.kind !== 'file' || !legacy.test(m.id) || m.sizeBytes > limit || m.capped || !m.existed ||
+      path.basename(m.contentPath) !== 'content' || path.basename(path.dirname(m.contentPath)) !== m.id) return m.contentPath;
+  const { root, blob, content } = locations(workspace, m);
+  const file = checked(root, content, limit) ? content : blob;
+  verify(root, file, m);
+  return file;
 }
 
 /** Offline maintenance only. Existing destinations are verified, never replaced. Repeating a stopped pass is safe. */
@@ -77,7 +80,17 @@ export async function stageHistory(workspace: string, action: 'stage' | 'rehydra
       const volume = fs.statfsSync(dir);
       if (volume.bavail * volume.bsize < 1024 ** 3 + m.sizeBytes) { counts.stopped = true; break; }
       fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
-      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+      // Publish an independent, verified copy without ever replacing a concurrent writer.
+      const temp = fs.mkdtempSync(path.join(path.dirname(to), '.packing-'));
+      const copy = path.join(temp, 'payload');
+      try {
+        fs.copyFileSync(from, copy, fs.constants.COPYFILE_EXCL);
+        verify(root, copy, m);
+        fs.linkSync(copy, to);
+      } finally {
+        fs.rmSync(copy, { force: true });
+        fs.rmdirSync(temp);
+      }
       verify(root, to, m);
       counts.copied++;
     } catch (error) {
