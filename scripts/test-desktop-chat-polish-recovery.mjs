@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { latestStreamSteer, continuationFrames } from '../web-ui/src/features/chat/runtime/chat-steer-events.js';
+
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { chromium } from 'playwright';
@@ -61,11 +63,13 @@ for (const hydrated of [false, true]) {
   const urls=[];let renders=0;const frames=[];const state={liveTraceEntries:hydrated?[{text:'old'}]:[]};
   const ctx={window:{activeChatSessionId:'s',_mainChatStreamActiveIdBySession:{s:'stream'},_sessionThinking:{}},Number,String,Math,
     _isMainChatStreamCatchupSessionVisible:()=>true,_loadSessionFromServer:async()=>{},readDesktopActiveChatRun:()=>({streamId:'stream',lastSeq:50}),getMainChatStreamLastSeq:()=>0,
-    getSessionStreamState:()=>state,resetMainChatStreamCursor:()=>{},fetchJsonWithTimeout:async u=>{urls.push(u);return {events:[{seq:51,type:'reasoning_summary_delta'}],stream:{streamId:'stream',lastSeq:51}};},
-    getChatSessionById:()=>({}),applyMainChatStreamFrame:(_s,f,o)=>frames.push(o),applyStreamStateToWindow:()=>{},syncActiveSessionRunState:()=>{},renderProgressPanel:()=>{},renderStreamingChatUpdate:()=>renders++,rememberDesktopActiveChatRun:()=>{} };
+    getSessionStreamState:()=>state,resetMainChatStreamCursor:()=>{},fetchJsonWithTimeout:async u=>{urls.push(u);return {events:[{seq:4,type:'tool_call'},{seq:50,type:'tool_result'},{seq:51,type:'reasoning_summary_delta'}],stream:{streamId:'stream',lastSeq:51}};},
+    latestStreamSteer, continuationFrames,
+    getChatSessionById:()=>({history:[4,50].map(workflowBoundarySeq=>({role:'user',workflowPart:'interruption',workflowStreamId:'stream',workflowBoundarySeq}))}),applyMainChatStreamFrame:(_s,f,o)=>frames.push({...o,seq:f.seq}),applyStreamStateToWindow:()=>{},syncActiveSessionRunState:()=>{},renderProgressPanel:()=>{},renderStreamingChatUpdate:()=>renders++,rememberDesktopActiveChatRun:()=>{} };
   vm.runInNewContext('async '+extract(chat,'catchUpMainChatStream'),ctx);
   await ctx.catchUpMainChatStream('s',{recovery:true});
   assert.match(urls[0],hydrated?/after=50$/:/after=0$/);
+  assert.deepEqual(frames.map(f=>f.seq),[51]);
   assert.equal(frames[0].suppressRender,true);assert.equal(renders,1);
 }
 const browser=await chromium.launch({headless:true});
