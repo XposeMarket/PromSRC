@@ -1,19 +1,27 @@
 // Run only on an interactive Windows checkout: node --import tsx scripts/test-desktop-activity-live.cjs
-process.env.PROMETHEUS_DESKTOP_ACTIVITY = '1'; // Exercise the opt-in pilot only in this interactive test.
+delete process.env.PROMETHEUS_DESKTOP_ACTIVITY;
+delete process.env.PROMETHEUS_DESKTOP_DISPATCH;
 const assert=require('node:assert/strict');const {execFileSync}=require('node:child_process');const {chromium}=require('playwright');
 const {sessions}=require('../src/gateway/browser/state.ts');const {browserClick}=require('../src/gateway/browser-tools.ts');const {getWin32DesktopHelperClient}=require('../src/gateway/desktop-platform-win32-helper.ts');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
-function toggle(name){const script=`$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $p=@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${process.pid}' | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'desktop-activity[.]ps1' }); if($p.Count -ne 1){throw 'Cannot identify test-owned overlay'}; $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$p[0].ProcessId); $wins=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c); $w=$wins | Where-Object { $_.Current.Name -eq 'Prometheus computer activity' } | Select-Object -First 1; if(!$w){throw ('No pill: '+($wins | ForEach-Object {$_.Current.Name}))}; $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,'${name} Prometheus input'); $b=$w.FindFirst([Windows.Automation.TreeScope]::Descendants,$c);if(!$b){$b=$w.FindFirst([Windows.Automation.TreeScope]::Descendants,(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,'${name}')))};if(!$b){throw ('Missing button: '+(($w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}) -join ','))};$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()`;execFileSync('powershell.exe',['-NoProfile','-Command',script],{timeout:5000,windowsHide:true});}
+function toggle(name){const script=`$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $p=@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${process.pid}' | Where-Object { $_.Name -eq 'prometheus-activity.exe' -or ($_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'desktop-activity[.]ps1') }); if($p.Count -ne 1){throw 'Cannot identify test-owned overlay'}; $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$p[0].ProcessId); $wins=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c); $w=$wins | Where-Object { $_.Current.Name -eq 'Prometheus computer activity' } | Select-Object -First 1; if(!$w){throw ('No pill: '+($wins | ForEach-Object {$_.Current.Name}))}; $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,'${name} Prometheus input'); $b=$w.FindFirst([Windows.Automation.TreeScope]::Descendants,$c);if(!$b){$b=$w.FindFirst([Windows.Automation.TreeScope]::Descendants,(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,'${name}')))};if(!$b){throw ('Missing button: '+(($w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}) -join ','))};$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()`;execFileSync('powershell.exe',['-NoProfile','-Command',script],{timeout:5000,windowsHide:true});}
 async function checkMissingHelper() {
   const client = getWin32DesktopHelperClient();
   const {resolveDesktopDispatch} = require('../src/gateway/desktop-background-dispatch.ts');
   Object.defineProperty(client, 'available', {configurable:true, get:()=>false});
   try {
-    process.env.PROMETHEUS_DESKTOP_ACTIVITY='0';
-    const legacy=await resolveDesktopDispatch('background'); assert.equal(legacy.mode,'foreground'); assert.match(legacy.note,/foreground/);
-    process.env.PROMETHEUS_DESKTOP_ACTIVITY='1'; assert.deepEqual(await resolveDesktopDispatch('background'),{mode:'background'});
-  } finally { delete client.available; process.env.PROMETHEUS_DESKTOP_ACTIVITY='1'; }
-  console.log('PASS missing helper: legacy fallback only outside pilot');
+    assert.deepEqual(await resolveDesktopDispatch(),{mode:'background'});
+    assert.deepEqual(await resolveDesktopDispatch('background'),{mode:'background'});
+    assert.deepEqual(await resolveDesktopDispatch('foreground'),{mode:'foreground'});
+  } finally { delete client.available; }
+  console.log('PASS missing helper: no fallback to physical input');
+  const {beforeComputerInput}=require('../src/gateway/desktop-activity.ts');
+  const start = Date.now();
+  await beforeComputerInput('Foreground'); // Only display the warning; never inject input.
+  assert.ok(Date.now()-start >= 1150);
+  toggle('Stop'); await delay(180);
+  await assert.rejects(beforeComputerInput('Foreground'), /paused by user/);
+  toggle('Resume'); await delay(150);
 }
 async function checkScrollStop(page,id) {
   const {browserScrollCollect,browserScrollCollectV2}=require('../src/gateway/browser-tools.ts');

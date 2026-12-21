@@ -109,6 +109,7 @@ node_modules/
 native/desktop-helper-macos/.build/
 native/desktop-helper-windows/build/
 bin/prometheus-desktop-helper.exe
+bin/prometheus-activity.exe
 *.js.map
 /package/
 *.tgz

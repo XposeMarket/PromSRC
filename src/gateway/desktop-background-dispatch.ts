@@ -10,7 +10,6 @@
 //
 // Kill switch: PROMETHEUS_DESKTOP_DISPATCH=foreground restores the legacy default.
 
-import { activityEnabled } from './desktop-activity.js';
 import { getWin32DesktopHelperClient, type Win32BackgroundResult } from './desktop-platform-win32-helper';
 
 export type DesktopDispatchMode = 'background' | 'foreground';
@@ -51,9 +50,7 @@ export async function resolveDesktopDispatch(requested: unknown): Promise<{ mode
   if (wanted === 'foreground') return { mode: 'foreground' };
   // Windows background callers already return HELPER_UNAVAILABLE if the helper
   // cannot perform the action. Do not redirect them to the real input device.
-  if (activityEnabled() || await backgroundHelper()) return { mode: 'background' };
-  if (process.platform !== 'win32') return { mode: 'foreground' };
-  return { mode: 'foreground', note: `Background dispatch needs desktop helper protocol v${BACKGROUND_HELPER_PROTOCOL}; this helper is older, so real foreground input was used.` };
+  return { mode: process.platform === 'win32' ? 'background' : 'foreground' };
 }
 
 /** Parse "Ctrl+Shift+S" style combos into a key and modifier flags. */
@@ -128,7 +125,7 @@ export async function guardUserForeground<T>(
   for (;;) {
     let now = 0;
     try { now = Number((await helper.foregroundWindow())?.handle) || 0; } catch { now = 0; }
-    if (now && now !== before) { stolen = true; break; }
+    if (now && now !== before) { stolen = now === targetHandle; break; }
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
@@ -226,18 +223,18 @@ export function describeBackgroundResult(result: Win32BackgroundResult): string 
 export function backgroundUnavailableHint(reason: string | undefined): string {
   switch (reason) {
     case 'web_content':
-      return 'For web pages use browser tools. Chromium/Electron apps take background input through their render widget (helper protocol 7+); for others try desktop_window(action="find_and_act") with an accessibility selector, or retry with dispatch="foreground" (takes the real mouse/keyboard).';
+      return 'For web pages use browser tools. Chromium/Electron apps take background input through their render widget (helper protocol 7+); for others try desktop_window(action="find_and_act") with an accessibility selector, or ask the user before using dispatch="foreground" (takes the real mouse/keyboard).';
     case 'modern_app':
-      return 'Use desktop_window(action="find_and_act" / "invoke" / "set_value") on an accessibility element, or retry with dispatch="foreground".';
+      return 'Use desktop_window(action="find_and_act" / "invoke" / "set_value") on an accessibility element, or ask the user before using dispatch="foreground".';
     case 'modifier_combo':
-      return 'Use an accessibility action for the command (menu item invoke) or retry with dispatch="foreground".';
+      return 'Use an accessibility action for the command (menu item invoke) or ask the user before using dispatch="foreground".';
     case 'no_focus_target':
       return 'Focus a field first (desktop_window action="focus_element" or a background click on it), or use set_value.';
     case 'point_outside_window':
       return 'Capture a fresh window screenshot and use its screenshot_id/coordinates.';
     case 'drag':
-      return 'Drags need real input. Retry with dispatch="foreground".';
+      return 'Drags need real input. Ask the user before using dispatch="foreground".';
     default:
-      return 'Retry with an accessibility action or dispatch="foreground".';
+      return 'Try an accessibility action. Ask the user before using dispatch="foreground".';
   }
 }

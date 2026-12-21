@@ -30,7 +30,9 @@ async function main() {
   assert.strictEqual(parseKeyCombo('Win+D').win, true);
   assert.strictEqual(parseKeyCombo('Ctrl++').key, '+');
   assert.match(backgroundUnavailableHint('web_content'), /browser tools/);
-  assert.match(backgroundUnavailableHint('drag'), /foreground/);
+  for (const reason of ['web_content', 'modern_app', 'modifier_combo', 'drag', 'ignored']) {
+    assert.match(backgroundUnavailableHint(reason), /ask the user before using dispatch="foreground"/i);
+  }
   // guardUserForeground passes results through even without a helper.
   const passthrough = await guardUserForeground(0, async () => 42, async () => true, { settleMs: 0 });
   assert.strictEqual(passthrough.result, 42);

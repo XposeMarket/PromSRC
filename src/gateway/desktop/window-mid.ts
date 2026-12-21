@@ -418,7 +418,6 @@ export function backgroundUnavailableFailure(result: Win32BackgroundResult, wind
     target_class: result.targetClass,
     dispatch: 'background',
     next_step: backgroundUnavailableHint(result.reason),
-    retry_with: { dispatch: 'foreground' },
   });
 }
 
@@ -475,7 +474,7 @@ export async function runBackgroundWindowAction(
   if (rejectsIgnoredPostedInput({ verification, method: result.method, verifyMode })) {
     return desktopFailure('BACKGROUND_UNAVAILABLE', `${action} was posted to ${shortWindowLabel(window)} but the window did not visibly change; the app probably ignores background input.`, {
       reason: 'ignored_posted_input', method: result.method, target_class: result.targetClass,
-      next_step: backgroundUnavailableHint('ignored'), retry_with: { dispatch: 'foreground' },
+      next_step: backgroundUnavailableHint('ignored'),
     });
   }
   const lines = [

@@ -3,9 +3,10 @@ import { createInterface } from 'readline';
 import path from 'path';
 import fs from 'fs';
 
-// Local Windows checkout pilot. Do not impose a PowerShell dependency on packaged/headless installations.
+// Public Windows builds ship the compiled indicator alongside the native helper.
+const executable = path.resolve(__dirname, '../../runtime-win/prometheus-activity.exe');
 const script = path.resolve(__dirname, '../../scripts/desktop-activity.ps1');
-export function activityEnabled() { return process.platform === 'win32' && process.env.PROMETHEUS_DESKTOP_ACTIVITY === '1' && fs.existsSync(script); }
+export function activityEnabled() { return process.platform === 'win32'; }
 type Lane = 'Background' | 'Foreground' | 'Browser' | 'Accessibility';
 let child: ChildProcessWithoutNullStreams | undefined;
 let fault = ''; // A crashed indicator must not silently clear a user's Stop.
@@ -14,7 +15,9 @@ const pending = new Map<number, (reply: string) => void>();
 function connect() {
   if (fault) throw Error(fault);
   if (child) return child;
-  const proc = spawn('powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',script], { windowsHide: true, stdio: 'pipe' });
+  const packaged = fs.existsSync(executable);
+  if (!packaged && !fs.existsSync(script)) throw Error('Desktop activity indicator missing. Repair the installation. Input was not sent.');
+  const proc = spawn(packaged ? executable : 'powershell.exe', packaged ? [] : ['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',script], { windowsHide: true, stdio: 'pipe' });
   child = proc;
   let diagnostic = '';
   proc.stderr.on('data', chunk => { diagnostic = (diagnostic + String(chunk)).slice(-700); });
@@ -23,8 +26,20 @@ function connect() {
   createInterface({input:proc.stdout}).on('line',line=>{const [id,status]=line.trim().split(' ');pending.get(Number(id))?.(status);});
   return proc;
 }
+let foregroundUntil = 0;
 export async function beforeComputerInput(lane: Lane, handle = 0, x?: number, y?: number) {
   if (!activityEnabled()) return;
+  if (lane !== 'Foreground') foregroundUntil = 0;
+  if (lane === 'Foreground' && Date.now() >= foregroundUntil) {
+    // Give the user time to see the warning and press Stop before real input.
+    await acknowledge(lane, handle, x, y);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+  }
+  await acknowledge(lane, handle, x, y);
+  if (lane === 'Foreground') foregroundUntil = Date.now() + 3000;
+}
+
+async function acknowledge(lane: Lane, handle: number, x?: number, y?: number) {
   const proc = connect(), id = ++seq;
   const coords = Number.isFinite(x) && Number.isFinite(y) ? `${Math.round(x!)}\t${Math.round(y!)}` : '-\t-';
   await new Promise<void>((resolve,reject)=>{
