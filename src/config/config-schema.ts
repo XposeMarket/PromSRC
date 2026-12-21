@@ -270,6 +270,7 @@ const WhatsappConfigSchema = z.object({
 // ─── Top-Level Config Schema ─────────────────────────────────────────────────
 
 export const PrometheusConfigSchema = z.object({
+  managedChromeCacheMiB: z.number().int().nonnegative().optional(),
   version: z.string(),
 
   gateway: z.object({
