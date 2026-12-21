@@ -270,7 +270,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          if (fs.existsSync(resolved.absPath)) {
 	            return { name, args, result: `ERROR: File "${resolved.normalizedRel}" already exists. Use write_file, replace_lines, or find_replace to edit it.`, error: true };
 	          }
-	          const snapshot = snapshotPreMutation(resolved, 'create_file');
+	          const snapshot = snapshotPreMutation(resolved, 'create_file', Buffer.byteLength(content));
 	          fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
 	          fs.writeFileSync(resolved.absPath, content, 'utf-8');
 	          return withWorkspaceSnapshots({ name, args, result: `OK created ${resolved.normalizedRel} (${content.split('\n').length} lines).`, error: false }, [snapshot]);
@@ -287,7 +287,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          const resolved = resolveWorkspacePath(String(filename));
 	          const blocked = enforceMutationScope(resolved.normalizedRel, 'file', 'write_file');
 	          if (blocked) return blocked;
-	          const snapshot = snapshotPreMutation(resolved, 'write_file');
+	          const snapshot = snapshotPreMutation(resolved, 'write_file', Buffer.byteLength(content));
 	          fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
 	          fs.writeFileSync(resolved.absPath, content, 'utf-8');
 	          return withWorkspaceSnapshots({ name, args, result: `OK wrote ${resolved.normalizedRel} (${content.split('\n').length} lines).`, error: false }, [snapshot]);
@@ -304,7 +304,7 @@ export async function handleWorkspaceTool(ctx: handleWorkspaceToolContext): Prom
 	          const resolved = resolveWorkspacePath(String(filename));
 	          const blocked = enforceMutationScope(resolved.normalizedRel, 'file', 'append_file');
 	          if (blocked) return blocked;
-	          const snapshot = snapshotPreMutation(resolved, 'append_file');
+	          const snapshot = snapshotPreMutation(resolved, 'append_file', Buffer.byteLength(content));
 	          fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
 	          fs.appendFileSync(resolved.absPath, content, 'utf-8');
 	          return withWorkspaceSnapshots({ name, args, result: `OK appended ${content.length} characters to ${resolved.normalizedRel}.`, error: false }, [snapshot]);
