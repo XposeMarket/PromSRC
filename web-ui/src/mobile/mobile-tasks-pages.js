@@ -481,7 +481,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       detail: expandedId ? details[expandedId] : null,
       tab: expandedId ? detailTab[expandedId] || 'overview' : '',
       evidence: expandedId ? evidence[expandedId] : null,
-      liveMinute: visibleTasks.some(t => ['running', 'pending'].includes(_pmTaskFilter(t.status)))
+      liveMinute: visibleTasks.some(t => t.decision || ['running', 'pending'].includes(_pmTaskFilter(t.status)))
         ? Math.floor(Date.now() / 60_000) : 0,
     });
     if (paintSignature === lastPaintSignature) return;
@@ -744,8 +744,9 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       const [tasksRes, nyRes] = await Promise.allSettled([loadBgTasks({ force, finished: finishedWindow }), loadMobileNeedsYou()]);
       if (tasksRes.status === 'fulfilled') listMeta = getCachedBgTasksMeta() || listMeta;
       if (nyRes.status === 'fulfilled') {
-        needsYouItems = nyRes.value.items;
-        decisions = nyRes.value.decisions;
+        const { items, decisions: history } = nyRes.value || {};
+        needsYouItems = Array.isArray(items) ? items : [];
+        decisions = Array.isArray(history) ? history : [];
       }
       if (!taskInteractions && needsYouItems.some(item => ['question', 'browser_login', 'tool_approval', 'final_action_approval'].includes(item.kind))) {
         try {

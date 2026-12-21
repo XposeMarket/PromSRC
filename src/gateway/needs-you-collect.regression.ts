@@ -43,6 +43,7 @@ const rejected = { status: 'rejected', resolvedAt, toolName: 'workspace_run', to
 const decisions = buildTaskDecisions([
   { ...rejected, status: 'pending' }, rejected,
   { ...rejected, status: 'approved', approvalKind: 'final_action' },
+  { ...rejected, resolvedBy: 'content_changes' },
   { ...rejected, resolvedBy: 'policy:timeout' },
   { ...rejected, resolvedBy: 'policy:turn_aborted' },
   { ...rejected, resolvedAt: new Date(now - 86_400_001).toISOString() },
@@ -51,7 +52,7 @@ const decisions = buildTaskDecisions([
   { status: 'cancelled', resolvedAt }, { status: 'expired', resolvedAt },
 ], now);
 assert.deepStrictEqual(decisions.map(d => `${d.bucket}:${d.label}`), [
-  'failed:Denied', 'complete:Approved', 'failed:Expired', 'failed:Cancelled',
+  'failed:Denied', 'complete:Approved', 'failed:Changes requested', 'failed:Expired', 'failed:Cancelled',
   'failed:Cancelled', 'failed:Expired', 'complete:Answered',
 ]);
 assert.ok(!JSON.stringify(decisions).includes('private'));

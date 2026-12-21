@@ -20,7 +20,7 @@ export interface NeedsYouItem {
 
 export interface TaskDecision {
   title: string;
-  label: 'Approved' | 'Denied' | 'Answered' | 'Expired' | 'Cancelled';
+  label: 'Approved' | 'Denied' | 'Changes requested' | 'Answered' | 'Expired' | 'Cancelled';
   bucket: 'complete' | 'failed';
   resolvedAt: number;
 }
@@ -37,6 +37,7 @@ export function buildTaskDecisions(approvals: any[], questions: any[], now = Dat
   for (const r of approvals) {
     if (r.status !== 'approved' && r.status !== 'rejected') continue;
     const label = r.status === 'approved' ? 'Approved'
+      : r.resolvedBy === 'content_changes' ? 'Changes requested'
       : r.resolvedBy === 'policy:turn_aborted' ? 'Cancelled'
       : ['policy:timeout', 'policy:stale-expired'].includes(r.resolvedBy) ? 'Expired' : 'Denied';
     const kind = r.approvalKind === 'final_action' ? 'Final action' : r.approvalKind === 'elevated_command' ? 'Admin approval' : 'Approval';

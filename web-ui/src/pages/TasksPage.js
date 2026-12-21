@@ -850,7 +850,7 @@ function bgtColumnItemHTML(item, col) {
     const { title, label, resolvedAt } = item.decision;
     return `<article class="bgt-ny-entry" data-decision><div class="bgt-ny-entry-head">
       <span class="bgt-ny-entry-title">${escHtml(title)}</span><strong>${escHtml(label)}</strong>
-    </div><time class="bgt-ny-entry-kind" title="${escHtml(new Date(resolvedAt).toLocaleString())}">${nyRelTime(resolvedAt)}</time></article>`;
+    </div><time class="bgt-ny-summary" title="${escHtml(new Date(resolvedAt).toLocaleString())}">${nyRelTime(resolvedAt)}</time></article>`;
   }
   if (item.type === 'managed_thread') return bgtManagedThreadCardHTML(item.record, col);
   if (item.type === 'ny_entry') return bgtNeedsYouEntryHTML(item.entry);
