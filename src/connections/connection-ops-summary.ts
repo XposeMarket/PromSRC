@@ -51,8 +51,7 @@ function storedToolCount(connection: any): number {
 
 function isMcpRuntimeInvalid(mcpStatus?: ConnectionOpsMcpStatus): boolean {
   if (!mcpStatus) return false;
-  return mcpStatus.status === 'error'
-    || /401|unauthori[sz]ed|revoked|invalid token/i.test(String(mcpStatus.error || ''));
+  return /401|unauthori[sz]ed|revoked|invalid token/i.test(String(mcpStatus.error || ''));
 }
 
 /** Resolve a live extension-runtime overlay for a legacy-compatibility stub. */
@@ -76,7 +75,7 @@ export function liveOverlayForConnection(
     }
     let connected = false;
     try {
-      connected = connector.isConnected?.() === true;
+      connected = connector.isConnected ? connector.isConnected() === true : !!connection.authenticated;
     } catch {
       connected = false;
     }

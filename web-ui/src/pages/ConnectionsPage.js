@@ -235,7 +235,7 @@ function normalizeConnectorCatalogItem(item) {
     category: item.category || 'General',
     authType,
     color: item?.ui?.color || '#4F46E5',
-    desc: item.description || '',
+    desc: item.state?.connected && /^Connect .+? so Prometheus can /i.test(item.description) ? item.description.replace(/^Connect .+? so Prometheus can /i, 'Prometheus can ') : item.description || '',
     tags: Array.isArray(item?.tags) ? item.tags : [],
     docsUrl: item?.docsUrl || item?.setup?.docsUrl || '',
     permissions: Array.isArray(item?.ui?.permissions) ? item.ui.permissions : [],
@@ -534,7 +534,7 @@ function openConnectorView(id) {
   if (stateEl) {
     const lifecycle = [
       ['configured', state.configured === true],
-      ['authenticated', state.authenticated === true || isConnected],
+      ['authenticated', !state.recentAuthFailure && (state.authenticated === true || isConnected)],
       ['verified', state.verified === true],
       ['tools exposed', state.exposed === true],
     ].filter(([, present]) => present).map(([label]) => `<span class="cv-state-chip">${label}</span>`).join('');

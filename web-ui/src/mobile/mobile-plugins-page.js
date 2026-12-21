@@ -97,7 +97,7 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
       kind: 'connector',
       id: String(item.id),
       name: String(item.name || item.id),
-      desc: String(item.description || ''),
+      desc: connected ? String(item.description || '').replace(/^Connect .+? so Prometheus can /i, 'Prometheus can ') : String(item.description || ''),
       category: String(item.category || ''),
       color: safeColor(item?.ui?.color),
       connected,

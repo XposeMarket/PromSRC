@@ -76,6 +76,9 @@ assert.equal(mcpInvalid.verified, false);
 assert.equal(mcpInvalid.action, 'reauthenticate');
 
 assert.equal(mcpInvalid.toolCount, 0);
+const down = summarizeConnectionOps({ ...canonical, adapterId: 'mcp-http' }, { mcpStatus: { status: 'error', error: 'Timeout' } });
+assert.equal(down.connected, false);
+assert.equal(down.action, undefined, 'a transport failure is not a rejected login');
 const unrelated = summarizeConnectionOps(vercelStub, { mcpStatus: { status: 'error' }, live: { connected: true, keyBacked: true, toolCount: 2 } });
 assert.equal(unrelated.connected, true);
 assert.equal(unrelated.verified, false);
