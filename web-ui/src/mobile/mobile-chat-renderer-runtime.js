@@ -1286,14 +1286,14 @@ export function createMobileChatRendererRuntime(context = {}) {
       if (f.kind === 'image' && (f.dataUrl || f.workspacePath)) {
         const src = f.dataUrl || _aSrc(f.workspacePath);
         const source = globalThis.__promMobilePreviewAttrs?.(src, escapeHtml) || `src="${escapeHtml(src)}"`;
-        const mediaAttrs = !removable
-          ? ` data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-download="${escapeHtml(f.workspacePath ? `/api/canvas/download?path=${encodeURIComponent(String(f.workspacePath || ''))}` : src)}" data-name="${name}" data-path="${escapeHtml(String(f.workspacePath || ''))}"`
-          : '';
+        if (removable) {
+          return `<div class="pm-draft-image"><button type="button" class="pm-message-image-preview" data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-name="${name}" aria-label="Preview ${name}${stateLabel ? `, ${stateLabel}` : ''}"><img ${source} alt=""></button>${remove}</div>`;
+        }
+        const mediaAttrs = ` data-pm-media data-kind="image" data-src="${escapeHtml(src)}" data-download="${escapeHtml(f.workspacePath ? `/api/canvas/download?path=${encodeURIComponent(String(f.workspacePath || ''))}` : src)}" data-name="${name}" data-path="${escapeHtml(String(f.workspacePath || ''))}"`;
         if (plainImagePreviews) {
           return `<button type="button" class="pm-message-image-preview"${mediaAttrs}><img ${source} alt="" loading="lazy" decoding="async"></button>`;
         }
-        const tag = removable ? 'div' : 'button type="button"';
-        return `<${tag} class="pm-attach-chip image${removable ? '' : ' openable'}"${mediaAttrs}>${remove}<img ${source} alt=""><span><strong>${name}</strong><em>${meta}</em></span></${removable ? 'div' : 'button'}>`;
+        return `<button type="button" class="pm-attach-chip image openable"${mediaAttrs}><img ${source} alt=""><span><strong>${name}</strong><em>${meta}</em></span></button>`;
       }
       if (f.kind === 'video' && (f.dataUrl || f.workspacePath)) {
         const src = f.dataUrl || _aSrc(f.workspacePath);

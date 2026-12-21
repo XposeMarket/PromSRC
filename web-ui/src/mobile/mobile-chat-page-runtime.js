@@ -3820,11 +3820,16 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         };
         restoreComposerModeScroll();
         requestAnimationFrame(restoreComposerModeScroll);
+      } else if (!composerOwnsKeyboard && scrollSnapshot.nearBottom && space !== previousSpace) {
+        // A growing dock can exceed the history renderer's 72px user-scroll guard.
+        // Restore once, synchronously, so the next gesture is always the user's.
+        const target = _mobileChatScrollTarget(body);
+        target?.scrollTo({ top: target.scrollHeight, behavior: 'instant' });
       } else if (!composerOwnsKeyboard) _restoreMobileChatScroll(body, scrollSnapshot);
       const reduceMotion = window.PROM_READING?.reduceMotion?.() ?? window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const shift = Math.max(-64, Math.min(64, space - previousSpace));
       // No transcript WAAPI shift during the keyboard hand-off (iOS flicker).
-      if (!reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {
+      if (scrollSnapshot.nearBottom && !reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {
         let currentOffset = 0;
         try {
           const matrix = new DOMMatrixReadOnly(getComputedStyle(threadEl).transform);
