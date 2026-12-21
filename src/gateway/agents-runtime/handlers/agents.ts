@@ -131,11 +131,11 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
               const deleted = await deps.handleTaskControlAction(sessionId, { action: 'delete', task_id: taskId, confirm: true }).catch(() => null);
               cleanedTask = deleted?.success === true;
             }
-            const agentDelete = deleteAgentCompletely({
+            const agentDelete = await deleteAgentCompletely({
               agentId,
               cronScheduler: deps.cronScheduler,
               broadcastTeamEvent: deps.broadcastTeamEvent,
-            });
+            }).catch(() => ({ success: false }));
             cleanedAgent = agentDelete.success === true && !getAgentById(agentId);
             cleanedTask = cleanedTask && !loadTask(taskId);
             const cleanupVerified = cleanedAgent && cleanedTask;
@@ -146,11 +146,11 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
               await deps.handleTaskControlAction(sessionId, { action: 'delete', task_id: taskId, confirm: true }).catch(() => null);
               cleanedTask = !loadTask(taskId);
             }
-            const agentDelete = deleteAgentCompletely({
+            const agentDelete = await deleteAgentCompletely({
               agentId,
               cronScheduler: deps.cronScheduler,
               broadcastTeamEvent: deps.broadcastTeamEvent,
-            });
+            }).catch(() => ({ success: false }));
             cleanedAgent = agentDelete.success === true && !getAgentById(agentId);
             return { name, args, result: JSON.stringify({ ok: false, agent_id: agentId, task_id: taskId || null, error: String(error?.message || error), cleanup: { agent_deleted: cleanedAgent, task_deleted: cleanedTask, verified: cleanedAgent && (!taskId || cleanedTask) } }, null, 2), error: true };
           }
@@ -1395,7 +1395,7 @@ export async function handleAgentsTool(ctx: handleAgentsToolContext): Promise<Aw
             if (args.confirm !== true) {
               return { name, args, result: 'team_manage(delete) requires confirm=true because this permanently deletes the managed team, its manager agent, team workspace files, and member agents by default (delete_agents:false keeps the members).', error: true };
             }
-            const result = deleteTeamCompletely({
+            const result = await deleteTeamCompletely({
               teamId,
               cronScheduler: deps.cronScheduler,
               broadcastTeamEvent: deps.broadcastTeamEvent,

@@ -75,7 +75,7 @@ async function main() {
     { id: 'j_keep_manager', subagent_id: keepManager },
   ]);
   const events: any[] = [];
-  const del = deleteTeamCompletely({ teamId: a.id, cronScheduler: scheduler, broadcastTeamEvent: (e) => events.push(e) });
+  const del = await deleteTeamCompletely({ teamId: a.id, cronScheduler: scheduler, broadcastTeamEvent: (e) => events.push(e) });
   assert.equal(del.success, true);
   assert.deepEqual(del.deletedAgents, ['alpha_one', 'alpha_two'], 'deletedAgents still lists members only');
   assert.equal(del.deletedManagerAgentId, aManager, 'result names the removed manager');
@@ -96,7 +96,7 @@ async function main() {
   // 2) delete_agents:false keeps the members but still removes the manager (it cannot outlive its team).
   const b = newTeam('Beta', ['beta_one']);
   patchAgent('beta_one', { reasoning_effort: 'high', cronSchedule: '30 7 * * *' });
-  const bDel = deleteTeamCompletely({ teamId: b.id, deleteAgents: false });
+  const bDel = await deleteTeamCompletely({ teamId: b.id, deleteAgents: false });
   assert.equal(bDel.success, true);
   assert.deepEqual(bDel.deletedAgents, []);
   assert.equal(bDel.deletedManagerAgentId, `${b.id}_manager`);
@@ -114,7 +114,7 @@ async function main() {
   const cStored: any = managed.getManagedTeam(c.id);
   cStored.managerAgentId = 'solo';
   managed.saveManagedTeam(cStored);
-  const cDel = deleteTeamCompletely({ teamId: c.id });
+  const cDel = await deleteTeamCompletely({ teamId: c.id });
   assert.equal(cDel.success, true);
   assert.equal(cDel.deletedManagerAgentId, undefined);
   assert.equal(hasAgent('solo'), true, 'unlinked agent named as manager is NOT deleted');
@@ -122,14 +122,14 @@ async function main() {
   // 4) Guard: a manager record linked to a different team is not this team's manager.
   const d = newTeam('Delta', ['delta_one']);
   patchAgent(`${d.id}_manager`, { teamId: keep.id });
-  const dDel = deleteTeamCompletely({ teamId: d.id });
+  const dDel = await deleteTeamCompletely({ teamId: d.id });
   assert.equal(dDel.deletedManagerAgentId, undefined);
   assert.equal(hasAgent(`${d.id}_manager`), true, 'record linked to another team is NOT deleted');
 
   // 5) Guard: a non-manager record sitting on the default id is left alone.
   const e = newTeam('Epsilon', ['epsilon_one']);
   patchAgent(`${e.id}_manager`, { isTeamManager: false, roleType: 'agent' });
-  const eDel = deleteTeamCompletely({ teamId: e.id });
+  const eDel = await deleteTeamCompletely({ teamId: e.id });
   assert.equal(eDel.deletedManagerAgentId, undefined);
   assert.equal(hasAgent(`${e.id}_manager`), true, 'record that is not a manager is NOT deleted');
 
@@ -138,7 +138,7 @@ async function main() {
   const keepStored: any = managed.getManagedTeam(keep.id);
   keepStored.subagentIds = [...keepStored.subagentIds, `${f.id}_manager`];
   managed.saveManagedTeam(keepStored);
-  const fDel = deleteTeamCompletely({ teamId: f.id });
+  const fDel = await deleteTeamCompletely({ teamId: f.id });
   assert.equal(fDel.deletedManagerAgentId, undefined);
   assert.equal(hasAgent(`${f.id}_manager`), true, 'agent still used by another team is NOT deleted');
 
@@ -147,14 +147,14 @@ async function main() {
   const gStored: any = managed.getManagedTeam(g.id);
   gStored.subagentIds = ['eta_one', `${g.id}_manager`];
   managed.saveManagedTeam(gStored);
-  const gDel = deleteTeamCompletely({ teamId: g.id, deleteAgents: false });
+  const gDel = await deleteTeamCompletely({ teamId: g.id, deleteAgents: false });
   assert.equal(gDel.deletedManagerAgentId, undefined);
   assert.equal(hasAgent(`${g.id}_manager`), true, 'kept with the other members when delete_agents is false');
 
   // 8) Guard: a manager the startup sweep already detached has no link back, so it is left alone.
   const h = newTeam('Theta', ['theta_one']);
   patchAgent(`${h.id}_manager`, { isTeamManager: false, roleType: 'orphaned_manager', teamId: '' });
-  const hDel = deleteTeamCompletely({ teamId: h.id });
+  const hDel = await deleteTeamCompletely({ teamId: h.id });
   assert.equal(hDel.deletedManagerAgentId, undefined);
   assert.equal(hasAgent(`${h.id}_manager`), true, 'detached record without a team link is NOT deleted');
 
@@ -165,15 +165,15 @@ async function main() {
   const kTwin = kManager.toUpperCase();
   addAgents(kTwin);
   assert.ok(hasAgent(kManager) && hasAgent(kTwin), 'fixture: both colliding records are stored');
-  const kDel = deleteTeamCompletely({ teamId: k.id, deleteAgents: false });
+  const kDel = await deleteTeamCompletely({ teamId: k.id, deleteAgents: false });
   assert.equal(kDel.success, true);
   assert.equal(kDel.deletedManagerAgentId, undefined);
   assert.ok(hasAgent(kManager) && hasAgent(kTwin), 'ambiguous id collision: NEITHER record is deleted');
 
   // 9) No manager record at all: delete still succeeds and reports no manager.
   const i = newTeam('Iota', ['iota_one']);
-  assert.equal(deleteAgentCompletely({ agentId: `${i.id}_manager`, updateTeamMembership: false }).success, true);
-  const iDel = deleteTeamCompletely({ teamId: i.id });
+  assert.equal((await deleteAgentCompletely({ agentId: `${i.id}_manager`, updateTeamMembership: false })).success, true);
+  const iDel = await deleteTeamCompletely({ teamId: i.id });
   assert.equal(iDel.success, true);
   assert.equal(iDel.deletedManagerAgentId, undefined);
 
@@ -181,13 +181,13 @@ async function main() {
   const j = newTeam('Kappa', ['kappa_one', 'kappa_two']);
   const jManager = `${j.id}_manager`;
   const jIdentity = managed.getTeamManagerIdentityPath(j.id);
-  const first = deleteAgentCompletely({ agentId: 'kappa_one' });
+  const first = await deleteAgentCompletely({ agentId: 'kappa_one' });
   assert.equal(first.success, true);
   assert.deepEqual(first.affectedTeams.map((t) => [t.id, t.removedTeam, t.deletedManagerAgentId]), [[j.id, false, undefined]]);
   assert.equal(hasAgent(jManager), true, 'manager stays while the team still has a member');
   assert.ok(managed.getManagedTeam(j.id), 'team stays while it still has a member');
   const jScheduler = fakeScheduler([{ id: 'j_k_manager', subagent_id: jManager }, { id: 'j_k_member', subagent_id: 'kappa_two' }]);
-  const last = deleteAgentCompletely({ agentId: 'kappa_two', cronScheduler: jScheduler });
+  const last = await deleteAgentCompletely({ agentId: 'kappa_two', cronScheduler: jScheduler });
   assert.equal(last.success, true);
   assert.deepEqual(last.affectedTeams.map((t) => [t.id, t.removedTeam, t.deletedManagerAgentId]), [[j.id, true, jManager]]);
   assert.equal(managed.getManagedTeam(j.id), null, 'team auto-deleted with its last member');
@@ -199,7 +199,21 @@ async function main() {
   // Everything unrelated is still intact at the end, settings included.
   assertSurvivorSettings('after every delete in this test');
   assert.ok(hasAgent('solo') && hasAgent(keepManager) && hasAgent('keep_member') && managed.getManagedTeam(keep.id));
-  assert.equal(deleteAgentCompletely({ agentId: 'main' }).success, false, 'main agent can never be deleted');
+  addAgents('large_fixture');
+  const dir = path.join(cm.getWorkspacePath(), '.prometheus', 'subagents', 'large_fixture');
+  fs.mkdirSync(path.join(dir, 'nested'), { recursive: true });
+  for (let n = 0; n < 64; n++) fs.writeFileSync(path.join(dir, 'nested', String(n)), 'old');
+  let yielded = false;
+  setImmediate(() => { yielded = true; });
+  const deletion = deleteAgentCompletely({ agentId: 'large_fixture' });
+  assert.ok(!hasAgent('large_fixture') && !fs.existsSync(dir));
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'replacement'), 'new');
+  assert.ok((await deletion).success);
+  assert.ok(yielded, 'gateway can service other work during removal');
+  assert.deepEqual(fs.readdirSync(dir), ['replacement']);
+  assert.ok(!fs.readdirSync(path.dirname(dir)).some(name => name.startsWith('.deleting-')));
+  assert.equal((await deleteAgentCompletely({ agentId: 'main' })).success, false, 'main agent can never be deleted');
 
   console.log('entity-delete-team-manager regression: PASS');
 }
