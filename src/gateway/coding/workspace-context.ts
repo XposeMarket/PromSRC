@@ -2,6 +2,7 @@ import { gitStatusArgs, parseGitStatus } from './git-status';
 import { cachedGitRead, findGitRootByWalk, isCacheableGitRead, runGitReadAsync } from './git-read-cache';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 import fs from 'fs';
+import { snapshotPayload } from '../../workspace-history-pack';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
@@ -434,7 +435,11 @@ function readSnapshotManifest(workspaceRoot: string, snapshotId: string, targetP
   }
   for (const candidate of candidates) {
     const manifest = path.join(candidate, '.prometheus', 'history', 'snapshots', snapshotId, 'manifest.json');
-    try { return JSON.parse(fs.readFileSync(manifest, 'utf8')); } catch {}
+    try {
+      const record = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      if (record.contentPath) record.contentPath = snapshotPayload(candidate, record);
+      return record;
+    } catch {}
   }
   return null;
 }
@@ -479,7 +484,11 @@ function findLatestSnapshot(workspaceRoot: string, targetPath: string, preferred
       if (candidate) candidates.push(candidate);
     } catch {}
   }
-  return candidates.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0] || null;
+  const latest = candidates.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0];
+  try {
+    if (latest?.contentPath) latest.contentPath = snapshotPayload(workspaceRoot, latest);
+    return latest || null;
+  } catch { return null; }
 }
 
 function snapshotBeforeContent(manifest: any): Buffer | null {
