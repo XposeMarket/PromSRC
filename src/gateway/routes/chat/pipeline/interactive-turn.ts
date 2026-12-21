@@ -922,6 +922,7 @@ export async function runInteractiveTurn(
     entry?.role === 'user'
     && String(entry.workflowPart || '') === 'interruption'
     && /^chat_steer_/i.test(String(entry.workflowGroupId || ''))
+    && (!entry.workflowStreamId || !taskStream || entry.workflowStreamId === taskStream.streamId)
     && Number(entry.timestamp || 0) >= turnTiming.startedAt - 2_000,
   ) as any;
   // The steer endpoint persisted everything up to the boundary as the
