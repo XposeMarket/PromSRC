@@ -3,7 +3,7 @@ import { mobileNavTabs, mobileDrawerItems } from './mobile-data.js';
 import { ensureMobileShellStyles } from './mobile-style-owners.js';
 import { initMobileStatusBarTheme } from './mobile-status-bar-theme.js';
 import { timeAgo } from '../utils.js';
-import { canvasDocumentStyle, isCanvasMarkdown, renderCanvasMarkdown } from './mobile-canvas-markdown.js';
+const isCanvasMarkdown = ext => ext === 'md' || ext === 'markdown';
 import { installGalleryTouch } from '../cards/gallery-touch.js';
 let shareFileCache, shareOrDownloadFile;
 let shareModulePromise;
@@ -4209,7 +4209,17 @@ function highlightCodeLine(line, ext) {
 // - For code: syntax-highlighted, line-numbered rows, optional changed-line accent,
 //   and optional edited-regions-only collapse with gap markers.
 // - For other text: scrollable escaped <pre>.
-function canvasTextDocHtml(ext, content, opts = {}) {
+async function loadCanvasDocument(bodyEl) {
+  const loading = bodyEl.firstElementChild;
+  try {
+    const renderer = await import('./mobile-canvas-markdown.js');
+    if (loading === bodyEl.firstElementChild) return canvasTextDocHtml.bind(null, renderer);
+  } catch {
+    if (loading === bodyEl.firstElementChild) loading.textContent = 'Could not load preview. Reopen the file to retry.';
+  }
+}
+
+function canvasTextDocHtml({ canvasDocumentStyle, renderCanvasMarkdown }, ext, content, opts = {}) {
   const e = String(ext || '').toLowerCase();
 
   let inner;
@@ -4256,6 +4266,8 @@ async function renderCanvasCodePreview(bodyEl, tab) {
   const path = String(tab.path || '');
   if (!path) return;
   bodyEl.innerHTML = '<div class="pm-canvas-sheet-empty">Loading diff\u2026</div>';
+  const canvasTextDocHtml = await loadCanvasDocument(bodyEl);
+  if (!canvasTextDocHtml) return;
   const renderDoc = (docHtml) => {
     bodyEl.innerHTML = `<div class="pm-canvas-textframe-wrap"><iframe class="pm-canvas-textframe" title="${escapeHtml(tab.name || 'File')}" sandbox></iframe></div>`;
     const frame = bodyEl.querySelector('iframe.pm-canvas-textframe');
@@ -4316,12 +4328,14 @@ async function renderCanvasCodePreview(bodyEl, tab) {
 }
 
 // Fetch a workspace text file and render it as a scrollable srcdoc iframe.
-function renderCanvasTextInto(bodyEl, tab) {
+async function renderCanvasTextInto(bodyEl, tab) {
   if (!bodyEl || !tab) return;
   const sheetEl = document.getElementById('pm-canvas-sheet');
   bodyEl.innerHTML = '<div class="pm-canvas-sheet-empty">Loading\u2026</div>';
   const ext = getCanvasFileExt(tab);
   const path = String(tab.path || '');
+  const canvasTextDocHtml = await loadCanvasDocument(bodyEl);
+  if (!canvasTextDocHtml) return;
   const show = (docHtml) => {
     bodyEl.innerHTML = `<div class="pm-canvas-textframe-wrap"><iframe class="pm-canvas-textframe" title="${escapeHtml(tab.name || 'File')}" sandbox></iframe></div>`;
     const frame = bodyEl.querySelector('iframe.pm-canvas-textframe');

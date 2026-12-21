@@ -3121,7 +3121,7 @@ function closeTeamBoard() {
 
   // Restore the canvas grid
   const canvasInner = document.getElementById('teams-canvas');
-  if (canvasInner) canvasInner.style.display = '';
+  if (canvasInner) canvasInner.style.display = 'flex';
 
   const board = document.getElementById('team-board');
   const canvas = document.getElementById('teams-canvas-wrap');
@@ -6348,7 +6348,7 @@ function teamsPageActivate() {
 
   // Restore the canvas grid to full visibility
   const canvasInner = document.getElementById('teams-canvas');
-  if (canvasInner) canvasInner.style.display = '';
+  if (canvasInner) canvasInner.style.display = 'flex';
 
   // Restore canvas-wrap to full width
   const canvasWrap = document.getElementById('teams-canvas-wrap');

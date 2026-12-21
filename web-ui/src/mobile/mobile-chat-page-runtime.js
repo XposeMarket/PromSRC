@@ -84,12 +84,7 @@ export function resolveMobileKeyboardComposerTop({
   const resolvedLayoutHeight = Math.max(0, Number(layoutHeight || 0));
   const resolvedVisualHeight = Math.max(0, Number(visualHeight || resolvedLayoutHeight));
   const liveVisualBottom = Math.max(0, Number(visualTop || 0)) + resolvedVisualHeight;
-  // Always track the LIVE keyboard edge (offsetTop + height). A bottom locked
-  // at keyboard-open time goes stale as soon as iOS pans the visual viewport
-  // (the user scrolls with the keyboard up): the composer then sits behind the
-  // keyboard until another event, or floats too high if the snapshot was taken
-  // mid keyboard animation. `visualBottomAnchor` is only a fallback when the
-  // live viewport is unavailable.
+  // iOS pans while typing. Follow the live keyboard edge, falling back to the opening snapshot.
   const lockedVisualBottom = Math.max(0, Number(visualBottomAnchor || 0));
   const viewportBottom = viewportMode === 'visual'
     ? (liveVisualBottom || lockedVisualBottom)
@@ -3821,8 +3816,7 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         restoreComposerModeScroll();
         requestAnimationFrame(restoreComposerModeScroll);
       } else if (!composerOwnsKeyboard && scrollSnapshot.nearBottom && space !== previousSpace) {
-        // A growing dock can exceed the history renderer's 72px user-scroll guard.
-        // Restore once, synchronously, so the next gesture is always the user's.
+        // Bypass the 72px guard once, before the next gesture.
         const target = _mobileChatScrollTarget(body);
         target?.scrollTo({ top: target.scrollHeight, behavior: 'instant' });
       } else if (!composerOwnsKeyboard) _restoreMobileChatScroll(body, scrollSnapshot);

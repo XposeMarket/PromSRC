@@ -167,7 +167,7 @@ async function markAllRead(entries) {
       if (!chat?.unread || chat.needsYou || chat.snoozed || ctx.isWorking(chat)) continue;
       try {
         if (!(readAt > 0)) throw new Error('Missing timestamp');
-        const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/read`, {
+        const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/mobile-read`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ readAt }),
         });
         const summary = (await response.json()).session;
