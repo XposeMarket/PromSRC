@@ -326,16 +326,25 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
     return { handled: true, message: next ? statusLine(next) : 'No main-chat goal to pause.', shouldStartRunner: false, goal: next };
   }
 
-  if (sub === 'resume') {
+  if (sub === 'resume' || sub === 'revise') {
+    const revised = sub === 'revise' ? arg.replace(/^revise\b/i, '').trim() : '';
+    if (sub === 'revise' && !revised) return { handled: true, message: 'Usage: /goal revise <new objective>', shouldStartRunner: false, goal: current };
     const next = updateMainChatGoal(sessionId, (goal) => {
-      if (!goal) return null;
+      if (!goal) return revised ? nowGoal(sessionId, revised) : null;
       const now = Date.now();
       const status = String(goal.status || '').toLowerCase();
-      if (!['restarting', 'paused', 'blocked', 'failed'].includes(status) && !goalPauseStartedAt(goal) && String(goal.lastVerdict || '') !== 'failed' && !goal.userStoppedAt && goal.lastVerdict !== 'stopped') {
+      if (!revised && !['restarting', 'paused', 'blocked', 'failed'].includes(status) && !goalPauseStartedAt(goal) && String(goal.lastVerdict || '') !== 'failed' && !goal.userStoppedAt && goal.lastVerdict !== 'stopped') {
         return goal;
       }
       return {
-        ...endPause({ ...goal, status: 'active' }, now),
+        ...endPause(goal, now),
+        ...(revised ? {
+          goal: revised,
+          requirementsLedger: goal.requirementsLedger?.map(item => item.source === 'initial_goal' ? { ...item, text: revised, at: now } : item),
+          lastReason: 'Objective revised by user.',
+          nextStepDirective: 'Recheck the plan and saved evidence against the revised objective before continuing. Do not repeat completed actions.',
+        } : {}),
+        consecutiveNoProgressTurns: source === 'startup' ? goal.consecutiveNoProgressTurns : 0,
         status: 'active',
         userStoppedAt: undefined,
         lastVerdict: 'continue',
@@ -352,7 +361,9 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
         updatedAt: now,
       };
     });
-    return { handled: true, message: next ? `Resumed main-chat goal.\n${statusLine(next)}` : 'No main-chat goal to resume.', shouldStartRunner: !!next, goal: next };
+    const running = next?.status === 'active';
+    const message = running ? `${revised ? 'Revised and resumed' : 'Resumed'} main-chat goal.\n${statusLine(next)}` : next ? statusLine(next) : 'No main-chat goal to resume.';
+    return { handled: true, message, shouldStartRunner: running, goal: next };
   }
 
   if (sub === 'clear') {
@@ -419,16 +430,6 @@ export function handleMainChatGoalCommand(sessionId: string, message: string, so
       };
     });
     return { handled: true, message: next ? `Stopped main-chat goal.\n${statusLine(next)}` : 'No main-chat goal to stop.', shouldStartRunner: false, goal: next };
-  }
-
-  if (sub === 'revise') {
-    const revised = arg.replace(/^revise\b/i, '').trim();
-    if (!revised) return { handled: true, message: 'Usage: /goal revise <new objective>', shouldStartRunner: false, goal: current };
-    const next = updateMainChatGoal(sessionId, (goal) => {
-      const base = goal || nowGoal(sessionId, revised);
-      return { ...base, goal: revised, status: 'active', userStoppedAt: undefined, lastVerdict: 'continue', updatedAt: Date.now() };
-    });
-    return { handled: true, message: next ? `Revised and resumed main-chat goal.\n${statusLine(next)}` : 'Could not revise goal.', shouldStartRunner: !!next, goal: next };
   }
 
   if (current) archiveMainChatGoal(sessionId, current);
@@ -790,7 +791,8 @@ export function buildMainChatGoalContinuationPrompt(goal: MainChatGoalState): st
     'You are operating inside an active Goal. Own the objective end to end.',
     'Do not ask the user for confirmation, permission, preferences, or next steps when the existing request and available context are enough to proceed. Make reasonable in-scope assumptions, use the available tools, revise your approach when necessary, and finish every requested part with concrete verification.',
     'Do not stop at partial progress, a plan, an edit, a build, a successful command, or a restart acknowledgement. Continue until the complete requested outcome is implemented and verified.',
-    'Do not claim the Goal is finished in prose alone. When you decide the objective is complete, call complete_goal with a completion note and the concrete steps you took.',
+    'Check the objective and user amendments against actual results. Wait for required checks and workers; a pending result is not a pass or a blocker. Call complete_goal only after reviewing the results, with a note and steps_taken citing verification. Prose alone does not close the Goal.',
+    ...(goal.consecutiveNoProgressTurns ? ['The previous turn made no measurable tool progress. Take a concrete next action now. Check receipts before retrying uncertain actions, change approach after a failure, or close the Goal if already verified.'] : []),
     'The declared plan is progress tracking, not a completion authority. If the objective is complete, call complete_goal even when plan items are stale, overly broad, or still marked open; owner completion supersedes that bookkeeping.',
     'A finished, verified, ready-to-use deliverable may be completed with clearly documented user activation or physical handoff steps when Prometheus cannot perform those steps itself. Do not use block_goal for that handoff unless the user explicitly made live activation or physical-device verification a required acceptance criterion.',
     'Use block_goal only after exhausting safe in-scope alternatives and only when missing user authority, credentials, an essential user choice, an unavailable external system, or a hard policy boundary makes further progress impossible. Include what you tried and the exact missing requirement.',
@@ -1136,7 +1138,9 @@ export function recordMainChatGoalContinuationBoundary(
         updatedAt: now,
       };
     }
-    if (input.meaningfulToolCalls <= 0 || input.successfulToolCalls <= 0) {
+    const stalled = input.meaningfulToolCalls <= 0 || input.successfulToolCalls <= 0;
+    const consecutiveNoProgressTurns = stalled ? (current.consecutiveNoProgressTurns || 0) + 1 : 0;
+    if (consecutiveNoProgressTurns >= policy.maxNoProgressTurns) {
       shouldContinue = false;
       decisionReason = 'no_measurable_progress';
       return {
@@ -1145,8 +1149,9 @@ export function recordMainChatGoalContinuationBoundary(
         turnsUsed: turnNumber,
         lastTurnAt: now,
         lastVerdict: 'continue',
-        lastReason: 'Automatic continuation was suppressed because the previous Goal turn produced no successful measurable tool progress.',
-        nextStepDirective: 'Resume only with a concrete next action that uses tools or produces verifiable progress.',
+        consecutiveNoProgressTurns,
+        consecutiveRuntimeFailures: 0,
+        lastReason: `Paused after ${consecutiveNoProgressTurns} consecutive turns without successful measurable tool progress. Use /goal resume to retry.`,
         updatedAt: now,
       };
     }
@@ -1169,7 +1174,10 @@ export function recordMainChatGoalContinuationBoundary(
       currentIteration: iterationNumber + 1,
       lastTurnAt: now,
       lastVerdict: 'continue',
-      lastReason: `Continuation boundary passed with ${input.meaningfulToolCalls} measurable tool action(s).`,
+      consecutiveNoProgressTurns,
+      lastReason: stalled
+        ? `No measurable progress (${consecutiveNoProgressTurns}/${policy.maxNoProgressTurns}); ${input.failedToolCalls} failed tool call(s).`
+        : `Continuation boundary passed with ${input.meaningfulToolCalls} measurable tool action(s).`,
       iterations: rows.slice(-100),
       consecutiveRuntimeFailures: 0,
       updatedAt: now,
@@ -1178,14 +1186,23 @@ export function recordMainChatGoalContinuationBoundary(
   return { goal, shouldContinue: shouldContinue && goal?.status === 'active', reason: decisionReason };
 }
 
-export function recordMainChatGoalRuntimeFailure(sessionId: string, expectedGoalId: string, reason: string, kind: 'runtime' | 'empty_response' = 'runtime'): MainChatGoalState | null {
+export function pauseMainChatGoalForUsageLimit(sessionId: string, expectedGoalId: string, notice: string): MainChatGoalState | null {
+  const paused = updateMainChatGoal(sessionId, goal => {
+    if (!goal || goal.id !== expectedGoalId || goal.status !== 'active') return goal;
+    return { ...startPause(goal, 'usage_limit', Date.now()), lastReason: oneLine(notice, 500) || 'Usage limit reached. Use /goal resume when capacity is available.' };
+  });
+  if (paused?.id === expectedGoalId && paused.status === 'paused') flushSession(sessionId);
+  return paused;
+}
+
+export function recordMainChatGoalRuntimeFailure(sessionId: string, expectedGoalId: string, reason: string, kind: 'runtime' | 'empty_response' | 'provider_failure' | 'watchdog' = 'runtime'): MainChatGoalState | null {
   const policy = resolveMainChatGoalPolicy();
   return updateMainChatGoal(sessionId, (goal) => {
     if (!goal || goal.id !== expectedGoalId || goal.status !== 'active') return goal;
     const failures = goal.consecutiveRuntimeFailures + 1;
     const failed = failures >= policy.maxConsecutiveRuntimeFailures;
     const now = Date.now();
-    if (kind === 'empty_response') {
+    if (kind !== 'runtime') {
       // No plan step failed. Keep the same iteration, evidence and open plan.
       const detail = `${reason} (${failures}/${policy.maxConsecutiveRuntimeFailures}).`;
       const directive = 'Verify the latest receipts and current state before acting. Never replay completed writes, sends or commands. Reconcile uncertain effects read-only; if unverifiable, block rather than duplicate them. Continue the first unfinished step.';
