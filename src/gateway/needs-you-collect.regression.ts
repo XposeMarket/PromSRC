@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { buildNeedsYouItems } from './needs-you';
+import { buildNeedsYouItems, buildTaskDecisions } from './needs-you';
 
 // Regression for the aggregator contract: every normalized item carries the fields the Tasks
 // page and the mobile card rely on, and resolved/answered live records drop out of the list.
@@ -37,3 +37,22 @@ assert.ok(!ids.has('task:task-running'), 'running task is not waiting on the use
 assert.strictEqual(items[0].id, 'question:q-open');
 
 console.log('needs-you collector regression: normalized fields present, resolved records excluded, newest first');
+
+const resolvedAt = new Date(now).toISOString();
+const rejected = { status: 'rejected', resolvedAt, toolName: 'workspace_run', toolArgs: { command: 'private' } };
+const decisions = buildTaskDecisions([
+  { ...rejected, status: 'pending' }, rejected,
+  { ...rejected, status: 'approved', approvalKind: 'final_action' },
+  { ...rejected, resolvedBy: 'policy:timeout' },
+  { ...rejected, resolvedBy: 'policy:turn_aborted' },
+  { ...rejected, resolvedAt: new Date(now - 86_400_001).toISOString() },
+], [
+  { status: 'answered', resolvedAt: new Date(now - 1000).toISOString(), loginHandoff: { url: 'private' }, answers: ['private'] },
+  { status: 'cancelled', resolvedAt }, { status: 'expired', resolvedAt },
+], now);
+assert.deepStrictEqual(decisions.map(d => `${d.bucket}:${d.label}`), [
+  'failed:Denied', 'complete:Approved', 'failed:Expired', 'failed:Cancelled',
+  'failed:Cancelled', 'failed:Expired', 'complete:Answered',
+]);
+assert.ok(!JSON.stringify(decisions).includes('private'));
+assert.match(decisions[1].title, /Final action/);

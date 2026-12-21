@@ -39,6 +39,7 @@ import { getErrorAudit } from '../../security/error-audit';
 import { handleTaskRecoveryMessage, isImmutableCompletedAgentTask, steerTask } from '../tasks/task-router';
 import { buildTaskPauseSnapshot, formatTaskPauseSnapshot } from '../tasks/task-recovery';
 import { isStorageBoundaryError } from '../storage/storage-paths';
+import type { TaskDecision } from '../needs-you';
 import { collectNeedsYouItems } from '../needs-you-collect';
 import { notifyNeedsYouChanged } from '../comms/broadcaster';
 import { getIndexedSessionModelRef } from '../session';
@@ -435,11 +436,12 @@ router.post('/api/heartbeat/agents/:agentId/tick', async (req, res) => {
   }
 });
 // Needs-you inbox: every pending record that is blocked on Raul, normalized for the Tasks page.
-router.get('/api/needs-you', (_req, res) => {
+router.get('/api/needs-you', (req, res) => {
   try {
-    const items = collectNeedsYouItems();
+    const decisions: TaskDecision[] | undefined = req.query.history === '1' ? [] : undefined;
+    const items = collectNeedsYouItems(decisions);
     notifyNeedsYouChanged(items.map((item) => item.id).sort().join('|'));
-    res.json({ success: true, items, count: items.length, generatedAt: new Date().toISOString() });
+    res.json({ success: true, items, decisions, count: items.length, generatedAt: new Date().toISOString() });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to load needs-you items' });
   }
