@@ -125,7 +125,7 @@ export async function guardUserForeground<T>(
   for (;;) {
     let now = 0;
     try { now = Number((await helper.foregroundWindow())?.handle) || 0; } catch { now = 0; }
-    if (now && now !== before) { stolen = now === targetHandle; break; }
+    if (now && now !== before) { stolen = true; break; }
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }

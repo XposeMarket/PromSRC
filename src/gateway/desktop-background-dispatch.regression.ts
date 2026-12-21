@@ -33,6 +33,29 @@ async function main() {
   for (const reason of ['web_content', 'modern_app', 'modifier_combo', 'drag', 'ignored']) {
     assert.match(backgroundUnavailableHint(reason), /ask the user before using dispatch="foreground"/i);
   }
+  if (process.platform === 'win32') {
+    const { getWin32DesktopHelperClient } = await import('./desktop-platform-win32-helper.js');
+    const helper = getWin32DesktopHelperClient();
+    const descriptors = Object.getOwnPropertyDescriptors(helper);
+    let current = 10;
+    const restored: number[] = [];
+    try {
+      Object.defineProperties(helper, {
+        available: { configurable: true, value: true },
+        protocolVersion: { configurable: true, value: async () => 7 },
+        foregroundWindow: { configurable: true, value: async () => ({ handle: current }) },
+      });
+      // A dialog spawned by target 20 has its own HWND, not 20.
+      await guardUserForeground(20, async () => { current = 30; }, async handle => { restored.push(handle); return true; });
+      assert.deepStrictEqual(restored, [10]);
+    } finally {
+      for (const key of ['available', 'protocolVersion', 'foregroundWindow']) {
+        Reflect.deleteProperty(helper, key);
+        const original = Object.getOwnPropertyDescriptor(descriptors, key)?.value;
+        if (original) Object.defineProperty(helper, key, original);
+      }
+    }
+  }
   // guardUserForeground passes results through even without a helper.
   const passthrough = await guardUserForeground(0, async () => 42, async () => true, { settleMs: 0 });
   assert.strictEqual(passthrough.result, 42);

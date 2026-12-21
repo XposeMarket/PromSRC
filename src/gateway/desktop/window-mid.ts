@@ -479,7 +479,7 @@ export async function runBackgroundWindowAction(
   }
   const lines = [
     `Background ${action} on ${shortWindowLabel(window)} (${describeBackgroundResult(result)}). Your cursor and focus were not touched.`,
-    `Verification: ${verification}${verification === 'no_visible_change' ? (posted ? ' - the app may have ignored posted input; check state or retry with dispatch="foreground".' : ' - the UIA action succeeded but nothing visibly changed yet.') : ''}`,
+    `Verification: ${verification}${verification === 'no_visible_change' ? (posted ? ` - the app may have ignored posted input; check state. ${backgroundUnavailableHint('ignored')}` : ' - the UIA action succeeded but nothing visibly changed yet.') : ''}`,
     `Timing: action=${Math.round(actedAt - startedAt)}ms${verifyTiming}, total=${Math.round(performance.now() - startedAt)}ms.`,
   ];
   return lines.join('\n');
