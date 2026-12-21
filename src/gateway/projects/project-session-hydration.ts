@@ -13,6 +13,8 @@ export interface ProjectSessionSummaryLike {
   createdAt?: number;
   lastActiveAt?: number;
   lastMessageAt?: number;
+  lastModel?: { providerId?: string; model?: string } | null;
+  chatModelRoute?: { providerId?: string; model?: string; effective?: { providerId?: string } } | null;
 }
 
 export type ProjectSessionSummaryLookup = (sessionId: string) => ProjectSessionSummaryLike | null | undefined;
@@ -48,6 +50,10 @@ export function hydrateProjectSessions(project: any, lookup: ProjectSessionSumma
           messageCount: Number(summary.messageCount) || 0,
           preview: String(summary.preview || '').replace(/\s+/g, ' ').trim().slice(0, 240),
           lastMessageAt: Number(summary.lastMessageAt || summary.lastActiveAt || stored.updatedAt || 0) || undefined,
+          // Same slim model fields as the main chat list, so project rows show the provider logo.
+          lastModel: summary.lastModel ? { providerId: summary.lastModel.providerId, model: summary.lastModel.model } : undefined,
+          chatModelRoute: summary.chatModelRoute ? { providerId: summary.chatModelRoute.providerId, model: summary.chatModelRoute.model,
+            effective: summary.chatModelRoute.effective ? { providerId: summary.chatModelRoute.effective.providerId } : undefined } : undefined,
         };
       } catch {
         return stored;

@@ -2057,7 +2057,7 @@ function renderChatSessionCard(s, options = {}) {
       <div class="job-item-head job-item-head--pinned">
         <div class="job-item-title-wrap">
           ${unreadDot}
-          ${renderImportedSourceLogo(s) || renderContactAgentLogo(s)}
+          ${renderImportedSourceLogo(s) || renderContactAgentLogo(s) || (options.projectNested && (s.chatModelRoute?.effective?.providerId || s.chatModelRoute?.providerId || s.lastModel?.providerId) ? renderPriorityProviderLogo(s) : '')}
           <button type="button" class="job-item-title" aria-current="${s.id === window.activeChatSessionId ? 'page' : 'false'}"><span class="sidebar-title-ink">${escHtml(s.title || 'New chat')}</span></button>
           ${attentionInline}
         </div>

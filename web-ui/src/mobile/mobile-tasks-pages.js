@@ -1,4 +1,5 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
+import { goalFeed, goalCard } from '../features/tasks/task-goals.js';
 import { syncPhoneFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 
@@ -403,6 +404,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       <div class="pm-tabs" id="pm-tasks-filter" role="group" aria-label="Task status" style="margin-top:4px;overflow-x:auto;justify-content:flex-start;gap:14px;">
         ${PM_TASK_FILTERS.map((f) => `<button type="button" style="min-height:44px;font-size:13px" class="${f.key === 'running' ? 'active' : ''}" data-filter="${f.key}">${escapeHtml(f.label)}<span data-indicator="${f.key}"></span></button>`).join('')}
       </div>
+      <small id="pm-goal-warning" role="status" hidden>Couldn’t refresh goals. Try Refresh.</small>
       <div id="pm-tasks-list">${_tasksSkeleton()}</div>
     </div>
   `;
@@ -416,6 +418,20 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   let needsYouItems = [];
   let nyExpandedId = '';
   let nyAutoOpened = false;
+  let goals = [];
+  let userPicked = false;
+  const refreshGoals = goalFeed(api, rows => {
+    if (!filterEl.isConnected) return;
+    page.querySelector('#pm-goal-warning').hidden = !!rows;
+    if (!rows) return;
+    goals = rows;
+    if (!userPicked && !expandedId && !needsYouCount(allTasks, needsYouItems)) {
+      const has = key => goals.some(g => _pmTaskFilter(g.status) === key) || allTasks.some(t => filterOf(t) === key);
+      currentFilter = PM_TASK_FILTERS.find(f => has(f.key))?.key || currentFilter;
+      filterEl.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.filter === currentFilter));
+    }
+    paint();
+  });
   const filterOf = (t) => (isNeedsYouTask(t, needsYouTaskIds(needsYouItems)) ? 'needs_you' : _pmTaskFilter(t.status));
   let visibleLimit = taskPageSize;
   // The gateway sends every unfinished task but only the newest `finishedWindow`
@@ -444,6 +460,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       }
     }
     counts.needs_you = needsYouCount(allTasks, needsYouItems);
+    for (const goal of goals) counts[_pmTaskFilter(goal.status)]++;
     for (const f of PM_TASK_FILTERS) {
       const el = filterEl.querySelector(`[data-indicator="${f.key}"]`);
       if (el) el.innerHTML = taskHeaderIndicator(f.key, counts[f.key]);
@@ -451,7 +468,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
 
     syncPhoneFilters(filterEl, currentFilter, counts);
     const nyEntries = currentFilter === 'needs_you' ? needsYouEntries(needsYouItems) : [];
-    const tasks = allTasks.filter(t => filterOf(t) === currentFilter && !(t.sourceKind === 'planned_chat' && t.status === 'awaiting_user_input' && needsYouItems.some(item => item.sessionId === t.sessionId)));
+    const tasks = [...goals.filter(g => _pmTaskFilter(g.status) === currentFilter), ...allTasks.filter(t => filterOf(t) === currentFilter && !(t.sourceKind === 'planned_chat' && t.status === 'awaiting_user_input' && needsYouItems.some(item => item.sessionId === t.sessionId)))];
     const hasOlder = serverFinishedCounts && listMeta.hasMoreFinished && ['complete', 'failed'].includes(currentFilter) && counts[currentFilter] > 0;
     if (!tasks.length && !nyEntries.length && !hasOlder) {
       lastPaintSignature = '';
@@ -499,6 +516,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
     const restoreTools = rememberTaskTools(listEl);
     const restoreRequestCards = preserveRequestCards(listEl, nyEntries);
     listEl.innerHTML = visibleTasks.map(t => {
+      if (goals.includes(t)) return goalCard(t, escapeHtml, true);
       const id = String(t.id || '');
       const isOpen = id === expandedId;
       const detail = details[id]?.task;
@@ -536,9 +554,12 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   }
 
   function wireTaskCards() {
+    listEl.querySelectorAll('[data-goal-chat]').forEach(button => {
+      button.onclick = () => nyOpenThread(button.dataset.goalChat);
+    });
     listEl.querySelector('[data-pm-task-load-more]')?.addEventListener('click', (event) => {
       visibleLimit += taskPageSize;
-      const loadedInTab = allTasks.filter(t => filterOf(t) === currentFilter).length;
+      const loadedInTab = allTasks.filter(t => filterOf(t) === currentFilter).length + goals.filter(g => _pmTaskFilter(g.status) === currentFilter).length;
       if (visibleLimit > loadedInTab && listMeta?.windowed && listMeta.hasMoreFinished) {
         // Fetch older finished history from the gateway, then paint.
         finishedWindow = Math.min(2000, finishedWindow + Math.max(taskPageSize, MOBILE_FINISHED_TASK_PAGE));
@@ -628,6 +649,7 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
       filterEl.querySelectorAll('button').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
       currentFilter = b.getAttribute('data-filter');
+      userPicked = true;
       nyAutoOpened = true; // user picked a tab; never auto-switch away from it
       expandedId = '';
       visibleLimit = taskPageSize;
@@ -717,8 +739,8 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
           x.classList.toggle('active', x.getAttribute('data-filter') === currentFilter);
         });
       }
-    } else if (!nyAutoOpened && allTasks.length && !allTasks.some(t => filterOf(t) === currentFilter) && !(currentFilter === 'needs_you' && needsYouEntries(needsYouItems).length)) {
-      const fallbackFilter = PM_TASK_FILTERS.find(f => allTasks.some(t => filterOf(t) === f.key))?.key;
+    } else if (!nyAutoOpened && (allTasks.length || goals.length) && !goals.some(g => _pmTaskFilter(g.status) === currentFilter) && !allTasks.some(t => filterOf(t) === currentFilter) && !(currentFilter === 'needs_you' && needsYouEntries(needsYouItems).length)) {
+      const fallbackFilter = PM_TASK_FILTERS.find(f => goals.some(g => _pmTaskFilter(g.status) === f.key) || allTasks.some(t => filterOf(t) === f.key))?.key;
       if (fallbackFilter) {
         currentFilter = fallbackFilter;
         filterEl.querySelectorAll('button').forEach(x => {
@@ -779,7 +801,9 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   const needsYouEventNames = ['needs_you_changed', 'question_created', 'question_answered', 'question_cancelled', 'question_expired', 'approval_created', 'approval_resolved', 'proposal_created'];
   needsYouEventNames.forEach((eventName) => wsEventBus.on(eventName, onNeedsYouChange));
 
-  page.querySelector('#pm-tasks-refresh').addEventListener('click', () => { load({ resetExpandedDetail: true, force: true }); });
+  wsEventBus.on('main_chat_goal_updated', refreshGoals);
+  void refreshGoals();
+  page.querySelector('#pm-tasks-refresh').addEventListener('click', () => { void refreshGoals(); load({ resetExpandedDetail: true, force: true }); });
   const cachedTasks = getCachedMobilePageData('tasks', 21_600_000);
   if (Array.isArray(cachedTasks)) {
     applyTaskList(cachedTasks);
@@ -787,12 +811,15 @@ export async function renderTasksPage(page, { navigate, taskId = '' }) {
   } else {
     await load({ force: true });
   }
-  const refreshVisible = () => {
-    if (!document.hidden && filterEl.isConnected) load({ force: true }).catch(() => {});
+  const refreshVisible = (event) => {
+    if (document.hidden || !filterEl.isConnected) return;
+    if (event) void refreshGoals();
+    load({ force: true }).catch(() => {});
   };
   document.addEventListener('visibilitychange', refreshVisible);
   refreshTimer = setInterval(refreshVisible, 15000);
   page._pmCleanup = () => {
+    wsEventBus.off('main_chat_goal_updated', refreshGoals);
     document.removeEventListener('visibilitychange', refreshVisible);
     if (refreshTimer) clearInterval(refreshTimer);
     if (eventRefreshTimer) clearTimeout(eventRefreshTimer);
