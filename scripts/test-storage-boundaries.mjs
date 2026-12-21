@@ -76,14 +76,14 @@ try {
   sessionStore.flushSession(unrelatedSessionId);
   assert.equal(sessionStore.sessionExists(unrelatedSessionId), true);
   assert.equal(
-    projectStore.removeSessionFromProject(project.id, unrelatedSessionId),
-    null,
+    projectStore.deleteSessionFromProject(project.id, unrelatedSessionId),
+    false,
     'a project must not delete a session it does not own',
   );
   assert.equal(sessionStore.sessionExists(unrelatedSessionId), true, 'unrelated session was deleted');
 
   assert.ok(projectStore.addSessionToProject(project.id, unrelatedSessionId));
-  assert.ok(projectStore.removeSessionFromProject(project.id, unrelatedSessionId));
+  assert.equal(projectStore.deleteSessionFromProject(project.id, unrelatedSessionId), true);
   assert.equal(sessionStore.sessionExists(unrelatedSessionId), false, 'owned session was not deleted');
 
   const knowledgeProject = projectStore.createProject('Knowledge confinement test');

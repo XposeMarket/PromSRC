@@ -844,7 +844,7 @@ export function detachSessionFromProject(projectId: string, sessionId: string): 
 /** Explicit destructive path: detach membership, then delete the chat record. Callers must opt in. */
 export function deleteSessionFromProject(projectId: string, sessionId: string): boolean {
   const safeSessionId = assertSafeStorageId(sessionId, 'session id');
-  detachSessionFromProject(projectId, safeSessionId);
+  if (!detachSessionFromProject(projectId, safeSessionId)) return false;
   return deleteSession(safeSessionId);
 }
 
