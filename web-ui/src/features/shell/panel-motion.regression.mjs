@@ -103,7 +103,7 @@ await test('opening: state applied at once, width animated from->to, everything 
   assert.equal(el.style.writes.includes('width'), false, 'never writes an inline width (user-resized widths survive)');
 });
 
-await test('collapsing with deferApply: old layout held during motion, swapped on finish with settle fade', async () => {
+await test('collapsing with deferApply: old layout held during motion, swapped on finish without flicker', async () => {
   const env = makeEnv();
   const el = makePanel(env, { open: true, openW: 280, closedW: 64 });
   let settled = 0;
@@ -118,9 +118,7 @@ await test('collapsing with deferApply: old layout held during motion, swapped o
   assert.equal(el.kidAnims.length, 0, 'no settle fade before the swap');
   el.animations[0].end();
   assert.equal(el.classes.has('open'), false, 'state applied when the motion finishes');
-  assert.equal(el.kidAnims.length, 2, 'settle fade masks the layout swap on each content child');
-  assert.deepEqual([el.kidAnims[0].kf[0].opacity, el.kidAnims[0].kf[1].opacity], [0.35, 1]);
-  assert.equal(el.kidAnims[0].opts.duration, PANEL_MOTION.settleFadeMs);
+  assert.equal(el.kidAnims.length, 0, 'persistent controls must not dim again at handoff');
   assert.equal(settled, 1);
 });
 

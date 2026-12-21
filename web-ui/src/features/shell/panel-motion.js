@@ -14,7 +14,7 @@
 //   descendant style invalidation; a class-based fade restyled ~1000 nodes).
 // - measureTo(): a known destination width skips the forced layout.
 // - deferApply: collapse keeps the current layout while the edge moves and swaps at
-//   the end; the swap is masked by a short opacity settle on the content children.
+//   the end. Persistent controls must never fade during that handoff.
 // getPanelMotionTiming() lets layout followers (page views) use the destination
 // width and the same timing mid-motion; isAnyPanelInMotion()/whenPanelMotionIdle()
 // let measuring followers wait for the settled layout. Nothing here touches <body>.
@@ -23,7 +23,6 @@ export const PANEL_MOTION = Object.freeze({
   openMs: 260,
   closeMs: 220,
   ease: 'cubic-bezier(.2, .8, .2, 1)',
-  settleFadeMs: 180,
 });
 
 const active = new WeakMap();
@@ -216,7 +215,7 @@ export function animatePanelWidth(el, {
   let timer = null;
   const startedAt = Date.now();
   const entry = { to, duration, finish };
-  function finish(forced = false) {
+  function finish() {
     if (active.get(el) !== entry) return;
     active.delete(el);
     running.delete(entry);
@@ -228,10 +227,6 @@ export function animatePanelWidth(el, {
     for (const { child, saved } of frozen) for (const [p, v] of saved) writeInline(child, p, v);
     el.classList.remove('pm-panel-motion', phaseClass);
     restoreTransition();
-    if (deferApply && !forced) {
-      // The held layout was swapped at the end: a short fade masks the swap.
-      for (const child of children) fadeAnim(child, 0.35, 1, { duration: PANEL_MOTION.settleFadeMs, easing: 'ease-out' });
-    }
     settle();
     defer(flushIdleCallbacks);
   }

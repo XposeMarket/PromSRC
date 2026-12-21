@@ -1,7 +1,7 @@
 // Desktop sidebar UI for the thread attention model: snooze actions, the
 // attention strip, compact Working rows, send-and-go-next and Ctrl+Z undo.
 // Kept out of the desktop entry bundle; the bootstrap passes in what it owns.
-import { pickNextAttention, showUndoToast, runLastUndo, hasPendingUndo } from './thread-attention.js';
+import { attentionCountLabel, pickNextAttention, showUndoToast, runLastUndo, hasPendingUndo } from './thread-attention.js';
 
 let ctx = {
   render: () => {},
@@ -122,32 +122,102 @@ export function renderWorkingRow(s) {
   return `<div class="priority-working-row${s.id === window.activeChatSessionId ? ' active' : ''}" data-session-id="${esc(s.id)}" data-session-title="${esc(title)}" role="button" tabindex="0" onclick="if (consumeSidebarClick(event)) return; ${open}"><span class="attn-spinner" aria-hidden="true"></span><span class="priority-working-title">${esc(title)}</span></div>`;
 }
 
+function createAttentionStrip(pinned) {
+  const strip = document.createElement('div');
+  strip.id = strip.className = 'sidebar-attention-strip';
+  pinned.before(strip);
+  for (const key of ['needs', 'ready', 'working']) createGroupButton(strip, key);
+  new ResizeObserver(() => {
+    if (!strip.offsetWidth) strip.querySelector(':popover-open')?.hidePopover();
+  }).observe(strip);
+  return strip;
+}
+
+function createGroupButton(strip, key) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.group = key;
+  const menu = document.createElement('div');
+  menu.className = 'prom-tab-menu attn-menu';
+  menu.popover = 'auto';
+  button.popoverTargetElement = menu;
+  strip.append(button, menu);
+  menu.addEventListener('beforetoggle', (event) => {
+    if (event.newState !== 'open') return;
+    const r = strip.getBoundingClientRect();
+    const above = r.top > innerHeight - r.bottom;
+    menu.style.top = above ? 'auto' : `${r.bottom + 4}px`;
+    menu.style.bottom = above ? `${innerHeight - r.top + 4}px` : 'auto';
+    menu.style.left = `${r.left}px`;
+    menu.style.width = `${r.width}px`;
+    menu.style.maxHeight = `${Math.min(420, (above ? r.top : innerHeight - r.bottom) - 12)}px`;
+  });
+
+}
+
+let markingRead = false;
+async function markAllRead(entries) {
+  if (markingRead) return;
+  markingRead = true;
+  const snapshot = entries.map(({ session }) => ({ id: session.id, readAt: Number(session.lastAssistantAt || session.lastMessageAt) }));
+  let failed = 0;
+  try {
+    for (const { id, readAt } of snapshot) {
+      const chat = ctx.sessionById(id);
+      if (!chat?.unread || chat.needsYou || chat.snoozed || ctx.isWorking(chat)) continue;
+      try {
+        if (!(readAt > 0)) throw new Error('Missing timestamp');
+        const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/read`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ readAt }),
+        });
+        const summary = (await response.json()).session;
+        if (!response.ok || !(summary?.mobileLastReadAt >= readAt)) throw new Error('Read not confirmed');
+        chat.readAt = Math.max(chat.readAt || 0, readAt);
+        chat.unread = Math.max(chat.lastAssistantAt || 0, summary.lastAssistantAt || 0) > chat.readAt;
+      } catch { failed++; }
+    }
+  } finally {
+    markingRead = false;
+    ctx.render();
+  }
+  if (failed) ctx.toast('Could not mark all as read', `${failed} failed. Please try again.`, 'error');
+}
+
 export function renderAttentionStrip(groups) {
-  const pinnedSection = document.getElementById('sidebar-pinned-section');
-  let strip = document.getElementById('sidebar-attention-strip');
-  if (!strip && pinnedSection?.parentElement) {
-    strip = document.createElement('div');
-    strip.id = 'sidebar-attention-strip';
-    strip.className = 'sidebar-attention-strip';
-    pinnedSection.parentElement.insertBefore(strip, pinnedSection);
-  }
-  if (!strip) return;
-  const needs = groups.needs.length;
-  const ready = groups.ready.length;
-  const working = groups.working.length;
-  if (!needs && !ready) {
-    strip.hidden = true;
-    return;
-  }
-  const lead = needs ? `<b>${needs} need${needs === 1 ? 's' : ''} you</b>` : `<b>${ready} ready</b>`;
-  const rest = [needs && ready ? `${ready} ready` : '', working ? `${working} working` : ''].filter(Boolean).join(' · ');
-  ctx.setHtml(strip, `<span class="attn-dot${needs ? '' : ' is-ready'}" aria-hidden="true"></span><span class="attn-strip-text">${lead}${rest ? ` · ${rest}` : ''}</span><button class="attn-strip-next" type="button" onclick="openNextAttention(event)" title="Open the next chat that needs you">Next →</button>`);
+  if (!groups.needs.length && !groups.ready.length && !groups.working.length) return hideAttentionStrip();
+  const pinned = document.getElementById('sidebar-pinned-section');
+  if (!pinned) return;
+  const strip = document.getElementById('sidebar-attention-strip') || createAttentionStrip(pinned);
   strip.hidden = false;
+  for (const button of strip.querySelectorAll(':scope > button')) {
+    const key = button.dataset.group;
+    const entries = groups[key];
+    const menu = button.popoverTargetElement;
+    button.hidden = !entries.length;
+    if (button.hidden) { menu.hidePopover(); continue; }
+    const label = attentionCountLabel(key, entries.length);
+    if (button.textContent !== label) button.textContent = label;
+    menu.setAttribute('aria-label', label);
+    const action = key === 'ready' ? '<button type="button" class="prom-tab-menu-item attn-read-all">Mark all as read</button>' : '';
+    ctx.setHtml(menu, action + entries.map(({ session }) => {
+      const title = ctx.escHtml(String(session.title || '').trim() || 'New chat');
+      return `<button type="button" class="prom-tab-menu-item${session.id === window.activeChatSessionId ? ' is-active' : ''}" data-attention-id="${ctx.escHtml(session.id)}" title="${title}">${title}</button>`;
+    }).join(''));
+    menu.onclick = (event) => {
+      const item = event.target.closest('.prom-tab-menu-item');
+      if (!item) return;
+      menu.hidePopover();
+      if (item.classList.contains('attn-read-all')) return void markAllRead(entries);
+      openSessionEntry(entries.find(({ session }) => session.id === item.dataset.attentionId)?.session);
+    };
+  }
 }
 
 export function hideAttentionStrip() {
   const strip = document.getElementById('sidebar-attention-strip');
-  if (strip) strip.hidden = true;
+  if (!strip) return;
+  strip.querySelector(':popover-open')?.hidePopover();
+  strip.hidden = true;
 }
 
 let keysInstalled = false;

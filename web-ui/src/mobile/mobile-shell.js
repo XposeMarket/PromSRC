@@ -402,7 +402,7 @@ let _drawerRenderDeferTimer = null;
 let _drawerRenderSeq = 0;
 let _drawerStateCache = null;
 let _drawerPinnedCollapsed = false;
-let _drawerProjectsCollapsed = false;
+let _drawerProjectsCollapsed = true;
 let _mobileNoSelectGuardInstalled = false;
 let _drawerGatewayFilterCleanup = null;
 let _drawerSwipeCleanup = null;
@@ -1424,7 +1424,7 @@ function _saveDrawerState(state) {
 }
 
 function _loadDrawerLayoutState() {
-  const fallback = { pinnedCollapsed: false, projectsCollapsed: false, expandedProjectIds: [] };
+  const fallback = { pinnedCollapsed: false, expandedProjectIds: [] };
   try {
     const raw = JSON.parse(localStorage.getItem(PM_DRAWER_LAYOUT_STATE_KEY) || '{}');
     const expandedProjectIds = Array.isArray(raw?.expandedProjectIds)
@@ -1432,7 +1432,6 @@ function _loadDrawerLayoutState() {
       : [];
     return {
       pinnedCollapsed: raw?.pinnedCollapsed === true,
-      projectsCollapsed: raw?.projectsCollapsed === true,
       expandedProjectIds,
     };
   } catch {
@@ -1443,7 +1442,7 @@ function _loadDrawerLayoutState() {
 function _restoreDrawerLayoutState() {
   const state = _loadDrawerLayoutState();
   _drawerPinnedCollapsed = state.pinnedCollapsed;
-  _drawerProjectsCollapsed = state.projectsCollapsed;
+  _drawerProjectsCollapsed = true;
   _drawerExpandedProjectIds.clear();
   state.expandedProjectIds.forEach((id) => _drawerExpandedProjectIds.add(id));
 }
@@ -1452,7 +1451,6 @@ function _saveDrawerLayoutState() {
   try {
     localStorage.setItem(PM_DRAWER_LAYOUT_STATE_KEY, JSON.stringify({
       pinnedCollapsed: _drawerPinnedCollapsed,
-      projectsCollapsed: _drawerProjectsCollapsed,
       expandedProjectIds: Array.from(_drawerExpandedProjectIds),
     }));
   } catch {}
@@ -2396,6 +2394,24 @@ function _renderDrawerPinnedSessions(pageState, pinnedOverride = null) {
     '</div>';
 }
 
+// WebKit cannot consistently interpolate a hidden list to its natural height.
+// Measure only on a tap, and reverse from the visible height on a second tap.
+function _discloseDrawerList(content, collapsed) {
+  if (!content) return;
+  const from = content.getBoundingClientRect().height;
+  content.getAnimations?.().find(a => a.id === 'drawer-list')?.cancel();
+  if (!content.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches || window.PROM_READING?.reduceMotion?.()) {
+    content.hidden = collapsed;
+    return;
+  }
+  content.hidden = false;
+  const to = collapsed ? 0 : content.scrollHeight;
+  const motion = content.animate([
+    { height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' },
+  ], { id: 'drawer-list', duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' });
+  motion.onfinish = () => { content.hidden = collapsed; motion.cancel(); };
+}
+
 function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSessions, onNewChat }) {
   _drawerEl.querySelector('[data-drawer-pinned-toggle]')?.addEventListener('click', (event) => {
     event.preventDefault();
@@ -2405,17 +2421,16 @@ function _wireDrawerSessionControls({ onOpenSession, loadSessions, searchSession
     const toggle = event.currentTarget;
     const content = _drawerEl.querySelector('#pm-drawer-pinned-content');
     toggle.setAttribute('aria-expanded', String(!_drawerPinnedCollapsed));
-    if (content) content.hidden = _drawerPinnedCollapsed;
+    _discloseDrawerList(content, _drawerPinnedCollapsed);
   });
   _drawerEl.querySelector('[data-drawer-project-toggle]')?.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
     _drawerProjectsCollapsed = !_drawerProjectsCollapsed;
-    _saveDrawerLayoutState();
     const toggle = event.currentTarget;
     const content = _drawerEl.querySelector('#pm-drawer-project-content');
     toggle.setAttribute('aria-expanded', String(!_drawerProjectsCollapsed));
-    if (content) content.hidden = _drawerProjectsCollapsed;
+    _discloseDrawerList(content, _drawerProjectsCollapsed);
   });
   _drawerEl.querySelector('[data-session-load-more]')?.addEventListener('click', () => _loadNextDrawerSessionPage({ loadSessions, onOpenSession, searchSessions, onNewChat }));
   _drawerEl.querySelector('[data-settled-session-view]')?.addEventListener('click', () => {
@@ -2706,14 +2721,10 @@ function _mobileSessionTimeLabel(session) {
 function _projectSessionRows(project) {
   const sessions = Array.isArray(project?.sessions) ? project.sessions : [];
   if (!_drawerExpandedProjectIds.has(String(project?.id || ''))) return '';
-  // A pinned project chat lives in the Pinned section instead of its project
-  // group; unpinning returns it here.
-  const rows = _hydrateDrawerSessionStates(sessions
-    .filter((session) => !_isPinned(session?.drawerId || session?.id) && !_isPinned(session?.id))
-    .map((session) => {
-      const row = { ...session, projectId: project.id, projectName: project.name };
-      return row;
-    }));
+  // Pinned is a shortcut, not a replacement for project membership.
+  const rows = _hydrateDrawerSessionStates(sessions.map((session) => ({
+    ...session, projectId: project.id, projectName: project.name,
+  })));
   return '<div class="pm-project-chat-list">' + rows.map((session) => _sessionButtonHtml(session, { projectChild: true })).join('') + '</div>';
 }
 
@@ -3505,6 +3516,15 @@ export function openDrawer() {
     clearTimeout(_drawerCloseResetTimer);
     _drawerCloseResetTimer = null;
     _resetDrawerSearch();
+  }
+  if (!_isDrawerOpen() && !_drawerProjectsCollapsed) {
+    _drawerProjectsCollapsed = true;
+    _drawerEl.querySelector('[data-drawer-project-toggle]')?.setAttribute('aria-expanded', 'false');
+    const projects = _drawerEl.querySelector('#pm-drawer-project-content');
+    if (projects) {
+      projects.getAnimations?.().find(a => a.id === 'drawer-list')?.cancel();
+      projects.hidden = true;
+    }
   }
   // A newly mounted shell has no previous DOM to slide in. Restore the
   // known tree immediately, without probing the network during the slide.
