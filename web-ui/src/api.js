@@ -96,7 +96,8 @@ async function apiRequest(path, opts = {}) {
   assertSafeChatRequest(path, opts.body);
   const candidates = buildApiCandidateUrls(path);
   let lastError = null;
-  const timeoutMs = Number(opts.timeoutMs || 10000);
+  const rosterDelete = opts.method === 'DELETE' && /^\/api\/(agents|teams)\/[^/?]+$/.test(path);
+  const timeoutMs = Number(opts.timeoutMs || (rosterDelete ? 180000 : 10000));
   const { timeoutMs: _timeoutMs, dedupe: _dedupe, singleAttempt, ...fetchOpts } = opts;
   const parentSignal = fetchOpts.signal;
   const body = fetchOpts.body;
@@ -147,7 +148,7 @@ async function apiRequest(path, opts = {}) {
     } catch (err) {
       if (parentSignal?.aborted) throw err;
       lastError = err?.name === 'AbortError' ? new Error('Request timed out') : err;
-      if (singleAttempt || !shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
+      if (rosterDelete || singleAttempt || !shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
     } finally {
       clearTimeout(timeout);
       parentSignal?.removeEventListener?.('abort', onParentAbort);

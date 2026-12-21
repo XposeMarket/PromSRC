@@ -934,9 +934,9 @@ router.delete('/api/teams/:id/context-references/:refId', (req, res) => {
   }
 });
 
-router.delete('/api/teams/:id', (req, res) => {
+router.delete('/api/teams/:id', async (req, res) => {
   try {
-    const result = deleteTeamCompletely({
+    const result = await deleteTeamCompletely({
       teamId: req.params.id,
       cronScheduler: _cronScheduler,
       broadcastTeamEvent,

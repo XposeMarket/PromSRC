@@ -898,7 +898,7 @@ function wireAgentEditor(page, content) {
     const id = val(page, 'pm-agent-id');
     if (!id || !window.confirm(`Delete agent "${id}"?`)) return;
     try {
-      await mobileGatewayFetch(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await mobileGatewayFetch(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE', timeoutMs: 180000 });
       page._pmSelectedAgentId = '';
       await renderAgents(content, page);
     } catch (err) { setSectionStatus(page, err.message, 'error'); }
