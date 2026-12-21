@@ -269,7 +269,7 @@ function syncConnectionMapsFromCatalog() {
     const state = connector.state || {};
     const normalizedState = {
       ...state,
-      connected: state.connected === true || state.authenticated === true,
+      connected: state.authState !== 'reauth_required' && (state.connected ?? state.authenticated) === true,
       hasCredentials: state.hasCredentials === true || state.configured === true,
       authType: state.authType || connector.authType,
     };
@@ -298,7 +298,8 @@ function connectorIsConnected(connector) {
 
 function getConnectorStatusMeta(connector) {
   const state = connector?.state || {};
-  const attempt = getLatestConnectionAttempt(connector?.id);
+  // An unsuccessful setup attempt does not invalidate a working account.
+  const attempt = connectorIsConnected(connector) ? null : getLatestConnectionAttempt(connector?.id);
   const error = state.lastError?.message || state.lastError || attempt?.error?.message || '';
   const attemptState = String(attempt?.state || '').toLowerCase();
 
@@ -308,28 +309,29 @@ function getConnectorStatusMeta(connector) {
   if (attemptState === 'awaiting_external_admin' || state.authState === 'admin_blocked') {
     return { label: 'Admin approval required', tone: 'warning', detail: error || 'A workspace or tenant administrator must approve this connection.' };
   }
+  if (state.recentAuthFailure) {
+    return { label: 'Login rejected', tone: 'warning', detail: 'A recent tool call failed authentication. Check the account credentials.' };
+  }
   if (attemptState === 'degraded' || state.health === 'degraded') {
     return { label: 'Degraded', tone: 'warning', detail: error || 'Authentication exists, but verification or provider health is incomplete.' };
   }
   if (attemptState === 'failed' || state.health === 'unavailable') {
     return { label: 'Error', tone: 'error', detail: error || 'The integration reported an error.' };
   }
-  if (connectorIsConnected(connector) && (state.verified === false || attemptState === 'verifying')) {
+  if (connectorIsConnected(connector) && state.verified === false && !(state.legacyRuntime && state.runtimeTools?.length)) {
     return { label: 'Needs verification', tone: 'warning', detail: error || 'Run verification before relying on this connection.' };
   }
   if (connectorIsConnected(connector)) {
     const registeredTools = Array.isArray(state.registeredTools) ? state.registeredTools : [];
-    const availableTools = Array.isArray(state.availableTools)
-      ? state.availableTools
-      : (state.contractVersion === 2 ? registeredTools : []);
+    const availableTools = state.runtimeTools ?? state.availableTools ?? registeredTools;
+    if (!availableTools.length && (registeredTools.length || connector.aiTools.length)) {
+      const off = state.contractVersion === 2 && state.availableTools?.length === 0 && registeredTools.length;
+      return { label: off ? 'Connected · tools off' : 'Tools unavailable', tone: off ? 'connected' : 'warning',
+        detail: off ? 'Enable at least one tool for the model.' : 'No tools are available in the current runtime.' };
+    }
     return {
-      label: state.exposed === false && availableTools.length === 0 ? 'Connected · tools off' : 'Connected',
-      tone: 'connected',
-      detail: state.exposed === false && availableTools.length === 0
-        ? 'Authentication is available; enable at least one tool for the model.'
-        : (availableTools.length > (Array.isArray(state.exposedTools) ? state.exposedTools.length : 0)
-          ? 'Read-only tools run automatically; action tools ask for approval when used.'
-          : ''),
+      label: 'Connected', tone: 'connected',
+      detail: state.legacyRuntime && state.verified === false ? 'Tools are enabled. The provider has not been independently verified.' : '',
     };
   }
   if (state.hasCredentials || state.configured) {
@@ -543,14 +545,14 @@ function openConnectorView(id) {
     const grants = Array.isArray(state.capabilityGrants) ? state.capabilityGrants : [];
     const scopes = Array.isArray(state.grantedScopes) ? state.grantedScopes : [];
     const registeredTools = Array.isArray(state.registeredTools) ? state.registeredTools : [];
-    const exposedTools = Array.isArray(state.exposedTools) ? state.exposedTools : [];
+    const enabledCount = isConnected ? connectorToolDisplay(state.runtimeTools ?? state.availableTools ?? registeredTools).unlockable.length : 0;
     const identityMarkup = accountLabel || resources.length || grants.length || scopes.length || registeredTools.length
       ? `<div class="cv-identity-grid">
           ${accountLabel ? `<div><span class="cv-identity-label">Account</span><strong>${escHtml(accountLabel)}</strong>${account.email && account.email !== accountLabel ? `<span>${escHtml(account.email)}</span>` : ''}</div>` : ''}
           ${resources.length ? `<div><span class="cv-identity-label">Resource scope</span><strong>${escHtml(resources.slice(0, 3).map((resource) => resource.displayName || resource.id).join(', '))}</strong>${resources.length > 3 ? `<span>+${resources.length - 3} more</span>` : ''}</div>` : ''}
           ${grants.length ? `<div><span class="cv-identity-label">Capabilities</span><strong>${grants.filter((grant) => grant.granted).length} granted</strong><span>${grants.filter((grant) => !grant.granted).length} approval-gated</span></div>` : ''}
           ${scopes.length ? `<div><span class="cv-identity-label">Granted scopes</span><strong>${scopes.length} provider scope${scopes.length === 1 ? '' : 's'}</strong><span>${escHtml(scopes.join(' · '))}</span></div>` : ''}
-          ${registeredTools.length ? `<div><span class="cv-identity-label">Tool exposure</span><strong>${state.legacyRuntime ? `${registeredTools.length} tools on` : `${exposedTools.length}/${registeredTools.length} exposed`}</strong><span>${state.health ? `Health: ${escHtml(state.health)}` : 'Review-gated by default'}</span></div>` : ''}
+          ${registeredTools.length ? `<div><span class="cv-identity-label">Tool exposure</span><strong>${enabledCount} enabled</strong><span>${state.health ? `Health: ${escHtml(state.health)}` : 'Review-gated by default'}</span></div>` : ''}
         </div>`
       : '';
     stateEl.innerHTML = `<div class="cv-state-line"><strong>${escHtml(status.label)}</strong>${lifecycle ? `<span class="cv-state-chips">${lifecycle}</span>` : ''}</div>${identityMarkup}${errorMarkup}`;
@@ -573,9 +575,8 @@ function openConnectorView(id) {
 
   const aiToolsEl = document.getElementById('cv-ai-tools');
   if (aiToolsEl) {
-    const tools = Array.isArray(state.registeredTools) && state.registeredTools.length
-      ? state.registeredTools
-      : (connector.aiTools || []);
+    const tools = isConnected && state.contractVersion !== 2 && Array.isArray(state.runtimeTools)
+      ? state.runtimeTools : state.registeredTools?.length ? state.registeredTools : connector.aiTools;
     const availableTools = Array.isArray(state.availableTools)
       ? state.availableTools
       : (state.contractVersion === 2 ? tools : (isConnected ? tools : []));
@@ -597,7 +598,7 @@ function openConnectorView(id) {
     if (tools.length && isConnected && availableTools.length) {
       aiToolsEl.style.display = '';
       aiToolsEl.innerHTML = `
-        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Tools available to Prometheus</div>
+        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Tool access</div>
         <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:8px">${canManageToolAvailability ? `${exposedTools.length}/${tools.length} are read-only and automatic. Other enabled actions remain approval-gated at the moment they run.` : 'Read-only tools run automatically. Tools that change something ask for your approval when they run.'}</div>
         <div style="display:flex;flex-direction:column;gap:5px">${toolRows}</div>
         ${canManageToolAvailability ? `<button class="cv-btn-connect" onclick="saveConnectorToolAvailability(decodeURIComponent('${encodedConnectionId}'), this)" style="margin-top:9px;background:var(--panel-2);color:var(--text);border:1px solid var(--line)">Save tool access</button>` : '<div style="font-size:11px;color:var(--muted);margin-top:8px">All tools for this plugin are on. Per-tool switches are not available for it yet.</div>'}
@@ -712,8 +713,8 @@ function renderCanonicalConnectionActions(connector, isConnected) {
     controls.push(`<div class="cv-attempt-card"><div class="cv-attempt-title">${escHtml(action.label || 'Administrator approval required')}</div><div class="cv-attempt-copy">${escHtml(action.instructions || '')}</div>${action.url ? `<a data-prometheus-link-mode="external" class="cv-attempt-link" href="${escHtml(action.url)}" target="_blank" rel="noopener">Open provider instructions</a>` : ''}<button class="cv-btn-connect" onclick="continueConnectionAttempt(decodeURIComponent('${attemptId}'), {approved:true}, this)">Continue</button></div>`);
   }
 
-  const needsRepair = state.authState === 'reauth_required' || attempt?.state === 'reauth_required' || attempt?.state === 'degraded';
-  const needsVerification = isConnected && (state.verified === false || attempt?.state === 'verifying');
+  const needsRepair = state.authState === 'reauth_required' || (!isConnected && ['reauth_required', 'degraded'].includes(attempt?.state));
+  const needsVerification = isConnected && state.verified === false && !state.legacyRuntime && attempt?.connectionId === state.connectionId;
   if (attemptId && needsRepair) {
     const repairLabel = state.authState === 'reauth_required' || attempt?.state === 'reauth_required'
       ? 'Reauthorize connection'

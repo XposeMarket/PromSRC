@@ -62,6 +62,15 @@ assert.equal(legacyLive.legacyRuntime, true);
 assert.equal(legacyLive.connectionId, 'connection_github_stub');
 
 // Legacy stub + live runtime says disconnected: must NOT read as connected.
+const key = overlayConnectionOnConnectorState({ ...base, authType: 'api_key' }, stub, { connected: true }, ['probe']);
+assert.equal(key.verified, false, 'having a key does not prove the provider accepts it');
+assert.deepEqual(key.availableTools, ['probe']);
+for (const record of [stub, canonical]) {
+  const disabled = overlayConnectionOnConnectorState(base, { ...record, enabled: false }, { connected: true }, descriptorTools);
+  assert.equal(disabled.connected, false);
+  assert.equal(disabled.verified, false);
+}
+assert.equal(pickCatalogConnectionRecord([{ ...canonical, id: 'disabled', enabled: false }, canonical]), canonical);
 const legacyDown = overlayConnectionOnConnectorState(base, stub, { connected: false }, descriptorTools);
 assert.equal(legacyDown.connected, false);
 assert.equal(legacyDown.verified, false);

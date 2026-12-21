@@ -52,6 +52,8 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
     if (!entry?.id || entry.dcr === false) continue;
     const serverId = String(entry.serverId || `hosted-${entry.id}`);
     hostedServerIds.add(serverId);
+    const server = mcpServers?.find((item) => item?.id === serverId);
+    const connected = server ? server.status === 'connected' : entry.connected === true;
     // A bundled connector with the same id (e.g. vercel) is already connected
     // through its own route; still offer the hosted MCP, but name it clearly.
     const clash = connectorIds.has(String(entry.id));
@@ -64,10 +66,10 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
       desc: String(entry.description || 'Hosted MCP server'),
       category: String(entry.category || ''),
       color: '#8a8f98',
-      connected: entry.connected === true || entry.oauthConnected === true,
-      installed: entry.installed === true,
-      needsAttention: entry.installed === true && entry.connected !== true && entry.oauthConnected === true,
-      toolCount: Number(entry.toolCount || 0),
+      connected,
+      installed: entry.installed === true || !!server,
+      needsAttention: !connected && (entry.installed === true || !!server),
+      toolCount: connected ? Number(server?.toolCount ?? entry.toolCount ?? 0) : 0,
       permissions: [],
       oneTap: true,
     });
@@ -77,10 +79,19 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
     const state = item.state || {};
     // A rejected/expired grant: the account is still linked but its tools are off.
     const reauthRequired = state.authState === 'reauth_required';
-    const connected = !reauthRequired && (state.connected === true || state.authenticated === true);
+    const connected = !reauthRequired && (state.connected ?? state.authenticated) === true;
+    const runtimeTools = state.runtimeTools ?? state.availableTools ?? state.registeredTools;
+    let warning = '';
+    if (state.recentAuthFailure) warning = 'Login rejected';
+    else if (state.health === 'unavailable') warning = 'Unavailable';
+    else if (state.health === 'degraded') warning = 'Degraded';
+    else if (connected && state.verified === false && !(state.legacyRuntime && runtimeTools?.length)) warning = 'Needs verification';
+    else if (connected && runtimeTools?.length === 0 && (item.ownership?.tools?.length || state.registeredTools?.length)) {
+      warning = state.contractVersion === 2 && state.availableTools?.length === 0 && state.registeredTools?.length ? 'Connected · tools off' : 'Tools unavailable';
+    }
     // Registered-but-unavailable tools (e.g. connector_slack_search) are not
     // counted as tools connecting unlocks; the sheet lists them as unavailable.
-    const toolDisplay = connectorToolDisplay(item?.ownership?.tools);
+    const toolDisplay = connectorToolDisplay(connected ? runtimeTools ?? item?.ownership?.tools : item?.ownership?.tools);
     rows.push({
       key: `connector:${item.id}`,
       kind: 'connector',
@@ -91,7 +102,8 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
       color: safeColor(item?.ui?.color),
       connected,
       reauthRequired,
-      needsAttention: reauthRequired || (!connected && (state.hasCredentials === true || state.configured === true)),
+      warning,
+      needsAttention: !!warning || reauthRequired || (!connected && (state.hasCredentials === true || state.configured === true)),
       account: String(state.account?.email || state.account?.displayName || ''),
       connectionId: String(state.connectionId || ''),
       authType: String(state.authType || item?.setup?.authType || ''),
@@ -122,7 +134,7 @@ export function buildPluginRows({ connectors = [], mcpServers = [], imported = [
       key: `imported:${plugin.id}`,
       kind: 'imported',
       id: String(plugin.id),
-      name: String(plugin.name || plugin.id),
+      name: `${plugin.name || plugin.id}${connectorIds.has(String(plugin.id)) ? ' (imported)' : ''}`,
       desc: `Imported from ${FORMAT_LABELS[plugin.format] || plugin.format || 'plugin'}${parts.length ? ` · ${parts.join(' · ')}` : ''}`,
       color: '#8a8f98',
       connected: true,
@@ -170,7 +182,7 @@ export function letterBucket(name) {
 /** Split sorted rows into { installed, available } and bucket the available ones. Exported for tests. */
 export function groupPluginRows(rows = []) {
   // A plugin whose login expired stays with the installed ones so it is easy to spot and reconnect.
-  const isInstalled = (row) => row.connected || row.reauthRequired === true;
+  const isInstalled = (row) => row.connected || row.installed || row.reauthRequired === true;
   const installed = rows.filter(isInstalled);
   const groups = [];
   for (const row of rows) {
@@ -317,19 +329,19 @@ function openSheet(page, row, navigate, onChanged) {
   document.querySelectorAll('.pm-plugin-sheet-backdrop').forEach((el) => el.remove());
   const status = row.reauthRequired
     ? 'Reconnect needed'
-    : row.needsAttention
+    : row.warning || (row.needsAttention
     ? (row.kind === 'imported' ? 'Needs setup' : 'Needs attention')
-    : row.connected ? (row.kind === 'imported' ? 'Installed' : 'Connected') : 'Not connected';
+    : row.connected ? (row.kind === 'imported' ? 'Installed' : 'Connected') : 'Not connected');
   const details = [
     row.account ? `<div class="pm-plugin-sheet-meta"><span>Account</span><b>${escapeHtml(row.account)}</b></div>` : '',
-    row.toolCount ? `<div class="pm-plugin-sheet-meta"><span>Tools</span><b>${row.toolCount}</b></div>` : '',
+    row.toolCount || (row.kind === 'connector' && row.connected) ? `<div class="pm-plugin-sheet-meta"><span>${row.connected ? 'Tools enabled' : 'After setup'}</span><b>${row.toolCount}</b></div>` : '',
     ...(row.unavailableTools || []).map(({ tool, reason }) => `<div class="pm-plugin-sheet-meta" data-connector-unavailable-tool="${escapeHtml(tool)}"><span>Not available</span><b>${escapeHtml(tool)}: ${escapeHtml(reason)}</b></div>`),
     row.error ? `<div class="pm-plugin-sheet-meta"><span>Error</span><b>${escapeHtml(row.error.slice(0, 160))}</b></div>` : '',
   ].join('');
   const perms = row.permissions?.length
     ? `<div class="pm-plugin-sheet-section">Can do</div><ul class="pm-plugin-sheet-perms">${row.permissions.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`
     : '';
-  const isOn = row.connected && !row.needsAttention;
+  const isOn = row.connected && (!row.needsAttention || row.kind === 'connector');
   const canDisconnect = row.connected || row.needsAttention || (row.kind === 'hosted' && row.installed);
   // Connected plugins get a real Disconnect instead of a chat hand-off.
   const primary = isOn
@@ -577,11 +589,11 @@ export async function renderMobilePluginsPage(page, { navigate } = {}) {
     const visible = q
       ? rows.filter((row) => `${row.name} ${row.desc} ${row.category || ''} ${row.id}`.toLowerCase().includes(q))
       : rows;
-    const installed = rows.filter((row) => row.connected);
+    const grouped = groupPluginRows(rows);
+    const installed = grouped.installed;
     const installedIcons = installed.slice(0, INSTALLED_ICON_LIMIT).map((row) => `
       <button class="pm-plugin-installed-icon" type="button" data-plugin-index="${rows.indexOf(row)}" aria-label="${escapeHtml(row.name)}">${logoMarkup(row, 52)}</button>`).join('');
     const extra = installed.length - INSTALLED_ICON_LIMIT;
-    const grouped = groupPluginRows(rows);
     const listHtml = q
       ? `<div class="pm-plugins-section-title">Results <span class="pm-plugins-count">${visible.length}</span></div>
         <div class="pm-plugins-list">${visible.length ? visible.map((row) => rowMarkup(row, rows.indexOf(row))).join('') : '<p class="pm-plugins-empty">No plugins match.</p>'}</div>`

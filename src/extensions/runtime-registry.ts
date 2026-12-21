@@ -226,7 +226,7 @@ export class PrometheusExtensionRuntimeRegistry {
   private connectorStatusCache: { at: number; text: string } | null = null;
   private connectorConnectionCache = new Map<string, { at: number; connected: boolean }>();
   private revision = 0;
-  private connectorHealth = new Map<string, { authState: 'expired_or_invalid'; lastAuthError: string; reauthRequired: true; at: number }>();
+  private connectorHealth = new Map<string, { authState: 'expired_or_invalid'; reauthRequired: true; at: number }>();
   private providers = new Map<string, PrometheusProviderRuntime & { extensionId: string }>();
   private mcpPresets = new Map<string, PrometheusMcpPresetRuntime & { extensionId: string }>();
   private routes: Array<PrometheusRouteRuntime & { extensionId: string }> = [];
@@ -556,6 +556,11 @@ export class PrometheusExtensionRuntimeRegistry {
     return this.connectors.get(id);
   }
 
+  // Only expose the signal, never provider output (which can contain secrets).
+  lastConnectorAuthFailure(id: string): number | undefined {
+    return this.connectorHealth.get(id)?.at;
+  }
+
   isConnectorAvailable(id: string): boolean {
     const connector = this.connectors.get(id);
     if (!connector || !this.isConnectorConnected(id)) return false;
@@ -590,22 +595,19 @@ export class PrometheusExtensionRuntimeRegistry {
           return resolveConnectorCredential(connectorId || connectorScope, fieldKey);
         },
       }));
-      const message = String(result?.result || '');
-      if (result?.error && /token refresh failed|invalid_request|invalid_grant|token was invalid|unauthori[sz]ed|invalid token|token revoked|\b401\b/i.test(message)) {
-        this.connectorHealth.set(connectorScope, { authState: 'expired_or_invalid', lastAuthError: message.slice(0, 500), reauthRequired: true, at: Date.now() });
-        this.connectorStatusCache = null;
-      } else if (!result?.error) {
-        this.connectorHealth.delete(connectorScope);
-      }
+      if (result?.error) this.recordAuthFailure(connectorScope, String(result.result || ''));
+      else if (this.connectorHealth.delete(connectorScope)) this.connectorStatusCache = null;
       return result;
     } catch (error: any) {
-      const message = String(error?.message || error);
-      if (/token refresh failed|invalid_request|invalid_grant|token was invalid|unauthori[sz]ed|invalid token|token revoked|\b401\b/i.test(message)) {
-        this.connectorHealth.set(connectorScope, { authState: 'expired_or_invalid', lastAuthError: message.slice(0, 500), reauthRequired: true, at: Date.now() });
-        this.connectorStatusCache = null;
-      }
+      this.recordAuthFailure(connectorScope, String(error?.message || error));
       throw error;
     }
+  }
+
+  private recordAuthFailure(id: string, message: string): void {
+    if (!/token refresh failed|invalid_grant|token was invalid|unauthori[sz]ed|invalid token|token revoked|authentication failed|\b401\b/i.test(message)) return;
+    this.connectorHealth.set(id, { authState: 'expired_or_invalid', reauthRequired: true, at: Date.now() });
+    this.connectorStatusCache = null;
   }
 
   buildConnectorStatus(): string {
@@ -637,7 +639,7 @@ export class PrometheusExtensionRuntimeRegistry {
         lines.push(`    Tools: ${registered.length}/${connector.toolNames.length} registered${missing.length ? `; ${missing.length} missing` : ''}`);
       }
       const health = this.connectorHealth.get(connector.id);
-      if (health) lines.push(`    Auth health: ${health.authState}; reauthRequired=true; lastAuthError=${health.lastAuthError.split(/\r?\n/)[0]}`);
+      if (health) lines.push(`    Auth health: ${health.authState}; reauthRequired=true`);
     }
     if (disconnected.length > 0) {
       lines.push(`\nNot connected (${disconnected.length}): ${disconnected.map((row) => row.connector.id).join(', ')}`);

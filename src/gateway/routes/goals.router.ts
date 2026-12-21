@@ -163,11 +163,13 @@ router.get('/api/mcp/servers', (_req, res) => {
     const connections = getConnectionRuntime().orchestrator.listConnections();
     const merged = configs.map(cfg => {
       const s = status.find(x => x.id === cfg.id);
-      const connection = connections.find((item) => item.serviceId === cfg.id || item.configuration?.mcpServerId === cfg.id);
+      const connection = connections.find((item) => item.configuration?.mcpServerId === cfg.id
+        || (item.adapterId.startsWith('mcp-') && item.serviceId === cfg.id));
       return {
         ...cfg,
         status: s?.status || 'disconnected',
-        toolCount: s?.tools || 0,
+        toolCount: s?.status !== 'connected' ? 0 : Array.isArray(connection?.availableTools)
+          ? (s.toolNames || []).filter((name) => connection.availableTools!.includes(name)).length : s.tools,
         toolNames: s?.toolNames || [],
         error: s?.error,
         needsOAuth: s?.needsOAuth || false,

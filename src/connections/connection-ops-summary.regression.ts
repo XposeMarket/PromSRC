@@ -68,12 +68,21 @@ assert.equal(liveDisconnected.connected, false, 'live overlay can still report a
 assert.equal(liveDisconnected.verified, false);
 assert.equal(liveDisconnected.health, 'unavailable');
 
-const mcpInvalid = summarizeConnectionOps(canonical, {
+const mcpInvalid = summarizeConnectionOps({ ...canonical, adapterId: 'mcp-oauth' }, {
   mcpStatus: { status: 'error', error: '401 unauthorized' },
 });
 assert.equal(mcpInvalid.connected, false);
 assert.equal(mcpInvalid.verified, false);
 assert.equal(mcpInvalid.action, 'reauthenticate');
+
+assert.equal(mcpInvalid.toolCount, 0);
+const unrelated = summarizeConnectionOps(vercelStub, { mcpStatus: { status: 'error' }, live: { connected: true, keyBacked: true, toolCount: 2 } });
+assert.equal(unrelated.connected, true);
+assert.equal(unrelated.verified, false);
+assert.equal(unrelated.toolCount, 2);
+const rejected = summarizeConnectionOps(canonical, { live: { connected: true, recentAuthFailure: true } });
+assert.equal(rejected.health, 'degraded');
+assert.equal(rejected.verified, false);
 
 const overlay = liveOverlayForConnection(vercelStub, {
   getConnector(id) {
