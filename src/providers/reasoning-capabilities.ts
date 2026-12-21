@@ -105,8 +105,7 @@ export function getReasoningCapability(provider: string, model: string): Reasoni
     if (!/^claude-opus-4-5(?:-|$)/.test(name)) efforts.push('max');
     // Opus 4.5 keeps manual thinking budgets but still accepts native effort.
     const thinkingMode = /^claude-opus-4-5(?:-|$)/.test(name) ? 'manual' : 'adaptive';
-    // Opus 5.5 and Haiku 5.5 default to medium effort per the API docs.
-    const defaultEffort: ReasoningEffort = /^claude-(?:opus-5-5|haiku-5-5)(?:-|$)/.test(name) ? 'medium' : 'high';
+    const defaultEffort: ReasoningEffort = /^claude-(?:opus-5-[56]|sonnet-5-6|haiku-5-5)(?:-|$)/.test(name) ? 'medium' : 'high';
     return { efforts, defaultEffort, thinkingMode, nativeEffort: true };
   }
 

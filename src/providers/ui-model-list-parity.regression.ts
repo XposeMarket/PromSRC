@@ -46,7 +46,7 @@ assert.ok(
 
 // Guard the newest entries. If the catalog gains a model and the UI copies are
 // not updated, this fails with the exact file list that needs attention.
-const NEWEST_REQUIRED = ['claude-opus-5-5'];
+const NEWEST_REQUIRED = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5'];
 
 for (const model of NEWEST_REQUIRED) {
   assert.ok(
