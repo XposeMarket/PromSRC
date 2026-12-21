@@ -237,7 +237,7 @@ export async function handleChatUntraced(
    * sized bubble splitting. Errors thrown by this callback are swallowed.
    */
   callerOnToken?: (token: string) => void,
-  runtimeOptions?: { offerChatTitle?: (title: string) => void; requestedWorkspace?: string; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
+  runtimeOptions?: { goalOwner?: { id: string; goal: string }; offerChatTitle?: (title: string) => void; requestedWorkspace?: string; mainChatUsageNotice?: boolean; personalReferenceAccess?: boolean; directSubagentChat?: boolean; syntheticThreadSupervisionReview?: boolean; supervisionLoop?: boolean; silentSupervisionLoop?: boolean; supervisionOwnerSessionId?: string; supervisionId?: string; excludedSkillIds?: string[]; forcedSkillIds?: string[]; instructionCallerRequirements?: string[]; timingRecorder?: TurnTimingRecorder; turnRouteSnapshot?: TurnRouteSnapshot; promptMemoryMode?: 'full' | 'compact'; brainThoughtRuntime?: boolean; allowNativeWorkspaceTools?: boolean; runtimeId?: string; predecessorRuntimeId?: string; admissionLease?: RuntimeAdmissionLease; skipAutomaticToolCategoryActivation?: boolean; toolCategoryDetectionText?: string; speedOverride?: 'standard' | 'fast'; brainRunBudget?: BrainRunBudgetOptions; internalWatchContext?: { watchId: string; actionPolicy: 'review_only' | 'recover_same_run' | 'full_rerun_allowed'; targetTaskId?: string; delivery: 'follow_up' | 'live_steer' } },
 ): Promise<HandleChatResult> {
   const latencyStartAt = Date.now();
   // Stable key for this turn's cross-turn edit-log entries. Restart-resumed
@@ -403,9 +403,15 @@ export async function handleChatUntraced(
   };
   sendSSE('ui_preflight', { message: 'Preparing Prometheus runtime...' });
   htime('runtime_preflight_sent');
-  const isHandleChatGoalContinuation = isMainChatGoalContinuation(message);
+  const isHandleChatGoalContinuation = !!runtimeOptions?.goalOwner && isMainChatGoalContinuation(message);
   const activeGoalAtTurnStart = snapshotMainChatGoal(sessionId);
   const turnOwnsActiveGoal = activeGoalAtTurnStart?.status === 'active';
+  const goalOwner = runtimeOptions?.goalOwner;
+  const ownsGoal = () => {
+    const live = snapshotMainChatGoal(sessionId);
+    return isHandleChatGoalContinuation && !abortSignal?.aborted && live?.status === 'active'
+      && live.id === goalOwner?.id && live.goal === goalOwner.goal;
+  };
   let goalLifecycleClosed = false;
   const goalPlanReminder = 'If the objective is verified, call complete_goal with note and steps_taken even if stale steps remain. For a genuine blocker after exhausting safe alternatives, call block_goal. Otherwise continue the active step.';
   const handleChatGoalPolicy = isHandleChatGoalContinuation ? resolveMainChatGoalPolicy() : null;
@@ -814,7 +820,7 @@ export async function handleChatUntraced(
     type: 'function',
     function: {
       name: 'complete_goal',
-      description: 'Complete the active Goal immediately. Prometheus owns this decision, and completion supersedes stale, overly broad, or still-open declared plan items. Include a completion note and the concrete steps taken to finish the Goal. A finished and verified deliverable with unavoidable user activation/physical handoff steps is complete unless live activation was an explicit acceptance criterion.',
+      description: 'Close the Goal only after checking every requested outcome and amendment against actual results. Call separately after reviewing required tool and worker results. Include verification in steps_taken. Stale plan bookkeeping does not prevent completion. A finished and verified deliverable with unavoidable user activation/physical handoff steps is complete unless live activation was an explicit acceptance criterion.',
       parameters: {
         type: 'object',
         required: ['note', 'steps_taken'],
@@ -834,9 +840,9 @@ export async function handleChatUntraced(
         type: 'object',
         required: ['reason', 'missing_requirement', 'attempted_alternatives'],
         properties: {
-          reason: { type: 'string', description: 'The concrete blocker and why work cannot continue.' },
+          reason: { type: 'string', minLength: 20, description: 'The concrete blocker and why work cannot continue. A pending check is not a blocker.' },
           missing_requirement: { type: 'string', description: 'The exact authority, credential, choice, external state, or policy change required.' },
-          attempted_alternatives: { type: 'array', items: { type: 'string' }, description: 'Safe alternatives already attempted or ruled out.' },
+          attempted_alternatives: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Safe alternatives already attempted or ruled out.' },
         },
       },
     },
@@ -4427,7 +4433,8 @@ Do not produce prose. Use the canonical thread tool now.` });
             toolResults: preservedToolResults,
           };
         }
-        const usageNotice = runtimeOptions?.mainChatUsageNotice && !abortSignal?.aborted ? usageCutoffNotice(err) : undefined;
+        const cutoff = runtimeOptions?.mainChatUsageNotice && !abortSignal?.aborted ? usageCutoffNotice(err) : undefined;
+        const usageNotice = goalOwner ? cutoff?.replace('`continue`', '`/goal resume`') : cutoff;
         if (usageNotice && progressState.source === 'declared') emitProgressState('usage_limit_paused');
         return {
           type: 'chat',
@@ -4473,6 +4480,7 @@ Do not produce prose. Use the canonical thread tool now.` });
       // Discard decisions generated against the screen from before the handoff.
       continue;
     }
+    if (runtimeOptions?.goalOwner && !goalLifecycleClosed && !ownsGoal()) return { type: 'execute', text: '', toolResults: allToolResults };
     let toolCalls = response.tool_calls;
 
     const recovery = modelResponseRecovery.inspect(response, responseStopReason, abortSignal?.aborted, responseIncompleteCause);
@@ -5309,6 +5317,7 @@ Do not produce prose. Use the canonical thread tool now.` });
     resetProgressRoundStats();
 
     for (const call of toolCalls) {
+      if (runtimeOptions?.goalOwner && !goalLifecycleClosed && !ownsGoal()) return { type: 'execute', text: '', toolResults: allToolResults };
       const toolCallId = String((call as any)?.id || '').trim();
       const toolName = call.function?.name || 'unknown';
       const toolArgs = normalizeToolArgsForTool(toolName, call.function?.arguments);
@@ -5711,6 +5720,19 @@ Do not produce prose. Use the canonical thread tool now.` });
       }
 
       // ── Goal lifecycle: Prometheus owns completion and blocking. ───────────
+      if (toolName === 'complete_goal' || toolName === 'block_goal') {
+        const refusal = !ownsGoal() ? 'This turn no longer owns the active objective. Do not close it.'
+          : toolCalls.some((other: typeof call) => other !== call && !['complete_plan_step', 'step_complete'].includes(other.function?.name || ''))
+            ? 'Review the other tool results before deciding. Submit the lifecycle call separately.'
+            : pendingReviewerRounds(allToolResults, backgroundResultInjectedIds).length
+              ? 'Wait for background results and review them before deciding whether to close the Goal.' : '';
+        if (refusal) {
+          allToolResults.push(makeInstrumentedToolResult(toolName, toolArgs, refusal, true));
+          sendSSE('tool_result', { action: toolName, result: refusal, error: true, stepNum: allToolResults.length });
+          messages.push({ role: 'tool', tool_name: toolName, tool_call_id: toolCallId || undefined, content: refusal });
+          continue;
+        }
+      }
       if (toolName === 'complete_goal') {
         const activeGoal = snapshotMainChatGoal(sessionId);
         const note = String(toolArgs?.note || '').trim();
