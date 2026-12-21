@@ -9,6 +9,7 @@
  * root snapshot (bundled skills ~28 MB were also copied on every command).
  */
 import assert from 'node:assert/strict';
+import { newInventory, scanInventory } from './runtime/storage-inventory';
 import { sealSnapshot } from './workspace-history';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +24,24 @@ const write = (rel: string, body: string) => {
   fs.writeFileSync(abs, body);
 };
 try {
+  const targetPath = path.join(root, 'probe');
+  const probe = () => createWorkspaceSnapshot({ workspacePath: root, targetPath, operation: 'terminal_baseline' })!;
+  const missing = probe();
+  assert.equal(probe().id, missing.id);
+  write('probe', 'old');
+  const old = probe();
+  for (let i = 0; i < 1000; i++) assert.equal(probe().id, old.id);
+  assert.equal(fs.readdirSync(path.dirname(path.dirname(old.manifestPath))).length, 2);
+  write('probe', 'new');
+  const changed = probe();
+  assert.notEqual(changed.id, old.id);
+  assert.ok(restoreWorkspaceSnapshot(root, old.id).ok);
+  assert.equal(fs.readFileSync(targetPath, 'utf8'), 'old');
+  fs.writeFileSync(changed.contentPath!, 'bad');
+  assert.equal(restoreWorkspaceSnapshot(root, changed.id).ok, false);
+  assert.equal(fs.readFileSync(targetPath, 'utf8'), 'old');
+  assert.ok(restoreWorkspaceSnapshot(root, missing.id).ok);
+  assert.equal(fs.existsSync(targetPath), false);
   write('project/app.js', 'v1');
   write('notes.md', 'keep me');
   write('.prometheus/keep.json', '{"precious":true}');
@@ -189,3 +208,31 @@ try {
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
+
+async function inventoryRegression() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-scan-'));
+  try {
+    const roots = { workspace: dir, runtime: path.join(dir, '.prometheus'), browser: path.join(dir, 'profiles') };
+    const cache = path.join(roots.browser, 'one/Default/Cache');
+    fs.mkdirSync(cache, { recursive: true });
+    fs.mkdirSync(path.join(roots.runtime, 'history'), { recursive: true });
+    fs.writeFileSync(path.join(cache, 'item'), 'abc');
+    fs.writeFileSync(path.join(roots.runtime, 'history', 'state'), 'old!');
+    fs.writeFileSync(path.join(dir, 'source'), 'x');
+    fs.linkSync(path.join(dir, 'source'), path.join(dir, 'copy'));
+    const result = newInventory();
+    const controller = new AbortController();
+    await scanInventory(roots, result, controller.signal);
+    assert.equal(result.bytes.workspace, 1);
+    assert.equal(result.bytes.history, 4);
+    assert.equal(result.bytes.browserCache, 3);
+    assert.equal(result.files, 3);
+    assert.equal(result.shared, 1);
+    controller.abort();
+    const stopped = newInventory();
+    await scanInventory(roots, stopped, controller.signal);
+    assert.equal(stopped.finishedAt, null);
+    assert.equal(stopped.files, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+void inventoryRegression().catch(error => { console.error(error); process.exitCode = 1; });

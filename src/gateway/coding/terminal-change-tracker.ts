@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
+import { snapshotPayload } from '../../workspace-history-pack';
 import { createWorkspaceSnapshot, toSnapshotRef, type WorkspaceSnapshotRef, type WorkspaceSnapshotRecord } from '../../workspace-history';
 import { lockFreeGitReadOptions } from '../../runtime/git-read';
 
@@ -518,7 +519,7 @@ function readGitHeadContent(gitRoot: string, baselineHead: string, relativeToGit
 
 function readSnapshotContent(snapshot: WorkspaceSnapshotRecord | undefined, targetPath?: string): Buffer | null {
   if (!snapshot?.contentPath || snapshot.capped || snapshot.kind !== 'file') return null;
-  try { return fs.readFileSync(snapshot.contentPath); } catch { return null; }
+  try { return fs.readFileSync(snapshotPayload(snapshot.workspacePath, snapshot)); } catch { return null; }
 }
 
 function readDirectorySnapshotContent(snapshot: WorkspaceSnapshotRecord | undefined, targetPath: string): Buffer | null {
