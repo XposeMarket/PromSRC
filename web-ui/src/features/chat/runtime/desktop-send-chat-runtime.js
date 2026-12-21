@@ -631,6 +631,10 @@ export function createDesktopSendChatRuntime(resolveContext = () => ({})) {
         workEndedAt,
         workDurationMs: Math.max(0, Number(message.workDurationMs ?? (workEndedAt - workStartedAt)) || 0),
       };
+      const group = streamState.pendingInterruptionWorkflowGroupId;
+      if (shouldAppendAfterInterruption && /^chat_steer_/.test(group) && !assistantMessage.messageId) {
+        assistantMessage.messageId = `${group}:continuation`;
+      }
       if (shouldAppendAfterInterruption && !interruptionPresentationCleared) {
         assistantMessage.workflowGroupId = assistantMessage.workflowGroupId || streamState.pendingInterruptionWorkflowGroupId || '';
         assistantMessage.workflowPart = assistantMessage.workflowPart || 'interruption_response';

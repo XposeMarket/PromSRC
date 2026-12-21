@@ -2669,6 +2669,7 @@ async function runAdmittedMainChatTurn({
       // persist only when a new block starts or every 2s.
       if (!__firstContentLogged) { __firstContentLogged = true; __turnTimingLog(`FIRST_CONTENT(${event})`); }
       const started = appendRuntimeReasoningDelta(runtimeProcessEntries, String(data?.text ?? data?.summary ?? ''));
+      if (started) runtimeProcessEntries[runtimeProcessEntries.length - 1].streamSeq = chatStream.nextSeq - 1;
       const now = Date.now();
       const persist = now - lastRuntimeThinkingCheckpointAt >= 2000;
       if (persist) lastRuntimeThinkingCheckpointAt = now;
@@ -2703,7 +2704,10 @@ async function runAdmittedMainChatTurn({
       return;
     }
     if (event === 'tool_call' && runtimeNarrationTail.trim()) {
+      const previous = runtimeProcessEntries.at(-1);
       appendRuntimeNarrationBoundary(runtimeProcessEntries, runtimeNarrationTail);
+      const narration = runtimeProcessEntries.at(-1);
+      if (narration && narration !== previous) narration.streamSeq = chatStream.nextSeq - 1;
       runtimeNarrationTail = '';
     }
     if (event === 'ui_preflight') __turnTimingLog(`preflight: ${String(data?.message || '').slice(0, 60)}`);
@@ -2722,6 +2726,7 @@ async function runAdmittedMainChatTurn({
     if (runtimeNarrationTail) checkpoint.narrationTail = runtimeNarrationTail;
     const processEntry = runtimeProcessEntryFromSseEvent(event, data);
     if (processEntry) {
+      processEntry.streamSeq = chatStream.nextSeq - 1;
       runtimeProcessEntries.push(processEntry);
       if (runtimeProcessEntries.length > 12_000) {
         runtimeProcessEntries.splice(0, runtimeProcessEntries.length - 12_000);

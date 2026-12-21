@@ -12,6 +12,18 @@ export function steerAttachmentsToPreviews(attachments) {
   }).filter((attachment) => attachment.dataUrl);
 }
 
+// Presentation can be collapsed while the same stream is still being recovered.
+export function latestStreamSteer(history, streamId) {
+  if (!streamId || !Array.isArray(history)) return null;
+  return history.findLast(row => row?.role === 'user' && row.workflowStreamId === streamId
+    && (row.workflowPart === 'interruption' || String(row.messageId || '').startsWith('chat-steer:'))
+    && Number(row.workflowBoundarySeq) > 0) || null;
+}
+
+export function continuationFrames(events, steer) {
+  return steer ? events.filter(frame => Number(frame.seq) > Number(steer.workflowBoundarySeq)) : events;
+}
+
 export function findChatSteerRow(history, data = {}) {
   return (Array.isArray(history) ? history : []).find((row) => row?.role === 'user'
     && ((data.messageId && row.messageId === data.messageId)
@@ -61,8 +73,10 @@ export function appendChatSteerWorkflowSplit({
   const text = String(steerText || '').trim();
   const previews = Array.isArray(data.attachmentPreviews) && data.attachmentPreviews.length
     ? data.attachmentPreviews : steerAttachmentsToPreviews(data.attachments);
+  const boundary = data.workflowStreamId ? { workflowStreamId: data.workflowStreamId, workflowBoundarySeq: data.workflowBoundarySeq } : {};
   const existing = findChatSteerRow(sess.history, data);
   if (existing) {
+    Object.assign(existing, boundary);
     if (previews.length) existing.attachmentPreviews = previews;
     return true;
   }
@@ -77,7 +91,7 @@ export function appendChatSteerWorkflowSplit({
     workflowLabel: 'Tool stream before steer', ...(data.beforeMessageId ? { messageId: data.beforeMessageId } : {}),
   });
   sess.history.push({
-    role: 'user', ...(data.messageId ? { messageId: data.messageId } : {}), content: text,
+    role: 'user', ...boundary, ...(data.messageId ? { messageId: data.messageId } : {}), content: text,
     ...(data.clientSteerId ? { clientSteerId: data.clientSteerId } : {}),
     attachmentPreviews: previews.length ? previews : undefined, timestamp: Date.now(), channel: 'web', channelLabel: 'steer',
     workflowGroupId: groupId, workflowPart: 'interruption', workflowLabel: 'Message sent as steer',
