@@ -543,14 +543,14 @@ router.post('/api/voice-agent/realtime-tool', async (req, res) => {
       const elapsed = Date.now() - routeStartedAt;
       const content = answer?.content || 'I couldn’t verify that lookup. Try asking the chat model.';
       const history = getSession(sessionId).history;
-      if (history.some((m: any) => m.clientRequestId === itemId)) {
+      if (history.some(m => m.messageId === `user:${itemId}`)) {
         res.status(409).json({ ok: false });
         return;
       }
       const options = { disableCompactionCheck: true, disableMemoryFlushCheck: true };
-      addMessage(sessionId, { role: 'user', content: lookup.transcript, timestamp: routeStartedAt, clientRequestId: itemId, messageId: `user:${itemId}` } as any, options);
+      addMessage(sessionId, { role: 'user', content: lookup.transcript, timestamp: routeStartedAt, clientRequestId: itemId, messageId: `user:${itemId}` } as import('../../../session').ChatMessage, options);
       addMessage(sessionId, { role: 'assistant', content, timestamp: Date.now(), clientRequestId: itemId, messageId: `assistant:${itemId}`,
-        workStartedAt: routeStartedAt, workDurationMs: elapsed, processEntries: [{ type: 'tool', message: call?.tool || lookupName, timestamp: routeStartedAt }] } as any, options);
+        workStartedAt: routeStartedAt, workDurationMs: elapsed, processEntries: [{ type: 'tool', message: call?.tool || lookupName, timestamp: routeStartedAt }] } as import('../../../session').ChatMessage, options);
       flushSession(sessionId);
       res.json({ ok: !!answer, itemId, content, speech: answer?.speech || content, elapsed, tool: call?.tool });
       return;

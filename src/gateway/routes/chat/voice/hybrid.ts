@@ -9,7 +9,7 @@ export const lookupTool = {
     operation: { type: 'string', enum: operations }, query: { type: 'string', description: 'Only the requested search terms, path or URL; empty for status. Never send private context to web search.' },
   } },
 };
-export function lookupCall(input: any) {
+export function lookupCall(input: { operation?: string; query?: unknown }) {
   if (typeof input?.query !== 'string' || input.query.length > 500 || /[\x00-\x1f]/.test(input.query)) return;
   const query = input.query.trim();
   const call = (tool: string, args: Record<string, unknown>) => ({ action: 'call', tool, args });
@@ -29,7 +29,7 @@ export function lookupCall(input: any) {
   }
 }
 
-export function lookupAnswer(tool: string, result: any) {
+export function lookupAnswer(tool: string, result: { result?: unknown; ok?: boolean; pending?: boolean; tool?: string }) {
   const raw = typeof result?.result === 'string' ? result.result.trim() : '';
   if (result?.ok !== true || result.pending || result.tool !== tool || !raw || /^(?:error|failed|no results|no strong match|\[error)/i.test(raw)) return;
   const web = tool === 'web_search' || tool === 'web_fetch';
