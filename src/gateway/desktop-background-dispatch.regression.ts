@@ -6,6 +6,7 @@
 // window is not available everywhere, so we use the Run-free approach of
 // spawning `notepad.exe` only when PROM_BG_LIVE=1.
 import assert from 'assert';
+import { getWin32DesktopHelperClient } from './desktop-platform-win32-helper';
 import { spawn } from 'child_process';
 import {
   normalizeDesktopDispatch,
@@ -34,7 +35,6 @@ async function main() {
     assert.match(backgroundUnavailableHint(reason), /ask the user before using dispatch="foreground"/i);
   }
   if (process.platform === 'win32') {
-    const { getWin32DesktopHelperClient } = await import('./desktop-platform-win32-helper.js');
     const helper = getWin32DesktopHelperClient();
     const descriptors = Object.getOwnPropertyDescriptors(helper);
     let current = 10;
