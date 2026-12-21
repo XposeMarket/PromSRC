@@ -298,6 +298,58 @@ function restoreDirectorySnapshot(contentPath: string, targetPath: string, exclu
   copy(contentPath);
 }
 
+// Terminal probes often revisit the same dirty paths thousands of times. Publish
+// one complete, legacy-readable before-image per path and state. Checkpoints
+// carry the individual operations and their observed post-states.
+function terminalImage(workspacePath: string, targetPath: string, displayPath: string, root: string): WorkspaceSnapshotRecord | null {
+  const stat = lstatOrNull(targetPath);
+  if (stat && (!stat.isFile() || stat.size > 512 * 1024)) return null;
+  if (!stat) {
+    try { fs.lstatSync(targetPath); return null; } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+  }
+  const bytes = stat ? fs.readFileSync(targetPath) : undefined;
+  const sha256 = bytes && createHash('sha256').update(bytes).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([workspacePath, targetPath, displayPath, stat?.mode, sha256])).digest('hex');
+  const id = `snap_base_${key}`;
+  const dir = path.join(root, 'snapshots', id);
+  const manifestPath = path.join(dir, 'manifest.json');
+  const contentPath = path.join(dir, 'content');
+  assertNoLinkedPath(workspacePath, dir);
+  const record: WorkspaceSnapshotRecord = {
+    id, workspacePath, targetPath, displayPath, operation: 'terminal_baseline', createdAt: Date.now(),
+    existed: !!bytes, kind: bytes ? 'file' : 'missing', sizeBytes: bytes?.length ?? 0, manifestPath,
+    ...(bytes ? { sha256, contentPath, capped: false } : {}),
+  };
+  function existing() {
+    assertNoLinkedPath(workspacePath, manifestPath);
+    const saved = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (!Number.isFinite(saved.createdAt) || JSON.stringify(saved) !== JSON.stringify({ ...record, createdAt: saved.createdAt })) return null;
+    if (bytes) {
+      assertNoLinkedPath(workspacePath, contentPath);
+      const payload = fs.lstatSync(contentPath);
+      if (!payload.isFile() || payload.nlink !== 1 || payload.size !== bytes.length || !bytes.equals(fs.readFileSync(contentPath))) return null;
+    }
+    return { ...record, createdAt: saved.createdAt };
+  }
+  if (fs.existsSync(dir)) {
+    // An incomplete image must not disable a fresh, independent capture.
+    try { return existing(); } catch { return null; }
+  }
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const stage = fs.mkdtempSync(path.join(root, '.pending-'));
+  try {
+    if (bytes) {
+      const payload = path.join(stage, 'content');
+      fs.writeFileSync(payload, bytes, { flag: 'wx', mode: stat!.mode });
+      if (process.platform !== 'win32') fs.chmodSync(payload, stat!.mode & 0o777);
+    }
+    fs.writeFileSync(path.join(stage, 'manifest.json'), JSON.stringify(record));
+    try { fs.renameSync(stage, dir); }
+    catch (error) { if (!fs.existsSync(dir)) throw error; return existing(); }
+    return record;
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+}
+
 export function createWorkspaceSnapshot(input: {
   workspacePath: string;
   targetPath: string;
@@ -313,6 +365,11 @@ export function createWorkspaceSnapshot(input: {
     if (isPathInside(root, targetPath)) return null;
 
     const displayPath = displayPathFor(workspacePath, targetPath, input.displayPath);
+    if (input.operation === 'terminal_baseline' && isPathInside(workspacePath, targetPath)) {
+      assertNoLinkedPath(workspacePath, path.join(root, 'snapshots'));
+      const image = terminalImage(workspacePath, targetPath, displayPath, root);
+      if (image) return image;
+    }
     const id = `snap_${stamp()}_${safeIdPart(input.operation || 'op')}_${createHash('sha1').update(`${targetPath}:${Date.now()}:${Math.random()}`).digest('hex').slice(0, 10)}`;
     const snapshotDir = path.join(root, 'snapshots', id);
     const contentPath = path.join(snapshotDir, 'content');
@@ -398,7 +455,9 @@ export function toSnapshotRef(snapshot: WorkspaceSnapshotRecord | null | undefin
 
 export function collectSnapshotRefsFromToolResults(toolResults: any[] | undefined): WorkspaceSnapshotRef[] {
   const refs: WorkspaceSnapshotRef[] = [];
+  const legacy = new Map<string, WorkspaceSnapshotRef>();
   for (const result of Array.isArray(toolResults) ? toolResults : []) {
+    const images = new Map<string, WorkspaceSnapshotRef>();
     const sources = [result?.extra, result?.data, result].filter((source) => source && typeof source === 'object');
     for (const source of sources) {
       const values = [
@@ -413,24 +472,26 @@ export function collectSnapshotRefsFromToolResults(toolResults: any[] | undefine
         if (!value || typeof value !== 'object') continue;
         const id = String(value.id || value.snapshot_id || '').trim();
         if (!id) continue;
-        refs.push({
+        const index = id.startsWith('snap_base_') ? images : legacy;
+        const prior = index.get(id);
+        if (prior) {
+          if (prior.postState !== value.postState) prior.postState = '';
+          continue;
+        }
+        const ref: WorkspaceSnapshotRef = {
           id,
           operation: value.operation ? String(value.operation) : undefined,
           targetPath: value.targetPath ? String(value.targetPath) : undefined,
           displayPath: value.displayPath ? String(value.displayPath) : undefined,
           existed: typeof value.existed === 'boolean' ? value.existed : undefined,
           kind: value.kind, postState: typeof value.postState === 'string' ? value.postState : undefined,
-        });
+        };
+        index.set(id, ref);
+        refs.push(ref);
       }
     }
   }
-  const byId = new Map<string, WorkspaceSnapshotRef>();
-  for (const ref of refs) {
-    const prior = byId.get(ref.id);
-    if (prior && prior.postState !== ref.postState) prior.postState = '';
-    else if (!prior) byId.set(ref.id, ref);
-  }
-  return [...byId.values()];
+  return refs;
 }
 
 /** Fingerprint exactly the tree a turn restore can replace. Fail closed on an unreadable or oversized target. */
@@ -646,6 +707,7 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
       restoreDirectorySnapshot(manifest.contentPath, targetPath, Array.isArray(manifest.excludedRoots) ? manifest.excludedRoots : []);
     } else {
       if (lstatOrNull(targetPath)?.isSymbolicLink()) throw new Error(`refusing to restore through a link: ${targetPath}`);
+      if (snapshotId.startsWith('snap_base_') && sha256File(manifest.contentPath) !== manifest.sha256) throw new Error('Damaged terminal before-image');
       fs.copyFileSync(manifest.contentPath, targetPath);
     }
     return { ok: true, restored: [targetPath], deleted: [] };
