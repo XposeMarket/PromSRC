@@ -622,6 +622,7 @@ export function normalizeWorkspaceWrapperTool(name: string, rawArgs: any, worksp
     if (action === 'restore') return { name: 'restore_snapshot', args };
     if (action === 'revert_last') return { name: 'revert_last_tool_change', args };
     if (action === 'scan_secrets') return { name: 'scan_secrets', args };
+    if (action === 'volume_status') return { name: 'scan_large_files', args: { volume_only: true } };
     if (action === 'scan_large_files') return { name: 'scan_large_files', args };
     return { name, args: rawArgs, error: `Unsupported workspace_safety action "${action}".` };
   }

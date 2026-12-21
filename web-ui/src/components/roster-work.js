@@ -22,3 +22,39 @@ export function rosterCopy(item,escape) {
   const {purpose,state,progress} = rosterWork(item);
   return [state,purpose,progress].map((line,i)=>line ? `<span class="work-line work-line-${i}" title="${escape(line)}">${escape(line)}</span>` : '').join('');
 }
+
+export function rosterDeletePrompt(kind, item) {
+  const name = item.name || item.id;
+  if (kind === 'team') {
+    const count = item.subagentIds?.length ?? item.subagents;
+    const members = Number.isInteger(count) ? `${count} subagent${count === 1 ? '' : 's'}` : 'all member subagents';
+    return `Delete the entire team “${name}”?\n\nThis permanently deletes its manager, ${members}, their schedules and the team workspace. This cannot be undone.`;
+  }
+  const agent = item.raw || item;
+  if (!item.id || item.id === 'main' || agent.default || agent.isSynthetic || agent.isTeamManager) return '';
+  const warning = agent.isTeamMember ? ' This removes it from its teams and deletes any team left without members.' : '';
+  return `Delete subagent “${name}”?\n\nThis permanently deletes its files and schedules.${warning} This cannot be undone.`;
+}
+
+// Keep delete and open as sibling buttons so keyboard activation never opens the card.
+export function addRosterDelete(tile, kind, item, remove) {
+  if (!tile || !rosterDeletePrompt(kind, item)) return;
+  const row = document.createElement('div');
+  row.className = 'roster-entry';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'roster-delete';
+  button.title = `Delete ${kind} ${item.name || item.id}`;
+  button.setAttribute('aria-label', button.title);
+  button.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>';
+  button.onclick = async () => {
+    const prompt = rosterDeletePrompt(kind, item);
+    if (!prompt || !window.confirm(prompt)) return;
+    button.disabled = true;
+    try { await remove(item.id); }
+    catch (err) { window.alert(err.message || `Could not delete ${kind}.`); }
+    finally { button.disabled = false; }
+  };
+  tile.replaceWith(row);
+  row.append(tile, button);
+}

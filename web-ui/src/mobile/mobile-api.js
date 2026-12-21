@@ -961,8 +961,7 @@ async function _fetchTeamsList(force = false) {
   return _saveMobilePageData('teams_raw', list, cacheScope);
 }
 
-export function invalidateTeamsCache() {
-  const cacheScope = _mobileGatewayCacheScope();
+export function invalidateTeamsCache(cacheScope = _mobileGatewayCacheScope()) {
   if (_teamsCache.scope === cacheScope) _teamsCache = { scope: '', at: 0, list: null };
   _invalidateMobilePageData('teams_raw', cacheScope);
 }
@@ -1062,9 +1061,16 @@ export async function resumeTeam(teamId) {
 export async function triggerTeamReview(teamId) {
   return api(`/api/teams/${encodeURIComponent(teamId)}/manager/trigger`, { method: 'POST' });
 }
-export async function deleteTeam(teamId) {
-  return api(`/api/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' });
+async function deleteRosterItem(collection, id) {
+  const scope = _mobileGatewayCacheScope();
+  const result = await api(`/api/${collection}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  _invalidateMobilePageData('subagents', scope);
+  _invalidateMobilePageData('schedules', scope);
+  invalidateTeamsCache(scope);
+  return result;
 }
+export const deleteTeam = id => deleteRosterItem('teams', id);
+export const deleteRosterAgent = id => deleteRosterItem('agents', id);
 export async function loadTeamRoomState(teamId) {
   const r = await api(`/api/teams/${encodeURIComponent(teamId)}/room-state`).catch(() => null);
   if (!r?.success) return null;

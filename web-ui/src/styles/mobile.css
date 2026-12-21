@@ -8162,6 +8162,19 @@ body.pm-keyboard-open .pm-mobile-empty-chat-cards {
   object-fit: cover;
   background: transparent;
 }
+.pm-draft-image { position: relative; }
+.pm-draft-image .pm-message-image-preview { width: 64px; border-radius: 10px; }
+.pm-draft-image .pm-attach-remove {
+  top: 3px;
+  right: 3px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  padding: 0;
+  background: rgb(0 0 0 / 70%);
+  color: white;
+  font: 18px/1 sans-serif;
+}
 .pm-attach-remove {
   position: absolute;
   top: -7px;
@@ -9285,8 +9298,8 @@ body.pm-mobile-active:has(.pm-page[data-mobile-page]:not([data-mobile-page="chat
   display: flex;
   align-items: center;
   gap: 10px;
-  /* 8px start = the chat rows' text edge (row padding), one left edge. */
-  padding: 5px 8px 4px;
+  /* Keep the row text inset and tighten the gap below the divider. */
+  padding: 5px 8px 2px;
   font-family: Georgia, 'Times New Roman', serif;
   font-size: var(--t-fs-2xs);
   font-weight: 700;

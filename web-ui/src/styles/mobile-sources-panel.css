@@ -13,6 +13,12 @@ body.pm-mobile-active dialog.pm-chat-sources {
   box-shadow: 0 16px 50px #0006; overflow: hidden; color: var(--text);
 }
 .pm-chat-sources[open] { display: flex; flex-direction: column; }
+@media (prefers-reduced-motion: no-preference) {
+  .pm-chat-sources[open], .pm-chat-sources .pm-source-detail { animation: pm-source-enter .16s ease-out; }
+  .pm-chat-sources[open]::backdrop { animation: pm-source-shade .16s ease-out; }
+}
+@keyframes pm-source-enter { from { opacity: .65; translate: 0 -4px; } }
+@keyframes pm-source-shade { from { opacity: 0; } }
 .pm-chat-sources:not([open]), .pm-chat-sources [hidden] { display: none !important; }
 .pm-chat-sources::backdrop { background: rgb(0 0 0 / 42%); }
 .pm-chat-sources > header, .pm-chat-sources > header > div { display: flex; align-items: center; }

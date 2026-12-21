@@ -59,7 +59,7 @@ export function classifyAttention(session, { working = false, now = Date.now() }
 }
 
 export function attentionLabel(reason) {
-  if (reason === 'ready') return 'Ready';
+  if (reason === 'ready') return 'Unread';
   return REASON_LABELS[reason] || '';
 }
 
@@ -114,17 +114,9 @@ export function returnedAgo(ts, now = Date.now()) {
   return `back ${Math.round(h / 24)}d`;
 }
 
-/** One-line summary for the attention strip, or '' when nothing is waiting. */
-export function attentionStripText(groups) {
-  const needs = groups?.needs?.length || 0;
-  const ready = groups?.ready?.length || 0;
-  const working = groups?.working?.length || 0;
-  if (!needs && !ready) return '';
-  const parts = [];
-  if (needs) parts.push(`${needs} need${needs === 1 ? 's' : ''} you`);
-  if (ready) parts.push(`${ready} ready`);
-  if (working) parts.push(`${working} working`);
-  return parts.join(' · ');
+export function attentionCountLabel(key, count) {
+  if (key === 'needs') return `${count} need${count === 1 ? 's' : ''} you`;
+  return `${count} ${key === 'ready' ? 'unread' : 'working'}`;
 }
 
 // ---- Server fields + shared read marker ----

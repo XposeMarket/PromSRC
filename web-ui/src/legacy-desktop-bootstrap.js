@@ -1961,7 +1961,7 @@ function renderPriorityChatSessionCard(s, options = {}) {
   const priorityStatus = (s.needsYou || s.snoozed) ? _attentionBadgeHtml(s) : isWorking
     ? '<span class="priority-chat-status priority-chat-working">Working</span>'
     : s.unread
-      ? (attention ? '<span class="session-wait-badge attn-ready">Ready</span>' : '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>')
+      ? (attention ? '<span class="session-wait-badge attn-ready">Unread</span>' : '<span class="priority-chat-status priority-chat-unread is-dot" role="img" title="Unread" aria-label="Unread"></span>')
       : '';
   const timeLabel = attention?.returnedAt ? returnedAgo(attention.returnedAt) : timeAgo(sessionTimestamp);
   const folderIcon = '<svg class="priority-chat-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l1.7 2h7.3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"></path><path d="M3.5 9.5h17"></path></svg>';
@@ -2038,7 +2038,7 @@ function renderChatSessionCard(s, options = {}) {
     ? _attentionBadgeHtml(s)
     : isWorking
       ? '<span class="session-working-sr">Working</span>'
-      : (s.unread && !_isImportedSession(s) && !isSettled ? '<span class="session-wait-badge attn-ready">Ready</span>' : '');
+      : (s.unread && !_isImportedSession(s) && !isSettled ? '<span class="session-wait-badge attn-ready">Unread</span>' : '');
   const showSnooze = !isSettled && (s.snoozed === true || s.needsYou === true || (s.unread === true && !isWorking));
   const nestedClass = options.projectNested ? ' project-chat-session-card' : '';
   // Settle / move / remove-from-project live in the hover popover's options menu, not on the row.
@@ -2225,7 +2225,7 @@ function _renderPriorityPanel(el) {
     sessions.length,
   )).join('');
   const attentionSections = _prioritySection('Needs you', needsHtml, attention.needs.length, { showCount: true, tone: 'needs' })
-    + _prioritySection('Ready to review', readyHtml, attention.ready.length, { showCount: true, tone: 'ready' })
+    + _prioritySection('Unread', readyHtml, attention.ready.length, { showCount: true, tone: 'ready' })
     + _prioritySection('Working', workingHtml, attention.working.length, { showCount: true, spinner: true, tone: 'working' });
   const prioritySection = attentionSections || '<div class="priority-empty">Nothing needs you.</div>';
   const snoozedSection = _prioritySection('Snoozed', snoozedHtml, attention.snoozed.length, { showCount: true, tone: 'snoozed' });

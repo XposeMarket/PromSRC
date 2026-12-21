@@ -25,8 +25,8 @@
 @media (min-width: 901px) {
   /* ── Sidebar: even vertical rhythm, one left inset ─────────────────────── */
   body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-fixed {
-    gap: var(--pm-space-2) !important;
-    padding: var(--pm-space-2) var(--pm-space-2) 0 !important;
+    gap: var(--pm-space-1) !important;
+    padding: var(--pm-space-1) var(--pm-space-2) 0 !important;
   }
   body:not(.pm-mobile-active) #sidebar:not(.collapsed) .sidebar-scroll {
     gap: var(--pm-space-2) !important;

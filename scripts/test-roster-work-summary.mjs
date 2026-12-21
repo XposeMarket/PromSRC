@@ -12,3 +12,11 @@ console.log('PASS roster attention, known outcomes, real progress and private-fi
 assert.equal(rosterWork({running:true,escalations:{open:1,escalatedToUser:1}}).state,'Needs you');
 assert.equal(rosterWork({running:true,escalations:{open:2,escalatedToUser:0}}).state,'Working');
 assert.equal(rosterWork({pendingChanges:[{}],escalations:{escalatedToUser:2}}).state,'Needs you · 1 change to review');
+
+import { rosterDeletePrompt } from '../web-ui/src/components/roster-work.js';
+for (const item of [{id:'main'}, {id:'m',raw:{isTeamManager:true}}, {id:'a',default:true}, {id:'s',isSynthetic:true}]) {
+  assert.equal(rosterDeletePrompt('subagent',item),'');
+}
+assert.match(rosterDeletePrompt('subagent',{id:'a',isTeamMember:true}),/team left without members/);
+assert.match(rosterDeletePrompt('team',{name:'Studio',subagentIds:['a','b']}),/Studio.*manager, 2 subagents.*workspace/s);
+assert.match(rosterDeletePrompt('team',{name:'Studio',subagents:1}),/1 subagent,/);

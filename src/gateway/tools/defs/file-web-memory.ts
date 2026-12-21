@@ -195,7 +195,7 @@ export function getFileWebMemoryTools(): any[] {
           type: 'object',
           required: ['action'],
           properties: {
-            action: { type: 'string', enum: ['snapshot', 'restore', 'revert_last', 'scan_secrets', 'scan_large_files'], description: 'Safety action.' },
+            action: { type: 'string', enum: ['snapshot', 'restore', 'revert_last', 'scan_secrets', 'scan_large_files', 'volume_status'], description: 'volume_status returns available, total and reserve bytes on the workspace drive without listing files.' },
             path: { type: 'string' },
             snapshot_id: { type: 'string' },
             confirm: { type: 'boolean' },

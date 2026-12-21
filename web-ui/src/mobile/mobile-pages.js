@@ -7588,7 +7588,7 @@ function _mobileApprovalSurfaceSessionId() {
 
 function _upsertMobilePendingApproval(approvalInput = {}) {
   const approval = _normalizeMobileApproval(approvalInput);
-  if (!approval.id) return false;
+  if (!approval.id || _mobileApprovalWasRecentlyResolved(approval.id)) return false;
   const lane = _linkMobileApprovalToBackgroundLane(approval);
   const storedApproval = lane?.approvalRequest || approval;
   const sid = _mobileApprovalVisibleSessionId(storedApproval) || storedApproval.sessionId || __pmChat.activeSessionId || MOBILE_CHAT_SESSION_ID;
@@ -7959,9 +7959,8 @@ async function _approvalFromMobileEvent(msg = {}) {
   const id = String(msg.approvalId || msg.id || '').trim();
   try {
     const list = await loadMobileApprovals('pending');
-    const found = (Array.isArray(list) ? list : []).find((item) => String(item.id || '') === id)
-      || (Array.isArray(list) ? list : []).find((item) => String(item.sessionId || item.sourceSessionId || '') === String(msg.sessionId || ''));
-    return found ? _normalizeMobileApproval(found, msg) : _normalizeMobileApproval(msg);
+    const found = (Array.isArray(list) ? list : []).find((item) => String(item.id || '') === id);
+    return found ? _normalizeMobileApproval(found, msg) : null;
   } catch {
     return _normalizeMobileApproval(msg);
   }
@@ -7972,10 +7971,9 @@ function _installMobileApprovalBridge() {
   const bus = window.wsEventBus || wsEventBus;
   if (!bus) return;
   window.__pmMobileApprovalBridgeInstalled = true;
-  bus.on('approval_created', async (msg) => {
+  const showPending = async (msg) => {
     const approval = await _approvalFromMobileEvent(msg);
-    if (!approval?.id) return;
-    _upsertMobilePendingApproval(approval);
+    if (!approval?.id || !_upsertMobilePendingApproval(approval)) return;
     const sid = _mobileApprovalVisibleSessionId(approval);
     _renderMobileBackgroundSpawnDock(document.getElementById('pm-background-spawn-dock'), sid || __pmChat.activeSessionId);
     if (String(sid) === String(__pmChat.activeSessionId || '')) {
@@ -7984,12 +7982,15 @@ function _installMobileApprovalBridge() {
       if (threadEl) _flushThreadRender(threadEl, bodyEl, sid || 'chat');
     }
     _renderMobileApprovalSheet();
-  });
-  ['approval_approved', 'approval_denied', 'approval_expired', 'approval_failed'].forEach((eventName) => {
+  };
+  bus.on('approval_created', showPending);
+  bus.on('approval_updated', showPending);
+  ['approval_approved', 'approval_executing', 'approval_executed', 'approval_denied', 'approval_expired', 'approval_failed'].forEach((eventName) => {
     bus.on(eventName, (msg = {}) => {
       const id = String(msg.approvalId || msg.id || msg.approval?.id || '').trim();
       if (!id) return;
-      const status = eventName === 'approval_approved' ? 'approved'
+      mobileApprovalResolvedAt.set(id, Date.now());
+      const status = ['approval_approved', 'approval_executing', 'approval_executed'].includes(eventName) ? 'approved'
         : eventName === 'approval_denied' ? 'rejected'
           : eventName === 'approval_expired' ? 'expired'
             : 'failed';
