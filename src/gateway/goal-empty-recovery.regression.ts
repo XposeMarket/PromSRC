@@ -84,9 +84,47 @@ async function main() {
   assert.match(recovered.prompts[1], /Never replay completed writes/);
   assert.equal(recovered.state.status, 'done');
   reset();
-  const normal = await run(n => { insert('worker'); return n === 1 ? progress : { text: 'no progress' }; });
-  assert.deepEqual(normal.delays, [350]);
-  assert.equal(normal.state.pausedReason, 'no_measurable_progress');
+  const normal = await run(n => {
+    insert('worker');
+    if (n === 1) return { toolResults: [{ name: 'declare_plan' }] };
+    if (n === 2) return { toolResults: [{ name: 'workspace_run', error: true }] };
+    if (n === 3) return progress;
+    goals.handleMainChatGoalCommand(sid, '/goal pause');
+    return progress;
+  });
+  assert.deepEqual(normal.delays, [350, 350, 350]);
+  assert.match(normal.prompts[2], /No measurable progress \(2\//);
+  assert.equal(normal.state.consecutiveNoProgressTurns, 0);
+  const revised = goals.handleMainChatGoalCommand(sid, '/goal revise Verify invoices').goal!;
+  assert.ok(goals.canAutomaticallyResumeMainChatGoal(revised));
+  assert.equal(revised.pauseStartedAt, undefined);
+  assert.doesNotMatch(goals.buildMainChatGoalContinuationPrompt(revised), /Finish the report/);
+  const limit = goals.resolveMainChatGoalPolicy().maxNoProgressTurns;
+  for (let i = 1; i <= limit; i++) {
+    const boundary = goals.recordMainChatGoalContinuationBoundary(sid, revised.id, { successfulToolCalls: 0, meaningfulToolCalls: 0, failedToolCalls: 0 });
+    assert.equal(boundary.shouldContinue, i < limit);
+    assert.equal(boundary.goal?.consecutiveNoProgressTurns, i);
+  }
+  assert.equal(goals.snapshotMainChatGoal(sid)?.pausedReason, 'no_measurable_progress');
+  assert.equal(goals.handleMainChatGoalCommand(sid, '/goal resume').goal?.consecutiveNoProgressTurns, 0);
+  const registry = require('./live-runtime-registry');
+  for (const reason of ['semantic_progress_stall', 'max_age_exceeded', 'operator_abort', 'provider_failure']) {
+    reset();
+    const result = await run(n => {
+      if (n === 1) {
+        if (reason === 'provider_failure') return { ...progress, terminalFailure: reason };
+        const runtime = registry.listLiveRuntimes().find((r: any) => r.sessionId === sid);
+        registry.abortLiveRuntime(runtime.id, reason);
+        if (reason === 'max_age_exceeded') throw new Error('aborted');
+        return progress;
+      }
+      goals.handleMainChatGoalCommand(sid, '/goal done');
+      return progress;
+    });
+    assert.deepEqual(result.delays, reason === 'operator_abort' ? [] : [1500], reason);
+    assert.equal(result.state.status, reason === 'operator_abort' ? 'paused' : 'done');
+    if (result.prompts[1]) assert.match(result.prompts[1], /Never replay completed writes/);
+  }
   reset();
   const exhausted = await run(() => empty);
   assert.deepEqual(exhausted.delays, [1500, 3000]);
@@ -109,7 +147,10 @@ async function main() {
     if (leases.isActive(sid)) leases.release(leases.getActive(sid)!);
   }
   reset();
-  assert.equal((await run(() => ({ ...empty, usageLimitPaused: true }))).delays.length, 0);
+  const usage = await run(() => ({ ...empty, usageLimitPaused: true }));
+  assert.equal(usage.delays.length, 0);
+  assert.equal(usage.state.pausedReason, 'usage_limit');
+  assert.deepEqual(runner.resumeMainChatGoalsInterruptedForRestart([sid]), []);
   reset();
   const interrupted = await run(() => empty, () => { goals.recordMainChatGoalInterruptedForRestart(sid, 'gateway_crash'); });
   assert.equal(interrupted.state.status, 'restarting');
