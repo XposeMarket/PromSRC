@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import {
   acquireChatRuntime,
   chatRuntimeRegistryStats,
@@ -234,3 +236,39 @@ assert.ok(!chatRuntimeRegistryStats().runtimes.some((entry) => entry.key === run
 
 resetChatRuntimeRegistryForTests();
 console.log('Shared chat runtime behavioral tests passed.');
+
+// Exercise the UI routing without posting approval decisions.
+{
+  const desktop = readFileSync(new URL('../web-ui/src/pages/ChatPage.js', import.meta.url), 'utf8');
+  const mobile = readFileSync(new URL('../web-ui/src/mobile/mobile-pages.js', import.meta.url), 'utf8');
+  const extract = (source, name) => {
+    const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm'));
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf('\n}', start) + 2);
+  };
+  assert.match(desktop, /if \(sess\) \{\s*restorePendingInlineApprovalsForSession\(sess.id\)[^\n]*\s*restorePendingInlineQuestionsForSession/, 'running chats restore approvals and questions');
+  const pending = id => ({ id, sessionId: 'a', status: 'pending' });
+  const session = { history: [{ role: 'user', content: 'steer' }, { approvalRequest: pending('queued') }] };
+  const state = { pendingApprovals: [pending('expired')] };
+  const rows = [];
+  const ctx = vm.createContext({
+    window: { _sessionStreamState: { a: state } }, getChatSessionById: () => session,
+    isSessionThinking: () => true, normalizeChatApprovalRecord: item => item,
+    desktopApprovalResolvedAt: new Set(['done']),
+    upsertStreamingApproval: (sid, item) => rows.push(['live', sid, item.id]),
+    upsertInlineApprovalMessage: item => rows.push(['history', item.id]),
+    updateInlineApprovalStatusFromEvent: event => rows.push(['retired', event.approvalId]),
+    api: async () => {
+      state.pendingApprovals.push(pending('arrived-during-fetch'));
+      return { approvals: [pending('admin'), pending('queued'), pending('done'), { ...pending('other'), sessionId: 'b' }] };
+    },
+    loadMobileApprovals: async () => [pending('other')], _normalizeMobileApproval: item => item,
+  });
+  vm.runInContext(extract(desktop, 'projectPendingApproval'), ctx);
+  vm.runInContext(extract(desktop, 'restorePendingInlineApprovalsForSession'), ctx);
+  await ctx.restorePendingInlineApprovalsForSession('a');
+  assert.deepEqual(rows, [['live', 'a', 'admin'], ['history', 'queued'], ['retired', 'expired']]);
+  vm.runInContext(extract(mobile, '_approvalFromMobileEvent'), ctx);
+  assert.equal(await ctx._approvalFromMobileEvent({ approvalId: 'gone', sessionId: 'a' }), null);
+  assert.equal((await ctx._approvalFromMobileEvent({ approvalId: 'other', sessionId: 'a' })).id, 'other');
+}

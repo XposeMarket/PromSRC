@@ -8673,7 +8673,7 @@ function syncActiveChat(deferPanelsForGeneration = 0) {
   renderBrowserCanvasSurface();
   // Instantly refresh pending actions for the new session
   if (typeof window.loadSessionApprovals === 'function') window.loadSessionApprovals();
-  if (sess && !window._sessionThinking?.[sess.id]) {
+  if (sess) {
     restorePendingInlineApprovalsForSession(sess.id).catch(() => {});
     restorePendingInlineQuestionsForSession(sess.id).catch(() => {});
   }
@@ -44821,7 +44821,7 @@ function upsertStreamingApproval(sessionId, approvalInput) {
   const idx = list.findIndex((item) => String(item?.id || '') === approval.id);
   if (idx >= 0) list[idx] = { ...list[idx], ...approval };
   else list.push(approval);
-  st.pendingApprovals = list.slice(-6);
+  st.pendingApprovals = list.filter((item, index) => item.status === 'pending' || index >= list.length - 6);
   try { desktopChatRuntime(sessionId)?.upsertApproval(approval); } catch {}
   if (window.activeChatSessionId === sessionId) {
     applyStreamStateToWindow(sessionId);
@@ -44867,12 +44867,20 @@ async function showInlineApprovalFromEvent(event = {}) {
       id,
       status: 'pending',
     });
-  if (!approval.sessionId) approval.sessionId = String(event.sessionId || window.activeChatSessionId || '').trim();
-  if (isSessionThinking(approval.sessionId)) {
-    upsertStreamingApproval(approval.sessionId, approval);
-    return;
+  projectPendingApproval(approval);
+}
+
+function projectPendingApproval(approval) {
+  const sid = approval.sessionId;
+  if (!sid || !approval.id || approval.status !== 'pending' || desktopApprovalResolvedAt.has(approval.id)) return;
+  const sess = getChatSessionById(sid);
+  if (!sess) return;
+  // Reuse the original row when a queued turn started after the card arrived.
+  if (isSessionThinking(sid) && !sess.history?.some((msg) => msg.approvalRequest?.id === approval.id)) {
+    upsertStreamingApproval(sid, approval);
+  } else {
+    upsertInlineApprovalMessage(approval);
   }
-  upsertInlineApprovalMessage(approval);
 }
 
 function updateInlineApprovalStatusFromEvent(event = {}, status = '') {
@@ -44892,6 +44900,7 @@ function updateInlineApprovalStatusFromEvent(event = {}, status = '') {
       summary: event.summary,
     });
     msg.approvalRequest.status = status || msg.approvalRequest.status || 'pending';
+    if (sess.id === window.activeChatSessionId) renderChatMessages();
     persistSession(sess.id);
   });
 }
@@ -44909,11 +44918,23 @@ async function restorePendingInlineApprovalsForSession(sessionId) {
   const sid = String(sessionId || '').trim();
   if (!sid) return;
   try {
-    const data = await api('/api/approvals?status=pending');
-    const approvals = (Array.isArray(data?.approvals) ? data.approvals : [])
-      .filter((approval) => String(approval.sourceSessionId || approval.sessionId || '').trim() === sid);
-    for (const approval of approvals) {
-      upsertInlineApprovalMessage(approval, { create: true });
+    const sess = getChatSessionById(sid);
+    if (!sess) return;
+    const pending = () => [...(window._sessionStreamState?.[sid]?.pendingApprovals || []),
+      ...(sess.history || []).map((msg) => msg.approvalRequest)].filter((item) => item?.status === 'pending');
+    // Only retire records that predate this request. A newer WS event wins.
+    const before = new Set(pending());
+    const data = await api(`/api/approvals?status=pending&sessionId=${encodeURIComponent(sid)}`);
+    if (!Array.isArray(data?.approvals) || getChatSessionById(sid) !== sess) return;
+    const current = new Map(pending().map((item) => [item.id, item]));
+    for (const record of data.approvals) {
+      const approval = normalizeChatApprovalRecord(record);
+      if (approval.sessionId !== sid) continue;
+      if (!current.has(approval.id) || before.has(current.get(approval.id))) projectPendingApproval(approval);
+      current.delete(approval.id);
+    }
+    for (const [approvalId, item] of current) {
+      if (before.has(item)) updateInlineApprovalStatusFromEvent({ sessionId: sid, approvalId }, 'resolved');
     }
   } catch (err) {
     console.warn('[ChatPage] could not restore pending approvals:', err);
@@ -46564,7 +46585,10 @@ async function _wsReconnectCatchUp() {
       } catch {}
       catchUpMainChatStream(window.activeChatSessionId).catch(() => {});
     } else {
-      recoverDesktopMainChatSession(window.activeChatSessionId, { recovery: true, fullRefresh: true, force: true }).catch(() => {});
+      const sid = window.activeChatSessionId;
+      await recoverDesktopMainChatSession(sid, { recovery: true, fullRefresh: true, force: true }).catch(() => {});
+      restorePendingInlineApprovalsForSession(sid).catch(() => {});
+      restorePendingInlineQuestionsForSession(sid).catch(() => {});
     }
   }
 }
@@ -47169,6 +47193,7 @@ wsEventBus.on('session_stream_snapshot', (snapshot = {}) => {
     // Fresh tab for this turn: paint the snapshot as real tool rows.
     const prev = window._sessionStreamState?.[sid];
     const state = resetSessionStreamState(sid);
+    state.pendingApprovals = prev?.pendingApprovals || [];
     state.currentTurnStartIndex = Number.isInteger(prev?.currentTurnStartIndex) && prev.currentTurnStartIndex >= 0
       ? prev.currentTurnStartIndex
       : inferCurrentTurnProcessStartIndex(sess);
@@ -48475,9 +48500,10 @@ wsEventBus.on('coordinator_progress', (msg) => {
 
 
 
-['approval_created', 'approval_approved', 'approval_denied', 'approval_executing', 'approval_executed', 'approval_failed', 'approval_expired'].forEach((eventName) => {
+['approval_created', 'approval_updated', 'approval_approved', 'approval_denied', 'approval_executing', 'approval_executed', 'approval_failed', 'approval_expired'].forEach((eventName) => {
   wsEventBus.on(eventName, (msg) => {
-    const matchesSession = String(msg.sessionId || '').trim() === String(window.activeChatSessionId || '').trim();
+    const sessionId = String(msg.approval?.sourceSessionId || msg.approval?.sessionId || msg.sourceSessionId || msg.sessionId || '').trim();
+    const matchesSession = sessionId && sessionId === window.activeChatSessionId;
     if (typeof window.loadApprovals === 'function') window.loadApprovals();
     if (matchesSession && typeof window.loadSessionApprovals === 'function') {
       window.loadSessionApprovals({ force: true });
@@ -48488,9 +48514,9 @@ wsEventBus.on('coordinator_progress', (msg) => {
         badge.textContent = '+';
       }
     }
-    if (eventName === 'approval_created' && matchesSession) {
-      showInlineApprovalFromEvent(msg);
-    } else if (matchesSession) {
+    if (eventName === 'approval_created' || eventName === 'approval_updated') {
+      if (sessionId) showInlineApprovalFromEvent({ ...msg, sessionId });
+    } else if (sessionId) {
       const statusByEvent = {
         approval_approved: 'approved',
         approval_denied: 'rejected',
@@ -48499,7 +48525,7 @@ wsEventBus.on('coordinator_progress', (msg) => {
         approval_failed: 'failed',
         approval_expired: 'expired',
       };
-      updateInlineApprovalStatusFromEvent(msg, statusByEvent[eventName] || '');
+      updateInlineApprovalStatusFromEvent({ ...msg, sessionId }, statusByEvent[eventName] || '');
     }
   });
 });
