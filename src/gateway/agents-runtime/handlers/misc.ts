@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { volumeStatus } from '../../workspace-volume';
 import path from 'path';
 import { execFile } from 'child_process';
 import { looksLikeNativeFileToolBypass } from './../native-file-tool-bypass';
@@ -1374,6 +1375,10 @@ export async function handleMiscTool(ctx: handleMiscToolContext): Promise<Awaite
       }
 
       case 'scan_large_files': {
+        if (args.volume_only === true) {
+          const volume = volumeStatus(workspacePath);
+          return { name, args, result: JSON.stringify(volume ?? { state: 'unknown' }), error: !volume };
+        }
         try {
           const dir = args.path ? resolveAllowedWorkspacePath(String(args.path), { requireDirectory: true }).absPath : workspacePath;
           const minBytes = Math.max(1, Number(args.min_bytes || 5_000_000));

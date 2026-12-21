@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { guardWorkspaceWrite } from '../workspace-volume';
 import { fileReadWindow, describeReadWindow } from '../../tools/file-read-window';
 import os from 'os';
 import path from 'path';
@@ -566,13 +567,16 @@ function resolveAllowedWorkspacePath(relPath: string, opts: { requireFile?: bool
 	    const resolved = resolveAllowedWorkspacePath(relPath, opts);
 	    return { absPath: resolved.absPath, normalizedRel: resolved.normalizedRel };
 	  }
-  function snapshotPreMutation(target: { absPath: string; normalizedRel?: string; displayPath?: string }, operation: string) {
-    return toSnapshotRef(createWorkspaceSnapshot({
+  function snapshotPreMutation(target: { absPath: string; normalizedRel?: string; displayPath?: string }, operation: string, incoming?: number) {
+    if (incoming !== undefined) guardWorkspaceWrite(workspacePath, target.absPath, incoming);
+    const snapshot = createWorkspaceSnapshot({
       workspacePath,
       targetPath: target.absPath,
       displayPath: target.displayPath || target.normalizedRel,
       operation,
-    }));
+    });
+    if (incoming !== undefined && (!snapshot || snapshot.capped)) throw Error('Write stopped: a complete Undo snapshot could not be created.');
+    return toSnapshotRef(snapshot);
   }
   function withWorkspaceSnapshots<T extends ToolResult>(result: T, snapshots: Array<ReturnType<typeof snapshotPreMutation>>): T {
     const refs = snapshots.map(ref => sealSnapshot(workspacePath, ref)).filter(Boolean);
