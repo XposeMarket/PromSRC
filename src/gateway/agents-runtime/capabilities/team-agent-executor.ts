@@ -425,7 +425,7 @@ export const teamAgentCapabilityExecutor: CapabilityExecutor = {
           if (args.confirm !== true) {
             return { name, args, result: 'delete_agent requires confirm=true because this permanently deletes the subagent, workspace files, stored chat, schedules, and team membership.', error: true };
           }
-          const result = deleteAgentCompletely({
+          const result = await deleteAgentCompletely({
             agentId,
             cronScheduler: deps.cronScheduler,
             broadcastTeamEvent: deps.broadcastTeamEvent,

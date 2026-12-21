@@ -2396,6 +2396,7 @@ function _mobileHistoryForServer(thread = _activeMobileThread()) {
       return {
         ...clone,
         role: _mobileRoleToServerRole(msg.role),
+        clientRequestId: msg._clientRequestId || msg.clientRequestId || undefined,
         content,
         body,
         timestamp: Number(msg.timestamp) || Date.now(),

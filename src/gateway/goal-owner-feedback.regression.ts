@@ -73,7 +73,27 @@ async function main() {
     assert.equal(g.recordMainChatGoalContinuationBoundary(other,otherId,{successfulToolCalls:1,meaningfulToolCalls:1,failedToolCalls:0}).shouldContinue,false);
     assert.equal(g.snapshotMainChatGoal(sid)?.status,'done');
     sessions.flushSession(other);
+    for (const mode of ['replace', 'revise', 'mixed', 'pasted', 'valid']) {
+      const key = `goal_owner_${mode}`;
+      const owner = g.handleMainChatGoalCommand(key, '/goal Verify artifact').goal!;
+      let sent = false;
+      client.chatWithThinking = async () => {
+        if (sent) return { message: { role: 'assistant', content: 'Finished checks.' } };
+        sent = true;
+        if (mode === 'replace') g.handleMainChatGoalCommand(key, '/goal New objective');
+        if (mode === 'revise') g.handleMainChatGoalCommand(key, '/goal revise Different objective');
+        const close = { id: 'close', type: 'function', function: { name: 'complete_goal', arguments: { note: 'Verified', steps_taken: ['Read digest'] } } };
+        const block = { id: 'block', type: 'function', function: { name: 'block_goal', arguments: { reason: 'Missing required remote access', missing_requirement: 'Access', attempted_alternatives: ['Local cache'] } } };
+        return { message: { role: 'assistant', content: '', tool_calls: mode === 'mixed' ? [close, block] : [mode === 'revise' ? block : close] } };
+      };
+      const result = await handleChat(g.buildMainChatGoalContinuationPrompt(owner), key, () => {},
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        mode === 'pasted' ? {} : { goalOwner: { id: owner.id, goal: owner.goal } });
+      assert.equal(g.snapshotMainChatGoal(key)?.status, mode === 'valid' ? 'done' : 'active', mode);
+      if (mode === 'replace' || mode === 'revise') assert.equal(result.toolResults?.length, 0, mode);
+      else assert.equal(result.toolResults?.[0]?.error === true, mode !== 'valid', mode);
+    }
     console.log('goal owner feedback, denial record, isolation, stale ID, completion persistence and blocker: PASS');
-  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+  } finally { fs.rmSync(root,{recursive:true,force:true,maxRetries:5}); }
 }
 main().then(() => process.exit(0), e => { console.error(e); process.exit(1); });

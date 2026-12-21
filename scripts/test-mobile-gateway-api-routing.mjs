@@ -61,6 +61,17 @@ async function run() {
     'generated API client must remain in sync with canonical source',
   );
 
+  const deletes = loadApiForTest();
+  deletes.API = 'https://gateway.example';
+  const budgets = [];
+  deletes.setTimeout = (_, ms) => budgets.push(ms);
+  deletes.clearTimeout = () => {};
+  deletes.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  for (const path of ['/api/agents/test', '/api/teams/test']) {
+    await assert.rejects(deletes.__api.api(path, { method: 'DELETE' }), /Failed to fetch/);
+  }
+  assert.deepEqual(budgets, [180000, 180000], 'one extended attempt per roster deletion, never replayed');
+
   const ctx = loadApiForTest();
   const calls = [];
   ctx.fetch = async (url, options) => {

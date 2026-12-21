@@ -86,7 +86,7 @@ import {
 } from '../features/chat/questions/desktop-question-view.js';
 import { restoreCheckpointTimeline } from '../features/chat/runtime/checkpoint-timeline.js';
 import { normalizeRecoveredTraceEntries, normalizeRecoveredTraceEntry } from '../features/chat/runtime/recovered-trace.js';
-import { appendChatSteerWorkflowSplit as appendChatSteerWorkflowSplitRuntime, appendRemoteChatSteer, steerAttachmentsToPreviews } from '../features/chat/runtime/chat-steer-events.js';
+import { latestStreamSteer, continuationFrames, appendChatSteerWorkflowSplit as appendChatSteerWorkflowSplitRuntime, appendRemoteChatSteer, steerAttachmentsToPreviews } from '../features/chat/runtime/chat-steer-events.js';
 import { createQueuedPromptTools } from '../features/chat/runtime/queued-prompt.js';
 import { allocateTimelinePaneBudgets } from '../features/chat/timeline/weighted-timeline.js';
 import { createDesktopTimelineView } from '../features/chat/timeline/desktop-timeline-view.js';
@@ -13945,6 +13945,15 @@ function desktopWorkflowTraceEntriesForMessage(message) {
     });
   };
   (Array.isArray(message?.liveTraceEntries) ? message.liveTraceEntries : []).forEach((entry) => add(entry, 'info'));
+  // Old continuations can have an unsplit runtime journal alongside the
+  // correctly sliced durable trace. Don't replay that whole request again.
+  if (message?.workflowPart === 'interruption_response' && message.workflowBoundarySeq > 0
+    && message.workflowStreamId && Array.isArray(message.liveTraceEntries)
+    && message.liveTraceEntries.some(entry => String(entry?.id || '').startsWith(`trace_${message.workflowStreamId}_`))) {
+    processEntriesForMessage(message).filter(entry => entry?.streamSeq > message.workflowBoundarySeq)
+      .forEach(entry => add(entry, 'process', true));
+    return out;
+  }
   processEntriesForMessage(message).forEach((entry) => add(entry, 'process', true));
   const bodyEntries = Array.isArray(message?.body?.processEntries) ? message.body.processEntries : [];
   bodyEntries.forEach((entry) => add(entry, 'process', true));
@@ -46428,11 +46437,12 @@ async function catchUpMainChatStream(sessionId, options = {}) {
     const events = Array.isArray(data?.events) ? data.events : [];
     // Hydration is one transaction. Replaying each frame through renderProgressPanel
     // used to repeatedly rebuild the same active turn before its first paint.
-    events.forEach((frame) => applyMainChatStreamFrame(sid, frame, { recovery: options.recovery === true, suppressRender: true }));
+    const steer = latestStreamSteer(sess?.history, streamId);
+    continuationFrames(events, steer).forEach((frame) => applyMainChatStreamFrame(sid, frame, { recovery: options.recovery === true, suppressRender: true }));
     const recoveredState = data.active && options.recovery && !desktopSessionHasLocalSseTurn(sid)
       && (!streamId || window._mainChatStreamActiveIdBySession?.[sid] === streamId) ? getSessionStreamState(sid) : null;
     const previousTrace = recoveredState?.liveTraceEntries;
-    if (previousTrace) recoveredState.liveTraceEntries = restoreCheckpointTimeline(previousTrace, data.run, sid);
+    if (previousTrace) recoveredState.liveTraceEntries = restoreCheckpointTimeline(previousTrace, data.run, sid, steer);
     if ((events.length || recoveredState?.liveTraceEntries !== previousTrace) && sid === window.activeChatSessionId) {
       applyStreamStateToWindow(sid);
       syncActiveSessionRunState();
@@ -46714,6 +46724,7 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
         ...(clientRequestId ? { clientRequestId } : {}),
         ...(raw.messageId ? { messageId: String(raw.messageId) } : {}),
         ...(raw.workflowGroupId ? { workflowGroupId: raw.workflowGroupId, workflowPart: raw.workflowPart } : {}),
+        ...(raw.workflowStreamId ? { workflowStreamId: raw.workflowStreamId, workflowBoundarySeq: raw.workflowBoundarySeq } : {}),
         attachmentPreviews: Array.isArray(raw.attachmentPreviews)
           ? raw.attachmentPreviews.map(sanitizeAttachmentPreviewForDurableStorage)
           : undefined,
@@ -46936,6 +46947,7 @@ function handleMainChatStreamEvent(msg = {}, options = {}) {
         sess.history.push({
           role: 'ai',
           content,
+          clientRequestId: clientRequestId || undefined,
           thinking: evt.thinking || streamState.streamingThinkingText || undefined,
           timestamp: lastUserTimestamp > 0 ? lastUserTimestamp + 1 : Date.now(),
           workStartedAt,
@@ -47117,8 +47129,9 @@ async function rebuildDesktopStreamFromReplay(sid, streamId) {
     resetMainChatStreamCursor(sid, streamId);
     (window._mainChatStreamActiveIdBySession || (window._mainChatStreamActiveIdBySession = {}))[sid] = streamId;
     try {
-      events.forEach((frame) => applyMainChatStreamFrame(sid, frame, { recovery: true, suppressRender: true }));
-      fresh.liveTraceEntries = restoreCheckpointTimeline(fresh.liveTraceEntries, data.run, sid);
+      const steer = latestStreamSteer(sess.history, streamId);
+      continuationFrames(events, steer).forEach((frame) => applyMainChatStreamFrame(sid, frame, { recovery: true, suppressRender: true }));
+      fresh.liveTraceEntries = restoreCheckpointTimeline(fresh.liveTraceEntries, data.run, sid, steer);
     } finally {
       if (sess.processLog.length > logLength) sess.processLog.length = logLength;
       if (sess.history.length > historyLength) sess.history.length = historyLength;
@@ -47169,10 +47182,11 @@ wsEventBus.on('session_stream_snapshot', (snapshot = {}) => {
       ? prev.currentTurnStartIndex
       : inferCurrentTurnProcessStartIndex(sess);
     state.turnStartedAt = Number(prev?.turnStartedAt || getSessionLastMessageAt(sess) || Date.now());
-    state.streamingAIText = String(snapshot.text || '');
-    state.streamingThinkingText = String(snapshot.thinking || '');
+    const steer = latestStreamSteer(sess.history, streamId);
+    state.streamingAIText = steer ? '' : String(snapshot.text || '');
+    state.streamingThinkingText = steer ? '' : String(snapshot.thinking || '');
     state.finalResponseStarted = !!state.streamingAIText;
-    for (const item of Array.isArray(snapshot.tools) ? snapshot.tools : []) {
+    for (const item of continuationFrames(Array.isArray(snapshot.tools) ? snapshot.tools : [], steer)) {
       const data = item?.data || {};
       const action = String(data.action || data.name || data.event?.name || '').trim();
       if (!action) continue;
@@ -47185,7 +47199,7 @@ wsEventBus.on('session_stream_snapshot', (snapshot = {}) => {
         applyToolActivityToStreamState(state, 'result', { ...payload, ok: data.status !== 'error' });
       }
     }
-    if (snapshot.summary) setDesktopLiveProgressNarration(state, String(snapshot.summary),
+    if (!steer && snapshot.summary) setDesktopLiveProgressNarration(state, String(snapshot.summary),
       (type, text, options) => appendLiveTraceToStreamState(state, type, text, options), { source: 'reasoning_summary', replace: true });
     const cursors = window._mainChatStreamLastSeqBySession || (window._mainChatStreamLastSeqBySession = {});
     cursors[sid] = { ...(cursors[sid] || {}), [streamId]: seq };

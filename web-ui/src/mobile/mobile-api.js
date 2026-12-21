@@ -537,8 +537,7 @@ export async function loadMobileQuestions(status = 'pending', sessionId = '') {
 
 /** Aggregated items blocked on the user (GET /api/needs-you). */
 export async function loadMobileNeedsYou() {
-  const r = await mfetch('/api/needs-you');
-  return Array.isArray(r?.items) ? r.items : [];
+  return mfetch('/api/needs-you?history=1');
 }
 
 /** Cancels a pending Prometheus question through the same cancel endpoint chat uses. */
