@@ -1,5 +1,6 @@
-import { requireProtectedOwner } from './secure-access.router';
+import { requireProtectedOwner, ownerSurfaceState, secureInputTransportAllowed } from './secure-access.router';
 import { requirePluginSetup } from './plugin-setup-access';
+import { validCacheBudget } from '../browser/storage-controls';
 import { nativeAppSetup } from '../../connections/native-app-setup';
 import { getConnectionRuntime as getPluginConnectRuntime } from '../../connections/runtime';
 import { setPluginCredentialState } from '../../security/plugin-credential-state';
@@ -435,6 +436,19 @@ router.post('/api/usage/reset-credits/consume', async (req, res) => {
     res.status(500).json({ success: false, error: err?.message || String(err) });
   }
 });
+router.get('/api/settings/managed-cache', requireGatewayAuth, (req, res) => {
+  const value = getConfig().getConfig().managedChromeCacheMiB;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ mib: validCacheBudget(value) ? value : 0, editable: ownerSurfaceState(req).canApprove });
+});
+router.post('/api/settings/managed-cache', requireGatewayAuth, (req, res) => {
+  if (!secureInputTransportAllowed(req) || !ownerSurfaceState(req).canApprove) { res.sendStatus(403); return; }
+  const mib = req.body?.mib;
+  if (!validCacheBudget(mib)) { res.sendStatus(400); return; }
+  getConfig().updateConfig({ managedChromeCacheMiB: mib });
+  res.json({ mib });
+});
+
 // GET /api/settings/usage-budgets - manual monthly token budgets per provider.
 router.get('/api/settings/usage-budgets', (_req, res) => {
   try {

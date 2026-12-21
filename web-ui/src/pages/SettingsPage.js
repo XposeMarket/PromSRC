@@ -6171,6 +6171,35 @@ function wireProblemReports() {
 // Each rebuilt page reports its unsaved changes; the bar at the bottom of the
 // settings column saves or discards them through that page's existing code.
 import { createReadingController } from '../settings/reading.js';
+async function loadManagedCache() {
+  const select = document.getElementById('settings-managed-cache');
+  const status = document.getElementById('managed-cache-status');
+  if (!select || select.dataset.busy) return;
+  const hint = 'Soft limit on next launch. Keeps sign-ins and personal Chrome unchanged.';
+  const endpoint = '/api/settings/managed-cache';
+  select.disabled = true;
+  select.dataset.busy = '1';
+  try {
+    const current = await api(endpoint);
+    let saved = String(current.mib);
+    select.value = saved;
+    if (!current.editable) { status.textContent = 'Change this on the desktop app or an owner-paired phone.'; return; }
+    status.textContent = hint;
+    select.disabled = false;
+    select.onchange = async () => {
+      select.disabled = true;
+      select.dataset.busy = '1';
+      try {
+        const result = await api(endpoint, { method: 'POST', body: JSON.stringify({ mib: Number(select.value) }), singleAttempt: true });
+        saved = String(result.mib);
+        status.textContent = 'Saved. ' + hint;
+      } catch { status.textContent = 'Could not save. Use a verified owner device.'; }
+      finally { select.value = saved; select.disabled = false; delete select.dataset.busy; }
+    };
+  } catch { status.textContent = 'Unavailable. Reopen Storage to retry.'; }
+  finally { delete select.dataset.busy; }
+}
+
 const SETTINGS_PAGE_CONTROLLERS = {
   models: { changes: modelsChanges, note: modelsSaveNote, save: saveModelsPage, discard: discardModelsPage },
   pairing: createFieldPageController('settings-panel-pairing', {
@@ -6186,7 +6215,7 @@ const SETTINGS_PAGE_CONTROLLERS = {
     reload: () => loadCredFields(),
   }),
   system: { wire: () => wireKit(document.getElementById('settings-panel-system')), changes: () => [] },
-  storage: { changes: () => [] },
+  storage: { wire: () => loadManagedCache(), changes: () => [] },
   diagnostics: { wire: wireProblemReports, changes: () => [] },
   developer: { changes: () => [] },
   chat: combineChatSettings(createFieldPageController('settings-panel-chat', {
