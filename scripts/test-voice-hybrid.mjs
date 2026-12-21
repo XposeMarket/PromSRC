@@ -45,6 +45,24 @@ assert.equal(state.events.length,before);
 assert.equal(bridge.pendingDynamicToolRequests.has('10'),false);
 emit('transcript/done',{role:'user',text:'Wake up'});
 assert.deepEqual(state.events.filter(e=>e.params.managedInput).map(e=>e.params.text),['Check Dow','A','Actually B','Wake up']);
+const handoff = text => emit('itemAdded',{item:{type:'handoff_request',input_transcript:text}});
+const final = text => emit('transcript/done',{role:'user',text});
+emit('transcript/delta',{role:'user',delta:'Look up A'});
+handoff('Look up A');
+final('Actually B');
+handoff('Actually B');
+const bEvent = state.events.findLast(e=>e.params.managedInput);
+for (const turnId of ['late-A','ambiguous-B']) {
+  start(turnId);
+  bridge.captureDynamicToolRequest(11,{threadId:'t',turnId,callId:turnId,tool:'voice_lookup',arguments:{operation:'search',query:'A'}});
+  assert.equal(bridge.claimLookup('b','chat','11',`spoken:bridge:t:${bEvent.id}`),undefined);
+  assert.equal(state.events.some(e=>e.params.requestId==='11'),false);
+}
+final('Look up A');
+assert.deepEqual(state.events.filter(e=>e.params.managedInput).slice(-3).map(e=>e.params.text),['Look up A','Actually B','Look up A']);
+handoff('Look up A'); start('fresh');
+bridge.captureDynamicToolRequest(12,{threadId:'t',turnId:'fresh',callId:'fresh',tool:'voice_lookup',arguments:{operation:'search',query:'A'}});
+assert.equal(bridge.claimLookup('b','chat','12',`spoken:bridge:t:${state.events.findLast(e=>e.params.managedInput).id}`).transcript,'Look up A');
 const desktop = readFileSync('web-ui/src/pages/ChatPage.js','utf8');
 const functions = desktop.slice(desktop.indexOf('function ensureRealtimeAgentChatTurn('),desktop.indexOf('function appendRealtimeAgentChatMessage('));
 const session = {history:[{role:'user',content:'Check Dow'}]};

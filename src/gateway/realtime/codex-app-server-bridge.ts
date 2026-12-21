@@ -73,6 +73,7 @@ type BridgeSessionState = {
   inputText?: string;
   syntheticFinal?: string;
   pendingSpeech?: number;
+  ambiguousStarts?: number;
   delegated?: { speech: number; turn: string };
   lastLookup?: number;
   events: CodexRealtimeBridgeEvent[];
@@ -472,6 +473,15 @@ export class CodexAppServerBridge {
     });
   }
 
+  private supersedeSpeech(session: BridgeSessionState): void {
+    session.syntheticFinal = undefined;
+    session.delegated = undefined;
+    if (session.pendingSpeech) {
+      session.ambiguousStarts = 1;
+      session.pendingSpeech = undefined;
+    }
+  }
+
   private captureRealtimeEvent(method: string, params: any): void {
     // v3 emits transcript notifications as well as client-managed handoff and
     // item events. Keep the bounded event tail for all of them so the browser
@@ -479,6 +489,11 @@ export class CodexAppServerBridge {
     if (method === 'turn/started') {
       const session = [...this.sessions.values()].find(s => s.threadId === params?.threadId);
       if (session?.lookupEnabled) {
+        if (session.ambiguousStarts) {
+          session.ambiguousStarts--;
+          session.delegated = undefined;
+          return;
+        }
         const turn = params?.turn?.id;
         session.delegated = session.pendingSpeech && turn ? { speech: session.pendingSpeech, turn } : undefined;
         session.pendingSpeech = undefined;
@@ -500,27 +515,32 @@ export class CodexAppServerBridge {
     if (session?.managed) {
       if (method === 'thread/realtime/transcript/delta' && params.role === 'user') {
         session.inputText = ((session.inputText || '') + params.delta).slice(-12000);
-        session.pendingSpeech = session.delegated = undefined;
+        this.supersedeSpeech(session);
       }
       if (params.item?.type === 'handoff_request' && session.inputText?.trim() &&
           session.inputText.trim() === params.item.input_transcript?.trim()) {
         const text = session.inputText.trim();
-        session.syntheticFinal = undefined;
         this.captureRealtimeEvent('thread/realtime/transcript/done', { threadId, role: 'user', text });
         session.syntheticFinal = text;
         event.id = this.nextRealtimeEventId++;
       }
       if (params.item?.type === 'handoff_request') {
         const speech = [...session.events].reverse().find(e => e.method.endsWith('/transcript/done') && e.params.role === 'user');
-        session.pendingSpeech = !session.inputText && speech?.params.text?.trim() === params.item.input_transcript?.trim() ? speech?.id : undefined;
+        // V3 has no handoff ID on turn/started. Never guess which of two
+        // outstanding handoffs started first, even if the newer one matches.
+        const origin = !session.inputText && speech?.params.text?.trim() === params.item.input_transcript?.trim() ? speech?.id : undefined;
+        if (session.ambiguousStarts || !origin) {
+          session.ambiguousStarts = (session.ambiguousStarts || (session.pendingSpeech ? 1 : 0)) + 1;
+          session.pendingSpeech = undefined;
+        } else session.pendingSpeech = origin;
       }
       if (method === 'thread/realtime/transcript/done' && params.role === 'user') {
-        if (session.syntheticFinal && session.syntheticFinal === params.text?.trim() && session.inputText?.trim() !== session.syntheticFinal) {
+        if (session.syntheticFinal && session.syntheticFinal === params.text?.trim()) {
           session.syntheticFinal = undefined;
           return;
         }
         session.inputText = '';
-        session.pendingSpeech = session.delegated = undefined;
+        this.supersedeSpeech(session);
         event.params = { ...params, managedInput: true };
       }
     }
