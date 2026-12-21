@@ -79,3 +79,10 @@
 .pm-team-tile .work-line { color:var(--pm-muted); }
 .pm-team-tile .work-line-0 { color:var(--pm-text); }
 .pm-team-grid .pm-team-tile.is-roster-working .pm-pill { display:none; }
+
+.roster-entry { position:relative; display:grid; min-width:0; }
+:is(#teams-canvas,#subagents-canvas) .roster-entry { width:min(100%,218px); }
+.roster-entry:has(> [hidden]) { display:none; }
+.roster-delete { position:absolute; top:4px; right:4px; display:grid; place-items:center; width:32px; height:32px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--muted); cursor:pointer; }
+.pm-team-grid .roster-delete { top:0; right:0; width:44px; height:44px; color:var(--pm-muted); }
+.roster-entry .roster-delete:is(:hover,:focus-visible) { color:var(--pm-red,var(--danger,var(--text))); background:color-mix(in srgb,currentColor 10%,transparent); }

@@ -105,7 +105,8 @@ const SUBAGENT_STATUS_PILL = {
   failed:    { label: 'failed',    cls: 'orange' },
 };
 
-import { rosterCopy } from '../components/roster-work.js';
+import { deleteRosterAgent } from './mobile-api.js';
+import { rosterCopy, addRosterDelete } from '../components/roster-work.js';
 function _subagentTileHtml(a) {
   const pill = SUBAGENT_STATUS_PILL[a.status] || SUBAGENT_STATUS_PILL.idle;
   return `
@@ -185,7 +186,11 @@ export async function renderSubagentsPage(page, { navigate } = {}) {
       ${previewHtml}
     `;
     filterRoster();
-    body.querySelectorAll('[data-subagent]').forEach(btn => {
+    body.querySelectorAll('[data-subagent]').forEach((btn, i) => {
+      addRosterDelete(btn, 'subagent', agents[i], async id => {
+        await deleteRosterAgent(id);
+        if (body.isConnected) await paint({ force: true });
+      });
       btn.addEventListener('click', () => navigate?.(`#mobile/subagents/${btn.getAttribute('data-subagent')}`));
     });
     body.querySelectorAll('[data-go]').forEach(btn => {

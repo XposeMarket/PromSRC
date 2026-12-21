@@ -2541,7 +2541,7 @@ function hashStr(s) {
 }
 
 
-import { rosterCopy } from '../components/roster-work.js';
+import { rosterCopy, addRosterDelete, rosterDeletePrompt } from '../components/roster-work.js';
 function renderTeamsCanvas() {
   const canvas = document.getElementById('teams-canvas');
   if (!canvas) return;
@@ -2583,6 +2583,10 @@ function renderTeamsCanvas() {
         <div style="font-size:10px;color:var(--muted);font-weight:600">${agentCount} agent${agentCount !== 1 ? 's' : ''}${isPaused ? ' · paused' : ''}</div>
       </div>`;
   }).join('');
+  canvas.querySelectorAll('.team-house-wrap').forEach((tile, i) => {
+    const team = teamsData[i];
+    addRosterDelete(tile, 'team', team, () => removeConfirmedTeam(team));
+  });
 }
 
 // --- Popover -----------------------------------------------------------------
@@ -5300,14 +5304,14 @@ async function resumeTeam(teamId) {
 
 async function deleteTeam(teamId) {
   const team = teamsData.find(t => t.id === teamId);
-  if (!team) return;
-  const agentCount = (team.subagentIds || []).length;
-  const agentNote = agentCount > 0
-    ? `\n\nThis will permanently delete ${agentCount} subagent${agentCount !== 1 ? 's' : ''} and all their files.`
-    : '';
-  if (!confirm(`Delete team "${team.name}"?${agentNote}\n\nThis cannot be undone.`)) return;
+  if (team && confirm(rosterDeletePrompt('team', team))) await removeConfirmedTeam(team);
+}
+
+async function removeConfirmedTeam(team) {
+  const teamId = team.id;
+  hideHousePopover();
   try {
-    const result = await api(`/api/teams/${teamId}`, { method:'DELETE' });
+    const result = await api(`/api/teams/${encodeURIComponent(teamId)}`, { method:'DELETE' });
     if (activeTeamId === teamId) closeTeamBoard();
     await refreshTeams();
     const deleted = result.deletedAgents?.length || 0;

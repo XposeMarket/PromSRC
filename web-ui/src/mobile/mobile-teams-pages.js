@@ -64,7 +64,7 @@ import {
 import { renderAgentModelPicker as _renderAgentModelPicker, agentModelPickerHydrate, registerAgentModelPickerOnSaved } from '../components/agent-model-picker.js';
 
 /* ---------------- TEAMS OVERVIEW ---------------- */
-import { rosterCopy } from '../components/roster-work.js';
+import { rosterCopy, addRosterDelete, rosterDeletePrompt } from '../components/roster-work.js';
 function teamTileHtml(t) {
   return `
     <button class="pm-team-tile ${t.running ? 'is-roster-working' : ''}" data-team="${t.id}">
@@ -150,7 +150,11 @@ export async function renderTeamsPage(page, { navigate }) {
       ${previewHtml}
     `;
     filterRoster();
-    body.querySelectorAll('[data-team]').forEach(btn => {
+    body.querySelectorAll('[data-team]').forEach((btn, i) => {
+      addRosterDelete(btn, 'team', teams[i].roster, async id => {
+        await deleteTeam(id);
+        if (body.isConnected) await paint({ force: true });
+      });
       btn.addEventListener('click', () => navigate(`#mobile/teams/${btn.getAttribute('data-team')}`));
     });
     body.querySelectorAll('[data-go]').forEach(btn => {
@@ -397,7 +401,7 @@ export async function renderTeamDetailPage(page, { teamId, navigate, initialTab 
       } else if (act === 'chat') {
         navigate(`#mobile/teams/${encodeURIComponent(teamId)}/chat`);
       } else if (act === 'delete') {
-        if (!window.confirm(`Delete team "${t.name}"? This cannot be undone.`)) return;
+        if (!window.confirm(rosterDeletePrompt('team', t))) return;
         try {
           await _action(btn, () => deleteTeam(teamId), 'Team deleted');
           invalidateTeamsCache();
