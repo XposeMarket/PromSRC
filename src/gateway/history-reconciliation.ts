@@ -211,6 +211,11 @@ function sameAssistantReply(candidate: any, serverMessage: any): boolean {
 function mergeHistoryMetadataFromPrior(raw: any, prior: any): any {
   if (!prior || typeof prior !== 'object' || !raw || typeof raw !== 'object') return raw;
   const next: any = { ...raw };
+  // Collapsing the steer presentation must not erase the durable split on sync.
+  if (prior.role === 'user' && prior.messageId && prior.messageId === raw.messageId
+    && String(prior.messageId).startsWith('chat-steer:') && prior.workflowStreamId) {
+    for (const key of ['workflowStreamId', 'workflowBoundarySeq', 'workflowGroupId', 'workflowPart', 'steerEventId']) next[key] = prior[key];
+  }
   if ((!Array.isArray(next.processEntries) || next.processEntries.length === 0)
     && Array.isArray(prior.processEntries) && prior.processEntries.length) next.processEntries = prior.processEntries;
   if ((!Array.isArray(next.liveTraceEntries) || next.liveTraceEntries.length === 0)
@@ -837,6 +842,27 @@ export function dropIdentitylessUserEchoes(history: any[]): any[] {
  * that are clearly older than the user turn they follow back to their
  * chronological slot. Only acts on rows that are provably misplaced.
  */
+// Older observers saved an anonymous second final beside the authoritative one.
+// Never match globally by text/time or transfer a task binding onto a client row.
+function adjacentFinalEcho(user: any, left: any, right: any): any | null {
+  if (user?.role !== 'user' || turnRole(left) !== 'assistant' || turnRole(right) !== 'assistant') return null;
+  const [saved, copy] = left.taskTurnRuntimeId ? [left, right] : [right, left];
+  const stream = saved.taskTurnStreamId;
+  if (!stream || !saved.taskTurnRuntimeId || copy.taskTurnRuntimeId || copy.taskTurnStreamId
+    || copy.messageId || copy.id || requestIdOf(copy) || copy.workflowGroupId || copy.eventId
+    || copy.messageKind || saved.messageKind || copy.goalId || saved.goalId || copy.channel === 'system'
+    || saved.channel === 'system' || !turnText(saved) || saved.content !== copy.content) return null;
+  const steer = saved.workflowPart === 'interruption_response' && saved.workflowStreamId === stream
+    && user.workflowStreamId === stream && String(user.messageId || '').startsWith('chat-steer:');
+  if (!steer && (saved.workflowPart || user.taskTurnRuntimeId !== saved.taskTurnRuntimeId || user.taskTurnStreamId !== stream)) return null;
+  const traceMatch = Array.isArray(copy.liveTraceEntries) && Array.isArray(saved.liveTraceEntries)
+    && copy.liveTraceEntries.some((entry: any) => String(entry?.id || '').startsWith(`trace_${stream}_`)
+      && saved.liveTraceEntries.some((original: any) => original?.id === entry.id));
+  if (!traceMatch && !(saved.workStartedAt > 0 && saved.workStartedAt === copy.workStartedAt)) return null;
+  if (!(saved.workEndedAt > 0 && Math.abs(saved.workEndedAt - copy.workEndedAt) < 3000)) return null;
+  return collapseKeepingBinding(saved, copy);
+}
+
 export function repairReappendedAssistantRows(history: any[]): any[] {
   if (!Array.isArray(history) || history.length < 3) return history;
   const isAssistant = (m: any) => m?.role === 'assistant' || m?.role === 'ai';
@@ -844,6 +870,12 @@ export function repairReappendedAssistantRows(history: any[]): any[] {
   let changed = false;
   const out: any[] = [];
   for (const message of history) {
+    const final = adjacentFinalEcho(out[out.length - 2], out[out.length - 1], message);
+    if (final) {
+      out[out.length - 1] = final;
+      changed = true;
+      continue;
+    }
     const body = String(message?.content || '').trim();
     if (isAssistant(message) && body.length >= 20 && !/^Error:/.test(body)) {
       // Equal long answers are one re-appended row only when neither is bound to a

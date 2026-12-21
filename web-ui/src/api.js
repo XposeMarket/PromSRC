@@ -43,33 +43,24 @@ function assertRemoteMobileGatewayTarget(target) {
 
 function buildApiCandidateUrls(path) {
   const rawPath = String(path || '');
-  const candidates = [];
-  const pushCandidate = (url) => {
-    if (!url || candidates.includes(url)) return;
-    candidates.push(url);
-  };
+  const isApi = rawPath.startsWith('/api/');
 
   // The mobile multi-gateway shell sets an explicit target before loading or
   // mutating gateway-owned data. Never fall back to this PWA's original API
   // origin while a different computer is selected: doing so can read or write
   // the wrong Prometheus instance with the wrong device grant.
   const mobileTarget = getMobileGatewayRequestContext();
-  if (mobileTarget?.remote && rawPath.startsWith('/api/')) {
+  if (mobileTarget?.remote && isApi) {
     assertRemoteMobileGatewayTarget(mobileTarget);
-    pushCandidate(mobileTarget.origin.replace(/\/$/, '') + rawPath);
-    return candidates;
+    return [mobileTarget.origin + rawPath];
   }
 
-  pushCandidate(API + rawPath);
-
-  if (rawPath.startsWith('/api/')) {
-    try {
-      const origin = String(window.location?.origin || '').trim();
-      if (API && /^https?:/i.test(origin)) pushCandidate(origin.replace(/\/$/, '') + rawPath);
-    } catch {}
-  }
-
-  return candidates;
+  const primary = API + rawPath;
+  if (!primary) throw new Error('Request failed');
+  const origin = window.location?.origin;
+  return API && isApi && /^https?:/i.test(origin) && origin !== API
+    ? [primary, origin + rawPath]
+    : [primary];
 }
 
 function shouldRetryApiRequest(err) {
@@ -95,8 +86,8 @@ function getDedupeKey(path, opts) {
 async function apiRequest(path, opts = {}) {
   assertSafeChatRequest(path, opts.body);
   const candidates = buildApiCandidateUrls(path);
-  let lastError = null;
-  const timeoutMs = Number(opts.timeoutMs || 10000);
+  const rosterDelete = opts.method === 'DELETE' && /^\/api\/(agents|teams)\/[^/?]+$/.test(path);
+  const timeoutMs = Number(opts.timeoutMs || (rosterDelete ? 180000 : 10000));
   const { timeoutMs: _timeoutMs, dedupe: _dedupe, singleAttempt, ...fetchOpts } = opts;
   const parentSignal = fetchOpts.signal;
   const body = fetchOpts.body;
@@ -108,7 +99,7 @@ async function apiRequest(path, opts = {}) {
     && !(body instanceof URLSearchParams);
   if (shouldStringifyBody) fetchOpts.body = JSON.stringify(body);
 
-  for (let index = 0; index < candidates.length; index++) {
+  for (const url of candidates) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const onParentAbort = () => controller.abort();
@@ -134,7 +125,7 @@ async function apiRequest(path, opts = {}) {
         if (error?.code === 'REMOTE_EXECUTION_NOT_ENABLED' || error?.code === 'GATEWAY_NOT_PAIRED') throw error;
       }
       const mergedHeaders = { 'Content-Type': 'application/json', ...pairingHeader, ...(fetchOpts.headers || {}) };
-      const r = await fetch(candidates[index], {
+      const r = await fetch(url, {
         ...fetchOpts,
         headers: mergedHeaders,
         signal: controller.signal,
@@ -146,15 +137,14 @@ async function apiRequest(path, opts = {}) {
       return r.json();
     } catch (err) {
       if (parentSignal?.aborted) throw err;
-      lastError = err?.name === 'AbortError' ? new Error('Request timed out') : err;
-      if (singleAttempt || !shouldRetryApiRequest(err) || index === candidates.length - 1) throw lastError;
+      if (rosterDelete || singleAttempt || url === candidates.at(-1) || !shouldRetryApiRequest(err)) {
+        throw err?.name === 'AbortError' ? new Error('Request timed out') : err;
+      }
     } finally {
       clearTimeout(timeout);
       parentSignal?.removeEventListener?.('abort', onParentAbort);
     }
   }
-
-  throw lastError || new Error('Request failed');
 }
 
 /** Keep failed API responses actionable without leaking whole JSON payloads. */
