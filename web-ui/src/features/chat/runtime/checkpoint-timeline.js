@@ -10,11 +10,12 @@ function rowKey(entry) {
 // The checkpoint has the ordered public journal, including pre-restart work.
 // Frame replay has richer tool details but does not retain token-level narration.
 // Use shared rows as anchors; never substitute checkpoint copies for live rows.
-export function restoreCheckpointTimeline(live, run, sessionId) {
+export function restoreCheckpointTimeline(live, run, sessionId, steer = null) {
   const records = run?.checkpoint?.processEntries;
   if (run?.sessionId !== sessionId || !Array.isArray(records) || !records.length) return live;
   const journal = [];
   for (const row of normalizeRecoveredTraceEntries(records.filter(entry => {
+    if (steer && !(Number(entry?.streamSeq) > Number(steer.workflowBoundarySeq))) return false;
     const hidden = [entry?.visibility, entry?.extra?.visibility].some(value =>
       ['private', 'internal'].includes(String(value || '').trim().toLowerCase()));
     return !hidden && entry?.extra?.source !== 'direct_response';

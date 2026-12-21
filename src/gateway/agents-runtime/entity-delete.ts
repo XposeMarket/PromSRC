@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { getConfig } from '../../config/config';
 import { sanitizeAgentId } from '../agents/agent-normalize';
@@ -33,7 +34,40 @@ export interface DeleteTeamResult {
   error?: string;
 }
 
-function safeRemoveDir(resolvedDir: string, allowedSuffixes: string[], rootHints: string[]): boolean {
+// Keep roster updates synchronous. Detach each validated path before yielding so
+// a replacement with the same id can never be swept up by the old cleanup.
+type Detach = (target: string) => void;
+async function withCleanup<T>(mutate: (detach: Detach) => T): Promise<T> {
+  const pending: string[] = [];
+  let incomplete = false;
+  const detach = (target: string) => {
+    const retired = path.join(path.dirname(target), `.deleting-${randomUUID()}`);
+    try {
+      fs.renameSync(target, retired);
+      // The parent now owns these paths. Never revisit them under a recreated team.
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (pending[i].startsWith(target + path.sep)) pending.splice(i, 1);
+      }
+      pending.push(retired);
+    } catch {
+      incomplete = true;
+      throw new Error('Cannot detach workspace');
+    }
+  };
+  let result: T;
+  try {
+    result = mutate(detach);
+  } finally {
+    for (const retired of pending) {
+      try { await fs.promises.rm(retired, { recursive: true, force: true, maxRetries: 3 }); }
+      catch { incomplete = true; }
+    }
+  }
+  if (incomplete) throw new Error('Roster updated, but some files could not be removed. Refresh before continuing.');
+  return result;
+}
+
+function safeRemoveDir(detach: Detach, resolvedDir: string, allowedSuffixes: string[], rootHints: string[]): boolean {
   const resolved = path.resolve(resolvedDir);
   const normalized = resolved.replace(/\\/g, '/').toLowerCase();
   const allowed = allowedSuffixes.some((suffix) => normalized.endsWith(suffix.toLowerCase()));
@@ -42,7 +76,7 @@ function safeRemoveDir(resolvedDir: string, allowedSuffixes: string[], rootHints
     return normalized === normalizedRoot || normalized.startsWith(`${normalizedRoot}/`);
   });
   if (!allowed || !underKnownRoot || !fs.existsSync(resolved)) return false;
-  fs.rmSync(resolved, { recursive: true, force: true });
+  detach(resolved);
   return true;
 }
 
@@ -70,7 +104,7 @@ function subagentCandidateDirs(agentId: string, agentEntry?: any): Set<string> {
   return dirs;
 }
 
-function removeSubagentFiles(agentId: string, agentEntry?: any): string[] {
+function removeSubagentFiles(detach: Detach, agentId: string, agentEntry?: any): string[] {
   const cfgWorkspace = getConfig().getWorkspacePath() || process.cwd();
   const configDir = (getConfig() as any).getConfigDir?.() || path.join(cfgWorkspace, '.prometheus');
   const rootHints = [cfgWorkspace, configDir, process.cwd()];
@@ -83,7 +117,7 @@ function removeSubagentFiles(agentId: string, agentEntry?: any): string[] {
   for (const dir of subagentCandidateDirs(agentId, agentEntry)) {
     try {
       const resolved = path.resolve(dir);
-      if (safeRemoveDir(resolved, safeSuffixes, rootHints)) removed.push(resolved);
+      if (safeRemoveDir(detach, resolved, safeSuffixes, rootHints)) removed.push(resolved);
     } catch {}
   }
   return removed;
@@ -103,6 +137,7 @@ function removeSubagentFiles(agentId: string, agentEntry?: any): string[] {
  * never cause that agent to be deleted.
  */
 function deleteTeamManagerAgent(
+  detach: Detach,
   team: { id: string; managerAgentId?: string; subagentIds?: string[] },
   cronScheduler?: any,
 ): { agentId?: string; removedPaths: string[]; deletedScheduledJobs: number } {
@@ -132,12 +167,13 @@ function deleteTeamManagerAgent(
   ));
   if (usedElsewhere) return none;
 
-  const result = deleteAgentCompletely({ agentId: managerId, cronScheduler, updateTeamMembership: false });
+  const result = removeAgent(detach, { agentId: managerId, cronScheduler, updateTeamMembership: false });
   if (!result.success) return none;
   return { agentId: managerId, removedPaths: result.removedPaths, deletedScheduledJobs: result.deletedScheduledJobs };
 }
 
 function removeAgentFromTeams(
+  detach: Detach,
   agentId: string,
   broadcastTeamEvent?: (data: any) => void,
   cronScheduler?: any,
@@ -170,7 +206,7 @@ function removeAgentFromTeams(
     if ((team.subagentIds || []).length === 0) {
       // Last member gone: the team is deleted, so its manager goes with it
       // (same rule as deleteTeamCompletely). The team workspace is left on disk here, as before.
-      const manager = deleteTeamManagerAgent(team, cronScheduler);
+      const manager = deleteTeamManagerAgent(detach, team, cronScheduler);
       removedPaths.push(...manager.removedPaths);
       deletedScheduledJobs += manager.deletedScheduledJobs;
       deleteManagedTeam(team.id);
@@ -185,7 +221,11 @@ function removeAgentFromTeams(
   return { affectedTeams, removedPaths, deletedScheduledJobs };
 }
 
-export function deleteAgentCompletely(input: {
+export function deleteAgentCompletely(input: Parameters<typeof removeAgent>[1]) {
+  return withCleanup(detach => removeAgent(detach, input));
+}
+
+function removeAgent(detach: Detach, input: {
   agentId: string;
   cronScheduler?: any;
   broadcastTeamEvent?: (data: any) => void;
@@ -211,10 +251,10 @@ export function deleteAgentCompletely(input: {
   cm.updateConfig({ agents: nextAgents } as any);
   const membership = input.updateTeamMembership === false
     ? { affectedTeams: [] as DeleteAgentResult['affectedTeams'], removedPaths: [] as string[], deletedScheduledJobs: 0 }
-    : removeAgentFromTeams(agentId, input.broadcastTeamEvent, input.cronScheduler);
+    : removeAgentFromTeams(detach, agentId, input.broadcastTeamEvent, input.cronScheduler);
   const affectedTeams = membership.affectedTeams;
   const deletedScheduledJobs = deleteBoundSubagentJobs(input.cronScheduler, agentId) + membership.deletedScheduledJobs;
-  const removedPaths = [...removeSubagentFiles(agentId, target), ...membership.removedPaths];
+  const removedPaths = [...removeSubagentFiles(detach, agentId, target), ...membership.removedPaths];
   // Remove the live timer and persisted heartbeat override as part of deleting
   // the agent, rather than leaving a stale Settings > Heartbeat card behind.
   getHeartbeatRunnerInstance()?.unregisterAgent(agentId);
@@ -222,7 +262,7 @@ export function deleteAgentCompletely(input: {
   return { success: true, agentId, removedPaths, deletedScheduledJobs, affectedTeams };
 }
 
-function removeTeamWorkspace(teamId: string): string[] {
+function removeTeamWorkspace(detach: Detach, teamId: string): string[] {
   const removed: string[] = [];
   try {
     const workspacePath = getTeamWorkspacePath(teamId);
@@ -235,14 +275,18 @@ function removeTeamWorkspace(teamId: string): string[] {
       resolvedTeamDir !== resolvedTeamsRoot &&
       fs.existsSync(resolvedTeamDir)
     ) {
-      fs.rmSync(resolvedTeamDir, { recursive: true, force: true });
+      detach(resolvedTeamDir);
       removed.push(resolvedTeamDir);
     }
   } catch {}
   return removed;
 }
 
-export function deleteTeamCompletely(input: {
+export function deleteTeamCompletely(input: Parameters<typeof removeTeam>[1]) {
+  return withCleanup(detach => removeTeam(detach, input));
+}
+
+function removeTeam(detach: Detach, input: {
   teamId: string;
   cronScheduler?: any;
   broadcastTeamEvent?: (data: any) => void;
@@ -261,7 +305,7 @@ export function deleteTeamCompletely(input: {
 
   if (deleteAgents) {
     for (const agentId of subagentIds) {
-      const result = deleteAgentCompletely({
+      const result = removeAgent(detach, {
         agentId,
         cronScheduler: input.cronScheduler,
         broadcastTeamEvent: input.broadcastTeamEvent,
@@ -276,11 +320,11 @@ export function deleteTeamCompletely(input: {
   // The manager belongs to the team itself, so it goes even when member agents
   // are kept (delete_agents:false): its identity lives in the team directory
   // removed just below, and a manager without a team cannot run.
-  const manager = deleteTeamManagerAgent(team, input.cronScheduler);
+  const manager = deleteTeamManagerAgent(detach, team, input.cronScheduler);
   removedAgentPaths.push(...manager.removedPaths);
   deletedScheduledJobs += manager.deletedScheduledJobs;
 
-  const removedWorkspacePaths = removeTeamWorkspace(teamId);
+  const removedWorkspacePaths = removeTeamWorkspace(detach, teamId);
   const ok = deleteManagedTeam(teamId);
   if (ok) input.broadcastTeamEvent?.({ type: 'team_deleted', teamId, teamName: team.name });
 

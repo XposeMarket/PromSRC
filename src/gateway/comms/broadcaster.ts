@@ -763,7 +763,7 @@ const FOCUS_FILTERED_STREAM_EVENTS: ReadonlySet<string> = new Set([
 const SNAPSHOT_TEXT_LIMIT = 512 * 1024;
 type InFlightStream = {
   sessionId: string; turnId: string; seq: number; text: string; thinking: string;
-  tools: Array<{ type: string; data: any }>; summary: string; lastEventAt: number;
+  tools: Array<{ type: string; data: any; seq: number }>; summary: string; lastEventAt: number;
 };
 const inFlightStreams = new Map<string, InFlightStream>();
 
@@ -813,7 +813,7 @@ function rememberStreamFrame(data: any): void {
             event: event === 'model_stream_event' ? {
               type: tool, name: String(payload.event?.name || '').slice(0, 120),
             } : undefined };
-      stream.tools.push({ type: event, data: bounded });
+      stream.tools.push({ type: event, data: bounded, seq: Number(data.seq || 0) });
       if (stream.tools.length > 64) stream.tools.shift();
     }
   }
