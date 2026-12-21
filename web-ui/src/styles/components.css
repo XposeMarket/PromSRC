@@ -1607,7 +1607,7 @@ body:not(.pm-mobile-active) #chat-view > .chat-new-context-dock {
   position: relative;
   inset: auto;
   flex: 0 0 auto;
-  width: min(708px, calc(100% - 72px));
+  width: calc(var(--chat-content-max-width) - 12px);
   max-width: calc(100% - 72px);
   margin: 0 auto -18px;
   box-sizing: border-box;

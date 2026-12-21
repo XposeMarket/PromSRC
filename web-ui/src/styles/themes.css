@@ -1977,7 +1977,6 @@ body:not(.pm-mobile-active) .chat-input-area.canonical-secondary-desktop-compose
   /* Give the jump-to-message rail a real gutter instead of letting it sit on
      top of a full-width message column. */
   body:not(.pm-mobile-active):not(.side-chat-split-active) #chat-view {
-    --chat-content-max-width: 720px;
     --chat-content-inline-gutter: clamp(56px, 7cqw, 88px);
     --chat-column-width: min(var(--chat-content-max-width), calc(100% - var(--chat-content-inline-gutter) - var(--chat-content-inline-gutter)));
   }
@@ -5314,12 +5313,11 @@ body:not(.pm-mobile-active) :is(
   body:not(.pm-mobile-active) :is(#model-switcher-popover, [data-model-switcher-popover="1"]) .model-switcher-default > small { color: var(--muted); font-size: 9px; font-weight: 550; line-height: 1.25; }
 }
 
-/* Keep the final P1 layout tokens later than the legacy width refinements in
-   this file. The cascade must not widen the centered desktop track back to
-   800px after the shared token is defined above. */
+/* Grow the shared track with the available chat pane beyond 1200px,
+   not the window: opening Canvas should give that space back. */
 @media (min-width: 901px) {
   body:not(.pm-mobile-active):not(.side-chat-split-active) #chat-view {
-    --chat-content-max-width: 720px !important;
+    --chat-content-max-width: clamp(720px, 480px + 20cqw, 960px) !important;
     --chat-content-inline-gutter: clamp(56px, 7cqw, 88px) !important;
     --chat-column-width: min(var(--chat-content-max-width), calc(100% - var(--chat-content-inline-gutter) - var(--chat-content-inline-gutter))) !important;
   }
@@ -5330,13 +5328,13 @@ body:not(.pm-mobile-active) :is(
   }
 
   /* New-chat landing: the composer sits on the recessed "Directed chat" shelf
-     (min(708px, 100% - 72px), components.css). Keep it 12px wider than that
+     (components.css). Keep it 12px wider than that
      shelf at every column width, Canvas open or not, instead of inheriting the
      conversation gutters that made it narrower than the shelf and wrapped the
      placeholder. Defined as the column variable so the agent caption line
      (external-agents.css) stays aligned with the composer's left edge. */
   body:not(.pm-mobile-active):not(.side-chat-split-active) #chat-view.chat-empty:not(.desktop-voice-mode) {
-    --chat-column-width: min(720px, calc(100% - 60px)) !important;
+    --chat-column-width: min(var(--chat-content-max-width), calc(100% - 60px)) !important;
   }
 
   body:not(.pm-mobile-active) :is(.live-turn-segment, .live-turn-tool-group, .tool-activity-entry, .live-turn-tool, .live-turn-think, .live-turn-preamble, .live-turn-result, .live-turn-error) {

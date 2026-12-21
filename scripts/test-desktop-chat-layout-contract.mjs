@@ -351,10 +351,13 @@ for (const decl of [...surfaceGutterDecls, ...inlineGutterDecls]) {
     throw new Error(`Canvas-open gutters must be column-relative (cqw) with a floor <= 16px: ${decl.trim()}`);
   }
 }
-// The new-chat composer stays 12px wider than the "Directed chat" shelf
-// (min(708px, 100% - 72px)) at every column width, Canvas open or not.
-if (!/body:not\(\.pm-mobile-active\):not\(\.side-chat-split-active\) #chat-view\.chat-empty:not\(\.desktop-voice-mode\) \{\s*--chat-column-width:\s*min\(720px,\s*calc\(100% - 60px\)\)\s*!important;/.test(themes)
-  || !/#chat-view > \.chat-new-context-dock \{[\s\S]*?width:\s*min\(708px,\s*calc\(100% - 72px\)\)/.test(sourceComponents)) {
+// The conversation and landing grow with the pane, not the entire window.
+if (!themes.includes('--chat-content-max-width: clamp(720px, 480px + 20cqw, 960px)')) {
+  throw new Error('wide desktop chat must use a bounded, pane-relative track');
+}
+// Keep the Directed chat shelf inset by 6px on each side, including with Canvas.
+if (!/body:not\(\.pm-mobile-active\):not\(\.side-chat-split-active\) #chat-view\.chat-empty:not\(\.desktop-voice-mode\) \{\s*--chat-column-width:\s*min\(var\(--chat-content-max-width\),\s*calc\(100% - 60px\)\)\s*!important;/.test(themes)
+  || !/#chat-view > \.chat-new-context-dock \{[^}]*width: calc\(var\(--chat-content-max-width\) - 12px\);\s*max-width: calc\(100% - 72px\)/.test(sourceComponents)) {
   throw new Error('empty-chat composer must track the Directed chat shelf width (shelf + 12px)');
 }
 
