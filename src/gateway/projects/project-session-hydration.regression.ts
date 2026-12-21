@@ -4,7 +4,8 @@ import path from 'path';
 import { hydrateProjectSessions, type ProjectSessionSummaryLike } from './project-session-hydration';
 
 const index: Record<string, ProjectSessionSummaryLike> = {
-  renamed: { title: 'Roblox obby plan', preview: '  latest\n reply  ', messageCount: 42, createdAt: 100, lastActiveAt: 900, lastMessageAt: 880 },
+  renamed: { title: 'Roblox obby plan', preview: '  latest\n reply  ', messageCount: 42, createdAt: 100, lastActiveAt: 900, lastMessageAt: 880,
+    lastModel: { providerId: 'anthropic', model: 'claude-opus-5-5' }, chatModelRoute: { providerId: 'xai', model: 'grok-4.6' } },
   placeholder: { title: 'New chat', preview: 'hi', messageCount: 2, createdAt: 5, lastActiveAt: 50 },
   untitled: { title: '', preview: '', messageCount: 0, lastActiveAt: 70 },
   long: { title: 'Long', preview: 'x'.repeat(500), messageCount: 1 },
@@ -36,6 +37,9 @@ assert.equal(renamed.preview, 'latest reply', 'preview whitespace is collapsed')
 assert.equal(renamed.createdAt, 100);
 assert.equal(renamed.updatedAt, 900);
 assert.equal(renamed.lastMessageAt, 880);
+assert.deepEqual(renamed.lastModel, { providerId: 'anthropic', model: 'claude-opus-5-5' }, 'project rows carry the answering model for the provider logo');
+assert.deepEqual(renamed.chatModelRoute, { providerId: 'xai', model: 'grok-4.6', effective: undefined }, 'project rows carry the chat model route');
+assert.equal(placeholder.lastModel, undefined, 'no model fields invented when the index has none');
 
 assert.equal(placeholder.title, 'Stored name', 'placeholder chat title falls back to the stored title');
 assert.equal(placeholder.lastMessageAt, 50, 'falls back to last activity');
