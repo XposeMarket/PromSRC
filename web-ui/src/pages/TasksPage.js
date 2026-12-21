@@ -1,5 +1,5 @@
 import { taskHeaderIndicator } from '../features/tasks/task-header-indicator.js';
-import { syncTaskFilters } from '../features/tasks/task-filters.js';
+import { mergeTaskHistory, syncTaskFilters } from '../features/tasks/task-filters.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { sendsChat } from '../features/chat/composer-keys.js';
 
@@ -30,7 +30,7 @@ import { renderProviderLogo } from '../components/provider-logo.js';
 import { buildTeamReplyPayload } from '../needs-you-team-reply.js';
 import { escHtml, showToast, showConfirm, bgtToast, renderMd } from '../utils.js';
 import { wsEventBus } from '../ws.js';
-import { isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
+import { nyRelTime, isNeedsYouTask, needsYouCount, needsYouEntries, needsYouTaskIds } from '../needs-you-view-model.js';
 import { buildTaskCard, cleanTaskTitle, detailSections, formatDuration as formatTaskDuration, isTerminalStatus } from '../features/tasks/task-card-view-model.js';
 import { installProcessRunCardHandlers, loadRecentProcessRuns, renderProcessRunsHTML } from '../components/ProcessRunCard.js';
 import { installCodingWorkspaceHandlers, loadCodingWorkspace, renderCodingWorkspacePanel } from '../components/CodingWorkspacePanel.js';
@@ -92,6 +92,11 @@ window.normalizeProgressStatus = normalizeProgressStatus;
 let bgtTasks = [];           // all task records from server
 let bgtManagedThreads = [];  // Prometheus peer-session supervision records
 let bgtNeedsYouItems = [];
+let bgtDecisions = [];
+function applyInbox(r) {
+  bgtNeedsYouItems = Array.isArray(r.items) ? r.items : [];
+  bgtDecisions = Array.isArray(r.decisions) ? r.decisions : [];
+}
 let bgtOriginalApprovalRenderer = null;
 let bgtNeedsYouAction = '';
 let bgtOpenTaskId = null;    // currently open panel task id
@@ -277,7 +282,7 @@ const BGT_COLUMNS = [
   { key: 'paused',           label: 'Paused' },
   { key: 'stalled',          label: 'Stalled' },
   { key: 'needs_assistance', label: 'Needs You' },
-  { key: 'complete',         label: 'Complete' },
+  { key: 'complete',         label: 'Completed' },
   { key: 'failed',           label: 'Failed' },
   { key: 'cancelled',        label: 'Stopped' },
 ];
@@ -512,9 +517,9 @@ let bgtNeedsYouSubscribed = false;
 
 async function refreshNeedsYouNow() {
   try {
-    const r = await api('/api/needs-you', { timeoutMs: 8000 });
+    const r = await api('/api/needs-you?history=1', { timeoutMs: 8000 });
     if (r?.success) {
-      bgtNeedsYouItems = Array.isArray(r.items) ? r.items : [];
+      applyInbox(r);
       renderBgTasks();
     }
   } catch (err) {
@@ -563,7 +568,7 @@ async function refreshBgTasks() {
   const [tasksResult, threadsResult, needsYouResult] = await Promise.allSettled([
     api(listUrl, { timeoutMs: 8000 }),
     api('/api/thread-supervisions?includeTerminal=true&limit=100', { timeoutMs: 8000 }),
-    api('/api/needs-you', { timeoutMs: 8000 }),
+    api('/api/needs-you?history=1', { timeoutMs: 8000 }),
   ]);
   if (revision !== bgtListRevision) return;
   // Clearing the input can reuse the unfiltered list without a new request.
@@ -585,7 +590,7 @@ async function refreshBgTasks() {
     console.error('[BGT] managed threads refresh error:', threadsResult.reason);
   }
   if (needsYouResult.status === 'fulfilled' && needsYouResult.value?.success) {
-    bgtNeedsYouItems = Array.isArray(needsYouResult.value.items) ? needsYouResult.value.items : [];
+    applyInbox(needsYouResult.value);
   } else if (needsYouResult.status === 'rejected') {
     console.error('[BGT] needs-you refresh error:', needsYouResult.reason);
   }
@@ -726,7 +731,8 @@ function renderBgTasks() {
   const visibleManagedThreads = bgtManagedThreads.filter(record => !plannedSessions.has(record.targetSessionId) && bgtManagedThreadMatchesSearch(record, searchQuery));
 
   updateBgtHeartbeatLabel();
-  updateBgtSearchUI(visibleTasks.length + visibleManagedThreads.length);
+  const decisions = bgtDecisions.filter(d => `${d.title} ${d.label}`.toLowerCase().includes(searchQuery));
+  updateBgtSearchUI(visibleTasks.length + visibleManagedThreads.length + decisions.length);
 
 
   // Only render non-empty columns
@@ -747,6 +753,9 @@ function renderBgTasks() {
   }
 
   const unloadedFinished = bgtUnloadedFinishedByColumn();
+  for (const key of ['complete', 'failed']) {
+    byStatus[key] = mergeTaskHistory(byStatus[key], decisions.filter(d => d.bucket === key));
+  }
   const restoreRequestCards = preserveRequestCards(board, needsYouEntries(bgtNeedsYouItems));
   board.innerHTML = '';
   // Needs You is the leftmost column whenever something is waiting on the user.
@@ -788,7 +797,7 @@ function renderBgTasks() {
   board.querySelectorAll('[data-planned-chat-session]').forEach(button => {
     button.onclick = event => bgtOpenOriginChat(event, button.dataset.plannedChatSession);
   });
-  const visibleItemCount = visibleTasks.length + visibleManagedThreads.length + needsYouEntries(bgtNeedsYouItems).length;
+  const visibleItemCount = decisions.length + visibleTasks.length + visibleManagedThreads.length + needsYouEntries(bgtNeedsYouItems).length;
   if (visibleItemCount === 0 && !Object.values(unloadedFinished || {}).some(n => n > 0)) {
     if (searchQuery) {
       board.innerHTML = `<div style="text-align:center;padding:60px 24px;color:var(--muted);font-size:13px;flex:1">
@@ -837,6 +846,12 @@ function bgtManagedThreadCardHTML(record, col) {
 }
 
 function bgtColumnItemHTML(item, col) {
+  if (item.decision) {
+    const { title, label, resolvedAt } = item.decision;
+    return `<article class="bgt-ny-entry" data-decision><div class="bgt-ny-entry-head">
+      <span class="bgt-ny-entry-title">${escHtml(title)}</span><strong>${escHtml(label)}</strong>
+    </div><time class="bgt-ny-summary" title="${escHtml(new Date(resolvedAt).toLocaleString())}">${nyRelTime(resolvedAt)}</time></article>`;
+  }
   if (item.type === 'managed_thread') return bgtManagedThreadCardHTML(item.record, col);
   if (item.type === 'ny_entry') return bgtNeedsYouEntryHTML(item.entry);
   return bgtCardHTML(item.task, col);
