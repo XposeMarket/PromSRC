@@ -415,7 +415,18 @@ export function buildVisualSrcdoc(lang, code, themeInput) {
 <script src="/vendor/chart/chart.umd.js"><\/script>
 <style>${sharedStyles}body{display:flex;align-items:center;justify-content:center;min-height:220px;padding:8px}canvas{width:100%!important;max-width:100%;max-height:100%}<\/style>
 </head><body><canvas id="c"></canvas>
-<script>try{const visualTheme=${chartTheme};Chart.defaults.color=visualTheme.text;Chart.defaults.borderColor=visualTheme.border;const cfg=(${code});if(cfg.options)cfg.options.responsive=true;else cfg.options={responsive:true};const datasets=cfg.data&&Array.isArray(cfg.data.datasets)?cfg.data.datasets:[];datasets.forEach((dataset,index)=>{const color=visualTheme.series[index%visualTheme.series.length];if(!dataset.backgroundColor)dataset.backgroundColor=color;if(!dataset.borderColor)dataset.borderColor=color;});const chart=new Chart(document.getElementById('c'),cfg);window.addEventListener('prometheus:visual-theme-change',(event)=>{const next=event.detail||{};if(next.text)Chart.defaults.color=next.text;if(next.border)Chart.defaults.borderColor=next.border;chart.update('none');});}catch(e){document.body.innerHTML='<pre style="color:var(--prom-danger);padding:8px;font-size:11px;white-space:pre-wrap">'+e.message+'<\\/pre>';}<\/script>
+<script>try{const visualTheme=${chartTheme};Chart.defaults.color=visualTheme.text;Chart.defaults.borderColor=visualTheme.border;const cfg=(${code});
+// Chat fences can put Chart.js data and title at the top level.
+if (!cfg.data && Array.isArray(cfg.datasets)) cfg.data = { labels: cfg.labels, datasets: cfg.datasets };
+const datasets = cfg.data?.datasets;
+if (!Array.isArray(datasets) || !datasets.length) throw new Error('Chart has no datasets.');
+cfg.options ||= {};
+cfg.options.responsive = true;
+if (cfg.title && cfg.options.plugins !== false) {
+  cfg.options.plugins ||= {};
+  cfg.options.plugins.title ??= { display: true, text: cfg.title };
+}
+datasets.forEach((dataset,index)=>{const color=visualTheme.series[index%visualTheme.series.length];if(!dataset.backgroundColor)dataset.backgroundColor=color;if(!dataset.borderColor)dataset.borderColor=color;});const chart=new Chart(document.getElementById('c'),cfg);window.addEventListener('prometheus:visual-theme-change',(event)=>{const next=event.detail||{};if(next.text)Chart.defaults.color=next.text;if(next.border)Chart.defaults.borderColor=next.border;chart.update('none');});}catch(e){document.body.innerHTML='<pre style="color:var(--prom-danger);padding:8px;font-size:11px;white-space:pre-wrap">'+e.message+'<\\/pre>';}<\/script>
 <\/body><\/html>`;
   }
   if (lang === 'svg') {

@@ -261,6 +261,13 @@
   font-size: 11px;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  #settings-modal .settings-page-main > [id^="settings-panel-"], #settings-mobile-home {
+    animation: settings-pane-enter .14s ease-out;
+  }
+}
+@keyframes settings-pane-enter { from { opacity: .8; } }
+
 #settings-modal .settings-page-main > [id^="settings-panel-"] {
   width: min(100%, 980px);
   max-width: 980px;

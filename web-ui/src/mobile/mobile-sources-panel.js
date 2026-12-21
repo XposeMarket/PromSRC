@@ -1,4 +1,4 @@
-import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
+import { createDesktopSourcesRenderers, resizeSources } from '../components/desktop-sources-renderers.js';
 import { createSourcePanelData } from '../components/source-panel-data.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
 import { I } from '../components/desktop-sources-icons.js';
@@ -129,7 +129,7 @@ export function openMobileSourcesPanel(dialog, { sid, request, session, openRun,
       if (c) { if (httpUrl(repo.htmlUrl) && c.hash) openUrl(`${repo.htmlUrl}/commit/${encodeURIComponent(c.hash)}`); else detail(c.message, [c.hash, c.author, c.date].filter(Boolean).join('\n')); return; }
     }
   }
-  const select = k => { if (tabs.some(t => t.toLowerCase() === k)) { tab = k; render(); body.scrollTop = 0; } };
+  const select = k => { if (tabs.some(t => t.toLowerCase() === k)) { tab = k; resizeSources(body, render); body.scrollTop = 0; } };
   const actions = { close: () => dialog.close(), back: () => dialog.querySelector('.pm-source-detail')?.remove(), tab: select, url: openUrl,
     filter: () => { search.hidden = !search.hidden; if (search.hidden) { search.value = state.query = ''; render(); } else search.focus(); },
     scope: k => { if (k !== state.scope) { state.scope = k; state.codingContext = remote = null; refresh(); } },

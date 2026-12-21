@@ -84,12 +84,7 @@ export function resolveMobileKeyboardComposerTop({
   const resolvedLayoutHeight = Math.max(0, Number(layoutHeight || 0));
   const resolvedVisualHeight = Math.max(0, Number(visualHeight || resolvedLayoutHeight));
   const liveVisualBottom = Math.max(0, Number(visualTop || 0)) + resolvedVisualHeight;
-  // Always track the LIVE keyboard edge (offsetTop + height). A bottom locked
-  // at keyboard-open time goes stale as soon as iOS pans the visual viewport
-  // (the user scrolls with the keyboard up): the composer then sits behind the
-  // keyboard until another event, or floats too high if the snapshot was taken
-  // mid keyboard animation. `visualBottomAnchor` is only a fallback when the
-  // live viewport is unavailable.
+  // iOS pans while typing. Follow the live keyboard edge, falling back to the opening snapshot.
   const lockedVisualBottom = Math.max(0, Number(visualBottomAnchor || 0));
   const viewportBottom = viewportMode === 'visual'
     ? (liveVisualBottom || lockedVisualBottom)
@@ -3820,11 +3815,15 @@ export function createMobileChatPageRenderer(resolveContext = () => ({})) {
         };
         restoreComposerModeScroll();
         requestAnimationFrame(restoreComposerModeScroll);
+      } else if (!composerOwnsKeyboard && scrollSnapshot.nearBottom && space !== previousSpace) {
+        // Bypass the 72px guard once, before the next gesture.
+        const target = _mobileChatScrollTarget(body);
+        target?.scrollTo({ top: target.scrollHeight, behavior: 'instant' });
       } else if (!composerOwnsKeyboard) _restoreMobileChatScroll(body, scrollSnapshot);
       const reduceMotion = window.PROM_READING?.reduceMotion?.() ?? window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const shift = Math.max(-64, Math.min(64, space - previousSpace));
       // No transcript WAAPI shift during the keyboard hand-off (iOS flicker).
-      if (!reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {
+      if (scrollSnapshot.nearBottom && !reduceMotion && !composerOwnsKeyboard && Math.abs(shift) >= 2 && typeof threadEl?.animate === 'function') {
         let currentOffset = 0;
         try {
           const matrix = new DOMMatrixReadOnly(getComputedStyle(threadEl).transform);

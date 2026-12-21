@@ -1,6 +1,6 @@
 // Regression: mobile project chats were listed twice (under the project and in
 // the plain chat list) because the session normalizer dropped projectId, and
-// pinned project chats stayed inside their project group instead of Pinned.
+// pinning must keep project membership visible just like desktop.
 // Executes the real functions extracted from the shipped source.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -30,7 +30,7 @@ assert.equal(plainChat.projectId, null, 'non-project chat must not gain a projec
 const mainList = [projectChat, plainChat].filter((s) => !s?.projectId && s?.source !== 'project');
 assert.deepEqual(mainList.map((s) => s.id), ['b']);
 
-// 3. Project group rows skip pinned chats; unpinned ones stay.
+// 3. Pinning adds a shortcut without changing the project list.
 const rowsSrc = extractFunction('web-ui/src/mobile/mobile-shell.js', '_projectSessionRows');
 const makeRows = (pinnedIds) => new Function(
   '_drawerExpandedProjectIds', '_isPinned', '_hydrateDrawerSessionStates', '_sessionButtonHtml',
@@ -38,10 +38,10 @@ const makeRows = (pinnedIds) => new Function(
 )(new Set(['proj_1']), (id) => pinnedIds.includes(id), (rows) => rows, (s) => `[${s.id}]`);
 const project = { id: 'proj_1', name: 'OUTSIDE DC', sessions: [{ id: 'p1' }, { id: 'p2' }] };
 const pinnedHtml = makeRows(['p1'])(project);
-assert.ok(!pinnedHtml.includes('[p1]'), 'pinned project chat must leave the project group');
+assert.ok(pinnedHtml.includes('[p1]'), 'pinned chat stays in its project');
 assert.ok(pinnedHtml.includes('[p2]'));
 const unpinnedHtml = makeRows([])(project);
-assert.ok(unpinnedHtml.includes('[p1]') && unpinnedHtml.includes('[p2]'), 'unpinned chat returns to its project');
+assert.equal(unpinnedHtml, pinnedHtml, 'unpinning does not change project rows');
 
 console.log('test-mobile-project-chat-drawer: PASS');
 
@@ -59,7 +59,7 @@ for (const ids of [['a','p1'],['p1'],[]]) {
   page.projectRuns.set('gw_a', new Set(ids));
   const [p] = view([project], page, 'gw_a');
   assert.equal((card(p).match(/\[spinner\]/g) || []).length, ids.length ? 1 : 0);
-  assert.ok(!makeRows(['gw_a::p1'])(p).includes('[p1]'));
+  assert.ok(makeRows(['gw_a::p1'])(p).includes('[p1]'));
 }
 assert.deepEqual(project.sessions, [{id:'p1'},{id:'p2'}]);
 assert.equal(view([project], {...page,projectsResolved:true}, 'gw_a')[0].sessions.length,2,'authoritative detach wins');

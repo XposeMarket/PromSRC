@@ -712,7 +712,7 @@ function renderAgentPackImportPanel() {
     </div>`;
 }
 
-import { rosterCopy } from '../components/roster-work.js';
+import { rosterCopy, addRosterDelete } from '../components/roster-work.js';
 function renderSubagentsCanvas() {
   const canvas = document.getElementById('subagents-canvas');
   if (!canvas) return;
@@ -758,6 +758,13 @@ function renderSubagentsCanvas() {
         </div>
       </div>`;
   }).join('');
+  canvas.querySelectorAll('.subagent-card').forEach((tile, i) => {
+    addRosterDelete(tile, 'subagent', subagentsData[i], async id => {
+      await api(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (activeSubagentId === id) closeSubagentDetail();
+      await refreshSubagents();
+    });
+  });
 }
 
 // ── Detail Panel ──────────────────────────────────────────────────────────────

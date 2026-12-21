@@ -1,5 +1,5 @@
 import { markClientPerformance } from './performance.js';
-import { animatePanelWidth, finishPanelMotion, getPanelMotionTarget, getPanelMotionTiming } from './features/shell/panel-motion.js';
+import { animatePanelWidth, finishPanelMotion, getPanelMotionTarget, getPanelMotionTiming, shouldReducePanelMotion, PANEL_MOTION } from './features/shell/panel-motion.js';
 import { syncRightPanelDockState } from './features/shell/shell-state.js';
 
 /**
@@ -304,18 +304,19 @@ function syncElectronTitlebarTheme() {
   if (!bridge?.isElectron || typeof bridge.setTitleBarTheme !== 'function') return;
   const root = document.documentElement;
   const styles = getComputedStyle(root);
-  // Use the opaque panel token rather than the translucent sidebar token.
-  // Windows' native overlay compositor can turn translucent titlebar colors
-  // into a light rectangle, especially on frameless windows.
-  const color = styles.getPropertyValue('--panel').trim()
+  const panel = styles.getPropertyValue('--panel').trim()
     || styles.getPropertyValue('--bg').trim();
   const symbolColor = styles.getPropertyValue('--text').trim()
     || styles.getPropertyValue('--fg').trim();
-  if (!color || !symbolColor) return;
+  if (!panel || !symbolColor) return;
+  // Match the rendered Windows tab strip without changing the desktop helper palette.
+  const header = bridge.platform === 'win32' && document.querySelector('.main-shell-wrap > .topbar');
+  const surface = header && getComputedStyle(header).backgroundColor;
+  const color = surface && surface.startsWith('rgb(') ? surface : panel;
   // Resolve CSS colors (including alpha/color-mix) to a bounded sRGB palette for WPF.
   const ctx = document.createElement('canvas').getContext('2d');
   const palette = ctx && ['--panel','--panel-2','--text','--muted','--brand','--line-strong'].map(token => {
-    ctx.fillStyle = color; ctx.fillRect(0,0,1,1);
+    ctx.fillStyle = panel; ctx.fillRect(0,0,1,1);
     ctx.fillStyle = styles.getPropertyValue(token).trim(); ctx.fillRect(0,0,1,1);
     return '#' + Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3), v => v.toString(16).padStart(2,'0')).join('');
   });
@@ -714,7 +715,7 @@ const SIDEBAR_MIN_W = 180;
 const SIDEBAR_MAX_W = 400;
 const SIDEBAR_PAGES_COLLAPSED_KEY = 'sidebar_pages_collapsed';
 let _sidebarPinnedCollapsed = false;
-let _sidebarProjectsCollapsed = false;
+let _sidebarProjectsCollapsed = true;
 
 function _resetSidebarWidth() {
   document.documentElement.style.removeProperty('--sidebar-w');
@@ -872,28 +873,55 @@ export function setSidebarCollapsed(nextCollapsed) {
   // it would force a full layout of the new state inside this click.
   const rightPanelW = _getRightPanelWidth();
   updateSidebarToggleControls(collapsed);
-  animatePanelWidth(sidebar, {
-    apply: () => sidebar.classList.toggle('collapsed', collapsed),
+  // Measure actual icon centres, not row indices: themes, zoom and scrolling
+  // can all change their destinations. Read before interrupting a reversal.
+  const icons = shouldReducePanelMotion() ? [] : [...sidebar.querySelectorAll('.new-chat .nav-icon, .nav-group > .nav-item:not(#nav-proposals) .nav-icon, .sidebar-footer .nav-icon')];
+  const positions = () => icons.map(icon => ({ icon: icon.getBoundingClientRect(), row: icon.parentElement.getBoundingClientRect() }));
+  const start = positions();
+  let end;
+  const moves = [];
+  const motion = animatePanelWidth(sidebar, {
+    apply: () => {
+      sidebar.classList.toggle('collapsed', collapsed);
+      if (collapsed && !end) end = positions();
+    },
     revert: () => sidebar.classList.toggle('collapsed', !collapsed),
     deferApply: collapsed,
     content: () => sidebar.querySelectorAll(':scope > .sidebar-fixed, :scope > .sidebar-scroll, :scope > .sidebar-footer'),
-    // The session list fades out as the rail closes in. Expanding is a clip reveal of
-    // the frozen content: no fade, so the long list is not repainted per frame.
-    fade: collapsed ? () => sidebar.querySelectorAll(':scope > .sidebar-scroll') : null,
-    // Known destinations skip the forced layout (apply, measure, revert) in the click:
-    // the rail, the dragged/default width, or the automatic Canvas rail, which holds
-    // an expanded sidebar at the rail width too.
+    // Fade only content that actually leaves the rail.
+    fade: () => sidebar.querySelectorAll('.sidebar-top-actions, .new-chat > span, .nav-item > span, #nav-proposals, .nav-more-wrap, .sidebar-scroll > :not(.nav-group), .sidebar-search'),
     measureTo: () => {
       if (_isCanvasAutoRail()) return SIDEBAR_RAIL_W;
-      return collapsed
-        ? SIDEBAR_RAIL_W
-        : (_sidebarDragW || Number.parseFloat(document.documentElement.style.getPropertyValue('--sidebar-w')) || SIDEBAR_DEFAULT_W);
+      // A normal close measures the rail's icon destinations before reverting.
+      if (collapsed) return null;
+      return _sidebarDragW || Number.parseFloat(document.documentElement.style.getPropertyValue('--sidebar-w')) || SIDEBAR_DEFAULT_W;
     },
     onSettle: () => {
-      if (sidebar.classList.contains('collapsed')) _resetSidebarWidth();
+      for (const move of moves) move.cancel();
+      if (sidebar.classList.contains('collapsed')) {
+        _resetSidebarWidth();
+        setSidebarSectionCollapsed('projects', true);
+      }
       _syncPageViewPositions();
     },
   });
+  if (motion && !motion.instant) {
+    const layout = positions();
+    const duration = collapsed ? PANEL_MOTION.closeMs : PANEL_MOTION.openMs;
+    icons.forEach((icon, i) => {
+      const box = layout[i].icon;
+      if (!box.width) return;
+      const frame = ({ icon: r, row }) => {
+        if (!r.width) return { translate: '0 0', opacity: 0 };
+        const x = r.x - box.x + (r.width - box.width) / 2;
+        const y = r.y - box.y + (r.height - box.height) / 2;
+        const inset = Math.max(0, layout[i].row.width - row.width);
+        return { translate: `${x}px ${y}px`, clipPath: `inset(0 ${inset}px 0 0 round 9px)`, opacity: 1 };
+      };
+      moves.push(icon.parentElement.animate([frame(start[i]), frame(end?.[i] ?? layout[i])],
+        { duration, easing: PANEL_MOTION.ease, fill: 'both' }));
+    });
+  }
   // Page views glide to the destination now. The immersive center-column check
   // measures, and mid-click it could only see the pre-slide layout: onSettle runs it.
   _syncPageViewPositions({ rightPanelW, centerColumn: false });

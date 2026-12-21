@@ -9,12 +9,25 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.route('http://visual.test/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.startsWith('/src/') || path === '/vendor/mermaid/mermaid.min.js') {
+    if (path.startsWith('/src/') || path === '/vendor/mermaid/mermaid.min.js' || path === '/vendor/chart/chart.umd.js') {
       return route.fulfill({ contentType: 'text/javascript', body: await readFile('web-ui' + path) });
     }
     return route.fulfill({ contentType: 'text/html', body: '<main></main>' });
   });
   await page.goto('http://visual.test/');
+  // A flat chart config used to produce a full-size canvas with zero slices.
+  await page.evaluate(async () => {
+    const { buildVisualIframe } = await import('/src/utils.js');
+    document.querySelector('main').innerHTML = buildVisualIframe('chart', JSON.stringify({
+      type: 'doughnut', title: 'Usage', labels: ['A', 'B'], datasets: [{ data: [3, 7] }],
+    }));
+  });
+  const chartFrame = await (await page.locator('iframe').elementHandle()).contentFrame();
+  await chartFrame.waitForSelector('canvas');
+  assert.deepEqual(await chartFrame.evaluate(() => {
+    const chart = Chart.getChart('c');
+    return [chart.getDatasetMeta(0).data.length, chart.data.labels, chart.options.plugins.title.text];
+  }), [2, ['A', 'B'], 'Usage']);
   await page.evaluate(async () => {
     const { buildVisualIframe } = await import('/src/utils.js');
     document.querySelector('main').innerHTML = buildVisualIframe('mermaid', 'flowchart TD\nA --> B --> C --> D --> E --> F --> G\nG --> C');

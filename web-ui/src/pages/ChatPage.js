@@ -5,7 +5,7 @@ import { createSourcePanelData } from '../components/source-panel-data.js';
 import { installDesktopConnectionCards, renderDesktopConnectionCard } from '../features/connectors/connection-chat-card.js';
 import { createSourceGitWorkspace } from '../components/source-git-workspace.js';
 import { voiceInput } from '../voice/voice-input.js';
-import { createDesktopSourcesRenderers } from '../components/desktop-sources-renderers.js';
+import { createDesktopSourcesRenderers, resizeSources } from '../components/desktop-sources-renderers.js';
 import { renderContentReview } from '../components/ContentReview.js';
 import { applyBusyComposerHint, busySendOptionsForKey } from '../features/chat/runtime/busy-composer-mode.js';
 import { ignoresComposerKey, sendsChat } from '../features/chat/composer-keys.js';
@@ -20503,7 +20503,7 @@ function renderSourcePanel() {
 function setSourcePanelTab(tab = 'overview') {
   if (sourcePanelState.surface === SOURCE_PANEL_SURFACE.SUBAGENT_CHAT) tab = 'overview';
   sourcePanelState.tab = ['overview', 'timeline', 'files', 'git'].includes(tab) ? tab : 'overview';
-  renderSourcePanel();
+  resizeSources(document.getElementById('source-panel-body'), renderSourcePanel);
   if (sourcePanelState.tab === 'git') {
     const sid = sourcePanelState.activeSessionId || window.activeChatSessionId;
     loadSourcePanelGit(sid).catch(() => {});
@@ -41791,6 +41791,7 @@ function toggleCanvas(nextOpen = null, options = {}) {
       resetRightPanelWidth();
     }
     browserCanvasPanelWidthMode = '';
+    panel.getAnimations().find(a => a.id === 'canvas-fullscreen')?.cancel();
 	    // Reset fullscreen if active
 	    if (canvasFullscreenMode) {
 	      canvasFullscreenMode = false;
@@ -41814,6 +41815,8 @@ function toggleCanvas(nextOpen = null, options = {}) {
 function toggleCanvasFullscreen() {
   const panel = document.getElementById('canvas-panel');
   if (!panel || !canvasOpen) return;
+  const from = panel.getBoundingClientRect();
+  panel.getAnimations().find(a => a.id === 'canvas-fullscreen')?.cancel();
   canvasFullscreenMode = !canvasFullscreenMode;
   if (canvasFullscreenMode) {
     // Electron's titlebar is a 30px native overlay. A fixed panel does not
@@ -41834,6 +41837,12 @@ function toggleCanvasFullscreen() {
     panel.style.inset = '0';
     panel.style.zIndex = '20';
     panel.style.background = '';
+  }
+  // Stay in viewport coordinates through restore so the dock doesn't clip the moving edge.
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const to = panel.getBoundingClientRect();
+    const frame = rect => ({ position: 'fixed', left: `${rect.left}px`, top: `${rect.top}px`, zIndex: 1000 });
+    panel.animate([frame(from), frame(to)], { id: 'canvas-fullscreen', duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
   }
   syncCanvasFullscreenButton();
   if (isStructuredCreativeMode(normalizeCreativeMode(window.currentCreativeMode))) {
@@ -42681,7 +42690,7 @@ function renderChatFilePills() {
       ? `<img class="pill-thumb" src="${escHtml(f.dataUrl)}" alt="">`
       : `<span class="pill-icon" aria-hidden="true">${getCanvasFileIcon(f.ext)}</span>`;
     const kind = f.ext ? f.ext.toUpperCase() : 'FILE';
-    const body = `${icon}<span class="pill-copy">
+    const body = canPreview ? icon : `${icon}<span class="pill-copy">
       <strong class="pill-name">${name}</strong>
       <em class="pill-ext">${escHtml(kind)}</em>
     </span>`;
