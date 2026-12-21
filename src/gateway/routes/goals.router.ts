@@ -15,6 +15,7 @@ import { analyzeRunForImprovement, applyPromptMutation } from '../scheduling/pro
 import { hookBus } from '../hooks';
 import { isModelBusy } from '../comms/broadcaster';
 import { getConnectionRuntime } from '../../connections/runtime';
+import { isManagedMcpToolAvailable } from '../../connections/tool-surface';
 import * as path from 'path';
 
 export const router = Router();
@@ -164,12 +165,12 @@ router.get('/api/mcp/servers', (_req, res) => {
     const merged = configs.map(cfg => {
       const s = status.find(x => x.id === cfg.id);
       const connection = connections.find((item) => item.configuration?.mcpServerId === cfg.id
-        || (item.adapterId.startsWith('mcp-') && item.serviceId === cfg.id));
+        || (item.adapterId?.startsWith('mcp-') && item.serviceId === cfg.id));
       return {
         ...cfg,
         status: s?.status || 'disconnected',
-        toolCount: s?.status !== 'connected' ? 0 : Array.isArray(connection?.availableTools)
-          ? (s.toolNames || []).filter((name) => connection.availableTools!.includes(name)).length : s.tools,
+        toolCount: s?.status === 'connected'
+          ? (s.toolNames || []).filter((name) => isManagedMcpToolAvailable(cfg.id, name)).length : 0,
         toolNames: s?.toolNames || [],
         error: s?.error,
         needsOAuth: s?.needsOAuth || false,

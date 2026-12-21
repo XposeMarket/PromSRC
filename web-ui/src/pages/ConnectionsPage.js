@@ -538,7 +538,7 @@ function openConnectorView(id) {
       ['verified', state.verified === true],
       ['tools exposed', state.exposed === true],
     ].filter(([, present]) => present).map(([label]) => `<span class="cv-state-chip">${label}</span>`).join('');
-    const errorMarkup = status.detail ? `<div class="cv-state-error">${escHtml(status.detail)}</div>` : '';
+    const errorMarkup = status.detail ? `<div class="cv-state-error" style="color:${status.tone === 'connected' ? 'var(--muted)' : connectorStatusColor(status.tone)}">${escHtml(status.detail)}</div>` : '';
     const account = state.account || {};
     const accountLabel = account.displayName || account.username || account.email || account.providerAccountId || '';
     const resources = Array.isArray(state.resources) ? state.resources : [];
