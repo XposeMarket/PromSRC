@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { snapshotPayload } from './workspace-history-pack';
 import path from 'path';
 import { createHash } from 'crypto';
 
@@ -444,7 +445,8 @@ function checkpointState(workspacePath: string, snapshotId: string, before = fal
   if (snapshot.id !== snapshotId || !isPathInside(workspacePath, root) || isPathInside(historyRoot(workspacePath), root))
     throw new Error('Snapshot is outside the workspace');
   assertNoLinkedPath(workspacePath, root);
-  if (snapshot.capped || (snapshot.existed && (!snapshot.contentPath || !fs.existsSync(snapshot.contentPath))))
+  const payload = snapshot.existed && snapshot.contentPath ? snapshotPayload(workspacePath, snapshot) : undefined;
+  if (snapshot.capped || (snapshot.existed && (!payload || !fs.existsSync(payload))))
     throw new Error('Snapshot has no complete baseline');
   const hash = createHash('sha256');
   let count = 0;
@@ -469,8 +471,8 @@ function checkpointState(workspacePath: string, snapshotId: string, before = fal
   }
   if (before && !snapshot.existed) hash.update(JSON.stringify(['', 'missing']));
   else {
-    const target = before ? snapshot.contentPath! : root;
-    if (before) {
+    const target = before ? payload! : root;
+    if (before && target === snapshot.contentPath) {
       if (!isPathInside(path.dirname(manifestPath), target)) throw new Error('Invalid snapshot content');
       assertNoLinkedPath(workspacePath, target);
     }
@@ -637,6 +639,7 @@ export function restoreWorkspaceSnapshot(workspacePath: string, snapshotId: stri
     }
     assertNoLinkedPath(workspacePath, lstatOrNull(targetPath) ? targetPath : path.dirname(targetPath));
 
+    if (manifest.contentPath) manifest.contentPath = snapshotPayload(workspacePath, manifest);
     if (!manifest.contentPath || !fs.existsSync(manifest.contentPath)) {
       return { ok: false, restored: [], deleted: [], error: `snapshot content missing: ${snapshotId}` };
     }
