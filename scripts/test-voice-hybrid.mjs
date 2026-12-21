@@ -19,7 +19,9 @@ bridge.sessions.set('b',state);
 const emit = (name,params) => bridge.captureRealtimeEvent('thread/realtime/'+name,{threadId:'t',...params});
 emit('transcript/delta',{role:'user',delta:'Check Dow'});
 for (let i=0;i<2;i++) emit('itemAdded',{item:{type:'handoff_request',input_transcript:'Check Dow'}});
-bridge.captureDynamicToolRequest(9,{threadId:'t',callId:'c',tool:'voice_lookup',arguments:{operation:'search',query:'Dow'}});
+const start = id => bridge.captureRealtimeEvent('turn/started',{threadId:'t',turn:{id}});
+start('dow');
+bridge.captureDynamicToolRequest(9,{threadId:'t',turnId:'dow',callId:'c',tool:'voice_lookup',arguments:{operation:'search',query:'Dow'}});
 emit('transcript/done',{role:'user',text:'Check Dow'});
 const done = state.events.filter(e=>e.method.endsWith('/done'));
 assert.equal(done.length,1);
@@ -27,6 +29,31 @@ const id = `spoken:bridge:t:${done[0].id}`;
 assert.equal(bridge.claimLookup('b','other','9',id),undefined);
 assert.equal(bridge.claimLookup('b','chat','9','wrong'),undefined);
 assert.equal(bridge.claimLookup('b','chat','9',id).transcript,'Check Dow');
+assert.equal(bridge.claimLookup('b','chat','9',id),undefined);
+
+const rejected=[];
+bridge.write = response => rejected.push(response);
+for (const text of ['A','Actually B']) {
+  emit('transcript/done',{role:'user',text});
+  emit('itemAdded',{item:{type:'handoff_request',input_transcript:text}});
+  start(text);
+}
+const before = state.events.length;
+bridge.captureDynamicToolRequest(10,{threadId:'t',turnId:'A',callId:'late',tool:'voice_lookup',arguments:{operation:'search',query:'A'}});
+assert.equal(rejected[0].result.success,false);
+assert.equal(state.events.length,before);
+assert.equal(bridge.pendingDynamicToolRequests.has('10'),false);
+emit('transcript/done',{role:'user',text:'Wake up'});
+assert.deepEqual(state.events.filter(e=>e.params.managedInput).map(e=>e.params.text),['Check Dow','A','Actually B','Wake up']);
+const desktop = readFileSync('web-ui/src/pages/ChatPage.js','utf8');
+const functions = desktop.slice(desktop.indexOf('function ensureRealtimeAgentChatTurn('),desktop.indexOf('function appendRealtimeAgentChatMessage('));
+const session = {history:[{role:'user',content:'Check Dow'}]};
+const finalize = Function('getChatSessionById','voiceAgentRealtimeTurn','isDesktopVoiceRoomSession','takePendingVoiceAgentProcessEntries','persistDesktopVoiceRoomTranscript','refreshRealtimeAgentChatSurface',functions+';return finalizeRealtimeAgentChatTurn')(()=>session,{},()=>false,()=>[],()=>{},()=>{});
+const display='Résumé\n\nhttps://a.example/report\nhttps://b.example/data\n\n```text\nα\nβ\n```';
+assert.match(desktop,/render: text => finalizeRealtimeAgentChatTurn\(sessionId, 'ai', text, \{ verifiedDisplay: true \}\)/);
+assert.equal(finalize('chat','ai',display,{verifiedDisplay:true}).content,display);
+assert.deepEqual(JSON.parse(JSON.stringify(session.history)).map(m=>m.content),['Check Dow',display]);
+
 assert.equal(bridge.claimLookup('b','chat','9',id),undefined);
 const spoken=[], rows=[];
 Object.defineProperty(globalThis,'navigator',{ value:{ language:'en-US' }, configurable:true });

@@ -71,7 +71,9 @@ type BridgeSessionState = {
   lookupEnabled?: boolean;
   managed?: boolean;
   inputText?: string;
-  committed?: string;
+  syntheticFinal?: string;
+  pendingSpeech?: number;
+  delegated?: { speech: number; turn: string };
   lastLookup?: number;
   events: CodexRealtimeBridgeEvent[];
   eventWaiters: Set<RealtimeEventWaiter>;
@@ -270,7 +272,7 @@ export class CodexAppServerBridge {
     const events = [...session.events].reverse();
     const call = events.find(e => e.method === 'thread/realtime/tool/call' && e.params?.requestId === requestId && e.params.tool === 'voice_lookup');
     const speech = events.find(e => e.method === 'thread/realtime/transcript/done' && e.params?.role === 'user');
-    if (!call || !speech || speech.id >= call.id || speech.id <= (session.lastLookup || 0) || itemId !== `spoken:bridge:${session.threadId}:${speech.id}` || !speech.params.text) return;
+    if (!call || !speech || session.delegated?.speech !== speech.id || session.delegated.turn !== call.params.turnId || speech.id >= call.id || speech.id <= (session.lastLookup || 0) || itemId !== `spoken:bridge:${session.threadId}:${speech.id}` || !speech.params.text) return;
     session.lastLookup = speech.id;
     return { transcript: String(speech.params.text), input: call.params.arguments };
   }
@@ -435,6 +437,13 @@ export class CodexAppServerBridge {
       });
       return;
     }
+    if (tool === 'voice_lookup') {
+      const session = [...this.sessions.values()].find(s => s.threadId === threadId);
+      if (!session?.lookupEnabled || !session.delegated || session.delegated.turn !== params.turnId || session.delegated.speech <= (session.lastLookup || 0)) {
+        this.write({ id: requestId, result: { success: false, contentItems: [{ type: 'inputText', text: 'Expired voice turn.' }] } });
+        return;
+      }
+    }
     const requestKey = String(requestId);
     const prior = this.pendingDynamicToolRequests.get(requestKey);
     if (prior) clearTimeout(prior.timer);
@@ -467,6 +476,15 @@ export class CodexAppServerBridge {
     // v3 emits transcript notifications as well as client-managed handoff and
     // item events. Keep the bounded event tail for all of them so the browser
     // can render transcripts promptly and route action handoffs to Prometheus.
+    if (method === 'turn/started') {
+      const session = [...this.sessions.values()].find(s => s.threadId === params?.threadId);
+      if (session?.lookupEnabled) {
+        const turn = params?.turn?.id;
+        session.delegated = session.pendingSpeech && turn ? { speech: session.pendingSpeech, turn } : undefined;
+        session.pendingSpeech = undefined;
+      }
+      return;
+    }
     if (!/^thread\/realtime\//.test(method)) return;
     const threadId = String(params?.threadId || '').trim();
     if (!threadId) return;
@@ -482,17 +500,27 @@ export class CodexAppServerBridge {
     if (session?.managed) {
       if (method === 'thread/realtime/transcript/delta' && params.role === 'user') {
         session.inputText = ((session.inputText || '') + params.delta).slice(-12000);
-        session.committed = undefined;
+        session.pendingSpeech = session.delegated = undefined;
       }
       if (params.item?.type === 'handoff_request' && session.inputText?.trim() &&
           session.inputText.trim() === params.item.input_transcript?.trim()) {
-        this.captureRealtimeEvent('thread/realtime/transcript/done', { threadId, role: 'user', text: session.inputText.trim() });
+        const text = session.inputText.trim();
+        session.syntheticFinal = undefined;
+        this.captureRealtimeEvent('thread/realtime/transcript/done', { threadId, role: 'user', text });
+        session.syntheticFinal = text;
         event.id = this.nextRealtimeEventId++;
       }
+      if (params.item?.type === 'handoff_request') {
+        const speech = [...session.events].reverse().find(e => e.method.endsWith('/transcript/done') && e.params.role === 'user');
+        session.pendingSpeech = !session.inputText && speech?.params.text?.trim() === params.item.input_transcript?.trim() ? speech?.id : undefined;
+      }
       if (method === 'thread/realtime/transcript/done' && params.role === 'user') {
-        if (session.committed) return;
+        if (session.syntheticFinal && session.syntheticFinal === params.text?.trim() && session.inputText?.trim() !== session.syntheticFinal) {
+          session.syntheticFinal = undefined;
+          return;
+        }
         session.inputText = '';
-        session.committed = params.text;
+        session.pendingSpeech = session.delegated = undefined;
         event.params = { ...params, managedInput: true };
       }
     }

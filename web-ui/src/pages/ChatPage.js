@@ -26520,9 +26520,9 @@ function updateRealtimeAgentChatTurn(sessionId, role, text, options = {}) {
   return turn;
 }
 
-function finalizeRealtimeAgentChatTurn(sessionId, role, text) {
+function finalizeRealtimeAgentChatTurn(sessionId, role, text, { verifiedDisplay = false } = {}) {
   const sid = String(sessionId || window.activeChatSessionId || '').trim();
-  const content = cleanVoiceSpeechText(text);
+  const content = verifiedDisplay ? text : cleanVoiceSpeechText(text);
   const key = role === 'user' ? 'desktopUserTurn' : 'desktopAssistantTurn';
   if (!content) {
     const sess = getChatSessionById(sid);
@@ -27055,7 +27055,7 @@ async function executeVoiceAgentRealtimeFunctionCall(call, sessionId) {
       current: () => conn === voiceAgentRealtimeConnection && !voiceAgentRealtimeQuiet.active && !realtimeWakeGate?.active && !desktopVoiceRoom.enabled && window.activeChatSessionId === sessionId && !window.__promExternalAgent?.fieldForSend?.(sessionId),
       request: body => api('/api/voice-agent/realtime-tool', { method: 'POST', body, timeoutMs: 50000 }),
       output: result => sendVoiceAgentRealtimeFunctionOutput(callId, JSON.stringify(result), { createResponse: false }),
-      render: text => appendRealtimeAgentChatMessage(sessionId, 'ai', text),
+      render: text => finalizeRealtimeAgentChatTurn(sessionId, 'ai', text, { verifiedDisplay: true }),
     });
   }
   if (name === 'send_to_prometheus_chat') {
