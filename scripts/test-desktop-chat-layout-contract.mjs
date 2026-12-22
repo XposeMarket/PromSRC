@@ -44,6 +44,10 @@ const generatedSourceContext = read(paths.generatedSourceContext);
 if (sourceBase !== generatedBase) throw new Error('base.css source/generated copies are out of sync');
 if (sourceComponents !== generatedComponents) throw new Error('components.css source/generated copies are out of sync');
 if (sourceChat !== generatedChat) throw new Error('ChatPage.js source/generated copies are out of sync');
+const creativeLayout = sourceChat.slice(sourceChat.indexOf('function applyCreativeModeUI('), sourceChat.indexOf('function applySessionCreativeMode('));
+if (!creativeLayout.includes('else if (rightPanel && creativeModeSavedPanelWidth !== null)')) {
+  throw new Error('Ordinary session refreshes must not reset a resized Browser/Canvas panel');
+}
 if (multiChatIntent !== generatedMultiChatIntent) throw new Error('multi-chat intent source/generated copies are out of sync');
 if (multiChat !== generatedMultiChat) throw new Error('multi-chat v2 workspace source/generated copies are out of sync');
 if (multiChatCss !== generatedMultiChatCss) throw new Error('multi-chat workspace styles source/generated copies are out of sync');
