@@ -108,8 +108,8 @@ export function supportsFastSpeed(provider, model) {
   const id = String(provider || '').trim().toLowerCase();
   const raw = String(model || '').trim().toLowerCase();
   const name = raw.includes('/') ? raw.split('/').filter(Boolean).pop() : raw;
-  // Fast mode: Fable/Mythos 5.2 and Opus 5 / 5.5 (removed on Opus 4.7 and 4.8).
-  if (id === 'anthropic') return /^claude-(?:(?:fable|mythos)-5-2|opus-5(?:-5)?)(?:-|$)/.test(name);
+  // Fast mode: Fable/Mythos 5.2 and Opus 5 / 5.5 (Opus 4.7, 4.8 and 5.6 reject it).
+  if (id === 'anthropic') return /^claude-(?:(?:fable|mythos)-5-2|opus-5(?:-5)?)(?:-\d{6,}.*|$)/.test(name);
   if (id === 'openai' || id === 'openai_codex') return /^(?:gpt-6(?:\.[123])?-(?:astra|sol|luna)|gpt-5\.6(?:-(?:sol|terra|luna))?|gpt-5\.5|gpt-5\.4(?:-mini)?|gpt-5\.2|gpt-5\.1|gpt-5(?:-mini)?|gpt-4\.1(?:-mini|-nano)?|gpt-4o(?:-mini)?|o3|o4-mini)(?:-\d{4}.*|$)/.test(name);
   return false;
 }

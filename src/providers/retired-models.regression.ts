@@ -44,6 +44,11 @@ check('live models are untouched', () => {
 
 check('Opus 4.8 fast is downgraded to standard', () => {
   assert.equal(supportsFastSpeed('anthropic', 'claude-opus-4-8'), false);
+  // Live 400 on 2026-12-22: claude-opus-5-6 does not support `speed`.
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5-6'), false);
+  assert.equal(normalizeSpeed('anthropic', 'claude-opus-5-6', 'fast'), 'standard');
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5-5'), true);
+  assert.equal(supportsFastSpeed('anthropic', 'claude-opus-5'), true);
   assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-8', 'fast'), 'standard');
   assert.equal(normalizeSpeed('anthropic', 'claude-opus-4-7', 'fast'), 'standard');
 });
