@@ -1058,9 +1058,6 @@ function _refreshPickerData() {
     .catch(() => {});
 }
 
-export function openChatModelSelector() {
-  return _openSwitchSheet(true);
-}
 async function _openReasoningSheet() {
   pmHaptic(10);
   if (hasAgentModelContext()) return _openAgentReasoningSheet();
@@ -1438,7 +1435,8 @@ function _wireAgentPicks(body, state, isModel) {
   }));
 }
 
-async function _openSwitchSheet(showModels = false) {
+export async function _openSwitchSheet(modelsOnly) {
+  const render = modelsOnly === true ? _renderModelList : _renderAdvancedSheet;
   if (hasAgentModelContext()) return _openAgentSwitchSheet();
   const warm = !!(_llmCache && _catalogCache);
   const sheet = _openSheet('Advanced <span class="pm-msheet-chev">&rsaquo;</span>', warm ? '' : '<div class="pm-msheet-loading">Loading controls...</div>');
@@ -1446,7 +1444,7 @@ async function _openSwitchSheet(showModels = false) {
   document.getElementById('pm-msheet-scrim')?.classList.add('is-model-switch');
   sheet?.removeAttribute('style');
   const shownKey = warm ? _pickerStateKey() : '';
-  const render = () => showModels === true ? _renderModelList(_activeModel(_llmCache).provider) : _renderAdvancedSheet();
+
   if (warm) render();
   await _refreshPickerData();
   if (!sheet?.isConnected) return;
@@ -1563,6 +1561,7 @@ function _renderProviderList() {
 
 function _renderModelList(provider, familyKey = '') {
   const { provider: activeProvider, model: activeModel } = _activeModel(_llmCache);
+  provider ??= activeProvider;
   const groups = groupModelsByFamily(provider, _modelsForProvider(provider), provider === activeProvider ? activeModel : '');
   const grouped = ['openai', 'openai_codex', 'anthropic'].includes(provider);
   const family = grouped ? groups.find((group) => group.key === familyKey) : { label: 'Model', models: _modelsForProvider(provider) };
