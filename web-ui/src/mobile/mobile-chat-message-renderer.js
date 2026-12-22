@@ -197,10 +197,10 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // Voice uses the same Markdown and typography as every other answer.
       // Highlight words in the rendered text, never in the Markdown source:
       // splitting source Markdown into spans breaks links, lists, and emphasis.
-      const answerHtml = (!sheet && usagePauseHtml(b.text, __pmChat.activeSessionId, true)) || _renderMobileMarkdown(b.text, m);
+      const answerHtml = _renderMobileMarkdown(b.text, m);
       const voiceHtml = realtimeVoiceSpeaking
         ? highlightMobileVoiceMarkdown(answerHtml, m.voiceRealtimeProgress)
-        : answerHtml;
+        : (!sheet && usagePauseHtml(b.text, __pmChat.activeSessionId, true)) || answerHtml;
       inner += `<div class="markdown-body pm-final-answer${answerStreaming ? ' pm-final-answer--streaming' : ' pm-final-answer--complete'}${realtimeVoiceSpeaking ? ' pm-voice-answer-speaking' : ''}"${answerStreaming ? ' aria-busy="true"' : ''}>${voiceHtml}</div>`;
       // rendered above with the shared desktop Markdown renderer
     }
