@@ -3,6 +3,17 @@ import { AnthropicAdapter } from './anthropic-adapter';
 import { ModelResponseRecovery } from '../gateway/chat/model-response-recovery';
 import { PROMPT_CACHE_MARKER, type ChatMessage } from './LLMProvider';
 
+import { checksThinkingPrefix } from './anthropic-tool-continuation';
+import { getReasoningCapability } from './reasoning-capabilities';
+
+for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+  const capability = getReasoningCapability('anthropic', model);
+  assert.equal(capability.defaultEffort, 'medium');
+  assert.equal(capability.thinkingMode, 'adaptive');
+  assert.equal(checksThinkingPrefix(model), true);
+}
+assert.equal(getReasoningCapability('anthropic', 'claude-sonnet-5-5').defaultEffort, 'high');
+
 const adapter = new AnthropicAdapter({ providerId: 'anthropic', apiKey: 'test' });
 const toolA = { function: { name: 'a', description: 'Stable', parameters: { type: 'object', properties: { z: { type: 'string' }, a: { type: 'number' } } } } };
 const toolB = { function: { name: 'b', description: 'Stable B', parameters: { properties: {}, type: 'object' } } };

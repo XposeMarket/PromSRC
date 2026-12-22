@@ -44,6 +44,10 @@ const generatedSourceContext = read(paths.generatedSourceContext);
 if (sourceBase !== generatedBase) throw new Error('base.css source/generated copies are out of sync');
 if (sourceComponents !== generatedComponents) throw new Error('components.css source/generated copies are out of sync');
 if (sourceChat !== generatedChat) throw new Error('ChatPage.js source/generated copies are out of sync');
+const creativeLayout = sourceChat.slice(sourceChat.indexOf('function applyCreativeModeUI('), sourceChat.indexOf('function applySessionCreativeMode('));
+if (!creativeLayout.includes('else if (rightPanel && creativeModeSavedPanelWidth !== null)')) {
+  throw new Error('Ordinary session refreshes must not reset a resized Browser/Canvas panel');
+}
 if (multiChatIntent !== generatedMultiChatIntent) throw new Error('multi-chat intent source/generated copies are out of sync');
 if (multiChat !== generatedMultiChat) throw new Error('multi-chat v2 workspace source/generated copies are out of sync');
 if (multiChatCss !== generatedMultiChatCss) throw new Error('multi-chat workspace styles source/generated copies are out of sync');
@@ -294,6 +298,14 @@ if (/if \(container\.classList\.contains\('side-chat-split-shell'\)\) return;/.t
   || !/pane: 'side'/.test(sourceChat) || !/data-chat-pane="side"/.test(sourceComponents)) {
   throw new Error('split view must render a message navigator for each pane');
 }
+if (!/\.chat-message-navigator\[data-chat-pane="side"\] \{\s*left: calc\(50cqw \+ 12px\);/.test(sourceComponents)
+  || !/#chat-view > \.chat-input-area \{\s*left: 25cqw !important;/.test(sourceComponents)) {
+  throw new Error('split anchors must follow the chat content box as Sources changes its padding');
+}
+const imageUpload = sourceChat.match(/else if \(sf\.isImage && sf\.dataUrl\) \{([\s\S]*?)\n    \} else/)?.[1] || '';
+if (!imageUpload.includes('isImage: true, base64: pureBase64') || imageUpload.includes('canvasPresentFile(')) {
+  throw new Error('sending an image must retain the vision attachment without selecting a Canvas tab');
+}
 
 if (!/body\.prom-multi-chat-tabs-active:not\(\.pm-mobile-active\) \.main-shell > #chat-context-header/.test(multiChatCss)
   || /:has\(\.prom-multi-chat-tabs:not\(\[hidden\]\)\) #chat-messages/.test(multiChatCss)) {
@@ -351,10 +363,13 @@ for (const decl of [...surfaceGutterDecls, ...inlineGutterDecls]) {
     throw new Error(`Canvas-open gutters must be column-relative (cqw) with a floor <= 16px: ${decl.trim()}`);
   }
 }
-// The new-chat composer stays 12px wider than the "Directed chat" shelf
-// (min(708px, 100% - 72px)) at every column width, Canvas open or not.
-if (!/body:not\(\.pm-mobile-active\):not\(\.side-chat-split-active\) #chat-view\.chat-empty:not\(\.desktop-voice-mode\) \{\s*--chat-column-width:\s*min\(720px,\s*calc\(100% - 60px\)\)\s*!important;/.test(themes)
-  || !/#chat-view > \.chat-new-context-dock \{[\s\S]*?width:\s*min\(708px,\s*calc\(100% - 72px\)\)/.test(sourceComponents)) {
+// The conversation and landing grow with the pane, not the entire window.
+if (!themes.includes('--chat-content-max-width: clamp(720px, 480px + 20cqw, 960px)')) {
+  throw new Error('wide desktop chat must use a bounded, pane-relative track');
+}
+// Keep the Directed chat shelf inset by 6px on each side, including with Canvas.
+if (!/body:not\(\.pm-mobile-active\):not\(\.side-chat-split-active\) #chat-view\.chat-empty:not\(\.desktop-voice-mode\) \{\s*--chat-column-width:\s*min\(var\(--chat-content-max-width\),\s*calc\(100% - 60px\)\)\s*!important;/.test(themes)
+  || !/#chat-view > \.chat-new-context-dock \{[^}]*width: calc\(var\(--chat-content-max-width\) - 12px\);\s*max-width: calc\(100% - 72px\)/.test(sourceComponents)) {
   throw new Error('empty-chat composer must track the Directed chat shelf width (shelf + 12px)');
 }
 

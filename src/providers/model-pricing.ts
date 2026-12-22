@@ -73,9 +73,9 @@ const BUILT_IN_RULES: PricingRule[] = [
   // Must precede the legacy /opus/ and /sonnet/ fallbacks (Opus 4/4.1, Sonnet 4.x prices).
   // repriced: these rates changed in 2026-12-claude-5x-v2, so older stored rows for
   // these models are repriced at read time (usageRowCostMicros). No other row is.
-  { provider: /^anthropic$/i, model: /opus-5[-.]5(?:-|$)/i, input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 5.00, repriced: true },
+  { provider: /^anthropic$/i, model: /opus-5[-.][56](?:-|$)/i, input: 4.00, output: 20.00, cacheRead: 0.20, cacheWrite: 5.00, repriced: true },
   { provider: /^anthropic$/i, model: /opus-5(?:$|-\d{8}|-latest)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25, repriced: true },
-  { provider: /^anthropic$/i, model: /sonnet-5[-.]5(?:-|$)/i, input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 2.50, repriced: true },
+  { provider: /^anthropic$/i, model: /sonnet-5[-.][56](?:-|$)/i, input: 2.00, output: 10.00, cacheRead: 0.10, cacheWrite: 2.50, repriced: true },
   { provider: /^anthropic$/i, model: /sonnet-5(?:$|-\d{8}|-latest)/i, input: 2.00, output: 10.00, cacheRead: 0.20, cacheWrite: 2.50, repriced: true },
   { provider: /^anthropic$/i, model: /opus-4[-.]5(?:-|$)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25, repriced: true },
   { provider: /^anthropic$/i, model: /opus-4-(6|7|8)|opus-4\.(6|7|8)/i, input: 5.00, output: 25.00, cacheRead: 0.50, cacheWrite: 6.25 },

@@ -6294,7 +6294,9 @@ function applyCreativeModeUI(options = {}) {
       });
       if (shouldAutoOpen && !canvasOpen) toggleCanvas(true, { force: true });
     }
-  } else if (rightPanel) {
+  } else if (rightPanel && creativeModeSavedPanelWidth !== null) {
+    // Only restore a width Creative actually took over. Ordinary session
+    // refreshes must leave the user's Browser/Canvas resize intact.
     if (creativeModeSavedPanelWidth && !/^0px$/i.test(creativeModeSavedPanelWidth)) {
       rightPanel.style.width = creativeModeSavedPanelWidth;
       rightPanel.style.removeProperty('min-width');
@@ -43101,7 +43103,7 @@ function readFileAsBase64(file) {
   });
 }
 
-// Upload staged files to workspace/uploads/ and open them in canvas.
+// Upload staged files to workspace/uploads/. Chat images are attachments, not Canvas tabs.
 // Returns an array of { name, workspacePath, isImage, base64, mimeType } for context injection.
 async function uploadStagedFilesToCanvas(stagedFiles = pendingChatFiles, { signal } = {}) {
   if (!stagedFiles.length) return [];
@@ -43147,7 +43149,6 @@ async function uploadStagedFilesToCanvas(stagedFiles = pendingChatFiles, { signa
         const d = await r.json();
         if (d.success) {
           throwIfAborted();
-          await canvasPresentFile(d.absPath, d.filename, { autoOpen: false });
           results.push({ name: sf.name, ext: sf.ext, workspacePath: d.absPath, relPath: d.relPath, isImage: true, base64: pureBase64, mimeType });
         } else {
           results.push({ name: sf.name, ext: sf.ext, workspacePath: null, isImage: true, base64: pureBase64, mimeType, error: d.error });
