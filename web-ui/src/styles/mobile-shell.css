@@ -431,6 +431,9 @@ body.pm-mobile-active.pm-mobile-document-scroll {
   overflow-anchor: none;
 }
 body.pm-mobile-active.pm-mobile-document-scroll #mobile-root {
+  /* Keep the translated chat out of WebKit's document width on restore.
+     Unlike hidden, clip does not turn this into a vertical scroll container. */
+  overflow-x: clip;
   display: block;
   width: 100%;
   min-height: 100dvh;

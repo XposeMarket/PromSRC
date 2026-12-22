@@ -1607,7 +1607,7 @@ body:not(.pm-mobile-active) #chat-view > .chat-new-context-dock {
   position: relative;
   inset: auto;
   flex: 0 0 auto;
-  width: min(708px, calc(100% - 72px));
+  width: calc(var(--chat-content-max-width) - 12px);
   max-width: calc(100% - 72px);
   margin: 0 auto -18px;
   box-sizing: border-box;
@@ -9362,7 +9362,7 @@ p:has(> .prom-inline-figure + br + .prom-inline-figure) .prom-inline-media {
    - theme rules such as `.right-canvas-open #chat-view:not(.chat-empty) > #chat-messages`
      add top/bottom clearance that shrank the panes and left the two composers
      at different heights;
-   - equal columns so the main composer (centred at 25% of #chat-view) sits
+   - equal columns so the main composer (centred at 25cqw, excluding Sources padding) sits
      exactly under the left pane;
    - panes stay side by side at every desktop width: the old <=900px stack put
      the main composer on top of the lower pane's composer.
@@ -9412,7 +9412,7 @@ body:not(.pm-mobile-active).side-chat-split-active #chat-view .side-chat-pane > 
 }
 
 body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-input-area {
-  left: 25% !important;
+  left: 25cqw !important;
 }
 
 body:not(.pm-mobile-active).side-chat-split-active #chat-view .side-chat-pane > .chat-input-area {
@@ -9427,13 +9427,13 @@ body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-message-na
 }
 
 body:not(.pm-mobile-active).side-chat-split-active #chat-view > .chat-message-navigator[data-chat-pane="side"] {
-  left: calc(50% + 12px);
+  left: calc(50cqw + 12px);
 }
 
 /* Background-agent cards belong to the left (main) chat in a split. */
 body:not(.pm-mobile-active).side-chat-split-active #chat-view .background-spawn-dock {
-  left: 25%;
-  max-width: calc(50% - 32px);
+  left: 25cqw;
+  max-width: calc(50cqw - 32px);
 }
 
 body:not(.pm-mobile-active) :is(.side-chat-pane-header, .side-chat-header) .side-chat-title-wrap {

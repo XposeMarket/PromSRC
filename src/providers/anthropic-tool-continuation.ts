@@ -12,7 +12,7 @@ function slackFromEnv(name: string, fallback: number): number {
 }
 
 export function checksThinkingPrefix(model: string): boolean {
-  return /^claude-(?:(?:opus|sonnet|haiku)-5-5|(?:fable|mythos)-5-[12])(?:-|$)/.test(model);
+  return /^claude-(?:(?:opus|sonnet)-5-[56]|haiku-5-5|(?:fable|mythos)-5-[12])(?:-|$)/.test(model);
 }
 
 export function addAnthropicBeta(headers: Record<string, string>, beta: string): void {
