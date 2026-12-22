@@ -1058,6 +1058,9 @@ function _refreshPickerData() {
     .catch(() => {});
 }
 
+export function openChatModelSelector() {
+  return _openSwitchSheet(true);
+}
 async function _openReasoningSheet() {
   pmHaptic(10);
   if (hasAgentModelContext()) return _openAgentReasoningSheet();
@@ -1435,7 +1438,7 @@ function _wireAgentPicks(body, state, isModel) {
   }));
 }
 
-async function _openSwitchSheet() {
+async function _openSwitchSheet(showModels = false) {
   if (hasAgentModelContext()) return _openAgentSwitchSheet();
   const warm = !!(_llmCache && _catalogCache);
   const sheet = _openSheet('Advanced <span class="pm-msheet-chev">&rsaquo;</span>', warm ? '' : '<div class="pm-msheet-loading">Loading controls...</div>');
@@ -1443,13 +1446,14 @@ async function _openSwitchSheet() {
   document.getElementById('pm-msheet-scrim')?.classList.add('is-model-switch');
   sheet?.removeAttribute('style');
   const shownKey = warm ? _pickerStateKey() : '';
-  if (warm) _renderAdvancedSheet();
+  const render = () => showModels === true ? _renderModelList(_activeModel(_llmCache).provider) : _renderAdvancedSheet();
+  if (warm) render();
   await _refreshPickerData();
   if (!sheet?.isConnected) return;
   const body = document.getElementById('pm-msheet-body');
   if (body?.querySelector('[data-pm-view="providers"]')) { _renderProviderList(); return; }
   const stillOnAdvanced = !!body?.querySelector('.pm-advanced-panel, .pm-msheet-loading');
-  if (stillOnAdvanced && (!warm || _pickerStateKey() !== shownKey)) _renderAdvancedSheet();
+  if (stillOnAdvanced && (!warm || _pickerStateKey() !== shownKey)) render();
 }
 
 function _currentAdvancedState() {

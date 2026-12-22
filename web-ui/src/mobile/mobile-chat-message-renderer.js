@@ -1,3 +1,4 @@
+import { usagePauseHtml } from '../features/chat/usage-pause.js';
 import { automationTriggerLabel } from '../features/chat/core/automation-trigger.js';
 import { canOwnMobileFileChanges } from './mobile-thread-order.js';
 import { transcriptFileChanges } from '../features/chat/core/file-change-ownership.js';
@@ -196,7 +197,7 @@ export function createMobileChatMessageRenderer(resolveContext = () => ({})) {
       // Voice uses the same Markdown and typography as every other answer.
       // Highlight words in the rendered text, never in the Markdown source:
       // splitting source Markdown into spans breaks links, lists, and emphasis.
-      const answerHtml = _renderMobileMarkdown(b.text, m);
+      const answerHtml = (!sheet && usagePauseHtml(b.text, __pmChat.activeSessionId, true)) || _renderMobileMarkdown(b.text, m);
       const voiceHtml = realtimeVoiceSpeaking
         ? highlightMobileVoiceMarkdown(answerHtml, m.voiceRealtimeProgress)
         : answerHtml;

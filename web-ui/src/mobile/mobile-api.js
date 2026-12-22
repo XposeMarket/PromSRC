@@ -182,6 +182,7 @@ if (typeof window !== 'undefined') {
     window.addEventListener?.(event, invalidateMobileReads);
   }
 }
+export { mfetch as requestUsagePause };
 async function mfetch(path, opts = {}) {
   assertSafeChatRequest(path, opts.body);
   if (!opts._pinnedGateway) _assertMobileRequestTarget();

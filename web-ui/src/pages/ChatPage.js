@@ -20,6 +20,7 @@ import { liveTraceSummaryKey, desktopTraceProgressSummary as formatDesktopTraceP
 import { formatContextDurationLabel, formatContextToolDurationSuffix, formatContextTokenCount } from '../chat-context-formatters.js';
 import { OPENAI_PUBLIC_REALTIME_VOICE_IDS, CODEX_AVAS_REALTIME_VOICE_IDS, getSpeechRecognitionCtor, getStoredVoiceProvider, storeVoiceProvider, getStoredVoiceSetting, storeVoiceSetting, DESKTOP_VOICE_SETTINGS_KEY, normalizeDesktopVoiceMode, loadDesktopVoiceSettings, desktopVoiceParticipantKey, desktopVoiceParticipantLabel, normalizeDesktopVoiceParticipant, normalizeDesktopVoiceRoomState } from '../voice/desktop-voice-state.js';
 import { api } from '../api.js';
+import { usagePauseHtml } from '../features/chat/usage-pause.js';
 import { installComposerControls, pluginLabel } from '../features/chat/composer-plugin-controls.js';
 import { renderAgentPet } from '../components/agent-pets.js';
 import { mergeBackgroundReasoningSummary } from '../background-stream-summary.js';
@@ -14672,7 +14673,7 @@ function renderVisibleChatHistoryHtml(history = [], options = {}) {
       && !(msg.processEntries?.length || msg.liveTraceEntries?.length || msg.toolCalls?.length || msg.steps?.length || msg.attachments?.length)) return '';
     const assistantQuestionHtml = (!isUser && !suppressDockedQuestion) ? renderInlinePrometheusQuestion(msg.questionRequest) : '';
     const assistantContentHtml = !isUser
-      ? `${assistantApprovalHtml}${assistantQuestionHtml}${msg.content ? renderAssistantContent(msg.content, msg) : ''}`
+      ? `${assistantApprovalHtml}${assistantQuestionHtml}${msg.content ? usagePauseHtml(msg.content, renderSessionId) || renderAssistantContent(msg.content, msg) : ''}`
       : userContentHtml;
     const liveTraceHtml = !isUser && msg?._backgroundAgentLive === true
       ? renderLiveTurnTrace(desktopWorkflowTraceEntriesForMessage(msg), { streaming: true })

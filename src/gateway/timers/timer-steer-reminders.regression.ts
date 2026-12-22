@@ -225,6 +225,43 @@ async function main(): Promise<void> {
     assert.doesNotMatch(block, /LIVE CHAT STEER/);
   }
 
+  // A usage pause is opt-in, reloadable, one per cutoff and never a steer.
+  {
+    const { getSession, evictSessionFromCache, setChatModelRoute } = await import('../session');
+    const { usagePauseAction, readyToResume } = await import('../chat/usage-pause');
+    const sid = 'usage_pause_test';
+    setChatModelRoute(sid, { providerId: 'openai_codex', model: 'gpt-6.3-astra' });
+    const content = 'Usage limit reached.';
+    const { snapshot } = (await import('../chat/chat-model-route')).captureChatTurnRouteSnapshot(sid);
+    const pause = { id: 'cutoff', provider: snapshot.providerId, account: snapshot.accountId, model: snapshot.model, reset: Date.now() - 1000 };
+    getSession(sid).history.push({ role: 'assistant', content, usagePause: pause, timestamp: Date.now() });
+    const action = (verb: string) => usagePauseAction(sid, verb, pause.id, content);
+    assert.equal(await usagePauseAction(sid, 'resume', 'stale'), null);
+    assert.equal((await action('status'))?.scheduled, false);
+    await Promise.all([action('resume'), action('resume')]);
+    evictSessionFromCache(sid);
+    assert.equal((await action('status'))?.scheduled, true);
+    const timers = () => store.listMainChatTimers({ sessionId: sid });
+    assert.equal(timers().length, 1);
+    const timer = timers()[0];
+    assert.equal(await readyToResume(timer, async () => []), false);
+    assert.equal(await readyToResume(timer, async () => [{ label: '5h', used_percent: 100, reset_at: null }]), false);
+    assert.equal(await readyToResume(timer, async () => [{ label: '5h', used_percent: 1, reset_at: null }]), true);
+    await action('cancel');
+    assert.equal(timers().length, 0);
+    await action('resume');
+    const stale = timers()[0];
+    getSession(sid).history.push({ role: 'user', content: 'Different work', timestamp: Date.now() });
+    const h = harness({ steerable: true });
+    await h.runner.tick();
+    assert.equal(statusOf(stale.id), 'cancelled');
+    assert.equal(h.steers.length, 0);
+    getSession(sid).history.pop();
+    await action('leave');
+    evictSessionFromCache(sid);
+    assert.equal((await action('status'))?.left, true);
+    await assert.rejects(action('resume'));
+  }
   console.log('timer-steer-reminders regression: ok');
 }
 

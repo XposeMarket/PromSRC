@@ -2145,6 +2145,17 @@ export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
 
 registerPushRoutes(router);
 
+import { usagePauseAction } from '../chat/usage-pause';
+router.post('/api/chat/usage-pause', async (req, res) => {
+  const { sessionId, action, id, notice } = req.body || {};
+  if (typeof sessionId !== 'string' || !sessionId || !['status', 'resume', 'leave', 'cancel'].includes(action)) {
+    res.status(400).json({ error: 'Invalid pause request' }); return;
+  }
+  try {
+    const pause = await usagePauseAction(assertSafeStorageId(sessionId, 'session id'), action, id, notice);
+    res.json({ pause });
+  } catch { res.status(409).json({ error: 'Could not update this pause. Refresh the chat and try again.' }); }
+});
 router.post('/api/chat/manual-compact', manualCompactHttp);
 router.post('/api/chat', async (req, res) => {
   if (isCompactCommand(req.body?.message)) return manualCompactHttp(req, res);
