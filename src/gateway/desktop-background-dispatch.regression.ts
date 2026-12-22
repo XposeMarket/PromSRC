@@ -15,6 +15,7 @@ import {
   backgroundUnavailableHint,
   backgroundHelper,
   guardUserForeground,
+  waitForUserQuiet,
   isChromiumBackgroundMethod,
 } from './desktop-background-dispatch';
 import { withChromiumAccessibilityArgs, CHROMIUM_UIA_MIN_DEPTH } from './desktop-tools';
@@ -45,11 +46,16 @@ async function main() {
         protocolVersion: { configurable: true, value: async () => 7 },
         foregroundWindow: { configurable: true, value: async () => ({ handle: current }) },
       });
+      let idleMs = 5000;
+      Object.defineProperty(helper, 'userInputState', { configurable: true, value: async () => ({ idleMs }) });
+      assert.equal((await waitForUserQuiet(1200, 0)).ok, true);
+      idleMs = 10; // typing resumed during the foreground warning
+      assert.equal((await waitForUserQuiet(1200, 0)).ok, false);
       // A dialog spawned by target 20 has its own HWND, not 20.
       await guardUserForeground(20, async () => { current = 30; }, async handle => { restored.push(handle); return true; });
       assert.deepStrictEqual(restored, [10]);
     } finally {
-      for (const key of ['available', 'protocolVersion', 'foregroundWindow']) {
+      for (const key of ['available', 'protocolVersion', 'foregroundWindow', 'userInputState']) {
         Reflect.deleteProperty(helper, key);
         const original = Object.getOwnPropertyDescriptor(descriptors, key)?.value;
         if (original) Object.defineProperty(helper, key, original);

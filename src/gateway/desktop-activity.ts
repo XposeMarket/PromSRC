@@ -4,7 +4,7 @@ import path from 'path';
 import fs from 'fs';
 
 // Public Windows builds ship the compiled indicator alongside the native helper.
-const executable = path.resolve(__dirname, '../../runtime-win/prometheus-activity.exe');
+const executable = ['runtime-win', 'bin'].map(dir => path.resolve(__dirname, '../../', dir, 'prometheus-activity.exe')).find(file => fs.existsSync(file));
 const script = path.resolve(__dirname, '../../scripts/desktop-activity.ps1');
 export function activityEnabled() { return process.platform === 'win32'; }
 type Lane = 'Background' | 'Foreground' | 'Browser' | 'Accessibility';
@@ -15,9 +15,8 @@ const pending = new Map<number, (reply: string) => void>();
 function connect() {
   if (fault) throw Error(fault);
   if (child) return child;
-  const packaged = fs.existsSync(executable);
-  if (!packaged && !fs.existsSync(script)) throw Error('Desktop activity indicator missing. Repair the installation. Input was not sent.');
-  const proc = spawn(packaged ? executable : 'powershell.exe', packaged ? [] : ['-NoLogo','-NoProfile','-NonInteractive','-STA','-File',script], { windowsHide: true, stdio: 'pipe' });
+  if (!executable && !fs.existsSync(script)) throw Error('Desktop activity indicator missing. Repair the installation. Input was not sent.');
+  const proc = spawn(executable ?? 'powershell.exe', executable ? [] : ['-NoLogo','-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','RemoteSigned','-File',script], { windowsHide: true, stdio: 'pipe' });
   child = proc;
   let diagnostic = '';
   proc.stderr.on('data', chunk => { diagnostic = (diagnostic + String(chunk)).slice(-700); });

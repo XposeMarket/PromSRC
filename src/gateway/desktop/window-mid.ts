@@ -499,13 +499,19 @@ export async function withForegroundArbitration(
     });
   }
   await beforeComputerInput('Foreground', targetHandle);
+  const current = await waitForUserQuiet(undefined, 0, signal);
   throwIfDesktopCancelled(signal);
+  if (!current.ok || (quiet.snapshot && !current.snapshot)) {
+    return desktopFailure('FOCUS_FAILED', 'Could not confirm an idle desktop after the warning. Foreground input was not sent.', {
+      dispatch: 'foreground', retryable_after_ms: 1500,
+    });
+  }
   let result: string;
   let restore = '';
   try {
     result = await act();
   } finally {
-    restore = await restoreUserFocus(quiet.snapshot, targetHandle, focusWindowHandle);
+    restore = await restoreUserFocus(current.snapshot, targetHandle, focusWindowHandle);
   }
   return restore && !result.startsWith('ERROR') ? `${result}\n${restore}` : result;
 }

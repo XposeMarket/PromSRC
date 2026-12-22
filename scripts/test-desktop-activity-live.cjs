@@ -37,5 +37,27 @@ async function checkScrollStop(page,id) {
     toggle('Resume'); await delay(150); console.log('PASS stopped '+collect.name+' between passes; scrollY='+first);
   }
 }
-async function main(){await checkMissingHelper();const browser=await chromium.launch({channel:'msedge',headless:true});try{const page=await browser.newPage();await page.setContent('<button id="count" onclick="this.textContent=Number(this.textContent)+1">0</button>');const id='overlay-smoke-'+process.pid;sessions.set(id,{page,browser,context:page.context(),refs:new Map(),consoleLogs:[],profileKind:'isolated'});const check=()=>browserClick(id,{selector:'#count'},{observe:'none'});await check();assert.equal(await page.textContent('#count'),'1');toggle('Stop');await delay(180);await assert.rejects(check(),/paused by user/);await assert.rejects(getWin32DesktopHelperClient().backgroundKey(0,'end'),/paused by user/);assert.equal(await page.textContent('#count'),'1');console.log('PASS Stop blocked next browser and helper input; page stayed at 1');toggle('Resume');await delay(150);await check();assert.equal(await page.textContent('#count'),'2');console.log('PASS Resume: real browser counter 1 -> 2');if(process.env.PROM_OVERLAY_CAPTURE!=='1') await checkScrollStop(page,id);if(process.env.PROM_OVERLAY_CAPTURE==='1'){for(let n=0;n<6;n++){await check();await delay(1500);}}}finally{await browser.close();}}
+async function checkResumedTyping() {
+  const {withForegroundArbitration} = require('../src/gateway/desktop/window-mid.ts');
+  const client = getWin32DesktopHelperClient();
+  const saved = Object.getOwnPropertyDescriptors(client);
+  let reads = 0;
+  try {
+    Object.defineProperties(client, {
+      available: {configurable:true, value:true},
+      protocolVersion: {configurable:true, value:async()=>7},
+      userInputState: {configurable:true, value:async()=>({idleMs: ++reads === 1 ? 60000 : 0})},
+    });
+    const result = await withForegroundArbitration(0, undefined, async()=>assert.fail('input after resumed typing'));
+    assert.match(result, /FOCUS_FAILED/);
+    assert.equal(reads, 2);
+    console.log('PASS input withheld after activity during foreground warning');
+  } finally {
+    for (const key of ['available','protocolVersion','userInputState']) {
+      delete client[key];
+      if (saved[key]) Object.defineProperty(client, key, saved[key]);
+    }
+  }
+}
+async function main(){await checkMissingHelper();await checkResumedTyping();const browser=await chromium.launch({channel:'msedge',headless:true});try{const page=await browser.newPage();await page.setContent('<button id="count" onclick="this.textContent=Number(this.textContent)+1">0</button>');const id='overlay-smoke-'+process.pid;sessions.set(id,{page,browser,context:page.context(),refs:new Map(),consoleLogs:[],profileKind:'isolated'});const check=()=>browserClick(id,{selector:'#count'},{observe:'none'});await check();assert.equal(await page.textContent('#count'),'1');toggle('Stop');await delay(180);await assert.rejects(check(),/paused by user/);await assert.rejects(getWin32DesktopHelperClient().backgroundKey(0,'end'),/paused by user/);assert.equal(await page.textContent('#count'),'1');console.log('PASS Stop blocked next browser and helper input; page stayed at 1');toggle('Resume');await delay(150);await check();assert.equal(await page.textContent('#count'),'2');console.log('PASS Resume: real browser counter 1 -> 2');if(process.env.PROM_OVERLAY_CAPTURE!=='1') await checkScrollStop(page,id);if(process.env.PROM_OVERLAY_CAPTURE==='1'){for(let n=0;n<6;n++){await check();await delay(1500);}}}finally{await browser.close();}}
 main().then(()=>process.exit(0),err=>{console.error(err);process.exit(1)});
