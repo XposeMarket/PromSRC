@@ -237,6 +237,17 @@ async function main(): Promise<void> {
     getSession(sid).history.push({ role: 'assistant', content, usagePause: pause, timestamp: Date.now() });
     const action = (verb: string) => usagePauseAction(sid, verb, pause.id, content);
     assert.equal(await usagePauseAction(sid, 'resume', 'stale'), null);
+    const { cutoffTiming } = await import('../chat/provider-error-presentation');
+    assert.equal(cutoffTiming({ rateLimitHeaders: { 'retry-after': '30' } }).reset, undefined);
+    pause.reset = -Infinity;
+    assert.equal((await usagePauseAction(sid, 'status', pause.id, content, async () => []))?.enabled, false);
+    await assert.rejects(action('resume'));
+    const reset = Date.now() + 60000;
+    const found = await usagePauseAction(sid, 'status', pause.id, content, async () => [
+      { label: 'Weekly', used_percent: 100, reset_at: new Date(reset).toISOString() },
+    ]);
+    assert.equal(found?.reset, reset);
+    pause.reset = Date.now() - 1000;
     assert.equal((await action('status'))?.scheduled, false);
     await Promise.all([action('resume'), action('resume')]);
     evictSessionFromCache(sid);

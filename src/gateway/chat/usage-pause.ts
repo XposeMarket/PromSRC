@@ -1,6 +1,8 @@
 import { flushSession, getLoadedSession, getSession, sessionExists } from '../session';
 import { cancelMainChatTimer, createMainChatTimer, listMainChatTimers, updateMainChatTimer, type MainChatTimer } from '../timers/timer-store';
 import { captureChatTurnRouteSnapshot } from './chat-model-route';
+import type { Request, Response } from 'express';
+import { assertSafeStorageId } from '../storage/storage-paths';
 import { readResumeWindows } from '../../providers/provider-usage-limits';
 
 export interface UsagePause {
@@ -25,7 +27,18 @@ function sameRoute(sessionId: string, pause: UsagePause) {
   } catch { return false; }
 }
 
-export async function usagePauseAction(sessionId: string, action: string, id?: string, notice?: string) {
+export async function usagePauseHttp(req: Request, res: Response) {
+  const { sessionId, action, id, notice } = req.body || {};
+  if (typeof sessionId !== 'string' || !sessionId || !['status', 'resume', 'leave', 'cancel'].includes(action)) {
+    res.status(400).json({ error: 'Invalid pause request' }); return;
+  }
+  try {
+    const pause = await usagePauseAction(assertSafeStorageId(sessionId, 'session id'), action, id, notice);
+    res.json({ pause });
+  } catch { res.status(409).json({ error: 'Could not update this pause. Refresh the chat and try again.' }); }
+}
+
+export async function usagePauseAction(sessionId: string, action: string, id?: string, notice?: string, read = readResumeWindows) {
   const pause = latest(sessionId);
   if (!pause || (action === 'status' ? getSession(sessionId).history.at(-1)?.content !== notice : pause.id !== id)) return null;
   const find = () => listMainChatTimers({ sessionId }).find(t => t.origin?.usagePause === pause.id && t.status !== 'failed');
@@ -40,15 +53,15 @@ export async function usagePauseAction(sessionId: string, action: string, id?: s
     }
   }
   const supported = ['anthropic', 'openai_codex', 'xai'].includes(pause.provider);
-  if (!pause.left && !timer && !pause.reset && supported && action === 'status') {
-    const windows = await readResumeWindows(pause).catch(() => []);
+  if (!pause.left && !timer && !Number.isFinite(pause.reset) && supported && action === 'status') {
+    const windows = await read(pause).catch(() => []);
     if (latest(sessionId) !== pause) return null;
     const resets = windows.filter(w => w.used_percent >= 100).map(w => Date.parse(w.reset_at || ''));
     const reset = Math.max(...resets);
     if (Number.isFinite(reset) && reset > Date.now()) pause.reset = reset;
     timer = find();
   }
-  const enabled = supported && !!pause.reset && !pause.left && sameRoute(sessionId, pause);
+  const enabled = supported && Number.isFinite(pause.reset) && !pause.left && sameRoute(sessionId, pause);
   if (action === 'resume' && !timer) {
     if (!enabled || !flushSession(sessionId)) throw new Error('Cannot schedule');
     timer = createMainChatTimer({ sessionId, dueAt: new Date(pause.reset!), label: 'Resume when reset',

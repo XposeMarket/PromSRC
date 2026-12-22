@@ -23,6 +23,7 @@ import { registerEmailComposerRoutes } from './chat/email-composer';
 import { splitComposerEmailList, findStoredEmailComposerArtifact, buildSentEmailComposerArtifact } from './chat/email-composer';
 import { applyChatSteer, registerSteerRoutes } from './chat/steer';
 import { isCompactCommand, manualCompactions, COMPACT_BUSY } from '../chat/manual-compact-state';
+import { usagePauseHttp } from '../chat/usage-pause';
 import { manualCompactHttp } from './chat/manual-compact';
 import { registerMobileMainChatQueue, mobileQueueBlocksNewTurn, pauseMobileMainChatQueue } from './chat/mobile-queue';
 import { isMobileQueueRequestId } from '../chat/mobile-main-chat-queue';
@@ -2144,18 +2145,7 @@ export const startMobileMainChatQueue = registerMobileMainChatQueue(router, {
 });
 
 registerPushRoutes(router);
-
-import { usagePauseAction } from '../chat/usage-pause';
-router.post('/api/chat/usage-pause', async (req, res) => {
-  const { sessionId, action, id, notice } = req.body || {};
-  if (typeof sessionId !== 'string' || !sessionId || !['status', 'resume', 'leave', 'cancel'].includes(action)) {
-    res.status(400).json({ error: 'Invalid pause request' }); return;
-  }
-  try {
-    const pause = await usagePauseAction(assertSafeStorageId(sessionId, 'session id'), action, id, notice);
-    res.json({ pause });
-  } catch { res.status(409).json({ error: 'Could not update this pause. Refresh the chat and try again.' }); }
-});
+router.post('/api/chat/usage-pause', usagePauseHttp);
 router.post('/api/chat/manual-compact', manualCompactHttp);
 router.post('/api/chat', async (req, res) => {
   if (isCompactCommand(req.body?.message)) return manualCompactHttp(req, res);

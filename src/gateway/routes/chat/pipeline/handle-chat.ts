@@ -4439,7 +4439,7 @@ Do not produce prose. Use the canonical thread tool now.` });
         return {
           type: 'chat',
           terminalFailure: 'provider_failure', noResultFailure: preservedToolResults ? undefined : 'provider_failure',
-          ...(usageNotice ? { usageLimitPaused: true, usageResetAt: cutoffTiming(err).reset || undefined } : {}),
+          ...(usageNotice ? { usageLimitPaused: true, usageResetAt: cutoffTiming(err).reset } : {}),
           text: usageNotice ?? (preservedToolResults && !abortSignal?.aborted
             ? await finishDegradedTurn('provider_failure', String(err?.message || err).slice(0, 140), lastPartialText,
               isUsageLimitError(err) || [401, 403, 429].includes(Number(err?.status || err?.statusCode || err?.response?.status))

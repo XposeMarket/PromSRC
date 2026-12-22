@@ -29,7 +29,7 @@ export function usageCutoffNotice(error: any, now = Date.now()): string | undefi
     && !((Number(error?.status ?? error?.response?.status) === 429 || /\b429\b/.test(raw)) && /rate limit|usage limit|quota|exceed your account/i.test(raw))) return;
   const { reset, retryAt } = cutoffTiming(error, now);
   const fmt = (ms: number) => new Intl.DateTimeFormat(undefined, {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(ms);
-  const timing = Number.isFinite(reset) ? `Resets ${fmt(reset)}.` : retryAt > now && Number.isFinite(new Date(retryAt).getTime()) ? `Try again ${fmt(retryAt)}.` : 'Reset time unavailable.';
+  const timing = reset !== undefined ? `Resets ${fmt(reset)}.` : retryAt > now && Number.isFinite(new Date(retryAt).getTime()) ? `Try again ${fmt(retryAt)}.` : 'Reset time unavailable.';
   return `Usage limit reached. ${timing}\n\nType \`continue\` to resume.`;
 }
 
@@ -51,5 +51,5 @@ export function cutoffTiming(error: any, now = Date.now()) {
   const reset = Math.max(...times.filter(Number.isFinite));
   const retry = headers['retry-after'];
   const retryAt = typeof retry === 'string' && /^\d+$/.test(retry) ? now + Number(retry)*1000 : absolute(retry);
-  return { reset, retryAt };
+  return { reset: Number.isFinite(reset) ? reset : undefined, retryAt };
 }
