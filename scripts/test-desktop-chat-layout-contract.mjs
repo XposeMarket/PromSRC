@@ -294,6 +294,14 @@ if (/if \(container\.classList\.contains\('side-chat-split-shell'\)\) return;/.t
   || !/pane: 'side'/.test(sourceChat) || !/data-chat-pane="side"/.test(sourceComponents)) {
   throw new Error('split view must render a message navigator for each pane');
 }
+if (!/\.chat-message-navigator\[data-chat-pane="side"\] \{\s*left: calc\(50cqw \+ 12px\);/.test(sourceComponents)
+  || !/#chat-view > \.chat-input-area \{\s*left: 25cqw !important;/.test(sourceComponents)) {
+  throw new Error('split anchors must follow the chat content box as Sources changes its padding');
+}
+const imageUpload = sourceChat.match(/else if \(sf\.isImage && sf\.dataUrl\) \{([\s\S]*?)\n    \} else/)?.[1] || '';
+if (!imageUpload.includes('isImage: true, base64: pureBase64') || imageUpload.includes('canvasPresentFile(')) {
+  throw new Error('sending an image must retain the vision attachment without selecting a Canvas tab');
+}
 
 if (!/body\.prom-multi-chat-tabs-active:not\(\.pm-mobile-active\) \.main-shell > #chat-context-header/.test(multiChatCss)
   || /:has\(\.prom-multi-chat-tabs:not\(\[hidden\]\)\) #chat-messages/.test(multiChatCss)) {
