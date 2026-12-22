@@ -141,6 +141,17 @@ assert.equal(mcpBackedHealthy.action, undefined);
 assert.equal(mcpBackedHealthy.verified, true);
 
 // Same record when the MCP manager has no status for it: still not judged by the connector overlay.
+const removed = summarizeConnectionOps(mcpBacked, { mcpStatus: undefined });
+assert.equal(removed.connected, false);
+assert.equal(removed.health, 'unavailable');
+assert.equal(removed.toolCount, 0);
+assert.notEqual(removed.authState, 'reauth_required');
+const shared = {
+  getConnector: () => ({ isConnected: () => true, toolNames: ['rh_quote', 'other'] }),
+  isToolAvailable: () => true,
+};
+assert.equal(liveOverlayForConnection({ ...canonical, registeredTools: ['rh_quote'], availableTools: [] }, shared)?.toolCount, 0);
+assert.equal(liveOverlayForConnection({ ...canonical, registeredTools: ['rh_quote'], availableTools: ['rh_quote', 'other'] }, shared)?.toolCount, 1);
 const mcpBackedNoStatus = summarizeConnectionOps(mcpBacked, { live: { connected: false, toolCount: 0 } });
 assert.equal(mcpBackedNoStatus.connected, true, 'a missing MCP status must not hand an MCP record to the connector overlay');
 assert.equal(mcpBackedNoStatus.action, undefined);

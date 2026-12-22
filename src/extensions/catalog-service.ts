@@ -21,6 +21,7 @@ import { ensurePrometheusExtensionRuntimeLoaded } from './extension-bootstrap.js
 import { getExtensionRuntimeRegistry } from './runtime-registry.js';
 import { ConnectionStore } from '../connections/connection-store.js';
 import { overlayConnectionOnConnectorState, pickCatalogConnectionRecord } from './catalog-connector-state.js';
+import { accountRuntimeTools } from '../connections/connection-ops-summary.js';
 
 type CatalogState = Record<string, unknown>;
 
@@ -240,7 +241,7 @@ function buildCatalogItems(kind: ExtensionKind): CatalogItem[] {
         state.health = 'degraded';
       }
       // Keep the editable grant intact. The list the model can call may be smaller.
-      state.runtimeTools = state.connected ? registered.filter((name) => registry.isToolAvailable(name)) : [];
+      state.runtimeTools = state.connected ? accountRuntimeTools(latest, registered, name => registry.isToolAvailable(name)) : [];
       return { ...stripSourcePath(descriptor), state };
     });
   }

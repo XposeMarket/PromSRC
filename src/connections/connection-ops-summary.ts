@@ -43,6 +43,14 @@ function uniqueIds(values: unknown[]): string[] {
   return [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))];
 }
 
+// Registry availability can be granted by a different account of the same service.
+export function accountRuntimeTools(record: any, names: string[], available: (name: string) => boolean): string[] {
+  if (!record || isLegacyCompatibilityConnection(record)) return names.filter(available);
+  const registered = new Set<string>(record.registeredTools ?? []);
+  const granted = new Set<string>(record.availableTools ?? registered);
+  return names.filter(name => registered.has(name) && granted.has(name) && available(name));
+}
+
 function storedToolCount(connection: any): number {
   if (Array.isArray(connection?.availableTools)) return connection.availableTools.length;
   if (Array.isArray(connection?.registeredTools)) return connection.registeredTools.length;
@@ -85,7 +93,7 @@ export function liveOverlayForConnection(
       : toolNames;
     return {
       connected,
-      toolCount: registered.filter((name) => !lookup.isToolAvailable || lookup.isToolAvailable(name)).length,
+      toolCount: accountRuntimeTools(connection, registered, name => !lookup.isToolAvailable || lookup.isToolAvailable(name)).length,
       keyBacked: connector.authType === 'api_key',
       recentAuthFailure: (lookup.lastConnectorAuthFailure?.(id) || 0) > (Date.parse(connection.updatedAt || '') || 0),
     };
@@ -109,7 +117,7 @@ export function summarizeConnectionOps(
 ): ConnectionOpsSummary {
   const isMcp = String(connection.adapterId || '').startsWith('mcp-') || !!connection.configuration?.mcpServerId;
   const runtimeInvalid = isMcp && isMcpRuntimeInvalid(options.mcpStatus);
-  const offline = isMcp && !!options.mcpStatus?.status && options.mcpStatus.status !== 'connected';
+  const offline = isMcp && 'mcpStatus' in options && options.mcpStatus?.status !== 'connected';
   const legacy = isLegacyCompatibilityConnection(connection);
   const liveKnown = !isMcp && typeof options.live?.connected === 'boolean';
   const liveConnected = liveKnown && options.live?.connected === true;
