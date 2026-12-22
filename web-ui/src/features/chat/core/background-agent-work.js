@@ -20,7 +20,7 @@ const BACKGROUND_AGENT_WORK_STALE_RUNNING_MS = 7 * 24 * 60 * 60 * 1000;
 const BACKGROUND_AGENT_TERMINAL_STATUSES = new Set(['completed', 'failed', 'timed_out', 'cancelled', 'canceled', 'error', 'stopped']);
 
 export const BACKGROUND_AGENT_NAMES = [
-  'Atlas', 'Athena', 'Apollo', 'Artemis', 'Ares', 'Hermes',
+  'Atlas', 'Athena', 'Apollo', 'Artemis', 'Ares', 'Hector',
   'Hera', 'Helios', 'Iris', 'Nyx', 'Orion', 'Daphne',
   'Mars', 'Venus', 'Juno', 'Minerva',
 ];

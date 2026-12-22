@@ -658,16 +658,27 @@ function _wireDrawerSwipeGesture() {
   document.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true });
   document.addEventListener('click', onClick, true);
 
+  // iOS can suspend a swipe without touchcancel. A leftover transform makes
+  // the transcript, not the viewport, the fixed tab bar's containing block.
+  const resetSwipe = () => {
+    gesture = null;
+    suppressClickUntil = 0;
+    clearTimeout(settleTimer);
+    flushProgress();
+    clearInline();
+  };
+  const onVisibility = () => { if (document.hidden) resetSwipe(); };
+  window.addEventListener('pagehide', resetSwipe);
+  document.addEventListener('visibilitychange', onVisibility);
   _drawerSwipeCleanup = () => {
+    window.removeEventListener('pagehide', resetSwipe);
+    document.removeEventListener('visibilitychange', onVisibility);
     document.removeEventListener('touchstart', onTouchStart, true);
     document.removeEventListener('touchmove', onTouchMove, true);
     document.removeEventListener('touchend', onTouchEnd, true);
     document.removeEventListener('touchcancel', onTouchCancel, true);
     document.removeEventListener('click', onClick, true);
-    clearTimeout(settleTimer);
-    flushProgress();
-    clearInline();
-    gesture = null;
+    resetSwipe();
   };
 }
 export async function refreshMobileDrawerSessions({ force = false } = {}) {
@@ -1064,7 +1075,7 @@ function _positionTabIndicator(tabbar, tabId, { animate = true } = {}) {
   const place = () => {
     const left = target.offsetLeft;
     const width = target.offsetWidth;
-    if (!width) { window.requestAnimationFrame(place); return; }
+    if (!width) return; // ResizeObserver handles the bar becoming visible.
     indicator.style.setProperty('--pm-ind-x', `${left}px`);
     indicator.style.setProperty('--pm-ind-w', `${width}px`);
     // Glue the magnify lens center to the resting pill center.
@@ -2024,20 +2035,28 @@ export function createMobileShell({ activeTab, onNavigate, onNewChat, onOpenSess
       _positionTabIndicator(tabbar, activeTab, { animate: false });
     }
   });
+  const syncTabs = () => {
+    const bar = document.querySelector('.pm-tabbar');
+    if (!bar || !bar.offsetWidth) return;
+    if (_shellActiveTab) _positionTabIndicator(bar, _shellActiveTab, { animate: false });
+    for (const t of bar.querySelectorAll('.pm-tab')) {
+      t.style.setProperty('--pm-tab-left-px', `${t.offsetLeft}px`);
+    }
+  };
   if (!_tabResizeHandlerBound) {
     _tabResizeHandlerBound = true;
-    window.addEventListener('resize', () => {
-      const bar = document.querySelector('.pm-tabbar');
-      const active = bar?.querySelector('.pm-tab.active')?.getAttribute('data-tab');
-      if (bar && active) _positionTabIndicator(bar, active, { animate: false });
-      // Refresh per-tab left-offset custom props so the inverse lens mask stays aligned.
-      if (bar) {
-        bar.querySelectorAll('.pm-tab').forEach(t => {
-          t.style.setProperty('--pm-tab-left-px', `${t.offsetLeft}px`);
-        });
-      }
-    }, { passive: true });
+    const resumeTabs = () => { if (!document.hidden) requestAnimationFrame(syncTabs); };
+    window.addEventListener('resize', syncTabs, { passive: true });
+    window.addEventListener('pageshow', resumeTabs);
+    document.addEventListener('visibilitychange', resumeTabs);
   }
+  // WebKit may restore the bar's real width after the last window resize.
+  let lastWidth = tabbar.offsetWidth;
+  new ResizeObserver(() => {
+    if (!tabbar.isConnected || lastWidth === tabbar.offsetWidth) return;
+    lastWidth = tabbar.offsetWidth;
+    syncTabs();
+  }).observe(tabbar);
 
   initMobileCanvasSheet();
 

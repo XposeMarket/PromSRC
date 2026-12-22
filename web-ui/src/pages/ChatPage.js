@@ -6294,7 +6294,9 @@ function applyCreativeModeUI(options = {}) {
       });
       if (shouldAutoOpen && !canvasOpen) toggleCanvas(true, { force: true });
     }
-  } else if (rightPanel) {
+  } else if (rightPanel && creativeModeSavedPanelWidth !== null) {
+    // Only restore a width Creative actually took over. Ordinary session
+    // refreshes must leave the user's Browser/Canvas resize intact.
     if (creativeModeSavedPanelWidth && !/^0px$/i.test(creativeModeSavedPanelWidth)) {
       rightPanel.style.width = creativeModeSavedPanelWidth;
       rightPanel.style.removeProperty('min-width');

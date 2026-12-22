@@ -141,6 +141,34 @@ try {
   await sleep(450);
   assert.equal(await drawerOpen(), false, 'swipe inside horizontally scrolled content does not open the drawer');
 
+  // Standalone iOS can suspend mid-swipe with no touchend and restore a stale pill.
+  await page.evaluate(() => {
+    document.body.style.margin = '0';
+    document.body.classList.add('pm-mobile-document-scroll');
+    document.querySelector('.pm-page').style.height = '1800px';
+    window.__shell.openDrawer();
+  });
+  await sleep(450);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, 'open drawer cannot double document width');
+  await page.evaluate(() => window.__shell.closeDrawer());
+  await sleep(450);
+  for (const [type, x] of [['touchStart', 110], ['touchMove', 180], ['touchMove', 240]]) {
+    await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x, y: 500 }] });
+    await sleep(40);
+  }
+  assert.ok(await page.evaluate(() => document.querySelector('.pm-app').style.transform), 'swipe in progress');
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    document.querySelector('.pm-tab-indicator').style.setProperty('--pm-ind-w', '200px');
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  await sleep(450);
+  assert.deepEqual(await page.evaluate(() => [
+    getComputedStyle(document.querySelector('.pm-app')).transform,
+    document.querySelector('.pm-tabbar').getBoundingClientRect().bottom > innerHeight - 40,
+    parseFloat(document.querySelector('.pm-tab-indicator').style.getPropertyValue('--pm-ind-w')) === document.querySelector('.pm-tab').offsetWidth,
+  ]), ['none', true, true]);
+  await assertAligned('after suspended swipe');
   assert.deepEqual(pageErrors, []);
   console.log('[test-mobile-drawer-tabbar] tab bar works after drawer close; swipe open/close + horizontal-scroll exclusion OK');
 } finally {
