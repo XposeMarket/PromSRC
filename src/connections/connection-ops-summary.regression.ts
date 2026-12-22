@@ -68,12 +68,24 @@ assert.equal(liveDisconnected.connected, false, 'live overlay can still report a
 assert.equal(liveDisconnected.verified, false);
 assert.equal(liveDisconnected.health, 'unavailable');
 
-const mcpInvalid = summarizeConnectionOps(canonical, {
+const mcpInvalid = summarizeConnectionOps({ ...canonical, adapterId: 'mcp-oauth' }, {
   mcpStatus: { status: 'error', error: '401 unauthorized' },
 });
 assert.equal(mcpInvalid.connected, false);
 assert.equal(mcpInvalid.verified, false);
 assert.equal(mcpInvalid.action, 'reauthenticate');
+
+assert.equal(mcpInvalid.toolCount, 0);
+const down = summarizeConnectionOps({ ...canonical, adapterId: 'mcp-http' }, { mcpStatus: { status: 'error', error: 'Timeout' } });
+assert.equal(down.connected, false);
+assert.equal(down.action, undefined, 'a transport failure is not a rejected login');
+const unrelated = summarizeConnectionOps(vercelStub, { mcpStatus: { status: 'error' }, live: { connected: true, keyBacked: true, toolCount: 2 } });
+assert.equal(unrelated.connected, true);
+assert.equal(unrelated.verified, false);
+assert.equal(unrelated.toolCount, 2);
+const rejected = summarizeConnectionOps(canonical, { live: { connected: true, recentAuthFailure: true } });
+assert.equal(rejected.health, 'degraded');
+assert.equal(rejected.verified, false);
 
 const overlay = liveOverlayForConnection(vercelStub, {
   getConnector(id) {
@@ -129,6 +141,17 @@ assert.equal(mcpBackedHealthy.action, undefined);
 assert.equal(mcpBackedHealthy.verified, true);
 
 // Same record when the MCP manager has no status for it: still not judged by the connector overlay.
+const removed = summarizeConnectionOps(mcpBacked, { mcpStatus: undefined });
+assert.equal(removed.connected, false);
+assert.equal(removed.health, 'unavailable');
+assert.equal(removed.toolCount, 0);
+assert.notEqual(removed.authState, 'reauth_required');
+const shared = {
+  getConnector: () => ({ isConnected: () => true, toolNames: ['rh_quote', 'other'] }),
+  isToolAvailable: () => true,
+};
+assert.equal(liveOverlayForConnection({ ...canonical, registeredTools: ['rh_quote'], availableTools: [] }, shared)?.toolCount, 0);
+assert.equal(liveOverlayForConnection({ ...canonical, registeredTools: ['rh_quote'], availableTools: ['rh_quote', 'other'] }, shared)?.toolCount, 1);
 const mcpBackedNoStatus = summarizeConnectionOps(mcpBacked, { live: { connected: false, toolCount: 0 } });
 assert.equal(mcpBackedNoStatus.connected, true, 'a missing MCP status must not hand an MCP record to the connector overlay');
 assert.equal(mcpBackedNoStatus.action, undefined);
