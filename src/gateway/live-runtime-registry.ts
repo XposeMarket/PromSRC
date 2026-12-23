@@ -309,6 +309,17 @@ export function requestRemoteRuntimeControl(
   return true;
 }
 
+/** Worker controls need the owning gateway's receipt, not a fire-and-forget mirror update. */
+export async function confirmRemoteWorkerControl(id: string, op: 'runtime_abort' | 'runtime_steer', args: Record<string, unknown>) {
+  const record = activeRuntimes.get(id);
+  if (!record?.remoteHostPid || record.kind !== 'background_agent' || !remoteRuntimeControlForwarder || !isRemoteControlReachable(record)) {
+    return { ok: false, error: 'Worker host is unreachable. Check status before retrying.' };
+  }
+  try { return await remoteRuntimeControlForwarder(record.remoteHostPid, op, { ...args, runtimeId: id }); }
+  catch { return { ok: false, error: 'Worker control not confirmed. Check status before retrying.' }; }
+}
+
+
 let remoteRuntimeControlReachable: ((hostPid: number) => boolean) | null = null;
 
 /**

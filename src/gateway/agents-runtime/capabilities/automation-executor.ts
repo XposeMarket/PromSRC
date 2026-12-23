@@ -1,5 +1,6 @@
 import path from 'path';
-import { backgroundJoin, backgroundFollowUp, backgroundProgress, backgroundSpawn, backgroundSteer, backgroundWait, compactBackgroundToolPayload, listBackgroundStatuses } from '../../tasks/task-runner';
+import { backgroundSpawn, listBackgroundStatuses } from '../../tasks/task-runner';
+import { executeBackgroundControl } from '../background-control';
 import { normalizeSpawnToolCategoriesArg } from '../../tasks/spawn-tool-categories-arg';
 import { resolveBackgroundWorkDirArg } from '../background-work-dir';
 import {
@@ -56,6 +57,7 @@ import { executeTriggerOps } from '../../triggers/trigger-rule-input';
 const AUTOMATION_TOOL_NAMES = new Set([
   'background_spawn',
   'background_follow_up',
+  'background_stop', 'background_restart',
   'background_steer',
   'background_status',
   'background_progress',
@@ -135,71 +137,9 @@ export const automationCapabilityExecutor: CapabilityExecutor = {
         }
       }
 
-      case 'background_status':
-      case 'background_progress': {
-        const bgId = String(args.background_id || args.id || '').trim();
-        if (!bgId) {
-          // No id: list this session's background agents instead of failing.
-          const mine = listBackgroundStatuses()
-            .filter((s) => !s.spawnerSessionId || s.spawnerSessionId === sessionId)
-            .slice(0, 20)
-            .map((s) => ({ id: s.id, state: s.state, tags: s.tags, model: s.model, startedAt: s.startedAt, promptPreview: s.promptPreview }));
-          return { name, args, result: JSON.stringify({ note: 'No background_id given; listing background agents for this session (newest first).', agents: mine }), error: false };
-        }
-        const status = backgroundProgress(bgId);
-        if (!status) return { name, args, result: `No background agent found with id: ${bgId}`, error: true };
-        return { name, args, result: JSON.stringify(compactBackgroundToolPayload(status)), error: false };
-      }
-
-      case 'background_follow_up': {
-        const result = backgroundFollowUp(String(args.background_id || '').trim(), String(args.message || '').trim(), {
-          spawnerSessionId: sessionId, requestId: deps.toolCallId || '', parentTurnId: deps.backgroundParentTurnId || '',
-        });
-        return { name, args, result: JSON.stringify(result), error: !result.queued };
-      }
-
-      case 'background_steer': {
-        const bgId = String(args.background_id || '').trim();
-        const message = String(args.message || '').trim();
-        if (!bgId) return { name, args, result: 'background_id is required', error: true };
-        if (!message) return { name, args, result: 'message is required', error: true };
-        const result = backgroundSteer(bgId, message, { source: `background_ops_steer:${sessionId}` });
-        return { name, args, result: JSON.stringify(result), error: !result.queued };
-      }
-
-      case 'background_wait': {
-        try {
-          const bgId = String(args.background_id || '').trim();
-          const bgIds = Array.isArray(args.background_ids)
-            ? args.background_ids.map((id: any) => String(id || '').trim()).filter(Boolean)
-            : [];
-          const result = await backgroundWait({
-            backgroundId: bgId || undefined,
-            backgroundIds: bgIds,
-            spawnerSessionId: sessionId,
-            timeoutMs: args.timeout_ms ?? args.wait_ms,
-          });
-          return { name, args, result: JSON.stringify(compactBackgroundToolPayload(result)), error: false };
-        } catch (err: any) {
-          return { name, args, result: `background_wait error: ${err.message}`, error: true };
-        }
-      }
-
-      case 'background_join': {
-        try {
-          const bgId = String(args.background_id || '').trim();
-          if (!bgId) return { name, args, result: 'background_id is required', error: true };
-          const result = await backgroundJoin({
-            backgroundId: bgId,
-            joinPolicy: args.join_policy,
-            timeoutMs: args.timeout_ms,
-          });
-          if (!result) return { name, args, result: `No background agent found with id: ${bgId}`, error: true };
-          return { name, args, result: JSON.stringify(result), error: result.state === 'failed' };
-        } catch (err: any) {
-          return { name, args, result: `background_join error: ${err.message}`, error: true };
-        }
-      }
+      case 'background_status': case 'background_progress': case 'background_wait': case 'background_join':
+      case 'background_steer': case 'background_stop': case 'background_restart': case 'background_follow_up':
+        return executeBackgroundControl(name, args, sessionId, deps);
 
       case 'trigger_ops': {
         const [result, isError] = await executeTriggerOps(args || {}, sessionId);

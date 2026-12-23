@@ -3402,6 +3402,7 @@ async function executeToolRaw(name: string, args: any, workspacePath: string, de
       case 'background_status':
       case 'background_progress':
         case 'background_follow_up':
+        case 'background_stop': case 'background_restart':
         case 'background_steer':
         case 'background_wait':
         case 'background_join':

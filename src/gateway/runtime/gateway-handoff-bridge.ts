@@ -564,6 +564,13 @@ export function getActiveHandoffHost(): GatewayHandoffHost | null {
 async function handleHostControl(op: RemoteRuntimeControlOp, args: Record<string, unknown>): Promise<GatewayHandoffControlResult> {
   switch (op) {
     case 'runtime_abort': {
+      if (args.reason === 'background_worker_stop') {
+        const runtime = getLiveRuntime(String(args.runtimeId || ''));
+        const { backgroundStopBlocked } = await import('../tasks/task-runner');
+        if (runtime?.kind !== 'background_agent' || !runtime.taskId || backgroundStopBlocked(runtime.taskId)) {
+          return { ok: false, error: 'Worker unavailable or pending approval.' };
+        }
+      }
       const result = abortLiveRuntime(String(args.runtimeId || ''), String(args.reason || 'operator_abort'), { source: args.source ? String(args.source) : undefined });
       return { ok: result.ok, error: result.error };
     }
