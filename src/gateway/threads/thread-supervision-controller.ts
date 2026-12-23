@@ -515,7 +515,12 @@ export class ActiveThreadSupervisionController {
         if (observationFailures.has(item.id)) notifyThreadSupervision(item, this.deps.broadcast);
       }
       for (const record of listThreadSupervisions({ status: 'active', includeTerminal: false, limit: 500 })) {
-        await this.maybeReview(record, now);
+        const review = this.maybeReview(record, now);
+        // A persistent supervisor parks in supervision_wait until a later tick
+        // observes the target, so awaiting it here would starve that observation.
+        // maybeReview leases the record into inFlight before its first await.
+        if (this.deps.persistentSupervisorLoop) void review.catch(() => undefined);
+        else await review;
       }
     } finally {
       this.tickRunning = false;
