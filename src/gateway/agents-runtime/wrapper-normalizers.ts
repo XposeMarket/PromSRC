@@ -913,6 +913,11 @@ export function normalizeExternalAppWrapperTool(name: string, rawArgs: any): { n
   delete args.action;
   const target = map[action];
   if (!target) return { name, args: rawArgs, error: `Unsupported ${name} action "${action}".` };
+  // The x_posts schema advertises `ids`; x_api_get_posts reads `post_ids`.
+  if (target === 'x_api_get_posts' && args.post_ids == null && args.ids != null) {
+    args.post_ids = args.ids;
+    delete args.ids;
+  }
   return { name: target, args: name === 'vercel_ops' ? normalizeVercelWrapperArgs(action, args) : args };
 }
 
